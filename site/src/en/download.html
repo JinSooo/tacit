@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Download Tacit | Tacit</title>
-  <meta name="description" content="Download Tacit for Apple silicon Mac, Windows x64, Android arm64, or deploy the self-hosted Docker background service.">
+  <meta name="description" content="Install Tacit on an Apple silicon Mac or an Android phone. The app is free and open source.">
   <meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#181716" media="(prefers-color-scheme: dark)">
   <meta property="og:title" content="Download Tacit">
-  <meta property="og:description" content="Install Tacit on Mac, Windows or Android, or run the self-hosted Docker background service.">
+  <meta property="og:description" content="Install Tacit on an Apple silicon Mac or an Android phone. The app is free and open source.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://tacit.jinso.top/en/download/">
   <meta property="og:locale" content="en_US">
@@ -53,193 +53,65 @@
   </header>
 
   <main id="top" class="download-page">
-    <section class="download-hero" id="download-hero" aria-labelledby="download-page-title">
-      <div class="wrap">
-        <div class="download-hero-inner">
-          <h1 class="display" id="download-page-title">Download Tacit</h1>
-          <p class="lead">Choose the installer for your device, or run the background service yourself with Docker. Tacit is free and open source under the MIT license.</p>
-          <dl class="download-summary caption num">
-            <div>
-              <dt>Mac <span class="download-summary-version">v{{MAC_VERSION}}</span></dt>
-              <dd>Apple silicon · macOS 14+</dd>
-            </div>
-            <div>
-              <dt>Windows <span class="download-summary-version">v{{WINDOWS_VERSION}}</span></dt>
-              <dd>Windows 10/11 · x64</dd>
-            </div>
-            <div>
-              <dt>Android <span class="download-summary-version">v{{ANDROID_VERSION}}</span></dt>
-              <dd>arm64 · Android 9+</dd>
-            </div>
-            <div>
-              <dt>Docker server <span class="download-summary-version">v{{HUB_VERSION}}</span></dt>
-              <dd>linux/amd64 · linux/arm64</dd>
-            </div>
-          </dl>
-        </div>
-      </div>
+    <header class="wrap download-header" id="download-hero">
+      <h1 class="display" id="download-page-title">Download Tacit</h1>
+      <p class="lead">Install Tacit on an Apple silicon Mac or an Android phone. The app is free and open source.</p>
+    </header>
+
+    <section class="wrap download-platforms" id="download-platforms" aria-label="Download for Mac or Android">
+      <article class="download-card" id="download-mac">
+        <h2 class="heading">Mac</h2>
+        <p class="caption num">Apple silicon · macOS 14 or later</p>
+        <a class="btn btn-primary" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}">Download Tacit-{{MAC_VERSION}}.dmg</a>
+        <p class="prose">Open the DMG, drag Tacit into Applications, then open the app and choose <strong>Start recording</strong>.</p>
+        <p class="prose" id="download-open">If macOS blocks the first launch, look for Open Anyway under System Settings › Privacy &amp; Security.</p>
+        <ul class="download-links" role="list">
+          <li><a class="link" href="../docs/trial-guide/">Mac setup and first launch</a></li>
+          <li><a class="link" href="../docs/installation/#mac">Mac upgrade instructions</a></li>
+        </ul>
+      </article>
+
+      <article class="download-card" id="download-android">
+        <h2 class="heading">Android</h2>
+        <p class="caption num">arm64 · Android 9 or later</p>
+        <a class="btn btn-primary" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}">Download Tacit-{{ANDROID_VERSION}}.apk</a>
+        <p class="prose">Open the APK and allow your browser or file manager to install apps if prompted. To transcribe, enable recording, download the speech models (about 280 MB), and confirm your voice.</p>
+        <ul class="download-links" role="list">
+          <li><a class="link" href="../docs/android-and-sync/#how-android-recording-works">Record and transcribe on Android</a></li>
+          <li><a class="link" href="../docs/android-and-sync/">Connect to a computer (optional)</a></li>
+        </ul>
+      </article>
     </section>
 
-    <section class="download-platforms" id="download-platforms" aria-label="Download options">
-      <div class="wrap download-stack">
-        <article class="download-card" id="download-mac" data-device-card="mac">
-          <div class="download-card-head">
-            <div class="download-card-title-group">
-              <div class="download-card-title-row">
-                <svg class="download-card-icon" aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>
-                <h2 class="title">Mac</h2>
-                <span class="device-badge" data-device-badge="mac">Recommended for this device</span>
-              </div>
-              <p class="caption num">Apple silicon · macOS 14 or later · Release {{MAC_RELEASE_TAG}}</p>
-            </div>
-            <a class="btn btn-primary" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}">
-              <svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>
-              Download Tacit-{{MAC_VERSION}}.dmg
-            </a>
-          </div>
-
-          <div class="download-card-body">
-            <h3 class="download-subhead">First-time setup on Mac</h3>
-            <ol class="download-steps" role="list">
-              <li>
-                <strong>Drag Tacit into Applications</strong>
-                <p>Open <code>Tacit-{{MAC_VERSION}}.dmg</code> and drag Tacit into the Applications folder.</p>
-              </li>
-              <li id="download-open">
-                <strong>Allow Tacit to open once</strong>
-                <p>Open Tacit from Applications. Because the app uses a self-signed certificate without Apple notarization, macOS will block the first launch. Click <strong>Done</strong>, open <strong>System Settings › Privacy &amp; Security</strong>, find Tacit, click <strong>Open Anyway</strong>, and enter your password. If you are upgrading from an older version, check the requirements in the Mac upgrade instructions linked below.</p>
-                <p>If that button does not appear, run this command in Terminal and open Tacit again.</p>
-                <div class="download-command">
-                  <code id="download-command">xattr -dr com.apple.quarantine /Applications/Tacit.app</code>
-                  <button class="download-copy" type="button" aria-label="Copy Terminal command"
-                    data-copy-target="download-command" data-copy-status-id="download-command-status"
-                    data-copied="Command copied." data-copied-button="Copied" data-copy-failed="Select the command and copy it manually." hidden>Copy</button>
-                </div>
-                <p class="download-copy-status caption" id="download-command-status" role="status"></p>
-              </li>
-              <li>
-                <strong>Complete the setup checklist</strong>
-                <p>The main window opens and starts the local background service automatically. Follow the checklist at the top of the timeline to grant permissions and pick a summary model. Connecting Claude Code or Codex to read your history is optional. Closing the window leaves Tacit recording quietly from the menu bar.</p>
-              </li>
-            </ol>
-            <p class="download-card-links caption">
-              <a class="link" href="../docs/trial-guide/">5-minute getting started guide</a>
-              <a class="link" href="../docs/faq/">Product FAQ</a>
-              <a class="link" href="../docs/troubleshooting/">Troubleshooting</a>
-            </p>
-          </div>
+    <section class="wrap download-secondary" id="other-downloads" aria-labelledby="other-downloads-title">
+      <h2 class="heading" id="other-downloads-title">Other versions</h2>
+      <div class="download-platforms">
+        <article class="download-card" id="download-windows">
+          <h3 class="title">Windows</h3>
+          <p class="caption num">Windows 10 or 11 (x64) · WebView2</p>
+          <p class="prose">The existing Windows version is available here. Current development focuses on Mac and Android.</p>
+          <a class="btn btn-quiet" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}">Download Tacit-{{WINDOWS_VERSION}}-setup.exe</a>
+          <p class="prose" id="download-windows-open">If SmartScreen blocks the installer, verify that it came from the Tacit release, then choose More info › Run anyway.</p>
+          <ul class="download-links" role="list">
+            <li><a class="link" href="../docs/windows/">Windows guide</a></li>
+            <li><a class="link" href="../docs/windows/#update-tacit">Update Tacit for Windows</a></li>
+          </ul>
         </article>
 
-        <article class="download-card" id="download-windows" data-device-card="windows">
-          <div class="download-card-head">
-            <div class="download-card-title-group">
-              <div class="download-card-title-row">
-                <svg class="download-card-icon" aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>
-                <h2 class="title">Windows</h2>
-                <span class="device-badge" data-device-badge="windows">Recommended for this device</span>
-              </div>
-              <p class="caption num">Windows 10 or 11 (x64) · WebView2 · Release windows-v{{WINDOWS_VERSION}}</p>
-            </div>
-            <a class="btn btn-primary" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}">
-              <svg aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>
-              Download Tacit-{{WINDOWS_VERSION}}-setup.exe
-            </a>
-          </div>
-
-          <div class="download-card-body">
-            <h3 class="download-subhead">First-time setup on Windows</h3>
-            <ol class="download-steps" role="list">
-              <li>
-                <strong>Run the installer</strong>
-                <p>Open <code>Tacit-{{WINDOWS_VERSION}}-setup.exe</code>. It installs for your Windows account without administrator rights and includes the local background service and runtime.</p>
-              </li>
-              <li id="download-windows-open">
-                <strong>Allow SmartScreen once</strong>
-                <p>Because the installer has no Windows code signature, SmartScreen may block it. Confirm the file came from the Tacit release, then choose <strong>More info › Run anyway</strong>.</p>
-              </li>
-              <li>
-                <strong>Open Tacit from Start</strong>
-                <p>The Timeline opens while Tacit prepares the encrypted database and local background service. Follow the setup checklist to configure a summary model and connect AI tools. Closing the window keeps Tacit running in the notification area. To use a timeline hosted on another computer, choose <strong>Connect to a remote service</strong> under <strong>Settings › Devices &amp; connections</strong>.</p>
-              </li>
-            </ol>
-            <p class="download-card-links caption">
-              <a class="link" href="../docs/windows/">Tacit for Windows guide</a>
-              <a class="link" href="../docs/faq/">Product FAQ</a>
-              <a class="link" href="../docs/troubleshooting/">Troubleshooting</a>
-            </p>
-          </div>
+        <article class="download-card" id="download-server">
+          <h3 class="title">Self-hosted server</h3>
+          <p class="caption num">Docker · linux/amd64 or linux/arm64 · v{{HUB_VERSION}}</p>
+          <p class="prose">Run the background service on your own server if you want it available when your Mac is off.</p>
+          <a class="link" href="../docs/server-deployment/">Server deployment guide</a>
         </article>
+      </div>
 
-        <article class="download-card" id="download-android" data-device-card="android">
-          <div class="download-card-head">
-            <div class="download-card-title-group">
-              <div class="download-card-title-row">
-                <svg class="download-card-icon" aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg>
-                <h2 class="title">Android</h2>
-                <span class="device-badge" data-device-badge="android">Recommended for this device</span>
-              </div>
-              <p class="caption num">arm64 · Android 9 or later · Release {{ANDROID_RELEASE_TAG}}</p>
-            </div>
-            <a class="btn btn-primary" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}">
-              <svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>
-              Download Tacit-{{ANDROID_VERSION}}.apk
-            </a>
-          </div>
-
-          <div class="download-card-body download-split">
-            <div>
-              <h3 class="download-subhead">Pair with a Mac or Windows PC</h3>
-              <p>On a Mac, open <strong>Settings › Devices › Add device</strong> (on Windows, <strong>Settings › Devices &amp; connections › Devices › Add device</strong>) and choose <strong>Phone</strong>. On Android, open <strong>Settings › Connect to a computer</strong> and scan or paste the invite. <a class="link" href="../docs/android-and-sync/">Pairing and sync guide</a></p>
-            </div>
-            <div>
-              <h3 class="download-subhead">Use on its own</h3>
-              <p>Enable recording and grant microphone access to record and transcribe on the phone. For optional summaries, open <strong>Settings › Advanced › Phone conversation summaries</strong>. To update an existing installation, use <strong>Check for updates</strong> at the bottom of Settings.</p>
-            </div>
-          </div>
-        </article>
-
-        <article class="download-card" id="download-server" data-device-card="server">
-          <div class="download-card-head">
-            <div class="download-card-title-group">
-              <div class="download-card-title-row">
-                <svg class="download-card-icon" aria-hidden="true"><use href="assets/sources.svg#server"/></svg>
-                <h2 class="title">Self-hosted server (Docker)</h2>
-              </div>
-              <p class="caption num">Linux &amp; Windows · linux/amd64 &amp; linux/arm64 · ghcr.io/jinsooo/tacit-hub</p>
-            </div>
-            <a class="btn btn-quiet" href="../docs/server-deployment/">
-              <svg aria-hidden="true"><use href="assets/sources.svg#book"/></svg>
-              Server deployment guide
-            </a>
-          </div>
-
-          <div class="download-card-body">
-            <p class="prose">The background service runs locally on your Mac or Windows PC by default, so no server is required. To keep an always-on encrypted background service shared across Mac, Windows and Android devices, pull the official container image on a Linux server or a Windows PC with Docker Desktop.</p>
-            <div class="download-command">
-              <code id="docker-pull-command">docker pull ghcr.io/jinsooo/tacit-hub:{{HUB_VERSION}}</code>
-              <button class="download-copy" type="button" aria-label="Copy Docker pull command"
-                data-copy-target="docker-pull-command" data-copy-status-id="docker-pull-status"
-                data-copied="Command copied." data-copied-button="Copied" data-copy-failed="Select the command and copy it manually." hidden>Copy</button>
-            </div>
-            <p class="download-copy-status caption" id="docker-pull-status" role="status"></p>
-          </div>
-        </article>
-
-        <article class="download-card download-card-planned" id="download-planned">
-          <div class="download-card-body">
-            <h2 class="title">Planned platforms &amp; releases</h2>
-            <dl class="planned-list">
-              <div data-device-card="ios">
-                <dt>iOS &amp; Intel Mac <span class="device-badge" data-device-badge="ios">Current device</span></dt>
-                <dd>An iOS app is still being explored. Intel Macs are unsupported.</dd>
-              </div>
-              <div>
-                <dt>Release history</dt>
-                <dd>View all releases, checksums and release notes on <a class="link" href="https://github.com/JinSooo/tacit/releases">GitHub Releases</a>, or read <a class="link" href="../docs/installation/">installation &amp; release details</a>.</dd>
-              </div>
-            </dl>
-          </div>
-        </article>
+      <div class="download-resources" id="download-planned">
+        <p class="caption">iOS and Intel Macs are currently unsupported.</p>
+        <ul class="download-links" role="list">
+          <li><a class="link" href="https://github.com/JinSooo/tacit/releases">Release history and notes</a></li>
+          <li><a class="link" href="../docs/troubleshooting/">Troubleshooting</a></li>
+        </ul>
       </div>
     </section>
   </main>
