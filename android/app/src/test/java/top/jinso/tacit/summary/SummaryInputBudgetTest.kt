@@ -9,6 +9,7 @@ import java.util.Locale
 
 class SummaryInputBudgetTest {
     @Test fun numberedSummaryInputsKeepTheBaselineBudgetAndCoverage() {
+        // Only the hub adds known names, using project and speaker records unavailable to phone summaries.
         // Request counts and system + user characters measured at f50e0f5d^1.
         val scenarios = listOf(
             listOf(30, 16, 3, 1, 10766),

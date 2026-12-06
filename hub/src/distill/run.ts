@@ -41,6 +41,7 @@ import { redactString } from "../redact.ts";
 import { CONVERSATION_GAP_MS, conversationsIn, groupSummaryLines, saveSummary, selfSummarizingDevices, storedSummary, summaryChunks, summaryNumberingIntact, summaryState, speakerNamer, type ConversationGroup, type Summary } from "../conversations.ts";
 import conversationSummary from "./prompts/conversation-summary.json";
 import { checkConversationOutput, normalizeConversationLines } from "./prompts/conversation-output.ts";
+import { knownTerms } from "./known-terms.ts";
 
 export interface LLM {
   complete<T>(req: LLMRequest): Promise<LLMResult<T>>;
@@ -487,23 +488,25 @@ function conversationRequests(g: ConversationGroup, turns: ReturnType<typeof gro
   const input = summaryChunks(grouped);
   const contract = conversationSummary[lang];
   const meta = { start: clock(g.start_ms), end: clock(g.end_ms), app: g.app };
-  const request = (prompt: string, allowed: ReadonlySet<number>): LLMRequest => ({ tier: "minute", task: "conversation_summary",
-    system: P.getPrompts(lang).CONVERSATION_SYSTEM, prompt, schema: contract.schema,
-    normalizeOutput: value => normalizeConversationLines(value, allowed) });
+  const request = (instruction: string, text: string, lines: Iterable<number>, candidateInput = false) => {
+    const base: LLMRequest = { tier: "minute", task: "conversation_summary", system: P.getPrompts(lang).CONVERSATION_SYSTEM,
+      prompt: instruction + P.conversationPrompt(meta, text, lang), schema: contract.schema };
+    return { base, forModel(terms: readonly string[]): LLMRequest {
+      const prompt = terms.length ? instruction + P.conversationPrompt(meta, text, lang, terms) : base.prompt;
+      const allowed = new Set(candidateInput || summaryNumberingIntact(prompt, redactString(prompt).text) ? lines : []);
+      return { ...base, prompt, normalizeOutput: value => normalizeConversationLines(value, allowed) };
+    } };
+  };
   const partial = input.total > 1 || input.omitted;
   const notice = input.omitted ? `\n${contract.omissionNotice}` : "";
   return {
     parts: input.chunks.map(({ index, text, sources }) => {
-      const prompt = P.conversationPrompt(meta, text, lang);
-      const redacted = redactString(prompt).text;
-      const allowed = new Set(summaryNumberingIntact(prompt, redacted) ? sources.keys() : []);
-      if (!partial) return request(prompt, allowed);
       const instruction = contract.chunkInstruction.replace("{index}", String(index)).replace("{total}", String(input.total));
-      return request(`${instruction}${notice}\n${prompt}`, allowed);
+      return request(partial ? `${instruction}${notice}\n` : "", text, sources.keys());
     }),
     merge: partial ? (candidates: P.ConversationOutput[]) => {
-      const allowed = new Set(candidates.flatMap(candidate => candidate.points.flatMap(point => point.lines ?? [])));
-      return request(`${contract.mergeInstruction}${notice}\n${P.conversationPrompt(meta, JSON.stringify(candidates), lang)}`, allowed);
+      const lines = candidates.flatMap(candidate => candidate.points.flatMap(point => point.lines ?? []));
+      return request(`${contract.mergeInstruction}${notice}\n`, JSON.stringify(candidates), lines, true);
     } : null,
     sources: new Map(input.chunks.flatMap(chunk => [...chunk.sources])),
   };
@@ -557,6 +560,9 @@ export async function conversationStep(d: Deps, now: number) {
   // 排到队尾的场次里，最久没试的先试：不然排最前的一场一直连不上，后面的永远轮不到。
   const tailAt = (entry: typeof ready[number]) => entry.previous?.queueTail ? entry.previous.at : -1;
   ready.sort((a, b) => tailAt(a) - tailAt(b));
+  // Compute once for the first request we will send. An all-cached round need not scan names.
+  let terms: string[] | undefined;
+  const refusalInput = (req: LLMRequest): LLMRequest => ({ ...req, system: redactString(req.system).text, prompt: redactString(req.prompt).text });
   let consecutiveServiceFailures = 0;
   let pause: ModelCooldown | undefined;
   let calls = 0, done = 0, attempted = 0;
@@ -566,16 +572,16 @@ export async function conversationStep(d: Deps, now: number) {
     const first = parts[0];
     if (!first) continue; // No whole turn fits in the input budget.
     // A merge can be refused too. Cache that against the whole input so it can be skipped before calling any chunk.
-    const sessionRequest = merge ? { ...first, prompt: `conversation input ${material}` } : null;
-    if ((sessionRequest && cached(sessionRequest)) ||
-        parts.some(req => cached({ ...req, system: redactString(req.system).text, prompt: redactString(req.prompt).text }))) continue;
+    const sessionRequest = merge ? { ...first.base, prompt: `conversation input ${material}` } : null;
+    if ((sessionRequest && cached(sessionRequest)) || parts.some(({ base }) => cached(refusalInput(base)))) continue;
     attempted++;
     const used: (string | undefined)[] = [];
     let requested = false;
     let applied = false;
     let stopAfterFallback = false;
     let failure: { error: ModelErrorCode; discarded?: boolean } | undefined;
-    const summarize = async (req: LLMRequest) => {
+    const summarize = async ({ base, forModel }: typeof first) => {
+      const req = forModel(terms ??= knownTerms(d.db, now));
       calls++;
       // Scope the generic cooldown to one call. This step counts failures by conversation.
       let fallback: Extract<LLMResult<unknown>, { ok: true }> | undefined;
@@ -587,7 +593,7 @@ export async function conversationStep(d: Deps, now: number) {
           fallback = result;
           return { ok: false, ms: result.ms, ...result.conversationRetryFailure };
         },
-      }, store, clock);
+      }, store, clock, refusalInput(base));
       // Also filter injected model implementations that bypass the production schema pipeline.
       const normalize = (value: P.ConversationOutput) => req.normalizeOutput!(value) as P.ConversationOutput;
       const checked = (value: P.ConversationOutput) => checkConversationOutput(normalize(value), lang);

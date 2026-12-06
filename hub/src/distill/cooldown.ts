@@ -75,8 +75,8 @@ export class ModelCooldown extends Error {
   constructor(readonly kind: CooldownKind) { super(kind); }
 }
 
-/** 每次轮次/手动任务独立统计连续失败，同一个库持久化停用时间。 */
-export function withModelCooldown(llm: LLM, store: DistillStore, now: () => number): LLM {
+/** 每次轮次/手动任务独立统计连续失败，同一个库持久化停用时间。单场总结用不含词表的请求记内容审核。 */
+export function withModelCooldown(llm: LLM, store: DistillStore, now: () => number, refusalInput?: LLMRequest): LLM {
   let networkFailures = 0;
   return {
     conversationModelKey: llm.conversationModelKey?.bind(llm),
@@ -84,7 +84,7 @@ export function withModelCooldown(llm: LLM, store: DistillStore, now: () => numb
       const active = activeCooldown(store, now());
       if (active) throw new ModelCooldown(active.kind);
       // 内容审核拦过的同一段不再发：每轮重发只会被再拦一次（2026-12-05，MiniMax 1026）。
-      if (cachedContentRefusals(store, now())(req)) return { ok: false, error: "content_refused", ms: 0 };
+      if (cachedContentRefusals(store, now())(refusalInput ?? req)) return { ok: false, error: "content_refused", ms: 0 };
       let result: LLMResult<T>;
       try { result = await llm.complete<T>(req); }
       catch (error) { result = { ok: false, error: classifyModelError(error), ms: 0 }; }
@@ -100,7 +100,7 @@ export function withModelCooldown(llm: LLM, store: DistillStore, now: () => numb
       const error = classifyModelError(result.error), category = modelErrorCategory(error);
       if (category === "content_refused") {
         networkFailures = 0;
-        rememberContentRefusal(store, req, now());
+        rememberContentRefusal(store, refusalInput ?? req, now());
         return { ...result, error };
       }
       if (category === "config_error") throw new ModelCooldown("config_error");
