@@ -102,8 +102,33 @@ final class ConversationTranscriptTests: XCTestCase {
     XCTAssertEqual(transcript.pointLocations, [[]])
   }
 
+  func testRejectsAllSourcesWhenSourceCountDiffersFromPointCount() throws {
+    let utterance = "Bring the model."
+    let citation = [source("a", line: 0)]
+    for sources in [[citation], [citation, citation, citation]] {
+      let transcript = try transcript(
+        records: [record("a", body: "[10:00:00] 我：\(utterance)")],
+        turns: [turn("10:00:00", utterance)], sources: sources, points: ["First point", "Second point"])
+      XCTAssertEqual(transcript.pointLocations, [[], []], "Received \(sources.count) source lists")
+    }
+  }
+
+  @MainActor
+  func testCanConstructCitationLocationsFromADetachedTask() async throws {
+    let detail = try detail(records: [record("a", body: "[10:00:00] 我：Check the corner.")],
+                            sources: [[source("a", line: 0)]])
+    // No actor hop is needed to call the synchronous initializer on this executor.
+    let result = await Task.detached { ConversationTranscript(detail) }.value
+    XCTAssertEqual(result.pointLocations, [[.raw(0)]])
+  }
+
   private func transcript(records: [[String: String]], turns: [[String: String]] = [],
                           sources: [[[String: Any]]]?, points: [String] = ["Check"]) throws -> ConversationTranscript {
+    ConversationTranscript(try detail(records: records, turns: turns, sources: sources, points: points))
+  }
+
+  private func detail(records: [[String: String]], turns: [[String: String]] = [],
+                      sources: [[[String: Any]]]?, points: [String] = ["Check"]) throws -> ConversationDetail {
     var wire: [String: Any] = [
       "id": "conversation", "record_ids": records.compactMap { $0["id"] }, "state": "ready",
       "start": "2026-12-06T10:00:00Z", "end": "2026-12-06T10:02:00Z",
@@ -111,7 +136,7 @@ final class ConversationTranscriptTests: XCTestCase {
     ]
     wire["point_sources"] = sources
     let data = try JSONSerialization.data(withJSONObject: wire)
-    return ConversationTranscript(try HubJSON.decoder().decode(ConversationDetail.self, from: data))
+    return try HubJSON.decoder().decode(ConversationDetail.self, from: data)
   }
 
   private func record(_ id: String, revision: String? = nil, body: String,
