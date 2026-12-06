@@ -1,10 +1,60 @@
 English | [简体中文](zh/android-and-sync.md)
 
-# Connect an Android phone to Tacit
+# Get started on Android and connect your devices
 
-Your phone can record and transcribe on its own. Pair it with Tacit on a Mac, Windows PC or server to see the same timeline on both devices. Original audio stays on the phone.
+You can record, transcribe, search, and share conversations on your phone without a computer. Pair it with Tacit on a computer if you want a shared timeline. Original audio stays on the phone.
 
-## Pair your phone
+## Use Android on its own
+
+These steps describe the current development build. See the [changelog](changelog.md) for changes in released versions.
+
+### 1. Install Tacit
+
+On an arm64 phone running Android 9 or later, [download the Android APK](https://tacit.jinso.top/en/download/#download-android). Open the APK and follow the installation prompt. If Android asks whether your browser or file manager can install apps, allow it, then return to the installer. Open Tacit when installation finishes.
+
+### 2. Turn on recording
+
+Before recording an in-person conversation, tell the other people you're recording. On the home screen, tap **Turn on** and allow microphone access. Allow notifications if you want to see the ongoing recording status. The notification says **Tacit is recording** once recording starts.
+
+### 3. Download the speech models
+
+On the home screen, tap **Download** next to the speech model prompt. The download is about 280 MB, and the time it takes depends on your connection. The prompt shows progress and offers **Cancel**. If the download fails, the same spot shows the reason and a **Retry** button. Wait for Tacit to verify and load the models.
+
+### 4. Confirm your voice
+
+With the models ready, keep recording until Tacit detects about 45 seconds of speech from the same voice. The home screen explains the wait after it detects speech. When **Is this your voice?** appears, tap **Play sample** and choose **That's me** if you hear yourself, or **Not me** to check another sample. Earlier recordings stay on your phone for the original audio retention period. Once you confirm your voice, Tacit also transcribes earlier recordings that are still available and meet the transcription requirements.
+
+### 5. Read your first transcript
+
+After the conversation ends, wait for Tacit to transcribe it on the phone. For automatic transcription, the conversation needs at least 20 seconds of speech recognized as yours. When the text is ready, the conversation appears on the home screen under the date it happened. Tap it to read the conversation by speaker. If it doesn't appear, check **Untranscribed recordings** at the bottom of that day or see [what to check when a recording hasn't been transcribed](troubleshooting.md#a-recording-hasnt-been-transcribed).
+
+### 6. Find a line you remember
+
+Tap **Search** in the top bar and enter a word or phrase from the conversation. Results are grouped by day. Tap a result to jump to the matching line. Search covers conversation text saved on this phone, including when the phone is paired with a computer.
+
+### 7. Share or copy the conversation
+
+Open the conversation and tap **Share** at the top. Choose an app in the Android share sheet to send readable text. Tap **Copy** instead if you want to paste the same text yourself. It includes the date and time, the title, summary and key points when available, and the transcript with speaker labels.
+
+### 8. Summarize a conversation (optional)
+
+To get a summary and key points, open **Settings › Advanced › Phone conversation summaries** and configure an OpenAI-compatible service. The option also appears on the Settings home when it needs attention. Once enabled, Tacit sends non-private transcripts to the service you chose. Use HTTPS for public endpoints. Local and LAN endpoints can use HTTP.
+
+### How Android recording works
+
+Android records conversations through the microphone. It does not read your screen, SMS, call logs, photos, files, location, or calendar. Camera permission is requested only when you scan a pairing code.
+
+- If your phone restarts or Android stops recording, reopen Tacit to resume. You can stop recording from Settings or from the notification. If your phone often stops recording in the background, check **Settings › Advanced › Background operation**.
+- Recording pauses while audio plays through the phone's speaker and the home screen shows why. You can use headphones or Bluetooth to keep recording. Tacit filters out music and singing on the phone.
+- Use **Settings › Advanced › Speech transcription** to review or undo earlier voice confirmations. Supported Snapdragon 8 Gen 3 devices also offer **Chip-accelerated transcription**.
+
+On the phone that recorded a conversation, expand a speaker's turn and tap a sentence to hear the matching original audio if the clip is still available. Overlapping or redacted lines can still be read. Transcripts remain readable after the original audio expires or is cleared. On an unpaired phone, use **Settings › Original audio retention** to change the retention period. Tacit asks for confirmation if shortening it would delete clips.
+
+## Connect to a computer
+
+With the default **View** permission, your paired phone can read timeline entries received from the computer and show them alongside its locally saved conversations.
+
+### Pair your phone
 
 1. On a Mac with admin access, open **Settings › Devices › Add device** (on a Windows PC, **Settings › Devices & connections › Devices › Add device**). Choose **Phone**. The single-use invite lasts 10 minutes.
 2. On Android, open **Settings › Connect to a computer**. Scan the code or paste the invite link.
@@ -12,7 +62,7 @@ Your phone can record and transcribe on its own. Pair it with Tacit on a Mac, Wi
 
 **Switching computers?** The new host receives eligible past transcripts. A transcript with a private original or correction stays within its original pairing. The previous host keeps copies it already received. To correct an earlier upload, open it on the host that received it.
 
-## How devices connect
+### How devices connect
 
 ![A phone connects directly to Tacit over LAN or Tailscale. When the host is unreachable, an optional mailbox holds encrypted records for later delivery.](../site/src/assets/sync-routes.svg)
 
@@ -26,7 +76,7 @@ On Android, **Settings › Connect to a computer** lists Tailscale and the relay
 
 Admins can view mailbox usage, change the mailbox, or turn it off on the computer. Existing pairings remain valid. The public relay has space and request limits. You can also host one on Cloudflare Workers or Docker. [Relay deployment guide](../relay/README.md)
 
-## Choose what the phone can see
+### Choose what the phone can see
 
 | Permission | Devices | What it allows |
 | --- | --- | --- |
@@ -38,25 +88,7 @@ Change a phone’s permission or remove it in **Settings › Devices** on Mac or
 
 Pairing the same phone with the same host again uses the permissions on the new invite. If the phone and host can verify the earlier pairing, the phone still receives deletion and summary-exclusion notices for its earlier transcripts.
 
-## Use Android on its own
-
-Recording, transcription and keys stay on the phone. For optional summaries, open **Settings › Advanced › Phone conversation summaries** (also shown on the Settings home when something needs attention) and choose an OpenAI-compatible service. Enabling it sends non-private transcripts to that service. Public endpoints require HTTPS. Local and LAN endpoints can use HTTP.
-
-## How Android recording works
-
-Android focuses exclusively on capturing spoken conversations when you are away from your computer. It does not read your screen, SMS, call logs, photos, files, location, or calendar.
-
-- **Permissions**: Only Microphone, Camera (requested only when you tap Scan QR), Notifications (for the ongoing recording indicator), and system background keep-alive settings (checked under **Settings › Advanced › Background operation**, which also appears on the Settings home when something needs attention—helpful on customized Android skins such as HyperOS).
-- **Starting and resuming**: Tap **Enable** on first launch to grant microphone permission and start recording. If the phone restarts or the system stops recording, open Tacit again to resume. You can stop recording in Settings or from the notification. The notification indicates whether Tacit is starting, recording, paused while audio plays through the speaker, or waiting for the microphone.
-- **Smart filtering**:
-  - **Speaker playback pause**: When your phone plays audio through its own speakers (videos, music, games), recording pauses automatically and notes it at the top of the page. Using headphones or Bluetooth keeps recording active.
-  - **Music filter**: A local audio classifier (`ced-tiny`) filters out singing and music before speaker matching.
-  - **Your voice threshold**: A conversation is only transcribed and uploaded when segments matched to your confirmed voice total at least 20 seconds. Unmatched clips are listed at the bottom of the day under **Untranscribed recordings** so you can listen, delete, or confirm and transcribe a clip within the retention window.
-- **Voiceprint & chip acceleration**: Confirm your voice under **Settings › Advanced › Speech transcription** (all segments confirmed as you merge into a single **Me** entry where you can review or undo individual clips; other speakers simply appear as **Speaker N** / **Others**). On supported Snapdragon 8 Gen 3 devices, you can optionally enable **Chip-accelerated transcription** (Qualcomm QNN NPU) for faster, lower-power on-device transcription.
-
-On the phone that recorded a conversation, expand a speaker's turn and tap a sentence to hear its original audio. You can also play it from the individual record. Playback is available for lines that can be matched to a retained clip. Overlapping or redacted lines show text only. The transcript stays readable after the original audio expires or is cleared. On an unpaired phone, use **Settings › Original audio retention**. If shortening the period would delete clips, Tacit asks you to confirm first.
-
-## Connecting Mac to a standalone server
+### Connecting Mac to a standalone server
 
 If you want a 24/7 background service on a Linux server or Windows PC with Docker instead of running it on your Mac:
 
