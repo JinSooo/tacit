@@ -78,8 +78,14 @@ final class TimelineL10nTests: XCTestCase {
     updated["records"] = records
     let old = try HubJSON.decoder().decode(ConversationDetail.self, from: oldWire)
     let new = try HubJSON.decoder().decode(ConversationDetail.self, from: JSONSerialization.data(withJSONObject: updated))
-    XCTAssertEqual(new, old)
-    XCTAssertEqual(new.points, ["Bring the diagram"])
+    XCTAssertNil(old.pointSources)
+    XCTAssertNil(old.records?.first?.revisionId)
+    XCTAssertEqual(new.pointSources?.count, 1)
+    XCTAssertEqual(new.pointSources?.first?.first?.recordId, "r")
+    XCTAssertEqual(new.pointSources?.first?.first?.revisionId, "r")
+    XCTAssertEqual(new.pointSources?.first?.first?.lineIndex, 0)
+    XCTAssertEqual(new.records?.first?.revisionId, "r")
+    XCTAssertEqual(new.points, old.points)
   }
 
 }
