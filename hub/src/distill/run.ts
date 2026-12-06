@@ -25,7 +25,7 @@ import { daySummaryInput, projectSummaryInput, threadSummaryInput } from "./summ
 import { threadRequest, type ThreadModelOutput } from "./thread-request.ts";
 import { assignRequest } from "./assign-request.ts";
 import { projectRequest, type ProjectModelOutput } from "./project-request.ts";
-import { projectDecisions, reviewedDecisions } from "./project-decisions.ts";
+import { decisionReviewStatus, projectDecisions } from "./project-decisions.ts";
 import { decisionEvidenceReader, isDecision, publicEvidenceRecord } from "./decision-evidence.ts";
 import { groundedQuote } from "./quotes.ts";
 import { materialBody } from "./material.ts";
@@ -962,8 +962,9 @@ export async function projectStep(d: Deps, store: DistillStore, now: number) {
       const p = store.project(id), pending = store.getState<boolean>(pendingKey);
       if (!p) return null;
       if (!p.needs_regen && !pending) {
-        if (!legacy || reviewedDecisions(store, id)) return null;
-        legacy--;
+        const review = decisionReviewStatus(store, id);
+        if (review === "complete" || review === "legacy" && !legacy) return null;
+        if (review === "legacy") legacy--;
       }
       return { p, pending, revision: contentRevision(d.db), lang: readGeneral(d.db).language, input: projectSummaryInput(store, id) };
     })();
