@@ -2,7 +2,7 @@ import { correctionFamily, publicRecord } from "../record-catalog.ts";
 import { publicEvidenceRecord } from "./decision-evidence.ts";
 import { frameKey, sliceFrames, type Frame } from "./frames.ts";
 import { chatAliases } from "../chat-aliases.ts";
-import { projectionWithdrawal, touchProjectionDay, withdrawProjectionRecord } from "../devices/projection-store.ts";
+import { projectionWithdrawal, touchProjectionDay, touchRejectedFrameDrafts, withdrawProjectionRecord } from "../devices/projection-store.ts";
 import { classifyModelError } from "../llm/error-category.ts";
 import { tryWriteWithoutWaiting } from "../db-busy.ts";
 import { chatKey } from "../chat.ts";
@@ -475,6 +475,7 @@ export class DistillStore {
     this.sql.prepare("UPDATE frames SET status='new' WHERE id=?").run(f.id);
     this.sql.prepare("INSERT OR IGNORE INTO frame_rejections(frame_id,thread_id,at) VALUES(?,?,?)").run(f.id, threadId, at);
     this.sql.prepare("UPDATE days SET needs_regen=1 WHERE date=?").run(localDateString(f.t_start_ms));
+    touchRejectedFrameDrafts(this.sql, f.t_start_ms, f.t_end_ms, Date.parse(at));
   }
   private refreshActiveMinutes(threadId: string) {
     this.sql.prepare("UPDATE threads SET active_minutes=? WHERE id=?").run(this.activeMinutes(threadId), threadId);

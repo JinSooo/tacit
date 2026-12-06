@@ -1,4 +1,5 @@
 import type { HubDB } from "../db.ts";
+import { localDateString, localDayStartAt } from "../local-date.ts";
 
 type SQL = HubDB["db"];
 export const relayProjectionBytes = 640 * 1024;
@@ -149,6 +150,23 @@ export function touchProjectionDay(sql: SQL, date: string) {
   sql.prepare(enqueue("day", "@date")).run({ date });
 }
 
+// Match the phone's 30-day timeline, including today.
+export const historicalDraftWindowStart = (now: number) => localDayStartAt(now, -29);
+
+export function historicalDraftDate(date: string, now: number) {
+  return date < localDateString(now) && date >= localDateString(historicalDraftWindowStart(now));
+}
+
+/** A detached frame can have been shown in a draft even if it has no saved day. */
+export function touchRejectedFrameDrafts(sql: SQL, start: number, end: number, now: number) {
+  const days = sql.prepare<[string, string, string], { date: string }>(`
+    SELECT c.entity_id AS date FROM projection_changes c LEFT JOIN days d ON d.date=c.entity_id
+    WHERE c.kind='day' AND c.op='upsert' AND c.entity_id BETWEEN ? AND ?
+      AND c.entity_id<? AND (d.detail IS NULL OR d.detail='null')`).all(
+    localDateString(Math.max(start, historicalDraftWindowStart(now))), localDateString(end), localDateString(now));
+  for (const { date } of days) touchProjectionDay(sql, date);
+}
+
 export function withdrawProjectionRecord(sql: SQL, id: string) {
   sql.prepare(enqueue("record_gone", "@id", "'delete'", "", "1", "1")).run({ id });
 }
@@ -163,11 +181,12 @@ export function scheduleProjectionDraft(sql: SQL, time: number) {
   sql.prepare("INSERT OR IGNORE INTO distill_state(k,v) VALUES ('projection_draft_due',?)").run(String(due));
 }
 
-export function flushProjectionDraft(sql: SQL, time: number, date: string) {
+export function flushProjectionDraft(sql: SQL, time: number, date: string, refreshHistorical?: () => void) {
   if (!sql.prepare("SELECT 1 FROM distill_state WHERE k='projection_draft_due' AND CAST(v AS INTEGER)<=?").get(time)) return;
   sql.transaction(() => {
     if (sql.prepare("DELETE FROM distill_state WHERE k='projection_draft_due' AND CAST(v AS INTEGER)<=?").run(time).changes) {
       touchProjectionDay(sql, date);
+      refreshHistorical?.();
       sql.prepare("INSERT INTO distill_state(k,v) VALUES ('projection_draft_flushed',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(String(time));
       // 新记录可能让“此刻”变成“有新活动待整理”，一起重算。
       sql.prepare(now).run();

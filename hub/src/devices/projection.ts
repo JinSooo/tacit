@@ -17,10 +17,12 @@ import { historySegments } from "../history.ts";
 import { currentNow, emptyNowBrief, nowSummary, pendingBrief } from "../now-status.ts";
 import { activeDaysInMonth, timelineDays, timelineRecord } from "../timeline.ts";
 import { base64url, object, WireError } from "./envelope.ts";
-import { directProjectionBytes, projectionHead, type ChangeRow, type ProjectionKind } from "./projection-store.ts";
+import { hasHistoricalDraftInput, hasRejectedDraftEvidence, refreshHistoricalDraftDays } from "./historical-drafts.ts";
+import { directProjectionBytes, historicalDraftDate, projectionHead, type ChangeRow, type ProjectionKind } from "./projection-store.ts";
 
 const validID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const dayMs = 86_400_000;
+const historicalDraftsPerPage = 4;
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 const fits = (body: object, max: number) => bytes({ status: 200, body }) <= max;
 const text = (value: unknown) => typeof value === "string" ? value : undefined;
@@ -319,13 +321,15 @@ export class Projection {
       evidence: item.evidence.map(({ id, at, source, title }) => ({ id, at, source, title })) };
   }
 
-  private dayData(date: string) {
-    const row = this.store.dayView(date, { now: this.clock });
+  private dayData(date: string, historicalDrafts: boolean) {
+    const row = this.store.dayView(date, { now: this.clock, historicalDrafts });
     if (!row) return null;
     const original = this.inputs(date);
     const visible = (row.detail?.items ?? []) as ReviewItem[];
     const items = visible.filter(item => this.dayItem(date, item)).map(item => this.cleanItem(item));
-    const drafts = ((row.drafts ?? []) as DraftItem[]).filter(item => this.publicEvidence(item.record_ids)).map(item => this.cleanItem(item));
+    const drafts = ((row.drafts ?? []) as DraftItem[]).filter(item => this.publicEvidence(item.record_ids) &&
+      (!historicalDrafts || !hasRejectedDraftEvidence(this.sql, item.record_ids))).map(item => this.cleanItem(item));
+    if (historicalDrafts && !drafts.length && !this.store.day(date)) return null;
     // The overview is generated from the whole review, not just the references it quotes.
     const safe = items.length === visible.length && this.publicEvidence(original?.polished_segments?.flatMap(segment => segment.model_dependencies ?? segment.dependencies) ?? original?.record_ids ?? []);
     const summary = safe ? row.detail?.summary ?? null : null;
@@ -357,9 +361,9 @@ export class Projection {
     return { brief, detail: { threads }, updated_at: this.store.thread(first.thread_id)?.updated_at ?? null, feedback: local?.feedback ?? null };
   }
 
-  private entity(kind: ProjectionKind, id: string, contextOnly: boolean): object | null {
+  private entity(kind: ProjectionKind, id: string, contextOnly: boolean, historicalDrafts: boolean): object | null {
     switch (kind) {
-      case "day": return this.dayData(id);
+      case "day": return this.dayData(id, historicalDrafts);
       case "project": return this.projectData(id);
       case "thread": return this.threadData(id);
       case "project_context": return this.projectContext(id, contextOnly);
@@ -372,7 +376,7 @@ export class Projection {
 
   pull(device: string, body: Record<string, unknown>, max = directProjectionBytes, contextOnly = false): ProjectionPage {
     const cursor = integer(body.cursor, 0, Number.MAX_SAFE_INTEGER, "cursor");
-    const head = projectionHead(this.sql);
+    let head = projectionHead(this.sql);
     const epoch = body.epoch === undefined && cursor === 0 ? head.epoch : integer(body.epoch, 1, Number.MAX_SAFE_INTEGER, "epoch");
     const limit = integer(body.limit ?? 50, 1, 200, "limit");
     const window = integer(body.window_days ?? 90, 1, 365, "window_days");
@@ -380,6 +384,11 @@ export class Projection {
       return { epoch: head.epoch, reset: true, changes: [], cursor: 0, more: true, server_time: this.serverTime() };
     }
     if (cursor === 0) {
+      // A cold pull can precede the background tick, including after pairing the first viewer.
+      if (!contextOnly) {
+        refreshHistoricalDraftDays(this.sql, this.clock);
+        head = projectionHead(this.sql);
+      }
       const oldest = localDayStartAt(this.clock, 1 - window);
       this.sql.prepare("UPDATE devices SET projection_window_from=?,projection_window_until=? WHERE id=?")
         .run(localDateString(oldest), head.seq, device);
@@ -391,10 +400,20 @@ export class Projection {
       .all(cursor, limit + 1);
     const page: ProjectionPage = { epoch, reset: false, changes: [], cursor, more: false, server_time: this.serverTime() };
     let total = 0;
+    let historicalDays = 0;
     for (const row of rows.slice(0, limit)) {
       if (row.kind === "day" && state?.projection_window_from && row.seq <= (state.projection_window_until ?? 0) &&
         row.entity_id < state.projection_window_from) { page.cursor = row.seq; continue; }
-      const data = row.op === "upsert" ? this.entity(row.kind, row.entity_id, contextOnly) : null;
+      const historicalDrafts = row.kind === "day" && row.op === "upsert" &&
+        historicalDraftDate(row.entity_id, this.clock) && !this.inputs(row.entity_id) && hasHistoricalDraftInput(this.sql, row.entity_id);
+      if (historicalDrafts) {
+        if (historicalDays === historicalDraftsPerPage) {
+          page.more = true;
+          return page;
+        }
+        historicalDays++;
+      }
+      const data = row.op === "upsert" ? this.entity(row.kind, row.entity_id, contextOnly, historicalDrafts) : null;
       const change: Change = { seq: row.seq, rev: row.rev, kind: row.kind, id: row.entity_id,
         op: data ? "upsert" : "delete", ...(data ? { data } : {}) };
       const budget = max - 1024; // Leave room for page and unsolicited delta envelopes.

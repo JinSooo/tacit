@@ -111,7 +111,7 @@ test("往日无整理结果时用当天的草稿，整理成功后原位换成�
   } finally { ctx.cleanup(); }
 });
 
-test("配对投影保持当天草稿和往日补写，按日读取的历史草稿不走同步", () => {
+test("配对投影保持当天草稿和往日补写，并带上最近未整理往日的草稿", () => {
   const ctx = setup();
   try {
     const store = new DistillStore(ctx.db), nextDay = localDayStartAt(now, 1) + 9 * 60 * min;
@@ -122,12 +122,19 @@ test("配对投影保持当天草稿和往日补写，按日读取的历史草�
       .changes.find(change => change.kind === "day" && change.id === date);
     expect(projected(now)).toMatchObject({ op: "upsert", data: { drafts: [{ id: activity.id }] } });
     expect(projected(now)?.data).not.toHaveProperty("drafts.0.late");
-    expect(projected(nextDay)).toMatchObject({ op: "delete" });
-    expect(store.dayView(date, { now: nextDay, historicalDrafts: true })?.drafts).toMatchObject([{ id: activity.id, late: true }]);
+    const expected = { id: activity.id, record_ids: [activity.id], late: true };
+    expect(projected(nextDay)).toMatchObject({ op: "upsert",
+      data: { ...localDayBounds(midnight), detail: null, drafts: [expected] } });
+    expect(store.dayView(date, { now: nextDay, historicalDrafts: true })?.drafts).toMatchObject([expected]);
+    const outsideWindow = localDayStartAt(now, 30);
+    expect(projected(outsideWindow)).toMatchObject({ op: "delete" });
 
     const entry = note(600, "补记苗床已经换土。");
     expect(ctx.db.ingest([entry]).accepted).toBe(1);
-    expect(projected(nextDay)).toMatchObject({ op: "upsert", data: { detail: null, drafts: [{ id: entry.id, late: true }] } });
+    expect(projected(nextDay)).toMatchObject({ op: "upsert", data: {
+      detail: null, drafts: [expected, { id: entry.id, late: true }],
+    } });
+    expect(projected(outsideWindow)).toMatchObject({ op: "upsert", data: { detail: null, drafts: [{ id: entry.id, late: true }] } });
     store.upsertDay({ date, detail: { summary: null, items: [], record_ids: [entry.id] } });
     expect(projected(nextDay)?.data).toMatchObject({ detail: { items: [] } });
     expect(projected(nextDay)?.data).not.toHaveProperty("drafts");
