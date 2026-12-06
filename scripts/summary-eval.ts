@@ -1,3 +1,4 @@
+import { isLoopback } from "../packages/model-settings/index.ts";
 import { readdirSync } from "node:fs";
 import { fixture, setup } from "../hub/test/helpers.ts";
 import { conversationDetail, conversationsIn, groupSummaryLines, speakerNamer, storedSummary, summaryChunks, type Summary } from "../hub/src/conversations.ts";
@@ -230,14 +231,19 @@ function score(example: EvalCase, summary: Summary, positions: Positions, sent: 
       const fact = allowed.get(sourceKey(source));
       return { source, line, fact: fact?.raw === line ? fact.id : null };
     });
-    const words = scoringWords(point), lineWords = new Set(cited.flatMap(({ line }) => [...scoringWords(spokenText(line ?? ""))]));
-    const related = [...words].filter(word => lineWords.has(word)).length >= 0.2 * words.size;
+    // Judge each line on its own: a correct first line must not carry an unrelated second one, and a point with
+    // no comparable words cannot vouch for any line.
+    const words = scoringWords(point);
+    const related = (line: string) => {
+      const lineWords = scoringWords(spokenText(line));
+      return words.size > 0 && [...words].filter(word => lineWords.has(word)).length >= 0.2 * words.size;
+    };
     const hit = cited.some(citation => citation.fact !== null);
     return cited.map(citation => ({
       ...citation,
       verdict: citation.fact !== null ? "correct" as const
         : citation.line === null || expected && !hit ? "wrong" as const
-        : related ? "plausible" as const : "doubtful" as const,
+        : related(citation.line) ? "plausible" as const : "doubtful" as const,
     }));
   });
   const flatCitations = citations.flat();
@@ -480,8 +486,10 @@ function configure(options: Args): { backend: Backend; error?: string } {
   if (!base_url || !model || !key) return { backend, error: "请设置 TACIT_EVAL_BASE_URL、TACIT_EVAL_MODEL、TACIT_EVAL_API_KEY" };
   try {
     const url = new URL(base_url);
-    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error();
-  } catch { return { backend, error: "TACIT_EVAL_BASE_URL 须为不含凭据、查询参数或片段的 HTTP(S) 地址" }; }
+    // The key goes in a header: plain HTTP only to this machine, and no bare "?" or "#" that URL parsing drops.
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopback(base_url))) throw new Error();
+    if (url.username || url.password || /[?#]/u.test(base_url)) throw new Error();
+  } catch { return { backend, error: "TACIT_EVAL_BASE_URL 须为 HTTPS 地址（本机可用 HTTP），且不含凭据、查询参数或片段" }; }
   return { backend };
 }
 

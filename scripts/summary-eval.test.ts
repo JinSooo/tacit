@@ -127,8 +127,19 @@ describe("summary eval against the conversation pipeline", () => {
     ];
     const { score } = await evaluateCase(example);
     expect(score!.citations.map(point => point.map(citation => citation.verdict)))
-      .toEqual([["correct", "plausible"], ["plausible"], ["doubtful"]]);
-    expect(score).toMatchObject({ citationCount: 4, correctCitations: 1, wrongCitations: 0, plausibleCitations: 2, doubtfulCitations: 1 });
+      .toEqual([["correct", "doubtful"], ["plausible"], ["doubtful"]]);
+    expect(score).toMatchObject({ citationCount: 4, correctCitations: 1, wrongCitations: 0, plausibleCitations: 1, doubtfulCitations: 2 });
+  });
+
+  test("judges each cited line on its own and never vouches for a line from a point without comparable words", async () => {
+    const example = copy("05-figures-and-dates");
+    example.fake.zh.points = [
+      { text: "单子印出来后再核对栏头", evidence: [7, 4] },
+      { text: "Fix it now", evidence: [4] },
+    ];
+    const { score } = await evaluateCase(example);
+    expect(score!.citations.map(point => point.map(citation => citation.verdict)))
+      .toEqual([["plausible", "doubtful"], ["doubtful"]]);
   });
 
   test("offers the known names only when asked and scores the canonical spelling", async () => {
