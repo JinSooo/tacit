@@ -483,7 +483,7 @@ extension HistoryPageReading: ReadingPlace {
 @MainActor @Observable final class RecordReading {
   var loadedBinding: HubBinding.Route?
   var detail: RecordDetail?
-  var conversation: ConversationTranscript?
+  var conversation: ConversationDetail?
   /// 聊天里这句话和它前后的几句，以及在其中改看的另一句。
   var chat: [HistoryRecord] = []
   var message: String?

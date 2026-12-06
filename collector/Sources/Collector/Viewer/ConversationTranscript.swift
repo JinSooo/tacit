@@ -2,13 +2,13 @@ import Foundation
 import CollectorCore
 
 /// The viewer's line numbers refer to the current wire body, before localization or cleanup.
-struct ConversationTranscript {
-  enum Anchor: Hashable {
+struct ConversationTranscript: Sendable {
+  enum Anchor: Hashable, Sendable {
     case turn(Int)
     case raw(Int)
   }
 
-  enum Location: Equatable {
+  enum Location: Equatable, Sendable {
     case turn(Int, NSRange)
     case raw(Int)
 
@@ -24,10 +24,14 @@ struct ConversationTranscript {
   let rawLines: [String]
   let pointLocations: [[Location]]
 
+  static func prepare(_ detail: ConversationDetail) async -> Self {
+    await Task.detached(priority: .userInitiated) { Self(detail) }.value
+  }
+
   init(_ detail: ConversationDetail) {
     self.detail = detail
     let sources = detail.pointSources ?? []
-    let hasSources = sources.contains { !$0.isEmpty }
+    let hasSources = sources.count == detail.points.count && sources.contains { !$0.isEmpty }
     var records: [String: (revision: String?, rows: Range<Int>)] = [:]
     var lines: [String] = []
     var utterances: [Utterance?] = []
@@ -48,9 +52,8 @@ struct ConversationTranscript {
     // merges neighbors and drops noise and echoes. Keep a source's exact raw
     // line as the fallback whenever a paragraph match is missing or ambiguous.
     let times = detail.turns.map { ViewerTime.parse($0.at) }
-    pointLocations = detail.points.indices.map { pointIndex in
-      guard sources.indices.contains(pointIndex) else { return [] }
-      return sources[pointIndex].compactMap { source in
+    pointLocations = sources.map { locationSources in
+      locationSources.compactMap { source in
         guard let record = records[source.recordId], record.revision == source.revisionId,
               (0..<record.rows.count).contains(source.lineIndex) else { return nil }
         let row = record.rows.lowerBound + source.lineIndex

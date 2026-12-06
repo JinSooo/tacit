@@ -32,7 +32,7 @@ struct RecordInspector: View {
     guard reading.loadedRevision == store.revision, marked == nil || verifiedMark != nil && markAvailable else { return nil }
     return reading.detail
   }
-  private var conversation: ConversationDetail? { reading.conversation?.detail }
+  private var conversation: ConversationDetail? { reading.conversation }
   /// 打开的那条；在聊天里点了别的一句时是那一句。
   private var shown: String { reading.message ?? id }
   @State private var correcting = false
@@ -105,9 +105,8 @@ struct RecordInspector: View {
       try Task.checkCancellation()
       guard revision == store.revision, binding == store.api.currentBinding, markAvailable else { return }
       verifiedMark = mark
-      let presentation = transcript.map(ConversationTranscript.init)
       withAnimation(detail == nil ? Motion.standard : nil) {
-        reading.conversation = presentation
+        reading.conversation = transcript
         reading.chat = chat
         reading.detail = d
         reading.error = nil
@@ -195,9 +194,9 @@ struct RecordInspector: View {
           .font(.system(size: TextSize.body))
           .foregroundStyle(Palette.muted)
         }
-        if let transcript = reading.conversation {
-          ConversationBody(transcript: transcript, scroll: scroll, userScrolling: $userScrolling)
-            .id(transcript.detail.id)
+        if let conversation {
+          ConversationBody(detail: conversation, scroll: scroll, userScrolling: $userScrolling)
+            .id(conversation.id)
         }
         if conversation == nil || matched == cur.id {
           let hit = matched == cur.id ? range : nil
@@ -729,7 +728,7 @@ struct NoteSheet: View {
 
 /// The summary, readable paragraphs and original lines share the record's scroll view.
 struct ConversationBody: View {
-  let transcript: ConversationTranscript
+  let detail: ConversationDetail
   let scroll: ScrollViewProxy
   @Binding var userScrolling: Bool
   @Environment(\.viewerAccent) private var accent
@@ -738,6 +737,10 @@ struct ConversationBody: View {
   @State private var showAll = false
   @State private var pending: Jump?
   @State private var highlighted: Jump?
+  @State private var rawHighlightRows: Set<Int> = []
+  @State private var originalView = ConversationOriginalTextView.Reference()
+  @State private var transcript: ConversationTranscript?
+  @State private var visibleTurnJump: UUID?
 
   private static let previewTurnCount = 80
 
@@ -745,11 +748,15 @@ struct ConversationBody: View {
     let id = UUID()
     let locations: [ConversationTranscript.Location]
 
+    var rawRows: Set<Int> {
+      Set(locations.compactMap {
+        guard case .raw(let row) = $0 else { return nil }
+        return row
+      })
+    }
+
     var needsOriginal: Bool {
-      locations.contains {
-        if case .raw = $0 { return true }
-        return false
-      }
+      !rawRows.isEmpty
     }
     var needsAllTurns: Bool {
       locations.contains {
@@ -766,34 +773,43 @@ struct ConversationBody: View {
   }
 
   var body: some View {
-    let c = transcript.detail
+    let c = detail
     let hasSummary = ["ready", "waiting", "private"].contains(c.state)
-    LazyVStack(alignment: .leading, spacing: 0) {
-      summary(c)
-      if c.turns.isEmpty {
-        ReadingNote(text: L10n.noReadableTranscript).padding(.top, hasSummary ? 32 : 0)
-      } else {
-        Text(L10n.conversationContent).sectionTitle().padding(.top, hasSummary ? 32 : 0)
-        let count = showAll ? c.turns.count : min(c.turns.count, Self.previewTurnCount)
-        ForEach(0..<count, id: \.self) { index in
-          turn(c.turns[index], index: index).padding(.top, 20).id(ConversationTranscript.Anchor.turn(index))
-        }
-        if c.turns.count > Self.previewTurnCount {
-          Button(showAll ? L10n.collapse : L10n.showTurns(c.turns.count)) { showAll.toggle() }
-            .buttonStyle(.accentLink).font(.system(size: TextSize.body)).padding(.top, 20)
-        }
-      }
-      if !transcript.rawLines.isEmpty {
-        Button(showRaw ? L10n.hideOriginalTranscript : L10n.showOriginalTranscript) { Motion.animate { showRaw.toggle() } }
-          .buttonStyle(.accentLink).font(.system(size: TextSize.body)).padding(.top, 32)
-        if showRaw {
-          ForEach(transcript.rawLines.indices, id: \.self) { index in
-            rawLine(transcript.rawLines[index], index: index)
-              .padding(.top, index == 0 ? 8 : TextSize.readingLineSpacing())
-              .id(ConversationTranscript.Anchor.raw(index))
+    VStack(alignment: .leading, spacing: 0) {
+      LazyVStack(alignment: .leading, spacing: 0) {
+        summary(c)
+        if c.turns.isEmpty {
+          ReadingNote(text: L10n.noReadableTranscript).padding(.top, hasSummary ? 32 : 0)
+        } else {
+          Text(L10n.conversationContent).sectionTitle().padding(.top, hasSummary ? 32 : 0)
+          let count = showAll ? c.turns.count : min(c.turns.count, Self.previewTurnCount)
+          ForEach(0..<count, id: \.self) { index in
+            anchoredTurn(c.turns[index], index: index)
+          }
+          if c.turns.count > Self.previewTurnCount {
+            Button(showAll ? L10n.collapse : L10n.showTurns(c.turns.count)) { showAll.toggle() }
+              .buttonStyle(.accentLink).font(.system(size: TextSize.body)).padding(.top, 20)
           }
         }
       }
+      if detail.records?.isEmpty == false {
+        Button(showRaw ? L10n.hideOriginalTranscript : L10n.showOriginalTranscript) { Motion.animate { showRaw.toggle() } }
+          .buttonStyle(.accentLink).font(.system(size: TextSize.body)).padding(.top, 32)
+        if showRaw, let original = localizedOriginal {
+          let ranges = ConversationOriginalText.ranges(in: original, for: rawHighlightRows)
+          ConversationOriginalText(text: original, highlights: ranges.keys.sorted().compactMap { ranges[$0] },
+                                   accent: accent, reference: originalView,
+                                   intensity: highlighted?.needsOriginal == true ? 1 : 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 8)
+        }
+      }
+    }
+    .task(id: c) {
+      guard transcript?.detail != c else { return }
+      let prepared = await ConversationTranscript.prepare(c)
+      guard !Task.isCancelled else { return }
+      transcript = prepared
     }
     .onChange(of: userScrolling ? nil : pending?.id) {
       guard !userScrolling, let pending else { return }
@@ -803,11 +819,12 @@ struct ConversationBody: View {
     }
     .task(id: readyToJump?.id) {
       guard let jump = readyToJump, let target = jump.locations.first?.anchor else { return }
-      await Task.yield()
+      let reached = await reachSource(target, jump: jump)
       guard !Task.isCancelled, readyToJump?.id == jump.id else { return }
       pending = nil
+      guard reached else { return }
+      rawHighlightRows = jump.rawRows
       highlighted = jump
-      withAnimation(reduceMotion ? nil : Motion.standard) { scroll.scrollTo(target, anchor: .center) }
     }
     .task(id: highlighted?.id) {
       guard let jump = highlighted else { return }
@@ -815,13 +832,37 @@ struct ConversationBody: View {
       guard !Task.isCancelled, highlighted?.id == jump.id else { return }
       withAnimation(reduceMotion ? nil : Motion.fade) { highlighted = nil }
     }
-    .onChange(of: transcript.pointLocations) {
+    .onChange(of: c) {
       pending = nil
       highlighted = nil
+      rawHighlightRows = []
+    }
+  }
+
+  private func reachSource(_ target: ConversationTranscript.Anchor, jump: Jump) async -> Bool {
+    switch target {
+    case .turn:
+      return await ConversationSourceJump.reach(isCurrent: { readyToJump?.id == jump.id }, scroll: {
+        await withCheckedContinuation { continuation in
+          withAnimation(reduceMotion ? nil : Motion.standard) {
+            scroll.scrollTo(target, anchor: .center)
+          } completion: {
+            continuation.resume()
+          }
+        }
+      }, isVisible: { visibleTurnJump == jump.id })
+    case .raw(let row):
+      guard let original = localizedOriginal, let range = ConversationOriginalText.ranges(in: original, for: [row])[row] else {
+        return false
+      }
+      return await ConversationSourceJump.reach(isCurrent: { readyToJump?.id == jump.id }, scroll: {
+        await originalView.view?.scrollToSource(range, animated: !reduceMotion)
+      }, isVisible: { originalView.view?.isSourceVisible(range) == true })
     }
   }
 
   @ViewBuilder private func summary(_ c: ConversationDetail) -> some View {
+    let locationsByPoint = transcript?.detail == c ? transcript?.pointLocations : nil
     switch c.state {
     case "ready":
       VStack(alignment: .leading, spacing: 10) {
@@ -830,7 +871,7 @@ struct ConversationBody: View {
         }
         ForEach(c.points.indices, id: \.self) { index in
           let point = c.points[index]
-          let locations = transcript.pointLocations[index]
+          let locations = locationsByPoint?[index] ?? []
           HStack(alignment: .firstTextBaseline, spacing: 10) {
             Circle().fill(Palette.faint).frame(width: 4, height: 4)
               .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
@@ -854,6 +895,24 @@ struct ConversationBody: View {
     return records.map(\.body).joined(separator: "\n")
   }
 
+  private var localizedOriginal: String? { Self.originalTranscript(detail).map { L10n.transcript($0) } }
+
+  private func anchoredTurn(_ t: ConversationDetail.Turn, index: Int) -> some View {
+    let anchor = ConversationTranscript.Anchor.turn(index)
+    let observer = pending?.locations.first?.anchor == anchor ? pending?.id : nil
+    return turn(t, index: index)
+      .onGeometryChange(for: UUID?.self) { proxy in
+        guard let observer, let viewport = proxy.bounds(of: .scrollView) else { return nil }
+        let visible = CGRect(origin: .zero, size: viewport.size).intersects(proxy.frame(in: .scrollView))
+        return visible ? observer : nil
+      } action: { value in
+        guard let observer, pending?.id == observer else { return }
+        visibleTurnJump = value
+      }
+      .padding(.top, 20)
+      .id(anchor)
+  }
+
   private func turn(_ t: ConversationDetail.Turn, index: Int) -> some View {
     let ranges: [NSRange] = (highlighted?.locations ?? []).compactMap {
       guard case .turn(let target, let range) = $0, target == index else { return nil }
@@ -868,15 +927,6 @@ struct ConversationBody: View {
       }
       transcriptText(t.text, ranges: ranges)
     }
-  }
-
-  private func rawLine(_ raw: String, index: Int) -> some View {
-    let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
-    let text = L10n.transcript(line)
-    let ranges = highlighted?.locations.contains(.raw(index)) == true
-      ? [NSRange(location: 0, length: text.utf16.count)] : []
-    return transcriptText(line.isEmpty ? " " : text, ranges: ranges)
-      .accessibilityHidden(line.isEmpty)
   }
 
   private func transcriptText(_ text: String, ranges: [NSRange]) -> some View {
@@ -900,6 +950,23 @@ struct ConversationBody: View {
       }
     }
     return marked
+  }
+}
+
+@MainActor enum ConversationSourceJump {
+  /// A lazy row can be missing on the first scroll request, even after its section expands.
+  static func reach(timeout: Duration = .seconds(1), isCurrent: () -> Bool,
+                    scroll: () async -> Void, isVisible: () -> Bool) async -> Bool {
+    let clock = ContinuousClock()
+    let deadline = clock.now + timeout
+    while clock.now < deadline, !Task.isCancelled, isCurrent() {
+      await scroll()
+      // Let the viewport publish its new geometry, including after an instant scroll.
+      try? await Task.sleep(for: .milliseconds(40))
+      guard clock.now < deadline, !Task.isCancelled, isCurrent() else { return false }
+      if isVisible() { return true }
+    }
+    return false
   }
 }
 
