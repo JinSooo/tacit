@@ -28,6 +28,10 @@ With the models ready, keep recording until Tacit detects about 45 seconds of sp
 
 After the conversation ends, wait for Tacit to transcribe it on the phone. For automatic transcription, the conversation needs at least 20 seconds of speech recognized as yours. When the text is ready, the conversation appears on the home screen under the date it happened. Tap it to read the conversation by speaker. If it doesn't appear, check **Untranscribed recordings** at the bottom of that day or see [what to check when a recording hasn't been transcribed](troubleshooting.md#a-recording-hasnt-been-transcribed).
 
+<img src="../site/src/assets/product/android-home-en-light.png" width="280" alt="The Android home screen lists two conversations for the day"> <img src="../site/src/assets/product/android-conversation-en-light.png" width="280" alt="A conversation opened on Android with its summary and transcript by speaker">
+
+*The home screen and one conversation. Real interface, sample data.*
+
 ### 6. Find a line you remember
 
 Tap **Search** in the top bar and enter a word or phrase from the conversation. Results are grouped by day. Tap a result to jump to the matching line. Search covers conversation text saved on this phone, including when the phone is paired with a computer.

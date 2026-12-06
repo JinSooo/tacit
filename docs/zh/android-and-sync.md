@@ -1,4 +1,4 @@
-<!-- source: docs/android-and-sync.md @ 1a3cb194ea87d9acf50651f2f3380aa762d29d96 -->
+<!-- source: docs/android-and-sync.md @ e5ae74a83ce0f8f50dc9c244f02c183b014c9526 -->
 
 [English](../android-and-sync.md) | 简体中文
 
@@ -29,6 +29,10 @@
 ### 5. 读到第一条文字
 
 聊完后，等手机把录音转成文字。一场对话里，被认出是你说的话累计至少 20 秒，才会自动转写。文字准备好后，这场对话会出现在首页对应的日期下。点开就能按说话人阅读。如果没看到，先到当天底部找 **未转写录音**，也可以查看[录音没有转成文字时怎么排查](troubleshooting.md#录音没转写)。
+
+<img src="../../site/src/assets/product/android-home-zh-light.png" width="280" alt="Android 首页列出当天的两场对话"> <img src="../../site/src/assets/product/android-conversation-zh-light.png" width="280" alt="在 Android 上打开的一场对话，有摘要和分说话人的转写">
+
+*首页和一场对话。真实界面，示例数据。*
 
 ### 6. 搜索记得的一句话
 
