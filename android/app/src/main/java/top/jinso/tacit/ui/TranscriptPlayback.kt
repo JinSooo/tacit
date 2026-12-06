@@ -27,7 +27,6 @@ import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.audio.RetainedUtterance
 import top.jinso.tacit.audio.TranscriptAudio
 import top.jinso.tacit.audio.TranscriptDetail
-import top.jinso.tacit.core.readableTranscript
 import top.jinso.tacit.core.readableTranscriptTurns
 import top.jinso.tacit.core.transcriptLine
 
@@ -97,16 +96,14 @@ internal fun rememberTranscriptPlayer(
 @Composable
 internal fun TranscriptReading(detail: TranscriptDetail, player: TranscriptPlayer, modifier: Modifier = Modifier) {
     val audio = detail.audio.filterValues(player::available)
-    if (audio.isEmpty()) {
-        Box(modifier) { ReadingBody(readableTranscript(detail.body), transcript = true) }
-        return
-    }
     val turns = remember(detail.body) { readableTranscriptTurns(detail.body) }
-    val lines = remember(detail.body) { detail.body.lines().map(::transcriptLine) }
+    val lines = remember(detail.body, audio.isNotEmpty()) {
+        if (audio.isEmpty()) emptyList() else detail.body.lines().map(::transcriptLine)
+    }
     val strings = uiStrings()
     val active = LocalContentActive.current
     SelectionContainer(modifier) {
-        Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(if (audio.isEmpty()) 20.dp else 24.dp)) {
             turns.forEach { turn ->
                 key(turn.sourceLines.first()) {
                     val source = turn.sourceLines

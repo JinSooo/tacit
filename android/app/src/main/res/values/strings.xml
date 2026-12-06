@@ -67,6 +67,7 @@
     <string name="conversation_untitled">Conversation</string>
     <string name="copied">Copied</string>
     <string name="copy">Copy</string>
+    <string name="share">Share</string>
     <string name="correction_at">Correction from %1$s</string>
     <string name="date_and_time">%1$s, %2$s</string>
     <string name="date_with_year">MMM d, yyyy</string>
