@@ -350,6 +350,27 @@ internal class AudioLedger(private val store: AudioStore) {
         require(clean == null || (clean.length <= 80 && clean.none(Char::isISOControl))) { "姓名需在 80 字以内" }
         store.saveSpeakers(listOf(speaker(id).put("name", clean?.let { Secrets.redact(it).text })))
     }
+    /**
+     * The phone is about to lose the computer's voiceprint. Keep "me" on the phone so it still transcribes:
+     * the phone's own voices that print matched, averaged by speech time, else the print itself.
+     * Its own microphone's voices fit phone recordings better than a print enrolled on the computer.
+     */
+    fun adoptMacVoice(mac: MacVoiceprint?, now: Long = System.currentTimeMillis()): JSONObject? {
+        if (mac == null || store.speakers().any { it.optBoolean("me") && !it.optBoolean("ignored") }) return null
+        val matched = store.speakers().filter { isMeSpeaker(it, mac) }
+        val parts = matched.mapNotNull { s -> s.vectorOrNull("vector")?.takeIf { it.size == mac.vector.size }
+            ?.let { AudioPolicy.unit(it) to s.optDouble("seconds", 0.0) } }
+        val seconds = parts.sumOf { it.second }
+        val vector = if (seconds > 0) AudioPolicy.unit(FloatArray(mac.vector.size) { i ->
+            parts.sumOf { (v, w) -> v[i] * w }.toFloat()
+        }) else AudioPolicy.unit(mac.vector)
+        val me = JSONObject().put("id", UUID.randomUUID().toString()).putVector("vector", vector).put("me", true)
+            .put("order", now).put("seconds", seconds).put("segments", matched.sumOf { it.optInt("segments") })
+            .put("conversations", JSONArray())
+        store.index.getJSONArray("speakers").put(me)
+        store.saveSpeakers(listOf(me))
+        return me
+    }
     fun markMe(id: String) {
         val target = speaker(id)
         store.speakers().forEach { it.put("me", it === target) }

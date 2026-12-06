@@ -312,6 +312,8 @@ internal class AudioRuntime private constructor(val context: Context) {
         synchronized(lock) {
             // Keep the computer's retention as the phone's own, so a shorter old local value cannot silently delete audio.
             macPolicy()?.optInt("retention_days", -1)?.takeIf { it >= 0 }?.let { app.prefs.retentionDays = it }
+            // Likewise keep "me", so recordings after disconnecting are still transcribed without asking again.
+            ledger.adoptMacVoice(macVoiceprint())
             invalidatePolicy()
             playback.stopTranscript { true }
             persist()
