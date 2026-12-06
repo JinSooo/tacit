@@ -7,6 +7,7 @@ import top.jinso.tacit.i18n.speechUnits
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.readableTranscript
 import top.jinso.tacit.core.SPEAKER_ME
+import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.core.transcriptLine
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.data.MAX_AUDIO_RETENTION_DAYS
@@ -219,9 +220,12 @@ internal fun firstSentence(raw: String): String = readableTranscript(raw).lineSe
     .flatMap { sentenceParts(transcriptLine(it).text) }.firstOrNull { speechUnits(it) > 0 }.orEmpty()
 
 /** Prefer the user's most informative sentence, with the earlier sentence winning ties. */
-internal fun telltaleSentence(records: List<HistoryRecord>): String {
-    val lines = records.sortedBy { it.start }.asSequence().flatMap { readableTranscript(it.body).lineSequence() }
-        .map(::transcriptLine).flatMap { turn ->
+internal fun telltaleSentence(records: List<HistoryRecord>): String =
+    telltaleFromTurns(records.sortedBy { it.start }.asSequence().flatMap { readableTranscript(it.body).lineSequence() }
+        .map(::transcriptLine))
+
+internal fun telltaleFromTurns(turns: Sequence<TranscriptLine>): String {
+    val lines = turns.flatMap { turn ->
             sentenceParts(turn.text).map { Triple(turn.speaker == SPEAKER_ME, it, speechUnits(it)) }
         }.filter { it.third > 0 }.toList()
     fun best(mine: Boolean) = lines.filter { it.first == mine && it.third >= 5 }.maxByOrNull { it.third }?.second
