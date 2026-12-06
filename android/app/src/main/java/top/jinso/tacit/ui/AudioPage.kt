@@ -93,6 +93,7 @@ import java.util.concurrent.CompletableFuture
     notify: (String) -> Unit,
     offerUndo: (String, suspend () -> Unit) -> Unit,
     onOpenSettings: (String?) -> Unit,
+    onOpenSearch: () -> Unit,
     onConversation: (List<HistoryRecord>) -> Unit,
     timeline: Map<LocalDate, LocalTimelineDay>,
     staleSync: Instant?,
@@ -216,33 +217,44 @@ import java.util.concurrent.CompletableFuture
 
     Column(Modifier.fillMaxSize()) {
         // The date bar stays put while the day below changes, so the arrows never move under a finger.
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 20.dp, bottom = 4.dp), verticalAlignment = Alignment.Top) {
-            Box(
-                Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clip(MaterialTheme.shapes.small)
-                    .clickable(role = Role.Button, onClickLabel = strings.text(R.string.select_date)) {
-                        showDatePicker = true
-                    }
-                    .padding(top = 8.dp, end = 4.dp, bottom = 4.dp),
-            ) {
-                Crossfade(day, animationSpec = Motion.quick(), label = "day-title") {
-                    DayHeading(it, today)
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 20.dp, bottom = 4.dp)) {
+            // Leave room for a full date and its calendar arrow when the toolbar gains a fourth icon.
+            val separateDayNav = maxWidth < (256 + 144 * LocalDensity.current.fontScale).dp
+            val dayNavigation: @Composable RowScope.() -> Unit = {
+                val earlierTint by animateColorAsState(if (earlier != null) tacitColors.muted else tacitColors.faint, Motion.quick(), label = "earlier")
+                val laterTint by animateColorAsState(if (later != null) tacitColors.muted else tacitColors.faint, Motion.quick(), label = "later")
+                // Left of the arrows: between them it would slide under a finger that taps "previous day" twice.
+                if (day != today) TextButton(onClick = { onDay(today) }) { Text(strings.text(R.string.today)) }
+                IconButton(onClick = { earlier?.let(onDay) }, enabled = earlier != null) {
+                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, strings.text(R.string.previous_day), tint = earlierTint)
+                }
+                IconButton(onClick = { later?.let(onDay) }, enabled = later != null) {
+                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, strings.text(R.string.next_day), tint = laterTint)
                 }
             }
-            val earlierTint by animateColorAsState(if (earlier != null) tacitColors.muted else tacitColors.faint, Motion.quick(), label = "earlier")
-            val laterTint by animateColorAsState(if (later != null) tacitColors.muted else tacitColors.faint, Motion.quick(), label = "later")
-            // Left of the arrows: between them it would slide under a finger that taps "previous day" twice.
-            if (day != today) TextButton(onClick = { onDay(today) }) { Text(strings.text(R.string.today)) }
-            IconButton(onClick = { earlier?.let(onDay) }, enabled = earlier != null) {
-                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, strings.text(R.string.previous_day), tint = earlierTint)
-            }
-            IconButton(onClick = { later?.let(onDay) }, enabled = later != null) {
-                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, strings.text(R.string.next_day), tint = laterTint)
-            }
-            IconButton(onClick = { onOpenSettings(null) }) {
-                Icon(Icons.Outlined.Settings, strings.text(R.string.settings), tint = tacitColors.muted)
+            Column {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                    Box(
+                        Modifier.weight(1f).heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
+                            .clickable(role = Role.Button, onClickLabel = strings.text(R.string.select_date)) {
+                                showDatePicker = true
+                            }.padding(top = 8.dp, end = 4.dp, bottom = 4.dp),
+                    ) {
+                        Crossfade(day, animationSpec = Motion.quick(), label = "day-title") {
+                            DayHeading(it, today)
+                        }
+                    }
+                    if (!separateDayNav) dayNavigation()
+                    IconButton(onClick = onOpenSearch) {
+                        Icon(Icons.Outlined.Search, strings.text(R.string.search), tint = tacitColors.muted)
+                    }
+                    IconButton(onClick = { onOpenSettings(null) }) {
+                        Icon(Icons.Outlined.Settings, strings.text(R.string.settings), tint = tacitColors.muted)
+                    }
+                }
+                if (separateDayNav) Row(
+                    Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, content = dayNavigation,
+                )
             }
         }
         AnimatedContent(day, transitionSpec = {

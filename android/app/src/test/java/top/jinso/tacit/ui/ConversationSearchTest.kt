@@ -1,0 +1,96 @@
+package top.jinso.tacit.ui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import top.jinso.tacit.audio.AudioConversation
+import top.jinso.tacit.core.HistoryRecord
+import top.jinso.tacit.core.TranscriptLine
+import top.jinso.tacit.core.readableTranscriptTurns
+import top.jinso.tacit.data.ConversationSummary
+import top.jinso.tacit.sources.Sources
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+class ConversationSearchTest {
+    private val zone = ZoneId.of("Asia/Taipei")
+
+    @Test fun `search groups by local date and shows the first Chinese match with a count per conversation`() {
+        val older = record("older", "2026-12-05T15:50:00Z", "我：把纸风车放在窗边。")
+        val first = record("first", "2026-12-05T16:10:00Z", "我：这次做一个蓝色纸风车。\n对方 1：纸风车可以转。")
+        val second = record("second", "2026-12-05T16:11:00Z", "我：带上纸风车。")
+        val recent = record("recent", "2026-12-06T02:00:00Z", "我：纸风车试好了。")
+        val summary = ConversationSummary("summary", listOf(recent.id), recent.start, recent.start, "试转成功", "", emptyList())
+        val search = search(
+            listOf(scene("older-scene", older), scene("multi", second, first), scene("recent-scene", recent)),
+            listOf(older, first, second, recent), listOf(summary),
+        )
+
+        val days = search.find("纸风车", zone)
+
+        assertEquals(listOf(LocalDate.parse("2026-12-06"), LocalDate.parse("2026-12-05")), days.map { it.date })
+        val (recentHit, multiHit) = days.first().hits
+        assertEquals(listOf("recent-scene", "multi"), days.first().hits.map { it.conversation.conversationId })
+        assertEquals("试转成功", recentHit.title)
+        assertEquals("这次做一个蓝色纸风车。", multiHit.title)
+        assertEquals(3, multiHit.count)
+        assertEquals(ConversationSearchTarget(first.id, "纸风车"), multiHit.target)
+        assertEquals(1, days.last().hits.single().count)
+        assertEquals("纸风车", multiHit.snippet.text.substring(multiHit.snippet.highlight))
+    }
+
+    @Test fun `phrase matching preserves original offsets and treats punctuation literally`() {
+        val text = "Earlier in this invented scene, we tested the CAFÉ 50%_Kit's label by the window before packing it away."
+        val turns = listOf(TranscriptLine("我", "Read the label."), TranscriptLine("对方 1", text))
+        val phrase = "café 50%_kit's"
+
+        val match = transcriptMatches(turns, phrase).single()
+        val snippet = conversationSnippet(text, match.range)
+
+        assertEquals(1, match.paragraph)
+        assertEquals("CAFÉ 50%_Kit's", text.substring(match.range))
+        assertEquals("CAFÉ 50%_Kit's", snippet.text.substring(snippet.highlight))
+        assertTrue(snippet.text.startsWith("…"))
+        assertTrue(snippet.text.endsWith("…"))
+        assertTrue(transcriptMatches(turns, "50% Kit").none())
+        for (literal in listOf("%", "_", "'")) assertEquals(literal, text.substring(transcriptMatches(turns, literal).single().range))
+    }
+
+    @Test fun `a local transcript stays searchable without retained audio metadata`() {
+        val record = record("orphan", "2026-12-06T02:00:00Z", "我：The paper kite is ready.")
+        val search = search(emptyList(), listOf(record))
+        val hit = search.find("  PAPER kite  ", zone).single().hits.single()
+
+        assertEquals(listOf(record), hit.conversation.records)
+        assertEquals("The paper kite is ready.", hit.title)
+        assertEquals("paper kite", hit.snippet.text.substring(hit.snippet.highlight))
+        assertTrue(search.find("  ", zone).isEmpty())
+    }
+
+    @Test fun `privacy groups retain their boundary while a conversation yields one hit`() {
+        val first = record("first", "2026-12-06T02:00:00Z", "我：放好纸风车。").copy(sensitivity = "private")
+        val second = record("second", "2026-12-06T02:01:00Z", "我：拿起纸风车。")
+        val summary = ConversationSummary("summary", listOf(second.id), second.start, second.start, "不显示的标题", "", emptyList())
+        val search = search(listOf(scene("mixed", first, second)), listOf(first, second), listOf(summary))
+
+        val hit = search.find("纸风车", zone).single().hits.single()
+        assertEquals(2, hit.count)
+        assertEquals("放好纸风车。", hit.title)
+        assertTrue(hit.conversation.private)
+        assertEquals(listOf(first), hit.conversation.records)
+    }
+
+    private fun record(id: String, time: String, body: String) =
+        HistoryRecord(id, Sources.AUDIO, "对话", body, Instant.parse(time).toEpochMilli(), null, null, "normal", null, 0)
+
+    private fun scene(id: String, vararg records: HistoryRecord) =
+        AudioConversation(id, records.minOf { it.start }, records.maxOf { it.start }, emptyList(), records.map { it.id })
+
+    private fun search(scenes: List<AudioConversation>, records: List<HistoryRecord>, summaries: List<ConversationSummary> = emptyList()) =
+        PhoneConversationSearch(
+            phoneConversationSearchRows(scenes, records.associateBy { it.id }),
+            records.associate { it.id to readableTranscriptTurns(it.body).map { turn -> turn.line } },
+            summaries, emptySet(),
+        )
+}

@@ -118,10 +118,10 @@ class AudioController internal constructor(
     fun renderTranscript(recordId: String, fallbackBody: String): CompletableFuture<String> = runtime.read {
         synchronized(runtime.lock) { runtime.ledger.render(recordId, fallbackBody, runtime.macVoiceprint()) }
     }
-    internal fun transcriptDetails(records: Map<String, String>) = runtime.read {
+    internal fun transcriptDetails(records: Map<String, String>, includeAudio: Boolean = true) = runtime.read {
         synchronized(runtime.lock) {
             runtime.ledger.renderDetails(records, runtime.macVoiceprint(), runtime.retentionDays(),
-                hasPlayableRecord = runtime.app.vault::hasPlayableAudioTranscript)
+                hasPlayableRecord = runtime.app.vault::hasPlayableAudioTranscript, includeAudio = includeAudio)
         }
     }
     fun macVoiceKnown(): CompletableFuture<Boolean> = runtime.read {

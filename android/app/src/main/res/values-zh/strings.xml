@@ -68,6 +68,7 @@
     <string name="conversation_untitled">一场对话</string>
     <string name="copied">已复制</string>
     <string name="copy">复制</string>
+    <string name="share">分享</string>
     <string name="correction_at">%1$s 的修正</string>
     <string name="date_and_time">%1$s %2$s</string>
     <string name="date_with_year">yyyy 年 M 月 d 日</string>
@@ -248,6 +249,9 @@
     <string name="save_failed">保存失败，请重试。</string>
     <string name="saved">已保存</string>
     <string name="scan_mac_qr">扫描电脑上的二维码</string>
+    <string name="search">搜索</string>
+    <string name="search_no_results">没有找到</string>
+    <string name="search_phone_conversations">搜索这台手机上的对话</string>
     <string name="select_date">选择日期</string>
     <string name="service_address">服务地址</string>
     <string name="settings">设置</string>
@@ -373,6 +377,9 @@
     </plurals>
     <plurals name="clip_count">
         <item quantity="other">%1$s 段</item>
+    </plurals>
+    <plurals name="search_match_count">
+        <item quantity="other">共 %1$s 处</item>
     </plurals>
     <plurals name="delete_record_corrections_message">
         <item quantity="other">这条记录和它的 %1$s 条修正会一并删除，无法恢复。</item>
