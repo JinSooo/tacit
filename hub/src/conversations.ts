@@ -46,7 +46,8 @@ type SummaryTurn = { label: string; lines: SummaryLine[] };
 
 const lineDigits = conversationSummary.lineDigits;
 const lineNumberToken = new RegExp(`(?:#\\d+)?[${lineDigits}]`, "gu");
-const escapeLineDigits = (text: string) => text.replace(new RegExp(`[${lineDigits}]`, "gu"), digit => `(${lineDigits.indexOf(digit)})`);
+// Transcript text must not look like numbering: a spoken "#42" would otherwise become the prefix of the next marker.
+const escapeLineDigits = (text: string) => text.replace(new RegExp(`[${lineDigits}]`, "gu"), digit => `(${lineDigits.indexOf(digit)})`).replaceAll("#", "＃");
 const linePrefix = (number: number) => `#${Math.floor(number / 10)}`;
 
 /** A removed prefix could change the meaning of later digits. Keep references only if the numbering survived redaction. */
