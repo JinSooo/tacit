@@ -419,7 +419,8 @@ func captureSaveStatusDistinguishesRequestFailureFromRejectedRecords(status: Int
   client.flush()
   try await waitFor { client.deliveryIssue.category != nil }
 
-  #expect(client.captureDelivery.issue == .encryptedOnDisk)
+  #expect(client.captureDelivery.issue == .refusedOnDisk)
+  #expect(client.captureDelivery.issue?.needsAttention == true)
   #expect(client.captureDelivery.pending == 1)
   #expect(client.rejected == 0)
   #expect(try OutboxStore(dataDirectory: dir, key: key).restore(limit: 10).records.map(\.id) == [record.id])

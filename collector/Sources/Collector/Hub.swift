@@ -125,7 +125,8 @@ final class HubClient: @unchecked Sendable {
       let issue: CaptureSaveIssue?
       if outboxSaveFailed || batchRejected { issue = .saveFailed }
       else if memoryRetryCount > 0 { issue = .retryingInMemory }
-      else if networkError != nil, storedCount > 0 { issue = .encryptedOnDisk }
+      // A refused request keeps its records on disk, but may never go through on its own.
+      else if networkError != nil, storedCount > 0 { issue = uploadFailure == nil ? .encryptedOnDisk : .refusedOnDisk }
       else if networkError != nil || storageError != nil { issue = .unavailable }
       else { issue = nil }
       return CaptureDelivery(pending: storedCount + pendingWrites, issue: issue, diagnostic: storageError ?? networkError)

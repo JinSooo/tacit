@@ -366,9 +366,26 @@ public struct SearchSnippet: Decodable, Hashable, Sendable {
     let anchor = text.rangeOfComposedCharacterSequences(for: firstHit)
 
     // 摘录最多显示两行，留短前文让命中靠近行首。
-    let lower = text.index(anchor.lowerBound, offsetBy: -18, limitedBy: text.startIndex) ?? text.startIndex
-    let upper = text.index(anchor.upperBound, offsetBy: 112, limitedBy: text.endIndex) ?? text.endIndex
+    var lower = text.index(anchor.lowerBound, offsetBy: -18, limitedBy: text.startIndex) ?? text.startIndex
+    var upper = text.index(anchor.upperBound, offsetBy: 112, limitedBy: text.endIndex) ?? text.endIndex
+    // Words written with spaces are not cut in half: the excerpt starts and ends on a whole word when one fits.
+    if lower > text.startIndex, isSpacedLetter(text[lower]), isSpacedLetter(text[text.index(before: lower)]) {
+      var next = lower
+      while next < anchor.lowerBound, isSpacedLetter(text[next]) { next = text.index(after: next) }
+      while next < anchor.lowerBound, text[next].isWhitespace { next = text.index(after: next) }
+      if !isSpacedLetter(text[text.index(before: next)]) { lower = next }
+    }
+    if upper < text.endIndex, isSpacedLetter(text[upper]), isSpacedLetter(text[text.index(before: upper)]) {
+      var previous = upper
+      while previous > anchor.upperBound, isSpacedLetter(text[text.index(before: previous)]) { previous = text.index(before: previous) }
+      while previous > anchor.upperBound, text[text.index(before: previous)].isWhitespace { previous = text.index(before: previous) }
+      if !isSpacedLetter(text[previous]) { upper = previous }
+    }
     return fragments(text, in: lower..<upper, terms: terms, matches: [anchor])
+  }
+
+  private static func isSpacedLetter(_ character: Character) -> Bool {
+    (character.isLetter || character.isNumber) && (character.unicodeScalars.first?.value ?? 0) < 0x2E80
   }
 
   /// 标题和描述整句显示，标出每个查询词。
