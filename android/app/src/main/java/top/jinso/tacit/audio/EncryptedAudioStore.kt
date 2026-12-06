@@ -422,13 +422,16 @@ internal class EncryptedAudioStore(context: Context) : AudioErasureStore {
 
     private fun decrypt(file: File, all: ByteArray, migrate: Boolean): ByteArray =
         when (all.firstOrNull()) {
-            2.toByte() -> openFile(dataKey, all, 2, file.name)
-            1.toByte() -> openFile(keystoreKey, all, 1, file.name).also { plain ->
+            2.toByte() -> openFile(readKey { dataKey }, all, 2, file.name)
+            1.toByte() -> openFile(readKey { keystoreKey }, all, 1, file.name).also { plain ->
                 // Rewriting costs one in-process encryption; the Keystore decryption above was the slow part.
                 if (migrate) write(file, plain)
             }
             else -> throw CorruptAudioFile()
         }
+    private inline fun readKey(key: () -> SecretKey): SecretKey =
+        try { key() } catch (error: Exception) { throw AudioProcessingUnavailable(error) }
+
     /** Resolve the shared key before entering this file's corruption boundary. */
     private fun openFile(key: SecretKey, all: ByteArray, version: Int, name: String): ByteArray {
         if (all.size < 29) throw CorruptAudioFile()

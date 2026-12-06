@@ -276,17 +276,29 @@ internal class AudioLedger(private val store: AudioStore) {
             utterances(clip).any { !it.optBoolean("done") }
     }
 
-    /** Conversations that still have user-confirmed clips waiting for ASR or publication. */
-    fun pendingConfirmedConversationIds(): Set<String> {
-        val pending = HashSet<String>()
+    fun pendingTranscriptionStatuses(conversationId: String? = null): Map<String, ManualTranscriptionStatus> = buildMap {
         for (clip in store.clips()) {
-            val conversationId = clip.optString("conversation")
-            if (conversationId.isEmpty() || !store.exists(clip.getString("id"))) continue
-            if (isClipConfirmed(clip) && utterances(clip).any { !it.optBoolean("done") }) {
-                pending += conversationId
-            }
+            val id = clip.transcriptionConversationId()
+            if (id.isEmpty() || conversationId != null && id != conversationId) continue
+            if (!clip.audioRetryExhausted() && !isClipConfirmed(clip)) continue
+            if (clip.getBoolean("analyzed") && utterances(clip).all { it.optBoolean("done") }) continue
+            if (!store.exists(clip.audioClipId())) continue
+            val status = if (clip.optInt(AUDIO_FAILURES) > 0 && !clip.optBoolean(AUDIO_RETRY_REQUESTED)) {
+                ManualTranscriptionStatus.FAILED
+            } else ManualTranscriptionStatus.QUEUED
+            if (get(id) != ManualTranscriptionStatus.FAILED) put(id, status)
         }
-        return pending
+    }
+
+    fun recordAudioFailure(clip: JSONObject) {
+        updateAudioRetry(clip, clip.optInt(AUDIO_FAILURES) + 1, requested = false)
+    }
+
+    private fun updateAudioRetry(clip: JSONObject, failures: Int, requested: Boolean) {
+        val persisted = JSONObject(clip, clip.keys().asSequence().toList().toTypedArray())
+            .put(AUDIO_FAILURES, failures).put(AUDIO_RETRY_REQUESTED, requested)
+        store.saveClip(persisted)
+        clip.put(AUDIO_FAILURES, failures).put(AUDIO_RETRY_REQUESTED, requested)
     }
 
     /**
@@ -303,34 +315,42 @@ internal class AudioLedger(private val store: AudioStore) {
             id in clipIds && store.exists(id) && clip.getBoolean("analyzed") &&
                 clip.optString("conversation") == conversationId && rows.isNotEmpty() &&
                 rows.none { it.optString("record").isNotEmpty() }
-        }.map { it.audioClipId() }
+        }
         require(eligibleClips.isNotEmpty()) { "这段录音已过保留期" }
+        val ids = eligibleClips.mapTo(mutableSetOf()) { it.audioClipId() }
         val merged = confirmedClipIds(target).toMutableSet()
-        val added = merged.addAll(eligibleClips)
+        val added = merged.addAll(ids)
         if (added || target.has("userConfirmed")) {
             target.put("userConfirmedClips", JSONArray(merged.sorted())).put("confirmedOwnersOnly", true)
             target.remove("userConfirmed")
             store.save()
         }
-        return eligibleClips.toSet()
+        eligibleClips.filter { it.optInt(AUDIO_FAILURES) > 0 }.forEach {
+            updateAudioRetry(it, it.optInt(AUDIO_FAILURES), requested = true)
+        }
+        return ids
     }
 
     /**
-     * Retry manual transcription using ONLY the previously authorized clip IDs already persisted on [conversationId].
-     * Never expands authorization to later clips that attached to the same conversation after the failure.
+     * Reopen previously confirmed work, or an exhausted automatic attempt under its original voice policy.
+     * Retrying never authorizes new speech from the conversation.
      */
-    fun retryConfirmedClips(conversationId: String): Set<String> {
-        val target = requireNotNull(conversation(conversationId)) { "对话已不存在" }
-        val confirmed = confirmedClipIds(target)
+    fun retryConfirmedClips(conversationId: String, automaticAllowed: (JSONObject) -> Boolean = { false }): Set<String> {
+        val confirmed = confirmedClipIds(conversation(conversationId))
         val pending = store.clips().filter { clip ->
             val id = clip.getString("id")
-            clip.optString("conversation") == conversationId &&
-                id in confirmed &&
+            clip.transcriptionConversationId() == conversationId &&
                 store.exists(id) &&
-                utterances(clip).any { !it.optBoolean("done") }
-        }.map { it.getString("id") }.toSet()
+                if (clip.getBoolean("analyzed")) {
+                    utterances(clip).any { !it.optBoolean("done") } &&
+                        (id in confirmed || clip.audioRetryExhausted() && automaticAllowed(clip))
+                } else clip.audioRetryExhausted()
+        }
         require(pending.isNotEmpty()) { "这段录音已过保留期" }
-        return pending
+        pending.filter { it.optInt(AUDIO_FAILURES) > 0 }.forEach {
+            updateAudioRetry(it, it.optInt(AUDIO_FAILURES), requested = true)
+        }
+        return pending.mapTo(mutableSetOf()) { it.audioClipId() }
     }
 
     fun conversationAudioAvailable(conversationId: String): Boolean =
@@ -506,18 +526,18 @@ internal class AudioLedger(private val store: AudioStore) {
         val pendingIds = HashSet<String>()
         val clipRows = ArrayList<AudioConversation>()
         for (clip in store.clips()) {
-            val id = clip.optString("conversation")
+            val id = clip.transcriptionConversationId()
             if (id.isEmpty()) continue
             val clipId = clip.getString("id")
             val exists = store.exists(clipId)
             val rows = utterances(clip)
             val clipStart = start(clip)
-            val clipEnd = end(clip)
+            val clipEnd = if (clip.getBoolean("analyzed")) end(clip) else clip.audioEnd()
             val hasRecord = rows.any { it.optString("record").isNotEmpty() }
             if (exists && rows.isNotEmpty()) playableIds += id
             val confirmedClips = confirmedByConv[id].orEmpty()
             // Noise leaves no record once transcribed; only a clip the user asked for still reports that it had no text.
-            val transcribed = hasRecord || (rows.all { it.optBoolean("done") } &&
+            val transcribed = hasRecord || (clip.getBoolean("analyzed") && rows.all { it.optBoolean("done") } &&
                 (clipId !in confirmedClips || rows.isEmpty() && clip.has("previousAudio")))
             if (exists && !transcribed) {
                 untranscribedClipIdsByConv.getOrPut(id) { ArrayList() } += clipId
@@ -525,7 +545,8 @@ internal class AudioLedger(private val store: AudioStore) {
                 untranscribedEndByConv.merge(id, clipEnd, ::maxOf)
                 if (rows.isNotEmpty()) untranscribedPlayableIds += id
             }
-            if (exists && clipId in confirmedClips && rows.any { !it.optBoolean("done") }) pendingIds += id
+            val waitingForAsr = !clip.getBoolean("analyzed") || rows.any { !it.optBoolean("done") }
+            if (exists && waitingForAsr && (clipId in confirmedClips || clip.audioRetryExhausted())) pendingIds += id
             clipRows += AudioConversation(id, clipStart, clipEnd, listOf(clipId), emptyList())
         }
         val rows = store.transcripts().map { r -> AudioConversation(r.getString("conversationId"),
