@@ -157,8 +157,8 @@ export function historicalDraftDate(date: string, now: number) {
   return date < localDateString(now) && date >= localDateString(historicalDraftWindowStart(now));
 }
 
-/** A detached frame can have been shown in a draft even if it has no saved day. */
-export function touchRejectedFrameDrafts(sql: SQL, start: number, end: number, now: number) {
+/** Withdrawals can affect projected drafts on dates with no saved day. */
+export function touchUnreviewedProjectionDays(sql: SQL, start: number, end: number, now: number) {
   const days = sql.prepare<[string, string, string], { date: string }>(`
     SELECT c.entity_id AS date FROM projection_changes c LEFT JOIN days d ON d.date=c.entity_id
     WHERE c.kind='day' AND c.op='upsert' AND c.entity_id BETWEEN ? AND ?
