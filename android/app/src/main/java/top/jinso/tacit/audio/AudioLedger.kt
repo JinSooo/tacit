@@ -39,6 +39,43 @@ internal fun isMeSpeaker(speaker: JSONObject?, mac: MacVoiceprint?): Boolean {
     return AudioPolicy.cosine(AudioPolicy.unit(center), AudioPolicy.unit(mac.vector)) >= mac.threshold
 }
 
+/**
+ * Voices the phone no longer needs. Once it knows "me" (marked here, or the computer's voiceprint), only "me" stays
+ * for good: voices that are "me", voices close enough to the computer's print to grow into "me", and voices the user
+ * said are not "me" (else the same voice is claimed again). Everyone else is "对方" numbered within one conversation;
+ * their voices go once that conversation is over (2026-12-06, user decision). A conversation stays open until the
+ * capture gap after its last clip has passed, because a later clip still joins its numbering by these voices.
+ * Before "me" is known, a voice stays while retained audio has it, so the phone can ask whether it is the user.
+ */
+internal fun unusedVoices(speakers: List<JSONObject>, clips: List<JSONObject>, mac: MacVoiceprint?, now: Long): List<JSONObject> {
+    val knowsMe = mac != null || speakers.any { it.optBoolean("me") && !it.optBoolean("ignored") }
+    fun voicesOf(list: List<JSONObject>) = list.flatMapTo(HashSet()) { clip ->
+        clip.optJSONArray("utterances")?.objects().orEmpty().map { it.getString("speaker") }
+    }
+    if (!knowsMe) {
+        val heard = voicesOf(clips)
+        return speakers.filter {
+            !it.optBoolean("me") && !it.optBoolean("ignored") && it.optString("name").isEmpty() && it.getString("id") !in heard
+        }
+    }
+    val lastEnd = HashMap<String, Long>()
+    for (clip in clips) clip.optString("conversation").takeIf(String::isNotEmpty)?.let { lastEnd.merge(it, clip.audioEnd(), ::maxOf) }
+    val openUntil = AudioPolicy.CONVERSATION_GAP_MS + AUDIO_CLIP_SECONDS * 1000L
+    val open = voicesOf(clips.filter { clip ->
+        val conversation = clip.optString("conversation")
+        conversation.isEmpty() || lastEnd.getValue(conversation) + openUntil > now
+    })
+    val print = mac?.let { AudioPolicy.unit(it.vector) }
+    return speakers.filter { voice ->
+        if (voice.optBoolean("notMe") || (voice.optBoolean("me") && !voice.optBoolean("ignored"))) return@filter false
+        if (voice.getString("id") in open) return@filter false
+        val center = voice.vectorOrNull("vector")
+        val nearMe = print != null && center != null && center.size == print.size &&
+            AudioPolicy.cosine(AudioPolicy.unit(center), print) >= mac.threshold
+        !nearMe
+    }
+}
+
 internal fun transcriptSpeakerLabel(speaker: JSONObject?, mac: MacVoiceprint? = null, number: () -> Int): String {
     if (isMeSpeaker(speaker, mac)) return SPEAKER_ME
     return speaker?.optString("name")?.takeIf(String::isNotEmpty) ?: speakerNumber(number())
