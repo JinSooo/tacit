@@ -175,6 +175,27 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     }
   });
 
+  test("publishes product screenshots from repository-relative guide images", () => {
+    for (const locale of ["en", "zh"] as const) {
+      const screenshots = {
+        "trial-guide": ["mac-setup-en-light"],
+        "ai-tools-and-models": ["mac-ai-settings-en-light"],
+        "timeline-and-projects": ["mac-timeline-expanded", "mac-day-records", "mac-project", "mac-search"]
+          .map((name) => `${name}-${locale}-light`),
+      };
+      for (const [slug, names] of Object.entries(screenshots)) {
+        const html = readFileSync(join(distDir, locale, "docs", slug, "index.html"), "utf8");
+        const markdown = readFileSync(join(distDir, locale, "docs", `${slug}.md`), "utf8");
+        for (const name of names) {
+          const asset = `assets/product/${name}.png`;
+          expect(html).toContain(`src="../../../${asset}"`);
+          expect(markdown).toContain(`https://tacit.jinso.top/${asset}`);
+          expect(existsSync(join(distDir, asset))).toBe(true);
+        }
+      }
+    }
+  });
+
   test("Sparkle sends users crossing the Mac signing change to the manual upgrade instructions", () => {
     const versions = readReleaseVersions(repoRoot);
     const entry = { version: "0.8.1", length: 1024, edSignature: "example" };
