@@ -233,6 +233,23 @@ final class Worker {
     return WorkerLogic.cleanTranscript(kept.filter { $0.segment.track == .mic || meta.isMeeting($0.segment) })
   }
 
+  private func containsDirectSelfSpeech(_ speech: [TranscriptLine], labels: [String: String], cache: SpeakerCache,
+                                        meta: AudioMetadata, voiceprint: Voiceprint) throws -> Bool {
+    let candidates = Set(speech.filter { $0.segment.track == .mic && labels[$0.local] == "我" }.map(\.segment.file))
+    let windows = Dictionary(grouping: cache.windows, by: \.segment)
+    for (index, segment) in meta.segments.enumerated() where candidates.contains(segment.file) {
+      guard let segmentWindows = windows[index] else { continue }
+      let samples = try audio(segment, meta)
+      for window in segmentWindows {
+        guard window.offset >= 0, window.offset <= samples.count, window.count > 0,
+              window.count <= samples.count - window.offset else { throw WorkerError.cache }
+        let vector = try inference().embedding(Array(samples[window.offset..<(window.offset + window.count)]))
+        if WorkerLogic.cosine(vector, voiceprint.vector) >= voiceprint.threshold { return true }
+      }
+    }
+    return false
+  }
+
   /// 已经写进历史的对话按新规则重新认人：记录不改，每句是谁、哪句是扬声器声音另存在 hub（docs/design.md 3.4：归属关系另存一张表）。
   func relabel(_ meta: AudioMetadata) async throws {
     var cache = try computeClusters(meta)
@@ -368,8 +385,8 @@ final class Worker {
             labels[speaker.local] = WorkerLogic.isSelf(speaker, voiceprint: voiceprint.vector, threshold: voiceprint.threshold) ? "我" : "对方"
           }
           let speech = try speech(meta, cache: cache)
-          // 非会议时，只有消除回声后实际保留下来的本人发言才算在场。
-          if !meeting && !speech.contains(where: { labels[$0.local] == "我" }) {
+          // 归簇决定显示标签。准入还要求消回声后保留的发言本身达到本人声纹门槛。
+          if !meeting, try !containsDirectSelfSpeech(speech, labels: labels, cache: cache, meta: meta, voiceprint: voiceprint) {
             next = .skipped
           } else {
             var record = WorkerLogic.record(meta: meta, device: device, lines: speech, labels: labels, ids: [:], retention: sync.retention_days)
