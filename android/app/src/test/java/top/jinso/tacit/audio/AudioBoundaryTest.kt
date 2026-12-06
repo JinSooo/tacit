@@ -478,6 +478,26 @@ class AudioBoundaryTest {
         assertEquals(1, decoded.size)
     }
 
+    @Test fun deletingAnUntranscribedPeriodWipesItsTailEvenWithUnreadableTailMetadata() {
+        markMe(false)
+        val owner = first()
+        val tail = capture(at + 30_000, FloatArray(block).apply {
+            fill(2f, 0, 4800)
+            fill(3f, SAMPLE_RATE, 2 * SAMPLE_RATE)
+        })
+        process()
+        val id = tail.audioClipId()
+        assertTrue(disk.transcripts().isEmpty())
+        assertEquals(AudioContinuation(id, 4800), owner.getJSONArray("utterances").getJSONObject(0).audioContinuation())
+        disk.dropClipMetadata(id)
+
+        disk.erasePeriod(at, at + 30_000)
+
+        assertFalse(disk.exists(owner.audioClipId()))
+        assertEquals(0f, disk.pcm(id)[0], 0f)
+        assertArrayEquals(FloatArray(block).apply { fill(3f, SAMPLE_RATE, 2 * SAMPLE_RATE) }, disk.pcm(id), 0f)
+    }
+
     @Test fun periodStartingInTheUnpublishedTailErasesBothHalvesAndKeepsEarlierSpeech() {
         val a = capture(at, FloatArray(block).apply {
             fill(3f, SAMPLE_RATE, 2 * SAMPLE_RATE)
