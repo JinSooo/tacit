@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { updateGeneral } from "../src/general-settings.ts";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { AudioStore } from "../src/audio.ts";
-import { conversationDetail, conversationsIn, groupConversations, saveSummary, ensureConversationPointSources, isNoise, meetsSummaryMinimum, parseTranscript, readableTurns, speakerNamer, summaryChunks, type Line } from "../src/conversations.ts";
+import { conversationDetail, conversationsIn, groupConversations, saveSummary, isNoise, meetsSummaryMinimum, parseTranscript, readableTurns, speakerNamer, summaryChunks, type Line } from "../src/conversations.ts";
+import { createBackup, restoreBackup } from "../src/backup.ts";
+import { HubDB } from "../src/db.ts";
 import { readDayEvidence } from "../src/distill/day-evidence.ts";
 import { groundedQuote } from "../src/distill/quotes.ts";
 import { conversationStep, distillTick, type LLM, type LoopState } from "../src/distill/run.ts";
@@ -225,7 +229,7 @@ test("要点原话准确回到合并、去重前的记录行，错号或缺号�
   const link = (id: string, line_index: number) => ({ record_id: id, revision_id: id, line_index });
   const sources = [[link(first.id, 1), link(second.id, 1)], [link(first.id, 2)], [], []];
   expect(detail.point_sources).toEqual(sources);
-  const stored = ctx.db.db.prepare("SELECT point_sources FROM conversation_summaries WHERE id=?").get(first.id) as { point_sources: string };
+  const stored = ctx.db.db.prepare("SELECT point_sources FROM conversation_point_sources WHERE summary_id=?").get(first.id) as { point_sources: string };
   expect(JSON.parse(stored.point_sources)).toEqual(sources);
   expect(detail.point_sources!.flat().map(source => detail.records.find(
     record => record.id === source.record_id && record.revision_id === source.revision_id,
@@ -235,15 +239,53 @@ test("要点原话准确回到合并、去重前的记录行，错号或缺号�
   expect(ctx.db.delete(second.id)).toBe(true);
   expect(conversationDetail(ctx.db, first.id)).not.toHaveProperty("point_sources");
   expect(ctx.db.db.prepare("SELECT id FROM conversation_summaries").all()).toEqual([]);
+  expect(ctx.db.db.prepare("SELECT summary_id FROM conversation_point_sources").all()).toEqual([]);
 });
 
-test("旧总结补列后照旧读取，不重写；过期的版本引用保留要点文字", async () => {
+test("发布版后台可以用六列写总结，覆盖时撤下原话依据，加密备份保留依据", () => {
+  const key = "c3".repeat(32);
+  ctx.db.close();
+  rmSync(ctx.file);
+  ctx.db = new HubDB(ctx.file, key);
   const record = talk("10:00:00", "10:01:00", long("我", "10:00:05"));
   ctx.db.ingest([record]);
-  ctx.db.db.exec("ALTER TABLE conversation_summaries DROP COLUMN point_sources");
-  ctx.db.db.prepare("INSERT INTO conversation_summaries VALUES(?,?,?,?,?,?)")
+  const now = Date.parse(at("11:00:00"));
+  const group = conversationsIn(ctx.db, now - 3600_000, now)[0]!;
+  // Exact SQL used by mac-v0.14.1 for both new and existing conversations.
+  const writeOld = ctx.db.db.prepare(`INSERT INTO conversation_summaries VALUES(?,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET record_ids=excluded.record_ids,title=excluded.title,summary=excluded.summary,
+      points=excluded.points,created_at=excluded.created_at`);
+  const args = [record.id, JSON.stringify([record.id]), "展柜安排", "已经定好顺序。", '["准备样品"]', at("11:00:00")];
+  writeOld.run(...args);
+  expect(conversationDetail(ctx.db, record.id, now)).toMatchObject({ points: ["准备样品"] });
+  expect(conversationDetail(ctx.db, record.id, now)).not.toHaveProperty("point_sources");
+
+  const point_sources = [[{ record_id: record.id, revision_id: record.id, line_index: 0 }]];
+  expect(saveSummary(ctx.db, group, { title: "展柜盘点", summary: "定了顺序。", points: ["准备底座"], point_sources })).toBe(true);
+  const bundle = join(ctx.dir, "capture-backup"), target = join(ctx.dir, "restored");
+  createBackup(ctx.dir, bundle, key);
+  restoreBackup(bundle, target, key);
+  const restored = new HubDB(join(target, "history.db"), key);
+  try {
+    expect(conversationDetail(restored, record.id, now)).toMatchObject({ points: ["准备底座"], point_sources });
+  } finally {
+    restored.close();
+  }
+
+  writeOld.run(...args);
+  expect(conversationDetail(ctx.db, record.id, now)).toMatchObject({ points: ["准备样品"] });
+  expect(conversationDetail(ctx.db, record.id, now)).not.toHaveProperty("point_sources");
+  expect(ctx.db.db.prepare("SELECT summary_id FROM conversation_point_sources").all()).toEqual([]);
+});
+
+test("开发库已有额外列时，新代码正常读写和更新依据", async () => {
+  const record = talk("10:00:00", "10:01:00", long("我", "10:00:05"));
+  ctx.db.ingest([record]);
+  ctx.db.db.exec("ALTER TABLE conversation_summaries ADD COLUMN point_sources TEXT");
+  ctx.db.db.prepare("INSERT INTO conversation_summaries(id,record_ids,title,summary,points,created_at) VALUES(?,?,?,?,?,?)")
     .run(record.id, JSON.stringify([record.id]), "展柜安排", "已经定好顺序。", '["准备样品"]', at("11:00:00"));
-  ensureConversationPointSources(ctx.db.db);
+  ctx.db.close();
+  ctx.db = new HubDB(ctx.file, ctx.config.dbKey);
   const now = Date.parse(at("11:00:00"));
   const old = conversationDetail(ctx.db, record.id, now);
   expect(old.points).toEqual(["准备样品"]);
@@ -265,6 +307,8 @@ test("旧总结补列后照旧读取，不重写；过期的版本引用保留�
     points: old.points, point_sources: [[{ ...point, revision_id: correction.id }]],
     records: [{ id: record.id, revision_id: correction.id, body: correction.body }],
   });
+  expect(saveSummary(ctx.db, group, { title: old.title!, summary: old.summary!, points: old.points })).toBe(true);
+  expect(conversationDetail(ctx.db, record.id)).not.toHaveProperty("point_sources");
 });
 
 test("长对话保留中段决定，按时间顺序交给收敛请求处理尾部改口", async () => {
