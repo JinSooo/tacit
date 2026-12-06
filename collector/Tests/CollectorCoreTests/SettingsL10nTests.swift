@@ -29,6 +29,7 @@ func audioRetentionUsesTheSameValuesInBothLanguages(_ language: AppLanguage) {
     #expect(L10n.Settings.neverClearAutomatically == (language == .zh ? "不自动清除" : "Never clear automatically"))
     #expect(L10n.Settings.retentionUnit(1) == (language == .zh ? "天" : "day"))
     #expect(L10n.Settings.retentionUnit(17) == (language == .zh ? "天" : "days"))
+    #expect(L10n.Settings.keepOriginalAudio == (language == .zh ? "原始音频保留" : "Original audio retention"))
   }
 }
 
