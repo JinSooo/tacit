@@ -237,25 +237,19 @@ public extension L10n {
   static var showOriginalTranscript: String { text(zh: "查看转写原文", en: "Show original transcript") }
   static var theSummaryWillAppearLater: String { text(zh: "总结稍后生成", en: "The summary will appear later") }
   static var privateConversation: String { text(zh: "私密内容不生成总结", en: "Private content is excluded from summaries") }
-  static var whoseVoiceIsThis: String { text(zh: "这是谁的声音？", en: "Whose voice is this?") }
+  static var isThisYourVoice: String { text(zh: "这是你的声音吗？", en: "Is this your voice?") }
   static func isThisAProject(_ name: String) -> String { text(zh: "“\(name)”是个项目吗？", en: "Is “\(name)” a project?") }
   static func areTheseTheSameProject(_ a: String, _ b: String) -> String {
     text(zh: "“\(a)”和“\(b)”是同一个项目吗？", en: "Are “\(a)” and “\(b)” the same project?")
   }
-  static var whoIsThis: String { text(zh: "这是谁？", en: "Who is this?") }
   static var whatsTheProjectCalled: String { text(zh: "项目叫什么？", en: "What's the project called?") }
-  static var name: String { text(zh: "名字", en: "Name") }
   static var projectName: String { text(zh: "项目名", en: "Project name") }
   static var confirm: String { text(zh: "确定", en: "Confirm") }
   static var samplePending: String { text(zh: "试听片段还在路上，录到它的设备连上后就能听。", en: "The sample will be available when the device that recorded it connects.") }
   static var sampleExpired: String { text(zh: "录音已经过了保留期，听不到了。", en: "The recording expired and can no longer be played.") }
   static var unnamedProject: String { text(zh: "未命名项目", en: "Unnamed project") }
   static var itsMe: String { text(zh: "是我", en: "It's me") }
-  static var enterAName: String { text(zh: "填名字", en: "Enter a name") }
-  static var enterThisPersonsName: String { text(zh: "这是别人，填上他的名字", en: "Enter this person's name") }
-  static var matchAnExistingPerson: String { text(zh: "是已有的人", en: "Match an existing person") }
-  static var unconfirmedVoices: String { text(zh: "还没确认的声音", en: "Unconfirmed voices") }
-  static var matchVoiceHelp: String { text(zh: "这个声音和已有的某个人是同一个人", en: "Match this voice to someone already listed") }
+  static var notMe: String { text(zh: "不是我", en: "Not me") }
   static var ignore: String { text(zh: "忽略", en: "Ignore") }
   static var ignoreVoiceHelp: String { text(zh: "以后不再问这个声音", en: "Stop asking about this voice") }
   static var confirmProject: String { text(zh: "是个项目", en: "Confirm project") }
@@ -441,10 +435,6 @@ public extension L10n {
   static func spokeInConversations(_ n: Int, duration: String) -> String {
     count(n, one: "Spoke for \(duration) in %@ conversation", other: "Spoke for \(duration) across %@ conversations",
           zh: "\(n) 段对话里说了 \(duration)")
-  }
-
-  static func conversationCount(_ n: Int) -> String {
-    count(n, one: "%@ conversation", other: "%@ conversations", zh: "\(n) 段对话")
   }
 
   static func updateAvailable(_ version: String) -> String {

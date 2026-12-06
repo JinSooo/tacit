@@ -41,7 +41,11 @@ class AudioRecorderService : Service() {
         if (top.jinso.tacit.BuildConfig.DEBUG && args?.firstOrNull() == "voice-stats" && writer != null) {
             // The audio lock can be held for seconds, longer than dumpsys waits; report through logcat instead.
             val runtime = AudioRuntime.get(this)
-            Thread { VoiceDiagnostics.report(runtime).lines().forEach { android.util.Log.i("TacitVoiceStats", it) } }.start()
+            val log = { line: String -> android.util.Log.i("TacitVoiceStats", line); Unit }
+            Thread {
+                VoiceDiagnostics.report(runtime).lines().forEach(log)
+                if (args.getOrNull(1) == "per-conversation") VoiceDiagnostics.perConversation(runtime, log)
+            }.start()
             writer.println("voice-stats: see logcat tag TacitVoiceStats")
         } else super.dump(fd, writer, args)
     }

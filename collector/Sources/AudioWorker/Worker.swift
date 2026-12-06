@@ -288,12 +288,7 @@ final class Worker {
     let cache = try computeClusters(context)
     let speech = try speech(context, cache: cache, selected: selected, using: loadTranscriber())
     guard !speech.isEmpty else { throw RecordingRecoveryError.noSpeech }
-    var labels = ["": "未知说话人"]
-    for speaker in cache.speakers {
-      labels[speaker.local] = sync.voiceprint.map {
-        WorkerLogic.isSelf(speaker, voiceprint: $0.vector, threshold: $0.threshold)
-      } == true ? "我" : "对方"
-    }
+    let labels = WorkerLogic.speakerLabels(cache.speakers, lines: speech, voiceprint: sync.voiceprint?.vector, threshold: sync.voiceprint?.threshold ?? 1)
     let fresh = try await syncAudio()
     try check(fresh, original)
     _ = try store.resolveRecovery(request)
@@ -357,11 +352,8 @@ final class Worker {
         var next = WorkerLogic.decision(speakers: cache.speakers, voiceprint: sync.voiceprint?.vector, threshold: sync.voiceprint?.threshold ?? 1, meetings: meta.meeting_apps)
         var saved: (recordID: String, receipt: DeliveryReceipt, hasSpeech: Bool)?
         if next == .done, let voiceprint = sync.voiceprint {
-          var labels = ["": "对方"]
-          for speaker in cache.speakers {
-            labels[speaker.local] = WorkerLogic.isSelf(speaker, voiceprint: voiceprint.vector, threshold: voiceprint.threshold) ? "我" : "对方"
-          }
           let speech = try speech(meta, cache: cache)
+          let labels = WorkerLogic.speakerLabels(cache.speakers, lines: speech, voiceprint: voiceprint.vector, threshold: voiceprint.threshold)
           // 非会议时，只有消除回声后实际保留下来的本人发言才算在场。
           if !meeting && !speech.contains(where: { labels[$0.local] == "我" }) {
             next = .skipped

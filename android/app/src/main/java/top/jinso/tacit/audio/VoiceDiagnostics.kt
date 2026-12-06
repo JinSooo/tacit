@@ -16,8 +16,9 @@ internal object VoiceDiagnostics {
     }
 
     fun report(runtime: AudioRuntime): String = synchronized(runtime.lock) {
-        val mac = runtime.macVoiceprint() ?: return "no computer voiceprint"
         val store = runtime.store
+        val load = "last load: ${(store as? EncryptedAudioStore)?.loadStats ?: "unknown"} voicesNow=${store.speakers().size}"
+        val mac = runtime.macVoiceprint() ?: return "no computer voiceprint\n$load"
         val voices = store.speakers().filter { !it.optBoolean("ignored") }.mapNotNull { s ->
             s.vectorOrNull("vector")?.takeIf { it.size == mac.vector.size }?.let { Triple(s, AudioPolicy.unit(it), s.seconds()) }
         }
@@ -64,6 +65,80 @@ internal object VoiceDiagnostics {
             if (c) byComputer++; if (p) byPhone++; if (c || p) either++
         }
         line("retained conversations=${conversations.size} mePresent: computer=$byComputer phone=$byPhone either=$either")
+        line(load)
         out.toString()
+    }
+
+    private class Voice(var center: FloatArray, var seconds: Double)
+
+    /**
+     * Would judging "me" inside each conversation alone, with no voices kept across conversations, find the user as
+     * often as today's voices do? Recomputes every retained utterance's voiceprint (minutes of CPU), clusters per
+     * conversation like [AudioLedger.assign] does globally, and compares conversations where "me" is present.
+     */
+    fun perConversation(runtime: AudioRuntime, log: (String) -> Unit) {
+        val dir = runtime.models.current() ?: return log("no speech models")
+        data class Row(val clip: String, val start: Int, val length: Int, val today: Boolean)
+        val (mac, conversations) = synchronized(runtime.lock) {
+            val mac = runtime.macVoiceprint() ?: return log("no computer voiceprint")
+            val voices = runtime.store.speakers().associateBy { it.getString("id") }
+            mac to runtime.store.clips().filter { it.getBoolean("analyzed") && runtime.store.exists(it.getString("id")) }
+                .groupBy { it.optString("conversation") }.filterKeys { it.isNotEmpty() }
+                .mapValues { (_, clips) -> clips.sortedBy { it.getLong("start") }.flatMap { clip ->
+                    clip.getJSONArray("utterances").objects().map { u ->
+                        Row(clip.getString("id"), u.getInt("start"), u.getInt("length"), isMeSpeaker(voices[u.getString("speaker")], mac))
+                    }
+                } }
+        }
+        val print = AudioPolicy.unit(mac.vector)
+        fun isMe(v: Voice) = v.seconds >= MAC_ME_MIN_SECONDS && AudioPolicy.cosine(AudioPolicy.unit(v.center), print) >= mac.threshold
+        var today = 0; var byVoice = 0; var byParticipant = 0; var onlyToday = 0; var onlyNew = 0; var done = 0
+        val started = System.currentTimeMillis()
+        LocalSpeechEngine(dir).use { engine ->
+            for ((_, rows) in conversations) {
+                val voices = mutableListOf<Voice>()
+                val heard = mutableListOf<Pair<Voice, Double>>()
+                for ((clipId, list) in rows.groupBy { it.clip }) {
+                    val pcm = synchronized(runtime.lock) { if (runtime.store.exists(clipId)) runtime.store.pcm(clipId) else null } ?: continue
+                    try {
+                        for (r in list) {
+                            if (r.start < 0 || r.start + r.length > pcm.size) continue
+                            val v = engine.voiceprint(pcm.copyOfRange(r.start, r.start + r.length)) ?: continue
+                            val seconds = r.length.toDouble() / SAMPLE_RATE
+                            val best = voices.maxByOrNull { AudioPolicy.cosine(it.center, v) }
+                            val voice = if (best != null && AudioPolicy.cosine(best.center, v) >= .6) best.also { b ->
+                                b.center = AudioPolicy.unit(FloatArray(v.size) { ((b.center[it] * b.seconds + v[it] * seconds) / (b.seconds + seconds)).toFloat() })
+                                b.seconds += seconds
+                            } else Voice(v, seconds).also { voices += it }
+                            heard += voice to seconds
+                        }
+                    } finally { pcm.fill(0f) }
+                }
+                // Participants: voices joined the way a conversation's "对方 N" numbering joins them.
+                val numbers = HashMap<Voice, Int>(); val participants = mutableListOf<Participant>()
+                for (voice in voices) {
+                    val joined = joinParticipant(participants, voice.center, voice.seconds)
+                    val number = joined ?: (participants.size + 1)
+                    numbers[voice] = number
+                    val old = participants.firstOrNull { it.number == number }
+                    if (old == null) participants += Participant(number, voice.center.copyOf(), voice.seconds)
+                    else {
+                        participants.remove(old)
+                        val total = old.seconds + voice.seconds
+                        participants += Participant(number, AudioPolicy.unit(FloatArray(voice.center.size) {
+                            ((AudioPolicy.unit(old.center)[it] * old.seconds + voice.center[it] * voice.seconds) / total).toFloat()
+                        }), total)
+                    }
+                }
+                val meParticipants = participants.filter { isMe(Voice(it.center, it.seconds)) }.map { it.number }.toSet()
+                val t = AudioPolicy.mePresent(rows.filter { it.today }.sumOf { it.length.toDouble() / SAMPLE_RATE })
+                val v = AudioPolicy.mePresent(heard.filter { isMe(it.first) }.sumOf { it.second })
+                val p = AudioPolicy.mePresent(heard.filter { numbers[it.first] in meParticipants }.sumOf { it.second })
+                if (t) today++; if (v) byVoice++; if (p) byParticipant++
+                if (t && !(v || p)) onlyToday++; if (!t && (v || p)) onlyNew++
+                if (++done % 20 == 0) log("progress $done/${conversations.size}")
+            }
+        }
+        log("per-conversation conversations=${conversations.size} mePresent: today=$today perVoice=$byVoice perParticipant=$byParticipant onlyToday=$onlyToday onlyPerConversation=$onlyNew seconds=${(System.currentTimeMillis() - started) / 1000}")
     }
 }

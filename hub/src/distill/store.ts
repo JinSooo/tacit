@@ -688,7 +688,7 @@ export class DistillStore {
       const p = this.pending().find(p => p.id === id);
       if (!p) throw new InputError("待确认项不存在或已处理");
       if (p.kind === "voice") {
-        new AudioStore(this.hub).resolve(String(p.payload.speaker_id),action,name,target);
+        new AudioStore(this.hub).resolve(String(p.payload.speaker_id),action);
       } else if (p.kind === "merge") {
         const a = String(p.payload.a), b = String(p.payload.b);
         if (action === "merge") this.mergeProjects(a,b);

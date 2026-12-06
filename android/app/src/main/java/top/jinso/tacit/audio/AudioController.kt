@@ -265,7 +265,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     /** Guards only requested/generation and the recording start handshake; held for microseconds, safe on main. */
     val control = Any()
     val playback = SamplePlayback()
-    val store = EncryptedAudioStore(context, playback::stopClip)
+    val store = EncryptedAudioStore(context, playback::stopClip, ::macVoiceprint)
     val ledger = AudioLedger(store)
     val queries = AudioQueries(store, ledger, ::retentionDays, ::sampledSpeakers, ::macVoiceprint)
 
