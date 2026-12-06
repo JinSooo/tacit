@@ -223,9 +223,10 @@ public enum WorkerLogic {
     let counts = Dictionary(grouping: windows, by: \.local).mapValues(\.count)
     return counts.keys.sorted().max { counts[$0]! == counts[$1]! ? $0 > $1 : counts[$0]! < counts[$1]! } ?? ""
   }
-  public static func decision(speakers: [LocalSpeaker], voiceprint: [Float]?, threshold: Double, meetings: [String]) -> AudioStatus {
+  public static func decision(speakers: [LocalSpeaker], voiceprint: [Float]?, threshold: Double, meeting: Bool) -> AudioStatus {
+    if meeting { return .done }
     guard let voiceprint else { return .waiting_me }
-    return !meetings.isEmpty || speakers.contains { isSelf($0, voiceprint: voiceprint, threshold: threshold) } ? .done : .skipped
+    return speakers.contains { isSelf($0, voiceprint: voiceprint, threshold: threshold) } ? .done : .skipped
   }
   public static func isSelf(_ speaker: LocalSpeaker, voiceprint: [Float], threshold: Double) -> Bool {
     speaker.track == .mic && cosine(speaker.centroid, voiceprint) >= threshold

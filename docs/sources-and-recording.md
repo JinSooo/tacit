@@ -52,7 +52,7 @@ Tacit records and transcribes conversations locally on Mac, Windows, and Android
 
 Tacit only asks you to confirm **your own voice** once—no enrollment script is required. When Tacit detects recurring voice segments, a prompt appears at the top of the Timeline asking whether a short audio clip is you.
 
-- Before confirmation, raw audio stays encrypted on your device within its retention period. Once confirmed, Tacit backfills transcription for retained audio containing your voice.
+- Before confirmation, raw audio stays encrypted on your device within its retention period. Once confirmed, Tacit backfills transcription for retained audio containing your voice. On Mac, supported meetings are still transcribed and saved before you confirm your voice. Everyone is labeled as another speaker, and ordinary recordings wait for confirmation.
 - Other speakers are labeled **Speaker 1**, **Speaker 2**, and so on per conversation (or **Others** in summaries) and never pile up in confirmation prompts.
 - Voiceprints of unconfirmed speakers are automatically deleted once all recordings containing them pass the retention window, while transcribed text remains intact.
 
