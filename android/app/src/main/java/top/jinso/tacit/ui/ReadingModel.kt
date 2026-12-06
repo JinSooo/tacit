@@ -19,4 +19,5 @@ class ReadingModel : ViewModel() {
 internal data class RecordedConversations(
     val speakers: List<AudioSpeaker>, val macVoice: Boolean,
     val rows: List<AudioConversationRow>, val summaries: Map<String, ConversationSummary>,
+    val hasRecordedSpeech: Boolean,
 )
