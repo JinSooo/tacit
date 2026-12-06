@@ -15,6 +15,7 @@ import { DistillRequests } from "../src/distill/requests.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { checkConversationOutput, normalizeConversationLines } from "../src/distill/prompts/conversation-output.ts";
 import type { ConversationOutput } from "../src/distill/prompts.ts";
+import inputCases from "../../schema/fixtures/conversation-summary-input.json";
 import outputCases from "../../schema/fixtures/conversation-summary-output.json";
 import { historySegments } from "../src/history.ts";
 import { fixture, setup } from "./helpers.ts";
@@ -345,6 +346,45 @@ test("长对话保留中段决定，按时间顺序交给收敛请求处理尾�
     point_sources: [[2, 1].map(line_index => ({ record_id: record.id, revision_id: record.id, line_index }))],
   });
 });
+
+for (const sample of inputCases) {
+  test(`共用转写依据样例：${sample.name}`, async () => {
+    const records = new Map<string, RecordV1>();
+    for (const entry of sample.records) {
+      const start = entry.start;
+      const end = start === "10:00:00" ? "10:00:30" : "10:01:00";
+      const root = talk(start, end, entry.body, { source: "android.audio" });
+      records.set(entry.key, root);
+      expect(ctx.db.ingest([root]).accepted).toBe(1);
+      if ("correction" in entry) {
+        const correction = fixture({ source: "manual.correction", corrects: root.id, t_start: at("10:05:00"), body: entry.correction });
+        records.set(`${entry.key}-v2`, correction);
+        expect(ctx.db.ingest([correction]).accepted).toBe(1);
+      }
+    }
+    const digits = "⓪①②③④⑤⑥⑦⑧⑨";
+    const points = sample.hub.map(item => ({ text: `合成要点 ${item.number}`, lines: [item.number] }));
+    const { llm, calls } = fakeLLM({ title: "展柜盘点", summary: "核对了展柜。", points });
+    const now = Date.parse(at("11:00:00"));
+    expect(await conversationStep({ db: ctx.db, llm }, now)).toMatchObject({ calls: 1, done: 1 });
+    const transcript = calls[0]!.prompt.split("<data>\n")[1]!;
+    const markers = [...transcript.matchAll(/(?:#(\d+))?([⓪①②③④⑤⑥⑦⑧⑨])/gu)];
+    expect(markers).toHaveLength(sample.hub.length);
+    let prefix = 0;
+    const detail = conversationDetail(ctx.db, records.get(sample.records[0]!.key)!.id, now);
+    for (const [index, item] of sample.hub.entries()) {
+      const marker = markers[index]!;
+      if (marker[1] !== undefined) prefix = Number(marker[1]);
+      expect(prefix * 10 + digits.indexOf(marker[2]!)).toBe(item.number);
+      expect(transcript.slice(marker.index + marker[0].length).startsWith(item.text)).toBe(true);
+      const record_id = records.get(item.record)!.id;
+      const revision_id = records.get(item.revision)!.id;
+      expect(detail.point_sources?.[index]).toEqual([{ record_id, revision_id, line_index: item.line_index }]);
+      const raw = detail.records.find(row => row.id === record_id && row.revision_id === revision_id);
+      expect(raw?.body.split("\n")[item.line_index]).toContain(item.text);
+    }
+  });
+}
 
 for (const sample of outputCases) {
   test(`共用摘要样例：${sample.name}`, () => {
