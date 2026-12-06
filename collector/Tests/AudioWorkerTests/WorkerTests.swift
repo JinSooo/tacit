@@ -283,7 +283,7 @@ func fixture(_ samples: [[Float]], meetings: [String] = [], age: TimeInterval = 
     let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { _ in synthetic }) { models }
     hub.voice = false
     #expect(try await worker.run() == 0)
-    #expect(try store.conversations().first?.status == .waiting_me)
+    #expect(try store.conversations().first?.status == (meetings.isEmpty ? .waiting_me : .done))
     hub.voice = true
     #expect(try await worker.run() == 0)
     #expect(try store.conversations().first?.status == .done)
@@ -296,6 +296,42 @@ func fixture(_ samples: [[Float]], meetings: [String] = [], age: TimeInterval = 
     } else {
       #expect(Set(tracks ?? []) == ["mic", "sys"]); #expect(lines == 2)
     }
+  }
+}
+
+@Test(arguments: [false, true], [false, true])
+func workerTranscribesMeetingsBeforeVoiceConfirmation(meeting: Bool, wasWaiting: Bool) async throws {
+  let audio = [[Float](repeating: 0.1, count: 48_000), [Float](repeating: 0.2, count: 48_000),
+               [Float](repeating: 0.3, count: 7_000)]
+  let (root, store, original) = try fixture(audio, meetings: meeting ? ["test.meeting"] : [],
+    encode: { Data([UInt8(audio.firstIndex(of: $0)!)]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  var meta = original
+  if wasWaiting { try meta.transition(to: .waiting_me, at: Date()) }
+  if !wasWaiting {
+    let start = try #require(AudioPolicy.date(meta.t_start)), end = try #require(AudioPolicy.date(meta.t_end))
+    meta.meeting_periods = meeting ? [.init(app: "test.meeting", start: start, end: end)] : []
+  }
+  try store.updateMetadata(meta)
+  let hub = FakeHub(), models = FakeModels()
+  hub.voice = false
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { audio[Int($0[0])] }) { models }
+  #expect(try await worker.run() == 0)
+  #expect(try store.conversations().first?.status == (meeting ? .done : .waiting_me))
+  if meeting {
+    let body = try #require(hub.records.first?["body"] as? String)
+    let lines = body.split(separator: "\n")
+    #expect(lines.count == 3)
+    #expect(lines.allSatisfy { $0.contains(" 对方：") })
+    #expect(!body.contains(" 我："))
+    #expect(hub.uploads.count == 1)
+    hub.requests = [["id": "synthetic-confirmation", "speaker_id": "speaker-test", "local": "S1", "conversation_ref": meta.id]]
+    #expect(try await worker.run() == 0)
+    #expect(hub.samples.count == 1)
+    #expect(hub.records.count == 1)
+  } else {
+    #expect(models.transcriptions == 0)
+    #expect(hub.records.isEmpty)
   }
 }
 

@@ -113,15 +113,16 @@ import Foundation
   #expect(WorkerLogic.majority(votes) == "S2")
   #expect(WorkerLogic.majority(Array(votes.prefix(2))) == "S1")
 }
-@Test func gatingDoesNotTranscribeWithoutMeEvenInMeetings() {
+@Test func gatingAllowsMeetingsWithoutAVoiceprint() {
   var speakers: [LocalSpeaker] = []
   _ = WorkerLogic.assign(vector: [1, 0], track: .mic, seconds: 3, speakers: &speakers)
-  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: nil, threshold: 0.49, meetings: ["meeting"]) == .waiting_me)
-  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: [1, 0], threshold: 0.49, meetings: []) == .done)
-  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: [0, 1], threshold: 0.49, meetings: ["meeting"]) == .done)
-  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: [0, 1], threshold: 0.49, meetings: []) == .skipped)
+  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: nil, threshold: 0.49, meeting: true) == .done)
+  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: nil, threshold: 0.49, meeting: false) == .waiting_me)
+  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: [1, 0], threshold: 0.49, meeting: false) == .done)
+  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: [0, 1], threshold: 0.49, meeting: true) == .done)
+  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: [0, 1], threshold: 0.49, meeting: false) == .skipped)
   speakers[0].track = .sys
-  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: [1, 0], threshold: 0.49, meetings: []) == .skipped)
+  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: [1, 0], threshold: 0.49, meeting: false) == .skipped)
 }
 @Test func echoRequiresBothOverlapAndSimilarText() {
   let start = Date(timeIntervalSince1970: 1794000000)

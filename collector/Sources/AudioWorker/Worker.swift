@@ -351,7 +351,8 @@ final class Worker {
     let sync = try await syncAudio()
     let all = try store.conversations().sorted { AudioPolicy.date($0.t_start)! < AudioPolicy.date($1.t_start)! }
     var failures = 0
-    for var meta in all where meta.status == .closed || (meta.status == .failed && (meta.attempts ?? 0) < 3) || (meta.status == .waiting_me && sync.voiceprint != nil) {
+    for var meta in all where meta.status == .closed || (meta.status == .failed && (meta.attempts ?? 0) < 3) ||
+      (meta.status == .waiting_me && (sync.voiceprint != nil || meta.hasMeetingContext)) {
       // 删除同步由采集端执行；尚未 ack 的删除或清理不得重新上传。
       if sync.delete_conversations.contains(meta.id) || AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: sync.retention_days,
         purgeBefore: AudioPolicy.date(sync.purge_before), preservingPending: remoteDelivery) { continue }
@@ -377,16 +378,20 @@ final class Worker {
           guard Set(cache.hub.map(\.local)) == Set(uploaded.map(\.local)), Set(cache.hub.map(\.local)).count == cache.hub.count else { throw WorkerError.response }
           try save(cache, meta)
         }
-        var next = WorkerLogic.decision(speakers: cache.speakers, voiceprint: sync.voiceprint?.vector, threshold: sync.voiceprint?.threshold ?? 1, meetings: meeting ? meta.meeting_apps : [])
+        var next = WorkerLogic.decision(speakers: cache.speakers, voiceprint: sync.voiceprint?.vector,
+                                        threshold: sync.voiceprint?.threshold ?? 1, meeting: meeting)
         var saved: (recordID: String, receipt: DeliveryReceipt, hasSpeech: Bool)?
-        if next == .done, let voiceprint = sync.voiceprint {
+        if next == .done {
           var labels = ["": "对方"]
           for speaker in cache.speakers {
-            labels[speaker.local] = WorkerLogic.isSelf(speaker, voiceprint: voiceprint.vector, threshold: voiceprint.threshold) ? "我" : "对方"
+            labels[speaker.local] = sync.voiceprint.map {
+              WorkerLogic.isSelf(speaker, voiceprint: $0.vector, threshold: $0.threshold)
+            } == true ? "我" : "对方"
           }
           let speech = try speech(meta, cache: cache)
           // 归簇决定显示标签。准入还要求消回声后保留的发言本身达到本人声纹门槛。
-          if !meeting, try !containsDirectSelfSpeech(speech, labels: labels, cache: cache, meta: meta, voiceprint: voiceprint) {
+          if !meeting, let voiceprint = sync.voiceprint,
+             try !containsDirectSelfSpeech(speech, labels: labels, cache: cache, meta: meta, voiceprint: voiceprint) {
             next = .skipped
           } else {
             var record = WorkerLogic.record(meta: meta, device: device, lines: speech, labels: labels, ids: [:], retention: sync.retention_days)

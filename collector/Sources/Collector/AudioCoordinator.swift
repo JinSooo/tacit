@@ -509,7 +509,7 @@ final class AudioCoordinator: @unchecked Sendable {
     // 对话一结束就转写，不再等上次启动满 10 分钟（2026-11-12：处理半小时对话只要 40 秒，延迟几乎全是这段等待）。
     // 转写进程异常退出后仍隔 10 分钟，免得卡在同一段对话上反复启动。
     if now.timeIntervalSince(workerCrashedAt) >= 600,
-       closedScan.check(at: now, scan: { inventory.contains { $0.status == .closed } }) { return true }
+       closedScan.check(at: now, scan: { inventory.contains { $0.status == .closed || ($0.status == .waiting_me && $0.hasMeetingContext) } }) { return true }
     guard now.timeIntervalSince(lastWorker) >= 600 else { return false }
     // hub 要试听样本时也要跑一次，否则新声音要等下一段对话录完才有样本。
     if samplesRequested { return true }
