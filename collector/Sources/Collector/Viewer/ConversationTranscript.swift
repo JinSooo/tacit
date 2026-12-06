@@ -2,13 +2,13 @@ import Foundation
 import CollectorCore
 
 /// The viewer's line numbers refer to the current wire body, before localization or cleanup.
-struct ConversationTranscript {
-  enum Anchor: Hashable {
+struct ConversationTranscript: Sendable {
+  enum Anchor: Hashable, Sendable {
     case turn(Int)
     case raw(Int)
   }
 
-  enum Location: Equatable {
+  enum Location: Equatable, Sendable {
     case turn(Int, NSRange)
     case raw(Int)
 
@@ -23,6 +23,10 @@ struct ConversationTranscript {
   let detail: ConversationDetail
   let rawLines: [String]
   let pointLocations: [[Location]]
+
+  static func prepare(_ detail: ConversationDetail) async -> Self {
+    await Task.detached(priority: .userInitiated) { Self(detail) }.value
+  }
 
   init(_ detail: ConversationDetail) {
     self.detail = detail
