@@ -123,7 +123,7 @@ final class HubClient: @unchecked Sendable {
   var captureDelivery: CaptureDelivery {
     lock.withLock {
       let issue: CaptureSaveIssue?
-      if outboxSaveFailed || batchRejected || uploadFailure != nil { issue = .saveFailed }
+      if outboxSaveFailed || batchRejected { issue = .saveFailed }
       else if memoryRetryCount > 0 { issue = .retryingInMemory }
       else if networkError != nil, storedCount > 0 { issue = .encryptedOnDisk }
       else if networkError != nil || storageError != nil { issue = .unavailable }
