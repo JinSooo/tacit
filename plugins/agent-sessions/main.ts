@@ -219,7 +219,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
       let fileParsed = 0, fileUnknown = 0;
       const events = adapter.readEvents
         ? adapter.readEvents(file, progress.offset, stat.size, quiet)
-        : readEvents(file, progress.offset, stat.size, adapter.additionalRootFields, adapter.additionalMessageFields, adapter.genaiParts);
+        : readEvents(file, progress.offset, stat.size, adapter.additionalRootFields, adapter.additionalMessageFields, adapter.genaiParts, adapter.skipFileHeader);
       for await (const line of events) {
         progress.offset = line.end;
         if (line.damaged) { damaged++; continue; }
