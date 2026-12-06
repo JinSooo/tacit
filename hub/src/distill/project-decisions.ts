@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { decisionCitation, decisionEvidenceReader, decisionExcerpts, isDecision, quoteBounds } from "./decision-evidence.ts";
 import { redactString } from "../redact.ts";
 import { excerpt } from "./prompts.ts";
-import type { DistillStore } from "./store.ts";
+import type { DistillStore, Fact } from "./store.ts";
 
 interface Citation { record_id: string; quote: string }
 export interface DecisionReplacement {
@@ -12,13 +13,13 @@ export interface DecisionReplacement {
   scope: { object: string; version: string | null };
 }
 
-function namedVersions(text: string, object: string) {
+function namedVersions(text: string, object?: string) {
   const result = new Set<string>();
   for (const match of text.matchAll(/(?<![a-z0-9.])v?\d+(?:\.\d+)*(?:[-_+][a-z0-9]+(?:[._+-][a-z0-9]+)*)?(?![a-z0-9])/gi)) {
     const token = match[0].toLowerCase(), before = text.slice(0, match.index).trimEnd();
     // 日期、金额和章节号也可能含小数点；裸数字只有在版本标记或对象名之后才当版本。
     if (token.startsWith("v") || /[-_+][a-z]/.test(token) || /(?:版本|\bversion)\s*[:：]?$/i.test(before)
-      || (token.includes(".") && before.endsWith(object))) result.add(token);
+      || (object !== undefined && token.includes(".") && before.endsWith(object))) result.add(token);
   }
   return result;
 }
@@ -59,46 +60,153 @@ function sharedPhrases(quote: string, proposal: string, oldFact: string, newFact
   return [...phrases].filter(p => ![...phrases].some(s => s !== p && s.includes(p))).sort((a,b) => b.length-a.length);
 }
 
+const checkpointPrefix = "3:";
+const recentPerOrder = 12;
+const recentRecords = 16;
+const extraFacts = 4;
+const recordsPerFact = 2;
+
+interface DecisionCheckpoint {
+  recent: string;
+  seen: Record<string, string>;
+  pairs: [newer: string, old: string][];
+  compared: string;
+}
+
+const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const factFingerprint = (fact: Fact) => fingerprint([
+  fact.id, fact.thread_id, fact.kind, fact.text, fact.origin, fact.evidence, fact.valid_at, fact.created_at,
+]);
+
+function matchKeys(fact: Fact) {
+  const versions = namedVersions(fact.text);
+  const keys = [`thread:${fact.thread_id}`, ...[...versions].map(version => `version:${version}`)];
+  for (const match of fact.text.matchAll(/「([^」\n]{2,64})」|『([^』\n]{2,64})』|“([^”\n]{2,64})”|"([^"\n]{2,64})"|`([^`\n]{2,64})`/gu)) {
+    const label = match.slice(1).find(value => value)?.trim();
+    if (label && label.length >= 2) keys.push(`name:${label}`);
+  }
+  return { keys, versions };
+}
+
+function* relatedDecisions(facts: Fact[], recent: Map<string, Fact>, seen: DecisionCheckpoint["seen"], previous: DecisionCheckpoint | null): Generator<[Fact, Fact]> {
+  const entries = new Map(facts.map(fact => [fact.id, { fact, ...matchKeys(fact) }] as const));
+  const byKey = new Map<string, string[]>();
+  for (const { fact, keys } of entries.values()) {
+    if (fact.origin !== "llm") continue;
+    for (const key of new Set(keys)) {
+      const ids = byKey.get(key);
+      if (ids) ids.push(fact.id);
+      else byKey.set(key, [fact.id]);
+    }
+  }
+  const updated = new Set(previous ? facts.filter(fact => seen[fact.id] !== previous.seen[fact.id]).map(fact => fact.id) : []);
+  const anchors = new Set([...updated, ...recent.keys()]);
+  const visited = new Set<string>();
+  function pair(newerId: string, oldId: string): [Fact, Fact] | undefined {
+    const newer = entries.get(newerId), old = entries.get(oldId);
+    if (!newer || !old || newerId === oldId || old.fact.origin !== "llm"
+      || !newer.keys.some(key => old.keys.includes(key))) return;
+    if (newer.versions.size && old.versions.size && ![...newer.versions].some(version => old.versions.has(version))) return;
+    const key = JSON.stringify([newerId, oldId]);
+    if (visited.has(key)) return;
+    visited.add(key);
+    return [newer.fact, old.fact];
+  }
+  for (const id of anchors) {
+    const source = entries.get(id);
+    if (!source) continue;
+    for (const key of source.keys) for (const old of byKey.get(key) ?? []) {
+      if (previous && !updated.has(id) && !updated.has(old)) continue;
+      const match = pair(id, old);
+      if (match) yield match;
+    }
+  }
+  // Keep previously offered pairs when unrelated facts change. They may include a
+  // source outside both recent windows, which would otherwise disappear on retry.
+  for (const [newer, old] of previous?.pairs ?? []) {
+    const match = pair(newer, old);
+    if (match) yield match;
+  }
+}
+
+function currentCheckpoint(value: unknown): DecisionCheckpoint | null {
+  return typeof value === "string" && value.startsWith(checkpointPrefix)
+    ? JSON.parse(value.slice(checkpointPrefix.length)) as DecisionCheckpoint : null;
+}
+
 export function reviewedDecisions(store: DistillStore, projectId: string) {
-  return store.getState<string>("project_decisions:" + projectId)?.startsWith("2:") ?? false;
+  const value = store.getState<unknown>("project_decisions:" + projectId);
+  return typeof value === "string" && value.startsWith(checkpointPrefix);
 }
 
 export function projectDecisions(store: DistillStore, projectId: string) {
   const key = `project_decisions:${projectId}`;
-  const recent = store.decisionCandidates(projectId, "created_at", 12);
-  const byEvent = store.decisionCandidates(projectId, "valid_at", 12);
+  const recent = store.decisionCandidates(projectId, "created_at", recentPerOrder);
+  const byEvent = store.decisionCandidates(projectId, "valid_at", recentPerOrder);
   // 至少给迟到条目和按原始时间较新的决定各留一半位置。
-  const candidates = new Map<string, typeof recent[number]>();
-  for (let i = 0; i < 12; i++) {
+  const candidates = new Map<string, Fact>();
+  for (let i = 0; i < recentPerOrder; i++) {
     for (const f of [recent[i], byEvent[i]]) if (f) candidates.set(f.id, f);
   }
-  const checkpoint = "2:" + JSON.stringify([...candidates.keys()].sort());
-  const changed = checkpoint !== store.getState<string>(key);
+  const stored = store.getState<unknown>(key);
+  const previous = currentCheckpoint(stored);
+  const decisions = store.projectDecisionFacts(projectId);
+  const seen = Object.fromEntries(decisions.map(fact => [fact.id, factFingerprint(fact)]));
+  const recentSignature = fingerprint([...candidates.values()].map(fact => seen[fact.id] ?? factFingerprint(fact)));
+  const changed = !previous || recentSignature !== previous.recent
+    || JSON.stringify(seen) !== JSON.stringify(previous.seen);
+  const pairs: DecisionCheckpoint["pairs"] = [];
   const read = decisionEvidenceReader(store);
-  const options = new Map<string, { fact: typeof recent[number]; refs: string[] }>();
+  const options = new Map<string, { fact: Fact; refs: string[] }>();
+  const added = new Set<string>();
   const refsByRecord = new Map<string, string>();
   const records = new Map<string, { id: string; user_turns: ReturnType<typeof decisionExcerpts> }>();
-  if (changed && candidates.size > 1 && [...candidates.values()].some(isDecision)) {
-    for (const fact of candidates.values()) {
-      const refs: string[] = [];
-      for (const evidence of read(fact).slice(0, 2)) {
-        const turns = decisionExcerpts(evidence.turns);
-        const viewKey = JSON.stringify([evidence.id, turns.map(t => t.confirmed_proposal)]);
-        let ref = refsByRecord.get(viewKey);
-        if (!ref) {
-          if (records.size >= 16) continue;
-          ref = `q${records.size + 1}`;
-          refsByRecord.set(viewKey, ref);
-          records.set(ref, { id: evidence.id, user_turns: turns });
-        }
-        refs.push(ref);
+  function add(fact: Fact, evidence: ReturnType<typeof read>, limit: number) {
+    const refs: string[] = [];
+    for (const entry of evidence.slice(0, recordsPerFact)) {
+      const turns = decisionExcerpts(entry.turns);
+      const viewKey = JSON.stringify([entry.id, turns.map(t => t.confirmed_proposal)]);
+      let ref = refsByRecord.get(viewKey);
+      if (!ref) {
+        if (records.size >= limit) continue;
+        ref = `q${records.size + 1}`;
+        refsByRecord.set(viewKey, ref);
+        records.set(ref, { id: entry.id, user_turns: turns });
       }
-      if (refs.length) options.set(`d${options.size + 1}`, { fact, refs });
+      refs.push(ref);
+    }
+    if (!refs.length) return;
+    options.set(`d${options.size + 1}`, { fact, refs });
+    added.add(fact.id);
+  }
+  if (changed) {
+    if (candidates.size > 1 && [...candidates.values()].some(isDecision)) {
+      for (const fact of candidates.values()) add(fact, read(fact), recentRecords);
+    }
+    const maxFacts = added.size + extraFacts;
+    for (const [newer, old] of relatedDecisions(decisions, candidates, seen, previous)) {
+      const missing = [newer, old].filter(fact => !added.has(fact.id));
+      if (!missing.length || added.size + missing.length > maxFacts) continue;
+      const evidence = missing.map(read);
+      if (evidence.some(entries => !entries.length)) continue;
+      for (const [i, fact] of missing.entries()) add(fact, evidence[i]!, recentRecords + extraFacts * recordsPerFact);
+      pairs.push([newer.id, old.id]);
+      if (added.size === maxFacts) break;
     }
   }
+  const compared = changed ? fingerprint([
+    [...options.values()].map(({ fact, refs }) => [seen[fact.id] ?? factFingerprint(fact), refs]),
+    [...records.values()],
+  ]) : previous.compared;
+  const checkpoint = checkpointPrefix + JSON.stringify({ recent: recentSignature, seen, pairs, compared } satisfies DecisionCheckpoint);
   const targets = [...options].filter(([, { fact }]) => fact.origin === "llm").map(([ref]) => ref);
   const sources = [...options].filter(([, { fact }]) => isDecision(fact)).map(([ref]) => ref);
-  const canCompare = sources.some(source => targets.some(target => target !== source));
+  // An upgraded checkpoint with the same recent candidates needs a new request
+  // only when the expanded selection actually adds a pair.
+  const alreadyCompared = previous ? compared === previous.compared
+    : !pairs.length && stored === "2:" + JSON.stringify([...candidates.keys()].sort());
+  const canCompare = changed && !alreadyCompared
+    && sources.some(source => targets.some(target => target !== source));
   const shared = [];
   for (const target of targets) {
     const old = options.get(target)!;

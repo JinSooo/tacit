@@ -346,6 +346,11 @@ export class DistillStore {
       AND kind IN ('decision','rejected','open','next') ORDER BY julianday(${order}) DESC,id DESC LIMIT ?`)
       .all(projectId, limit) as Row[]).map(row => decode<Fact>(row));
   }
+  projectDecisionFacts(projectId: string): Fact[] {
+    return (this.sql.prepare(`SELECT f.* FROM facts f JOIN threads t ON t.id=f.thread_id AND t.project_id=f.project_id
+      WHERE f.project_id=? AND f.invalid_at IS NULL AND f.superseded_by IS NULL AND f.kind IN ('decision','rejected')
+      ORDER BY julianday(f.valid_at) DESC,f.id DESC`).all(projectId) as Row[]).map(row => decode<Fact>(row));
+  }
   /** 旧事项重写时读替代链末尾的有效事实，避免把中间的临时安排写回当前摘要。 */
   threadSupersessions(threadId: string): { was: Fact; current: Fact }[] {
     const rows = this.sql.prepare(`WITH RECURSIVE
