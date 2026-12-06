@@ -382,7 +382,7 @@ internal class EncryptedAudioStore(
         removeAtomic(file(id))
     }
     private fun removeMeta(id: String) = removeAtomic(itemFile(id, META))
-    private fun removeAtomic(target: File) {
+    internal fun removeAtomic(target: File) {
         listOf(target, File(target.path + ".bak"), File(target.path + ".new")).forEach {
             if (it.exists()) check(it.delete()) { "Audio cleanup failed" }
         }
@@ -401,7 +401,7 @@ internal class EncryptedAudioStore(
         require(Regex("[a-f0-9-]{36}").matches(id))
         return File(dir, "$id.pcm.enc")
     }
-    private fun itemFile(id: String, suffix: String): File {
+    internal fun itemFile(id: String, suffix: String): File {
         require(Regex("[A-Za-z0-9-]{1,64}").matches(id)) { "Invalid audio item id" }
         return File(dir, "$id$suffix")
     }
