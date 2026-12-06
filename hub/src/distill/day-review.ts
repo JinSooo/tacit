@@ -101,7 +101,7 @@ export function applyTimelineCorrections(items: StoredReviewItem[], corrections:
 }
 
 export type DraftItem = Omit<ReviewItem, "description" | "evidence"> & { excerpt: string; thread_id?: string; title_kind?: "conversation";
-  /** 那天已经过完才补写的，等下次整理写进那天；不像当天的草稿那样过了零点就失效。 */
+  /** 等那天写入整理结果，过了零点仍可显示。 */
   late?: true };
 export interface ReviewDetail extends Partial<DayBounds> {
   summary: string | null;
@@ -987,11 +987,14 @@ function draftItem(a: Candidate, id: string, recordIds: string[]): DraftItem {
   };
 }
 
-export function dayDrafts(hub: HubDB, start: number, end: number, window: DraftWindow, date = localDateString(start)): DraftItem[] {
+export function dayDrafts(hub: HubDB, start: number, end: number, window: DraftWindow,
+  date = localDateString(start), limit?: number): DraftItem[] {
   if (window.cutoff !== undefined && window.cutoff >= end - 1) return [];
   const { ownership } = reviewAttribution(hub, date, start, end);
   const rows = loadRecords(hub, start, end, readGeneral(hub).language, ownership, { ...window, includeRelated: window.cutoff === undefined });
-  return draftCandidates(rows, audioDeviceGroup(hub)).map(a => {
+  const candidates = draftCandidates(rows, audioDeviceGroup(hub));
+  const selected = limit === undefined ? candidates : limitCandidates(candidates, undefined, limit);
+  return selected.map(a => {
     const overlapping = recordsInPiece(rows, a);
     return draftItem(a, segmentId(a), [...new Set(recordMembership(a, overlapping).map(r => r.id))]);
   });

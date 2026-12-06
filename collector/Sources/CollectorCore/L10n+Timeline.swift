@@ -67,10 +67,9 @@ public extension L10n {
   static var lastSummaryFailed: String { text(zh: "最近一次整理失败", en: "Last summary failed") }
   static var loadingTimeline: String { text(zh: "正在读取时间线", en: "Loading timeline…") }
   static var noRecordsForThisDay: String { text(zh: "这一天没有记录", en: "No records for this day") }
-  static var activitiesForThisDay: String { text(zh: "这一天的活动", en: "Activities for this day") }
-  static var noDaySummary: String { text(zh: "这一天的记录还没有可展示的整理结果", en: "No summary to show for this day") }
-  static var dayHasOriginalRecords: String { text(zh: "这一天有原始记录", en: "Original records are available for this day") }
-  static var noDayTimeline: String { text(zh: "这一天还没有时间线", en: "No timeline for this day yet") }
+  static var noTimelineActivitiesForThisDay: String {
+    text(zh: "这一天没有可显示的活动段", en: "No activities to show for this day")
+  }
   static var summarizing: String { text(zh: "正在整理", en: "Summarizing…") }
   static var allRecordsForThisDay: String { text(zh: "这一天的全部记录", en: "All records for this day") }
   static var comma: String { text(zh: "，", en: ", ") }
