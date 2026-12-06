@@ -23,55 +23,81 @@ CREATE TABLE IF NOT EXISTS conversation_lines(conversation_ref TEXT NOT NULL,at 
 PRAGMA user_version=8;
 `;
 
-/**
- * One rendered turn longer than the budget (a long monologue) is cut into pieces that fit,
- * at a sentence end when one falls in the second half of the piece. Later pieces repeat the
- * "HH:mm speaker：" label so each still says who is talking.
- */
-export function splitSummaryTurn(turn: string, budget: number): string[] {
-  const points = Array.from(turn);
-  if (points.length <= budget) return [turn];
-  const label = Array.from(/^\d\d:\d\d [^：\n]{0,40}：/u.exec(turn)?.[0] ?? "");
-  const prefix = label.length < budget / 2 ? label : [];
+/** Cut an overlong utterance at a sentence end when one falls in the second half. */
+function splitSummaryText(text: string, budget: number): string[] {
+  const points = Array.from(text);
+  if (points.length <= budget) return [text];
   const parts: string[] = [];
   for (let start = 0; start < points.length;) {
-    const room = budget - (start ? prefix.length : 0);
-    let end = Math.min(start + room, points.length);
+    let end = Math.min(start + budget, points.length);
     if (end < points.length) {
-      for (let i = end; i > start + Math.floor(room / 2); i--) {
+      for (let i = end; i > start + Math.floor(budget / 2); i--) {
         if (/[。！？!?.\n]/u.test(points[i - 1]!)) { end = i; break; }
       }
     }
-    parts.push((start ? prefix.join("") : "") + points.slice(start, end).join(""));
+    parts.push(points.slice(start, end).join(""));
     start = end;
   }
   return parts;
 }
 
 type SummaryLine = { text: string; source: PointSource };
+type SummaryTurn = { label: string; lines: SummaryLine[] };
 
-/** Number pieces before selecting chunks so a line number never means two different turns. */
-export function summaryChunks(turns: SummaryLine[], budget = conversationSummary.rules.transcriptChars) {
+const lineDigits = conversationSummary.lineDigits;
+const lineNumberToken = new RegExp(`(?:#\\d+)?[${lineDigits}]`, "gu");
+const escapeLineDigits = (text: string) => text.replace(new RegExp(`[${lineDigits}]`, "gu"), digit => `(${lineDigits.indexOf(digit)})`);
+const linePrefix = (number: number) => `#${Math.floor(number / 10)}`;
+
+/** A removed prefix could change the meaning of later digits. Keep references only if the numbering survived redaction. */
+export function summaryNumberingIntact(text: string, redacted: string): boolean {
+  return JSON.stringify(text.match(lineNumberToken)) === JSON.stringify(redacted.match(lineNumberToken));
+}
+
+/** Pack whole turns, numbering their utterances globally before selecting which chunks to send. */
+export function summaryChunks(turns: SummaryTurn[], budget = conversationSummary.rules.transcriptChars) {
   const chunks: { text: string; sources: Map<number, PointSource> }[] = [];
-  let lines: string[] = [], size = 0, next = 1;
+  let rows: string[] = [], size = 0, next = 1;
   let sources = new Map<number, PointSource>();
-  const prefixRoom = String(turns.reduce((sum, turn) => sum + turn.text.length, 0)).length + 3;
   const flush = () => {
-    if (lines.length) chunks.push({ text: lines.join("\n"), sources });
-    lines = [];
+    if (rows.length) chunks.push({ text: rows.join("\n"), sources });
+    rows = [];
     sources = new Map();
     size = 0;
   };
+  const count = (text: string) => Array.from(text).length;
+  // Each fragment consumes at least one character, so this also bounds the longest number prefix.
+  const markerRoom = String(turns.reduce((sum, turn) => sum + turn.lines.reduce((n, line) => n + line.text.length, 0), 0)).length + 2;
   for (const turn of turns) {
-    for (const part of splitSummaryTurn(turn.text, budget - prefixRoom)) {
-      const number = next++;
-      const line = `[${number}] ${part}`;
-      const length = Array.from(line).length;
-      if (size + length + (lines.length ? 1 : 0) > budget) flush();
-      size += length + (lines.length ? 1 : 0);
-      lines.push(line);
-      sources.set(number, turn.source);
+    const label = Array.from(escapeLineDigits(turn.label)).slice(0, Math.floor(budget / 2)).join("");
+    const labelSize = count(label);
+    let row = "", rowSize = 0;
+    let rowSources: [number, PointSource][] = [];
+    const leadingPrefix = (number: number) => number % 10 === 0 ? "" : linePrefix(number);
+    const append = () => {
+      if (!rowSources.length) return;
+      const prefix = leadingPrefix(rowSources[0]![0]);
+      if (rows.length && size + rowSize + labelSize + 1 > budget) flush();
+      rows.push(label + (rows.length ? "" : prefix) + row);
+      size += labelSize + rowSize + (rows.length === 1 ? prefix.length : 1);
+      for (const [number, source] of rowSources) sources.set(number, source);
+      row = "";
+      rowSize = 0;
+      rowSources = [];
+    };
+    for (const line of turn.lines) {
+      const clean = escapeLineDigits(line.text);
+      for (const part of splitSummaryText(clean, Math.max(1, budget - labelSize - markerRoom))) {
+        const number = next++;
+        const marked = (number % 10 === 0 ? linePrefix(number) : "") + lineDigits[number % 10]! + part;
+        const length = count(marked);
+        if (rowSources.length && labelSize + leadingPrefix(rowSources[0]![0]).length + rowSize + length > budget) append();
+        row += marked;
+        rowSize += length;
+        rowSources.push([number, line.source]);
+      }
     }
+    append();
   }
   flush();
   const total = chunks.length, cap = conversationSummary.rules.maxChunks;
@@ -207,13 +233,17 @@ function readableLines<T extends Line>(lines: T[], name: (label: string, speaker
   return { kept, cjkMajority };
 }
 
+function sameSpeakerTurn(speaker: string, last: number, next: { speaker: string; at_ms: number }) {
+  return speaker === next.speaker && next.at_ms - last <= 60_000;
+}
+
 /** 去噪、去掉两路录到的同一句（回声），同一个人一分钟内接着说的合成一段。 */
 export function readableTurns(lines: Line[], name: (label: string, speakerId?: string | null) => string): Turn[] {
   const { kept, cjkMajority } = readableLines(lines, name);
   const out: (Turn & { last: number })[] = [];
   for (const k of kept) {
     const prev = out.at(-1);
-    if (prev && prev.speaker === k.speaker && k.at_ms - prev.last <= 60_000) {
+    if (prev && sameSpeakerTurn(prev.speaker, prev.last, k)) {
       prev.text += cjkMajority
         ? (/[。！？!?…,，、；;：:]$/.test(prev.text) ? k.text : `，${k.text}`)
         : (/[.!?…,;:]$/.test(prev.text) ? ` ${k.text}` : `, ${k.text}`);
@@ -320,7 +350,11 @@ export function groupTurns(db: HubDB, g: ConversationGroup): Turn[] {
 
 /** Use the same filtering as the display, but keep the individual utterances addressable. */
 export function groupSummaryLines(db: HubDB, g: ConversationGroup, namer: ReturnType<ReturnType<typeof speakerNamer>>) {
-  return readableLines(groupLines(db, g), namer).kept;
+  const { kept } = readableLines(groupLines(db, g), namer);
+  return kept.map((line, index) => {
+    const prev = kept[index - 1];
+    return { ...line, startsTurn: !prev || !sameSpeakerTurn(prev.speaker, prev.at_ms, line) };
+  });
 }
 
 export interface PointSource { record_id: string; revision_id: string; line_index: number }

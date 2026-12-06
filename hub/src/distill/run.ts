@@ -38,7 +38,7 @@ import { nowSummary } from "../now-status.ts";
 import { closingReview, composePolish, composeReview, copyItemClaims, incrementalReview, MAX_POLISH_FAILURES,
   overviewFromDayItems, reviewAttribution, reviewMaterial, reviewWindowChanged, type PolishedSegment, type ReviewDetail } from "./day-review.ts";
 import { redactString } from "../redact.ts";
-import { CONVERSATION_GAP_MS, conversationsIn, groupSummaryLines, saveSummary, selfSummarizingDevices, storedSummary, summaryChunks, summaryState, speakerNamer, type ConversationGroup, type Summary } from "../conversations.ts";
+import { CONVERSATION_GAP_MS, conversationsIn, groupSummaryLines, saveSummary, selfSummarizingDevices, storedSummary, summaryChunks, summaryNumberingIntact, summaryState, speakerNamer, type ConversationGroup, type Summary } from "../conversations.ts";
 import conversationSummary from "./prompts/conversation-summary.json";
 import { checkConversationOutput, normalizeConversationLines } from "./prompts/conversation-output.ts";
 
@@ -479,9 +479,12 @@ function applyClassification(store: DistillStore, id: string, out: P.Classificat
 // ---------------- 对话总结（minute 档） ----------------
 
 function conversationRequests(g: ConversationGroup, turns: ReturnType<typeof groupSummaryLines>, lang: Lang) {
-  const input = summaryChunks(turns.map(turn => ({
-    text: `${hhmm(turn.at_ms)} ${turn.speaker}：${turn.text.replace(/\r?\n/g, " ")}`, source: turn.source,
-  })));
+  const grouped: Parameters<typeof summaryChunks>[0] = [];
+  for (const turn of turns) {
+    if (turn.startsTurn) grouped.push({ label: `${hhmm(turn.at_ms)}${turn.speaker.replace(/\r?\n/g, " ")}`, lines: [] });
+    grouped.at(-1)!.lines.push({ text: turn.text.replace(/\r?\n/g, " "), source: turn.source });
+  }
+  const input = summaryChunks(grouped);
   const contract = conversationSummary[lang];
   const meta = { start: clock(g.start_ms), end: clock(g.end_ms), app: g.app };
   const request = (prompt: string, allowed: ReadonlySet<number>): LLMRequest => ({ tier: "minute", task: "conversation_summary",
@@ -492,8 +495,8 @@ function conversationRequests(g: ConversationGroup, turns: ReturnType<typeof gro
   return {
     parts: input.chunks.map(({ index, text, sources }) => {
       const prompt = P.conversationPrompt(meta, text, lang);
-      const transmitted = [...redactString(prompt).text.matchAll(/^\[(\d+)\] /gm)].map(match => Number(match[1]));
-      const allowed = new Set(transmitted.filter(line => sources.has(line)));
+      const redacted = redactString(prompt).text;
+      const allowed = new Set(summaryNumberingIntact(prompt, redacted) ? sources.keys() : []);
       if (!partial) return request(prompt, allowed);
       const instruction = contract.chunkInstruction.replace("{index}", String(index)).replace("{total}", String(input.total));
       return request(`${instruction}${notice}\n${prompt}`, allowed);
