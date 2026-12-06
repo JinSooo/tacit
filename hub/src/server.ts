@@ -239,7 +239,8 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
       }
       if (method === "GET" && url.pathname === "/v1/days/active") return Response.json(activeDaysInMonth(db, url.searchParams.get("month") ?? "", {}, url.searchParams.get("time_zone") ?? undefined));
       const day = /^\/v1\/days\/(\d{4}-\d{2}-\d{2})$/.exec(url.pathname);
-      if (method === "GET" && day) return respond(store.dayView(day[1]!, { historicalDrafts: true }));
+      // The month calendar reads many days at once and only needs saved results, so it opts out of past-day drafts.
+      if (method === "GET" && day) return respond(store.dayView(day[1]!, { historicalDrafts: url.searchParams.get("drafts") !== "0" }));
       const exclusion = /^\/v1\/days\/(\d{4}-\d{2}-\d{2})\/segments\/([\w:%.-]{1,200})\/exclude$/.exec(url.pathname);
       if (method === "POST" && exclusion) {
         let id: string;

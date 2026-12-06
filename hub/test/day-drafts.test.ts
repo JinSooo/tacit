@@ -272,6 +272,7 @@ test("HTTP 返回当天及无整理结果的历史草稿，已整理的往日和
     expect(await (await get(`/v1/days/${date}`)).json()).toMatchObject({
       detail: null, drafts: [{ id: earlier.id, late: true }],
     });
+    expect((await get(`/v1/days/${date}?drafts=0`)).status).toBe(404);
     const empty = await get(`/v1/days/${noiseDate}`);
     expect(empty.status).toBe(404);
     expect(await empty.json()).toEqual({ error: "内容不存在" });
