@@ -109,6 +109,8 @@ import java.util.concurrent.CompletableFuture
     val audio=remember{AudioController(app)};val scope=rememberCoroutineScope()
     var state by remember{mutableStateOf(audio.state())}
     var busy by remember { mutableStateOf(false) }
+    val preparation by audio.modelPreparation.collectAsState()
+    val downloadModels = { startSpeechModelDownload(audio, strings, notify) }
     val recorded = reading.recorded
     val loaded = recorded != null
     val rows = recorded?.rows.orEmpty()
@@ -117,6 +119,7 @@ import java.util.concurrent.CompletableFuture
         reading.recorded = reading.recorded?.let { it.copy(speakers = change(it.speakers)) }
     }
     var loadFailed by remember { mutableStateOf(false) }
+    val readRetry = remember { AudioPageReadRetry() }
     val includeIgnored = false
     val update by app.updates.state.collectAsState()
     LaunchedEffect(resumed) {
@@ -153,7 +156,7 @@ import java.util.concurrent.CompletableFuture
         // A sync that brings new Mac summaries only touches the vault, so listen to both.
         owner?.lifecycle?.repeatOnLifecycle(Lifecycle.State.RESUMED) { merge(audio.changes, app.vault.changes).collectLatest {
             state = audio.state()
-            reading.recorded = retryAudioPageRead(onFailure = { loadFailed = true }) {
+            reading.recorded = retryAudioPageRead(onFailure = { loadFailed = true }, wait = readRetry::await) {
                 withContext(Dispatchers.IO) {
                     val voices = audio.listSpeakers(includeIgnored).get()
                     val mac = audio.macVoiceKnown().get()
@@ -166,7 +169,7 @@ import java.util.concurrent.CompletableFuture
                         if (scene.private || scene.records.any { it.id in excluded }) null
                         else scene.records.firstNotNullOfOrNull { written[it.id] }?.let { scene.key to it }
                     }.toMap()
-                    RecordedConversations(voices, mac, rows, byScene)
+                    RecordedConversations(voices, mac, rows, byScene, scenes.any { it.audioAvailable })
                 }
             }
             loadFailed = false
@@ -191,7 +194,8 @@ import java.util.concurrent.CompletableFuture
     // Each day has its own cards, so a sample playing for the old day would keep going with no stop button in sight.
     var showUntranscribed by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(day) { audio.stopSamplePlayback(); showUntranscribed = false; sheetMessage = null }
-    val candidate = myVoiceOverview(speakers, recorded?.macVoice == true).candidate
+    val voice = myVoiceOverview(speakers, recorded?.macVoice == true)
+    val candidate = voice.candidate
     val today = clock.today
     val zone = clock.zone
     val local = remember(rows, timeline, zone) { localConversationDays(rows, timeline, zone) }
@@ -293,15 +297,43 @@ import java.util.concurrent.CompletableFuture
             activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
             health?.recordingNotificationsBlocked == true, macRemoved, strings,
             backgroundLimited = health?.batteryExempt == false || health?.backgroundRestricted == true,
+            preparation = preparation,
+            waitingForVoice = voiceConfirmationWaiting(state.modelsReady, recorded?.hasRecordedSpeech == true, voice),
         )
         if (notice != null) item(key = "notice") {
-                    Box(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) {
-                val route = notice.route
-                when {
-                    notice.start -> NoticeAction(notice.text, strings.text(R.string.recording_consent).takeIf { state.message == null }, strings.text(R.string.turn_on), !busy, startRecording)
-                    route != null -> NoticeRow(notice.text) { onOpenSettings(route) }
-                    notice.openNotifications -> NoticeRow(notice.text) { openSystemPage(activity, SystemPage.NOTIFICATIONS, notify) }
-                    else -> NoticeText(notice.text)
+            Box(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) {
+                when (notice) {
+                    is RecordingNotice.Problem -> {
+                        val route = notice.route
+                        when {
+                            notice.start -> NoticeAction(notice.text, strings.text(R.string.recording_consent).takeIf { state.message == null }, strings.text(R.string.turn_on), !busy, startRecording)
+                            route != null -> NoticeRow(notice.text) { onOpenSettings(route) }
+                            notice.openNotifications -> NoticeRow(notice.text) { openSystemPage(activity, SystemPage.NOTIFICATIONS, notify) }
+                            else -> NoticeText(notice.text)
+                        }
+                    }
+                    is RecordingNotice.Models -> Surface(color = tacitColors.fill, shape = MaterialTheme.shapes.medium) {
+                        val padding = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        if (notice == RecordingNotice.Models.DOWNLOAD) {
+                            Column(padding.fillMaxWidth()) {
+                                Text(strings.text(R.string.recording_models_missing), color = tacitColors.ink)
+                                PrimaryButton(
+                                    strings.text(R.string.models_download_with_size, strings.speechModelSize()),
+                                    downloadModels,
+                                )
+                            }
+                        } else {
+                            SpeechPreparationStatus(
+                                preparation, audio::cancelModelDownload, padding,
+                                retry = downloadModels.takeIf { notice == RecordingNotice.Models.RETRY },
+                            )
+                        }
+                    }
+                    RecordingNotice.VoiceWaiting -> Text(
+                        strings.text(R.string.voice_waiting_for_speech),
+                        Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        color = tacitColors.muted,
+                    )
                 }
             }
         }
@@ -352,7 +384,10 @@ import java.util.concurrent.CompletableFuture
         }
                 if ((!loaded && !loadFailed) || busy) item(key = "progress") { ProgressLine(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) }
                 if (loadFailed) item(key = "failed") {
-                    Text(strings.text(R.string.recordings_unavailable), Modifier.itemMotion(this).padding(top = 16.dp, end = 12.dp), color = tacitColors.attention)
+                    ReadRetryRow(
+                        strings.text(R.string.recordings_unavailable), readRetry::request,
+                        Modifier.itemMotion(this).padding(top = 8.dp, end = 12.dp),
+                    )
         } else if (loaded && day !in availableDays) item(key = "empty") {
                     Text(strings.text(R.string.timeline_empty), Modifier.itemMotion(this).padding(top = 48.dp, end = 12.dp),
                 style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif,
@@ -577,12 +612,20 @@ internal fun rememberRecordingStarter(app: TacitApp, audio: AudioController, not
     }
 }
 
-internal data class RecordingNotice(
-    val text: String,
-    val route: String? = null,
-    val start: Boolean = false,
-    val openNotifications: Boolean = false,
-)
+internal sealed interface RecordingNotice {
+    data class Problem(
+        val text: String,
+        val route: String? = null,
+        val start: Boolean = false,
+        val openNotifications: Boolean = false,
+    ) : RecordingNotice
+
+    enum class Models : RecordingNotice { DOWNLOAD, PREPARING, RETRY }
+    data object VoiceWaiting : RecordingNotice
+}
+
+internal fun voiceConfirmationWaiting(modelsReady: Boolean, hasRecordedSpeech: Boolean, voice: MyVoiceOverview): Boolean =
+    modelsReady && hasRecordedSpeech && voice.confirmed.isEmpty() && !voice.syncedFromMac && voice.candidate == null
 
 internal fun recordingNotice(
     state: AudioState,
@@ -592,20 +635,26 @@ internal fun recordingNotice(
     macRemoved: Boolean,
     strings: UiStrings,
     backgroundLimited: Boolean = false,
+    preparation: SpeechPreparationState = SpeechPreparationState(),
+    waitingForVoice: Boolean = false,
 ): RecordingNotice? = when {
     !microphoneGranted && (wanted || state.recording) ->
-        RecordingNotice(strings.text(R.string.microphone_ungranted), Sources.AUDIO)
+        RecordingNotice.Problem(strings.text(R.string.microphone_ungranted), Sources.AUDIO)
     !state.recording && !wanted && state.message == null ->
-        RecordingNotice(strings.text(R.string.recording_off), start = true)
+        RecordingNotice.Problem(strings.text(R.string.recording_off), start = true)
     !state.recording && state.message != null ->
-        RecordingNotice(strings.text(state.message), start = true)
-    !state.modelsReady ->
-        RecordingNotice(strings.text(R.string.recording_models_missing), SettingsRoutes.SPEECH)
-    state.message != null -> RecordingNotice(strings.text(state.message))
-    notificationsBlocked -> RecordingNotice(strings.text(R.string.recording_notifications_off), openNotifications = true)
-    macRemoved -> RecordingNotice(strings.text(R.string.mac_removed_notice), SettingsRoutes.MAC)
+        RecordingNotice.Problem(strings.text(state.message), start = true)
+    !state.modelsReady -> when {
+        preparation.busy -> RecordingNotice.Models.PREPARING
+        preparation.phase == SpeechPreparationPhase.ERROR -> RecordingNotice.Models.RETRY
+        else -> RecordingNotice.Models.DOWNLOAD
+    }
+    state.message != null -> RecordingNotice.Problem(strings.text(state.message))
+    notificationsBlocked -> RecordingNotice.Problem(strings.text(R.string.recording_notifications_off), openNotifications = true)
+    macRemoved -> RecordingNotice.Problem(strings.text(R.string.mac_removed_notice), SettingsRoutes.MAC)
     backgroundLimited && (state.recording || wanted) ->
-        RecordingNotice(strings.text(R.string.recording_background_limited), SettingsRoutes.BACKGROUND)
+        RecordingNotice.Problem(strings.text(R.string.recording_background_limited), SettingsRoutes.BACKGROUND)
+    waitingForVoice -> RecordingNotice.VoiceWaiting
     else -> null
 }
 

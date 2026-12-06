@@ -5,7 +5,6 @@ import android.app.Activity
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
@@ -39,7 +38,6 @@ import top.jinso.tacit.i18n.UiStrings
 import top.jinso.tacit.ui.components.*
 import java.util.concurrent.CompletableFuture
 
-/** Model controls live only in Settings; opening this page never starts a download. */
 internal data class AccelerationDisplay(
     val status: String?,
     val value: String?,
@@ -74,14 +72,14 @@ internal fun accelerationDisplay(
     val strings = uiStrings()
     val audio = remember(app) { AudioController(app) }
     var modelsReady by remember { mutableStateOf<Boolean?>(null) }
-    var preparation by remember { mutableStateOf(audio.modelPreparation()) }
+    val preparation by audio.modelPreparation.collectAsState()
+    val download = { startSpeechModelDownload(audio, strings, notify) }
     var accelerationReady by remember { mutableStateOf(false) }
     var accelerationFallback by remember { mutableStateOf(audio.accelerationUsingFallback()) }
     val models = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val uri = result.data?.data
         if (result.resultCode == Activity.RESULT_OK && uri != null) {
             runCatching { audio.importModels(uri) }.onFailure { notify(strings.text(R.string.models_preparing)) }
-            preparation = audio.modelPreparation()
         }
     }
     val owner = LocalActivity.current as? LifecycleOwner
@@ -91,61 +89,29 @@ internal fun accelerationDisplay(
                 val installed = withContext(Dispatchers.IO) { audio.modelsReady() to audio.accelerationReady() }
                 modelsReady = installed.first
                 accelerationReady = installed.second
-                preparation = audio.modelPreparation()
                 accelerationFallback = audio.accelerationUsingFallback()
                 delay(250)
             }
         }
     }
     GroupCard {
-        SettingsRow(strings.text(R.string.speech_models), status = if (modelsReady == false) strings.text(R.string.models_missing_size) else null,
-            problem = modelsReady == false) {
-            if (modelsReady != null && !preparation.busy) {
-                val download = {
-                    runCatching { audio.downloadModels() }.onFailure { notify(strings.text(R.string.models_preparing)) }
-                    preparation = audio.modelPreparation()
-                }
+        val retryDownload = modelsReady == false && preparation.phase == SpeechPreparationPhase.ERROR
+        SettingsRow(
+            strings.text(R.string.speech_models),
+            status = if (modelsReady == false) strings.text(R.string.models_missing_size, strings.speechModelSize()) else null,
+            problem = modelsReady == false,
+        ) {
+            if (modelsReady != null && !preparation.busy && !retryDownload) {
                 if (modelsReady == true) TonalButton(strings.text(R.string.download_again), download)
                 else PrimaryButton(strings.text(R.string.models_download), download)
             }
         }
         if (preparation.busy || preparation.message != null) {
             GroupDivider()
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val message = preparation.message?.resolve(strings)
-                if (preparation.busy) {
-                    if (preparation.phase == SpeechPreparationPhase.DOWNLOADING) {
-                        val fraction = (preparation.receivedBytes.toFloat() / preparation.totalBytes.coerceAtLeast(1))
-                            .coerceIn(0f, 1f)
-                        // Progress is polled every 250 ms; following it smoothly keeps the bar from stepping.
-                        val progress by animateFloatAsState(
-                            fraction, Motion.polled(), label = "download",
-                        )
-                        LinearProgressIndicator(
-                            progress = { progress },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = tacitColors.accent,
-                            trackColor = tacitColors.fill,
-                        )
-                    } else ProgressLine()
-                }
-                if (message != null) {
-                    val label = if (preparation.phase == SpeechPreparationPhase.DOWNLOADING &&
-                        !preparation.cancelling && preparation.receivedBytes > 0L
-                    ) {
-                        val percent = (preparation.receivedBytes * 100 / preparation.totalBytes.coerceAtLeast(1)).coerceIn(0, 100)
-                        strings.text(R.string.model_download_progress, message, percent)
-                    } else message
-                    Caption(label, color = if (preparation.phase == SpeechPreparationPhase.ERROR) tacitColors.attention else tacitColors.muted)
-                }
-                if (preparation.busy && preparation.phase != SpeechPreparationPhase.IMPORTING) {
-                    TextAction(
-                        if (preparation.cancelling) strings.text(R.string.cancelling) else strings.text(R.string.download_cancel),
-                        { audio.cancelModelDownload(); preparation = audio.modelPreparation() },
-                        enabled = preparation.canCancel,
-                    )
-                }
-            }
+            SpeechPreparationStatus(
+                preparation, audio::cancelModelDownload, Modifier.padding(12.dp),
+                retry = download.takeIf { retryDownload },
+            )
         }
         GroupDivider()
         val canImport = modelsReady != null && !preparation.busy
@@ -170,7 +136,6 @@ internal fun accelerationDisplay(
                     {
                         TonalButton(strings.text(R.string.prepare), {
                             runCatching { audio.downloadAcceleration() }.onFailure { notify(strings.text(R.string.acceleration_prepare_failed)) }
-                            preparation = audio.modelPreparation()
                         }, enabled = modelsReady == true && canImport)
                     }
                 } else null,
@@ -290,7 +255,11 @@ private fun SpeakerSettings(
     GroupLabel(strings.text(R.string.my_voice))
     val current = speakers
     when {
-        loadFailed -> GroupCard { SettingsRow(strings.text(R.string.voices_unavailable)) }
+        loadFailed -> GroupCard {
+            SettingsRow(strings.text(R.string.voices_unavailable)) {
+                TextAction(strings.text(R.string.retry), { refresh++ }, color = tacitColors.accent)
+            }
+        }
         current == null -> ProgressLine()
         else -> GroupCard {
             val overview = myVoiceOverview(current, macVoice)
@@ -425,6 +394,7 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
     }
     var storage by remember { mutableStateOf<AudioStorageUsage?>(null) }
     var loadFailed by remember { mutableStateOf(false) }
+    var refresh by remember { mutableIntStateOf(0) }
     var clear by remember { mutableStateOf(false) }
     var retentionConfirmation by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var savedDays by remember { mutableIntStateOf(app.prefs.retentionDays) }
@@ -434,7 +404,7 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
     }
     var macDays by remember { mutableStateOf<Int?>(null) }
     val owner = LocalActivity.current as? LifecycleOwner
-    LaunchedEffect(app, audio, busy, owner) {
+    LaunchedEffect(app, audio, busy, owner, refresh) {
         if (busy) return@LaunchedEffect
         suspend fun reload() {
             try {
@@ -476,7 +446,9 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
         }
         val syncedDays = macDays
         if (storage == null) {
-            if (loadFailed) GroupNote(strings.text(R.string.operation_failed), color = tacitColors.attention)
+            if (loadFailed) SettingsRow(strings.text(R.string.recordings_unavailable)) {
+                TextAction(strings.text(R.string.retry), { refresh++ }, color = tacitColors.accent)
+            }
             else ProgressLine()
         } else if (syncedDays != null) {
             SettingsRow(strings.text(R.string.retention_period), status = strings.text(R.string.follows_mac), value = format.retentionLabel(syncedDays))

@@ -22,6 +22,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -92,7 +93,6 @@ class AudioController internal constructor(
     }
     internal fun reclaimPublishedAudio(preview: PublishedAudioPreview) = runtime.change {
         synchronized(runtime.lock) {
-            runtime.playback.stopTranscript { it.clipId in preview.clipIds }
             runtime.store.reclaimPublishedAudio(preview, runtime.cleanupProtection(), runtime.app.vault::hasLocalAudioTranscript)
         }
     }
@@ -153,7 +153,7 @@ class AudioController internal constructor(
         return runtime.change { synchronized(runtime.lock) { runtime.ledger.ignore(id, ignored) } }
     }
     fun ignore(id: String): CompletableFuture<Unit> = setIgnored(id, true)
-    internal fun modelPreparation() = runtime.modelPreparation
+    internal val modelPreparation get() = runtime.modelPreparation
     fun downloadModels(): CompletableFuture<Unit> = runtime.downloadModels()
     fun supportsNpu() = QnnCatalog.supported()
     fun accelerationUsingFallback() = runtime.accelerationFallback
@@ -190,7 +190,7 @@ class AudioController internal constructor(
         stop(discardPending = true); stopPlayback()
         return runtime.change {
             synchronized(runtime.lock) {
-                runtime.playback.stopTranscript { true }
+                runtime.playback.stop()
                 runtime.store.clear()
             }
         }
@@ -264,7 +264,8 @@ internal class AudioRuntime private constructor(val context: Context) {
     val lock = Any()
     /** Guards only requested/generation and the recording start handshake; held for microseconds, safe on main. */
     val control = Any()
-    val store = EncryptedAudioStore(context)
+    val playback = SamplePlayback()
+    val store = EncryptedAudioStore(context, playback::stopClip)
     val ledger = AudioLedger(store)
     val queries = AudioQueries(store, ledger, ::retentionDays, ::sampledSpeakers, ::macVoiceprint)
 
@@ -414,26 +415,26 @@ internal class AudioRuntime private constructor(val context: Context) {
     private val modelWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "tacit-model-download") }
     private val modelLock = Any()
     private var modelCancellation: ModelDownloadCancellation? = null
-    @Volatile var modelPreparation = SpeechPreparationState()
-        private set
+    private val preparation = MutableStateFlow(SpeechPreparationState())
+    val modelPreparation = preparation.asStateFlow()
 
     private fun beginModelPreparation(phase: SpeechPreparationPhase): ModelDownloadCancellation = synchronized(modelLock) {
-        check(!modelPreparation.busy) { "模型正在准备，请等待完成或取消下载" }
+        check(!preparation.value.busy) { "模型正在准备，请等待完成或取消下载" }
         ModelDownloadCancellation().also {
             modelCancellation = it
-            modelPreparation = SpeechPreparationState(phase, message = if (phase == SpeechPreparationPhase.IMPORTING) UiMessage(R.string.model_wait_recording) else UiMessage(R.string.model_connecting_download))
+            preparation.value = SpeechPreparationState(phase, message = if (phase == SpeechPreparationPhase.IMPORTING) UiMessage(R.string.model_wait_recording) else UiMessage(R.string.model_connecting_download))
         }
     }
     fun cancelModelDownload() = synchronized(modelLock) {
-        if (modelPreparation.canCancel && modelCancellation?.cancel() == true)
-            modelPreparation = modelPreparation.copy(cancelling = true, message = UiMessage(R.string.model_cancelling))
+        if (preparation.value.canCancel && modelCancellation?.cancel() == true)
+            preparation.value = preparation.value.copy(cancelling = true, message = UiMessage(R.string.model_cancelling))
     }
     private fun updateModelPreparation(phase: SpeechPreparationPhase, bytes: Long, message: UiMessage) = synchronized(modelLock) {
-        modelPreparation = modelPreparation.copy(phase = phase, receivedBytes = bytes,
-            message = if (modelPreparation.cancelling) UiMessage(R.string.model_cancelling) else message)
+        preparation.value = preparation.value.copy(phase = phase, receivedBytes = bytes,
+            message = if (preparation.value.cancelling) UiMessage(R.string.model_cancelling) else message)
     }
     private fun modelFinished(error: Throwable?) = synchronized(modelLock) {
-        modelPreparation = modelPreparation.finished(error)
+        preparation.value = preparation.value.finished(error)
         modelCancellation = null
     }
     fun downloadModels(): CompletableFuture<Unit> {
@@ -465,7 +466,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     fun downloadAcceleration(): CompletableFuture<Unit> {
         check(QnnCatalog.supported()) { "当前设备不支持本机加速" }
         val cancellation = beginModelPreparation(SpeechPreparationPhase.DOWNLOADING)
-        synchronized(modelLock) { modelPreparation = modelPreparation.copy(totalBytes = QnnCatalog.archive.bytes) }
+        synchronized(modelLock) { preparation.value = preparation.value.copy(totalBytes = QnnCatalog.archive.bytes) }
         return CompletableFuture.supplyAsync({
             check(models.current() != null) { "请先准备语音模型" }
             val stage = qnnModels.download(cancellation) { bytes, _ ->
@@ -522,7 +523,6 @@ internal class AudioRuntime private constructor(val context: Context) {
     @Volatile var message: Int? = null
     @Volatile var processingProblem: Int? = null
     private var engine: AcceleratedSpeechEngine? = null
-    val playback = SamplePlayback()
     fun allowed() = app.prefs.enabled(AUDIO_SOURCE)
     fun invalidatePolicy() { policyRevisions.incrementAndGet() }
     fun report(text: Int) { message = text; changed() }
