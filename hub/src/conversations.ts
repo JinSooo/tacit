@@ -23,55 +23,81 @@ CREATE TABLE IF NOT EXISTS conversation_lines(conversation_ref TEXT NOT NULL,at 
 PRAGMA user_version=8;
 `;
 
-/**
- * One rendered turn longer than the budget (a long monologue) is cut into pieces that fit,
- * at a sentence end when one falls in the second half of the piece. Later pieces repeat the
- * "HH:mm speaker：" label so each still says who is talking.
- */
-export function splitSummaryTurn(turn: string, budget: number): string[] {
-  const points = Array.from(turn);
-  if (points.length <= budget) return [turn];
-  const label = Array.from(/^\d\d:\d\d [^：\n]{0,40}：/u.exec(turn)?.[0] ?? "");
-  const prefix = label.length < budget / 2 ? label : [];
+/** Cut an overlong utterance at a sentence end when one falls in the second half. */
+function splitSummaryText(text: string, budget: number): string[] {
+  const points = Array.from(text);
+  if (points.length <= budget) return [text];
   const parts: string[] = [];
   for (let start = 0; start < points.length;) {
-    const room = budget - (start ? prefix.length : 0);
-    let end = Math.min(start + room, points.length);
+    let end = Math.min(start + budget, points.length);
     if (end < points.length) {
-      for (let i = end; i > start + Math.floor(room / 2); i--) {
+      for (let i = end; i > start + Math.floor(budget / 2); i--) {
         if (/[。！？!?.\n]/u.test(points[i - 1]!)) { end = i; break; }
       }
     }
-    parts.push((start ? prefix.join("") : "") + points.slice(start, end).join(""));
+    parts.push(points.slice(start, end).join(""));
     start = end;
   }
   return parts;
 }
 
 type SummaryLine = { text: string; source: PointSource };
+type SummaryTurn = { label: string; lines: SummaryLine[] };
 
-/** Number pieces before selecting chunks so a line number never means two different turns. */
-export function summaryChunks(turns: SummaryLine[], budget = conversationSummary.rules.transcriptChars) {
+const lineDigits = conversationSummary.lineDigits;
+const lineNumberToken = new RegExp(`(?:#\\d+)?[${lineDigits}]`, "gu");
+const escapeLineDigits = (text: string) => text.replace(new RegExp(`[${lineDigits}]`, "gu"), digit => `(${lineDigits.indexOf(digit)})`);
+const linePrefix = (number: number) => `#${Math.floor(number / 10)}`;
+
+/** A removed prefix could change the meaning of later digits. Keep references only if the numbering survived redaction. */
+export function summaryNumberingIntact(text: string, redacted: string): boolean {
+  return JSON.stringify(text.match(lineNumberToken)) === JSON.stringify(redacted.match(lineNumberToken));
+}
+
+/** Pack whole turns, numbering their utterances globally before selecting which chunks to send. */
+export function summaryChunks(turns: SummaryTurn[], budget = conversationSummary.rules.transcriptChars) {
   const chunks: { text: string; sources: Map<number, PointSource> }[] = [];
-  let lines: string[] = [], size = 0, next = 1;
+  let rows: string[] = [], size = 0, next = 1;
   let sources = new Map<number, PointSource>();
-  const prefixRoom = String(turns.reduce((sum, turn) => sum + turn.text.length, 0)).length + 3;
   const flush = () => {
-    if (lines.length) chunks.push({ text: lines.join("\n"), sources });
-    lines = [];
+    if (rows.length) chunks.push({ text: rows.join("\n"), sources });
+    rows = [];
     sources = new Map();
     size = 0;
   };
+  const count = (text: string) => Array.from(text).length;
+  // Each fragment consumes at least one character, so this also bounds the longest number prefix.
+  const markerRoom = String(turns.reduce((sum, turn) => sum + turn.lines.reduce((n, line) => n + line.text.length, 0), 0)).length + 2;
   for (const turn of turns) {
-    for (const part of splitSummaryTurn(turn.text, budget - prefixRoom)) {
-      const number = next++;
-      const line = `[${number}] ${part}`;
-      const length = Array.from(line).length;
-      if (size + length + (lines.length ? 1 : 0) > budget) flush();
-      size += length + (lines.length ? 1 : 0);
-      lines.push(line);
-      sources.set(number, turn.source);
+    const label = Array.from(escapeLineDigits(turn.label)).slice(0, Math.floor(budget / 2)).join("");
+    const labelSize = count(label);
+    let row = "", rowSize = 0;
+    let rowSources: [number, PointSource][] = [];
+    const leadingPrefix = (number: number) => number % 10 === 0 ? "" : linePrefix(number);
+    const append = () => {
+      if (!rowSources.length) return;
+      const prefix = leadingPrefix(rowSources[0]![0]);
+      if (rows.length && size + rowSize + labelSize + 1 > budget) flush();
+      rows.push(label + (rows.length ? "" : prefix) + row);
+      size += labelSize + rowSize + (rows.length === 1 ? prefix.length : 1);
+      for (const [number, source] of rowSources) sources.set(number, source);
+      row = "";
+      rowSize = 0;
+      rowSources = [];
+    };
+    for (const line of turn.lines) {
+      const clean = escapeLineDigits(line.text);
+      for (const part of splitSummaryText(clean, Math.max(1, budget - labelSize - markerRoom))) {
+        const number = next++;
+        const marked = (number % 10 === 0 ? linePrefix(number) : "") + lineDigits[number % 10]! + part;
+        const length = count(marked);
+        if (rowSources.length && labelSize + leadingPrefix(rowSources[0]![0]).length + rowSize + length > budget) append();
+        row += marked;
+        rowSize += length;
+        rowSources.push([number, line.source]);
+      }
     }
+    append();
   }
   flush();
   const total = chunks.length, cap = conversationSummary.rules.maxChunks;
@@ -133,7 +159,10 @@ function parseTimedTurn(raw: string): TranscriptTurn | null {
   return line ? { clock: line[1]!, label: line[2]!.trim(), text: line[3]!.trim() } : null;
 }
 
-type IndexedTranscriptTurn = TranscriptTurn & { line_index: number };
+type IndexedTranscriptTurn = TranscriptTurn & {
+  line_index: number;
+  continuations?: { line_index: number; text: string }[];
+};
 
 function transcriptRows(body: string, android: boolean): IndexedTranscriptTurn[] {
   const turns: IndexedTranscriptTurn[] = [];
@@ -144,13 +173,17 @@ function transcriptRows(body: string, android: boolean): IndexedTranscriptTurn[]
     if (!android) continue;
     const line = /^(我|对方(?:\s*\d+)?)[：:](.*)$/u.exec(text);
     if (line) turns.push({ label: line[1]!, text: line[2]!.trim(), line_index });
-    else if (text && turns.length) turns.at(-1)!.text += `\n${text}`;
+    else if (text && turns.length) {
+      const turn = turns.at(-1)!;
+      (turn.continuations ??= []).push({ line_index, text });
+      turn.text += `\n${text}`;
+    }
   }
   return turns;
 }
 
 export function parseAndroidTranscript(body: string): TranscriptTurn[] {
-  return transcriptRows(body, true).map(({ line_index: _, ...turn }) => turn);
+  return transcriptRows(body, true).map(({ line_index: _, continuations: _continuations, ...turn }) => turn);
 }
 
 function timedTranscriptRows(body: string, t_start: string, source?: string) {
@@ -166,7 +199,7 @@ function timedTranscriptRows(body: string, t_start: string, source?: string) {
 
 /** 采集端写的正文每行是"[HH:MM:SS] 说话人：内容"，时间是本地钟点；跨过午夜的行算到第二天。 */
 export function parseTranscript(body: string, t_start: string, source?: string): Line[] {
-  return timedTranscriptRows(body, t_start, source).map(({ line_index: _, ...turn }) => turn);
+  return timedTranscriptRows(body, t_start, source).map(({ line_index: _, continuations: _continuations, ...turn }) => turn);
 }
 
 const FILLER = /^(嗯|啊|哦|噢|呃|额|唉|哎|诶|欸|嘿|喂|哈|呀|yeah|yes|yep|oh|ok|okay|hello|hi|hey|wei|uh|um|hmm|mm|bye)+$/i;
@@ -207,13 +240,17 @@ function readableLines<T extends Line>(lines: T[], name: (label: string, speaker
   return { kept, cjkMajority };
 }
 
+function sameSpeakerTurn(speaker: string, last: number, next: { speaker: string; at_ms: number }) {
+  return speaker === next.speaker && next.at_ms - last <= 60_000;
+}
+
 /** 去噪、去掉两路录到的同一句（回声），同一个人一分钟内接着说的合成一段。 */
 export function readableTurns(lines: Line[], name: (label: string, speakerId?: string | null) => string): Turn[] {
   const { kept, cjkMajority } = readableLines(lines, name);
   const out: (Turn & { last: number })[] = [];
   for (const k of kept) {
     const prev = out.at(-1);
-    if (prev && prev.speaker === k.speaker && k.at_ms - prev.last <= 60_000) {
+    if (prev && sameSpeakerTurn(prev.speaker, prev.last, k)) {
       prev.text += cjkMajority
         ? (/[。！？!?…,，、；;：:]$/.test(prev.text) ? k.text : `，${k.text}`)
         : (/[.!?…,;:]$/.test(prev.text) ? ` ${k.text}` : `, ${k.text}`);
@@ -302,7 +339,7 @@ function groupLines(db: HubDB, g: ConversationGroup) {
     const r = record.get(id);
     const version = db.effective(id);
     if (!r || !version) return [];
-    const lines: (Line & { source: PointSource })[] = timedTranscriptRows(version.body, r.t_start, r.source)
+    const lines = timedTranscriptRows(version.body, r.t_start, r.source)
       .map(({ line_index, ...line }) => ({ ...line, source: { record_id: id, revision_id: version.id, line_index } }));
     if (r.source === "android.audio") return lines;
     const overrides = new Map((db.db.prepare("SELECT at,speaker_id,hidden FROM conversation_lines WHERE conversation_ref=?").all(r.source_ref ?? "") as { at: string; speaker_id: string | null; hidden: number }[]).map(o => [o.at, o]));
@@ -320,18 +357,37 @@ export function groupTurns(db: HubDB, g: ConversationGroup): Turn[] {
 
 /** Use the same filtering as the display, but keep the individual utterances addressable. */
 export function groupSummaryLines(db: HubDB, g: ConversationGroup, namer: ReturnType<ReturnType<typeof speakerNamer>>) {
-  return readableLines(groupLines(db, g), namer).kept;
+  const { kept } = readableLines(groupLines(db, g), namer);
+  // Keep the old display/filtering behavior for Android paragraphs. Give each surviving
+  // continuation its own model number only after the paragraph has passed those filters.
+  const utterances = kept.flatMap(({ continuations, ...line }) => continuations
+    ? [
+      { ...line, text: line.text.split("\n", 1)[0]! },
+      ...continuations.map(({ text, line_index }) => ({ ...line, text, source: { ...line.source, line_index } })),
+    ].filter(part => part.text)
+    : [line]);
+  return utterances.map((line, index) => {
+    const prev = utterances[index - 1];
+    return { ...line, startsTurn: !prev || !sameSpeakerTurn(prev.speaker, prev.at_ms, line) };
+  });
 }
 
 export interface PointSource { record_id: string; revision_id: string; line_index: number }
 export interface Summary { title: string; summary: string; points: string[]; point_sources?: PointSource[][] }
 interface SummaryRow { id: string; record_ids: string; title: string; summary: string; points: string; point_sources: string | null }
 
-export function ensureConversationPointSources(db: HubDB["db"]) {
-  if (!db.prepare("SELECT 1 FROM pragma_table_info('conversation_summaries') WHERE name='point_sources'").get()) {
-    db.exec("ALTER TABLE conversation_summaries ADD COLUMN point_sources TEXT");
-  }
-}
+// Keep the released Hub's six-column INSERT valid. The trigger also clears references when
+// that Hub overwrites a summary, so old references cannot be attached to its new point text.
+export const conversationPointSourcesSchema = `
+CREATE TABLE IF NOT EXISTS conversation_point_sources(
+  summary_id TEXT PRIMARY KEY NOT NULL REFERENCES conversation_summaries(id) ON DELETE CASCADE,
+  point_sources TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS conversation_point_sources_clear_on_update
+AFTER UPDATE ON conversation_summaries BEGIN
+  DELETE FROM conversation_point_sources WHERE summary_id=OLD.id;
+END;
+`;
 
 /** Keep one list per point. A stale or invalid location must never hide the point text. */
 function currentPointSources(db: HubDB, g: ConversationGroup, points: number, sources: unknown): PointSource[][] | undefined {
@@ -363,20 +419,25 @@ function currentPointSources(db: HubDB, g: ConversationGroup, points: number, so
 /** 记录组成和存的时候一样才算数；对话后来又接上了新的一段，总结要重写。 */
 export function storedSummary(db: HubDB, g: ConversationGroup): Summary | null {
   if (g.private || anyExcludedRoots(db, g.record_ids)) return null;
-  const row = db.db.prepare("SELECT * FROM conversation_summaries WHERE id=?").get(g.id) as SummaryRow | undefined;
+  const row = db.db.prepare<[string], SummaryRow>(`SELECT s.id,s.record_ids,s.title,s.summary,s.points,p.point_sources
+    FROM conversation_summaries s LEFT JOIN conversation_point_sources p ON p.summary_id=s.id WHERE s.id=?`).get(g.id);
   if (!row || row.record_ids !== JSON.stringify(g.record_ids)) return null;
   const points = JSON.parse(row.points) as string[];
   const sources = row.point_sources === null ? undefined : currentPointSources(db, g, points.length, JSON.parse(row.point_sources));
   return { title: row.title, summary: row.summary, points, ...(sources === undefined ? {} : { point_sources: sources }) };
 }
 export function saveSummary(db: HubDB, g: ConversationGroup, s: Summary, at = new Date().toISOString()) {
-  if (anyExcludedRoots(db, g.record_ids)) return false;
-  const sources = currentPointSources(db, g, s.points.length, s.point_sources);
-  db.db.prepare(`INSERT INTO conversation_summaries(id,record_ids,title,summary,points,created_at,point_sources) VALUES(?,?,?,?,?,?,?)
-    ON CONFLICT(id) DO UPDATE SET record_ids=excluded.record_ids,title=excluded.title,summary=excluded.summary,
-      points=excluded.points,created_at=excluded.created_at,point_sources=excluded.point_sources`)
-    .run(g.id, JSON.stringify(g.record_ids), s.title, s.summary, JSON.stringify(s.points), at, sources === undefined ? null : JSON.stringify(sources));
-  return true;
+  return db.db.transaction(() => {
+    if (anyExcludedRoots(db, g.record_ids)) return false;
+    const sources = currentPointSources(db, g, s.points.length, s.point_sources);
+    db.db.prepare(`INSERT INTO conversation_summaries(id,record_ids,title,summary,points,created_at) VALUES(?,?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET record_ids=excluded.record_ids,title=excluded.title,summary=excluded.summary,
+        points=excluded.points,created_at=excluded.created_at`)
+      .run(g.id, JSON.stringify(g.record_ids), s.title, s.summary, JSON.stringify(s.points), at);
+    if (sources !== undefined) db.db.prepare("INSERT INTO conversation_point_sources(summary_id,point_sources) VALUES(?,?)")
+      .run(g.id, JSON.stringify(sources));
+    return true;
+  }).immediate();
 }
 const SELF_SUMMARIZING = "self_summarizing_devices";
 /** 自己写对话总结的设备（手机开了“AI 总结”）：中枢不再给它们的对话写，只采用它们传上来的。已移除的设备不算。 */

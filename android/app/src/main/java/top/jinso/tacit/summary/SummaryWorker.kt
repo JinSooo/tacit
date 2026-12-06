@@ -121,7 +121,7 @@ internal class PhoneSummarizer(private val app: TacitApp) {
                     else runCatching { audio.renderTranscript(r.id, r.body).get() }.getOrDefault(r.body)
                 summaryTurns(r, correction, rendered)
             }
-            if (turns.sumOf { speechUnits(it.text) } < SummaryRules.MIN_CHARS) return@mapNotNull null
+            if (turns.sumOf { turn -> turn.lines.sumOf { speechUnits(it.text) } } < SummaryRules.MIN_CHARS) return@mapNotNull null
             val input = summaryChunks(turns)
             if (input.chunks.isEmpty()) null else Pending(g, input, attempt)
         }.take(SummaryRules.PER_ROUND).toList()
