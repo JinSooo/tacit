@@ -218,8 +218,11 @@ import java.util.concurrent.CompletableFuture
     Column(Modifier.fillMaxSize()) {
         // The date bar stays put while the day below changes, so the arrows never move under a finger.
         BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 20.dp, bottom = 4.dp)) {
-            // Leave room for a full date and its calendar arrow when the toolbar gains a fourth icon.
-            val separateDayNav = maxWidth < (256 + 144 * LocalDensity.current.fontScale).dp
+            // Four icons beside a full date only fit on wide screens. Phones stack the day arrows under search and
+            // settings, next to the weekday line; very large text gives the arrows a row of their own.
+            val fontScale = LocalDensity.current.fontScale
+            val inlineDayNav = maxWidth >= (256 + 144 * fontScale).dp
+            val separateDayNav = maxWidth < (176 + 144 * fontScale).dp
             val dayNavigation: @Composable RowScope.() -> Unit = {
                 val earlierTint by animateColorAsState(if (earlier != null) tacitColors.muted else tacitColors.faint, Motion.quick(), label = "earlier")
                 val laterTint by animateColorAsState(if (later != null) tacitColors.muted else tacitColors.faint, Motion.quick(), label = "later")
@@ -244,12 +247,19 @@ import java.util.concurrent.CompletableFuture
                             DayHeading(it, today)
                         }
                     }
-                    if (!separateDayNav) dayNavigation()
-                    IconButton(onClick = onOpenSearch) {
-                        Icon(Icons.Outlined.Search, strings.text(R.string.search), tint = tacitColors.muted)
+                    val pageActions: @Composable RowScope.() -> Unit = {
+                        IconButton(onClick = onOpenSearch) {
+                            Icon(Icons.Outlined.Search, strings.text(R.string.search), tint = tacitColors.muted)
+                        }
+                        IconButton(onClick = { onOpenSettings(null) }) {
+                            Icon(Icons.Outlined.Settings, strings.text(R.string.settings), tint = tacitColors.muted)
+                        }
                     }
-                    IconButton(onClick = { onOpenSettings(null) }) {
-                        Icon(Icons.Outlined.Settings, strings.text(R.string.settings), tint = tacitColors.muted)
+                    if (inlineDayNav) dayNavigation()
+                    if (inlineDayNav || separateDayNav) pageActions()
+                    else Column(horizontalAlignment = Alignment.End) {
+                        Row(content = pageActions)
+                        Row(verticalAlignment = Alignment.CenterVertically, content = dayNavigation)
                     }
                 }
                 if (separateDayNav) Row(
