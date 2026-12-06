@@ -517,5 +517,21 @@
       ]
     },
     "problem": null
+  },
+  {
+    "name": "legacy string points keep their text with no references",
+    "lang": "zh",
+    "transcriptLines": [1],
+    "input": {
+      "title": "展柜盘点",
+      "summary": "定了盘点。",
+      "points": [" 带图纸 ", {"text": "准备样品", "lines": [1]}]
+    },
+    "output": {
+      "title": "展柜盘点",
+      "summary": "定了盘点。",
+      "points": [{"text": "带图纸", "lines": []}, {"text": "准备样品", "lines": [1]}]
+    },
+    "problem": null
   }
 ]

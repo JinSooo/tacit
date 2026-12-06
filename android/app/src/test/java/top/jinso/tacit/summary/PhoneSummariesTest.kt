@@ -251,6 +251,20 @@ class PhoneSummariesTest {
         assertEquals(emptyList<String>(), mismatches)
     }
 
+    @Test fun legacyStringPointsAreAcceptedWithoutRetry() {
+        var calls = 0
+        val client = SummaryClient(SummaryModel("https://api.example.com/v1", "m", "")) { _, _, _ ->
+            calls++
+            val content = JSONObject.quote("""{"title":"展柜盘点","summary":"定了盘点。","points":["带图纸"]}""")
+            200 to """{"choices":[{"finish_reason":"stop","message":{"content":$content}}]}"""
+        }
+        val input = summaryChunks(listOf(turn(0, "我", "定了盘点。还要带上图纸。")))
+        val summary = client.summarize(0, minute, input)
+        assertEquals(listOf(SummaryPoint("带图纸")), summary.points)
+        assertEquals(listOf(emptyList<ConversationPointSource>()), input.pointSources(summary.points))
+        assertEquals(1, calls)
+    }
+
     @Test fun fiveSentencesRetryOnceThenKeepFourWholeSentencesFromTheRetry() {
         val prompts = mutableListOf<String>()
         val client = SummaryClient(SummaryModel("https://api.example.com/v1", "m", "")) { _, _, body ->
