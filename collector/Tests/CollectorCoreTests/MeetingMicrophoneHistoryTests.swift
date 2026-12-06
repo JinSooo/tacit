@@ -2,6 +2,22 @@ import Foundation
 import Testing
 @testable import CollectorCore
 
+@Test(arguments: [(8.10, 10.90, 12.05), (10.10, 10.80, 12.0)])
+func meetingAdmissionIncludesThePersistedEndSecond(start: Double, end: Double, probe: Double) throws {
+  let base = Date(timeIntervalSince1970: 1_800_000_000)
+  let start = base.addingTimeInterval(start), end = base.addingTimeInterval(end)
+  let probe = base.addingTimeInterval(probe)
+  var history = MeetingMicrophoneHistory()
+  history.observe(inputBundles: ["us.zoom.xos"], at: probe)
+  var meta = AudioMetadata(start: start)
+  let segment = AudioSegment(file: "sys-0001.enc", track: .sys, start: start, end: end, dbfs: -20)
+  meta.segments = [segment]
+  meta.meeting_periods = history.periods(since: start, through: end)
+
+  let persisted = try AudioMetadata.decode(meta.encoded())
+  #expect(persisted.isMeeting(segment))
+}
+
 @Test func idleMeetingAppsDoNotTriggerException() {
   var history = MeetingMicrophoneHistory()
   // 合成场景：微信、飞书常开，但当前只有非会议软件在使用麦克风。

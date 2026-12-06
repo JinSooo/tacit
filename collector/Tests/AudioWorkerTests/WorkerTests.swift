@@ -373,7 +373,8 @@ func workerPublishesOnlyMeetingSystemSegmentsUnlessMetadataPredatesPeriods(legac
     meta.segments[i].t_start = LocalTime.iso(start.addingTimeInterval(bounds.0))
     meta.segments[i].t_end = LocalTime.iso(start.addingTimeInterval(bounds.1))
   }
-  meta.meeting_periods = [.init(app: "test.meeting", start: start.addingTimeInterval(8), end: start.addingTimeInterval(20))]
+  // The outside clip's persisted end second ends exactly at the meeting start.
+  meta.meeting_periods = [.init(app: "test.meeting", start: start.addingTimeInterval(9), end: start.addingTimeInterval(20))]
   meta.t_end = meta.segments[2].t_end
   try store.writeMetadata(meta)
   let hub = FakeHub(), models = FakeModels()

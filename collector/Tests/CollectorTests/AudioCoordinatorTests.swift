@@ -133,7 +133,7 @@ func recorderSplitsOnlyWhenNeitherTrackBridgesTheGap(systemStart: Double) throws
   }
   let coordinator = AudioCoordinator(config: Config(dataDir: root, bun: ""), initialStorage: (.local, store), meetingHistory: history)
   let audio = [Float](repeating: 0.1, count: 16_000)
-  for (begin, end) in [(0.0, 8.0), (7, 9), (11, 12), (13, 15), (14, 15)] {
+  for (begin, end) in [(0.0, 7.99), (7, 9), (11, 12), (13, 15), (14, 15)] {
     try coordinator.save(audio, track: .sys, start: at(begin), end: at(end), otherSpeechStart: nil)
   }
   let meta = try #require(store.conversations().first)
