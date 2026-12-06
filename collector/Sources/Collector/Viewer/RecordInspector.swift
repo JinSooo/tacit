@@ -738,6 +738,8 @@ struct ConversationBody: View {
   @State private var showAll = false
   @State private var pending: Jump?
   @State private var highlighted: Jump?
+  @State private var rawHighlightRows: Set<Int> = []
+  @State private var originalView = ConversationOriginalTextView.Reference()
 
   private static let previewTurnCount = 80
 
@@ -745,11 +747,15 @@ struct ConversationBody: View {
     let id = UUID()
     let locations: [ConversationTranscript.Location]
 
+    var rawRows: Set<Int> {
+      Set(locations.compactMap {
+        guard case .raw(let row) = $0 else { return nil }
+        return row
+      })
+    }
+
     var needsOriginal: Bool {
-      locations.contains {
-        if case .raw = $0 { return true }
-        return false
-      }
+      !rawRows.isEmpty
     }
     var needsAllTurns: Bool {
       locations.contains {
@@ -768,30 +774,33 @@ struct ConversationBody: View {
   var body: some View {
     let c = transcript.detail
     let hasSummary = ["ready", "waiting", "private"].contains(c.state)
-    LazyVStack(alignment: .leading, spacing: 0) {
-      summary(c)
-      if c.turns.isEmpty {
-        ReadingNote(text: L10n.noReadableTranscript).padding(.top, hasSummary ? 32 : 0)
-      } else {
-        Text(L10n.conversationContent).sectionTitle().padding(.top, hasSummary ? 32 : 0)
-        let count = showAll ? c.turns.count : min(c.turns.count, Self.previewTurnCount)
-        ForEach(0..<count, id: \.self) { index in
-          turn(c.turns[index], index: index).padding(.top, 20).id(ConversationTranscript.Anchor.turn(index))
-        }
-        if c.turns.count > Self.previewTurnCount {
-          Button(showAll ? L10n.collapse : L10n.showTurns(c.turns.count)) { showAll.toggle() }
-            .buttonStyle(.accentLink).font(.system(size: TextSize.body)).padding(.top, 20)
+    VStack(alignment: .leading, spacing: 0) {
+      LazyVStack(alignment: .leading, spacing: 0) {
+        summary(c)
+        if c.turns.isEmpty {
+          ReadingNote(text: L10n.noReadableTranscript).padding(.top, hasSummary ? 32 : 0)
+        } else {
+          Text(L10n.conversationContent).sectionTitle().padding(.top, hasSummary ? 32 : 0)
+          let count = showAll ? c.turns.count : min(c.turns.count, Self.previewTurnCount)
+          ForEach(0..<count, id: \.self) { index in
+            turn(c.turns[index], index: index).padding(.top, 20).id(ConversationTranscript.Anchor.turn(index))
+          }
+          if c.turns.count > Self.previewTurnCount {
+            Button(showAll ? L10n.collapse : L10n.showTurns(c.turns.count)) { showAll.toggle() }
+              .buttonStyle(.accentLink).font(.system(size: TextSize.body)).padding(.top, 20)
+          }
         }
       }
       if !transcript.rawLines.isEmpty {
         Button(showRaw ? L10n.hideOriginalTranscript : L10n.showOriginalTranscript) { Motion.animate { showRaw.toggle() } }
           .buttonStyle(.accentLink).font(.system(size: TextSize.body)).padding(.top, 32)
-        if showRaw {
-          ForEach(transcript.rawLines.indices, id: \.self) { index in
-            rawLine(transcript.rawLines[index], index: index)
-              .padding(.top, index == 0 ? 8 : TextSize.readingLineSpacing())
-              .id(ConversationTranscript.Anchor.raw(index))
-          }
+        if showRaw, let original = localizedOriginal {
+          let ranges = ConversationOriginalText.ranges(in: original, for: rawHighlightRows)
+          ConversationOriginalText(text: original, highlights: ranges.keys.sorted().compactMap { ranges[$0] },
+                                   accent: accent, reference: originalView,
+                                   intensity: highlighted?.needsOriginal == true ? 1 : 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 8)
         }
       }
     }
@@ -806,8 +815,16 @@ struct ConversationBody: View {
       await Task.yield()
       guard !Task.isCancelled, readyToJump?.id == jump.id else { return }
       pending = nil
+      rawHighlightRows = jump.rawRows
       highlighted = jump
-      withAnimation(reduceMotion ? nil : Motion.standard) { scroll.scrollTo(target, anchor: .center) }
+      switch target {
+      case .turn:
+        withAnimation(reduceMotion ? nil : Motion.standard) { scroll.scrollTo(target, anchor: .center) }
+      case .raw(let row):
+        if let original = localizedOriginal, let range = ConversationOriginalText.ranges(in: original, for: [row])[row] {
+          originalView.view?.scrollToSource(range, animated: !reduceMotion)
+        }
+      }
     }
     .task(id: highlighted?.id) {
       guard let jump = highlighted else { return }
@@ -818,6 +835,7 @@ struct ConversationBody: View {
     .onChange(of: transcript.pointLocations) {
       pending = nil
       highlighted = nil
+      rawHighlightRows = []
     }
   }
 
@@ -854,6 +872,8 @@ struct ConversationBody: View {
     return records.map(\.body).joined(separator: "\n")
   }
 
+  private var localizedOriginal: String? { Self.originalTranscript(transcript.detail).map { L10n.transcript($0) } }
+
   private func turn(_ t: ConversationDetail.Turn, index: Int) -> some View {
     let ranges: [NSRange] = (highlighted?.locations ?? []).compactMap {
       guard case .turn(let target, let range) = $0, target == index else { return nil }
@@ -868,15 +888,6 @@ struct ConversationBody: View {
       }
       transcriptText(t.text, ranges: ranges)
     }
-  }
-
-  private func rawLine(_ raw: String, index: Int) -> some View {
-    let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
-    let text = L10n.transcript(line)
-    let ranges = highlighted?.locations.contains(.raw(index)) == true
-      ? [NSRange(location: 0, length: text.utf16.count)] : []
-    return transcriptText(line.isEmpty ? " " : text, ranges: ranges)
-      .accessibilityHidden(line.isEmpty)
   }
 
   private func transcriptText(_ text: String, ranges: [NSRange]) -> some View {

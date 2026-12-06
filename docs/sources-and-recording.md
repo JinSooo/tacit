@@ -76,7 +76,7 @@ By default, Mac recording locks to the **built-in microphone** rather than follo
 Adjacent speech segments separated by no more than 10 minutes within the same meeting context (or all outside meetings) are grouped into a single **Conversation**:
 
 - Opening a conversation shows its summary and key points first, followed by a cleaned transcript (filler noise removed, consecutive lines by the same speaker merged), with the raw transcript expandable below.
-- On Mac, click a key point with transcript sources to jump to the supporting words and briefly highlight them.
+- On Mac and Android, select a key point with transcript sources to jump to the supporting words and briefly highlight them. On Mac, you can drag across lines in the expanded raw transcript to copy several passages together.
 - Ten minutes after a conversation ends, if it is not marked Private and has enough spoken content, Tacit uses the Live summary model to generate a title, 2–4 sentence summary, and up to 5 key points.
 - On Android, you can optionally enable on-phone conversation summaries so standalone recordings get summaries without a Mac; when paired, Tacit never summarizes the same conversation twice.
 
