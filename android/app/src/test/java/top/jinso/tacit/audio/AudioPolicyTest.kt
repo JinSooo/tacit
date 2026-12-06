@@ -1,9 +1,21 @@
 package top.jinso.tacit.audio
 
+import java.io.File
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
 
 class AudioPolicyTest {
+    @Test fun musicDecisionMatchesMacFixtures() {
+        val fixtures = JSONArray(File("../../schema/fixtures/audio-music-policy.json").readText())
+        for (i in 0 until fixtures.length()) {
+            val fixture = fixtures.getJSONObject(i)
+            val values = fixture.getJSONObject("probabilities")
+            val probabilities = values.keys().asSequence().associate { it.toInt() to values.getDouble(it).toFloat() }
+            assertEquals(fixture.getString("name"), fixture.getBoolean("music"), AudioPolicy.music(probabilities))
+        }
+    }
+
     @Test fun songsAreDroppedEvenWhenSingingLooksLikeSpeech() {
         // Reported case: songs played by the Mac became "is this your voice?" candidates on the phone.
         assertTrue(AudioPolicy.music(mapOf(137 to .82f, 0 to .9f)))
