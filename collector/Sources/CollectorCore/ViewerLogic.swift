@@ -372,17 +372,24 @@ public struct SearchSnippet: Decodable, Hashable, Sendable {
     if lower > text.startIndex, isSpacedLetter(text[lower]), isSpacedLetter(text[text.index(before: lower)]) {
       var next = lower
       while next < anchor.lowerBound, isSpacedLetter(text[next]) { next = text.index(after: next) }
-      while next < anchor.lowerBound, text[next].isWhitespace { next = text.index(after: next) }
-      if !isSpacedLetter(text[text.index(before: next)]) { lower = next }
+      // The half word ended before the hit: drop it with the spaces and punctuation that followed it.
+      if !isSpacedLetter(text[next]) {
+        while next < anchor.lowerBound, isSeparator(text[next]) { next = text.index(after: next) }
+        lower = next
+      }
     }
     if upper < text.endIndex, isSpacedLetter(text[upper]), isSpacedLetter(text[text.index(before: upper)]) {
       var previous = upper
       while previous > anchor.upperBound, isSpacedLetter(text[text.index(before: previous)]) { previous = text.index(before: previous) }
-      while previous > anchor.upperBound, text[text.index(before: previous)].isWhitespace { previous = text.index(before: previous) }
-      if !isSpacedLetter(text[previous]) { upper = previous }
+      if !isSpacedLetter(text[text.index(before: previous)]) {
+        while previous > anchor.upperBound, isSeparator(text[text.index(before: previous)]) { previous = text.index(before: previous) }
+        upper = previous
+      }
     }
     return fragments(text, in: lower..<upper, terms: terms, matches: [anchor])
   }
+
+  private static func isSeparator(_ character: Character) -> Bool { character.isWhitespace || character.isPunctuation }
 
   private static func isSpacedLetter(_ character: Character) -> Bool {
     (character.isLetter || character.isNumber) && (character.unicodeScalars.first?.value ?? 0) < 0x2E80

@@ -352,7 +352,7 @@
     <string name="transcript_stop_audio">Stop original audio</string>
     <string name="transcript_audio_unavailable">Original audio is unavailable</string>
     <string name="voice_confirm_on_home_hint">Once Tacit detects enough speech, it will ask you to listen and confirm on the home screen.</string>
-    <string name="voice_waiting_for_speech">Tacit hasn\'t recognized your voice yet; after at most 45 seconds of speech from one voice it asks you to confirm, then transcribes retained recordings that include your voice.</string>
+    <string name="voice_waiting_for_speech">Tacit hasn\'t recognized your voice yet; after at most 45 seconds of speech from one voice it asks you to confirm, then transcribes retained conversations you took part in.</string>
     <string name="voice_marked_me">Voice confirmed. Tacit will automatically transcribe eligible recordings.</string>
     <string name="voice_no">Not me</string>
     <string name="voice_not_confirmed">Not confirmed yet</string>
