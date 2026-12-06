@@ -43,6 +43,11 @@ class UntranscribedConversationTest {
             pcmData.remove(clipId)
         }
 
+        fun dropClipMetadata(clipId: String) {
+            clipMeta.remove(clipId)
+            reload()
+        }
+
         override fun clips(): List<JSONObject> = index.getJSONArray("clips").objects()
         override fun speakers(): List<JSONObject> = index.getJSONArray("speakers").objects()
         override fun transcripts(): List<JSONObject> = index.optJSONArray("transcripts")?.objects().orEmpty()
@@ -471,18 +476,14 @@ class UntranscribedConversationTest {
         // Confirm first clip, inject ASR failure, reload index.
         ledger.confirmConversation(conv.id, conv.untranscribedClipIds.toSet())
         shouldFailAsr = true
-        try {
-            AudioProcessor(store, Any(), speech).drain({ true }) { published += it; "rec:${it.clipId}" }
-            fail("Expected ASR failure")
-        } catch (_: IllegalStateException) { }
+        AudioProcessor(store, Any(), speech).drain({ true }) { published += it; "rec:${it.clipId}" }
+        assertEquals(ManualTranscriptionStatus.FAILED, ledger.pendingTranscriptionStatuses()[conv.id])
         store.reload()
 
         // A second clip arrives 1 minute later and attaches to the same conversation without "me" voice.
         val laterClip = store.addClip(now - 240_000L, FloatArray(SAMPLE_RATE * 5) { 0.2f })
         shouldFailAsr = true
-        try {
-            AudioProcessor(store, Any(), speech).drain({ true }) { published += it; "rec:${it.clipId}" }
-        } catch (_: IllegalStateException) { }
+        AudioProcessor(store, Any(), speech).drain({ true }) { published += it; "rec:${it.clipId}" }
 
         // User taps Retry -> must ONLY re-queue previously confirmed clip, NEVER authorize laterClip!
         val reloaded = AudioLedger(store)
@@ -582,15 +583,11 @@ class UntranscribedConversationTest {
         val ledger = AudioLedger(store)
         val convId = ledger.listConversations().single().id
         ledger.confirmConversation(convId, setOf(clip1))
-        try {
-            AudioProcessor(store, Any(), speech).drain({ true }) { error("Should fail ASR") }
-        } catch (_: IllegalStateException) { }
+        AudioProcessor(store, Any(), speech).drain({ true }) { error("Should fail ASR") }
 
         // A second clip attaches, then the old failed clip expires and its PCM disappears.
         val clip2 = store.addClip(now - 240_000L, FloatArray(SAMPLE_RATE * 5) { 0.2f })
-        try {
-            AudioProcessor(store, Any(), speech).drain({ true }) { error("Should fail ASR on clip1") }
-        } catch (_: IllegalStateException) { }
+        AudioProcessor(store, Any(), speech).drain({ true }) { error("Should fail ASR on clip1") }
         store.dropPcm(clip1)
         store.reload()
 
@@ -600,7 +597,7 @@ class UntranscribedConversationTest {
         assertFalse(afterExpiry.userConfirmed)
         assertTrue(afterExpiry.untranscribedAudioAvailable)
         assertEquals(listOf(clip2), afterExpiry.untranscribedClipIds)
-        assertTrue(AudioLedger(store).pendingConfirmedConversationIds().isEmpty())
+        assertTrue(AudioLedger(store).pendingTranscriptionStatuses().isEmpty())
 
         // User can explicitly confirm clip2 now that clip1 expired.
         AudioLedger(store).confirmConversation(convId, afterExpiry.untranscribedClipIds.toSet())

@@ -448,6 +448,36 @@ class AudioBoundaryTest {
         assertEquals(1, decoded.size)
     }
 
+    @Test fun deletingPublishedSpeechWipesItsTailWhenOnlyTheTailMetadataIsUnreadable() {
+        val owner = first()
+        val tail = capture(at + 30_000, FloatArray(block).apply {
+            fill(2f, 0, 4800)
+            fill(3f, SAMPLE_RATE, 2 * SAMPLE_RATE)
+        })
+        process()
+        val id = tail.audioClipId()
+        disk.dropClipMetadata(id)
+        assertEquals(2f, disk.pcm(id)[0], 0f)
+
+        disk.eraseRecord("record:${owner.audioClipId()}")
+
+        assertFalse(disk.exists(owner.audioClipId()))
+        assertArrayEquals(FloatArray(block).apply { fill(3f, SAMPLE_RATE, 2 * SAMPLE_RATE) }, disk.pcm(id), 0f)
+    }
+
+    @Test fun missingOwnerMetadataDoesNotMakeItsRetainedTailDisposable() {
+        val owner = first()
+        val tail = next(keepRecording = false)
+        process()
+        assertTrue(tail.getBoolean("analyzed"))
+        disk.dropClipMetadata(owner.audioClipId())
+        process()
+
+        assertTrue(disk.exists(tail.audioClipId()))
+        assertEquals(2f, disk.pcm(tail.audioClipId())[0], 0f)
+        assertEquals(1, decoded.size)
+    }
+
     @Test fun periodStartingInTheUnpublishedTailErasesBothHalvesAndKeepsEarlierSpeech() {
         val a = capture(at, FloatArray(block).apply {
             fill(3f, SAMPLE_RATE, 2 * SAMPLE_RATE)

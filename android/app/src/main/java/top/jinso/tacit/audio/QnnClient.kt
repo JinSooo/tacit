@@ -8,6 +8,8 @@ import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
+internal class QnnRequestInterrupted : IOException("加速执行中断，将改用普通转写")
+
 /** Called only by the serialized audio worker; Binder callbacks never wait on that worker. */
 internal class QnnClient(context: Context, private val models: File) : AutoCloseable {
     private val context = context.applicationContext
@@ -50,11 +52,11 @@ internal class QnnClient(context: Context, private val models: File) : AutoClose
         } finally { memory.close() }
     }
     @Synchronized private fun request(kind: Int, data: Bundle): Bundle {
-        if (dead) throw IOException("加速服务已停止")
+        if (dead) throw QnnRequestInterrupted()
         val wait = CountDownLatch(1); result = null; pending = wait
         try {
             requireNotNull(remote).send(Message.obtain(null,kind).apply { this.data = data;replyTo = replies })
-            if (!wait.await(180,TimeUnit.SECONDS) || dead) { failed();throw IOException("加速执行中断，将改用普通转写") }
+            if (!wait.await(180,TimeUnit.SECONDS) || dead) { failed();throw QnnRequestInterrupted() }
             val value = result ?: throw IOException("加速服务没有返回结果")
             value.getString("error")?.let { throw IOException(it) }
             return value
@@ -86,6 +88,7 @@ internal class AcceleratedSpeechEngine(private val cpu: LocalSpeechEngine, priva
             candidate.validate()
         } catch (error: Exception) {
             disableQnn(candidate, "validate", error, QNN_UNAVAILABLE)
+            pauseAfterQnnInterruption(error)
             return null
         } catch (error: LinkageError) {
             disableQnn(candidate, "validate", error, QNN_UNAVAILABLE)
@@ -103,7 +106,13 @@ internal class AcceleratedSpeechEngine(private val cpu: LocalSpeechEngine, priva
         return try { QnnPolicy.transcribe(samples) { active.transcribe(it) } }
         catch (error: Exception) {
             disableQnn(active, "decode", error, QNN_INTERRUPTED)
+            pauseAfterQnnInterruption(error)
             cpu.transcribe(samples)
+        }
+    }
+    private fun pauseAfterQnnInterruption(error: Exception) {
+        if (error is QnnRequestInterrupted || error is DeadObjectException || error is InterruptedException) {
+            throw AudioProcessingUnavailable(error)
         }
     }
     override fun finishAnalysis() = cpu.finishAnalysis()

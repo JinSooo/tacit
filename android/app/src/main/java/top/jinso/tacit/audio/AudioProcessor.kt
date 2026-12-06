@@ -60,6 +60,7 @@ internal data class DeferredAudioAnalysis(val clipId: String, val deadline: Long
 internal class AudioProcessor(private val store: AudioStore, private val lock: Any,
     private val speech: SpeechEngine, private val macVoiceprint: MacVoiceprint? = null,
     private val journal: (OperationJournal.() -> Unit) -> Unit = {},
+    private val onClipFailure: (retryable: Boolean) -> Unit = {},
 ) {
     /** publish must return the existing record ID on a duplicate clipId; null means rejected/tombstoned. */
     fun drain(
@@ -103,6 +104,40 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
     private data class AnalyzedVoice(val start: Int, val length: Int, val vector: FloatArray,
         val tail: AudioContinuation? = null)
 
+    private fun beginAttempt(clip: JSONObject) {
+        synchronized(lock) {
+            if (!store.exists(clip.audioClipId())) return
+            clip.put(AUDIO_LAST_ATTEMPT, System.currentTimeMillis())
+            store.saveClip(clip)
+        }
+        journal { audioAttempt(clip.audioClipId()) }
+    }
+
+    private fun recordFailure(clip: JSONObject, ledger: AudioLedger, error: Exception) {
+        val id = clip.audioClipId()
+        journal { audioFailure(id, localOperationFailure(error)) }
+        if (isAudioEnvironmentFailure(error)) throw error
+        synchronized(lock) {
+            if (!store.exists(id)) return
+            ledger.recordAudioFailure(clip)
+            onClipFailure(clip.canAttemptAudio())
+        }
+    }
+
+    private fun readPcm(clip: JSONObject): FloatArray? = synchronized(lock) {
+        val id = clip.audioClipId()
+        if (!store.exists(id)) return@synchronized null
+        store.pcm(id).also {
+            if (it.size != clip.getInt("samples")) {
+                it.fill(0f)
+                throw CorruptAudioFile()
+            }
+        }
+    }
+
+    private fun previousMetadataUnavailable(clip: JSONObject, byId: Map<String, JSONObject>): Boolean =
+        clip.audioContinuation("previousAudio")?.clipId?.let { it !in byId && store.exists(it) } == true
+
     private fun analyze(clips: List<JSONObject>, ledger: AudioLedger, allowed: () -> Boolean,
         waitForNext: (JSONObject) -> Long?): DeferredAudioAnalysis? {
         val byId = clips.associateBy { it.audioClipId() }
@@ -110,10 +145,15 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         while (index < clips.size && allowed()) {
             val clip = clips[index]
             val id = clip.audioClipId()
+            if (!clip.canAttemptAudio()) {
+                index++
+                continue
+            }
             if (clip.getBoolean("analyzed")) {
                 // Empty legacy clips and orphaned continuation-only clips have no speech to keep.
                 if (clip.getJSONArray("utterances").length() == 0) synchronized(lock) {
-                    if (store.exists(id) && clip.continuationOwner(byId)?.audioClipId()?.let(store::exists) != true) {
+                    if (store.exists(id) && !previousMetadataUnavailable(clip, byId) &&
+                        clip.continuationOwner(byId)?.audioClipId()?.let(store::exists) != true) {
                         store.discard(id)
                     }
                 }
@@ -121,7 +161,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 continue
             }
             var end = index + 1
-            while (end < clips.size && !clips[end].getBoolean("analyzed") &&
+            while (end < clips.size && clips[end].canAttemptAudio() && !clips[end].getBoolean("analyzed") &&
                 continuousAudio(clips[end - 1], clips[end])) end++
             val wait = if (end == clips.size) waitForNext(clips[end - 1]) else null
             val deferred = wait?.let { DeferredAudioAnalysis(clips[end - 1].audioClipId(), it) }
@@ -132,8 +172,12 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 index++
                 continue
             }
-            StreamingSpeech(detector).use { stream ->
+            val damagedAt = StreamingSpeech(detector).use { stream ->
                 analyzeRun(clips.subList(index, end), byId, ledger, allowed, stream, deferred)
+            }
+            if (damagedAt != null) {
+                index += damagedAt + 1
+                continue
             }
             if (deferred != null) return deferred
             index = end
@@ -143,20 +187,20 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
 
     private fun analyzeSingle(clip: JSONObject, ledger: AudioLedger, allowed: () -> Boolean) {
         val id = clip.audioClipId()
-        journal { audioAttempt(id) }
-        try {
-            val pcm = synchronized(lock) { if (store.exists(id)) store.pcm(id) else null } ?: return
-            val spans = try { speech.segments(pcm) } finally { pcm.fill(0f) }
-            try {
-                synchronized(lock) {
-                    if (!allowed() || !store.exists(id)) journal { audioInterrupted(id) }
-                    else saveAnalysis(clip, spans.map { AnalyzedVoice(it.start, it.samples.size, it.vector) }, ledger)
-                }
-            } finally { spans.forEach { it.samples.fill(0f) } }
+        beginAttempt(clip)
+        val spans = try {
+            val pcm = readPcm(clip) ?: return
+            try { speech.segments(pcm) } finally { pcm.fill(0f) }
         } catch (error: Exception) {
-            journal { audioFailure(id, localOperationFailure(error)) }
-            throw error
+            recordFailure(clip, ledger, error)
+            return
         }
+        try {
+            synchronized(lock) {
+                if (!allowed() || !store.exists(id)) journal { audioInterrupted(id) }
+                else saveAnalysis(clip, spans.map { AnalyzedVoice(it.start, it.samples.size, it.vector) }, ledger)
+            }
+        } finally { spans.forEach { it.samples.fill(0f) } }
     }
 
     private data class AnalysisClip(val clip: JSONObject, val start: Long) {
@@ -164,12 +208,13 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         val end = start + clip.getInt("samples")
         val voices = mutableListOf<AnalyzedVoice>()
         var outgoing: AudioContinuation? = null
+        var failed = false
     }
 
     private fun analyzeRun(
         clips: List<JSONObject>, byId: Map<String, JSONObject>, ledger: AudioLedger, allowed: () -> Boolean,
         stream: StreamingSpeech, deferred: DeferredAudioAnalysis?,
-    ) {
+    ): Int? {
         val pending = ArrayDeque<AnalysisClip>()
         // The successor's prefix is staged before the owner commits. A restart before that
         // commit replays both files, while a finalized or deleted owner never yields a second ASR.
@@ -178,7 +223,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         var start = -from.toLong()
         val onSpeech: (DetectedSpeech) -> Unit = onSpeech@{ span ->
             val owner = pending.firstOrNull { span.start in it.start until it.end } ?: return@onSpeech
-            if (owner.id == deferred?.clipId) return@onSpeech
+            if (owner.id == deferred?.clipId || owner.failed) return@onSpeech
             val inFile = minOf(span.samples.size.toLong(), owner.end - span.start).toInt()
             val extra = span.samples.size - inFile
             val tail = if (extra == 0) null else {
@@ -186,11 +231,16 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 require(extra <= next.end - next.start)
                 AudioContinuation(next.id, extra).also { owner.outgoing = it }
             }
-            val vector = speech.embedding(span.samples) ?: return@onSpeech
+            val vector = try { speech.embedding(span.samples) } catch (error: Exception) {
+                recordFailure(owner.clip, ledger, error)
+                owner.failed = true
+                return@onSpeech
+            } ?: return@onSpeech
             owner.voices += AnalyzedVoice((span.start - owner.start).toInt(), inFile, vector, tail)
         }
 
         fun finishClip(owner: AnalysisClip): Boolean = synchronized(lock) {
+            if (owner.failed) return@synchronized true
             val next = owner.outgoing?.let { byId.getValue(it.clipId) }
             if (!allowed() || !store.exists(owner.id) || next?.let { !store.exists(it.audioClipId()) } == true) {
                 journal { audioInterrupted(owner.id) }
@@ -201,48 +251,51 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 store.saveClip(next)
             }
             val incoming = owner.clip.continuationOwner(byId)?.takeIf { store.exists(it.audioClipId()) }
-            saveAnalysis(owner.clip, owner.voices, ledger, incoming)
+            saveAnalysis(owner.clip, owner.voices, ledger, incoming, previousMetadataUnavailable(owner.clip, byId))
             true
         }
 
+        fun finishPending() {
+            stream.finish(onSpeech)
+            while (pending.isNotEmpty()) if (!finishClip(pending.removeFirst())) return
+        }
+
         for ((index, clip) in clips.withIndex()) {
-            if (!allowed()) return
+            if (!allowed()) return null
             val current = AnalysisClip(clip, start)
             val keepWaiting = current.id == deferred?.clipId
-            if (keepWaiting && pending.isEmpty()) return
+            if (keepWaiting && pending.isEmpty()) return null
+            if (!keepWaiting) beginAttempt(clip)
+            val pcm = try { readPcm(clip) } catch (error: Exception) {
+                if (keepWaiting) beginAttempt(clip)
+                recordFailure(clip, ledger, error)
+                // Flush usable speech up to the damaged file and restart the detector past the gap.
+                finishPending()
+                return index
+            } ?: return null
             pending.addLast(current)
             start = current.end
-            if (!keepWaiting) journal { audioAttempt(current.id) }
             try {
-                val pcm = synchronized(lock) { if (store.exists(current.id)) store.pcm(current.id) else null } ?: return
-                try {
-                    require(current.end - current.start == pcm.size.toLong())
-                    var offset = if (index == 0) from else 0
-                    while (offset < pcm.size) {
-                        val until = minOf(offset + SAMPLE_RATE / 4, pcm.size)
-                        stream.accept(pcm, offset, until, onSpeech)
-                        offset = until
-                        while (pending.peekFirst()?.let { it.end <= stream.settledBefore } == true) {
-                            if (!finishClip(pending.removeFirst())) return
-                        }
-                        if (keepWaiting && pending.first === current) return
+                var offset = if (index == 0) from else 0
+                while (offset < pcm.size) {
+                    val until = minOf(offset + SAMPLE_RATE / 4, pcm.size)
+                    stream.accept(pcm, offset, until, onSpeech)
+                    offset = until
+                    while (pending.peekFirst()?.let { it.end <= stream.settledBefore } == true) {
+                        if (!finishClip(pending.removeFirst())) return null
                     }
-                } finally { pcm.fill(0f) }
-                if (index == clips.lastIndex && !keepWaiting) {
-                    stream.finish(onSpeech)
-                    while (pending.isNotEmpty()) if (!finishClip(pending.removeFirst())) return
+                    if (keepWaiting && pending.first === current) return null
                 }
-            } catch (error: Exception) {
-                journal { audioFailure(pending.peekFirst()?.id ?: current.id, localOperationFailure(error)) }
-                throw error
-            }
+                if (index == clips.lastIndex && !keepWaiting) finishPending()
+            } finally { pcm.fill(0f) }
         }
+        return null
     }
 
     private fun saveAnalysis(clip: JSONObject, spans: List<AnalyzedVoice>, ledger: AudioLedger,
-        incoming: JSONObject? = null) {
+        incoming: JSONObject? = null, keepIfEmpty: Boolean = false) {
         val id = clip.audioClipId()
-        if (spans.isEmpty() && incoming == null) {
+        if (spans.isEmpty() && incoming == null && !keepIfEmpty) {
             store.discard(id)
             journal { audioFinished(id, AudioOperationResult.SKIPPED) }
             return
@@ -259,6 +312,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 .put("done", false).apply { span.tail?.let { put("nextAudio", it.json()) } })
         }
         clip.put("utterances", utterances).put("analyzed", true)
+        clearAudioFailure(clip)
         if (incoming != null) clip.put("conversation", incoming.getString("conversation"))
         ledger.prepare(listOf(clip), voices)
         if (spans.isEmpty()) journal { audioFinished(id, AudioOperationResult.SKIPPED) }
@@ -286,6 +340,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         }
         for (clip in clips) {
             if (!allowed()) return
+            if (!clip.canAttemptAudio()) continue
             val id = clip.getString("id")
             val utterances = clip.getJSONArray("utterances").objects()
             if (utterances.all { it.optBoolean("done") }) continue
@@ -294,83 +349,98 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 eligible(clip) to ledger.isClipConfirmed(clip)
             }
             if (!canProcess) continue
-            if (isManual && convId.isNotEmpty()) onManualStatus(convId, ManualTranscriptionStatus.RUNNING)
-            journal { audioAttempt(id) }
-            val stillPendingManual = try {
-                publishClip(clip, utterances, ledger, convId, isManual, allowed, skipConversation, ::eligible,
-                    { tail(clip, it) }, publish) ?: return
-            } catch (error: Exception) {
-                journal { audioFailure(id, localOperationFailure(error)) }
-                throw error
-            }
-            if (isManual && convId.isNotEmpty() && !stillPendingManual) {
-                onManualStatus(convId, null)
+            val showStatus = convId.isNotEmpty() && (isManual || clip.audioRetryExhausted())
+            if (showStatus) onManualStatus(convId, ManualTranscriptionStatus.RUNNING)
+            try {
+                beginAttempt(clip)
+                val prepared = clip.optBoolean("textPrepared")
+                val texts = try {
+                    if (prepared) null else transcribeClip(clip, utterances, allowed,
+                        { convId.isNotEmpty() && skipConversation(convId) }, { tail(clip, it) })
+                } catch (error: Exception) {
+                    recordFailure(clip, ledger, error)
+                    continue
+                }
+                try {
+                    if ((!prepared && texts == null) ||
+                        !publishClip(clip, utterances, texts, ledger, ::eligible, { tail(clip, it) }, publish)) {
+                        journal { audioInterrupted(id) }
+                        if (!allowed()) return
+                    }
+                } catch (error: Exception) {
+                    // Publication and ledger writes are shared. A failure here leaves prepared text for retry.
+                    journal { audioFailure(id, localOperationFailure(error)) }
+                    throw error
+                }
+            } finally {
+                if (showStatus || clip.audioRetryExhausted()) {
+                    val status = synchronized(lock) { ledger.pendingTranscriptionStatuses(convId)[convId] }
+                    onManualStatus(convId, status)
+                }
             }
         }
     }
 
+    private data class RecognizedUtterance(val text: String, val primaryOnly: Boolean)
+
+    private fun transcribeClip(
+        clip: JSONObject, utterances: List<JSONObject>, allowed: () -> Boolean,
+        skipped: () -> Boolean, retainedTail: (JSONObject) -> AudioContinuation?,
+    ): List<RecognizedUtterance>? {
+        val pcm = readPcm(clip) ?: return null
+        return try {
+            utterances.map { u ->
+                if (!allowed() || skipped()) return null
+                val from = u.getInt("start")
+                val (samples, primaryOnly) = synchronized(lock) {
+                    if (!allowed() || !store.exists(clip.audioClipId())) return null
+                    val tail = retainedTail(u)
+                    store.joinAudio(pcm, from, from + u.getInt("length"), tail) to
+                        (tail == null && u.has("nextAudio"))
+                }
+                try { RecognizedUtterance(Secrets.redact(speech.transcribe(samples)).text, primaryOnly) }
+                finally { samples.fill(0f) }
+            }
+        } finally { pcm.fill(0f) }
+    }
+
     private fun publishClip(
-        clip: JSONObject, utterances: List<JSONObject>, ledger: AudioLedger, convId: String, isManual: Boolean,
-        allowed: () -> Boolean, skipConversation: (String) -> Boolean, eligible: (JSONObject) -> Boolean,
+        clip: JSONObject, utterances: List<JSONObject>, texts: List<RecognizedUtterance>?,
+        ledger: AudioLedger, eligible: (JSONObject) -> Boolean,
         retainedTail: (JSONObject) -> AudioContinuation?, publish: (AudioPublication) -> String?,
-    ): Boolean? {
-        val id = clip.getString("id")
-        fun interrupted(): Boolean? {
-            journal { audioInterrupted(id) }
-            return null
-        }
-        if (!clip.optBoolean("textPrepared")) {
-            val pcm = synchronized(lock) {
-                if (store.exists(id)) store.pcm(id) else null
-            } ?: return true // The retained clip disappeared; leave the existing manual status alone.
-            val texts = try {
-                utterances.map { u ->
-                    if (!allowed() || (convId.isNotEmpty() && skipConversation(convId))) return interrupted()
-                    val from = u.getInt("start")
-                    val (samples, primaryOnly) = synchronized(lock) {
-                        if (!allowed() || !store.exists(id)) return interrupted()
-                        val tail = retainedTail(u)
-                        store.joinAudio(pcm, from, from + u.getInt("length"), tail) to
-                            (tail == null && u.has("nextAudio"))
-                    }
-                    try { Secrets.redact(speech.transcribe(samples)).text to primaryOnly } finally { samples.fill(0f) }
-                }
-            } finally { pcm.fill(0f) }
-            synchronized(lock) {
-                if (!eligible(clip)) return interrupted()
-                utterances.zip(texts).forEach { (u, result) ->
-                    val (text, primaryOnly) = result
-                    u.put("text", text)
-                    if (primaryOnly) u.put("textFromPrimaryOnly", true)
-                }
-                clip.put("textPrepared", true); store.saveClip(clip)
+    ): Boolean = synchronized(lock) {
+        if (!eligible(clip)) return false
+        if (texts != null) {
+            utterances.zip(texts).forEach { (u, result) ->
+                u.put("text", result.text)
+                if (result.primaryOnly) u.put("textFromPrimaryOnly", true)
             }
+            clip.put("textPrepared", true)
+            store.saveClip(clip)
         }
-        return synchronized(lock) {
-            if (!eligible(clip)) return interrupted()
-            // If the tail was already gone when ASR ran, its output only contains the retained primary PCM.
-            // Prepared full text from before a file disappeared still follows the existing withdrawal rule.
-            utterances.filter {
-                it.has("nextAudio") && !it.optBoolean("textFromPrimaryOnly") && retainedTail(it) == null
-            }.forEach { it.put("text", "") }
-            val publication = audioPublication(clip, utterances, ZoneId.systemDefault()) { ledger.transcriptLabel(clip, it, macVoiceprint) }
-            val record = publication?.let(publish)
-            if (record != null) ledger.persistTranscript(clip, record)
-            utterances.forEach { u ->
-                if (record != null) u.put("record", record)
-                u.remove("text")
-                u.remove("textFromPrimaryOnly")
-                u.put("done", true)
-            }
-            store.save(clip)
-            journal {
-                audioFinished(id, when {
-                    record != null -> AudioOperationResult.PUBLISHED
-                    publication == null -> AudioOperationResult.SKIPPED
-                    else -> AudioOperationResult.WITHDRAWN
-                })
-            }
-            isManual && convId.isNotEmpty() && convId in ledger.pendingConfirmedConversationIds()
+        // If the tail was already gone when ASR ran, its output only contains the retained primary PCM.
+        // Prepared full text from before a file disappeared still follows the existing withdrawal rule.
+        utterances.filter {
+            it.has("nextAudio") && !it.optBoolean("textFromPrimaryOnly") && retainedTail(it) == null
+        }.forEach { it.put("text", "") }
+        val publication = audioPublication(clip, utterances, ZoneId.systemDefault()) { ledger.transcriptLabel(clip, it, macVoiceprint) }
+        val record = publication?.let(publish)
+        if (record != null) ledger.persistTranscript(clip, record)
+        utterances.forEach { u ->
+            if (record != null) u.put("record", record)
+            u.remove("text")
+            u.remove("textFromPrimaryOnly")
+            u.put("done", true)
         }
+        clearAudioFailure(clip)
+        store.save(clip)
+        journal {
+            audioFinished(clip.audioClipId(), when {
+                record != null -> AudioOperationResult.PUBLISHED
+                publication == null -> AudioOperationResult.SKIPPED
+                else -> AudioOperationResult.WITHDRAWN
+            })
+        }
+        true
     }
 }
