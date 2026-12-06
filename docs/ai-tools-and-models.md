@@ -10,7 +10,11 @@ English | [简体中文](zh/ai-tools-and-models.md)
 
 ## Connecting AI tools (MCP)
 
-Tacit exposes a local Model Context Protocol (MCP) server so AI tools can query your work history and project progress.
+Recording and reading your own history work by themselves, including when Tacit records your AI sessions. Connect an AI tool only if you want it to look up your history or project progress. Tacit uses Model Context Protocol (MCP) for this connection.
+
+![Mac AI settings with a separate Summary model row above Connect AI tools](../site/src/assets/product/mac-ai-settings-en-light.png)
+
+*This real interface with sample data shows where to connect a tool in Mac settings.*
 
 ### One-click connection
 
