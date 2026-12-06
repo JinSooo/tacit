@@ -155,11 +155,13 @@ describe("site/build.ts 多页官网与文档站构建", () => {
   });
 
   test("两种语言的手机下载入口都能找到电脑配对步骤和随站发布的连接图", () => {
-    for (const [locale, optionalPairing] of [["en", "Connect to a computer (optional)"], ["zh", "连接电脑（可选）"]] as const) {
+    for (const [locale, optionalPairing, pairAnchor, phoneAnchor] of [["en", "Connect to a computer (optional)", "pair-your-phone", "use-android-on-its-own"], ["zh", "连接电脑（可选）", "配对手机", "手机单独使用"]] as const) {
       const download = readFileSync(join(distDir, locale, "download/index.html"), "utf8");
       const phone = download.split('id="download-android"')[1]!.split("</article>")[0]!;
       expect(phone).toContain(optionalPairing);
-      expect(phone).toContain('href="../docs/android-and-sync/"');
+      expect(phone).toContain(`href="../docs/android-and-sync/#${pairAnchor}"`);
+      const home = readFileSync(join(distDir, locale, "index.html"), "utf8");
+      expect(home).toContain(`href="docs/android-and-sync/#${phoneAnchor}"`);
       const guide = readFileSync(join(distDir, locale, "docs/android-and-sync/index.html"), "utf8");
       const faq = readFileSync(join(distDir, locale, "docs/faq/index.html"), "utf8");
       const labels = readFileSync(join(import.meta.dir, "..", "android/app/src/main/res", locale === "en" ? "values" : "values-zh", "strings.xml"), "utf8");
