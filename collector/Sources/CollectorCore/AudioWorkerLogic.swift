@@ -106,9 +106,10 @@ public enum WorkerLogic {
   /// 一段对话里，某个 mic 说话人的段多半是扬声器声音时，它就是扬声器那个声音（放的歌、视频），其余段也一并去掉。
   /// 有些段当时没有对应的系统声音、或短得比不出来，单段判断会漏（2026-11-11 实测：放歌 78 句只去掉 47 句，
   /// 漏掉的几乎都归在同一个说话人名下，它 65% 的段是扬声器声音；正常对话和开会里没有说话人超过 15%）。
-  public static func expandBleed(_ bleed: Set<Int>, windows: [VoiceWindow], segments: [AudioSegment], share: Double = 0.5, minimum: Int = 3) -> Set<Int> {
+  public static func expandBleed(_ bleed: Set<Int>, windows: [VoiceWindow], segments: [AudioSegment], share: Double = 0.5,
+                                 minimum: Int = 3, including: (AudioSegment) -> Bool = { _ in true }) -> Set<Int> {
     var bySpeaker: [String: [Int]] = [:]
-    for i in segments.indices where segments[i].track == .mic {
+    for i in segments.indices where segments[i].track == .mic && including(segments[i]) {
       let local = majority(windows.filter { $0.segment == i })
       if !local.isEmpty { bySpeaker[local, default: []].append(i) }
     }
@@ -159,10 +160,11 @@ public enum WorkerLogic {
 
   /// 会议里声纹相似仍可能混有本人发言，必须由邻近系统转写覆盖才隐藏。
   /// 非会议没有系统转写进记录，沿用声纹判定（包括同一说话人的扩展）。
-  public static func confirmedBleed(_ candidates: Set<Int>, segments: [AudioSegment], lines: [TranscriptLine], meeting: Bool) -> Set<Int> {
-    guard meeting else { return candidates }
-    let system = lines.filter { $0.segment.track == .sys }.sorted { $0.segment.t_start < $1.segment.t_start }
+  public static func confirmedBleed(_ candidates: Set<Int>, segments: [AudioSegment], lines: [TranscriptLine],
+                                    meeting: (AudioSegment) -> Bool) -> Set<Int> {
+    let system = lines.filter { $0.segment.track == .sys && meeting($0.segment) }.sorted { $0.segment.t_start < $1.segment.t_start }
     return Set(candidates.filter { i in
+      guard meeting(segments[i]) else { return true }
       guard let mic = lines.first(where: { $0.segment == segments[i] }) else { return false }
       let start = AudioPolicy.date(mic.segment.t_start)!.addingTimeInterval(-3)
       let end = AudioPolicy.date(mic.segment.t_end)!.addingTimeInterval(3)
@@ -283,9 +285,9 @@ public enum WorkerLogic {
   /// 麦克风录到的扬声器声音（视频、音乐、对方的声音）：和它同时播放的系统声音说的是同一段话。
   /// 两路切段不一样，所以把同时段的系统声音拼起来比，mic 一句的大部分字出现在里面就算回声
   /// （2026-11-11 实测：放歌时歌词以麦克风那路进了记录，整句相似度够不到 0.6）。短于 4 个字的只按整句相似度算，免得"是""对"被误删。
-  public static func removeEcho(_ lines: [TranscriptLine]) -> [TranscriptLine] {
+  public static func removeEcho(_ lines: [TranscriptLine], meeting: (AudioSegment) -> Bool = { _ in false }) -> [TranscriptLine] {
     lines.filter { mic in
-      guard mic.segment.track == .mic else { return true }
+      guard mic.segment.track == .mic, !meeting(mic.segment) else { return true }
       let a = AudioPolicy.date(mic.segment.t_start)!, b = AudioPolicy.date(mic.segment.t_end)!
       let overlapping = lines.filter { sys in
         sys.segment.track == .sys && a < AudioPolicy.date(sys.segment.t_end)! && AudioPolicy.date(sys.segment.t_start)! < b
