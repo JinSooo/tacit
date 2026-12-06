@@ -361,11 +361,18 @@ export interface PointSource { record_id: string; revision_id: string; line_inde
 export interface Summary { title: string; summary: string; points: string[]; point_sources?: PointSource[][] }
 interface SummaryRow { id: string; record_ids: string; title: string; summary: string; points: string; point_sources: string | null }
 
-export function ensureConversationPointSources(db: HubDB["db"]) {
-  if (!db.prepare("SELECT 1 FROM pragma_table_info('conversation_summaries') WHERE name='point_sources'").get()) {
-    db.exec("ALTER TABLE conversation_summaries ADD COLUMN point_sources TEXT");
-  }
-}
+// Keep the released Hub's six-column INSERT valid. The trigger also clears references when
+// that Hub overwrites a summary, so old references cannot be attached to its new point text.
+export const conversationPointSourcesSchema = `
+CREATE TABLE IF NOT EXISTS conversation_point_sources(
+  summary_id TEXT PRIMARY KEY NOT NULL REFERENCES conversation_summaries(id) ON DELETE CASCADE,
+  point_sources TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS conversation_point_sources_clear_on_update
+AFTER UPDATE ON conversation_summaries BEGIN
+  DELETE FROM conversation_point_sources WHERE summary_id=OLD.id;
+END;
+`;
 
 /** Keep one list per point. A stale or invalid location must never hide the point text. */
 function currentPointSources(db: HubDB, g: ConversationGroup, points: number, sources: unknown): PointSource[][] | undefined {
@@ -397,20 +404,25 @@ function currentPointSources(db: HubDB, g: ConversationGroup, points: number, so
 /** 记录组成和存的时候一样才算数；对话后来又接上了新的一段，总结要重写。 */
 export function storedSummary(db: HubDB, g: ConversationGroup): Summary | null {
   if (g.private || anyExcludedRoots(db, g.record_ids)) return null;
-  const row = db.db.prepare("SELECT * FROM conversation_summaries WHERE id=?").get(g.id) as SummaryRow | undefined;
+  const row = db.db.prepare<[string], SummaryRow>(`SELECT s.id,s.record_ids,s.title,s.summary,s.points,p.point_sources
+    FROM conversation_summaries s LEFT JOIN conversation_point_sources p ON p.summary_id=s.id WHERE s.id=?`).get(g.id);
   if (!row || row.record_ids !== JSON.stringify(g.record_ids)) return null;
   const points = JSON.parse(row.points) as string[];
   const sources = row.point_sources === null ? undefined : currentPointSources(db, g, points.length, JSON.parse(row.point_sources));
   return { title: row.title, summary: row.summary, points, ...(sources === undefined ? {} : { point_sources: sources }) };
 }
 export function saveSummary(db: HubDB, g: ConversationGroup, s: Summary, at = new Date().toISOString()) {
-  if (anyExcludedRoots(db, g.record_ids)) return false;
-  const sources = currentPointSources(db, g, s.points.length, s.point_sources);
-  db.db.prepare(`INSERT INTO conversation_summaries(id,record_ids,title,summary,points,created_at,point_sources) VALUES(?,?,?,?,?,?,?)
-    ON CONFLICT(id) DO UPDATE SET record_ids=excluded.record_ids,title=excluded.title,summary=excluded.summary,
-      points=excluded.points,created_at=excluded.created_at,point_sources=excluded.point_sources`)
-    .run(g.id, JSON.stringify(g.record_ids), s.title, s.summary, JSON.stringify(s.points), at, sources === undefined ? null : JSON.stringify(sources));
-  return true;
+  return db.db.transaction(() => {
+    if (anyExcludedRoots(db, g.record_ids)) return false;
+    const sources = currentPointSources(db, g, s.points.length, s.point_sources);
+    db.db.prepare(`INSERT INTO conversation_summaries(id,record_ids,title,summary,points,created_at) VALUES(?,?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET record_ids=excluded.record_ids,title=excluded.title,summary=excluded.summary,
+        points=excluded.points,created_at=excluded.created_at`)
+      .run(g.id, JSON.stringify(g.record_ids), s.title, s.summary, JSON.stringify(s.points), at);
+    if (sources !== undefined) db.db.prepare("INSERT INTO conversation_point_sources(summary_id,point_sources) VALUES(?,?)")
+      .run(g.id, JSON.stringify(sources));
+    return true;
+  }).immediate();
 }
 const SELF_SUMMARIZING = "self_summarizing_devices";
 /** 自己写对话总结的设备（手机开了“AI 总结”）：中枢不再给它们的对话写，只采用它们传上来的。已移除的设备不算。 */
