@@ -234,7 +234,6 @@ internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH, allowed: 
     val pointsMax = pointsSchema.getInt("maxItems")
     val pointSchema = pointsSchema.getJSONObject("items").getJSONObject("properties")
     val pointMax = pointSchema.getJSONObject("text").getInt("maxLength")
-    fun String.characters() = codePointCount(0, length)
     val title = (json.opt("title") as? String)?.trim().orEmpty()
     val summary = (json.opt("summary") as? String)?.trim().orEmpty()
     val points = json.optJSONArray("points") ?: return why("points 必须是数组", "points must be an array")
@@ -242,11 +241,14 @@ internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH, allowed: 
     if (summary.characters() !in 1..summaryMax) return why("summary 必须是 1–$summaryMax 字", "summary must be 1–$summaryMax characters")
     if (points.length() > pointsMax) return why("points 最多 $pointsMax 条", "points must have at most $pointsMax items")
     val list = (0 until points.length()).map {
-        val point = points.optJSONObject(it) ?: return why("每条 point 必须是对象", "Each point must be an object")
-        val pointText = (point.opt("text") as? String)?.trim()
-            ?: return why("要点文字必须是字符串", "Point text must be a string")
+        val point = points.opt(it)
+        val pointText = when (point) {
+            is String -> point
+            is JSONObject -> point.opt("text") as? String
+            else -> null
+        }?.trim() ?: return why("要点文字必须是字符串", "Point text must be a string")
         if (pointText.characters() > pointMax) return why("每条 point 最多 $pointMax 字", "Each point must be at most $pointMax characters")
-        val refs = point.optJSONArray("lines")
+        val refs = (point as? JSONObject)?.optJSONArray("lines")
         val lines = if (refs == null) emptyList() else (0 until refs.length()).mapNotNull { index ->
             val number = (refs.opt(index) as? Number)?.toDouble() ?: return@mapNotNull null
             number.toInt().takeIf { it.toDouble() == number && it in allowed }

@@ -394,6 +394,24 @@ for (const sample of outputCases) {
   });
 }
 
+test("模型返回旧格式字符串要点时保留文字且不重试", async () => {
+  const record = talk("10:00:00", "10:20:00", long("我", "10:00:05"));
+  ctx.db.ingest([record]);
+  let calls = 0;
+  const restore = mockSummaryHttp(() => {
+    calls++;
+    return summaryReply(JSON.stringify({ title: "展柜盘点", summary: "定了盘点。", points: ["带图纸"] }));
+  });
+  try {
+    const now = Date.parse(at("11:00:00"));
+    expect(await conversationStep({ db: ctx.db, llm: realSummaryAdapter() }, now)).toMatchObject({ calls: 1, done: 1 });
+    expect(calls).toBe(1);
+    expect(conversationDetail(ctx.db, record.id, now)).toMatchObject({ points: ["带图纸"], point_sources: [[]] });
+  } finally {
+    restore();
+  }
+});
+
 function mockSummaryHttp(reply: (prompt: string) => Response) {
   const previousFetch = globalThis.fetch;
   globalThis.fetch = Object.assign(async (_: string | URL | Request, init?: RequestInit) =>
