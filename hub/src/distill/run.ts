@@ -38,9 +38,9 @@ import { nowSummary } from "../now-status.ts";
 import { closingReview, composePolish, composeReview, copyItemClaims, incrementalReview, MAX_POLISH_FAILURES,
   overviewFromDayItems, reviewAttribution, reviewMaterial, reviewWindowChanged, type PolishedSegment, type ReviewDetail } from "./day-review.ts";
 import { redactString } from "../redact.ts";
-import { CONVERSATION_GAP_MS, conversationsIn, groupTurns, saveSummary, selfSummarizingDevices, storedSummary, summaryChunks, summaryState, speakerNamer, type ConversationGroup, type Summary } from "../conversations.ts";
+import { CONVERSATION_GAP_MS, conversationsIn, groupSummaryLines, saveSummary, selfSummarizingDevices, storedSummary, summaryChunks, summaryState, speakerNamer, type ConversationGroup, type Summary } from "../conversations.ts";
 import conversationSummary from "./prompts/conversation-summary.json";
-import { checkConversationOutput } from "./prompts/conversation-output.ts";
+import { checkConversationOutput, normalizeConversationLines } from "./prompts/conversation-output.ts";
 
 export interface LLM {
   complete<T>(req: LLMRequest): Promise<LLMResult<T>>;
@@ -478,22 +478,31 @@ function applyClassification(store: DistillStore, id: string, out: P.Classificat
 /** 没有新片段的存量线程走轻量判断；有新片段的留给 digest 一起判断。 */
 // ---------------- 对话总结（minute 档） ----------------
 
-function conversationRequests(g: ConversationGroup, turns: ReturnType<typeof groupTurns>, lang: Lang) {
-  const input = summaryChunks(turns.map(t => `${hhmm(Date.parse(t.at))} ${t.speaker}：${t.text}`));
+function conversationRequests(g: ConversationGroup, turns: ReturnType<typeof groupSummaryLines>, lang: Lang) {
+  const input = summaryChunks(turns.map(turn => ({
+    text: `${hhmm(turn.at_ms)} ${turn.speaker}：${turn.text.replace(/\r?\n/g, " ")}`, source: turn.source,
+  })));
   const contract = conversationSummary[lang];
   const meta = { start: clock(g.start_ms), end: clock(g.end_ms), app: g.app };
-  const request = (prompt: string): LLMRequest => ({ tier: "minute", task: "conversation_summary",
-    system: P.getPrompts(lang).CONVERSATION_SYSTEM, prompt, schema: contract.schema });
+  const request = (prompt: string, allowed: ReadonlySet<number>): LLMRequest => ({ tier: "minute", task: "conversation_summary",
+    system: P.getPrompts(lang).CONVERSATION_SYSTEM, prompt, schema: contract.schema,
+    normalizeOutput: value => normalizeConversationLines(value, allowed) });
   const partial = input.total > 1 || input.omitted;
   const notice = input.omitted ? `\n${contract.omissionNotice}` : "";
   return {
-    parts: input.chunks.map(({ index, text }) => {
+    parts: input.chunks.map(({ index, text, sources }) => {
       const prompt = P.conversationPrompt(meta, text, lang);
-      if (!partial) return request(prompt);
+      const transmitted = [...redactString(prompt).text.matchAll(/^\[(\d+)\] /gm)].map(match => Number(match[1]));
+      const allowed = new Set(transmitted.filter(line => sources.has(line)));
+      if (!partial) return request(prompt, allowed);
       const instruction = contract.chunkInstruction.replace("{index}", String(index)).replace("{total}", String(input.total));
-      return request(`${instruction}${notice}\n${prompt}`);
+      return request(`${instruction}${notice}\n${prompt}`, allowed);
     }),
-    merge: partial ? (candidates: P.ConversationOutput[]) => request(`${contract.mergeInstruction}${notice}\n${P.conversationPrompt(meta, JSON.stringify(candidates), lang)}`) : null,
+    merge: partial ? (candidates: P.ConversationOutput[]) => {
+      const allowed = new Set(candidates.flatMap(candidate => candidate.points.flatMap(point => point.lines ?? [])));
+      return request(`${contract.mergeInstruction}${notice}\n${P.conversationPrompt(meta, JSON.stringify(candidates), lang)}`, allowed);
+    } : null,
+    sources: new Map(input.chunks.flatMap(chunk => [...chunk.sources])),
   };
 }
 
@@ -522,7 +531,7 @@ export async function conversationStep(d: Deps, now: number) {
   const selfWritten = selfSummarizingDevices(d.db);
   const todo = groups.filter(g => !g.private && now - g.end_ms >= CONVERSATION_GAP_MS &&
     !(g.device && selfWritten.has(g.device)) && !anyExcludedRoots(d.db, g.record_ids)).flatMap(g => {
-    const turns = groupTurns(d.db, g, namer());
+    const turns = groupSummaryLines(d.db, g, namer());
     return summaryState(g, turns, storedSummary(d.db, g), now) === "waiting" ? [{ g, turns }] : [];
   });
   // 新的先写：刚结束的对话最可能马上被打开看。
@@ -550,7 +559,7 @@ export async function conversationStep(d: Deps, now: number) {
   let calls = 0, done = 0, attempted = 0;
   for (const { g, turns, material, key, previous } of ready) {
     if (attempted >= conversationSummary.rules.perRound || revision !== contentRevision(d.db)) break;
-    const { parts, merge } = conversationRequests(g, turns, lang);
+    const { parts, merge, sources } = conversationRequests(g, turns, lang);
     const first = parts[0];
     if (!first) continue; // No whole turn fits in the input budget.
     // A merge can be refused too. Cache that against the whole input so it can be skipped before calling any chunk.
@@ -576,12 +585,14 @@ export async function conversationStep(d: Deps, now: number) {
           return { ok: false, ms: result.ms, ...result.conversationRetryFailure };
         },
       }, store, clock);
+      // Also filter injected model implementations that bypass the production schema pipeline.
+      const checked = (value: P.ConversationOutput) => checkConversationOutput(req.normalizeOutput!(value) as P.ConversationOutput, lang);
       const r = await complete<P.ConversationOutput>({ ...d, llm }, { ...req, recheck: (value, first) => {
-        const check = checkConversationOutput(value as P.ConversationOutput, lang);
+        const check = checked(value as P.ConversationOutput);
         // On the retry, a usable four-sentence prefix is sufficient.
         return first && check.output ? null : check.problem;
       } },
-        lang === "en" ? ({ title, summary, points }) => [title, summary, ...points].some(text => hasCjkLeakage(text)) ? P.EN_LANGUAGE_REMINDER : null : undefined)
+        lang === "en" ? ({ title, summary, points }) => [title, summary, ...points.map(point => point.text)].some(text => hasCjkLeakage(text)) ? P.EN_LANGUAGE_REMINDER : null : undefined)
         .catch((error: unknown): LLMResult<P.ConversationOutput> => {
           if (!(error instanceof ModelCooldown) || !fallback) throw error;
           pause = error;
@@ -590,14 +601,14 @@ export async function conversationStep(d: Deps, now: number) {
       if (fallback) {
         stopAfterFallback = true;
         used.push(fallback.call_id);
-        return revision === contentRevision(d.db) ? checkConversationOutput(fallback.data as P.ConversationOutput, lang).output : null;
+        return revision === contentRevision(d.db) ? checked(fallback.data as P.ConversationOutput).output : null;
       }
       if (!r.ok) {
         failure = { error: classifyModelError(r.error), discarded: r.discarded };
         return null;
       }
       used.push(r.call_id);
-      const output = checkConversationOutput(r.data, lang).output;
+      const output = checked(r.data).output;
       if (!output) failure = { error: "schema_mismatch" };
       return output;
     };
@@ -642,12 +653,14 @@ export async function conversationStep(d: Deps, now: number) {
       }
       consecutiveServiceFailures = 0;
       backoff.delete(g.id);
+      const persisted: Summary = { title: out.title, summary: out.summary, points: out.points.map(point => point.text),
+        point_sources: out.points.map(point => (point.lines ?? []).flatMap(line => sources.get(line) ?? [])) };
       // 调用期间记录可能被删或者接上了新的一段：组成变了就不写，下一轮重来。
       applied = d.db.db.transaction(() => {
         const current = conversationsIn(d.db, g.start_ms, g.start_ms).find(c => c.id === g.id);
         if (revision !== contentRevision(d.db) || !current || current.private ||
             JSON.stringify(current.record_ids) !== JSON.stringify(g.record_ids) ||
-            JSON.stringify(groupTurns(d.db, current, namer())) !== JSON.stringify(turns) || !saveSummary(d.db, current, out)) return false;
+            JSON.stringify(groupSummaryLines(d.db, current, namer())) !== JSON.stringify(turns) || !saveSummary(d.db, current, persisted)) return false;
         for (const id of used) appliedCall(d.db, id);
         return true;
       }).immediate();

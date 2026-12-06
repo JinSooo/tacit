@@ -51,7 +51,13 @@ internal fun checkSummaryOutput(value: WrittenSummary, lang: AppLang): Pair<Writ
         if (word.findAll(title).count() > titleLimit) return null to "title must have at most $titleLimit words"
         if (word.findAll(summary).count() > summaryLimit) return null to "summary must have at most $summaryLimit words"
     }
-    val points = value.points.map(String::trim).filter { it.isNotEmpty() && it !in kept }.distinct()
+    val linesByText = linkedMapOf<String, List<Int>>()
+    for (point in value.points) {
+        val text = point.text.trim()
+        if (text.isEmpty() || text in kept) continue
+        linesByText[text] = (linesByText[text].orEmpty() + point.lines).distinct().take(SummaryRules.MAX_POINT_SOURCES)
+    }
+    val points = linesByText.map { (text, lines) -> SummaryPoint(text, lines) }
     val problem = if (!overflow) null else when (lang) {
         AppLang.ZH -> "摘要有 ${sentences.size} 句，最多 $maxSentences 句"
         AppLang.EN -> "summary has ${sentences.size} sentences, at most $maxSentences allowed"

@@ -13,6 +13,8 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import top.jinso.tacit.core.HistoryRecord
+import top.jinso.tacit.data.ConversationPointSource
+import top.jinso.tacit.data.decodeConversationSummary
 import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -28,6 +30,10 @@ class PhoneSummariesTest {
         val content = JSONObject().put("title", "展柜盘点").put("summary", summary).put("points", JSONArray())
         return 200 to """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(content.toString())}}}]}"""
     }
+
+    private fun SummaryClient.summarize(start: Long, end: Long, text: String,
+        onRetryPause: (SummaryFailure) -> Unit = { throw it }): WrittenSummary =
+        summarize(start, end, summaryChunks(listOf(SummaryTurn(start, "我", text))), onRetryPause)
 
     private fun systemBytesHash(request: String): String {
         val messages = JSONObject(request).getJSONArray("messages")
@@ -58,10 +64,11 @@ class PhoneSummariesTest {
 
     @Test fun longTranscriptsKeepWholeTurnsAndEvenlySampleAtMostFourChunks() {
         val turns = (0..8).map { SummaryTurn(0, "我", "话轮${it}。" + "😀".repeat(8)) }
-        val input = summaryChunks(turns, budget = 20)
+        val input = summaryChunks(turns, budget = 27)
         assertTrue(input.omitted)
         assertEquals(9, input.total)
         assertEquals(listOf(1, 3, 6, 9), input.chunks.map { it.index })
+        assertEquals(listOf(1, 3, 6, 9), input.chunks.flatMap { it.sources.keys })
         assertEquals(listOf(0, 2, 5, 8).map { turns[it].text }, input.chunks.map { it.text.substringAfter("我：") })
         // A monologue longer than the budget is cut, not dropped. Same cases as the hub test.
         val monologue = "10:05 我：" + "先看展柜。".repeat(5)
@@ -84,24 +91,82 @@ class PhoneSummariesTest {
         val prompts = mutableListOf<String>()
         val client = SummaryClient(SummaryModel("https://api.example.com/v1", "m", "")) { _, _, body ->
             prompts += JSONObject(body).getJSONArray("messages").getJSONObject(1).getString("content")
-            val content = """{"title":"展柜盘点安排","summary":"${candidates[prompts.lastIndex]}","points":[]}"""
+            val lines = listOf("[2,3]", "[3,1]", "[3,1,2]")[prompts.lastIndex]
+            val content = """{"title":"展柜盘点安排","summary":"${candidates[prompts.lastIndex]}","points":[{"text":"核对展柜","lines":$lines}]}"""
             200 to """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(content)}}}]}"""
         }
-        val result = client.summarize(0, 20 * minute, summaryChunks(listOf(
-            SummaryTurn(0, "我", opening), SummaryTurn(7 * minute, "对方 1", middle), SummaryTurn(15 * minute, "我", ending),
-        ))) {}
+        val sources = (0..2).map { ConversationPointSource("r", "r", it) }
+        val input = summaryChunks(listOf(
+            SummaryTurn(0, "我", opening, sources[0]), SummaryTurn(7 * minute, "对方 1", middle, sources[1]),
+            SummaryTurn(15 * minute, "我", ending, sources[2]),
+        ))
+        val result = client.summarize(0, 20 * minute, input) {}
         assertEquals(3, prompts.size)
         assertTrue(opening in prompts[0] && middle in prompts[0] && ending in prompts[1])
         assertTrue("以后面的更正为准" in prompts[2])
         assertTrue(prompts[2].indexOf(candidates[0]) in 0 until prompts[2].indexOf(candidates[1]))
         assertEquals(candidates[2], result.summary)
+        assertEquals(listOf(listOf(1, 2), listOf(3)), input.chunks.map { it.sources.keys.toList() })
+        assertTrue("\"lines\":[2]" in prompts[2] && "\"lines\":[3]" in prompts[2])
+        assertEquals(listOf(listOf(sources[2], sources[1])), input.pointSources(result.points))
+    }
+
+    @Test fun writesSourcesAgainstTheImmutableTranscriptEvenWithRefreshedSpeakerNames() {
+        val original = record("r", 0, 1).copy(body = "[10:00:05] 我：核对宽度。\n[10:00:06] 对方 1：嗯。\n" +
+            "[10:00:07] 对方 1：周六带底座。\n[10:00:07] 对方 1：带上清单。")
+        val rendered = "我：核对宽度。\n小林：嗯。\n小林：周六带底座。\n小林：带上清单。"
+        val input = summaryChunks(summaryTurns(original, null, rendered))
+        val prompts = mutableListOf<String>()
+        val client = SummaryClient(SummaryModel("https://api.example.com/v1", "m", "")) { _, _, body ->
+            prompts += JSONObject(body).getJSONArray("messages").getJSONObject(1).getString("content")
+            val content = """{"title":"展柜盘点","summary":"核对了展柜。","points":[{"text":"底座和清单","lines":[2,999,3]},
+                {"text":"改时间","lines":[99]},{"text":"约车辆"}]}"""
+            200 to """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(content)}}}]}"""
+        }
+        val result = client.summarize(0, minute, input)
+        assertEquals(1, prompts.size)
+        assertTrue("小林：周六带底座。" in prompts.single())
+        assertTrue("小林：嗯。" !in prompts.single())
+        assertEquals(listOf("底座和清单", "改时间", "约车辆"), result.points.map(SummaryPoint::text))
+        val sources = input.pointSources(result.points)
+        assertEquals(listOf(listOf(ConversationPointSource("r","r",2), ConversationPointSource("r","r",3)), emptyList(), emptyList()), sources)
+        val corrected = original.copy(id = "correction", body = "改到周五。")
+        assertEquals(ConversationPointSource("r", "correction", 0), summaryTurns(original, corrected, rendered).single().source)
+        val mismatched = summaryTurns(original, null, rendered.replace("周六", "周日"))
+        assertTrue(mismatched.any { it.text == "周六带底座。" })
+    }
+
+    @Test fun decodesBothWireVersionsAndDropsDeletedOrSupersededSources() {
+        val wire = JSONObject("""{"id":"r","record_ids":["r","r2"],"start_ms":0,"end_ms":5000,
+          "title":"展柜盘点","summary":"核对了展柜。","points":["带底座","带清单"]}""")
+        val old = decodeConversationSummary(wire)
+        assertNull(old.pointSources)
+        assertFalse(old.uploadJson().has("point_sources"))
+        wire.put("point_sources", JSONArray("""[[{"record_id":"r","revision_id":"r","line_index":1}],
+          [{"record_id":"r2","revision_id":"r2","line_index":0}]]"""))
+        // Released Android 0.12.0 reads these exact keys explicitly in Vault.saveMacSummaries.
+        fun releasedRow(json: JSONObject) = listOf(json.getString("id"), json.getJSONArray("record_ids").toString(),
+            json.getLong("start_ms"), json.getLong("end_ms"), json.getString("title"), json.getString("summary"),
+            json.getJSONArray("points").toString())
+        assertEquals(releasedRow(JSONObject(wire.toString()).apply { remove("point_sources") }), releasedRow(wire))
+        val current = decodeConversationSummary(wire)
+        val sources = listOf(listOf(ConversationPointSource("r", "r", 1)), listOf(ConversationPointSource("r2", "r2", 0)))
+        assertEquals(sources, current.pointSources)
+        val uploaded = current.uploadJson().put("start_ms", 0).put("end_ms", 5000)
+        assertEquals(current, decodeConversationSummary(JSONObject(uploaded.toString())))
+        val updated = current.withCurrentSources { id ->
+            if (id == "r") record("replacement", 0, 1).copy(body = "原文\n新版本正文") else null
+        }
+        assertEquals(listOf(emptyList<ConversationPointSource>(), emptyList()), updated.pointSources)
+        assertEquals(old.points, updated.points)
+        assertEquals(sources, current.withCurrentSources { id -> record(id, 0, 1).copy(body = "第一句\n第二句") }.pointSources)
     }
 
     @Test fun repliesAreCheckedWithTheMacsLimits() {
-        val (ok, _) = parseSummary("<think>先想一想</think>```json\n{\"title\":\"新办公室装修预算\",\"summary\":\"约好周五看预算表。\",\"points\":[\"带上预算表\",\"\"]}\n```")
-        assertEquals(WrittenSummary("新办公室装修预算", "约好周五看预算表。", listOf("带上预算表")), ok)
+        val (ok, _) = parseSummary("<think>先想一想</think>```json\n{\"title\":\"新办公室装修预算\",\"summary\":\"约好周五看预算表。\",\"points\":[{\"text\":\"带上预算表\"},{\"text\":\"\"}]}\n```")
+        assertEquals(WrittenSummary("新办公室装修预算", "约好周五看预算表。", listOf(SummaryPoint("带上预算表"))), ok)
         assertNull(parseSummary("{\"title\":\"${"长".repeat(41)}\",\"summary\":\"x\",\"points\":[]}").first)
-        assertNull(parseSummary("{\"title\":\"t\",\"summary\":\"x\",\"points\":[\"1\",\"2\",\"3\",\"4\",\"5\",\"6\"]}").first)
+        assertNull(parseSummary("{\"title\":\"t\",\"summary\":\"x\",\"points\":[{},{},{},{},{},{}]}").first)
         assertNull(parseSummary("不是 JSON").first)
     }
 
@@ -110,7 +175,7 @@ class PhoneSummariesTest {
             val (title, summary, point) = limits
             fun reply(t: Int, s: Int, p: Int) = JSONObject()
                 .put("title", "t".repeat(t)).put("summary", "s".repeat(s))
-                .put("points", org.json.JSONArray(listOf("p".repeat(p)))).toString()
+                .put("points", JSONArray(listOf(JSONObject().put("text", "p".repeat(p))))).toString()
             assertTrue(parseSummary(reply(title, summary, point), lang).first != null)
             assertNull(parseSummary(reply(title + 1, summary, point), lang).first)
             assertNull(parseSummary(reply(title, summary + 1, point), lang).first)
@@ -125,12 +190,18 @@ class PhoneSummariesTest {
         val samples = JSONArray(File("../../schema/fixtures/conversation-summary-output.json").readText())
         fun output(json: JSONObject): WrittenSummary {
             val points = json.getJSONArray("points")
-            return WrittenSummary(json.getString("title"), json.getString("summary"), List(points.length(), points::getString))
+            return WrittenSummary(json.getString("title"), json.getString("summary"), List(points.length()) { i ->
+                val point = points.getJSONObject(i)
+                val lines = point.getJSONArray("lines")
+                SummaryPoint(point.getString("text"), List(lines.length(), lines::getInt))
+            })
         }
         val mismatches = (0 until samples.length()).mapNotNull { i ->
             val sample = samples.getJSONObject(i)
             val lang = requireNotNull(AppLang.fromHub(sample.getString("lang")))
-            val actual = checkSummaryOutput(output(sample.getJSONObject("input")), lang)
+            val sent = sample.optJSONArray("transcriptLines")
+            val allowed = if (sent == null) emptySet() else List(sent.length(), sent::getInt).toSet()
+            val actual = checkSummaryOutput(requireNotNull(parseSummary(sample.getJSONObject("input").toString(), lang, allowed).first), lang)
             val expected = sample.optJSONObject("output")?.let(::output) to
                 sample.opt("problem")?.takeUnless { it == JSONObject.NULL }?.toString()
             if (actual == expected) null else "${sample.getString("name")}: expected $expected, got $actual"
@@ -144,10 +215,10 @@ class PhoneSummariesTest {
             prompts += JSONObject(body).getJSONArray("messages").getJSONObject(1).getString("content")
             val summary = if (prompts.size == 1) "确认颜色。核对图纸。安排盘点。讨论备件。周五复查。"
                 else "确认尺寸。完成试装。选定红色。周六盘点。周五复查。"
-            val content = """{"title":"展柜盘点","summary":"$summary","points":["选定红色。","带图纸"," 带图纸 "]}"""
+            val content = """{"title":"展柜盘点","summary":"$summary","points":[{"text":"选定红色。"},{"text":"带图纸"},{"text":" 带图纸 "}]}"""
             200 to """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(content)}}}]}"""
         }
-        assertEquals(WrittenSummary("展柜盘点", "确认尺寸。完成试装。选定红色。周六盘点。", listOf("带图纸")),
+        assertEquals(WrittenSummary("展柜盘点", "确认尺寸。完成试装。选定红色。周六盘点。", listOf(SummaryPoint("带图纸"))),
             client.summarize(0, minute, "10:00 我：定了盘点"))
         assertEquals(2, prompts.size)
         assertTrue("摘要有 5 句，最多 4 句" in prompts[1])
@@ -169,7 +240,7 @@ class PhoneSummariesTest {
             200 to """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(content)}}}]}"""
         }
         assertEquals("Budget", client.summarize(0, minute, "10:00 我：We set the budget.").title)
-        assertEquals("831db08a67e02ebf8ffe1dd5dd587700f391ca265d3734f8566118d455682892", systemBytesHash(sent.first()))
+        assertEquals("3cce6908a1408db092d43638fa5c1b068d0e1a2dbf52d07c3ec919713cc96348", systemBytesHash(sent.first()))
         assertTrue(sent.first().contains("我：We set the budget."))
         assertTrue(sent.last().contains("The previous reply did not match the schema"))
         assertEquals("Check your API key.", SummaryError.AUTH.reason(TestStrings(AppLang.EN)))
@@ -185,7 +256,7 @@ class PhoneSummariesTest {
             200 to """{"choices":[{"finish_reason":"stop","message":{"content":${org.json.JSONObject.quote(replies.removeFirst())}}}]}"""
         }
         assertEquals("预算讨论", client.summarize(0, minute, "10:00 我：定预算").title)
-        assertEquals("f7b7107b2e26915f65ac43eaa5ca844e3973ba8a8ba6dcdfac3dc5368d61595a", systemBytesHash(sent.first()))
+        assertEquals("bffc2101709cfe3299b3abab253b58ed850e43a0f1ac7d3c2f61369947b4a65a", systemBytesHash(sent.first()))
         assertTrue(sent[1].contains("上一次的输出不符合要求"))
     }
 

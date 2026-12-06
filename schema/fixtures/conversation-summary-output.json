@@ -21,18 +21,31 @@
       "title": "  展柜试装安排 ",
       "summary": "  确认图纸。确定周六试装！要检查灯具吗？决定先核对接线。准备备件。 ",
       "points": [
-        " 确认图纸。 ",
-        "确定周六试装！",
-        "  核对接线图 ",
-        "核对接线图",
-        "   "
+        {
+          "text": " 确认图纸。 "
+        },
+        {
+          "text": "确定周六试装！"
+        },
+        {
+          "text": "  核对接线图 "
+        },
+        {
+          "text": "核对接线图"
+        },
+        {
+          "text": "   "
+        }
       ]
     },
     "output": {
       "title": "展柜试装安排",
       "summary": "确认图纸。确定周六试装！要检查灯具吗？决定先核对接线。",
       "points": [
-        "核对接线图"
+        {
+          "text": "核对接线图",
+          "lines": []
+        }
       ]
     },
     "problem": "摘要有 5 句，最多 4 句"
@@ -44,7 +57,9 @@
       "title": "试装版本",
       "summary": "确认 v1.2.3。长度 2.5 米！周五复查？结果待核对。",
       "points": [
-        "长度 2.5 米！"
+        {
+          "text": "长度 2.5 米！"
+        }
       ]
     },
     "output": {
@@ -61,18 +76,31 @@
       "title": "Display case trial",
       "summary": "We chose v1.2.3. The width is 2.5 meters! Can we test Friday? Bring the wiring diagram. Set aside spare lights.",
       "points": [
-        "We chose v1.2.3.",
-        "Confirm delivery",
-        "Confirm delivery",
-        "Can we test Friday?",
-        ""
+        {
+          "text": "We chose v1.2.3."
+        },
+        {
+          "text": "Confirm delivery"
+        },
+        {
+          "text": "Confirm delivery"
+        },
+        {
+          "text": "Can we test Friday?"
+        },
+        {
+          "text": ""
+        }
       ]
     },
     "output": {
       "title": "Display case trial",
       "summary": "We chose v1.2.3. The width is 2.5 meters! Can we test Friday? Bring the wiring diagram.",
       "points": [
-        "Confirm delivery"
+        {
+          "text": "Confirm delivery",
+          "lines": []
+        }
       ]
     },
     "problem": "summary has 5 sentences, at most 4 allowed"
@@ -110,7 +138,9 @@
       "title": "Display case trial",
       "summary": "They asked “Red?” I agreed. The width is 2.5 meters. Bring the diagram.",
       "points": [
-        "They asked “Red?”"
+        {
+          "text": "They asked “Red?”"
+        }
       ]
     },
     "output": {
@@ -164,7 +194,9 @@
       "title": "工具升级",
       "summary": "讨论升级 Node.js。决定先改 package.json 和 README.md。下周三复查。",
       "points": [
-        "下周三复查。"
+        {
+          "text": "下周三复查。"
+        }
       ]
     },
     "output": {
@@ -181,7 +213,9 @@
       "title": "Hinge order",
       "summary": "Spoke with Dr. Vale about parts, e.g. hinges. The order was canceled.",
       "points": [
-        "The order was canceled."
+        {
+          "text": "The order was canceled."
+        }
       ]
     },
     "output": {
@@ -198,7 +232,9 @@
       "title": "Workshop notes",
       "summary": "Notes are at https://example.test/plan.v2. (The date is set.) Please bring printed notes. Meet at noon.",
       "points": [
-        "(The date is set.)"
+        {
+          "text": "(The date is set.)"
+        }
       ]
     },
     "output": {
@@ -230,7 +266,9 @@
       "title": "Delivery schedule",
       "summary": "Prof. Vale listed screws, washers, etc. for lot No. 12 in the U.S. at 2 p.m. today. Mr. Grey and Ms. Pine arrive at 9 a.m.! Mrs. West prefers steel vs. brass, i.e. the original plan.",
       "points": [
-        "Mrs. West prefers steel vs. brass, i.e. the original plan."
+        {
+          "text": "Mrs. West prefers steel vs. brass, i.e. the original plan."
+        }
       ]
     },
     "output": {
@@ -262,7 +300,9 @@
       "title": "Sample measurements",
       "summary": "We chose v2.14.7 and measured 3.75 cm. The relevant path is sample./notes. Bring a copy. Keep the original.",
       "points": [
-        "The relevant path is sample./notes."
+        {
+          "text": "The relevant path is sample./notes."
+        }
       ]
     },
     "output": {
@@ -359,6 +399,122 @@
       "title": "Workshop notes",
       "summary": "The answer was no. We will retry. The vendor is in the U.S. We call at 3 p.m. Lunch is booked. Done.",
       "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "valid, invalid, duplicate, absent and omitted line references",
+    "lang": "zh",
+    "transcriptLines": [
+      1,
+      3,
+      6
+    ],
+    "input": {
+      "title": "展柜盘点安排",
+      "summary": "核对了展柜。",
+      "points": [
+        {
+          "text": "订灯具",
+          "lines": [
+            2,
+            6,
+            6,
+            99,
+            1,
+            3
+          ]
+        },
+        {
+          "text": "复查接线",
+          "lines": [
+            99,
+            -1
+          ]
+        },
+        {
+          "text": "整理图纸"
+        },
+        {
+          "text": "量底座",
+          "lines": [
+            3
+          ]
+        }
+      ]
+    },
+    "output": {
+      "title": "展柜盘点安排",
+      "summary": "核对了展柜。",
+      "points": [
+        {
+          "text": "订灯具",
+          "lines": [
+            6,
+            1
+          ]
+        },
+        {
+          "text": "复查接线",
+          "lines": []
+        },
+        {
+          "text": "整理图纸",
+          "lines": []
+        },
+        {
+          "text": "量底座",
+          "lines": [
+            3
+          ]
+        }
+      ]
+    },
+    "problem": null
+  },
+  {
+    "name": "duplicate point text retains sources from both copies",
+    "lang": "en",
+    "transcriptLines": [
+      2,
+      9
+    ],
+    "input": {
+      "title": "Display case plan",
+      "summary": "The group confirmed the dimensions.",
+      "points": [
+        {
+          "text": "Bring the diagram",
+          "lines": [
+            9
+          ]
+        },
+        {
+          "text": " Bring the diagram ",
+          "lines": [
+            2
+          ]
+        },
+        {
+          "text": "The group confirmed the dimensions.",
+          "lines": [
+            9
+          ]
+        }
+      ]
+    },
+    "output": {
+      "title": "Display case plan",
+      "summary": "The group confirmed the dimensions.",
+      "points": [
+        {
+          "text": "Bring the diagram",
+          "lines": [
+            9,
+            2
+          ]
+        }
+      ]
     },
     "problem": null
   }
