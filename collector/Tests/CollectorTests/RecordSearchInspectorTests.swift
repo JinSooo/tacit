@@ -57,6 +57,26 @@ import CollectorCore
   #expect(preview.map(\.text).joined() == "Put the purple kettle by the door.")
 }
 
+@Test func markedQuotePreviewsHideTurnMarkersAndPreserveSelectedText() throws {
+  let source = try #require(AgentTools.sessionSources.first)
+  let text = "The [AI] button is ready.\n\n[AI] Put the purple kettle by the door.\n\n[我] Done."
+  func mark(version: String, source versionSource: String) throws -> QuoteMark {
+    let fields: [String: Any] = [
+      "id": "mark", "source": source, "t_start": "2026-02-03T09:00:00Z",
+      "record_id": "session", "version_id": version, "version_source": versionSource,
+      "start": 4, "end": 4 + text.utf16.count, "text": text,
+    ]
+    return try HubJSON.decoder().decode(QuoteMark.self, from: JSONSerialization.data(withJSONObject: fields))
+  }
+
+  let original = try mark(version: "session", source: source)
+  #expect(original.snippet(query: "")?.map(\.text).joined() == "The [AI] button is ready. Put the purple kettle by the door. Done.")
+  #expect(original.snippet(query: "kettle")?.filter(\.isMatch).map(\.text) == ["kettle"])
+  #expect(original.text == text)
+  let correction = try mark(version: "correction", source: "manual.correction")
+  #expect(correction.snippet(query: "")?.map(\.text).joined() == text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+}
+
 @MainActor @Test func recordSearchInspectorRevealsAHitBeyondThePreview() async throws {
   _ = NSApplication.shared
   let configuration = URLSessionConfiguration.ephemeral
