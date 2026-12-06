@@ -102,6 +102,19 @@ func meetingAdmissionIncludesThePersistedEndSecond(start: Double, end: Double, p
   #expect(reads == 4)
 }
 
+@Test(arguments: [(10.0, nil, true), (12.0, nil, true), (12.01, nil, false),
+                  (10.0, [], false), (10.0, ["com.microsoft.teams2"], false)] as [(Double, Set<String>?, Bool)])
+func meetingSamplesBridgeOnlyConsecutiveSightingsOfTheSameApp(probeTime: Double, interveningApps: Set<String>?, bridged: Bool) {
+  var history = MeetingMicrophoneHistory()
+  let app = "us.zoom.xos"
+  history.observe(inputBundles: [app], at: t0)
+  if let interveningApps { history.observe(inputBundles: interveningApps, at: t0.addingTimeInterval(4)) }
+  history.observe(inputBundles: [app], at: t0.addingTimeInterval(probeTime))
+
+  let periods = history.periods(since: t0.addingTimeInterval(5), through: t0.addingTimeInterval(6))
+  #expect(periods.contains { $0.app == app } == bridged)
+}
+
 @Test func idleWithoutActiveConversationSkipsMeetingProbeAndSupportsOnDemandCheck() {
   var history = MeetingMicrophoneHistory(), reads = 0
   let read = { reads += 1; return Set(["us.zoom.xos"]) }
@@ -109,12 +122,11 @@ func meetingAdmissionIncludesThePersistedEndSecond(start: Double, end: Double, p
   history.sample(enabled: true, active: false, speaking: false, at: t0, read: read)
   history.sample(enabled: true, active: false, speaking: false, at: t0.addingTimeInterval(30), read: read)
   #expect(reads == 0)
-  #expect(!history.hasSample(since: t0, through: t0.addingTimeInterval(30)))
+  #expect(apps(in: history, since: t0, through: t0.addingTimeInterval(30)).isEmpty)
 
   // 说话开始后立即采样；进入对话后维持 10 秒轮询。
   history.sample(enabled: true, active: false, speaking: true, at: t0.addingTimeInterval(31), read: read)
   #expect(reads == 1)
-  #expect(history.hasSample(since: t0.addingTimeInterval(31), through: t0.addingTimeInterval(32)))
   #expect(apps(in: history, since: t0.addingTimeInterval(31), through: t0.addingTimeInterval(32)) == ["us.zoom.xos"])
 
   history.sample(enabled: true, active: true, speaking: false, at: t0.addingTimeInterval(40), read: read)
