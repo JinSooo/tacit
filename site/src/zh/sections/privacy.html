@@ -1,39 +1,23 @@
 <section class="section" id="privacy" aria-labelledby="privacy-heading">
   <div class="wrap">
-    <header class="section-head" data-reveal>
-      <h2 class="heading" id="privacy-heading">数据在你的设备上</h2>
-      <div class="lead">
-        <p>用云端模型整理时，相关文字会发给你配置的模型服务。</p>
-        <p>AI 工具查到的内容会进入它的会话。</p>
-      </div>
-      <p class="privacy-policy"><svg aria-hidden="true"><use href="assets/sources.svg#lock"/></svg>不收集遥测，也不提供云端数据托管。</p>
+    <header class="section-head">
+      <h2 class="heading" id="privacy-heading">你的数据放在哪里</h2>
+      <p class="lead">记录加密保存在你的设备上。Tacit 在内存里读取屏幕文字，读完就丢弃截图。</p>
     </header>
-
-    <dl class="privacy-list" data-reveal-group>
+    <dl class="privacy-list">
       <div>
-        <dt>加密存储，不存截图</dt>
-        <dd>数据库、原始音频和待发送记录都加密保存在本机，密钥由 macOS 钥匙串、Windows DPAPI 或 Android Keystore 保护；设备间同步全程端到端加密；截图只在内存里用来识字。</dd>
+        <dt>录音</dt>
+        <dd>语音默认在设备上转写，原始录音加密保存。</dd>
       </div>
       <div>
-        <dt>自动跳过与随时暂停</dt>
-        <dd>屏幕采集默认跳过主流密码管理器与密码框；在 Mac 菜单栏、快捷键或 Windows 系统托盘均可随时暂停记录。</dd>
+        <dt>同步</dt>
+        <dd>连接设备后，记录以端到端加密的方式同步。可选的中转信箱只经手加密消息。</dd>
       </div>
       <div>
-        <dt>录音本机转写</dt>
-        <dd>录音默认在本机转写，没有你声音的对话，只有 Mac 和 Windows 在开会时会转写。请自行遵守当地录音相关法律并提前告知对话方。</dd>
-      </div>
-      <div>
-        <dt>私密记录不进整理</dt>
-        <dd>标为私密的记录不参加整理，也不出现在项目进展里，AI 工具主动查询时仍能读到。</dd>
-      </div>
-      <div>
-        <dt>写入前拦截密钥</dt>
-        <dd>已知格式的密钥和令牌会在写入前拦下，其他格式可能漏判。</dd>
-      </div>
-      <div>
-        <dt>删除原文和旧摘要</dt>
-        <dd>删除会从数据库移除原文，并立即撤下引用它的旧摘要。</dd>
+        <dt>模型与 AI 工具</dt>
+        <dd>如果选用云端模型整理，相关文字会发给模型服务商。AI 工具查到的记录会进入它的对话。</dd>
       </div>
     </dl>
+    <p class="prose privacy-footer">Tacit 不收集遥测数据。 <a class="link" href="docs/privacy-and-data/">查看数据与隐私说明</a></p>
   </div>
 </section>

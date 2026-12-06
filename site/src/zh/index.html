@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tacit：让 AI 接上你的上下文</title>
-  <meta name="description" content="Tacit 跨设备记下你和 AI 的对话、聊天和录音，整理成每天发生的事和你做的决定，给你回看，也通过 MCP 供支持 MCP 的 AI 工具查询。">
+  <title>Tacit | 看见自己每天做了什么</title>
+  <meta name="description" content="Tacit 把 AI 对话、聊天和录音放进每天的时间线。你可以回看原话，也可以按需让 AI 查询。">
   <meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#181716" media="(prefers-color-scheme: dark)">
-  <meta property="og:title" content="Tacit：让 AI 接上你的上下文">
-  <meta property="og:description" content="跨设备把每天的活动与对话整理成一条时间线，给你回看，也通过 MCP 供支持 MCP 的 AI 工具按需查询。">
+  <meta property="og:title" content="Tacit | 看见自己每天做了什么">
+  <meta property="og:description" content="Tacit 把 AI 对话、聊天和录音放进每天的时间线。你可以回看原话，也可以按需让 AI 查询。">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://tacit.jinso.top/zh/">
   <meta property="og:locale" content="zh_CN">
@@ -30,9 +30,7 @@
   <link rel="stylesheet" href="styles/day.css">
   <link rel="stylesheet" href="styles/ai.css">
   <link rel="stylesheet" href="styles/how.css">
-  <link rel="stylesheet" href="styles/more.css">
   <link rel="stylesheet" href="styles/privacy.css">
-  <link rel="stylesheet" href="styles/faq.css">
   <link rel="stylesheet" href="styles/download.css">
 </head>
 <body>
@@ -61,19 +59,16 @@
 
   <main id="top">
     <!-- include: sections/hero.html -->
+    <!-- include: sections/how.html -->
     <!-- include: sections/day.html -->
     <!-- include: sections/ai.html -->
-    <!-- include: sections/how.html -->
-    <!-- include: sections/more.html -->
     <!-- include: sections/privacy.html -->
-    <!-- include: sections/faq.html -->
     <!-- include: sections/download.html -->
   </main>
 
   <footer class="footer">
     <div class="wrap footer-inner caption">
       <a class="brand" href="#top"><img src="assets/mark.svg" alt="">Tacit</a>
-      <span>把每天的对话与活动整理成时间线，供支持 MCP 的 AI 工具查询。</span>
       <nav class="footer-links" aria-label="页脚链接">
         <a href="download/">下载</a>
         <a href="docs/">文档</a>
@@ -86,9 +81,6 @@
   </footer>
 
   <script type="module" src="scripts/main.js"></script>
-  <script type="module" src="scripts/hero.js"></script>
-  <script type="module" src="scripts/day.js"></script>
   <script type="module" src="scripts/ai.js"></script>
-  <script type="module" src="scripts/more.js"></script>
 </body>
 </html>
