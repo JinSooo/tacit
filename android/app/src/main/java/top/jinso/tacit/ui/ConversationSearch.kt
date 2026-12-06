@@ -34,8 +34,14 @@ internal data class ConversationSnippet(val text: String, val highlight: IntRang
 
 internal fun conversationSnippet(text: String, range: IntRange): ConversationSnippet {
     val matchEnd = range.last + 1
-    val before = text.offsetByCodePoints(range.first, -minOf(12, text.codePointCount(0, range.first)))
-    val after = text.offsetByCodePoints(matchEnd, minOf(36, text.codePointCount(matchEnd, text.length)))
+    // Spaced scripts start and end on a whole word; the row clips anything past its two lines.
+    fun insideWord(at: Int) = at in 1 until text.length && text[at - 1].isSpacedLetter() && text[at].isSpacedLetter()
+    var before = text.offsetByCodePoints(range.first, -minOf(12, text.codePointCount(0, range.first)))
+    if (insideWord(before)) text.indexOf(' ', before).takeIf { it in before until range.first }?.let { before = it }
+    while (before < range.first && text[before].isWhitespace()) before++
+    var after = text.offsetByCodePoints(matchEnd, minOf(80, text.codePointCount(matchEnd, text.length)))
+    if (insideWord(after)) text.lastIndexOf(' ', after).takeIf { it > matchEnd }?.let { after = it }
+    while (after > matchEnd && text[after - 1].isWhitespace()) after--
     val prefix = if (before > 0) "…" else ""
     val suffix = if (after < text.length) "…" else ""
     val excerpt = text.substring(before, after).replace('\n', ' ').replace('\r', ' ')
@@ -124,3 +130,6 @@ internal suspend fun loadPhoneConversationSearch(vault: Vault, audio: AudioContr
     }
     return PhoneConversationSearch(phoneConversationSearchRows(scenes, records), turns, vault.summaries(), vault.summaryExclusions(records.keys))
 }
+
+/** Letters and digits of scripts that put spaces between words, so CJK text can still be cut anywhere. */
+private fun Char.isSpacedLetter() = isLetterOrDigit() && code < 0x2E80
