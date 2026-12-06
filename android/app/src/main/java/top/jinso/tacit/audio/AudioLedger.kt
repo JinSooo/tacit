@@ -4,6 +4,7 @@ import top.jinso.tacit.core.SPEAKER_ME
 import top.jinso.tacit.core.speakerNumber
 import org.json.JSONArray
 import org.json.JSONObject
+import top.jinso.tacit.R
 import top.jinso.tacit.core.Secrets
 import java.util.UUID
 
@@ -335,18 +336,25 @@ internal class AudioLedger(private val store: AudioStore) {
      * Reopen previously confirmed work, or an exhausted automatic attempt under its original voice policy.
      * Retrying never authorizes new speech from the conversation.
      */
-    fun retryConfirmedClips(conversationId: String, automaticAllowed: (JSONObject) -> Boolean = { false }): Set<String> {
-        val confirmed = confirmedClipIds(conversation(conversationId))
-        val pending = store.clips().filter { clip ->
-            val id = clip.getString("id")
-            clip.transcriptionConversationId() == conversationId &&
-                store.exists(id) &&
-                if (clip.getBoolean("analyzed")) {
-                    utterances(clip).any { !it.optBoolean("done") } &&
-                        (id in confirmed || clip.audioRetryExhausted() && automaticAllowed(clip))
-                } else clip.audioRetryExhausted()
+    fun retryConfirmedClips(conversationId: String, recordingEnabled: Boolean,
+        modelsReady: Boolean = true, mac: MacVoiceprint? = null): Set<String> {
+        val retained = store.clips().filter {
+            it.transcriptionConversationId() == conversationId && store.exists(it.audioClipId())
         }
-        require(pending.isNotEmpty()) { "这段录音已过保留期" }
+        if (retained.isEmpty()) throw AudioRetryRejected(R.string.untranscribed_expired)
+        if (!recordingEnabled) throw AudioRetryRejected(R.string.recording_disabled)
+        if (!modelsReady) throw AudioRetryRejected(R.string.recording_models_missing)
+        val confirmed = confirmedClipIds(conversation(conversationId))
+        val candidates = retained.filter { clip ->
+            if (!clip.getBoolean("analyzed")) clip.audioRetryExhausted()
+            else (clip.audioClipId() in confirmed || clip.audioRetryExhausted()) &&
+                utterances(clip).any { !it.optBoolean("done") }
+        }
+        if (candidates.isEmpty()) throw AudioRetryRejected(R.string.untranscribed_retry_not_pending)
+        val pending = candidates.filter {
+            !it.getBoolean("analyzed") || it.audioClipId() in confirmed || eligible(it, allowed = true, mac = mac)
+        }
+        if (pending.isEmpty()) throw AudioRetryRejected(R.string.untranscribed_retry_needs_voice)
         pending.filter { it.optInt(AUDIO_FAILURES) > 0 }.forEach {
             updateAudioRetry(it, it.optInt(AUDIO_FAILURES), requested = true)
         }
