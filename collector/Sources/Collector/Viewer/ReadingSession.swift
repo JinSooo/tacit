@@ -99,21 +99,24 @@ struct ReturnsInPlace: ViewModifier {
 
 extension View {
   /// `ready` 为真时内容已经读好，可以回到上次的位置。
-  func rememberReadingPosition(_ position: ReadingPosition, ready: Bool = true) -> some View {
-    modifier(RememberedReadingPosition(position: position, ready: ready))
+  func rememberReadingPosition(_ position: ReadingPosition, ready: Bool = true,
+                               onUserScrollChanged: ((Bool) -> Void)? = nil) -> some View {
+    modifier(RememberedReadingPosition(position: position, ready: ready, onUserScrollChanged: onUserScrollChanged))
   }
 }
 
 private struct RememberedReadingPosition: ViewModifier {
   let position: ReadingPosition
   let ready: Bool
+  let onUserScrollChanged: ((Bool) -> Void)?
   /// 回到原处之前先不露出来，免得先闪一下页首再跳下去。
   @State private var returning: Bool
   @Environment(ViewerStore.self) private var store: ViewerStore?
 
-  init(position: ReadingPosition, ready: Bool) {
+  init(position: ReadingPosition, ready: Bool, onUserScrollChanged: ((Bool) -> Void)?) {
     self.position = position
     self.ready = ready
+    self.onUserScrollChanged = onUserScrollChanged
     _returning = State(initialValue: (position.offset ?? 0) > 0)
   }
 
@@ -122,7 +125,7 @@ private struct RememberedReadingPosition: ViewModifier {
       .opacity(returning ? 0 : 1)
       .animation(Motion.quick, value: returning)
       .background(alignment: .topLeading) {
-        ReadingPositionProbe(position: position, ready: ready) {
+        ReadingPositionProbe(position: position, ready: ready, onUserScrollChanged: onUserScrollChanged) {
           returning = false
           store?.reading.isReturning = false
           store?.session(in: .settings).isReturning = false
@@ -142,17 +145,23 @@ private struct RememberedReadingPosition: ViewModifier {
 struct ReadingPositionProbe: NSViewRepresentable {
   let position: ReadingPosition
   let ready: Bool
+  var onUserScrollChanged: ((Bool) -> Void)?
   var onSettled: () -> Void = {}
 
   func makeNSView(context: Context) -> Probe { Probe() }
   func updateNSView(_ view: Probe, context: Context) {
     view.onSettled = onSettled
+    view.onUserScrollChanged = onUserScrollChanged
     view.configure(position, ready: ready)
   }
   static func dismantleNSView(_ view: Probe, coordinator: ()) { view.stop() }
 
   final class Probe: NSView {
     var onSettled: () -> Void = {}
+    var onUserScrollChanged: ((Bool) -> Void)?
+    private var trackingScroll = false
+    private var userScrolling = false
+    private var scrollSettling: Task<Void, Never>?
     private var position: ReadingPosition?
     private var ready = false
     private var restoring: CGFloat?
@@ -184,6 +193,10 @@ struct ReadingPositionProbe: NSViewRepresentable {
       scrollView = nil
       settling?.cancel()
       settling = nil
+      scrollSettling?.cancel()
+      scrollSettling = nil
+      trackingScroll = false
+      userScrolling = false
     }
 
     private func schedule() {
@@ -201,12 +214,26 @@ struct ReadingPositionProbe: NSViewRepresentable {
       if scrollView !== scroll {
         stop()
         scrollView = scroll
+        onUserScrollChanged?(false)
         let clip = scroll.contentView
         clip.postsBoundsChangedNotifications = true
         observe(NSView.boundsDidChangeNotification, object: clip) { $0.boundsChanged() }
-        observe(NSScrollView.willStartLiveScrollNotification, object: scroll) { $0.keepCurrentPosition() }
-        // A legacy mouse may send only didLiveScroll.
-        observe(NSScrollView.didLiveScrollNotification, object: scroll) { $0.keepCurrentPosition() }
+        observe(NSScrollView.willStartLiveScrollNotification, object: scroll) {
+          $0.keepCurrentPosition()
+          $0.trackingScroll = true
+          $0.scrollSettling?.cancel()
+          $0.setUserScrolling(true)
+        }
+        observe(NSScrollView.didLiveScrollNotification, object: scroll) {
+          $0.keepCurrentPosition()
+          $0.setUserScrolling(true)
+          // A legacy mouse may send only didLiveScroll.
+          if !$0.trackingScroll { $0.settleUserScroll() }
+        }
+        observe(NSScrollView.didEndLiveScrollNotification, object: scroll) {
+          $0.trackingScroll = false
+          $0.settleUserScroll()
+        }
         if let document = scroll.documentView {
           document.postsFrameChangedNotifications = true
           observe(NSView.frameDidChangeNotification, object: document) { $0.schedule() }
@@ -237,6 +264,21 @@ struct ReadingPositionProbe: NSViewRepresentable {
       stopRestoring()
       if let clip = scrollView?.contentView { position?.offset = clip.bounds.minY }
       onSettled()
+    }
+
+    private func setUserScrolling(_ scrolling: Bool) {
+      guard let onUserScrollChanged, userScrolling != scrolling else { return }
+      userScrolling = scrolling
+      onUserScrollChanged(scrolling)
+    }
+
+    private func settleUserScroll() {
+      guard userScrolling else { return }
+      scrollSettling?.cancel()
+      scrollSettling = Task { [weak self] in
+        do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+        self?.setUserScrolling(false)
+      }
     }
 
     private func restore() {
@@ -441,7 +483,7 @@ extension HistoryPageReading: ReadingPlace {
 @MainActor @Observable final class RecordReading {
   var loadedBinding: HubBinding.Route?
   var detail: RecordDetail?
-  var conversation: ConversationDetail?
+  var conversation: ConversationTranscript?
   /// 聊天里这句话和它前后的几句，以及在其中改看的另一句。
   var chat: [HistoryRecord] = []
   var message: String?
