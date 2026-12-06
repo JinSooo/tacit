@@ -700,7 +700,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 
 `android.audio` 与 `mac.audio` 记录的 `source_ref` 不能指向其他设备的对话（本机 Mac 与历史 `"mac"` 视为同一音频身份）。每次成功解开的请求都更新设备的 `last_seen`。
 
-- 单场总结的可选 `point_sources` 由 `conversations.put` 上报、由 `conversations` 下发，并随 `GET /v1/conversations/:id` 和 `conversations.detail` 返回。它是与 `points: string[]` 按下标一一对应的数组，例：`"point_sources": [[{"record_id":"<原始记录 ID>","revision_id":"<正文版本 ID>","line_index":1}],[]]`。每条要点最多两个位置，空数组表示没有可用依据。无该字段是旧总结，仍照常读取；旧客户端可忽略该字段。
+- 单场总结的可选 `point_sources` 由 `conversations.put` 上报、由 `conversations` 下发，并随 `GET /v1/conversations/:id` 和 `conversations.detail` 返回。它是与 `points: string[]` 按下标一一对应的数组，例：`"point_sources": [[{"record_id":"<原始记录 ID>","revision_id":"<正文版本 ID>","line_index":1}],[]]`。每条要点最多两个位置，空数组表示没有可用依据。无该字段是旧总结，仍照常读取；旧客户端可忽略该字段。 后台把依据按总结 ID 存在 `conversation_point_sources`，和总结同一事务写入。覆盖或删除总结时撤下旧依据。
 - `record_id` 指原始录音记录，`revision_id` 指引用时的当前正文版本（未修正时同原始记录 ID）。`line_index` 是正文按 LF 切开的零基行偏移，计入空行，与转写时间戳、整理后段落编号和模型行号独立。详情的 `records[].revision_id` 标明每条原文的当前正文版本；核对两个 ID，再取 `records[].body` 的对应行。同一秒多句或合并段中的各句可以分别定位。正文版本已更换、记录或行不可用时舍弃该位置，保持要点文字。删除原始记录仍撤下受影响的整份总结。
 
 ### 6.6 下发变更

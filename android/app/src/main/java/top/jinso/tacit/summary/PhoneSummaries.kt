@@ -39,24 +39,52 @@ internal fun groupConversations(records: List<HistoryRecord>, sensitivity: (Hist
     return out
 }
 
-/** One readable turn ("我：……") of a record, with the record's start time. */
-internal data class SummaryTurn(val at: Long, val speaker: String, val text: String, val source: ConversationPointSource? = null)
+internal data class SummaryLine(val text: String, val source: ConversationPointSource? = null)
+
+/** One readable turn of a record, with each utterance still addressable. */
+internal data class SummaryTurn(val at: Long, val speaker: String, val lines: List<SummaryLine>)
 
 internal fun summaryTurns(record: HistoryRecord, correction: HistoryRecord?, rendered: String): List<SummaryTurn> {
     val version = correction ?: record
-    val rawLines = version.body.split('\n')
-    val renderedLines = rendered.split('\n')
+    fun bodyLines(body: String) = body.split('\n').map { it.replace('\r', ' ') }
+    val rawLines = bodyLines(version.body)
+    val renderedLines = bodyLines(rendered)
     // The ledger can change names. Use it only when each line still matches the stored text.
     val lines = if (correction == null &&
         rawLines.map { transcriptLine(it).text } == renderedLines.map { transcriptLine(it).text }
     ) renderedLines else rawLines
-    val kept = if (correction == null) readableTranscriptTurns(lines.joinToString("\n")).flatMap { it.sourceLines }
-        else lines.indices
-    return kept.mapNotNull { index ->
-        val line = transcriptLine(lines[index])
-        if (line.text.isBlank()) return@mapNotNull null
-        SummaryTurn(record.start, line.speaker, line.text, ConversationPointSource(record.id, version.id, index))
+    fun statement(index: Int, text: String) = SummaryLine(text, ConversationPointSource(record.id, version.id, index))
+    if (correction == null) {
+        return readableTranscriptTurns(lines.joinToString("\n")).mapNotNull { turn ->
+            val statements = turn.sourceLines.mapNotNull { index ->
+                val text = transcriptLine(lines[index]).text
+                text.takeIf(String::isNotBlank)?.let { statement(index, it) }
+            }
+            if (statements.isEmpty()) null else SummaryTurn(record.start, turn.line.speaker, statements)
+        }
     }
+
+    // Corrections came to the model as paragraphs, without recognition-noise filtering.
+    val turns = mutableListOf<SummaryTurn>()
+    var statements = mutableListOf<SummaryLine>()
+    var speaker = ""
+    fun flush() {
+        if (statements.isNotEmpty()) turns += SummaryTurn(record.start, speaker, statements)
+        statements = mutableListOf()
+        speaker = ""
+    }
+    for ((index, raw) in lines.withIndex()) {
+        if (raw.isBlank()) {
+            flush()
+            continue
+        }
+        val line = transcriptLine(raw)
+        if (statements.isEmpty()) speaker = line.speaker
+        val text = if (line.speaker.isEmpty() || line.speaker == speaker) line.text else raw.trim()
+        if (text.isNotBlank()) statements += statement(index, text)
+    }
+    flush()
+    return turns
 }
 
 internal data class SummaryChunk(val index: Int, val text: String, val sources: Map<Int, ConversationPointSource?>)
@@ -67,68 +95,81 @@ internal data class SummaryChunks(val chunks: List<SummaryChunk>, val total: Int
     }
 }
 
-private val summaryTurnLabel = Regex("^\\d\\d:\\d\\d [^：\\n]{0,40}：")
 private val summarySentenceEnds = setOf("。", "！", "？", "!", "?", ".", "\n")
+private const val lineDigits = SummaryContract.LINE_DIGITS
+private val reservedDigits = Regex("[$lineDigits]")
+private fun escapeLineDigits(text: String) = reservedDigits.replace(text) { "(${lineDigits.indexOf(it.value)})" }
+private fun linePrefix(number: Int) = "#${number / 10}"
+private fun String.characters() = codePointCount(0, length)
 
-/**
- * Same rule as the hub's splitSummaryTurn: a rendered turn longer than the budget is cut into
- * pieces that fit, at a sentence end when one falls in the second half of the piece. Later
- * pieces repeat the "HH:mm speaker：" label.
- */
-internal fun splitSummaryTurn(turn: String, budget: Int): List<String> {
-    val points = turn.codePoints().toArray().map { String(Character.toChars(it)) }
-    if (points.size <= budget) return listOf(turn)
-    val label = summaryTurnLabel.find(turn)?.value.orEmpty()
-    val labelSize = label.codePointCount(0, label.length)
-    val prefix = if (labelSize < budget / 2.0) label else ""
-    val prefixSize = prefix.codePointCount(0, prefix.length)
+/** Cut an overlong utterance at a sentence end when one falls in the second half. */
+private fun splitSummaryText(text: String, budget: Int): List<String> {
+    if (text.characters() <= budget) return listOf(text)
+    val points = text.codePoints().toArray().map { String(Character.toChars(it)) }
     val parts = mutableListOf<String>()
     var start = 0
     while (start < points.size) {
-        val room = budget - (if (start > 0) prefixSize else 0)
-        var end = minOf(start + room, points.size)
+        var end = minOf(start + budget, points.size)
         if (end < points.size) {
             var i = end
-            while (i > start + room / 2) {
+            while (i > start + budget / 2) {
                 if (points[i - 1] in summarySentenceEnds) { end = i; break }
                 i--
             }
         }
-        parts += (if (start > 0) prefix else "") + points.subList(start, end).joinToString("")
+        parts += points.subList(start, end).joinToString("")
         start = end
     }
     return parts
 }
 
-/** Pack turns within the same code-point budget as the hub. Turns stay whole unless one alone exceeds the budget. */
+/** Pack whole turns, numbering their utterances globally before selecting which chunks to send. */
 internal fun summaryChunks(turns: List<SummaryTurn>, budget: Int = SummaryRules.TRANSCRIPT_CHARS): SummaryChunks {
     val clock = SimpleDateFormat("HH:mm", Locale.ROOT)
     val chunks = mutableListOf<SummaryChunk>()
-    val lines = mutableListOf<String>()
+    val rows = mutableListOf<String>()
     var size = 0
     var next = 1
     var sources = linkedMapOf<Int, ConversationPointSource?>()
-    val rendered = turns.map { turn ->
-        val speaker = if (turn.speaker.isEmpty()) "" else "${turn.speaker}："
-        "${clock.format(Date(turn.at))} $speaker${turn.text}"
-    }
-    val prefixRoom = rendered.sumOf { it.length }.toString().length + 3
     fun flush() {
-        if (lines.isNotEmpty()) chunks += SummaryChunk(chunks.size + 1, lines.joinToString("\n"), sources)
-        lines.clear()
+        if (rows.isNotEmpty()) chunks += SummaryChunk(chunks.size + 1, rows.joinToString("\n"), sources)
+        rows.clear()
         sources = linkedMapOf()
         size = 0
     }
-    for ((index, turn) in rendered.withIndex()) {
-        for (part in splitSummaryTurn(turn, budget - prefixRoom)) {
-            val number = next++
-            val line = "[$number] $part"
-            val length = line.codePointCount(0, line.length)
-            if (size + length + (if (lines.isEmpty()) 0 else 1) > budget) flush()
-            size += length + (if (lines.isEmpty()) 0 else 1)
-            lines += line
-            sources[number] = turns[index].source
+    val markerRoom = turns.sumOf { turn -> turn.lines.sumOf { it.text.length } }.toString().length + 2
+    fun leadingPrefix(number: Int) = if (number % 10 == 0) "" else linePrefix(number)
+    for (turn in turns) {
+        val header = escapeLineDigits(clock.format(Date(turn.at)) + turn.speaker)
+        val label = header.substring(0, header.offsetByCodePoints(0, minOf(header.characters(), budget / 2)))
+        val labelSize = label.characters()
+        val row = StringBuilder()
+        var rowSize = 0
+        val rowSources = linkedMapOf<Int, ConversationPointSource?>()
+        fun append() {
+            if (rowSources.isEmpty()) return
+            val prefix = leadingPrefix(rowSources.keys.first())
+            if (rows.isNotEmpty() && size + rowSize + labelSize + 1 > budget) flush()
+            rows += label + (if (rows.isEmpty()) prefix else "") + row
+            size += labelSize + rowSize + (if (rows.size == 1) prefix.length else 1)
+            sources.putAll(rowSources)
+            row.clear()
+            rowSize = 0
+            rowSources.clear()
         }
+        for (line in turn.lines) {
+            val clean = escapeLineDigits(line.text)
+            for (part in splitSummaryText(clean, maxOf(1, budget - labelSize - markerRoom))) {
+                val number = next++
+                val marked = (if (number % 10 == 0) linePrefix(number) else "") + lineDigits[number % 10] + part
+                val length = marked.characters()
+                if (rowSources.isNotEmpty() && labelSize + leadingPrefix(rowSources.keys.first()).length + rowSize + length > budget) append()
+                row.append(marked)
+                rowSize += length
+                rowSources[number] = line.source
+            }
+        }
+        append()
     }
     flush()
     val total = chunks.size
@@ -193,7 +234,6 @@ internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH, allowed: 
     val pointsMax = pointsSchema.getInt("maxItems")
     val pointSchema = pointsSchema.getJSONObject("items").getJSONObject("properties")
     val pointMax = pointSchema.getJSONObject("text").getInt("maxLength")
-    fun String.characters() = codePointCount(0, length)
     val title = (json.opt("title") as? String)?.trim().orEmpty()
     val summary = (json.opt("summary") as? String)?.trim().orEmpty()
     val points = json.optJSONArray("points") ?: return why("points 必须是数组", "points must be an array")
@@ -201,11 +241,14 @@ internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH, allowed: 
     if (summary.characters() !in 1..summaryMax) return why("summary 必须是 1–$summaryMax 字", "summary must be 1–$summaryMax characters")
     if (points.length() > pointsMax) return why("points 最多 $pointsMax 条", "points must have at most $pointsMax items")
     val list = (0 until points.length()).map {
-        val point = points.optJSONObject(it) ?: return why("每条 point 必须是对象", "Each point must be an object")
-        val pointText = (point.opt("text") as? String)?.trim()
-            ?: return why("要点文字必须是字符串", "Point text must be a string")
+        val point = points.opt(it)
+        val pointText = when (point) {
+            is String -> point
+            is JSONObject -> point.opt("text") as? String
+            else -> null
+        }?.trim() ?: return why("要点文字必须是字符串", "Point text must be a string")
         if (pointText.characters() > pointMax) return why("每条 point 最多 $pointMax 字", "Each point must be at most $pointMax characters")
-        val refs = point.optJSONArray("lines")
+        val refs = (point as? JSONObject)?.optJSONArray("lines")
         val lines = if (refs == null) emptyList() else (0 until refs.length()).mapNotNull { index ->
             val number = (refs.opt(index) as? Number)?.toDouble() ?: return@mapNotNull null
             number.toInt().takeIf { it.toDouble() == number && it in allowed }

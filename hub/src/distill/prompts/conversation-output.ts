@@ -40,9 +40,11 @@ export function filterConversationLines(value: unknown, allowed: ReadonlySet<num
 
 export function normalizeConversationLines(value: unknown, allowed: ReadonlySet<number>): unknown {
   if (!value || typeof value !== "object" || !("points" in value) || !Array.isArray(value.points)) return value;
-  return { ...value, points: value.points.map(point =>
-    point && typeof point === "object" && !Array.isArray(point)
-      ? { ...point, lines: filterConversationLines(point.lines, allowed) } : point) };
+  return { ...value, points: value.points.map(point => {
+    if (typeof point === "string") return { text: point, lines: [] };
+    return point && typeof point === "object" && !Array.isArray(point)
+      ? { ...point, lines: filterConversationLines(point.lines, allowed) } : point;
+  }) };
 }
 
 export function checkConversationOutput(value: ConversationOutput, lang: Lang): {
