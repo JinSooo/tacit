@@ -154,11 +154,13 @@ test("配对手机能从未整理往日的段打开原文，撤回后不再收�
     expect(await phone.send("records.get", { ids: drafts[0]!.record_ids, include_corrections: true }))
       .toMatchObject({ status: 200, body: { records: [{ id: open.id, body: open.body }] } });
 
+    // "Doesn't belong here" only moves the record off that thread; the timeline keeps it, as on the Mac.
     expect(store.detachRecord(detached.id)).toMatchObject({ frames: 1 });
     const detachedPage = await pull(page.body.cursor, page.body.epoch);
     const revisedDay = detachedPage.body.changes.find(change => change.kind === "day" && change.id === date);
-    expect(revisedDay).toMatchObject({ op: "upsert", data: { detail: null, drafts: [{ record_ids: [open.id] }] } });
-    expect(JSON.stringify(revisedDay)).not.toContain(detached.id);
+    const revisedDrafts = (revisedDay?.data as { drafts: DraftItem[] }).drafts;
+    expect(revisedDrafts.map(item => item.record_ids)).toEqual([[open.id], [detached.id]]);
+    expect(revisedDrafts[1]?.thread_id).not.toBe("planting");
     expect(await phone.send("records.get", { ids: [detached.id] }))
       .toMatchObject({ status: 200, body: { records: [{ id: detached.id, body: detached.body }] } });
 
@@ -166,7 +168,8 @@ test("配对手机能从未整理往日的段打开原文，撤回后不再收�
     expect(await admin.send("segment.exclude", { date, id: drafts[0]!.id, t_start: drafts[0]!.t_start, record_ids: drafts[0]!.record_ids }))
       .toMatchObject({ status: 200, body: { excluded: 1 } });
     const after = await pull(detachedPage.body.cursor, detachedPage.body.epoch);
-    expect(after.body.changes).toContainEqual(expect.objectContaining({ id: date, kind: "day", op: "delete" }));
+    const remaining = after.body.changes.find(change => change.kind === "day" && change.id === date);
+    expect((remaining?.data as { drafts: DraftItem[] }).drafts.map(item => item.record_ids)).toEqual([[detached.id]]);
     expect(after.body.changes).toContainEqual(expect.objectContaining({ id: open.id, kind: "record_gone", op: "delete" }));
   } finally { await hub.dispose(); }
 });

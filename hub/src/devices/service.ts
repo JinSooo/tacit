@@ -26,7 +26,7 @@ import { DistillRequests } from "../distill/requests.ts";
 import { excludeTimelineSegment } from "../distill/segment-exclusion.ts";
 import { RelayService } from "./relay.ts";
 import { Projection } from "./projection.ts";
-import { refreshHistoricalDraftDays } from "./historical-drafts.ts";
+import { refreshHistoricalDraftDays, refreshHistoricalDraftsAfterZoneSwitch } from "./historical-drafts.ts";
 import { directProjectionBytes, flushProjectionDraft, historicalDraftDate, projectionHead, relayProjectionBytes, touchProjectionDay } from "./projection-store.ts";
 import { localDateString, localDayStart, localDayStartAt } from "../local-date.ts";
 import { viewerOperation, viewerOperationNeedsRelayLock, type ViewerActor, type ViewerOperation } from "./viewer-operations.ts";
@@ -571,6 +571,7 @@ export class DeviceService {
       const oldDate = previous?.slice(0, 10);
       if (oldDate && oldDate !== today) touchProjectionDay(this.sql, oldDate);
       touchProjectionDay(this.sql, today);
+      refreshHistoricalDraftsAfterZoneSwitch(this.sql, previous, now);
       this.sql.prepare("INSERT OR REPLACE INTO distill_state(k,v) VALUES ('projection_today',?)").run(marker);
     }).immediate();
     flushProjectionDraft(this.sql, now, today, () => refreshHistoricalDraftDays(this.sql, now));
