@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
@@ -196,7 +197,8 @@ internal fun TranscriptWords(
     val annotated = remember(text, matches, accent) {
         buildAnnotatedString {
             append(text)
-            val style = SpanStyle(background = accent.copy(alpha = 0.22f))
+            // Same mark as the search result list, readable in both themes.
+            val style = SpanStyle(color = accent, background = accent.copy(alpha = 0.14f))
             matches.forEach { addStyle(style, it.first, it.last + 1) }
         }
     }
@@ -208,12 +210,14 @@ internal fun TranscriptWords(
     var bounds by remember { mutableStateOf<Rect?>(null) }
     val located = rememberUpdatedState(onLocated)
     val active = LocalContentActive.current
+    // Ask for room below the line so the match lands in the upper part of the screen, not on its bottom edge.
+    val below = LocalWindowInfo.current.containerSize.height * 0.6f
     val laidOut = bounds != null
     LaunchedEffect(active, laidOut) {
         if (!active || !laidOut) return@LaunchedEffect
         withFrameNanos { }
         val line = bounds ?: return@LaunchedEffect
-        requester.bringIntoView(line)
+        requester.bringIntoView(line.copy(bottom = line.bottom + below))
         located.value()
     }
     Text(
