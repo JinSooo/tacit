@@ -1,4 +1,4 @@
-<!-- source: README.md @ a327aa031a0a05e3e490f4fbe16bed29539fbf19 -->
+<!-- source: README.md @ 30c6e2a58eeceaea187d6dd1ca0625d5e076c9f0 -->
 
 [English](README.md) | 简体中文
 
@@ -40,7 +40,7 @@ Tacit 把 AI 对话、聊天和录音放进一条可搜索的时间线，方便�
 - [下载页](https://tacit.jinso.top/zh/download/)。支持 macOS 14 或更高版本的 Apple 芯片 Mac，以及 Android 9 或更高版本的 arm64 手机。
 - [Mac 升级说明](docs/zh/installation.md#mac)和 [Android 更新说明](android/README.zh-CN.md)。当前开发重心在 Mac 和 Android。
 - [现有 Windows 版](https://tacit.jinso.top/zh/download/#download-windows)、[Windows 更新说明](docs/zh/windows.md#更新-tacit)和 [Docker 服务端部署](docs/zh/server-deployment.md)。
-- [历史版本与发布说明](https://github.com/JinSooo/tacit/releases)、[常见问题](docs/zh/faq.md)和[故障排查](docs/zh/troubleshooting.md)。
+- [更新日志](docs/zh/changelog.md)、[常见问题](docs/zh/faq.md)和[故障排查](docs/zh/troubleshooting.md)。
 
 ## 为 Tacit 贡献
 

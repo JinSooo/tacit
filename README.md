@@ -38,7 +38,7 @@ A cloud model receives relevant text when you use it for summaries. Records an A
 - [Download page](https://tacit.jinso.top/en/download/) for Apple silicon Macs on macOS 14 or later and arm64 phones on Android 9 or later.
 - [Mac upgrade instructions](docs/installation.md#mac) and [Android updates](android/README.md). The current development focus is Mac and Android.
 - [Existing Windows version](https://tacit.jinso.top/en/download/#download-windows), [Windows updates](docs/windows.md#update-tacit), and [self-hosted server with Docker](docs/server-deployment.md).
-- [Release history and notes](https://github.com/JinSooo/tacit/releases), [FAQ](docs/faq.md), and [troubleshooting](docs/troubleshooting.md).
+- [Changelog](docs/changelog.md), [FAQ](docs/faq.md), and [troubleshooting](docs/troubleshooting.md).
 
 ## Contribute
 
