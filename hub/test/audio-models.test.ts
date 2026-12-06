@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { AUDIO_MODELS, MIRROR, OCR_MIRROR, OCR_MODELS, RECOVERY_MODELS, audioModelsErrorCategory, ensureAudioModels, ensureOcrModels, ensureRecoveryModels, rankDownloadSources, systemTar, type Model } from "../src/audio-models.ts";
+import { AUDIO_MODELS, MIRROR, OCR_MIRROR, OCR_MODELS, RECOVERY_MODELS, TAGGING_ARCHIVE, TAGGING_MODELS, audioModelsErrorCategory, ensureAudioModels, ensureMusicTaggingModels, ensureOcrModels, ensureRecoveryModels, rankDownloadSources, systemTar, type Model } from "../src/audio-models.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
@@ -276,14 +276,16 @@ test("下载重定向到本机时重新选择代理", async () => {
 test("audio-models 失败时 stderr 最后一行只有固定错误类别", () => {
   const root = mkdtempSync(join(tmpdir(), "ra-models-cli-"));
   const cli = join(import.meta.dir, "../src/cli.ts");
-  const args = [process.execPath, cli, "audio-models"];
+  const args = [process.execPath, cli];
   try {
     const file = join(root, "data-as-file");
     writeFileSync(file, "");
-    for (const [extra, category] of [[[], "disk"], [["unexpected"], "unknown"]] as const) {
-      const child = Bun.spawnSync([...args, ...extra], { env: { ...process.env, HOME: root, RA_DATA_DIR: file } });
-      expect(child.exitCode).toBe(1);
-      expect(child.stderr.toString()).toBe(`audio_models_error:${category}\n`);
+    for (const command of ["audio-models", "music-tagging-models"]) {
+      for (const [extra, category] of [[[], "disk"], [["unexpected"], "unknown"]] as const) {
+        const child = Bun.spawnSync([...args, command, ...extra], { env: { ...process.env, HOME: root, RA_DATA_DIR: file } });
+        expect(child.exitCode).toBe(1);
+        expect(child.stderr.toString()).toBe(`audio_models_error:${category}\n`);
+      }
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -398,5 +400,83 @@ test("ocr-models 失败时 stderr 最后一行只有 ocr_models_error:<category>
       expect(child.exitCode).toBe(1);
       expect(child.stderr.toString()).toBe(`ocr_models_error:${category}\n`);
     }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+const taggingFolder = "sherpa-onnx-ced-tiny-audio-tagging-2024-04-19";
+
+test("optional CED registry matches Android's pinned direct files and archive", () => {
+  const direct = `https://www.modelscope.cn/models/k2-fsa/${taggingFolder}/resolve/34887f24`;
+  expect(TAGGING_MODELS).toEqual([
+    { file: "model.int8.onnx", bytes: 6_133_417, sha256: ["73aa22e783115f6a4ae169b36089907e07d0fd44795595eddea9c1bfc74cc945"],
+      urls: [`${direct}/model.int8.onnx`] },
+    { file: "class_labels_indices.csv", bytes: 14_675, sha256: ["cdd1049833c4b86127c2773ac0d14a2754b6a6d0d1798002ed5c66e699708429"],
+      urls: [`${direct}/class_labels_indices.csv`] },
+  ]);
+  expect(TAGGING_ARCHIVE).toEqual({
+    file: "audio-tagging.tar.bz2", bytes: 28_531_989, sha256: ["84baf315b57d61aa69480c4fee878dab54cbc7be3e877db334e65d8b087e23c3"],
+    urls: [`${MIRROR}/${taggingFolder}.tar.bz2`,
+      `https://github.com/k2-fsa/sherpa-onnx/releases/download/audio-tagging-models/${taggingFolder}.tar.bz2`],
+  });
+  expect([...AUDIO_MODELS, ...RECOVERY_MODELS].every(model =>
+    !TAGGING_MODELS.some(tagging => model === tagging || model.file === tagging.file || model.file.endsWith("/" + tagging.file) && model.file.startsWith("audio-tagging/")))).toBe(true);
+});
+
+test("bad optional CED checksums leave no published pair and a retry can install it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "tacit-tagging-"));
+  const target = join(root, "audio-tagging");
+  const models = TAGGING_MODELS.map(model => ({
+    ...model, sha256: [sha(model.file)], bytes: model.file.length, urls: [`https://fixture.invalid/${model.file}`],
+  }));
+  const archive = { ...TAGGING_ARCHIVE, sha256: [sha("good")], bytes: 4 };
+  const fetcher = (url: unknown) => {
+    if (url === models[0]!.urls[0]) return new Response(models[0]!.file);
+    if (url === models[1]!.urls[0]) return new Response("x".repeat(models[1]!.bytes));
+    return new Response("fake");
+  };
+  try {
+    await expect(ensureMusicTaggingModels(target, { models, archive, fetcher: async url => fetcher(url) })).rejects.toThrow("校验失败");
+    expect(readdirSync(root)).toEqual([]);
+    await ensureMusicTaggingModels(target, {
+      models, archive, fetcher: async url => new Response(models.find(model => model.urls[0] === url)!.file),
+    });
+    expect(readdirSync(root)).toEqual(["audio-tagging"]);
+    for (const model of models) expect(readFileSync(join(target, model.file), "utf8")).toBe(model.file);
+    await ensureMusicTaggingModels(target, { models, archive, fetcher: async () => { throw new Error("unexpected fetch"); } });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("optional CED fallback verifies the archive and each extracted member", async () => {
+  const root = mkdtempSync(join(tmpdir(), "tacit-tagging-"));
+  const target = join(root, "installed", "audio-tagging");
+  const models = TAGGING_MODELS.map(model => ({
+    ...model, sha256: [sha(model.file)], bytes: model.file.length, urls: [`https://fixture.invalid/${model.file}`],
+  }));
+  try {
+    mkdirSync(join(root, taggingFolder));
+    const path = join(root, "fixture.tar.bz2");
+    function archiveWith(labels: string) {
+      writeFileSync(join(root, taggingFolder, models[0]!.file), models[0]!.file);
+      writeFileSync(join(root, taggingFolder, models[1]!.file), labels);
+      expect(spawnSync(systemTar(), ["-cjf", path, "-C", root, taggingFolder]).status).toBe(0);
+      return readFileSync(path);
+    }
+    const bad = archiveWith("x".repeat(models[1]!.bytes));
+    const good = archiveWith(models[1]!.file);
+    const archive = { ...TAGGING_ARCHIVE, sha256: [createHash("sha256").update(bad).digest("hex")], bytes: bad.length };
+    const seen: unknown[] = [];
+    let payload = bad;
+    const fetcher: NonNullable<Parameters<typeof ensureMusicTaggingModels>[1]>["fetcher"] = async url => {
+      seen.push(url);
+      return url === archive.urls[1] ? new Response(payload) : new Response(null, { status: 404 });
+    };
+    await expect(ensureMusicTaggingModels(target, { models, archive, fetcher })).rejects.toThrow("校验失败");
+    expect(readdirSync(join(root, "installed"))).toEqual([]);
+    expect(seen).toEqual([models[0]!.urls[0], ...archive.urls]);
+    payload = good;
+    await ensureMusicTaggingModels(target, { models, archive: {
+      ...archive, bytes: good.length, sha256: [createHash("sha256").update(good).digest("hex")],
+    }, fetcher });
+    for (const model of models) expect(readFileSync(join(target, model.file), "utf8")).toBe(model.file);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
