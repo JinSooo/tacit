@@ -479,8 +479,9 @@ import java.util.concurrent.CompletableFuture
                         sheetMessage = msg
                     } catch (error: CancellationException) {
                         throw error
-                    } catch (_: Exception) {
-                        sheetMessage = strings.text(R.string.operation_failed)
+                    } catch (error: Exception) {
+                        // The sheet already shows why a retry was refused.
+                        if (error.cause !is AudioRetryRejected) sheetMessage = strings.text(R.string.operation_failed)
                     } finally {
                         busy = false
                     }

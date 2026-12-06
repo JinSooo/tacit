@@ -141,7 +141,9 @@ internal fun UntranscribedAudioSheet(
                                                 strings.text(R.string.untranscribed_transcribe_failed),
                                                 color = tacitColors.attention,
                                             )
-                                            if (canConfirm) {
+                                            // A clip that failed before any speech was found has nothing to play yet,
+                                            // but its audio is still there to analyze again.
+                                            if (scene.untranscribedClipIds.isNotEmpty()) {
                                                 TonalButton(
                                                     strings.text(R.string.retry),
                                                     onClick = {
