@@ -32,6 +32,18 @@ func audioRetentionUsesTheSameValuesInBothLanguages(_ language: AppLanguage) {
   }
 }
 
+@Test func collectPermissionHelpStatesTheTimelineRestrictionInBothLanguages() {
+  let expected: [(AppLanguage, String)] = [
+    (.zh, "采集：只上传本机记录，看不到时间线。"),
+    (.en, "Collect: Upload records from this device only, with no timeline access."),
+  ]
+  for (language, note) in expected {
+    AppLanguage.$scopedLanguage.withValue(language) {
+      #expect(L10n.Settings.devicesNote.split(separator: "\n").first.map(String.init) == note)
+    }
+  }
+}
+
 @Test func modelFailureUsesPlainLanguageInBothSettingsLocales() {
   let expected: [(AppLanguage, String)] = [
     (.zh, "模型返回的内容不合格式，可以换个模型试试。"),
