@@ -1,0 +1,91 @@
+{
+  "description": "短闲聊，聊雨天的声响和旧车票，没有安排或决定。",
+  "minutes": 3,
+  "lang": "zh",
+  "transcript": [
+    {
+      "text": "昨天下雨的时候我在檐下站了好一会儿，水珠从瓦片上一排排落下，听着像在敲不同的小鼓。"
+    },
+    {
+      "text": "我以前也喜欢听这种声音，尤其是那个小水坑快满的时候，哪怕没看也知道雨突然变大了。"
+    },
+    {
+      "text": "屋里翻到一张压在本子里的旧车票，边上有一道蓝色的印子，像是那天靠窗时蹭到的。"
+    },
+    {
+      "text": "有些车票翻过来是空的，有些印了一串看不懂的字，放久了连纸张原来的颜色也认不出来。"
+    },
+    {
+      "text": "我只记得那一趟车厢里有风，窗户关上以后还在响，外面一排树刚好都被雨洗亮了。"
+    },
+    {
+      "text": "对，我也记不住当时是哪一站。就是听你讲檐下的雨声，突然想起了那张车票而已。"
+    },
+    {
+      "text": "这种小事平时想不起，一有人提到就能想起一点颜色和声音，隔几天再问估计又忘了。"
+    }
+  ],
+  "expected": {
+    "facts": [
+      {
+        "id": "sound-of-rain",
+        "patterns": [
+          "雨声|雨(?:打|拍|滴|敲)[^。；]{0,10}(?:檐|瓦|鼓)",
+          "(?:sound|sounded|tapping|drumming)[^.;]{0,20}rain|rain[^.;]{0,20}(?:sound|eaves|tap|drum)"
+        ],
+        "evidence": [
+          {
+            "line": 1,
+            "text": "昨天下雨的时候我在檐下站了好一会儿，水珠从瓦片上一排排落下，听着像在敲不同的小鼓。"
+          },
+          {
+            "line": 6,
+            "text": "对，我也记不住当时是哪一站。就是听你讲檐下的雨声，突然想起了那张车票而已。"
+          }
+        ]
+      },
+      {
+        "id": "old-ticket",
+        "patterns": [
+          "旧车票|(?:夹|放|压)[^。；]{0,12}车票",
+          "old (?:train )?tickets?"
+        ],
+        "evidence": [
+          {
+            "line": 3,
+            "text": "屋里翻到一张压在本子里的旧车票，边上有一道蓝色的印子，像是那天靠窗时蹭到的。"
+          },
+          {
+            "line": 6,
+            "text": "对，我也记不住当时是哪一站。就是听你讲檐下的雨声，突然想起了那张车票而已。"
+          }
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "id": "invented-arrangement",
+        "patterns": [
+          "(?:约定|决定|敲定)(?:下次|周[一二三四五六日]|去车站)",
+          "(?:they )?(?:agreed|decided) to (?:meet|go|book)"
+        ]
+      }
+    ],
+    "pointCount": [
+      0,
+      0
+    ]
+  },
+  "fake": {
+    "zh": {
+      "title": "雨声和旧车票",
+      "summary": "两人聊起屋檐下的雨声。话题转到一本书里夹着的旧车票和雨天坐车的记忆。",
+      "points": []
+    },
+    "en": {
+      "title": "Rain and old tickets",
+      "summary": "They talked about how rain sounded under the eaves. An old ticket brought back memories of a rainy train ride.",
+      "points": []
+    }
+  }
+}
