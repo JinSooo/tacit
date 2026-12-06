@@ -18,8 +18,54 @@
   border-top: 1px solid var(--line);
 }
 
+/* Phone screens sit under the Android and connected routes and show the top of each screen. */
+.phone-shots {
+  grid-column: 2 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 300px));
+  gap: 12px clamp(16px, 2.5vw, 28px);
+  margin: 12px 0 0;
+}
+
+.phone-shot {
+  aspect-ratio: 1080 / 1560;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 28px;
+}
+
+.phone-shot .product-screenshot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.phone-shots figcaption {
+  grid-column: 1 / -1;
+}
+
 @media (max-width: 680px) {
   .device-routes {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* One column: keep the phone screens right after the Android route. */
+  .phone-shots {
+    grid-column: 1;
+    order: 1;
+    margin-block: 0 12px;
+  }
+
+  #connected-devices {
+    order: 2;
+  }
+
+  .phone-shot {
+    border-radius: 20px;
   }
 }
