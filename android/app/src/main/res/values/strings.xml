@@ -61,6 +61,7 @@
     <string name="pairing_transcript_scope">After connecting, this phone’s transcripts go to that computer, including past ones that aren’t private. Audio stays on the phone, and earlier computers keep their copies.</string>
     <string name="connection_test_passed">Connection works.</string>
     <string name="connection_unavailable">Couldn\'t read the connection status. Check the local record library.</string>
+    <string name="conversation_jump_to_source">Go to the cited transcript</string>
     <string name="conversation_no_transcript">There is no complete transcript for this conversation.</string>
     <string name="conversation_private">Private conversation</string>
     <string name="conversation_removed">The records for this conversation were removed.</string>
