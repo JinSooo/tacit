@@ -30,6 +30,9 @@ internal fun transcriptMatches(turns: List<TranscriptLine>, query: String): Sequ
     }
 }
 
+internal fun transcriptHighlights(turns: List<TranscriptLine>, query: String): Map<Int, List<IntRange>> =
+    transcriptMatches(turns, query).groupBy(TranscriptMatch::paragraph, TranscriptMatch::range)
+
 internal data class ConversationSnippet(val text: String, val highlight: IntRange)
 
 internal fun conversationSnippet(text: String, range: IntRange): ConversationSnippet {

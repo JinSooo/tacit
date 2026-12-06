@@ -38,6 +38,25 @@ class ConversationSearchTest {
         assertEquals(ConversationSearchTarget(first.id, "纸风车"), multiHit.target)
         assertEquals(1, days.last().hits.single().count)
         assertEquals("纸风车", multiHit.snippet.text.substring(multiHit.snippet.highlight))
+        val highlights = multiHit.conversation.records.map { part ->
+            part.id to transcriptHighlights(search.turns.getValue(part.id), multiHit.target.query)
+        }
+        assertEquals(
+            listOf(first.id to mapOf(0 to listOf(7..9), 1 to listOf(0..2)), second.id to mapOf(0 to listOf(2..4))),
+            highlights,
+        )
+        assertEquals(multiHit.count, highlights.sumOf { (_, ranges) -> ranges.values.sumOf { it.size } })
+    }
+
+    @Test fun `corrected transcript paragraphs highlight every literal match in reading order`() {
+        val body = "我：纸风车和纸风车。\n\n对方 1：再试纸风车。"
+        val corrected = transcriptParagraphs(body)
+
+        val highlights = transcriptHighlights(corrected, "纸风车")
+
+        assertEquals(listOf(0, 1), highlights.keys.toList())
+        assertEquals(listOf(0..2, 4..6), highlights.getValue(0))
+        assertEquals(listOf(2..4), highlights.getValue(1))
     }
 
     @Test fun `phrase matching preserves original offsets and treats punctuation literally`() {
@@ -60,6 +79,8 @@ class ConversationSearchTest {
         assertTrue(cjk.text.startsWith("我们上周"))
         assertTrue(transcriptMatches(turns, "50% Kit").none())
         for (literal in listOf("%", "_", "'")) assertEquals(literal, text.substring(transcriptMatches(turns, literal).single().range))
+        val repeated = listOf(TranscriptLine("我", "KIT's kit's KiT's"))
+        assertEquals(mapOf(0 to listOf(0..4, 6..10, 12..16)), transcriptHighlights(repeated, "kit's"))
     }
 
     @Test fun `a local transcript stays searchable without retained audio metadata`() {
