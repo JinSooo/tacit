@@ -310,7 +310,7 @@ function complete<T>(req: LLMRequest): Promise<LLMResult<T>>;   // 每次调用�
 
 本地今天的 `GET /v1/days/:date` 额外返回顶层 `drafts` 数组（可为空）。尚无整理结果时仍返回 `{ date, day_start?, day_end?, detail: null, drafts }`，草稿从当天开始取材。已有结果时按今天的切段核对已处理段的成员、重叠记录和活动边界。新段和有变化的段作为草稿显示，有变化的旧段沿用原 ID。迟到记录即使早于 `detail.cutoff`，也会参与核对。没有成员元数据的旧结果仍用截断时间裁取跨界记录。`omitted_record_ids` 记录不成草稿或模型省略、且未出现在其他段的记录。删除或修正时立即撤下受影响的文字和概述，保留其他段。
 
-没有整理结果的往日，`GET /v1/days/:date` 按同一套切段返回 `{ date, day_start?, day_end?, detail: null, drafts }`，每项带 `late: true`，最多 30 段；这一天没有可成段的记录时仍返回 404。带 `?drafts=0` 时不为没整理的往日切段，只照旧返回还没整理进去的补写（月历一次读一个月，只需要已保存的结果）。Agent 视图和配对设备的下推不含这类草稿。
+没有整理结果的往日，`GET /v1/days/:date` 按同一套切段返回 `{ date, day_start?, day_end?, detail: null, drafts }`，每项带 `late: true`，最多 30 段；这一天没有可成段的记录时仍返回 404。带 `?drafts=0` 时不为没整理的往日切段，只照旧返回还没整理进去的补写（月历一次读一个月，只需要已保存的结果）。配对设备可按 6.9.1 同步最近 29 个往日的同类草稿，Agent 视图不含这类草稿。
 
 `GET /v1/days/:date` 可在顶层附带 `day_start` 与 `day_end` 两个带时区的 RFC 3339 时刻，表示该中枢自然日对应的半开区间 `[day_start, day_end)`；缺少可靠边界信息的旧历史数据可缺省，Agent 视图省略。新客户端按正在查看设备的本地自然日，用段的绝对开始时刻并结合必要的邻日投影组合展示活动与草稿，保留原时刻、时长以及段修正、段删除等写入操作对应的中枢 `date` 与段 `id`；跨时区当天概述复用该本地自然日内已整理的可见活动段，草稿不写进概述、不额外调用模型，确认中枢已生成的概述覆盖同一完整本地日区间且内容归属一致时可直接复用。
 
@@ -830,7 +830,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 
 | 实体 `kind` | 标识 `id` | 下推字段 | 用途 |
 |---|---|---|---|
-| `day` | `YYYY-MM-DD`（中枢本地自然日） | `date`、可选 `day_start` / `day_end`（带时区的 RFC 3339 半开区间 `[day_start, day_end)`，无可靠边界信息的旧历史数据可缺省）、`brief`、`detail: { summary, cutoff, items, omitted_count, omitted_record_ids }`、`needs_regen`、`failed`、`updated_at`；`items` 和当天 `drafts` 的每项带可选 `devices`；中枢本地今天，以及有未整理补写的往日，另带 `drafts` | 时间线简约档、当天概述、桌面小组件 |
+| `day` | `YYYY-MM-DD`（中枢本地自然日） | `date`、可选 `day_start` / `day_end`（带时区的 RFC 3339 半开区间 `[day_start, day_end)`，无可靠边界信息的旧历史数据可缺省）、`brief`、`detail: { summary, cutoff, items, omitted_count, omitted_record_ids }`（没有整理结果时为 `null`）、`needs_regen`、`failed`、`updated_at`；`items` 和 `drafts` 的每项带可选 `devices`；草稿范围见下 | 时间线简约档、当天概述、桌面小组件 |
 | `project` | 项目 ID | `id`、`name`、`confirmed`、`keys: { repos, hosts, chats, remotes? }`、`brief`、`detail`、`salience`、`last_ms`、`thread_count`、`needs_regen`、`updated_at`、`facts`（有效非私密） | 侧栏项目列表、项目页一句话概况 |
 | `thread` | 事项 ID | `id`、`project_id`、`status`、`domain`、`title`、`brief`、`detail`、`first_ms`、`last_ms`、`active_minutes`、`sessions`、`needs_regen`、`updated_at`、`facts`（有效非私密） | 项目页与“这件事的经过”、事实纠错入口 |
 | `project_context` | 项目 ID | `project_id`、`name`、`keys`、`ignored_repos`、`text`、`tokens_est`、`thread_ids`、`threads`（含最新 2 条有效未决，同 4.5 `GET /v1/projects/:id/context`）、`computed_at`、`needs_regen` | 项目页“正在推进的事” |
@@ -844,7 +844,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 - `project_context`：沿用 4.6 的预算和排序，排除生活事项和无法公开整段文字的事项。不下发被移除项目的路径。中枢缓存查看端的事项摘要，依赖变动在同事务中清除缓存。Agent 设备直连拉取时实时附上可用 `agent.get` 读取的待整理依据。
 - 桌面项目页的“有更新的原话”使用实时 `project.evidence`，列表与按需原文都不进离线投影和原文 LRU。中枢无法确认时收起入口，已同步的项目与事项摘要照常可读。实时读取不调用模型，也不使用或改变 Agent 的预算。
 - `now`：仅用通过上述检查的近期事项重建，沿用本机接口的状态反馈。
-- `day.drafts`：对中枢本地今天生成；为避免采集高频入库触发刷屏，入库引发的草稿下推合并节流（默认每 30 秒最多发出一次），润色完成、删除和修正立即发出。往日只带还没整理进去的补写，入库后立即发出那一天。
+- `day.drafts`：中枢本地今天带当天草稿；普通入库合并节流，首批等 30 秒，连续变化至少相隔 5 分钟。润色完成、删除和修正立即发出。收到往日补写时立即更新那一天；有整理结果的往日及更早日期沿用只带未整理补写的规则。最近 29 个往日中，没有保存整理结果的日期按本机时间线的规则生成基本草稿，每段带 `late: true`，每个日期最多 30 段。入库时随普通草稿批次安排更新；升级后从现有变更游标补发，首次同步沿用请求的日期窗口。每页最多为 4 个此类往日实时切段，后续日期随 `more` 翻页，继续适用原有体积上限。下推前复核原文公开性，撤下包含已删除、已退出整理或从事项标记为「不属于这里」的记录的往日基本草稿。
 - `day` 跨时区展示：下推实体仍以中枢自然日 `YYYY-MM-DD` 为键，可附 `day_start` / `day_end`；新客户端结合绝对时刻与必要的邻日 `day` 投影按查看设备本地自然日归日并保留中枢 `date` 与段 `id` 用于写入操作，当天概述与 4.5 规则一致。
 
 #### 6.9.2 增量游标与存储结构
