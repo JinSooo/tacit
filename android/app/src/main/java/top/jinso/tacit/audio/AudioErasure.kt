@@ -103,6 +103,13 @@ private fun AudioErasureStore.eraseSpeech(
         for (transcript in text) for (row in transcript.optJSONArray("utterances")?.objects().orEmpty()) {
             row.audioContinuation()?.let { put(it.clipId, AudioContinuation(transcript.getString("clipId"), it.samples)) }
         }
+        for (clip in clips) {
+            val id = clip.audioClipId()
+            if (id !in drop) continue
+            for (row in clip.getJSONArray("utterances").objects()) {
+                row.audioContinuation()?.let { put(it.clipId, AudioContinuation(id, it.samples)) }
+            }
+        }
     }
     drop += eraseContinuationPrefixes(clips, drop, tails, wholeOwner)
     for ((clip, removed) in trim) {
