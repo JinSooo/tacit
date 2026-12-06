@@ -1,4 +1,4 @@
-<!-- source: docs/sources-and-recording.md @ f20791e55247ac6be91d4f471031f18691ae9553 -->
+<!-- source: docs/sources-and-recording.md @ 7d882797da7bf525e67bf586181154be29ed391f -->
 
 [English](../sources-and-recording.md) | 简体中文
 
@@ -61,7 +61,7 @@ Tacit 只需要你确认一次 **“我”的声音**，不需要繁琐的朗读
 
 ### 什么情况下会转写
 
-- Mac 和 Windows 自动转写需要识别到你的声音，或由支持的会议软件正在使用麦克风。支持 Zoom、Microsoft Teams、Google Meet 桌面版、飞书、微信、钉钉、QQ、Telegram、企业微信、Slack、Discord 和 Webex。浏览器里的通话按普通录音处理。Mac 只把与会议时段重叠的系统声音片段写进记录，时段外的系统声音只用于消除回声。 Mac 在非会议时至少要识别出一句确实是你说的话。仅凭较低的相似度把一句短话标成“我”，这场对话不会自动保存到时间线。Windows 在会议以外的系统声音仅用于消除回声。Windows 端的真机验证范围见 [Windows 版 Tacit](windows.md)。
+- Mac 和 Windows 自动转写需要识别到你的声音，或由支持的会议软件正在使用麦克风。支持 Zoom、Microsoft Teams、Google Meet 桌面版、飞书、微信、钉钉、QQ、Telegram、企业微信、Slack、Discord 和 Webex。浏览器里的通话按普通录音处理。Mac 只把与检测到的会议时段重叠的系统声音片段写进记录。为补偿检查麦克风和保存缓冲录音的延迟，这个时段可能向前或向后稍作延伸。时段外的系统声音只用于消除回声。Mac 在非会议时至少要识别出一句确实是你说的话。仅凭较低的相似度把一句短话标成“我”，这场对话不会自动保存到时间线。Windows 在会议以外的系统声音仅用于消除回声。Windows 端的真机验证范围见 [Windows 版 Tacit](windows.md)。
 - Mac 在非会议时会跳过麦克风录到的、识别为音乐或歌声的片段。盖在响亮音乐上的说话也可能一起跳过，另一台设备播放的电视对白或播报仍可能被当作说话记录。音乐识别模型在后台准备好后生效。
 - **Android 端**：只录麦克风，不录系统声音，也不做会议软件例外。手机自己外放声音时自动暂停录音（戴耳机或蓝牙时照常录）；本地音乐识别模型（`ced-tiny`）会过滤歌曲和唱歌；一场对话里被认成“我”的话合计满 20 秒才会转写上传。
 
