@@ -15,6 +15,8 @@ class AudioQueueIsolationTest {
         private val analyze: (Float) -> Unit = {},
         private val decode: (Float) -> String = { "transcript" },
         private val streaming: Boolean = false,
+        private val wrapDetector: (SpeechDetector) -> SpeechDetector = { it },
+        private val embed: (Float) -> Unit = {},
     ) : SpeechEngine {
         var releases = 0
         override fun segments(pcm: FloatArray): List<VoiceSegment> {
@@ -22,8 +24,11 @@ class AudioQueueIsolationTest {
             return listOf(VoiceSegment(0, pcm.copyOf(), floatArrayOf(1f, 0f)))
         }
 
-        override fun detector() = if (streaming) SampleSpeechDetector() else null
-        override fun embedding(samples: FloatArray) = floatArrayOf(1f, 0f)
+        override fun detector() = if (streaming) wrapDetector(SampleSpeechDetector()) else null
+        override fun embedding(samples: FloatArray): FloatArray {
+            embed(samples.first())
+            return floatArrayOf(1f, 0f)
+        }
         override fun transcribe(samples: FloatArray) = decode(samples.first())
         override fun finishTranscription() { releases++ }
     }
@@ -86,6 +91,95 @@ class AudioQueueIsolationTest {
         assertEquals(listOf(first, second), published)
         assertEquals(1, backing.clip(bad).getInt(AUDIO_FAILURES))
         assertTrue(backing.exists(bad))
+    }
+
+    @Test fun streamingVadAcceptAndFlushFailuresChargeOnlyTheBadClipAndKeepDraining() {
+        for (failOnFlush in listOf(false, true)) {
+            for (environment in listOf(false, true)) {
+                val store = FakeAudioStore()
+                val bad = store.add(0, .1f)
+                val good = store.add(40_000, .2f)
+                store.saveClip(store.clip(bad).put("captureRun", "fictional-bad-run"))
+                store.saveClip(store.clip(good).put("captureRun", "fictional-good-run"))
+                val stage = if (failOnFlush) "flush" else "accept"
+                val failure = if (environment) IOException("VAD $stage unavailable")
+                    else IllegalStateException("VAD $stage failure")
+                val speech = SyntheticSpeech(streaming = true, wrapDetector = { detector ->
+                    object : SpeechDetector by detector {
+                        private var badInput = false
+
+                        override fun accept(frame: FloatArray) {
+                            if (frame[0] == .1f) badInput = true
+                            if (badInput && !failOnFlush) throw failure
+                            detector.accept(frame)
+                        }
+
+                        override fun flush() {
+                            if (badInput && failOnFlush) throw failure
+                            detector.flush()
+                        }
+                    }
+                })
+                fun drain() = AudioProcessor(store, Any(), speech).drain({ true }) { error("No consent") }
+
+                if (environment) {
+                    assertSame(failure, assertThrows(IOException::class.java) { drain() })
+                    assertEquals(0, store.clip(bad).optInt(AUDIO_FAILURES))
+                    assertFalse(store.clip(good).getBoolean("analyzed"))
+                } else {
+                    drain()
+                    assertEquals(1, store.clip(bad).optInt(AUDIO_FAILURES))
+                    assertFalse(store.clip(bad).getBoolean("analyzed"))
+                    assertTrue(store.clip(good).getBoolean("analyzed"))
+                    assertFalse(store.clip(good).has(AUDIO_FAILURES))
+                }
+            }
+        }
+    }
+
+    @Test fun failedStreamingOwnerLeavesTheSuccessorAndItsSpeechAvailableForTheNextDrain() {
+        for (failures in listOf(1, 3)) {
+            val store = FakeAudioStore()
+            val block = 30 * SAMPLE_RATE
+            val owner = store.addClip(start, FloatArray(block).apply {
+                fill(.1f, SAMPLE_RATE, 2 * SAMPLE_RATE)
+                fill(.2f, block - 4800)
+            })
+            val tail = store.addClip(start + 30_000, FloatArray(block).apply {
+                fill(.3f, 0, 4800)
+                fill(.4f, SAMPLE_RATE, 2 * SAMPLE_RATE)
+            })
+            for (clip in store.clips()) store.saveClip(clip.put("captureRun", "fictional-shared-run"))
+            var remainingFailures = failures
+            val speech = SyntheticSpeech(streaming = true, embed = {
+                if (it == .1f && remainingFailures > 0) {
+                    remainingFailures--
+                    throw IllegalArgumentException("Synthetic voice embedding failed")
+                }
+            })
+            fun drain() = AudioProcessor(store, Any(), speech).drain({ true }) { error("No consent") }
+
+            repeat(failures) { attempt ->
+                drain()
+                assertEquals(attempt + 1, store.clip(owner).getInt(AUDIO_FAILURES))
+                assertFalse("The owner must be analyzed again", store.clip(owner).getBoolean("analyzed"))
+                assertFalse("The successor must keep its pending analysis", store.clip(tail).getBoolean("analyzed"))
+                assertEquals(.2f, store.pcm(owner).last(), 0f)
+                assertEquals(.3f, store.pcm(tail).first(), 0f)
+            }
+
+            drain()
+            assertTrue(store.clip(tail).getBoolean("analyzed"))
+            if (failures == 1) {
+                val joined = store.clip(owner).getJSONArray("utterances").getJSONObject(1)
+                assertEquals(AudioContinuation(tail, 4800), joined.audioContinuation())
+                assertEquals(AudioContinuation(owner, 4800), store.clip(tail).audioContinuation("previousAudio"))
+            } else {
+                assertTrue(store.clip(owner).audioRetryExhausted())
+                val survivingSpeech = store.clip(tail).getJSONArray("utterances").getJSONObject(0)
+                assertEquals(SAMPLE_RATE, survivingSpeech.getInt("start"))
+            }
+        }
     }
 
     @Test fun exhaustedManualClipRunsOncePerExplicitRetry() {

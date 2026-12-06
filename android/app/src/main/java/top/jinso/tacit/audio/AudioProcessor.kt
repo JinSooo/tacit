@@ -172,11 +172,11 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 index++
                 continue
             }
-            val damagedAt = StreamingSpeech(detector).use { stream ->
+            val skipThrough = StreamingSpeech(detector).use { stream ->
                 analyzeRun(clips.subList(index, end), byId, ledger, allowed, stream, deferred)
             }
-            if (damagedAt != null) {
-                index += damagedAt + 1
+            if (skipThrough != null) {
+                index += skipThrough + 1
                 continue
             }
             if (deferred != null) return deferred
@@ -208,8 +208,9 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         val end = start + clip.getInt("samples")
         val voices = mutableListOf<AnalyzedVoice>()
         var outgoing: AudioContinuation? = null
-        var failed = false
     }
+
+    private class EmbeddingFailure(val owner: JSONObject, val error: Exception) : Exception(error)
 
     private fun analyzeRun(
         clips: List<JSONObject>, byId: Map<String, JSONObject>, ledger: AudioLedger, allowed: () -> Boolean,
@@ -223,7 +224,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         var start = -from.toLong()
         val onSpeech: (DetectedSpeech) -> Unit = onSpeech@{ span ->
             val owner = pending.firstOrNull { span.start in it.start until it.end } ?: return@onSpeech
-            if (owner.id == deferred?.clipId || owner.failed) return@onSpeech
+            if (owner.id == deferred?.clipId) return@onSpeech
             val inFile = minOf(span.samples.size.toLong(), owner.end - span.start).toInt()
             val extra = span.samples.size - inFile
             val tail = if (extra == 0) null else {
@@ -232,15 +233,12 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 AudioContinuation(next.id, extra).also { owner.outgoing = it }
             }
             val vector = try { speech.embedding(span.samples) } catch (error: Exception) {
-                recordFailure(owner.clip, ledger, error)
-                owner.failed = true
-                return@onSpeech
+                throw EmbeddingFailure(owner.clip, error)
             } ?: return@onSpeech
             owner.voices += AnalyzedVoice((span.start - owner.start).toInt(), inFile, vector, tail)
         }
 
         fun finishClip(owner: AnalysisClip): Boolean = synchronized(lock) {
-            if (owner.failed) return@synchronized true
             val next = owner.outgoing?.let { byId.getValue(it.clipId) }
             if (!allowed() || !store.exists(owner.id) || next?.let { !store.exists(it.audioClipId()) } == true) {
                 journal { audioInterrupted(owner.id) }
@@ -255,9 +253,24 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
             true
         }
 
-        fun finishPending() {
-            stream.finish(onSpeech)
-            while (pending.isNotEmpty()) if (!finishClip(pending.removeFirst())) return
+        // Catch detector and embedding failures here, with clip commits outside the detection boundary.
+        fun detect(current: AnalysisClip, block: () -> Unit): Boolean = try {
+            block()
+            true
+        } catch (failure: EmbeddingFailure) {
+            recordFailure(failure.owner, ledger, failure.error)
+            false
+        } catch (error: Exception) {
+            if (current.id == deferred?.clipId) beginAttempt(current.clip)
+            recordFailure(current.clip, ledger, error)
+            false
+        }
+
+        fun finishPending(): Boolean {
+            val current = pending.peekLast() ?: return true
+            if (!detect(current) { stream.finish(onSpeech) }) return false
+            while (pending.isNotEmpty()) if (!finishClip(pending.removeFirst())) break
+            return true
         }
 
         for ((index, clip) in clips.withIndex()) {
@@ -270,8 +283,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 if (keepWaiting) beginAttempt(clip)
                 recordFailure(clip, ledger, error)
                 // Flush usable speech up to the damaged file and restart the detector past the gap.
-                finishPending()
-                return index
+                return if (finishPending()) index else clips.lastIndex
             } ?: return null
             pending.addLast(current)
             start = current.end
@@ -279,14 +291,15 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 var offset = if (index == 0) from else 0
                 while (offset < pcm.size) {
                     val until = minOf(offset + SAMPLE_RATE / 4, pcm.size)
-                    stream.accept(pcm, offset, until, onSpeech)
+                    // An unsettled successor must be replayed with its owner in the next drain.
+                    if (!detect(current) { stream.accept(pcm, offset, until, onSpeech) }) return clips.lastIndex
                     offset = until
                     while (pending.peekFirst()?.let { it.end <= stream.settledBefore } == true) {
                         if (!finishClip(pending.removeFirst())) return null
                     }
                     if (keepWaiting && pending.first === current) return null
                 }
-                if (index == clips.lastIndex && !keepWaiting) finishPending()
+                if (index == clips.lastIndex && !keepWaiting && !finishPending()) return clips.lastIndex
             } finally { pcm.fill(0f) }
         }
         return null
