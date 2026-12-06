@@ -15,12 +15,26 @@ public struct AudioSegment: Codable, Equatable, Sendable {
   }
 }
 
+public struct MeetingMicrophonePeriod: Codable, Equatable, Sendable {
+  public let app: String
+  public let start: Date
+  public let end: Date
+
+  public init(app: String, start: Date, end: Date) {
+    self.app = app; self.start = start; self.end = end
+  }
+
+  func overlaps(start: Date, end: Date) -> Bool { start < self.end && self.start < end }
+}
+
 public struct AudioMetadata: Codable, Equatable, Sendable {
   public var id: String
   public var t_start: String
   public var t_end: String?
   public var segments: [AudioSegment]
   public var meeting_apps: [String]
+  /// Missing in recordings captured before meeting times were tracked. An empty array means no observed meeting.
+  public var meeting_periods: [MeetingMicrophonePeriod]?
   public private(set) var status: AudioStatus
   public var updated_at: String
   public private(set) var error: String?
@@ -35,6 +49,14 @@ public struct AudioMetadata: Codable, Equatable, Sendable {
   public init(id: String = ULID.make(), start: Date) {
     self.id = id; t_start = LocalTime.iso(start); t_end = nil; segments = []; meeting_apps = []
     status = .open; updated_at = t_start
+  }
+
+  public var hasMeetingContext: Bool { meeting_periods.map { !$0.isEmpty } ?? !meeting_apps.isEmpty }
+
+  public func isMeeting(_ segment: AudioSegment) -> Bool {
+    guard let meeting_periods else { return !meeting_apps.isEmpty }
+    guard !meeting_periods.isEmpty, let start = AudioPolicy.date(segment.t_start), let end = AudioPolicy.date(segment.t_end) else { return false }
+    return meeting_periods.contains { $0.overlaps(start: start, end: end) }
   }
   public mutating func transition(to next: AudioStatus, at date: Date, error: String? = nil) throws {
     let allowed: Bool
@@ -88,6 +110,7 @@ public struct AudioMetadata: Codable, Equatable, Sendable {
     guard (attempts.map { (0...3).contains($0) } ?? true), status != .failed || error != nil,
           saved_transcript_id.map({ status == .done && AudioPolicy.validID($0) }) ?? true,
           removing_original_audio != true || saved_transcript_id != nil,
+          meeting_periods?.allSatisfy({ !$0.app.isEmpty && $0.start < $0.end }) ?? true,
           AudioPolicy.validID(id), let start = AudioPolicy.date(t_start), AudioPolicy.date(updated_at) != nil,
           status == .open ? t_end == nil : (AudioPolicy.date(t_end).map { $0 >= start } ?? false),
           segments.allSatisfy({ segment in
