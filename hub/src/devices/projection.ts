@@ -17,7 +17,7 @@ import { historySegments } from "../history.ts";
 import { currentNow, emptyNowBrief, nowSummary, pendingBrief } from "../now-status.ts";
 import { activeDaysInMonth, timelineDays, timelineRecord } from "../timeline.ts";
 import { base64url, object, WireError } from "./envelope.ts";
-import { hasHistoricalDraftInput, hasRejectedDraftEvidence, refreshHistoricalDraftDays } from "./historical-drafts.ts";
+import { hasHistoricalDraftInput, refreshHistoricalDraftDays } from "./historical-drafts.ts";
 import { directProjectionBytes, historicalDraftDate, projectionHead, type ChangeRow, type ProjectionKind } from "./projection-store.ts";
 
 const validID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -327,8 +327,7 @@ export class Projection {
     const original = this.inputs(date);
     const visible = (row.detail?.items ?? []) as ReviewItem[];
     const items = visible.filter(item => this.dayItem(date, item)).map(item => this.cleanItem(item));
-    const drafts = ((row.drafts ?? []) as DraftItem[]).filter(item => this.publicEvidence(item.record_ids) &&
-      (!historicalDrafts || !hasRejectedDraftEvidence(this.sql, item.record_ids))).map(item => this.cleanItem(item));
+    const drafts = ((row.drafts ?? []) as DraftItem[]).filter(item => this.publicEvidence(item.record_ids)).map(item => this.cleanItem(item));
     if (historicalDrafts && !drafts.length && !this.store.day(date)) return null;
     // The overview is generated from the whole review, not just the references it quotes.
     const safe = items.length === visible.length && this.publicEvidence(original?.polished_segments?.flatMap(segment => segment.model_dependencies ?? segment.dependencies) ?? original?.record_ids ?? []);

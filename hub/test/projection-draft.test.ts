@@ -1,11 +1,11 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { toLocalIso } from "../../packages/record/identity.ts";
 import { Projection } from "../src/devices/projection.ts";
-import { refreshHistoricalDraftDays } from "../src/devices/historical-drafts.ts";
+import { refreshHistoricalDraftDays, refreshHistoricalDraftsAfterZoneSwitch } from "../src/devices/historical-drafts.ts";
 import { flushProjectionDraft, projectionHead, projectionWithdrawal, scheduleProjectionDraft } from "../src/devices/projection-store.ts";
 import { markDistillExclusions } from "../src/distill/segment-exclusion.ts";
 import { DistillStore } from "../src/distill/store.ts";
-import { localDateString, localDayStartAt } from "../src/local-date.ts";
+import { localDateString, localDayStart, localDayStartAt } from "../src/local-date.ts";
 import { fixture, setup } from "./helpers.ts";
 
 let ctx: ReturnType<typeof setup>;
@@ -146,3 +146,33 @@ test("冷启动翻页每次至多切四个往日，只切最近 29 天，每天�
     expect(delivered.sort()).toEqual(dates.slice(0, 29).map(localDateString).sort());
   } finally { cut.mockRestore(); }
 });
+
+test("中枢换时区后，往日草稿按新时区重新下推，不漏掉跨日记录", () => {
+  const zone = process.env.TZ;
+  process.env.TZ = "Asia/Shanghai";
+  try {
+    ctx = setup();
+    registerViewer();
+    const sql = ctx.db.db, now = Date.now();
+    const day = localDayStartAt(now, -3);
+    // Shanghai early morning and midday fall on different Los Angeles dates.
+    const records = [session(day + 2 * hour, "early"), session(day + 12 * hour, "noon")];
+    expect(ctx.db.ingest(records).accepted).toBe(2);
+    const marker = localDateString(now) + "/" + localDayStart(localDateString(now));
+    const cold = new Projection(ctx.db, now).pull(viewer, { cursor: 0, epoch: 1, window_days: 30 });
+    expect(cold.more).toBe(false);
+
+    process.env.TZ = "America/Los_Angeles";
+    expect(refreshHistoricalDraftsAfterZoneSwitch(sql, marker, now)).toBe(true);
+    const after = new Projection(ctx.db, now).pull(viewer, { cursor: cold.cursor, epoch: cold.epoch });
+    const sent = after.changes.filter(change => change.kind === "day" && change.op === "upsert")
+      .flatMap(change => ((change.data as { drafts?: { record_ids: string[] }[] }).drafts ?? []).flatMap(item => item.record_ids));
+    for (const record of records) expect(sent).toContain(record.id);
+    // An ordinary day change in the same zone is not a zone switch.
+    expect(refreshHistoricalDraftsAfterZoneSwitch(sql, localDateString(now) + "/" + localDayStart(localDateString(now)), now)).toBe(false);
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+});
+

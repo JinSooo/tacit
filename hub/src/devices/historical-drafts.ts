@@ -3,11 +3,13 @@ import { reviewWindowArgs, reviewWindowFilter } from "../distill/day-review.ts";
 import { eligibleDistillRoot } from "../distill/segment-exclusion.ts";
 import { localDateString, localDayStart, localDayStartAt } from "../local-date.ts";
 import { publicRecord } from "../record-catalog.ts";
-import { historicalDraftWindowStart, touchProjectionDay } from "./projection-store.ts";
+import { historicalDraftWindowStart, touchProjectionDay, touchUnreviewedProjectionDays } from "./projection-store.ts";
 
 type SQL = HubDB["db"];
 
 const historicalDraftCheckpoint = "projection_historical_drafts_ingest";
+// Past this many arrivals, probing each day is cheaper than scanning them all.
+const arrivalScanLimit = 20_000;
 const visibleDraftInput = `${reviewWindowFilter} AND ${publicRecord} AND ${eligibleDistillRoot}`;
 const draftInputExists = `SELECT 1 FROM records r WHERE ${visibleDraftInput} LIMIT 1`;
 
@@ -16,9 +18,17 @@ export function hasHistoricalDraftInput(sql: SQL, date: string) {
   return start !== null && !!sql.prepare(draftInputExists).get(...reviewWindowArgs(start, localDayStartAt(start, 1)));
 }
 
-export function hasRejectedDraftEvidence(sql: SQL, ids: string[]) {
-  return !!sql.prepare(`SELECT 1 FROM json_each(?) ids CROSS JOIN frame_records f ON f.record_id=ids.value
-    JOIN frame_rejections rejected ON rejected.frame_id=f.frame_id LIMIT 1`).get(JSON.stringify(ids));
+/**
+ * `previous` is the stored "date/start" of the last projected today. The same date with a different start means
+ * the hub's zone changed: every unreviewed past day has new bounds, so phones get all of them cut again.
+ */
+export function refreshHistoricalDraftsAfterZoneSwitch(sql: SQL, previous: string | undefined, now: number) {
+  const [date, start] = previous?.split("/") ?? [];
+  if (!date || !start || String(localDayStart(date)) === start) return false;
+  sql.prepare("DELETE FROM distill_state WHERE k=?").run(historicalDraftCheckpoint);
+  touchUnreviewedProjectionDays(sql, historicalDraftWindowStart(now), now, now);
+  refreshHistoricalDraftDays(sql, now);
+  return true;
 }
 
 /** Index dates, without constructing drafts. The first pass only probes the recent device window. */
@@ -40,7 +50,7 @@ export function refreshHistoricalDraftDays(sql: SQL, now: number, seedOnly = fal
       const date = localDateString(start);
       if (!saved.has(date)) windows.set(date, reviewWindowArgs(start, localDayStartAt(start, 1)));
     }
-    if (!previous) {
+    if (!previous || high - Number(previous.v) > arrivalScanLimit) {
       const hasRecord = sql.prepare(draftInputExists);
       for (const [date, args] of windows) if (hasRecord.get(...args)) touchProjectionDay(sql, date);
     } else if (windows.size) {
