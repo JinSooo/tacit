@@ -278,7 +278,9 @@ private fun SpeakerSettings(
                     SettingsRow(
                         strings.text(R.string.speaker_me),
                         status = format.totalSpeechLabel(mine.sumOf { it.seconds }),
-                        value = strings.quantity(R.plurals.voice_count, mine.size, countLabel(mine.size)),
+                        // With a computer voiceprint, the per-conversation voices are an implementation detail; say what decides.
+                        value = if (macVoice) strings.text(R.string.voice_synced_from_mac)
+                            else strings.quantity(R.plurals.voice_count, mine.size, countLabel(mine.size)),
                         expanded = mineExpanded,
                         onClick = { mineExpanded = !mineExpanded },
                     )
