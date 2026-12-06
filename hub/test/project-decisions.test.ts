@@ -233,6 +233,38 @@ test("最近候选不变时也能比较新关联的旧决定，下一轮没有�
   } finally { ctx.cleanup(); }
 });
 
+test("补选比过的原样配对跳过，修改旧决定或加入另一条相关决定后可以再比较", async () => {
+  const ctx = seed(), calls: LLMRequest[] = [];
+  const deps = { db: ctx.db, llm: model(calls, () => []) };
+  async function run(minute: number) {
+    calls.length = 0;
+    ctx.store.upsertProject({ ...ctx.store.project("p")!, needs_regen: 1 });
+    await projectStep(deps, ctx.store, base + minute * 60_000);
+    return comparedFacts(comparison(calls));
+  }
+  try {
+    const old = "展板 v1 使用浅灰边框。", newer = "展板 v1 定在周五展示。";
+    ctx.add("old-nonconflict", "design", old, "decision", note(0, old));
+    addUnrelated(ctx);
+    ctx.add("new-1", "schedule", newer, "decision", note(80, newer));
+    expect(await run(81)).toContain("old-nonconflict");
+
+    const other = "仓库门锁改用密码锁。";
+    ctx.add("new-2", "warehouse", other, "decision", note(82, other));
+    const second = await run(83);
+    expect(second).toContain("new-2");
+    expect(second).not.toContain("old-nonconflict");
+
+    ctx.db.db.prepare("UPDATE facts SET text=? WHERE id='old-nonconflict'").run("展板 v1 使用深灰边框。");
+    expect(await run(84)).toContain("old-nonconflict");
+    expect(await run(85)).not.toContain("old-nonconflict");
+
+    const light = "展板 v1 改用冷白灯。";
+    ctx.add("new-3", "lighting", light, "decision", note(86, light));
+    expect(await run(87)).toContain("old-nonconflict");
+  } finally { ctx.cleanup(); }
+});
+
 test("补选有独立上限，保留原来两组最近候选能使用的全部 16 条证据", async () => {
   const ctx = seed(), calls: LLMRequest[] = [];
   try {
@@ -254,6 +286,15 @@ test("补选有独立上限，保留原来两组最近候选能使用的全部 1
     const factIds = refs.filter(([ref]) => ref.startsWith("d")).map(([, id]) => id);
     expect(factIds).toEqual([...recent, "old-6", "old-5", "old-4", "old-3"]);
     expect(refs.filter(([ref]) => ref.startsWith("q"))).toHaveLength(24);
+
+    calls.length = 0;
+    const other = "仓库门锁改用密码锁。";
+    ctx.add("new-unrelated", "warehouse", other, "decision", note(82, other));
+    ctx.store.upsertProject({ ...ctx.store.project("p")!, needs_regen: 1 });
+    await projectStep({ db: ctx.db, llm: model(calls, () => []) }, ctx.store, base + 83 * 60_000);
+    const nextRefs = Object.keys(comparison(calls)?.refs ?? {});
+    expect({ facts: nextRefs.filter(ref => ref.startsWith("d")).length,
+      evidence: nextRefs.filter(ref => ref.startsWith("q")).length }).toEqual({ facts: 16, evidence: 16 });
   } finally { ctx.cleanup(); }
 });
 
