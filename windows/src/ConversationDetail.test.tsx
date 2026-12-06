@@ -53,6 +53,19 @@ test("a conversation opens as its summary and cleaned-up transcript, with the st
   await view.unmount();
 });
 
+test("the released viewer reads point text with or without optional source fields", async () => {
+  for (const sources of [undefined, [[{ record_id: "r1", revision_id: "r1", line_index: 1 }], []]]) {
+    const base = detail();
+    reply = JSON.parse(JSON.stringify({ ...base, point_sources: sources,
+      records: base.records?.map(record => sources ? { ...record, revision_id: record.id } : record) })) as Detail;
+    const view = await render(<RecordInspector id="r1" lang="en" deleted={() => {}} />);
+    await settle(30);
+    expect([...view.container.querySelectorAll(".conversation-points li")].map(item => item.textContent))
+      .toEqual(["Review tomorrow", "Slides ready"]);
+    await view.unmount();
+  }
+});
+
 test("before the summary exists the transcript is still readable, with no placeholder text", async () => {
   reply = detail({ state: "waiting", title: null, summary: null, points: [] });
   const view = await render(<RecordInspector id="r1" lang="en" deleted={() => {}} />);

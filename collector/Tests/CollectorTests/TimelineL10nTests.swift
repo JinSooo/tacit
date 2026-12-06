@@ -64,4 +64,22 @@ final class TimelineL10nTests: XCTestCase {
     XCTAssertEqual(ConversationBody.originalTranscript(conversation), "[12:45:00] 我：原话\n对方 1：原话")
   }
 
+  func testConversationDecoderAcceptsOptionalPointSources() throws {
+    let oldWire = Data("""
+      {"id":"r","record_ids":["r"],"start":"2026-12-06T10:00:00Z","end":"2026-12-06T10:01:00Z",
+       "state":"ready","title":"Display case","summary":"They measured the case.","points":["Bring the diagram"],
+       "turns":[{"at":"2026-12-06T10:00:20Z","speaker":"Me","text":"Bring the diagram."}],
+       "records":[{"id":"r","t_start":"2026-12-06T10:00:00Z","body":"[10:00:20] 我：Bring the diagram."}]}
+      """.utf8)
+    var updated = try XCTUnwrap(JSONSerialization.jsonObject(with: oldWire) as? [String: Any])
+    updated["point_sources"] = [[["record_id": "r", "revision_id": "r", "line_index": 0] as [String: Any]]]
+    var records = try XCTUnwrap(updated["records"] as? [[String: Any]])
+    records[0]["revision_id"] = "r"
+    updated["records"] = records
+    let old = try HubJSON.decoder().decode(ConversationDetail.self, from: oldWire)
+    let new = try HubJSON.decoder().decode(ConversationDetail.self, from: JSONSerialization.data(withJSONObject: updated))
+    XCTAssertEqual(new, old)
+    XCTAssertEqual(new.points, ["Bring the diagram"])
+  }
+
 }
