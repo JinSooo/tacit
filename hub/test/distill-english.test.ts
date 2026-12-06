@@ -75,10 +75,10 @@ test("English schemas keep the same fields and enforce their character limits", 
   expect(enOverview({ summary: "x".repeat(700) })).toBe(true);
   expect(enOverview({ summary: "x".repeat(701) })).toBe(false);
   const enConversation = ajv.compile(conversationSchema("en"));
-  expect(enConversation({ title: "x".repeat(80), summary: "x".repeat(700), points: ["x".repeat(200)] })).toBe(true);
+  expect(enConversation({ title: "x".repeat(80), summary: "x".repeat(700), points: [{ text: "x".repeat(200), lines: [] }] })).toBe(true);
   expect(enConversation({ title: "x".repeat(81), summary: "x", points: [] })).toBe(false);
   expect(enConversation({ title: "x", summary: "x".repeat(701), points: [] })).toBe(false);
-  expect(enConversation({ title: "x", summary: "x", points: ["x".repeat(201)] })).toBe(false);
+  expect(enConversation({ title: "x", summary: "x", points: [{ text: "x".repeat(201), lines: [] }] })).toBe(false);
 });
 
 test("English day and conversation send one language retry through the model adapter", async () => {

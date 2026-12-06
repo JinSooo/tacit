@@ -5,6 +5,7 @@ import android.content.Context
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import top.jinso.tacit.core.*
 import top.jinso.tacit.sources.Sources
+import top.jinso.tacit.summary.SummaryRules
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 import java.security.MessageDigest
@@ -65,6 +66,11 @@ class Vault(
             // These tables stay local. The old sent column has no destination and is ignored.
             db.execSQL("CREATE TABLE IF NOT EXISTS own_summaries(id TEXT PRIMARY KEY, record_ids TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL, points TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0)")
             db.execSQL("CREATE TABLE IF NOT EXISTS mac_summaries(id TEXT PRIMARY KEY, record_ids TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL, points TEXT NOT NULL)")
+            for (table in listOf("own_summaries", "mac_summaries")) {
+                val hasSources = db.rawQuery("SELECT 1 FROM pragma_table_info('$table') WHERE name='point_sources'", emptyArray<String>())
+                    .use { it.moveToFirst() }
+                if (!hasSources) db.execSQL("ALTER TABLE $table ADD COLUMN point_sources TEXT")
+            }
             db.execSQL("CREATE TABLE IF NOT EXISTS summary_exclusions(id TEXT PRIMARY KEY)")
             migrateDeliveryScope()
         }
@@ -133,8 +139,9 @@ class Vault(
             // A conversation that grew or shrank replaces the summary of its old shape.
             for (id in s.recordIds) deleteOwnSummariesForRecord(id)
             db.delete("summary_deliveries", "id=?", arrayOf(s.id))
-            db.execSQL("INSERT OR REPLACE INTO own_summaries(id,record_ids,start,end,title,summary,points) VALUES(?,?,?,?,?,?,?)", arrayOf<Any>(s.id, JSONArray(s.recordIds).toString(),
-                s.start, s.end, s.title, s.summary, JSONArray(s.points).toString()))
+            db.execSQL("INSERT OR REPLACE INTO own_summaries(id,record_ids,start,end,title,summary,points,point_sources) VALUES(?,?,?,?,?,?,?,?)",
+                arrayOf<Any?>(s.id, JSONArray(s.recordIds).toString(), s.start, s.end, s.title, s.summary,
+                    JSONArray(s.points).toString(), s.pointSources?.toSourceJson()?.toString()))
         }
         changes.value++
         if (syncConnection().liveDestination() != null) onSendableChange()
@@ -202,12 +209,14 @@ class Vault(
     }
 
     private fun summaryRows(table: String, where: String, args: Array<String> = emptyArray()): List<ConversationSummary> =
-        db.rawQuery("SELECT id,record_ids,start,end,title,summary,points FROM $table $where ORDER BY start", args).use { c ->
+        db.rawQuery("SELECT id,record_ids,start,end,title,summary,points,point_sources FROM $table $where ORDER BY start", args).use { c ->
             buildList {
                 while (c.moveToNext()) {
                     val ids = JSONArray(c.getString(1)); val points = JSONArray(c.getString(6))
-                    add(ConversationSummary(c.getString(0), (0 until ids.length()).map(ids::getString), c.getLong(2), c.getLong(3),
-                        c.getString(4), c.getString(5), (0 until points.length()).map(points::getString)))
+                    val summary = ConversationSummary(c.getString(0), List(ids.length(), ids::getString), c.getLong(2), c.getLong(3),
+                        c.getString(4), c.getString(5), List(points.length(), points::getString),
+                        if (c.isNull(7)) null else decodePointSources(JSONArray(c.getString(7)), points.length()))
+                    add(summary.withCurrentSources { id -> get(id)?.let { latestCorrection(id) ?: it } })
                 }
             }
         }
@@ -215,16 +224,14 @@ class Vault(
     /** Replaces every cached summary in [from]..[to] with what the Mac returned for that window. */
     @Synchronized internal fun saveMacSummaries(destination: SyncDestination, from: Long, to: Long, list: JSONArray) {
         if (!isActive(destination)) return
-        val rows = (0 until list.length()).map(list::getJSONObject)
+        val rows = (0 until list.length()).map { decodeConversationSummary(list.getJSONObject(it)) }
         transaction {
             db.execSQL("DELETE FROM mac_summaries WHERE end>=? AND start<=?", arrayOf(from, to))
             for (r in rows) {
-                val ids = r.getJSONArray("record_ids")
-                val members = (0 until ids.length()).map(ids::getString)
-                if (summaryExclusions(members).isNotEmpty() || members.any(::isRecordDeleted)) continue
-                db.execSQL("INSERT OR REPLACE INTO mac_summaries VALUES(?,?,?,?,?,?,?)", arrayOf(
-                    r.getString("id"), ids.toString(), r.getLong("start_ms"), r.getLong("end_ms"),
-                    r.getString("title"), r.getString("summary"), r.getJSONArray("points").toString()))
+                if (summaryExclusions(r.recordIds).isNotEmpty() || r.recordIds.any(::isRecordDeleted)) continue
+                db.execSQL("INSERT OR REPLACE INTO mac_summaries(id,record_ids,start,end,title,summary,points,point_sources) VALUES(?,?,?,?,?,?,?,?)",
+                    arrayOf<Any?>(r.id, JSONArray(r.recordIds).toString(), r.start, r.end, r.title, r.summary,
+                        JSONArray(r.points).toString(), r.pointSources?.toSourceJson()?.toString()))
             }
         }
         changes.value++
@@ -322,6 +329,9 @@ class Vault(
         }
         return result
     }
+    @Synchronized internal fun latestCorrection(id: String): HistoryRecord? =
+        corrections(id).maxWithOrNull(compareBy({ it.start }, { it.id }))
+
     @Synchronized fun count(): Long = db.rawQuery("SELECT count(*) FROM records", emptyArray<String>()).use { it.moveToFirst(); it.getLong(0) }
     @Synchronized fun wire(id: String): String? = db.rawQuery("SELECT wire FROM records WHERE id=?", arrayOf(id)).use { if(it.moveToFirst()) it.getString(0) else null }
     /** Wire payload for sync. Raw local records remain available through list/get/wire. */
@@ -864,7 +874,57 @@ private fun JSONObject.pairedDestination(): SyncDestination? {
 
 /** A conversation summary of this phone's records, written by the phone itself or by the Mac. */
 internal data class ConversationSummary(val id: String, val recordIds: List<String>, val start: Long, val end: Long,
-    val title: String, val summary: String, val points: List<String>)
+    val title: String, val summary: String, val points: List<String>, val pointSources: List<List<ConversationPointSource>>? = null) {
+    fun uploadJson(): JSONObject = JSONObject().put("id", id).put("record_ids", JSONArray(recordIds))
+        .put("title", title).put("summary", summary).put("points", JSONArray(points)).apply {
+            pointSources?.let { put("point_sources", it.toSourceJson()) }
+        }
+
+    fun withCurrentSources(version: (String) -> HistoryRecord?): ConversationSummary {
+        val sources = pointSources ?: return this
+        val members = recordIds.toSet()
+        val versions = mutableMapOf<String, Pair<String, List<String>>?>()
+        return copy(pointSources = sources.map { list ->
+            list.filter { source ->
+                if (source.recordId !in members) return@filter false
+                val current = versions.getOrPut(source.recordId) { version(source.recordId)?.let { it.id to it.body.split('\n') } }
+                    ?: return@filter false
+                current.first == source.revisionId && current.second.getOrNull(source.lineIndex)?.isNotBlank() == true
+            }
+        })
+    }
+}
+
+internal data class ConversationPointSource(val recordId: String, val revisionId: String, val lineIndex: Int)
+
+private fun List<List<ConversationPointSource>>.toSourceJson() = JSONArray(map { point ->
+    JSONArray(point.map { source -> JSONObject().put("record_id", source.recordId)
+        .put("revision_id", source.revisionId).put("line_index", source.lineIndex) })
+})
+
+internal fun decodeConversationSummary(json: JSONObject): ConversationSummary {
+    val ids = json.getJSONArray("record_ids")
+    val points = json.getJSONArray("points")
+    return ConversationSummary(json.getString("id"), List(ids.length(), ids::getString),
+        json.getLong("start_ms"), json.getLong("end_ms"), json.getString("title"), json.getString("summary"),
+        List(points.length(), points::getString), decodePointSources(json.optJSONArray("point_sources"), points.length()))
+}
+
+private fun decodePointSources(array: JSONArray?, points: Int): List<List<ConversationPointSource>>? {
+    if (array == null || array.length() != points) return null
+    return List(points) { index ->
+        val entries = array.optJSONArray(index) ?: return@List emptyList()
+        (0 until entries.length()).mapNotNull { i ->
+            val entry = entries.optJSONObject(i) ?: return@mapNotNull null
+            val recordId = entry.opt("record_id") as? String ?: return@mapNotNull null
+            val revisionId = entry.opt("revision_id") as? String ?: return@mapNotNull null
+            val lineIndex = (entry.opt("line_index") as? Number)?.toDouble() ?: return@mapNotNull null
+            val line = lineIndex.toInt()
+            if (line < 0 || line.toDouble() != lineIndex) return@mapNotNull null
+            ConversationPointSource(recordId, revisionId, line)
+        }.distinct().take(SummaryRules.MAX_POINT_SOURCES)
+    }
+}
 
 /** Whether a sync-connection save changes anything record pages show; see [Vault.syncChanges]. */
 internal fun syncContentChanged(before: JSONObject?, after: JSONObject?): Boolean =

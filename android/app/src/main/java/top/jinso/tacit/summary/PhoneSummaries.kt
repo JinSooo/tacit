@@ -8,6 +8,9 @@ import kotlin.coroutines.resumeWithException
 import org.json.JSONArray
 import org.json.JSONObject
 import top.jinso.tacit.core.HistoryRecord
+import top.jinso.tacit.core.readableTranscriptTurns
+import top.jinso.tacit.core.transcriptLine
+import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.R
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.UiStrings
@@ -37,17 +40,32 @@ internal fun groupConversations(records: List<HistoryRecord>, sensitivity: (Hist
 }
 
 /** One readable turn ("我：……") of a record, with the record's start time. */
-internal data class SummaryTurn(val at: Long, val speaker: String, val text: String)
+internal data class SummaryTurn(val at: Long, val speaker: String, val text: String, val source: ConversationPointSource? = null)
 
-internal fun summaryTurns(at: Long, readable: String): List<SummaryTurn> = readable.split("\n\n").mapNotNull { turn ->
-    val line = turn.trim().replace('\n', ' ')
-    if (line.isEmpty()) return@mapNotNull null
-    val split = line.indexOf('：')
-    if (split <= 0) SummaryTurn(at, "", line) else SummaryTurn(at, line.substring(0, split).trim(), line.substring(split + 1).trim())
+internal fun summaryTurns(record: HistoryRecord, correction: HistoryRecord?, rendered: String): List<SummaryTurn> {
+    val version = correction ?: record
+    val rawLines = version.body.split('\n')
+    val renderedLines = rendered.split('\n')
+    // The ledger can change names. Use it only when each line still matches the stored text.
+    val lines = if (correction == null &&
+        rawLines.map { transcriptLine(it).text } == renderedLines.map { transcriptLine(it).text }
+    ) renderedLines else rawLines
+    val kept = if (correction == null) readableTranscriptTurns(lines.joinToString("\n")).flatMap { it.sourceLines }
+        else lines.indices
+    return kept.mapNotNull { index ->
+        val line = transcriptLine(lines[index])
+        if (line.text.isBlank()) return@mapNotNull null
+        SummaryTurn(record.start, line.speaker, line.text, ConversationPointSource(record.id, version.id, index))
+    }
 }
 
-internal data class SummaryChunk(val index: Int, val text: String)
-internal data class SummaryChunks(val chunks: List<SummaryChunk>, val total: Int, val omitted: Boolean)
+internal data class SummaryChunk(val index: Int, val text: String, val sources: Map<Int, ConversationPointSource?>)
+internal data class SummaryChunks(val chunks: List<SummaryChunk>, val total: Int, val omitted: Boolean) {
+    fun pointSources(points: List<SummaryPoint>): List<List<ConversationPointSource>> {
+        val sources = chunks.flatMap { it.sources.entries }.associate { it.toPair() }
+        return points.map { point -> point.lines.mapNotNull(sources::get).distinct() }
+    }
+}
 
 private val summaryTurnLabel = Regex("^\\d\\d:\\d\\d [^：\\n]{0,40}：")
 private val summarySentenceEnds = setOf("。", "！", "？", "!", "?", ".", "\n")
@@ -85,29 +103,38 @@ internal fun splitSummaryTurn(turn: String, budget: Int): List<String> {
 /** Pack turns within the same code-point budget as the hub. Turns stay whole unless one alone exceeds the budget. */
 internal fun summaryChunks(turns: List<SummaryTurn>, budget: Int = SummaryRules.TRANSCRIPT_CHARS): SummaryChunks {
     val clock = SimpleDateFormat("HH:mm", Locale.ROOT)
-    val chunks = mutableListOf<String>()
+    val chunks = mutableListOf<SummaryChunk>()
     val lines = mutableListOf<String>()
     var size = 0
-    val omitted = false
+    var next = 1
+    var sources = linkedMapOf<Int, ConversationPointSource?>()
+    val rendered = turns.map { turn ->
+        val speaker = if (turn.speaker.isEmpty()) "" else "${turn.speaker}："
+        "${clock.format(Date(turn.at))} $speaker${turn.text}"
+    }
+    val prefixRoom = rendered.sumOf { it.length }.toString().length + 3
     fun flush() {
-        if (lines.isNotEmpty()) chunks += lines.joinToString("\n")
+        if (lines.isNotEmpty()) chunks += SummaryChunk(chunks.size + 1, lines.joinToString("\n"), sources)
         lines.clear()
+        sources = linkedMapOf()
         size = 0
     }
-    for (turn in turns) {
-        val speaker = if (turn.speaker.isEmpty()) "" else "${turn.speaker}："
-        for (line in splitSummaryTurn("${clock.format(Date(turn.at))} $speaker${turn.text}", budget)) {
+    for ((index, turn) in rendered.withIndex()) {
+        for (part in splitSummaryTurn(turn, budget - prefixRoom)) {
+            val number = next++
+            val line = "[$number] $part"
             val length = line.codePointCount(0, line.length)
             if (size + length + (if (lines.isEmpty()) 0 else 1) > budget) flush()
             size += length + (if (lines.isEmpty()) 0 else 1)
             lines += line
+            sources[number] = turns[index].source
         }
     }
     flush()
     val total = chunks.size
     val cap = SummaryRules.MAX_CHUNKS
     val indexes = if (total <= cap) chunks.indices.toList() else List(cap) { i -> i * (total - 1) / (cap - 1) }
-    return SummaryChunks(indexes.map { SummaryChunk(it + 1, chunks[it]) }, total, omitted || total > cap)
+    return SummaryChunks(indexes.map(chunks::get), total, total > cap)
 }
 
 internal object SummaryPrompt {
@@ -142,13 +169,14 @@ internal object SummaryPrompt {
     }
 }
 
-internal data class WrittenSummary(val title: String, val summary: String, val points: List<String>)
+internal data class SummaryPoint(val text: String, val lines: List<Int> = emptyList())
+internal data class WrittenSummary(val title: String, val summary: String, val points: List<SummaryPoint>)
 
 internal fun summaryLanguage(paired: Boolean, hub: String?, ui: AppLang): AppLang =
     (if (paired) AppLang.fromHub(hub) else null) ?: ui
 
 /** The schema used in the prompt also supplies the parser's field and length limits. */
-internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH): Pair<WrittenSummary?, String?> {
+internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH, allowed: Set<Int> = emptySet()): Pair<WrittenSummary?, String?> {
     fun why(zh: String, en: String) = null to if (lang == AppLang.ZH) zh else en
     val text = content.replace(Regex("^\\s*<think>[\\s\\S]*?</think>\\s*"), "")
     val start = text.indexOf('{'); val end = text.lastIndexOf('}')
@@ -163,7 +191,8 @@ internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH): Pair<Wri
     val summaryMax = props.getJSONObject("summary").getInt("maxLength")
     val pointsSchema = props.getJSONObject("points")
     val pointsMax = pointsSchema.getInt("maxItems")
-    val pointMax = pointsSchema.getJSONObject("items").getInt("maxLength")
+    val pointSchema = pointsSchema.getJSONObject("items").getJSONObject("properties")
+    val pointMax = pointSchema.getJSONObject("text").getInt("maxLength")
     fun String.characters() = codePointCount(0, length)
     val title = (json.opt("title") as? String)?.trim().orEmpty()
     val summary = (json.opt("summary") as? String)?.trim().orEmpty()
@@ -172,11 +201,18 @@ internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH): Pair<Wri
     if (summary.characters() !in 1..summaryMax) return why("summary 必须是 1–$summaryMax 字", "summary must be 1–$summaryMax characters")
     if (points.length() > pointsMax) return why("points 最多 $pointsMax 条", "points must have at most $pointsMax items")
     val list = (0 until points.length()).map {
-        val point = (points.opt(it) as? String)?.trim() ?: return why("每条 point 必须是字符串", "Each point must be a string")
-        if (point.characters() > pointMax) return why("每条 point 最多 $pointMax 字", "Each point must be at most $pointMax characters")
-        point
+        val point = points.optJSONObject(it) ?: return why("每条 point 必须是对象", "Each point must be an object")
+        val pointText = (point.opt("text") as? String)?.trim()
+            ?: return why("要点文字必须是字符串", "Point text must be a string")
+        if (pointText.characters() > pointMax) return why("每条 point 最多 $pointMax 字", "Each point must be at most $pointMax characters")
+        val refs = point.optJSONArray("lines")
+        val lines = if (refs == null) emptyList() else (0 until refs.length()).mapNotNull { index ->
+            val number = (refs.opt(index) as? Number)?.toDouble() ?: return@mapNotNull null
+            number.toInt().takeIf { it.toDouble() == number && it in allowed }
+        }.distinct().take(SummaryRules.MAX_POINT_SOURCES)
+        SummaryPoint(pointText, lines)
     }
-    return WrittenSummary(title, summary, list.filter(String::isNotEmpty)) to null
+    return WrittenSummary(title, summary, list.filter { it.text.isNotEmpty() }) to null
 }
 
 /** What the user filled in on the "AI 总结" page. */
@@ -226,27 +262,27 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
 
     init { if (model.model.isBlank()) throw SummaryFailure(SummaryError.CONFIG) }
 
-    fun summarize(start: Long, end: Long, transcript: String,
-        onRetryPause: (SummaryFailure) -> Unit = { throw it }, beforeRequest: () -> Unit = {}): WrittenSummary =
-        summarizePrompt(SummaryPrompt.user(start, end, transcript, lang), beforeRequest, onRetryPause)
-
     fun summarize(start: Long, end: Long, input: SummaryChunks,
-        onRetryPause: (SummaryFailure) -> Unit = { throw it }, beforeRequest: () -> Unit): WrittenSummary {
+        onRetryPause: (SummaryFailure) -> Unit = { throw it }, beforeRequest: () -> Unit = {}): WrittenSummary {
         if (input.total == 1 && !input.omitted) {
-            return summarize(start, end, input.chunks.single().text, onRetryPause, beforeRequest)
+            val chunk = input.chunks.single()
+            return summarizePrompt(SummaryPrompt.user(start, end, chunk.text, lang), chunk.sources.keys, beforeRequest, onRetryPause)
         }
         val notice = if (input.omitted) "\n${SummaryPrompt.omission(lang)}" else ""
-        val candidates = input.chunks.map { (index, text) ->
+        val candidates = input.chunks.map { (index, text, sources) ->
             val instruction = SummaryPrompt.chunk(index, input.total, lang)
-            summarizePrompt("$instruction$notice\n${SummaryPrompt.user(start, end, text, lang)}", beforeRequest)
+            summarizePrompt("$instruction$notice\n${SummaryPrompt.user(start, end, text, lang)}", sources.keys, beforeRequest)
         }
-        val data = JSONArray(candidates.map {
-            JSONObject().put("title", it.title).put("summary", it.summary).put("points", JSONArray(it.points))
+        val data = JSONArray(candidates.map { candidate ->
+            val points = JSONArray(candidate.points.map { JSONObject().put("text", it.text).put("lines", JSONArray(it.lines)) })
+            JSONObject().put("title", candidate.title).put("summary", candidate.summary).put("points", points)
         })
-        return summarizePrompt("${SummaryPrompt.merge(lang)}$notice\n${SummaryPrompt.user(start, end, data.toString(), lang)}", beforeRequest, onRetryPause)
+        val allowed = candidates.flatMap { it.points.flatMap(SummaryPoint::lines) }.toSet()
+        return summarizePrompt("${SummaryPrompt.merge(lang)}$notice\n${SummaryPrompt.user(start, end, data.toString(), lang)}",
+            allowed, beforeRequest, onRetryPause)
     }
 
-    private fun summarizePrompt(user: String, beforeRequest: () -> Unit,
+    private fun summarizePrompt(user: String, allowed: Set<Int>, beforeRequest: () -> Unit,
         onRetryPause: (SummaryFailure) -> Unit = { throw it }): WrittenSummary {
         val system = SummaryPrompt.system(lang)
         fun request(prompt: String): Pair<WrittenSummary?, String?> {
@@ -257,7 +293,7 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
                 if (error.error != SummaryError.FORMAT) throw error
                 return null to error.format.reason(lang)
             }
-            val (value, reason) = parseSummary(content, lang)
+            val (value, reason) = parseSummary(content, lang, allowed)
             return if (value == null) null to reason else checkSummaryOutput(value, lang)
         }
         val (first, why) = request(user)

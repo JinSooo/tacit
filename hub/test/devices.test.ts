@@ -726,11 +726,13 @@ test("手机只能取回自己那几场对话的总结", async () => {
     expect((await phone.send("ingest", { records: [mine] })).body).toMatchObject({ accepted: 1 });
     expect((await other.send("ingest", { records: [theirs] })).body).toMatchObject({ accepted: 1 });
     const from = Date.parse("2026-11-08T00:00:00+08:00"), to = from + 86_400_000;
-    for (const g of conversationsIn(hub.db, from, to)) saveSummary(hub.db, g, { title: "约会议时间", summary: "定在周五下午三点。", points: ["会议室"] });
+    for (const g of conversationsIn(hub.db, from, to)) saveSummary(hub.db, g, { title: "约会议时间", summary: "定在周五下午三点。", points: ["会议室"],
+      point_sources: [[{ record_id: g.id, revision_id: g.id, line_index: 0 }]] });
 
     const got = await phone.send<{ conversations: { record_ids: string[]; title: string }[] }>("conversations", { from, to });
     expect(got).toMatchObject({ status: 200, body: { conversations: [
-      { record_ids: [mine.id], title: "约会议时间", summary: "定在周五下午三点。", points: ["会议室"] },
+      { record_ids: [mine.id], title: "约会议时间", summary: "定在周五下午三点。", points: ["会议室"],
+        point_sources: [[{ record_id: mine.id, revision_id: mine.id, line_index: 0 }]] },
     ] } });
     expect((await phone.send("conversations", { from, to: from + 40 * 86_400_000 })).status).toBe(400);
   } finally { await hub.dispose(); }
@@ -757,6 +759,15 @@ test("手机自己写的总结：组成一致才采用，开着时中枢不再�
     const day = Date.parse("2026-11-08T00:00:00+08:00");
     const g = conversationsIn(hub.db, day, day + 86_400_000, phone.device!)[0]!;
     expect(storedSummary(hub.db, g)).toEqual(summary);
+    const valid = { record_id: b.id, revision_id: b.id, line_index: 0 };
+    const otherDevice = { record_id: theirs.id, revision_id: theirs.id, line_index: 0 };
+    expect((await put([{ id: a.id, record_ids: [a.id, b.id], ...summary, points: [" ", ...summary.points],
+      point_sources: [[valid], [otherDevice, valid, { ...valid, line_index: 9 }]] }])).body)
+      .toEqual({ saved: [a.id], stale: [] });
+    expect(storedSummary(hub.db, g)).toEqual({ ...summary, point_sources: [[valid]] });
+    expect((await phone.send("conversations", { from: day, to: day + 86_400_000 })).body).toMatchObject({
+      conversations: [{ ...summary, point_sources: [[valid]] }],
+    });
     expect([...selfSummarizingDevices(hub.db)]).toEqual([phone.device!]);
     const longSummary = { title: "x".repeat(80), summary: "y".repeat(700), points: Array(5).fill("z".repeat(200)) };
     const longItem = { id: a.id, record_ids: [b.id, a.id], ...longSummary };
@@ -773,14 +784,14 @@ test("手机自己写的总结：组成一致才采用，开着时中枢不再�
     // 开着“AI 总结”的手机，中枢只给别的设备写；关掉以后中枢接着写。
     expect((await hub.admin("/v1/settings/general", "PUT", { language: "zh" })).status).toBe(200);
     const calls: string[] = [];
-    const llm = { complete: async <T,>(req: { prompt: string }) => { calls.push(req.prompt); return { ok: true as const, ms: 1, call_id: "c", data: summary as T }; } };
+    const llm = { complete: async <T,>(req: { prompt: string }) => { calls.push(req.prompt); return { ok: true as const, ms: 1, call_id: "c", data: { ...summary, points: summary.points.map(text => ({ text })) } as T }; } };
     hub.db.db.prepare("DELETE FROM conversation_summaries").run();
     const now = Date.parse("2026-11-08T12:00:00+08:00");
     expect((await conversationStep({ db: hub.db, llm: llm as never }, now)).calls).toBe(1);
     expect(storedSummary(hub.db, g)).toBeNull();
     expect((await put([], false)).body).toEqual({ saved: [], stale: [] });
     expect((await conversationStep({ db: hub.db, llm: llm as never }, now)).calls).toBe(1);
-    expect(storedSummary(hub.db, g)).toEqual(summary);
+    expect(storedSummary(hub.db, g)).toEqual({ ...summary, point_sources: [[]] });
   } finally { await hub.dispose(); }
 });
 

@@ -32,6 +32,7 @@ def render(contract: dict) -> str:
         f'    const val TRANSCRIPT_CHARS = {rules["transcriptChars"]}',
         f'    const val MAX_CHUNKS = {rules["maxChunks"]}',
         f'    const val MAX_SENTENCES = {rules["maxSentences"]}',
+        f'    const val MAX_POINT_SOURCES = {rules["maxPointSources"]}',
         f'    const val CONSECUTIVE_SERVICE_FAILURES = {rules["consecutiveServiceFailures"]}',
         f'    const val ENGLISH_TITLE_WORDS = {rules["englishTitleWords"]}',
         f'    const val ENGLISH_SUMMARY_WORDS = {rules["englishSummaryWords"]}',

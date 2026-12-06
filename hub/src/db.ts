@@ -10,7 +10,7 @@ import { basename, dirname, join } from "node:path";
 import { AudioStore, audioSchema } from "./audio.ts";
 import { distillSchema, usageTaskSchema } from "./distill/schema.ts";
 import { requestsSchema, regenDaysRequestsSchema } from "./distill/requests.ts";
-import { conversationSchema, lineSchema } from "./conversations.ts";
+import { conversationSchema, ensureConversationPointSources, lineSchema } from "./conversations.ts";
 import { DistillStore } from "./distill/store.ts";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { WireError } from "./devices/envelope.ts";
@@ -222,6 +222,7 @@ export class HubDB {
         if (version < 6) this.db.exec(requestsSchema);
         if (version < 7) this.db.exec(conversationSchema);
         if (version < 8) this.db.exec(lineSchema);
+        ensureConversationPointSources(this.db);
         if (version < 9) {
           const columns = this.db.pragma("table_info(llm_usage)") as { name: string }[];
           if (!columns.some(c => c.name === "task")) this.db.exec(usageTaskSchema);

@@ -898,8 +898,11 @@ export class DeviceService {
       if (!text(it.id, 26) || !idPattern.test(it.id as string) || !Array.isArray(ids) || ids.length < 1 || ids.length > 500 ||
         !ids.every(id => typeof id === "string" && idPattern.test(id)) || !text(it.title, 80) || !text(it.summary, 700) ||
         !Array.isArray(points) || points.length > 5 || !points.every(p => typeof p === "string" && p.length <= 200)) throw new InputError("对话总结格式无效");
+      const kept = (points as string[]).map((point, index) => ({ text: point.trim(), index })).filter(point => point.text);
+      const sources = it.point_sources;
       return { id: it.id as string, record_ids: ids as string[], title: (it.title as string).trim(), summary: (it.summary as string).trim(),
-        points: (points as string[]).map(p => p.trim()).filter(Boolean) };
+        points: kept.map(point => point.text),
+        ...(Array.isArray(sources) && sources.length === points.length ? { point_sources: kept.map(point => sources[point.index]) } : {}) };
     });
     const first = this.sql.prepare<[string, string], { t_start_ms: number }>("SELECT t_start_ms FROM records WHERE id=? AND device=? AND source='android.audio'");
     return this.sql.transaction(() => {
