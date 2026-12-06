@@ -30,8 +30,8 @@
       {
         "id": "comparison-graphic",
         "patterns": [
-          "(?=.*(?:绡鳞|绡临|宵鳞)计划)(?=.*(?:附上|附带|附|随稿|一起交)[^。；]{0,16}对比图|.*对比图[^。；]{0,12}(?:随稿|一起交))",
-          "(?=.*(?:绡鳞|绡临|宵鳞)计划)(?=.*(?:attach|include)[^.;]{0,15}(?:a |the )?comparison (?:chart|graphic|diagram))"
+          "(?:附上|附带|附|随稿|一起交)[^。；]{0,16}对比图|对比图[^。；]{0,12}(?:随稿|一起交|附)",
+          "(?:attach|include)[^.;]{0,15}(?:a |the )?comparison (?:chart|graphic|diagram)"
         ],
         "evidence": [
           {
