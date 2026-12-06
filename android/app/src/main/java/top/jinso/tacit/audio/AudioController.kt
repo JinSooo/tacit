@@ -100,7 +100,9 @@ class AudioController internal constructor(
         synchronized(runtime.lock) { runtime.queries.listClips() }
     }
     fun listConversations(): CompletableFuture<List<AudioConversation>> = runtime.read {
-        synchronized(runtime.lock) { runtime.queries.listConversations() }
+        synchronized(runtime.lock) {
+            runtime.queries.listConversations().also { runtime.reconcileManualStatusesLocked(preserveRunning = true) }
+        }
     }
     fun conversationAudioAvailable(conversationId: String): CompletableFuture<Boolean> = runtime.read {
         synchronized(runtime.lock) { runtime.queries.conversationAudioAvailable(conversationId) }
@@ -134,7 +136,7 @@ class AudioController internal constructor(
         runtime.invalidatePolicy()
         return runtime.change {
             synchronized(runtime.lock) { runtime.ledger.markMe(id) }
-            runtime.drain()
+            if (runtime.drain().retry) runtime.schedule()
             Unit
         }
     }
@@ -358,26 +360,33 @@ internal class AudioRuntime private constructor(val context: Context) {
     fun confirmConversation(conversationId: String, clipIds: Set<String>): CompletableFuture<Unit> {
         invalidatePolicy()
         return change {
-            synchronized(lock) { ledger.confirmConversation(conversationId, clipIds) }
-            if (models.current() != null) {
-                manualTranscriptions.update { it + (conversationId to ManualTranscriptionStatus.QUEUED) }
+            synchronized(lock) {
+                ledger.confirmConversation(conversationId, clipIds)
+                reconcileManualStatusesLocked()
             }
             schedule()
         }
     }
 
-    /** Drop stale QUEUED/RUNNING/FAILED states once a conversation no longer has any pending confirmed clips. */
-    fun reconcileManualStatusesLocked() {
-        val stillPending = ledger.pendingConfirmedConversationIds()
-        manualTranscriptions.update { current -> current.filterKeys { it in stillPending } }
+    /** Rebuild waiting and failed statuses from retained clips, including after a process restart. */
+    fun reconcileManualStatusesLocked(preserveRunning: Boolean = false) {
+        val statuses = ledger.pendingTranscriptionStatuses()
+        val ready = models.current() != null
+        manualTranscriptions.update { current ->
+            statuses.filterValues { ready || it == ManualTranscriptionStatus.FAILED }.mapValues { (id, status) ->
+                if (preserveRunning && current[id] == ManualTranscriptionStatus.RUNNING) ManualTranscriptionStatus.RUNNING
+                else status
+            }
+        }
     }
 
     fun retryConversation(conversationId: String): CompletableFuture<Unit> {
         invalidatePolicy()
         return change {
-            synchronized(lock) { ledger.retryConfirmedClips(conversationId) }
-            if (models.current() != null) {
-                manualTranscriptions.update { it + (conversationId to ManualTranscriptionStatus.QUEUED) }
+            synchronized(lock) {
+                val mac = macVoiceprint()
+                ledger.retryConfirmedClips(conversationId) { ledger.eligible(it, allowed(), mac) }
+                reconcileManualStatusesLocked()
             }
             schedule()
         }
@@ -582,30 +591,22 @@ internal class AudioRuntime private constructor(val context: Context) {
         submit {
             val policyAtStart = policyRevision
             val token = generation
-            var completed = false
-            var deferred: DeferredAudioAnalysis? = null
+            var outcome: AudioDrainOutcome? = null
             try {
-                deferred = drain()
-                completed = true
+                outcome = drain()
             } catch (error: Throwable) {
-                val pending = synchronized(lock) { ledger.pendingConfirmedConversationIds() }
-                manualTranscriptions.update { current ->
-                    val failedIds = pending + current.filterValues {
-                        it == ManualTranscriptionStatus.QUEUED || it == ManualTranscriptionStatus.RUNNING
-                    }.keys
-                    if (failedIds.isEmpty()) current
-                    else current + failedIds.associateWith { ManualTranscriptionStatus.FAILED }
-                }
                 reportProcessingProblem(token, R.string.audio_processing_failed, failed = true)
                 throw error
             } finally {
                 queued.set(false)
                 // A new segment or Mac voiceprint can arrive while processing the current snapshot.
-                if (completed) {
+                outcome?.let { completed ->
                     tailHandler.removeCallbacks(retryTail)
+                    val deferred = completed.deferred
                     if (allowed() && models.current() != null && synchronized(lock) {
-                            policyAtStart != policyRevision || store.clips().any {
+                            completed.retry || policyAtStart != policyRevision || store.clips().any {
                                 microphoneClip(it) && !it.getBoolean("analyzed") && store.exists(it.audioClipId()) &&
+                                    it.canAttemptAudio() &&
                                     (it.audioClipId() != deferred?.clipId || waitForNext(it) == null)
                             }
                         }) schedule()
@@ -616,7 +617,9 @@ internal class AudioRuntime private constructor(val context: Context) {
             }
         }
     }
-    fun drain(): DeferredAudioAnalysis? {
+    data class AudioDrainOutcome(val deferred: DeferredAudioAnalysis? = null, val retry: Boolean = false)
+
+    fun drain(): AudioDrainOutcome {
         val token = generation
         val (policy, voiceprint) = synchronized(lock) {
             val mac = macPolicy()
@@ -624,30 +627,38 @@ internal class AudioRuntime private constructor(val context: Context) {
             reconcileManualStatusesLocked()
             policyRevision to macVoiceprint()
         }
-        if (!allowed()) return null
-        val dir = models.current() ?: return null
+        if (!allowed()) return AudioDrainOutcome()
+        val dir = models.current() ?: return AudioDrainOutcome()
         val speech = engine ?: AcceleratedSpeechEngine(LocalSpeechEngine(dir), context, qnnModels.current()) { status ->
             accelerationFallback = status == QNN_UNAVAILABLE || status == QNN_INTERRUPTED
         }.also { engine = it }
         val destination = runCatching { app.vault.operationDestination() }.getOrNull()
-        val deferred = AudioProcessor(store, lock, speech, voiceprint, journal = { observe ->
-            if (destination != null) app.vault.withOperationJournal(destination, observe)
-        }).drain(
-            allowed = { allowed() && token == generation && policy == policyRevision },
-            waitForNext = ::waitForNext,
-            skipConversation = { it in pendingDeletes },
-            onManualStatus = { id, status ->
-                manualTranscriptions.update { if (status == null) it - id else it + (id to status) }
-            },
-        ) { p ->
-            app.vault.ingest(Draft(source = AUDIO_SOURCE, title = STORED_CONVERSATION_TITLE, body = p.body,
-                start = p.start, end = p.end,
-                sourceRef = "audio:${p.clipId}", method = "asr"), offset = p.offset)
+        var retry = false
+        var hadFailure = false
+        val deferred = try {
+            AudioProcessor(store, lock, speech, voiceprint, journal = { observe ->
+                if (destination != null) app.vault.withOperationJournal(destination, observe)
+            }, onClipFailure = { retryable ->
+                hadFailure = true
+                retry = retry || retryable
+            }).drain(
+                allowed = { allowed() && token == generation && policy == policyRevision },
+                waitForNext = ::waitForNext,
+                skipConversation = { it in pendingDeletes },
+                onManualStatus = { id, status ->
+                    manualTranscriptions.update { if (status == null) it - id else it + (id to status) }
+                },
+            ) { p ->
+                app.vault.ingest(Draft(source = AUDIO_SOURCE, title = STORED_CONVERSATION_TITLE, body = p.body,
+                    start = p.start, end = p.end,
+                    sourceRef = "audio:${p.clipId}", method = "asr"), offset = p.offset)
+            }
+        } finally {
+            synchronized(lock) { reconcileManualStatusesLocked() }
+            changed()
         }
-        synchronized(lock) { reconcileManualStatusesLocked() }
-        reportProcessingProblem(token, R.string.audio_processing_failed, failed = false)
-        changed()
-        return deferred
+        reportProcessingProblem(token, R.string.audio_processing_failed, failed = hadFailure)
+        return AudioDrainOutcome(deferred, retry)
     }
     /** Voices that still have audio to play, in one pass instead of searching every clip once per voice. */
     fun sampledSpeakers(): Set<String> {

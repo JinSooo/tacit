@@ -9,7 +9,7 @@ internal fun AudioErasureStore.eraseConversationAudio(conversationId: String): D
     val clips = clips().associateBy { it.audioClipId() }
     val selected = clips.values.filter { clip ->
         val rows = clip.getJSONArray("utterances").objects()
-        clip.optString("conversation") == conversationId && rows.none { it.has("record") } &&
+        clip.transcriptionConversationId() == conversationId && rows.none { it.has("record") } &&
             (rows.isNotEmpty() || clip.continuationOwner(clips)?.getJSONArray("utterances")?.objects().orEmpty()
                 .none { it.audioContinuation()?.clipId == clip.audioClipId() && it.has("record") })
     }.mapTo(LinkedHashSet()) { it.audioClipId() }
@@ -136,8 +136,10 @@ private fun AudioErasureStore.eraseContinuationPrefixes(
     wholeOwner: (String) -> Boolean = { false },
 ): Set<String> {
     val drop = LinkedHashSet<String>()
+    val indexed = HashSet<String>()
     for (clip in clips) {
         val id = clip.audioClipId()
+        indexed += id
         if (id in dropping) continue
         val prefix = clip.audioContinuation("previousAudio") ?: continue
         if (prefix != tails[id] && !wholeOwner(prefix.clipId)) continue
@@ -150,6 +152,11 @@ private fun AudioErasureStore.eraseContinuationPrefixes(
             drop += id
         }
         // Keep the prefix cursor for a retained file, so analysis of the rest starts at the same sample.
+    }
+    // A damaged metadata item can be absent from the index while its PCM is still retained.
+    // The authenticated owner's row still identifies which samples the explicit deletion must remove.
+    for ((id, prefix) in tails) {
+        if (id !in indexed && id !in dropping && exists(id)) silenceSamples(id, listOf(0 until prefix.samples))
     }
     return drop
 }
