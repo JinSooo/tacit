@@ -99,7 +99,9 @@ private val summarySentenceEnds = setOf("。", "！", "？", "!", "?", ".", "\n"
 private const val lineDigits = SummaryContract.LINE_DIGITS
 private val reservedDigits = Regex("[$lineDigits]")
 // Transcript text must not look like numbering: a spoken "#42" would otherwise become the prefix of the next marker.
-private fun escapeLineDigits(text: String) = reservedDigits.replace(text) { "(${lineDigits.indexOf(it.value)})" }.replace("#", "＃")
+// Only a sign followed by digits can read as a prefix, so "C#" and "#release" reach the model unchanged.
+private val numberSign = Regex("#(?=[ \\u3000]*[0-9])")
+private fun escapeLineDigits(text: String) = numberSign.replace(reservedDigits.replace(text) { "(${lineDigits.indexOf(it.value)})" }, "＃")
 private fun linePrefix(number: Int) = "#${number / 10}"
 private fun String.characters() = codePointCount(0, length)
 

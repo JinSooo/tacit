@@ -47,7 +47,9 @@ type SummaryTurn = { label: string; lines: SummaryLine[] };
 const lineDigits = conversationSummary.lineDigits;
 const lineNumberToken = new RegExp(`(?:#\\d+)?[${lineDigits}]`, "gu");
 // Transcript text must not look like numbering: a spoken "#42" would otherwise become the prefix of the next marker.
-const escapeLineDigits = (text: string) => text.replace(new RegExp(`[${lineDigits}]`, "gu"), digit => `(${lineDigits.indexOf(digit)})`).replaceAll("#", "＃");
+// Only a sign followed by digits can read as a prefix, so "C#" and "#release" reach the model unchanged.
+const escapeLineDigits = (text: string) => text.replace(new RegExp(`[${lineDigits}]`, "gu"), digit => `(${lineDigits.indexOf(digit)})`)
+  .replace(/#(?=[ \u3000]*[0-9])/gu, "＃");
 const linePrefix = (number: number) => `#${Math.floor(number / 10)}`;
 
 /** A removed prefix could change the meaning of later digits. Keep references only if the numbering survived redaction. */
@@ -380,6 +382,8 @@ interface SummaryRow { id: string; record_ids: string; title: string; summary: s
 // Keep the released Hub's six-column INSERT valid. The trigger also clears references when
 // that Hub overwrites a summary, so old references cannot be attached to its new point text.
 // Deleting a summary clears them by trigger too, so cleanup does not depend on foreign-key enforcement being on.
+// A new row clears them as well: INSERT OR REPLACE fires neither UPDATE nor DELETE triggers by default, and a
+// row left behind without its summary would otherwise block the next save for that conversation.
 export const conversationPointSourcesSchema = `
 CREATE TABLE IF NOT EXISTS conversation_point_sources(
   summary_id TEXT PRIMARY KEY NOT NULL REFERENCES conversation_summaries(id) ON DELETE CASCADE,
@@ -392,6 +396,10 @@ END;
 CREATE TRIGGER IF NOT EXISTS conversation_point_sources_clear_on_delete
 AFTER DELETE ON conversation_summaries BEGIN
   DELETE FROM conversation_point_sources WHERE summary_id=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS conversation_point_sources_clear_on_insert
+AFTER INSERT ON conversation_summaries BEGIN
+  DELETE FROM conversation_point_sources WHERE summary_id=NEW.id;
 END;
 `;
 

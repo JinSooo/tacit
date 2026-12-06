@@ -282,6 +282,31 @@ test("发布版后台可以用六列写总结，覆盖时撤下原话依据，�
   expect(ctx.db.db.prepare("SELECT summary_id FROM conversation_point_sources").all()).toEqual([]);
 });
 
+test("覆盖写入或残留的依据不会挂到新总结上，也不挡下一次保存", () => {
+  const record = talk("10:00:00", "10:00:30", "[10:00:01] 我：准备底座。");
+  ctx.db.ingest([record]);
+  const now = Date.parse(at("11:00:00"));
+  const group = conversationsIn(ctx.db, now - 3600_000, now)[0]!;
+  const point_sources = [[{ record_id: record.id, revision_id: record.id, line_index: 0 }]];
+  const summary = { title: "展柜盘点", summary: "定了顺序。", points: ["准备底座"], point_sources };
+  const sides = () => ctx.db.db.prepare("SELECT summary_id FROM conversation_point_sources").all();
+
+  // INSERT OR REPLACE deletes and re-inserts without firing UPDATE or DELETE triggers by default.
+  expect(saveSummary(ctx.db, group, summary)).toBe(true);
+  ctx.db.db.prepare("INSERT OR REPLACE INTO conversation_summaries VALUES(?,?,?,?,?,?)")
+    .run(record.id, JSON.stringify([record.id]), "展柜安排", "已经定好顺序。", '["准备样品"]', at("11:00:00"));
+  expect(sides()).toEqual([]);
+  expect(conversationDetail(ctx.db, record.id, now)).not.toHaveProperty("point_sources");
+
+  // A side row left without its summary (deleted while no trigger existed) must not block the next save.
+  ctx.db.db.pragma("foreign_keys = OFF");
+  ctx.db.db.prepare("DELETE FROM conversation_summaries WHERE id=?").run(record.id);
+  ctx.db.db.prepare("INSERT INTO conversation_point_sources(summary_id,point_sources) VALUES(?,?)").run(record.id, "[]");
+  ctx.db.db.pragma("foreign_keys = ON");
+  expect(saveSummary(ctx.db, group, summary)).toBe(true);
+  expect(conversationDetail(ctx.db, record.id, now)).toMatchObject({ points: ["准备底座"], point_sources });
+});
+
 test("开发库已有额外列时，新代码正常读写和更新依据", async () => {
   const record = talk("10:00:00", "10:01:00", long("我", "10:00:05"));
   ctx.db.ingest([record]);
