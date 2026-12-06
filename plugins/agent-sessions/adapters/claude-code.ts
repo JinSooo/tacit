@@ -8,16 +8,19 @@ const claudeMetadata = new Set(["system", "summary", "file-history-snapshot", "p
 
 function parseClaudeEvent(event: Json | null, hasSession: boolean): Parsed {
   if (!event) return unknown;
-  if (claudeMetadata.has(event.type)) return ignored;
+  if (event.isSidechain === true || claudeMetadata.has(event.type)) return ignored;
   if (event.type !== "user" && event.type !== "assistant") return unknown;
   if (event.isSidechain || event.isMeta || event.isCompactSummary) return ignored;
   if (event.type === "user" && (event.promptSource === "system" || ["task_notification", "hook"].includes(event.turnOrigin) || /task-notification|hook/.test(event.origin?.kind ?? ""))) return ignored;
+  // Claude repeats the stop reason on each JSONL block of the API message.
+  if (event.type === "assistant" && event.message?.stop_reason === "tool_use") return ignored;
   return parseMessage(event, event.message ?? {}, hasSession, cleanLegacyUserText);
 }
 
 export const claudeCode: SessionAdapter = {
   id: "claude-code",
   checkpointKey: "claude",
+  additionalMessageFields: new Set(["stop_reason"]),
   *files({ claudeDir }) {
     const root = path.join(claudeDir ?? process.env.RA_CLAUDE_DIR ?? path.join(os.homedir(), ".claude"), "projects");
     if (!root.split(path.sep).includes("subagents")) yield* walkJsonl(root, "subagents");

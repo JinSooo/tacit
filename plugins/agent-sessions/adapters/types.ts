@@ -28,6 +28,8 @@ export interface SessionAdapter {
   additionalRootFields?: ReadonlySet<string>;
   additionalMessageFields?: ReadonlySet<string>;
   genaiParts?: "content" | "parts";
+  /** A marked JSONL header excludes the entire file, including reads resumed after the header. */
+  skipFileHeader?(event: Json): boolean;
   files(directories: SessionDirectories, deferDirectory?: (directory: string) => void): Iterable<SessionFile>;
   /** Readers with pending fragments are retried at the quiet boundary even when the file is unchanged. */
   readEvents?(file: string, offset: number, size: number, quiet: boolean):
