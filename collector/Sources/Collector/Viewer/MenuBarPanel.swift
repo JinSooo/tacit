@@ -12,13 +12,12 @@ import CollectorCore
     var recent: [HistoryRecord]? = nil
     var recentError: String? = nil
     var recentReadAt: Date? = nil
-    var checkingOnOpen = false
 
     var nowSummary: String? { now.flatMap { $0?.activitySummary } }
     var nowNotice: NowState.Notice? { now.flatMap { $0?.activityNotice } }
     var nowUpdatedAt: Date? { now.flatMap { $0?.updatedAt }.flatMap(ViewerTime.parse) }
     var showsNowPlaceholder: Bool { now != nil && nowSummary == nil && nowNotice == nil && nowError == nil }
-    var staleRecentReadAt: Date? { checkingOnOpen || recentError != nil ? recentReadAt : nil }
+    var staleRecentReadAt: Date? { recentError != nil ? recentReadAt : nil }
 
     func hourSpans(within range: ClosedRange<Date>) -> [DateInterval] {
       (hour ?? []).compactMap { record in
@@ -31,7 +30,6 @@ import CollectorCore
 
     mutating func apply(now n: Result<NowState?, Error>, hour h: Result<[HistoryRecord], Error>,
                         recent r: Result<[HistoryRecord], Error>, readAt: Date) {
-      checkingOnOpen = false
       switch n {
       case .success(let value):
         now = .some(value)
@@ -65,7 +63,7 @@ import CollectorCore
   private var route: String? = nil
   private var cacheGeneration = 0
 
-  func resetIfRouteChanged(_ nextRoute: String?) {
+  private func resetIfRouteChanged(_ nextRoute: String?) {
     guard route != nextRoute else { return }
     route = nextRoute
     clearCachedReads()
@@ -76,9 +74,10 @@ import CollectorCore
     snapshot = Snapshot()
   }
 
-  func prepareToPresent() {
-    snapshot.checkingOnOpen = true
-    snapshot.hour = nil
+  func prepareToPresent(using store: ViewerStore, at now: Date = .now) {
+    resetIfRouteChanged(store.remoteBackend.map { String(describing: $0.context.binding.route) })
+    readCounter.update(store.agentReadCountInput(at: now, visible: true, reduced: Motion.reduced), now: now)
+    presented = true
   }
 
   func load(using store: ViewerStore) async {
@@ -296,8 +295,6 @@ struct MenuBarPanel: View {
             .fixedSize(horizontal: false, vertical: true)
           if let at = snapshot.nowUpdatedAt {
             panelNote(Fmt.updated(at))
-          } else if snapshot.checkingOnOpen && snapshot.nowError == nil {
-            panelNote(L10n.text(zh: "此刻尚未更新", en: "Current activity hasn't refreshed yet"))
           }
         } else if snapshot.showsNowPlaceholder {
           panelNote(L10n.text(zh: "记录一会儿之后，这里会写出你此刻在做什么。", en: "Your current activity will appear here after Tacit has recorded for a while."), prominent: true)
@@ -345,12 +342,10 @@ struct MenuBarPanel: View {
   @ViewBuilder var recentList: some View {
     let snapshot = model.snapshot
     if let rows = snapshot.recent, snapshot.recentError == nil || !rows.isEmpty {
-      if let at = snapshot.staleRecentReadAt {
+      if let at = snapshot.staleRecentReadAt, let error = snapshot.recentError {
         let time = Fmt.updated(at)
-        let note = snapshot.recentError == nil
-          ? L10n.text(zh: "最近记录，\(time)", en: "Recent records, \(time)")
-          : L10n.text(zh: "未能更新最近记录，\(time)", en: "Couldn't refresh recent records, \(time)")
-        panelNote(note).help(snapshot.recentError ?? "").padding(.horizontal, 16)
+        panelNote(L10n.text(zh: "未能更新最近记录，\(time)", en: "Couldn't refresh recent records, \(time)"))
+          .help(error).padding(.horizontal, 16)
       }
       if rows.isEmpty && !snapshot.showsNowPlaceholder {
         Text(L10n.text(zh: "还没有记录", en: "No records yet")).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
@@ -598,11 +593,7 @@ struct PanelButtonStyle: ButtonStyle {
     anchor = anchorWindow.convertToScreen(button.convert(button.bounds, to: nil))
     // 打开前先同步刷新本机采集状态，避免副标题在第一帧之后冒出来撑跳面板。
     store.refreshCapture()
-    model.resetIfRouteChanged(store.remoteBackend.map { String(describing: $0.context.binding.route) })
-    model.prepareToPresent()
-    let now = Date.now
-    model.readCounter.update(store.agentReadCountInput(at: now, visible: true, reduced: Motion.reduced), now: now)
-    model.presented = true
+    model.prepareToPresent(using: store)
     let p = panel ?? makePanel()
     panel = p
     // 每次打开都挂新视图（关掉后轮询随之停止），但复用 model 里最近一次的数据，避免先显占位再跳高。
