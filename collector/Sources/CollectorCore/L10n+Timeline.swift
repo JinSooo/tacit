@@ -68,7 +68,7 @@ public extension L10n {
   static var loadingTimeline: String { text(zh: "正在读取时间线", en: "Loading timeline…") }
   static var noRecordsForThisDay: String { text(zh: "这一天没有记录", en: "No records for this day") }
   static var noTimelineActivitiesForThisDay: String {
-    text(zh: "这一天没有可显示的活动段", en: "No activities to show for this day")
+    text(zh: "这一天没有可显示的活动", en: "No activities to show for this day")
   }
   static var summarizing: String { text(zh: "正在整理", en: "Summarizing…") }
   static var allRecordsForThisDay: String { text(zh: "这一天的全部记录", en: "All records for this day") }
