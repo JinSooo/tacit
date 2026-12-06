@@ -59,6 +59,7 @@ struct SegmentRow: View {
   let selected: Bool
   let expanded: Bool
   var includesOmissions = false
+  var largestRecordCount = 0
   let action: () -> Void
   @State private var hovering = false
 
@@ -99,12 +100,16 @@ struct SegmentRow: View {
             if segment.activeSeconds >= 60 {
               Text(Fmt.duration(segment.activeSeconds)).monospacedDigit()
             }
-            if block.records.count > 1 {
-              HStack(spacing: 4) {
-                Text(L10n.shortRecordCount(block.records.count, grouped: true)).monospacedDigit()
-                DisclosureChevron(expanded: expanded, size: 10, sideways: true)
-              }
-              .help(expanded ? L10n.collapseOriginalRecords : L10n.expandRecords(block.records.count))
+            let columnCount = max(largestRecordCount, block.records.count)
+            if columnCount > 1 {
+              // Each row reserves the same count width, including rows that only show a duration.
+              recordCount(columnCount).hidden().accessibilityHidden(true)
+                .overlay(alignment: .trailing) {
+                  if block.records.count > 1 {
+                    recordCount(block.records.count)
+                      .help(expanded ? L10n.collapseOriginalRecords : L10n.expandRecords(block.records.count))
+                  }
+                }
             }
           }
           .font(.system(size: TextSize.meta))
@@ -127,6 +132,14 @@ struct SegmentRow: View {
     }
     .buttonStyle(.plain)
     .hoverState($hovering)
+  }
+
+  private func recordCount(_ count: Int) -> some View {
+    HStack(spacing: 4) {
+      Text(L10n.shortRecordCount(count, grouped: true)).monospacedDigit()
+      DisclosureChevron(expanded: expanded, size: 10, sideways: true)
+    }
+    .fixedSize()
   }
 
   private func titleLine(wraps: Bool) -> some View {

@@ -274,6 +274,7 @@ struct HistoryPage<Header: View>: View {
     let cal = Calendar.current
     let items = SegmentFold.fold(blocks)
     let omitted = omittedIds
+    let largestRecordCount = blocks.lazy.map { $0.records.count }.max() ?? 0
     ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
       let hour = cal.component(.hour, from: item.start)
       if i == 0 || cal.component(.hour, from: items[i - 1].start) != hour {
@@ -281,7 +282,7 @@ struct HistoryPage<Header: View>: View {
       }
       switch item {
       case .single(let block):
-        segmentRow(block, omitted: omitted)
+        segmentRow(block, omitted: omitted, largestRecordCount: largestRecordCount)
       case .minor(let group):
         let includesOmissions = group.contains { block in block.records.contains { omitted.contains($0.id) } }
         MinorSegmentsRow(blocks: group, expanded: expanded.contains(item.id), includesOmissions: includesOmissions) {
@@ -290,17 +291,19 @@ struct HistoryPage<Header: View>: View {
         .padding(.horizontal, HistoryLayout.inset)
         .id(item.id)
         if expanded.contains(item.id) {
-          ForEach(group) { block in segmentRow(block, omitted: omitted).transition(.reveal) }
+          ForEach(group) { block in
+            segmentRow(block, omitted: omitted, largestRecordCount: largestRecordCount).transition(.reveal)
+          }
         }
       }
     }
   }
 
-  @ViewBuilder func segmentRow(_ block: SegmentBlock, omitted: Set<String>) -> some View {
+  @ViewBuilder func segmentRow(_ block: SegmentBlock, omitted: Set<String>, largestRecordCount: Int) -> some View {
     let hasOmission = block.records.contains { omitted.contains($0.id) }
     let only = block.records.count == 1 ? block.records.first?.id : nil
     SegmentRow(block: block, conversation: conversationNote(block), selected: only.map { $0 == selectedRecord } ?? (selection == .segment(block.id)),
-               expanded: expanded.contains(block.id), includesOmissions: hasOmission) {
+               expanded: expanded.contains(block.id), includesOmissions: hasOmission, largestRecordCount: largestRecordCount) {
       if let only { selection = .record(only); return }
       Motion.animate { if expanded.contains(block.id) { expanded.remove(block.id) } else { expanded.insert(block.id) } }
       selection = .segment(block.id)
