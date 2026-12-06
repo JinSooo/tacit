@@ -98,7 +98,8 @@ internal data class SummaryChunks(val chunks: List<SummaryChunk>, val total: Int
 private val summarySentenceEnds = setOf("。", "！", "？", "!", "?", ".", "\n")
 private const val lineDigits = SummaryContract.LINE_DIGITS
 private val reservedDigits = Regex("[$lineDigits]")
-private fun escapeLineDigits(text: String) = reservedDigits.replace(text) { "(${lineDigits.indexOf(it.value)})" }
+// Transcript text must not look like numbering: a spoken "#42" would otherwise become the prefix of the next marker.
+private fun escapeLineDigits(text: String) = reservedDigits.replace(text) { "(${lineDigits.indexOf(it.value)})" }.replace("#", "＃")
 private fun linePrefix(number: Int) = "#${number / 10}"
 private fun String.characters() = codePointCount(0, length)
 
