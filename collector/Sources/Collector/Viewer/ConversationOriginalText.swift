@@ -147,17 +147,27 @@ final class ConversationOriginalTextView: NSTextView {
     return rect.isEmpty ? nil : rect
   }
 
-  func scrollToSource(_ range: NSRange, animated: Bool) {
+  func isSourceVisible(_ range: NSRange) -> Bool {
+    guard let clip = enclosingScrollView?.contentView, let rect = sourceRect(for: range) else { return false }
+    return clip.bounds.intersects(convert(rect, to: clip))
+  }
+
+  func scrollToSource(_ range: NSRange, animated: Bool) async {
     guard let scroll = enclosingScrollView, let rect = sourceRect(for: range) else { return }
     let clip = scroll.contentView
     let target = convert(rect, to: clip)
     var proposed = clip.bounds
     proposed.origin.y = target.midY - clip.bounds.height / 2
     let origin = clip.constrainBoundsRect(proposed).origin
+    guard origin != clip.bounds.origin else { return }
     if animated {
-      NSAnimationContext.runAnimationGroup { context in
-        context.duration = 0.26
-        clip.animator().setBoundsOrigin(origin)
+      await withCheckedContinuation { continuation in
+        NSAnimationContext.runAnimationGroup { context in
+          context.duration = 0.26
+          clip.animator().setBoundsOrigin(origin)
+        } completionHandler: {
+          continuation.resume()
+        }
       }
     } else {
       clip.scroll(to: origin)
