@@ -158,6 +158,7 @@ final class AudioCoordinator: @unchecked Sendable {
       self.enabled = enabled
       if enabled && tapStop == nil && now.timeIntervalSince(lastStart) >= 60 { start() }
       else if enabled && tapStop != nil && mic == nil && now.timeIntervalSince(lastMicStart) >= 60 { rebuildMicrophone() }
+      if enabled && tapStop != nil { models.prepareMusicTaggingIfNeeded(at: now) }
       if current != nil {
         // 给 VAD 的最短人声/静音窗口留 1 秒判定时间，避免第 60 秒附近的人声被提前切断。
         if boundary.shouldClose(at: now.addingTimeInterval(-1)), !pipelines.values.contains(where: { $0.speechActive }) { tryOperation { try close() } }

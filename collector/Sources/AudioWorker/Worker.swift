@@ -72,6 +72,8 @@ struct SpeakerCache: Codable {
   var hub: [HubSpeaker]
   /// 2：归并说话人并识别短段；3：扩展扬声器声音；4：会议隐藏需同时有声纹和文字覆盖。旧录音按新规则重认。
   var version: Int? = nil
+  // nil means no tagger was available, including caches written by older workers.
+  var musicSegments: Set<Int>? = nil
   static let current = 4
 }
 final class Worker {
@@ -82,11 +84,23 @@ final class Worker {
   private var models: (any Inference)?
   private let recorder: OperationRecorder?
   private let launch: OperationTrace?
+  private let loadMusicTagger: () throws -> (any MusicTagging)?
+  private lazy var musicTagger: (any MusicTagging)? = {
+    do {
+      let tagger = try loadMusicTagger()
+      if tagger == nil { fputs("audio_tagging_model_missing\n", stderr) }
+      return tagger
+    } catch {
+      fputs("audio_tagging_model_load_failed\n", stderr)
+      return nil
+    }
+  }()
   init(store: AudioStore, hub: any HubTransport, device: String, remoteDelivery: Bool = false,
        decode: @escaping (Data) throws -> [Float] = AudioCodec.decode, recorder: OperationRecorder? = nil,
-       launch: OperationTrace? = nil, loadModels: @escaping () throws -> any Inference) {
+       launch: OperationTrace? = nil, loadMusicTagger: @escaping () throws -> (any MusicTagging)? = { nil },
+       loadModels: @escaping () throws -> any Inference) {
     self.store = store; self.hub = hub; self.device = device; self.remoteDelivery = remoteDelivery; self.decode = decode; self.loadModels = loadModels
-    self.recorder = recorder; self.launch = launch
+    self.recorder = recorder; self.launch = launch; self.loadMusicTagger = loadMusicTagger
   }
 
   func flushDiagnostics() async { await recorder?.drain() }
@@ -143,22 +157,38 @@ final class Worker {
     try store.writePrivateData(JSONEncoder().encode(cache), to: url)
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
   }
-  func clustered(_ meta: AudioMetadata) throws -> SpeakerCache {
+  func clustered(_ meta: AudioMetadata, refreshUnfiltered: Bool = false) throws -> SpeakerCache {
     let url = try cacheURL(meta)
     if FileManager.default.fileExists(atPath: url.path) {
       let cache = try JSONDecoder().decode(SpeakerCache.self, from: store.readPrivateData(at: url))
-      guard cache.segments == meta.segments else { throw WorkerError.cache }; return cache
+      guard cache.segments == meta.segments else { throw WorkerError.cache }
+      if !refreshUnfiltered || cache.musicSegments != nil || !meta.segments.contains(where: { tagsMusic($0, in: meta) }) ||
+          musicTagger == nil { return cache }
     }
     let cache = try computeClusters(meta)
     try save(cache, meta); return cache
   }
+  private func tagsMusic(_ segment: AudioSegment, in meta: AudioMetadata) -> Bool {
+    segment.track == .mic && !meta.isMeeting(segment)
+  }
+
   /// 只算不存：给 clustered 和本机分析用。
-  func computeClusters(_ meta: AudioMetadata) throws -> SpeakerCache {
+  func computeClusters(_ meta: AudioMetadata, filterMusic: Bool = true) throws -> SpeakerCache {
+    let tagger = filterMusic && meta.segments.contains(where: { tagsMusic($0, in: meta) }) ? musicTagger : nil
+    var musicSegments = Set<Int>()
     var windows: [VoiceWindow] = [], speakers: [LocalSpeaker] = [], short: [(segment: Int, count: Int, vector: [Float])] = []
     for (index, segment) in meta.segments.enumerated() {
       // 旧元数据沿用原有簇编号，已经发出的试听请求仍可定位。
       if meta.meeting_periods != nil, segment.track == .sys, !meta.isMeeting(segment) { continue }
       let samples = try audio(segment, meta)
+      if let tagger, tagsMusic(segment, in: meta), !samples.isEmpty {
+        do {
+          if MusicTaggingPolicy.isMusic(try tagger.probabilities(MusicTaggingPolicy.window(samples))) {
+            musicSegments.insert(index)
+            continue
+          }
+        } catch { fputs("audio_tagging_inference_failed\n", stderr) }
+      }
       let ws = WorkerLogic.windows(count: samples.count, segment: index)
       for var window in ws {
         let vector = try inference().embedding(Array(samples[window.offset..<(window.offset + window.count)]))
@@ -174,10 +204,11 @@ final class Worker {
         windows.append(VoiceWindow(segment: s.segment, offset: 0, count: s.count, local: local))
       }
     }
-    return SpeakerCache(segments: meta.segments, windows: windows, speakers: speakers, hub: [], version: SpeakerCache.current)
+    return SpeakerCache(segments: meta.segments, windows: windows, speakers: speakers, hub: [], version: SpeakerCache.current,
+                        musicSegments: tagger == nil ? nil : musicSegments)
   }
   /// 麦克风那路里其实是扬声器声音的段（和同时播放的系统声音是同一个声音）。
-  func bleedSegments(_ meta: AudioMetadata, windows: [VoiceWindow]) throws -> Set<Int> {
+  func bleedSegments(_ meta: AudioMetadata, windows: [VoiceWindow], skipping: Set<Int> = []) throws -> Set<Int> {
     var sysVoice: [Int: [Float]] = [:], out = Set<Int>()
     func voice(_ i: Int) throws -> [Float]? {
       if let v = sysVoice[i] { return v }
@@ -185,7 +216,7 @@ final class Worker {
       guard a.count >= WorkerLogic.shortSegmentSamples else { return nil }
       let v = try inference().embedding(a); sysVoice[i] = v; return v
     }
-    for (i, segment) in meta.segments.enumerated() where segment.track == .mic {
+    for (i, segment) in meta.segments.enumerated() where segment.track == .mic && !skipping.contains(i) {
       let meeting = meta.isMeeting(segment)
       let overlapping = meta.segments.indices.filter { j in
         let system = meta.segments[j]
@@ -224,8 +255,9 @@ final class Worker {
   private func speech(_ meta: AudioMetadata, cache: SpeakerCache,
                       selected: [String: RecoverableRecording.Clip]? = nil,
                       using transcriber: (any Transcription)? = nil) throws -> [TranscriptLine] {
-    let candidates = try bleedSegments(meta, windows: cache.windows)
-    let skipping = candidates.filter { !meta.isMeeting(meta.segments[$0]) }
+    let music = cache.musicSegments ?? []
+    let candidates = try bleedSegments(meta, windows: cache.windows, skipping: music)
+    let skipping = music.union(candidates.filter { !meta.isMeeting(meta.segments[$0]) })
     let lines = try transcribe(meta, windows: cache.windows, skipping: skipping, selected: selected, using: transcriber)
     let bleed = WorkerLogic.confirmedBleed(candidates, segments: meta.segments, lines: lines, meeting: meta.isMeeting)
     let hidden = Set(bleed.map { meta.segments[$0].file })
@@ -252,7 +284,7 @@ final class Worker {
 
   /// 已经写进历史的对话按新规则重新认人：记录不改，每句是谁、哪句是扬声器声音另存在 hub（docs/design.md 3.4：归属关系另存一张表）。
   func relabel(_ meta: AudioMetadata) async throws {
-    var cache = try computeClusters(meta)
+    var cache = try computeClusters(meta, filterMusic: false)
     let meeting = meta.hasMeetingContext
     let uploaded = cache.speakers.filter { meeting || $0.track == .mic }
     if !uploaded.isEmpty {
@@ -363,7 +395,7 @@ final class Worker {
       do {
         trace?.record(.state, .running, .init(status: .processing))
         meta.segments = ordered(meta.segments)
-        var cache = try clustered(meta)
+        var cache = try clustered(meta, refreshUnfiltered: true)
         let meeting = meta.hasMeetingContext
         // 还需要建立本人声纹时沿用待确认入口。已有本人声纹后，新对话只在本机划分角色。
         if sync.voiceprint == nil {

@@ -200,3 +200,51 @@ func recorderSplitsOnlyWhenNeitherTrackBridgesTheGap(systemStart: Double) throws
   #expect(try await coordinator.reclaimableAudio() == nil)
   #expect(try FileManager.default.contentsOfDirectory(atPath: existing.path).isEmpty)
 }
+
+@Test func optionalMusicDownloadUsesItsOwnCommandAndRetriesAfterAMinute() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let modelRoot = root.appendingPathComponent("models")
+  for name in AudioModelDownload.files {
+    let model = modelRoot.appendingPathComponent(name)
+    try FileManager.default.createDirectory(at: model.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("existing required fixture".utf8).write(to: model)
+  }
+  let bun = root.appendingPathComponent("bun-fixture")
+  let script = """
+  #!/bin/sh
+  [ "$#" = 2 ] && [ "$1" = "$RA_DATA_DIR/hub/src/cli.ts" ] && [ "$2" = music-tagging-models ] || exit 3
+  printf '%s\\n' "$2" >> "$RA_DATA_DIR/requests"
+  if [ ! -e "$RA_DATA_DIR/retry" ]; then
+    printf '%s\\n' 'audio_models_error:checksum' >&2
+    exit 1
+  fi
+  mkdir -p "$RA_DATA_DIR/models/audio-tagging"
+  touch "$RA_DATA_DIR/models/audio-tagging/model.int8.onnx" "$RA_DATA_DIR/models/audio-tagging/class_labels_indices.csv"
+  """
+  try script.write(to: bun, atomically: true, encoding: .utf8)
+  try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bun.path)
+  let download = AudioModelDownload(config: Config(dataDir: root, repo: root.path, bun: bun.path))
+  #expect(download.ready)
+  let now = Date()
+  func start(_ date: Date) async throws -> Bool {
+    try await withCheckedThrowingContinuation { continuation in
+      if !download.prepareMusicTaggingIfNeeded(at: date, completion: { continuation.resume(returning: $0) }) {
+        continuation.resume(throwing: CocoaError(.featureUnsupported))
+      }
+    }
+  }
+  #expect(try await start(now) == false)
+  #expect(download.ready)
+  #expect(download.lastFailure == nil)
+  try Data().write(to: root.appendingPathComponent("retry"))
+  #expect(!download.prepareMusicTaggingIfNeeded(at: now.addingTimeInterval(59)))
+  #expect(try await start(now.addingTimeInterval(60)))
+  #expect(!download.prepareMusicTaggingIfNeeded(at: now.addingTimeInterval(120)))
+  let requests = try String(contentsOf: root.appendingPathComponent("requests"), encoding: .utf8)
+  #expect(requests == "music-tagging-models\nmusic-tagging-models\n")
+  for name in AudioModelDownload.files {
+    #expect(try String(contentsOf: modelRoot.appendingPathComponent(name), encoding: .utf8) == "existing required fixture")
+  }
+}
