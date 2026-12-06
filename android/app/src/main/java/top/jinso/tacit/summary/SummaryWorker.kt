@@ -20,7 +20,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioController
-import top.jinso.tacit.core.readableTranscript
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.AppLocale
 import top.jinso.tacit.i18n.UiStrings
@@ -73,7 +72,7 @@ internal class PhoneSummarizer(private val app: TacitApp) {
                     val current = groups(now).firstOrNull { it.id == group.id }
                     if (current?.recordIds != group.recordIds || current.private) return@writePhoneSummary false
                     vault.saveOwnSummary(ConversationSummary(group.id, group.recordIds, group.start, group.end,
-                        summary.title, summary.summary, summary.points))
+                        summary.title, summary.summary, summary.points.map(SummaryPoint::text), input.pointSources(summary.points)))
                 }
             } catch (_: StaleSummaryInput) {
                 false
@@ -96,7 +95,7 @@ internal class PhoneSummarizer(private val app: TacitApp) {
         }
     }
 
-    private fun latestCorrection(id: String) = vault.corrections(id).maxWithOrNull(compareBy({ it.start }, { it.id }))
+    private fun latestCorrection(id: String) = vault.latestCorrection(id)
 
     private fun refusalKey(g: SummaryGroup) = summaryRefusalKey(g.recordIds.map { id -> id to latestCorrection(id)?.id })
 
@@ -117,9 +116,10 @@ internal class PhoneSummarizer(private val app: TacitApp) {
         return backoff.orderedReady(ordered, now) { it.second }.asSequence().mapNotNull { (g, attempt) ->
             if (attempt.key in refused) return@mapNotNull null
             val turns = g.recordIds.mapNotNull(vault::get).sortedBy { it.start }.flatMap { r ->
-                val body = latestCorrection(r.id)?.body
-                    ?: readableTranscript(runCatching { audio.renderTranscript(r.id, r.body).get() }.getOrDefault(r.body))
-                summaryTurns(r.start, body)
+                val correction = latestCorrection(r.id)
+                val rendered = if (correction != null) r.body
+                    else runCatching { audio.renderTranscript(r.id, r.body).get() }.getOrDefault(r.body)
+                summaryTurns(r, correction, rendered)
             }
             if (turns.sumOf { speechUnits(it.text) } < SummaryRules.MIN_CHARS) return@mapNotNull null
             val input = summaryChunks(turns)

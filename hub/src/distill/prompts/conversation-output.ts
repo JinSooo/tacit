@@ -32,6 +32,19 @@ function conversationSentences(text: string) {
   return sentences;
 }
 
+/** Reference mistakes are repaired before schema validation, independently of the point text. */
+export function filterConversationLines(value: unknown, allowed: ReadonlySet<number>): number[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter(line => typeof line === "number" && allowed.has(line)))].slice(0, contract.rules.maxPointSources);
+}
+
+export function normalizeConversationLines(value: unknown, allowed: ReadonlySet<number>): unknown {
+  if (!value || typeof value !== "object" || !("points" in value) || !Array.isArray(value.points)) return value;
+  return { ...value, points: value.points.map(point =>
+    point && typeof point === "object" && !Array.isArray(point)
+      ? { ...point, lines: filterConversationLines(point.lines, allowed) } : point) };
+}
+
 export function checkConversationOutput(value: ConversationOutput, lang: Lang): {
   output: ConversationOutput | null; problem: string | null;
 } {
@@ -48,9 +61,15 @@ export function checkConversationOutput(value: ConversationOutput, lang: Lang): 
   if (lang === "en" && (summary.match(word)?.length ?? 0) > englishSummaryWords) {
     return failure("", `summary must have at most ${englishSummaryWords} words`);
   }
-  const points = [...new Set(value.points.map(p => p.trim()).filter(p => p && !kept.includes(p)))];
+  const points = new Map<string, number[]>();
+  for (const point of value.points) {
+    const text = point.text.trim();
+    if (!text || kept.includes(text)) continue;
+    const lines = [...new Set([...(points.get(text) ?? []), ...(point.lines ?? [])])].slice(0, contract.rules.maxPointSources);
+    points.set(text, lines);
+  }
   const problem = !overflow ? null : lang === "zh"
     ? `摘要有 ${sentences.length} 句，最多 ${maxSentences} 句`
     : `summary has ${sentences.length} sentences, at most ${maxSentences} allowed`;
-  return { output: { title, summary, points }, problem };
+  return { output: { title, summary, points: [...points].map(([text, lines]) => ({ text, lines })) }, problem };
 }

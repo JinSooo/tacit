@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { updateGeneral } from "../src/general-settings.ts";
 import { AudioStore } from "../src/audio.ts";
-import { conversationDetail, groupConversations, isNoise, meetsSummaryMinimum, parseTranscript, readableTurns, speakerNamer, splitSummaryTurn, summaryChunks, type Line } from "../src/conversations.ts";
+import { conversationDetail, conversationsIn, groupConversations, saveSummary, ensureConversationPointSources, isNoise, meetsSummaryMinimum, parseTranscript, readableTurns, speakerNamer, splitSummaryTurn, summaryChunks, type Line } from "../src/conversations.ts";
 import { readDayEvidence } from "../src/distill/day-evidence.ts";
 import { groundedQuote } from "../src/distill/quotes.ts";
 import { conversationStep, distillTick, type LLM, type LoopState } from "../src/distill/run.ts";
@@ -9,7 +9,8 @@ import { createLLM, type LLMRequest, type UsageRow } from "../src/llm/index.ts";
 import { cachedContentRefusals, ModelCooldown } from "../src/distill/cooldown.ts";
 import { DistillRequests } from "../src/distill/requests.ts";
 import { DistillStore } from "../src/distill/store.ts";
-import { checkConversationOutput } from "../src/distill/prompts/conversation-output.ts";
+import { checkConversationOutput, normalizeConversationLines } from "../src/distill/prompts/conversation-output.ts";
+import type { ConversationOutput } from "../src/distill/prompts.ts";
 import outputCases from "../../schema/fixtures/conversation-summary-output.json";
 import { historySegments } from "../src/history.ts";
 import { fixture, setup } from "./helpers.ts";
@@ -103,7 +104,7 @@ test("说话人按现在的状态叫：确认的写名字，并走的跟过去�
   expect(speakerNamer(ctx.db)()(label(c))).toBe("对方 1");
 });
 
-function fakeLLM(out: { title: string; summary: string; points: string[] } | null = { title: "线上评审复盘", summary: "我和同事复盘了刚结束的评审。", points: ["等对方反馈"] }) {
+function fakeLLM(out: ConversationOutput | null = { title: "线上评审复盘", summary: "我和同事复盘了刚结束的评审。", points: [{ text: "等对方反馈", lines: [] }] }) {
   const calls: LLMRequest[] = [];
   const llm: LLM = { async complete<T>(req: LLMRequest) { calls.push(req); return out ? { ok: true as const, data: out as T, ms: 1 } : { ok: false as const, error: "模型不可用", ms: 1 }; } };
   return { llm, calls };
@@ -185,22 +186,89 @@ test("删掉其中一条记录时总结一起删，下一轮按剩下的重写�
 });
 
 test("切块保留完整话轮，超出四块时均匀取块并标记省略", () => {
-  const turns = Array.from({ length: 9 }, (_, i) => `话轮${i}。` + "😀".repeat(8));
-  const input = summaryChunks(turns, 12);
-  expect(input).toEqual({
+  const inputLines = (texts: string[]) => texts.map((text, line_index) => ({ text,
+    source: { record_id: "fixture", revision_id: "fixture", line_index } }));
+  const turns = inputLines(Array.from({ length: 9 }, (_, i) => `话轮${i}。` + "😀".repeat(8)));
+  const input = summaryChunks(turns, 18);
+  expect(input).toMatchObject({
     total: 9, omitted: true,
-    chunks: [0, 2, 5, 8].map(i => ({ index: i + 1, text: turns[i]! })),
+    chunks: [0, 2, 5, 8].map(i => ({ index: i + 1, text: `[${i + 1}] ${turns[i]!.text}` })),
   });
+  expect(input.chunks.flatMap(chunk => [...chunk.sources.values()])).toEqual([0, 2, 5, 8].map(i => turns[i]!.source));
   // 一个人连续讲很久，单个话轮就超过预算：切开而不是整条丢掉，后续片段重复“时间 说话人：”。
-  expect(summaryChunks(["开头", "长".repeat(13), "结尾"], 12)).toEqual({
-    total: 3, omitted: false,
-    chunks: [{ index: 1, text: "开头" }, { index: 2, text: "长".repeat(12) }, { index: 3, text: "长\n结尾" }],
-  });
+  const split = summaryChunks(inputLines(["开头", "长".repeat(13), "结尾"]), 16);
+  expect(split.chunks.map(chunk => chunk.text)).toEqual(["[1] 开头", "[2] " + "长".repeat(11), "[3] 长长\n[4] 结尾"]);
+  expect(split.chunks.flatMap(chunk => [...chunk.sources.values()].map(source => source.line_index))).toEqual([0, 1, 1, 2]);
   const monologue = "10:05 我：" + "先看展柜。".repeat(5);
   expect(splitSummaryTurn(monologue, 20)).toEqual([
     "10:05 我：先看展柜。先看展柜。", "10:05 我：先看展柜。先看展柜。", "10:05 我：先看展柜。",
   ]);
-  expect(summaryChunks([monologue], 20)).toMatchObject({ total: 3, omitted: false });
+  expect(summaryChunks(inputLines([monologue]), 25)).toMatchObject({ total: 3, omitted: false });
+});
+
+test("要点原话准确回到合并、去重前的记录行，错号或缺号不移除要点", async () => {
+  const first = talk("10:00:00", "10:00:20",
+    `${long("我", "10:00:05")}\n[10:00:19] 我：核对接线图。\n[10:00:19] 我：原样带回标签。`);
+  const second = talk("10:00:20", "10:00:42", "[10:00:20] 我：核对接线图。\n[10:00:32] 我：周六带展示底座。");
+  ctx.db.ingest([first, second]);
+  const { llm, calls } = fakeLLM({
+    title: "展柜盘点安排", summary: "商量了盘点工作。",
+    points: [
+      { text: "检查图纸并带展示底座", lines: [2, 999, 4] },
+      { text: "标签照旧", lines: [3] },
+      { text: "核对尺寸", lines: [999, -1] },
+      { text: "安排车辆" },
+    ],
+  });
+  const now = Date.parse(at("11:00:00"));
+  expect(await conversationStep({ db: ctx.db, llm }, now)).toEqual({ calls: 1, done: 1, pending: 0 });
+  expect(calls[0]!.prompt.match(/^\[\d+\] .*核对接线图。$/gm)).toHaveLength(1);
+  const detail = conversationDetail(ctx.db, first.id);
+  expect(detail.turns).toHaveLength(1);
+  expect(detail.points).toEqual(["检查图纸并带展示底座", "标签照旧", "核对尺寸", "安排车辆"]);
+  const link = (id: string, line_index: number) => ({ record_id: id, revision_id: id, line_index });
+  const sources = [[link(first.id, 1), link(second.id, 1)], [link(first.id, 2)], [], []];
+  expect(detail.point_sources).toEqual(sources);
+  const stored = ctx.db.db.prepare("SELECT point_sources FROM conversation_summaries WHERE id=?").get(first.id) as { point_sources: string };
+  expect(JSON.parse(stored.point_sources)).toEqual(sources);
+  expect(detail.point_sources!.flat().map(source => detail.records.find(
+    record => record.id === source.record_id && record.revision_id === source.revision_id,
+  )?.body.split("\n")[source.line_index])).toEqual([
+    "[10:00:19] 我：核对接线图。", "[10:00:32] 我：周六带展示底座。", "[10:00:19] 我：原样带回标签。",
+  ]);
+  expect(ctx.db.delete(second.id)).toBe(true);
+  expect(conversationDetail(ctx.db, first.id)).not.toHaveProperty("point_sources");
+  expect(ctx.db.db.prepare("SELECT id FROM conversation_summaries").all()).toEqual([]);
+});
+
+test("旧总结补列后照旧读取，不重写；过期的版本引用保留要点文字", async () => {
+  const record = talk("10:00:00", "10:01:00", long("我", "10:00:05"));
+  ctx.db.ingest([record]);
+  ctx.db.db.exec("ALTER TABLE conversation_summaries DROP COLUMN point_sources");
+  ctx.db.db.prepare("INSERT INTO conversation_summaries VALUES(?,?,?,?,?,?)")
+    .run(record.id, JSON.stringify([record.id]), "展柜安排", "已经定好顺序。", '["准备样品"]', at("11:00:00"));
+  ensureConversationPointSources(ctx.db.db);
+  const now = Date.parse(at("11:00:00"));
+  const old = conversationDetail(ctx.db, record.id, now);
+  expect(old.points).toEqual(["准备样品"]);
+  expect(old).not.toHaveProperty("point_sources");
+  expect((await conversationStep({ db: ctx.db, llm: fakeLLM().llm }, now)).calls).toBe(0);
+
+  const correction = fixture({ source: "manual.correction", corrects: record.id,
+    t_start: at("11:05:00"), body: "[10:00:06] 我：更正为先盘点，再入库。" });
+  expect(ctx.db.ingest([correction])).toMatchObject({ accepted: 1 });
+  const group = conversationsIn(ctx.db, now - 3600_000, now)[0]!;
+  const point = { record_id: record.id, line_index: 0 };
+  // Simulate a phone replay that arrives after the hub already has a correction.
+  expect(saveSummary(ctx.db, group, { title: old.title!, summary: old.summary!, points: old.points,
+    point_sources: [[{ ...point, revision_id: record.id }]] })).toBe(true);
+  expect(conversationDetail(ctx.db, record.id)).toMatchObject({ points: old.points, point_sources: [[]] });
+  expect(saveSummary(ctx.db, group, { title: old.title!, summary: old.summary!, points: old.points,
+    point_sources: [[{ ...point, revision_id: correction.id }]] })).toBe(true);
+  expect(conversationDetail(ctx.db, record.id)).toMatchObject({
+    points: old.points, point_sources: [[{ ...point, revision_id: correction.id }]],
+    records: [{ id: record.id, revision_id: correction.id, body: correction.body }],
+  });
 });
 
 test("长对话保留中段决定，按时间顺序交给收敛请求处理尾部改口", async () => {
@@ -214,7 +282,12 @@ test("长对话保留中段决定，按时间顺序交给收敛请求处理尾�
   const prompts: string[] = [];
   const llm: LLM = { async complete<T>(req: LLMRequest) {
     prompts.push(req.prompt);
-    return { ok: true, ms: 0, data: { title: "展柜盘点安排", summary: outputs[prompts.length - 1], points: [] } as T };
+    const points = [
+      [{ text: "周六盘点", lines: [2, 3] }],
+      [{ text: "采用红色标记", lines: [3, 1] }],
+      [{ text: "改红色后周六盘点", lines: [3, 1, 2] }],
+    ][prompts.length - 1];
+    return { ok: true, ms: 0, data: { title: "展柜盘点安排", summary: outputs[prompts.length - 1], points } as T };
   } };
   const now = Date.parse(at("11:00:00"));
   expect(await conversationStep({ db: ctx.db, llm }, now)).toEqual({ calls: 3, done: 1, pending: 0 });
@@ -223,13 +296,21 @@ test("长对话保留中段决定，按时间顺序交给收敛请求处理尾�
   expect(prompts[1]).toContain(ending);
   expect(prompts[2]).toContain("以后面的更正为准");
   expect(prompts[2]!.indexOf(outputs[0]!)).toBeLessThan(prompts[2]!.indexOf(outputs[1]!));
-  expect(conversationDetail(ctx.db, record.id, now).summary).toBe(outputs[2]!);
+  expect(prompts[0]!.match(/^\[\d+\]/gm)).toEqual(["[1]", "[2]"]);
+  expect(prompts[1]!.match(/^\[\d+\]/gm)).toEqual(["[3]"]);
+  expect(prompts[2]).toContain('"lines":[2]');
+  expect(prompts[2]).toContain('"lines":[3]');
+  expect(conversationDetail(ctx.db, record.id, now)).toMatchObject({
+    summary: outputs[2], points: ["改红色后周六盘点"],
+    point_sources: [[2, 1].map(line_index => ({ record_id: record.id, revision_id: record.id, line_index }))],
+  });
 });
 
 for (const sample of outputCases) {
   test(`共用摘要样例：${sample.name}`, () => {
-    expect(checkConversationOutput(sample.input, sample.lang as "zh" | "en"))
-      .toEqual({ output: sample.output, problem: sample.problem });
+    const value = normalizeConversationLines(sample.input, new Set(sample.transcriptLines ?? [])) as ConversationOutput;
+    const result = checkConversationOutput(value, sample.lang as "zh" | "en");
+    expect(result).toEqual({ output: sample.output, problem: sample.problem });
   });
 }
 
@@ -259,7 +340,7 @@ test("五句摘要带句数重试一次，仍超长则保存第二次的前四�
     calls.push(prompt);
     const summary = calls.length === 1 ? "确认颜色。核对图纸。安排盘点。讨论备件。周五复查。"
       : "确认尺寸。完成试装。选定红色。周六盘点。周五复查。";
-    return summaryReply(JSON.stringify({ title: "展柜盘点", summary, points: ["选定红色。", "带图纸", " 带图纸 "] }));
+    return summaryReply(JSON.stringify({ title: "展柜盘点", summary, points: [{ text: "选定红色。" }, { text: "带图纸" }, { text: " 带图纸 " }] }));
   });
   try {
     const llm = realSummaryAdapter();
