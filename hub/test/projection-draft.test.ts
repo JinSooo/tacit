@@ -2,7 +2,8 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { toLocalIso } from "../../packages/record/identity.ts";
 import { Projection } from "../src/devices/projection.ts";
 import { refreshHistoricalDraftDays } from "../src/devices/historical-drafts.ts";
-import { flushProjectionDraft, projectionHead, scheduleProjectionDraft } from "../src/devices/projection-store.ts";
+import { flushProjectionDraft, projectionHead, projectionWithdrawal, scheduleProjectionDraft } from "../src/devices/projection-store.ts";
+import { markDistillExclusions } from "../src/distill/segment-exclusion.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { localDateString, localDayStartAt } from "../src/local-date.ts";
 import { fixture, setup } from "./helpers.ts";
@@ -60,7 +61,7 @@ test("补写到往日的记录不等今天的推送节奏，马上推给查看�
     data: { drafts: [{ id: added.id, late: true, title: "约好换土" }] } }]);
 });
 
-test("已配对手机补收先前没有投影的往日，离线补来的跨午夜记录刷新两天", () => {
+test.each(["删除", "转私密", "退出整理"])("已配对手机补收往日草稿，跨午夜记录补来和%s时都刷新两天", action => {
   ctx = setup();
   registerViewer();
   const sql = ctx.db.db, now = Date.now();
@@ -90,6 +91,21 @@ test("已配对手机补收先前没有投影的往日，离线补来的跨午�
         expect.objectContaining({ late: true, record_ids: [crossing.id] }),
       ]) } });
   }
+
+  if (action === "删除") {
+    expect(ctx.db.delete(crossing.id)).toBe(true);
+  } else if (action === "转私密") {
+    const correction = fixture({ source: "manual.correction", corrects: crossing.id, sensitivity: "private",
+      t_start: toLocalIso(now), body: "仅保留私密的合成说明。" });
+    expect(ctx.db.ingest([correction]).accepted).toBe(1);
+  } else {
+    expect(projectionWithdrawal(sql, () => markDistillExclusions(new DistillStore(ctx.db), new Set([crossing.id]), now))).toBe(1);
+  }
+  const revised = new Projection(ctx.db, now + hour).pull(viewer, { cursor: updated.cursor, epoch: updated.epoch });
+  expect(revised.changes).toContainEqual(expect.objectContaining({ id: crossing.id, kind: "record_gone", op: "delete" }));
+  expect(revised.changes).toContainEqual(expect.objectContaining({ id: localDateString(otherDay), kind: "day", op: "delete" }));
+  expect(revised.changes.find(change => change.kind === "day" && change.id === localDateString(yesterday)))
+    .toMatchObject({ op: "upsert", data: { detail: null, drafts: [{ record_ids: [first.id], late: true }] } });
 });
 
 test("冷启动翻页每次至多切四个往日，只切最近 29 天，每天最多下推 30 段", () => {
