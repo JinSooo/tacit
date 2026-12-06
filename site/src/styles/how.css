@@ -1,226 +1,25 @@
-#how .section-head {
-  margin-block-end: clamp(32px, 5vw, 64px);
+#how.section {
+  min-height: auto;
 }
 
-.how-flow {
-  --how-core-size: 264px;
+.device-routes {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(32px, 96px) var(--how-core-size) minmax(32px, 96px) minmax(0, 1fr);
-  align-items: center;
-  padding-block: 24px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px clamp(24px, 4vw, 56px);
 }
 
-.how-inputs,
-.how-outputs {
+.device-route {
   display: grid;
-  grid-auto-rows: minmax(min-content, 1fr);
-  min-block-size: var(--how-core-size);
-  align-self: stretch;
-}
-
-.how-inputs li,
-.how-outputs li {
-  display: grid;
-  align-content: center;
-  padding-block: 8px;
-}
-
-.how-inputs li {
-  grid-template-columns: 24px minmax(0, 1fr);
+  grid-template-rows: auto 1fr auto;
+  justify-items: start;
+  align-items: start;
   gap: 12px;
-  padding-inline-end: 12px;
-}
-
-.how-outputs li {
-  padding-inline-start: 16px;
-}
-
-.how-inputs li + li,
-.how-outputs li + li {
+  padding-block-start: 20px;
   border-top: 1px solid var(--line);
 }
 
-.how-flow h3 {
-  font-size: var(--fs-body);
-  font-weight: 600;
-}
-
-.how-flow p {
-  color: var(--reading);
-  font-size: var(--fs-body);
-  text-wrap: pretty;
-  margin-block-start: 4px;
-}
-
-.how-source-icon {
-  inline-size: 24px;
-  block-size: 24px;
-  color: var(--accent);
-}
-
-.how-core {
-  position: relative;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 8px;
-  inline-size: var(--how-core-size);
-  aspect-ratio: 1;
-  border: 1px solid var(--accent);
-  border-radius: 50%;
-  text-align: center;
-}
-
-.how-core::before {
-  content: "";
-  position: absolute;
-  inset: 8px;
-  border: 1px solid var(--line);
-  border-radius: inherit;
-}
-
-.how-core h3 {
-  color: var(--accent);
-}
-
-.how-core ul {
-  color: var(--reading);
-  line-height: 1.5;
-}
-
-/* 应用图标的圆相（scripts/export-icons.sh 导出），墨色跟着深浅色走。 */
-.how-core-mark {
-  display: block;
-  inline-size: 40px;
-  block-size: 40px;
-  margin-block-end: 4px;
-  color: var(--ink);
-}
-
-.how-core-mark svg {
-  inline-size: 100%;
-  block-size: 100%;
-}
-
-.how-connector {
-  inline-size: 100%;
-  block-size: 100%;
-  min-block-size: 0;
-  fill: none;
-  stroke: var(--faint);
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.how-connector path {
-  vector-effect: non-scaling-stroke;
-}
-
-.how-connector .how-tier-1 { stroke: var(--accent); stroke-width: 2.25; }
-.how-connector .how-tier-2 { stroke: var(--accent); stroke-width: 1.5; opacity: 0.6; }
-.how-connector .how-tier-3 { stroke-width: 1; stroke-dasharray: 2 4; }
-
-.how-connector .how-arrow {
-  stroke: var(--accent);
-}
-
-.how-caption {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px 32px;
-  border-top: 1px solid var(--line);
-  margin-block-start: 32px;
-  padding-block-start: 16px;
-  font-size: var(--fs-caption);
-}
-
-.how-caption p + p {
-  margin-block-start: 0;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .has-js .how-flow .how-inputs li,
-  .has-js .how-flow .how-core,
-  .has-js .how-flow .how-outputs li {
-    opacity: 0;
-    transform: translateY(8px);
-    transition: opacity 420ms var(--ease), transform 420ms var(--ease);
-  }
-  .has-js .how-flow .how-connector {
-    opacity: 0;
-    transition: opacity 460ms var(--ease);
-  }
-  .has-js .how-flow.is-in .how-inputs li,
-  .has-js .how-flow.is-in .how-core,
-  .has-js .how-flow.is-in .how-outputs li {
-    opacity: 1;
-    transform: none;
-  }
-  .has-js .how-flow.is-in .how-connector {
-    opacity: 1;
-  }
-  .has-js .how-flow.is-in .how-inputs li:nth-child(1) { transition-delay: 0ms; }
-  .has-js .how-flow.is-in .how-inputs li:nth-child(2) { transition-delay: 75ms; }
-  .has-js .how-flow.is-in .how-inputs li:nth-child(3) { transition-delay: 150ms; }
-  .has-js .how-flow.is-in .how-connector:first-of-type { transition-delay: 180ms; }
-  .has-js .how-flow.is-in .how-core { transition-delay: 240ms; }
-  .has-js .how-flow.is-in .how-connector:last-of-type { transition-delay: 360ms; }
-  .has-js .how-flow.is-in .how-outputs li:nth-child(1) { transition-delay: 420ms; }
-  .has-js .how-flow.is-in .how-outputs li:nth-child(2) { transition-delay: 495ms; }
-}
-
-@media (max-width: 920px) {
-  /* 圈不缩小：英文“Summarize on your device”和最后一行要在圈里放得下。 */
-  .how-flow {
+@media (max-width: 680px) {
+  .device-routes {
     grid-template-columns: minmax(0, 1fr);
-    padding-block: 0;
-  }
-
-  .how-inputs,
-  .how-outputs {
-    grid-auto-rows: auto;
-    min-block-size: auto;
-  }
-
-  .how-inputs li {
-    padding-block: 12px;
-    padding-inline-end: 0;
-  }
-
-  .how-core {
-    justify-self: center;
-  }
-
-  .how-connector {
-    display: none;
-  }
-
-  .how-flow::before,
-  .how-flow::after {
-    content: "";
-    grid-column: 1;
-    justify-self: center;
-    inline-size: 1px;
-    block-size: 32px;
-    background: var(--accent);
-  }
-
-  .how-flow::before { grid-row: 2; }
-  .how-flow::after { grid-row: 4; }
-
-  .how-outputs {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
-  }
-
-  .how-outputs li {
-    border-top: 1px solid var(--line);
-    align-content: start;
-    padding: 12px 0 0;
-  }
-
-  .how-caption {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 4px;
   }
 }
