@@ -8,6 +8,7 @@ import type { Lang } from "../../../packages/i18n/language.ts";
 import { hasCjkLeakage, summaryLength } from "../i18n/units.ts";
 import * as zh from "./prompts/zh.ts";
 import * as en from "./prompts/en.ts";
+import conversationSummary from "./prompts/conversation-summary.json";
 
 export * from "./prompts/zh.ts";
 export { CONVERSATION_SYSTEM_EN, CONVERSATION_SCHEMA_EN } from "./prompts/en.ts";
@@ -236,9 +237,12 @@ export function normalizeDayOutput(output: unknown, lang: Lang = "zh"): unknown 
 
 // ---------- 对话总结（minute 档） ----------
 
-export function conversationPrompt(meta: { start: string; end: string; app: string | null }, transcript: string, lang: Lang = "zh"): string {
-  if (lang === "en") return `Time: ${meta.start}–${meta.end}${meta.app ? `, app: ${meta.app}` : ""}\n<data>\n${transcript}\n</data>`;
-  return `时间：${meta.start}–${meta.end}${meta.app ? `，会议软件：${meta.app}` : ""}\n<data>\n${transcript}\n</data>`;
+export function conversationPrompt(meta: { start: string; end: string; app: string | null }, transcript: string,
+  lang: Lang = "zh", terms: readonly string[] = []): string {
+  const header = lang === "en" ? `Time: ${meta.start}–${meta.end}${meta.app ? `, app: ${meta.app}` : ""}`
+    : `时间：${meta.start}–${meta.end}${meta.app ? `，会议软件：${meta.app}` : ""}`;
+  const vocabulary = terms.length ? `\n\n${conversationSummary[lang].knownTermsInstruction}\n${json(terms)}\n` : "";
+  return `${header}${vocabulary}\n${dataBlock(transcript)}`;
 }
 
 export interface ConversationPoint { text: string; lines?: number[] }
