@@ -196,17 +196,12 @@ internal fun ConversationDetail(
                 else Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
                     reading.forEach { part ->
                         key(part.record.id) {
-                            // Located in the text on screen, so a reload in the background does not drop the highlight.
-                            val match = remember(part, target, located) {
-                                if (located || target?.recordId != part.record.id) null
-                                else {
-                                    val turns = if (part.corrected) transcriptParagraphs(part.transcript.body)
-                                        else readableTranscriptTurns(part.transcript.body).map { it.line }
-                                    transcriptMatches(turns, target.query).firstOrNull()
-                                }
-                            }
-                            if (part.corrected) ReadingBody(part.transcript.body, transcript = true, match = match) { located = true }
-                            else TranscriptReading(part.transcript, player, match = match) { located = true }
+                            // Keep the highlights for this visit. Only the result's first match can scroll the page.
+                            val onLocated: (() -> Unit)? =
+                                if (!located && target?.recordId == part.record.id) ({ located = true }) else null
+                            if (part.corrected) ReadingBody(
+                                part.transcript.body, transcript = true, searchQuery = target?.query, onLocated = onLocated,
+                            ) else TranscriptReading(part.transcript, player, searchQuery = target?.query, onLocated = onLocated)
                         }
                     }
                 }

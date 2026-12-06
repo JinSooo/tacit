@@ -209,15 +209,20 @@ internal fun DetailTitle(title: String) {
 
 @Composable
 internal fun ReadingBody(
-    body: String, transcript: Boolean = false, match: TranscriptMatch? = null, onLocated: () -> Unit = {},
+    body: String, transcript: Boolean = false, searchQuery: String? = null, onLocated: (() -> Unit)? = null,
 ) {
     SelectionContainer {
         if (!transcript) Text(body, color = tacitColors.readingBody, style = readingTextStyle)
         else Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            transcriptParagraphs(body).forEachIndexed { index, (speaker, words) ->
+            val paragraphs = remember(body) { transcriptParagraphs(body) }
+            val highlights = remember(paragraphs, searchQuery) {
+                searchQuery?.let { transcriptHighlights(paragraphs, it) }.orEmpty()
+            }
+            val first = highlights.keys.firstOrNull()
+            paragraphs.forEachIndexed { index, (speaker, words) ->
                 Column {
                     TranscriptSpeaker(speaker)
-                    TranscriptWords(words, match = match?.range?.takeIf { index == match.paragraph }, onLocated = onLocated)
+                    TranscriptWords(words, matches = highlights[index].orEmpty(), onLocated = onLocated.takeIf { index == first })
                 }
             }
         }
