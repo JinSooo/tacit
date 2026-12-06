@@ -487,7 +487,7 @@ class UntranscribedConversationTest {
 
         // User taps Retry -> must ONLY re-queue previously confirmed clip, NEVER authorize laterClip!
         val reloaded = AudioLedger(store)
-        val retriedIds = reloaded.retryConfirmedClips(conv.id)
+        val retriedIds = reloaded.retryConfirmedClips(conv.id, recordingEnabled = true)
         assertEquals(setOf(firstClip), retriedIds)
         store.reload()
 

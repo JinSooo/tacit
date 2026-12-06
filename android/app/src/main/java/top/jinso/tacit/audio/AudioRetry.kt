@@ -1,6 +1,7 @@
 package top.jinso.tacit.audio
 
 import android.system.ErrnoException
+import androidx.annotation.StringRes
 import org.json.JSONObject
 import java.io.IOException
 import java.security.GeneralSecurityException
@@ -27,6 +28,8 @@ internal fun JSONObject.transcriptionConversationId(): String = optString("conve
 }
 
 internal class AudioProcessingUnavailable(cause: Throwable) : IllegalStateException(cause.message, cause)
+
+internal class AudioRetryRejected(@StringRes val messageId: Int) : IllegalArgumentException()
 
 internal fun isAudioEnvironmentFailure(error: Exception): Boolean = when (error) {
     is AudioProcessingUnavailable, is SpeechModelProblem, is IOException, is ErrnoException,

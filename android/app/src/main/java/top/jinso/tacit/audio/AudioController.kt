@@ -22,7 +22,9 @@ import top.jinso.tacit.data.operationScope
 import java.time.Instant
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicBoolean
@@ -74,6 +76,7 @@ class AudioController internal constructor(
     /** Bumps whenever recordings, voices or status change; pages re-read on it instead of polling. */
     val changes: StateFlow<Long> get() = runtime.changes
     val manualTranscriptions: StateFlow<Map<String, ManualTranscriptionStatus>> get() = runtime.manualTranscriptions
+    internal val retryTranscriptionRejected get() = runtime.retryTranscriptionRejected.asSharedFlow()
     internal fun state(): AudioState {
         val recording = runtime.recording
         return AudioState(recording, modelsReady(), recordingStatus(
@@ -384,8 +387,13 @@ internal class AudioRuntime private constructor(val context: Context) {
         invalidatePolicy()
         return change {
             synchronized(lock) {
-                val mac = macVoiceprint()
-                ledger.retryConfirmedClips(conversationId) { ledger.eligible(it, allowed(), mac) }
+                try {
+                    ledger.retryConfirmedClips(conversationId, recordingEnabled = allowed(),
+                        modelsReady = models.current() != null, mac = macVoiceprint())
+                } catch (rejected: AudioRetryRejected) {
+                    retryTranscriptionRejected.tryEmit(rejected.messageId)
+                    throw rejected
+                }
                 reconcileManualStatusesLocked()
             }
             schedule()
@@ -503,6 +511,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     @Volatile var requested = false
     val changes = MutableStateFlow(0L)
     val manualTranscriptions = MutableStateFlow<Map<String, ManualTranscriptionStatus>>(emptyMap())
+    val retryTranscriptionRejected = MutableSharedFlow<Int>(extraBufferCapacity = 1)
     fun changed() = changes.update { it + 1 }
     @Volatile var activeCaptureRun: String? = null
     @Volatile var recording = false

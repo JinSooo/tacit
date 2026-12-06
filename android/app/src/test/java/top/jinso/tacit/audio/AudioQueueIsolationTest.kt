@@ -3,6 +3,7 @@ package top.jinso.tacit.audio
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import top.jinso.tacit.R
 import top.jinso.tacit.audio.UntranscribedConversationTest.FakeAudioStore
 import java.io.IOException
 import java.util.concurrent.TimeoutException
@@ -203,7 +204,7 @@ class AudioQueueIsolationTest {
         assertEquals(3, calls)
         assertEquals(listOf(true, true, false), retry)
         assertEquals(ManualTranscriptionStatus.FAILED, ledger.pendingTranscriptionStatuses()[conversation])
-        assertEquals(setOf(id), ledger.retryConfirmedClips(conversation))
+        assertEquals(setOf(id), ledger.retryConfirmedClips(conversation, recordingEnabled = true))
         process()
         process()
         assertEquals(4, calls)
@@ -211,7 +212,7 @@ class AudioQueueIsolationTest {
         assertEquals(ManualTranscriptionStatus.FAILED, ledger.pendingTranscriptionStatuses()[conversation])
 
         reject = false
-        ledger.retryConfirmedClips(conversation)
+        ledger.retryConfirmedClips(conversation, recordingEnabled = true)
         process()
         assertEquals(5, calls)
         assertEquals(listOf(id), published)
@@ -234,7 +235,13 @@ class AudioQueueIsolationTest {
         assertTrue(failure.transcribePending)
         assertFalse(failure.untranscribedAudioAvailable)
         assertEquals(ManualTranscriptionStatus.FAILED, ledger.pendingTranscriptionStatuses()[failure.id])
-        assertEquals(setOf(id), ledger.retryConfirmedClips(failure.id))
+        val paused = assertThrows(AudioRetryRejected::class.java) {
+            ledger.retryConfirmedClips(failure.id, recordingEnabled = false)
+        }
+        assertEquals(R.string.recording_disabled, paused.messageId)
+        assertEquals(ManualTranscriptionStatus.FAILED, ledger.pendingTranscriptionStatuses()[failure.id])
+        assertFalse(store.clip(id).optBoolean(AUDIO_RETRY_REQUESTED))
+        assertEquals(setOf(id), ledger.retryConfirmedClips(failure.id, recordingEnabled = true))
 
         reject = false
         processor.drain({ true }) { error("Retrying analysis cannot authorize transcription") }
@@ -258,14 +265,48 @@ class AudioQueueIsolationTest {
         assertEquals(ManualTranscriptionStatus.FAILED, ledger.pendingTranscriptionStatuses()[conversation.id])
         assertTrue(conversation.transcribePending)
         assertFalse(conversation.userConfirmed)
-        assertThrows(IllegalArgumentException::class.java) { ledger.retryConfirmedClips(conversation.id) }
+        val needsVoice = assertThrows(AudioRetryRejected::class.java) {
+            ledger.retryConfirmedClips(conversation.id, recordingEnabled = true)
+        }
+        assertEquals(R.string.untranscribed_retry_needs_voice, needsVoice.messageId)
 
-        assertEquals(setOf(id), ledger.retryConfirmedClips(conversation.id) { ledger.eligible(it, true, me) })
+        assertEquals(setOf(id), ledger.retryConfirmedClips(conversation.id, recordingEnabled = true, mac = me))
         reject = false
         val published = mutableListOf<String>()
         processor.drain({ true }) { published += it.clipId; "rec:${it.clipId}" }
         assertEquals(listOf(id), published)
         assertFalse(ledger.listConversations().single().userConfirmed)
+    }
+
+    @Test fun pausedAutomaticRetryReportsRecordingOffAndKeepsTheFailureUnqueued() {
+        val store = FakeAudioStore()
+        val id = store.add(0, .1f, seconds = 24)
+        val speech = SyntheticSpeech(decode = { error("Synthetic transcription failed") })
+        val processor = AudioProcessor(store, Any(), speech, me)
+        val ledger = AudioLedger(store)
+        repeat(3) { processor.drain({ true }) { error("Failed audio cannot publish") } }
+        val conversation = ledger.listConversations().single()
+        assertEquals(3, store.clip(id).getInt(AUDIO_FAILURES))
+        assertTrue(conversation.transcribePending)
+        assertFalse(conversation.userConfirmed)
+
+        val paused = assertThrows(AudioRetryRejected::class.java) {
+            ledger.retryConfirmedClips(conversation.id, recordingEnabled = false, mac = me)
+        }
+        assertEquals(R.string.recording_disabled, paused.messageId)
+        val modelMissing = assertThrows(AudioRetryRejected::class.java) {
+            ledger.retryConfirmedClips(conversation.id, recordingEnabled = true, modelsReady = false, mac = me)
+        }
+        assertEquals(R.string.recording_models_missing, modelMissing.messageId)
+        assertEquals(ManualTranscriptionStatus.FAILED, ledger.pendingTranscriptionStatuses()[conversation.id])
+        assertFalse(store.clip(id).optBoolean(AUDIO_RETRY_REQUESTED))
+        assertTrue(store.exists(id))
+
+        store.dropPcm(id)
+        val expired = assertThrows(AudioRetryRejected::class.java) {
+            ledger.retryConfirmedClips(conversation.id, recordingEnabled = true, mac = me)
+        }
+        assertEquals(R.string.untranscribed_expired, expired.messageId)
     }
 
     @Test fun environmentFailurePausesAllWorkWithoutChargingTheCurrentClip() {
