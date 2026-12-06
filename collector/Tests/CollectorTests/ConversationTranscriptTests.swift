@@ -102,6 +102,17 @@ final class ConversationTranscriptTests: XCTestCase {
     XCTAssertEqual(transcript.pointLocations, [[]])
   }
 
+  func testRejectsAllSourcesWhenSourceCountDiffersFromPointCount() throws {
+    let utterance = "Bring the model."
+    let citation = [source("a", line: 0)]
+    for sources in [[citation], [citation, citation, citation]] {
+      let transcript = try transcript(
+        records: [record("a", body: "[10:00:00] 我：\(utterance)")],
+        turns: [turn("10:00:00", utterance)], sources: sources, points: ["First point", "Second point"])
+      XCTAssertEqual(transcript.pointLocations, [[], []], "Received \(sources.count) source lists")
+    }
+  }
+
   private func transcript(records: [[String: String]], turns: [[String: String]] = [],
                           sources: [[[String: Any]]]?, points: [String] = ["Check"]) throws -> ConversationTranscript {
     var wire: [String: Any] = [
