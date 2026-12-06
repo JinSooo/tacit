@@ -546,3 +546,18 @@ describe("--serve 路由解析", () => {
     expect(resolveServeTarget("/does-not-exist/", "", distDir)).toEqual({ kind: "not-found" });
   });
 });
+
+describe("AI 区示例", () => {
+  test("和产品截图用同一份虚构数据，文字取自演示后台的真实返回", () => {
+    const demo = JSON.parse(readFileSync(join(import.meta.dir, "../schema/fixtures/docs-demo/day.json"), "utf8"));
+    const project = demo.projects[0];
+    const session = demo.activities.find((activity: { recordIds: string[] }) => activity.recordIds.includes(project.thread.open.record));
+    for (const language of ["zh", "en"] as const) {
+      const html = readFileSync(join(import.meta.dir, `src/${language}/sections/ai.html`), "utf8");
+      for (const text of [project.name[language], project.thread.title[language], project.thread.brief[language],
+        project.thread.open.text[language], session.lines[0].text[language], session.lines[1].text[language]]) {
+        expect(html).toContain(text);
+      }
+    }
+  });
+});
