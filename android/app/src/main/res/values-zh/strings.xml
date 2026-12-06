@@ -64,6 +64,7 @@
     <string name="conversation_no_transcript">这场对话没有可显示的完整转写。</string>
     <string name="conversation_private">一场私密对话</string>
     <string name="conversation_removed">这场对话的记录已移除。</string>
+    <string name="conversation_unavailable">暂时无法读取这场对话。</string>
     <string name="conversation_untitled">一场对话</string>
     <string name="copied">已复制</string>
     <string name="copy">复制</string>
@@ -216,7 +217,7 @@
     <string name="recording_speaker_playing">手机正在外放声音，暂不录音</string>
     <string name="recording_start_failed">暂时无法开启录音，请稍后重试</string>
     <string name="recording_tail_failed">最后一段录音未能保存</string>
-    <string name="recordings_unavailable">暂时无法读取录音，正在重试。</string>
+    <string name="recordings_unavailable">暂时无法读取录音。</string>
     <string name="rejection_device">设备身份不匹配</string>
     <string name="rejection_correction_owner">只能修改当前配对上传的原记录</string>
     <string name="rejection_format">其他格式问题</string>

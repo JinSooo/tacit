@@ -64,6 +64,7 @@
     <string name="conversation_no_transcript">There is no complete transcript for this conversation.</string>
     <string name="conversation_private">Private conversation</string>
     <string name="conversation_removed">The records for this conversation were removed.</string>
+    <string name="conversation_unavailable">Couldn\'t read this conversation.</string>
     <string name="conversation_untitled">Conversation</string>
     <string name="copied">Copied</string>
     <string name="copy">Copy</string>
@@ -216,7 +217,7 @@
     <string name="recording_speaker_playing">Recording is paused while audio plays through the phone speaker</string>
     <string name="recording_start_failed">Couldn\'t start recording. Try again later.</string>
     <string name="recording_tail_failed">Couldn\'t save the last part of the recording</string>
-    <string name="recordings_unavailable">Couldn\'t read recordings. Retrying…</string>
+    <string name="recordings_unavailable">Couldn\'t read recordings.</string>
     <string name="rejection_device">Device mismatch</string>
     <string name="rejection_correction_owner">This pairing can only edit records it uploaded</string>
     <string name="rejection_format">Other formatting issue</string>

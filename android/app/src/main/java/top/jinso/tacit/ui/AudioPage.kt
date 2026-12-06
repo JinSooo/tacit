@@ -119,6 +119,7 @@ import java.util.concurrent.CompletableFuture
         reading.recorded = reading.recorded?.let { it.copy(speakers = change(it.speakers)) }
     }
     var loadFailed by remember { mutableStateOf(false) }
+    val readRetry = remember { AudioPageReadRetry() }
     val includeIgnored = false
     val update by app.updates.state.collectAsState()
     LaunchedEffect(resumed) {
@@ -155,7 +156,7 @@ import java.util.concurrent.CompletableFuture
         // A sync that brings new Mac summaries only touches the vault, so listen to both.
         owner?.lifecycle?.repeatOnLifecycle(Lifecycle.State.RESUMED) { merge(audio.changes, app.vault.changes).collectLatest {
             state = audio.state()
-            reading.recorded = retryAudioPageRead(onFailure = { loadFailed = true }) {
+            reading.recorded = retryAudioPageRead(onFailure = { loadFailed = true }, wait = readRetry::await) {
                 withContext(Dispatchers.IO) {
                     val voices = audio.listSpeakers(includeIgnored).get()
                     val mac = audio.macVoiceKnown().get()
@@ -383,7 +384,10 @@ import java.util.concurrent.CompletableFuture
         }
                 if ((!loaded && !loadFailed) || busy) item(key = "progress") { ProgressLine(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) }
                 if (loadFailed) item(key = "failed") {
-                    Text(strings.text(R.string.recordings_unavailable), Modifier.itemMotion(this).padding(top = 16.dp, end = 12.dp), color = tacitColors.attention)
+                    ReadRetryRow(
+                        strings.text(R.string.recordings_unavailable), readRetry::request,
+                        Modifier.itemMotion(this).padding(top = 8.dp, end = 12.dp),
+                    )
         } else if (loaded && day !in availableDays) item(key = "empty") {
                     Text(strings.text(R.string.timeline_empty), Modifier.itemMotion(this).padding(top = 48.dp, end = 12.dp),
                 style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif,

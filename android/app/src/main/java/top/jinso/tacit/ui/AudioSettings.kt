@@ -255,7 +255,11 @@ private fun SpeakerSettings(
     GroupLabel(strings.text(R.string.my_voice))
     val current = speakers
     when {
-        loadFailed -> GroupCard { SettingsRow(strings.text(R.string.voices_unavailable)) }
+        loadFailed -> GroupCard {
+            SettingsRow(strings.text(R.string.voices_unavailable)) {
+                TextAction(strings.text(R.string.retry), { refresh++ }, color = tacitColors.accent)
+            }
+        }
         current == null -> ProgressLine()
         else -> GroupCard {
             val overview = myVoiceOverview(current, macVoice)
@@ -390,6 +394,7 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
     }
     var storage by remember { mutableStateOf<AudioStorageUsage?>(null) }
     var loadFailed by remember { mutableStateOf(false) }
+    var refresh by remember { mutableIntStateOf(0) }
     var clear by remember { mutableStateOf(false) }
     var retentionConfirmation by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var savedDays by remember { mutableIntStateOf(app.prefs.retentionDays) }
@@ -399,7 +404,7 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
     }
     var macDays by remember { mutableStateOf<Int?>(null) }
     val owner = LocalActivity.current as? LifecycleOwner
-    LaunchedEffect(app, audio, busy, owner) {
+    LaunchedEffect(app, audio, busy, owner, refresh) {
         if (busy) return@LaunchedEffect
         suspend fun reload() {
             try {
@@ -441,7 +446,9 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
         }
         val syncedDays = macDays
         if (storage == null) {
-            if (loadFailed) GroupNote(strings.text(R.string.operation_failed), color = tacitColors.attention)
+            if (loadFailed) SettingsRow(strings.text(R.string.recordings_unavailable)) {
+                TextAction(strings.text(R.string.retry), { refresh++ }, color = tacitColors.accent)
+            }
             else ProgressLine()
         } else if (syncedDays != null) {
             SettingsRow(strings.text(R.string.retention_period), status = strings.text(R.string.follows_mac), value = format.retentionLabel(syncedDays))
