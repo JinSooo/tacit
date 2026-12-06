@@ -37,10 +37,13 @@ import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.audio.TranscriptDetail
 import top.jinso.tacit.core.HistoryRecord
+import top.jinso.tacit.core.localizeTranscriptLines
 import top.jinso.tacit.core.transcriptLine
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.Vault
+import top.jinso.tacit.i18n.AppLang
+import top.jinso.tacit.i18n.UiStrings
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.ui.components.*
 
@@ -75,7 +78,7 @@ private class ConversationJump(
 private data class ConversationHighlight(
     val content: ConversationContent,
     val reading: List<RenderedConversationPart>,
-    val ranges: Map<String, List<IntRange>>,
+    val ranges: Map<String, List<IntRange?>>,
     val opacity: State<Float>,
 )
 
@@ -240,8 +243,8 @@ private fun ConversationReading(
                 if (passage != null) turnKey(source.recordId, passage.turnIndex) to passage.range
                 else {
                     originalRevisions += source.revisionId
-                    val text = current.sourceTranscripts.getValue(source.recordId).lines[source.lineIndex]
-                    originalLineKey(source.revisionId, source.lineIndex) to text.indices
+                    // A raw citation covers the entire displayed line, including its localized speaker label.
+                    originalLineKey(source.revisionId, source.lineIndex) to null
                 }
             }
             if (originalRevisions.isNotEmpty()) {
@@ -340,11 +343,13 @@ private fun ConversationReading(
             }
             itemsIndexed(originalLines, key = { _, row -> row.key }) { index, row ->
                 val startsRecord = index > 0 && originalLines[index - 1].transcript != row.transcript
-                val text = sourceHighlight(row.text, row.key,
-                    highlight?.takeIf { it.content == content && it.reading === reading })
                 if (row.text.isBlank()) Spacer(Modifier.height(12.dp))
-                else Text(text, Modifier.padding(top = if (startsRecord) 24.dp else 0.dp),
-                    color = tacitColors.readingBody, style = readingTextStyle)
+                else {
+                    val source = highlight?.takeIf { it.content == content && it.reading === reading && row.key in it.ranges }
+                    val text = originalSourceText(row.text, format.lang, strings, source?.let { sourceHighlightStyle(it) })
+                    Text(text, Modifier.padding(top = if (startsRecord) 24.dp else 0.dp),
+                        color = tacitColors.readingBody, style = readingTextStyle)
+                }
             }
             if (expanded) itemsIndexed(transcripts, key = { _, transcript -> "record:${transcript.record.id}" }) { _, transcript ->
                 val record = transcript.record
@@ -371,7 +376,16 @@ private fun sourceHighlight(text: String, key: String, highlight: ConversationHi
     append(text)
     val ranges = highlight?.ranges?.get(key)
     if (ranges != null) {
-        val style = SpanStyle(background = tacitColors.accentContainer.copy(alpha = highlight.opacity.value))
-        for (range in ranges) addStyle(style, range.first, range.last + 1)
+        val style = sourceHighlightStyle(highlight)
+        for (range in ranges.filterNotNull()) addStyle(style, range.first, range.last + 1)
     }
+}
+
+@Composable
+private fun sourceHighlightStyle(highlight: ConversationHighlight) =
+    SpanStyle(background = tacitColors.accentContainer.copy(alpha = highlight.opacity.value))
+
+internal fun originalSourceText(raw: String, lang: AppLang, strings: UiStrings, style: SpanStyle?) = buildAnnotatedString {
+    append(localizeTranscriptLines(raw, lang, strings))
+    if (style != null) addStyle(style, 0, length)
 }
