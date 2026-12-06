@@ -1105,7 +1105,7 @@ public extension L10n {
     public static var allOff: String { L10n.text(zh: "都关着", en: "All off") }
     public static var needsPermission: String { L10n.text(zh: "需要授权", en: "Needs permission") }
     public static var recordableTools: String { L10n.text(zh: "能记录的工具", en: "Tools it can record") }
-    public static var keepOriginalAudio: String { L10n.text(zh: "原声保留", en: "Keep original audio") }
+    public static var keepOriginalAudio: String { originalAudioRetention }
     public static func retentionSummary(_ days: Int) -> String {
       days == 0 ? neverClearAutomatically : L10n.text(zh: "\(days) 天", en: days == 1 ? "1 day" : "\(days) days")
     }
