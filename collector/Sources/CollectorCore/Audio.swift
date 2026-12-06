@@ -56,7 +56,8 @@ public struct AudioMetadata: Codable, Equatable, Sendable {
   public func isMeeting(_ segment: AudioSegment) -> Bool {
     guard let meeting_periods else { return !meeting_apps.isEmpty }
     guard !meeting_periods.isEmpty, let start = AudioPolicy.date(segment.t_start), let end = AudioPolicy.date(segment.t_end) else { return false }
-    return meeting_periods.contains { $0.overlaps(start: start, end: end) }
+    // LocalTime.iso rounds down to whole seconds. Include the entire persisted end second.
+    return meeting_periods.contains { $0.overlaps(start: start, end: end.addingTimeInterval(1)) }
   }
   public mutating func transition(to next: AudioStatus, at date: Date, error: String? = nil) throws {
     let allowed: Bool
