@@ -311,11 +311,11 @@ if (searchBox) {
 // Theme icon toggle
 const toggle = document.getElementById("theme-toggle");
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
-const darkScreenshot = document.querySelector("[data-dark-screenshot]");
+const darkScreenshots = document.querySelectorAll("[data-dark-screenshot]");
 
 function syncThemeUi(theme) {
-  if (darkScreenshot) {
-    darkScreenshot.media = theme ? (theme === "dark" ? "all" : "not all") : darkQuery.media;
+  for (const source of darkScreenshots) {
+    source.media = theme ? (theme === "dark" ? "all" : "not all") : darkQuery.media;
   }
   if (!toggle) return;
   const isDark = theme === "dark" || (!theme && darkQuery.matches);
