@@ -159,7 +159,7 @@ internal fun ConversationDetail(
                 notify(strings.text(R.string.copied))
             }) { Icon(Icons.Outlined.ContentCopy, strings.text(R.string.copy)) }
             IconButton(enabled = canExport, onClick = {
-                exportText()?.let { shareRecordText(context, it) }
+                exportText()?.let { if (!shareRecordText(context, it)) notify(strings.text(R.string.operation_failed)) }
             }) { Icon(Icons.Outlined.Share, strings.text(R.string.share)) }
         }
         // Loading → the conversation as a cross-fade; the loading line itself only shows after a noticeable wait.
@@ -196,8 +196,9 @@ internal fun ConversationDetail(
                 else Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
                     reading.forEach { part ->
                         key(part.record.id) {
-                            val match = remember(part, target, located, currentContent != null) {
-                                if (located || currentContent == null || target?.recordId != part.record.id) null
+                            // Located in the text on screen, so a reload in the background does not drop the highlight.
+                            val match = remember(part, target, located) {
+                                if (located || target?.recordId != part.record.id) null
                                 else {
                                     val turns = if (part.corrected) transcriptParagraphs(part.transcript.body)
                                         else readableTranscriptTurns(part.transcript.body).map { it.line }

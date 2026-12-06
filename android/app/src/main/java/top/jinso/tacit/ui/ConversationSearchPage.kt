@@ -38,6 +38,7 @@ import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.ui.components.Caption
 import top.jinso.tacit.ui.components.PrivacyLock
+import top.jinso.tacit.ui.components.ReadRetryRow
 import java.time.ZoneId
 
 internal class ConversationSearchState {
@@ -68,11 +69,13 @@ internal fun ConversationSearchPage(
     val revision = ConversationSearchRevision(vaultVersion, audioVersion)
     val zone = clock.zone
     val phrase = state.query.trim()
-    val visible = state.result?.takeIf { it.phrase == phrase && it.revision == revision && it.zone == zone }
+    // Results stay on screen while new recordings arrive; a quieter refresh replaces them in place.
+    val visible = state.result?.takeIf { it.phrase == phrase && it.zone == zone }
     var index by remember(vault, audio, revision) { mutableStateOf<PhoneConversationSearch?>(null) }
-    LaunchedEffect(active, phrase, revision, zone) {
-        if (!active || phrase.isEmpty() || visible != null) return@LaunchedEffect
-        delay(240)
+    var retry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(active, phrase, revision, zone, retry) {
+        if (!active || phrase.isEmpty() || visible?.revision == revision) return@LaunchedEffect
+        delay(if (visible?.days == null) 240 else 2_000)
         val hits = try {
             val data = index ?: withContext(Dispatchers.IO) { loadPhoneConversationSearch(vault, audio) }.also { index = it }
             withContext(Dispatchers.Default) { data.find(phrase, zone) { ensureActive() } }
@@ -81,7 +84,9 @@ internal fun ConversationSearchPage(
         } catch (_: Exception) {
             null
         }
-        if (state.query.trim() == phrase && vault.changes.value == revision.vault && audio.changes.value == revision.audio) {
+        // A failed refresh keeps the results already on screen.
+        if (state.query.trim() == phrase && vault.changes.value == revision.vault && audio.changes.value == revision.audio &&
+            (hits != null || visible?.days == null)) {
             state.result = ConversationSearchResult(phrase, revision, zone, hits)
         }
     }
@@ -123,9 +128,12 @@ internal fun ConversationSearchPage(
         }
         if (visible == null) return@Column
         val days = visible.days
-        if (days.isNullOrEmpty()) {
+        if (days == null) {
+            ReadRetryRow(strings.text(R.string.operation_failed), { state.result = null; retry++ },
+                Modifier.padding(horizontal = 24.dp, vertical = 24.dp))
+        } else if (days.isEmpty()) {
             Text(
-                strings.text(if (days == null) R.string.operation_failed else R.string.search_no_results),
+                strings.text(R.string.search_no_results),
                 Modifier.padding(horizontal = 24.dp, vertical = 24.dp),
                 style = MaterialTheme.typography.titleLarge, color = tacitColors.muted, fontFamily = FontFamily.Serif,
             )
@@ -143,8 +151,8 @@ internal fun ConversationSearchPage(
                 }
                 items(day.hits, key = { "conversation-${it.conversation.conversationId}" }) { hit ->
                     SearchConversationRow(hit) {
-                        if (active && state.query.trim() == phrase && vault.changes.value == revision.vault &&
-                            audio.changes.value == revision.audio) {
+                        // The conversation page reads the current text itself, so a tap never waits for a refresh.
+                        if (active && state.query.trim() == phrase) {
                             keyboard?.hide()
                             onHit(hit)
                         }

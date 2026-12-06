@@ -70,12 +70,18 @@ internal fun copyRecordText(context: Context, body: String, sensitive: Boolean) 
     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
 }
 
-internal fun shareRecordText(context: Context, body: String) {
+/** False when the system refuses the hand-off, for example a conversation too long to pass between apps. */
+internal fun shareRecordText(context: Context, body: String): Boolean {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, body)
     }
-    context.startActivity(Intent.createChooser(send, null))
+    return try {
+        context.startActivity(Intent.createChooser(send, null))
+        true
+    } catch (_: RuntimeException) {
+        false
+    }
 }
 
 @Composable
