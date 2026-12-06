@@ -29,8 +29,12 @@ function setup() {
   const write = (target: string, events: unknown[], mtime = base) => { fs.writeFileSync(target, events.map(e => JSON.stringify(e)).join("\n") + "\n"); fs.utimesSync(target, mtime / 1000, mtime / 1000); };
   const run = async (now = base + 3_600_000, state?: State, since?: number) => {
     const records: RecordV1[] = [];
-    const next = await collect({ device: "mac", ...directories, now, state, since, onRecord(record) { expect(validateRecord(record)).toEqual({ ok: true }); records.push(record); } });
-    return { records, state: next };
+    const warnings: string[] = [];
+    const next = await collect({ device: "mac", ...directories, now, state, since,
+      onRecord(record) { expect(validateRecord(record)).toEqual({ ok: true }); records.push(record); },
+      onWarning(warning) { warnings.push(warning); },
+    });
+    return { records, state: next, warnings };
   };
   return { root, cwd, project, directories, env, file, write, run };
 }
@@ -41,6 +45,12 @@ function codex(role: string, text: unknown, time = base + 60_000, extra = {}) {
   return { type: "response_item", timestamp: new Date(time).toISOString(), payload: { type: "message", role, content: typeof text === "string" ? [{ type: role === "user" ? "input_text" : "output_text", text }] : text, ...extra } };
 }
 function meta(cwd: string) { return { type: "session_meta", timestamp: new Date(base).toISOString(), payload: { id: "codex-session", cwd } }; }
+function claudeBlock(id: string, stop_reason: string | null | undefined, block: object, time = base + 60_000) {
+  return claude("assistant", [], time, { message: { role: "assistant", id, stop_reason, content: [block] } });
+}
+function claudeText(id: string, stopReason: string | null | undefined, text: string, time?: number) {
+  return claudeBlock(id, stopReason, { type: "text", text }, time);
+}
 afterEach(() => { for (const dir of temporary.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
 
 // 回归：提炼层的 CLI 调用在 distill-work 里运行，不能被当成用户会话采回来（2026-11-08 设计时预防）。
@@ -134,6 +144,150 @@ test("两种格式只留下亲自输入和可见回复，并生成上下文、�
   expect(records[0]!.body).toBe("[我] 修复\n合成问题\n\n[AI] 修好了");
   expect(records[0]!.title).toContain("Claude Code · project · 修复 合成问题");
   expect(Date.parse(records[0]!.t_end!)).toBe(base + 120_000);
+});
+
+test("Codex 投影最终回复和无 phase 的旧回复，跳过 commentary、analysis 和非 all 的接收人", async () => {
+  const s = setup();
+  s.write(s.file("codex"), [meta(s.cwd),
+    codex("user", "检查温室门"),
+    codex("assistant", "先读取传感器", base + 61_000, { phase: "commentary" }),
+    codex("assistant", "内部判断", base + 62_000, { phase: "final_answer", channel: "analysis" }),
+    codex("assistant", "发给传感器", base + 63_000, { phase: "final_answer", recipient: "sensor" }),
+    codex("assistant", "温室门已关", base + 64_000, { phase: "final_answer", recipient: "all" }),
+    codex("assistant", "侧门也已关", base + 65_000, { phase: "final_answer" }),
+    codex("assistant", "旧日志中的回复", base + 66_000),
+  ]);
+  const { records } = await s.run();
+  expect(records.map(record => record.body)).toEqual([
+    "[我] 检查温室门\n\n[AI] 温室门已关\n\n[AI] 侧门也已关\n\n[AI] 旧日志中的回复",
+  ]);
+});
+
+test("Claude Code 按同一消息的 stop_reason 过滤拆行的工具调用，保留全部最终文字块", async () => {
+  const s = setup();
+  s.write(s.file("claude"), [
+    claude("user", "检查温室窗户"),
+    claudeBlock("tool", "tool_use", { type: "thinking", thinking: "内部判断" }, base + 61_000),
+    claudeText("tool", "tool_use", "我先看看窗户", base + 62_000),
+    claudeBlock("tool", "tool_use", { type: "tool_use", name: "sensor" }, base + 63_000),
+    claudeText("end", "end_turn", "北窗已关", base + 64_000),
+    claudeText("end", "end_turn", "南窗也已关", base + 65_000),
+    claudeText("stop", "stop_sequence", "东窗已关", base + 66_000),
+    claudeText("limit", "max_tokens", "西窗已关", base + 67_000),
+    claudeText("null", null, "屋顶窗已关", base + 68_000),
+    claudeText("legacy", undefined, "旧日志中的回复", base + 69_000),
+  ]);
+  const { records } = await s.run();
+  expect(records.map(record => record.body)).toEqual([
+    "[我] 检查温室窗户\n\n[AI] 北窗已关\n\n[AI] 南窗也已关\n\n[AI] 东窗已关\n\n[AI] 西窗已关\n\n[AI] 屋顶窗已关\n\n[AI] 旧日志中的回复",
+  ]);
+});
+
+test("Claude Code 跳过 sidechain 的双向消息与未知行，推进偏移且不告警", async () => {
+  const s = setup();
+  const file = s.file("claude");
+  s.write(file, [
+    claude("user", "核对苗床编号", base + 60_000, { isSidechain: false }),
+    claude("user", "子任务输入", base + 61_000, { isSidechain: true }),
+    claude("assistant", "子任务回答", base + 62_000, { isSidechain: true }),
+    ...Array.from({ length: 60 }, () => ({ type: "fixture_sidechain_event", isSidechain: true })),
+  ]);
+  const { records, state, warnings } = await s.run();
+  expect(records.map(record => record.body)).toEqual(["[我] 核对苗床编号"]);
+  expect(state.files[file]?.offset).toBe(fs.statSync(file).size);
+  expect(warnings).toEqual([]);
+});
+
+test.each([".jsonl", ".jsonl.zst"])("Codex 跳过整个 subagent 文件 %s，保留普通会话且不告警", async extension => {
+  const s = setup();
+  const header = meta(s.cwd);
+  const file = s.file("codex", "child" + extension);
+  const events = [
+    { ...header, payload: { ...header.payload, id: "child", thread_source: "subagent" } },
+    codex("user", "子任务输入"),
+    codex("assistant", "子任务回答", base + 61_000, { phase: "final_answer" }),
+    ...Array.from({ length: 60 }, () => ({ type: "fixture_subagent_event" })),
+  ];
+  const text = events.map(event => JSON.stringify(event)).join("\n") + (extension === ".jsonl" ? "\n" : "");
+  fs.writeFileSync(file, extension === ".jsonl" ? text : zstdCompressSync(Buffer.from(text)));
+  fs.utimesSync(file, base / 1000, base / 1000);
+  s.write(s.file("codex", "parent.jsonl"), [
+    { ...header, payload: { ...header.payload, thread_source: "user" } },
+    codex("user", "检查育苗灯"),
+  ]);
+  const { records, state, warnings } = await s.run();
+  expect(records.map(record => record.body)).toEqual(["[我] 检查育苗灯"]);
+  expect(state.files[file]?.offset).toBe(Buffer.byteLength(text));
+  expect(warnings).toEqual([]);
+});
+
+test("Codex 恢复旧游标时只核对文件头，仍跳过新追加的子任务消息", async () => {
+  const s = setup();
+  const { state } = await s.run();
+  const file = s.file("codex");
+  const header = meta(s.cwd);
+  s.write(file, [
+    { ...header, payload: { ...header.payload, thread_source: "subagent" } },
+    codex("user", "旧游标已读过的子任务输入"),
+  ]);
+  const stat = fs.statSync(file);
+  state.files[file] = {
+    offset: stat.size, size: stat.size, mtime: stat.mtimeMs, identity: `${stat.dev}:${stat.ino}`,
+    session: "codex:codex-session", cwd: s.cwd,
+  };
+  fs.appendFileSync(file, JSON.stringify(codex("assistant", "新增的子任务回答", base + 62_000, { phase: "final_answer" })) + "\n");
+  fs.utimesSync(file, (base + 62_000) / 1000, (base + 62_000) / 1000);
+  const next = await s.run(base + 3_600_000, state);
+  expect(next.records).toEqual([]);
+  expect(next.state.files[file]?.offset).toBe(fs.statSync(file).size);
+  expect(next.warnings).toEqual([]);
+});
+
+test("只有过程话的中断回合只记录用户输入", async () => {
+  const s = setup();
+  s.write(s.file("codex"), [
+    meta(s.cwd), codex("user", "看水位"),
+    codex("assistant", "我去读水位计", base + 90_000, { phase: "commentary" }),
+  ]);
+  s.write(s.file("claude"), [
+    claude("user", "看湿度"), claudeText("tool", "tool_use", "我去读湿度计", base + 90_000),
+  ]);
+  const { records } = await s.run();
+  expect(Object.fromEntries(records.map(record => [record.source, record.body]))).toEqual({
+    "claude_code.session": "[我] 看湿度", "codex.session": "[我] 看水位",
+  });
+  expect(records.map(record => Date.parse(record.t_end!))).toEqual([base + 60_000, base + 60_000]);
+});
+
+test("Codex 自动续跑后同一批的真人输入和最终回复仍保留", async () => {
+  const s = setup();
+  const header = meta(s.cwd);
+  s.write(s.file("codex"), [
+    { ...header, payload: { ...header.payload, thread_source: null } },
+    codex("user", "Continue where you left off."),
+    codex("assistant", "继续查传感器", base + 61_000, { phase: "commentary" }),
+    codex("user", "先关北侧水阀", base + 62_000),
+    codex("assistant", "北侧水阀已关", base + 63_000, { phase: "final_answer" }),
+  ]);
+  const { records } = await s.run();
+  expect(records.map(record => record.body)).toEqual([
+    "[我] Continue where you left off.\n\n[我] 先关北侧水阀\n\n[AI] 北侧水阀已关",
+  ]);
+});
+
+test.each(["codex", "claude"] as const)("被过滤的 %s 过程话推进行偏移且不计为未知行", async provider => {
+  const s = setup();
+  const file = s.file(provider);
+  const unexpectedBlock = { type: "fixture_unrecognized_block" };
+  const row = provider === "codex"
+    ? codex("assistant", [unexpectedBlock], base + 61_000, { phase: "commentary" })
+    : claudeBlock("tool", "tool_use", unexpectedBlock, base + 61_000);
+  const header = provider === "codex" ? [meta(s.cwd)] : [];
+  s.write(file, [...header, ...Array.from({ length: 60 }, () => row)]);
+  const { records, state, warnings } = await s.run();
+  expect(records).toEqual([]);
+  expect(state.files[file]?.offset).toBe(fs.statSync(file).size);
+  expect(warnings).toEqual([]);
 });
 
 test("整点分桶：结束十分钟后关闭，未改三十分钟也关闭，空跑不重复", async () => {

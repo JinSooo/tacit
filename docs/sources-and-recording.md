@@ -37,6 +37,7 @@ Tacit includes read-only session readers for ten AI coding tools:
 
 How session capture works:
 
+- For Claude Code and Codex, Tacit keeps your input and the assistant's final replies. It skips marked progress messages, including Claude Code's text before a tool call, and conversations within marked subtasks. If a turn ends early, its progress messages stay excluded. Older logs without these markers are read as before, and existing Timeline records are kept.
 - Sessions upload once quiet for 3 minutes, or at most 15 minutes after the earliest pending message, so drafts appear on your Timeline quickly.
 - Presence duration counts active turns with real user input (capped at 30 minutes per input). Automated continuation runs, scheduled tasks, compaction summaries, and evaluation sessions are counted as 0 duration and excluded from the Simple timeline while remaining searchable.
 - If an upstream tool changes its local log format, Tacit shows a status notice in **Settings › Sources** instead of silently dropping records.
