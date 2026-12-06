@@ -107,6 +107,70 @@ test("LAN 仅在邀请或设备存在时监听，hello 返回身份，本机管�
   } finally { await hub.dispose(); }
 });
 
+test("配对手机能从未整理往日的段打开原文，撤回后不再收到该段", async () => {
+  const hub = await runningHub();
+  try {
+    const store = new DistillStore(hub.db);
+    const start = localDayStartAt(hub.time(), -2) + 8 * 60 * minute;
+    const date = localDateString(start);
+    const activity = (key: string, offset: number, body: string) => fixture({
+      source: "codex.session", source_ref: "nursery#" + key, kind: "span", title: "整理苗圃",
+      t_start: toLocalIso(start + offset * minute), t_end: toLocalIso(start + (offset + 1) * minute), body: "[我] " + body,
+    });
+    const open = activity("open", 0, "春季花种的分类清单已经核对。");
+    const hidden = { ...activity("private", 20, "私密方案不公开。"), sensitivity: "private" as const };
+    const excluded = activity("excluded", 40, "这份示例选择退出整理。");
+    const deleted = activity("deleted", 60, "这份示例已删除。");
+    const corrected = activity("corrected", 80, "这一段改成私密。");
+    const detached = activity("detached", 100, "这场讨论不属于原事项。");
+    const privateVersion = fixture({
+      source: "manual.correction", corrects: corrected.id, sensitivity: "private", body: "私密修正正文。",
+      t_start: toLocalIso(start + 81 * minute),
+    });
+    expect(hub.db.ingest([open, hidden, excluded, deleted, corrected, privateVersion, detached]).accepted).toBe(7);
+    projectionWithdrawal(hub.db.db, () => markDistillExclusions(store, new Set([excluded.id]), hub.time()));
+    expect(hub.db.deleteMany([deleted.id])).toBe(1);
+    store.upsertThread({ id: "planting", title: "春季播种", status: "active" });
+    store.createFrame({ id: "planting-frame", key: "nursery:planting", record_ids: [detached.id],
+      t_start_ms: Date.parse(detached.t_start), t_end_ms: Date.parse(detached.t_end!), chars: detached.body.length,
+      private: 0, status: "new" });
+    store.assign("planting-frame", "planting", "user", 1);
+    const phone = await hub.pair("view", "android");
+    const collector = await hub.pair("collect");
+    const pull = (cursor: number, epoch?: number) => phone.send<ProjectionPage>("projection.pull", { cursor, epoch, window_days: 30 });
+    const page = await pull(0);
+    expect(page.status).toBe(200);
+    expect(await collector.send("projection.pull", { cursor: 0 })).toMatchObject({ status: 403 });
+    const day = page.body.changes.find(change => change.kind === "day" && change.id === date);
+    expect(day).toMatchObject({ op: "upsert", data: { detail: null, drafts: [
+      { id: open.id, late: true, record_ids: [open.id], devices: ["mac"] },
+      { late: true, record_ids: [detached.id], thread_id: "planting" },
+    ] } });
+    const drafts = (day?.data as { drafts: DraftItem[] }).drafts;
+    for (const record of [hidden, excluded, deleted, corrected, privateVersion]) {
+      expect(JSON.stringify(day?.data)).not.toContain(record.id);
+      expect(JSON.stringify(day?.data)).not.toContain(record.body);
+    }
+    expect(await phone.send("records.get", { ids: drafts[0]!.record_ids, include_corrections: true }))
+      .toMatchObject({ status: 200, body: { records: [{ id: open.id, body: open.body }] } });
+
+    expect(store.detachRecord(detached.id)).toMatchObject({ frames: 1 });
+    const detachedPage = await pull(page.body.cursor, page.body.epoch);
+    const revisedDay = detachedPage.body.changes.find(change => change.kind === "day" && change.id === date);
+    expect(revisedDay).toMatchObject({ op: "upsert", data: { detail: null, drafts: [{ record_ids: [open.id] }] } });
+    expect(JSON.stringify(revisedDay)).not.toContain(detached.id);
+    expect(await phone.send("records.get", { ids: [detached.id] }))
+      .toMatchObject({ status: 200, body: { records: [{ id: detached.id, body: detached.body }] } });
+
+    const admin = await hub.pair("admin");
+    expect(await admin.send("segment.exclude", { date, id: drafts[0]!.id, t_start: drafts[0]!.t_start, record_ids: drafts[0]!.record_ids }))
+      .toMatchObject({ status: 200, body: { excluded: 1 } });
+    const after = await pull(detachedPage.body.cursor, detachedPage.body.epoch);
+    expect(after.body.changes).toContainEqual(expect.objectContaining({ id: date, kind: "day", op: "delete" }));
+    expect(after.body.changes).toContainEqual(expect.objectContaining({ id: open.id, kind: "record_gone", op: "delete" }));
+  } finally { await hub.dispose(); }
+});
+
 test("desktop project evidence stays live across summary catch-up, private corrections and deletions", async () => {
   const hub = await runningHub();
   try {
@@ -226,14 +290,19 @@ test("desktop decision history uses only the live direct predecessor over HTTP a
         reason, valid_at: at, created_at: at, origin: "llm" });
       return id;
     }
-    const sunday = record("sunday", "苗圃 v1 先选五家。", "2026-11-22T09:00:00Z");
+    // Keep the decision history outside the recent draft window so the snapshot tests
+    // on-demand decision evidence independently of the timeline's own public excerpts.
+    const at = (day: number, hour: number, minutes = 0) =>
+      new Date(localDayStartAt(hub.time(), day - 42) + (hour * 60 + minutes) * minute).toISOString();
+    const sunday = record("sunday", "苗圃 v1 先选五家。", at(0, 9));
     const proposal = "建议苗圃 v1 先选十家。";
     const confirmation = "可以，按你说的来。";
-    const priorPart = record("monday", `[AI] ${proposal}`, "2026-11-23T12:59:00Z", "garden#2026-11-23T12:59:00Z");
-    const monday = record("monday", `[我] ${confirmation}`, "2026-11-23T13:00:00Z", "garden#2026-11-23T12:59:00Z#2");
-    const question = record("thursday", "苗圃 v1 到底要选几家？", "2026-11-25T12:00:00Z");
-    const thursday = record("thursday", "苗圃 v1 改为三家，因为本周人手有限。", "2026-11-26T14:00:00Z");
-    const otherVersion = record("independent", "苗圃 v2 保留十家。", "2026-11-26T12:00:00Z");
+    const firstBatch = `garden#${at(1, 12, 59)}`;
+    const priorPart = record("monday", `[AI] ${proposal}`, at(1, 12, 59), firstBatch);
+    const monday = record("monday", `[我] ${confirmation}`, at(1, 13), firstBatch + "#2");
+    const question = record("thursday", "苗圃 v1 到底要选几家？", at(3, 12));
+    const thursday = record("thursday", "苗圃 v1 改为三家，因为本周人手有限。", at(4, 14));
+    const otherVersion = record("independent", "苗圃 v2 保留十家。", at(4, 12));
     const earliest = fact("sunday", "五家", [sunday]);
     const previous = fact("monday", "十家", [priorPart, monday]);
     const open = fact("thursday", question.body, [question], { kind: "open" });
