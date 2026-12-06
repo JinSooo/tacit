@@ -1,0 +1,12 @@
+[
+  {"name":"no tags","probabilities":{},"music":false},
+  {"name":"just below the threshold","probabilities":{"137":0.39},"music":false},
+  {"name":"music at the threshold","probabilities":{"137":0.40},"music":true},
+  {"name":"singing at the threshold","probabilities":{"27":0.40},"music":true},
+  {"name":"song at the threshold","probabilities":{"266":0.40},"music":true},
+  {"name":"vocal music at the threshold","probabilities":{"254":0.40},"music":true},
+  {"name":"pop music at the threshold","probabilities":{"216":0.40},"music":true},
+  {"name":"strong speech over loud music","probabilities":{"0":0.97,"137":0.42},"music":true},
+  {"name":"speech and narration","probabilities":{"0":0.97,"1":0.46,"137":0.08},"music":false},
+  {"name":"several scores below the threshold","probabilities":{"27":0.39,"137":0.39,"216":0.39,"254":0.39,"266":0.39},"music":false}
+]
