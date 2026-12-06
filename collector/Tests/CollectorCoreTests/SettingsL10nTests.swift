@@ -29,6 +29,19 @@ func audioRetentionUsesTheSameValuesInBothLanguages(_ language: AppLanguage) {
     #expect(L10n.Settings.neverClearAutomatically == (language == .zh ? "不自动清除" : "Never clear automatically"))
     #expect(L10n.Settings.retentionUnit(1) == (language == .zh ? "天" : "day"))
     #expect(L10n.Settings.retentionUnit(17) == (language == .zh ? "天" : "days"))
+    #expect(L10n.Settings.keepOriginalAudio == (language == .zh ? "原始音频保留" : "Original audio retention"))
+  }
+}
+
+@Test func collectPermissionHelpStatesTheTimelineRestrictionInBothLanguages() {
+  let expected: [(AppLanguage, String)] = [
+    (.zh, "采集：只上传本机记录，看不到时间线。"),
+    (.en, "Collect: Upload records from this device only, with no timeline access."),
+  ]
+  for (language, note) in expected {
+    AppLanguage.$scopedLanguage.withValue(language) {
+      #expect(L10n.Settings.devicesNote.split(separator: "\n").first.map(String.init) == note)
+    }
   }
 }
 

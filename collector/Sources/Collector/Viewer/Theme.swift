@@ -30,9 +30,11 @@ enum SourceInfo {
   static func name(_ source: String, catalog: [DataSourceStatus] = []) -> String {
     if let tool = AgentTools.session(source: source) { return tool.label }
     if let name = names[source] { return L10n.text(zh: name, en: englishNames[source] ?? name) }
-    if let id = DataSourceCatalog.extensionID(for: source),
-       let title = catalog.first(where: { $0.id == id })?.title.trimmingCharacters(in: .whitespacesAndNewlines),
-       !title.isEmpty, title != source, title != id { return title }
+    if let id = DataSourceCatalog.extensionID(for: source) {
+      if let title = catalog.first(where: { $0.id == id })?.title.trimmingCharacters(in: .whitespacesAndNewlines),
+         !title.isEmpty, title != source { return title }
+      return id
+    }
     return L10n.text(zh: "其他来源", en: "Other sources")
   }
   /// 筛选里的来源和显示名。Mac 和 Windows 都有同一种来源时才写是哪一种电脑。

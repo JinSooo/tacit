@@ -3,6 +3,64 @@ import Testing
 @testable import Collector
 import CollectorCore
 
+@MainActor @Test func reopeningMenuBarKeepsTheLastSuccessfulLayoutUntilRefresh() async throws {
+  let configuration = URLSessionConfiguration.ephemeral
+  configuration.protocolClasses = [MenuBarReadsStub.self]
+  let api = HubAPI(base: { URL(string: "http://menu-bar.test")! }, token: { "fixture" }, configuration: configuration)
+  let store = ViewerStore(api: api, device: "fixture", controls: nil)
+  let model = MenuBarPanelModel()
+
+  model.prepareToPresent(using: store)
+  #expect(model.snapshot.hour == nil)
+  #expect(model.snapshot.recent == nil)
+  #expect(model.snapshot.staleRecentReadAt == nil)
+  await model.load(using: store)
+  let hour = try #require(model.snapshot.hour)
+  let recent = try #require(model.snapshot.recent)
+  #expect(hour.map(\.id) == ["fixture-span"])
+  #expect(recent.map(\.id) == ["fixture-span"])
+  #expect(model.snapshot.nowSummary == "Sorting postcards")
+
+  model.presented = false
+  model.prepareToPresent(using: store)
+  #expect(model.snapshot.hour == hour)
+  #expect(model.snapshot.recent == recent)
+  #expect(model.snapshot.nowSummary == "Sorting postcards")
+  #expect(model.snapshot.staleRecentReadAt == nil)
+}
+
+private final class MenuBarReadsStub: URLProtocol, @unchecked Sendable {
+  override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "menu-bar.test" }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    let body: String
+    let status: Int
+    switch request.url?.path {
+    case "/v1/now":
+      body = #"{"now":{"brief":"Sorting postcards"}}"#
+      status = 200
+    case "/v1/records":
+      let date = Date()
+      let start = DeviceProtocol.formatRFC3339(date.addingTimeInterval(-60))
+      let end = DeviceProtocol.formatRFC3339(date)
+      body = """
+        {"records":[{"id":"fixture-span","source":"mac.app","t_start":"\(start)","t_end":"\(end)"}]}
+        """
+      status = 200
+    default:
+      body = "{}"
+      status = 404
+    }
+    let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data(body.utf8))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  override func stopLoading() {}
+}
+
 @MainActor @Test func menuBarSeparatesCachedReadsFromFreshActivityAndSummaryStatus() throws {
   let decoder = JSONDecoder()
   decoder.keyDecodingStrategy = .convertFromSnakeCase

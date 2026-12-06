@@ -44,4 +44,21 @@ import Testing
     #expect(height(in: 530) == fullHeight)
     #expect(height(in: 345) > fullHeight)
   }
+
+  for language in AppLanguage.allCases {
+    AppLanguage.$scopedLanguage.withValue(language) {
+      func width(records: [HistoryRecord], largestRecordCount: Int) -> CGFloat {
+        let block = SegmentBlock(segment: activity, records: records)
+        let row = SegmentRow(block: block, selected: false, expanded: false,
+                             largestRecordCount: largestRecordCount, action: {})
+        return NSHostingView(rootView: row).fittingSize.width
+      }
+
+      let compact = width(records: [record], largestRecordCount: 1)
+      let reserved = width(records: [record], largestRecordCount: 12)
+      let withCount = width(records: [record, record], largestRecordCount: 12)
+      #expect(reserved > compact)
+      #expect(abs(reserved - withCount) < 1)
+    }
+  }
 }

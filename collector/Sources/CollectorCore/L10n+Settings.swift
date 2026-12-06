@@ -349,7 +349,7 @@ public extension L10n {
     public static var devicesNote: String {
       L10n.text(
         zh: "采集：只上传本机记录，看不到时间线。\n查看：这是手机的默认权限，可上传记录、查看时间线和非私密原文。\n管理：Mac 和 Windows 可查看私密原文、管理设备和后台设置。",
-        en: "Collect: Upload this device’s records only.\nView: The default for phones allows uploads and access to the timeline and non-private originals.\nManage: On Mac and Windows, this adds access to private originals, device management, and background service settings."
+        en: "Collect: Upload records from this device only, with no timeline access.\nView: The default for phones allows uploads and access to the timeline and non-private originals.\nManage: On Mac and Windows, this adds access to private originals, device management, and background service settings."
       )
     }
     public static func deviceRelayPending(_ count: Int) -> String {
@@ -1105,7 +1105,7 @@ public extension L10n {
     public static var allOff: String { L10n.text(zh: "都关着", en: "All off") }
     public static var needsPermission: String { L10n.text(zh: "需要授权", en: "Needs permission") }
     public static var recordableTools: String { L10n.text(zh: "能记录的工具", en: "Tools it can record") }
-    public static var keepOriginalAudio: String { L10n.text(zh: "原声保留", en: "Keep original audio") }
+    public static var keepOriginalAudio: String { originalAudioRetention }
     public static func retentionSummary(_ days: Int) -> String {
       days == 0 ? neverClearAutomatically : L10n.text(zh: "\(days) 天", en: days == 1 ? "1 day" : "\(days) days")
     }
