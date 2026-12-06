@@ -1358,7 +1358,8 @@ async function overviewStep(d: Deps, store: DistillStore, date: string, now: num
       return { calls, ok: false, error: "unknown" };
     }
     const { overview_failure: _settled, ...rest } = detail;
-    const next = { ...rest, summary: changed ? summary : detail.summary, overview_input: input, overview_checked_ms: now };
+    // An unchanged input made no call, so there is nothing that settles its failure count.
+    const next = { ...(changed ? rest : detail), summary: changed ? summary : detail.summary, overview_input: input, overview_checked_ms: now };
     store.upsertDay({ date, detail: next, brief: next.summary, ...(closeDay ? { needs_regen: 0 } : {}), ...(result ? { updated_at: new Date(d.now?.() ?? now).toISOString() } : {}) });
     appliedCall(d.db, result?.call_id);
     return { calls, ok: true };

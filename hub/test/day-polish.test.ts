@@ -663,6 +663,17 @@ test("过往日期的概述同一份输入最多被拒 3 次，之后留用已�
   expect(store.day(date)?.needs_regen).toBe(0);
   expect(itemIds(view(1920))).toEqual([record.id]);
   expect(dayCalls()).toHaveLength(1);
+
+  // 手动重新整理这一天：输入没变就不再问模型，用尽的次数也不清掉。
+  failOverview = false;
+  const failure = store.day(date)?.detail?.overview_failure;
+  expect(failure?.count).toBe(3);
+  const requests = new DistillRequests(ctx.db), state: LoopState = { lastRound: 0, enabledDefault: at(3000) };
+  const queued = requests.create({ kind: "regen_days", from: date, to: date }, at(3000)).request;
+  await distillTick(deps(at(3000)), state, at(3000));
+  expect(requests.get(queued.id)?.status).toBe("done");
+  expect(overviewCalls()).toHaveLength(6);
+  expect(store.day(date)?.detail?.overview_failure).toEqual(failure);
 });
 
 test.each(["today", "close"] as const)("%s 原文已核实只有请求的段，模型照样写了也直接省略，不重试", async mode => {

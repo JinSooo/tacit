@@ -286,6 +286,29 @@ test("a reset after old receipts expire preserves history references and tombsto
   }
 });
 
+test("a reset interrupted between its two writes still keeps the receipts of the week it looks back on", async () => {
+  const s = setup();
+  const later = 10 * 24 * 60;
+  s.append("synthetic erased note", 1);
+  expect(await s.run(5)).toMatchObject({ accepted: 1, stateWritten: true });
+  const erased = s.db.db.prepare("SELECT id FROM records LIMIT 1").get() as { id: string };
+  expect(s.db.delete(erased.id)).toBe(true);
+  fs.unlinkSync(s.stateFile);
+  collectLogs();
+  const sync = fileOperations.syncDirectory;
+  const interruption = spyOn(fileOperations, "syncDirectory").mockImplementation(dir => {
+    sync(dir);
+    if (dir === s.stateDir && fs.existsSync(s.stateFile)) throw new Error("synthetic interruption");
+  });
+  try { expect(await s.run(6)).toMatchObject({ failure: "storage" }); }
+  finally { interruption.mockRestore(); }
+  await s.run(7);
+  await s.run(later);
+  const command = [...s.command, "--since", new Date(hour - 30 * 86_400_000).toISOString()];
+  expect(await s.run(later + 4, { command })).toMatchObject({ accepted: 0 });
+  expect(s.stored()).toEqual([]);
+});
+
 test.each(["lost key", "damaged delivery database"] as const)("after a %s, a later full import neither duplicates nor revives the week before the reset", async cause => {
   const s = setup();
   const recent = -2 * 24 * 60, later = 10 * 24 * 60;
