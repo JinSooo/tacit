@@ -145,6 +145,40 @@ test("普通连字符词不会阻断同名对象，也不会把无关事项拉�
   } finally { ctx.cleanup(); }
 });
 
+test.each([
+  { old: 'Use "A" or "B" for color.', newer: 'Pick "X" or "Y" for layout.' },
+  { old: 'Rename `x` to `y` in parser.', newer: 'Move `a` to `b` in storage.' },
+  { old: '导出页增加“全部”选项。', newer: '搜索筛选默认选中“全部”。' },
+  { old: '把"A" 改成 "B"作为背景。', newer: '把"X" 改成 "Y"作为布局。' },
+  { old: 'Use “İ” for color.', newer: 'Use “İ” for layout.' },
+])("短引号和通用词不会关联无关决定：$old", async ({ old, newer }) => {
+  const ctx = seed(), calls: LLMRequest[] = [];
+  try {
+    ctx.add("unrelated", "other", old, "decision", note(0, old));
+    const related = "启用“星灯模式”。";
+    ctx.add("related", "start", related, "decision", note(1, related));
+    addUnrelated(ctx);
+    ctx.add("new", "changes", newer + "同时取消“星灯模式”。", "rejected", note(80, newer));
+    await projectStep({ db: ctx.db, llm: model(calls, () => []) }, ctx.store, base + 81 * 60_000);
+    expect(comparedFacts(comparison(calls)).filter(id => id === "related" || id === "unrelated")).toEqual(["related"]);
+  } finally { ctx.cleanup(); }
+});
+
+test.each([
+  { label: "书名号", old: "《星灯模式》", newer: "“星灯模式”" },
+  { label: "中文单引号", old: "‘星灯模式’", newer: "“星灯模式”" },
+  { label: "大小写", old: "`SyncService`", newer: "`syncservice`" },
+])("不同事项可按名称补选：$label", async ({ old, newer }) => {
+  const ctx = seed(), calls: LLMRequest[] = [];
+  try {
+    ctx.add("old", "start", `启用${old}。`, "decision", note(0, `启用${old}。`));
+    addUnrelated(ctx);
+    ctx.add("new", "stop", `取消${newer}。`, "rejected", note(80, `取消${newer}。`));
+    await projectStep({ db: ctx.db, llm: model(calls, () => []) }, ctx.store, base + 81 * 60_000);
+    expect(comparedFacts(comparison(calls))).toContain("old");
+  } finally { ctx.cleanup(); }
+});
+
 test.each(["same thread", "delimited name"])("用事项或标出的对象名称补选没有版本的决定：%s", async scenario => {
   const ctx = seed(), calls: LLMRequest[] = [];
   const older = note(0, "已确定延后「星灯模式」的交付。"), newer = note(80, "取消星灯模式的交付。");
