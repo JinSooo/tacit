@@ -820,7 +820,12 @@ struct ConversationBody: View {
     .task(id: readyToJump?.id) {
       guard let jump = readyToJump, let target = jump.locations.first?.anchor else { return }
       let reached = await reachSource(target, jump: jump)
-      guard !Task.isCancelled, readyToJump?.id == jump.id else { return }
+      guard readyToJump?.id == jump.id else {
+        // The reader scrolled or closed the section mid-jump. Drop it so it cannot pull the page back later.
+        if pending?.id == jump.id { pending = nil }
+        return
+      }
+      guard !Task.isCancelled else { return }
       pending = nil
       guard reached else { return }
       rawHighlightRows = jump.rawRows

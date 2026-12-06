@@ -70,6 +70,8 @@ final class ConversationOriginalTextView: NSTextView {
 
   private var highlighted: [NSRange] = []
   private var highlightColor: NSColor?
+  /// Compare against the Swift string we set: reading `string` bridges the whole storage on every animation frame.
+  private var currentText = ""
   private let storage = NSTextStorage()
 
   init() {
@@ -93,7 +95,8 @@ final class ConversationOriginalTextView: NSTextView {
   required init?(coder: NSCoder) { nil }
 
   func setTranscript(_ text: String) {
-    guard !string.utf8.elementsEqual(text.utf8) else { return }
+    guard currentText != text else { return }
+    currentText = text
     highlighted = []
     highlightColor = nil
     let paragraph = NSMutableParagraphStyle()
