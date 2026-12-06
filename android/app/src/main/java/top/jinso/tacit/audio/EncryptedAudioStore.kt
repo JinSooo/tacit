@@ -4,7 +4,9 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
+import android.util.Log
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
@@ -13,6 +15,7 @@ import java.security.KeyStore
 import java.util.TreeSet
 import java.util.UUID
 import javax.crypto.Cipher
+import javax.crypto.BadPaddingException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -88,6 +91,7 @@ internal class EncryptedAudioStore(context: Context) : AudioErasureStore {
     }
     private val indexFile = File(dir, "index.enc")
     private var loaded: JSONObject? = null
+    private var unreadableClipMetadata = false
     /**
      * In memory the index keeps every clip under "clips" and every voice under "speakers". On disk only
      * conversations and transcripts live in index.enc; each clip is `<id>.meta.enc` and each voice is
@@ -101,12 +105,24 @@ internal class EncryptedAudioStore(context: Context) : AudioErasureStore {
         } else JSONObject()
         // Older layouts kept clips and voices inside index.enc. Item files are written before the head,
         // so a crash in between replays the migration.
-        val legacyClips = head.optJSONArray("clips")?.objects()?.filter { exists(it.getString("id")) }
+        val legacyClips = head.optJSONArray("clips")
         val legacySpeakers = head.optJSONArray("speakers")?.objects()
-        legacyClips?.forEach { compactClip(it); writeItem(META, it) }
+        if (legacyClips != null) for (n in 0 until legacyClips.length()) {
+            val clip = legacyClips.optJSONObject(n)
+            val id = clip?.optString("id").orEmpty()
+            if (clip == null || !clipIdPattern.matches(id)) {
+                Log.w("TacitAudio", "Unreadable legacy audio metadata at item $n")
+                continue
+            }
+            if (!exists(id)) continue
+            // Keep even invalid clip metadata identifiable by file ID. Item loading will report and skip it.
+            try { compactClip(clip) } catch (_: JSONException) { } catch (_: IllegalArgumentException) { }
+            writeItem(META, clip)
+        }
         legacySpeakers?.forEachIndexed { n, it -> compactVector(it); if (!it.has("order")) it.put("order", n); writeItem(SPEAKER, it) }
         if (legacyClips != null || legacySpeakers != null) writeHead(head)
-        val clips = items(META).filter { clip ->
+        unreadableClipMetadata = false
+        val clips = items(META) { unreadableClipMetadata = true }.filter { clip ->
             exists(clip.getString("id")).also { if (!it) removeMeta(clip.getString("id")) }
         }.sortedBy { it.getLong("start") }
         // Orphans only come from a crash between writes, so one scan per load (plus sweep()) is enough.
@@ -114,10 +130,10 @@ internal class EncryptedAudioStore(context: Context) : AudioErasureStore {
         val speakers = items(SPEAKER).sortedWith(compareBy({ it.optLong("order") }, { it.getString("id") }))
         return head.put("clips", JSONArray(clips)).put("speakers", JSONArray(speakers))
     }
-    private fun items(suffix: String): List<JSONObject> = checkNotNull(dir.listFiles())
-        .filter { it.name.endsWith(suffix) }.map { file ->
-            val plain = read(file, migrate = true)
-            try { JSONObject(String(plain, Charsets.UTF_8)) } finally { plain.fill(0) }
+    private fun items(suffix: String, onCorrupt: () -> Unit = {}): List<JSONObject> =
+        readAudioItems(checkNotNull(dir.listFiles()), suffix, { read(it, migrate = true) }) { id, error ->
+            onCorrupt()
+            logCorruptAudioItem(id, error)
         }
     /** Persists the head plus the listed clips. Clips that did not change are never rewritten. */
     override fun save(vararg clips: JSONObject) = commit(clips.toList())
@@ -166,7 +182,9 @@ internal class EncryptedAudioStore(context: Context) : AudioErasureStore {
     override fun pcm(id: String): FloatArray {
         val bytes = read(file(id))
         try {
-            require(bytes.size <= SAMPLE_RATE * 31 * 2 && bytes.size % 2 == 0)
+            if (bytes.isEmpty() || bytes.size > SAMPLE_RATE * 31 * 2 || bytes.size % 2 != 0) {
+                throw CorruptAudioFile()
+            }
             val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             return FloatArray(bytes.size / 2) { buf.short / 32768f }
         } finally { bytes.fill(0) }
@@ -178,9 +196,8 @@ internal class EncryptedAudioStore(context: Context) : AudioErasureStore {
         hasLocalRecord: (String, String) -> Boolean): Set<String> {
         val head = readCleanupJson(indexFile) ?: return emptySet()
         val transcripts = head.optJSONArray("transcripts")?.objects().orEmpty().groupBy { it.getString("clipId") }
-        val clips = checkNotNull(dir.list()).mapNotNull { name ->
-            name.removeSuffix(".bak").takeIf { it.endsWith(META) }
-        }.distinct().mapNotNull { readCleanupJson(File(dir, it)) }.associateBy { it.getString("id") }.toMutableMap()
+        val clips = readAudioItems(checkNotNull(dir.listFiles()), META, ::readCleanupFile, ::logCorruptAudioItem)
+            .associateBy { it.audioClipId() }.toMutableMap()
         // The normal migration prefers the legacy head if the migration was interrupted.
         head.optJSONArray("clips")?.objects()?.forEach { clips[it.getString("id")] = it }
         val published = clips.values.filter { clip ->
@@ -245,12 +262,16 @@ internal class EncryptedAudioStore(context: Context) : AudioErasureStore {
     }
 
     private fun readCleanupJson(file: File): JSONObject? {
+        val plain = readCleanupFile(file) ?: return null
+        return try { JSONObject(String(plain, Charsets.UTF_8)) } finally { plain.fill(0) }
+    }
+
+    private fun readCleanupFile(file: File): ByteArray? {
         val committed = File(file.path + ".bak").takeIf { it.isFile } ?: file.takeIf { it.isFile } ?: return null
         val encrypted = committed.readBytes()
         // Cleanup reads cannot create a wrapping key even when the directory has been damaged.
         if (encrypted.firstOrNull() == 2.toByte()) check(File(dir, WRAP).isFile)
-        val plain = decrypt(file, encrypted, migrate = false)
-        return try { JSONObject(String(plain, Charsets.UTF_8)) } finally { plain.fill(0) }
+        return decrypt(file, encrypted, migrate = false)
     }
 
     /** Cheap enough for every query: only touches the files of clips that just expired. */
@@ -272,6 +293,8 @@ internal class EncryptedAudioStore(context: Context) : AudioErasureStore {
      * Published transcripts keep their own "对方 N" labels, so rendering does not depend on dropped voices.
      */
     private fun dropUnusedSpeakers() {
+        // A skipped clip may still refer to otherwise unreferenced voices.
+        if (unreadableClipMetadata) return
         val heard = clips().flatMapTo(mutableSetOf()) { clip ->
             clip.optJSONArray("utterances")?.objects().orEmpty().map { it.getString("speaker") }
         }
@@ -318,11 +341,8 @@ internal class EncryptedAudioStore(context: Context) : AudioErasureStore {
     }
 
     private fun removeUnindexedPcm(retained: Set<String>) {
-        val files = checkNotNull(dir.listFiles())
-        files.filter {
-            val id = it.name.substringBefore(".pcm.enc", "").ifEmpty { it.name.substringBefore(META, "") }
-            id.isNotEmpty() && id !in retained
-        }.forEach { check(it.delete()) { "Audio cleanup failed" } }
+        unindexedAudioFiles(checkNotNull(dir.listFiles()), retained)
+            .forEach { check(it.delete()) { "Audio cleanup failed" } }
     }
 
     /** Removes retained untranscribed clips of a conversation; never deletes published transcripts. */
@@ -376,7 +396,7 @@ internal class EncryptedAudioStore(context: Context) : AudioErasureStore {
             ?.forEach { check(it.delete()) { "Audio cleanup failed" } }
     }
     private fun file(id: String): File {
-        require(Regex("[a-f0-9-]{36}").matches(id))
+        require(clipIdPattern.matches(id))
         return File(dir, "$id.pcm.enc")
     }
     private fun itemFile(id: String, suffix: String): File {
@@ -402,13 +422,19 @@ internal class EncryptedAudioStore(context: Context) : AudioErasureStore {
 
     private fun decrypt(file: File, all: ByteArray, migrate: Boolean): ByteArray =
         when (all.firstOrNull()) {
-            2.toByte() -> openWith(dataKey, all, 2, file.name)
-            1.toByte() -> openWith(keystoreKey, all, 1, file.name).also { plain ->
+            2.toByte() -> openFile(dataKey, all, 2, file.name)
+            1.toByte() -> openFile(keystoreKey, all, 1, file.name).also { plain ->
                 // Rewriting costs one in-process encryption; the Keystore decryption above was the slow part.
                 if (migrate) write(file, plain)
             }
-            else -> throw IllegalArgumentException("Invalid encrypted audio")
+            else -> throw CorruptAudioFile()
         }
+    /** Resolve the shared key before entering this file's corruption boundary. */
+    private fun openFile(key: SecretKey, all: ByteArray, version: Int, name: String): ByteArray {
+        if (all.size < 29) throw CorruptAudioFile()
+        return try { openWith(key, all, version, name) }
+        catch (error: BadPaddingException) { throw CorruptAudioFile(error) }
+    }
     /** Only the first byte: the check runs over every file, PCM included, before the key exists. */
     private fun version(file: File): Int? = runCatching { file.inputStream().use { it.read() }.takeIf { it >= 0 } }.getOrNull()
     private fun sealWith(key: SecretKey, version: Int, name: String, plain: ByteArray): ByteArray {
@@ -428,10 +454,71 @@ internal class EncryptedAudioStore(context: Context) : AudioErasureStore {
 }
 internal fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 internal fun JSONArray.vector(): FloatArray = FloatArray(length()) { getDouble(it).toFloat() }
-private const val META = ".meta.enc"
+internal const val META = ".meta.enc"
 private const val SPEAKER = ".speaker.enc"
 private const val WRAP = "data-key.wrap"
 private val KEY_CREATION = Any()
+private val clipIdPattern = Regex("[a-f0-9-]{36}")
+
+internal class CorruptAudioFile(cause: Throwable? = null) : IllegalArgumentException("Invalid encrypted audio", cause)
+
+private fun itemNames(files: Array<File>, suffix: String) = files.asSequence()
+    .map { it.name.removeSuffix(".bak") }.filter { it.endsWith(suffix) }.distinct()
+
+internal fun readAudioItems(files: Array<File>, suffix: String, read: (File) -> ByteArray?,
+    onCorrupt: (String, Exception) -> Unit): List<JSONObject> {
+    val dir = files.firstOrNull()?.parentFile ?: return emptyList()
+    return itemNames(files, suffix).mapNotNull { name ->
+        val id = name.removeSuffix(suffix)
+        try {
+            val plain = read(File(dir, name)) ?: return@mapNotNull null
+            try {
+                JSONObject(String(plain, Charsets.UTF_8)).also { item ->
+                    if (item.audioClipId() != id) throw CorruptAudioFile()
+                    if (suffix == META) validateClipMetadata(item)
+                }
+            } finally { plain.fill(0) }
+        } catch (error: CorruptAudioFile) {
+            onCorrupt(id, error)
+            null
+        } catch (error: JSONException) {
+            onCorrupt(id, error)
+            null
+        }
+    }.toList()
+}
+
+private fun validateClipMetadata(clip: JSONObject) {
+    if (!clipIdPattern.matches(clip.audioClipId())) throw CorruptAudioFile()
+    clip.getLong("start")
+    val samples = clip.getInt("samples")
+    if (samples !in 1..(31 * SAMPLE_RATE)) throw CorruptAudioFile()
+    clip.getBoolean("analyzed")
+    clip.audioContinuation("previousAudio")
+    if (clip.has("operationScope")) {
+        clip.getString("operationScope")
+        clip.getLong("capturedAt")
+    }
+    for (row in clip.getJSONArray("utterances").objects()) {
+        row.getString("speaker")
+        val start = row.getInt("start")
+        if (start !in 0 until samples || row.getInt("length") !in 1..(samples - start)) throw CorruptAudioFile()
+        row.audioContinuation()
+    }
+}
+
+internal fun unindexedAudioFiles(files: Array<File>, retained: Set<String>): List<File> {
+    // A committed metadata file is evidence of a real recording, even if it cannot be decoded.
+    val indexed = retained + itemNames(files, META).map { it.removeSuffix(META) }.toSet()
+    return files.filter {
+        val id = it.name.substringBefore(".pcm.enc", "").ifEmpty { it.name.substringBefore(META, "") }
+        id.isNotEmpty() && id !in indexed
+    }
+}
+
+private fun logCorruptAudioItem(id: String, error: Exception) {
+    Log.w("TacitAudio", "Unreadable audio metadata for item $id: ${error.javaClass.simpleName}")
+}
 
 /** Vectors are stored as base64 little-endian float32: about a quarter of the decimal JSON size and no float formatting. */
 internal fun JSONObject.putVector(name: String, vector: FloatArray): JSONObject {
