@@ -416,9 +416,11 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
       state.recoveryWindows = recoveryWindows([...(state.recoveryWindows ?? []), ...(progress?.windows() ?? []), window]);
       state.recovering = window;
       if (progress) withoutRejectedSeen(state, progress.rejectedHashes());
-      save(state);
+      // Windows reach the receipt store first: trimming reads only that copy, so a crash between the
+      // two writes must leave it with the superset rather than without the new window.
       const delivery = getProgress();
       delivery.saveWindows(state.recoveryWindows);
+      save(state);
       onRestart?.();
       if (!keepPending) { dropPending(); recoverProgress = false; }
       delivery.finish();
