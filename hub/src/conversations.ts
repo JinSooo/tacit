@@ -159,7 +159,10 @@ function parseTimedTurn(raw: string): TranscriptTurn | null {
   return line ? { clock: line[1]!, label: line[2]!.trim(), text: line[3]!.trim() } : null;
 }
 
-type IndexedTranscriptTurn = TranscriptTurn & { line_index: number };
+type IndexedTranscriptTurn = TranscriptTurn & {
+  line_index: number;
+  continuations?: { line_index: number; text: string }[];
+};
 
 function transcriptRows(body: string, android: boolean): IndexedTranscriptTurn[] {
   const turns: IndexedTranscriptTurn[] = [];
@@ -170,13 +173,17 @@ function transcriptRows(body: string, android: boolean): IndexedTranscriptTurn[]
     if (!android) continue;
     const line = /^(我|对方(?:\s*\d+)?)[：:](.*)$/u.exec(text);
     if (line) turns.push({ label: line[1]!, text: line[2]!.trim(), line_index });
-    else if (text && turns.length) turns.at(-1)!.text += `\n${text}`;
+    else if (text && turns.length) {
+      const turn = turns.at(-1)!;
+      (turn.continuations ??= []).push({ line_index, text });
+      turn.text += `\n${text}`;
+    }
   }
   return turns;
 }
 
 export function parseAndroidTranscript(body: string): TranscriptTurn[] {
-  return transcriptRows(body, true).map(({ line_index: _, ...turn }) => turn);
+  return transcriptRows(body, true).map(({ line_index: _, continuations: _continuations, ...turn }) => turn);
 }
 
 function timedTranscriptRows(body: string, t_start: string, source?: string) {
@@ -192,7 +199,7 @@ function timedTranscriptRows(body: string, t_start: string, source?: string) {
 
 /** 采集端写的正文每行是"[HH:MM:SS] 说话人：内容"，时间是本地钟点；跨过午夜的行算到第二天。 */
 export function parseTranscript(body: string, t_start: string, source?: string): Line[] {
-  return timedTranscriptRows(body, t_start, source).map(({ line_index: _, ...turn }) => turn);
+  return timedTranscriptRows(body, t_start, source).map(({ line_index: _, continuations: _continuations, ...turn }) => turn);
 }
 
 const FILLER = /^(嗯|啊|哦|噢|呃|额|唉|哎|诶|欸|嘿|喂|哈|呀|yeah|yes|yep|oh|ok|okay|hello|hi|hey|wei|uh|um|hmm|mm|bye)+$/i;
@@ -332,7 +339,7 @@ function groupLines(db: HubDB, g: ConversationGroup) {
     const r = record.get(id);
     const version = db.effective(id);
     if (!r || !version) return [];
-    const lines: (Line & { source: PointSource })[] = timedTranscriptRows(version.body, r.t_start, r.source)
+    const lines = timedTranscriptRows(version.body, r.t_start, r.source)
       .map(({ line_index, ...line }) => ({ ...line, source: { record_id: id, revision_id: version.id, line_index } }));
     if (r.source === "android.audio") return lines;
     const overrides = new Map((db.db.prepare("SELECT at,speaker_id,hidden FROM conversation_lines WHERE conversation_ref=?").all(r.source_ref ?? "") as { at: string; speaker_id: string | null; hidden: number }[]).map(o => [o.at, o]));
@@ -351,8 +358,16 @@ export function groupTurns(db: HubDB, g: ConversationGroup): Turn[] {
 /** Use the same filtering as the display, but keep the individual utterances addressable. */
 export function groupSummaryLines(db: HubDB, g: ConversationGroup, namer: ReturnType<ReturnType<typeof speakerNamer>>) {
   const { kept } = readableLines(groupLines(db, g), namer);
-  return kept.map((line, index) => {
-    const prev = kept[index - 1];
+  // Keep the old display/filtering behavior for Android paragraphs. Give each surviving
+  // continuation its own model number only after the paragraph has passed those filters.
+  const utterances = kept.flatMap(({ continuations, ...line }) => continuations
+    ? [
+      { ...line, text: line.text.split("\n", 1)[0]! },
+      ...continuations.map(({ text, line_index }) => ({ ...line, text, source: { ...line.source, line_index } })),
+    ].filter(part => part.text)
+    : [line]);
+  return utterances.map((line, index) => {
+    const prev = utterances[index - 1];
     return { ...line, startsTurn: !prev || !sameSpeakerTurn(prev.speaker, prev.at_ms, line) };
   });
 }

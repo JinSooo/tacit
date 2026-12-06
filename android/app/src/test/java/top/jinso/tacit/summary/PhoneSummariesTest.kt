@@ -188,6 +188,46 @@ class PhoneSummariesTest {
         assertNull(parseSummary("""{"title":"t","summary":"s","points":[42]}""", AppLang.EN).first)
     }
 
+    @Test fun sharedTranscriptsMapEveryModelNumberToItsOwnOriginalLine() {
+        val samples = JSONArray(File("../../schema/fixtures/conversation-summary-input.json").readText())
+        val markers = Regex("(?:#([0-9]+))?([⓪①②③④⑤⑥⑦⑧⑨])")
+        for (i in 0 until samples.length()) {
+            val sample = samples.getJSONObject(i)
+            val name = sample.getString("name")
+            val inputs = sample.getJSONArray("records")
+            val bodies = mutableMapOf<String, String>()
+            val turns = (0 until inputs.length()).flatMap { index ->
+                val entry = inputs.getJSONObject(index)
+                val key = entry.getString("key")
+                val start = if (entry.getString("start") == "10:00:00") 0L else 30_000L
+                val original = record(key, 0, 1).copy(body = entry.getString("body"), start = start)
+                val correction = entry.optString("correction").takeIf(String::isNotEmpty)?.let {
+                    original.copy(id = "$key-v2", body = it)
+                }
+                bodies[original.id] = original.body
+                if (correction != null) bodies[correction.id] = correction.body
+                summaryTurns(original, correction, original.body)
+            }
+            val input = summaryChunks(turns)
+            val chunk = input.chunks.single()
+            val actual = markers.findAll(chunk.text).toList()
+            val expected = sample.getJSONArray("android")
+            assertEquals(name, expected.length(), actual.size)
+            var prefix = 0
+            for ((index, mark) in actual.withIndex()) {
+                val item = expected.getJSONObject(index)
+                mark.groups[1]?.value?.toInt()?.let { prefix = it }
+                val number = prefix * 10 + "⓪①②③④⑤⑥⑦⑧⑨".indexOf(mark.groupValues[2])
+                assertEquals(name, item.getInt("number"), number)
+                val text = item.getString("text")
+                assertTrue(name, chunk.text.substring(mark.range.last + 1).startsWith(text))
+                val source = ConversationPointSource(item.getString("record"), item.getString("revision"), item.getInt("line_index"))
+                assertEquals(name, source, chunk.sources[number])
+                assertTrue(name, bodies.getValue(source.revisionId).split('\n')[source.lineIndex].contains(text))
+            }
+        }
+    }
+
     @Test fun sharedFixturesCheckSentenceCountsPointsAndEnglishWordLimits() {
         val samples = JSONArray(File("../../schema/fixtures/conversation-summary-output.json").readText())
         fun output(json: JSONObject): WrittenSummary {
