@@ -149,7 +149,7 @@ internal fun ConversationSearchPage(
                         style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif,
                     )
                 }
-                items(day.hits, key = { "conversation-${it.conversation.conversationId}" }) { hit ->
+                items(day.hits, key = { "conversation-${it.conversation.key}" }) { hit ->
                     SearchConversationRow(hit) {
                         // The conversation page reads the current text itself, so a tap never waits for a refresh.
                         if (active && state.query.trim() == phrase) {
