@@ -1,27 +1,44 @@
 English | [简体中文](zh/trial-guide.md)
 
-# Trying Tacit
+# Get started with Tacit
 
-This guide takes about five minutes to read before you install on Mac. Using Windows? See [Tacit for Windows](windows.md).
+## Choose the device you have
+
+- **Mac only.** [Install Tacit and open your first record](#install-on-mac).
+- **Android only.** [Record and read your first transcript on your phone](android-and-sync.md#use-android-on-its-own).
+- **Mac and Android.** [Pair your devices to share one timeline](android-and-sync.md#pair-your-phone) after you have recorded on each.
+
+Using Windows? See [Tacit for Windows](windows.md).
 
 ## What Tacit does
 
-Tacit records your AI sessions, meetings and conversations, and which apps are active. It generates draft activities right away, polishes them once quiet, and updates the Day overview hourly by default. Connected AI tools such as Claude Code, Codex, and Antigravity can check your current project progress and search past history on demand via MCP—without making you repeat the context.
+Tacit records your AI sessions, conversations, and which apps are active. You can read your original records in the Timeline. A summary model can add descriptions and a Day overview, and you can separately connect an AI tool to look things up for you.
 
 ## Install on Mac
 
 You'll need an Apple silicon Mac running macOS 14 or later.
 
-1. Download the latest `Tacit-<version>.dmg` from [Releases](https://github.com/JinSooo/tacit/releases). Open it and drag Tacit to Applications.
-2. Double-click Tacit in Applications. If macOS says it can't verify the developer, click **Done**. Open **System Settings › Privacy & Security**, scroll down, click **Open Anyway** next to Tacit, and enter your Mac password.
-3. Click **Start recording**. If you are moving from another computer, choose **Restore from backup…** first. The **Setup checklist** at the top of the main window opens automatically. While the background service is starting up, it shows **Preparing the background service…**; if preparation fails, it shows the reason and a **Prepare again** button. Work through the remaining steps:
-   - **Grant system permissions.** Accessibility lets Tacit see which window is active. Microphone access lets it record. If you use Safari, it may also ask for Full Disk Access for browser history (optional; you can turn off Browser under **Settings › Sources › Screen and web**).
-   - **Set up summaries for your records.** Tacit uses Claude Code signed in on this Mac by default. If only Codex is installed, it uses Codex automatically; if neither is installed, the checklist tells you directly. When a model is configured, you can use **Test connection** in the checklist. If there is no model, choose **Model settings…**. To switch models or enter an API endpoint and key, open **Settings › AI › Summary model**, click **Test connection**, and click **Save** when you see **Connection successful. Save to apply.** Changes take effect only after you save.
-   - **Connect AI tools (optional).** Connect Claude Code, Codex, Claude Desktop, or Antigravity from **Settings › AI**, or copy the standard MCP config under **Other AI tools** for Cursor and other MCP clients.
+1. [Download the Mac DMG](https://tacit.jinso.top/en/download/#download-mac). Open it and drag Tacit to Applications.
+2. Double-click Tacit in Applications. If macOS says it can't verify the developer, click **Done**. Open **System Settings › Privacy & Security**, find Tacit, click **Open Anyway**, and follow the system prompt.
+3. Click **Start recording**. If you're moving from another computer, you can choose **Restore from backup…** first. The **Setup checklist** opens at the top of the Timeline. Wait while Tacit prepares. If preparation fails, the checklist shows the reason and a **Prepare again** button.
+4. In the checklist, click **Grant permission…** for the sources you want to use. Accessibility lets Tacit see which window is active. Microphone access lets it record conversations. If you choose to record Safari history, macOS may also ask for Full Disk Access. Tell people before recording an in-person conversation.
 
-If you use a proxy on your Mac, Tacit automatically uses the macOS HTTP/HTTPS system proxy, so you don't need to set proxy variables in Terminal. PAC auto-proxy isn't supported yet—switch your proxy app to System Proxy / Global or TUN mode if needed.
+![Mac Timeline with the Setup checklist open and buttons beside Accessibility and Microphone](../site/src/assets/product/mac-setup-en-light.png)
 
-When you close the main window, Tacit stays in the menu bar and keeps recording. Open Tacit from Applications to bring the window back.
+*Real interface with sample data showing where to grant permissions.*
+
+### Open your first record
+
+On today's **Timeline**, look for a recorded activity and click it to read the original. To try this immediately, press **⌘N**, enter a note such as “Print a test copy of the booklet”, and click **Save**. Open the new activity to read your note. You can do this while the summary model is still being set up.
+
+Closing the main window leaves Tacit recording in the menu bar. Open Tacit from Applications to bring the window back.
+
+## After your first record (optional)
+
+- **Summarize your records.** In the **Setup checklist**, use **Test connection** if a summary model is already configured, or **Model settings…** to choose one. See [summary model setup](ai-tools-and-models.md#configuring-summary-models) for details.
+- **Connect an AI tool.** Go to **Settings › AI** and [connect a tool to look up records](ai-tools-and-models.md#connecting-ai-tools-mcp). Recording and reading your own history already work on their own.
+- **Back up your records.** Open **Settings › General › Automatic backup**. See [how to keep a backup and its key](privacy-and-data.md#daily-backups-and-moving-to-a-new-computer).
+- **Connect your phone.** [Pair your devices](android-and-sync.md#pair-your-phone) to read the shared timeline.
 
 ## Appearance
 
@@ -35,6 +52,8 @@ On Mac, open **Settings › General › Appearance** (on Windows, **Settings ›
 - **Update available** appears at the top of the Timeline when a new version is ready. Click Update to install it and reopen Tacit. If you have an older version, see [when to use the DMG and grant permissions again](installation.md#mac).
 
 ## If something goes wrong
+
+Tacit uses the macOS HTTP/HTTPS system proxy. For PAC proxy settings, see [system proxy support](ai-tools-and-models.md#system-proxy-support).
 
 If summaries fail, first check **View reason** under **Settings › AI › Summary model** (shown only on this Mac), and send that text along with your diagnostics.
 
