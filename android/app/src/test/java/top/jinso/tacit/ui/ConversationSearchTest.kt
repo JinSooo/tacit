@@ -94,17 +94,30 @@ class ConversationSearchTest {
         assertTrue(search.find("  ", zone).isEmpty())
     }
 
-    @Test fun `privacy groups retain their boundary while a conversation yields one hit`() {
-        val first = record("first", "2026-12-06T02:00:00Z", "我：放好纸风车。").copy(sensitivity = "private")
+    @Test fun `each privacy row counts only the matches visible when opened`() {
+        val first = record("first", "2026-12-06T02:00:00Z", "我：放好纸风车。对了，纸风车是蓝色的。")
+            .copy(sensitivity = "private")
         val second = record("second", "2026-12-06T02:01:00Z", "我：拿起纸风车。")
-        val summary = ConversationSummary("summary", listOf(second.id), second.start, second.start, "不显示的标题", "", emptyList())
+        val summary = ConversationSummary("summary", listOf(second.id), second.start, second.start, "试转纸风车", "", emptyList())
         val search = search(listOf(scene("mixed", first, second)), listOf(first, second), listOf(summary))
 
-        val hit = search.find("纸风车", zone).single().hits.single()
-        assertEquals(2, hit.count)
-        assertEquals("放好纸风车。", hit.title)
-        assertTrue(hit.conversation.private)
-        assertEquals(listOf(first), hit.conversation.records)
+        val hits = search.find("纸风车", zone).single().hits
+        assertEquals(listOf("mixed:normal", "mixed:private"), hits.map { it.conversation.key })
+        val (normalHit, privateHit) = hits
+        assertEquals(listOf(false, true), hits.map { it.conversation.private })
+        assertEquals(listOf(1, 2), hits.map { it.count })
+        assertEquals("试转纸风车", normalHit.title)
+        assertEquals("对了，纸风车是蓝色的。", privateHit.title)
+        assertEquals(listOf(second), normalHit.conversation.records)
+        assertEquals(listOf(first), privateHit.conversation.records)
+        assertEquals(listOf(second.id, first.id), hits.map { it.target.recordId })
+        for (hit in hits) {
+            val visibleMatches = hit.conversation.records.sumOf { part ->
+                transcriptHighlights(search.turns.getValue(part.id), hit.target.query).values.sumOf { it.size }
+            }
+            assertEquals(visibleMatches, hit.count)
+        }
+        assertEquals(listOf(first.id), search.find("蓝色", zone).single().hits.map { it.target.recordId })
     }
 
     private fun record(id: String, time: String, body: String) =
