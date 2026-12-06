@@ -1,4 +1,4 @@
-<!-- source: docs/trial-guide.md @ d00664d49ff9a650c8d0873a3bcfe10f81c8084f -->
+<!-- source: docs/trial-guide.md @ 28179e534b20380661c6f87faf20e84c8a57f650 -->
 
 [English](../trial-guide.md) | 简体中文
 
@@ -21,6 +21,9 @@ Tacit 会记下 AI 会话、录到的对话和你在用的应用。原始记录�
 需要 Apple 芯片的 Mac，系统为 macOS 14 或更新版本。
 
 1. [下载 Mac 的 DMG 安装包](https://tacit.jinso.top/zh/download/#download-mac)。打开后把 Tacit 拖进「应用程序」。
+
+   <img src="../../site/src/assets/product/mac-install-dmg.png" width="480" alt="Tacit 安装窗口：把 Tacit 图标拖到「应用程序」文件夹上">
+
 2. 从「应用程序」双击打开 Tacit。如果系统提示无法验证开发者，点 **完成**。打开 **系统设置 › 隐私与安全性**，找到 Tacit，点 **仍要打开**，按系统提示操作。
 3. 点 **开始记录**。如果刚换电脑，可以先选 **从备份恢复…**。时间线顶部会展开 **准备清单**。等 Tacit 准备好。如果准备失败，清单会显示原因和 **重新准备** 按钮。
 4. 在清单里，给想用的记录来源点 **授权…**。辅助功能让 Tacit 知道当前在用哪个窗口，麦克风用于录音。如果要记录 Safari 浏览历史，系统还可能要求完全磁盘访问。当面聊天前，先告诉对方你在录音。

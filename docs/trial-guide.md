@@ -19,6 +19,9 @@ Tacit records your AI sessions, conversations, and which apps are active. You ca
 You'll need an Apple silicon Mac running macOS 14 or later.
 
 1. [Download the Mac DMG](https://tacit.jinso.top/en/download/#download-mac). Open it and drag Tacit to Applications.
+
+   <img src="../site/src/assets/product/mac-install-dmg.png" width="480" alt="The Tacit installer window: drag the Tacit icon onto the Applications folder">
+
 2. Double-click Tacit in Applications. If macOS says it can't verify the developer, click **Done**. Open **System Settings › Privacy & Security**, find Tacit, click **Open Anyway**, and follow the system prompt.
 3. Click **Start recording**. If you're moving from another computer, you can choose **Restore from backup…** first. The **Setup checklist** opens at the top of the Timeline. Wait while Tacit prepares. If preparation fails, the checklist shows the reason and a **Prepare again** button.
 4. In the checklist, click **Grant permission…** for the sources you want to use. Accessibility lets Tacit see which window is active. Microphone access lets it record conversations. If you choose to record Safari history, macOS may also ask for Full Disk Access. Tell people before recording an in-person conversation.
