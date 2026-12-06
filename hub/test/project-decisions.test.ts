@@ -26,11 +26,11 @@ function seed() {
       chars: r.body.length, private: Number(r.sensitivity === "private"), status: "new" });
     store.assign(r.id, thread, "user", 1);
   }
-  function add(id: string, thread: string, text: string, kind: Fact["kind"], r: RecordV1, origin: Fact["origin"] = "llm") {
-    store.upsertThread({ id: thread, title: `展板 ${thread}`, project_id: "p", project_hint: "p", domain: "work",
+  function add(id: string, thread: string, text: string, kind: Fact["kind"], r: RecordV1, origin: Fact["origin"] = "llm", project = "p") {
+    store.upsertThread({ id: thread, title: `展板 ${thread}`, project_id: project, project_hint: project, domain: "work",
       status: "paused", detail: { ...detail, progress: text }, brief: text, last_ms: Date.parse(r.t_start), needs_regen: 0 });
     attach(thread, r);
-    store.writeFact({ id, thread_id: thread, project_id: "p", kind, text, origin, evidence: [r.id],
+    store.writeFact({ id, thread_id: thread, project_id: project, kind, text, origin, evidence: [r.id],
       valid_at: r.t_start, created_at: r.t_start });
     store.setState(`digest:${thread}`, { frames: [r.id], records: 1,
       brief_frames: [r.id], fact_ids: [id], user_facts: origin === "user" ? [id] : [] });
@@ -58,6 +58,168 @@ function replacement(req: LLMRequest, old: RecordV1, newer: RecordV1, version: s
   return { old_fact_id: ref("d", "old"), new_fact_id: ref("d", "new"), scope: { object: "展板", version },
     old: { record_id: ref("q", old.id), quote: oldQuote }, newer: { record_id: ref("q", newer.id), quote: newQuote } };
 }
+
+function addUnrelated(ctx: ReturnType<typeof seed>, reverseWrites = false) {
+  for (let i = 0; i < 25; i++) {
+    const id = `quiet-${i}`, text = `本次采用独立的样品包装 ${i}。`;
+    ctx.add(id, id, text, "decision", note(20 + i, text));
+    if (reverseWrites) ctx.db.db.prepare("UPDATE facts SET created_at=? WHERE id=?").run(iso(70 - i), id);
+  }
+}
+
+const comparison = (calls: LLMRequest[]) => calls.find(req => req.prompt.includes('"decision_facts"'));
+const comparedFacts = (req: LLMRequest | undefined) =>
+  Object.entries(req?.refs ?? {}).filter(([ref]) => ref.startsWith("d")).map(([, id]) => id);
+const delayed = "展板 v1 延期到周五九点发布。";
+const canceled = "确认取消展板 v1 的发布。";
+
+test("跨过 25 条无关决定后仍能比较旧延期和新取消，保留历史与原话", async () => {
+  const ctx = seed(), calls: LLMRequest[] = [];
+  const older = note(0, delayed), newer = note(80, canceled);
+  try {
+    ctx.add("old", "shipping", delayed, "decision", older);
+    addUnrelated(ctx);
+    ctx.add("new", "cancel", canceled, "rejected", newer);
+    await projectStep({ db: ctx.db, llm: model(calls, req => [replacement(req, older, newer, "v1", delayed, canceled)]) },
+      ctx.store, base + 81 * 60_000);
+    expect(comparedFacts(comparison(calls))).toEqual(expect.arrayContaining(["old", "new"]));
+    expect(ctx.store.fact("old")).toMatchObject({ superseded_by: "new", invalid_at: iso(80), evidence: [older.id] });
+    expect(ctx.store.facts("project_id", "p").filter(f => f.text.includes("展板 v1")).map(f => f.id)).toEqual(["new"]);
+    expect(ctx.store.threadSupersessions("shipping")).toEqual([{ was: ctx.store.fact("old")!, current: ctx.store.fact("new")! }]);
+    expect(ctx.store.decisionCitations("old", "new")).toMatchObject({ previous: { record_id: older.id }, current: { record_id: newer.id } });
+    expect(ctx.db.get(older.id)?.body).toBe(delayed);
+  } finally { ctx.cleanup(); }
+});
+
+test.each(["different version", "different project"])("补选只带同一项目和版本的旧决定：%s", async scenario => {
+  const ctx = seed(), calls: LLMRequest[] = [];
+  try {
+    ctx.store.upsertProject({ id: "other", name: "独立展览", keys: { repos: [], hosts: [], chats: [] }, brief: "独立展览", detail, needs_regen: 0 });
+    ctx.add("old", "shipping", delayed, "decision", note(0, delayed));
+    const text = scenario === "different version" ? delayed.replace("v1", "v1.1") : delayed;
+    const distractor = note(1, text);
+    ctx.add("unrelated", "separate", text, "decision", distractor, "llm", scenario === "different version" ? "p" : "other");
+    addUnrelated(ctx);
+    ctx.add("new", scenario === "different version" ? "separate" : "cancel", canceled, "rejected", note(80, canceled));
+    await projectStep({ db: ctx.db, llm: model(calls, () => []) }, ctx.store, base + 81 * 60_000);
+    const refs = Object.entries(comparison(calls)?.refs ?? {});
+    expect(refs).toContainEqual([expect.stringMatching(/^d/), "old"]);
+    expect(refs).not.toContainEqual([expect.stringMatching(/^d/), "unrelated"]);
+    expect(refs).not.toContainEqual([expect.stringMatching(/^q/), distractor.id]);
+  } finally { ctx.cleanup(); }
+});
+
+test.each(["same thread", "delimited name"])("用事项或标出的对象名称补选没有版本的决定：%s", async scenario => {
+  const ctx = seed(), calls: LLMRequest[] = [];
+  const older = note(0, "已确定延后「星灯模式」的交付。"), newer = note(80, "取消星灯模式的交付。");
+  try {
+    ctx.add("old", "lighting", older.body, "decision", older);
+    addUnrelated(ctx);
+    ctx.add("new", scenario === "same thread" ? "lighting" : "cancel",
+      scenario === "same thread" ? newer.body : "取消「星灯模式」的交付。", "rejected", newer);
+    await projectStep({ db: ctx.db, llm: model(calls, req => [{
+      ...replacement(req, older, newer, null, older.body, newer.body), scope: { object: "星灯模式", version: null },
+    }]) }, ctx.store, base + 81 * 60_000);
+    expect(ctx.store.fact("old")?.superseded_by).toBe("new");
+  } finally { ctx.cleanup(); }
+});
+
+test("有条件的同意不能把补选的旧决定作废", async () => {
+  const ctx = seed(), calls: LLMRequest[] = [];
+  const assent = "如果报价没变，就按你说的办。";
+  const older = note(0, delayed), newer = fixture({ source: "codex.session", source_ref: "exhibit#" + iso(80),
+    t_start: iso(80), t_end: iso(80),
+    body: `[AI] 我建议取消展板 v1 的发布。\n\n[我] ${assent}` });
+  try {
+    ctx.add("old", "shipping", delayed, "decision", older);
+    addUnrelated(ctx);
+    ctx.add("new", "cancel", canceled, "rejected", newer);
+    await projectStep({ db: ctx.db, llm: model(calls, req => [replacement(req, older, newer, "v1", delayed, assent)]) },
+      ctx.store, base + 81 * 60_000);
+    expect(comparedFacts(comparison(calls))).toEqual(expect.arrayContaining(["old", "new"]));
+    expect(comparison(calls)?.prompt).toContain(assent);
+    expect(ctx.store.fact("old")?.superseded_by).toBeNull();
+    expect(comparison(calls)?.prompt).not.toContain('"confirmed_proposal":');
+  } finally { ctx.cleanup(); }
+});
+
+test("从补选得到的现行取消决定不会被迟到的旧录音反向推翻", async () => {
+  const ctx = seed(), calls: LLMRequest[] = [];
+  const current = note(10, canceled), late = fixture({ source: "android.audio", kind: "span",
+    t_start: iso(0), t_end: iso(5), body: `[10:01:00] 我：${delayed}` });
+  try {
+    ctx.add("old", "cancel", canceled, "rejected", current);
+    addUnrelated(ctx);
+    ctx.add("new", "shipping", delayed, "decision", late);
+    ctx.db.db.prepare("UPDATE facts SET created_at=? WHERE id='new'").run(iso(80));
+    await projectStep({ db: ctx.db, llm: model(calls, req => [replacement(req, current, late, "v1", canceled, delayed)]) },
+      ctx.store, base + 81 * 60_000);
+    expect(comparedFacts(comparison(calls))).toEqual(expect.arrayContaining(["old", "new"]));
+    expect(ctx.store.fact("old")?.superseded_by).toBeNull();
+  } finally { ctx.cleanup(); }
+});
+
+test("最近候选不变时也能比较新关联的旧决定，下一轮没有变化则零调用", async () => {
+  const ctx = seed(), calls: LLMRequest[] = [];
+  const deps = { db: ctx.db, llm: model(calls, () => []) };
+  const recent = () => (["created_at", "valid_at"] as const).map(order =>
+    ctx.store.decisionCandidates("p", order, 12).map(f => f.id));
+  try {
+    ctx.add("old", "shipping", delayed, "decision", note(0, delayed));
+    addUnrelated(ctx);
+    const before = recent();
+    await projectStep(deps, ctx.store, base + 81 * 60_000);
+    expect(comparison(calls)).toBeDefined();
+    expect(comparedFacts(comparison(calls))).not.toContain("old");
+
+    ctx.store.setState("project_decisions:p", "2:" + JSON.stringify([...new Set(before.flat())].sort()));
+    calls.length = 0;
+    expect((await projectStep(deps, ctx.store, base + 81 * 60_000)).calls).toBe(0);
+
+    ctx.add("new", "cancel", canceled, "rejected", note(5, canceled));
+    ctx.db.db.prepare("UPDATE facts SET created_at=? WHERE id='new'").run(iso(30));
+    expect(recent()).toEqual(before);
+    ctx.store.upsertProject({ ...ctx.store.project("p")!, needs_regen: 1 });
+    calls.length = 0;
+    await projectStep(deps, ctx.store, base + 82 * 60_000);
+    expect(comparedFacts(comparison(calls))).toEqual(expect.arrayContaining(["old", "new"]));
+
+    calls.length = 0;
+    expect((await projectStep(deps, ctx.store, base + 83 * 60_000)).calls).toBe(0);
+    expect(calls).toEqual([]);
+
+    ctx.add("other", "packages", "蓝色样品放在柜顶。", "decision", note(6, "蓝色样品放在柜顶。"));
+    expect(recent()).toEqual(before);
+    ctx.store.upsertProject({ ...ctx.store.project("p")!, needs_regen: 1 });
+    await projectStep(deps, ctx.store, base + 84 * 60_000);
+    expect(calls.map(req => req.task)).toEqual(["project", "project_brief"]);
+    expect(comparison(calls)).toBeUndefined();
+  } finally { ctx.cleanup(); }
+});
+
+test("补选有独立上限，保留原来两组最近候选能使用的全部 16 条证据", async () => {
+  const ctx = seed(), calls: LLMRequest[] = [];
+  try {
+    for (let i = 0; i < 7; i++) {
+      const id = `old-${i}`, text = `展板 v1 第 ${i} 次排期延期。`;
+      const first = note(i, text), second = note(i, `已登记第 ${i} 次安排。`);
+      ctx.add(id, id, text, "decision", first);
+      ctx.attach(id, second);
+      ctx.db.db.prepare("UPDATE facts SET evidence=? WHERE id=?").run(JSON.stringify([first.id, second.id]), id);
+    }
+    addUnrelated(ctx, true);
+    ctx.add("new", "cancel", canceled, "rejected", note(80, canceled));
+    const written = ctx.store.decisionCandidates("p", "created_at", 12);
+    const spoken = ctx.store.decisionCandidates("p", "valid_at", 12);
+    const recent = [...new Set(written.flatMap((f, i) => [f.id, spoken[i]!.id]))].slice(0, 16);
+    expect(recent).toHaveLength(16);
+    await projectStep({ db: ctx.db, llm: model(calls, () => []) }, ctx.store, base + 81 * 60_000);
+    const refs = Object.entries(comparison(calls)?.refs ?? {});
+    const factIds = refs.filter(([ref]) => ref.startsWith("d")).map(([, id]) => id);
+    expect(factIds).toEqual([...recent, "old-6", "old-5", "old-4", "old-3"]);
+    expect(refs.filter(([ref]) => ref.startsWith("q"))).toHaveLength(24);
+  } finally { ctx.cleanup(); }
+});
 
 test("存量跨事项改口保留旧事实与原文，撤下旧搜索摘要；按现有慢轮重试并在撤回新原文时重算依赖", async () => {
   const ctx = seed(), calls: LLMRequest[] = [];
