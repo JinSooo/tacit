@@ -58,7 +58,7 @@ final class AudioCoordinator: @unchecked Sendable {
   private var retentionDays: Int?
   private var recoveryPurge: Date?
   private var recoveryDeletes: [String] = []
-  private var meetingHistory = MeetingMicrophoneHistory()
+  private var meetingHistory: MeetingMicrophoneHistory
   private var failure: String?
   private lazy var models = AudioModelDownload(config: config)
   private var lastMaintenance = Date.distantPast
@@ -81,12 +81,13 @@ final class AudioCoordinator: @unchecked Sendable {
   let initiallyBlocked: Bool
   init(config: Config, deviceSession: HostDeviceSession? = nil, writeGate: RemoteSwitchWriteGate? = nil,
        diagnostics: Bool = false, openStore: @escaping (URL) throws -> AudioStore = { try AudioStore(dataDirectory: $0) },
-       initialStorage: (HubBinding.Route, AudioStore)? = nil) {
+       initialStorage: (HubBinding.Route, AudioStore)? = nil, meetingHistory: MeetingMicrophoneHistory = .init()) {
     self.config = config
     self.deviceSession = deviceSession
     self.writeGate = writeGate
     self.diagnostics = diagnostics
     self.openStore = openStore
+    self.meetingHistory = meetingHistory
     startGuard = RecordingStartGuard(dataDirectory: config.dataDir)
     initiallyBlocked = startGuard.blocked
     if initiallyBlocked {
@@ -448,7 +449,11 @@ final class AudioCoordinator: @unchecked Sendable {
     // 另一条轨道还没吐出的人声也按 VAD 认出的实际起点参与分场。
     let earliest = min(start, otherSpeechStart ?? start)
     if boundary.shouldClose(at: earliest) { try close() }
-    if current == nil { current = AudioMetadata(start: start); try store.writeMetadata(current!) }
+    if current == nil {
+      var meta = AudioMetadata(start: start)
+      meta.meeting_periods = []
+      try store.writeMetadata(meta); current = meta
+    }
     var meta = current!
     if start < AudioPolicy.date(meta.t_start)! {
       let old = meta
@@ -459,17 +464,24 @@ final class AudioCoordinator: @unchecked Sendable {
     let file = String(format: "%@-%04d.enc", track.rawValue, meta.segments.filter { $0.track == track }.count + 1)
     try store.writeSegment(AudioCodec.encode(samples), file: file, meta: meta)
     meta.segments.append(AudioSegment(file: file, track: track, start: start, end: end, dbfs: AudioPipeline.dbfs(samples)))
-    let since = boundary.lastSpeechEnd ?? start
-    if enabled && !startGuard.blocked && !meetingHistory.hasSample(since: since, through: end) {
-      meetingHistory.observe(inputBundles: microphoneInputBundles(), at: end)
+    let now = Date()
+    if enabled && !startGuard.blocked && abs(now.timeIntervalSince(end)) <= MeetingMicrophoneHistory.boundaryTolerance,
+       !meetingHistory.hasSample(since: max(start, end.addingTimeInterval(-1)), through: now) {
+      meetingHistory.observe(inputBundles: microphoneInputBundles(), at: now)
     }
-    let apps = meetingHistory.apps(since: since, through: end)
-    meta.meeting_apps = Array(Set(meta.meeting_apps).union(apps)).sorted(); meta.updated_at = LocalTime.iso(Date())
+    updateMeetingPeriods(in: &meta, through: max(boundary.lastSpeechEnd ?? end, end))
+    meta.updated_at = LocalTime.iso(now)
     try store.writeMetadata(meta); current = meta
     _ = boundary.observe(start: start, end: end)
   }
+  private func updateMeetingPeriods(in meta: inout AudioMetadata, through end: Date) {
+    let periods = meetingHistory.periods(since: AudioPolicy.date(meta.t_start)!, through: end, including: meta.meeting_periods ?? [])
+    meta.meeting_periods = periods
+    meta.meeting_apps = Set(periods.map(\.app)).sorted()
+  }
   private func close() throws {
-    guard let current, let store else { return }
+    guard var current, let store else { return }
+    if let end = boundary.lastSpeechEnd { updateMeetingPeriods(in: &current, through: end) }
     let meta = try Self.closeConversation(current, in: store)
     audioRecorder?.trace(.transcription, subject: meta.id).queued()
     self.current = nil
@@ -497,7 +509,7 @@ final class AudioCoordinator: @unchecked Sendable {
     // 对话一结束就转写，不再等上次启动满 10 分钟（2026-11-12：处理半小时对话只要 40 秒，延迟几乎全是这段等待）。
     // 转写进程异常退出后仍隔 10 分钟，免得卡在同一段对话上反复启动。
     if now.timeIntervalSince(workerCrashedAt) >= 600,
-       closedScan.check(at: now, scan: { inventory.contains { $0.status == .closed } }) { return true }
+       closedScan.check(at: now, scan: { inventory.contains { $0.status == .closed || ($0.status == .waiting_me && $0.hasMeetingContext) } }) { return true }
     guard now.timeIntervalSince(lastWorker) >= 600 else { return false }
     // hub 要试听样本时也要跑一次，否则新声音要等下一段对话录完才有样本。
     if samplesRequested { return true }

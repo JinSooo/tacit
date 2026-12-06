@@ -34,17 +34,17 @@ import Foundation
     let segments = [mic.segment, sys.segment]
     let candidates: Set<Int> = WorkerLogic.isBleed(mic: [1, 0.1], sys: [[1, 0]]) ? [0] : []
     #expect(candidates == [0])
-    #expect(WorkerLogic.confirmedBleed(candidates, segments: segments, lines: [mic, sys], meeting: true).contains(0) == hidden)
-    #expect(WorkerLogic.confirmedBleed(candidates, segments: segments, lines: [], meeting: false) == [0])
+    #expect(WorkerLogic.confirmedBleed(candidates, segments: segments, lines: [mic, sys], meeting: { _ in true }).contains(0) == hidden)
+    #expect(WorkerLogic.confirmedBleed(candidates, segments: segments, lines: [], meeting: { _ in false }) == [0])
     // 会议不能因系统文字缺失而退回仅看声纹，也不能仅凭文字隐藏。
-    #expect(WorkerLogic.confirmedBleed(candidates, segments: segments, lines: [mic], meeting: true).isEmpty)
-    #expect(WorkerLogic.confirmedBleed([], segments: segments, lines: [mic, sys], meeting: true).isEmpty)
+    #expect(WorkerLogic.confirmedBleed(candidates, segments: segments, lines: [mic], meeting: { _ in true }).isEmpty)
+    #expect(WorkerLogic.confirmedBleed([], segments: segments, lines: [mic, sys], meeting: { _ in true }).isEmpty)
   }
   let before = line(.sys, "16:34:20", "16:34:28", "有些标签可能需要")
   let after = line(.sys, "16:34:36", "16:34:40", "在平板上重新打印。")
-  #expect(WorkerLogic.confirmedBleed([0], segments: [echo.segment], lines: [after, echo, before], meeting: true) == [0])
+  #expect(WorkerLogic.confirmedBleed([0], segments: [echo.segment], lines: [after, echo, before], meeting: { _ in true }) == [0])
   let distant = line(.sys, "16:33:00", "16:33:10", echo.text)
-  #expect(WorkerLogic.confirmedBleed([0], segments: [echo.segment], lines: [echo, distant], meeting: true).isEmpty)
+  #expect(WorkerLogic.confirmedBleed([0], segments: [echo.segment], lines: [echo, distant], meeting: { _ in true }).isEmpty)
 }
 
 @Test func windowsAndAACPadding() {
@@ -113,15 +113,16 @@ import Foundation
   #expect(WorkerLogic.majority(votes) == "S2")
   #expect(WorkerLogic.majority(Array(votes.prefix(2))) == "S1")
 }
-@Test func gatingDoesNotTranscribeWithoutMeEvenInMeetings() {
+@Test func gatingAllowsMeetingsWithoutAVoiceprint() {
   var speakers: [LocalSpeaker] = []
   _ = WorkerLogic.assign(vector: [1, 0], track: .mic, seconds: 3, speakers: &speakers)
-  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: nil, threshold: 0.49, meetings: ["meeting"]) == .waiting_me)
-  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: [1, 0], threshold: 0.49, meetings: []) == .done)
-  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: [0, 1], threshold: 0.49, meetings: ["meeting"]) == .done)
-  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: [0, 1], threshold: 0.49, meetings: []) == .skipped)
+  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: nil, threshold: 0.49, meeting: true) == .done)
+  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: nil, threshold: 0.49, meeting: false) == .waiting_me)
+  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: [1, 0], threshold: 0.49, meeting: false) == .done)
+  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: [0, 1], threshold: 0.49, meeting: true) == .done)
+  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: [0, 1], threshold: 0.49, meeting: false) == .skipped)
   speakers[0].track = .sys
-  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: [1, 0], threshold: 0.49, meetings: []) == .skipped)
+  #expect(WorkerLogic.decision(speakers: speakers, voiceprint: [1, 0], threshold: 0.49, meeting: false) == .skipped)
 }
 @Test func echoRequiresBothOverlapAndSimilarText() {
   let start = Date(timeIntervalSince1970: 1794000000)

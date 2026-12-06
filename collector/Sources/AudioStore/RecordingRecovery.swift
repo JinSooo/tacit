@@ -99,10 +99,9 @@ extension AudioStore {
   }
 
   private func recoveryEligible(_ meta: AudioMetadata, retained: Set<String>) -> [AudioSegment] {
-    let meeting = !meta.meeting_apps.isEmpty
     let missingSystem = meta.segments.filter { $0.track == .sys && !retained.contains($0.file) }
     return meta.segments.filter { clip in
-      guard retained.contains(clip.file), meeting || clip.track == .mic else { return false }
+      guard retained.contains(clip.file), clip.track == .mic || meta.isMeeting(clip) else { return false }
       // Without the overlapping system clip, a microphone echo could be mistaken for speech.
       guard clip.track == .mic else { return true }
       let start = AudioPolicy.date(clip.t_start)!, end = AudioPolicy.date(clip.t_end)!
