@@ -202,14 +202,16 @@ internal fun DetailTitle(title: String) {
 }
 
 @Composable
-internal fun ReadingBody(body: String, transcript: Boolean = false) {
+internal fun ReadingBody(
+    body: String, transcript: Boolean = false, match: TranscriptMatch? = null, onLocated: () -> Unit = {},
+) {
     SelectionContainer {
         if (!transcript) Text(body, color = tacitColors.readingBody, style = readingTextStyle)
         else Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            transcriptParagraphs(body).forEach { (speaker, words) ->
+            transcriptParagraphs(body).forEachIndexed { index, (speaker, words) ->
                 Column {
                     TranscriptSpeaker(speaker)
-                    Text(words, color = tacitColors.readingBody, style = readingTextStyle)
+                    TranscriptWords(words, match = match?.range?.takeIf { index == match.paragraph }, onLocated = onLocated)
                 }
             }
         }

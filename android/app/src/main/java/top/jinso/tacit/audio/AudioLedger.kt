@@ -419,6 +419,7 @@ internal class AudioLedger(private val store: AudioStore) {
         retentionDays: Int = 0,
         now: Long = System.currentTimeMillis(),
         hasPlayableRecord: ((String, String) -> Boolean)? = null,
+        includeAudio: Boolean = true,
     ): Map<String, TranscriptDetail> {
         val rows = store.transcripts().filter { it.getString("recordId") in records }.groupBy { it.getString("recordId") }
         val clipsById by lazy { store.clips().associateBy { it.getString("id") } }
@@ -444,7 +445,7 @@ internal class AudioLedger(private val store: AudioStore) {
                     { speakersById[it] }, isMe)
                 "${transcriptSpeakerPrefix(name)}：$text"
             }
-            val clip = if (hasPlayableRecord == null) null else clipsById[row.getString("clipId")]
+            val clip = if (!includeAudio || hasPlayableRecord == null) null else clipsById[row.getString("clipId")]
             val audio = if (clip == null || hasPlayableRecord == null) emptyMap()
                 else retainedTranscriptAudio(clip, row, retentionDays, now, store::exists, hasPlayableRecord)
             TranscriptDetail(lines.joinToString("\n"), buildMap {

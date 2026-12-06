@@ -247,6 +247,9 @@
     <string name="save_failed">Couldn\'t save. Try again.</string>
     <string name="saved">Saved</string>
     <string name="scan_mac_qr">Scan the QR code on your computer</string>
+    <string name="search">Search</string>
+    <string name="search_no_results">No results found</string>
+    <string name="search_phone_conversations">Search conversations on this phone</string>
     <string name="select_date">Choose date</string>
     <string name="service_address">Service address</string>
     <string name="settings">Settings</string>
@@ -374,6 +377,10 @@
     <plurals name="clip_count">
         <item quantity="one">%1$s clip</item>
         <item quantity="other">%1$s clips</item>
+    </plurals>
+    <plurals name="search_match_count">
+        <item quantity="one">%1$s match</item>
+        <item quantity="other">%1$s matches</item>
     </plurals>
     <plurals name="delete_record_corrections_message">
         <item quantity="one">This permanently deletes the record and its %1$s correction.</item>
