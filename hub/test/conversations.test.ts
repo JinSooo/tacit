@@ -237,7 +237,10 @@ test("要点原话准确回到合并、去重前的记录行，错号或缺号�
   )?.body.split("\n")[source.line_index])).toEqual([
     "[10:00:19] 我：核对接线图。", "[10:00:32] 我：周六带展示底座。", "[10:00:19] 我：原样带回标签。",
   ]);
+  // Cleanup must not rely on foreign-key enforcement: a leftover row would block the next summary with this id.
+  ctx.db.db.pragma("foreign_keys = OFF");
   expect(ctx.db.delete(second.id)).toBe(true);
+  ctx.db.db.pragma("foreign_keys = ON");
   expect(conversationDetail(ctx.db, first.id)).not.toHaveProperty("point_sources");
   expect(ctx.db.db.prepare("SELECT id FROM conversation_summaries").all()).toEqual([]);
   expect(ctx.db.db.prepare("SELECT summary_id FROM conversation_point_sources").all()).toEqual([]);

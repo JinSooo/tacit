@@ -379,6 +379,7 @@ interface SummaryRow { id: string; record_ids: string; title: string; summary: s
 
 // Keep the released Hub's six-column INSERT valid. The trigger also clears references when
 // that Hub overwrites a summary, so old references cannot be attached to its new point text.
+// Deleting a summary clears them by trigger too, so cleanup does not depend on foreign-key enforcement being on.
 export const conversationPointSourcesSchema = `
 CREATE TABLE IF NOT EXISTS conversation_point_sources(
   summary_id TEXT PRIMARY KEY NOT NULL REFERENCES conversation_summaries(id) ON DELETE CASCADE,
@@ -386,6 +387,10 @@ CREATE TABLE IF NOT EXISTS conversation_point_sources(
 );
 CREATE TRIGGER IF NOT EXISTS conversation_point_sources_clear_on_update
 AFTER UPDATE ON conversation_summaries BEGIN
+  DELETE FROM conversation_point_sources WHERE summary_id=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS conversation_point_sources_clear_on_delete
+AFTER DELETE ON conversation_summaries BEGIN
   DELETE FROM conversation_point_sources WHERE summary_id=OLD.id;
 END;
 `;
