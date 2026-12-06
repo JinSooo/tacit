@@ -153,6 +153,12 @@ test.each([
   { old: '导出页增加“全部”选项。', newer: '搜索筛选默认选中“全部”。' },
   { old: '把"A" 改成 "B"作为背景。', newer: '把"X" 改成 "Y"作为布局。' },
   { old: 'Use “İ” for color.', newer: 'Use “İ” for layout.' },
+  { old: 'Use ‘user’s profile’ as the title.', newer: 'Rename the “user” role.' },
+  { old: 'Plan for ‘26 Q2 and user’s budget.', newer: 'Archive “26 Q2 and user”.' },
+  ...["确认", "开启", "关闭", "自动", "手动", "保存", "删除", "完成", "cancel", "confirm", "on", "off",
+    "null", "auto", "manual", "save", "delete", "done", "open", "close", "test", "main"].map(label => ({
+    old: `设置页增加“${label}”模式。`, newer: `备份策略改为“${label}”。`,
+  })),
 ])("短引号和通用词不会关联无关决定：$old", async ({ old, newer }) => {
   const ctx = seed(), calls: LLMRequest[] = [];
   try {
@@ -169,6 +175,9 @@ test.each([
 test.each([
   { label: "书名号", old: "《星灯模式》", newer: "“星灯模式”" },
   { label: "中文单引号", old: "‘星灯模式’", newer: "“星灯模式”" },
+  { label: "所有格", old: "‘user’s profile’", newer: "“user’s profile”" },
+  { label: "缩写", old: "‘don’t ask’", newer: "“don’t ask”" },
+  { label: "数字中的撇号", old: "‘12’34 panel’", newer: "“12’34 panel”" },
   { label: "大小写", old: "`SyncService`", newer: "`syncservice`" },
 ])("不同事项可按名称补选：$label", async ({ old, newer }) => {
   const ctx = seed(), calls: LLMRequest[] = [];
@@ -301,6 +310,124 @@ test("补选比过的原样配对跳过，修改旧决定或加入另一条相�
   } finally { ctx.cleanup(); }
 });
 
+test("证据额度截断时，等第二份原话能送出再把该配对记为已比较", () => {
+  const ctx = seed();
+  const first = note(80, "先说到展板的安排。"), second = note(81, canceled);
+  try {
+    ctx.add("old", "shipping", delayed, "decision", note(0, delayed));
+    ctx.add("new", "cancel", canceled, "rejected", first);
+    ctx.attach("cancel", second);
+    ctx.db.db.prepare("UPDATE facts SET evidence=? WHERE id='new'").run(JSON.stringify([first.id, second.id]));
+    const setWritten = ctx.db.db.prepare("UPDATE facts SET created_at=? WHERE id=?");
+    for (let i = 0; i < 8; i++) {
+      ctx.add(`written-${i}`, `written-${i}`, "清点柜台左侧的样品。", "decision", note(10 + i, "清点柜台左侧的样品。"));
+      setWritten.run(iso(100 + i), `written-${i}`);
+      if (i === 0) continue;
+      ctx.add(`spoken-${i}`, `spoken-${i}`, "清点柜台右侧的样品。", "decision", note(80 + i, "清点柜台右侧的样品。"));
+      setWritten.run(iso(i), `spoken-${i}`);
+    }
+    setWritten.run(iso(0), "new");
+    const truncated = projectDecisions(ctx.store, "p");
+    expect(comparedFacts(truncated)).toEqual(expect.arrayContaining(["old", "new"]));
+    expect(Object.values(truncated.refs)).toContain(first.id);
+    expect(Object.values(truncated.refs)).not.toContain(second.id);
+    truncated.save();
+
+    ctx.db.db.prepare("UPDATE facts SET invalid_at=? WHERE id='written-7'").run(iso(120));
+    const complete = projectDecisions(ctx.store, "p");
+    expect(comparedFacts(complete)).toEqual(expect.arrayContaining(["old", "new"]));
+    expect(Object.values(complete.refs)).toContain(second.id);
+    complete.save();
+    expect(projectDecisions(ctx.store, "p").canCompare).toBe(false);
+  } finally { ctx.cleanup(); }
+});
+
+test("一个新决定的 10 条窗外相关决定分 4、4、2 条补选，结束后无关更新补选 0 条", async () => {
+  const ctx = seed(), calls: LLMRequest[] = [];
+  const deps = { db: ctx.db, llm: model(calls, () => []) };
+  async function run(minute: number) {
+    calls.length = 0;
+    await projectStep(deps, ctx.store, base + minute * 60_000);
+    return comparedFacts(comparison(calls)).filter(id => id.startsWith("old-"));
+  }
+  try {
+    for (let i = 0; i < 10; i++) {
+      const id = `old-${i}`, text = i === 0 ? delayed : `展板 v1 第 ${i} 批的边框保留。`;
+      ctx.add(id, id, text, "decision", note(i, text));
+    }
+    addUnrelated(ctx);
+    expect(await run(79)).toEqual([]);
+    ctx.add("new", "cancel", canceled, "rejected", note(80, canceled));
+    ctx.store.upsertProject({ ...ctx.store.project("p")!, needs_regen: 1 });
+    expect(await run(81)).toEqual(["old-9", "old-8", "old-7", "old-6"]);
+    expect(await run(82)).toEqual(["old-5", "old-4", "old-3", "old-2"]);
+    expect(await run(83)).toEqual(["old-1", "old-0"]);
+    expect(await run(84)).toEqual([]);
+    expect(calls).toEqual([]);
+
+    const other = "仓库门锁改用密码锁。";
+    ctx.add("new-unrelated", "warehouse", other, "decision", note(85, other));
+    ctx.store.upsertProject({ ...ctx.store.project("p")!, needs_regen: 1 });
+    expect(await run(86)).toEqual([]);
+    expect(comparedFacts(comparison(calls))).toContain("new-unrelated");
+  } finally { ctx.cleanup(); }
+});
+
+test("补选超过 200 个配对时仍往前推进，不因检查点淘汰最早配对而重送", () => {
+  const ctx = seed();
+  try {
+    ctx.add("old-0", "shipping", delayed, "decision", note(0, delayed));
+    const template = ctx.store.fact("old-0")!;
+    for (let i = 1; i < 204; i++) {
+      ctx.store.writeFact({ ...template, id: `old-${i}`, valid_at: iso(i), created_at: iso(i) });
+    }
+    for (let i = 0; i < 12; i++) {
+      const text = "样品箱按编号入库。";
+      ctx.add(`quiet-${i}`, `quiet-${i}`, text, "decision", note(220 + i, text));
+    }
+    projectDecisions(ctx.store, "p").save();
+    ctx.add("new", "cancel", canceled, "rejected", note(240, canceled), "user");
+    const sent = new Set<string>();
+    for (let i = 0; i < 51; i++) {
+      const review = projectDecisions(ctx.store, "p");
+      const old = comparedFacts(review).filter(id => id.startsWith("old-"));
+      expect(old).toHaveLength(4);
+      for (const id of old) {
+        expect(sent.has(id)).toBe(false);
+        sent.add(id);
+      }
+      review.save();
+    }
+    expect(sent.size).toBe(204);
+    expect(JSON.parse(ctx.store.getState<string>("project_decisions:p")!.slice(2)).pairs).toHaveLength(200);
+    expect(projectDecisions(ctx.store, "p").canCompare).toBe(false);
+  } finally { ctx.cleanup(); }
+});
+
+test("两个决定都在窗外，剩一个补选空位时整对留到下一轮", () => {
+  const ctx = seed();
+  try {
+    for (let i = 0; i < 3; i++) ctx.add(`old-${i}`, `old-${i}`, delayed, "decision", note(i, delayed));
+    const other = "展板 v2 采用黑色边框。", late = "展板 v2 取消黑色边框。";
+    ctx.add("old-v2", "frame", other, "decision", note(3, other));
+    addUnrelated(ctx);
+    projectDecisions(ctx.store, "p").save();
+
+    ctx.add("new", "cancel", canceled, "rejected", note(80, canceled));
+    ctx.add("late", "frame-update", late, "rejected", note(5, late));
+    const first = projectDecisions(ctx.store, "p");
+    expect(comparedFacts(first).slice(-3)).toEqual(["old-2", "old-1", "old-0"]);
+    expect(comparedFacts(first)).not.toContain("late");
+    expect(comparedFacts(first)).not.toContain("old-v2");
+    first.save();
+
+    const second = projectDecisions(ctx.store, "p");
+    expect(comparedFacts(second).slice(-2)).toEqual(["late", "old-v2"]);
+    second.save();
+    expect(projectDecisions(ctx.store, "p").canCompare).toBe(false);
+  } finally { ctx.cleanup(); }
+});
+
 test("补选有独立上限，保留原来两组最近候选能使用的全部 16 条证据", async () => {
   const ctx = seed(), calls: LLMRequest[] = [];
   try {
@@ -312,7 +439,9 @@ test("补选有独立上限，保留原来两组最近候选能使用的全部 1
       ctx.db.db.prepare("UPDATE facts SET evidence=? WHERE id=?").run(JSON.stringify([first.id, second.id]), id);
     }
     addUnrelated(ctx, true);
+    projectDecisions(ctx.store, "p").save();
     ctx.add("new", "cancel", canceled, "rejected", note(80, canceled));
+    ctx.store.upsertProject({ ...ctx.store.project("p")!, needs_regen: 1 });
     const written = ctx.store.decisionCandidates("p", "created_at", 12);
     const spoken = ctx.store.decisionCandidates("p", "valid_at", 12);
     const recent = [...new Set(written.flatMap((f, i) => [f.id, spoken[i]!.id]))].slice(0, 16);
@@ -330,7 +459,8 @@ test("补选有独立上限，保留原来两组最近候选能使用的全部 1
     await projectStep({ db: ctx.db, llm: model(calls, () => []) }, ctx.store, base + 83 * 60_000);
     const nextRefs = Object.keys(comparison(calls)?.refs ?? {});
     expect({ facts: nextRefs.filter(ref => ref.startsWith("d")).length,
-      evidence: nextRefs.filter(ref => ref.startsWith("q")).length }).toEqual({ facts: 16, evidence: 16 });
+      evidence: nextRefs.filter(ref => ref.startsWith("q")).length }).toEqual({ facts: 19, evidence: 22 });
+    expect(comparedFacts(comparison(calls)).slice(-3)).toEqual(["old-2", "old-1", "old-0"]);
   } finally { ctx.cleanup(); }
 });
 
@@ -352,6 +482,30 @@ test("作废旧决定之后的项目重写不再附带决定比对输入", async
     expect(calls.map(req => req.task)).toEqual(["project", "project_brief"]);
     expect(calls[0]!.prompt).not.toContain('"decision_facts"');
     expect(calls[0]!.prompt).not.toContain('"decision_evidence"');
+  } finally { ctx.cleanup(); }
+});
+
+test("旧决定作废后，第一次进入近期窗口的待办会在重写轮送给模型", async () => {
+  const ctx = seed(), calls: LLMRequest[] = [];
+  const older = note(79, delayed), newer = note(80, canceled);
+  const deps = { db: ctx.db, llm: model(calls, req => comparedFacts(req).includes("old")
+    ? [replacement(req, older, newer, "v1", delayed, canceled)] : []) };
+  try {
+    ctx.add("promoted", "checklist", delayed, "next", note(0, delayed));
+    for (let i = 0; i < 10; i++) {
+      const text = `清点第 ${i} 号运输箱。`;
+      ctx.add(`next-${i}`, `next-${i}`, text, "next", note(10 + i, text));
+    }
+    ctx.add("old", "shipping", delayed, "decision", older);
+    ctx.add("new", "cancel", canceled, "rejected", newer);
+    await projectStep(deps, ctx.store, base + 81 * 60_000);
+    expect(comparedFacts(comparison(calls))).toHaveLength(12);
+    expect(comparedFacts(comparison(calls))).not.toContain("promoted");
+    expect(ctx.store.fact("old")?.superseded_by).toBe("new");
+
+    calls.length = 0;
+    await projectStep(deps, ctx.store, base + 82 * 60_000);
+    expect(comparedFacts(comparison(calls))).toEqual(expect.arrayContaining(["new", "promoted"]));
   } finally { ctx.cleanup(); }
 });
 
