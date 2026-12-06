@@ -387,6 +387,8 @@ final class HubClient: @unchecked Sendable {
   }
 
   private func finish(on route: HubBinding.Route, rejectedStatus: Int) {
+    // A busy service clears on its own, on the relayed route as on the direct one.
+    if rejectedStatus == 503 { return finish(on: route, error: nil, done: nil, status: 503) }
     let failure = UploadResponseFailure(status: rejectedStatus)
     finish(on: route, error: failure.message, done: nil, failureCategory: failure.category)
   }

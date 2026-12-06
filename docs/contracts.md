@@ -310,13 +310,13 @@ function complete<T>(req: LLMRequest): Promise<LLMResult<T>>;   // 每次调用�
 
 本地今天的 `GET /v1/days/:date` 额外返回顶层 `drafts` 数组（可为空）。尚无整理结果时仍返回 `{ date, day_start?, day_end?, detail: null, drafts }`，草稿从当天开始取材。已有结果时按今天的切段核对已处理段的成员、重叠记录和活动边界。新段和有变化的段作为草稿显示，有变化的旧段沿用原 ID。迟到记录即使早于 `detail.cutoff`，也会参与核对。没有成员元数据的旧结果仍用截断时间裁取跨界记录。`omitted_record_ids` 记录不成草稿或模型省略、且未出现在其他段的记录。删除或修正时立即撤下受影响的文字和概述，保留其他段。
 
-没有整理结果的往日，`GET /v1/days/:date` 按同一套切段返回 `{ date, day_start?, day_end?, detail: null, drafts }`，每项带 `late: true`，最多 30 段；这一天没有可成段的记录时仍返回 404。带 `?drafts=0` 时不生成往日草稿（月历一次读一个月，只需要已保存的结果）。Agent 视图和配对设备的下推不含这类草稿。
+没有整理结果的往日，`GET /v1/days/:date` 按同一套切段返回 `{ date, day_start?, day_end?, detail: null, drafts }`，每项带 `late: true`，最多 30 段；这一天没有可成段的记录时仍返回 404。带 `?drafts=0` 时不为没整理的往日切段，只照旧返回还没整理进去的补写（月历一次读一个月，只需要已保存的结果）。Agent 视图和配对设备的下推不含这类草稿。
 
 `GET /v1/days/:date` 可在顶层附带 `day_start` 与 `day_end` 两个带时区的 RFC 3339 时刻，表示该中枢自然日对应的半开区间 `[day_start, day_end)`；缺少可靠边界信息的旧历史数据可缺省，Agent 视图省略。新客户端按正在查看设备的本地自然日，用段的绝对开始时刻并结合必要的邻日投影组合展示活动与草稿，保留原时刻、时长以及段修正、段删除等写入操作对应的中枢 `date` 与段 `id`；跨时区当天概述复用该本地自然日内已整理的可见活动段，草稿不写进概述、不额外调用模型，确认中枢已生成的概述覆盖同一完整本地日区间且内容归属一致时可直接复用。
 
 月历使用 `GET /v1/days/active?month=YYYY-MM` 或配对操作 `days.active`。可选参数 `time_zone` 是查看设备的 IANA 时区名。提供时，中枢在一次响应中返回这个本地月份有内容的日期，并在 `time_zone` 回传该时区。活动和原始记录按开始时刻归日，只有概述的日期须能确认完整日界。省略参数时沿用中枢日期。两种查询均沿用原有的可见范围。
 
-草稿按开始时间正序返回，沿用现有的切段和 ID 锚点规则，不调用模型。每项有 `id`、`t_start`、`t_end`、`active_seconds`、可选 `active_intervals: [{ start, end }]`、`sources`、`apps: [{ source, app }]`、`title`、`title_kind?`、`excerpt`、`record_ids`、`devices`、`project_id`，有明确事项时附 `thread_id`。`devices` 与整理段相同，按草稿成员原始记录的设备去重并排序。标题取聊天对象、会话标题、默认对话标题（返回 `title_kind: "conversation"`，由客户端按界面语言渲染，兼容旧客户端仍可附默认 `title`）或应用名；摘录优先在用户原话中跳过不足 5 `speechUnits` 的语气词取最长一句，没有再用对方原话（AI 会话按输入顺序取），脱敏后至多 60 字。草稿排除私密内容、评测与发布检查、自动续跑、压缩摘要，以及只有时间骨架或短同意、催促的段。普通时间骨架可作为展开的原文成员；同一条跨界原始记录仍可通过完整原文 ID 打开。Agent 视图省略 `drafts`。历史日期通常也省略；只有补写（`manual.note`）还没整理进那天时才返回，每项带 `late: true`，那天从没整理过时 `detail` 为 `null`。客户端在当天结束后不再显示普通草稿，`late` 草稿一直显示到那天重新整理（共用样例 `schema/fixtures/day-drafts.json`）。
+草稿按开始时间正序返回，沿用现有的切段和 ID 锚点规则，不调用模型。每项有 `id`、`t_start`、`t_end`、`active_seconds`、可选 `active_intervals: [{ start, end }]`、`sources`、`apps: [{ source, app }]`、`title`、`title_kind?`、`excerpt`、`record_ids`、`devices`、`project_id`，有明确事项时附 `thread_id`。`devices` 与整理段相同，按草稿成员原始记录的设备去重并排序。标题取聊天对象、会话标题、默认对话标题（返回 `title_kind: "conversation"`，由客户端按界面语言渲染，兼容旧客户端仍可附默认 `title`）或应用名；摘录优先在用户原话中跳过不足 5 `speechUnits` 的语气词取最长一句，没有再用对方原话（AI 会话按输入顺序取），脱敏后至多 60 字。草稿排除私密内容、评测与发布检查、自动续跑、压缩摘要，以及只有时间骨架或短同意、催促的段。普通时间骨架可作为展开的原文成员；同一条跨界原始记录仍可通过完整原文 ID 打开。Agent 视图省略 `drafts`。已有整理结果的历史日期通常也省略；只有补写（`manual.note`）还没整理进那天时才返回，每项带 `late: true`。没有整理结果的历史日期见上文，`detail` 为 `null`。客户端在当天结束后不再显示普通草稿，`late` 草稿一直显示到那天重新整理（共用样例 `schema/fixtures/day-drafts.json`）。
 
 中枢用同一组在场区间生成 `active_intervals` 和 `active_seconds`。区间按 `[start, end)` 计，端点是保留毫秒、带时区的 ISO 8601 时间。数组按起点升序排列，相交或首尾相接的区间合并，空档保留。`active_seconds` 是并集总长四舍五入后的秒数。`[]` 表示没有正时长区间。
 
