@@ -64,7 +64,8 @@ describe("summary eval against the conversation pipeline", () => {
     const example = copy("06-three-speakers");
     example.fake.zh.points[1]!.text = "对方 2 领取封箱纸绳";
     const { score } = await evaluateCase(example);
-    expect(score).toMatchObject({ hits: 2, omissions: 1, attributionErrors: 1, wrongCitations: 1 });
+    // The speaker is wrong, but the cited line is still the one that says it.
+    expect(score).toMatchObject({ hits: 2, omissions: 1, attributionErrors: 1, correctCitations: 3, wrongCitations: 0 });
     expect(score!.facts.find(fact => fact.id === "speaker-1-cord")?.wrongOwners).toEqual(["对方 2 领取封箱纸绳"]);
   });
 
@@ -114,6 +115,28 @@ describe("summary eval against the conversation pipeline", () => {
     example.fake.zh.points[2]!.text = "试摆时间改为十二月十九日";
     example.fake.zh.points[3]!.text = "准备三十六张印花垫";
     const { score } = await evaluateCase(example);
-    expect(score).toMatchObject({ hits: 3, omissions: 1, correctCitations: 3, wrongCitations: 1 });
+    expect(score).toMatchObject({ hits: 3, omissions: 1, correctCitations: 3, wrongCitations: 0, plausibleCitations: 1 });
+  });
+
+  test("leaves citations on points outside the expected facts unjudged and flags the unrelated ones", async () => {
+    const example = copy("05-figures-and-dates");
+    example.fake.zh.points = [
+      { text: "布置预算上限八万六", evidence: [2, 7] },
+      { text: "单子印出来后再核对栏头", evidence: [7] },
+      { text: "垫子放哪边要看当天的光", evidence: [3] },
+    ];
+    const { score } = await evaluateCase(example);
+    expect(score!.citations.map(point => point.map(citation => citation.verdict)))
+      .toEqual([["correct", "plausible"], ["plausible"], ["doubtful"]]);
+    expect(score).toMatchObject({ citationCount: 4, correctCitations: 1, wrongCitations: 0, plausibleCitations: 2, doubtfulCitations: 1 });
+  });
+
+  test("offers the known names only when asked and scores the canonical spelling", async () => {
+    const example = copy("14-known-name-only");
+    for (const terms of [true, false]) {
+      const result = await evaluateCase(example, { kind: "fake" }, "zh", terms);
+      expect(result.termsOffered).toBe(terms);
+      expect(result.score).toMatchObject({ hits: 2, forbiddenHits: 0, correctSpellings: 2, spellingMentions: 2 });
+    }
   });
 });

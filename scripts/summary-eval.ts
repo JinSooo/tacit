@@ -3,6 +3,7 @@ import { fixture, setup } from "../hub/test/helpers.ts";
 import { conversationDetail, conversationsIn, groupSummaryLines, speakerNamer, storedSummary, summaryChunks, type Summary } from "../hub/src/conversations.ts";
 import { ModelCooldown } from "../hub/src/distill/cooldown.ts";
 import { conversationStep, type LLM } from "../hub/src/distill/run.ts";
+import { DistillStore } from "../hub/src/distill/store.ts";
 import type { ConversationOutput } from "../hub/src/distill/prompts.ts";
 import contract from "../hub/src/distill/prompts/conversation-summary.json";
 import { updateGeneral } from "../hub/src/general-settings.ts";
@@ -13,6 +14,7 @@ import { redactString } from "../hub/src/redact.ts";
 import { RuntimeLog } from "../hub/src/runtime-log.ts";
 import type { Lang } from "../packages/i18n/language.ts";
 import type { ModelConfig } from "../packages/model-settings/index.ts";
+import { toLocalIso } from "../packages/record/index.ts";
 
 type PointSource = NonNullable<Summary["point_sources"]>[number][number];
 type Turn = { text: string; speaker?: "我" | "对方 1" | "对方 2"; continuation?: boolean; gapBefore?: boolean };
@@ -27,6 +29,8 @@ export type EvalCase = {
   minutes: number;
   lang: Lang;
   source?: "android.audio";
+  /** Project names the hub already knows. They reach the model as known names unless the run turns them off. */
+  knownProjects?: string[];
   transcript: Turn[] | { count: number; template: string; slots: string[][]; at: Record<string, Turn> };
   expected: {
     facts: Fact[];
@@ -177,6 +181,18 @@ function matches(rule: Rule, text: string) {
 const sourceKey = ({ record_id, revision_id, line_index }: PointSource) => record_id + ":" + revision_id + ":" + line_index;
 type Positions = ReturnType<typeof recording>["positions"];
 
+/** Han bigrams plus longer Latin words and numbers: enough to tell a related line from an unrelated one. */
+function scoringWords(text: string) {
+  const normalized = normalizeScoringText(text).toLowerCase();
+  return new Set([
+    ...(normalized.match(/\p{Script=Han}+/gu) ?? []).flatMap(run => Array.from({ length: run.length - 1 }, (_, i) => run.slice(i, i + 2))),
+    ...(normalized.match(/[a-z0-9/]+/gu) ?? []).filter(word => word.length >= 4 || /^\d/u.test(word)),
+  ]);
+}
+
+/** Drop the timestamp and speaker label so a point naming a speaker does not look related to every line. */
+const spokenText = (line: string) => line.replace(/^(?:\[[\d:]+\]\s*)?[^：:]{0,12}[：:]/u, "");
+
 function score(example: EvalCase, summary: Summary, positions: Positions, sent: Set<number>, records: ReturnType<typeof conversationDetail>["records"]) {
   const clauses = (text: string) => sentences(normalizeScoringText(text)).flatMap(sentence =>
     sentence.split(/[;；\n]|[,，、](?=\s*(?:对方|我|speaker\b|me\b|i\b))/iu).map(part => part.trim()));
@@ -197,21 +213,35 @@ function score(example: EvalCase, summary: Summary, positions: Positions, sent: 
     return matchedText.length ? [{ id: rule.id, matchedText }] : [];
   });
   const byRecord = new Map(records.map(record => [record.id, { revision: record.revision_id, lines: record.body.split("\n") }]));
+  // A real model writes points outside the expected facts and may add a second supporting line. Those citations
+  // cannot be checked against the fixture; word overlap with the cited lines only flags the grossly unrelated ones.
   const citations = summary.points.map((point, i) => {
-    const supporting = eligible.filter(({ fact }) => clauses(point).some(part => correct(fact, part)));
+    const pointClauses = clauses(point);
+    // Evidence is judged apart from ownership: a point given to the wrong speaker can still cite the right line.
+    const supporting = eligible.filter(({ fact }) => pointClauses.some(part => matches(fact, part)));
+    const expected = supporting.length > 0 || pointClauses.some(part => example.expected.forbidden.some(rule => matches(rule, part)));
     const allowed = new Map(supporting.flatMap(({ fact, evidence }) => evidence.map(({ line }) => {
       const position = positions.get(line)!;
       return [sourceKey(position.source), { id: fact.id, raw: position.raw }] as const;
     })));
-    return (summary.point_sources?.[i] ?? []).map(source => {
+    const cited = (summary.point_sources?.[i] ?? []).map(source => {
       const record = byRecord.get(source.record_id);
       const line = record?.revision === source.revision_id ? record.lines[source.line_index] ?? null : null;
       const fact = allowed.get(sourceKey(source));
       return { source, line, fact: fact?.raw === line ? fact.id : null };
     });
+    const words = scoringWords(point), lineWords = new Set(cited.flatMap(({ line }) => [...scoringWords(spokenText(line ?? ""))]));
+    const related = [...words].filter(word => lineWords.has(word)).length >= 0.2 * words.size;
+    const hit = cited.some(citation => citation.fact !== null);
+    return cited.map(citation => ({
+      ...citation,
+      verdict: citation.fact !== null ? "correct" as const
+        : citation.line === null || expected && !hit ? "wrong" as const
+        : related ? "plausible" as const : "doubtful" as const,
+    }));
   });
   const flatCitations = citations.flat();
-  const correctCitations = flatCitations.filter(citation => citation.fact !== null).length;
+  const verdicts = (verdict: typeof flatCitations[number]["verdict"]) => flatCitations.filter(citation => citation.verdict === verdict).length;
   const spelling = (example.expected.spelling ?? []).map(({ canonical, variants }) => {
     const count = (name: string) => [summary.title, summary.summary, ...summary.points]
       .reduce((n, text) => n + text.split(name).length - 1, 0);
@@ -224,9 +254,11 @@ function score(example: EvalCase, summary: Summary, positions: Positions, sent: 
   return {
     hits: facts.filter(fact => fact.hit).length, omissions: facts.filter(fact => !fact.hit).length,
     forbiddenHits: forbidden.length, attributionErrors: facts.filter(fact => fact.wrongOwners.length).length,
-    sentenceCount, sentencesInRange: sentenceCount >= 2 && sentenceCount <= contract.rules.maxSentences,
+    // The prompt allows a single sentence when only one thing in the transcript is reliable.
+    sentenceCount, sentencesInRange: sentenceCount >= 1 && sentenceCount <= contract.rules.maxSentences,
     pointCount, pointsInRange: pointCount >= minPoints && pointCount <= maxPoints,
-    citationCount: flatCitations.length, correctCitations, wrongCitations: flatCitations.length - correctCitations,
+    citationCount: flatCitations.length, correctCitations: verdicts("correct"), wrongCitations: verdicts("wrong"),
+    plausibleCitations: verdicts("plausible"), doubtfulCitations: verdicts("doubtful"),
     uncitedPoints: citations.filter(sources => !sources.length).length,
     correctSpellings: spelling.reduce((n, name) => n + name.correct, 0),
     spellingMentions: spelling.reduce((n, name) => n + name.total, 0),
@@ -311,13 +343,30 @@ function realBackend(backend: Exclude<Backend, { kind: "fake" }>, dir: string, j
   };
 }
 
-export async function evaluateCase(example: EvalCase, backend: Backend = { kind: "fake" }, lang: Lang = example.lang) {
+/** Give the temporary hub a live project per name, the way known names are found in a real one. */
+function seedKnownProjects(db: ReturnType<typeof setup>["db"], names: string[]) {
+  const store = new DistillStore(db);
+  for (const name of names) {
+    const repo = "/synthetic/" + name;
+    store.upsertProject({ id: repo, name, keys: { repos: [repo], chats: [], hosts: [] } });
+    const record = fixture({ t_start: toLocalIso(start - 86_400_000), context: { repo }, body: "synthetic project activity" });
+    if (db.ingest([record]).accepted !== 1) throw new Error("虚构项目记录未入库");
+    const thread = "thread-" + record.id, at = Date.parse(record.t_start);
+    store.upsertThread({ id: thread, project_id: repo, title: "Synthetic work", status: "active" });
+    store.createFrame({ id: record.id, key: "synthetic", t_start_ms: at, t_end_ms: at, record_ids: [record.id],
+      chars: record.body.length, private: 0, status: "new" });
+    store.assign(record.id, thread, "user", 1);
+  }
+}
+
+export async function evaluateCase(example: EvalCase, backend: Backend = { kind: "fake" }, lang: Lang = example.lang, terms = true) {
   const turns = generateTranscript(example);
   const { records, positions } = recording(example, turns);
   const ctx = setup();
   try {
     updateGeneral(ctx.db, { language: lang });
     if (ctx.db.ingest(records).accepted !== records.length) throw new Error("虚构转写未完整入库");
+    if (terms) seedKnownProjects(ctx.db, example.knownProjects ?? []);
     const now = start + (example.minutes + 20) * minute;
     const groups = conversationsIn(ctx.db, start, now);
     const group = groups[0];
@@ -337,9 +386,11 @@ export async function evaluateCase(example: EvalCase, backend: Backend = { kind:
     const errors: string[] = [];
     const sentChunks: Chunk[] = [];
     let requestMismatch: string | undefined;
+    let termsOffered = false;
     const llm: LLM = {
       async complete<T>(req: LLMRequest): Promise<LLMResult<T>> {
         const chunk = chunks[sentChunks.length] ?? null;
+        termsOffered ||= req.prompt.includes(contract[lang].knownTermsInstruction);
         if (chunk) {
           if (!req.prompt.includes("\n<data>\n" + redactString(chunk.text).text + "\n</data>")) {
             requestMismatch = "实际请求与评测计算的转写块不一致";
@@ -375,7 +426,7 @@ export async function evaluateCase(example: EvalCase, backend: Backend = { kind:
     const detail = conversationDetail(ctx.db, records[0]!.id, now, lang);
     return {
       name: example.name, description: example.description, lang, errors: [...new Set(errors)], summary,
-      calls: journal.calls, chars: journal.chars,
+      calls: journal.calls, chars: journal.chars, termsOffered,
       transcript: { lines: turns.length, totalChunks: total, plannedChunks: chunks.map(chunk => chunk.index),
         sentChunks: sentChunks.map(chunk => chunk.index), sentLines: [...sent],
         chunks: chunks.map(chunk => ({ index: chunk.index, lines: chunkLines(chunk) })) },
@@ -386,11 +437,11 @@ export async function evaluateCase(example: EvalCase, backend: Backend = { kind:
   }
 }
 
-const usage = "bun scripts/summary-eval.ts [--case <名字>] [--backend fake|claude|openai] [--model <Claude 模型>] [--lang zh|en] [--repeat N] [--json <输出路径>]";
-type Args = { case?: string; backend: Backend["kind"]; model?: string; lang?: Lang; repeat: number; json?: string };
+const usage = "bun scripts/summary-eval.ts [--case <名字>] [--backend fake|claude|openai] [--model <Claude 模型>] [--lang zh|en] [--repeat N] [--terms on|off] [--json <输出路径>]";
+type Args = { case?: string; backend: Backend["kind"]; model?: string; lang?: Lang; repeat: number; terms: boolean; json?: string };
 
 function parseArgs(argv: string[]): Args {
-  const options: Args = { backend: "fake", repeat: 1 };
+  const options: Args = { backend: "fake", repeat: 1, terms: true };
   const seen = new Set<string>();
   for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i]!, value = argv[i + 1];
@@ -406,6 +457,9 @@ function parseArgs(argv: string[]): Args {
       case "--lang":
         if (value !== "zh" && value !== "en") throw new Error("语言须为 zh 或 en");
         options.lang = value; break;
+      case "--terms":
+        if (value !== "on" && value !== "off") throw new Error("--terms 须为 on 或 off");
+        options.terms = value === "on"; break;
       case "--repeat":
         if (!/^[1-9]\d*$/u.test(value) || !Number.isSafeInteger(Number(value))) throw new Error("重复次数须为正整数");
         options.repeat = Number(value); break;
@@ -433,7 +487,7 @@ function configure(options: Args): { backend: Backend; error?: string } {
 
 type Result = Awaited<ReturnType<typeof evaluateCase>>;
 const scoreFields = ["hits", "omissions", "forbiddenHits", "attributionErrors", "sentenceCount", "pointCount",
-  "citationCount", "correctCitations", "wrongCitations", "uncitedPoints", "correctSpellings", "spellingMentions"] as const;
+  "citationCount", "correctCitations", "wrongCitations", "plausibleCitations", "doubtfulCitations", "uncitedPoints", "correctSpellings", "spellingMentions"] as const;
 
 function totals(results: Result[]) {
   const scores = results.flatMap(result => result.score ? [result.score] : []);
@@ -468,20 +522,20 @@ async function main(argv: string[]) {
   if (error) console.error(backend.kind + " · " + error + " (config_error)");
   else for (let repeat = 1; repeat <= options.repeat; repeat++) {
     for (const example of cases) {
-      const result = await evaluateCase(example, backend, options.lang);
+      const result = await evaluateCase(example, backend, options.lang, options.terms);
       if (result.errors.length) console.error(result.name + " #" + repeat + " · " + result.errors.map(errorLabel).join("，"));
       results.push({ ...result, repeat });
     }
   }
   const total = totals(results);
-  console.log("场次 | 语言 | 命中/遗漏 | 禁项 | 归属错 | 摘要句 | 要点 | 引用总/对/错 | 无引用要点 | 调用 | 输入字数 | 专名正确");
+  console.log("场次 | 语言 | 命中/遗漏 | 禁项 | 归属错 | 摘要句 | 要点 | 引用总/对/错/相符/存疑 | 无引用要点 | 调用 | 输入字数 | 专名正确");
   for (const result of results) {
     const s = result.score;
     console.log([
       result.name + " #" + result.repeat, result.lang,
       ...(s ? [s.hits + "/" + s.omissions, s.forbiddenHits, s.attributionErrors,
         s.sentenceCount + (s.sentencesInRange ? " ✓" : " ✗"), s.pointCount + (s.pointsInRange ? " ✓" : " ✗"),
-        [s.citationCount, s.correctCitations, s.wrongCitations].join("/"), s.uncitedPoints] : Array(7).fill("—")),
+        [s.citationCount, s.correctCitations, s.wrongCitations, s.plausibleCitations, s.doubtfulCitations].join("/"), s.uncitedPoints] : Array(7).fill("—")),
       result.calls, result.chars, s ? ratio(s.correctSpellings, s.spellingMentions) : "—",
     ].join(" | "));
   }
@@ -489,7 +543,7 @@ async function main(argv: string[]) {
     "总计 " + total.scored + "/" + total.runs, "—", total.hits + "/" + total.omissions, total.forbiddenHits, total.attributionErrors,
     total.sentenceCount + " 句 " + total.sentencesInRange + "/" + total.scored + " 合规",
     total.pointCount + " 条 " + total.pointsInRange + "/" + total.scored + " 合规",
-    [total.citationCount, total.correctCitations, total.wrongCitations].join("/"), total.uncitedPoints,
+    [total.citationCount, total.correctCitations, total.wrongCitations, total.plausibleCitations, total.doubtfulCitations].join("/"), total.uncitedPoints,
     total.calls, total.chars, ratio(total.correctSpellings, total.spellingMentions),
   ].join(" | "));
   if (options.json) {
