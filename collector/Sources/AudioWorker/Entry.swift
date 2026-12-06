@@ -6,6 +6,10 @@ import CollectorCore
   static func main() async {
     do {
       let args = Array(CommandLine.arguments.dropFirst())
+      if args.count == 2, args[0] == "--tag-music" {
+        try MusicTaggerProcess.serve(directory: URL(fileURLWithPath: args[1], isDirectory: true))
+        return
+      }
       var flags: [String: String] = [:]
       guard args.count % 2 == 0 else { throw WorkerError.arguments }
       for i in stride(from: 0, to: args.count, by: 2) {
@@ -42,7 +46,10 @@ import CollectorCore
       let recorder = diagnosticRoot.flatMap { directory in scope.flatMap { store.operationRecorder(directory: directory, scope: $0) } }
       let launch = env["RA_OPERATION_WORKER"].flatMap { recorder?.trace(.transcription, subject: $0) }
       let worker = Worker(store: store, hub: transport, device: device, remoteDelivery: remoteDelivery,
-                          recorder: recorder, launch: launch) { try Models(directory: models) }
+                          recorder: recorder, launch: launch, loadMusicTagger: {
+        try MusicTaggerProcess.load(directory: models.appendingPathComponent("audio-tagging", isDirectory: true),
+                                    executable: URL(fileURLWithPath: CommandLine.arguments[0]))
+      }) { try Models(directory: models) }
       await run(worker, retry: flags["--retry"], models: models)
     } catch WorkerError.deliveryPaused { return }
     catch { fputs("转写进程失败（参数、同步或本机资源不可用）\n", stderr); exit(1) }
