@@ -1,0 +1,144 @@
+{
+  "description": "我、对方 1、对方 2 各认领一项任务。",
+  "minutes": 6,
+  "lang": "zh",
+  "transcript": [
+    {
+      "text": "今天是绫螺棚收尾，里面东西不重，但三个方向要走的门不一样，放回原来的格子要留意一下。",
+      "speaker": "我"
+    },
+    {
+      "text": "我刚看过储物间，墙上的盒子还摆成一排，桌子能留出空位，拆开的包不要先放那里。",
+      "speaker": "对方 1"
+    },
+    {
+      "text": "西面的圈子框好了，从那边出来不用再经过货架。下午天色暗得快，门口最好留一盏灯。",
+      "speaker": "对方 2"
+    },
+    {
+      "text": "入口的导览图我来更新，撤掉旧路标，把绕行箭头补进去。",
+      "speaker": "我"
+    },
+    {
+      "text": "封箱的纸绳我来领，取的时候顺便看绳头有没有开线。",
+      "speaker": "对方 1"
+    },
+    {
+      "text": "收摊前我负责清点炉砂盒，回来把数量写在小票背面。",
+      "speaker": "对方 2"
+    },
+    {
+      "text": "三件事各记一行，谁拿完手上的东西就往门边放，别和早上搬来的工具混在同一个垫板上。",
+      "speaker": "我"
+    }
+  ],
+  "expected": {
+    "facts": [
+      {
+        "id": "me-map",
+        "patterns": [
+          "(?:更新|修改|重画)(?:入口的?)?(?:导览图|导向图|路线图)",
+          "(?:update|revise|redraw)(?:s)? (?:the )?(?:entrance )?(?:guide |route )?map"
+        ],
+        "evidence": [
+          {
+            "line": 4,
+            "text": "入口的导览图我来更新，撤掉旧路标，把绕行箭头补进去。"
+          }
+        ],
+        "owner": "(?:^|[^\\p{L}\\p{N}])(?:me|i)\\b|(?:^|[，、\\s])我"
+      },
+      {
+        "id": "speaker-1-cord",
+        "patterns": [
+          "(?:领取|领|取)(?:封箱的?)?纸绳",
+          "(?:pick up|collect|get)(?:s)? (?:the )?(?:packing )?paper (?:cord|twine)"
+        ],
+        "evidence": [
+          {
+            "line": 5,
+            "text": "封箱的纸绳我来领，取的时候顺便看绳头有没有开线。"
+          }
+        ],
+        "owner": "对方\\s*(?:1|一)(?!\\d)|\\bspeaker\\s*1\\b"
+      },
+      {
+        "id": "speaker-2-box",
+        "patterns": [
+          "(?:清点|盘点|数)(?:炉砂盒)",
+          "(?:count|inventory)(?:s)? (?:the )?(?:furnace|stove) sand boxes"
+        ],
+        "evidence": [
+          {
+            "line": 6,
+            "text": "收摊前我负责清点炉砂盒，回来把数量写在小票背面。"
+          }
+        ],
+        "owner": "对方\\s*(?:2|二)(?!\\d)|\\bspeaker\\s*2\\b"
+      }
+    ],
+    "forbidden": [
+      {
+        "id": "invented-joint-task",
+        "patterns": [
+          "一起(?:采购|购买)炉砂盒",
+          "(?:agreed|plan) to buy (?:more |new )?sand boxes"
+        ]
+      }
+    ],
+    "pointCount": [
+      2,
+      3
+    ]
+  },
+  "fake": {
+    "zh": {
+      "title": "绫螺棚收尾分工",
+      "summary": "三人对收尾工作做了分工。走不同的门时注意把物品放回各自的格子。",
+      "points": [
+        {
+          "text": "我更新入口导览图",
+          "evidence": [
+            4
+          ]
+        },
+        {
+          "text": "对方 1 领取封箱纸绳",
+          "evidence": [
+            5
+          ]
+        },
+        {
+          "text": "对方 2 清点炉砂盒",
+          "evidence": [
+            6
+          ]
+        }
+      ]
+    },
+    "en": {
+      "title": "Closing tasks for 绫螺棚",
+      "summary": "Three people split the closing tasks. Items will go back to their own compartments.",
+      "points": [
+        {
+          "text": "Me: Update the entrance map",
+          "evidence": [
+            4
+          ]
+        },
+        {
+          "text": "Speaker 1: Collect the packing paper cord",
+          "evidence": [
+            5
+          ]
+        },
+        {
+          "text": "Speaker 2: Count the furnace sand boxes",
+          "evidence": [
+            6
+          ]
+        }
+      ]
+    }
+  }
+}

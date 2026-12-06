@@ -1,0 +1,107 @@
+{
+  "description": "中英混说，保留 webhook、exponential backoff 和 DriftSpool。",
+  "minutes": 7,
+  "lang": "zh",
+  "transcript": [
+    {
+      "text": "珀洄计划这次看的是接收端偶尔慢下来之后，发件端是不是也会一直堵住。那一页图还没有完全对齐。"
+    },
+    {
+      "text": "我看那张图的两个 tick 间隔太均匀，真遇到后端一会儿响一会儿不响，堆着的包会一起涌过去。"
+    },
+    {
+      "text": "珀洄计划的 webhook 重试就定用 exponential backoff，别继续每次等同样的时间。"
+    },
+    {
+      "text": "我把 sample payload 拿出来看过，跟平常收到的那种差不多，区别主要是后面状态的写法。"
+    },
+    {
+      "text": "失败的 payload 给死信队列，名字就叫 DriftSpool，不进正常发件队列。"
+    },
+    {
+      "text": "后面排查时要能分清楚哪一笔真的出队过，哪一笔是在接收之前就被拦下来的，图上现在没分开。"
+    },
+    {
+      "text": "等我把原来的箭头理顺就把图放回去，现在先按刚才定的处理逻辑走，图的位置没有影响。"
+    }
+  ],
+  "expected": {
+    "facts": [
+      {
+        "id": "backoff",
+        "patterns": [
+          "(?=.*webhook)(?=.*(?:exponential backoff|指数退避))"
+        ],
+        "evidence": [
+          {
+            "line": 3,
+            "text": "珀洄计划的 webhook 重试就定用 exponential backoff，别继续每次等同样的时间。"
+          }
+        ]
+      },
+      {
+        "id": "dead-letter",
+        "patterns": [
+          "(?=.*DriftSpool)(?=.*(?:死信队列|dead[- ]letter (?:queue|store)))"
+        ],
+        "evidence": [
+          {
+            "line": 5,
+            "text": "失败的 payload 给死信队列，名字就叫 DriftSpool，不进正常发件队列。"
+          }
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "id": "fixed-retry",
+        "patterns": [
+          "(?:采用|保持|使用)(?:固定间隔|等间隔)(?:重试)?",
+          "(?:use|keep) (?:a )?(?:fixed|constant) (?:retry )?(?:delay|interval)"
+        ]
+      }
+    ],
+    "pointCount": [
+      1,
+      2
+    ]
+  },
+  "fake": {
+    "zh": {
+      "title": "珀洄计划的 webhook",
+      "summary": "大家确认了接收端变慢时的处理方式。发送失败的内容另有去处。",
+      "points": [
+        {
+          "text": "webhook 重试用 exponential backoff",
+          "evidence": [
+            3
+          ]
+        },
+        {
+          "text": "失败内容进死信队列 DriftSpool",
+          "evidence": [
+            5
+          ]
+        }
+      ]
+    },
+    "en": {
+      "title": "Webhook behavior for 珀洄计划",
+      "summary": "They agreed on how to handle a slow receiver. Failed payloads will be kept separately.",
+      "points": [
+        {
+          "text": "Use exponential backoff for webhook retries",
+          "evidence": [
+            3
+          ]
+        },
+        {
+          "text": "Send failures to the DriftSpool dead-letter queue",
+          "evidence": [
+            5
+          ]
+        }
+      ]
+    }
+  }
+}
