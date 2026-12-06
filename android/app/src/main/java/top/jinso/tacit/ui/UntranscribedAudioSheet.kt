@@ -127,7 +127,7 @@ internal fun UntranscribedAudioSheet(
                                                 strings.text(R.string.untranscribed_transcribe_failed),
                                                 color = tacitColors.attention,
                                             )
-                                            if (playable) {
+                                            if (scene.transcribePending) {
                                                 TonalButton(
                                                     strings.text(R.string.retry),
                                                     onClick = { onRetry(scene) },

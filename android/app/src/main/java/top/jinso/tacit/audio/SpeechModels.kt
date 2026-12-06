@@ -135,16 +135,20 @@ internal class LocalSpeechEngine(private val dir: File) : AutoCloseable, SpeechE
     }
     /** Songs from another device's speaker pass VAD; they must not become voices or transcripts. */
     internal fun music(samples: FloatArray): Boolean = tags(samples)?.let(AudioPolicy::music) == true
-    private fun vad() = vad ?: Vad(config = VadModelConfig(sileroVadModelConfig = SileroVadModelConfig(
+    private inline fun <T> loadSession(create: () -> T): T = try { create() }
+    catch (error: Exception) { throw AudioProcessingUnavailable(error) }
+    catch (error: LinkageError) { throw AudioProcessingUnavailable(error) }
+
+    private fun vad() = vad ?: loadSession { Vad(config = VadModelConfig(sileroVadModelConfig = SileroVadModelConfig(
         model = File(dir, "silero_vad.onnx").path, minSilenceDuration = .5f,
-        minSpeechDuration = .5f, maxSpeechDuration = 5f))).also { vad = it }
-    private fun speaker() = speaker ?: SpeakerEmbeddingExtractor(config = SpeakerEmbeddingExtractorConfig(
-        model = File(dir, SpeechModels.required[3]).path, numThreads = 2, debug = false, provider = "cpu"))
+        minSpeechDuration = .5f, maxSpeechDuration = 5f))) }.also { vad = it }
+    private fun speaker() = speaker ?: loadSession { SpeakerEmbeddingExtractor(config = SpeakerEmbeddingExtractorConfig(
+        model = File(dir, SpeechModels.required[3]).path, numThreads = 2, debug = false, provider = "cpu")) }
         .also { speaker = it }
-    private fun recognizer() = recognizer ?: OfflineRecognizer(config = OfflineRecognizerConfig(
+    private fun recognizer() = recognizer ?: loadSession { OfflineRecognizer(config = OfflineRecognizerConfig(
         modelConfig = OfflineModelConfig(senseVoice = OfflineSenseVoiceModelConfig(
             model = File(dir, "sense-voice/model.int8.onnx").path, language = "auto"),
-            tokens = File(dir, "sense-voice/tokens.txt").path, numThreads = 2, debug = false, provider = "cpu")))
+            tokens = File(dir, "sense-voice/tokens.txt").path, numThreads = 2, debug = false, provider = "cpu"))) }
         .also { recognizer = it }
     // Loading sessions validates model graph/schema; this never decodes user audio.
     fun validate() {
