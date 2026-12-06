@@ -47,7 +47,10 @@ internal interface AudioStore {
     fun deleteConversationAudio(conversationId: String): DeleteConversationAudioResult
 }
 
-internal class EncryptedAudioStore(context: Context) : AudioStore {
+internal class EncryptedAudioStore(
+    context: Context,
+    private val beforeRemoveClip: (String) -> Unit = {},
+) : AudioStore {
     private val dir = File(context.noBackupFilesDir, "audio").apply { mkdirs() }
     private val keystoreKey: SecretKey by lazy {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -210,6 +213,7 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
         var incomplete = false
         val removed = HashSet<String>()
         for (id in publishedClipIds(protection, hasLocalRecord).intersect(preview.clipIds)) {
+            beforeRemoveClip(id)
             val audio = reclaimFiles(atomicCopyPaths(file(id)))
             bytes += audio.bytes
             if (audio.incomplete) {
@@ -372,7 +376,11 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
         clipIds.forEach(::removeMeta)
     }
 
-    private fun removePcm(id: String) = removeAtomic(file(id))
+    private fun removePcm(id: String) {
+        // The player may already hold decoded samples, even if the request has not started playing yet.
+        beforeRemoveClip(id)
+        removeAtomic(file(id))
+    }
     private fun removeMeta(id: String) = removeAtomic(itemFile(id, META))
     private fun removeAtomic(target: File) {
         listOf(target, File(target.path + ".bak"), File(target.path + ".new")).forEach {

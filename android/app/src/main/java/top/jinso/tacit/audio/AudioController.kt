@@ -93,7 +93,6 @@ class AudioController internal constructor(
     }
     internal fun reclaimPublishedAudio(preview: PublishedAudioPreview) = runtime.change {
         synchronized(runtime.lock) {
-            runtime.playback.stopTranscript { it.clipId in preview.clipIds }
             runtime.store.reclaimPublishedAudio(preview, runtime.cleanupProtection(), runtime.app.vault::hasLocalAudioTranscript)
         }
     }
@@ -191,7 +190,7 @@ class AudioController internal constructor(
         stop(discardPending = true); stopPlayback()
         return runtime.change {
             synchronized(runtime.lock) {
-                runtime.playback.stopTranscript { true }
+                runtime.playback.stop()
                 runtime.store.clear()
             }
         }
@@ -265,7 +264,8 @@ internal class AudioRuntime private constructor(val context: Context) {
     val lock = Any()
     /** Guards only requested/generation and the recording start handshake; held for microseconds, safe on main. */
     val control = Any()
-    val store = EncryptedAudioStore(context)
+    val playback = SamplePlayback()
+    val store = EncryptedAudioStore(context, playback::stopClip)
     val ledger = AudioLedger(store)
     val queries = AudioQueries(store, ledger, ::retentionDays, ::sampledSpeakers, ::macVoiceprint)
 
@@ -523,7 +523,6 @@ internal class AudioRuntime private constructor(val context: Context) {
     @Volatile var message: Int? = null
     @Volatile var processingProblem: Int? = null
     private var engine: AcceleratedSpeechEngine? = null
-    val playback = SamplePlayback()
     fun allowed() = app.prefs.enabled(AUDIO_SOURCE)
     fun invalidatePolicy() { policyRevisions.incrementAndGet() }
     fun report(text: Int) { message = text; changed() }
