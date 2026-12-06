@@ -132,7 +132,9 @@ internal data class SpeechPreparationState(
     val receivedBytes: Long = 0,
     val totalBytes: Long = SpeechModelCatalog.totalBytes,
     val message: UiMessage? = null,
-    val cancelling: Boolean = false
+    val cancelling: Boolean = false,
+    /** A folder import failed: trying again means the download, so the action names its size. */
+    val importFailed: Boolean = false,
 ) {
     val busy get() = phase in setOf(SpeechPreparationPhase.DOWNLOADING, SpeechPreparationPhase.VALIDATING, SpeechPreparationPhase.IMPORTING)
     val canCancel get() = busy && phase != SpeechPreparationPhase.IMPORTING && !cancelling
@@ -154,7 +156,8 @@ internal data class SpeechPreparationState(
             is SpeechModelProblem -> UiMessage(cause.label, cause.argument)
             else -> UiMessage(R.string.model_preparation_failed)
         }
-        return copy(phase = phase, message = message, cancelling = false)
+        return copy(phase = phase, message = message, cancelling = false,
+            importFailed = phase == SpeechPreparationPhase.ERROR && this.phase == SpeechPreparationPhase.IMPORTING)
     }
 }
 

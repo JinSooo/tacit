@@ -431,6 +431,33 @@ func captureSaveStatusDistinguishesRequestFailureFromRejectedRecords(status: Int
   #expect(try OutboxStore(dataDirectory: dir, key: key).count == 0)
 }
 
+@Test func captureSaveStatusReportsDiscardedRecordsWhileDeliveryIsFailing() async throws {
+  let dir = try syntheticDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let hub = Curve25519.KeyAgreement.PrivateKey(), mac = Curve25519.KeyAgreement.PrivateKey()
+  let files = try writeLocal(dir, identity(hub))
+  let key = SymmetricKey(size: .bits256)
+  let session = HostDeviceSession(origin: { localAddress }, files: files,
+                                  keys: .init(read: { _ in mac.rawRepresentation }, create: { _, _ in }),
+                                  transport: { _ in FakeTransport { sealed in
+    try reply(sealed, hub: hub, client: mac.publicKey, body: [:], status: 500)
+  } })
+  // Room for one record: saving the second discards the first.
+  let client = HubClient(config: Config(dataDir: dir, bun: ""), deviceSession: session,
+                         openOutbox: { try OutboxStore(dataDirectory: $0, key: key, byteLimit: 6_000) })
+  let records = (0..<2).map { index in
+    Record(device: "mac", source: "mac.screen", kind: "event", start: Date(), context: nil,
+           title: "Fixture event \(index)", body: String(repeating: "Sorting postcards. ", count: 200), capture: .init(method: "ax"))
+  }
+  client.enqueue([records[0]])
+  client.enqueue([records[1]])
+  client.flush()
+  try await waitFor { client.deliveryIssue.category != nil && client.outboxStatus.dropped == 1 }
+
+  #expect(client.captureDelivery.pending == 1)
+  #expect(client.captureDelivery.issue == .saveFailed)
+}
+
 @Test func remoteBindingLateUploadReceiptOnlySettlesItsGeneration() async throws {
   let dir = try syntheticDirectory()
   defer { try? FileManager.default.removeItem(at: dir) }

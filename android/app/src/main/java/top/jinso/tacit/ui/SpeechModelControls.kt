@@ -71,6 +71,10 @@ internal fun SpeechPreparationStatus(
                 enabled = preparation.canCancel,
             )
         }
-        if (retry != null) TextAction(strings.text(R.string.retry), retry, color = tacitColors.accent)
+        if (retry != null) TextAction(
+            if (preparation.importFailed) strings.text(R.string.models_download_with_size, strings.speechModelSize())
+            else strings.text(R.string.retry),
+            retry, color = tacitColors.accent,
+        )
     }
 }
