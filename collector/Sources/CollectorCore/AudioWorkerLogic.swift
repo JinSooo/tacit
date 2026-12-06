@@ -239,6 +239,8 @@ public enum WorkerLogic {
       let a = AudioPolicy.date($0.segment.t_start)!, b = AudioPolicy.date($1.segment.t_start)!
       return a == b ? $0.segment.file < $1.segment.file : a < b
     }
+    // 归并后仍不到 6 秒、又没归到谁的声音，多半是某人开头几句或杂音，各编一个号会让一场对话排到“对方 22”（2026-12-06）。
+    for speaker in speakers where labels[speaker.local] == nil && speaker.seconds < 6 { labels[speaker.local] = "对方" }
     var next = 1
     for line in ordered where labels[line.local] == nil { labels[line.local] = "对方 \(next)"; next += 1 }
     return labels

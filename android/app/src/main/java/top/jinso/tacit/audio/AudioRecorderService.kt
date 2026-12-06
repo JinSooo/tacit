@@ -44,7 +44,7 @@ class AudioRecorderService : Service() {
             val log = { line: String -> android.util.Log.i("TacitVoiceStats", line); Unit }
             Thread {
                 VoiceDiagnostics.report(runtime).lines().forEach(log)
-                if (args.getOrNull(1) == "per-conversation") VoiceDiagnostics.perConversation(runtime, log)
+                if (args.getOrNull(1) == "participants") VoiceDiagnostics.participants(runtime, log)
             }.start()
             writer.println("voice-stats: see logcat tag TacitVoiceStats")
         } else super.dump(fd, writer, args)

@@ -170,13 +170,15 @@ export function speakerNamer(db: HubDB): () => (label: string, speakerId?: strin
     const other = (key: string) => { if (!others.has(key)) others.set(key, `对方 ${others.size + 1}`); return others.get(key)!; };
     return (label: string, speakerId?: string | null) => {
       const byIdRow = speakerId ? byId.get(speakerId) : undefined;
+      // 采集端认不出是谁的短句写成不带编号的"对方"，这里也不给它编号（2026-12-06）。
+      const unnumbered = label === "对方";
       // 认出"我"以后别人的声音会删掉（AudioStore.forgetOthers），留下的 id 只说明是同一场里的同一个对方。
-      if (speakerId && !byIdRow) return other(`id:${speakerId}`);
+      if (speakerId && !byIdRow) return unnumbered ? label : other(`id:${speakerId}`);
       if (byIdRow) {
         const r = resolve(byIdRow);
         if (r.is_me) return "我";
         if (r.name && r.status === "confirmed") return r.name;
-        return other(r.id);
+        return unnumbered ? label : other(r.id);
       }
       if (label === "我") return "我";
       if (label === "未知说话人") return "其他人";
