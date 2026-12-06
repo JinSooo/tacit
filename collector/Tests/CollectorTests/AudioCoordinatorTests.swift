@@ -121,6 +121,27 @@ func recorderSplitsOnlyWhenNeitherTrackBridgesTheGap(systemStart: Double) throws
   #expect(all.first { $0.status == .open }?.segments.count == 2)
 }
 
+@Test func recorderPersistsMeetingPeriodsWithToleranceOnBothSides() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
+  let start = Date(timeIntervalSince1970: 1_800_000_000)
+  func at(_ second: Double) -> Date { start.addingTimeInterval(second) }
+  var history = MeetingMicrophoneHistory()
+  for second in 9...13 {
+    history.observe(inputBundles: (10...12).contains(second) ? ["us.zoom.xos"] : [], at: at(Double(second)))
+  }
+  let coordinator = AudioCoordinator(config: Config(dataDir: root, bun: ""), initialStorage: (.local, store), meetingHistory: history)
+  let audio = [Float](repeating: 0.1, count: 16_000)
+  for (begin, end) in [(0.0, 8.0), (7, 9), (11, 12), (13, 15), (14, 15)] {
+    try coordinator.save(audio, track: .sys, start: at(begin), end: at(end), otherSpeechStart: nil)
+  }
+  let meta = try #require(store.conversations().first)
+  #expect(meta.meeting_apps == ["us.zoom.xos"])
+  #expect(meta.meeting_periods == [.init(app: "us.zoom.xos", start: at(8), end: at(14))])
+  #expect(meta.segments.map(meta.isMeeting) == [false, true, true, true, false])
+}
+
 @Test func shutdownDoesNotHangWhenAudioQueueIsBlocked() throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

@@ -156,6 +156,8 @@ final class Worker {
   func computeClusters(_ meta: AudioMetadata) throws -> SpeakerCache {
     var windows: [VoiceWindow] = [], speakers: [LocalSpeaker] = [], short: [(segment: Int, count: Int, vector: [Float])] = []
     for (index, segment) in meta.segments.enumerated() {
+      // 旧元数据沿用原有簇编号，已经发出的试听请求仍可定位。
+      if meta.meeting_periods != nil, segment.track == .sys, !meta.isMeeting(segment) { continue }
       let samples = try audio(segment, meta)
       let ws = WorkerLogic.windows(count: samples.count, segment: index)
       for var window in ws {
@@ -184,8 +186,11 @@ final class Worker {
       let v = try inference().embedding(a); sysVoice[i] = v; return v
     }
     for (i, segment) in meta.segments.enumerated() where segment.track == .mic {
+      let meeting = meta.isMeeting(segment)
       let overlapping = meta.segments.indices.filter { j in
-        meta.segments[j].track == .sys && AudioPolicy.date(segment.t_start)! < AudioPolicy.date(meta.segments[j].t_end)! && AudioPolicy.date(meta.segments[j].t_start)! < AudioPolicy.date(segment.t_end)!
+        let system = meta.segments[j]
+        return system.track == .sys && (!meeting || meta.isMeeting(system)) &&
+          AudioPolicy.date(segment.t_start)! < AudioPolicy.date(system.t_end)! && AudioPolicy.date(system.t_start)! < AudioPolicy.date(segment.t_end)!
       }
       guard !overlapping.isEmpty else { continue }
       let a = try audio(segment, meta)
@@ -193,14 +198,15 @@ final class Worker {
       if WorkerLogic.isBleed(mic: try inference().embedding(a), sys: try overlapping.compactMap(voice)) { out.insert(i) }
     }
     // 会议里每段都要独立命中声纹，不能因同一说话人的其他段像回声就一起隐藏。
-    return meta.meeting_apps.isEmpty ? WorkerLogic.expandBleed(out, windows: windows, segments: meta.segments) : out
+    let outsideMeeting = out.filter { !meta.isMeeting(meta.segments[$0]) }
+    return out.union(WorkerLogic.expandBleed(outsideMeeting, windows: windows, segments: meta.segments, including: { !meta.isMeeting($0) }))
   }
   private func transcribe(_ meta: AudioMetadata, windows: [VoiceWindow], skipping: Set<Int> = [],
                           selected: [String: RecoverableRecording.Clip]? = nil, using transcriber: (any Transcription)? = nil) throws -> [TranscriptLine] {
     var lines: [TranscriptLine] = []
     for (i, segment) in meta.segments.enumerated() {
       // 非会议的系统转写只辅助去回声，不写进记录。
-      if meta.meeting_apps.isEmpty && segment.track == .sys && !WorkerLogic.overlapsMic(segment, meta.segments) { continue }
+      if segment.track == .sys && !meta.isMeeting(segment) && !WorkerLogic.overlapsMic(segment, meta.segments) { continue }
       if skipping.contains(i) { continue }
       let samples: [Float]
       if let selected {
@@ -218,19 +224,19 @@ final class Worker {
   private func speech(_ meta: AudioMetadata, cache: SpeakerCache,
                       selected: [String: RecoverableRecording.Clip]? = nil,
                       using transcriber: (any Transcription)? = nil) throws -> [TranscriptLine] {
-    let meeting = !meta.meeting_apps.isEmpty
     let candidates = try bleedSegments(meta, windows: cache.windows)
-    let lines = try transcribe(meta, windows: cache.windows, skipping: meeting ? [] : candidates, selected: selected, using: transcriber)
-    let bleed = WorkerLogic.confirmedBleed(candidates, segments: meta.segments, lines: lines, meeting: meeting)
+    let skipping = candidates.filter { !meta.isMeeting(meta.segments[$0]) }
+    let lines = try transcribe(meta, windows: cache.windows, skipping: skipping, selected: selected, using: transcriber)
+    let bleed = WorkerLogic.confirmedBleed(candidates, segments: meta.segments, lines: lines, meeting: meta.isMeeting)
     let hidden = Set(bleed.map { meta.segments[$0].file })
-    let kept = meeting ? lines.filter { !hidden.contains($0.segment.file) } : WorkerLogic.removeEcho(lines)
-    return WorkerLogic.cleanTranscript(kept.filter { meeting || $0.segment.track == .mic })
+    let kept = WorkerLogic.removeEcho(lines.filter { !hidden.contains($0.segment.file) }, meeting: meta.isMeeting)
+    return WorkerLogic.cleanTranscript(kept.filter { $0.segment.track == .mic || meta.isMeeting($0.segment) })
   }
 
   /// 已经写进历史的对话按新规则重新认人：记录不改，每句是谁、哪句是扬声器声音另存在 hub（docs/design.md 3.4：归属关系另存一张表）。
   func relabel(_ meta: AudioMetadata) async throws {
     var cache = try computeClusters(meta)
-    let meeting = !meta.meeting_apps.isEmpty
+    let meeting = meta.hasMeetingContext
     let uploaded = cache.speakers.filter { meeting || $0.track == .mic }
     if !uploaded.isEmpty {
       guard try conversationExists(meta) else { return }
@@ -240,10 +246,10 @@ final class Worker {
     }
     let candidates = try bleedSegments(meta, windows: cache.windows)
     let transcripts = meeting ? try transcribe(meta, windows: cache.windows) : []
-    let bleed = WorkerLogic.confirmedBleed(candidates, segments: meta.segments, lines: transcripts, meeting: meeting)
+    let bleed = WorkerLogic.confirmedBleed(candidates, segments: meta.segments, lines: transcripts, meeting: meta.isMeeting)
     let ids = Dictionary(uniqueKeysWithValues: cache.hub.map { ($0.local, $0.speaker_id) })
     let lines: [[String: Any]] = meta.segments.enumerated().compactMap { i, segment in
-      if !meeting && segment.track == .sys { return nil }
+      if segment.track == .sys && !meta.isMeeting(segment) { return nil }
       let local = WorkerLogic.majority(cache.windows.filter { $0.segment == i })
       return ["at": WorkerLogic.clock(segment.t_start, seconds: true), "speaker_id": ids[local] as Any? ?? NSNull(), "hidden": bleed.contains(i)]
     }
@@ -340,7 +346,7 @@ final class Worker {
         trace?.record(.state, .running, .init(status: .processing))
         meta.segments = ordered(meta.segments)
         var cache = try clustered(meta)
-        let meeting = !meta.meeting_apps.isEmpty
+        let meeting = meta.hasMeetingContext
         // 还需要建立本人声纹时沿用待确认入口。已有本人声纹后，新对话只在本机划分角色。
         if sync.voiceprint == nil {
           let uploaded = cache.speakers.filter { meeting || $0.track == .mic }
@@ -354,7 +360,7 @@ final class Worker {
           guard Set(cache.hub.map(\.local)) == Set(uploaded.map(\.local)), Set(cache.hub.map(\.local)).count == cache.hub.count else { throw WorkerError.response }
           try save(cache, meta)
         }
-        var next = WorkerLogic.decision(speakers: cache.speakers, voiceprint: sync.voiceprint?.vector, threshold: sync.voiceprint?.threshold ?? 1, meetings: meta.meeting_apps)
+        var next = WorkerLogic.decision(speakers: cache.speakers, voiceprint: sync.voiceprint?.vector, threshold: sync.voiceprint?.threshold ?? 1, meetings: meeting ? meta.meeting_apps : [])
         var saved: (recordID: String, receipt: DeliveryReceipt, hasSpeech: Bool)?
         if next == .done, let voiceprint = sync.voiceprint {
           var labels = ["": "对方"]

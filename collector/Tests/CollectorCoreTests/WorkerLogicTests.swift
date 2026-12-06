@@ -34,17 +34,17 @@ import Foundation
     let segments = [mic.segment, sys.segment]
     let candidates: Set<Int> = WorkerLogic.isBleed(mic: [1, 0.1], sys: [[1, 0]]) ? [0] : []
     #expect(candidates == [0])
-    #expect(WorkerLogic.confirmedBleed(candidates, segments: segments, lines: [mic, sys], meeting: true).contains(0) == hidden)
-    #expect(WorkerLogic.confirmedBleed(candidates, segments: segments, lines: [], meeting: false) == [0])
+    #expect(WorkerLogic.confirmedBleed(candidates, segments: segments, lines: [mic, sys], meeting: { _ in true }).contains(0) == hidden)
+    #expect(WorkerLogic.confirmedBleed(candidates, segments: segments, lines: [], meeting: { _ in false }) == [0])
     // 会议不能因系统文字缺失而退回仅看声纹，也不能仅凭文字隐藏。
-    #expect(WorkerLogic.confirmedBleed(candidates, segments: segments, lines: [mic], meeting: true).isEmpty)
-    #expect(WorkerLogic.confirmedBleed([], segments: segments, lines: [mic, sys], meeting: true).isEmpty)
+    #expect(WorkerLogic.confirmedBleed(candidates, segments: segments, lines: [mic], meeting: { _ in true }).isEmpty)
+    #expect(WorkerLogic.confirmedBleed([], segments: segments, lines: [mic, sys], meeting: { _ in true }).isEmpty)
   }
   let before = line(.sys, "16:34:20", "16:34:28", "有些标签可能需要")
   let after = line(.sys, "16:34:36", "16:34:40", "在平板上重新打印。")
-  #expect(WorkerLogic.confirmedBleed([0], segments: [echo.segment], lines: [after, echo, before], meeting: true) == [0])
+  #expect(WorkerLogic.confirmedBleed([0], segments: [echo.segment], lines: [after, echo, before], meeting: { _ in true }) == [0])
   let distant = line(.sys, "16:33:00", "16:33:10", echo.text)
-  #expect(WorkerLogic.confirmedBleed([0], segments: [echo.segment], lines: [echo, distant], meeting: true).isEmpty)
+  #expect(WorkerLogic.confirmedBleed([0], segments: [echo.segment], lines: [echo, distant], meeting: { _ in true }).isEmpty)
 }
 
 @Test func windowsAndAACPadding() {

@@ -299,6 +299,63 @@ func fixture(_ samples: [[Float]], meetings: [String] = [], age: TimeInterval = 
   }
 }
 
+@Test(arguments: [false, true])
+func workerPublishesOnlyMeetingSystemSegmentsUnlessMetadataPredatesPeriods(legacy: Bool) async throws {
+  let audio = (1...6).map { [Float](repeating: Float($0) / 10, count: 48_000) }
+  let texts = ["outside microphone alpha", "outside speaker bravo", "live agenda", "system reply", "outside microphone charlie", "outside speaker delta"]
+  let (root, store, original) = try fixture(audio, meetings: ["test.meeting"], encode: { Data([UInt8(audio.firstIndex(of: $0)!)]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  var meta = original
+  let start = try #require(AudioPolicy.date(meta.t_start))
+  for i in meta.segments.indices {
+    let beginning = start.addingTimeInterval(Double(i / 2 * 12))
+    meta.segments[i].t_start = LocalTime.iso(beginning)
+    meta.segments[i].t_end = LocalTime.iso(beginning.addingTimeInterval(3))
+  }
+  if !legacy {
+    meta.meeting_periods = [.init(app: "test.meeting", start: start.addingTimeInterval(9), end: start.addingTimeInterval(20))]
+  }
+  meta.t_end = meta.segments.last?.t_end
+  try store.writeMetadata(meta)
+  let hub = FakeHub(), models = FakeModels()
+  models.text = { texts[Int(($0[0] * 10).rounded()) - 1] }
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { audio[Int($0[0])] }) { models }
+  #expect(try await worker.run() == 0)
+  #expect(try store.conversations().first?.status == .done)
+  let body = try #require(hub.records.first?["body"] as? String)
+  #expect(texts.filter(body.contains) == (legacy ? texts : Array(texts[2...3])))
+  #expect(models.transcriptions == (legacy ? 6 : 4))
+}
+
+@Test func workerDoesNotUseOutsideSystemVoiceForMeetingEchoDetection() async throws {
+  let audio = (1...4).map { [Float](repeating: Float($0) / 10, count: 48_000) }
+  let (root, store, original) = try fixture(audio, meetings: ["test.meeting"], encode: { Data([UInt8(audio.firstIndex(of: $0)!)]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  var meta = original
+  let start = try #require(AudioPolicy.date(meta.t_start))
+  for (i, bounds) in [(7.0, 10.0), (3, 8), (24, 27), (11, 14)].enumerated() {
+    meta.segments[i].t_start = LocalTime.iso(start.addingTimeInterval(bounds.0))
+    meta.segments[i].t_end = LocalTime.iso(start.addingTimeInterval(bounds.1))
+  }
+  meta.meeting_periods = [.init(app: "test.meeting", start: start.addingTimeInterval(8), end: start.addingTimeInterval(20))]
+  meta.t_end = meta.segments[2].t_end
+  try store.writeMetadata(meta)
+  let hub = FakeHub(), models = FakeModels()
+  models.text = { samples in
+    switch samples[0] {
+    case 0.2: return "Outside playback reference"
+    case 0.3: return ""
+    default: return "Shared synthetic words"
+    }
+  }
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { audio[Int($0[0])] }) { models }
+  #expect(try await worker.run() == 0)
+  let body = try #require(hub.records.first?["body"] as? String)
+  #expect(body.contains(" 我：Shared synthetic words"))
+  #expect(body.contains(" 对方：Shared synthetic words"))
+  #expect(!body.contains("Outside playback reference"))
+}
+
 @Test func workerContinuesAfterCorruptConversationAndCapsRetries() async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
