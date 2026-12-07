@@ -322,10 +322,13 @@ function hasDialogue(scene: Scene, anchors: Anchor[], side: Side): boolean {
   return roles.some((role, i) => i >= 2 && role !== roles[i - 1] && role === roles[i - 2]);
 }
 
-function coveredRoots(roots: AudioMatchRoot[], overlap: AudioInterval[]): AudioMatchRoot[] {
-  const hits = roots.map(root => overlap.some(interval => root.startMs < interval.endMs && root.endMs > interval.startMs));
+function anchoredRoots(scene: Scene, anchors: Anchor[], side: Side): AudioMatchRoot[] {
+  const matched = new Set(anchors.flatMap(anchor => scene.units.slice(anchor[side].start, anchor[side].end + 1).map(unit => unit.root)));
+  const hits = scene.roots.map(root => matched.has(root));
   const first = hits.indexOf(true);
-  return first < 0 ? [] : roots.slice(first, hits.lastIndexOf(true) + 1);
+  // Unproven roots at the ends remain separate even if their clock ranges
+  // overlap the other recording. Do not skip an unproven root in the middle.
+  return first < 0 ? [] : scene.roots.slice(first, hits.lastIndexOf(true) + 1);
 }
 
 function measureText(scene: Scene, roots: AudioMatchRoot[], anchors: Anchor[], side: Side, weight: Weight) {
@@ -348,7 +351,7 @@ function measureText(scene: Scene, roots: AudioMatchRoot[], anchors: Anchor[], s
     if (unitIsCovered(unit, common, own, other)) coveredUnits.add(index);
     covered += common;
   }
-  return { coverage: available ? covered / available : 0, coveredUnits };
+  return { coverage: available ? covered / available : 0, available, coveredUnits };
 }
 
 function edgeSpeech(scene: Scene, roots: AudioMatchRoot[], covered: Set<number>, overlap: AudioInterval[], legacy: boolean) {
@@ -406,10 +409,11 @@ function compareScenes(mac: Scene, android: Scene): AudioMatchCandidate {
     anchors.at(-1)!.mac.at - anchors[0]!.mac.at < rules.minAnchorSpanMs)) {
     return { ...result, reason: "anchors_too_close" };
   }
-  result.overlap = intersection(mac.intervals, android.intervals, offset).filter(interval => interval.endMs > interval.startMs);
+  const macRoots = anchoredRoots(mac, anchors, "mac"), androidRoots = anchoredRoots(android, anchors, "android");
+  const macRanges = union(macRoots), androidRanges = union(androidRoots);
+  result.overlap = intersection(macRanges, androidRanges, offset).filter(interval => interval.endMs > interval.startMs);
   const androidOverlap = result.overlap.map(({ startMs, endMs }) => ({ startMs: startMs - offset, endMs: endMs - offset }));
-  const macRoots = coveredRoots(mac.roots, result.overlap), androidRoots = coveredRoots(android.roots, androidOverlap);
-  const macDuration = duration(union(macRoots)), androidDuration = duration(union(androidRoots));
+  const macDuration = duration(macRanges), androidDuration = duration(androidRanges);
   result.timeCoverage = duration(result.overlap) / (Math.min(macDuration, androidDuration) || Infinity);
   const macText = measureText(mac, macRoots, anchors, "mac", weight), androidText = measureText(android, androidRoots, anchors, "android", weight);
   result.textCoverage = { mac: macText.coverage, android: androidText.coverage };
@@ -417,8 +421,8 @@ function compareScenes(mac: Scene, android: Scene): AudioMatchCandidate {
   if (!hasDialogue(mac, anchors, "mac") && !hasDialogue(android, anchors, "android")) return { ...result, reason: "no_dialogue_evidence" };
 
   const shorter = macDuration < androidDuration ||
-    (macDuration === androidDuration && total(mac.features, weight) < total(android.features, weight)) ? "mac" : "android";
-  const first = shorter === "mac" ? mac : android, second = shorter === "mac" ? android : mac;
+    (macDuration === androidDuration && macText.available < androidText.available) ? "mac" : "android";
+  const first = shorter === "mac" ? mac : android;
   const roots = shorter === "mac" ? macRoots : androidRoots, covering = shorter === "mac" ? androidRoots : macRoots;
   const overlap = shorter === "mac" ? result.overlap : androidOverlap;
   const text = shorter === "mac" ? macText : androidText;
