@@ -916,7 +916,7 @@ export class DeviceService {
         saved.push(item.id);
       }
       const excluded = ownedSummaryExclusions(this.sql, androidAudioOwners(this.sql, device), items.flatMap(item => item.record_ids));
-      return { saved, stale, ...(excluded.length ? { excluded_record_ids: excluded } : {}) };
+      return { saved, stale, summary_max_points: SUMMARY_MAX_POINTS, ...(excluded.length ? { excluded_record_ids: excluded } : {}) };
     }).immediate();
   }
 
@@ -1114,7 +1114,7 @@ export class DeviceService {
       case "audio.skipped": return ok(this.audio.skipped(body.conversation_ref, device));
       case "audio.samples": return ok(this.audio.uploadSamples(body, device));
       case "audio.lines": return ok(this.audio.lines({ ...body, device }, device));
-      case "conversations": return ok({ conversations: this.conversations(device, body) });
+      case "conversations": return ok({ conversations: this.conversations(device, body), summary_max_points: SUMMARY_MAX_POINTS });
       case "conversations.put": return ok(this.putConversations(device, body));
       case "collector.status": return ok(this.saveCollectorStatus(device, body));
       case "timeline.catch-up": return ok(this.catchUpToday(device, body));

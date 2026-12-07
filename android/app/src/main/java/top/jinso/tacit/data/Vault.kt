@@ -513,7 +513,7 @@ class Vault(
     }
 
     private fun storeSyncConnection(before: JSONObject?, data: JSONObject?, replaceContinuityKey: Boolean = false) {
-        val changedDestination = data.liveDestination() != before.liveDestination()
+        val changedDestination = data.resetSummaryPointLimitWhenPairingChanges(before)
         transaction {
             val destination = data.liveDestination()
             if (changedDestination) {
@@ -872,12 +872,35 @@ private fun JSONObject.pairedDestination(): SyncDestination? {
     return SyncDestination(optionalString("hub") ?: return null, optionalString("device") ?: return null)
 }
 
+private const val SUMMARY_MAX_POINTS_FIELD = "summary_max_points"
+
+internal fun JSONObject?.resetSummaryPointLimitWhenPairingChanges(previous: JSONObject?): Boolean {
+    if (liveDestination() == previous.liveDestination()) return false
+    this?.remove(SUMMARY_MAX_POINTS_FIELD)
+    return true
+}
+
+internal fun JSONObject.learnSummaryPointLimit(reply: JSONObject): Boolean {
+    if (liveDestination() == null) return false
+    val limit = when (val value = reply.opt(SUMMARY_MAX_POINTS_FIELD)) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> return false
+    }
+    if (limit <= 0 || limit == optLong(SUMMARY_MAX_POINTS_FIELD)) return false
+    put(SUMMARY_MAX_POINTS_FIELD, limit)
+    return true
+}
+
+internal fun JSONObject.summaryUploadPointLimit(): Int =
+    optLong(SUMMARY_MAX_POINTS_FIELD, 5).coerceAtMost(SummaryRules.MAX_POINTS.toLong()).toInt()
+
 /** A conversation summary of this phone's records, written by the phone itself or by the Mac. */
 internal data class ConversationSummary(val id: String, val recordIds: List<String>, val start: Long, val end: Long,
     val title: String, val summary: String, val points: List<String>, val pointSources: List<List<ConversationPointSource>>? = null) {
-    fun uploadJson(): JSONObject = JSONObject().put("id", id).put("record_ids", JSONArray(recordIds))
-        .put("title", title).put("summary", summary).put("points", JSONArray(points)).apply {
-            pointSources?.let { put("point_sources", it.toSourceJson()) }
+    fun uploadJson(pointLimit: Int = points.size): JSONObject = JSONObject().put("id", id).put("record_ids", JSONArray(recordIds))
+        .put("title", title).put("summary", summary).put("points", JSONArray(points.take(pointLimit))).apply {
+            pointSources?.let { put("point_sources", it.take(pointLimit).toSourceJson()) }
         }
 
     fun withCurrentSources(version: (String) -> HistoryRecord?): ConversationSummary {
