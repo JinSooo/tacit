@@ -8,7 +8,7 @@ Tacit puts your AI sessions, chats, and recordings on a searchable timeline so y
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="site/src/assets/product/mac-timeline-en-dark.png">
-  <img src="site/src/assets/product/mac-timeline-en-light.png" width="1200" height="820" alt="Tacit on Mac showing a daily overview and the activities behind it" decoding="async">
+  <img src="site/src/assets/product/mac-timeline-en-light.png" width="100%" alt="Tacit on Mac showing a daily overview and the activities behind it" decoding="async">
 </picture>
 
 *Real interface, sample data.*
