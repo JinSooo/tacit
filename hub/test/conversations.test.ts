@@ -83,19 +83,25 @@ test("旧手机录音按片段起点引用，保留话轮的续行", () => {
   ]);
 });
 
-test("说话人按现在的状态叫：确认的写名字，并走的跟过去，没确认的按出场顺序编号", () => {
+test("说话人按现在的状态叫：我写“我”，别人按出场顺序编号，声音删掉以后也一样", () => {
   const audio = new AudioStore(ctx.db);
   const v = (axis: number) => { const x = Array<number>(512).fill(0); x[axis] = 1; return x; };
   const ids = audio.embeddings({ device: "mac", conversation_ref: "r1", t_start: at("10:00:00"), t_end: at("10:10:00"),
     speakers: [0, 1, 2, 3].map(i => ({ local: `S${i}`, track: "mic", seconds: 120, centroid: v(i) })) }).speakers.map(s => s.speaker_id);
-  const label = (id: string) => audio.speaker(id)!.label;
   const [a, b, c, d] = ids as [string, string, string, string];
-  audio.resolve(a, "rename", "李小舟");
-  audio.sync("mac");
-  audio.resolve(b, "merge_into", undefined, a);
+  const [la, lb, lc, ld] = ids.map(id => audio.speaker(id)!.label) as [string, string, string, string];
+  // 认出“我”以后别人的声音删掉（2026-12-06 用户决定），转写里写的编号照样显示成“对方 N”。
+  audio.resolve(a, "me");
+  expect(audio.speaker(b)).toBeUndefined();
   const name = speakerNamer(ctx.db)();
-  expect([label(a), label(b), label(d), label(c), "我", "未知说话人", "刘小河"].map(l => name(l))).toEqual(["李小舟", "李小舟", "对方 1", "对方 2", "我", "其他人", "刘小河"]);
-  expect(speakerNamer(ctx.db)()(label(c))).toBe("对方 1");
+  expect([la, lb, ld, lc, "我", "未知说话人", "刘小河"].map(l => name(l))).toEqual(["我", "对方 1", "对方 2", "对方 3", "我", "其他人", "刘小河"]);
+  expect(speakerNamer(ctx.db)()(lc)).toBe("对方 1");
+  // 采集端另存的每句说话人删掉以后，同一个 id 在这段里仍是同一个对方。
+  const again = speakerNamer(ctx.db)();
+  expect([again("说话人 Z", c), again("说话人 Z", d), again("说话人 Z", c), again(la, a)]).toEqual(["对方 1", "对方 2", "对方 1", "我"]);
+  // 采集端认不出是谁的短句只写“对方”，这里也不编号，也不占后面的号。
+  const plain = speakerNamer(ctx.db)();
+  expect([plain("对方", c), plain("对方"), plain("说话人 Z", d)]).toEqual(["对方", "对方", "对方 1"]);
 });
 
 function fakeLLM(out: { title: string; summary: string; points: string[] } | null = { title: "线上评审复盘", summary: "我和同事复盘了刚结束的评审。", points: ["等对方反馈"] }) {
@@ -229,12 +235,11 @@ test("采集端重认的每句说话人优先于正文里的叫法，扬声器�
   const now = Date.parse(at("15:00:00"));
   await conversationStep({ db: ctx.db, llm: fakeLLM().llm }, now);
   expect(conversationDetail(ctx.db, record, now).state).toBe("ready");
-  await new DistillStoreForTest(ctx.db).resolve(li!.speaker_id, "李小舟");
   expect(audio.lines({ device: "mac", conversation_ref: "c-10:00:00", lines: [
     { at: "10:01:00", speaker_id: li!.speaker_id, hidden: false }, { at: "10:02:00", speaker_id: null, hidden: true },
   ] })).toEqual({ stored: 2 });
   const d = conversationDetail(ctx.db, record, now);
-  expect(d.turns.map(t => t.speaker)).toEqual(["我", "李小舟"]);
+  expect(d.turns.map(t => t.speaker)).toEqual(["我", "对方 1"]);
   expect(d.turns.some(t => t.text.includes("清晨"))).toBe(false);
   expect(d.state).toBe("waiting");
   expect(() => audio.lines({ device: "ipad", conversation_ref: "c-10:00:00", lines: [] })).toThrow();
@@ -244,14 +249,6 @@ test("采集端重认的每句说话人优先于正文里的叫法，扬声器�
   ctx.db.delete(record);
   expect(ctx.db.db.prepare("SELECT COUNT(*) n FROM conversation_lines").get()).toEqual({ n: 0 });
 });
-
-class DistillStoreForTest {
-  constructor(readonly db: typeof ctx.db) {}
-  resolve(speakerId: string, name: string) {
-    const p = (this.db.db.prepare("SELECT id,payload FROM pending WHERE kind='voice' AND resolved_at IS NULL").all() as { id: string; payload: string }[]).find(p => JSON.parse(p.payload).speaker_id === speakerId)!;
-    return import("../src/distill/store.ts").then(({ DistillStore }) => new DistillStore(this.db).resolvePending(p.id, "rename", name));
-  }
-}
 
 test("English transcripts retain meaningful short utterances and skip hesitation-only lines", () => {
   const signal = ["I am", "Go on", "Right.", "Sure, let's do it."];

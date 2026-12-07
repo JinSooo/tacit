@@ -47,7 +47,12 @@ internal interface AudioStore {
     fun deleteConversationAudio(conversationId: String): DeleteConversationAudioResult
 }
 
-internal class EncryptedAudioStore(context: Context) : AudioStore {
+internal class EncryptedAudioStore(
+    context: Context,
+    private val beforeRemoveClip: (String) -> Unit = {},
+    /** The computer's voiceprint when paired; decides which voices are "me" and stay. */
+    private val voiceprint: () -> MacVoiceprint? = { null },
+) : AudioStore {
     private val dir = File(context.noBackupFilesDir, "audio").apply { mkdirs() }
     private val keystoreKey: SecretKey by lazy {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -87,7 +92,19 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
      * conversations and transcripts live in index.enc; each clip is `<id>.meta.enc` and each voice is
      * `<id>.speaker.enc`, so a save costs the same no matter how long recording has run.
      */
-    override val index: JSONObject get() = loaded ?: load().also { loaded = it; dropUnusedSpeakers() }
+    override val index: JSONObject get() = loaded ?: run {
+        val started = System.nanoTime()
+        load().also { loaded = it }.also {
+            val voices = it.getJSONArray("speakers").length()
+            val loadMs = (System.nanoTime() - started) / 1_000_000
+            val dropped = dropUnusedSpeakers()
+            loadStats = "voices=$voices loadMs=$loadMs dropped=$dropped"
+        }
+    }
+    /** Debug numbers for the last index load: voices read, time spent decrypting, voices then deleted. */
+    @Volatile var loadStats: String? = null
+        private set
+    private var voicesSweptAt = 0L
     private fun load(): JSONObject {
         val head = if (indexFile.exists() || File(dir, "index.enc.bak").exists()) {
             val plain = read(indexFile, migrate = true)
@@ -210,6 +227,7 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
         var incomplete = false
         val removed = HashSet<String>()
         for (id in publishedClipIds(protection, hasLocalRecord).intersect(preview.clipIds)) {
+            beforeRemoveClip(id)
             val audio = reclaimFiles(atomicCopyPaths(file(id)))
             bytes += audio.bytes
             if (audio.incomplete) {
@@ -238,33 +256,30 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
     }
 
     /** Cheap enough for every query: only touches the files of clips that just expired. */
-    override fun prune(days: Int) {
-        val now = System.currentTimeMillis()
+    override fun prune(days: Int) = prune(days, System.currentTimeMillis())
+
+    fun prune(days: Int, now: Long) {
         // An unfinished legacy import has no committed recording.
         val (drop, keep) = clips().partition { it.optBoolean("pendingImport") || AudioPolicy.expired(it.getLong("start"), now, days) }
-        if (drop.isEmpty()) return
-        // Published text lives in the head, not in retained PCM metadata, so dropping clip files is enough.
-        index.put("clips", JSONArray(keep))
-        drop.forEach { val id = it.getString("id"); removePcm(id); removeMeta(id) }
-        dropUnusedSpeakers()
+        if (drop.isNotEmpty()) {
+            // Published text lives in the head, not in retained PCM metadata, so dropping clip files is enough.
+            index.put("clips", JSONArray(keep))
+            drop.forEach { val id = it.getString("id"); removePcm(id); removeMeta(id) }
+        }
+        // Conversations end by time passing, not by an event: look again once per capture gap.
+        if (drop.isNotEmpty() || now - voicesSweptAt >= AudioPolicy.CONVERSATION_GAP_MS) dropUnusedSpeakers(now)
     }
     /** Deletes PCM and metadata files no clip refers to; scans the whole directory. */
     fun sweep() { removeUnindexedPcm(clips().map { it.getString("id") }.toSet()); dropUnusedSpeakers() }
-    /**
-     * A voice nobody confirmed is only useful while some retained clip still has it: without audio it can
-     * neither be played nor confirmed. "Me", named and ignored voices are user decisions and always stay.
-     * Published transcripts keep their own "对方 N" labels, so rendering does not depend on dropped voices.
-     */
-    private fun dropUnusedSpeakers() {
-        val heard = clips().flatMapTo(mutableSetOf()) { clip ->
-            clip.optJSONArray("utterances")?.objects().orEmpty().map { it.getString("speaker") }
-        }
-        val (drop, keep) = speakers().partition {
-            !it.optBoolean("me") && !it.optBoolean("ignored") && it.optString("name").isEmpty() && it.getString("id") !in heard
-        }
-        if (drop.isEmpty()) return
-        index.put("speakers", JSONArray(keep))
-        drop.forEach { removeAtomic(itemFile(it.getString("id"), SPEAKER)) }
+    /** Deletes voices [unusedVoices] no longer needs; returns how many. Transcripts keep their "对方 N" numbers. */
+    private fun dropUnusedSpeakers(now: Long = System.currentTimeMillis()): Int {
+        voicesSweptAt = now
+        val drop = unusedVoices(speakers(), clips(), voiceprint(), now)
+        if (drop.isEmpty()) return 0
+        val gone = drop.mapTo(HashSet()) { it.getString("id") }
+        index.put("speakers", JSONArray(speakers().filter { it.getString("id") !in gone }))
+        gone.forEach { removeAtomic(itemFile(it, SPEAKER)) }
+        return gone.size
     }
     fun deleteRecord(recordId: String, matchRef: (String) -> Boolean = { false }) {
         val transcriptClips = transcripts().filter { it.getString("recordId") == recordId }
@@ -371,9 +386,13 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
         clipIds.forEach(::removeMeta)
     }
 
-    private fun removePcm(id: String) = removeAtomic(file(id))
+    private fun removePcm(id: String) {
+        // The player may already hold decoded samples, even if the request has not started playing yet.
+        beforeRemoveClip(id)
+        removeAtomic(file(id))
+    }
     private fun removeMeta(id: String) = removeAtomic(itemFile(id, META))
-    private fun removeAtomic(target: File) {
+    internal fun removeAtomic(target: File) {
         listOf(target, File(target.path + ".bak"), File(target.path + ".new")).forEach {
             if (it.exists()) check(it.delete()) { "Audio cleanup failed" }
         }
@@ -392,7 +411,7 @@ internal class EncryptedAudioStore(context: Context) : AudioStore {
         require(Regex("[a-f0-9-]{36}").matches(id))
         return File(dir, "$id.pcm.enc")
     }
-    private fun itemFile(id: String, suffix: String): File {
+    internal fun itemFile(id: String, suffix: String): File {
         require(Regex("[A-Za-z0-9-]{1,64}").matches(id)) { "Invalid audio item id" }
         return File(dir, "$id$suffix")
     }

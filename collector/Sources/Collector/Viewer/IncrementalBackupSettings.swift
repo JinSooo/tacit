@@ -186,7 +186,7 @@ struct IncrementalBackupSettingsRows: View {
         }
       }.disabled(busy)
       if state != nil {
-        Button(L10n.text(zh: "立即备份", en: "Back up now")) { Task { await save([]) } }
+        Button(L10n.text(zh: "备份", en: "Back up")) { Task { await save([]) } }
           .disabled(busy)
       }
     } label: {
@@ -198,8 +198,10 @@ struct IncrementalBackupSettingsRows: View {
         if let state {
           Text(state.path).lineLimit(1).truncationMode(.middle)
           if let last = state.last {
-            Text(L10n.text(zh: "最近备份 \(Fmt.dateTime(last.createdAt))，\(last.records) 条记录。",
-                           en: "Last backup \(Fmt.dateTime(last.createdAt)), \(last.records) records."))
+            let date = Fmt.dateTime(last.createdAt)
+            let count = L10n.Settings.recordCount(last.records)
+            Text(L10n.text(zh: "最近一次备份于 \(date) 保存了 \(count)记录。",
+                           en: "The last backup saved \(count) on \(date)."))
           }
         }
       }
@@ -288,6 +290,7 @@ struct RestoreBackupSheet: View {
   let restore: (URL, IncrementalBackup.Point, HistoryVerification.Format, String) async throws -> Int
   let completed: () -> Void
   var finishInitial: (() throws -> Void)? = nil
+  var downloadsSpeechModel = false
   @Environment(\.dismiss) private var dismiss
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var folder: URL?
@@ -316,7 +319,8 @@ struct RestoreBackupSheet: View {
         .opacity(animatesWelcome && welcomePhase < 1 ? 0 : 1)
         .offset(y: animatesWelcome && welcomePhase < 1 ? 4 : 0)
       if welcoming {
-        Text(L10n.text(zh: "换了电脑的话，可以先把以前的记录恢复过来。", en: "If you’re moving from another computer, you can restore your earlier records first."))
+        Text(downloadsSpeechModel ? L10n.Settings.firstSpeechModelDownload :
+          L10n.text(zh: "换了电脑的话，可以先把以前的记录恢复过来。", en: "If you’re moving from another computer, you can restore your earlier records first."))
           .foregroundStyle(Palette.muted)
           .opacity(animatesWelcome && welcomePhase < 2 ? 0 : 1)
           .offset(y: animatesWelcome && welcomePhase < 2 ? 4 : 0)
@@ -439,7 +443,8 @@ struct RestoreBackupSheet: View {
     do {
       let count = try await restore(folder, point, format, key)
       restored = true
-      message = L10n.text(zh: "已恢复 \(count) 条记录。", en: "Restored \(count) records.")
+      let records = L10n.Settings.recordCount(count)
+      message = L10n.text(zh: "已恢复 \(records)记录。", en: "Restored \(records).")
     } catch { message = error.localizedDescription }
   }
 }

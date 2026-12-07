@@ -12,6 +12,15 @@ private let remoteAddress = URL(string: "https://fixture-remote.example")!
 private let macID = "mac-abcd2345"
 private let agentID = "agent-abcd2345"
 
+private final class ReplyStatus: @unchecked Sendable {
+  private let lock = NSLock()
+  private var current: Int64 = 500
+  var value: Int64 {
+    get { lock.withLock { current } }
+    set { lock.withLock { current = newValue } }
+  }
+}
+
 private final class TestState: @unchecked Sendable {
   private let lock = NSLock()
   private var accounts: [String: Data] = [:]
@@ -75,10 +84,24 @@ private func identity(_ hub: Curve25519.KeyAgreement.PrivateKey) throws -> HubBi
 
   // The local-only endpoint really fails on this binding.
   await #expect(throws: HubError.self) { try await api.agentTools() }
-  let readiness = try await api.setupReadiness(includeLocalTools: false)
+  let health = try await api.distillHealth()
+  let readiness = SetupReadiness(health: health, tools: nil)
   #expect(readiness.health.state == .waiting)
   #expect(readiness.tools == nil)
-  #expect(SetupReadiness.unfinishedItems(health: readiness.health, tools: readiness.tools) == ["models"])
+  #expect(readiness.unfinishedItems == ["models"])
+}
+
+@Test func localRecordingSetupFinishesWithoutConnectingAnAITool() throws {
+  let decoder = JSONDecoder()
+  let working = try decoder.decode(DistillHealth.self, from: Data(#"{"lastOkAt":"2026-01-01T00:00:00Z"}"#.utf8))
+  let waiting = try decoder.decode(DistillHealth.self, from: Data("{}".utf8))
+  let disconnected = AgentToolState(id: "fixture", label: "Example tool", installed: true, connected: false, partial: false)
+  let connected = AgentToolState(id: "fixture", label: "Example tool", installed: true, connected: true, partial: false)
+
+  for tools in [nil, [], [disconnected], [connected]] as [[AgentToolState]?] {
+    #expect(SetupReadiness(health: working, tools: tools).unfinishedItems.isEmpty)
+    #expect(SetupReadiness(health: waiting, tools: tools).unfinishedItems == ["models"])
+  }
 }
 
 @Test func firstPreparationStampIsReadFromTheActiveDataDirectory() throws {
@@ -374,6 +397,127 @@ private func waitFor(_ condition: () async -> Bool) async throws {
   while !(await condition()) && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
   let reached = await condition()
   try #require(reached, "Timed out waiting for the synthetic request")
+}
+
+@Test(arguments: [400, 413, 500])
+func captureSaveStatusDistinguishesRequestFailureFromRejectedRecords(status: Int64) async throws {
+  let dir = try syntheticDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let hub = Curve25519.KeyAgreement.PrivateKey(), mac = Curve25519.KeyAgreement.PrivateKey()
+  let files = try writeLocal(dir, identity(hub))
+  let key = SymmetricKey(size: .bits256)
+  let state = TestState()
+  let session = HostDeviceSession(origin: { localAddress }, files: files,
+                                  keys: .init(read: { _ in mac.rawRepresentation }, create: { _, _ in }),
+                                  transport: { _ in FakeTransport { sealed in
+    #expect(try request(sealed, hub: hub, client: mac.publicKey)["op"]?.stringValue == "ingest")
+    if state.trace.isEmpty {
+      state.note("request failed")
+      return try reply(sealed, hub: hub, client: mac.publicKey, body: [:], status: status)
+    }
+    return try reply(sealed, hub: hub, client: mac.publicKey, body: [
+      "accepted": .int(0), "duplicates": .int(0),
+      "rejected": .array([.object(["index": .int(0), "errors": .array([.string("fixture rejection")])])]),
+    ])
+  } })
+  let client = HubClient(config: Config(dataDir: dir, bun: ""), deviceSession: session,
+                         openOutbox: { try OutboxStore(dataDirectory: $0, key: key) })
+  let record = Record(device: "mac", source: "mac.screen", kind: "event", start: Date(), context: nil,
+                      title: "Fixture event", body: "Sorting postcards", capture: .init(method: "ax"))
+  client.enqueue([record])
+  client.flush()
+  try await waitFor { client.deliveryIssue.category != nil }
+
+  #expect(client.captureDelivery.issue == .refusedOnDisk)
+  #expect(client.captureDelivery.issue?.needsAttention == true)
+  #expect(client.captureDelivery.pending == 1)
+  #expect(client.rejected == 0)
+  #expect(try OutboxStore(dataDirectory: dir, key: key).restore(limit: 10).records.map(\.id) == [record.id])
+
+  client.flush()
+  try await waitFor { client.rejected == 1 && client.pendingCount == 0 }
+  #expect(client.captureDelivery.issue == .saveFailed)
+  #expect(try OutboxStore(dataDirectory: dir, key: key).count == 0)
+}
+
+@Test func captureSaveStatusReportsDiscardedRecordsWhileDeliveryIsFailing() async throws {
+  let dir = try syntheticDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let hub = Curve25519.KeyAgreement.PrivateKey(), mac = Curve25519.KeyAgreement.PrivateKey()
+  let files = try writeLocal(dir, identity(hub))
+  let key = SymmetricKey(size: .bits256)
+  let replyStatus = ReplyStatus()
+  let session = HostDeviceSession(origin: { localAddress }, files: files,
+                                  keys: .init(read: { _ in mac.rawRepresentation }, create: { _, _ in }),
+                                  transport: { _ in FakeTransport { sealed in
+    let code = replyStatus.value
+    return try reply(sealed, hub: hub, client: mac.publicKey,
+                     body: code == 200 ? ["accepted": .int(1), "duplicates": .int(0), "rejected": .array([])] : [:], status: code)
+  } })
+  // Room for one record: saving the second discards the first.
+  let client = HubClient(config: Config(dataDir: dir, bun: ""), deviceSession: session,
+                         openOutbox: { try OutboxStore(dataDirectory: $0, key: key, byteLimit: 6_000) })
+  let records = (0..<2).map { index in
+    Record(device: "mac", source: "mac.screen", kind: "event", start: Date(), context: nil,
+           title: "Fixture event \(index)", body: String(repeating: "Sorting postcards. ", count: 200), capture: .init(method: "ax"))
+  }
+  client.enqueue([records[0]])
+  client.enqueue([records[1]])
+  client.flush()
+  try await waitFor { client.deliveryIssue.category != nil && client.outboxStatus.dropped == 1 }
+
+  #expect(client.captureDelivery.pending == 1)
+  #expect(client.captureDelivery.issue == .saveFailed)
+
+  // Once a delivery succeeds, an earlier discard no longer marks a later outage as a save failure.
+  replyStatus.value = 200
+  client.flush()
+  try await waitFor { client.captureDelivery.pending == 0 && client.deliveryIssue.category == nil }
+  replyStatus.value = 500
+  client.enqueue([Record(device: "mac", source: "mac.screen", kind: "event", start: Date(), context: nil,
+                         title: "Fixture event 2", body: "Sorting postcards", capture: .init(method: "ax"))])
+  client.flush()
+  try await waitFor { client.deliveryIssue.category != nil && client.captureDelivery.pending == 1 }
+  #expect(client.outboxStatus.dropped == 1)
+  #expect(client.captureDelivery.issue == .refusedOnDisk)
+}
+
+@Test func captureSaveStatusKeepsDiscardsThatHappenWhileABatchIsInFlight() async throws {
+  let dir = try syntheticDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let hub = Curve25519.KeyAgreement.PrivateKey(), mac = Curve25519.KeyAgreement.PrivateKey()
+  let files = try writeLocal(dir, identity(hub))
+  let key = SymmetricKey(size: .bits256)
+  let replyStatus = ReplyStatus()
+  replyStatus.value = 200
+  let gate = DelayedReceipt()
+  let session = HostDeviceSession(origin: { localAddress }, files: files,
+                                  keys: .init(read: { _ in mac.rawRepresentation }, create: { _, _ in }),
+                                  transport: { _ in FakeTransport { sealed in
+    let code = replyStatus.value
+    guard code == 200 else { return try reply(sealed, hub: hub, client: mac.publicKey, body: [:], status: code) }
+    await gate.wait()
+    return try reply(sealed, hub: hub, client: mac.publicKey,
+                     body: ["accepted": .int(1), "duplicates": .int(0), "rejected": .array([])])
+  } })
+  let client = HubClient(config: Config(dataDir: dir, bun: ""), deviceSession: session,
+                         openOutbox: { try OutboxStore(dataDirectory: $0, key: key, byteLimit: 6_000) })
+  let large = { (index: Int) in
+    Record(device: "mac", source: "mac.screen", kind: "event", start: Date(), context: nil,
+           title: "Fixture event \(index)", body: String(repeating: "Sorting postcards. ", count: 200), capture: .init(method: "ax"))
+  }
+  client.enqueue([large(0)])
+  client.flush()
+  do { try await waitFor { await gate.started } }
+  catch { await gate.release(); throw error }
+  // The queue overflows while the first batch is still on its way.
+  client.enqueue([large(1)])
+  do { try await waitFor { client.outboxStatus.dropped == 1 } }
+  catch { await gate.release(); throw error }
+  replyStatus.value = 500
+  await gate.release()
+  try await waitFor { client.deliveryIssue.category != nil }
+  #expect(client.captureDelivery.issue == .saveFailed)
 }
 
 @Test func remoteBindingLateUploadReceiptOnlySettlesItsGeneration() async throws {
@@ -1281,6 +1425,28 @@ func finalReviewInvalidRetainedIdentityCanPairAgain(scenario: String) async thro
                                       inStartupGrace: true, startupMessage: nil)
   #expect(failed == .failed(L10n.Settings.setupFailure(.backgroundBlocked)))
   #expect(!ReviewPage.allowsDayRecords(backendSetup: failed))
+}
+
+@Test @MainActor func dayRecordsLinkNeedsOriginalRecordsOrVisibleActivity() throws {
+  let emptyReview = try HubJSON.decoder().decode(DayDiary.self, from: Data(
+    #"{"date":"2026-01-01","detail":{"summary":"","items":[]}}"#.utf8
+  ))
+  let empty = TimelineDaySelection(diary: emptyReview, isToday: false)
+  #expect(empty.hasContent)
+  #expect(!empty.hasActivity)
+  #expect(!ReviewPage.showsDayRecordsLink(hasOriginalRecords: nil, selection: empty))
+  #expect(!ReviewPage.showsDayRecordsLink(hasOriginalRecords: false, selection: empty))
+  #expect(ReviewPage.showsDayRecordsLink(hasOriginalRecords: true, selection: empty))
+
+  let populatedReview = try HubJSON.decoder().decode(DayDiary.self, from: Data("""
+    {"date":"2026-01-01","detail":{"summary":"Example","items":[{
+      "id":"example","title":"Example","description":"","t_start":"09:00","t_end":"09:15","active_seconds":900,
+      "sources":["manual.note"],"record_ids":["example-note"],"evidence":[]
+    }]}}
+    """.utf8))
+  let populated = TimelineDaySelection(diary: populatedReview, isToday: false)
+  #expect(ReviewPage.showsDayRecordsLink(hasOriginalRecords: nil, selection: populated))
+  #expect(!ReviewPage.showsDayRecordsLink(hasOriginalRecords: false, selection: populated))
 }
 
 @Test func onlyServiceUnhealthyCanResumeAfterRecovery() {

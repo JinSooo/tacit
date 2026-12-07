@@ -59,6 +59,7 @@ struct SegmentRow: View {
   let selected: Bool
   let expanded: Bool
   var includesOmissions = false
+  var largestRecordCount = 0
   let action: () -> Void
   @State private var hovering = false
 
@@ -79,16 +80,9 @@ struct SegmentRow: View {
         }
         .frame(width: 26)
         VStack(alignment: .leading, spacing: 4) {
-          HStack(spacing: 8) {
-            Text(SegmentText.title(block))
-              .font(.system(size: TextSize.body, weight: .semibold))
-              .foregroundStyle(Palette.ink)
-              .lineLimit(segment.thread == nil ? 1 : 2)
-              .fixedSize(horizontal: false, vertical: true)
-              .layoutPriority(1)
-            if let p = segment.thread?.projectName { ProjectTag(name: p) }
-            if includesOmissions { TimelineOmissionLabel() }
-            if segment.privateCount > 0 { PhIcon("lock", size: 12).foregroundStyle(Palette.muted).help(L10n.includesPrivateRecords) }
+          ViewThatFits(in: .horizontal) {
+            titleLine(wraps: false).fixedSize()
+            titleLine(wraps: segment.thread != nil)
           }
           if segment.thread == nil, let w = conversation ?? SegmentText.windows(block) {
             Text(w).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).lineLimit(1)
@@ -99,26 +93,30 @@ struct SegmentRow: View {
             Text(SegmentText.appName(app, in: block)).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
           }
         }
-        Spacer(minLength: 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
         // 右边：这段活跃了多久（记录时段的并集），有几条原始记录（点开就是这些）。
-        HStack(spacing: 12) {
-          if segment.activeSeconds >= 60 {
-            Text(Fmt.duration(segment.activeSeconds)).monospacedDigit()
-          }
-          // 只有一条时点开就是它，没有可展开的；位置留着，时长才对得齐。
-          HStack(spacing: 4) {
-            if block.records.count > 1 {
-              Text(L10n.shortRecordCount(block.records.count, grouped: true)).monospacedDigit()
-              DisclosureChevron(expanded: expanded, size: 10, sideways: true)
+        if segment.activeSeconds >= 60 || block.records.count > 1 {
+          HStack(spacing: 12) {
+            if segment.activeSeconds >= 60 {
+              Text(Fmt.duration(segment.activeSeconds)).monospacedDigit()
+            }
+            let columnCount = max(largestRecordCount, block.records.count)
+            if columnCount > 1 {
+              // Each row reserves the same count width, including rows that only show a duration.
+              recordCount(columnCount).hidden().accessibilityHidden(true)
+                .overlay(alignment: .trailing) {
+                  if block.records.count > 1 {
+                    recordCount(block.records.count)
+                      .help(expanded ? L10n.collapseOriginalRecords : L10n.expandRecords(block.records.count))
+                  }
+                }
             }
           }
-          .frame(minWidth: AppLanguage.current == .zh ? 44 : 72, alignment: .trailing)
-          .help(block.records.count == 1 ? "" : expanded ? L10n.collapseOriginalRecords : L10n.expandRecords(block.records.count))
+          .font(.system(size: TextSize.meta))
+          .foregroundStyle(Palette.muted)
+          .fixedSize()
+          .padding(.top, 2)
         }
-        .font(.system(size: TextSize.meta))
-        .foregroundStyle(Palette.muted)
-        .fixedSize()
-        .padding(.top, 2)
       }
       .padding(.vertical, 8)
       .padding(.horizontal, 8)
@@ -134,6 +132,31 @@ struct SegmentRow: View {
     }
     .buttonStyle(.plain)
     .hoverState($hovering)
+  }
+
+  private func recordCount(_ count: Int) -> some View {
+    HStack(spacing: 4) {
+      Text(L10n.shortRecordCount(count, grouped: true)).monospacedDigit()
+      DisclosureChevron(expanded: expanded, size: 10, sideways: true)
+    }
+    .fixedSize()
+  }
+
+  private func titleLine(wraps: Bool) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+      Text(SegmentText.title(block))
+        .font(.system(size: TextSize.body, weight: .semibold))
+        .foregroundStyle(Palette.ink)
+        .lineLimit(wraps ? 2 : 1)
+        .fixedSize(horizontal: false, vertical: true)
+        .layoutPriority(1)
+      if let name = segment.thread?.projectName { ProjectTag(name: name) }
+      if includesOmissions { TimelineOmissionLabel() }
+      if segment.privateCount > 0 {
+        PhIcon("lock", size: 12, label: L10n.includesPrivateRecords)
+          .foregroundStyle(Palette.muted).help(L10n.includesPrivateRecords)
+      }
+    }
   }
 
   /// 涉及的应用和各自的时长，最多列 4 个。

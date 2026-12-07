@@ -18,20 +18,22 @@ enum FirstAgentRead {
   }
 
   static func detail(_ read: AuditRead, lang: AppLanguage = .current) -> String {
+    guard read.ok.value else { return L10n.firstReadFailed(lang: lang) }
+    if read.kind == "append" { return L10n.firstReadAppend(lang: lang) }
     let count = read.resultIds.count
-    switch read.kind {
-    case "project":
+    guard count > 0 else { return L10n.firstReadFoundNothing(lang: lang) }
+    if read.kind == "project" || (read.kind == "context" && read.args["event"] == nil) {
       return L10n.firstReadProject(lang: lang)
-    case "search":
-      if count == 0 { return L10n.firstReadFoundNothing(lang: lang) }
-      if case .string(let query) = read.args["q"], !query.isEmpty {
-        let snippet = query.count > 16 ? String(query.prefix(16)) + "…" : query
-        return L10n.firstReadSearch(snippet, count: count, lang: lang)
-      }
-      return L10n.firstReadRecords(count, lang: lang)
-    default:
-      return L10n.firstReadRecords(count, lang: lang)
     }
+    if read.kind == "get", read.args["target_kind"]?.text == "record",
+       ["detail", "evidence"].contains(read.args["level"]?.text ?? "") {
+      return L10n.firstReadOriginal(lang: lang)
+    }
+    if read.kind == "search", case .string(let query) = read.args["q"], !query.isEmpty {
+      let snippet = query.count > 16 ? String(query.prefix(16)) + "…" : query
+      return L10n.firstReadResults(count, query: snippet, lang: lang)
+    }
+    return L10n.firstReadResults(count, lang: lang)
   }
 }
 
@@ -133,7 +135,7 @@ struct FirstAgentReadLine<Header: View>: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
           Text(FirstAgentRead.detail(read)).foregroundStyle(Palette.muted)
             .fixedSize(horizontal: false, vertical: true)
-          Button(L10n.seeWhatItRead) {
+          Button(L10n.seeAgentRequest) {
             store.markFirstAgentReadSeen()
             store.showSettings(.privacy, page: .audit)
           }

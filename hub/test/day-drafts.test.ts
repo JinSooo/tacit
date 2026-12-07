@@ -2,10 +2,14 @@ import { readDayEvidence } from "../src/distill/day-evidence.ts";
 import { expect, test } from "bun:test";
 import { toLocalIso } from "../../packages/record/index.ts";
 import { reviewPlan, type DraftItem } from "../src/distill/day-review.ts";
-import { localDateString, localDayBounds, localDayStart } from "../src/local-date.ts";
+import { dayStep, type LLM } from "../src/distill/run.ts";
+import { Projection } from "../src/devices/projection.ts";
+import { touchProjectionDay } from "../src/devices/projection-store.ts";
+import { localDateString, localDayBounds, localDayStart, localDayStartAt } from "../src/local-date.ts";
+import type { LLMRequest } from "../src/llm/types.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { startServer } from "../src/server.ts";
-import { fixture, setup } from "./helpers.ts";
+import { emptyDayOutput, fixture, setup } from "./helpers.ts";
 
 const date = "2026-02-06", midnight = Date.parse(`${date}T00:00:00`);
 const min = 60_000, now = midnight + 18 * 60 * min;
@@ -69,6 +73,71 @@ test("补写到往日的记录先作为草稿出现在那天，整理进去后�
     expect(day()!.drafts).toHaveLength(1);
     store.upsertDay({ date, detail: { ...reviewed, record_ids: [added.id], omitted_record_ids: [] } });
     expect(day()).not.toHaveProperty("drafts");
+  } finally { ctx.cleanup(); }
+});
+
+test("往日无整理结果时用当天的草稿，整理成功后原位换成正式段", async () => {
+  const ctx = setup();
+  try {
+    const store = new DistillStore(ctx.db), nextDay = localDayStartAt(now, 1) + 9 * 60 * min;
+    const day = () => store.dayView(date, { now: nextDay, historicalDrafts: true });
+    const activity = session(480, "greenhouse#history", "[我] 北边苗床的标签已核对，全部与清单相符。");
+    const hidden = { ...note(610, "只给自己看的苗床编号。"), sensitivity: "private" as const };
+    expect(ctx.db.ingest([activity, hidden]).accepted).toBe(2);
+    const [draft] = drafts(store);
+    expect(day()).toMatchObject({ date, ...localDayBounds(midnight), detail: null, drafts: [{ ...draft!, late: true }] });
+    expect(day()?.drafts).toHaveLength(1);
+    expect(store.day(date)).toBeNull();
+    expect(store.dayView(date, { agent: true, now: nextDay, historicalDrafts: true })).toBeNull();
+
+    const llm: LLM = {
+      async complete<T>({ prompt }: LLMRequest) {
+        const { activities } = JSON.parse(/<data>\n([\s\S]*)\n<\/data>/.exec(prompt)![1]!) as {
+          activities: { key: string; evidence: { key: string }[] }[];
+        };
+        return { ok: true, ms: 1, data: { ...emptyDayOutput, items: activities.map(entry => ({
+          activity: entry.key, content: "result", title: "Check seedbed labels", description: "The north seedbed labels match the inventory.",
+          refs: entry.evidence.map(evidence => evidence.key),
+        })) } as T };
+      },
+    };
+    expect(await dayStep({ db: ctx.db, llm }, store, date, nextDay)).toEqual({ ok: true, calls: 1 });
+    expect(day()?.detail.items).toMatchObject([{ id: draft!.id, title: "Check seedbed labels", record_ids: [activity.id] }]);
+    expect(day()).not.toHaveProperty("drafts");
+
+    expect(ctx.db.ingest([session(780, "greenhouse#new", "[我] 检查南边苗床的浇水安排。")]).accepted).toBe(1);
+    expect(day()).toEqual(store.dayView(date, { now: nextDay }));
+    expect(day()).not.toHaveProperty("drafts");
+  } finally { ctx.cleanup(); }
+});
+
+test("配对投影保持当天草稿和往日补写，并带上最近未整理往日的草稿", () => {
+  const ctx = setup();
+  try {
+    const store = new DistillStore(ctx.db), nextDay = localDayStartAt(now, 1) + 9 * 60 * min;
+    const activity = session(480, "greenhouse#projection", "[我] 核对温室的育苗盘编号。");
+    expect(ctx.db.ingest([activity]).accepted).toBe(1);
+    touchProjectionDay(ctx.db.db, date);
+    const projected = (at: number) => new Projection(ctx.db, at).pull("fixture-viewer", { cursor: 0 })
+      .changes.find(change => change.kind === "day" && change.id === date);
+    expect(projected(now)).toMatchObject({ op: "upsert", data: { drafts: [{ id: activity.id }] } });
+    expect(projected(now)?.data).not.toHaveProperty("drafts.0.late");
+    const expected = { id: activity.id, record_ids: [activity.id], late: true };
+    expect(projected(nextDay)).toMatchObject({ op: "upsert",
+      data: { ...localDayBounds(midnight), detail: null, drafts: [expected] } });
+    expect(store.dayView(date, { now: nextDay, historicalDrafts: true })?.drafts).toMatchObject([expected]);
+    const outsideWindow = localDayStartAt(now, 30);
+    expect(projected(outsideWindow)).toMatchObject({ op: "delete" });
+
+    const entry = note(600, "补记苗床已经换土。");
+    expect(ctx.db.ingest([entry]).accepted).toBe(1);
+    expect(projected(nextDay)).toMatchObject({ op: "upsert", data: {
+      detail: null, drafts: [expected, { id: entry.id, late: true }],
+    } });
+    expect(projected(outsideWindow)).toMatchObject({ op: "upsert", data: { detail: null, drafts: [{ id: entry.id, late: true }] } });
+    store.upsertDay({ date, detail: { summary: null, items: [], record_ids: [entry.id] } });
+    expect(projected(nextDay)?.data).toMatchObject({ detail: { items: [] } });
+    expect(projected(nextDay)?.data).not.toHaveProperty("drafts");
   } finally { ctx.cleanup(); }
 });
 
@@ -184,7 +253,7 @@ test("摘录优先用本人原话，脱敏后取一句至多 60 字，无本人�
   } finally { ctx.cleanup(); }
 });
 
-test("HTTP 当天无存储行也返回草稿字段，历史日期和 MCP 不返回", async () => {
+test("HTTP 返回当天及无整理结果的历史草稿，已整理的往日和 MCP 照旧", async () => {
   const ctx = setup();
   const server = startServer({ db: ctx.db, token: ctx.config.token, agentToken: ctx.config.agentToken, port: 0 });
   const get = (path: string, token = ctx.config.token) => fetch(`http://127.0.0.1:${server.port}${path}`, {
@@ -197,9 +266,23 @@ test("HTTP 当天无存储行也返回草稿字段，历史日期和 MCP 不返�
     });
     const current = fixture({ source: "codex.session", source_ref: "greenhouse#1", t_start: new Date(Date.now() - 2_000).toISOString(),
       title: "Codex · Greenhouse · Check the labels", body: "[我] Please check that the greenhouse labels match the trays.", context: { app: "codex" } });
-    expect(ctx.db.ingest([current]).accepted).toBe(1);
+    const earlier = session(540, "greenhouse#earlier", "[我] 核对昨日的育苗盘编号。");
+    const noiseDate = localDateString(localDayStartAt(midnight, -1));
+    const noiseTime = toLocalIso(localDayStart(noiseDate)! + 8 * 60 * min);
+    const noise = [
+      fixture({ source: "mac.screen", t_start: noiseTime, body: "示例育苗清单。" }),
+      fixture({ source: "mac.browser", source_ref: "fixture-greenhouse-visit", t_start: noiseTime, body: "示例温室页面。" }),
+    ];
+    expect(ctx.db.ingest([current, earlier, ...noise]).accepted).toBe(4);
     const withDraft = await (await get(`/v1/days/${today}`)).json();
     expect(withDraft.drafts[0].apps).toEqual([{ source: "codex.session", app: "codex", name: "Codex" }]);
+    expect(await (await get(`/v1/days/${date}`)).json()).toMatchObject({
+      detail: null, drafts: [{ id: earlier.id, late: true }],
+    });
+    expect((await get(`/v1/days/${date}?drafts=0`)).status).toBe(404);
+    const empty = await get(`/v1/days/${noiseDate}`);
+    expect(empty.status).toBe(404);
+    expect(await empty.json()).toEqual({ error: "内容不存在" });
     const store = new DistillStore(ctx.db);
     store.upsertDay({ date, detail: { summary: "标好了育苗区。", items: [] } });
     store.upsertDay({ date: today, detail: { summary: "完成了盘点。", items: [] } });
@@ -230,6 +313,12 @@ test("合成重日 3200 条记录，生成草稿的 dayView 低于 300 ms", () =
     console.info(`dayView 3200 synthetic records: ${elapsed.toFixed(1)} ms (${result.length} drafts)`);
     expect(result.length).toBeGreaterThan(1500);
     expect(elapsed).toBeLessThan(300);
+    const historicalStarted = performance.now();
+    const historical = store.dayView(date, { now: localDayStartAt(now, 1), historicalDrafts: true })?.drafts;
+    const historicalElapsed = performance.now() - historicalStarted;
+    console.info(`historical dayView 3200 synthetic records: ${historicalElapsed.toFixed(1)} ms (${historical.length} drafts)`);
+    expect(historical).toHaveLength(30);
+    expect(historicalElapsed).toBeLessThan(300);
   } finally { ctx.cleanup(); }
 });
 

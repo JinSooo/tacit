@@ -91,7 +91,7 @@ internal class PhoneSummarizer(private val app: TacitApp) {
         }
     }
 
-    private fun latestCorrection(id: String) = vault.corrections(id).maxWithOrNull(compareBy({ it.start }, { it.id }))
+    private fun latestCorrection(id: String) = vault.latestCorrection(id)
 
     private fun refusalKey(g: SummaryGroup) = summaryRefusalKey(g.recordIds.map { id -> id to latestCorrection(id)?.id })
 

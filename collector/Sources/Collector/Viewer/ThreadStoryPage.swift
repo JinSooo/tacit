@@ -84,7 +84,7 @@ struct StoryUpdates: View {
           .padding(.horizontal, TimelineReadingLayout.edge)
       } else if reading.loadedRevision == store.revision, let days = story.value {
         if days.isEmpty {
-          ReadingNote(text: L10n.noHistoryToShowForThisTask, scale: standalone ? .page : .section)
+          ReadingNote(text: L10n.noTaskActivity, scale: standalone ? .page : .section)
             .padding(.horizontal, TimelineReadingLayout.edge)
         } else {
           updates(days)

@@ -45,6 +45,18 @@ enum AppSetup {
     return true
   }
 
+  static func awaitInitialHistoryChoice(in dataDir: URL, retry: () -> Bool) -> Bool? {
+    // 已经用过的安装（有设置或记录库）连接配置读不出来，不是“首次准备失败”：照旧启动，由后面的启动流程报它自己的错。
+    let established = ["app-setup.json", "history.db"].contains {
+      FileManager.default.fileExists(atPath: dataDir.appendingPathComponent($0).path)
+    }
+    if established, (try? HubBinding.read(from: dataDir)) == nil { return false }
+    while true {
+      do { return try awaitInitialHistoryChoice(in: dataDir) }
+      catch { if !retry() { return nil } }
+    }
+  }
+
   static func finishInitialHistoryChoice(in dataDir: URL) throws {
     do { try FileManager.default.removeItem(at: initialHistoryMarker(in: dataDir)) }
     catch CocoaError.fileNoSuchFile {}
@@ -225,7 +237,7 @@ enum AppSetup {
   }
 }
 
-/// 第一次开启录音时下载本机语音模型（约 270MB），由后台运行时下载并校验。
+/// 第一次开启录音时下载本机语音模型（约 280MB），由后台运行时下载并校验。
 final class AudioModelDownload {
   private let config: Config
   private let lock = NSLock()
@@ -236,9 +248,11 @@ final class AudioModelDownload {
 
   static let files = ["silero_vad.onnx", "3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx",
                       "sense-voice/model.int8.onnx", "sense-voice/tokens.txt"]
-  var ready: Bool {
-    let models = config.dataDir.appendingPathComponent("models")
-    return Self.files.allSatisfy { FileManager.default.fileExists(atPath: models.appendingPathComponent($0).path) }
+  var ready: Bool { Self.isReady(in: config.dataDir) }
+
+  static func isReady(in dataDir: URL) -> Bool {
+    let models = dataDir.appendingPathComponent("models")
+    return files.allSatisfy { FileManager.default.fileExists(atPath: models.appendingPathComponent($0).path) }
   }
   var inProgress: Bool { lock.lock(); defer { lock.unlock() }; return running }
 

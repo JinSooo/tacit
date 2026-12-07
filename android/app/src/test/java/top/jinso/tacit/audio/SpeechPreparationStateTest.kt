@@ -27,8 +27,11 @@ class SpeechPreparationStateTest {
         val finished = importing.finished(CompletionException(SpeechModelProblem(R.string.model_folder_incomplete, missing)))
 
         assertEquals(SpeechPreparationPhase.ERROR, finished.phase)
-        assertEquals("缺少模型文件：$missing", finished.message?.resolve(chinese))
+        assertEquals("请选择包含 sense-voice 和 silero_vad.onnx 的上一级文件夹，当前所选文件夹缺少 $missing。", finished.message?.resolve(chinese))
         assertFalse(finished.busy)
+        // Trying again after a failed import starts the download, so the action has to name its size.
+        assertEquals(true, finished.importFailed)
+        assertFalse(SpeechPreparationState(SpeechPreparationPhase.DOWNLOADING).finished(java.net.SocketTimeoutException()).importFailed)
     }
 
     @Test fun exceptionDetailsAreNotShownToTheUser() {

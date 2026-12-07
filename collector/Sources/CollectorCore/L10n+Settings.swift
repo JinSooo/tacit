@@ -123,14 +123,14 @@ public extension L10n {
     public static var disconnect: String { L10n.text(zh: "断开", en: "Disconnect") }
     public static var connect: String { L10n.text(zh: "连接", en: "Connect") }
     public static var turnOn: String { L10n.text(zh: "打开", en: "Turn on") }
-    public static var connectAIQueries: String { L10n.text(zh: "接入 AI 查询", en: "Connect AI queries") }
-    public static var toolsNote: String { L10n.text(zh: "接入后，AI 工具可以查询历史，每次读取都记在运行记录里。", en: "Connected AI tools can query your history. Each read appears in the Run log.") }
+    public static var connectAITools: String { L10n.text(zh: "连接 AI 工具", en: "Connect AI tools") }
+    public static var toolsNote: String { L10n.text(zh: "连接后，AI 工具可以查询历史，每次读取都记在运行记录里。", en: "Connected AI tools can query your history. Each read appears in the Run log.") }
     public static var toolPartiallyConnected: String { L10n.text(zh: "连接不完整，请重新连接。", en: "Reconnect to finish setting up this AI tool.") }
-    public static var toolConnected: String { L10n.text(zh: "已接入", en: "Connected") }
+    public static var toolConnected: String { L10n.text(zh: "已连接", en: "Connected") }
     public static var otherAgentTools: String { L10n.text(zh: "其他 AI 工具", en: "Other AI tools") }
-    public static var agentInstructions: String { L10n.text(zh: "接入方法", en: "How to connect") }
+    public static var agentInstructions: String { L10n.text(zh: "连接方法", en: "How to connect") }
     public static var otherAgentInstructionsTitle: String {
-      L10n.text(zh: "在其他 AI 工具里接入 Tacit", en: "Connect Tacit in other AI tools")
+      L10n.text(zh: "在其他 AI 工具里连接 Tacit", en: "Connect Tacit in other AI tools")
     }
     public static var otherAgentMCPInstructions: String {
       L10n.text(zh: "大多数 AI 工具都认这个格式，贴进它的 MCP 配置里。",
@@ -147,8 +147,12 @@ public extension L10n {
     public static func reopenAgent(_ tool: String) -> String {
       L10n.text(zh: "改完重开 \(tool) 生效。", en: "Reopen \(tool) to apply the changes.")
     }
-    public static var setupChecklist: String { L10n.text(zh: "还差几步", en: "Setup checklist") }
+    public static var setupChecklist: String { L10n.text(zh: "准备清单", en: "Setup checklist") }
     public static var setupComplete: String { L10n.text(zh: "准备好了", en: "All set") }
+    public static func setupStepStatus(_ done: Bool, lang: AppLanguage = .current) -> String {
+      done ? L10n.text(zh: "已完成", en: "Completed", lang: lang)
+        : L10n.text(zh: "未完成", en: "Incomplete", lang: lang)
+    }
     public static var expanded: String { L10n.text(zh: "已展开", en: "Expanded") }
     public static var collapsed: String { L10n.text(zh: "已折叠", en: "Collapsed") }
     public static var grantSystemPermissions: String { L10n.text(zh: "打开系统权限", en: "Grant system permissions") }
@@ -158,11 +162,10 @@ public extension L10n {
                 en: "Only used to read Safari history. macOS will ask to reopen Tacit after you grant access.")
     }
     public static var setupModels: String { L10n.text(zh: "让 AI 整理你的记录", en: "Set up summaries for your records") }
-    public static var checkModels: String { L10n.text(zh: "检查 AI 模型…", en: "Check AI models…") }
-    public static var setupTools: String { L10n.text(zh: "连接你使用的 AI 工具", en: "Connect your AI tools") }
+    public static var openModelSettings: String { L10n.text(zh: "模型设置…", en: "Model settings…") }
+    public static var optionalAITools: String { L10n.text(zh: "连接 AI 工具（可选）", en: "Connect AI tools (optional)") }
     public static var connectEllipsis: String { L10n.text(zh: "连接…", en: "Connect…") }
     public static var toolSearchNote: String { L10n.text(zh: "连接后，可以让 AI 查询你最近在做什么。", en: "Connected AI tools can look up what you've been working on.") }
-    public static var setupToolInstallNote: String { L10n.text(zh: "在这台 Mac 上安装并登录支持的 AI 工具后，就可以连接。", en: "Install a supported AI tool on this Mac and sign in to connect it.") }
     public static var firstSummaryNote: String { L10n.text(zh: "第一次整理会在 15 分钟内完成。", en: "The first summary will be ready within 15 minutes.") }
 
     // MARK: - Diagnostics
@@ -306,8 +309,8 @@ public extension L10n {
     public static var hideMailboxSettings: String { L10n.text(zh: "收起设置", en: "Hide settings") }
     public static var tailscaleInstructions: String {
       L10n.text(
-        zh: "在手机和电脑上打开 Tailscale，加入同一网络并允许两台设备互访。电脑在线时，用「添加设备」生成的邀请照常配对。已配对的手机可在「直连地址」填写电脑的 Tailscale 地址和设备端口（默认 47824）。",
-        en: "Open Tailscale on the phone and computer, join the same network, and allow both devices to reach each other. While the computer is online, use the invite from Add device to pair. On a paired phone, enter the computer’s Tailscale address and device port (47824 by default) under Direct address."
+        zh: "在手机和电脑上打开 Tailscale，加入同一网络并允许两台设备互访。电脑在线时，用「添加设备」生成的邀请照常配对。已配对的手机可在「直连地址」填写电脑的 Tailscale 地址和设备端口，默认端口为 47824。",
+        en: "Open Tailscale on the phone and computer, join the same network, and allow both devices to reach each other. While the computer is online, use the invite from Add device to pair. On a paired phone, enter the computer’s Tailscale address and device port under Direct address, using 47824 if the computer still uses the default."
       )
     }
     public static var editRelay: String { L10n.text(zh: "编辑信箱", en: "Edit mailbox") }
@@ -345,8 +348,8 @@ public extension L10n {
     public static var devicePermissions: String { L10n.text(zh: "设备权限", en: "Device permissions") }
     public static var devicesNote: String {
       L10n.text(
-        zh: "采集：只上传本机记录，看不到时间线。\n查看：上传记录并查看时间线与非私密原文（手机默认）。\n管理：完整访问，含私密原文、设备管理和后台设置（Mac 或 Windows）。",
-        en: "Collect: Upload this device’s records only; cannot view the timeline.\nView: Upload records and view the timeline and non-private originals (default for phones).\nManage: Full access to private originals, devices, and backend settings (Mac or Windows)."
+        zh: "采集：只上传本机记录，看不到时间线。\n查看：这是手机的默认权限，可上传记录、查看时间线和非私密原文。\n管理：Mac 和 Windows 可查看私密原文、管理设备和后台设置。",
+        en: "Collect: Upload records from this device only, with no timeline access.\nView: The default for phones allows uploads and access to the timeline and non-private originals.\nManage: On Mac and Windows, this adds access to private originals, device management, and background service settings."
       )
     }
     public static func deviceRelayPending(_ count: Int) -> String {
@@ -766,15 +769,16 @@ public extension L10n {
 
     public static var preparingBackend: String { L10n.text(zh: "正在准备后台服务…", en: "Preparing the background service…") }
     public static var prepareAgain: String { L10n.text(zh: "重新准备", en: "Prepare again") }
-    public static var goToModelSettings: String { L10n.text(zh: "去设置", en: "Open settings") }
-    public static var noAvailableLocalModel: String {
-      L10n.text(zh: "这台 Mac 上没有可用的 AI 模型。装好并登录 Claude Code 或 Codex，或在设置里填 API。",
-                en: "No AI model is available on this Mac. Install and sign in to Claude Code or Codex, or configure an API in Settings.")
+    public static var summariesNotConfigured: String {
+      L10n.text(zh: "尚未设置整理方式，可连接受支持的账号或填写模型服务信息，原始记录仍可查看。",
+                en: "Summaries still need a supported account or model service details, and you can already view the original records.")
     }
     public static var offlinePortSaveFailed: String {
       L10n.text(zh: "端口没能保存，请检查数据文件夹的访问权限。",
                 en: "The port couldn't be saved. Check access to the data folder.")
     }
+    public static var initialHistoryUnavailable: String { L10n.text(zh: "无法准备本机记录", en: "Couldn't prepare local records") }
+    public static var initialHistoryUnavailableHelp: String { L10n.text(zh: "请确认 Tacit 可以写入数据文件夹，再重试。", en: "Make sure Tacit can write to its data folder, then retry.") }
     public static func setupFailure(_ reason: SetupStatus.Reason, lang: AppLanguage = .current) -> String {
       switch reason {
       case .bundleIncomplete:
@@ -863,15 +867,47 @@ public extension L10n {
       L10n.text(zh: "无法更新 AI 工具的连接，请重试。", en: "Couldn't update the AI tool connection. Try again.")
     }
 
+    public static func agentConnectionError(_ error: Error, tool: String, connecting: Bool) -> String {
+      guard let hub = error as? HubError, hub.status != 0 else {
+        return UserFacingError.message(for: error, fallback: agentOperationFailed)
+      }
+      // Older services return fixed messages here. Match only known templates and never echo
+      // their text, since other failures can contain configuration details.
+      if hub.status == 409, connecting,
+         hub.hasServiceMessage("这台 Mac 上没找到 \(tool)，装好并登录后再连接。") ||
+           hub.hasServiceMessage("这台 Windows 电脑上没找到 \(tool)，装好并登录后再连接。") {
+        return L10n.text(zh: "安装并登录 \(tool) 后再连接。", en: "Install and sign in to \(tool) before connecting.")
+      }
+      if hub.status == 500 {
+        let verb = connecting ? "连接" : "断开"
+        if hub.hasServiceMessage("没能\(verb) \(tool)，请确认它能正常启动后重试。") {
+          return L10n.text(zh: "确认 \(tool) 能正常启动后再试。", en: "Check that \(tool) opens normally, then try again.")
+        }
+        if hub.hasServiceMessage("没能更新 \(tool) 的配置文件，请检查它是否损坏后重试。") {
+          return L10n.text(zh: "检查 \(tool) 的配置文件后再试。", en: "Check the \(tool) configuration file, then try again.")
+        }
+        if hub.hasServiceMessage("\(tool) 中的 tacit 名称已被其他配置占用，请先在 \(tool) 中检查该配置") ||
+             hub.hasServiceMessage("Another \(tool) connection already uses the name tacit. Check that connection first.") {
+          return L10n.text(zh: "请先检查 \(tool) 中名为 tacit 的现有连接。",
+                           en: "Check the existing connection named tacit in \(tool) first.")
+        }
+        return agentOperationFailed
+      }
+      return UserFacingError.message(for: HubError(status: hub.status, kind: hub.reason), fallback: agentOperationFailed)
+    }
+
     public static func agentNote(_ note: String) -> String {
       switch note {
       case "重开 Antigravity 后生效，它会在首次调用 Tacit 查询时请你批准。":
         return L10n.text(zh: note, en: "Reopen Antigravity, then approve its first Tacit query when prompted.")
       case "重开 Antigravity 后生效。":
         return reopenAgent("Antigravity")
-      case "完全退出并重新打开 Claude Desktop 后生效。连接后可以问它“我昨天下午在做什么”。",
-           "完全退出并重新打开 Claude Desktop 后生效。重启后将停止提供历史记录查询。":
-        return L10n.text(zh: note, en: "Quit and reopen Claude Desktop to apply the change.")
+      case "完全退出并重新打开 Claude Desktop 后生效。连接后可以问它“我昨天下午在做什么”。":
+        return L10n.text(zh: "完全退出并重开 Claude Desktop，再试着问它“我昨天下午在做什么”。",
+                         en: "Quit and reopen Claude Desktop, then try asking “What was I doing yesterday afternoon?”")
+      case "完全退出并重新打开 Claude Desktop 后生效。重启后将停止提供历史记录查询。":
+        return L10n.text(zh: "完全退出并重开 Claude Desktop 后，它就无法查询你的历史记录。",
+                         en: "Quit and reopen Claude Desktop to remove its access to your records.")
       default:
         return serviceMessage(note, fallback: "")
       }
@@ -916,8 +952,18 @@ public extension L10n {
       return L10n.deliveryIssue(message)
     }
 
+    public static var firstSpeechModelDownload: String {
+      L10n.text(zh: "首次录音会先下载约 280 MB 的语音模型，下载后自动开始录音。",
+                en: "Recording will start automatically after a one-time speech model download of about 280 MB.")
+    }
+
+    public static func downloadingSpeechModel(lang: AppLanguage = .current) -> String {
+      L10n.text(zh: "正在下载语音模型，约 280 MB，完成后自动开始录音。",
+                en: "Downloading about 280 MB for the speech model before recording starts automatically.", lang: lang)
+    }
+
     public static func isDownloadingSpeechModel(_ status: String) -> Bool {
-      status.hasPrefix("正在下载语音模型")
+      status == downloadingSpeechModel(lang: .zh) || status == downloadingSpeechModel(lang: .en)
     }
 
     public static func recordingStatus(_ status: String) -> String {
@@ -931,8 +977,10 @@ public extension L10n {
       switch status {
       case "无法解除录音启动保护，请重启 Tacit 再试。": return "Restart Tacit and try enabling recording again."
       case "音频存储不可用，请检查磁盘空间后重启 Tacit。": return "Audio storage is unavailable. Check disk space and restart Tacit."
-      case "录音启动失败，请检查麦克风权限和输入设备。", "麦克风启动失败，请检查麦克风权限和输入设备。":
+      case "录音启动失败，请检查麦克风权限和输入设备。":
         return "Recording couldn't start. Check microphone permission and the selected input."
+      case "麦克风启动失败，请检查麦克风权限和输入设备。":
+        return "The microphone couldn't start. Check its permission and the selected input."
       case "音频处理跟不上，已停止该路录音": return "Audio processing couldn't keep up, so this input stopped recording."
       case "麦克风处理失败，已停止录音。": return "Microphone processing failed and recording stopped."
       case "音频处理失败，已停止录音。": return "Audio processing failed and recording stopped."
@@ -1057,7 +1105,7 @@ public extension L10n {
     public static var allOff: String { L10n.text(zh: "都关着", en: "All off") }
     public static var needsPermission: String { L10n.text(zh: "需要授权", en: "Needs permission") }
     public static var recordableTools: String { L10n.text(zh: "能记录的工具", en: "Tools it can record") }
-    public static var keepOriginalAudio: String { L10n.text(zh: "原声保留", en: "Keep original audio") }
+    public static var keepOriginalAudio: String { originalAudioRetention }
     public static func retentionSummary(_ days: Int) -> String {
       days == 0 ? neverClearAutomatically : L10n.text(zh: "\(days) 天", en: days == 1 ? "1 day" : "\(days) days")
     }

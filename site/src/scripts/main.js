@@ -311,8 +311,12 @@ if (searchBox) {
 // Theme icon toggle
 const toggle = document.getElementById("theme-toggle");
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+const darkScreenshots = document.querySelectorAll("[data-dark-screenshot]");
 
 function syncThemeUi(theme) {
+  for (const source of darkScreenshots) {
+    source.media = theme ? (theme === "dark" ? "all" : "not all") : darkQuery.media;
+  }
   if (!toggle) return;
   const isDark = theme === "dark" || (!theme && darkQuery.matches);
   const label = isDark ? toggle.dataset.lightLabel : toggle.dataset.darkLabel;
@@ -344,28 +348,19 @@ if (toggle) {
   });
 }
 
-// Shared copy buttons (download page commands and docs code blocks)
+// Copy buttons in docs code blocks
 if (navigator.clipboard?.writeText) {
-  for (const button of document.querySelectorAll("[data-copy-target], [data-copy-code]")) {
+  for (const button of document.querySelectorAll("[data-copy-code]")) {
     button.hidden = false;
     let resetTimer = null;
     const defaultLabel = button.textContent.trim();
 
     button.addEventListener("click", async () => {
-      let text = "";
-      const targetId = button.getAttribute("data-copy-target");
-      if (targetId) {
-        text = document.getElementById(targetId)?.textContent?.trim() ?? "";
-      } else {
-        const container = button.closest(".doc-code-block");
-        text = container?.querySelector("pre code")?.textContent?.trim() ?? "";
-      }
+      const container = button.closest(".doc-code-block");
+      const text = container?.querySelector("pre code")?.textContent?.trim() ?? "";
       if (!text) return;
 
-      const statusId = button.getAttribute("data-copy-status-id");
-      const statusEl = statusId
-        ? document.getElementById(statusId)
-        : button.closest(".doc-code-block")?.querySelector("[data-copy-status]");
+      const statusEl = container?.querySelector("[data-copy-status]");
 
       try {
         await navigator.clipboard.writeText(text);

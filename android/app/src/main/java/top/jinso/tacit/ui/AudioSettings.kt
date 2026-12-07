@@ -5,7 +5,6 @@ import android.app.Activity
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
@@ -39,7 +38,6 @@ import top.jinso.tacit.i18n.UiStrings
 import top.jinso.tacit.ui.components.*
 import java.util.concurrent.CompletableFuture
 
-/** Model controls live only in Settings; opening this page never starts a download. */
 internal data class AccelerationDisplay(
     val status: String?,
     val value: String?,
@@ -74,14 +72,14 @@ internal fun accelerationDisplay(
     val strings = uiStrings()
     val audio = remember(app) { AudioController(app) }
     var modelsReady by remember { mutableStateOf<Boolean?>(null) }
-    var preparation by remember { mutableStateOf(audio.modelPreparation()) }
+    val preparation by audio.modelPreparation.collectAsState()
+    val download = { startSpeechModelDownload(audio, strings, notify) }
     var accelerationReady by remember { mutableStateOf(false) }
     var accelerationFallback by remember { mutableStateOf(audio.accelerationUsingFallback()) }
     val models = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val uri = result.data?.data
         if (result.resultCode == Activity.RESULT_OK && uri != null) {
             runCatching { audio.importModels(uri) }.onFailure { notify(strings.text(R.string.models_preparing)) }
-            preparation = audio.modelPreparation()
         }
     }
     val owner = LocalActivity.current as? LifecycleOwner
@@ -91,56 +89,29 @@ internal fun accelerationDisplay(
                 val installed = withContext(Dispatchers.IO) { audio.modelsReady() to audio.accelerationReady() }
                 modelsReady = installed.first
                 accelerationReady = installed.second
-                preparation = audio.modelPreparation()
                 accelerationFallback = audio.accelerationUsingFallback()
                 delay(250)
             }
         }
     }
     GroupCard {
-        SettingsRow(strings.text(R.string.speech_models), status = if (modelsReady == false) strings.text(R.string.models_missing_size) else null,
-            problem = modelsReady == false) {
-            if (modelsReady != null && !preparation.busy) {
-                val download = {
-                    runCatching { audio.downloadModels() }.onFailure { notify(strings.text(R.string.models_preparing)) }
-                    preparation = audio.modelPreparation()
-                }
+        val retryDownload = modelsReady == false && preparation.phase == SpeechPreparationPhase.ERROR
+        SettingsRow(
+            strings.text(R.string.speech_models),
+            status = if (modelsReady == false) strings.text(R.string.models_missing_size, strings.speechModelSize()) else null,
+            problem = modelsReady == false,
+        ) {
+            if (modelsReady != null && !preparation.busy && !retryDownload) {
                 if (modelsReady == true) TonalButton(strings.text(R.string.download_again), download)
                 else PrimaryButton(strings.text(R.string.models_download), download)
             }
         }
         if (preparation.busy || preparation.message != null) {
             GroupDivider()
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (preparation.busy) {
-                    if (preparation.phase == SpeechPreparationPhase.DOWNLOADING) {
-                        // Progress is polled every 250 ms; following it smoothly keeps the bar from stepping.
-                        val progress by animateFloatAsState(
-                            (preparation.receivedBytes.toFloat() / preparation.totalBytes.coerceAtLeast(1)).coerceIn(0f, 1f),
-                            Motion.polled(), label = "download",
-                        )
-                        LinearProgressIndicator(
-                            progress = { progress },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = tacitColors.accent,
-                            trackColor = tacitColors.fill,
-                        )
-                        Caption(String.format(java.util.Locale.ROOT, "%.1f / %.1f MB",
-                            preparation.receivedBytes / 1_000_000.0, preparation.totalBytes / 1_000_000.0))
-                    } else ProgressLine()
-                }
-                if (preparation.phase != SpeechPreparationPhase.DOWNLOADING || preparation.cancelling || preparation.receivedBytes == 0L) {
-                    Caption(preparation.message?.resolve(strings).orEmpty(), color = if (preparation.phase == SpeechPreparationPhase.ERROR)
-                        tacitColors.attention else tacitColors.muted)
-                }
-                if (preparation.busy && preparation.phase != SpeechPreparationPhase.IMPORTING) {
-                    TextAction(
-                        if (preparation.cancelling) strings.text(R.string.cancelling) else strings.text(R.string.download_cancel),
-                        { audio.cancelModelDownload(); preparation = audio.modelPreparation() },
-                        enabled = preparation.canCancel,
-                    )
-                }
-            }
+            SpeechPreparationStatus(
+                preparation, audio::cancelModelDownload, Modifier.padding(12.dp),
+                retry = download.takeIf { retryDownload },
+            )
         }
         GroupDivider()
         val canImport = modelsReady != null && !preparation.busy
@@ -165,7 +136,6 @@ internal fun accelerationDisplay(
                     {
                         TonalButton(strings.text(R.string.prepare), {
                             runCatching { audio.downloadAcceleration() }.onFailure { notify(strings.text(R.string.acceleration_prepare_failed)) }
-                            preparation = audio.modelPreparation()
                         }, enabled = modelsReady == true && canImport)
                     }
                 } else null,
@@ -285,7 +255,11 @@ private fun SpeakerSettings(
     GroupLabel(strings.text(R.string.my_voice))
     val current = speakers
     when {
-        loadFailed -> GroupCard { SettingsRow(strings.text(R.string.voices_unavailable)) }
+        loadFailed -> GroupCard {
+            SettingsRow(strings.text(R.string.voices_unavailable)) {
+                TextAction(strings.text(R.string.retry), { refresh++ }, color = tacitColors.accent)
+            }
+        }
         current == null -> ProgressLine()
         else -> GroupCard {
             val overview = myVoiceOverview(current, macVoice)
@@ -304,7 +278,9 @@ private fun SpeakerSettings(
                     SettingsRow(
                         strings.text(R.string.speaker_me),
                         status = format.totalSpeechLabel(mine.sumOf { it.seconds }),
-                        value = strings.quantity(R.plurals.voice_count, mine.size, countLabel(mine.size)),
+                        // With a computer voiceprint, the per-conversation voices are an implementation detail; say what decides.
+                        value = if (macVoice) strings.text(R.string.voice_synced_from_mac)
+                            else strings.quantity(R.plurals.voice_count, mine.size, countLabel(mine.size)),
                         expanded = mineExpanded,
                         onClick = { mineExpanded = !mineExpanded },
                     )
@@ -403,16 +379,26 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
     val audio = remember(app) { AudioController(app) }
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
-    fun work(task: () -> CompletableFuture<Unit>, success: String) {
+    fun work(task: suspend () -> Unit) {
+        if (busy) return
+        busy = true
         scope.launch {
-            busy = true
-            try { withContext(Dispatchers.IO) { task().get() }; notify(success) }
-            catch (_: Exception) { notify(strings.text(R.string.operation_failed)) }
-            finally { busy = false }
+            try {
+                task()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                notify(strings.text(R.string.operation_failed))
+            } finally {
+                busy = false
+            }
         }
     }
     var storage by remember { mutableStateOf<AudioStorageUsage?>(null) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var refresh by remember { mutableIntStateOf(0) }
     var clear by remember { mutableStateOf(false) }
+    var retentionConfirmation by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var savedDays by remember { mutableIntStateOf(app.prefs.retentionDays) }
     var keepForever by rememberSaveable { mutableStateOf(savedDays == 0) }
     var days by rememberSaveable {
@@ -420,24 +406,53 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
     }
     var macDays by remember { mutableStateOf<Int?>(null) }
     val owner = LocalActivity.current as? LifecycleOwner
-    LaunchedEffect(audio, busy, owner) {
+    LaunchedEffect(app, audio, busy, owner, refresh) {
         if (busy) return@LaunchedEffect
-        val vault = withContext(Dispatchers.IO) { runCatching { app.vault }.getOrNull() } ?: return@LaunchedEffect
-        owner?.lifecycle?.repeatOnLifecycle(Lifecycle.State.RESUMED) { audio.changes.collect {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    vault.syncConnection()?.optJSONObject("audio")?.getInt("retention_days") to audio.storageUsage().get()
-                }.getOrNull()
-            }?.let { (retention, usage) -> macDays = retention; storage = usage }
-        } }
+        suspend fun reload() {
+            try {
+                val (retention, usage) = withContext(Dispatchers.IO) { audio.retentionSettings().get() }
+                macDays = retention
+                storage = usage
+                savedDays = app.prefs.retentionDays
+                loadFailed = false
+                if (retention != null) retentionConfirmation = null
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                storage = null
+                loadFailed = true
+            }
+        }
+        val vault = withContext(Dispatchers.IO) { runCatching { app.vault }.getOrNull() }
+        val lifecycle = owner?.lifecycle
+        if (vault != null && lifecycle != null) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                merge(audio.changes, vault.syncChanges).collectLatest { reload() }
+            }
+        } else reload()
     }
+    fun saveRetention(change: Int, approvedDeletions: Int = 0) = work {
+        val deletions = withContext(Dispatchers.IO) { audio.saveLocalRetention(change, approvedDeletions).get() }
+        if (deletions > 0) {
+            retentionConfirmation = change to deletions
+        } else {
+            savedDays = change
+            notify(strings.text(R.string.retention_updated))
+        }
+    }
+
     GroupCard {
         storage?.takeIf { it.clips > 0 }?.let {
             SettingsRow(strings.text(R.string.local_recordings), value = strings.quantity(R.plurals.clip_count, it.clips, countLabel(it.clips)))
             GroupDivider()
         }
         val syncedDays = macDays
-        if (syncedDays != null) {
+        if (storage == null) {
+            if (loadFailed) SettingsRow(strings.text(R.string.recordings_unavailable)) {
+                TextAction(strings.text(R.string.retry), { refresh++ }, color = tacitColors.accent)
+            }
+            else ProgressLine()
+        } else if (syncedDays != null) {
             SettingsRow(strings.text(R.string.retention_period), status = strings.text(R.string.follows_mac), value = format.retentionLabel(syncedDays))
         } else Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -468,11 +483,7 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
                     } else null,
                 )
                 val change = entered?.takeIf { it != savedDays }
-                if (change != null) TonalButton(strings.text(R.string.save), {
-                    app.prefs.retentionDays = change
-                    savedDays = app.prefs.retentionDays
-                    work({ audio.prune() }, strings.text(R.string.retention_updated))
-                }, enabled = !busy)
+                if (change != null) TonalButton(strings.text(R.string.save), { saveRetention(change) }, enabled = !busy)
             }
         }
         if (busy) ProgressLine()
@@ -483,13 +494,32 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
             TextAction(strings.text(R.string.delete_local_audio), { clear = true }, enabled = !busy, color = tacitColors.attention)
         }
     }
+    val confirmation = retentionConfirmation
+    if (confirmation != null && storage != null && macDays == null) {
+        val (change, clips) = confirmation
+        AlertDialog(
+            onDismissRequest = { retentionConfirmation = null },
+            title = { Text(strings.text(R.string.retention_shorten_title)) },
+            text = { Text(strings.quantity(R.plurals.retention_shorten_message, clips, countLabel(clips))) },
+            confirmButton = {
+                TextAction(strings.text(R.string.retention_shorten_confirm), {
+                    retentionConfirmation = null
+                    saveRetention(change, clips)
+                }, enabled = !busy, color = tacitColors.attention)
+            },
+            dismissButton = { TextAction(strings.text(R.string.cancel), { retentionConfirmation = null }) },
+        )
+    }
     if (clear) AlertDialog(
         onDismissRequest = { clear = false },
         title = { Text(strings.text(R.string.delete_local_audio_title)) },
         text = { Text(strings.text(R.string.delete_local_audio_message)) },
         confirmButton = { TextAction(strings.text(R.string.delete), {
             clear = false
-            work({ audio.clearAudio() }, strings.text(R.string.local_audio_deleted))
+            work {
+                withContext(Dispatchers.IO) { audio.clearAudio().get() }
+                notify(strings.text(R.string.local_audio_deleted))
+            }
         }, color = tacitColors.attention) },
         dismissButton = { TextAction(strings.text(R.string.cancel), { clear = false }) },
     )
