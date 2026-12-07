@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { decisionCitation, decisionEvidenceReader, decisionExcerpts, isDecision, quoteBounds } from "./decision-evidence.ts";
 import { redactString } from "../redact.ts";
 import { excerpt } from "./prompts.ts";
+import { projectDecisionReviewsSchema } from "./schema.ts";
 import type { DistillStore, Fact } from "./store.ts";
 
 interface Citation { record_id: string; quote: string }
@@ -78,14 +79,12 @@ function sharedPhrases(quote: string, proposal: string, oldFact: string, newFact
   return [...phrases].filter(p => ![...phrases].some(s => s !== p && s.includes(p))).sort((a,b) => b.length-a.length);
 }
 
-const checkpointPrefix = "4:";
-const previousPrefix = "3:";
+const checkpointPrefix = "5:";
 const recentPerOrder = 12;
 const recentRecords = 16;
 const extraFacts = 4;
 const recordsPerFact = 2;
 const comparedPairsLimit = 200;
-const seenLimit = 300;
 
 type ComparedPair = [string, string];
 type FactRank = [writtenAt: number, idHash: string];
@@ -93,12 +92,17 @@ type SupplementCursor = [keyIndex: number, eventAt: number, id: string];
 
 interface DecisionCheckpoint {
   recent: string;
-  seen: Record<string, string>;
   pairs: ComparedPair[];
   compared: string;
-  oldest: FactRank | null;
   pending?: [anchorHash: string, from: SupplementCursor][];
   incomplete?: ComparedPair[];
+  more?: boolean;
+  retryIncomplete?: boolean;
+}
+
+interface LegacyDecisionCheckpoint extends DecisionCheckpoint {
+  seen?: Record<string, string>;
+  oldest?: FactRank | null;
 }
 
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -175,12 +179,12 @@ function* relatedDecisions(anchor: DecisionEntry, byKey: Map<string, DecisionEnt
   }
 }
 
-function currentCheckpoint(value: unknown): DecisionCheckpoint | null {
+function currentCheckpoint(value: unknown): LegacyDecisionCheckpoint | null {
   if (typeof value !== "string") return null;
-  if (value.startsWith(checkpointPrefix)) return JSON.parse(value.slice(checkpointPrefix.length)) as DecisionCheckpoint;
-  if (!value.startsWith(previousPrefix)) return null;
-  const legacy = JSON.parse(value.slice(previousPrefix.length)) as DecisionCheckpoint;
-  const hashes = new Map(Object.entries(legacy.seen).map(([id, hash]) => [id, compactFingerprint(hash)]));
+  if (value.startsWith(checkpointPrefix) || value.startsWith("4:")) return JSON.parse(value.slice(2)) as LegacyDecisionCheckpoint;
+  if (!value.startsWith("3:")) return null;
+  const legacy = JSON.parse(value.slice(2)) as LegacyDecisionCheckpoint;
+  const hashes = new Map(Object.entries(legacy.seen ?? {}).map(([id, hash]) => [id, compactFingerprint(hash)]));
   const pairs = legacy.pairs.flatMap(([newer, old]) => {
     const a = hashes.get(newer), b = hashes.get(old);
     return a && b ? [comparedPair(a, b)] : [];
@@ -196,7 +200,45 @@ function hasCurrentCheckpoint(value: unknown) {
 export function decisionReviewStatus(store: DistillStore, projectId: string) {
   const stored = store.getState<unknown>("project_decisions:" + projectId);
   if (!hasCurrentCheckpoint(stored)) return "legacy";
-  return currentCheckpoint(stored)?.pending?.length ? "pending" : "complete";
+  const checkpoint = currentCheckpoint(stored);
+  return checkpoint?.more || checkpoint?.pending?.length || checkpoint?.retryIncomplete ? "pending" : "complete";
+}
+
+/** A merge before the first review must scan incoming decisions outside the recent window too. */
+export function startMergedDecisionReview(store: DistillStore, projectId: string) {
+  const key = `project_decisions:${projectId}`;
+  if (currentCheckpoint(store.getState(key))) return;
+  const checkpoint: DecisionCheckpoint = { recent: "", pairs: [], compared: "", more: true };
+  store.setState(key, checkpointPrefix + JSON.stringify(checkpoint));
+}
+
+function decisionCoverage(store: DistillStore, projectId: string, hashes: Map<string, string>, previous: LegacyDecisionCheckpoint | null) {
+  const db = store.hub.db;
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='project_decision_reviews'").get()) {
+    db.exec(projectDecisionReviewsSchema);
+  }
+  const existing = db.prepare<[string], { fact_id: string; reviewed_hash: string }>(
+    "SELECT fact_id, reviewed_hash FROM project_decision_reviews WHERE project_id=?",
+  ).all(projectId);
+  const reviewed = new Map(existing.map(row => [row.fact_id, row.reviewed_hash]));
+  const imported = new Map<string, string>();
+  if (previous?.seen) for (const [id, hash] of hashes) {
+    if (previous.seen[factIdHash(id)] === hash && reviewed.get(id) !== hash) imported.set(id, hash);
+  }
+  return { reviewed, imported };
+}
+
+function saveDecisionCoverage(store: DistillStore, projectId: string, reviewed: Map<string, string>, live: Map<string, string>) {
+  const db = store.hub.db;
+  db.prepare(`DELETE FROM project_decision_reviews WHERE project_id=? AND NOT EXISTS (
+    SELECT 1 FROM facts f JOIN threads t ON t.id=f.thread_id AND t.project_id=f.project_id
+    WHERE f.id=project_decision_reviews.fact_id AND f.project_id=project_decision_reviews.project_id
+      AND f.invalid_at IS NULL AND f.superseded_by IS NULL AND f.kind IN ('decision','rejected'))`).run(projectId);
+  const write = db.prepare(`INSERT INTO project_decision_reviews(project_id,fact_id,reviewed_hash,reviewed_at) VALUES(?,?,?,?)
+    ON CONFLICT(project_id,fact_id) DO UPDATE SET reviewed_hash=excluded.reviewed_hash, reviewed_at=excluded.reviewed_at
+    WHERE reviewed_hash<>excluded.reviewed_hash`);
+  const at = new Date().toISOString();
+  for (const [id, hash] of reviewed) if (live.get(id) === hash) write.run(projectId, id, hash, at);
 }
 
 function decisionSnapshot(store: DistillStore, projectId: string) {
@@ -209,12 +251,48 @@ function decisionSnapshot(store: DistillStore, projectId: string) {
   }
   const decisions = store.projectDecisionFacts(projectId);
   const hashes = new Map(decisions.map(fact => [fact.id, compactFingerprint(factFingerprint(fact))]));
-  const tracked = decisions.map(({ id, created_at }) => ({ id, rank: [Date.parse(created_at), factIdHash(id)] satisfies FactRank }))
-    .sort((a, b) => newestFirst(a.rank, b.rank)).slice(0, seenLimit);
-  const seen = Object.fromEntries(tracked.map(({ id, rank }) => [rank[1], hashes.get(id)!]));
-  const oldest = decisions.length > seenLimit ? tracked.at(-1)!.rank : null;
   const recentSignature = fingerprint([...candidates.values()].map(factFingerprint));
-  return { candidates, decisions, hashes, tracked, seen, oldest, recentSignature };
+  return { candidates, decisions, hashes, recentSignature };
+}
+
+/** Run the production import on a database copy without consuming any comparison work. */
+export function migrateDecisionReviewCoverage(store: DistillStore) {
+  const db = store.hub.db;
+  return db.transaction(() => {
+    db.exec(projectDecisionReviewsSchema);
+    let importedRows = 0, anchorsBefore = 0, anchorsAfter = 0;
+    for (const { id: projectId } of store.projects()) {
+      const stored = store.getState(`project_decisions:${projectId}`);
+      const previous = currentCheckpoint(stored);
+      const { candidates, decisions, hashes } = decisionSnapshot(store, projectId);
+      const { reviewed, imported } = decisionCoverage(store, projectId, hashes, previous);
+      const pending = new Set(previous?.pending?.map(([hash]) => hash));
+      const uncovered = (id: string, hash: string) => pending.has(hash) || (imported.get(id) ?? reviewed.get(id)) !== hash;
+      if (!previous && !reviewed.size) {
+        const recent = [...candidates.keys()].filter(id => hashes.has(id)).length;
+        anchorsBefore += recent;
+        anchorsAfter += recent;
+      } else {
+        if (previous?.seen) {
+          const tracked = decisions.map(({ id, created_at }) => ({ id, rank: [Date.parse(created_at), factIdHash(id)] satisfies FactRank }))
+            .sort((a, b) => newestFirst(a.rank, b.rank)).slice(0, 300);
+          const before = new Set([...hashes].filter(([, hash]) => pending.has(hash)).map(([id]) => id));
+          for (const { id, rank } of tracked) {
+            const prior = previous.seen[rank[1]];
+            if (prior ? prior !== hashes.get(id) : !previous.oldest || newestFirst(rank, previous.oldest) <= 0) before.add(id);
+          }
+          anchorsBefore += before.size;
+        } else {
+          anchorsBefore += [...hashes].filter(([id, hash]) => uncovered(id, hash)).length;
+        }
+        anchorsAfter += [...hashes].filter(([id, hash]) => uncovered(id, hash)).length;
+      }
+      if (imported.size) saveDecisionCoverage(store, projectId, imported, hashes);
+      importedRows += imported.size;
+    }
+    const { n: reviewRows } = db.prepare<[], { n: number }>("SELECT count(*) AS n FROM project_decision_reviews").get()!;
+    return { reviewRows, importedRows, anchorsBefore, anchorsAfter };
+  }).immediate();
 }
 
 function comparisonOptions(store: DistillStore, candidates?: Map<string, Fact>) {
@@ -262,45 +340,44 @@ export function projectDecisions(store: DistillStore, projectId: string) {
   const stored = store.getState<unknown>(key);
   const previous = currentCheckpoint(stored);
   const snapshot = decisionSnapshot(store, projectId);
-  const { candidates, decisions, hashes, tracked, seen, oldest, recentSignature } = snapshot;
+  const { candidates, decisions, hashes, recentSignature } = snapshot;
+  const { reviewed, imported } = decisionCoverage(store, projectId, hashes, previous);
+  const covered = (id: string, hash: string) => (imported.get(id) ?? reviewed.get(id)) === hash;
+  const unreviewed = new Set([...hashes].filter(([id, hash]) => !covered(id, hash)).map(([id]) => id));
+  const incremental = !!previous || reviewed.size > 0;
   const recentChanged = recentSignature !== previous?.recent;
   const keptPairs = livePairs(previous?.pairs ?? [], hashes);
   const changed = !previous || !hasCurrentCheckpoint(stored) || recentChanged || !!previous.pending?.length
-    || keptPairs.length !== previous.pairs.length
-    || JSON.stringify(oldest) !== JSON.stringify(previous.oldest) || JSON.stringify(seen) !== JSON.stringify(previous.seen);
+    || !!previous.more || !!previous.retryIncomplete || keptPairs.length !== previous.pairs.length || unreviewed.size > 0;
   const comparedPairs = new Map(keptPairs.map(pair => [pairKey(pair), pair]));
   const incomplete = new Map(livePairs(previous?.incomplete ?? [], hashes).map(pair => [pairKey(pair), pair]));
-  const pending = new Map<string, SupplementCursor>();
+  const byHash = new Map([...hashes].map(([id, hash]) => [hash, id]));
+  const pending = new Map((previous?.pending ?? []).filter(([hash]) => byHash.has(hash)));
+  const finished = new Map(imported);
   const evidence = comparisonOptions(store, changed ? candidates : undefined);
   const { options, records, added, complete, add, read } = evidence;
-  let compared = previous?.compared ?? "", supplemented = false;
+  let compared = previous?.compared ?? "", supplemented = false, retryIncomplete = false;
   const entries = new Map<string, DecisionEntry>();
   if (changed) {
     compared = evidence.fingerprint();
     const maxFacts = added.size + extraFacts;
     for (const fact of decisions) entries.set(fact.id, { fact, ...matchKeys(fact) });
-    const byKey = indexDecisions(entries.values(), previous ? candidates : undefined);
+    const byKey = indexDecisions(entries.values(), incremental ? candidates : undefined);
     const anchors = new Map<string, SupplementCursor | undefined>();
-    if (previous) {
-      const byHash = new Map([...hashes].map(([id, hash]) => [hash, id]));
-      for (const [hash, from] of previous.pending ?? []) {
-        const id = byHash.get(hash);
-        if (id) anchors.set(id, from);
-      }
-      for (const { id, rank } of tracked) {
-        const prior = previous.seen[rank[1]];
-        // An older fact can enter the tracked range when a more recent fact is removed.
-        if (prior ? prior !== seen[rank[1]] : !previous.oldest || newestFirst(rank, previous.oldest) <= 0) {
-          anchors.set(id, undefined);
-        }
-      }
+    const incompleteAnchors = new Set<string>();
+    if (incremental) {
+      for (const [hash, from] of pending) anchors.set(byHash.get(hash)!, from);
       // Partial pairs can become eligible when the recent window frees evidence slots.
-      if (compared !== previous.compared) for (const pair of incomplete.values()) {
+      if (compared !== previous?.compared || previous?.retryIncomplete) for (const pair of incomplete.values()) {
         const ids = pair.map(hash => byHash.get(hash)!);
         if (ids.every(id => !added.has(id) || complete.has(id))) {
-          for (const id of ids) if (!anchors.has(id)) anchors.set(id, undefined);
+          for (const id of ids) {
+            incompleteAnchors.add(id);
+            if (!anchors.has(id)) anchors.set(id, undefined);
+          }
         }
       }
+      for (const id of unreviewed) if (!anchors.has(id)) anchors.set(id, undefined);
     } else {
       for (const id of candidates.keys()) anchors.set(id, undefined);
     }
@@ -308,6 +385,7 @@ export function projectDecisions(store: DistillStore, projectId: string) {
       const anchor = entries.get(id);
       if (!anchor) continue;
       const hash = hashes.get(id)!;
+      pending.delete(hash);
       for (const { fact, cursor } of relatedDecisions(anchor, byKey, from)) {
         const pair = pairKey(comparedPair(hash, hashes.get(fact.id)!));
         if (comparedPairs.has(pair)) continue;
@@ -316,15 +394,22 @@ export function projectDecisions(store: DistillStore, projectId: string) {
         const excerpts = missing.map(read);
         if (excerpts.some(entries => !entries.length)) continue;
         if (added.size + missing.length > maxFacts) {
-          if (previous && !pending.has(hash)) pending.set(hash, cursor);
+          if (incremental && !pending.has(hash)) pending.set(hash, cursor);
           if (added.size === maxFacts) break;
           continue;
         }
         for (const [i, fact] of missing.entries()) add(fact, excerpts[i]!, recentRecords + extraFacts * recordsPerFact);
         supplemented = true;
       }
-      if (!previous && added.size === maxFacts) break;
+      if (!pending.has(hash) && unreviewed.has(id)) finished.set(id, hash);
+      incompleteAnchors.delete(id);
+      if (added.size === maxFacts) {
+        retryIncomplete = incompleteAnchors.size > 0;
+        break;
+      }
     }
+    // First review starts from the recent window. Existing older facts are its baseline.
+    if (!incremental) for (const [id, hash] of hashes) finished.set(id, hash);
   }
   const targets = [...options].filter(([, { fact }]) => fact.origin === "llm").map(([ref]) => ref);
   const sources = [...options].filter(([, { fact }]) => isDecision(fact)).map(([ref]) => ref);
@@ -391,16 +476,21 @@ export function projectDecisions(store: DistillStore, projectId: string) {
       const live = afterReplacement ? decisionSnapshot(store, projectId) : snapshot;
       const canAdvance = afterReplacement && canCompare && [...live.candidates.keys()].every(id => complete.has(id));
       const active = new Set(live.hashes.values());
-      const continuation = [...pending].filter(([hash]) => active.has(hash)).slice(0, seenLimit);
+      const continuation = [...pending].filter(([hash]) => active.has(hash));
       const waitingForEvidence = livePairs([...incomplete.values()], live.hashes).slice(-comparedPairsLimit);
       const checkpoint: DecisionCheckpoint = {
-        recent: canAdvance ? live.recentSignature : recentSignature, seen: live.seen, oldest: live.oldest,
+        recent: canAdvance ? live.recentSignature : recentSignature,
         pairs: (afterReplacement ? livePairs(pairs, live.hashes) : pairs).slice(-comparedPairsLimit),
         compared: canAdvance ? comparisonOptions(store, live.candidates).fingerprint() : compared,
         ...(continuation.length ? { pending: continuation } : {}),
         ...(waitingForEvidence.length ? { incomplete: waitingForEvidence } : {}),
+        ...([...live.hashes].some(([id, hash]) => finished.get(id) !== hash && !covered(id, hash)) ? { more: true } : {}),
+        ...(waitingForEvidence.length && retryIncomplete ? { retryIncomplete: true } : {}),
       };
-      store.setState(key, checkpointPrefix + JSON.stringify(checkpoint));
+      store.hub.db.transaction(() => {
+        saveDecisionCoverage(store, projectId, finished, live.hashes);
+        store.setState(key, checkpointPrefix + JSON.stringify(checkpoint));
+      }).immediate();
     },
     apply(replacements: DecisionReplacement[]) {
       const liveEvidence = decisionEvidenceReader(store);

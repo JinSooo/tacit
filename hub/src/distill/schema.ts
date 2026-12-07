@@ -6,6 +6,16 @@ CREATE INDEX IF NOT EXISTS frame_records_frame ON frame_records(frame_id);
 export const frameRejectionsSchema = `
 CREATE TABLE IF NOT EXISTS frame_rejections(frame_id TEXT NOT NULL, thread_id TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(frame_id, thread_id));
 `;
+export const projectDecisionReviewsSchema = `
+CREATE TABLE IF NOT EXISTS project_decision_reviews(
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  fact_id TEXT NOT NULL REFERENCES facts(id) ON DELETE CASCADE,
+  reviewed_hash TEXT NOT NULL,
+  reviewed_at TEXT NOT NULL,
+  PRIMARY KEY(project_id, fact_id)
+);
+CREATE INDEX IF NOT EXISTS project_decision_reviews_fact ON project_decision_reviews(fact_id);
+`;
 export const distillSchema = `
 CREATE TABLE frames(id TEXT PRIMARY KEY,t_start_ms INTEGER,t_end_ms INTEGER,key TEXT NOT NULL,record_ids TEXT NOT NULL,chars INTEGER,private INTEGER,status TEXT NOT NULL);
 CREATE TABLE assignments(frame_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,method TEXT NOT NULL,confidence REAL);
