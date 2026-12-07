@@ -194,7 +194,103 @@ private final class FlickeringProjectsStub: URLProtocol, @unchecked Sendable {
   let merged = ProjectPage.refreshed(fresh, keepingEarlierFrom: shown)
   #expect(merged.days.map(\.date) == ["2026-12-08", "2026-12-07", "2026-12-05", "2026-12-01", "2026-11-28"])
   #expect(merged.nextCursor == "2026-11-28")
-  // 第一页已经是全部：就用它。
-  let whole = try result(["2026-12-08"], next: nil)
-  #expect(ProjectPage.refreshed(whole, keepingEarlierFrom: shown) == whole)
+  // 2026-12-08 审查发现：新的第一页比之前读到的还早，就从新的位置往前翻，不沿用旧游标重复取。
+  let reaching = try result(["2026-12-05", "2026-11-20"], next: "2026-11-20")
+  #expect(ProjectPage.refreshed(reaching, keepingEarlierFrom: shown) == reaching)
+  // 2026-12-08 审查发现：断网时只拿到本机缓存的几天、没有游标，不能把已经读到的更早日期收掉。
+  let offline = try result(["2026-12-07"], next: nil)
+  let kept = ProjectPage.refreshed(offline, keepingEarlierFrom: shown)
+  #expect(kept.days.map(\.date) == ["2026-12-07", "2026-12-05", "2026-12-01", "2026-11-28"])
+  #expect(kept.nextCursor == "2026-11-28")
+}
+
+/// 每个测试一个主机名，各自按顺序回一串项目列表；读完最后一份就一直回它。
+private final class SequencedProjectsStub: URLProtocol, @unchecked Sendable {
+  private static let lock = NSLock()
+  nonisolated(unsafe) private static var lists: [String: [String]] = [:]
+  static func api(_ responses: [[String]]) -> HubAPI {
+    let host = "tacit-projects-\(UUID().uuidString.lowercased()).invalid"
+    lock.withLock {
+      lists[host] = responses.map { ids in
+        #"{"projects":["# + ids.map { #"{"id":"\#($0)","name":"\#($0)","confirmed":true}"# }.joined(separator: ",") + "]}"
+      }
+    }
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [Self.self]
+    return HubAPI(base: { URL(string: "http://\(host)")! }, token: { "fictional" }, configuration: configuration, busyRetryDelays: [])
+  }
+
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override func stopLoading() {}
+
+  override func startLoading() {
+    guard let url = request.url, let host = url.host else { return }
+    var body = #"{"error":"fictional"}"#, status = 404
+    if url.path == "/v1/projects" {
+      body = Self.lock.withLock {
+        var queue = Self.lists[host] ?? [#"{"projects":[]}"#]
+        let next = queue.count > 1 ? queue.removeFirst() : queue[0]
+        Self.lists[host] = queue
+        return next
+      }
+      status = 200
+    }
+    let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data(body.utf8))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+}
+
+/// 2026-12-08 审查发现：两次读取缺的是不同项目，不能就此关掉正在看的项目页；两次都缺同一个才算移除。
+@MainActor @Test func projectPagesCloseOnlyWhenTheSameProjectIsMissingTwice() async throws {
+  let suite = "test.tacit.project-twice.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  let store = ViewerStore(api: SequencedProjectsStub.api([["harbor"], ["meadow"], ["meadow", "harbor"]]),
+                          device: "fictional-mac", controls: nil, preferences: preferences)
+  store.section = .project("meadow")
+  store.section = .project("harbor")
+  ViewerStore.projectRecheckDelay = .milliseconds(100)
+  defer { ViewerStore.projectRecheckDelay = .seconds(3) }
+
+  store.applyRemoteSync(dropContent: false, contentChanged: false)
+  let deadline = ContinuousClock.now + .seconds(5)
+  while store.projects.count < 2, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+  #expect(Set(store.projects.map(\.id)) == ["meadow", "harbor"])
+  #expect(store.section == .project("harbor"))
+}
+
+/// 2026-12-08 审查发现：整份缓存清掉后，侧栏的项目名也要马上撤下，不等之后的读取成功。
+@MainActor @Test func wipingTheCacheClearsProjectNamesAtOnce() async throws {
+  let suite = "test.tacit.wipe-projects.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  let store = ViewerStore(api: SequencedProjectsStub.api([["harbor"]]), device: "fictional-mac", controls: nil, preferences: preferences)
+  await store.refreshShared()
+  #expect(store.projects.map(\.id) == ["harbor"])
+  store.discardAfterWipe()
+  #expect(store.projects.isEmpty)
+}
+
+/// 2026-12-08 审查发现：内容已经换新后，晚到的旧请求出错不能遮住新内容。
+@MainActor @Test func lateFailuresAfterNewerContentAreDropped() async throws {
+  let suite = "test.tacit.late-failure.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  let store = ViewerStore(api: SequencedProjectsStub.api([[]]), device: "fictional-mac", controls: nil, preferences: preferences)
+  let loader = Loader<String>()
+  loader.value = "new"
+  await loader.run {
+    try await store.whileCurrent {
+      store.revision += 1
+      throw HubError(message: "fictional timeout", status: 0)
+    }
+  }
+  #expect(loader.value == "new")
+  #expect(loader.error == nil)
+  // 内容没变时照常报错。
+  await loader.run { try await store.whileCurrent { throw HubError(message: "fictional timeout", status: 0) } }
+  #expect(loader.error != nil)
 }

@@ -235,26 +235,30 @@ struct ProjectPage: View {
     let reading = self.reading
     if !current { timeline.value = nil }
     await timeline.run {
-      let page = try await store.dataSource.timeline(projectId: id)
-      try Task.checkCancellation()
+      let page = try await store.whileCurrent { try await store.dataSource.timeline(projectId: id) }
       // 读的过程中又加载了更早的日期，就不拿第一页把它们收回去。
-      guard revision == store.revision, refresh == store.contentRefresh, reading.loadedMore == more else { throw CancellationError() }
+      guard reading.loadedMore == more else { throw CancellationError() }
       // 加载过更早的日期时，第一页换成新的，比第一页更早的日期照旧接在下面（2026-12-07 审查发现原来翻过页就不再更新）。
       guard more, let shown = timeline.value else { return page }
       let merged = Self.refreshed(page, keepingEarlierFrom: shown)
-      if merged.nextCursor == page.nextCursor { reading.loadedMore = false }
+      if merged.nextCursor == page.nextCursor, merged.days == page.days { reading.loadedMore = false }
       return merged
     }
     if !Task.isCancelled, revision == store.revision, reading.loadedRevision != revision {
       reading.loadedRevision = revision
     }
-    if !Task.isCancelled, revision == store.revision { reading.loadedRefresh = refresh }
+    if !Task.isCancelled, revision == store.revision, refresh == store.contentRefresh { reading.loadedRefresh = refresh }
   }
 
-  /// 新读到的第一页换掉旧的第一页，比它更早、之前加载过的日期接在后面。第一页已经是全部时就只用它。
+  /// 新读到的第一页换掉旧的第一页，比它更早、之前加载过的日期接在后面，接着从那里往前翻。
+  /// 新的第一页已经读到比之前更早的日期，就整个用新的，从它的位置往前翻（2026-12-08 审查发现会沿用旧位置重复取）。
+  /// 第一页没有下一页游标不当作“全部就这些”：断网时数据源只给本机缓存的几天、也不带游标，
+  /// 这样当真会把已经读到的更早日期收掉（2026-12-08 审查发现）。数据真被删时页面会整页重读，不走这里。
   static func refreshed(_ page: HubAPI.TimelineResult, keepingEarlierFrom shown: HubAPI.TimelineResult) -> HubAPI.TimelineResult {
-    guard page.nextCursor != nil, let oldest = page.days.last?.date else { return page }
-    return .init(days: page.days + shown.days.filter { $0.date < oldest }, nextCursor: shown.nextCursor)
+    guard let oldest = page.days.last?.date else { return shown }
+    let earlier = shown.days.filter { $0.date < oldest }
+    guard !earlier.isEmpty else { return page }
+    return .init(days: page.days + earlier, nextCursor: shown.nextCursor)
   }
 
   private func loadMore(before: String) async {
