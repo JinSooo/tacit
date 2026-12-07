@@ -1,3 +1,4 @@
+@testable import AudioAnalysis
 import Foundation
 import Testing
 import CryptoKit
@@ -567,7 +568,7 @@ func clusterProbe() throws {
   for id in env["RA_CLUSTER_PROBE"]!.split(separator: ",").map(String.init) {
     guard var meta = try store.conversations().first(where: { $0.id == id }) else { continue }
     meta.segments.sort { $0.t_start == $1.t_start ? $0.file < $1.file : $0.t_start < $1.t_start }
-    let c = try worker.computeClusters(meta)
+    let c = try worker.analyzer.computeClusters(meta)
     let labelled = meta.segments.indices.filter { i in c.windows.contains { $0.segment == i } }.count
     print("cluster_probe \(id.suffix(6)) speakers=\(c.speakers.count) segments=\(meta.segments.count) labelled=\(labelled)")
     for s in c.speakers.sorted(by: { $0.seconds > $1.seconds }) {
