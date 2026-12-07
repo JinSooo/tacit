@@ -148,9 +148,9 @@ test("English and Chinese prompts have matching rules and schema structure", () 
 
 test("English conversation prompt and schema match the reviewed request bytes", () => {
   expect(createHash("sha256").update(CONVERSATION_SYSTEM_EN).digest("hex"))
-    .toBe("27c9552eb3b58ea3b4d8a55bfaa67b00d5770cd40b68144afea8640d59d66d92");
+    .toBe("b145149f40eeddf95799b6355f2ac9d3a57fb5dfc106caa60dc3a4c9ced99c16");
   expect(createHash("sha256").update(JSON.stringify(CONVERSATION_SCHEMA_EN)).digest("hex"))
-    .toBe("936b78f04c5840da8a72126bf66882bd89361c60b5b296a2914d34387c488df4");
+    .toBe("72573b3a6d98fbb85c1dc1185bcf6d7e2b7e725d3a4ac9f010fd5886dc873ba3");
 });
 
 function modelKeys(value: object) {

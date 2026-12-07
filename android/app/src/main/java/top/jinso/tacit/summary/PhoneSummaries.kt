@@ -14,6 +14,7 @@ import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.R
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.UiStrings
+import top.jinso.tacit.i18n.speechUnits
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.InetAddress
@@ -88,7 +89,7 @@ internal fun summaryTurns(record: HistoryRecord, correction: HistoryRecord?, ren
 }
 
 internal data class SummaryChunk(val index: Int, val text: String, val sources: Map<Int, ConversationPointSource?>)
-internal data class SummaryChunks(val chunks: List<SummaryChunk>, val total: Int, val omitted: Boolean) {
+internal data class SummaryChunks(val chunks: List<SummaryChunk>, val total: Int, val omitted: Boolean, val pointLimit: Int) {
     fun pointSources(points: List<SummaryPoint>): List<List<ConversationPointSource>> {
         val sources = chunks.flatMap { it.sources.entries }.associate { it.toPair() }
         return points.map { point -> point.lines.mapNotNull(sources::get).distinct() }
@@ -125,6 +126,9 @@ private fun splitSummaryText(text: String, budget: Int): List<String> {
     }
     return parts
 }
+
+internal fun summarySpeechUnits(turns: List<SummaryTurn>): Int =
+    turns.sumOf { turn -> turn.lines.sumOf { speechUnits(it.text) } }
 
 /** Pack whole turns, numbering their utterances globally before selecting which chunks to send. */
 internal fun summaryChunks(turns: List<SummaryTurn>, budget: Int = SummaryRules.TRANSCRIPT_CHARS): SummaryChunks {
@@ -178,7 +182,9 @@ internal fun summaryChunks(turns: List<SummaryTurn>, budget: Int = SummaryRules.
     val total = chunks.size
     val cap = SummaryRules.MAX_CHUNKS
     val indexes = if (total <= cap) chunks.indices.toList() else List(cap) { i -> i * (total - 1) / (cap - 1) }
-    return SummaryChunks(indexes.map(chunks::get), total, total > cap)
+    val units = summarySpeechUnits(turns)
+    val pointLimit = 2 + SummaryRules.POINT_LIMIT_THRESHOLDS.count { units >= it }
+    return SummaryChunks(indexes.map(chunks::get), total, total > cap, pointLimit)
 }
 
 internal object SummaryPrompt {
@@ -206,10 +212,12 @@ internal object SummaryPrompt {
         return template.replace("{reason}", reason)
     }
 
-    fun user(start: Long, end: Long, transcript: String, lang: AppLang): String {
+    fun user(start: Long, end: Long, transcript: String, pointLimit: Int, lang: AppLang): String {
         val clock = SimpleDateFormat("MM-dd HH:mm", Locale.ROOT)
         val label = if (lang == AppLang.ZH) "时间：" else "Time: "
-        return "$label${clock.format(Date(start))}–${clock.format(Date(end))}\n<data>\n$transcript\n</data>"
+        val pattern = if (lang == AppLang.ZH) SummaryContract.POINT_LIMIT_INSTRUCTION_ZH else SummaryContract.POINT_LIMIT_INSTRUCTION_EN
+        val limit = pattern.replace("{limit}", pointLimit.toString())
+        return "$label${clock.format(Date(start))}–${clock.format(Date(end))}\n$limit\n<data>\n$transcript\n</data>"
     }
 }
 
@@ -220,7 +228,8 @@ internal fun summaryLanguage(paired: Boolean, hub: String?, ui: AppLang): AppLan
     (if (paired) AppLang.fromHub(hub) else null) ?: ui
 
 /** The schema used in the prompt also supplies the parser's field and length limits. */
-internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH, allowed: Set<Int> = emptySet()): Pair<WrittenSummary?, String?> {
+internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH, allowed: Set<Int> = emptySet(),
+    pointLimit: Int = Int.MAX_VALUE): Pair<WrittenSummary?, String?> {
     fun why(zh: String, en: String) = null to if (lang == AppLang.ZH) zh else en
     val text = content.replace(Regex("^\\s*<think>[\\s\\S]*?</think>\\s*"), "")
     val start = text.indexOf('{'); val end = text.lastIndexOf('}')
@@ -258,7 +267,7 @@ internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH, allowed: 
         }.distinct().take(SummaryRules.MAX_POINT_SOURCES)
         SummaryPoint(pointText, lines)
     }
-    return WrittenSummary(title, summary, list.filter { it.text.isNotEmpty() }) to null
+    return WrittenSummary(title, summary, list.take(pointLimit).filter { it.text.isNotEmpty() }) to null
 }
 
 /** What the user filled in on the "AI 总结" page. */
@@ -312,23 +321,23 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
         onRetryPause: (SummaryFailure) -> Unit = { throw it }, beforeRequest: () -> Unit = {}): WrittenSummary {
         if (input.total == 1 && !input.omitted) {
             val chunk = input.chunks.single()
-            return summarizePrompt(SummaryPrompt.user(start, end, chunk.text, lang), chunk.sources.keys, beforeRequest, onRetryPause)
+            return summarizePrompt(SummaryPrompt.user(start, end, chunk.text, input.pointLimit, lang), chunk.sources.keys, input.pointLimit, beforeRequest, onRetryPause)
         }
         val notice = if (input.omitted) "\n${SummaryPrompt.omission(lang)}" else ""
         val candidates = input.chunks.map { (index, text, sources) ->
             val instruction = SummaryPrompt.chunk(index, input.total, lang)
-            summarizePrompt("$instruction$notice\n${SummaryPrompt.user(start, end, text, lang)}", sources.keys, beforeRequest)
+            summarizePrompt("$instruction$notice\n${SummaryPrompt.user(start, end, text, input.pointLimit, lang)}", sources.keys, input.pointLimit, beforeRequest)
         }
         val data = JSONArray(candidates.map { candidate ->
             val points = JSONArray(candidate.points.map { JSONObject().put("text", it.text).put("lines", JSONArray(it.lines)) })
             JSONObject().put("title", candidate.title).put("summary", candidate.summary).put("points", points)
         })
         val allowed = candidates.flatMap { it.points.flatMap(SummaryPoint::lines) }.toSet()
-        return summarizePrompt("${SummaryPrompt.merge(lang)}$notice\n${SummaryPrompt.user(start, end, data.toString(), lang)}",
-            allowed, beforeRequest, onRetryPause)
+        return summarizePrompt("${SummaryPrompt.merge(lang)}$notice\n${SummaryPrompt.user(start, end, data.toString(), input.pointLimit, lang)}",
+            allowed, input.pointLimit, beforeRequest, onRetryPause)
     }
 
-    private fun summarizePrompt(user: String, allowed: Set<Int>, beforeRequest: () -> Unit,
+    private fun summarizePrompt(user: String, allowed: Set<Int>, pointLimit: Int, beforeRequest: () -> Unit,
         onRetryPause: (SummaryFailure) -> Unit = { throw it }): WrittenSummary {
         val system = SummaryPrompt.system(lang)
         fun request(prompt: String): Pair<WrittenSummary?, String?> {
@@ -339,7 +348,7 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
                 if (error.error != SummaryError.FORMAT) throw error
                 return null to error.format.reason(lang)
             }
-            val (value, reason) = parseSummary(content, lang, allowed)
+            val (value, reason) = parseSummary(content, lang, allowed, pointLimit)
             return if (value == null) null to reason else checkSummaryOutput(value, lang)
         }
         val (first, why) = request(user)

@@ -106,7 +106,9 @@ export function summaryChunks(turns: SummaryTurn[], budget = conversationSummary
   const total = chunks.length, cap = conversationSummary.rules.maxChunks;
   const indexes = total <= cap ? chunks.map((_, i) => i)
     : Array.from({ length: cap }, (_, i) => Math.floor(i * (total - 1) / (cap - 1)));
-  return { chunks: indexes.map(i => ({ index: i + 1, ...chunks[i]! })), total, omitted: total > cap };
+  const units = speechUnits(summaryBody(turns.flatMap(turn => turn.lines)));
+  const pointLimit = 2 + conversationSummary.rules.pointLimitThresholds.filter(threshold => units >= threshold).length;
+  return { chunks: indexes.map(i => ({ index: i + 1, ...chunks[i]! })), total, omitted: total > cap, pointLimit };
 }
 
 /** 采集端重认的结果整段替换。同一秒有两段时，以认出了人、不是扬声器声音的为准。 */
@@ -130,6 +132,11 @@ export const CONVERSATION_GAP_MS = conversationSummary.rules.gapMs;
 /** 转写整理后不到这么多语音单位的不总结，看原文就够了。 */
 export const SUMMARY_MIN_CHARS = conversationSummary.rules.minSpeechUnits;
 export const meetsSummaryMinimum = (text: string) => speechUnits(text) >= SUMMARY_MIN_CHARS;
+export const SUMMARY_MAX_POINTS = conversationSummary.zh.schema.properties.points.maxItems;
+
+function summaryBody(lines: { text: string }[]): string {
+  return lines.map(line => line.text).join("\n");
+}
 
 export interface AudioRow { id: string; start_ms: number; end_ms: number; app: string | null; private: boolean; device?: string; source?: string }
 export interface ConversationGroup { id: string; record_ids: string[]; start_ms: number; end_ms: number; app: string | null; private: boolean; device?: string }
@@ -480,7 +487,7 @@ export type SummaryState = "ready" | "waiting" | "short" | "private" | "excluded
 export function summaryState(g: ConversationGroup, turns: { text: string }[], summary: Summary | null, now = Date.now()): SummaryState {
   if (summary) return "ready";
   if (g.private) return "private";
-  if (!meetsSummaryMinimum(turns.map(t => t.text).join("\n"))) return "short";
+  if (!meetsSummaryMinimum(summaryBody(turns))) return "short";
   return "waiting";
 }
 
