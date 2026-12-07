@@ -242,10 +242,11 @@ class Vault(
      * Permission and tombstone rejection still return null; duplicates never rewrite the original. */
     fun ingest(draft: Draft): String? = ingest(draft, ZoneOffset.UTC)
 
-    @Synchronized internal fun ingest(draft: Draft, offset: ZoneOffset): String? {
+    @Synchronized internal fun ingest(draft: Draft, offset: ZoneOffset, localOnlyAudio: Boolean = false): String? {
         // 手机只采集录音；补写和修正是用户或 Mac 写的。其他来源只剩旧版本留下的记录，不再接收新的。
         val manual = draft.source in setOf(Sources.NOTE, Sources.CORRECTION)
-        if (!manual && (draft.source != Sources.AUDIO || !prefs.enabled(draft.source))) return null
+        require(!localOnlyAudio || draft.source == Sources.AUDIO)
+        if (!manual && (draft.source != Sources.AUDIO || (!localOnlyAudio && !prefs.enabled(draft.source)))) return null
         require(draft.source.matches(Regex("[a-z0-9_]+(\\.[a-z0-9_]+)+")))
         require(draft.body.length <= 200000 && draft.title.isNotBlank())
         require(draft.end == null || draft.end >= draft.start)
@@ -273,7 +274,7 @@ class Vault(
         ref?.let { wire.put("source_ref", it) }
         draft.corrects?.let { wire.put("corrects", it) }
         val connection = syncConnection()
-        val replay = !draft.private && when (draft.source) {
+        val replay = !localOnlyAudio && !draft.private && when (draft.source) {
             Sources.AUDIO -> draft.method == "asr" && ref != null && body.text.isNotBlank()
             Sources.CORRECTION -> db.rawQuery("SELECT sync_replay FROM records WHERE id=?", arrayOf(requireNotNull(draft.corrects)))
                 .use { it.moveToFirst() && it.getInt(0) == 1 }
@@ -287,14 +288,17 @@ class Vault(
             put("sync_replay", if (replay) 1 else 0)
             put("sync_hub", connection.liveDestination()?.hub)
         }
-        val row = db.insertWithOnConflict("records",null,values,SQLiteDatabase.CONFLICT_IGNORE)
+        fun insert() = db.insertWithOnConflict("records",null,values,SQLiteDatabase.CONFLICT_IGNORE)
+        val row = if (localOnlyAudio) transaction {
+            insert().also { if (it != -1L) setSyncState(id, "local") }
+        } else insert()
         if (row == -1L) return ref?.let {
             db.rawQuery("SELECT id FROM records WHERE source=? AND ref=?", arrayOf(draft.source,it)).use { c -> if(c.moveToFirst())c.getString(0) else null }
         }
         draft.corrects?.let(onTranscriptInvalidated)
         changes.value++
         val destination = connection.liveDestination()
-        if (draft.source in Sources.UPLOADABLE && destination != null) {
+        if (!localOnlyAudio && draft.source in Sources.UPLOADABLE && destination != null) {
             if (!draft.private) withOperationJournal(destination) {
                 if (uploadableWire(id, destination, connection?.optBoolean("replayLegacy") == true) != null) uploadQueued(id)
             }
@@ -454,6 +458,12 @@ class Vault(
     }
 
     internal fun audioSourceRef(clipId: String): String = hash(prefs.device + ":" + Sources.AUDIO + ":audio:" + clipId)
+
+    /** Inspect recording identities without reading their text. */
+    @Synchronized internal fun audioRecordRefs(): Map<String, String?> =
+        db.rawQuery("SELECT id,ref FROM records WHERE source=?", arrayOf(Sources.AUDIO)).use { c ->
+            buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) }
+        }
 
     /** Publication must be present in this phone's encrypted History, independently of the audio ledger. */
     @Synchronized internal fun hasLocalAudioTranscript(clipId: String, recordId: String): Boolean =
