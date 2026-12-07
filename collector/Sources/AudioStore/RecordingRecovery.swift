@@ -87,8 +87,16 @@ extension AudioStore {
   public func resolveRecoveryPlayback(_ request: RecordingRecoveryRequest) throws -> (meta: AudioMetadata, clip: RecoverableRecording.Clip) {
     let meta = try recoveryMetadata(for: request)
     guard request.clips.count == 1, let clip = request.clips.first else { throw RecordingRecoveryError.expired }
+    // 能不能放只取决于这一段在不在、和它重叠的会议声音在不在；连播几百段时不必每段都把整场的文件查一遍。
+    guard let start = AudioPolicy.date(clip.segment.t_start), let end = AudioPolicy.date(clip.segment.t_end) else {
+      throw RecordingRecoveryError.expired
+    }
     let directory = try self.directory(for: meta)
-    let present = Set(meta.segments.map(\.file).filter {
+    let relevant = meta.segments.filter { segment in
+      segment == clip.segment || segment.track == .sys
+        && start < AudioPolicy.date(segment.t_end)! && AudioPolicy.date(segment.t_start)! < end
+    }
+    let present = Set(relevant.map(\.file).filter {
       FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)
     })
     guard recoveryEligible(meta, retained: present).contains(clip.segment) else { throw RecordingRecoveryError.expired }

@@ -66,17 +66,17 @@ struct ProjectPage: View {
       }
     }
     .task(id: store.contentKey) {
-      // 数据变化时列表回到第一页，定时重读也随之恢复；只是整理有了新结果时原地重读。
+      // 数据变化时列表回到第一页；只是整理有了新结果时原地重读。
       if !current {
         reading.loadedMore = false
         await load()
-      } else if !reading.loadedMore, reading.loadedRefresh != store.contentRefresh {
+      } else if reading.loadedRefresh != store.contentRefresh {
         await load()
       }
-      // 加载过更早的日期就不再定时重读，免得把已展开的旧日期收回去。
+      // 加载过更早的日期也定时重读：只换第一页那几天，下面已经加载的更早日期留着。
       while !Task.isCancelled {
         await WindowVisibility.pause(.seconds(180))
-        if !Task.isCancelled, !reading.loadedMore { await load() }
+        if !Task.isCancelled { await load() }
       }
     }
   }
@@ -239,12 +239,22 @@ struct ProjectPage: View {
       try Task.checkCancellation()
       // 读的过程中又加载了更早的日期，就不拿第一页把它们收回去。
       guard revision == store.revision, refresh == store.contentRefresh, reading.loadedMore == more else { throw CancellationError() }
-      return page
+      // 加载过更早的日期时，第一页换成新的，比第一页更早的日期照旧接在下面（2026-12-07 审查发现原来翻过页就不再更新）。
+      guard more, let shown = timeline.value else { return page }
+      let merged = Self.refreshed(page, keepingEarlierFrom: shown)
+      if merged.nextCursor == page.nextCursor { reading.loadedMore = false }
+      return merged
     }
     if !Task.isCancelled, revision == store.revision, reading.loadedRevision != revision {
       reading.loadedRevision = revision
     }
     if !Task.isCancelled, revision == store.revision { reading.loadedRefresh = refresh }
+  }
+
+  /// 新读到的第一页换掉旧的第一页，比它更早、之前加载过的日期接在后面。第一页已经是全部时就只用它。
+  static func refreshed(_ page: HubAPI.TimelineResult, keepingEarlierFrom shown: HubAPI.TimelineResult) -> HubAPI.TimelineResult {
+    guard page.nextCursor != nil, let oldest = page.days.last?.date else { return page }
+    return .init(days: page.days + shown.days.filter { $0.date < oldest }, nextCursor: shown.nextCursor)
   }
 
   private func loadMore(before: String) async {
@@ -259,7 +269,8 @@ struct ProjectPage: View {
       let page = try await store.dataSource.timeline(projectId: id, before: before)
       guard !Task.isCancelled, !store.settingsPresented, revision == store.revision, timeline.value?.nextCursor == before else { return }
       // 更早的日期接在下面淡入，已读到的部分不动。
-      Motion.animate { timeline.value = HubAPI.TimelineResult(days: previous.days + page.days, nextCursor: page.nextCursor) }
+      let current = timeline.value ?? previous
+      Motion.animate { timeline.value = HubAPI.TimelineResult(days: current.days + page.days, nextCursor: page.nextCursor) }
       reading.loadedMore = true
     } catch is CancellationError {
     } catch {

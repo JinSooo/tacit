@@ -1013,92 +1013,104 @@ public actor ProjectionSync {
     var resetRetries = 0
     var conflictRetries = 0
 
-    while pagesFetched < maxPages {
-      let generation = projectionReadGeneration
-      let current = try cache.cursor()
-      var body: [String: DeviceJSON] = [
-        "cursor": .int(current.seq),
-        "limit": .int(Int64(pullLimit)),
-      ]
-      if current.epoch > 0 {
-        body["epoch"] = .int(current.epoch)
-      }
-      if current.seq == 0 {
-        body["window_days"] = .int(Int64(windowDays))
-      }
+    do {
+      while pagesFetched < maxPages {
+        let generation = projectionReadGeneration
+        let current = try cache.cursor()
+        var body: [String: DeviceJSON] = [
+          "cursor": .int(current.seq),
+          "limit": .int(Int64(pullLimit)),
+        ]
+        if current.epoch > 0 {
+          body["epoch"] = .int(current.epoch)
+        }
+        if current.seq == 0 {
+          body["window_days"] = .int(Int64(windowDays))
+        }
 
-      let page: ProjectionPage
-      do {
-        page = try await client.send(op: "projection.pull", body: body, as: ProjectionPage.self)
-      } catch let error as DeviceClientError {
-        if try await handleClientError(error, conflictRetries: &conflictRetries) {
+        let page: ProjectionPage
+        do {
+          page = try await client.send(op: "projection.pull", body: body, as: ProjectionPage.self)
+        } catch let error as DeviceClientError {
+          if try await handleClientError(error, conflictRetries: &conflictRetries) {
+            continue
+          }
+          throw error
+        }
+        try validateCacheWrite()
+        guard generation == projectionReadGeneration else { continue }
+        conflictRetries = 0
+
+        if page.reset {
+          didReset = true
+          resetRetries += 1
+          guard resetRetries <= 3 else {
+            throw DeviceClientError.operationError(op: "projection.pull", status: 409, message: "同步窗口连续重置")
+          }
+          try await wipeForReset(newEpoch: page.epoch)
           continue
         }
-        throw error
-      }
-      try validateCacheWrite()
-      guard generation == projectionReadGeneration else { continue }
-      conflictRetries = 0
 
-      if page.reset {
-        didReset = true
-        resetRetries += 1
-        guard resetRetries <= 3 else {
-          throw DeviceClientError.operationError(op: "projection.pull", status: 409, message: "同步窗口连续重置")
+        let applied = try cache.applyPage(page, hubID: client.hubID, now: clock())
+        if applied.wasReset {
+          didReset = true
+          rawCache.clear()
+          resetRetries += 1
+          guard resetRetries <= 3 else {
+            throw DeviceClientError.operationError(op: "projection.pull", status: 409, message: "同步世代连续变化")
+          }
+          continue
         }
-        try await wipeForReset(newEpoch: page.epoch)
-        continue
-      }
 
-      let applied = try cache.applyPage(page, hubID: client.hubID, now: clock())
-      if applied.wasReset {
-        didReset = true
-        rawCache.clear()
-        resetRetries += 1
-        guard resetRetries <= 3 else {
-          throw DeviceClientError.operationError(op: "projection.pull", status: 409, message: "同步世代连续变化")
+        pagesFetched += 1
+        totalUpserted += applied.upsertedCount
+        totalDeleted += applied.deletedCount
+        if !applied.goneRecordIDs.isEmpty {
+          rawCache.evict(recordIDs: applied.goneRecordIDs)
+          allGone.append(contentsOf: applied.goneRecordIDs)
         }
-        continue
-      }
 
-      pagesFetched += 1
-      totalUpserted += applied.upsertedCount
-      totalDeleted += applied.deletedCount
-      if !applied.goneRecordIDs.isEmpty {
-        rawCache.evict(recordIDs: applied.goneRecordIDs)
-        allGone.append(contentsOf: applied.goneRecordIDs)
-      }
-
-      // 落盘后再发送 projection.ack。
-      do {
-        _ = try await client.send(
-          op: "projection.ack",
-          body: [
-            "epoch": .int(applied.cursor.epoch),
-            "cursor": .int(applied.cursor.seq),
-          ],
-          as: AckReply.self
-        )
-      } catch let error as DeviceClientError {
-        if case .deviceRemoved = error {
-          try await wipeAll(reason: .deviceRemoved)
+        // 落盘后再发送 projection.ack。
+        do {
+          _ = try await client.send(
+            op: "projection.ack",
+            body: [
+              "epoch": .int(applied.cursor.epoch),
+              "cursor": .int(applied.cursor.seq),
+            ],
+            as: AckReply.self
+          )
+        } catch let error as DeviceClientError {
+          if case .deviceRemoved = error {
+            try await wipeAll(reason: .deviceRemoved)
+            throw error
+          }
+          if case .operationError(_, status: 403, _) = error {
+            try await wipeAll(reason: .roleDowngraded)
+            throw error
+          }
+          if case .operationError(_, status: 409, _) = error {
+            // 确认期间世代已切换，重跑拉取拿到 reset。
+            conflictRetries += 1
+            if conflictRetries <= 3 { continue }
+          }
           throw error
         }
-        if case .operationError(_, status: 403, _) = error {
-          try await wipeAll(reason: .roleDowngraded)
-          throw error
-        }
-        if case .operationError(_, status: 409, _) = error {
-          // 确认期间世代已切换，重跑拉取拿到 reset。
-          conflictRetries += 1
-          if conflictRetries <= 3 { continue }
-        }
-        throw error
-      }
 
-      if !page.more {
-        break
+        if !page.more {
+          break
+        }
       }
+    } catch {
+      // 前几页已经落盘并确认（游标前移），之后断线时这几页撤下的原文不会再发一次。
+      // 先把已经生效的变化告诉界面，再报错，免得删掉的内容还留在屏幕上（2026-12-07 审查发现）。
+      if totalUpserted > 0 || totalDeleted > 0 || !allGone.isEmpty || didReset {
+        rawCache.evictQueries()
+        let cursor = (try? cache.cursor()) ?? .zero
+        await onUpdate?(ProjectionSyncResult(pagesFetched: pagesFetched, upsertedCount: totalUpserted, deletedCount: totalDeleted,
+                                             goneRecordIDs: allGone, cursor: cursor, didReset: didReset))
+      }
+      throw error
     }
 
     _ = try cache.prune(now: clock())
