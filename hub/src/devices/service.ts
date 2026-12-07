@@ -667,7 +667,12 @@ export class DeviceService {
         return await reseal(retry);
       }
     }
-    if (context && before && delivered) context.projectionRead = { ...before, revision: revision! };
+    // A conversations poll is tracked for withdrawal only when its reply carries names: unchanged lists are
+    // omitted and an empty list withdraws nothing, so tracking those would only queue useless mailbox deletes.
+    const summaryTermsRead = requestsSummaryTerms(input?.op, object(input?.body));
+    const termsInReply = (result.body as { known_terms?: unknown }).known_terms;
+    const carriesTerms = Array.isArray(termsInReply) && termsInReply.length > 0;
+    if (context && before && delivered && (!summaryTermsRead || carriesTerms)) context.projectionRead = { ...before, revision: revision! };
     if (context && input?.op === "settings.hub.put" && result.status === 200 &&
         "restarting" in result.body && result.body.restarting === true) {
       context.replyDelivered = this.restartAfterRelayReply;
