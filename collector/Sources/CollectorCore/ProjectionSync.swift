@@ -1013,6 +1013,7 @@ public actor ProjectionSync {
     var resetRetries = 0
     var conflictRetries = 0
 
+    var finalCursor = ProjectionCursor.zero
     do {
       while pagesFetched < maxPages {
         let generation = projectionReadGeneration
@@ -1101,8 +1102,10 @@ public actor ProjectionSync {
           break
         }
       }
+      _ = try cache.prune(now: clock())
+      finalCursor = try cache.cursor()
     } catch {
-      // 前几页已经落盘并确认（游标前移），之后断线时这几页撤下的原文不会再发一次。
+      // 前几页已经落盘并确认（游标前移），之后断线或收尾清理出错时，这几页撤下的原文不会再发一次。
       // 先把已经生效的变化告诉界面，再报错，免得删掉的内容还留在屏幕上（2026-12-07 审查发现）。
       if totalUpserted > 0 || totalDeleted > 0 || !allGone.isEmpty || didReset {
         rawCache.evictQueries()
@@ -1113,8 +1116,6 @@ public actor ProjectionSync {
       throw error
     }
 
-    _ = try cache.prune(now: clock())
-    let finalCursor = try cache.cursor()
     let result = ProjectionSyncResult(
       pagesFetched: pagesFetched,
       upsertedCount: totalUpserted,

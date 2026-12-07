@@ -510,6 +510,30 @@ struct HistoryRecordFocus: Equatable {
     }
   }
 
+  /// 读的过程中内容又变了（数据变了、整理有了新结果）：这次读到的结果和错误都作废，交给新的那次读。
+  /// 晚到的旧请求（比如手动重试）既不能把新内容换回旧的，也不能用它的错误遮住新内容（2026-12-08 审查发现）。
+  func whileCurrent<T>(_ load: () async throws -> T) async throws -> T {
+    let key = contentKey
+    do {
+      let value = try await load()
+      try Task.checkCancellation()
+      guard contentKey == key else { throw CancellationError() }
+      return value
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      guard contentKey == key else { throw CancellationError() }
+      throw error
+    }
+  }
+
+  /// 本机缓存整个清掉了（后台重置、换了后台）：读过的内容和侧栏的项目名一起撤下，再重新读。
+  /// 不等之后的读取成功，读取失败时旧内容也不留在屏幕上。
+  func discardAfterWipe() {
+    projects = []
+    applyRemoteSync(dropContent: true, contentChanged: true)
+  }
+
   func rememberSearch(_ text: String) {
     recentSearches.removeAll { $0 == text }
     // 接着打下去的词替掉前半截。
@@ -519,8 +543,7 @@ struct HistoryRecordFocus: Equatable {
 
   func resetForBindingChange() {
     bindingRevision += 1
-    projectCheck?.cancel()
-    projectCheck = nil
+    stopProjectCheck()
     sharedRequest += 1
     remoteBackend?.refreshContext()
     readingPage = .review
@@ -636,54 +659,70 @@ struct HistoryRecordFocus: Equatable {
   }
 
   /// 读到新的项目列表。开着或存着的项目页对应的项目不在列表里时，先不换列表，隔一会儿再读一次：
-  /// 同步中途缓存可能暂时缺这个项目（2026-12-07 审查发现），两次都不在才算被移除，页面回到时间线。
+  /// 同步中途缓存可能暂时缺这个项目（2026-12-07 审查发现），两次都缺同一个项目才算它被移除，它的页面回到时间线。
   private func adoptProjects(_ latest: [Project]) {
-    guard closesProjectPages(missingFrom: latest, apply: false) else {
-      projectCheck?.cancel()
-      projectCheck = nil
+    let missing = projectPages(missingFrom: latest)
+    guard !missing.isEmpty else {
+      stopProjectCheck()
       projects = latest
       return
     }
-    guard projectCheck == nil else { return }
-    let binding = bindingRevision
+    guard projectCheckID == nil else { return }
+    let binding = bindingRevision, id = UUID()
+    projectCheckID = id
     projectCheck = Task { [weak self] in
+      defer { if self?.projectCheckID == id { self?.stopProjectCheck() } }
       try? await Task.sleep(for: Self.projectRecheckDelay)
       guard let self, !Task.isCancelled, binding == self.bindingRevision else { return }
-      let again = try? await self.dataSource.projects()
-      guard !Task.isCancelled, binding == self.bindingRevision else { return }
-      self.projectCheck = nil
-      guard let again else { return }
-      self.projects = again
-      self.closesProjectPages(missingFrom: again, apply: true)
+      guard let again = try? await self.dataSource.projects(), !Task.isCancelled, binding == self.bindingRevision else { return }
+      self.closeProjectPages(missing.intersection(self.projectPages(missingFrom: again)))
+      // 这次才缺的项目按新列表重新核实。
+      self.stopProjectCheck()
+      self.adoptProjects(again)
     }
   }
 
   static var projectRecheckDelay: Duration = .seconds(3)
   @ObservationIgnored private var projectCheck: Task<Void, Never>?
+  @ObservationIgnored private var projectCheckID: UUID?
+
+  private func stopProjectCheck() {
+    projectCheck?.cancel()
+    projectCheck = nil
+    projectCheckID = nil
+  }
 
   /// 在这里移除项目是确定的，直接关掉它的页面。
   private func removeProjectPages(_ id: String) {
     projects.removeAll { $0.id == id }
-    closesProjectPages(missingFrom: projects, apply: true)
+    closeProjectPages([id])
   }
 
-  @discardableResult
-  private func closesProjectPages(missingFrom latest: [Project], apply: Bool) -> Bool {
+  private static func projectID(of page: Page) -> String? {
+    if case .project(let id) = page { return id }
+    return nil
+  }
+
+  private static func projectID(of route: Route) -> String? {
+    switch route {
+    case .project(let id), .projectEvidenceRecord(project: let id, record: _): id
+    default: nil
+    }
+  }
+
+  /// 开着或存着的页面里，项目已经不在这份列表里的。
+  private func projectPages(missingFrom latest: [Project]) -> Set<String> {
     let kept = Set(latest.map(\.id))
-    func gone(_ page: Page) -> Bool {
-      if case .project(let id) = page { return !kept.contains(id) }
-      return false
-    }
-    func gone(_ route: Route) -> Bool {
-      switch route {
-      case .project(let id), .projectEvidenceRecord(project: let id, record: _): !kept.contains(id)
-      default: false
-      }
-    }
-    let open = gone(readingPage) || readingPath.contains(where: gone)
-    let stored = parked.contains { gone($0.page) || $0.path.contains(where: gone) }
-    guard apply else { return open || stored }
-    if open {
+    let pages = [readingPage] + parked.map(\.page)
+    let routes = readingPath + parked.flatMap(\.path)
+    return Set(pages.compactMap(Self.projectID(of:)) + routes.compactMap(Self.projectID(of:))).subtracting(kept)
+  }
+
+  private func closeProjectPages(_ removed: Set<String>) {
+    guard !removed.isEmpty else { return }
+    func gone(_ page: Page) -> Bool { Self.projectID(of: page).map(removed.contains) ?? false }
+    func gone(_ route: Route) -> Bool { Self.projectID(of: route).map(removed.contains) ?? false }
+    if gone(readingPage) || readingPath.contains(where: gone) {
       if settingsPresented {
         readingPage = .review
         readingPath = []
@@ -691,7 +730,6 @@ struct HistoryRecordFocus: Equatable {
       } else { showReview() }
     }
     parked.removeAll { gone($0.page) || $0.path.contains(where: gone) }
-    return open || stored
   }
 
   /// 时间线正在看的那天。选回今天就继续跟随今天。

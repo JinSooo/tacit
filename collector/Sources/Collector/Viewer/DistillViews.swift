@@ -52,16 +52,13 @@ struct ThreadPage: View {
     let reading = self.reading
     await reading.detail.run {
       do {
-        let value = try await store.dataSource.thread(id, level: "detail")
-        try Task.checkCancellation()
-        // 晚到的旧请求（比如手动重试）不覆盖已经读到的新内容。
-        guard revision == store.revision, refresh == store.contentRefresh else { throw CancellationError() }
+        // 晚到的旧请求（比如手动重试）不覆盖已经读到的新内容，它的错误也不遮住新内容。
+        let value = try await store.whileCurrent { try await store.dataSource.thread(id, level: "detail") }
         reading.loadedRevision = revision
         reading.loadedRefresh = refresh
         return value
       } catch let error as HubError where error.status == 404 {
         // 这件事已经撤下（并进别的事、被删）：旧要点不能还留在页面上。
-        guard revision == store.revision, refresh == store.contentRefresh else { throw CancellationError() }
         reading.detail.value = nil
         reading.evidence.value = nil
         throw error
@@ -69,12 +66,10 @@ struct ThreadPage: View {
     }
   }
   func loadEvidence() async {
-    let revision = store.revision, refresh = store.contentRefresh
+    let refresh = store.contentRefresh
     let reading = self.reading
     await evidence.run {
-      let result = try await store.dataSource.thread(id, level: "evidence")
-      try Task.checkCancellation()
-      guard revision == store.revision, refresh == store.contentRefresh else { throw CancellationError() }
+      let result = try await store.whileCurrent { try await store.dataSource.thread(id, level: "evidence") }
       reading.evidenceRefresh = refresh
       return result.records ?? []
     }

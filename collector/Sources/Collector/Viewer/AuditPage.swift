@@ -56,6 +56,8 @@ struct AuditPage: View {
   @State private var expanded: Set<String> = []
   @State private var targets: [String: (kind: String, title: String)?] = [:]
   @State private var resolving: Set<String> = []
+  @State private var lookupQueue: [String] = []
+  @State private var draining = false
 
   var body: some View {
     ScrollView {
@@ -144,22 +146,28 @@ struct AuditPage: View {
 
   /// 每条要依次试线程、项目、记录，最多三次查询。连的是另一台机器上的后台时每次都要走一趟网络，
   /// 一条接一条查，展开一次读到六十多条的记录要等十几秒（2026-12-07）。所以几条一起查，查到一条就显示一条。
+  /// 整页共用一个队列：连着展开几条、翻下一页时，同时在查的也不超过几条。
   func resolve(_ ids: [String]) async {
-    let pending = Set(ids).filter { targets[$0] == nil && !resolving.contains($0) }
-    guard !pending.isEmpty else { return }
-    resolving.formUnion(pending)
-    defer { resolving.subtract(pending) }
+    var seen = Set<String>()
+    let fresh = ids.filter { targets[$0] == nil && !resolving.contains($0) && seen.insert($0).inserted }
+    guard !fresh.isEmpty else { return }
+    resolving.formUnion(fresh)
+    lookupQueue.append(contentsOf: fresh)
+    guard !draining else { return }
+    draining = true
+    defer { draining = false }
     let api = store.api
     await withTaskGroup(of: (String, (kind: String, title: String)?).self) { group in
-      var queue = pending.makeIterator()
       func start() -> Bool {
-        guard let id = queue.next() else { return false }
+        guard !lookupQueue.isEmpty else { return false }
+        let id = lookupQueue.removeFirst()
         group.addTask { (id, (try? await api.resolveTarget(id)) ?? nil) }
         return true
       }
       for _ in 0..<Self.lookupsAtOnce where start() {}
       while let (id, target) = await group.next() {
         targets[id] = .some(target)
+        resolving.remove(id)
         _ = start()
       }
     }
