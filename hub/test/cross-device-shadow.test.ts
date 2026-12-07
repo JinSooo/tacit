@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { linkSync, readFileSync, readdirSync, renameSync } from "node:fs";
+import { copyFileSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import cases from "../../schema/fixtures/cross-device-audio.json";
@@ -22,9 +22,9 @@ const pair = () => cases[0]!.records.map(record => fixture({
   capture: { method: "asr" },
 }));
 
-function run(key: string, path: string, args: string[] = []) {
+function run(key: string, path: string, args: string[] = [], env: Record<string, string> = {}) {
   const result = Bun.spawnSync([process.execPath, script, "--db", path, ...args], {
-    env: { ...process.env, RA_DB_KEY: key },
+    env: { ...process.env, RA_DB_KEY: key, ...env },
     stdout: "pipe", stderr: "pipe",
   });
   return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
@@ -85,11 +85,29 @@ test("undated excerpts quote the aligned sentence within an original paragraph",
   } finally { ctx.cleanup(); }
 });
 
+test("a custom RA_DATA_DIR, also through a symlink, is refused for the copy and the report", () => {
+  const ctx = setup();
+  try {
+    ctx.db.close();
+    const custom = join(ctx.dir, "custom-data"), alias = join(ctx.dir, "alias-data");
+    mkdirSync(custom);
+    symlinkSync(custom, alias);
+    const inside = join(custom, "copy.db");
+    copyFileSync(ctx.file, inside);
+    const direct = run(ctx.config.dbKey, inside, [], { RA_DATA_DIR: alias });
+    expect(direct.code).toBe(1);
+    expect(direct.stderr).toContain("outside the Tacit data directories");
+    const report = run(ctx.config.dbKey, ctx.file, ["--json", join(alias, "out.json")], { RA_DATA_DIR: custom });
+    expect(report.code).toBe(1);
+    expect(report.stderr).toContain("outside the Tacit data directories");
+  } finally { ctx.cleanup(); }
+});
+
 test("default data directory and hard links are refused before opening a database", () => {
   const forbidden = join(dataDirOf({}), "synthetic-path-that-must-not-be-opened.db");
   const live = run("synthetic-not-a-real-key", forbidden);
   expect(live.code).toBe(1);
-  expect(live.stderr).toContain("outside the default Tacit data directory");
+  expect(live.stderr).toContain("outside the Tacit data directories");
 
   const ctx = setup();
   try {

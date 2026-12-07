@@ -6,7 +6,7 @@ import { audioMatchTextParts, matchAudioScenes, type AudioMatchCandidate, type A
 import { readAudioMatchScenes } from "../hub/src/conversations.ts";
 import { openHistoryReadOnly } from "../hub/src/db.ts";
 import { KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_SERVICE, runSystemSecurity } from "../hub/src/secrets/keychain.ts";
-import { dataDirOf } from "../packages/platform/paths.ts";
+import { dataDirOf, legacyDataDirOf } from "../packages/platform/paths.ts";
 
 const usage = [
   "Usage: bun scripts/cross-device-shadow.ts --db <copy> [--days N] [--json <new-file>] [--show-text]",
@@ -15,11 +15,22 @@ const usage = [
 ].join("\n");
 const sidecars = ["-wal", "-shm", "-journal"];
 
+// The default, legacy and RA_DATA_DIR data directories, each also by its resolved real path.
+const liveRoots = (() => {
+  const defaults = { ...process.env, RA_DATA_DIR: undefined };
+  const dirs = [dataDirOf(defaults), legacyDataDirOf(defaults), process.env.RA_DATA_DIR].filter((dir): dir is string => !!dir);
+  return [...new Set(dirs.flatMap(dir => {
+    const absolute = resolve(dir);
+    let real: string | undefined;
+    try { real = realpathSync(absolute); } catch { real = undefined; }
+    return [absolute, real].filter((p): p is string => !!p).map(p => p.toLowerCase());
+  }))];
+})();
+
 function refuseLivePath(path: string) {
-  const root = resolve(dataDirOf({})).toLowerCase();
   const candidate = path.toLowerCase();
-  if (candidate === root || candidate.startsWith(root + sep)) {
-    throw new Error("--db and --json must be outside the default Tacit data directory. Pass an independent database copy.");
+  if (liveRoots.some(root => candidate === root || candidate.startsWith(root + sep))) {
+    throw new Error("--db and --json must be outside the Tacit data directories. Pass an independent database copy.");
   }
 }
 

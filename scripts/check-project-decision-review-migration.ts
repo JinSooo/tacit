@@ -14,8 +14,10 @@ if (!path || path.startsWith("-") || path === ":memory:" || option !== undefined
 
 try {
   const defaults = { ...process.env, RA_DATA_DIR: undefined };
+  // Compare against each data directory and, when it exists, its resolved real path.
   const protectedDirs = [dataDirOf(defaults), legacyDataDirOf(defaults), process.env.RA_DATA_DIR]
-    .filter((dir): dir is string => !!dir);
+    .filter((dir): dir is string => !!dir)
+    .flatMap(dir => { try { return [dir, realpathSync(dir)]; } catch { return [dir]; } });
   const normalized = (file: string) => process.platform === "linux" ? file : file.toLowerCase();
   function rejectLiveDirectory(file: string) {
     for (const dir of protectedDirs) {
