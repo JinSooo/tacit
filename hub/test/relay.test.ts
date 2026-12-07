@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startRelay } from "../../relay/src/bun.ts";
@@ -188,18 +188,24 @@ test("a collection phone receives the vocabulary in its encrypted relay summary 
     const box = await deviceConfig(phone);
     const repo = "/sample/glass-lantern";
     new DistillStore(hub.db).upsertProject({ id: repo, name: "Glass Lantern", keys: { repos: [repo], hosts: [], chats: [] } });
-    expect(hub.db.ingest([fixture({ context: { repo }, t_start: hub.time() })]).accepted).toBe(1);
+    const evidence = fixture({ context: { repo }, t_start: hub.time() });
+    expect(hub.db.ingest([evidence]).accepted).toBe(1);
     const to = Date.parse(hub.time());
     const put = async (summarizing: boolean) => reply(phone, box,
       await submit(box, phone, "conversations.put", { summarizing }, hub.time()));
-    const read = () => submit(box, phone, "conversations", { from: to - dayMs, to, known_terms_hash: "" }, hub.time());
+    const read = (hash = "") => submit(box, phone, "conversations", { from: to - dayMs, to, known_terms_hash: hash }, hub.time());
     expect((await put(true)).status).toBe(200);
     const nonce = await read();
     const wire = await replyWire(box, nonce);
     expect(JSON.stringify(wire)).not.toContain("Glass Lantern");
-    expect((await phone.open(wire, nonce)).body).toMatchObject({ known_terms: ["Glass Lantern", "glass-lantern"] });
+    const terms = ["Glass Lantern", "glass-lantern"];
+    expect((await phone.open(wire, nonce)).body).toMatchObject({ known_terms: terms });
+    expect(hub.db.delete(evidence.id)).toBe(true);
+    const hash = createHash("sha256").update(terms.join("\n")).digest("hex");
+    expect((await reply(phone, box, await read(hash))).body).toMatchObject({ known_terms: [] });
+    expect((await remote(box, box.down, "GET", nonce)).status).toBe(404);
     expect((await put(false)).status).toBe(200);
-    expect((await reply(phone, box, await read())).body).not.toHaveProperty("known_terms");
+    expect((await reply(phone, box, await read(hash))).body).not.toHaveProperty("known_terms");
   } finally {
     await hub.dispose();
     relay.stop(true);
