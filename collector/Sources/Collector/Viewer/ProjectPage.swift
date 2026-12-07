@@ -65,10 +65,12 @@ struct ProjectPage: View {
         await WindowVisibility.pause(.seconds(30))
       }
     }
-    .task(id: store.revision) {
-      // 数据变化时列表回到第一页，定时重读也随之恢复。
+    .task(id: store.contentKey) {
+      // 数据变化时列表回到第一页，定时重读也随之恢复；只是整理有了新结果时原地重读。
       if !current {
         reading.loadedMore = false
+        await load()
+      } else if !reading.loadedMore, reading.loadedRefresh != store.contentRefresh {
         await load()
       }
       // 加载过更早的日期就不再定时重读，免得把已展开的旧日期收回去。
@@ -229,7 +231,7 @@ struct ProjectPage: View {
 
   private func load() async {
     moreError = nil
-    let revision = store.revision
+    let revision = store.revision, refresh = store.contentRefresh
     if !current { timeline.value = nil }
     await timeline.run {
       let page = try await store.dataSource.timeline(projectId: id)
@@ -240,6 +242,7 @@ struct ProjectPage: View {
     if !Task.isCancelled, revision == store.revision, reading.loadedRevision != revision {
       reading.loadedRevision = revision
     }
+    if !Task.isCancelled, revision == store.revision { reading.loadedRefresh = refresh }
   }
 
   private func loadMore(before: String) async {

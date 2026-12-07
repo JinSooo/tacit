@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import Collector
 @testable import CollectorCore
+@testable import AudioStore
 
 /// 2026-12-07 用户报告：后台一时没回话时，时间线换成了首次安装的准备清单。
 @Test func timelineKeepsItsContentWhileTheBackendIsBrieflyBusy() {
@@ -68,6 +69,20 @@ private final class ProjectRemovalStub: URLProtocol, @unchecked Sendable {
   #expect(shown.expanded == "segment")
 }
 
+/// 2026-12-07 审查发现：项目在别的设备或 AI 工具里被移除，同步过来后开着的项目页也回到时间线。
+@MainActor @Test func aProjectRemovedElsewhereClosesItsPage() async throws {
+  let suite = "test.tacit.project-removed-elsewhere.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  let store = ViewerStore(api: ProjectRemovalStub.api(), device: "fictional-mac", controls: nil, preferences: preferences)
+  store.section = .project("tide")
+
+  store.applyRemoteSync(dropContent: false, contentChanged: false)
+  let deadline = ContinuousClock.now + .seconds(5)
+  while store.section != .review, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+  #expect(store.section == .review)
+}
+
 /// 2026-12-07：同步来的只是整理结果的增删时，原地重读，不清空正在看的内容；原始记录被删时照旧立即撤下。
 @MainActor @Test func derivedSyncChangesRefreshInPlace() async throws {
   let suite = "test.tacit.sync-refresh.\(UUID().uuidString)"
@@ -101,4 +116,17 @@ private final class ProjectRemovalStub: URLProtocol, @unchecked Sendable {
   let layout = StrataLayout(records)
   #expect(layout.lanes == [.screen, .browser, .voice])
   #expect(layout.laneIndex.map { layout.lanes[$0] } == records.map { Lane.of($0.source) })
+}
+
+/// 2026-12-07 审查发现：麦克风和会议声音同时在录，说话时长不能把重叠的部分算两遍。
+@Test func recoverySpeechCountsOverlappingTracksOnce() {
+  let start = Date(timeIntervalSince1970: 1_800_000_000)
+  func clip(_ file: String, _ track: AudioTrack, _ from: TimeInterval, _ to: TimeInterval) -> RecoverableRecording.Clip {
+    .init(segment: .init(file: file, track: track, start: start.addingTimeInterval(from), end: start.addingTimeInterval(to), dbfs: -20),
+          fingerprint: file)
+  }
+  let recording = RecoverableRecording(
+    id: "fictional", start: LocalTime.iso(start), end: LocalTime.iso(start.addingTimeInterval(60)), reason: .skipped, version: "v",
+    clips: [clip("mic-1.enc", .mic, 0, 10), clip("sys-1.enc", .sys, 5, 12), clip("mic-2.enc", .mic, 20, 25)])
+  #expect(recording.speechSeconds == 17)
 }

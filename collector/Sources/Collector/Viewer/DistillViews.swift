@@ -38,20 +38,23 @@ struct ThreadPage: View {
     .background(Palette.paper)
     .modifier(QuietPageTitle())
     .toolbar { BackButton() }
-    .task(id: store.revision) { if reading.loadedRevision != store.revision { await load() } }
+    .task(id: store.contentKey) {
+      if reading.loadedRevision != store.revision || reading.loadedRefresh != store.contentRefresh { await load() }
+    }
     .task(id: [store.revision, reading.showsEvidence ? 1 : 0]) {
       if reading.showsEvidence, evidence.value == nil { await loadEvidence() }
     }
   }
 
   func load() async {
-    let revision = store.revision
+    let revision = store.revision, refresh = store.contentRefresh
     let reading = self.reading
     await reading.detail.run {
       let value = try await store.dataSource.thread(id, level: "detail")
       try Task.checkCancellation()
       guard revision == store.revision else { throw CancellationError() }
       reading.loadedRevision = revision
+      reading.loadedRefresh = refresh
       return value
     }
   }

@@ -827,15 +827,14 @@ final class AudioCoordinator: @unchecked Sendable {
     return try await withCheckedThrowingContinuation { continuation in
       queue.async { [self] in
         guard (try? config.hubRoute()) == route, let storage = cleanupStore(on: route),
-              request.clips.count == 1, let clip = request.clips.first else {
+              request.clips.count == 1 else {
           continuation.resume(throwing: RecordingRecoveryError.expired); return
         }
         let started = performMaintenance(operation: {
           let lease = try storage.lockWorker()
           defer { try? lease.close() }
-          let (meta, _, selected) = try storage.resolveRecovery(request)
+          let (meta, clip) = try storage.resolveRecoveryPlayback(request)
           try policy.check(meta)
-          guard let clip = selected[clip.id] else { throw RecordingRecoveryError.expired }
           let input = try storage.readRecoveryClip(clip, in: meta)
           return WorkerLogic.wav(WorkerLogic.trimPadding(try AudioCodec.decode(input)))
         }, completion: { result in
