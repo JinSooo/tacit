@@ -71,6 +71,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             delegate.resetViewerForBindingChange()
           } else {
             delegate.widgetPublisher?.clearSnapshot()
+            // 本机缓存整个清掉了（后台重置、换了后台）：页面上读过的内容也一起撤下。
+            // 原先要等之后的拉取成功才撤，拉取失败就一直留着（2026-12-07 审查发现）。
+            delegate.viewer.store.applyRemoteSync(dropContent: true, contentChanged: true)
           }
         }
       },

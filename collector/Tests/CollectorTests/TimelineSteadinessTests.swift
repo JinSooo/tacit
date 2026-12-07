@@ -181,3 +181,20 @@ private final class FlickeringProjectsStub: URLProtocol, @unchecked Sendable {
     clips: [clip("mic-1.enc", .mic, 0, 10), clip("sys-1.enc", .sys, 5, 12), clip("mic-2.enc", .mic, 20, 25)])
   #expect(recording.speechSeconds == 17)
 }
+
+/// 2026-12-07 审查发现：项目页加载过更早的日期后，“最近的进展”不再更新。重读时只换第一页，更早的日期留着。
+@Test func projectProgressRefreshKeepsEarlierDays() throws {
+  func result(_ dates: [String], next: String?) throws -> HubAPI.TimelineResult {
+    let days = dates.map { #"{"date":"\#($0)","items":[]}"# }.joined(separator: ",")
+    let cursor = next.map { #""\#($0)""# } ?? "null"
+    return try HubJSON.decoder().decode(HubAPI.TimelineResult.self, from: Data(#"{"days":[\#(days)],"next_cursor":\#(cursor)}"#.utf8))
+  }
+  let shown = try result(["2026-12-07", "2026-12-05", "2026-12-01", "2026-11-28"], next: "2026-11-28")
+  let fresh = try result(["2026-12-08", "2026-12-07"], next: "2026-12-07")
+  let merged = ProjectPage.refreshed(fresh, keepingEarlierFrom: shown)
+  #expect(merged.days.map(\.date) == ["2026-12-08", "2026-12-07", "2026-12-05", "2026-12-01", "2026-11-28"])
+  #expect(merged.nextCursor == "2026-11-28")
+  // 第一页已经是全部：就用它。
+  let whole = try result(["2026-12-08"], next: nil)
+  #expect(ProjectPage.refreshed(whole, keepingEarlierFrom: shown) == whole)
+}

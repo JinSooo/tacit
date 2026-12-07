@@ -5,7 +5,8 @@ import Testing
 @MainActor
 @Test func sourceJumpWaitsForAVisibleTarget() async {
   var attempts = 0
-  let reached = await ConversationSourceJump.reach(isCurrent: { true },
+  // 这里测的是“等到看得见为止”，不是时限；机器满载时三次 40 毫秒的等待会超过默认的 1 秒（2026-12-07 全量测试里发生过）。
+  let reached = await ConversationSourceJump.reach(timeout: .seconds(30), isCurrent: { true },
     scroll: { attempts += 1 }, isVisible: { attempts >= 3 })
   #expect(reached)
   #expect(attempts == 3)

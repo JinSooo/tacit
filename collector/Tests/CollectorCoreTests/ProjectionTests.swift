@@ -1268,3 +1268,51 @@ private func decodeClientRequest(
       + "urgent_ws_seq=\(urgentEvent?.seq ?? -1) deleted_thread=\(deletedThreadID) gone=\(afterDelete.goneRecordIDs)"
   )
 }
+
+/// 2026-12-07 审查发现：第一页撤下原文并已确认，第二页断线时，界面也要知道那条原文没了。
+/// 游标已经前移，之后的拉取不会再发这条撤回。
+@Test func pullThatFailsMidwayStillTellsTheViewerWhatWasRetracted() async throws {
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let now = try #require(DeviceProtocol.parseRFC3339("2026-11-23T12:00:00Z"))
+  let cache = try ProjectionCache(dataDirectory: dir, widgetSnapshotURL: nil,
+                                  keyProvider: InMemoryProjectionCacheKeyProvider(), clock: { now })
+  let hubKey = Curve25519.KeyAgreement.PrivateKey()
+  let deviceKey = Curve25519.KeyAgreement.PrivateKey()
+  _ = try cache.ensureHubID(DeviceProtocol.hubID(for: hubKey.publicKey))
+  _ = try cache.applyPage(ProjectionPage(epoch: 1, reset: false, changes: [
+    ProjectionChange(seq: 1, op: .upsert, kind: .project, id: "p-fictional", rev: 1, data: .object(["name": .string("虚构项目")])),
+  ], cursor: 1, more: false, serverTime: "2026-11-23T12:00:00Z"))
+
+  final class Pulls: @unchecked Sendable {
+    let lock = NSLock()
+    var count = 0
+    var updates: [ProjectionSyncResult] = []
+  }
+  let pulls = Pulls()
+  let transport = ProjectionStubTransport { sealed in
+    let (op, _) = try decodeClientRequest(sealed, hubKey: hubKey, devicePublicKey: deviceKey.publicKey)
+    if op == "projection.ack" {
+      return try sealHubReply(body: .object(["ok": .bool(true)]), requestNonce: sealed.nonce, hubKey: hubKey, devicePublicKey: deviceKey.publicKey)
+    }
+    let count = pulls.lock.withLock { pulls.count += 1; return pulls.count }
+    guard count == 1 else { throw DeviceClientError.transportError("模拟断线") }
+    let changes = try JSONDecoder().decode(DeviceJSON.self, from: JSONEncoder().encode([
+      ProjectionChange(seq: 2, op: .delete, kind: .recordGone, id: "01GONEREC00000000000000009", rev: 2),
+    ]))
+    return try sealHubReply(body: .object([
+      "epoch": .int(1), "reset": .bool(false), "changes": changes, "cursor": .int(2), "more": .bool(true),
+      "server_time": .string("2026-11-23T12:00:00Z"),
+    ]), requestNonce: sealed.nonce, hubKey: hubKey, devicePublicKey: deviceKey.publicKey)
+  }
+  let client = try DeviceClient(hubPublicKey: hubKey.publicKey, deviceID: "mac-abcd2345",
+                                keyStore: InMemoryDeviceKeyStore(privateKey: deviceKey), transport: transport)
+  let sync = ProjectionSync(client: client, cache: cache, clock: { now }, onUpdate: { result in
+    pulls.lock.withLock { pulls.updates.append(result) }
+  })
+
+  await #expect(throws: DeviceClientError.self) { _ = try await sync.pullToLatest() }
+  #expect(try cache.cursor() == ProjectionCursor(epoch: 1, seq: 2))
+  let updates = pulls.lock.withLock { pulls.updates }
+  #expect(updates.map(\.goneRecordIDs) == [["01GONEREC00000000000000009"]])
+}
