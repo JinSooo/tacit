@@ -4,7 +4,8 @@ import { hostname, networkInterfaces } from "node:os";
 import { AgentReads } from "../agent.ts";
 import { agentOperation } from "../agent-device.ts";
 import { AudioStore } from "../audio.ts";
-import { conversationsIn, saveSummary, setSelfSummarizing, storedSummary, SUMMARY_MAX_POINTS } from "../conversations.ts";
+import { conversationsIn, saveSummary, selfSummarizingDevices, setSelfSummarizing, storedSummary, SUMMARY_MAX_POINTS } from "../conversations.ts";
+import { knownTerms } from "../distill/known-terms.ts";
 import type { HubDB } from "../db.ts";
 import { InputError } from "../input-error.ts";
 import { isDatabaseBusy } from "../db-busy.ts";
@@ -59,6 +60,8 @@ type EventSocket = { local?: boolean; lastSeq?: number; device?: string; revisio
 type Result = { status: number; body: object };
 const uncachedReads = new Set(["runtime.call", "audio.sample.get", "operations.trace", "operations.list", "diagnostic.case.get"]);
 const historyWithdrawalReads = new Set(["history.import.changes", "history.import.verify"]);
+const requestsSummaryTerms = (op: unknown, body: Record<string, unknown> | null) =>
+  op === "conversations" && typeof body?.known_terms_hash === "string";
 const ok = (body: object): Result => ({ status: 200, body });
 const fail = (status: number, error: string): Result => ({ status, body: { error } });
 
@@ -641,7 +644,8 @@ export class DeviceService {
     // 邮件取信和设置已经在同一队列里，直连配对也在此队列里分配信箱。
     const reading = device !== null && typeof input?.op === "string" &&
       (input.op === "projection.pull" || input.op === "diagnostic.case.create" ||
-        historyWithdrawalReads.has(input.op) || uncachedReads.has(input.op) || projectionReads.has(input.op));
+        historyWithdrawalReads.has(input.op) || uncachedReads.has(input.op) || projectionReads.has(input.op) ||
+        requestsSummaryTerms(input.op, object(input.body)));
     const before = reading ? projectionHead(this.sql) : null;
     const revision = reading ? deviceAccess(this.sql, device!)?.role_revision : undefined;
     const serialized = !context && (device === null || typeof input?.op === "string" && viewerOperationNeedsRelayLock(input.op));
@@ -714,7 +718,8 @@ export class DeviceService {
       ? fail(413, "响应超过信箱大小上限，请缩小查询范围或改用直连") : result;
     const remember = (result: Result) => {
       const limited = limitReply(result);
-      if (context && typeof input?.op === "string" && (freshRecordReads.has(input.op) || historyWithdrawalReads.has(input.op))) {
+      if (context && typeof input?.op === "string" && (freshRecordReads.has(input.op) || historyWithdrawalReads.has(input.op) ||
+          requestsSummaryTerms(input.op, object(input.body)))) {
         // Recheck access and current evidence when the mailbox redelivers a live read.
         if (!retryRead) saveReceipt("null");
         return limited;
@@ -884,6 +889,14 @@ export class DeviceService {
       const summary = storedSummary(this.hub, g);
       return summary ? [{ id: g.id, record_ids: g.record_ids, start_ms: g.start_ms, end_ms: g.end_ms, ...summary }] : [];
     });
+  }
+
+  private conversationTerms(device: string, hash: unknown) {
+    if (typeof hash !== "string" || (hash !== "" && !/^[a-f0-9]{64}$/.test(hash)) ||
+        !selfSummarizingDevices(this.hub).has(device)) return {};
+    const terms = knownTerms(this.hub, this.clock());
+    const current = terms.length ? createHash("sha256").update(terms.join("\n")).digest("hex") : "";
+    return hash === current ? {} : { known_terms: terms };
   }
 
   /** 手机自己写好的对话总结：组成和中枢按同一规则分出的那一场完全一致才采用，否则算过期，等下一次同步。 */
@@ -1114,7 +1127,8 @@ export class DeviceService {
       case "audio.skipped": return ok(this.audio.skipped(body.conversation_ref, device));
       case "audio.samples": return ok(this.audio.uploadSamples(body, device));
       case "audio.lines": return ok(this.audio.lines({ ...body, device }, device));
-      case "conversations": return ok({ conversations: this.conversations(device, body), summary_max_points: SUMMARY_MAX_POINTS });
+      case "conversations": return ok({ conversations: this.conversations(device, body), summary_max_points: SUMMARY_MAX_POINTS,
+        ...(access.platform === "android" ? this.conversationTerms(device, body.known_terms_hash) : {}) });
       case "conversations.put": return ok(this.putConversations(device, body));
       case "collector.status": return ok(this.saveCollectorStatus(device, body));
       case "timeline.catch-up": return ok(this.catchUpToday(device, body));

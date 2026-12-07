@@ -180,6 +180,32 @@ test("手机通过信箱读取和上传总结时收到后台可接收的要点�
   }
 });
 
+test("a collection phone receives the vocabulary in its encrypted relay summary reply only while enabled", async () => {
+  const hub = await hubFixture(), relay = relayFixture({ createCode: "fixture-code" });
+  try {
+    const phone = await hub.pair();
+    await configure(hub, relay.url, "fixture-code");
+    const box = await deviceConfig(phone);
+    const repo = "/sample/glass-lantern";
+    new DistillStore(hub.db).upsertProject({ id: repo, name: "Glass Lantern", keys: { repos: [repo], hosts: [], chats: [] } });
+    expect(hub.db.ingest([fixture({ context: { repo }, t_start: hub.time() })]).accepted).toBe(1);
+    const to = Date.parse(hub.time());
+    const put = async (summarizing: boolean) => reply(phone, box,
+      await submit(box, phone, "conversations.put", { summarizing }, hub.time()));
+    const read = () => submit(box, phone, "conversations", { from: to - dayMs, to, known_terms_hash: "" }, hub.time());
+    expect((await put(true)).status).toBe(200);
+    const nonce = await read();
+    const wire = await replyWire(box, nonce);
+    expect(JSON.stringify(wire)).not.toContain("Glass Lantern");
+    expect((await phone.open(wire, nonce)).body).toMatchObject({ known_terms: ["Glass Lantern", "glass-lantern"] });
+    expect((await put(false)).status).toBe(200);
+    expect((await reply(phone, box, await read())).body).not.toHaveProperty("known_terms");
+  } finally {
+    await hub.dispose();
+    relay.stop(true);
+  }
+});
+
 test("管理令牌隔离，真实信箱上传、跨重启防重放并丢弃错投和错误消息编号", async () => {
   const hub = await hubFixture(), relay = relayFixture({ createCode: "fixture-code" });
   try {
