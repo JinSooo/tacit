@@ -1,3 +1,4 @@
+@testable import AudioAnalysis
 import AVFoundation
 import CollectorCore
 import Foundation
@@ -38,7 +39,7 @@ private struct FakeMusicTagger: MusicTagging {
   }, loadMusicTagger: {
     FakeMusicTagger { inspected.append(Array($0)); return [:] }
   }) { FakeModels() }
-  _ = try worker.computeClusters(meta)
+  _ = try worker.analyzer.computeClusters(meta)
   #expect(inspected == [Array(long[24_000..<72_000]), short])
 }
 
@@ -217,7 +218,7 @@ func aDirectMusicWindowCanAdmitTheConversationIfItsSpeechSurvives(survives: Bool
   let worker = Worker(store: store, hub: hub, device: "fixture", decode: { _ in
     [Float](repeating: 0, count: WorkerLogic.aacPriming) + input
   }, loadMusicTagger: { FakeMusicTagger { _ in [137: 0.8] } }) { models }
-  let unfiltered = try worker.computeClusters(meta, filterMusic: false)
+  let unfiltered = try worker.analyzer.computeClusters(meta, filterMusic: false)
   try #require(unfiltered.speakers.count == 1)
   #expect(Double(unfiltered.speakers[0].centroid[0]) > Voiceprint.defaultThreshold)
 
@@ -236,7 +237,7 @@ func aDirectMusicWindowCanAdmitTheConversationIfItsSpeechSurvives(survives: Bool
   models.vector = { testVoiceprint($0[0] == 0.3 ? 0.35 : 1) }
   let worker = Worker(store: store, hub: hub, device: "fixture", decode: { input[Int($0[0])] },
     loadMusicTagger: { FakeMusicTagger { $0.first == 0.3 ? [137: 0.8] : [:] } }) { models }
-  let unfiltered = try worker.computeClusters(meta, filterMusic: false)
+  let unfiltered = try worker.analyzer.computeClusters(meta, filterMusic: false)
   #expect(unfiltered.windows.first { $0.segment == 2 }?.local == unfiltered.windows.first { $0.segment == 0 }?.local)
 
   #expect(try await worker.run() == 0)

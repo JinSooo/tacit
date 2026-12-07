@@ -2,37 +2,43 @@ import Foundation
 import CSherpa
 import CollectorCore
 
-enum WorkerError: String, Error { case arguments, models, embedding, transcription, http, response, cache, recordTooLarge, pendingDelivery, deliveryPaused }
+package enum WorkerError: String, Error { case arguments, models, embedding, transcription, http, response, cache, recordTooLarge, pendingDelivery, deliveryPaused }
 final class Strings {
   var pointers: [UnsafeMutablePointer<CChar>] = []
   func c(_ value: String) -> UnsafePointer<CChar> { let p = strdup(value)!; pointers.append(p); return UnsafePointer(p) }
   deinit { pointers.forEach { free($0) } }
 }
-struct Recognition {
-  let text: String
-  let confidence: Double?
-  var language: String? = nil
+package struct Recognition {
+  package let text: String
+  package let confidence: Double?
+  package var language: String?
+
+  package init(text: String, confidence: Double?, language: String? = nil) {
+    self.text = text
+    self.confidence = confidence
+    self.language = language
+  }
 }
-protocol Transcription {
+package protocol Transcription {
   func transcribe(_ samples: [Float]) throws -> Recognition
 }
-protocol Inference: Transcription {
+package protocol Inference: Transcription {
   func embedding(_ samples: [Float]) throws -> [Float]
 }
-extension Inference {
+package extension Inference {
   func embedding(_ window: VoiceWindow, in samples: [Float]) throws -> [Float] {
     guard window.offset >= 0, window.offset <= samples.count, window.count > 0,
           window.count <= samples.count - window.offset else { throw WorkerError.cache }
     return try embedding(Array(samples[window.offset..<(window.offset + window.count)]))
   }
 }
-final class Models: Inference {
+package final class Models: Inference {
   let strings = Strings()
   let directory: URL
   private let speakerModelFile: URL
   private var recognizer: OpaquePointer?
   private var extractor: OpaquePointer?
-  init(directory: URL, speakerModelFile: URL? = nil) throws {
+  package init(directory: URL, speakerModelFile: URL? = nil) throws {
     self.directory = directory
     self.speakerModelFile = speakerModelFile ??
       directory.appendingPathComponent("3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx")
@@ -67,7 +73,7 @@ final class Models: Inference {
     if let recognizer { SherpaOnnxDestroyOfflineRecognizer(recognizer) }
     if let extractor { SherpaOnnxDestroySpeakerEmbeddingExtractor(extractor) }
   }
-  func embedding(_ samples: [Float]) throws -> [Float] {
+  package func embedding(_ samples: [Float]) throws -> [Float] {
     let extractor = try speakerModel()
     guard let stream = SherpaOnnxSpeakerEmbeddingExtractorCreateStream(extractor) else { throw WorkerError.embedding }
     defer { SherpaOnnxDestroyOnlineStream(stream) }
@@ -79,7 +85,7 @@ final class Models: Inference {
     let result = WorkerLogic.unit(Array(UnsafeBufferPointer(start: vector, count: 512)))
     guard result.count == 512 else { throw WorkerError.embedding }; return result
   }
-  func transcribe(_ samples: [Float]) throws -> Recognition {
+  package func transcribe(_ samples: [Float]) throws -> Recognition {
     let recognizer = try transcriptionModel()
     guard !samples.isEmpty, samples.count <= Int(Int32.max), let stream = SherpaOnnxCreateOfflineStream(recognizer) else { throw WorkerError.transcription }
     defer { SherpaOnnxDestroyOfflineStream(stream) }

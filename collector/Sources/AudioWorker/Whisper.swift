@@ -1,3 +1,4 @@
+import AudioAnalysis
 import CollectorCore
 import Darwin
 import Foundation

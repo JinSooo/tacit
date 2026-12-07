@@ -22,7 +22,7 @@ enum MusicTaggingPolicy {
 
 enum MusicTaggingError: Error { case load, inference }
 
-protocol MusicTagging {
+package protocol MusicTagging {
   func probabilities(_ window: ArraySlice<Float>) throws -> [Int: Float]
 }
 
@@ -77,7 +77,7 @@ final class SherpaMusicTagger: MusicTagging {
 }
 
 /// CED can throw a C++ exception through the C API. A crashed tagger drops just that prediction.
-final class MusicTaggerProcess: MusicTagging {
+package final class MusicTaggerProcess: MusicTagging {
   private struct Session {
     let process: Process
     let channel: StdioLineChannel
@@ -93,7 +93,7 @@ final class MusicTaggerProcess: MusicTagging {
   private let directory: URL
   private var session: Session?
 
-  static func load(directory: URL, executable: URL) throws -> MusicTaggerProcess? {
+  package static func load(directory: URL, executable: URL) throws -> MusicTaggerProcess? {
     let files = SherpaMusicTagger.files(in: directory)
     guard [files.model, files.labels].allSatisfy({ FileManager.default.isReadableFile(atPath: $0.path) }) else { return nil }
     return try MusicTaggerProcess(directory: directory, executable: executable)
@@ -130,7 +130,7 @@ final class MusicTaggerProcess: MusicTagging {
     }
   }
 
-  func probabilities(_ window: ArraySlice<Float>) throws -> [Int: Float] {
+  package func probabilities(_ window: ArraySlice<Float>) throws -> [Int: Float] {
     let current = try session ?? start()
     session = current
     let bytes = window.withUnsafeBufferPointer { Data(buffer: $0) }
@@ -148,7 +148,7 @@ final class MusicTaggerProcess: MusicTagging {
     return try JSONDecoder().decode([Int: Float].self, from: response)
   }
 
-  static func serve(directory: URL) throws {
+  package static func serve(directory: URL) throws {
     let channel = StdioLineChannel.captureStandardIO()
     let tagger = try SherpaMusicTagger(directory: directory)
     try channel.writeLine(ready)
