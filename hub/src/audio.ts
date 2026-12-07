@@ -2,7 +2,7 @@ import { tryWriteWithoutWaiting } from "./db-busy.ts";
 import { ulid } from "../../packages/record/index.ts";
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
-import { saveLines } from "./conversations.ts";
+import { saveLineRoles, saveLines, type LineRole } from "./conversations.ts";
 import { AUDIO_SOURCES, audioEquivalentDevices, audioIdentity, sourceList } from "./record-sources.ts";
 
 export const MATCH_THRESHOLD = 0.5;
@@ -437,6 +437,27 @@ export class AudioStore {
   lines(value: unknown, caller?: string) {
     const b = object(value), device = deviceName(b.device), ref = text(b.conversation_ref, "conversation_ref");
     if (!Array.isArray(b.lines) || b.lines.length > 20000) throw new InputError("lines 必须是数组");
+    if (b.record_id !== undefined) {
+      const recordId = text(b.record_id, "record_id");
+      if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(recordId)) throw new InputError("record_id 无效");
+      const lines = b.lines.map(raw => {
+        const l = object(raw);
+        if (typeof l.at !== "string" || !/^\d\d:\d\d:\d\d$/.test(l.at)
+          || !Number.isSafeInteger(l.line_index) || Number(l.line_index) < 0
+          || (l.role !== "self" && l.role !== "other")) throw new InputError("lines 无效");
+        return { at: l.at, line_index: l.line_index as number, role: l.role as LineRole };
+      });
+      if (new Set(lines.map(l => l.line_index)).size !== lines.length) throw new InputError("line_index 不能重复");
+      return this.sql.transaction(() => {
+        this.assertDeviceConversation(ref, caller ?? device, true);
+        const record = this.sql.prepare("SELECT device,body FROM records WHERE id=? AND source='mac.audio' AND source_ref=?")
+          .get(recordId, ref) as { device: string; body: string } | undefined;
+        if (!record || audioIdentity(this.hub, record.device) !== audioIdentity(this.hub, device)) throw new InputError("对话或原文不存在");
+        const raw = record.body.split("\n");
+        if (lines.some(line => !raw[line.line_index]?.startsWith(`[${line.at}] `))) throw new InputError("line_index 与原文不符");
+        return { stored: saveLineRoles(this.hub, ref, recordId, lines) };
+      }).immediate();
+    }
     const lines = b.lines.map(raw => {
       const l = object(raw);
       if (typeof l.at !== "string" || !/^\d\d:\d\d:\d\d$/.test(l.at) || typeof l.hidden !== "boolean") throw new InputError("lines 无效");

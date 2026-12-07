@@ -304,17 +304,24 @@ public enum WorkerLogic {
     let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = seconds ? "HH:mm:ss" : "HH:mm"
     return f.string(from: AudioPolicy.date(text)!)
   }
-  public static func record(meta: AudioMetadata, device: String, lines: [TranscriptLine], labels: [String: String], ids: [String: String], retention: Int) -> [String: Any] {
-    let lines = lines.sorted {
+  public static func orderedTranscript(_ lines: [TranscriptLine]) -> [TranscriptLine] {
+    lines.sorted {
       let a = AudioPolicy.date($0.segment.t_start)!, b = AudioPolicy.date($1.segment.t_start)!
       return a == b ? $0.segment.file < $1.segment.file : a < b
     }
+  }
+  public static func record(meta: AudioMetadata, device: String, lines: [TranscriptLine], labels: [String: String], ids: [String: String],
+                            retention: Int, displayLabels: [AudioSegment: String] = [:]) -> [String: Any] {
+    let lines = orderedTranscript(lines)
     let used = Array(Set(lines.map(\.local))).sorted()
     // 同一人在对话内可能被拆成多个本地标签，标题按名字去重。
     var seen = Set<String>()
     let names = used.map { labels[$0] ?? ($0.isEmpty ? "未知说话人" : $0) }.filter { seen.insert($0).inserted }.joined(separator: "、")
     let title = "对话 · \(clock(meta.t_start, seconds: false))–\(clock(meta.t_end!, seconds: false)) · \(names)"
-    let body = lines.map { "[\(clock($0.segment.t_start, seconds: true))] \(labels[$0.local] ?? "未知说话人")：\($0.text)" }.joined(separator: "\n")
+    let body = lines.map {
+      let label = displayLabels[$0.segment] ?? labels[$0.local] ?? "未知说话人"
+      return "[\(clock($0.segment.t_start, seconds: true))] \(label)：\($0.text)"
+    }.joined(separator: "\n")
     func dbfs(_ track: AudioTrack) -> Any {
       let segments = meta.segments.filter { $0.track == track }
       return segments.isEmpty ? NSNull() : segments.reduce(0.0) { $0 + $1.dbfs } / Double(segments.count) as Any
