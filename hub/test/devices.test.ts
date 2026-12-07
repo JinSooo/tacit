@@ -769,13 +769,13 @@ test("手机自己写的总结：组成一致才采用，开着时中枢不再�
       conversations: [{ ...summary, point_sources: [[valid]] }],
     });
     expect([...selfSummarizingDevices(hub.db)]).toEqual([phone.device!]);
-    const longSummary = { title: "x".repeat(80), summary: "y".repeat(700), points: Array(5).fill("z".repeat(200)) };
+    const longSummary = { title: "x".repeat(80), summary: "y".repeat(700), points: Array.from({ length: 7 }, (_, i) => i + "z".repeat(199)) };
     const longItem = { id: a.id, record_ids: [b.id, a.id], ...longSummary };
     expect((await put([longItem])).body).toEqual({ saved: [a.id], stale: [] });
     expect(storedSummary(hub.db, g)).toEqual(longSummary);
     for (const tooLong of [
       { title: "x".repeat(81) }, { summary: "y".repeat(701) },
-      { points: Array(6).fill("z") }, { points: ["z".repeat(201)] },
+      { points: Array(8).fill("z") }, { points: ["z".repeat(201)] },
     ]) {
       expect((await put([{ ...longItem, ...tooLong }])).status).toBe(400);
     }

@@ -4,7 +4,7 @@ import { hostname, networkInterfaces } from "node:os";
 import { AgentReads } from "../agent.ts";
 import { agentOperation } from "../agent-device.ts";
 import { AudioStore } from "../audio.ts";
-import { conversationsIn, saveSummary, setSelfSummarizing, storedSummary } from "../conversations.ts";
+import { conversationsIn, saveSummary, setSelfSummarizing, storedSummary, SUMMARY_MAX_POINTS } from "../conversations.ts";
 import type { HubDB } from "../db.ts";
 import { InputError } from "../input-error.ts";
 import { isDatabaseBusy } from "../db-busy.ts";
@@ -897,7 +897,7 @@ export class DeviceService {
       const ids = it.record_ids, points = it.points ?? [];
       if (!text(it.id, 26) || !idPattern.test(it.id as string) || !Array.isArray(ids) || ids.length < 1 || ids.length > 500 ||
         !ids.every(id => typeof id === "string" && idPattern.test(id)) || !text(it.title, 80) || !text(it.summary, 700) ||
-        !Array.isArray(points) || points.length > 5 || !points.every(p => typeof p === "string" && p.length <= 200)) throw new InputError("对话总结格式无效");
+        !Array.isArray(points) || points.length > SUMMARY_MAX_POINTS || !points.every(p => typeof p === "string" && p.length <= 200)) throw new InputError("对话总结格式无效");
       const kept = (points as string[]).map((point, index) => ({ text: point.trim(), index })).filter(point => point.text);
       const sources = it.point_sources;
       return { id: it.id as string, record_ids: ids as string[], title: (it.title as string).trim(), summary: (it.summary as string).trim(),
