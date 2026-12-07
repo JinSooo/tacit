@@ -135,6 +135,24 @@ class AudioController internal constructor(
     fun listSpeakers(includeIgnored: Boolean = false): CompletableFuture<List<AudioSpeaker>> = runtime.read {
         synchronized(runtime.lock) { runtime.queries.listSpeakers(includeIgnored) }
     }
+    internal fun namedSpeakerEvidence(): CompletableFuture<Map<String, Set<String>>> = runtime.read {
+        synchronized(runtime.lock) {
+            val names = runtime.store.speakers().filterNot { it.optBoolean("ignored") || isMeSpeaker(it, null) }
+                .mapNotNull { voice ->
+                    voice.optString("name").takeIf(String::isNotBlank)?.let { voice.getString("id") to it }
+                }.toMap()
+            val evidence = mutableMapOf<String, MutableSet<String>>()
+            if (names.isNotEmpty()) for (row in runtime.store.transcripts()) {
+                val utterances = row.getJSONArray("utterances")
+                for (i in 0 until utterances.length()) {
+                    val utterance = utterances.getJSONObject(i)
+                    val name = names[utterance.optString("speaker")] ?: continue
+                    if (publishedUtteranceText(utterance) != null) evidence.getOrPut(name, ::mutableSetOf).add(row.getString("recordId"))
+                }
+            }
+            evidence
+        }
+    }
     fun markMe(id: String): CompletableFuture<Unit> {
         runtime.invalidatePolicy()
         return runtime.change {

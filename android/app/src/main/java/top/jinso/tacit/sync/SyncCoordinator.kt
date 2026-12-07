@@ -556,6 +556,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
         when (delivery.op) {
             "ingest" -> vault.applyUploadReceipt(destination, delivery.ids, reply, delivery.guarded)
             "delete" -> confirmDeletes(destination, delivery.ids, reply)
+            "conversations" -> return vault.receiveSummaryKnownTerms(destination, reply.optJSONArray("known_terms"))
         }
         data.put("lastSync", System.currentTimeMillis())
     }
@@ -739,7 +740,9 @@ internal class SyncCoordinator(private val app: TacitApp) {
         }
         try {
             val from = now - SUMMARY_WINDOW
-            val got = sendAndLearn("conversations", JSONObject().put("from", from).put("to", now))
+            val got = sendAndLearn("conversations", JSONObject().put("from", from).put("to", now)
+                .put("known_terms_hash", vault.summaryKnownTermsHash(destination)))
+            vault.receiveSummaryKnownTerms(destination, got.optJSONArray("known_terms"))
             vault.saveMacSummaries(destination, from, now, got.getJSONArray("conversations"))
         } catch (error: Exception) {
             if (!ignoreSummaryError(error, relay)) throw error

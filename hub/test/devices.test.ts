@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HubDB } from "../src/db.ts";
@@ -735,6 +735,38 @@ test("手机只能取回自己那几场对话的总结", async () => {
         point_sources: [[{ record_id: mine.id, revision_id: mine.id, line_index: 0 }]] },
     ] } });
     expect((await phone.send("conversations", { from, to: from + 40 * 86_400_000 })).status).toBe(400);
+  } finally { await hub.dispose(); }
+});
+
+test("only an opted-in paired Android receives changed vocabulary with its summary sync", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair("view", "android"), other = await hub.pair(), desktop = await hub.pair("admin", "mac");
+    const repo = "/sample/cobalt-shelf";
+    const name = "Cobalt Shelf";
+    new DistillStore(hub.db).upsertProject({ id: repo, name, keys: { repos: [repo], hosts: [], chats: [] } });
+    const evidence = fixture({ context: { repo }, t_start: "2026-11-08T10:00:00+08:00" });
+    expect(hub.db.ingest([evidence]).accepted).toBe(1);
+    const to = Date.parse("2026-11-09T00:00:00+08:00");
+    const window = { from: to - 86_400_000, to };
+    const read = (device: DeviceClient, hash = "") => device.send("conversations", { ...window, known_terms_hash: hash });
+    const put = (summarizing: boolean) => phone.send("conversations.put", { summarizing, summaries: [] });
+    expect((await read(phone)).body).not.toHaveProperty("known_terms");
+    expect((await put(true)).status).toBe(200);
+    expect((await read(phone)).body).toMatchObject({ conversations: [], known_terms: [name, "cobalt-shelf"] });
+    expect((await read(phone, createHash("sha256").update(name + "\ncobalt-shelf").digest("hex"))).body).not.toHaveProperty("known_terms");
+    expect((await phone.send("conversations", window)).body).not.toHaveProperty("known_terms");
+    expect((await read(other)).body).not.toHaveProperty("known_terms");
+    expect((await desktop.send("conversations.put", { summarizing: true })).status).toBe(200);
+    expect((await read(desktop)).body).not.toHaveProperty("known_terms");
+    const ticket = await desktop.send<{ id: string }>("diagnostic.case.create", { category: "sync", minutes: 15 });
+    const report = await desktop.send("diagnostic.case.get", { id: ticket.body.id });
+    expect(report.status).toBe(200);
+    expect(JSON.stringify(report.body)).not.toContain(name);
+    expect(hub.db.delete(evidence.id)).toBe(true);
+    expect((await read(phone, "0".repeat(64))).body).toMatchObject({ known_terms: [] });
+    expect((await put(false)).status).toBe(200);
+    expect((await read(phone, "0".repeat(64))).body).not.toHaveProperty("known_terms");
   } finally { await hub.dispose(); }
 });
 

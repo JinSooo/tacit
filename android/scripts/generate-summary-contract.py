@@ -48,6 +48,14 @@ def render(contract: dict) -> str:
         "",
         "internal object SummaryContract {",
         f'    const val LINE_DIGITS = {kotlin_string(contract["lineDigits"])}',
+        "",
+        "    // Valid names exclude quotes, backslashes and control characters. Keep Unicode unescaped as in JSON.stringify.",
+        "    fun knownTerms(instruction: String, terms: List<String>): String {",
+        '        if (terms.isEmpty()) return ""',
+        r'        val json = terms.joinToString(",", "[", "]") { "\"$it\"" }',
+        '        return "\\n\\n$instruction\\n$json\\n"',
+        "    }",
+        "",
     ]
     for lang in ("zh", "en"):
         prompt = contract[lang]["systemLines"]
@@ -62,6 +70,7 @@ def render(contract: dict) -> str:
         ]
         for key, name in (
             ("pointLimitInstruction", "POINT_LIMIT_INSTRUCTION"),
+            ("knownTermsInstruction", "KNOWN_TERMS_INSTRUCTION"),
             ("chunkInstruction", "CHUNK_INSTRUCTION"),
             ("omissionNotice", "OMISSION_NOTICE"),
             ("mergeInstruction", "MERGE_INSTRUCTION"),

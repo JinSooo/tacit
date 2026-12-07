@@ -25,6 +25,9 @@ const RelayWebSocket = WebSocket as typeof WebSocket & {
   new (url: URL, options: Bun.WebSocketOptions): WebSocket;
 };
 const randomID = () => randomBytes(16).toString("base64url");
+const projectionRecipients = `(d.role IN ('view','admin') OR
+  (d.projection_reset=1 AND (b.role_revision<>d.role_revision OR b.push_kind IS NOT 'projection.reset')) OR
+  EXISTS (SELECT 1 FROM relay_projection_replies r WHERE r.space=b.space AND r.up=b.up AND (r.epoch<>? OR r.seq<?)))`;
 
 type Receive = (response: Response, context: RelayRequest) => Promise<object | null>;
 type Seal = (publicKey: Buffer, id: string, payload: object) => Promise<object>;
@@ -678,8 +681,9 @@ export class RelayService {
       const retryDue = networkRetryAt !== undefined && networkRetryAt <= this.clock();
       const due = retryDue || now - (this.lastPoll.get(id) ?? -Infinity) >= pollMs;
       const inventory = now - (this.lastInventory.get(id) ?? -Infinity) >= inventoryMs;
+      const head = projectionHead(this.sql);
       const haveProjection = this.sql.prepare(`SELECT 1 FROM relay_mailboxes b JOIN devices d ON d.id=b.device
-        WHERE b.space=? AND b.state='active' AND (d.role IN ('view','admin') OR (d.projection_reset=1 AND (b.role_revision<>d.role_revision OR b.push_kind IS NOT 'projection.reset'))) LIMIT 1`).get(id);
+        WHERE b.space=? AND b.state='active' AND ${projectionRecipients} LIMIT 1`).get(id, head.epoch, head.urgent);
       if (!(full || notify || due || inventory || haveProjection)) continue;
       if (due) this.lastPoll.set(id, now);
       if (inventory) this.lastInventory.set(id, now);
@@ -712,11 +716,13 @@ export class RelayService {
   }
 
   private async pushProjections(space: Space, token: string) {
-    const boxes = this.sql.prepare<[string], Mailbox & {
+    const initialHead = projectionHead(this.sql);
+    const boxes = this.sql.prepare<[string, number, number], Mailbox & {
       public_key: Buffer; last_seen: string; projection_cursor: number; projection_epoch: number; projection_reset: number; device_revision: number;
-    }>(`SELECT b.*,d.public_key,d.last_seen,d.projection_cursor,d.projection_epoch,d.projection_reset,d.role_revision AS device_revision
+      device_role: string;
+    }>(`SELECT b.*,d.public_key,d.last_seen,d.projection_cursor,d.projection_epoch,d.projection_reset,d.role_revision AS device_revision,d.role AS device_role
       FROM relay_mailboxes b JOIN devices d ON d.id=b.device
-      WHERE b.space=? AND b.state='active' AND (d.role IN ('view','admin') OR (d.projection_reset=1 AND (b.role_revision<>d.role_revision OR b.push_kind IS NOT 'projection.reset')))`).all(space.space);
+      WHERE b.space=? AND b.state='active' AND ${projectionRecipients}`).all(space.space, initialHead.epoch, initialHead.urgent);
     const recovery = this.sql.prepare<[], { v: string }>("SELECT v FROM distill_state WHERE k='projection_relay_purge_epoch'").get();
     const recoverEpoch = Number(recovery?.v ?? 0);
     for (const box of boxes) {
@@ -748,6 +754,8 @@ export class RelayService {
         await clear(id);
         this.sql.prepare("DELETE FROM relay_projection_replies WHERE space=? AND up=? AND id=?").run(box.space, box.up, id);
       }
+      // A collection phone can have a stale vocabulary reply, and still has no timeline access.
+      if (box.device_role === "collect" && !box.projection_reset) continue;
 
       const cursor = box.projection_epoch === head.epoch ? box.projection_cursor : 0;
       const sent = box.push_epoch === head.epoch ? box.push_seq ?? 0 : 0;

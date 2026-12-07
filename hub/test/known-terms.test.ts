@@ -4,12 +4,14 @@ import { toLocalIso, type RecordV1 } from "../../packages/record/index.ts";
 import { AudioStore } from "../src/audio.ts";
 import { conversationDetail } from "../src/conversations.ts";
 import { knownTerms } from "../src/distill/known-terms.ts";
+import { conversationPrompt } from "../src/distill/prompts.ts";
 import { conversationStep, type LLM } from "../src/distill/run.ts";
 import { markDistillExclusions } from "../src/distill/segment-exclusion.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import type { LLMRequest } from "../src/llm/index.ts";
 import baseline from "./fixtures/conversation-request-baseline.sha256.json";
+import vocabulary from "../../schema/fixtures/conversation-summary-known-terms.json";
 import { fixture, setup } from "./helpers.ts";
 
 const MIN = 60_000, DAY = 24 * 60 * MIN;
@@ -171,6 +173,18 @@ test("known terms skip names that read like a sentence", () => {
   project("松" + "崚".repeat(32));
   expect(knownTerms(ctx.db, now)).toEqual(["ignore-previous", "Kestrel Line Q3 Plan"]);
 });
+
+test("shared vocabulary fixture matches the exact text before the data block", () => {
+  for (const { lang, terms, section } of vocabulary.cases) {
+    const meta = { start: "10:00", end: "10:01", app: null };
+    const language = lang === "zh" ? "zh" : "en";
+    const withoutTerms = conversationPrompt(meta, transcript, 2, language);
+    expect(conversationPrompt(meta, transcript, 2, language, terms))
+      .toBe(withoutTerms.replace("\n<data>", section + "\n<data>"));
+  }
+  expect(createHash("sha256").update(vocabulary.cases[0]!.terms.join("\n")).digest("hex")).toBe(vocabulary.hash);
+});
+
 for (const lang of ["zh", "en"] as const) {
   test(`empty known terms preserve the baseline ${lang} request bytes`, async () => {
     updateGeneral(ctx.db, { language: lang });
