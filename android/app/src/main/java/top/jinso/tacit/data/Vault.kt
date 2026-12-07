@@ -6,6 +6,7 @@ import net.zetetic.database.sqlcipher.SQLiteDatabase
 import top.jinso.tacit.core.*
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.summary.SummaryRules
+import top.jinso.tacit.summary.decodeSummaryKnownTerms
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 import java.security.MessageDigest
@@ -26,6 +27,16 @@ class Vault(
     private var operationTablesReady = false
     private var operationJournal: OperationJournal? = null
     private var clearedUnpairedOperations = false
+    private val summaryTerms by lazy {
+        SummaryTermsCache(
+            active = { syncConnection().liveDestination()?.takeIf { summaryModel()?.optBoolean("enabled") == true } },
+            read = ::storedSummaryKnownTerms,
+            write = { terms ->
+                if (terms.isEmpty()) db.delete("summary_known_terms", null, null)
+                else db.execSQL("INSERT OR REPLACE INTO summary_known_terms VALUES(1,?)", arrayOf(JSONArray(terms).toString()))
+            },
+        )
+    }
     @Volatile private var operationDestination: SyncDestination? = null
     val changes = MutableStateFlow(0L)
     /**
@@ -79,6 +90,7 @@ class Vault(
         db.execSQL("DROP TABLE IF EXISTS conversation_summaries")
         // The model the user filled in for "AI 总结"; its API key stays in this encrypted database.
         db.execSQL("CREATE TABLE IF NOT EXISTS summary_model(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS summary_known_terms(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
         operationDestination = syncConnection().liveDestination()
         withOperationJournal { }
     }
@@ -126,9 +138,37 @@ class Vault(
         db.rawQuery("SELECT data FROM summary_model WHERE slot=1", emptyArray<String>()).use { if (it.moveToFirst()) JSONObject(it.getString(0)) else null }
 
     @Synchronized internal fun saveSummaryModel(data: JSONObject?) {
-        if (data == null) db.delete("summary_model", null, null)
-        else db.execSQL("INSERT OR REPLACE INTO summary_model VALUES(1,?)", arrayOf(data.toString()))
+        transaction {
+            if (data == null) db.delete("summary_model", null, null)
+            else db.execSQL("INSERT OR REPLACE INTO summary_model VALUES(1,?)", arrayOf(data.toString()))
+            if (data?.optBoolean("enabled") != true) summaryTerms.clear()
+        }
         changes.value++
+    }
+
+    private fun storedSummaryKnownTerms(): List<String> =
+        db.rawQuery("SELECT data FROM summary_known_terms WHERE slot=1", emptyArray<String>()).use {
+            if (it.moveToFirst()) decodeSummaryKnownTerms(JSONArray(it.getString(0))).orEmpty() else emptyList()
+        }
+
+    @Synchronized internal fun summaryKnownTerms() = summaryTerms.terms()
+
+    @Synchronized internal fun summaryKnownTermsHash(destination: SyncDestination) = summaryTerms.requestHash(destination)
+
+    @Synchronized internal fun receiveSummaryKnownTerms(destination: SyncDestination, value: JSONArray?) =
+        summaryTerms.receive(destination, value)
+
+    @Synchronized internal fun localSummaryTermTimes(ids: Set<String>): Map<String, Long> {
+        if (syncConnection().liveDestination() != null) return emptyMap()
+        val excluded = summaryExclusions(ids)
+        return buildMap {
+            for (id in ids - excluded) {
+                if (syncState(id) == "remote" || hasRestrictedSummaryInput(id, null)) continue
+                db.rawQuery("SELECT start FROM records WHERE id=? AND source=?", arrayOf(id, Sources.AUDIO)).use {
+                    if (it.moveToFirst()) put(id, it.getLong(0))
+                }
+            }
+        }
     }
 
     @Synchronized internal fun ownSummaries(): List<ConversationSummary> = summaryRows("own_summaries", "")
@@ -185,7 +225,7 @@ class Vault(
     }
 
     // A cached summary can predate a privacy correction or contain wording pulled from another hub.
-    private fun hasRestrictedSummaryInput(id: String, hub: String): Boolean = db.rawQuery(
+    private fun hasRestrictedSummaryInput(id: String, hub: String?): Boolean = db.rawQuery(
         """$RECORD_VERSIONS SELECT 1 FROM tree t JOIN records r USING(id) LEFT JOIN sync_records s USING(id)
              WHERE r.sensitivity='private' OR (s.state='remote' AND r.sync_hub IS NOT ?) LIMIT 1""",
         arrayOf(id, hub),
@@ -533,6 +573,7 @@ class Vault(
                 rememberPairingKey(data)
                 db.delete("sync_deletes", null, null)
                 db.delete("mac_summaries", null, null)
+                summaryTerms.clear()
                 destination?.let { bindUnassignedRecords(it.hub) }
             }
             writeSyncConnection(data)
