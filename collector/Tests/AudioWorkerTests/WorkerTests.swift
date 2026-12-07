@@ -66,6 +66,7 @@ final class FakeHub: HubTransport {
       reply = ingestOverride ?? ["accepted": reject || duplicate ? 0 : 1, "duplicates": duplicate ? 1 : 0, "rejected": reject ? [["index": 0, "errors": ["synthetic rejection"]]] : []]
     } else if path == "/v1/audio/lines" {
       lineUploads.append(json)
+      if let lines = json["lines"] as? [[String: Any]] { reply = ["stored": lines.count] }
     } else if path == "/v1/audio/samples" {
       // 和 hub 一样：每个说话人（测试里只有一个）最多存 3 段。
       let stored = samples.reduce(0) { $0 + ($1["clips"] as! [Any]).count }

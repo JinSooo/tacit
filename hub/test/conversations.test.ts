@@ -3,7 +3,7 @@ import { updateGeneral } from "../src/general-settings.ts";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { AudioStore } from "../src/audio.ts";
-import { conversationDetail, conversationsIn, groupConversations, saveSummary, isNoise, meetsSummaryMinimum, parseTranscript, readableTurns, speakerNamer, summaryChunks, type Line } from "../src/conversations.ts";
+import { conversationDetail, conversationsIn, groupConversations, groupSummaryLines, saveSummary, isNoise, meetsSummaryMinimum, parseTranscript, readableTurns, speakerNamer, summaryChunks, type Line } from "../src/conversations.ts";
 import { createBackup, restoreBackup } from "../src/backup.ts";
 import { HubDB } from "../src/db.ts";
 import { readDayEvidence } from "../src/distill/day-evidence.ts";
@@ -840,6 +840,45 @@ test("采集端重认的每句说话人优先于正文里的叫法，扬声器�
   // 删掉记录时一起删
   ctx.db.delete(record);
   expect(ctx.db.db.prepare("SELECT COUNT(*) n FROM conversation_lines").get()).toEqual({ n: 0 });
+});
+
+test("确认声纹后只重标原文指定的行，同秒的系统声和原文版本不变", () => {
+  const audio = new AudioStore(ctx.db);
+  const record = talk("10:00:00", "10:05:00", [
+    "[10:00:01] 对方：设备这边已经备好了材料。",
+    "[10:00:01] 对方 2：请发给大家核对。",
+    "[10:00:03] 对方：我来检查最后一批样品。",
+  ].join("\n"), { device: "mac", context: { app: "test.meeting", extra: { temporary_self_lines: ["0/10:00:01"] } } });
+  expect(ctx.db.ingest([record]).accepted).toBe(1);
+  const now = Date.parse(at("15:00:00"));
+  const labels = () => conversationDetail(ctx.db, record.id, now).turns.map(turn => turn.speaker);
+  expect(labels()).toEqual(["我", "对方 2", "对方"]);
+  const group = conversationsIn(ctx.db, Date.parse(at("10:00:00")), now)[0]!;
+  expect(groupSummaryLines(ctx.db, group, speakerNamer(ctx.db)()).map(turn => turn.label)).toEqual(["对方", "对方 2", "对方"]);
+  const key = { device: "mac", conversation_ref: record.source_ref, record_id: record.id };
+  const lines = [{ at: "10:00:01", line_index: 0, role: "other" }, { at: "10:00:03", line_index: 2, role: "self" }];
+  expect(audio.lines({ ...key, lines }, "mac")).toEqual({ stored: 2 });
+  expect(labels()).toEqual(["对方", "对方 2", "我"]);
+  expect(conversationDetail(ctx.db, record.id, now).records[0]?.body).toBe(record.body);
+  expect(() => audio.lines({ ...key, lines }, "other-mac")).toThrow();
+  expect(() => audio.lines({ ...key, lines: [{ at: "10:00:03", line_index: 1, role: "self" }] })).toThrow();
+  expect(labels()).toEqual(["对方", "对方 2", "我"]);
+});
+
+test("旧重标仍按整秒读取，speaker_id 为 null 时沿用原文的我", () => {
+  const audio = new AudioStore(ctx.db);
+  const record = talk("11:00:00", "11:05:00", [
+    "[11:00:01] 我：样品的数量刚复核过。",
+    "[11:00:01] 对方：我再查一次表格。",
+    "[11:00:03] 对方 2：这个录音不用显示。",
+  ].join("\n"), { device: "mac" });
+  expect(ctx.db.ingest([record]).accepted).toBe(1);
+  expect(audio.lines({ device: "mac", conversation_ref: record.source_ref, lines: [
+    { at: "11:00:01", speaker_id: null, hidden: false },
+    { at: "11:00:03", speaker_id: null, hidden: true },
+  ] })).toEqual({ stored: 2 });
+  expect(conversationDetail(ctx.db, record.id, Date.parse(at("15:00:00"))).turns.map(turn => turn.speaker))
+    .toEqual(["我", "对方"]);
 });
 
 class DistillStoreForTest {

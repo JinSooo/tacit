@@ -86,6 +86,16 @@ struct SpeakerCache: Codable {
     let fingerprint: Data?
     let matchedSegments: Set<Int>
   }
+  struct MeetingRelabel: Codable {
+    struct Line: Codable {
+      let index: Int
+      let at: String
+      let local: String
+      let temporarySelf: Bool
+    }
+    let recordID: String
+    let microphoneLines: [Line]
+  }
 
   let segments: [AudioSegment]
   let windows: [VoiceWindow]
@@ -97,6 +107,7 @@ struct SpeakerCache: Codable {
   var musicSegments: Set<Int>? = nil
   // Old caches omit this field. A check without a fingerprint had no confirmed reference.
   var musicVoiceprintCheck: MusicVoiceprintCheck? = nil
+  var meetingRelabel: MeetingRelabel? = nil
   static let current = 4
 }
 
@@ -194,7 +205,8 @@ final class Worker {
     if FileManager.default.fileExists(atPath: url.path) {
       let cache = try JSONDecoder().decode(SpeakerCache.self, from: store.readPrivateData(at: url))
       guard cache.segments == meta.segments else { throw WorkerError.cache }
-      guard refreshMusic else { return cache }
+      // The retained line identities refer to these particular clusters, even after an ingest retry.
+      guard refreshMusic, cache.meetingRelabel == nil else { return cache }
       if let rejected = cache.musicSegments {
         let candidates = rejected.union(cache.musicVoiceprintCheck?.matchedSegments ?? [])
         guard !candidates.isEmpty, cache.musicVoiceprintCheck?.fingerprint != voiceprint?.fingerprint else { return cache }
@@ -400,14 +412,48 @@ final class Worker {
     return WorkerLogic.cleanTranscript(kept.filter { $0.segment.track == .mic || meeting($0.segment) })
   }
 
-  private func containsDirectSelfSpeech(_ speech: [TranscriptLine], labels: [String: String], cache: SpeakerCache,
+  private func unconfirmedMeetingLabels(_ speech: [TranscriptLine], cache: SpeakerCache, meta: AudioMetadata) -> [AudioSegment: String] {
+    guard meta.meeting_periods != nil else { return [:] }
+    let clips = speechClips(meta, split: true)
+    let windows = Dictionary(grouping: speechWindows(cache.windows, clips: clips), by: \.segment)
+    let indices = Dictionary(uniqueKeysWithValues: clips.enumerated().map { ($1.segment, $0) })
+    let ordered = WorkerLogic.orderedTranscript(speech)
+    let byPeriod = Dictionary(grouping: ordered) { line in indices[line.segment].flatMap { clips[$0].period } }
+    var labels: [AudioSegment: String] = [:]
+    for (period, lines) in byPeriod where period != nil {
+      let mic = lines.filter { $0.segment.track == .mic }
+      let speakers = Set(mic.flatMap { line in indices[line.segment].flatMap { windows[$0] }?.map(\.local) ?? [] })
+      let seconds = mic.reduce(0.0) { total, line in
+        // Do not count the AAC tail padding as speech.
+        let duration = AudioPolicy.date(line.segment.t_end)!.timeIntervalSince(AudioPolicy.date(line.segment.t_start)!)
+        return total + min(line.clipSeconds ?? 0, duration)
+      }
+      if let speaker = speakers.first, speakers.count == 1, mic.allSatisfy({ $0.local == speaker }),
+         seconds >= 20, lines.contains(where: { $0.segment.track == .sys }) {
+        for line in mic { labels[line.segment] = "我" }
+      } else if speakers.count > 1 {
+        var others: [String: Int] = [:]
+        for line in lines {
+          let number = others[line.local] ?? (others.count + 1)
+          others[line.local] = number
+          labels[line.segment] = "对方 \(number)"
+        }
+      }
+    }
+    return labels
+  }
+
+  private func containsDirectSelfSpeech(_ speech: [TranscriptLine], cache: SpeakerCache,
                                         meta: AudioMetadata, voiceprint: Voiceprint) throws -> Bool {
     // Music matches were already checked window by window. They count if the line survived echo removal and cleanup.
     if let matched = cache.musicVoiceprintCheck?.matchedSegments {
       let spokenFiles = Set(speech.map(\.segment.file))
       if matched.contains(where: { meta.segments.indices.contains($0) && spokenFiles.contains(meta.segments[$0].file) }) { return true }
     }
-    let candidates = Set(speech.filter { $0.segment.track == .mic && labels[$0.local] == "我" }.map(\.segment.file))
+    let confirmed = Set(cache.speakers.filter {
+      WorkerLogic.isSelf($0, voiceprint: voiceprint.vector, threshold: voiceprint.threshold)
+    }.map(\.local))
+    let candidates = Set(speech.filter { $0.segment.track == .mic && confirmed.contains($0.local) }.map(\.segment.file))
     let windows = Dictionary(grouping: cache.windows, by: \.segment)
     for (index, segment) in meta.segments.enumerated() where candidates.contains(segment.file) {
       guard let segmentWindows = windows[index] else { continue }
@@ -444,6 +490,26 @@ final class Worker {
     guard try conversationExists(meta) else { return }
     _ = try await post("/v1/audio/lines", ["device": device, "conversation_ref": meta.id, "lines": lines])
     try save(cache, meta)
+  }
+
+  private func relabelMeeting(_ meta: AudioMetadata, cache: SpeakerCache,
+                              plan: SpeakerCache.MeetingRelabel, voiceprint: Voiceprint) async throws {
+    let confirmed = Set(cache.speakers.filter {
+      WorkerLogic.isSelf($0, voiceprint: voiceprint.vector, threshold: voiceprint.threshold)
+    }.map(\.local))
+    let lines: [[String: Any]] = plan.microphoneLines.compactMap { line in
+      let isSelf = confirmed.contains(line.local)
+      guard isSelf || line.temporarySelf else { return nil }
+      return ["at": line.at, "line_index": line.index, "role": isSelf ? "self" : "other"]
+    }
+    guard try conversationExists(meta) else { return }
+    let response = try await post("/v1/audio/lines", ["device": device, "conversation_ref": meta.id,
+      "record_id": plan.recordID, "lines": lines])
+    guard let reply = try JSONSerialization.jsonObject(with: response) as? [String: Any],
+          reply["stored"] as? Int == lines.count else { throw WorkerError.response }
+    var completed = cache
+    completed.meetingRelabel = nil
+    try save(completed, meta)
   }
   private func ordered(_ segments: [AudioSegment]) -> [AudioSegment] {
     segments.sorted {
@@ -523,6 +589,7 @@ final class Worker {
     let sync = try await syncAudio()
     let all = try store.conversations().sorted { AudioPolicy.date($0.t_start)! < AudioPolicy.date($1.t_start)! }
     var failures = 0
+    var newlySavedMeetings: [AudioMetadata] = []
     for var meta in all where meta.status == .closed || (meta.status == .failed && (meta.attempts ?? 0) < 3) ||
       (meta.status == .waiting_me && (sync.voiceprint != nil || meta.hasMeetingContext)) {
       // 删除同步由采集端执行；尚未 ack 的删除或清理不得重新上传。
@@ -564,13 +631,34 @@ final class Worker {
           let speech = try speech(meta, cache: cache)
           // 归簇决定显示标签。准入还要求消回声后保留的发言本身达到本人声纹门槛。
           if !meeting, let voiceprint = sync.voiceprint,
-             try !containsDirectSelfSpeech(speech, labels: labels, cache: cache, meta: meta, voiceprint: voiceprint) {
+             try !containsDirectSelfSpeech(speech, cache: cache, meta: meta, voiceprint: voiceprint) {
             next = .skipped
           } else {
-            var record = WorkerLogic.record(meta: meta, device: device, lines: speech, labels: labels, ids: [:], retention: sync.retention_days)
+            let displayLabels = sync.voiceprint == nil ? unconfirmedMeetingLabels(speech, cache: cache, meta: meta) : [:]
+            var record = WorkerLogic.record(meta: meta, device: device, lines: speech, labels: labels, ids: [:],
+                                            retention: sync.retention_days, displayLabels: displayLabels.filter { $0.value != "我" })
             if remoteDelivery { record["id"] = meta.id }
             guard (record["body"] as! String).unicodeScalars.count <= 200000 else { throw WorkerError.recordTooLarge }
             guard try conversationExists(meta) else { continue }
+            if let plan = cache.meetingRelabel {
+              // If ingest previously timed out, the hub may already hold the original labels.
+              record["id"] = plan.recordID
+            } else if displayLabels.values.contains("我"), let recordID = record["id"] as? String {
+              let lines = WorkerLogic.orderedTranscript(speech).enumerated().compactMap { index, line -> SpeakerCache.MeetingRelabel.Line? in
+                guard line.segment.track == .mic else { return nil }
+                return .init(index: index, at: WorkerLogic.clock(line.segment.t_start, seconds: true), local: line.local,
+                             temporarySelf: displayLabels[line.segment] == "我")
+              }
+              cache.meetingRelabel = .init(recordID: recordID, microphoneLines: lines)
+              try save(cache, meta)
+            }
+            if let plan = cache.meetingRelabel, sync.voiceprint == nil,
+               var context = record["context"] as? [String: Any], var extra = context["extra"] as? [String: Any] {
+              // The original transcript and summaries keep the unconfirmed role.
+              extra["temporary_self_lines"] = plan.microphoneLines.filter(\.temporarySelf).map { "\($0.index)/\($0.at)" }
+              context["extra"] = extra
+              record["context"] = context
+            }
             let response = try await post("/v1/ingest", ["device": device, "records": [record]], trace: trace)
             guard let receipt = DeliveryReceipt.decode(response, batchCount: 1), receipt.rejected.isEmpty else { throw WorkerError.response }
             if let recordID = record["id"] as? String { saved = (recordID, receipt, !speech.isEmpty) }
@@ -584,6 +672,7 @@ final class Worker {
           completed.confirmSavedTranscript(saved.recordID, receipt: saved.receipt, hasSpeech: saved.hasSpeech)
         }
         try store.updateMetadata(completed)
+        if completed.status == .done, cache.meetingRelabel != nil { newlySavedMeetings.append(completed) }
         meta = completed
         if next == .waiting_me {
           trace?.record(.state, .running, .init(status: .requeued))
@@ -625,22 +714,33 @@ final class Worker {
     // 旧版写进历史的对话按新规则重认，每次最多花 5 分钟，剩下的下次接着做。
     let relabelUntil = Date().addingTimeInterval(300)
     var relabelLeft = false
-    for meta in all.reversed() where meta.status == .done && meta.removing_original_audio != true && meta.manually_recovered != true {
+    for meta in (all.reversed() + newlySavedMeetings) where meta.status == .done && meta.manually_recovered != true {
       guard Date() < relabelUntil else { relabelLeft = true; break }
       if sync.delete_conversations.contains(meta.id) || AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: sync.retention_days, purgeBefore: AudioPolicy.date(sync.purge_before)) { continue }
       let current = (try? cacheURL(meta)).flatMap { try? store.readPrivateData(at: $0) }.flatMap { try? JSONDecoder().decode(SpeakerCache.self, from: $0) }
-      if current?.version == SpeakerCache.current { continue }
       var sorted = meta
       sorted.segments = ordered(sorted.segments)
-      do { try await relabel(sorted) }
+      do {
+        if let current, let plan = current.meetingRelabel {
+          guard let voiceprint = sync.voiceprint else { continue }
+          try await relabelMeeting(sorted, cache: current, plan: plan, voiceprint: voiceprint)
+        } else if meta.removing_original_audio != true, current?.version != SpeakerCache.current {
+          try await relabel(sorted)
+        }
+      }
       catch WorkerError.deliveryPaused { return failures }
+      catch WorkerError.pendingDelivery { relabelLeft = true }
       catch {
         if (try? conversationExists(meta)) == false { continue }
         relabelLeft = true; failures += 1; fputs("\(meta.id) relabel_failed\n", stderr)
       }
     }
     let marker = store.root.appendingPathComponent(WorkerLogic.relabelMarker)
-    if !relabelLeft, !FileManager.default.fileExists(atPath: marker.path) { FileManager.default.createFile(atPath: marker.path, contents: Data(), attributes: [.posixPermissions: 0o600]) }
+    if relabelLeft {
+      if FileManager.default.fileExists(atPath: marker.path) { try FileManager.default.removeItem(at: marker) }
+    } else if !FileManager.default.fileExists(atPath: marker.path) {
+      FileManager.default.createFile(atPath: marker.path, contents: Data(), attributes: [.posixPermissions: 0o600])
+    }
     for request in sync.sample_requests {
       guard var meta = all.first(where: { $0.id == request.conversation_ref }), meta.status != .open, meta.removing_original_audio != true, meta.manually_recovered != true,
         !sync.delete_conversations.contains(meta.id), !AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: sync.retention_days, purgeBefore: AudioPolicy.date(sync.purge_before)) else { continue }
