@@ -675,6 +675,55 @@ test.each([
   } finally { ctx.cleanup(); }
 });
 
+test("对象后的金额、日期和计量单位不算版本，显式版本和裸版本仍核对", async () => {
+  const cases = [
+    { object: "预算", number: " 3.5 万", version: null },
+    { object: "上线", number: " 12.6 日", version: null },
+    { object: "预算", number: " ¥3.5", version: null },
+    { object: "预算¥", number: "3.5", version: null },
+    { object: "缓存", number: " 3.5 GB", version: null },
+    { object: "缓存", number: " 3.5km", version: null },
+    { object: "Atlas", number: " 2.1 migration", version: "2.1" },
+    { object: "Atlas", number: "版本 3.0", version: "3" },
+    { object: "Atlas", number: " v2", version: "v2" },
+    { object: "Atlas", number: "版本 3.0 MB", version: "3" },
+  ];
+  const results = [];
+  for (const { object, number, version } of cases) {
+    const ctx = seed();
+    const older = note(0, `已确定${object}${number}。`), newer = note(5, `撤回${object}${number}的安排。`);
+    try {
+      ctx.add("old", "start", older.body, "decision", older);
+      ctx.add("new", "end", newer.body, "rejected", newer);
+      const llm = model([], req => [{ ...replacement(req, older, newer, version, older.body, newer.body), scope: { object, version } }]);
+      await projectStep({ db: ctx.db, llm }, ctx.store, base + 6 * 60_000);
+      results.push([object + number, ctx.store.fact("old")?.superseded_by]);
+    } finally { ctx.cleanup(); }
+  }
+  expect(results).toEqual(cases.map(({ object, number }) => [object + number, "new"]));
+});
+
+test("升级到 api-v3 时，可用明确撤回 api-v2 的原话作废旧决定", async () => {
+  const results = [];
+  const identifiers = ["api-", "Service-API_", "foo-"];
+  for (const identifier of identifiers) {
+    const ctx = seed();
+    const object = identifier === "foo-" ? "api 的 " : "";
+    const older = note(0, `确定继续用 ${object}${identifier}v2。`);
+    const quote = `取消 ${object}${identifier}v2 方案`;
+    const newer = note(5, `${quote}，改用 ${identifier}v3。`);
+    try {
+      ctx.add("old", "api", older.body, "decision", older);
+      ctx.add("new", "api", newer.body, "rejected", newer);
+      const llm = model([], req => [{ ...replacement(req, older, newer, "v2", older.body, quote),
+        scope: { object: "api", version: "v2" } }]);
+      await projectStep({ db: ctx.db, llm }, ctx.store, base + 6 * 60_000);
+      results.push([identifier, ctx.store.fact("old")?.superseded_by]);
+    } finally { ctx.cleanup(); }
+  }
+  expect(results).toEqual([["api-", "new"], ["Service-API_", "new"], ["foo-", null]]);
+});
+
 test("迟到的旧录音不能在同一事项重开已取消排期，仍可通过依据和搜索找到原记录", async () => {
   const ctx = seed(), calls: LLMRequest[] = [];
   try {
