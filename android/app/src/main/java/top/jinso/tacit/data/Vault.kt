@@ -225,7 +225,13 @@ class Vault(
     }
 
     // A cached summary can predate a privacy correction or contain wording pulled from another hub.
-    private fun hasRestrictedSummaryInput(id: String, hub: String?): Boolean = db.rawQuery(
+    // SQLCipher binds rawQuery arguments as strings and rejects null, so the unpaired case gets its own query:
+    // with no hub, any record that came from another device counts as restricted.
+    private fun hasRestrictedSummaryInput(id: String, hub: String?): Boolean = if (hub == null) db.rawQuery(
+        """$RECORD_VERSIONS SELECT 1 FROM tree t JOIN records r USING(id) LEFT JOIN sync_records s USING(id)
+             WHERE r.sensitivity='private' OR s.state='remote' LIMIT 1""",
+        arrayOf(id),
+    ).use { it.moveToFirst() } else db.rawQuery(
         """$RECORD_VERSIONS SELECT 1 FROM tree t JOIN records r USING(id) LEFT JOIN sync_records s USING(id)
              WHERE r.sensitivity='private' OR (s.state='remote' AND r.sync_hub IS NOT ?) LIMIT 1""",
         arrayOf(id, hub),
