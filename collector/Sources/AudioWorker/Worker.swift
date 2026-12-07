@@ -174,19 +174,19 @@ final class Worker {
 
   private func relabelMeeting(_ meta: AudioMetadata, cache: SpeakerCache,
                               plan: SpeakerCache.MeetingRelabel, voiceprint: Voiceprint) async throws {
-    let confirmed = Set(cache.speakers.filter {
-      WorkerLogic.isSelf($0, voiceprint: voiceprint.vector, threshold: voiceprint.threshold)
-    }.map(\.local))
+    let confirmed = Set(cache.speakers.filter(voiceprint.isSelf).map(\.local))
     let lines: [[String: Any]] = plan.microphoneLines.compactMap { line in
       let isSelf = confirmed.contains(line.local)
       guard isSelf || line.temporarySelf else { return nil }
       return ["at": line.at, "line_index": line.index, "role": isSelf ? "self" : "other"]
     }
     guard try conversationExists(meta) else { return }
-    let response = try await post("/v1/audio/lines", ["device": device, "conversation_ref": meta.id,
-      "record_id": plan.recordID, "lines": lines])
-    guard let reply = try JSONSerialization.jsonObject(with: response) as? [String: Any],
-          reply["stored"] as? Int == lines.count else { throw WorkerError.response }
+    if !lines.isEmpty {
+      let response = try await post("/v1/audio/lines", ["device": device, "conversation_ref": meta.id,
+        "record_id": plan.recordID, "lines": lines])
+      guard let reply = try JSONSerialization.jsonObject(with: response) as? [String: Any],
+            reply["stored"] as? Int == lines.count else { throw WorkerError.response }
+    }
     var completed = cache
     completed.meetingRelabel = nil
     try save(completed, meta)
@@ -313,16 +313,20 @@ final class Worker {
             if let plan = cache.meetingRelabel {
               // If ingest previously timed out, the hub may already hold the original labels.
               record["id"] = plan.recordID
-            } else if displayLabels.values.contains("我"), let recordID = record["id"] as? String {
+            } else if meeting, sync.voiceprint == nil, let recordID = record["id"] as? String {
+              // Confirmation can identify any microphone speaker, even without a temporary self label.
               let lines = WorkerLogic.orderedTranscript(speech).enumerated().compactMap { index, line -> SpeakerCache.MeetingRelabel.Line? in
                 guard line.segment.track == .mic else { return nil }
                 return .init(index: index, at: WorkerLogic.clock(line.segment.t_start, seconds: true), local: line.local,
                              temporarySelf: displayLabels[line.segment] == "我")
               }
-              cache.meetingRelabel = .init(recordID: recordID, microphoneLines: lines)
-              try save(cache, meta)
+              if !lines.isEmpty {
+                cache.meetingRelabel = .init(recordID: recordID, microphoneLines: lines)
+                try save(cache, meta)
+              }
             }
             if let plan = cache.meetingRelabel, sync.voiceprint == nil,
+               plan.microphoneLines.contains(where: \.temporarySelf),
                var context = record["context"] as? [String: Any], var extra = context["extra"] as? [String: Any] {
               // The original transcript and summaries keep the unconfirmed role.
               extra["temporary_self_lines"] = plan.microphoneLines.filter(\.temporarySelf).map { "\($0.index)/\($0.at)" }

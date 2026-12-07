@@ -124,6 +124,75 @@ func unconfirmedMeetingLabelsOneMicrophoneSpeakerAfterEchoRemoval(lastPart: Int)
 }
 
 @Test(arguments: [false, true])
+func confirmedVoiceprintRelabelsFifteenSecondsOfMeetingSpeech(matches: Bool) async throws {
+  try await expectRelabelWithoutTemporarySelf([
+    SyntheticClip(track: .mic, start: 0, tones: [(15, 0.1)]),
+    SyntheticClip(track: .sys, start: 15, tones: [(3, 0.4)])
+  ], words: [0.1: "local update", 0.4: "remote response"],
+     originalLines: ["对方：local update", "对方：remote response"], selfIndex: 0, matches: matches)
+}
+
+@Test(arguments: [false, true])
+func confirmedVoiceprintRelabelsOneOfTwoMeetingMicrophoneSpeakers(matches: Bool) async throws {
+  try await expectRelabelWithoutTemporarySelf([
+    SyntheticClip(track: .mic, start: 0, tones: [(4, 0.3)]),
+    SyntheticClip(track: .mic, start: 4, tones: [(21, 0.1)]),
+    SyntheticClip(track: .sys, start: 25, tones: [(3, 0.4)])
+  ], words: [0.3: "another microphone speaker", 0.1: "local update", 0.4: "remote response"],
+     originalLines: ["对方 1：another microphone speaker", "对方 2：local update", "对方 3：remote response"],
+     selfIndex: 1, matches: matches)
+}
+
+@Test(arguments: [false, true])
+func confirmedVoiceprintRelabelsMeetingWithoutSystemTranscript(matches: Bool) async throws {
+  try await expectRelabelWithoutTemporarySelf([
+    SyntheticClip(track: .mic, start: 0, tones: [(21, 0.1)]),
+    SyntheticClip(track: .sys, start: 21, tones: [(3, 0.4)])
+  ], words: [0.1: "local update"], originalLines: ["对方：local update"], selfIndex: 0, matches: matches)
+}
+
+private func expectRelabelWithoutTemporarySelf(_ clips: [SyntheticClip], words: [Float: String], originalLines: [String],
+                                               selfIndex: Int, matches: Bool,
+                                               sourceLocation: SourceLocation = #_sourceLocation) async throws {
+  let (root, store, meta, decode) = try meetingFixture(clips, periods: [0..<(clips.map(\.end).max() ?? 0)])
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), models = meetingModels(words)
+  hub.voice = false
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: decode) { models }
+
+  #expect(try await worker.run() == 0, sourceLocation: sourceLocation)
+  let record = try #require(hub.records.first, sourceLocation: sourceLocation)
+  let body = try #require(record["body"] as? String, sourceLocation: sourceLocation)
+  let rows = body.split(separator: "\n")
+  #expect(rows.map { String($0.dropFirst(11)) } == originalLines, sourceLocation: sourceLocation)
+  #expect(temporarySelfLines(record).isEmpty, sourceLocation: sourceLocation)
+  #expect(hub.lineUploads.isEmpty, sourceLocation: sourceLocation)
+
+  hub.voice = true
+  hub.hit = matches
+  let resumed = Worker(store: store, hub: hub, device: "mac-test", decode: decode) {
+    Issue.record("Relabeling should use the retained speaker data", sourceLocation: sourceLocation)
+    throw WorkerError.cache
+  }
+  #expect(try await resumed.run() == 0, sourceLocation: sourceLocation)
+  let requestCount = matches ? 1 : 0
+  #expect(hub.lineUploads.count == requestCount, sourceLocation: sourceLocation)
+  if matches {
+    let upload = try #require(hub.lineUploads.first, sourceLocation: sourceLocation)
+    let lines = try #require(upload["lines"] as? [[String: Any]], sourceLocation: sourceLocation)
+    try #require(rows.indices.contains(selfIndex), sourceLocation: sourceLocation)
+    #expect(upload["record_id"] as? String == record["id"] as? String, sourceLocation: sourceLocation)
+    #expect(upload["conversation_ref"] as? String == meta.id, sourceLocation: sourceLocation)
+    #expect(lines.map { $0["line_index"] as? Int } == [selfIndex], sourceLocation: sourceLocation)
+    #expect(lines.map { $0["at"] as? String } == [String(rows[selfIndex].dropFirst().prefix(8))], sourceLocation: sourceLocation)
+    #expect(lines.map { $0["role"] as? String } == ["self"], sourceLocation: sourceLocation)
+  }
+  #expect(try await resumed.run() == 0, sourceLocation: sourceLocation)
+  #expect(hub.lineUploads.count == requestCount, sourceLocation: sourceLocation)
+  #expect(hub.records.count == 1 && hub.uploads.count == 1, sourceLocation: sourceLocation)
+}
+
+@Test(arguments: [false, true])
 func confirmedVoiceprintTakesPrecedenceOverMeetingGuess(matches: Bool) async throws {
   let clips = [
     SyntheticClip(track: .mic, start: 0, tones: [(21, 0.1)]),
@@ -140,6 +209,9 @@ func confirmedVoiceprintTakesPrecedenceOverMeetingGuess(matches: Bool) async thr
   #expect(body.contains(matches ? " 我：local update" : " 对方：local update"))
   #expect(hub.uploads.isEmpty)
   #expect(temporarySelfLines(try #require(hub.records.first)).isEmpty)
+  #expect(try await worker.run() == 0)
+  #expect(hub.lineUploads.isEmpty)
+  #expect(hub.records.count == 1)
 }
 
 @Test func temporaryMeetingSelfDoesNotLabelOrAdmitNonmeetingSpeech() async throws {
