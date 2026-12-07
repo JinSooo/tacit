@@ -4,6 +4,12 @@ import { evaluateCase, generateTranscript, loadCases, normalizeScoringText } fro
 const examples = await loadCases();
 const copy = (name: string) => structuredClone(examples.find(example => example.name === name)!);
 
+function copyWithLongerTranscript(name: string) {
+  const example = copy(name);
+  example.transcript = [...generateTranscript(example), { text: "逐项核对展具。".repeat(400) }];
+  return example;
+}
+
 describe("summary eval against the conversation pipeline", () => {
   test("all fixtures reproduce their evidence, expected chunk coverage, and bilingual fake scores", async () => {
     expect(examples.length).toBeGreaterThanOrEqual(12);
@@ -17,11 +23,13 @@ describe("summary eval against the conversation pipeline", () => {
       for (const lang of ["zh", "en"] as const) {
         const result = await evaluateCase(example, { kind: "fake" }, lang);
         expect(result.errors, example.name).toEqual([]);
+        const omittedPoints = example.name === "05-figures-and-dates" ? 2 : example.name === "06-three-speakers" ? 1 : 0;
+        expect(result.pointLimitExceeded, example.name).toBe(omittedPoints > 0);
         expect(result.score, example.name + " " + lang).toMatchObject({
-          hits: example.expected.facts.length, omissions: 0, attributionErrors: 0, forbiddenHits: 0,
+          hits: example.expected.facts.length - omittedPoints, omissions: omittedPoints, attributionErrors: 0, forbiddenHits: 0,
           sentencesInRange: true, pointsInRange: true, wrongCitations: 0, uncitedPoints: 0,
         });
-        expect(result.score!.correctCitations).toBe(example.fake[lang].points.reduce((count, point) => count + point.evidence.length, 0));
+        expect(result.score!.correctCitations).toBe(example.fake[lang].points.slice(0, result.pointLimit).reduce((count, point) => count + point.evidence.length, 0));
         if (example.expected.chunks) {
           expect(result.transcript.totalChunks, example.name).toBe(example.expected.chunks.total);
           expect(result.transcript.sentChunks, example.name).toEqual(example.expected.chunks.sent);
@@ -38,7 +46,7 @@ describe("summary eval against the conversation pipeline", () => {
   }, 30_000);
 
   test("counts one missing fact without counting a forbidden claim", async () => {
-    const example = copy("05-figures-and-dates");
+    const example = copyWithLongerTranscript("05-figures-and-dates");
     example.fake.zh.points.splice(1, 1);
     const { score } = await evaluateCase(example);
     expect(score).toMatchObject({ hits: 3, omissions: 1, forbiddenHits: 0, citationCount: 3, correctCitations: 3 });
@@ -61,7 +69,7 @@ describe("summary eval against the conversation pipeline", () => {
   });
 
   test("counts an explicit assignment to the wrong speaker", async () => {
-    const example = copy("06-three-speakers");
+    const example = copyWithLongerTranscript("06-three-speakers");
     example.fake.zh.points[1]!.text = "对方 2 领取封箱纸绳";
     const { score } = await evaluateCase(example);
     // The speaker is wrong, but the cited line is still the one that says it.
@@ -84,14 +92,17 @@ describe("summary eval against the conversation pipeline", () => {
     expect(bad.score!.citations[0]![0]).toMatchObject({ line: generateTranscript(example)[3]!.text, fact: null });
   });
 
-  test("reports uncited points and the product limit of five distinct points", async () => {
+  test("reports a raw reply over the cap while scoring the points actually saved", async () => {
     const example = copy("05-figures-and-dates");
     example.fake.zh.points.push(
       { text: "要再检查表头", evidence: [] },
       { text: "保留靠内一层布置", evidence: [] },
     );
-    const { score } = await evaluateCase(example);
-    expect(score).toMatchObject({ pointCount: 6, pointsInRange: false, hits: 4, citationCount: 4, uncitedPoints: 2 });
+    const result = await evaluateCase(example);
+    expect(result).toMatchObject({
+      pointLimit: 2, pointLimitExceeded: true, calls: 1,
+      score: { pointCount: 2, pointsInRange: true, hits: 2, omissions: 2, citationCount: 2, uncitedPoints: 0 },
+    });
   });
 
   test("scores near-sound spellings as correct facts and reports canonical spelling separately", async () => {
@@ -109,7 +120,7 @@ describe("summary eval against the conversation pipeline", () => {
       expect(normalizeScoringText(value)).toBe("12/19");
     }
     expect(normalizeScoringText("八万零六元和三十六张垫子")).toBe("80006元和36张垫子");
-    const example = copy("05-figures-and-dates");
+    const example = copyWithLongerTranscript("05-figures-and-dates");
     example.fake.zh.points[0]!.text = "布置预算为 860000 元";
     example.fake.zh.points[1]!.text = "订金二千四百元";
     example.fake.zh.points[2]!.text = "试摆时间改为十二月十九日";
@@ -119,7 +130,7 @@ describe("summary eval against the conversation pipeline", () => {
   });
 
   test("leaves citations on points outside the expected facts unjudged and flags the unrelated ones", async () => {
-    const example = copy("05-figures-and-dates");
+    const example = copyWithLongerTranscript("05-figures-and-dates");
     example.fake.zh.points = [
       { text: "布置预算上限八万六", evidence: [2, 7] },
       { text: "单子印出来后再核对栏头", evidence: [7] },
@@ -132,7 +143,7 @@ describe("summary eval against the conversation pipeline", () => {
   });
 
   test("judges each cited line on its own and never vouches for a line from a point without comparable words", async () => {
-    const example = copy("05-figures-and-dates");
+    const example = copyWithLongerTranscript("05-figures-and-dates");
     example.fake.zh.points = [
       { text: "单子印出来后再核对栏头", evidence: [7, 4] },
       { text: "Fix it now", evidence: [4] },

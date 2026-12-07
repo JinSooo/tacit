@@ -377,7 +377,7 @@ export async function evaluateCase(example: EvalCase, backend: Backend = { kind:
     const groups = conversationsIn(ctx.db, start, now);
     const group = groups[0];
     if (groups.length !== 1 || !group || group.record_ids.length !== records.length) throw new Error("虚构转写没有组成一场对话");
-    const { chunks, total } = plannedChunks(ctx.db, group);
+    const { chunks, total, pointLimit } = plannedChunks(ctx.db, group);
     const numbers = new Map<string, number[]>();
     for (const chunk of chunks) {
       for (const [number, source] of chunk.sources) {
@@ -392,9 +392,20 @@ export async function evaluateCase(example: EvalCase, backend: Backend = { kind:
     const errors: string[] = [];
     const sentChunks: Chunk[] = [];
     let requestMismatch: string | undefined;
+    let pointLimitExceeded = false;
+    const observePointCount = (value: unknown) => {
+      if (value && typeof value === "object" && "points" in value && Array.isArray(value.points)) {
+        pointLimitExceeded ||= value.points.length > pointLimit;
+      }
+    };
     let termsOffered = false;
     const llm: LLM = {
       async complete<T>(req: LLMRequest): Promise<LLMResult<T>> {
+        const limit = contract[lang].pointLimitInstruction.replace("{limit}", String(pointLimit));
+        if (!req.prompt.split("\n<data>\n", 1)[0]!.split("\n").includes(limit)) {
+          requestMismatch = "实际请求与评测计算的要点上限不一致";
+          return { ok: false, error: "unknown", ms: 0 };
+        }
         const chunk = chunks[sentChunks.length] ?? null;
         termsOffered ||= req.prompt.includes(contract[lang].knownTermsInstruction);
         if (chunk) {
@@ -408,7 +419,10 @@ export async function evaluateCase(example: EvalCase, backend: Backend = { kind:
           return { ok: false, error: "unknown", ms: 0 };
         }
         if (provider) {
-          const result = await provider.complete<T>(req);
+          const result = await provider.complete<T>({ ...req, normalizeOutput: value => {
+            observePointCount(value);
+            return req.normalizeOutput ? req.normalizeOutput(value) : value;
+          } });
           if (!result.ok) errors.push(safeErrorCode(result.error));
           if (result.ok && result.conversationRetryFailure) errors.push(safeErrorCode(result.conversationRetryFailure.error));
           return result;
@@ -416,6 +430,7 @@ export async function evaluateCase(example: EvalCase, backend: Backend = { kind:
         journal.calls++;
         journal.chars += inputChars(req.system, req.prompt);
         const data = fakeAnswer(example.fake[lang], numbers, positions, chunk, !!chunk && total > 1, lang);
+        observePointCount(data);
         return { ok: true, data: data as T, ms: 0 };
       },
     };
@@ -432,7 +447,7 @@ export async function evaluateCase(example: EvalCase, backend: Backend = { kind:
     const detail = conversationDetail(ctx.db, records[0]!.id, now, lang);
     return {
       name: example.name, description: example.description, lang, errors: [...new Set(errors)], summary,
-      calls: journal.calls, chars: journal.chars, termsOffered,
+      calls: journal.calls, chars: journal.chars, termsOffered, pointLimit, pointLimitExceeded,
       transcript: { lines: turns.length, totalChunks: total, plannedChunks: chunks.map(chunk => chunk.index),
         sentChunks: sentChunks.map(chunk => chunk.index), sentLines: [...sent],
         chunks: chunks.map(chunk => ({ index: chunk.index, lines: chunkLines(chunk) })) },
@@ -504,6 +519,7 @@ function totals(results: Result[]) {
     ...Object.fromEntries(scoreFields.map(field => [field, scores.reduce((sum, score) => sum + score[field], 0)])) as Record<typeof scoreFields[number], number>,
     sentencesInRange: scores.filter(score => score.sentencesInRange).length,
     pointsInRange: scores.filter(score => score.pointsInRange).length,
+    pointLimitExceeded: results.filter(result => result.pointLimitExceeded).length,
     calls: results.reduce((sum, result) => sum + result.calls, 0),
     chars: results.reduce((sum, result) => sum + result.chars, 0),
   };
@@ -536,14 +552,15 @@ async function main(argv: string[]) {
     }
   }
   const total = totals(results);
-  console.log("场次 | 语言 | 命中/遗漏 | 禁项 | 归属错 | 摘要句 | 要点 | 引用总/对/错/相符/存疑 | 无引用要点 | 调用 | 输入字数 | 专名正确");
+  console.log("场次 | 语言 | 命中/遗漏 | 禁项 | 归属错 | 摘要句 | 要点 | 上限 | 曾超上限 | 引用总/对/错/相符/存疑 | 无引用要点 | 调用 | 输入字数 | 专名正确");
   for (const result of results) {
     const s = result.score;
     console.log([
       result.name + " #" + result.repeat, result.lang,
       ...(s ? [s.hits + "/" + s.omissions, s.forbiddenHits, s.attributionErrors,
-        s.sentenceCount + (s.sentencesInRange ? " ✓" : " ✗"), s.pointCount + (s.pointsInRange ? " ✓" : " ✗"),
-        [s.citationCount, s.correctCitations, s.wrongCitations, s.plausibleCitations, s.doubtfulCitations].join("/"), s.uncitedPoints] : Array(7).fill("—")),
+        s.sentenceCount + (s.sentencesInRange ? " ✓" : " ✗"), s.pointCount + (s.pointsInRange ? " ✓" : " ✗")] : Array(5).fill("—")),
+      result.pointLimit, result.pointLimitExceeded ? "是" : "否",
+      ...(s ? [[s.citationCount, s.correctCitations, s.wrongCitations, s.plausibleCitations, s.doubtfulCitations].join("/"), s.uncitedPoints] : Array(2).fill("—")),
       result.calls, result.chars, s ? ratio(s.correctSpellings, s.spellingMentions) : "—",
     ].join(" | "));
   }
@@ -551,6 +568,7 @@ async function main(argv: string[]) {
     "总计 " + total.scored + "/" + total.runs, "—", total.hits + "/" + total.omissions, total.forbiddenHits, total.attributionErrors,
     total.sentenceCount + " 句 " + total.sentencesInRange + "/" + total.scored + " 合规",
     total.pointCount + " 条 " + total.pointsInRange + "/" + total.scored + " 合规",
+    "—", total.pointLimitExceeded + "/" + total.runs,
     [total.citationCount, total.correctCitations, total.wrongCitations, total.plausibleCitations, total.doubtfulCitations].join("/"), total.uncitedPoints,
     total.calls, total.chars, ratio(total.correctSpellings, total.spellingMentions),
   ].join(" | "));
