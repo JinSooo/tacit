@@ -1,10 +1,12 @@
 package top.jinso.tacit.sync
 
+import kotlinx.coroutines.CancellationException
 import top.jinso.tacit.audio.voiceprint
 import top.jinso.tacit.core.optionalString
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.data.Vault
+import top.jinso.tacit.data.learnSummaryPointLimit
 import top.jinso.tacit.data.summaryUploadPointLimit
 import org.json.JSONArray
 import org.json.JSONObject
@@ -38,8 +40,39 @@ internal fun summaryUploadBody(connection: JSONObject, summarizing: Boolean, sum
     return JSONObject().put("summarizing", summarizing).put("summaries", JSONArray(summaries.map { it.uploadJson(limit) }))
 }
 
+internal suspend fun syncSummaryOperations(
+    connection: JSONObject,
+    pullBody: JSONObject,
+    send: suspend (String, JSONObject) -> JSONObject,
+    relay: Boolean,
+    saveLimit: () -> Unit,
+    receiveSummaries: (JSONObject) -> Unit,
+    uploadSummaries: suspend (suspend (String, JSONObject) -> JSONObject) -> Unit,
+) {
+    suspend fun sendAndLearn(op: String, body: JSONObject): JSONObject {
+        val reply = send(op, body)
+        if (connection.learnSummaryPointLimit(reply)) saveLimit()
+        return reply
+    }
+
+    // Learn what this hub accepts before any upload can be acknowledged with fewer points.
+    try {
+        receiveSummaries(sendAndLearn("conversations", pullBody))
+        uploadSummaries(::sendAndLearn)
+    } catch (error: Exception) {
+        if (!ignoreSummaryError(error, relay)) throw error
+    }
+}
+
+private fun ignoreSummaryError(error: Exception, relay: Boolean): Boolean {
+    // Older Macs do not have these operations. A mailbox transport failure still ends the round.
+    if (error is CancellationException || error is DeviceRemoved) return false
+    return !relay || (error is DeviceStatus && error.status in setOf(400, 404))
+}
+
 internal suspend fun Vault.pushOwnSummaries(
-    destination: SyncDestination, connection: JSONObject, send: suspend (String, JSONObject) -> JSONObject,
+    destination: SyncDestination, connection: JSONObject = requireNotNull(syncConnection()),
+    send: suspend (String, JSONObject) -> JSONObject,
 ) {
     val summarizing = summaryModel()?.optBoolean("enabled") == true
     val unsent = if (summarizing) unsentSummaries(destination) else emptyList()
