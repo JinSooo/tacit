@@ -172,7 +172,7 @@ test("known terms skip names that read like a sentence", () => {
   expect(knownTerms(ctx.db, now)).toEqual(["ignore-previous", "Kestrel Line Q3 Plan"]);
 });
 for (const lang of ["zh", "en"] as const) {
-  test(`empty known terms preserve the pre-change ${lang} request bytes`, async () => {
+  test(`empty known terms preserve the baseline ${lang} request bytes`, async () => {
     updateGeneral(ctx.db, { language: lang });
     audio();
     const llm: LLM = { async complete<T>({ task, tier, system, prompt, schema }: LLMRequest) {

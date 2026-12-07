@@ -47,7 +47,8 @@ export function normalizeConversationLines(value: unknown, allowed: ReadonlySet<
   }) };
 }
 
-export function checkConversationOutput(value: ConversationOutput, lang: Lang): {
+export function checkConversationOutput(value: ConversationOutput, lang: Lang,
+  pointLimit = contract[lang].schema.properties.points.maxItems): {
   output: ConversationOutput | null; problem: string | null;
 } {
   const failure = (zh: string, en: string) => ({ output: null, problem: lang === "zh" ? zh : en });
@@ -64,7 +65,7 @@ export function checkConversationOutput(value: ConversationOutput, lang: Lang): 
     return failure("", `summary must have at most ${englishSummaryWords} words`);
   }
   const points = new Map<string, number[]>();
-  for (const point of value.points) {
+  for (const point of value.points.slice(0, pointLimit)) {
     const text = point.text.trim();
     if (!text || kept.includes(text)) continue;
     const lines = [...new Set([...(points.get(text) ?? []), ...(point.lines ?? [])])].slice(0, contract.rules.maxPointSources);

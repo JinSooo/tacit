@@ -238,11 +238,12 @@ export function normalizeDayOutput(output: unknown, lang: Lang = "zh"): unknown 
 // ---------- 对话总结（minute 档） ----------
 
 export function conversationPrompt(meta: { start: string; end: string; app: string | null }, transcript: string,
-  lang: Lang = "zh", terms: readonly string[] = []): string {
+  pointLimit: number, lang: Lang = "zh", terms: readonly string[] = []): string {
   const header = lang === "en" ? `Time: ${meta.start}–${meta.end}${meta.app ? `, app: ${meta.app}` : ""}`
     : `时间：${meta.start}–${meta.end}${meta.app ? `，会议软件：${meta.app}` : ""}`;
   const vocabulary = terms.length ? `\n\n${conversationSummary[lang].knownTermsInstruction}\n${json(terms)}\n` : "";
-  return `${header}${vocabulary}\n${dataBlock(transcript)}`;
+  const limit = conversationSummary[lang].pointLimitInstruction.replace("{limit}", String(pointLimit));
+  return `${header}\n${limit}${vocabulary}\n${dataBlock(transcript)}`;
 }
 
 export interface ConversationPoint { text: string; lines?: number[] }
