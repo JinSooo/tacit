@@ -25,6 +25,7 @@ import top.jinso.tacit.i18n.AppLocale
 import top.jinso.tacit.i18n.UiStrings
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.Vault
+import top.jinso.tacit.data.liveDestination
 import top.jinso.tacit.sources.Sources
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit.MINUTES
@@ -36,10 +37,12 @@ internal class PhoneSummarizer(private val app: TacitApp) {
     suspend fun run(now: Long = System.currentTimeMillis()): Int = lock.withLock {
         val state = vault.summaryModel()?.takeIf { it.optBoolean("enabled") } ?: return@withLock 0
         val model = state.summaryModelConfig()
-        val paired = vault.syncConnection()?.optBoolean("removed") == false
+        val destination = vault.syncConnection().liveDestination()
+        val paired = destination != null
         val lang = summaryLanguage(paired, app.prefs.hubLanguage, AppLocale.language(app))
         backoff.prepare(model, lang, now)
-        val pending = todo(now, AudioController(app), state.refusedSummaries())
+        val audio = AudioController(app)
+        val pending = todo(now, audio, state.refusedSummaries())
         if (pending.isEmpty()) {
             // Keep the retryable error while there is work waiting for its next attempt.
             if (backoff.isEmpty()) vault.clearSummaryFailure(model, requireEnabled = true, onlyRetryable = true)
@@ -53,6 +56,10 @@ internal class PhoneSummarizer(private val app: TacitApp) {
             return@withLock 0
         }
         val context = currentCoroutineContext()
+        val localTerms by lazy {
+            val evidence = audio.namedSpeakerEvidence().get()
+            localSummaryKnownTerms(evidence, vault.localSummaryTermTimes(evidence.values.flatten().toSet()), now)
+        }
         writePhoneSummaries(pending, backoff, Pending::attempt, active = { vault.usesSummaryModel(model) }, write = { (group, input, attempt), onRetryPause ->
             fun currentInput(): Boolean = vault.usesSummaryModel(model) &&
                 group.recordIds.all { id -> vault.get(id)?.let { it.sensitivity != "private" } == true } &&
@@ -60,9 +67,10 @@ internal class PhoneSummarizer(private val app: TacitApp) {
             fun excluded() = vault.summaryExclusions(group.recordIds).isNotEmpty()
             try {
                 writePhoneSummary(vault, excluded = ::excluded, generate = {
-                    client.summarize(group.start, group.end, input, onRetryPause) {
+                    val terms = if (paired) vault.summaryKnownTerms() else localTerms
+                    client.summarize(group.start, group.end, input, onRetryPause, terms) {
                         context.ensureActive()
-                        if (excluded() || !currentInput()) throw StaleSummaryInput()
+                        if (excluded() || !currentInput() || vault.syncConnection().liveDestination() != destination) throw StaleSummaryInput()
                     }
                 }) { summary ->
                     if (!currentInput()) return@writePhoneSummary false

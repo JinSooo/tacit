@@ -170,6 +170,28 @@ class RelaySyncTest {
         assertTrue(fake.down.isEmpty())
     }
 
+    @Test fun mailboxSummaryVocabularyGoesToTheCacheWithoutEnteringReplayStorage() = runBlocking {
+        val journal = journal()
+        var cached: JSONArray? = null
+        val exchange = RelayExchange(protocol, journal, fake.client(), { delivery, body ->
+            assertEquals("conversations", delivery.op)
+            cached = body.getJSONArray("known_terms")
+        })
+        fake.onPut = { nonce, wire ->
+            val request = openRequest(wire)
+            assertEquals("", request.getJSONObject("body").getString("known_terms_hash"))
+            val body = JSONObject().put("known_terms", JSONArray(listOf("Cobalt Shelf")))
+                .put("conversations", JSONArray())
+            fake.down[nonce] = seal(nonce, JSONObject().put("status", 200).put("body", body))
+        }
+        val reply = exchange.send("conversations", JSONObject().put("known_terms_hash", ""))
+        assertEquals("Cobalt Shelf", cached?.getString(0))
+        assertEquals(0, reply.getJSONArray("conversations").length())
+        assertFalse(reply.has("known_terms"))
+        assertFalse(saved.contains("Cobalt Shelf"))
+        assertFalse(saved.contains("known_terms"))
+    }
+
     @Test fun ordinarySyncLeavesAuthenticatedProjectionPushForTimelinePoll() {
         val nonce = id(5)
         fake.down[nonce] = seal(nonce, JSONObject().put("kind", "projection.reset").put("epoch", 3))
