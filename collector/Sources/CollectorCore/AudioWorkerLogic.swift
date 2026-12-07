@@ -225,9 +225,14 @@ public enum WorkerLogic {
     return counts.keys.sorted().max { counts[$0]! == counts[$1]! ? $0 > $1 : counts[$0]! < counts[$1]! } ?? ""
   }
   public static func decision(speakers: [LocalSpeaker], voiceprint: [Float]?, threshold: Double, meeting: Bool) -> AudioStatus {
+    decision(speakers: speakers, meeting: meeting, isSelf: voiceprint.map { vector in
+      { isSelf($0, voiceprint: vector, threshold: threshold) }
+    })
+  }
+  package static func decision(speakers: [LocalSpeaker], meeting: Bool, isSelf: ((LocalSpeaker) -> Bool)?) -> AudioStatus {
     if meeting { return .done }
-    guard let voiceprint else { return .waiting_me }
-    return speakers.contains { isSelf($0, voiceprint: voiceprint, threshold: threshold) } ? .done : .skipped
+    guard let isSelf else { return .waiting_me }
+    return speakers.contains(where: isSelf) ? .done : .skipped
   }
   public static func isSelf(_ speaker: LocalSpeaker, voiceprint: [Float], threshold: Double) -> Bool {
     speaker.track == .mic && cosine(speaker.centroid, voiceprint) >= threshold

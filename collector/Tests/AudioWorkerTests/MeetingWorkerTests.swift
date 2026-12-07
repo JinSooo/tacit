@@ -1,3 +1,4 @@
+@testable import AudioAnalysis
 import AudioStore
 import CollectorCore
 import Foundation
