@@ -63,7 +63,7 @@ class AudioStoreEncryptionDeviceTest {
         fun clip(start: Long, conversation: String, voice: String): String {
             val id = store.add(ShortArray(SAMPLE_RATE) { 3 }, start)
             store.saveClip(store.clips().first { it.getString("id") == id }.put("conversation", conversation).put("analyzed", true)
-                .put("utterances", JSONArray(listOf(JSONObject().put("speaker", voice)))))
+                .put("utterances", JSONArray(listOf(JSONObject().put("speaker", voice).put("start", 0).put("length", SAMPLE_RATE)))))
             return id
         }
         fun transcript(clip: String, start: Long, conversation: String) = JSONObject().put("recordId", "record-$clip").put("clipId", clip)
