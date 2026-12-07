@@ -65,6 +65,12 @@ internal object VoiceDiagnostics {
             if (c) byComputer++; if (p) byPhone++; if (c || p) either++
         }
         line("retained conversations=${conversations.size} mePresent: computer=$byComputer phone=$byPhone either=$either")
+        // Cross-clip speech: clips from a continuous capture, and utterances that run into the next clip.
+        val utterances = clips.flatMap { clip ->
+            clip.optJSONArray("utterances")?.let { list -> (0 until list.length()).map { list.getJSONObject(it) } }.orEmpty()
+        }
+        line("continuous clips=${clips.count { it.has("captureRun") }} of ${clips.size}; utterances into next clip=" +
+            "${utterances.count { it.has("nextAudio") }} (transcribed ${utterances.count { it.has("nextAudio") && it.optBoolean("done") }})")
         line(load)
         out.toString()
     }
