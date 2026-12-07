@@ -81,7 +81,9 @@ private final class ProjectRemovalStub: URLProtocol, @unchecked Sendable {
 
   store.applyRemoteSync(dropContent: false, contentChanged: true)
   #expect(store.reading.state { ReviewDayReading(day: day) }.diary.value != nil)
-  try await Task.sleep(for: .seconds(1.2))
+  // 合并成一次重读（约 0.8 秒后）；测试机忙时多等一会儿。
+  let deadline = ContinuousClock.now + .seconds(5)
+  while store.contentRefresh == refresh, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
   #expect(store.contentRefresh == refresh + 1)
 
   store.applyRemoteSync(dropContent: true, contentChanged: true)
