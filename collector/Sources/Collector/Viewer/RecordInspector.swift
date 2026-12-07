@@ -968,7 +968,8 @@ struct ConversationBody: View {
       await scroll()
       // Let the viewport publish its new geometry, including after an instant scroll.
       try? await Task.sleep(for: .milliseconds(40))
-      guard clock.now < deadline, !Task.isCancelled, isCurrent() else { return false }
+      // A slow layout can finish the scroll after the deadline; a target that is on screen still counts.
+      guard !Task.isCancelled, isCurrent() else { return false }
       if isVisible() { return true }
     }
     return false
