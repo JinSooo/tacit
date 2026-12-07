@@ -212,12 +212,14 @@ internal object SummaryPrompt {
         return template.replace("{reason}", reason)
     }
 
-    fun user(start: Long, end: Long, transcript: String, pointLimit: Int, lang: AppLang): String {
+    fun user(start: Long, end: Long, transcript: String, pointLimit: Int, lang: AppLang, terms: List<String> = emptyList()): String {
         val clock = SimpleDateFormat("MM-dd HH:mm", Locale.ROOT)
         val label = if (lang == AppLang.ZH) "时间：" else "Time: "
         val pattern = if (lang == AppLang.ZH) SummaryContract.POINT_LIMIT_INSTRUCTION_ZH else SummaryContract.POINT_LIMIT_INSTRUCTION_EN
         val limit = pattern.replace("{limit}", pointLimit.toString())
-        return "$label${clock.format(Date(start))}–${clock.format(Date(end))}\n$limit\n<data>\n$transcript\n</data>"
+        val instruction = if (lang == AppLang.ZH) SummaryContract.KNOWN_TERMS_INSTRUCTION_ZH else SummaryContract.KNOWN_TERMS_INSTRUCTION_EN
+        val vocabulary = SummaryContract.knownTerms(instruction, terms)
+        return "$label${clock.format(Date(start))}–${clock.format(Date(end))}\n$limit$vocabulary\n<data>\n$transcript\n</data>"
     }
 }
 
@@ -311,6 +313,16 @@ internal class SummaryFailure(
     val pausesRound: Boolean get() = error.needsUser || error == SummaryError.RATE_LIMIT || retryAfterMs > 0
 }
 
+/** A service is free to echo prompt text in any error field. */
+internal fun summaryFailureLog(status: Int, reply: JSONObject?, hasTerms: Boolean): String {
+    if (hasTerms) return "HTTP $status"
+    val error = reply?.optJSONObject("error")
+    val code = reply?.optJSONObject("base_resp")?.optInt("status_code", 0)?.takeIf { it != 0 }
+    val parts = listOfNotNull("HTTP $status", error?.optString("type")?.takeIf(String::isNotBlank),
+        error?.optString("code")?.takeIf(String::isNotBlank), code?.let { "base_resp $it" })
+    return parts.joinToString(" ") { it.filter { c -> c.isLetterOrDigit() || c in "_.- " }.take(60) }
+}
+
 /** An OpenAI-compatible chat completions service: a cloud API, a relay, or a model server on this phone or the home network. */
 internal class SummaryClient(private val model: SummaryModel, private val lang: AppLang = AppLang.ZH, private val http: (String, Map<String, String>, String) -> Pair<Int, String> = ::post) {
     val endpoint: String = endpointOf(model.base)
@@ -318,32 +330,35 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
     init { if (model.model.isBlank()) throw SummaryFailure(SummaryError.CONFIG) }
 
     fun summarize(start: Long, end: Long, input: SummaryChunks,
-        onRetryPause: (SummaryFailure) -> Unit = { throw it }, beforeRequest: () -> Unit = {}): WrittenSummary {
+        onRetryPause: (SummaryFailure) -> Unit = { throw it }, terms: List<String> = emptyList(),
+        beforeRequest: () -> Unit = {}): WrittenSummary {
+        fun user(data: String) = SummaryPrompt.user(start, end, data, input.pointLimit, lang, terms)
+        val hasTerms = terms.isNotEmpty()
         if (input.total == 1 && !input.omitted) {
             val chunk = input.chunks.single()
-            return summarizePrompt(SummaryPrompt.user(start, end, chunk.text, input.pointLimit, lang), chunk.sources.keys, input.pointLimit, beforeRequest, onRetryPause)
+            return summarizePrompt(user(chunk.text), chunk.sources.keys, input.pointLimit, hasTerms, beforeRequest, onRetryPause)
         }
         val notice = if (input.omitted) "\n${SummaryPrompt.omission(lang)}" else ""
         val candidates = input.chunks.map { (index, text, sources) ->
             val instruction = SummaryPrompt.chunk(index, input.total, lang)
-            summarizePrompt("$instruction$notice\n${SummaryPrompt.user(start, end, text, input.pointLimit, lang)}", sources.keys, input.pointLimit, beforeRequest)
+            summarizePrompt("$instruction$notice\n${user(text)}", sources.keys, input.pointLimit, hasTerms, beforeRequest)
         }
         val data = JSONArray(candidates.map { candidate ->
             val points = JSONArray(candidate.points.map { JSONObject().put("text", it.text).put("lines", JSONArray(it.lines)) })
             JSONObject().put("title", candidate.title).put("summary", candidate.summary).put("points", points)
         })
         val allowed = candidates.flatMap { it.points.flatMap(SummaryPoint::lines) }.toSet()
-        return summarizePrompt("${SummaryPrompt.merge(lang)}$notice\n${SummaryPrompt.user(start, end, data.toString(), input.pointLimit, lang)}",
-            allowed, input.pointLimit, beforeRequest, onRetryPause)
+        return summarizePrompt("${SummaryPrompt.merge(lang)}$notice\n${user(data.toString())}",
+            allowed, input.pointLimit, hasTerms, beforeRequest, onRetryPause)
     }
 
-    private fun summarizePrompt(user: String, allowed: Set<Int>, pointLimit: Int, beforeRequest: () -> Unit,
+    private fun summarizePrompt(user: String, allowed: Set<Int>, pointLimit: Int, hasTerms: Boolean, beforeRequest: () -> Unit,
         onRetryPause: (SummaryFailure) -> Unit = { throw it }): WrittenSummary {
         val system = SummaryPrompt.system(lang)
         fun request(prompt: String): Pair<WrittenSummary?, String?> {
             beforeRequest()
             val content = try {
-                chat(system, prompt)
+                chat(system, prompt, hasTerms)
             } catch (error: SummaryFailure) {
                 if (error.error != SummaryError.FORMAT) throw error
                 return null to error.format.reason(lang)
@@ -369,7 +384,7 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
         onSuccess()
     }
 
-    private fun chat(system: String, user: String): String {
+    private fun chat(system: String, user: String, hasTerms: Boolean = false): String {
         val body = JSONObject().put("model", model.model).put("messages", JSONArray()
             .put(JSONObject().put("role", "system").put("content", system))
             .put(JSONObject().put("role", "user").put("content", user)))
@@ -387,7 +402,9 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
         val reply = runCatching { JSONObject(text) }.getOrNull()
         // MiniMax reports some errors with HTTP 200.
         val code = reply?.optJSONObject("base_resp")?.optInt("status_code", 0) ?: 0
-        if (status != 200 || code != 0) logFailure(status, reply)
+        if (status != 200 || code != 0) {
+            runCatching { android.util.Log.w("TacitSummary", summaryFailureLog(status, reply, hasTerms)) }
+        }
         if (refusedForContent(reply)) throw SummaryFailure(SummaryError.REFUSED)
         when {
             status == 401 || status == 403 -> throw SummaryFailure(SummaryError.AUTH)
@@ -428,15 +445,6 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
             val error = reply.optJSONObject("error")
             if (error != null && (error.optString("code") == "content_filter" || "new_sensitive" in error.optString("message"))) return true
             return reply.optJSONArray("choices")?.optJSONObject(0)?.optString("finish_reason") == "content_filter"
-        }
-
-        /** Status and the service's own error code for `adb logcat`: never its message, which may quote the conversation. */
-        private fun logFailure(status: Int, reply: JSONObject?) {
-            val error = reply?.optJSONObject("error")
-            val code = reply?.optJSONObject("base_resp")?.optInt("status_code", 0)?.takeIf { it != 0 }
-            val parts = listOfNotNull("HTTP $status", error?.optString("type")?.takeIf(String::isNotBlank),
-                error?.optString("code")?.takeIf(String::isNotBlank), code?.let { "base_resp $it" })
-            runCatching { android.util.Log.w("TacitSummary", parts.joinToString(" ") { it.filter { c -> c.isLetterOrDigit() || c in "_.- " }.take(60) }) }
         }
 
         /** People often paste the full …/chat/completions URL. Plain HTTP only for this phone or the home network. */
