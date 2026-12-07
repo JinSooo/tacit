@@ -99,6 +99,14 @@ struct SpeakerCache: Codable {
   var musicVoiceprintCheck: MusicVoiceprintCheck? = nil
   static let current = 4
 }
+
+private struct SpeechClip {
+  let source: Int
+  let segment: AudioSegment
+  var samples: Range<Int>? = nil
+  let period: Int?
+}
+
 final class Worker {
   let store: AudioStore; let hub: any HubTransport; let device: String
   let remoteDelivery: Bool
@@ -204,12 +212,13 @@ final class Worker {
 
   /// 只算不存：给 clustered 和本机分析用。
   func computeClusters(_ meta: AudioMetadata, filterMusic: Bool = true, voiceprint: Voiceprint? = nil,
-                       knownMusicSegments: Set<Int>? = nil) throws -> SpeakerCache {
+                       knownMusicSegments: Set<Int>? = nil, splitMeetingClips: Bool = true) throws -> SpeakerCache {
     let tagger = filterMusic && knownMusicSegments == nil &&
       meta.segments.contains(where: { tagsMusic($0, in: meta) }) ? musicTagger : nil
     var musicSegments = Set<Int>()
     var musicMatches = Set<Int>()
-    var windows: [VoiceWindow] = [], speakers: [LocalSpeaker] = [], short: [(segment: Int, count: Int, vector: [Float])] = []
+    var windows: [VoiceWindow] = [], speakers: [LocalSpeaker] = [], short: [(window: VoiceWindow, vector: [Float])] = []
+    let clipsBySource = Dictionary(grouping: speechClips(meta, split: splitMeetingClips), by: \.source)
     for (index, segment) in meta.segments.enumerated() {
       // 旧元数据沿用原有簇编号，已经发出的试听请求仍可定位。
       if meta.meeting_periods != nil, segment.track == .sys, !meta.isMeeting(segment) { continue }
@@ -220,7 +229,13 @@ final class Worker {
           isMusic = MusicTaggingPolicy.isMusic(try tagger.probabilities(MusicTaggingPolicy.window(samples)))
         } catch { fputs("audio_tagging_inference_failed\n", stderr) }
       }
-      let ws = WorkerLogic.windows(count: samples.count, segment: index)
+      let clips = (clipsBySource[index] ?? []).filter { segment.track == .mic || meta.meeting_periods == nil || $0.period != nil }
+      let ranges = clips.map { ($0.samples ?? samples.indices).clamped(to: samples.indices) }
+      let ws = ranges.flatMap { range in
+        WorkerLogic.windows(count: range.count, segment: index).map {
+          VoiceWindow(segment: index, offset: range.lowerBound + $0.offset, count: $0.count)
+        }
+      }
       var musicEmbeddings: [[Float]]?
       if isMusic {
         guard let voiceprint else {
@@ -240,13 +255,18 @@ final class Worker {
         window.local = WorkerLogic.assign(vector: vector, track: segment.track, seconds: Double(window.count) / 16000, speakers: &speakers)
         windows.append(window)
       }
-      // 不到 1.5 秒的段算不出稳定声纹，以前一律记成"未知说话人"；先留着声纹，归并后再认是谁（不参与说话人中心）。
-      if ws.isEmpty, samples.count >= WorkerLogic.shortSegmentSamples { short.append((index, samples.count, try inference().embedding(samples))) }
+      // Short pieces can borrow an existing cluster after consolidation without moving its center.
+      for range in ranges where (WorkerLogic.shortSegmentSamples..<24000).contains(range.count) {
+        let window = VoiceWindow(segment: index, offset: range.lowerBound, count: range.count)
+        short.append((window, try inference().embedding(window, in: samples)))
+      }
     }
     WorkerLogic.apply(WorkerLogic.consolidate(speakers), windows: &windows, speakers: &speakers)
     for s in short {
-      if let local = WorkerLogic.nearest(s.vector, track: meta.segments[s.segment].track, speakers: speakers) {
-        windows.append(VoiceWindow(segment: s.segment, offset: 0, count: s.count, local: local))
+      if let local = WorkerLogic.nearest(s.vector, track: meta.segments[s.window.segment].track, speakers: speakers) {
+        var window = s.window
+        window.local = local
+        windows.append(window)
       }
     }
     let check = musicSegments.isEmpty && musicMatches.isEmpty ? nil :
@@ -255,46 +275,107 @@ final class Worker {
                         musicSegments: tagger == nil && knownMusicSegments == nil ? nil : musicSegments,
                         musicVoiceprintCheck: check)
   }
+  private func speechClips(_ meta: AudioMetadata, split: Bool) -> [SpeechClip] {
+    guard split, let periods = meta.meeting_periods else {
+      return meta.segments.enumerated().map { SpeechClip(source: $0, segment: $1, period: meta.isMeeting($1) ? 0 : nil) }
+    }
+    // Capture has already applied the two-second allowance. Overlapping app windows cover the same audio once.
+    var coverage: [Range<Date>] = []
+    for period in periods.sorted(by: { $0.start < $1.start }) {
+      if let last = coverage.last, period.start <= last.upperBound {
+        coverage[coverage.count - 1] = last.lowerBound..<max(last.upperBound, period.end)
+      } else { coverage.append(period.start..<period.end) }
+    }
+    return meta.segments.enumerated().flatMap { index, segment -> [SpeechClip] in
+      let start = AudioPolicy.date(segment.t_start)!, end = segment.coverageEnd!
+      let overlapping = coverage.indices.filter { start < coverage[$0].upperBound && coverage[$0].lowerBound < end }
+      guard let first = overlapping.first else { return [SpeechClip(source: index, segment: segment, period: nil)] }
+      if start >= coverage[first].lowerBound, end <= coverage[first].upperBound {
+        return [SpeechClip(source: index, segment: segment, period: first)]
+      }
+      var clips: [SpeechClip] = []
+      func append(_ lower: Date, _ upper: Date, period: Int?) {
+        guard lower < upper else { return }
+        let from = Int((lower.timeIntervalSince(start) * 16000).rounded())
+        let through = Int((upper.timeIntervalSince(start) * 16000).rounded())
+        guard from < through else { return }
+        let part = AudioSegment(file: segment.file, track: segment.track, start: lower, end: upper, dbfs: segment.dbfs)
+        clips.append(SpeechClip(source: index, segment: part, samples: from..<through, period: period))
+      }
+      var cursor = start
+      for period in overlapping {
+        let window = coverage[period]
+        let lower = max(start, window.lowerBound), upper = min(end, window.upperBound)
+        append(cursor, lower, period: nil)
+        append(lower, upper, period: period)
+        cursor = upper
+      }
+      append(cursor, end, period: nil)
+      return clips
+    }
+  }
+
+  private func audio(_ clip: SpeechClip, _ meta: AudioMetadata, selected: RecoverableRecording.Clip? = nil) throws -> [Float] {
+    let samples = try selected.map { WorkerLogic.trimPadding(try decode(store.readRecoveryClip($0, in: meta))) }
+      ?? audio(meta.segments[clip.source], meta)
+    guard let range = clip.samples else { return samples }
+    return Array(samples[range.clamped(to: samples.indices)])
+  }
+
+  private func speechWindows(_ windows: [VoiceWindow], clips: [SpeechClip]) -> [VoiceWindow] {
+    let bySource = Dictionary(grouping: windows, by: \.segment)
+    return clips.enumerated().flatMap { index, clip in
+      (bySource[clip.source] ?? []).compactMap { window -> VoiceWindow? in
+        var range = window.offset..<(window.offset + window.count)
+        if let samples = clip.samples { range = range.clamped(to: samples) }
+        guard !range.isEmpty else { return nil }
+        return VoiceWindow(segment: index, offset: range.lowerBound - (clip.samples?.lowerBound ?? 0), count: range.count, local: window.local)
+      }
+    }
+  }
+
   /// 麦克风那路里其实是扬声器声音的段（和同时播放的系统声音是同一个声音）。
-  func bleedSegments(_ meta: AudioMetadata, windows: [VoiceWindow], skipping: Set<Int> = []) throws -> Set<Int> {
+  private func bleedSegments(_ meta: AudioMetadata, clips: [SpeechClip], windows: [VoiceWindow], skipping: Set<Int> = []) throws -> Set<Int> {
     var sysVoice: [Int: [Float]] = [:], out = Set<Int>()
     func voice(_ i: Int) throws -> [Float]? {
       if let v = sysVoice[i] { return v }
-      let a = try audio(meta.segments[i], meta)
+      let a = try audio(clips[i], meta)
       guard a.count >= WorkerLogic.shortSegmentSamples else { return nil }
       let v = try inference().embedding(a); sysVoice[i] = v; return v
     }
-    for (i, segment) in meta.segments.enumerated() where segment.track == .mic && !skipping.contains(i) {
-      let meeting = meta.isMeeting(segment)
-      let overlapping = meta.segments.indices.filter { j in
-        let system = meta.segments[j]
-        return system.track == .sys && (!meeting || meta.isMeeting(system)) &&
+    for (i, clip) in clips.enumerated() where clip.segment.track == .mic && !skipping.contains(i) {
+      let segment = clip.segment
+      let overlapping = clips.indices.filter { j in
+        let system = clips[j].segment
+        return system.track == .sys && (clip.period == nil || clip.period == clips[j].period) &&
           AudioPolicy.date(segment.t_start)! < AudioPolicy.date(system.t_end)! && AudioPolicy.date(system.t_start)! < AudioPolicy.date(segment.t_end)!
       }
       guard !overlapping.isEmpty else { continue }
-      let a = try audio(segment, meta)
+      let a = try audio(clip, meta)
       guard a.count >= WorkerLogic.shortSegmentSamples else { continue }
       if WorkerLogic.isBleed(mic: try inference().embedding(a), sys: try overlapping.compactMap(voice)) { out.insert(i) }
     }
     // 会议里每段都要独立命中声纹，不能因同一说话人的其他段像回声就一起隐藏。
-    let outsideMeeting = out.filter { !meta.isMeeting(meta.segments[$0]) }
-    return out.union(WorkerLogic.expandBleed(outsideMeeting, windows: windows, segments: meta.segments, including: { !meta.isMeeting($0) }))
+    let outsideMeeting = out.filter { clips[$0].period == nil }
+    let meetingSegments = Set(clips.filter { $0.period != nil }.map(\.segment))
+    return out.union(WorkerLogic.expandBleed(outsideMeeting, windows: windows, segments: clips.map(\.segment), including: { !meetingSegments.contains($0) }))
   }
-  private func transcribe(_ meta: AudioMetadata, windows: [VoiceWindow], skipping: Set<Int> = [],
+  private func transcribe(_ meta: AudioMetadata, clips: [SpeechClip], windows: [VoiceWindow], skipping: Set<Int> = [],
                           selected: [String: RecoverableRecording.Clip]? = nil, using transcriber: (any Transcription)? = nil) throws -> [TranscriptLine] {
     var lines: [TranscriptLine] = []
-    for (i, segment) in meta.segments.enumerated() {
+    let segments = clips.map(\.segment)
+    let windowsByClip = Dictionary(grouping: windows, by: \.segment)
+    for (i, clip) in clips.enumerated() {
+      let segment = clip.segment
       // 非会议的系统转写只辅助去回声，不写进记录。
-      if segment.track == .sys && !meta.isMeeting(segment) && !WorkerLogic.overlapsMic(segment, meta.segments) { continue }
+      if segment.track == .sys && clip.period == nil && !WorkerLogic.overlapsMic(segment, segments) { continue }
       if skipping.contains(i) { continue }
-      let samples: [Float]
-      if let selected {
-        guard let clip = selected[segment.file] else { continue }
-        samples = WorkerLogic.trimPadding(try decode(store.readRecoveryClip(clip, in: meta)))
-      } else { samples = try audio(segment, meta) }
+      if let selected, selected[segment.file] == nil { continue }
+      let samples = try audio(clip, meta, selected: selected?[segment.file])
+      guard !samples.isEmpty else { continue }
       let recognition = try (transcriber ?? inference()).transcribe(samples)
       if !recognition.text.isEmpty {
-        lines.append(TranscriptLine(segment: segment, local: WorkerLogic.majority(windows.filter { $0.segment == i }),
+        lines.append(TranscriptLine(segment: segment, local: WorkerLogic.majority(windowsByClip[i] ?? []),
           text: recognition.text, confidence: recognition.confidence, language: recognition.language, clipSeconds: Double(samples.count) / 16000))
       }
     }
@@ -303,14 +384,20 @@ final class Worker {
   private func speech(_ meta: AudioMetadata, cache: SpeakerCache,
                       selected: [String: RecoverableRecording.Clip]? = nil,
                       using transcriber: (any Transcription)? = nil) throws -> [TranscriptLine] {
-    let music = cache.musicSegments ?? []
-    let candidates = try bleedSegments(meta, windows: cache.windows, skipping: music)
-    let skipping = music.union(candidates.filter { !meta.isMeeting(meta.segments[$0]) })
-    let lines = try transcribe(meta, windows: cache.windows, skipping: skipping, selected: selected, using: transcriber)
-    let bleed = WorkerLogic.confirmedBleed(candidates, segments: meta.segments, lines: lines, meeting: meta.isMeeting)
-    let hidden = Set(bleed.map { meta.segments[$0].file })
-    let kept = WorkerLogic.removeEcho(lines.filter { !hidden.contains($0.segment.file) }, meeting: meta.isMeeting)
-    return WorkerLogic.cleanTranscript(kept.filter { $0.segment.track == .mic || meta.isMeeting($0.segment) })
+    let clips = speechClips(meta, split: true)
+    let segments = clips.map(\.segment)
+    let periods = Dictionary(uniqueKeysWithValues: clips.compactMap { clip in clip.period.map { (clip.segment, $0) } })
+    let meeting = { (segment: AudioSegment) in periods[segment] != nil }
+    let windows = speechWindows(cache.windows, clips: clips)
+    let music = Set(clips.indices.filter { cache.musicSegments?.contains(clips[$0].source) == true })
+    let candidates = try bleedSegments(meta, clips: clips, windows: windows, skipping: music)
+    let skipping = music.union(candidates.filter { clips[$0].period == nil })
+    let lines = try transcribe(meta, clips: clips, windows: windows, skipping: skipping, selected: selected, using: transcriber)
+    let bleed = WorkerLogic.confirmedBleed(candidates, segments: segments, lines: lines, meeting: meeting,
+                                         sameMeeting: { periods[$0] == periods[$1] })
+    let hidden = Set(bleed.map { segments[$0] })
+    let kept = WorkerLogic.removeEcho(lines.filter { !hidden.contains($0.segment) }, meeting: meeting)
+    return WorkerLogic.cleanTranscript(kept.filter { $0.segment.track == .mic || meeting($0.segment) })
   }
 
   private func containsDirectSelfSpeech(_ speech: [TranscriptLine], labels: [String: String], cache: SpeakerCache,
@@ -334,7 +421,7 @@ final class Worker {
 
   /// 已经写进历史的对话按新规则重新认人：记录不改，每句是谁、哪句是扬声器声音另存在 hub（docs/design.md 3.4：归属关系另存一张表）。
   func relabel(_ meta: AudioMetadata) async throws {
-    var cache = try computeClusters(meta, filterMusic: false)
+    var cache = try computeClusters(meta, filterMusic: false, splitMeetingClips: false)
     let meeting = meta.hasMeetingContext
     let uploaded = cache.speakers.filter { meeting || $0.track == .mic }
     if !uploaded.isEmpty {
@@ -343,8 +430,10 @@ final class Worker {
         "t_end": meta.t_end!, "speakers": uploaded.map { ["local": $0.local, "track": $0.track.rawValue, "seconds": $0.seconds, "centroid": $0.centroid] as [String: Any] }])
       cache.hub = try JSONDecoder().decode(EmbeddingsResponse.self, from: response).speakers
     }
-    let candidates = try bleedSegments(meta, windows: cache.windows)
-    let transcripts = meeting ? try transcribe(meta, windows: cache.windows) : []
+    // The already saved transcript has one line per original segment.
+    let clips = speechClips(meta, split: false)
+    let candidates = try bleedSegments(meta, clips: clips, windows: cache.windows)
+    let transcripts = meeting ? try transcribe(meta, clips: clips, windows: cache.windows) : []
     let bleed = WorkerLogic.confirmedBleed(candidates, segments: meta.segments, lines: transcripts, meeting: meta.isMeeting)
     let ids = Dictionary(uniqueKeysWithValues: cache.hub.map { ($0.local, $0.speaker_id) })
     let lines: [[String: Any]] = meta.segments.enumerated().compactMap { i, segment in
