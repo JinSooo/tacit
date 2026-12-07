@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import cases from "../../schema/fixtures/cross-device-audio.json";
 import type { RecordV1 } from "../../packages/record/index.ts";
 import { matchAudioScenes, type AudioMatchScene } from "../src/audio-match.ts";
-import { readAudioMatchScenes, saveLines } from "../src/conversations.ts";
+import { readAudioMatchScenes, saveLineRoles, saveLines } from "../src/conversations.ts";
 import { markDistillExclusions } from "../src/distill/segment-exclusion.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { fixture, setup } from "./helpers.ts";
@@ -114,5 +114,20 @@ test("hidden Mac playback lines cannot supply anchors", () => {
     const result = matchAudioScenes(readAudioMatchScenes(ctx.db.db, from, to));
     expect(result[0]?.decision).toBe("keep_both");
     expect(result[0]?.anchorCount).toBeLessThan(3);
+  } finally { ctx.cleanup(); }
+});
+
+test("Mac lines relabelled after voice confirmation reach the matcher as 我", () => {
+  const ctx = setup();
+  try {
+    const records = cases[0]!.records.map(record);
+    expect(ctx.db.ingest(records).accepted).toBe(2);
+    const mac = records.find(r => r.source === "mac.audio")!;
+    // Line 1 was transcribed as 对方 1; the confirmed voice says it was the user.
+    const second = mac.body.split("\n")[1]!;
+    expect(second).toContain("对方 1");
+    saveLineRoles(ctx.db, mac.source_ref!, mac.id, [{ at: second.slice(1, 9), line_index: 1, role: "self" }]);
+    const root = readAudioMatchScenes(ctx.db.db, from, to).flatMap(scene => scene.roots).find(r => r.rootId === mac.id)!;
+    expect(root.turns.find(turn => turn.lineIndex === 1)?.speaker).toBe("我");
   } finally { ctx.cleanup(); }
 });

@@ -370,12 +370,25 @@ export function conversationsIn(db: HubDB, from: number, to: number, device?: st
   return groupedAudio(db.db, from, to, AUDIO_SOURCES, deviceClause, deviceArgs).groups;
 }
 
-function visibleRecordLines<T extends { clock?: string; speaker_id?: string | null }>(db: HubDB["db"], source: string, ref: string | null, lines: T[]): T[] {
-  if (source === "android.audio") return lines;
+/**
+ * Apply what was written after transcription: confirmed per-line roles (original version only),
+ * hidden lines and speaker reassignments. Provisional meeting self labels apply only when passed.
+ */
+function visibleRecordLines<T extends { clock?: string; label: string; speaker_id?: string | null }>(
+  db: HubDB["db"], record: { id: string; source: string; source_ref: string | null }, original: boolean,
+  lines: T[], lineIndex: (line: T) => number, temporarySelf: ReadonlySet<string> = new Set()): T[] {
+  if (record.source === "android.audio") return lines;
   const overrides = new Map(db.prepare<[string], { at: string; speaker_id: string | null; hidden: number }>(
-    "SELECT at,speaker_id,hidden FROM conversation_lines WHERE conversation_ref=?").all(ref ?? "").map(o => [o.at, o]));
+    "SELECT at,speaker_id,hidden FROM conversation_lines WHERE conversation_ref=?").all(record.source_ref ?? "").map(o => [o.at, o]));
   return lines.flatMap(line => {
-    const o = line.clock ? overrides.get(line.clock) : undefined;
+    const clock = line.clock;
+    if (clock && original) {
+      const key = (role: LineRole) => lineRoleKey(record.id, lineIndex(line), clock, role);
+      if (overrides.has(key("self"))) return [{ ...line, label: "我" }];
+      if (overrides.has(key("other"))) return [{ ...line, label: "对方" }];
+      if (temporarySelf.has(`${lineIndex(line)}/${clock}`)) return [{ ...line, label: "我" }];
+    }
+    const o = clock ? overrides.get(clock) : undefined;
     if (o?.hidden) return [];
     return [o?.speaker_id ? { ...line, speaker_id: o.speaker_id } : line];
   });
@@ -443,8 +456,8 @@ export function readAudioMatchScenes(db: HubDB["db"], from: number, to: number):
       if (row.version_id !== id && parsed.some(line => line.clock && line.continuations?.length)) return { ...root, unsupported: true };
       const times = matchingLineTimes(parsed, row, endMs);
       if (!times) return { ...root, unsupported: true };
-      const lines = visibleRecordLines(db, row.source, version.source_ref, parsed.map((line, index) =>
-        ({ ...line, atMs: times[index]!, speaker_id: undefined as string | undefined })));
+      const lines = visibleRecordLines(db, { id, source: row.source, source_ref: version.source_ref }, row.version_id === id,
+        parsed.map((line, index) => ({ ...line, atMs: times[index]!, speaker_id: undefined as string | undefined })), line => line.line_index);
       const cleaned = readableLines(lines.map(line => ({ ...line, at_ms: line.atMs ?? startMs })), namer, text =>
         /^(?:不|没|沒|无|無|别|別|不要|不能|否|no|not|never|[零〇一二两三四五六七八九十百千万]+|[+-]?\d+(?:[.,]\d+)*)$/iu
           .test(text.normalize("NFKC").trim().replace(/[。！？!?.,，、；;]+$/u, ""))).kept;
@@ -466,23 +479,10 @@ function groupLines(db: HubDB, g: ConversationGroup, showTemporarySelf = false) 
     if (!r || !version) return [];
     const lines = timedTranscriptRows(version.body, r.t_start, r.source)
       .map(({ line_index, ...line }) => ({ ...line, source: { record_id: id, revision_id: version.id, line_index } }));
-    if (r.source === "android.audio") return lines;
-    const overrides = new Map((db.db.prepare("SELECT at,speaker_id,hidden FROM conversation_lines WHERE conversation_ref=?").all(r.source_ref ?? "") as { at: string; speaker_id: string | null; hidden: number }[]).map(o => [o.at, o]));
     const temporary: unknown = showTemporarySelf && r.source === "mac.audio" && r.context
       ? JSON.parse(r.context)?.extra?.temporary_self_lines : null;
     const temporarySelf = new Set(Array.isArray(temporary) ? temporary.filter(item => typeof item === "string") : []);
-    return lines.flatMap(l => {
-      const clock = l.clock;
-      if (clock && version.id === r.id) {
-        const key = (role: LineRole) => lineRoleKey(r.id, l.source.line_index, clock, role);
-        if (overrides.has(key("self"))) return [{ ...l, label: "我" }];
-        if (overrides.has(key("other"))) return [{ ...l, label: "对方" }];
-        if (temporarySelf.has(`${l.source.line_index}/${clock}`)) return [{ ...l, label: "我" }];
-      }
-      const o = clock ? overrides.get(clock) : undefined;
-      if (o?.hidden) return [];
-      return [o?.speaker_id ? { ...l, speaker_id: o.speaker_id } : l];
-    });
+    return visibleRecordLines(db.db, r, version.id === r.id, lines, line => line.source.line_index, temporarySelf);
   });
 }
 
