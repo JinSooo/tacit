@@ -200,8 +200,14 @@ test("a collection phone receives the vocabulary in its encrypted relay summary 
     expect(JSON.stringify(wire)).not.toContain("Glass Lantern");
     const terms = ["Glass Lantern", "glass-lantern"];
     expect((await phone.open(wire, nonce)).body).toMatchObject({ known_terms: terms });
-    expect(hub.db.delete(evidence.id)).toBe(true);
     const hash = createHash("sha256").update(terms.join("\n")).digest("hex");
+    // Polls whose list did not change carry no names, so they must not be queued for mailbox withdrawal.
+    const tracked = () => (hub.db.db.prepare("SELECT COUNT(*) AS n FROM relay_projection_replies").get() as { n: number }).n;
+    const withTerms = tracked();
+    expect(withTerms).toBeGreaterThan(0);
+    for (let i = 0; i < 3; i++) expect((await reply(phone, box, await read(hash))).body).not.toHaveProperty("known_terms");
+    expect(tracked()).toBe(withTerms);
+    expect(hub.db.delete(evidence.id)).toBe(true);
     expect((await reply(phone, box, await read(hash))).body).toMatchObject({ known_terms: [] });
     expect((await remote(box, box.down, "GET", nonce)).status).toBe(404);
     expect((await put(false)).status).toBe(200);
