@@ -22,7 +22,11 @@ import top.jinso.tacit.MainActivity
 import top.jinso.tacit.R
 import top.jinso.tacit.i18n.AppLocale
 
-/** Never auto-started at boot or restarted by the OS. Only AudioController.start(visibleActivity). */
+/**
+ * Started by AudioController.start(visibleActivity), never at boot. While it records it is sticky: if the process dies
+ * (a crash or the system reclaiming memory) Android restarts it with a null intent and it resumes on its own, unless
+ * the user turned recording off. Where Android refuses a microphone service from the background, opening Tacit resumes.
+ */
 class AudioRecorderService : Service() {
     override fun attachBaseContext(newBase: Context) = super.attachBaseContext(AppLocale.wrapLegacy(newBase))
 
@@ -44,20 +48,19 @@ class AudioRecorderService : Service() {
             val log = { line: String -> android.util.Log.i("TacitVoiceStats", line); Unit }
             Thread {
                 VoiceDiagnostics.report(runtime).lines().forEach(log)
-                if (args.getOrNull(1) == "participants") VoiceDiagnostics.participants(runtime, log)
             }.start()
             writer.println("voice-stats: see logcat tag TacitVoiceStats")
         } else super.dump(fd, writer, args)
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val token = intent?.getLongExtra("generation", -1) ?: -1
         if (intent?.action == "stop") { AudioController(this).stop(); stopSelf(); return START_NOT_STICKY }
+        val token = if (intent == null) resumeAfterRestart() else intent.getLongExtra("generation", -1)
         runtime.app.captureState.microphoneChanged()
         if (!runtime.requested || token != runtime.generation || !runtime.allowed() ||
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             stopSelf(); return START_NOT_STICKY
         }
-        if (running) return START_NOT_STICKY
+        if (running) return START_STICKY
         try {
             notificationTitle = R.string.recording_notification_starting
             val notification = recordingNotification(notificationTitle)
@@ -67,9 +70,20 @@ class AudioRecorderService : Service() {
             running = true
             thread = Thread({ capture(token) }, "tacit-microphone").also { it.start() }
         } catch (e: Exception) {
-            runtime.requested = false; runtime.report(R.string.recording_start_failed); stopSelf()
+            runtime.requested = false
+            // A refused background restart is not the user's failure: opening Tacit resumes without a message.
+            if (intent != null) runtime.report(R.string.recording_start_failed)
+            stopSelf(); return START_NOT_STICKY
         }
-        return START_NOT_STICKY
+        return START_STICKY
+    }
+
+    /** The OS restarted this sticky service after the process died; pick up again only if the user still wants it. */
+    private fun resumeAfterRestart(): Long = synchronized(runtime.control) {
+        if (!runtime.app.prefs.audioCaptureWanted || !runtime.allowed() ||
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return -1
+        if (!runtime.requested) { runtime.requested = true; runtime.generation++ }
+        runtime.generation
     }
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
