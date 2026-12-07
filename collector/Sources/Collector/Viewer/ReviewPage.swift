@@ -15,7 +15,8 @@ struct ReviewPage: View {
   var body: some View {
     TimelineView(.everyMinute) { clock in
       let today = Calendar.current.startOfDay(for: clock.date)
-      ReviewDayContent(reading: reading, selectedDay: store.shownDay(today: today), today: today, now: clock.date, refresh: reading.refresh)
+      ReviewDayContent(reading: reading, selectedDay: store.shownDay(today: today), today: today, now: clock.date,
+                       refresh: reading.refresh &+ store.contentRefresh)
     }
     .background(Palette.paper)
     .navigationTitle("")
@@ -54,6 +55,7 @@ private struct ReviewDayContent: View {
   @State private var staleTimer: Task<Void, Never>?
   @State private var distillStatus: TimelineDistillStatus?
   @State private var organizingEmptyDay: Date?
+  @State private var showingRecovery = false
   let today: Date
   let now: Date
   let refresh: Int
@@ -61,6 +63,12 @@ private struct ReviewDayContent: View {
   private var day: Date { reading.day }
   private var diary: Loader<DayDiary?> { reading.diary }
   private var records: Loader<[HistoryRecord]> { reading.records }
+
+  private struct RecoveryKey: Equatable {
+    let day: Date
+    let refresh: Int
+    let ready: Bool
+  }
 
   private struct LoadKey: Equatable {
     let day: Date
@@ -70,7 +78,7 @@ private struct ReviewDayContent: View {
     let backendReady: Bool
   }
 
-  private var localSetup: AppSetup.ChecklistStep? { store.isRemoteBackend ? nil : reading.backendSetup }
+  private var localSetup: AppSetup.ChecklistStep? { store.isRemoteBackend ? nil : store.backendSetup }
 
   private var allowsDayRecords: Bool { ReviewPage.allowsDayRecords(backendSetup: localSetup) }
   private var density: TimelineDensity { allowsDayRecords ? store.timelineDensity : .compact }
@@ -147,6 +155,20 @@ private struct ReviewDayContent: View {
         await WindowVisibility.pause(.seconds(15))
       }
     }
+    // 只读这一天有没有没转写的录音，几分钟看一次；列表本身打开时才铺开。
+    .task(id: RecoveryKey(day: day, refresh: refresh, ready: localSetup == nil)) {
+      guard localSetup == nil, let service = store.recordingRecovery else { return }
+      let recovery = reading.recovery
+      while !Task.isCancelled {
+        await recovery.reload(service, day: day)
+        await WindowVisibility.pause(.seconds(120))
+      }
+    }
+    .sheet(isPresented: $showingRecovery) {
+      if let service = store.recordingRecovery {
+        RecordingRecoverySheet(audio: service, day: day, state: reading.recovery) { reading.refresh += 1 }
+      }
+    }
     .task(id: store.isRemoteBackend) {
       guard !store.isRemoteBackend else { reading.setupTools = nil; return }
       while !Task.isCancelled {
@@ -162,9 +184,8 @@ private struct ReviewDayContent: View {
       while !Task.isCancelled {
         let reachable = await AppSetup.isReachable(store.api.base)
         guard !Task.isCancelled else { return }
-        reading.backendSetup = AppSetup.checklistStep(in: dataDir, reachable: reachable)
-        reading.backendChecked = true
-        await WindowVisibility.pause(.seconds(reading.backendSetup == nil ? 5 : 1))
+        store.noteBackend(AppSetup.checklistStep(in: dataDir, reachable: reachable))
+        await WindowVisibility.pause(.seconds(store.backendSetup == nil && !store.backendInDoubt ? 5 : 1))
       }
     }
   }
@@ -243,7 +264,7 @@ private struct ReviewDayContent: View {
           if let error = securityEvents.error { SettingsMessage(text: error).transition(.notice) }
         }
       }
-      SetupChecklist(backend: localSetup, backendChecked: reading.backendChecked || store.isRemoteBackend,
+      SetupChecklist(backend: localSetup, backendChecked: store.backendChecked || store.isRemoteBackend,
                      readiness: localSetup == nil ? reading.setup.map {
                        SetupReadiness(health: $0.health, tools: store.isRemoteBackend ? nil : reading.setupTools)
                      } : nil,
@@ -255,7 +276,9 @@ private struct ReviewDayContent: View {
           TimelineUpdateLine(notice: store.update, update: update).id(update.version).transition(.notice)
         }
         if !store.pending.isEmpty { TimelinePendingLine().transition(.notice) }
-        if density == .detailed { recoveryLine }
+        if reading.recovery.failedCount > 0 {
+          RecordingRecoveryNotice(failed: reading.recovery.failedCount) { showingRecovery = true }.transition(.notice)
+        }
       }
     }
   }
@@ -306,9 +329,13 @@ private struct ReviewDayContent: View {
     Section {
       Button(L10n.addTimelineNote) { store.addingNote = true }.keyboardShortcut("n")
     }
-    if density == .compact {
+    if density == .compact || !reading.recovery.recordings.isEmpty {
       Section {
-        Button(L10n.allRecordsForThisDay) { store.showDayRecords(day) }
+        if density == .compact { Button(L10n.allRecordsForThisDay) { store.showDayRecords(day) } }
+        // 没认出声音的录音由系统自己消化（到保留期自动删除），想找回时才从这里打开。
+        if !reading.recovery.recordings.isEmpty {
+          Button(L10n.text(zh: "没转写的录音…", en: "Recordings not transcribed…")) { showingRecovery = true }
+        }
       }
     }
     if lanes.count > 1 || devices.count > 1 {
@@ -397,7 +424,7 @@ private struct ReviewDayContent: View {
   @ViewBuilder private func headline(filteredDevice: String? = nil) -> some View {
     let overview = InkOverviewSnapshot(day: day, text: review?.summary, unfiltered: filteredDevice == nil,
                                        loaded: diary.value != nil && day == selectedDay)
-    InkOverview(snapshot: overview) {
+    InkOverview(snapshot: overview, maxWidth: density == .compact ? TimelineReadingLayout.headlineWidth : .infinity) {
       if density == .compact { compactStatus }
     }
   }
@@ -447,14 +474,6 @@ private struct ReviewDayContent: View {
         }
       }
       .font(.system(size: TextSize.meta))
-      if localSetup == nil { recoveryLine }
-    }
-  }
-
-  @ViewBuilder private var recoveryLine: some View {
-    if let delegate = store.controls as? AppDelegate {
-      RecordingRecoveryLine(audio: delegate.audio, day: day, refresh: refresh) { reading.refresh += 1 }
-        .id(day)
     }
   }
 

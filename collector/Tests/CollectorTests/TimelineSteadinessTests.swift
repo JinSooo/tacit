@@ -1,0 +1,102 @@
+import Foundation
+import Testing
+@testable import Collector
+@testable import CollectorCore
+
+/// 2026-12-07 用户报告：后台一时没回话时，时间线换成了首次安装的准备清单。
+@Test func timelineKeepsItsContentWhileTheBackendIsBrieflyBusy() {
+  var watch = BackendWatch()
+  let start = Date(timeIntervalSince1970: 1_800_000_000)
+  // 这次运行里后台还没好过：照实显示正在准备。
+  #expect(watch.update(.preparing, at: start) == .preparing)
+  #expect(watch.update(nil, at: start.addingTimeInterval(3)) == nil)
+  // 好过以后，十几秒内没回话不算。
+  #expect(watch.update(.failed("busy"), at: start.addingTimeInterval(10)) == nil)
+  #expect(watch.inDoubt)
+  #expect(watch.update(.failed("busy"), at: start.addingTimeInterval(24)) == nil)
+  #expect(watch.update(nil, at: start.addingTimeInterval(25)) == nil)
+  #expect(!watch.inDoubt)
+  // 连续 15 秒都不行才显示。
+  #expect(watch.update(.failed("down"), at: start.addingTimeInterval(30)) == nil)
+  #expect(watch.update(.failed("down"), at: start.addingTimeInterval(45)) == .failed("down"))
+}
+
+private final class ProjectRemovalStub: URLProtocol, @unchecked Sendable {
+  static func api() -> HubAPI {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [Self.self]
+    return HubAPI(base: { URL(string: "http://tacit-project-removal.invalid")! }, token: { "fictional" },
+                  configuration: configuration, busyRetryDelays: [])
+  }
+
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override func stopLoading() {}
+
+  override func startLoading() {
+    guard let url = request.url else { return }
+    let ok = request.httpMethod == "DELETE" && url.path == "/v1/projects/tide"
+    let body = ok ? #"{"ok":true}"# : (url.path == "/v1/projects" ? #"{"projects":[]}"# : #"{"error":"fictional"}"#)
+    let status = ok || url.path == "/v1/projects" ? 200 : 404
+    let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data(body.utf8))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+}
+
+/// 2026-12-07 用户报告：移除项目后跳到时间线，内容是空的。移除项目不删原始记录，时间线读过的内容要留着。
+@MainActor @Test func removingAProjectReturnsToTheTimelineWithItsContent() async throws {
+  let suite = "test.tacit.project-removal.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  let store = ViewerStore(api: ProjectRemovalStub.api(), device: "fictional-mac", controls: nil, preferences: preferences)
+  let day = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000))
+  let timeline = store.reading.state { ReviewDayReading(day: day) }
+  timeline.diary.value = .some(nil)
+  timeline.expanded = "segment"
+
+  store.section = .project("tide")
+  let revision = store.revision
+  try await store.removeProject("tide")
+
+  #expect(store.section == .review)
+  #expect(store.revision == revision)
+  let shown = store.reading.state { ReviewDayReading(day: day) }
+  #expect(shown === timeline)
+  #expect(shown.diary.value != nil)
+  #expect(shown.expanded == "segment")
+}
+
+/// 2026-12-07：同步来的只是整理结果的增删时，原地重读，不清空正在看的内容；原始记录被删时照旧立即撤下。
+@MainActor @Test func derivedSyncChangesRefreshInPlace() async throws {
+  let suite = "test.tacit.sync-refresh.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  let store = ViewerStore(api: ProjectRemovalStub.api(), device: "fictional-mac", controls: nil, preferences: preferences)
+  let day = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000))
+  let timeline = store.reading.state { ReviewDayReading(day: day) }
+  timeline.diary.value = .some(nil)
+  let refresh = store.contentRefresh
+
+  store.applyRemoteSync(dropContent: false, contentChanged: true)
+  #expect(store.reading.state { ReviewDayReading(day: day) }.diary.value != nil)
+  try await Task.sleep(for: .seconds(1.2))
+  #expect(store.contentRefresh == refresh + 1)
+
+  store.applyRemoteSync(dropContent: true, contentChanged: true)
+  #expect(store.reading.state { ReviewDayReading(day: day) }.diary.value == nil)
+}
+
+/// 2026-12-07 用户报告：全部记录页滚动、悬停卡顿。泳道归属按记录算一次，和每条记录的来源一致。
+@Test func strataLanesFollowEachRecordsSource() throws {
+  func record(_ id: String, _ source: String) throws -> HistoryRecord {
+    try HubJSON.decoder().decode(HistoryRecord.self, from: Data("""
+      {"id":"\(id)","source":"\(source)","device":"fictional-mac","kind":"span","t_start":"2026-12-07T09:00:00Z","title":"t","sensitivity":"public"}
+      """.utf8))
+  }
+  let records = try [record("a", "mac.audio"), record("b", "mac.screen"), record("c", "mac.audio"), record("d", "mac.browser")]
+  let layout = StrataLayout(records)
+  #expect(layout.lanes == [.screen, .browser, .voice])
+  #expect(layout.laneIndex.map { layout.lanes[$0] } == records.map { Lane.of($0.source) })
+}

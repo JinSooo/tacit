@@ -83,11 +83,11 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
   let reading = store.reading
   var localNotifications = 0
   store.onRevision = { localNotifications += 1 }
-  store.applyRemoteSync(reloadViews: false)
+  store.applyRemoteSync(dropContent: false, contentChanged: true)
   #expect(store.reading === reading)
   #expect(store.session(in: .settings) === settings)
 
-  store.applyRemoteSync(reloadViews: true)
+  store.applyRemoteSync(dropContent: true, contentChanged: true)
   #expect(localNotifications == 0)
   #expect(store.path == [.runtime, .reviewRecord(id)])
   #expect(store.session(in: .settings).state(settingsLocation) { RecordReading() }.detail == nil)
@@ -135,7 +135,7 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
   #expect(edited.detailed.lane == .agent)
 
   // 别的设备同步来的改动可能已经删掉选中的那条。
-  store.applyRemoteSync(reloadViews: true)
+  store.applyRemoteSync(dropContent: true, contentChanged: true)
   let synced = store.reading.state { ReviewDayReading(day: day) }
   #expect(synced.compactPosition.offset == 900)
   #expect(synced.detailed.selection == nil)

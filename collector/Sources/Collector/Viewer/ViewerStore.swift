@@ -359,6 +359,21 @@ struct HistoryRecordFocus: Equatable {
   var projects: [Project] = []
   /// 侧栏右键和项目页“…”菜单共用一个确认框，放在根视图上，侧栏收起时也能弹出。
   var projectToRemove: Project?
+  /// 本机录音的补转服务；只有这台 Mac 自己录音时才有。
+  @ObservationIgnored var recordingRecovery: (any RecordingRecoveryService)?
+  /// 本机后台的准备状态，整个窗口共用一份：页面因为数据变了重建时，不再从“还没检查过”开始，
+  /// 也不会因为后台一时忙、两秒没回话就把时间线换成首次安装的准备清单（2026-12-07 用户报告）。
+  private(set) var backendSetup: AppSetup.ChecklistStep?
+  private(set) var backendChecked = false
+  @ObservationIgnored private var backendWatch = BackendWatch()
+  /// 后台没回话、还在等它缓过来；这时检查得勤一些。
+  var backendInDoubt: Bool { backendWatch.inDoubt }
+
+  func noteBackend(_ step: AppSetup.ChecklistStep?, at now: Date = .now) {
+    let shown = backendWatch.update(step, at: now)
+    if backendSetup != shown { backendSetup = shown }
+    if !backendChecked { backendChecked = true }
+  }
   var removingProject = false
   var projectRemovalError: String?
   var pending: [PendingItem] = []
@@ -461,11 +476,31 @@ struct HistoryRecordFocus: Equatable {
     self.needsDirectConnection = agentNeedsDirectConnection
   }
 
-  /// 远程下推同步到达后刷新侧栏项目；有删除或重置时递增 revision 触发界面重读（不反触发本地写回调）。
-  func applyRemoteSync(reloadViews: Bool) {
-    if reloadViews {
+  /// 派生内容（整理结果、事项、项目归属）变了时让页面原地重读：屏幕上的内容一直在，读到新的再换上。
+  /// 撤下正文（`revision`）只留给原始记录被删、缓存整份重置这种隐私上必须马上撤的情况。
+  private(set) var contentRefresh = 0
+  @ObservationIgnored private var contentRefreshTask: Task<Void, Never>?
+  struct ContentKey: Hashable { let revision: Int; let refresh: Int }
+  var contentKey: ContentKey { .init(revision: revision, refresh: contentRefresh) }
+
+  /// 同步常常一小批一小批到，合并成一次重读。
+  func refreshContentSoon() {
+    contentRefreshTask?.cancel()
+    contentRefreshTask = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(800))
+      guard !Task.isCancelled else { return }
+      self?.contentRefresh += 1
+    }
+  }
+
+  /// 远程下推同步到达后刷新侧栏项目。原始记录被删或缓存重置时递增 revision 撤下正文（不反触发本地写回调）；
+  /// 只是整理结果有增删时原地重读，不再整页清空——以前每轮整理删掉几个旧事项都会让时间线空一下再出来（2026-12-07 用户报告）。
+  func applyRemoteSync(dropContent: Bool, contentChanged: Bool) {
+    if dropContent {
       activeDaysCache.clear()
       invalidateAfterExternalChange()
+    } else if contentChanged {
+      refreshContentSoon()
     }
     let binding = bindingRevision
     Task {
@@ -489,6 +524,9 @@ struct HistoryRecordFocus: Equatable {
     readingPage = .review
     resetReading()
     resetSettingsDetail()
+    backendWatch = BackendWatch()
+    backendSetup = nil
+    backendChecked = false
     projects = []
     projectToRemove = nil
     removingProject = false
@@ -597,7 +635,9 @@ struct HistoryRecordFocus: Equatable {
       } else { showReview() }
     }
     parked.removeAll { $0.page == .project(id) || $0.path.contains(.project(id)) }
-    revision += 1
+    // 移除项目不删任何原始记录，只是归属变了：通知缓存去取新的，页面原地重读，不清空正在看的内容（2026-12-07 用户报告移除后时间线先空一下）。
+    onRevision?()
+    refreshContentSoon()
     await refreshShared()
   }
 
@@ -768,5 +808,28 @@ struct HistoryRecordFocus: Equatable {
 
   func speakerNames(_ ids: [String]) -> [String] {
     ids.map { id in speakers.first { $0.id == id }?.display ?? id }
+  }
+}
+
+
+/// 时间线顶部的准备清单什么时候出现。这次运行里后台还没好过时照实显示（首次安装、正在启动）；
+/// 好过以后，偶尔一两次没回话（刚移除项目、电脑刚睡醒时后台在忙）不算，连续 15 秒都不行才显示。
+struct BackendWatch {
+  static let grace: TimeInterval = 15
+  private var seenReady = false
+  private var troubleSince: Date?
+
+  var inDoubt: Bool { troubleSince != nil }
+
+  mutating func update(_ step: AppSetup.ChecklistStep?, at now: Date) -> AppSetup.ChecklistStep? {
+    guard let step else {
+      seenReady = true
+      troubleSince = nil
+      return nil
+    }
+    guard seenReady else { return step }
+    let since = troubleSince ?? now
+    troubleSince = since
+    return now.timeIntervalSince(since) >= Self.grace ? step : nil
   }
 }

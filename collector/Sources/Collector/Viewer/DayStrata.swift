@@ -34,6 +34,8 @@ struct DayStrata: View {
   @State private var hover: CGPoint?
   @State private var dragStart: CGFloat?
   @State private var zoom = StrataZoom()
+  @State private var cache = StrataLayoutCache()
+  @Environment(\.colorScheme) private var colorScheme
   static let axisHeight: CGFloat = 18
   static let chapterHeight: CGFloat = 22
 
@@ -42,7 +44,9 @@ struct DayStrata: View {
   var laneGap: CGFloat { 5 }
   var lanePitch: CGFloat { laneHeight + laneGap }
 
-  var lanes: [Lane] { Lane.allCases.filter { l in records.contains { Lane.of($0.source) == l } } }
+  /// 每条记录落在哪条泳道只算一次：以前画每条记录都要把整天的泳道重算一遍，一天上千条记录时是平方级（2026-12-07 实测）。
+  var layout: StrataLayout { cache.layout(for: records) }
+  var lanes: [Lane] { layout.lanes }
   var chapterTop: CGFloat { Self.axisHeight + 4 }
   var lanesTop: CGFloat { chapterTop + (chapters.isEmpty ? 0 : Self.chapterHeight + 8) }
   var height: CGFloat { lanesTop + CGFloat(lanes.count) * lanePitch + 2 }
@@ -68,9 +72,14 @@ struct DayStrata: View {
       // 泳道右端和上面的统计、下面列表的右边线对齐；最后一个整点标签会自己往里收，不需要另留边。
       let plot = CGRect(x: labelWidth, y: 0, width: max(10, geo.size.width - labelWidth), height: height)
       let _ = { zoom.full = full; zoom.plot = plot }()
+      let key = StrataCanvas.Key(layout: ObjectIdentifier(layout), chapters: chapters, plot: plot, domain: d,
+                                 selected: selected, brush: brush, lane: lane, accent: accent, scheme: colorScheme,
+                                 now: Calendar.current.isDate(day, inSameDayAs: now) ? Int(now.timeIntervalSince1970 / 60) : nil)
       ZStack(alignment: .topLeading) {
         // 缩放不做推拉动画：每一帧都要按新刻度重画整天的记录，实测会连续掉帧；双指缩放和平移本来就跟手。
-        Canvas { ctx, _ in draw(ctx, plot: plot, domain: d) }
+        // 整天的记录只在数据、选中、筛选或尺寸变了时重画；指针移动只挪上面那条虚线和提示卡。
+        StrataCanvas(key: key) { ctx in draw(ctx, plot: plot, domain: d) }.equatable()
+        hoverLine(plot: plot)
         laneLabels
       }
       .contentShape(Rectangle())
@@ -128,9 +137,8 @@ struct DayStrata: View {
 
   func hit(_ p: CGPoint, plot: CGRect, domain d: ClosedRange<Date>) -> HistoryRecord? {
     guard let i = laneIndex(at: p.y), p.x >= plot.minX else { return nil }
-    let l = lanes[i]
     var best: (HistoryRecord, CGFloat)?
-    for r in records where Lane.of(r.source) == l {
+    for (r, lane) in zip(records, layout.laneIndex) where lane == i {
       let a = x(r.start, plot, d), b = max(a + 2, x(r.end ?? r.start, plot, d))
       let dist: CGFloat = p.x < a ? a - p.x : (p.x > b ? p.x - b : 0)
       if dist <= 4, best == nil || dist < best!.1 || (dist == best!.1 && b - a < 6) { best = (r, dist) }
@@ -283,7 +291,7 @@ struct DayStrata: View {
     }
 
     // 泳道底色
-    for (i, l) in lanes.enumerated() {
+    for (i, l) in layout.lanes.enumerated() {
       let y = lanesTop + CGFloat(i) * lanePitch
       let dim = lane != nil && lane != l
       ctx.fill(Path(roundedRect: CGRect(x: plot.minX, y: y, width: plot.width, height: laneHeight), cornerRadius: min(Radius.control, laneHeight / 2)),
@@ -292,9 +300,9 @@ struct DayStrata: View {
 
     // 活动
     var selectedRect: CGRect?
-    for r in records {
-      let sourceLane = Lane.of(r.source)
-      guard let i = lanes.firstIndex(of: sourceLane) else { continue }
+    let layout = self.layout, lanes = layout.lanes
+    for (r, i) in zip(records, layout.laneIndex) {
+      let sourceLane = lanes[i]
       let y = lanesTop + CGFloat(i) * lanePitch
       let a = x(r.start, plot, d)
       let recordSelected = r.id == selected
@@ -335,11 +343,16 @@ struct DayStrata: View {
       ctx.stroke(line, with: .color(accent), lineWidth: 1.2)
       ctx.fill(Path(ellipseIn: CGRect(x: px - 3, y: Self.axisHeight - 5, width: 6, height: 6)), with: .color(accent))
     }
+  }
 
-    // 悬停指示线
+  /// 悬停指示线单独一层，指针移动时不重画整天的记录。
+  @ViewBuilder func hoverLine(plot: CGRect) -> some View {
     if let h = hover, h.x >= plot.minX, h.x <= plot.maxX {
-      var line = Path(); line.move(to: CGPoint(x: h.x, y: Self.axisHeight)); line.addLine(to: CGPoint(x: h.x, y: bottom))
-      ctx.stroke(line, with: .color(Palette.ink.opacity(0.25)), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+      Path { line in
+        line.move(to: CGPoint(x: h.x, y: Self.axisHeight)); line.addLine(to: CGPoint(x: h.x, y: height - 2))
+      }
+      .stroke(Palette.ink.opacity(0.25), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+      .allowsHitTesting(false)
     }
   }
 
@@ -408,3 +421,57 @@ struct DayStrata: View {
   }
 }
 
+
+
+/// 泳道和每条记录所在泳道的序号，跟着记录一起换。
+final class StrataLayout {
+  let lanes: [Lane]
+  let laneIndex: [Int]
+
+  init(_ records: [HistoryRecord]) {
+    let of = records.map { Lane.of($0.source) }
+    let present = Set(of)
+    lanes = Lane.allCases.filter(present.contains)
+    let position = Dictionary(uniqueKeysWithValues: lanes.enumerated().map { ($1, $0) })
+    laneIndex = of.map { position[$0]! }
+  }
+}
+
+/// 只在记录变了时重建；同一份数组（没重新读取）直接命中。
+final class StrataLayoutCache {
+  private var records: [HistoryRecord]?
+  private var cached: StrataLayout?
+
+  func layout(for records: [HistoryRecord]) -> StrataLayout {
+    if let cached, self.records == records { return cached }
+    let next = StrataLayout(records)
+    self.records = records
+    cached = next
+    return next
+  }
+}
+
+/// 整天记录的那张图。外面的视图因为悬停、滚动重算时，只要 key 没变就沿用上次画好的。
+private struct StrataCanvas: View, Equatable {
+  struct Key: Equatable {
+    let layout: ObjectIdentifier
+    let chapters: [DayStrata.Chapter]
+    let plot: CGRect
+    let domain: ClosedRange<Date>
+    let selected: String?
+    let brush: ClosedRange<Date>?
+    let lane: Lane?
+    let accent: Color
+    let scheme: ColorScheme
+    let now: Int?
+  }
+
+  let key: Key
+  let draw: (GraphicsContext) -> Void
+
+  static func == (a: Self, b: Self) -> Bool { a.key == b.key }
+
+  var body: some View {
+    Canvas { ctx, _ in draw(ctx) }
+  }
+}
