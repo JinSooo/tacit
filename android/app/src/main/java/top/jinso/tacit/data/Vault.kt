@@ -933,6 +933,7 @@ internal fun JSONObject?.resetSummaryPointLimitWhenPairingChanges(previous: JSON
 
 internal fun JSONObject.learnSummaryPointLimit(reply: JSONObject): Boolean {
     if (liveDestination() == null) return false
+    if (!reply.has(SUMMARY_MAX_POINTS_FIELD)) return remove(SUMMARY_MAX_POINTS_FIELD) != null
     val limit = when (val value = reply.opt(SUMMARY_MAX_POINTS_FIELD)) {
         is Int -> value.toLong()
         is Long -> value

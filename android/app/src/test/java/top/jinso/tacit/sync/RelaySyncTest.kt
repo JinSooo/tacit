@@ -10,8 +10,12 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import top.jinso.tacit.data.CaptureState
+import top.jinso.tacit.data.ConversationPointSource
+import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.OperationJournal
 import top.jinso.tacit.data.ReclaimedSpace
+import top.jinso.tacit.data.learnSummaryPointLimit
+import top.jinso.tacit.data.summaryUploadPointLimit
 import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
@@ -683,6 +687,105 @@ class RelaySyncTest {
         exchange.resumeWrites()
         assertEquals(listOf(request.nonce, request.nonce), fake.puts)
         assertTrue(resumed.deliveries().isEmpty())
+    }
+
+    @Test fun directFirstSummaryUploadUsesTheAnnouncedLimit() = runBlocking {
+        firstSummaryUploadUsesTheAnnouncedLimit(relay = false)
+    }
+
+    @Test fun relayFirstSummaryUploadUsesTheAnnouncedLimit() = runBlocking {
+        firstSummaryUploadUsesTheAnnouncedLimit(relay = true)
+    }
+
+    @Test fun directHubDowngradeRetriesARejectedSummaryAtFivePoints() = runBlocking {
+        hubDowngradeRetriesARejectedSummaryAtFivePoints(relay = false)
+    }
+
+    @Test fun relayHubDowngradeRetriesARejectedSummaryAtFivePoints() = runBlocking {
+        hubDowngradeRetriesARejectedSummaryAtFivePoints(relay = true)
+    }
+
+    private suspend fun firstSummaryUploadUsesTheAnnouncedLimit(relay: Boolean) {
+        val round = SummaryRound(relay, announcedLimit = 7)
+        round.sync()
+
+        assertEquals(listOf("conversations", "conversations.put"), round.requests)
+        assertEquals(listOf(7), round.sentPoints)
+        assertEquals(7, round.savedConnection?.summaryUploadPointLimit())
+        assertFalse(round.pending)
+    }
+
+    private suspend fun hubDowngradeRetriesARejectedSummaryAtFivePoints(relay: Boolean) {
+        val round = SummaryRound(relay, announcedLimit = null)
+        round.connection.learnSummaryPointLimit(JSONObject().put("summary_max_points", 7))
+        val rejected = runCatching { round.upload(round.send) }.exceptionOrNull() as DeviceStatus
+        assertEquals(400, rejected.status)
+        assertTrue(round.pending)
+
+        round.sync()
+
+        assertEquals(listOf("conversations.put", "conversations", "conversations.put"), round.requests)
+        assertEquals(listOf(7, 5), round.sentPoints)
+        val persisted = requireNotNull(round.savedConnection)
+        assertFalse(persisted.has("summary_max_points"))
+        assertEquals(5, persisted.summaryUploadPointLimit())
+        assertFalse(round.pending)
+    }
+
+    private inner class SummaryRound(private val relay: Boolean, private val announcedLimit: Int?) {
+        val connection = JSONObject().put("hub", "fixture-hub").put("device", "android-aebagbaf")
+        private val summary = ConversationSummary("fixture-record", listOf("fixture-record"), 0, 1,
+            "Museum inventory", "The inventory date is set.", List(7) { "Decision ${it + 1}" },
+            List(7) { listOf(ConversationPointSource("fixture-record", "fixture-record", it)) })
+        var savedConnection: JSONObject? = null
+        var pending = true
+            private set
+        val requests = mutableListOf<String>()
+        val sentPoints = mutableListOf<Int>()
+        val send: suspend (String, JSONObject) -> JSONObject = if (relay) {
+            fake.onPut = { nonce, wire -> fake.down[nonce] = seal(nonce, reply(openRequest(wire))) }
+            // Keep the journal across the failed upload and the retry to exercise the cached 400.
+            RelayExchange(protocol, RelayJournal(connection, {}), fake.client(), { _, _ -> fail("Unexpected receipt") })::send
+        } else {
+            DeviceClient(hubKey, phone, { wire ->
+                val request = openRequest(wire)
+                DeviceHttpReply(200, seal(request.getString("nonce"), reply(request)))
+            }, "android-aebagbaf")::send
+        }
+
+        suspend fun sync() = syncSummaryOperations(connection, JSONObject().put("from", 0).put("to", now), send, relay,
+            saveLimit = { savedConnection = JSONObject(connection.toString()) },
+            receiveSummaries = { assertEquals(0, it.getJSONArray("conversations").length()) },
+            uploadSummaries = ::upload,
+        )
+
+        suspend fun upload(request: suspend (String, JSONObject) -> JSONObject) {
+            val summaries = if (pending) listOf(summary) else emptyList()
+            val reply = request("conversations.put", summaryUploadBody(connection, true, summaries))
+            if (summary.id in reply.getJSONArray("saved").strings()) pending = false
+        }
+
+        private fun reply(request: JSONObject): JSONObject {
+            val operation = request.getString("op").also(requests::add)
+            val body = when (operation) {
+                "conversations" -> JSONObject().put("conversations", JSONArray())
+                "conversations.put" -> {
+                    val uploaded = request.getJSONObject("body").getJSONArray("summaries").getJSONObject(0)
+                    val points = uploaded.getJSONArray("points").strings()
+                    sentPoints += points.size
+                    assertEquals(summary.points.take(points.size), points)
+                    val sources = uploaded.getJSONArray("point_sources")
+                    assertEquals((0 until points.size).toList(), List(sources.length()) {
+                        sources.getJSONArray(it).getJSONObject(0).getInt("line_index")
+                    })
+                    if (points.size > (announcedLimit ?: 5)) return JSONObject().put("status", 400)
+                    JSONObject().put("saved", JSONArray(listOf(summary.id))).put("stale", JSONArray())
+                }
+                else -> error("Unexpected summary operation $operation")
+            }
+            body.put("summary_max_points", announcedLimit)
+            return JSONObject().put("status", 200).put("body", body)
+        }
     }
 
     private fun id(value: Int) = ByteArray(16) { value.toByte() }.base64url()
