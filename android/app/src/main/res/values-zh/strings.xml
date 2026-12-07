@@ -315,7 +315,7 @@
     <string name="undo_failed">暂时无法撤销，请稍后重试</string>
     <string name="untranscribed_already_removed">这段录音已不存在</string>
     <string name="untranscribed_already_transcribed">这段录音已转成文字，请在时间线中删除记录</string>
-    <string name="untranscribed_audio_hint">这些录音在本地未检测到足够时长的你的声音，因此未转写也未上传，保留期满会自动清除。</string>
+    <string name="untranscribed_audio_hint">没认出你声音的录音不会转写和上传，保留期满会自动清除。</string>
     <string name="untranscribed_audio_title">未转写录音</string>
     <string name="untranscribed_expired">音频已过保留期</string>
     <string name="untranscribed_no_speech">未识别到有效文字</string>
@@ -356,7 +356,7 @@
     <string name="yesterday">昨天</string>
     <string name="yesterday_at">昨天 %1$s</string>
     <plurals name="audio_without_voice">
-        <item quantity="other">%1$s 段没认出你的声音，未转写</item>
+        <item quantity="other">%1$s 段录音未转写</item>
     </plurals>
     <plurals name="backdrop_count">
         <item quantity="other">另有 %1$s 条屏幕和网页记录</item>
@@ -371,7 +371,7 @@
         <item quantity="other">%1$s 天</item>
     </plurals>
     <plurals name="more_audio_without_voice">
-        <item quantity="other">另有 %1$s 段没认出你的声音，未转写</item>
+        <item quantity="other">另有 %1$s 段录音未转写</item>
     </plurals>
     <plurals name="original_transcript_count">
         <item quantity="other">%1$s 条原始转写</item>
