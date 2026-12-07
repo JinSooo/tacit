@@ -1,3 +1,4 @@
+import AudioAnalysis
 import Foundation
 import AudioStore
 import CollectorCore

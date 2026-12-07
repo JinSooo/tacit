@@ -1,3 +1,4 @@
+@testable import AudioAnalysis
 import Foundation
 import Testing
 import Darwin
