@@ -315,7 +315,7 @@
     <string name="undo_failed">Couldn\'t undo. Try again later.</string>
     <string name="untranscribed_already_removed">This recording was already removed</string>
     <string name="untranscribed_already_transcribed">Already transcribed. Delete the record from the timeline instead.</string>
-    <string name="untranscribed_audio_hint">Recordings where your voice wasn\'t recognized aren\'t transcribed or uploaded. They clear automatically after the retention period.</string>
+    <string name="untranscribed_audio_hint">Recordings where your voice wasn\'t recognized aren\'t transcribed or uploaded, and clear automatically after the retention period.</string>
     <string name="untranscribed_audio_title">Untranscribed recordings</string>
     <string name="untranscribed_expired">Audio expired</string>
     <string name="untranscribed_no_speech">No speech recognized</string>
