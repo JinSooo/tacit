@@ -112,12 +112,12 @@ struct ProjectPage: View {
       VStack(alignment: .leading, spacing: 8) {
         sectionTitle(L10n.pendingProjectEvidence)
         ForEach(pendingEvidence.records) { record in
-          let source = SourceInfo.name(record.source)
+          let source = SourceInfo.name(record.source, catalog: store.capture.sources)
           let time = ViewerTime.parse(record.tStart).map { "\(Fmt.date($0)) \(ViewerFormat.clock($0))" }
           Button {
             store.path.append(.projectEvidenceRecord(project: id, record: record.id))
           } label: {
-            Text([time, source].compactMap { $0 }.joined(separator: " · "))
+            Text([time, source].compactMap { $0 }.joined(separator: L10n.comma))
               .multilineTextAlignment(.leading)
           }
           .buttonStyle(.accentLink).font(.system(size: TextSize.meta))
@@ -159,7 +159,7 @@ struct ProjectPage: View {
         .padding(.horizontal, TimelineReadingLayout.edge)
     } else if current, let page = timeline.value {
       if page.days.isEmpty {
-        ReadingNote(text: L10n.noSummaryToShowForThisProject, scale: .section)
+        ReadingNote(text: L10n.noRecentProjectActivity, scale: .section)
           .padding(.horizontal, TimelineReadingLayout.edge)
       } else {
         LazyVStack(alignment: .leading, spacing: 28) {

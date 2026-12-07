@@ -70,7 +70,8 @@ function speaker(axis: number, name: string | null, fields: Partial<RecordV1> = 
   // Seed the old naming workflow's pending state without depending on its suggestion thresholds.
   if (name !== null) ctx.db.db.prepare("UPDATE speakers SET status='asked' WHERE id=?").run(id);
   if (name === "我") audioStore.resolve(id, "me");
-  else if (name !== null) audioStore.resolve(id, "rename", name);
+  // Naming other people was removed on 2026-12-06; names confirmed before that stay in the table.
+  else if (name !== null) ctx.db.db.prepare("UPDATE speakers SET name=?,status='confirmed' WHERE id=?").run(name, id);
   return record;
 }
 

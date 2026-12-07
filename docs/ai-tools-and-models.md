@@ -10,11 +10,15 @@ English | [简体中文](zh/ai-tools-and-models.md)
 
 ## Connecting AI tools (MCP)
 
-Tacit exposes a local Model Context Protocol (MCP) server so AI tools can query your work history and project progress.
+Recording and reading your own history work by themselves, including when Tacit records your AI sessions. Connect an AI tool only if you want it to look up your history or project progress. Tacit uses Model Context Protocol (MCP) for this connection.
+
+![Mac AI settings with a separate Summary model row above Connect AI tools](../site/src/assets/product/mac-ai-settings-en-light.png)
+
+*This real interface with sample data shows where to connect a tool in Mac settings.*
 
 ### One-click connection
 
-Open **Settings › AI** on Mac or **Settings › AI tools** on Windows to connect or disconnect tested tools with one click:
+Open **Settings › AI** on Mac or **Settings › AI tools** on Windows to connect or disconnect the following tools with one click:
 
 - **Claude Code** (Mac & Windows)
 - **Codex** (Mac & Windows)
@@ -38,7 +42,7 @@ Any AI tool that supports standard MCP—such as **Cursor**, **Kimi CLI**, **Ope
 | `get` | Reads a specific task, project, day, or raw record by ID at `brief`, `detail`, or `evidence` level, with cursor pagination for long records. |
 | `history_append` | Appends a new record to History **only when you explicitly ask** (for example, "save this discussion to my history"). Deduplicates repeated imports, attaches corrections when content changes, and blocks detected secrets before writing. |
 
-Once connected, try asking your AI tool:
+If a search returns no matches, try different words, a wider date range, or fewer filters. If Tacit reports that the library is empty, open Tacit and start recording. If the service is unreachable, open Tacit or check the direct connection to the remote service before retrying. Once connected, try asking your AI tool:
 
 ```text
 Check this project's current progress and open questions.
@@ -49,7 +53,7 @@ Save the key conclusions from this discussion to my Tacit history.
 
 ### Permissions and audit trail
 
-AI tools connect using an automatically issued restricted identity. They can query history and append records when asked, but cannot modify existing records, delete data, or change settings. Every query and append is recorded in **Settings › Advanced › Run log** on Mac (**Settings › Maintenance › Run log** on Windows), including the client name and project context.
+AI tools connect using an automatically issued restricted identity. They can query history and append records when asked, but cannot modify existing records, delete data, or change settings. Every query and append is recorded in **Settings › Advanced › Run log** on Mac (**Settings › Maintenance › Run log** on Windows), including the client name and project context. On Mac, **Settings › Privacy › What AI has read** opens the read history directly.
 
 > [!NOTE]
 > When your Mac or Windows PC is connected to a remote background service, AI tools communicate with it directly over encrypted HTTP. If your connection currently works only through a relay mailbox (no direct route), AI tool queries are unavailable until direct connectivity is restored.
@@ -61,7 +65,7 @@ Open **Settings › AI › Summary model** on Mac or **Settings › AI models** 
 ### Supported providers
 
 - **Claude Code CLI (`claude -p`)**: Uses the Claude Code account already signed in on your computer. Tacit never reads or copies its login token.
-- **Codex CLI (`codex exec`)**: Uses the Codex account already signed in on your computer.
+- **Codex CLI (`codex exec`)**: Uses the Codex account already signed in on your computer. Both CLIs use the model service selected in their own settings.
 - **Anthropic API**: Direct Anthropic API key (stored in macOS Keychain on Mac or protected with Windows DPAPI on Windows; never echoed back in the UI).
 - **OpenAI-compatible API / custom base URL**: Works with OpenAI, third-party relays, or your own self-hosted OpenAI-compatible server (including Ollama or LM Studio).
 
@@ -71,13 +75,13 @@ On first launch, if no model is configured yet, Tacit automatically checks your 
 
 Tacit runs three summary tasks: **Live** (polishing individual activities and conversation summaries), **Hourly roundup** (updating tasks and project overviews), and **Daily timeline** (Day overview and daily wrap-up).
 
-- When all three tasks use the same provider and model, Settings combines them into a single **Summary model** card so edits apply to all three at once.
-- Click **Set up each task separately** at the bottom of the card if you want different models—for example, a faster model for Live and a stronger model for Daily timeline. You can collapse back anytime with **Use this setup for all tasks**.
+- On Mac, tasks with the same provider, endpoint, and thinking effort share one **Summary model** card. You can select a different model for each task in that card.
+- To separate settings by task, click **Set up each task separately** if they share one model, or **Use different providers** if they already use different models.
 - After editing any model setting, click **Test connection** and then **Save**. Changes take effect only after saving.
 
 ### Frequency, daily token limit, and cooldowns
 
-Under **Settings › Advanced › Summaries** on Mac (**Settings › AI models › Timeline summarization** on Windows), you control how often Tacit calls your model:
+Under **Settings › Advanced › Summaries** on Mac (**Settings › AI models › Timeline summaries** on Windows), you control how often Tacit calls your model:
 
 - **Summarize timeline**: After each activity (once it has been quiet for 30 minutes), Hourly, or Only at night.
 - **Day overview**: Hourly, Every 3 hours, or Only at night.

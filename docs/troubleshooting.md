@@ -44,7 +44,9 @@ When reporting the issue, send the text from **View reason** together with your 
 
 ## A recording hasn't been transcribed
 
-Open **Settings › Sources › Recording**. Check microphone access, the selected microphone, and the transcription queue. If the Timeline asks you to confirm your voice, do that first. Include the recording time, whether you were in a meeting, and the queue status in your report.
+**On Android**, check the home screen first. If Tacit asks for microphone access, grant it and turn on recording. If the speech models are missing, tap **Download** (about 280 MB). If that fails, read the reason and tap **Retry** in the same spot. When **Is this your voice?** appears, listen and confirm your voice. The first prompt takes about 45 seconds of speech from the same voice. For clips that are still on your phone, open **Untranscribed recordings** at the bottom of the day. See [the Android guide](android-and-sync.md#use-android-on-its-own) for the full sequence.
+
+**On Mac or Windows**, open **Settings › Sources › Recording**. Check microphone access, the selected microphone, and the transcription queue. If the Timeline asks you to confirm your voice, do that first. Include the recording time, whether you were in a meeting, and the queue status in your report.
 
 ## Tacit crashes
 

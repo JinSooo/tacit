@@ -11,6 +11,50 @@ import CollectorCore
     var hour: [HistoryRecord]? = nil
     var recent: [HistoryRecord]? = nil
     var recentError: String? = nil
+    var recentReadAt: Date? = nil
+
+    var nowSummary: String? { now.flatMap { $0?.activitySummary } }
+    var nowNotice: NowState.Notice? { now.flatMap { $0?.activityNotice } }
+    var nowUpdatedAt: Date? { now.flatMap { $0?.updatedAt }.flatMap(ViewerTime.parse) }
+    var showsNowPlaceholder: Bool { now != nil && nowSummary == nil && nowNotice == nil && nowError == nil }
+    var staleRecentReadAt: Date? { recentError != nil ? recentReadAt : nil }
+
+    func hourSpans(within range: ClosedRange<Date>) -> [DateInterval] {
+      (hour ?? []).compactMap { record in
+        guard let end = record.end else { return nil }
+        let start = max(record.start, range.lowerBound)
+        let stop = min(end, range.upperBound)
+        return start < stop ? DateInterval(start: start, end: stop) : nil
+      }
+    }
+
+    mutating func apply(now n: Result<NowState?, Error>, hour h: Result<[HistoryRecord], Error>,
+                        recent r: Result<[HistoryRecord], Error>, readAt: Date) {
+      switch n {
+      case .success(let value):
+        now = .some(value)
+        nowError = nil
+      case .failure(let error) where !(error is CancellationError):
+        nowError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
+      case .failure:
+        break
+      }
+      switch h {
+      case .success(let value): hour = value
+      case .failure(let error) where error is CancellationError: break
+      case .failure: hour = nil
+      }
+      switch r {
+      case .success(let value):
+        recent = value
+        recentReadAt = readAt
+        recentError = nil
+      case .failure(let error) where !(error is CancellationError):
+        recentError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
+      case .failure:
+        break
+      }
+    }
   }
 
   @Published private(set) var snapshot = Snapshot()
@@ -19,7 +63,7 @@ import CollectorCore
   private var route: String? = nil
   private var cacheGeneration = 0
 
-  func resetIfRouteChanged(_ nextRoute: String?) {
+  private func resetIfRouteChanged(_ nextRoute: String?) {
     guard route != nextRoute else { return }
     route = nextRoute
     clearCachedReads()
@@ -28,6 +72,12 @@ import CollectorCore
   func clearCachedReads() {
     cacheGeneration += 1
     snapshot = Snapshot()
+  }
+
+  func prepareToPresent(using store: ViewerStore, at now: Date = .now) {
+    resetIfRouteChanged(store.remoteBackend.map { String(describing: $0.context.binding.route) })
+    readCounter.update(store.agentReadCountInput(at: now, visible: true, reduced: Motion.reduced), now: now)
+    presented = true
   }
 
   func load(using store: ViewerStore) async {
@@ -64,27 +114,7 @@ import CollectorCore
 
     // 三项结果合成一次状态更新提交，避免先后回来把窗口高度连环撑高/缩矮多次。
     var next = snapshot
-    switch n {
-    case .success(let value):
-      next.now = .some(value)
-      next.nowError = nil
-    case .failure(let error) where !(error is CancellationError):
-      next.nowError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
-    case .failure:
-      break
-    }
-    if case .success(let value) = h {
-      next.hour = value
-    }
-    switch r {
-    case .success(let value):
-      next.recent = value
-      next.recentError = nil
-    case .failure(let error) where !(error is CancellationError):
-      next.recentError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
-    case .failure:
-      break
-    }
+    next.apply(now: n, hour: h, recent: r, readAt: .now)
     snapshot = next
   }
 }
@@ -118,7 +148,7 @@ struct MenuBarPanel: View {
       status.padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 4)
       VStack(alignment: .leading, spacing: 16) {
         nowText
-        if model.snapshot.hour?.isEmpty != true { hourStrip }
+        hourStrip
       }
       .padding(16)
       recentList.padding(.bottom, 4)
@@ -185,11 +215,11 @@ struct MenuBarPanel: View {
                 .buttonStyle(.plain)
                 .help(L10n.Settings.seeWhatAIHasRead)
             } else if let subtitle {
-              Text(subtitle).help(c.hubError ?? "")
+              Text(subtitle)
             }
           }
-          .font(.system(size: TextSize.caption)).foregroundStyle(c.hubError == nil ? Palette.muted : Palette.attention)
-          .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+          .font(.system(size: TextSize.caption)).foregroundStyle(c.saveIssue?.needsAttention == true ? Palette.attention : Palette.muted)
+          .lineLimit(c.saveIssue == nil ? 2 : nil).fixedSize(horizontal: false, vertical: true)
         }
       }
       Spacer(minLength: 8)
@@ -233,7 +263,7 @@ struct MenuBarPanel: View {
   /// 发送异常优先；正常记录时和侧栏一样写“AI 今天查了 N 次”，0 次不写（docs/rules/settings-ui.md，2026-12-05）。
   var subtitle: String? {
     let c = store.capture
-    if c.hubError != nil { return L10n.text(zh: "连不上后台服务，记录暂存在内存里", en: "Can't reach the background service. Records are temporarily held in memory.") }
+    if let issue = c.saveIssue { return issue.message }
     if case .paused(let until) = c.state { return L10n.pausedUntil(ViewerFormat.clock(until)) }
     if c.queue > 0 { return L10n.Menu.queued(c.queue) }
     return nil
@@ -242,26 +272,33 @@ struct MenuBarPanel: View {
   // MARK: 此刻
 
   @ViewBuilder var nowText: some View {
+    let snapshot = model.snapshot
     Button { open(.timeline) } label: {
       VStack(alignment: .leading, spacing: 4) {
-        if let state = model.snapshot.now {
-          if let feedback = state?.feedback { Text(feedback).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true) }
-          if let brief = state?.activitySummary {
-            Text(brief)
-              .font(.serif(TextSize.title)).lineSpacing(TextSize.serifLineSpacing(TextSize.title)).foregroundStyle(.primary)
-              .lineLimit(4).multilineTextAlignment(.leading)
-              .fixedSize(horizontal: false, vertical: true)
+        if let error = snapshot.nowError {
+          if snapshot.nowSummary != nil || snapshot.nowNotice != nil {
+            panelNote(L10n.text(zh: "未能更新此刻", en: "Couldn't refresh current activity")).help(error)
           } else {
-            Text(L10n.text(zh: "记录一会儿之后，这里会写出你此刻在做什么。", en: "Your current activity will appear here after Tacit has recorded for a while.")).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
-              .fixedSize(horizontal: false, vertical: true)
+            panelNote(L10n.text(zh: "读不到此刻在做什么。", en: "Couldn't load current activity."), prominent: true).help(error)
           }
-          if let at = state?.updatedAt.flatMap(ViewerTime.parse) {
-            Text(Fmt.updated(at)).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
-          }
-        } else if model.snapshot.nowError != nil {
-          Text(L10n.text(zh: "连不上后台服务，暂时看不到此刻在做什么。", en: "Can't reach the background service to show your current activity.")).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
+        }
+        switch snapshot.nowNotice {
+        case .pending(let message), .failed(let message):
+          panelNote(message, prominent: snapshot.nowSummary == nil)
+        case nil:
+          EmptyView()
+        }
+        if let brief = snapshot.nowSummary {
+          Text(brief)
+            .font(.serif(TextSize.title)).lineSpacing(TextSize.serifLineSpacing(TextSize.title)).foregroundStyle(.primary)
+            .lineLimit(4).multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
-        } else {
+          if let at = snapshot.nowUpdatedAt {
+            panelNote(Fmt.updated(at))
+          }
+        } else if snapshot.showsNowPlaceholder {
+          panelNote(L10n.text(zh: "记录一会儿之后，这里会写出你此刻在做什么。", en: "Your current activity will appear here after Tacit has recorded for a while."), prominent: true)
+        } else if snapshot.now == nil && snapshot.nowError == nil {
           RoundedRectangle(cornerRadius: Radius.control).fill(.quaternary).frame(height: 40)
         }
       }
@@ -271,26 +308,31 @@ struct MenuBarPanel: View {
     .buttonStyle(.plain)
   }
 
+  private func panelNote(_ text: String, prominent: Bool = false) -> some View {
+    Text(text).font(.system(size: prominent ? TextSize.body : TextSize.caption))
+      .foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+  }
+
   // MARK: 近 1 小时
 
   var hourStrip: some View {
     TimelineView(.everyMinute) { ctx in
       let range = ctx.date.addingTimeInterval(-Self.window)...ctx.date
-      let rows = model.snapshot.hour ?? []
-      VStack(alignment: .leading, spacing: 6) {
-        HStack(alignment: .firstTextBaseline) {
-          Text(L10n.text(zh: "近 1 小时", en: "Past hour")).font(.system(size: TextSize.caption, weight: .semibold)).foregroundStyle(Palette.muted)
-          Spacer()
-          if model.snapshot.hour != nil {
+      let spans = model.snapshot.hourSpans(within: range)
+      if !spans.isEmpty {
+        VStack(alignment: .leading, spacing: 6) {
+          HStack(alignment: .firstTextBaseline) {
+            Text(L10n.text(zh: "近 1 小时", en: "Past hour")).font(.system(size: TextSize.caption, weight: .semibold)).foregroundStyle(Palette.muted)
+            Spacer()
             // 记录时段的并集落在这一小时内的长度，重叠只算一次。
-            let activity = Fmt.duration(ActiveTime.seconds(rows, within: range))
+            let activity = Fmt.duration(TimelineActivity.union(spans).reduce(0) { $0 + $1.duration })
             let summary = L10n.text(zh: "活跃 \(activity)", en: "\(activity) active")
             Text(summary)
               .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
               .rollingNumber(summary)
           }
+          HourBar(spans: spans, range: range)
         }
-        HourBar(records: rows, range: range)
       }
     }
   }
@@ -298,11 +340,17 @@ struct MenuBarPanel: View {
   // MARK: 最近记录
 
   @ViewBuilder var recentList: some View {
-    if let rows = model.snapshot.recent {
-      if rows.isEmpty {
+    let snapshot = model.snapshot
+    if let rows = snapshot.recent, snapshot.recentError == nil || !rows.isEmpty {
+      if let at = snapshot.staleRecentReadAt, let error = snapshot.recentError {
+        let time = Fmt.updated(at)
+        panelNote(L10n.text(zh: "未能更新最近记录，\(time)", en: "Couldn't refresh recent records, \(time)"))
+          .help(error).padding(.horizontal, 16)
+      }
+      if rows.isEmpty && !snapshot.showsNowPlaceholder {
         Text(L10n.text(zh: "还没有记录", en: "No records yet")).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
           .frame(maxWidth: .infinity, minHeight: 60)
-      } else {
+      } else if !rows.isEmpty {
         let runs = RecentRuns.group(rows)
         VStack(spacing: 0) {
           ForEach(Array(runs.enumerated()), id: \.element[0].id) { index, run in
@@ -313,7 +361,7 @@ struct MenuBarPanel: View {
         }
         .padding(.horizontal, 6)
       }
-    } else if let e = model.snapshot.recentError {
+    } else if let e = snapshot.recentError {
       Text(L10n.text(zh: "读不到最近的记录", en: "Couldn't load recent records")).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).help(e).padding(.horizontal, 16).padding(.vertical, 12)
     } else {
       // 占住大致高度，读完后面板不会突然变高一大截。
@@ -449,7 +497,7 @@ struct RecentRow: View {
 /// 近 1 小时的活动带：有记录的时段涂深，右端是现在。
 struct HourBar: View {
   @Environment(\.viewerAccent) private var accent
-  let records: [HistoryRecord]
+  let spans: [DateInterval]
   let range: ClosedRange<Date>
 
   var body: some View {
@@ -459,11 +507,9 @@ struct HourBar: View {
       let position = { (date: Date) in
         CGFloat(min(max(date.timeIntervalSince(range.lowerBound) / span, 0), 1)) * size.width
       }
-      for record in records {
-        let end = record.end ?? record.start
-        guard end >= range.lowerBound, record.start <= range.upperBound else { continue }
-        let startX = position(record.start)
-        let width = position(end) - startX
+      for activity in spans {
+        let startX = position(activity.start)
+        let width = position(activity.end) - startX
         let inset = min(1, max(0, width) / 4)
         let markWidth = max(1.5, width - 2 * inset)
         let x = max(0, min(startX + inset, size.width - markWidth))
@@ -547,10 +593,7 @@ struct PanelButtonStyle: ButtonStyle {
     anchor = anchorWindow.convertToScreen(button.convert(button.bounds, to: nil))
     // 打开前先同步刷新本机采集状态，避免副标题在第一帧之后冒出来撑跳面板。
     store.refreshCapture()
-    model.resetIfRouteChanged(store.remoteBackend.map { String(describing: $0.context.binding.route) })
-    let now = Date.now
-    model.readCounter.update(store.agentReadCountInput(at: now, visible: true, reduced: Motion.reduced), now: now)
-    model.presented = true
+    model.prepareToPresent(using: store)
     let p = panel ?? makePanel()
     panel = p
     // 每次打开都挂新视图（关掉后轮询随之停止），但复用 model 里最近一次的数据，避免先显占位再跳高。
@@ -713,6 +756,11 @@ struct PanelButtonStyle: ButtonStyle {
     }
   }
 
+  static func shouldHandleEscape(in panel: NSPanel, eventWindowNumber: Int) -> Bool {
+    guard panel.isKeyWindow, eventWindowNumber == panel.windowNumber else { return false }
+    return (panel.firstResponder as? NSTextInputClient)?.hasMarkedText() != true
+  }
+
   private func installMonitors() {
     guard monitors.isEmpty else { return }
     // 别的 App 里的点击。菜单栏图标的点击也可能从这里进来，同样交给图标自己。
@@ -729,7 +777,11 @@ struct PanelButtonStyle: ButtonStyle {
       let window = event.windowNumber
       let consume = MainActor.assumeIsolated { () -> Bool in
         guard let self else { return false }
-        if isEscape { self.close(); return true }
+        if isEscape {
+          guard let panel = self.panel, Self.shouldHandleEscape(in: panel, eventWindowNumber: window) else { return false }
+          self.close()
+          return true
+        }
         if !isKey, window != self.panel?.windowNumber, !self.anchor.contains(NSEvent.mouseLocation) { self.close() }
         return false
       }

@@ -1,8 +1,8 @@
 <section class="section" id="ai" aria-labelledby="ai-title">
   <div class="wrap">
     <header class="section-head" data-reveal>
-      <h2 class="heading" id="ai-title">Give your AI a head start</h2>
-      <p class="lead">Before it starts, your AI checks the current project’s active tasks. You can start with the next step.</p>
+      <h2 class="heading" id="ai-title">Let AI find where you left off</h2>
+      <p class="lead">Ask a connected AI tool to check project progress or find something you said. It can look up the original record behind an answer.</p>
     </header>
 
     <div class="ai-layout">
@@ -15,31 +15,29 @@
 
         <section class="ai-scene" aria-labelledby="ai-start-title">
           <h3 id="ai-start-title">Project progress</h3>
-          <p class="ai-command"><span aria-hidden="true">$ </span><code>cd sunledger &amp;&amp; claude</code></p>
-          <p class="ai-turn"><b>You</b><span>Finish the budget rollover.</span></p>
+          <p class="ai-command"><span aria-hidden="true">$ </span><code>cd tide-notes &amp;&amp; claude</code></p>
+          <p class="ai-turn"><b>You</b><span>Pick up the print edition of the interview booklet.</span></p>
           <p class="ai-tool"><svg aria-hidden="true" width="16" height="16"><use href="assets/sources.svg#search"/></svg><span>MCP <code>tacit.project</code></span></p>
           <div class="ai-context">
-            <p>Recent context from Tacit, up to <span class="num">Nov 19, 15:32</span></p>
-            <p>Project: Sunledger</p>
+            <p>Recent context recorded by Tacit</p>
+            <p>Project: Tide Notes</p>
             <ul>
-              <li>Task: Monthly budget rollover. Unused budget carries over for active categories. Open: deleted categories.</li>
-              <li>Task: Onboarding. Sam agreed to replace the four-step tour with one screen.</li>
-              <li>Task: Rent splitting. Nora wants to see who owes whom. Open: how roommates mark payments.</li>
+              <li>Task: Prepare the interview booklet (in progress, summary up to <span class="num">Dec 2, 11:34</span>). The transcripts are grouped by topic, and the PDF contents now point to the right pages. Open: Should the harbor photo span two pages?</li>
             </ul>
           </div>
-          <p class="ai-turn"><b>Claude</b><span>I’ll start with a test for deleted categories. How should their unused budget carry over?</span></p>
+          <p class="ai-turn"><b>Claude</b><span>The contents pages already line up, so I’ll continue with the body layout. The harbor photo spread is still open, so I’ll keep both layouts for now.</span></p>
         </section>
 
         <section class="ai-scene" aria-labelledby="ai-search-title">
           <h3 id="ai-search-title">Search from an AI tool</h3>
-          <p class="ai-turn"><b>Me</b><span>What did Sam and I decide about onboarding?</span></p>
+          <p class="ai-turn"><b>You</b><span>How did we fix the page numbers in the contents?</span></p>
           <p class="ai-tool"><svg aria-hidden="true" width="16" height="16"><use href="assets/sources.svg#search"/></svg><span>MCP <code>tacit.search</code> → <code>tacit.get</code></span></p>
-          <p class="ai-turn"><b>Claude</b><span>You agreed to replace the four-step tour with one screen.</span></p>
+          <p class="ai-turn"><b>Claude</b><span>The exporter skipped the cover. Once it was counted and three older drafts were re-exported, the page numbers matched.</span></p>
           <details class="ai-source">
-            <summary><span>Based on a phone recording, <span class="num">Nov 19, 10:45</span></span></summary>
+            <summary><span>Based on a Codex session, <span class="num">Dec 2, 11:03</span></span></summary>
             <blockquote>
-              <p><b>Me</b> Can we cut the four-step tour to one screen? I want people to get to their budget sooner.</p>
-              <p><b>Speaker 1</b> Yes. One screen with the first step is enough. I’ll sketch it this afternoon.</p>
+              <p><b>Me</b> The PDF contents are one page off. Can you check how the cover is counted?</p>
+              <p><b>Codex</b> The exporter skipped the cover. I counted it and re-exported three older drafts. The page numbers now match.</p>
             </blockquote>
           </details>
         </section>
@@ -47,7 +45,7 @@
 
       <div class="ai-notes prose" data-reveal data-reveal-group style="--reveal-delay: 90ms">
         <ul class="ai-rules">
-          <li><strong>Connect your AI tools</strong>Connect Claude Code, Codex, Claude Desktop, or Antigravity in settings. Other MCP-compatible tools can use the standard configuration.</li>
+          <li><strong>Connect your AI tools</strong>Connect Claude Code, Codex, Claude Desktop, or Antigravity under Settings › AI on Mac. Other MCP-compatible tools can use the standard configuration.</li>
           <li><strong>Current project only</strong>Project progress has a length limit and leaves out personal activities.</li>
           <li><strong>Reads are logged</strong>AI tools can add a record when you ask. They cannot change or delete existing records.</li>
         </ul>

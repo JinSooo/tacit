@@ -36,6 +36,8 @@ public struct HubError: LocalizedError {
   public var message: String { UserFacingError.message(for: self, fallback: L10n.Settings.settingsRequestFailed) }
   public var errorDescription: String? { message }
   public var needsAction: Bool { [403, 409, 429].contains(status) }
+  func hasServiceMessage(_ message: String) -> Bool { serviceMessage == message }
+
   public var displayableServiceMessage: String? {
     guard let serviceMessage else { return nil }
     let text = L10n.Settings.serviceMessage(serviceMessage, fallback: "")

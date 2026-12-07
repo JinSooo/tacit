@@ -20,6 +20,7 @@ public struct TimelineDaySelection {
   public let drafts: [DayDiary.Item]
 
   public var hasContent: Bool { reviewedItems != nil || !drafts.isEmpty }
+  public var hasActivity: Bool { reviewedItems?.isEmpty == false || !drafts.isEmpty }
 
   public init(diary: DayDiary?, isToday: Bool, now: Date? = nil) {
     reviewedItems = diary?.detail?.reviewedItems

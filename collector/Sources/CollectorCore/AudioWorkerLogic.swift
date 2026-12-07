@@ -237,6 +237,23 @@ public enum WorkerLogic {
   public static func isSelf(_ speaker: LocalSpeaker, voiceprint: [Float], threshold: Double) -> Bool {
     speaker.track == .mic && cosine(speaker.centroid, voiceprint) >= threshold
   }
+  /// 一段对话里的叫法：像声纹的是“我”，别人按第一次开口的先后叫“对方 1”“对方 2”，认不出是谁的短句叫“对方”。
+  /// 别人的声音不跨对话保存（2026-12-06 用户决定），编号只在这段对话里有意义；和手机的叫法一致。
+  public static func speakerLabels(_ speakers: [LocalSpeaker], lines: [TranscriptLine], voiceprint: [Float]?, threshold: Double) -> [String: String] {
+    var labels = ["": "对方"]
+    if let voiceprint {
+      for speaker in speakers where isSelf(speaker, voiceprint: voiceprint, threshold: threshold) { labels[speaker.local] = "我" }
+    }
+    let ordered = lines.sorted {
+      let a = AudioPolicy.date($0.segment.t_start)!, b = AudioPolicy.date($1.segment.t_start)!
+      return a == b ? $0.segment.file < $1.segment.file : a < b
+    }
+    // 归并后仍不到 6 秒、又没归到谁的声音，多半是某人开头几句或杂音，各编一个号会让一场对话排到“对方 22”（2026-12-06）。
+    for speaker in speakers where labels[speaker.local] == nil && speaker.seconds < 6 { labels[speaker.local] = "对方" }
+    var next = 1
+    for line in ordered where labels[line.local] == nil { labels[line.local] = "对方 \(next)"; next += 1 }
+    return labels
+  }
   public static func cleanTranscript(_ lines: [TranscriptLine]) -> [TranscriptLine] {
     let speech = lines.compactMap { line -> (line: TranscriptLine, words: String, language: String?)? in
       let words = line.text.filter { $0.isLetter || $0.isNumber }

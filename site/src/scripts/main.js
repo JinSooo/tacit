@@ -308,11 +308,20 @@ if (searchBox) {
   });
 }
 
-// Theme icon toggle
+// Theme: the page follows the system theme (see platform.js); the toggle overrides it until the system switches.
 const toggle = document.getElementById("theme-toggle");
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+const darkScreenshots = document.querySelectorAll("[data-dark-screenshot]");
+const themeColors = [...document.querySelectorAll('meta[name="theme-color"]')];
+for (const meta of themeColors) meta.dataset.systemContent = meta.content;
 
 function syncThemeUi(theme) {
+  for (const source of darkScreenshots) {
+    source.media = theme ? (theme === "dark" ? "all" : "not all") : darkQuery.media;
+  }
+  // The browser bar takes the chosen theme's paper color, or each media query's own color when following the system.
+  const chosen = theme && themeColors.find((meta) => meta.media.includes(theme));
+  for (const meta of themeColors) meta.content = chosen ? chosen.dataset.systemContent : meta.dataset.systemContent;
   if (!toggle) return;
   const isDark = theme === "dark" || (!theme && darkQuery.matches);
   const label = isDark ? toggle.dataset.lightLabel : toggle.dataset.darkLabel;
@@ -321,51 +330,43 @@ function syncThemeUi(theme) {
   toggle.setAttribute("title", label);
 }
 
-if (toggle) {
-  let saved = null;
-  try { saved = localStorage.getItem("tacit-theme"); } catch {}
-  if (saved === "light" || saved === "dark") {
-    document.documentElement.setAttribute("data-theme", saved);
-  }
-  syncThemeUi(document.documentElement.getAttribute("data-theme"));
-  toggle.hidden = false;
+function followSystem() {
+  document.documentElement.removeAttribute("data-theme");
+  try { localStorage.removeItem("tacit-theme"); localStorage.removeItem("tacit-theme-system"); } catch {}
+  syncThemeUi(null);
+}
 
+syncThemeUi(document.documentElement.getAttribute("data-theme"));
+
+if (toggle) {
+  toggle.hidden = false;
   toggle.addEventListener("click", () => {
     const current = document.documentElement.getAttribute("data-theme");
-    const isDark = current === "dark" || (!current && darkQuery.matches);
-    const next = isDark ? "light" : "dark";
+    const system = darkQuery.matches ? "dark" : "light";
+    const next = (current || system) === "dark" ? "light" : "dark";
+    if (next === system) return followSystem();
     document.documentElement.setAttribute("data-theme", next);
-    try { localStorage.setItem("tacit-theme", next); } catch {}
+    try { localStorage.setItem("tacit-theme", next); localStorage.setItem("tacit-theme-system", system); } catch {}
     syncThemeUi(next);
-  });
-
-  darkQuery.addEventListener("change", () => {
-    if (!document.documentElement.getAttribute("data-theme")) syncThemeUi(null);
   });
 }
 
-// Shared copy buttons (download page commands and docs code blocks)
+// Switching the system theme is the newest choice, so it replaces a manual one.
+darkQuery.addEventListener("change", followSystem);
+
+// Copy buttons in docs code blocks
 if (navigator.clipboard?.writeText) {
-  for (const button of document.querySelectorAll("[data-copy-target], [data-copy-code]")) {
+  for (const button of document.querySelectorAll("[data-copy-code]")) {
     button.hidden = false;
     let resetTimer = null;
     const defaultLabel = button.textContent.trim();
 
     button.addEventListener("click", async () => {
-      let text = "";
-      const targetId = button.getAttribute("data-copy-target");
-      if (targetId) {
-        text = document.getElementById(targetId)?.textContent?.trim() ?? "";
-      } else {
-        const container = button.closest(".doc-code-block");
-        text = container?.querySelector("pre code")?.textContent?.trim() ?? "";
-      }
+      const container = button.closest(".doc-code-block");
+      const text = container?.querySelector("pre code")?.textContent?.trim() ?? "";
       if (!text) return;
 
-      const statusId = button.getAttribute("data-copy-status-id");
-      const statusEl = statusId
-        ? document.getElementById(statusId)
-        : button.closest(".doc-code-block")?.querySelector("[data-copy-status]");
+      const statusEl = container?.querySelector("[data-copy-status]");
 
       try {
         await navigator.clipboard.writeText(text);

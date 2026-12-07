@@ -27,19 +27,26 @@ enum SourceInfo {
                       "mac.shell", "mac.git",
                       "mac.audio", "windows.audio", "android.audio", "mac.calendar", "mac.wechat", "windows.wechat", "android.notification",
                       "android.usage", "mac.clipboard", "mac.file", "manual.note", "manual.agent"]
-  static func name(_ s: String) -> String {
-    if let tool = AgentTools.session(source: s) { return tool.label }
-    return L10n.text(zh: names[s] ?? s, en: englishNames[s] ?? names[s] ?? s)
+  static func name(_ source: String, catalog: [DataSourceStatus] = []) -> String {
+    if let tool = AgentTools.session(source: source) { return tool.label }
+    if let name = names[source] { return L10n.text(zh: name, en: englishNames[source] ?? name) }
+    if let id = DataSourceCatalog.extensionID(for: source) {
+      if let title = catalog.first(where: { $0.id == id })?.title.trimmingCharacters(in: .whitespacesAndNewlines),
+         !title.isEmpty, title != source { return title }
+      return id
+    }
+    return L10n.text(zh: "其他来源", en: "Other sources")
   }
   /// 筛选里的来源和显示名。Mac 和 Windows 都有同一种来源时才写是哪一种电脑。
-  static func searchSources(_ sources: [String]) -> [(source: String, name: String)] {
+  static func searchSources(_ sources: [String], catalog: [DataSourceStatus] = []) -> [(source: String, name: String)] {
     let all = Set(sources)
     return all.map { source in
       let platform = source.hasPrefix("mac.") ? "Mac" : source.hasPrefix("windows.") ? "Windows" : nil
-      let label = source.hasSuffix(".audio") && platform != nil ? L10n.text(zh: "录音", en: "Recording") : name(source)
+      let desktopAudio = source == "mac.audio" || source == "windows.audio"
+      let label = desktopAudio ? L10n.text(zh: "录音", en: "Recording") : name(source, catalog: catalog)
       let kind = source.drop { $0 != "." }
       guard let platform, all.contains((platform == "Mac" ? "windows" : "mac") + kind) else { return (source, label) }
-      return (source, "\(platform) · \(label)")
+      return (source, [label, platform].joined(separator: L10n.comma))
     }
     .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
   }
@@ -191,7 +198,8 @@ struct ProjectTag: View {
   @ObservedObject private var language = LanguageStore.shared
   var body: some View {
     HStack(spacing: 4) {
-      PhIcon(unconfirmed ? "folder-dashed" : "folder", size: 12)
+      PhIcon(unconfirmed ? "folder-dashed" : "folder", size: 12,
+             label: unconfirmed ? L10n.unconfirmedProjectStatus : nil)
       Text(name).lineLimit(1)
     }
     .font(.system(size: TextSize.meta, weight: .medium))

@@ -70,7 +70,6 @@ internal fun UntranscribedAudioSheet(
                     style = MaterialTheme.typography.titleLarge,
                     color = tacitColors.ink,
                 )
-                Caption(strings.text(R.string.untranscribed_audio_hint))
                 val rejection = retryRejection
                 if (rejection != null) {
                     Caption(strings.text(rejection), color = tacitColors.attention)

@@ -250,6 +250,8 @@ struct FactGroup: View {
 }
 
 struct FactRow: View {
+  private enum Focus: Hashable { case evidence, correct, detach, history }
+
   let thread: String
   let fact: Fact
   let evidence: Loader<[Evidence]>
@@ -263,6 +265,7 @@ struct FactRow: View {
   @State private var confirmDetach = false
   @State private var detaching = false
   @State private var detachError: String?
+  @FocusState private var focus: Focus?
 
   /// 文案写错用"这条不对"改文案；内容根本不是这件事的，用"不属于这里"让证据重新归属。
   var canCorrect: Bool { fact.kind == "decision" || fact.kind == "inference" }
@@ -282,19 +285,25 @@ struct FactRow: View {
         }
         Button(L10n.basedOnRecordCount(fact.evidence.count)) { showEvidence = true }
           .buttonStyle(.accentLink)
+          .focused($focus, equals: .evidence)
           .popover(isPresented: $showEvidence, arrowEdge: .bottom) { evidencePopover }
-        // 两种纠错（AGENTS.md）：文案写错用"这条不对"改写；内容根本不是这件事的用"不属于这里"。悬停时出现，右键菜单也有。
-        Group {
-          if canCorrect { Button(L10n.thisIsWrong, action: onCorrect) }
-          if canDetach { Button(detaching ? L10n.removing : L10n.doesntBelongHere) { confirmDetach = true }.disabled(detaching) }
+        // 聚焦到行内的控件也会显示纠错。隐藏时移出视图树，Tab 不会停在空位置。
+        if hovering || focus != nil || showEvidence || confirmDetach || detaching {
+          if canCorrect {
+            Button(L10n.thisIsWrong, action: onCorrect)
+              .buttonStyle(.accentLink).focused($focus, equals: .correct)
+          }
+          if canDetach {
+            Button(detaching ? L10n.removing : L10n.doesntBelongHere) { confirmDetach = true }
+              .buttonStyle(.accentLink).focused($focus, equals: .detach).disabled(detaching)
+          }
         }
-        .buttonStyle(.accentLink)
-        .opacity(hovering || confirmDetach || detaching ? 1 : 0)
         if let detachError { Text(detachError).foregroundStyle(Palette.attention).lineLimit(2) }
       }
       .font(.system(size: TextSize.meta))
       if let historyCheckedAt {
         DecisionHistoryDisclosure(thread: thread, fact: fact.id, checkedAt: historyCheckedAt)
+          .focused($focus, equals: .history)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -453,19 +462,23 @@ struct FlowLayout: Layout {
   /// 不写时和横向间距一样。
   var lineSpacing: CGFloat? = nil
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    rows(subviews, width: proposal.width ?? .infinity).size
+    let width = proposal.width ?? .infinity
+    return FlowRows.arrange(sizes(subviews, width: width), width: width, gap: spacing, lineGap: lineSpacing).size
   }
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
     let sizes = sizes(subviews, width: bounds.width)
-    for (index, point) in rows(subviews, width: bounds.width).points.enumerated() {
+    let rows = FlowRows.arrange(sizes, width: bounds.width, gap: spacing, lineGap: lineSpacing)
+    for (index, point) in rows.points.enumerated() {
       subviews[index].place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: ProposedViewSize(sizes[index]))
     }
   }
   private func sizes(_ subviews: Subviews, width: CGFloat) -> [CGSize] {
-    subviews.map { let size = $0.sizeThatFits(.unspecified); return CGSize(width: min(size.width, width), height: size.height) }
-  }
-  private func rows(_ subviews: Subviews, width: CGFloat) -> (size: CGSize, points: [CGPoint]) {
-    FlowRows.arrange(sizes(subviews, width: width), width: width, gap: spacing, lineGap: lineSpacing)
+    subviews.map { subview in
+      let ideal = subview.sizeThatFits(.unspecified)
+      guard ideal.width > width else { return ideal }
+      let fitted = subview.sizeThatFits(.init(width: width, height: nil))
+      return CGSize(width: min(fitted.width, width), height: fitted.height)
+    }
   }
 }
 

@@ -12,6 +12,7 @@ import top.jinso.tacit.core.localizeTranscriptLines
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.PersistableBundle
 import android.content.ClipboardManager
@@ -48,6 +49,7 @@ import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.audio.TranscriptDetail
 import top.jinso.tacit.core.HistoryRecord
+import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.core.readableTranscript
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.sources.Sources
@@ -66,6 +68,20 @@ internal fun copyRecordText(context: Context, body: String, sensitive: Boolean) 
         }
     }
     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+}
+
+/** False when the system refuses the hand-off, for example a conversation too long to pass between apps. */
+internal fun shareRecordText(context: Context, body: String): Boolean {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, body)
+    }
+    return try {
+        context.startActivity(Intent.createChooser(send, null))
+        true
+    } catch (_: RuntimeException) {
+        false
+    }
 }
 
 @Composable
@@ -192,21 +208,35 @@ internal fun DetailTitle(title: String) {
 }
 
 @Composable
-internal fun ReadingBody(body: String, transcript: Boolean = false) {
+internal fun ReadingBody(
+    body: String, transcript: Boolean = false, searchQuery: String? = null, onLocated: (() -> Unit)? = null,
+) {
     SelectionContainer {
         if (!transcript) Text(body, color = tacitColors.readingBody, style = readingTextStyle)
         else Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            body.split(Regex("\\r?\\n[ \\t]*\\r?\\n")).filter { it.isNotBlank() }.forEach { paragraph ->
-                val turn = transcriptLine(paragraph)
-                val speaker = turn.speaker
-                if (speaker.isNotEmpty() && speaker.length <= 80 && '\n' !in speaker) Column {
+            val paragraphs = remember(body) { transcriptParagraphs(body) }
+            val highlights = remember(paragraphs, searchQuery) {
+                searchQuery?.let { transcriptHighlights(paragraphs, it) }.orEmpty()
+            }
+            val first = highlights.keys.firstOrNull()
+            paragraphs.forEachIndexed { index, (speaker, words) ->
+                Column {
                     TranscriptSpeaker(speaker)
-                    Text(turn.text, color = tacitColors.readingBody, style = readingTextStyle)
-                } else Text(paragraph, color = tacitColors.readingBody, style = readingTextStyle)
+                    TranscriptWords(words, matches = highlights[index].orEmpty(), onLocated = onLocated.takeIf { index == first })
+                }
             }
         }
     }
 }
+
+private val paragraphBreak = Regex("\\r?\\n[ \\t]*\\r?\\n")
+
+internal fun transcriptParagraphs(body: String): List<TranscriptLine> = body.split(paragraphBreak)
+    .filter(String::isNotBlank).map { paragraph ->
+        val turn = transcriptLine(paragraph)
+        if (turn.speaker.isNotEmpty() && turn.speaker.length <= 80 && '\n' !in turn.speaker) turn
+        else TranscriptLine("", paragraph)
+    }
 
 @Composable
 internal fun ReplyBody(text: String) {

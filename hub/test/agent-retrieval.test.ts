@@ -384,7 +384,7 @@ test("search appends labeled partial results only below three strict hits and au
   expect(search.result_versions?.map((row: any) => row.version_id).sort()).toEqual([perfect[1]!.id, strong.id, weak.id].sort());
   const narrow = (await read("search", { ...filters, q: "星舟 失踪词 星舟", to: until(0) })).page;
   expect(narrow).not.toHaveProperty("approximate_records");
-  expect(narrow.hint).toContain("timeline");
+  expect(narrow.notice).toContain("This search returned no matches");
   const noKeywords = (await read("search", { ...filters, q: "", to: until(0) })).page;
   expect(noKeywords).not.toHaveProperty("approximate_records");
 });

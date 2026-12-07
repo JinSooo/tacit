@@ -116,7 +116,8 @@ test("只排队一次本人确认，已有本人声纹时不再产生新声音�
   upload("eligible-after-me", 45, 3);
   expect(audio.sync("mac").voiceprint).not.toBeNull();
   expect(pending()).toEqual([]);
-  expect(audio.speaker(other.speaker_id)?.status).toBe("new");
+  // 认出"我"以后别人的声音不留（2026-12-06 用户决定）。
+  expect(audio.speaker(other.speaker_id)).toBeUndefined();
   expect(audio.speaker(me.speaker_id)?.status).toBe("confirmed");
 });
 
@@ -174,45 +175,51 @@ test("同对话多个标签归到同人只计一段，并只向相应设备请�
   expect(audio.sync("ipad").sample_requests).toHaveLength(1);
 });
 
-test("me、rename、ignore 实际落库，标出我才下发 voiceprint，阈值取设置", () => {
+test("ignore、me 实际落库，标出我才下发 voiceprint，阈值取设置", () => {
   expect(audio.sync("mac").voiceprint).toBeNull();
+  const c = resolve("ignore",3);
+  expect(audio.speaker(c.speaker_id)?.status).toBe("ignored");
+  upload("ignored-again",120,3); expect(pending()).toHaveLength(0);
   const a = resolve("me");
   expect(audio.speaker(a.speaker_id)).toMatchObject({ is_me: 1, name: "我", status: "confirmed" });
   expect(audio.sync("mac").voiceprint).toEqual({ vector: vector(), threshold: 0.49 });
   ctx.db.db.prepare("INSERT INTO audio_settings VALUES('me_threshold','0.61')").run();
   expect(audio.sync("mac").voiceprint?.threshold).toBe(0.61);
-  const b = resolve("rename",2,"合成同事");
-  const c = resolve("ignore",3);
-  expect(audio.speaker(b.speaker_id)).toMatchObject({ name: "合成同事", status: "confirmed" });
-  expect(audio.speaker(c.speaker_id)?.status).toBe("ignored");
-  upload("ignored-again",120,3); expect(pending()).toHaveLength(0);
   expect(audio.sync("mac").sample_requests).toHaveLength(0);
-  expect(audio.speakers().speakers.find(s => s.id === b.speaker_id)?.confirmed).toBe(true);
 });
 
-test("merge_into 重指向逐条声纹、按秒数加权中心并隐藏来源", () => {
+// 2026-12-06 用户决定：只需要知道“我”，别人不管在哪台设备上都是“对方”，声音用完就删。
+test("认出我以后别人的声纹、逐条声纹和试听样本都删掉，编号不重用", () => {
+  const other = upload("before-me",120,2);
   const a = resolve("me");
-  const b = upload("merge-source",240,2);
-  const id = legacyQuestion(b.speaker_id);
-  const store = new DistillStore(ctx.db);
-  for (const target of [b.speaker_id,"missing"]) expect(() => store.resolvePending(id,"merge_into",undefined,target)).toThrow();
-  store.resolvePending(id,"merge_into",undefined,a.speaker_id);
-  expect(audio.speaker(b.speaker_id)).toMatchObject({ status: "merged", merged_into: a.speaker_id });
-  expect(audio.speaker(a.speaker_id)).toMatchObject({ seconds: 360, conversations: 2, is_me: 1 });
-  const center = audio.sync("mac").voiceprint!.vector;
-  expect(center[2]! / center[0]!).toBeCloseTo(2,6);
-  expect((ctx.db.db.prepare("SELECT speaker_id FROM voice_embeddings WHERE conversation_ref='merge-source'").get() as { speaker_id: string }).speaker_id).toBe(a.speaker_id);
-  expect(audio.speakers().speakers).toHaveLength(1);
-  expect(pending()).toHaveLength(0);
+  const later = upload("after-me",120,3);
+  expect(later.is_me).toBe(false);
+  // 采集端拿到编号后还要存每句是谁，下次同步时才删。
+  expect(audio.lines({ device: "mac", conversation_ref: "after-me", lines: [{ at: "10:00:00", speaker_id: later.speaker_id, hidden: false }] })).toEqual({ stored: 1 });
+  audio.sync("mac");
+  for (const s of [other, later]) expect(audio.speaker(s.speaker_id)).toBeUndefined();
+  expect(ctx.db.db.prepare("SELECT COUNT(*) AS n FROM voice_embeddings WHERE speaker_id!=?").get(a.speaker_id)).toEqual({ n: 0 });
+  expect(ctx.db.db.prepare("SELECT COUNT(*) AS n FROM voice_samples").get()).toEqual({ n: 0 });
+  expect(audio.speakers().speakers.map(s => s.id)).toEqual([a.speaker_id]);
+  expect(new Set([other.label, later.label, a.label]).has(upload("next",120,4).label)).toBe(false);
+});
+
+test("声音确认只认“是我”和“忽略”，不给别人起名或归到某人", () => {
+  const s = upload("ask-only",120);
+  const id = pending()[0]!.id;
+  for (const action of ["rename","merge_into"]) expect(() => new DistillStore(ctx.db).resolvePending(id,action,"合成同事",s.speaker_id)).toThrow();
+  expect(audio.speaker(s.speaker_id)?.status).toBe("asked");
 });
 
 test("多个我按秒数合并下发，已处理 pending 不可重用，非法操作回滚", () => {
   const first = upload("invalid",120);
+  const legacy = upload("legacy-me",120,2);
   const p = pending()[0]!;
   for (const action of ["invalid","rename","merge_into"]) expect(() => new DistillStore(ctx.db).resolvePending(p.id,action)).toThrow();
   expect(audio.speaker(first.speaker_id)?.status).toBe("asked");
+  // 升级前已经标过的另一个“我”。
+  ctx.db.db.prepare("UPDATE speakers SET is_me=1,name='我',status='confirmed' WHERE id=?").run(legacy.speaker_id);
   new DistillStore(ctx.db).resolvePending(p.id,"me");
-  resolve("me",2);
   const v = audio.sync("mac").voiceprint!.vector;
   expect(v[0]).toBeCloseTo(Math.SQRT1_2,6); expect(v[2]).toBeCloseTo(Math.SQRT1_2,6);
   expect(() => new DistillStore(ctx.db).resolvePending(p.id,"ignore")).toThrow();
@@ -229,8 +236,7 @@ test("样本带上录到的时间和这个人当时说的话", async () => {
   const sample = (pending()[0]!.payload.samples as { at?: string; said?: string }[])[0]!;
   expect(sample.at).toBe(sampleStart);
   expect(sample.said).toBe("这个方案下周再定，我先把数据补齐");
-  // 对话记录里的说话人写法是转写当时的标签，填了名字后也认得出来。
-  audio.resolve(s.speaker_id, "rename", "刘小河");
+  audio.resolve(s.speaker_id, "ignore");
   expect(pending()).toHaveLength(0);
 });
 
@@ -396,40 +402,36 @@ test("零秒声纹可归类并标我，下发仍是归一化向量", () => {
 });
 
 // 2026-11-11 实测：两个人的对话被拆成 70 个"说话人"，界面上出现一串"对方 1""对方 2"。
-test("一段对话里拆碎的说话人并回确认过的人；确认过的不同人不并；在别的对话出现过的要整体像才并", () => {
+test("一段对话里拆碎的说话人并回“我”；别人在这段对话里按出场编号", () => {
   const v = (x: number, y = 0, z = 0) => { const a = Array<number>(512).fill(0); a[0] = x; a[1] = y; a[2] = z; return a; };
   const conv = (ref: string, speakers: { local: string; seconds: number; centroid: number[] }[]) =>
     audio.embeddings({ device: "mac", conversation_ref: ref, t_start: "2026-11-11T07:46:00Z", t_end: "2026-11-11T08:17:00Z", speakers: speakers.map(s => ({ ...s, track: "mic" })) }).speakers;
-  // 先有两个确认过的人
-  const [me, li] = conv("seed", [{ local: "S1", seconds: 200, centroid: v(1) }, { local: "S2", seconds: 200, centroid: v(0, 1) }]);
-  for (const [s, name] of [[me!, "我"], [li!, "李小舟"]] as const) {
-    new DistillStore(ctx.db).resolvePending(legacyQuestion(s.speaker_id), name === "我" ? "me" : "rename", name === "我" ? undefined : name);
-  }
-  // 新的一段：一个长的"我"、一个长的李小舟（中心偏一点，没对上），加几个短窗口
+  const [me] = conv("seed", [{ local: "S1", seconds: 200, centroid: v(1) }]);
+  new DistillStore(ctx.db).resolvePending(legacyQuestion(me!.speaker_id), "me");
+  // 新的一段：一个长的"我"、一个长的对方，加几个短窗口
   const out = conv("talk", [
     { local: "S1", seconds: 120, centroid: v(1, 0.1) }, { local: "S2", seconds: 90, centroid: v(0.2, 1, 0.9) },
     { local: "S3", seconds: 3, centroid: v(0.8, 0.5) }, { local: "S4", seconds: 2, centroid: v(0.3, 1, 0.6) }, { local: "S5", seconds: 2, centroid: v(0, 0, -1) },
   ]);
   const names = Object.fromEntries(out.map(s => [s.local, s.is_me ? "我" : s.label]));
   expect(names.S1).toBe("我"); expect(names.S3).toBe("我");
-  // S2 那个长的没对上李小舟（相似度不到 0.5）时自成一个人，短的 S4 跟它走；S5 谁都不像，留着。
+  // 短的 S4 跟长的 S2 走；S5 谁都不像，自成一个。
   expect(names.S4).toBe(names.S2);
   expect(names.S5).not.toBe(names.S2);
-  // 已确认的人不会被并走
-  expect(audio.speaker(li!.speaker_id)!.status).toBe("confirmed");
   expect(audio.speaker(me!.speaker_id)!.status).toBe("confirmed");
 });
 
-test("同名的已确认说话人并成一个，“我”按 is_me 并", () => {
+test("升级前留下的几个“我”并成一个，起过名字的别人不再留", () => {
   const vec = (axis: number) => { const a = Array<number>(512).fill(0); a[axis] = 1; return a; };
   const ids = [3, 4, 5, 6].map(axis => audio.embeddings({ device: "mac", conversation_ref: `n${axis}`, t_start: "2026-11-11T01:00:00Z", t_end: "2026-11-11T01:10:00Z", speakers: [{ local: "S1", track: "mic", seconds: 60 * axis, centroid: vec(axis) }] }).speakers[0]!.speaker_id);
-  const decide = (id: string, action: string, name?: string) => new DistillStore(ctx.db).resolvePending(legacyQuestion(id), action, name);
-  decide(ids[0]!, "rename", "刘小河"); decide(ids[1]!, "rename", " 刘小河 "); decide(ids[2]!, "me"); decide(ids[3]!, "me");
-  // 确认时就已并好，再整理一遍没有可并的。
+  const legacy = ctx.db.db.prepare("UPDATE speakers SET name=?,is_me=?,status='confirmed' WHERE id=?");
+  legacy.run("刘小河", 0, ids[0]!); legacy.run("刘小河", 0, ids[1]!); legacy.run("我", 1, ids[3]!);
+  new DistillStore(ctx.db).resolvePending(legacyQuestion(ids[2]!), "me");
   expect(audio.mergeSameNames()).toBe(0);
-  const active = audio.speakers().speakers.filter(s => s.confirmed);
-  expect(active.map(s => s.name).sort()).toEqual(["刘小河", "我"].sort());
-  expect(active.find(s => s.name === "刘小河")!.seconds).toBe(60 * 3 + 60 * 4);
+  const active = audio.speakers().speakers;
+  expect(active.map(s => s.name)).toEqual(["我"]);
+  expect(active[0]!.seconds).toBe(60 * 5 + 60 * 6);
+  expect(pending()).toHaveLength(0);
 });
 
 test("录音过了保留期的试听请求删掉，不再显示还在路上", () => {
@@ -456,11 +458,12 @@ test("没有逐条声纹的未确认碎片和过了保留期的空壳删掉，�
 });
 
 // 回归（2026-11-12）：用户标了 8 次"我"，之后标的不会并到已有的"我"上，最后剩 3 个。
-test("再标一次我、或起了已有的名字，并到已确认的那个人", () => {
-  const first = resolve("me",0), second = resolve("me",2);
-  expect(audio.speaker(second.speaker_id)).toMatchObject({ status: "merged", merged_into: first.speaker_id });
-  const a = resolve("rename",3,"李小舟"), b = resolve("rename",4,"李小舟");
-  expect([audio.speaker(a.speaker_id)!.status, audio.speaker(b.speaker_id)!.status].sort()).toEqual(["confirmed","merged"]);
+test("认出我以后别的旧问题撤掉，不会再多出一个我", () => {
+  const a = upload("me-a",120,0), b = upload("me-b",120,2);
+  const qa = legacyQuestion(a.speaker_id), qb = legacyQuestion(b.speaker_id);
+  new DistillStore(ctx.db).resolvePending(qa,"me");
+  expect(pending()).toHaveLength(0);
+  expect(() => new DistillStore(ctx.db).resolvePending(qb,"me")).toThrow();
   expect(audio.speakers().speakers.filter(s => s.is_me)).toHaveLength(1);
 });
 

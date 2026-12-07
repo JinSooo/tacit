@@ -3,6 +3,7 @@ import CollectorCore
 
 /// 详细时间线的章节标记和来源泳道，支持选择记录和筛选。
 struct DayStrata: View {
+  @Environment(ViewerStore.self) private var store
   @Environment(\.viewerAccent) private var accent
   struct Chapter: Identifiable, Hashable {
     let id: Int
@@ -371,7 +372,7 @@ struct DayStrata: View {
       VStack(alignment: .leading, spacing: 4) {
         if let r {
           HStack(spacing: 8) {
-            Text(SourceInfo.name(r.source))
+            Text(SourceInfo.name(r.source, catalog: store.capture.sources))
             Text(range(r)).monospacedDigit()
           }
           .font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)

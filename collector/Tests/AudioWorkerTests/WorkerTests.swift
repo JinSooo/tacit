@@ -425,6 +425,7 @@ func workerPublishesOnlyMeetingSystemSegmentsUnlessMetadataPredatesPeriods(legac
   #expect(try await worker.run() == 0)
   let record = try #require(hub.records.first)
   let body = try #require(record["body"] as? String)
+  // 对方只说了 3 秒，太短不编号。
   #expect(body.contains(" 我：")); #expect(body.contains(" 对方："))
   #expect(hub.uploads.isEmpty)
   #expect((record["people"] as? [String]) == [])

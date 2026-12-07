@@ -315,7 +315,7 @@ final class AudioCoordinator: @unchecked Sendable {
     let model = config.dataDir.appendingPathComponent("models/silero_vad.onnx").path
     guard models.ready else {
       // 第一次开启录音才下载；下载完让下一轮状态检查立即开始录音，失败则 60 秒后随下一次启动重试。
-      failure = "正在下载语音模型（约 270 MB），完成后自动开始录音。"
+      failure = L10n.Settings.downloadingSpeechModel(lang: .zh)
       models.start { [weak self] ok in
         guard let self else { return }
         self.queue.async {

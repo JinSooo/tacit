@@ -36,6 +36,7 @@ struct PendingCard: View {
   @State private var busy = false
   @State private var error: String?
   @State private var renaming = false
+  @State private var confirmingProjectRemoval = false
   @State private var name = ""
 
   var body: some View {
@@ -52,12 +53,17 @@ struct PendingCard: View {
     .card()
     .popover(isPresented: $renaming, arrowEdge: .bottom) {
       VStack(alignment: .leading, spacing: 12) {
-        Text(item.kind == "voice" ? L10n.whoIsThis : L10n.whatsTheProjectCalled).font(.system(size: TextSize.body, weight: .semibold))
-        TextField(item.kind == "voice" ? L10n.name : L10n.projectName, text: $name).textFieldStyle(.roundedBorder).frame(width: 220)
+        Text(L10n.whatsTheProjectCalled).font(.system(size: TextSize.body, weight: .semibold))
+        TextField(L10n.projectName, text: $name).textFieldStyle(.roundedBorder).frame(width: 220)
           .onSubmit(submitName)
         HStack { Spacer(); Button(L10n.confirm, action: submitName).buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty) }
       }
       .padding(16)
+    }
+    .projectRemovalConfirmation(
+      isPresented: $confirmingProjectRemoval, presenting: item, name: { $0.payload.name ?? L10n.unnamedProject }
+    ) { _ in
+      resolve("ignore")
     }
   }
 
@@ -65,18 +71,13 @@ struct PendingCard: View {
     let n = name.trimmingCharacters(in: .whitespaces)
     guard !n.isEmpty else { return }
     renaming = false
-    // 这个名字已经有人用了就并过去，免得再出现一条同名的（用户报告的“其实是…”里一列重复）。
-    if item.kind == "voice", let same = SpeakerMenu.match(n, in: store.speakers), same.id != item.payload.speakerId {
-      resolve("merge_into", target: same.id)
-    } else {
-      resolve("rename", name: n)
-    }
+    resolve("rename", name: n)
   }
 
   private var question: String {
     let p = item.payload
     switch item.kind {
-    case "voice": return L10n.whoseVoiceIsThis
+    case "voice": return L10n.isThisYourVoice
     case "project": return L10n.isThisAProject(p.name ?? L10n.unnamedProject)
     default: return L10n.areTheseTheSameProject(p.aName ?? "?", p.bName ?? "?")
     }
@@ -137,26 +138,9 @@ struct PendingCard: View {
       FlowLayout(spacing: 8) {
         switch item.kind {
         case "voice":
+          // 只需要认出“我”；别人一律是“对方”，不起名、不归到某个人（2026-12-06 用户决定）。
           Button(L10n.itsMe) { resolve("me") }.buttonStyle(.accent)
-          Button(L10n.enterAName) { name = ""; renaming = true }.help(L10n.enterThisPersonsName)
-          // 同名的人只列一次；还没确认的只列像样的几个（见 SpeakerMenu）。
-          let known = SpeakerMenu.known(store.speakers, excluding: p.speakerId)
-          let unknown = SpeakerMenu.unknown(store.speakers, excluding: p.speakerId)
-          if !known.isEmpty || !unknown.isEmpty {
-            Menu(L10n.matchAnExistingPerson) {
-              ForEach(known) { s in Button(L10n.speaker(s.name)) { resolve("merge_into", target: s.id) } }
-              if !unknown.isEmpty {
-                Section(L10n.unconfirmedVoices) {
-                  ForEach(unknown) { s in
-                    Button(s.name + L10n.comma + L10n.conversationCount(s.conversations)) { resolve("merge_into", target: s.id) }
-                  }
-                }
-              }
-            }
-            .fixedSize()
-            .help(L10n.matchVoiceHelp)
-          }
-          Button(L10n.ignore) { resolve("ignore") }.buttonStyle(.borderless).foregroundStyle(Palette.muted).help(L10n.ignoreVoiceHelp)
+          Button(L10n.notMe) { resolve("ignore") }.help(L10n.ignoreVoiceHelp)
         case "project":
           Button(L10n.confirmProject) { resolve("confirm") }.buttonStyle(.accent)
           Button(L10n.rename) { name = p.name ?? ""; renaming = true }
@@ -164,7 +148,8 @@ struct PendingCard: View {
           if !others.isEmpty {
             Menu(L10n.mergeIntoExistingProject) { ForEach(others) { o in Button(o.name) { resolve("merge_into", target: o.id) } } }.fixedSize()
           }
-          Button(L10n.dismissProject) { resolve("ignore") }.buttonStyle(.borderless).foregroundStyle(Palette.muted)
+          Button(L10n.removeProject, role: .destructive) { confirmingProjectRemoval = true }
+            .buttonStyle(.borderless).foregroundStyle(Palette.attention)
         default:
           Button(L10n.merge) { resolve("merge") }.buttonStyle(.accent)
           Button(L10n.keepSeparate) { resolve("keep") }.buttonStyle(.borderless).foregroundStyle(Palette.muted)

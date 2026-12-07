@@ -310,11 +310,13 @@ function complete<T>(req: LLMRequest): Promise<LLMResult<T>>;   // 每次调用�
 
 本地今天的 `GET /v1/days/:date` 额外返回顶层 `drafts` 数组（可为空）。尚无整理结果时仍返回 `{ date, day_start?, day_end?, detail: null, drafts }`，草稿从当天开始取材。已有结果时按今天的切段核对已处理段的成员、重叠记录和活动边界。新段和有变化的段作为草稿显示，有变化的旧段沿用原 ID。迟到记录即使早于 `detail.cutoff`，也会参与核对。没有成员元数据的旧结果仍用截断时间裁取跨界记录。`omitted_record_ids` 记录不成草稿或模型省略、且未出现在其他段的记录。删除或修正时立即撤下受影响的文字和概述，保留其他段。
 
+没有整理结果的往日，`GET /v1/days/:date` 按同一套切段返回 `{ date, day_start?, day_end?, detail: null, drafts }`，每项带 `late: true`，最多 30 段；这一天没有可成段的记录时仍返回 404。带 `?drafts=0` 时不为没整理的往日切段，只照旧返回还没整理进去的补写（月历一次读一个月，只需要已保存的结果）。配对设备可按 6.9.1 同步最近 29 个往日的同类草稿，Agent 视图不含这类草稿。
+
 `GET /v1/days/:date` 可在顶层附带 `day_start` 与 `day_end` 两个带时区的 RFC 3339 时刻，表示该中枢自然日对应的半开区间 `[day_start, day_end)`；缺少可靠边界信息的旧历史数据可缺省，Agent 视图省略。新客户端按正在查看设备的本地自然日，用段的绝对开始时刻并结合必要的邻日投影组合展示活动与草稿，保留原时刻、时长以及段修正、段删除等写入操作对应的中枢 `date` 与段 `id`；跨时区当天概述复用该本地自然日内已整理的可见活动段，草稿不写进概述、不额外调用模型，确认中枢已生成的概述覆盖同一完整本地日区间且内容归属一致时可直接复用。
 
 月历使用 `GET /v1/days/active?month=YYYY-MM` 或配对操作 `days.active`。可选参数 `time_zone` 是查看设备的 IANA 时区名。提供时，中枢在一次响应中返回这个本地月份有内容的日期，并在 `time_zone` 回传该时区。活动和原始记录按开始时刻归日，只有概述的日期须能确认完整日界。省略参数时沿用中枢日期。两种查询均沿用原有的可见范围。
 
-草稿按开始时间正序返回，沿用现有的切段和 ID 锚点规则，不调用模型。每项有 `id`、`t_start`、`t_end`、`active_seconds`、可选 `active_intervals: [{ start, end }]`、`sources`、`apps: [{ source, app }]`、`title`、`title_kind?`、`excerpt`、`record_ids`、`devices`、`project_id`，有明确事项时附 `thread_id`。`devices` 与整理段相同，按草稿成员原始记录的设备去重并排序。标题取聊天对象、会话标题、默认对话标题（返回 `title_kind: "conversation"`，由客户端按界面语言渲染，兼容旧客户端仍可附默认 `title`）或应用名；摘录优先在用户原话中跳过不足 5 `speechUnits` 的语气词取最长一句，没有再用对方原话（AI 会话按输入顺序取），脱敏后至多 60 字。草稿排除私密内容、评测与发布检查、自动续跑、压缩摘要，以及只有时间骨架或短同意、催促的段。普通时间骨架可作为展开的原文成员；同一条跨界原始记录仍可通过完整原文 ID 打开。Agent 视图省略 `drafts`。历史日期通常也省略；只有补写（`manual.note`）还没整理进那天时才返回，每项带 `late: true`，那天从没整理过时 `detail` 为 `null`。客户端在当天结束后不再显示普通草稿，`late` 草稿一直显示到那天重新整理（共用样例 `schema/fixtures/day-drafts.json`）。
+草稿按开始时间正序返回，沿用现有的切段和 ID 锚点规则，不调用模型。每项有 `id`、`t_start`、`t_end`、`active_seconds`、可选 `active_intervals: [{ start, end }]`、`sources`、`apps: [{ source, app }]`、`title`、`title_kind?`、`excerpt`、`record_ids`、`devices`、`project_id`，有明确事项时附 `thread_id`。`devices` 与整理段相同，按草稿成员原始记录的设备去重并排序。标题取聊天对象、会话标题、默认对话标题（返回 `title_kind: "conversation"`，由客户端按界面语言渲染，兼容旧客户端仍可附默认 `title`）或应用名；摘录优先在用户原话中跳过不足 5 `speechUnits` 的语气词取最长一句，没有再用对方原话（AI 会话按输入顺序取），脱敏后至多 60 字。草稿排除私密内容、评测与发布检查、自动续跑、压缩摘要，以及只有时间骨架或短同意、催促的段。普通时间骨架可作为展开的原文成员；同一条跨界原始记录仍可通过完整原文 ID 打开。Agent 视图省略 `drafts`。已有整理结果的历史日期通常也省略；只有补写（`manual.note`）还没整理进那天时才返回，每项带 `late: true`。没有整理结果的历史日期见上文，`detail` 为 `null`。客户端在当天结束后不再显示普通草稿，`late` 草稿一直显示到那天重新整理（共用样例 `schema/fixtures/day-drafts.json`）。
 
 中枢用同一组在场区间生成 `active_intervals` 和 `active_seconds`。区间按 `[start, end)` 计，端点是保留毫秒、带时区的 ISO 8601 时间。数组按起点升序排列，相交或首尾相接的区间合并，空档保留。`active_seconds` 是并集总长四舍五入后的秒数。`[]` 表示没有正时长区间。
 
@@ -422,7 +424,7 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 |---|---|---|
 | 采集端 Tacit.app | 常驻录两路（麦克风 `mic`：AVAudioEngine；系统声音 `sys`：Core Audio process tap，全局混音），重采样到 16kHz 单声道，Silero VAD 只留人声段，按"两路人声间隔 ≥ 60 秒"切成对话，加密写盘；按保留天数清理；和 hub 同步（5.4）；调度转写进程 | 不加载 SenseVoice 和声纹模型（内存要 < 300MB） |
 | 转写进程 `ra-audio-worker`（同一个 app 包里的第二个可执行文件） | 由采集端按批启动、处理完退出。在本机判断有没有“我”、转写、写 History。初次确认本人时上传用于确认的声纹并截取试听样本 | 不常驻 |
-| hub | 建立和下发“我”的声纹、保留既有的说话人和试听样本，提供保留天数设置和一键清理 | 不收原始音频（试听样本除外） |
+| hub | 建立和下发“我”的声纹，有“我”以后只留“我”的说话人（见 5.4“只留我”），提供保留天数设置和一键清理 | 不收原始音频（试听样本除外） |
 
 暂停记录时两路都停。录音开关在采集端菜单里，默认开。
 
@@ -517,8 +519,9 @@ audio_settings(k TEXT PRIMARY KEY, v TEXT)  -- retention_days、purge_before、m
 - **聚类**（规则，不调模型）：上传的每个说话人中心和已有说话人（`status` 不是 `merged`）比余弦，最高的 ≥ `match_threshold`（起始 0.5）就归入并更新中心，否则新建 `new` 说话人。阈值是实验 2-C 的起始值，要用真实录音再调。
 - **首次确认本人**：尚无本人声纹时，每次最多排一个确认项。候选沿用现有时长门槛，麦克风累计 2 段且达 15 秒或累计 45 秒，单有系统声音则累计 3 段且达 30 秒或累计 120 秒。确认项请求声音最足的 3 段试听样本。上传 embeddings 和 `/v1/audio/sync` 都会检查。已有待确认项仍可处理。
 - 来源由 `speakers.mic` 持久记录：每次上传 `track="mic"` 置 1，逐条声纹被跳过、删除或保留期清理后不重置；合并说话人时保留任一方的麦克风来源。数据库 v10 在 `BEGIN IMMEDIATE` 事务内先查列再添加，按现有 `voice_embeddings` 的麦克风行回填，可重复打开。
-- 待确认操作（`POST /v1/pending/:id`）：`me`（就是我：`is_me=1`、`name="我"`）、`rename`（填名字）、`merge_into`（和某人是同一人，`target` 是说话人 id）、`ignore`。处理后删掉这个说话人的试听样本。`GET /v1/pending` 里 voice 项的 payload 补 `{ speaker_id, label, conversations, seconds, samples: [{ id, mime }], samples_pending: bool }`。
+- 待确认操作（`POST /v1/pending/:id`）：`me`（就是我：`is_me=1`、`name="我"`）、`ignore`（不是我）。声音项不再接受 `rename`、`merge_into`（2026-12-06）。处理后删掉这个说话人的试听样本。`GET /v1/pending` 里 voice 项的 payload 补 `{ speaker_id, label, conversations, seconds, samples: [{ id, mime }], samples_pending: bool }`。
 - 标了"我"或起了已有的名字：确认后立即和已确认的同名说话人（"我"按 `is_me`）合并，不留多个"我"。
+- **只留我**（2026-12-06）：有一个 `is_me=1` 的说话人后，`/v1/audio/sync` 和标出“我”时删掉其余所有说话人（被并进“我”的旧编号除外）连同它们的 `voice_embeddings`、`voice_samples`、`sample_requests`，没回答的声音待确认项记成 `resolution='forgotten'`。上传 embeddings 时不当场删：返回的 `speaker_id` 紧接着要用于 `/v1/audio/lines`。删除前先记下 `label_seq`。`conversation_lines` 里指向已删说话人的 id 保留，显示时同一个 id 在这段里是同一个“对方 N”；正文写的是不编号的“对方”时照样显示“对方”。
 - **清理空壳**：`status=new`、没有任何逐条声纹、转写里也没按 id 引用、没有别人并进来的说话人，累计不到 6 秒或超过录音保留期没更新的直接删掉（对话跳过、删除、`/v1/audio/sync` 时检查）。编号只增不减（`audio_settings.label_seq`），删掉的编号不再发出。
 - `voiceprint` 下发 `is_me=1` 的说话人中心（有多个时按秒数加权合并），`threshold` 取 `audio_settings.me_threshold`，默认 0.49。
 - **删除联动**：删掉一条 `source=mac.audio` 的记录时，同一事务里删掉它 `source_ref` 对应的 `voice_embeddings` 行，并把 `source_ref` 加进待下发的 `delete_conversations`，采集端删本机音频后回 ack。
@@ -538,7 +541,7 @@ audio_settings(k TEXT PRIMARY KEY, v TEXT)  -- retention_days、purge_before、m
    - `source: "mac.audio"`，`source_ref: conversation_id`，`kind: "span"`，`t_start`、`t_end` 取对话首尾。
    - `title` 由时间段和出现的角色生成，例如 `对话 · HH:MM–HH:MM · 我、对方`。
    - `body`：每段一行 `[HH:MM:SS] 标签：文字`，按时间排序。
-   - 麦克风声纹中心达到本人阈值的段标记为“我”，其余标记为“对方”，新记录的 `people` 为空数组。
+   - 麦克风声纹中心达到本人阈值的段标记为“我”，其余按这段对话里第一次开口的先后标记为“对方 1”“对方 2”，认不出是谁的短句和归并后仍不到 6 秒的说话人标“对方”；新记录的 `people` 为空数组。
    - 去掉仅符号的识别结果。对话有明显主语言时，去掉时长不足 2 秒且只有一两个字或一个短英文词的异语言片段。`capture.confidence` 在模型提供时保留各段均值。
    - `context: { app: 第一个会议软件或 null, extra: { speech_seconds, mic_dbfs, sys_dbfs, tracks } }`。
    - `media: [{ path: "audio/<日期>/<id>", kind: "audio", expires: t_end + 保留天数（不自动清除时为 null） }]`。
@@ -565,7 +568,7 @@ audio_settings(k TEXT PRIMARY KEY, v TEXT)  -- retention_days、purge_before、m
 ### 2026-11-13 维护契约补充
 
 - 候选活动 `frames.status=candidate`，过期后 `candidate_expired`；模型明确忽略仍为 `ignored`，不改变候选成熟、过期、日记规则。旧库尚在候选列表中的帧按列表恢复状态；早已过期且被旧实现丢失分类依据的 `ignored` 不猜测、不重分类。
-- Mac、中枢与 Android 的同路声纹归并共用 `schema/fixtures/speaker-consolidation.json` 测试向量（6 秒长说话人门槛、0.5 长段合并、0.3 短段附着）；中枢仍额外保护已确认人物和跨对话的 0.55 阈值。
+- Mac、中枢与 Android 的同路声纹归并共用 `schema/fixtures/speaker-consolidation.json` 测试向量（6 秒长说话人门槛、0.5 长段合并、0.3 短段附着）；中枢仍额外保护已确认的“我”和跨对话的 0.55 阈值。
 - 音频目录扫描和保留期清理由独立串行队列执行，合并重复扫描请求；转写启动与维护互斥，维护结果回到音频状态队列，较旧的扫描不能覆盖刚结束的对话。状态发布只读内存快照。音频片段编码及加密写盘仍顺序执行并受现有背压保护。
 - 日志每 30 秒检查：活动文件达到 5 MiB 时保留最近 5 MiB 到 `.1`，旧 `.1` 变 `.2`；超过两份移除。采用 copy-truncate 以保持 launchd 的打开句柄，轮转瞬间少量并发日志可能丢失；不用于审计持久化。单次突发可短暂超过上限，旧大文件也只读取上限长度到内存。文件权限 0600，拒绝链接。
 
@@ -724,7 +727,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 - 手机重发已学到退出标记、仍可同步的录音时，在该条发送副本内写 `distill_excluded: true`，修正也带保护字段。中枢在认证的 Android 上传时识别该字段，原文和退出标记在同一事务写入。重复原文须核对内容和归属才合并标记。修正仍按原有权限校验，其原文必须已退出整理。旧中枢的记录校验会拒收带字段的记录，手机见不到支持该字段的回执时保留这些条目待发，其他记录照常同步。直连和信箱都保护原文，回执丢失后按原 ID 重试。手机首次学到某段的退出标记时，其他中枢已确认收到的同一段重新列为待发，下次连到那个中枢时带标记补发一次。用户在手机上让一段录音退出整理时，所有已确认收到它的中枢（含当前中枢）都这样补发一次。当前配对在送达记录启用前已收到的录音同样补发。字段只在上传使用。
 - 手机上删的记录先进本地删除队列，经 `delete` 发出、成功后出队；本地墓碑阻止同一条再次上传。
 - 触发：有新记录后 30 秒、打开应用、网络恢复，以及 WorkManager 每 15 分钟一次（要求有网络）。连不上就指数退避，最长 1 小时；手机可以攒几天数据。
-- `android.audio` 的 `body` 按话轮顺序存放，每句一行 `[HH:MM:SS] 标签：文字`。钟点取该句在录音中的起点，使用手机本地时区在片段起点的偏移，该偏移也写入 `t_start`。标签以发布时为准，本人写「我」，已起名的写名字，其余写「对方 N」。中枢按 `t_start` 的日期和偏移还原每句话的时间，跨午夜的钟点算到次日。旧格式「对方 N：文字」仍用录音片段起点引用。中枢按同一设备的录音间隔成场、写总结。
+- `android.audio` 的 `body` 按话轮顺序存放，每句一行 `[HH:MM:SS] 标签：文字`。钟点取该句在录音中的起点，使用手机本地时区在片段起点的偏移，该偏移也写入 `t_start`。标签以发布时为准，本人写「我」，其余写「对方 N」，N 是这场对话里的出场顺序；这场里不到 6 秒、又归不到已编号的人的声音写「对方」，不编号。手机认出“我”以后，别人的声音在这场对话结束后删掉，见 `docs/rules/audio.md`。中枢按 `t_start` 的日期和偏移还原每句话的时间，跨午夜的钟点算到次日。旧格式「对方 N：文字」仍用录音片段起点引用。中枢按同一设备的录音间隔成场、写总结。
 - `android.notification` 和 `android.usage` 仅保留对历史记录的兼容读取，不再新增；旧的 `android.notification` 只可搜索，不进时间线和整理。
 - `android.notification` 的 `title` 是会话名，`body` 是「发送人：正文」或仅正文。中枢把它当作收到的聊天。整理时在前后各两分钟内按会话、发送人和正文比对 Mac 微信，手机预览可为足够长的正文前缀；命中时使用 Mac 记录，手机原文仍可搜索。通知有应用包名时仅微信参与比对，否则用其余条件判断。
 - `android.usage` 只提供应用名和使用时段。
@@ -833,7 +836,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 
 | 实体 `kind` | 标识 `id` | 下推字段 | 用途 |
 |---|---|---|---|
-| `day` | `YYYY-MM-DD`（中枢本地自然日） | `date`、可选 `day_start` / `day_end`（带时区的 RFC 3339 半开区间 `[day_start, day_end)`，无可靠边界信息的旧历史数据可缺省）、`brief`、`detail: { summary, cutoff, items, omitted_count, omitted_record_ids }`、`needs_regen`、`failed`、`updated_at`；`items` 和当天 `drafts` 的每项带可选 `devices`；中枢本地今天，以及有未整理补写的往日，另带 `drafts` | 时间线简约档、当天概述、桌面小组件 |
+| `day` | `YYYY-MM-DD`（中枢本地自然日） | `date`、可选 `day_start` / `day_end`（带时区的 RFC 3339 半开区间 `[day_start, day_end)`，无可靠边界信息的旧历史数据可缺省）、`brief`、`detail: { summary, cutoff, items, omitted_count, omitted_record_ids }`（没有整理结果时为 `null`）、`needs_regen`、`failed`、`updated_at`；`items` 和 `drafts` 的每项带可选 `devices`；草稿范围见下 | 时间线简约档、当天概述、桌面小组件 |
 | `project` | 项目 ID | `id`、`name`、`confirmed`、`keys: { repos, hosts, chats, remotes? }`、`brief`、`detail`、`salience`、`last_ms`、`thread_count`、`needs_regen`、`updated_at`、`facts`（有效非私密） | 侧栏项目列表、项目页一句话概况 |
 | `thread` | 事项 ID | `id`、`project_id`、`status`、`domain`、`title`、`brief`、`detail`、`first_ms`、`last_ms`、`active_minutes`、`sessions`、`needs_regen`、`updated_at`、`facts`（有效非私密） | 项目页与“这件事的经过”、事实纠错入口 |
 | `project_context` | 项目 ID | `project_id`、`name`、`keys`、`ignored_repos`、`text`、`tokens_est`、`thread_ids`、`threads`（含最新 2 条有效未决，同 4.5 `GET /v1/projects/:id/context`）、`computed_at`、`needs_regen` | 项目页“正在推进的事” |
@@ -841,13 +844,13 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 
 **私密内容不推（硬边界）**：
 
-- 任何 `sensitivity = "private"`（或其最新 `manual.correction` 为 `private`）的原始记录及其派生物均不得进入下推载荷，即使中枢本机开启了“本地模型提炼 private”也不例外。
+- 任何 `sensitivity = "private"`（或其最新 `manual.correction` 为 `private`）的原始记录及其派生物均不得进入下推载荷。
 - `day`：下推前复核段成员、引用和润色使用过的记录。自由文本不能按引用拆开，存在私密或缺失依据时整段撤下。概述要求输入均可下推。旧回顾没有逐段模型输入时，以整次回顾的已知输入为准。只下推非私密的未入时间线记录：计数 `omitted_count` 和 ID 列表 `omitted_record_ids`（只有 ID，不含正文）。
 - `thread` 与 `project`：全私密事项或没有可核验公开依据的事项只发撤下变更。混合事项保留中性标题与证据全部公开的有效事实，撤下摘要、详细版与覆盖私密记录的时长等字段。含此类事项的项目也撤下自由文本，已确认的项目可保留用户确认的项目元数据。
 - `project_context`：沿用 4.6 的预算和排序，排除生活事项和无法公开整段文字的事项。不下发被移除项目的路径。中枢缓存查看端的事项摘要，依赖变动在同事务中清除缓存。Agent 设备直连拉取时实时附上可用 `agent.get` 读取的待整理依据。
 - 桌面项目页的“有更新的原话”使用实时 `project.evidence`，列表与按需原文都不进离线投影和原文 LRU。中枢无法确认时收起入口，已同步的项目与事项摘要照常可读。实时读取不调用模型，也不使用或改变 Agent 的预算。
 - `now`：仅用通过上述检查的近期事项重建，沿用本机接口的状态反馈。
-- `day.drafts`：对中枢本地今天生成；为避免采集高频入库触发刷屏，入库引发的草稿下推合并节流（默认每 30 秒最多发出一次），润色完成、删除和修正立即发出。往日只带还没整理进去的补写，入库后立即发出那一天。
+- `day.drafts`：中枢本地今天带当天草稿；普通入库合并节流，首批等 30 秒，连续变化至少相隔 5 分钟。润色完成、删除和修正立即发出。收到往日补写时立即更新那一天；有整理结果的往日及更早日期沿用只带未整理补写的规则。最近 29 个往日中，没有保存整理结果的日期按本机时间线的规则生成基本草稿，每段带 `late: true`，每个日期最多 30 段。入库时随普通草稿批次安排更新；升级后从现有变更游标补发，首次同步沿用请求的日期窗口。每页最多为 4 个此类往日实时切段（中转信箱主动推送每次最多 1 个，其余由手机按提示自己拉取），后续日期随 `more` 翻页，继续适用原有体积上限。下推前复核原文公开性，撤下包含已删除或已退出整理记录的往日基本草稿；从事项标记为「不属于这里」的记录只离开那件事，仍留在时间线上，与本机时间线一致。中枢换时区后，窗口内没有整理结果的往日全部按新时区重新下推。
 - `day` 跨时区展示：下推实体仍以中枢自然日 `YYYY-MM-DD` 为键，可附 `day_start` / `day_end`；新客户端结合绝对时刻与必要的邻日 `day` 投影按查看设备本地自然日归日并保留中枢 `date` 与段 `id` 用于写入操作，当天概述与 4.5 规则一致。
 
 #### 6.9.2 增量游标与存储结构

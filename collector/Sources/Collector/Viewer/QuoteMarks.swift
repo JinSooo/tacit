@@ -13,15 +13,17 @@ struct QuoteMark: Decodable, Identifiable {
   let versionId: String
   let text: String
   let range: NSRange
+  private let versionSource: String?
   var id: String { record.id }
 
-  enum CodingKeys: String, CodingKey { case recordId, versionId, text, start, end }
+  enum CodingKeys: String, CodingKey { case recordId, versionId, versionSource, text, start, end }
 
   init(from decoder: Decoder) throws {
     record = try HistoryRecord(from: decoder)
     let fields = try decoder.container(keyedBy: CodingKeys.self)
     recordId = try fields.decode(String.self, forKey: .recordId)
     versionId = try fields.decode(String.self, forKey: .versionId)
+    versionSource = try fields.decodeIfPresent(String.self, forKey: .versionSource)
     text = try fields.decode(String.self, forKey: .text)
     let start = try fields.decode(Int.self, forKey: .start)
     let end = try fields.decode(Int.self, forKey: .end)
@@ -29,6 +31,14 @@ struct QuoteMark: Decodable, Identifiable {
       throw DecodingError.dataCorruptedError(forKey: .end, in: fields, debugDescription: "Invalid quote range")
     }
     range = NSRange(location: start, length: end - start)
+  }
+
+  func snippet(query: String) -> [SearchSnippet.Fragment]? {
+    let source = versionSource ?? (versionId == recordId ? record.source : "")
+    let display = SpokenExcerpt.removingMarkers(text, source: source, startsAtBody: range.location == 0)
+    if query.isEmpty { return SearchSnippet.browsingPreview(display) }
+    return SearchSnippet.forSearchResult(display, query: query)
+      ?? (display != text ? SearchSnippet.browsingPreview(display) : nil)
   }
 
   func isIn(_ detail: RecordDetail) -> Bool {
@@ -142,7 +152,7 @@ struct QuoteMarkSearchResults: View {
                   .padding(.horizontal, TimelineReadingLayout.edge).padding(.bottom, 8).accessibilityAddTraits(.isHeader)
                 ForEach(byDay[key] ?? []) { mark in
                   RecordRow(record: mark.record, run: nil, selected: false, expanded: false, search: true,
-                            snippet: query.isEmpty ? SearchSnippet.browsingPreview(mark.text) : SearchSnippet.forSearchResult(mark.text, query: query)) {
+                            snippet: mark.snippet(query: query)) {
                     store.path.append(.markedQuote(record: mark.recordId, link: .init(id: mark.id, binding: binding)))
                   }
                   .accessibilityHint(L10n.original)
