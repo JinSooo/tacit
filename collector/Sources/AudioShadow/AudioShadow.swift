@@ -12,7 +12,8 @@ struct AudioShadow {
   ) throws {
     let options = try ShadowOptions(arguments)
     let output = try ShadowOutput(dataPath: options.dataPath, outputPath: options.out)
-    guard try options.models.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+    // A missing path throws from resourceValues; report it as the models directory problem it is.
+    guard (try? options.models.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
       throw ShadowError.modelsDirectory
     }
     let voiceprint = try options.voiceprint.map(loadVoiceprint)
