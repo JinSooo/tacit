@@ -59,8 +59,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         await MainActor.run {
           guard let delegate, !delegate.terminating else { return }
           delegate.widgetPublisher?.refresh()
-          let needsReload = result.deletedCount > 0 || !result.goneRecordIDs.isEmpty || result.didReset
-          delegate.viewer.store.applyRemoteSync(reloadViews: needsReload)
+          delegate.viewer.store.applyRemoteSync(dropContent: !result.goneRecordIDs.isEmpty || result.didReset,
+                                                contentChanged: result.deletedCount > 0 || result.upsertedCount > 0)
         }
       },
       onWipe: { [weak self] reason in
@@ -268,6 +268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     })
     let backend = makeRemoteBackendSettings()
     store.remoteBackend = backend
+    store.recordingRecovery = audio
     historyImporter.onChange = { [weak backend] progress, backup in
       backend?.updateImport(progress, backup: backup)
     }

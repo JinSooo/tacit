@@ -28,24 +28,22 @@ struct HistoryPage<Header: View>: View {
   private var lane: Lane? { get { reading.lane } nonmutating set { reading.lane = newValue } }
   private var device: String? { get { reading.device } nonmutating set { reading.device = newValue } }
 
-  private var records: [HistoryRecord] { (dayRecords ?? []) + (activity.value?.missing ?? []) }
+  /// 列表要用的几份整理结果。滚动、悬停时外层会反复重算，记录和筛选没变就直接用上次的（2026-12-07 实测一天上千条记录时每次重算都会掉帧）。
+  @State private var derived = HistoryDerivedCache()
+  private var derivation: HistoryDerivedCache.Output {
+    derived.output(for: .init(dayRecords: dayRecords, activity: activity.value, lane: lane, device: device, brush: brush))
+  }
+  private var records: [HistoryRecord] { derivation.records }
   private var segments: [HistorySegment] { activity.value?.segments ?? [] }
   private var conversations: [ConversationRef] { activity.value?.conversations ?? [] }
   private var loadKey: LoadKey {
     LoadKey(refresh: refresh, revision: store.revision, missing: omittedIds.subtracting(dayRecords?.map(\.id) ?? []).sorted())
   }
-  private var visible: [HistoryRecord] {
-    records.filter { r in
-      (lane == nil || Lane.of(r.source) == lane) && HistoryDeviceFilter.matches(r.device, selection: device) &&
-        (brush.map { r.start <= $0.upperBound && (r.end ?? r.start) >= $0.lowerBound } ?? true)
-    }
-  }
+  private var visible: [HistoryRecord] { derivation.visible }
 
   /// 定位原文时可查全天的段。列表和详情根据当前筛选显示。
-  private var allBlocks: [SegmentBlock] { SegmentBlocks.join(segments, records: records) }
-  private var blocks: [SegmentBlock] {
-    lane == nil && device == nil && brush == nil ? allBlocks : SegmentBlocks.join(segments, records: records, visible: Set(visible.map(\.id)))
-  }
+  private var allBlocks: [SegmentBlock] { derivation.allBlocks }
+  private var blocks: [SegmentBlock] { derivation.blocks }
   private var omittedIds: Set<String> { Set(diary?.detail?.omittedRecordIds ?? []) }
 
   private var selectedRecord: String? { if case .record(let id, _)? = selection { return id }; return nil }
@@ -197,10 +195,11 @@ struct HistoryPage<Header: View>: View {
   // MARK: 一天
 
   private var dayList: some View {
-    let blocks = self.blocks
+    let derivation = self.derivation
+    let blocks = derivation.blocks, records = derivation.records
     return LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
       header(loadedKey != nil && !records.isEmpty
-        ? HistoryDayStats(count: allBlocks.count, activeSeconds: ActiveTime.seconds(records), start: records.map(\.start).min())
+        ? HistoryDayStats(count: derivation.allBlocks.count, activeSeconds: derivation.activeSeconds, start: derivation.firstStart)
         : nil)
         // 详细档是通栏：页首与下方泳道、活动行共用左右边距，不再单独收窄居中。
         .padding(.horizontal, HistoryLayout.inset).padding(.top, 28).padding(.bottom, 12)
@@ -216,7 +215,7 @@ struct HistoryPage<Header: View>: View {
         } else {
           // 修饰符加在 ForEach 上会分发给每一行，留白用独立的占位视图。
           Color.clear.frame(height: 8)
-          segmentRows(blocks)
+          segmentRows(derivation.items, largestRecordCount: derivation.largestRecordCount)
           Color.clear.frame(height: 40)
         }
       } header: {
@@ -227,9 +226,9 @@ struct HistoryPage<Header: View>: View {
 
   private var strataHeader: some View {
     VStack(alignment: .leading, spacing: 8) {
-      DayStrata(records: records.filter { HistoryDeviceFilter.matches($0.device, selection: device) }, chapters: DayStrata.chapters(from: diary, on: day), day: day, selected: selectedRecord,
+      DayStrata(records: derivation.deviceRecords, chapters: DayStrata.chapters(from: diary, on: day), day: day, selected: selectedRecord,
                 brush: $reading.brush, lane: $reading.lane,
-                conversationTitles: Dictionary(conversations.flatMap { c in c.title.map { t in c.recordIds.map { ($0, t) } } ?? [] }, uniquingKeysWith: { a, _ in a })) { r in reveal(r.id) }
+                conversationTitles: derivation.conversationTitles) { r in reveal(r.id) }
       if brush != nil || lane != nil {
         HStack(spacing: 8) {
           if let b = brush { chip("\(ViewerFormat.clock(b.lowerBound))–\(ViewerFormat.clock(b.upperBound))", "clock") { Motion.animate { brush = nil } } }
@@ -270,11 +269,9 @@ struct HistoryPage<Header: View>: View {
   // MARK: 行
 
   /// 每段一张卡片；展开后列出原始记录（相邻同标题的合成一行）。连续的零碎段折成一行"其他 N 段"。
-  @ViewBuilder func segmentRows(_ blocks: [SegmentBlock]) -> some View {
+  @ViewBuilder func segmentRows(_ items: [SegmentListItem], largestRecordCount: Int) -> some View {
     let cal = Calendar.current
-    let items = SegmentFold.fold(blocks)
     let omitted = omittedIds
-    let largestRecordCount = blocks.lazy.map { $0.records.count }.max() ?? 0
     ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
       let hour = cal.component(.hour, from: item.start)
       if i == 0 || cal.component(.hour, from: items[i - 1].start) != hour {
@@ -334,9 +331,64 @@ struct HistoryPage<Header: View>: View {
 
   /// 段里第一场有总结的对话的标题。
   func conversationNote(_ block: SegmentBlock) -> String? {
-    let ids = Set(block.records.filter { AudioSource.isAudio($0.source) }.map(\.id))
-    guard !ids.isEmpty else { return nil }
-    return conversations.first { c in c.title != nil && c.recordIds.contains(where: ids.contains) }?.title
+    // 段里有几场对话时取列表里排在最前的那一场，和原来一样。
+    let order = derivation.conversationOrder
+    return block.records.filter { AudioSource.isAudio($0.source) }.compactMap { order[$0.id] }.min { $0.index < $1.index }?.title
+  }
+}
+
+/// 详细档从当天记录推出来的几份列表。输入是同一份数组（没重新读取、没改筛选）时直接命中，数组相等先比存储是不是同一块。
+@MainActor final class HistoryDerivedCache {
+  struct Input: Equatable {
+    let dayRecords: [HistoryRecord]?
+    let activity: HistoryPageReading.Activity?
+    let lane: Lane?
+    let device: String?
+    let brush: ClosedRange<Date>?
+  }
+
+  struct Output {
+    let records: [HistoryRecord]
+    let deviceRecords: [HistoryRecord]
+    let visible: [HistoryRecord]
+    let allBlocks: [SegmentBlock]
+    let blocks: [SegmentBlock]
+    let items: [SegmentListItem]
+    let largestRecordCount: Int
+    let activeSeconds: TimeInterval
+    let firstStart: Date?
+    let conversationTitles: [String: String]
+    let conversationOrder: [String: (index: Int, title: String)]
+  }
+
+  private var input: Input?
+  private var output: Output?
+
+  func output(for next: Input) -> Output {
+    if let output, input == next { return output }
+    let records = (next.dayRecords ?? []) + (next.activity?.missing ?? [])
+    let segments = next.activity?.segments ?? []
+    let deviceRecords = records.filter { HistoryDeviceFilter.matches($0.device, selection: next.device) }
+    let visible = deviceRecords.filter { r in
+      (next.lane == nil || Lane.of(r.source) == next.lane) &&
+        (next.brush.map { r.start <= $0.upperBound && (r.end ?? r.start) >= $0.lowerBound } ?? true)
+    }
+    let allBlocks = SegmentBlocks.join(segments, records: records)
+    let filtered = next.lane != nil || next.device != nil || next.brush != nil
+    let blocks = filtered ? SegmentBlocks.join(segments, records: records, visible: Set(visible.map(\.id))) : allBlocks
+    var titles: [String: String] = [:]
+    var order: [String: (index: Int, title: String)] = [:]
+    for (index, c) in (next.activity?.conversations ?? []).enumerated() {
+      guard let title = c.title else { continue }
+      for id in c.recordIds where titles[id] == nil { titles[id] = title; order[id] = (index, title) }
+    }
+    let made = Output(records: records, deviceRecords: deviceRecords, visible: visible, allBlocks: allBlocks, blocks: blocks,
+                      items: SegmentFold.fold(blocks), largestRecordCount: blocks.lazy.map { $0.records.count }.max() ?? 0,
+                      activeSeconds: ActiveTime.seconds(records), firstStart: records.map(\.start).min(),
+                      conversationTitles: titles, conversationOrder: order)
+    input = next
+    output = made
+    return made
   }
 }
 

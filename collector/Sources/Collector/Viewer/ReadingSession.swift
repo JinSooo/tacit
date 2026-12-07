@@ -320,10 +320,12 @@ struct ReadingPositionProbe: NSViewRepresentable {
   var expanded: String?
   var setup: (health: DistillHealth, minuteModel: ModelTierConfig?)?
   var setupTools: [AgentToolState]?
-  var backendSetup: AppSetup.ChecklistStep?
-  var backendChecked = false
   let securityEvents = TimelineSecurityEventState()
-  var day: Date
+  /// 这一天本机上没转写的录音。换天时换一份。
+  private(set) var recovery = RecordingRecoveryDay()
+  var day: Date {
+    didSet { if day != oldValue { recovery = RecordingRecoveryDay() } }
+  }
   var refresh = 0
   var activityIntervals: [DateInterval] = []
   var compactPosition = ReadingPosition()
@@ -336,6 +338,9 @@ extension ReviewDayReading: ReadingPlace {
   fileprivate func samePlace(keepingSelection: Bool) -> ReviewDayReading {
     let next = ReviewDayReading(day: day)
     next.expanded = expanded
+    // 准备清单要的状态不是正文，带过去，免得重建时那几行先消失再出现。
+    next.setup = setup
+    next.setupTools = setupTools
     next.compactPosition = ReadingPosition(at: compactPosition)
     next.detailed = detailed.samePlace(keepingSelection: keepingSelection)
     return next
@@ -445,7 +450,7 @@ extension ProjectReading: ReadingPlace {
 
 @MainActor @Observable final class HistoryPageReading {
   enum Selection: Hashable { case segment(String), record(String, search: RecordSearchFocus? = nil) }
-  struct Activity {
+  struct Activity: Equatable {
     let segments: [HistorySegment]
     let conversations: [ConversationRef]
     let missing: [HistoryRecord]

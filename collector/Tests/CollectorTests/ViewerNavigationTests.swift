@@ -174,7 +174,7 @@ import Testing
 
   @objc func failReadsAfterSync() {
     ViewerFixtureProtocol.failContentReads()
-    store.applyRemoteSync(reloadViews: true)
+    store.applyRemoteSync(dropContent: true, contentChanged: true)
     print("fixture-remote-revision", store.revision)
   }
 

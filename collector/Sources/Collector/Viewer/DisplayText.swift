@@ -11,7 +11,8 @@ enum Fmt {
   /// 说话时长：声音样本常常只有几十秒，不足 1 分钟写到秒，例如"38 秒"。
   static func speech(_ seconds: TimeInterval) -> String {
     let s = Int(max(0, seconds.rounded()))
-    return s < 60 ? ViewerFormat.duration(TimeInterval(max(1, s))) : duration(seconds)
+    // 先取整再判断：59.6 秒取整是 60 秒，按 1 分钟写，不再写成“不到 1 分钟”。
+    return s < 60 ? ViewerFormat.duration(TimeInterval(max(1, s))) : duration(TimeInterval(s))
   }
 
   static func count(_ n: Int) -> String { L10n.number(n) }

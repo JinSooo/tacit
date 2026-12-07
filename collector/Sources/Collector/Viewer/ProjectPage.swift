@@ -25,7 +25,7 @@ struct ProjectPage: View {
           ongoingWork
         }
         // “正在推进”就是 AI 查项目进展时看到的事项，随整理变化，和下面两块一样自己重读。
-        .task(id: store.revision) {
+        .task(id: store.contentKey) {
           while !Task.isCancelled { await loadContext(); await WindowVisibility.pause(.seconds(30)) }
         }
         VStack(alignment: .leading, spacing: 12) {
@@ -51,7 +51,7 @@ struct ProjectPage: View {
       }
     }
     // 概况、事项和原话入口一起跟上刚完成的整理。近期进展仍按原来的间隔读取。
-    .task(id: store.revision) {
+    .task(id: store.contentKey) {
       while !Task.isCancelled { await loadOverview(); await WindowVisibility.pause(.seconds(30)) }
     }
     .task(id: store.canReadLiveProjectEvidence ? store.revision : nil) {

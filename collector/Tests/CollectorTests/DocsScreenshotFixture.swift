@@ -244,10 +244,10 @@ struct DocsScreenshotFixture {
       case .timeline:
         let diary = review.diary.value ?? nil
         loaded = diary?.date == hub.date && diary?.detail?.summary == hub.summary && diary?.drafts?.isEmpty == false &&
-          review.backendChecked && review.backendSetup == nil && review.setup?.health.state == .working
+          store.backendChecked && store.backendSetup == nil && review.setup?.health.state == .working
       case .expanded:
         guard let item = (review.diary.value ?? nil)?.detail?.items?.first(where: { $0.id == hub.expanded.segment }),
-              review.backendChecked, review.setup?.health.state == .working else {
+              store.backendChecked, review.setup?.health.state == .working else {
           try await Task.sleep(for: .milliseconds(50))
           continue
         }
@@ -263,7 +263,7 @@ struct DocsScreenshotFixture {
         let diary = review.diary.value ?? nil
         let draftIDs = Set(diary?.drafts?.flatMap(\.recordIds) ?? [])
         loaded = diary?.date == hub.date && diary?.detail == nil && draftIDs.isSuperset(of: hub.setupRecords) &&
-          review.backendChecked && review.backendSetup == nil && review.setup?.health.state == .waiting
+          store.backendChecked && store.backendSetup == nil && review.setup?.health.state == .waiting
       case .search:
         let reading = store.reading.state { TimelineSearchReading() }
         let sources = Set(reading.result?.records.filter { hub.searchRecords.contains($0.id) }.map(\.source) ?? [])

@@ -180,6 +180,8 @@ struct InkOverviewSnapshot: Equatable {
 
 struct InkOverview<Placeholder: View>: View {
   let snapshot: InkOverviewSnapshot
+  /// 简约档按阅读栏折行；详细档是通栏，概述跟下面的泳道一样宽，不在右边空出一块（2026-12-07 用户报告）。
+  var maxWidth: CGFloat = TimelineReadingLayout.headlineWidth
   @ViewBuilder let placeholder: () -> Placeholder
   @State private var onScreen = false
   @State private var writing: Writing?
@@ -215,7 +217,7 @@ struct InkOverview<Placeholder: View>: View {
         label(text)
           .textSelection(.enabled).accessibilityAddTraits(.isHeader)
           // Both layers wrap at the reading column's edge, even when the newer line is shorter.
-          .frame(maxWidth: TimelineReadingLayout.headlineWidth, alignment: .leading)
+          .frame(maxWidth: maxWidth, alignment: .leading)
           .opacity(active == nil ? 1 : 0)
           .onPreferenceChange(Text.LayoutKey.self) { lineCount = $0.first?.layout.count }
           .overlay(alignment: .topLeading) {
