@@ -21,6 +21,7 @@ import { applyTimelineCorrections, closingDrafts, copyItemClaims, dayDrafts, inc
 import { readGeneral } from "../general-settings.ts";
 import { localDateString, localDayBounds, localDayStart, localDayStartAt } from "../local-date.ts";
 import type { DecisionCitation } from "./decision-evidence.ts";
+import { startMergedDecisionReview } from "./project-decisions.ts";
 import { timelineApps } from "./timeline-apps.ts";
 import { ensureEvidenceIndex, legacyDayFilter, referencedOwners, type EvidenceOwner } from "./evidence-index.ts";
 import { eligibleDistillRoot, excludedDistillRecord } from "./segment-exclusion.ts";
@@ -649,6 +650,7 @@ export class DistillStore {
     }
     if (project.keys.remotes) keys.remotes = [...new Set([...(dest.keys.remotes ?? []), ...project.keys.remotes])];
     this.upsertProject({ ...dest, keys, needs_regen: 1 });
+    startMergedDecisionReview(this, target);
     this.sql.prepare("UPDATE threads SET project_id=?,needs_regen=1 WHERE project_id=?").run(dest.id,source);
     this.sql.prepare("UPDATE threads SET project_hint=? WHERE project_hint=?").run(dest.id,source);
     this.sql.prepare("UPDATE facts SET project_id=? WHERE project_id=?").run(dest.id,source);
