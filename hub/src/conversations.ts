@@ -112,7 +112,7 @@ export function summaryChunks(turns: SummaryTurn[], budget = conversationSummary
 
 /** 采集端重认的结果整段替换。同一秒有两段时，以认出了人、不是扬声器声音的为准。 */
 export function saveLines(db: HubDB, ref: string, lines: { at: string; speaker_id: string | null; hidden: boolean }[]) {
-  db.db.prepare("DELETE FROM conversation_lines WHERE conversation_ref=?").run(ref);
+  db.db.prepare("DELETE FROM conversation_lines WHERE conversation_ref=? AND length(at)=8").run(ref);
   const best = new Map<string, { speaker_id: string | null; hidden: boolean }>();
   for (const l of lines) {
     const prev = best.get(l.at);
@@ -124,6 +124,23 @@ export function saveLines(db: HubDB, ref: string, lines: { at: string; speaker_i
   // 认人变了，这段对话的总结按新的写法重写。
   for (const r of db.db.prepare(`SELECT id FROM records WHERE source IN (${sourceList(AUDIO_SOURCES)}) AND source_ref=?`).all(ref) as { id: string }[]) removeSummariesOf(db, r.id);
   return best.size;
+}
+
+export type LineRole = "self" | "other";
+type IndexedLineRole = { at: string; line_index: number; role: LineRole };
+
+// Keep the clock-only keys for older clients. Indexed keys are scoped to the original record.
+function lineRoleKey(recordId: string, index: number, at: string, role: LineRole) {
+  return `${recordId}/${index}/${at}/${role}`;
+}
+
+export function saveLineRoles(db: HubDB, ref: string, recordId: string, lines: IndexedLineRole[]) {
+  const prefix = recordId + "/";
+  db.db.prepare("DELETE FROM conversation_lines WHERE conversation_ref=? AND substr(at,1,?)=?").run(ref, prefix.length, prefix);
+  const insert = db.db.prepare("INSERT INTO conversation_lines VALUES(?,?,NULL,0)");
+  for (const line of lines) insert.run(ref, lineRoleKey(recordId, line.line_index, line.at, line.role));
+  removeSummariesOf(db, recordId);
+  return lines.length;
 }
 
 /** 相邻两条对话记录间隔不超过它，且同在一个会议软件里（或都不在会议里），算同一场对话。 */
@@ -433,21 +450,37 @@ export function readAudioMatchScenes(db: HubDB["db"], from: number, to: number):
   });
 }
 
-function groupLines(db: HubDB, g: ConversationGroup) {
-  const record = db.db.prepare<[string], { id: string; t_start: string; source: string; source_ref: string | null }>(
-    "SELECT id,source,source_ref,t_start FROM records WHERE id=?");
+function groupLines(db: HubDB, g: ConversationGroup, showTemporarySelf = false) {
+  const record = db.db.prepare<[string], { id: string; t_start: string; source: string; source_ref: string | null; context: string | null }>(
+    "SELECT id,source,source_ref,t_start,context FROM records WHERE id=?");
   return g.record_ids.flatMap(id => {
     const r = record.get(id);
     const version = db.effective(id);
     if (!r || !version) return [];
     const lines = timedTranscriptRows(version.body, r.t_start, r.source)
       .map(({ line_index, ...line }) => ({ ...line, source: { record_id: id, revision_id: version.id, line_index } }));
-    return visibleRecordLines(db.db, r.source, r.source_ref, lines);
+    if (r.source === "android.audio") return lines;
+    const overrides = new Map((db.db.prepare("SELECT at,speaker_id,hidden FROM conversation_lines WHERE conversation_ref=?").all(r.source_ref ?? "") as { at: string; speaker_id: string | null; hidden: number }[]).map(o => [o.at, o]));
+    const temporary: unknown = showTemporarySelf && r.source === "mac.audio" && r.context
+      ? JSON.parse(r.context)?.extra?.temporary_self_lines : null;
+    const temporarySelf = new Set(Array.isArray(temporary) ? temporary.filter(item => typeof item === "string") : []);
+    return lines.flatMap(l => {
+      const clock = l.clock;
+      if (clock && version.id === r.id) {
+        const key = (role: LineRole) => lineRoleKey(r.id, l.source.line_index, clock, role);
+        if (overrides.has(key("self"))) return [{ ...l, label: "我" }];
+        if (overrides.has(key("other"))) return [{ ...l, label: "对方" }];
+        if (temporarySelf.has(`${l.source.line_index}/${clock}`)) return [{ ...l, label: "我" }];
+      }
+      const o = clock ? overrides.get(clock) : undefined;
+      if (o?.hidden) return [];
+      return [o?.speaker_id ? { ...l, speaker_id: o.speaker_id } : l];
+    });
   });
 }
 
 export function groupTurns(db: HubDB, g: ConversationGroup): Turn[] {
-  return readableTurns(groupLines(db, g), speakerNamer(db)());
+  return readableTurns(groupLines(db, g, true), speakerNamer(db)());
 }
 
 /** Use the same filtering as the display, but keep the individual utterances addressable. */
