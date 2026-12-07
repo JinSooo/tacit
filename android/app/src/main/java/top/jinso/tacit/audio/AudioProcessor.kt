@@ -123,9 +123,10 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                             require(span.start >= 0 && span.start + span.samples.size <= clip.getInt("samples"))
                             val speaker = ledger.assign(span.vector, span.samples.size.toDouble() / SAMPLE_RATE)
                             voices += speaker
+                            // No per-utterance voiceprint: nothing reads it, and at ~2.7 KB per line it was 94% of
+                            // every clip's metadata and of index load time (2026-12-07, 7274 clips on a real phone).
                             utterances.put(JSONObject().put("start", span.start).put("length", span.samples.size)
-                                .put("speaker", speaker.getString("id")).putVector("vector", span.vector)
-                                .put("done", false))
+                                .put("speaker", speaker.getString("id")).put("done", false))
                         }
                         clip.put("utterances", utterances).put("analyzed", true)
                         ledger.prepare(listOf(clip), voices)
