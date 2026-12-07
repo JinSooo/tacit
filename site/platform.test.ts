@@ -16,7 +16,7 @@ type Visit = {
 function visit({ path, languages = ["en-US"], userAgent = "Mozilla/5.0 (Macintosh)", dark = false, stored = {} }: Visit) {
   const storage = new Map(Object.entries(stored));
   const attributes = new Map<string, string>();
-  let replaced: string | null = null;
+  let replaced = null as string | null;
   const url = new URL(path, "https://tacit.example");
   const document = {
     documentElement: {
