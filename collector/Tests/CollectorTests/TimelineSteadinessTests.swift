@@ -76,11 +76,62 @@ private final class ProjectRemovalStub: URLProtocol, @unchecked Sendable {
   defer { preferences.removePersistentDomain(forName: suite) }
   let store = ViewerStore(api: ProjectRemovalStub.api(), device: "fictional-mac", controls: nil, preferences: preferences)
   store.section = .project("tide")
+  ViewerStore.projectRecheckDelay = .milliseconds(100)
+  defer { ViewerStore.projectRecheckDelay = .seconds(3) }
 
   store.applyRemoteSync(dropContent: false, contentChanged: false)
   let deadline = ContinuousClock.now + .seconds(5)
   while store.section != .review, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
   #expect(store.section == .review)
+}
+
+private final class FlickeringProjectsStub: URLProtocol, @unchecked Sendable {
+  private static let lock = NSLock()
+  nonisolated(unsafe) private static var reads = 0
+  static func api() -> HubAPI {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [Self.self]
+    return HubAPI(base: { URL(string: "http://tacit-flickering-projects.invalid")! }, token: { "fictional" },
+                  configuration: configuration, busyRetryDelays: [])
+  }
+
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override func stopLoading() {}
+
+  override func startLoading() {
+    guard let url = request.url else { return }
+    let body: String
+    if url.path == "/v1/projects" {
+      // 同步中途的那一次读不到这个项目，之后又有了。
+      let read = Self.lock.withLock { Self.reads += 1; return Self.reads }
+      body = read == 1 ? #"{"projects":[]}"# : #"{"projects":[{"id":"tide","name":"Tide","confirmed":true}]}"#
+    } else {
+      body = #"{"error":"fictional"}"#
+    }
+    let status = url.path == "/v1/projects" ? 200 : 404
+    let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data(body.utf8))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+}
+
+/// 2026-12-07 审查发现：同步中途项目列表一时缺了正在看的项目，不能就此退出项目页。
+@MainActor @Test func aProjectMissingForAMomentKeepsItsPage() async throws {
+  let suite = "test.tacit.project-flicker.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  let store = ViewerStore(api: FlickeringProjectsStub.api(), device: "fictional-mac", controls: nil, preferences: preferences)
+  store.section = .project("tide")
+  ViewerStore.projectRecheckDelay = .milliseconds(100)
+  defer { ViewerStore.projectRecheckDelay = .seconds(3) }
+
+  store.applyRemoteSync(dropContent: false, contentChanged: false)
+  let deadline = ContinuousClock.now + .seconds(5)
+  while store.projects.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+  #expect(store.projects.map(\.id) == ["tide"])
+  #expect(store.section == .project("tide"))
 }
 
 /// 2026-12-07：同步来的只是整理结果的增删时，原地重读，不清空正在看的内容；原始记录被删时照旧立即撤下。

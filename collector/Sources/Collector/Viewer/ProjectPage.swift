@@ -231,12 +231,14 @@ struct ProjectPage: View {
 
   private func load() async {
     moreError = nil
-    let revision = store.revision, refresh = store.contentRefresh
+    let revision = store.revision, refresh = store.contentRefresh, more = reading.loadedMore
+    let reading = self.reading
     if !current { timeline.value = nil }
     await timeline.run {
       let page = try await store.dataSource.timeline(projectId: id)
       try Task.checkCancellation()
-      guard revision == store.revision else { throw CancellationError() }
+      // 读的过程中又加载了更早的日期，就不拿第一页把它们收回去。
+      guard revision == store.revision, refresh == store.contentRefresh, reading.loadedMore == more else { throw CancellationError() }
       return page
     }
     if !Task.isCancelled, revision == store.revision, reading.loadedRevision != revision {

@@ -41,8 +41,9 @@ struct ThreadPage: View {
     .task(id: store.contentKey) {
       if reading.loadedRevision != store.revision || reading.loadedRefresh != store.contentRefresh { await load() }
     }
-    .task(id: [store.revision, reading.showsEvidence ? 1 : 0]) {
-      if reading.showsEvidence, evidence.value == nil { await loadEvidence() }
+    // 要点重读时依据也可能变了（有记录被移出这件事），展开着或下次展开时跟着重读。
+    .task(id: [store.revision, store.contentRefresh, reading.showsEvidence ? 1 : 0]) {
+      if reading.showsEvidence, evidence.value == nil || reading.evidenceRefresh != store.contentRefresh { await loadEvidence() }
     }
   }
 
@@ -50,18 +51,31 @@ struct ThreadPage: View {
     let revision = store.revision, refresh = store.contentRefresh
     let reading = self.reading
     await reading.detail.run {
-      let value = try await store.dataSource.thread(id, level: "detail")
-      try Task.checkCancellation()
-      guard revision == store.revision else { throw CancellationError() }
-      reading.loadedRevision = revision
-      reading.loadedRefresh = refresh
-      return value
+      do {
+        let value = try await store.dataSource.thread(id, level: "detail")
+        try Task.checkCancellation()
+        // 晚到的旧请求（比如手动重试）不覆盖已经读到的新内容。
+        guard revision == store.revision, refresh == store.contentRefresh else { throw CancellationError() }
+        reading.loadedRevision = revision
+        reading.loadedRefresh = refresh
+        return value
+      } catch let error as HubError where error.status == 404 {
+        // 这件事已经撤下（并进别的事、被删）：旧要点不能还留在页面上。
+        guard revision == store.revision, refresh == store.contentRefresh else { throw CancellationError() }
+        reading.detail.value = nil
+        reading.evidence.value = nil
+        throw error
+      }
     }
   }
   func loadEvidence() async {
+    let revision = store.revision, refresh = store.contentRefresh
+    let reading = self.reading
     await evidence.run {
       let result = try await store.dataSource.thread(id, level: "evidence")
       try Task.checkCancellation()
+      guard revision == store.revision, refresh == store.contentRefresh else { throw CancellationError() }
+      reading.evidenceRefresh = refresh
       return result.records ?? []
     }
   }

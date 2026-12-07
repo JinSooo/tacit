@@ -44,7 +44,7 @@ struct ThreadStoryPage: View {
     await title.run {
       let thread = try await store.dataSource.thread(id, level: "brief")
       try Task.checkCancellation()
-      guard revision == store.revision else { throw CancellationError() }
+      guard revision == store.revision, refresh == store.contentRefresh else { throw CancellationError() }
       return thread.title ?? L10n.taskHistory
     }
     if !Task.isCancelled, revision == store.revision, reading.loadedRevision != revision {
@@ -135,7 +135,7 @@ struct StoryUpdates: View {
       repeat {
         let page = try await store.dataSource.timeline(threadId: threadId, before: before)
         try Task.checkCancellation()
-        guard revision == store.revision else { throw CancellationError() }
+        guard revision == store.revision, refresh == store.contentRefresh else { throw CancellationError() }
         days += page.days
         before = page.nextCursor
       } while before != nil

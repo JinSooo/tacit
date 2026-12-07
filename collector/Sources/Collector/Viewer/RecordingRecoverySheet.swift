@@ -290,6 +290,7 @@ struct RecordingRecoverySheet: View {
   }
 
   private func play(_ clips: [RecoverableRecording.Clip], of recording: RecoverableRecording) {
+    feedback = nil
     player.play(clips, of: recording.id) { clip in
       try await fetch(clip, of: recording)
     } skipped: { skipped, total, error in
