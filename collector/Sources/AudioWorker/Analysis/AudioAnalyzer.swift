@@ -143,6 +143,8 @@ package final class AudioAnalyzer {
                                observeMusic: ((MusicObservation) -> Void)? = nil) throws -> SpeakerCache {
     let tagger = filterMusic && knownMusicSegments == nil &&
       meta.segments.contains(where: { tagsMusic($0, in: meta) }) ? musicTagger : nil
+    // Rechecking cached music segments against a new voiceprint needs their speech and singing scores again.
+    let rechecker = filterMusic && voiceprint != nil && knownMusicSegments?.isEmpty == false ? musicTagger : nil
     var musicSegments = Set<Int>()
     var musicMatches = Set<Int>()
     var windows: [VoiceWindow] = [], speakers: [LocalSpeaker] = [], short: [(window: VoiceWindow, vector: [Float])] = []
@@ -152,11 +154,17 @@ package final class AudioAnalyzer {
       if meta.meeting_periods != nil, segment.track == .sys, !meta.isMeeting(segment) { continue }
       let samples = try audio(segment, meta)
       var isMusic = knownMusicSegments?.contains(index) == true
+      var speechOverMusic = false
+      if isMusic, let rechecker, !samples.isEmpty {
+        speechOverMusic = (try? rechecker.probabilities(MusicTaggingPolicy.window(samples)))
+          .map(MusicTaggingPolicy.isSpeechOverMusic) ?? false
+      }
       if (tagger != nil || observeMusic != nil), tagsMusic(segment, in: meta) {
         if let tagger, !samples.isEmpty {
           do {
             let probabilities = try tagger.probabilities(MusicTaggingPolicy.window(samples))
             isMusic = MusicTaggingPolicy.isMusic(probabilities)
+            speechOverMusic = MusicTaggingPolicy.isSpeechOverMusic(probabilities)
             observeMusic?(.evaluated(maximum: MusicTaggingPolicy.categories.compactMap { probabilities[$0] }.max()))
           } catch {
             fputs("audio_tagging_inference_failed\n", stderr)
@@ -175,7 +183,7 @@ package final class AudioAnalyzer {
       }
       var musicEmbeddings: [[Float]]?
       if isMusic {
-        guard let voiceprint else {
+        guard let voiceprint, speechOverMusic else {
           musicSegments.insert(index)
           continue
         }

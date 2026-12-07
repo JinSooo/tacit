@@ -105,7 +105,8 @@ private struct FakeMusicTagger: MusicTagging {
   }) { models }
   #expect(try await worker.run() == 0)
   #expect(inspected == [0.1])
-  #expect(models.embeddings == 3)
+  // Music without speech is skipped before any voiceprint embedding.
+  #expect(models.embeddings == 2)
   #expect(transcribed == [0.3, 0.4])
   let body = try #require(hub.records.first?["body"] as? String)
   #expect(body.contains("0.3") && body.contains("0.4") && !body.contains("0.1"))
@@ -185,7 +186,7 @@ func aDirectMusicWindowCanAdmitTheConversationIfItsSpeechSurvives(survives: Bool
   models.text = { _ in survives ? "Synthetic speech over music" : "" }
   let worker = Worker(store: store, hub: hub, device: "fixture", decode: { _ in
     [Float](repeating: 0, count: WorkerLogic.aacPriming) + input
-  }, loadMusicTagger: { FakeMusicTagger { _ in [137: 0.8] } }) { models }
+  }, loadMusicTagger: { FakeMusicTagger { _ in [137: 0.8, 0: 0.9] } }) { models }
 
   #expect(try await worker.run() == 0)
   let cache = try worker.clustered(meta)
@@ -273,7 +274,7 @@ func firstVoiceConfirmationRechecksCachedMusic(legacy: Bool) async throws {
   var tagCalls = 0
   let makeWorker = {
     Worker(store: store, hub: hub, device: "fixture", decode: { _ in input }, loadMusicTagger: {
-      FakeMusicTagger { _ in tagCalls += 1; return [137: 0.8] }
+      FakeMusicTagger { _ in tagCalls += 1; return [137: 0.8, 0: 0.9] }
     }) { models }
   }
   let original = makeWorker()
@@ -296,7 +297,8 @@ func firstVoiceConfirmationRechecksCachedMusic(legacy: Bool) async throws {
   let retry = makeWorker()
   #expect(try await retry.run() == 0)
   #expect(try store.conversations().first?.status == .done)
-  #expect(tagCalls == 1)
+  // The recheck scores the cached music segment again to tell talking from singing.
+  #expect(tagCalls == 2)
   #expect(models.embeddings == 1)
   #expect(models.transcriptions == 1)
   #expect(hub.records.count == 1)
@@ -404,4 +406,31 @@ private func taggingProbeSamples(_ wav: URL, frameLimit: Int = Int(Int32.max)) t
   let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)))
   try file.read(into: buffer, frameCount: AVAudioFrameCount(count))
   return Array(UnsafeBufferPointer(start: buffer.floatChannelData?[0], count: Int(buffer.frameLength)))
+}
+
+@Test func talkingOverMusicIsNotSingingAlong() {
+  #expect(MusicTaggingPolicy.isSpeechOverMusic([0: 0.97, 137: 0.42]))
+  #expect(MusicTaggingPolicy.isSpeechOverMusic([0: 0.6, 137: 0.8, 266: 0.5]))
+  // Singing along, a song with vocals, and plain music do not count as talking.
+  #expect(!MusicTaggingPolicy.isSpeechOverMusic([0: 0.6, 137: 0.8, 27: 0.7]))
+  #expect(!MusicTaggingPolicy.isSpeechOverMusic([0: 0.5, 266: 0.5]))
+  #expect(!MusicTaggingPolicy.isSpeechOverMusic([137: 0.9]))
+  #expect(!MusicTaggingPolicy.isSpeechOverMusic([0: 0.45, 137: 0.6]))
+}
+
+@Test func singingAlongIsSkippedEvenWhenTheVoiceIsTheUsers() async throws {
+  let input = [Float](repeating: 0.2, count: 64_000)
+  let (root, store, _) = try fixture([input], encode: { _ in Data([0]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), models = FakeModels()
+  hub.voice = true
+  models.vector = { _ in testVoiceprint(0.9) }
+  models.text = { _ in "Synthetic sung line" }
+  let worker = Worker(store: store, hub: hub, device: "fixture", decode: { _ in input }, loadMusicTagger: {
+    FakeMusicTagger { _ in [137: 0.8, 27: 0.7, 0: 0.6] }
+  }) { models }
+  #expect(try await worker.run() == 0)
+  #expect(models.transcriptions == 0)
+  #expect(hub.records.isEmpty)
+  #expect(try store.conversations().first?.status == .skipped)
 }
