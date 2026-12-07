@@ -55,8 +55,11 @@ public struct MeetingMicrophoneHistory {
 
   public mutating func observe(inputBundles: Set<String>, at now: Date, covering delayedEnd: Date? = nil) {
     let normalStart = now.addingTimeInterval(-Self.boundaryTolerance)
+    // A delayed segment end is also an observation boundary. Keep the same allowance
+    // there so an exact end timestamp does not leave the segment outside the meeting.
+    let delayedStart = delayedEnd?.addingTimeInterval(-Self.boundaryTolerance)
     samples.append(Sample(time: now, apps: inputBundles.intersection(Self.meetingBundles),
-                          periodStart: min(normalStart, delayedEnd ?? normalStart)))
+                          periodStart: min(normalStart, delayedStart ?? normalStart)))
     samples.removeAll { now.timeIntervalSince($0.time) > 90 }
   }
 

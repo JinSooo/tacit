@@ -166,6 +166,9 @@ func recorderBackfillsOnlyWithinTheCaptureQueueBudget(start: Double, end: Double
   let meta = try #require(store.conversations().first)
   let segment = try #require(meta.segments.first)
   #expect(meta.isMeeting(segment) == meeting)
+  if meeting {
+    #expect(meta.meeting_periods?.first?.start == at(end - MeetingMicrophoneHistory.boundaryTolerance))
+  }
 }
 
 private enum MeetingConversationEnd: CaseIterable {
