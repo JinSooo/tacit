@@ -22,6 +22,7 @@ const OCR_HUGGINGFACE = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_
 
 export interface Model {
   file: string;
+  bytes?: number;
   /** 认可的 sha256；上游重新导出、效果一致的版本一并列上。 */
   sha256: string[];
   /** 候选下载地址，分属至少两个主机名时才测速。 */
@@ -53,6 +54,20 @@ export const RECOVERY_MODELS: Model[] = [
     urls: [`${MODELSCOPE}/iceCream2025/whisper.cpp/resolve/7a197569abec2d6035db01d32c09c408c5af9418/${WHISPER}`,
       `https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/${WHISPER}`] },
 ];
+
+// Same CED weights, labels, and fallback archive as Android's SpeechModelCatalog.tagging.
+const TAGGING_FOLDER = "sherpa-onnx-ced-tiny-audio-tagging-2024-04-19";
+const TAGGING_MODELSCOPE = `${MODELSCOPE}/k2-fsa/${TAGGING_FOLDER}/resolve/34887f24`;
+export const TAGGING_MODELS: Model[] = [
+  { file: "model.int8.onnx", bytes: 6_133_417, sha256: ["73aa22e783115f6a4ae169b36089907e07d0fd44795595eddea9c1bfc74cc945"],
+    urls: [`${TAGGING_MODELSCOPE}/model.int8.onnx`] },
+  { file: "class_labels_indices.csv", bytes: 14_675, sha256: ["cdd1049833c4b86127c2773ac0d14a2754b6a6d0d1798002ed5c66e699708429"],
+    urls: [`${TAGGING_MODELSCOPE}/class_labels_indices.csv`] },
+];
+export const TAGGING_ARCHIVE: Model = {
+  file: "audio-tagging.tar.bz2", bytes: 28_531_989, sha256: ["84baf315b57d61aa69480c4fee878dab54cbc7be3e877db334e65d8b087e23c3"],
+  urls: [`${MIRROR}/${TAGGING_FOLDER}.tar.bz2`, `${GITHUB}/audio-tagging-models/${TAGGING_FOLDER}.tar.bz2`],
+};
 
 /** Windows 端混合屏幕识字用的 PP-OCRv6_small ONNX 识别模型与字典文件，落到 <data dir>/models/ocr/。 */
 export const OCR_MODELS: Model[] = [
@@ -212,6 +227,11 @@ export interface Options {
   idleTimeoutMs?: number;
 }
 
+async function matchesModel(path: string, model: Model): Promise<boolean> {
+  return existsSync(path) && (model.bytes === undefined || statSync(path).size === model.bytes) &&
+    model.sha256.includes(await sha256(path));
+}
+
 async function ensureModels(dir: string, options: Options, defaultModels: Model[], checksumMessage: string): Promise<void> {
   const o: Required<Options> = { fetcher: proxiedFetch, log: () => {}, models: defaultModels,
     wait: ms => Bun.sleep(ms), idleTimeoutMs: 30_000, ...options };
@@ -220,7 +240,7 @@ async function ensureModels(dir: string, options: Options, defaultModels: Model[
   const missing: Model[] = [];
   for (const model of models) {
     const file = join(dir, model.file);
-    if (!existsSync(file) || !model.sha256.includes(await sha256(file))) missing.push(model);
+    if (!await matchesModel(file, model)) missing.push(model);
   }
   if (!missing.length) return;
   const staging = mkdtempSync(join(dir, ".download-"));
@@ -235,7 +255,7 @@ async function ensureModels(dir: string, options: Options, defaultModels: Model[
         log(`下载 ${URL.parse(url)?.hostname ?? "未知来源"}${rate}`);
         try {
           await download(url, staged, o);
-          ok = model.sha256.includes(await sha256(staged));
+          ok = await matchesModel(staged, model);
           if (!ok) failure = new AudioModelsError("checksum", checksumMessage);
         } catch (error) {
           if (audioModelsErrorCategory(error) !== "network") throw error;
@@ -260,7 +280,7 @@ async function ensureModels(dir: string, options: Options, defaultModels: Model[
         const from = join(extracted, model.archive.member);
         if (!existsSync(from)) throw new AudioModelsError("extract");
         replaceFile(from, staged);
-        ok = model.sha256.includes(await sha256(staged));
+        ok = await matchesModel(staged, model);
         if (!ok) failure = new AudioModelsError("checksum", checksumMessage);
       }
       if (!ok) throw failure;
@@ -276,12 +296,12 @@ export async function ensureAudioModels(dir: string, options: Options = {}): Pro
   return ensureModels(dir, options, AUDIO_MODELS, "语音模型校验失败");
 }
 
-function clearOldDownloads(dir: string) {
+function clearOldDownloads(dir: string, prefix = ".download-") {
   mkdirSync(dir, { recursive: true });
   const cutoff = Date.now() - 60 * 60 * 1000;
   // Each optional model uses its own directory. A later invocation never resumes old staging.
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !entry.name.startsWith(".download-")) continue;
+    if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue;
     const path = join(dir, entry.name);
     try {
       if (statSync(path).mtimeMs >= cutoff) continue;
@@ -295,6 +315,45 @@ function clearOldDownloads(dir: string) {
 export async function ensureRecoveryModels(dir: string, options: Options = {}): Promise<void> {
   clearOldDownloads(dir);
   return ensureModels(dir, options, RECOVERY_MODELS, "补转模型校验失败");
+}
+
+/** Publish the optional pair only after both files have been verified. */
+export async function ensureMusicTaggingModels(dir: string, options: Options & { archive?: Model } = {}): Promise<void> {
+  const models = options.models ?? TAGGING_MODELS;
+  const archive = options.archive ?? TAGGING_ARCHIVE;
+  const complete = async (root: string) => (await Promise.all(models.map(model => matchesModel(join(root, model.file), model)))).every(Boolean);
+  if (await complete(dir)) return;
+
+  const parent = dirname(dir), prefix = ".audio-tagging-download-";
+  clearOldDownloads(parent, prefix);
+  const work = mkdtempSync(join(parent, prefix));
+  const checksumMessage = "音乐识别模型校验失败";
+  try {
+    let ready = join(work, "direct");
+    try {
+      await ensureModels(ready, { ...options, models }, models, checksumMessage);
+    } catch (error) {
+      if (!["network", "checksum"].includes(audioModelsErrorCategory(error))) throw error;
+      // Android tries the same direct pair first, then the checked mirror/upstream archive.
+      await ensureModels(work, { ...options, models: [archive] }, [archive], checksumMessage);
+      const members = models.map(model => `${TAGGING_FOLDER}/${model.file}`);
+      const tar = spawnSync(systemTar(), ["-xjf", join(work, archive.file), "-C", work, ...members],
+        { stdio: "ignore", windowsHide: true });
+      if (tar.status !== 0) throw new AudioModelsError("extract");
+      ready = join(work, TAGGING_FOLDER);
+      if (!await complete(ready)) throw new AudioModelsError("checksum", checksumMessage);
+    }
+    try {
+      replaceFile(ready, dir);
+    } catch (error) {
+      if (!["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      // A concurrent download can have installed the same pair. For a damaged existing pair,
+      // replace each file atomically after both replacements have been verified.
+      if (!await complete(dir)) {
+        for (const model of models) replaceFile(join(ready, model.file), join(dir, model.file));
+      }
+    }
+  } finally { removeFile(work, { recursive: true, force: true }); }
 }
 
 /** Windows 识字模型：复用同一套测速、校验和原子替换逻辑。 */

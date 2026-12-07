@@ -452,12 +452,13 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     }
     return;
   }
-  if (command === "audio-models" || command === "recovery-models") {
+  if (command === "audio-models" || command === "recovery-models" || command === "music-tagging-models") {
     if (argv.length !== 1) throw new Error(cliText(`用法：bun hub/src/cli.ts ${command}`, `Usage: bun hub/src/cli.ts ${command}`));
-    const [{ ensureAudioModels, ensureRecoveryModels }, { dataDirOf }] = await Promise.all([import("./audio-models.ts"), import("./hub-json.ts")]);
+    const [{ ensureAudioModels, ensureRecoveryModels, ensureMusicTaggingModels }, { dataDirOf }] = await Promise.all([import("./audio-models.ts"), import("./hub-json.ts")]);
     const models = join(dataDirOf(), "models");
     const options = { log: (message: string) => console.log(message) };
     if (command === "recovery-models") await ensureRecoveryModels(join(models, "whisper"), options);
+    else if (command === "music-tagging-models") await ensureMusicTaggingModels(join(models, "audio-tagging"), options);
     else await ensureAudioModels(models, options);
     return;
   }
@@ -654,7 +655,7 @@ if (import.meta.main) main().catch(async error => {
     const code = (error as { code?: string })?.code;
     console.log(JSON.stringify({ failure: error?.name === "SandboxUnavailableError" ? "sandbox" : code === "ENOENT" ? "missing_file" : code === "EACCES" || code === "EPERM" ? "permission" : "process" }));
   }
-  if (["audio-models", "recovery-models", "ocr-models"].includes(process.argv[2] ?? "")) {
+  if (["audio-models", "recovery-models", "music-tagging-models", "ocr-models"].includes(process.argv[2] ?? "")) {
     const { audioModelsErrorCategory } = await import("./audio-models.ts");
     const prefix = process.argv[2] === "ocr-models" ? "ocr_models_error" : "audio_models_error";
     console.error(`${prefix}:${audioModelsErrorCategory(error)}`);

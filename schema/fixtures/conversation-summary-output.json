@@ -1,0 +1,537 @@
+[
+  {
+    "name": "one reliable fact and no points",
+    "lang": "zh",
+    "input": {
+      "title": "展柜颜色",
+      "summary": "决定用红色。",
+      "points": []
+    },
+    "output": {
+      "title": "展柜颜色",
+      "summary": "决定用红色。",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "five sentences and five repetitive points",
+    "lang": "zh",
+    "input": {
+      "title": "  展柜试装安排 ",
+      "summary": "  确认图纸。确定周六试装！要检查灯具吗？决定先核对接线。准备备件。 ",
+      "points": [
+        {
+          "text": " 确认图纸。 "
+        },
+        {
+          "text": "确定周六试装！"
+        },
+        {
+          "text": "  核对接线图 "
+        },
+        {
+          "text": "核对接线图"
+        },
+        {
+          "text": "   "
+        }
+      ]
+    },
+    "output": {
+      "title": "展柜试装安排",
+      "summary": "确认图纸。确定周六试装！要检查灯具吗？决定先核对接线。",
+      "points": [
+        {
+          "text": "核对接线图",
+          "lines": []
+        }
+      ]
+    },
+    "problem": "摘要有 5 句，最多 4 句"
+  },
+  {
+    "name": "version and decimal dots with Chinese sentence ends",
+    "lang": "zh",
+    "input": {
+      "title": "试装版本",
+      "summary": "确认 v1.2.3。长度 2.5 米！周五复查？结果待核对。",
+      "points": [
+        {
+          "text": "长度 2.5 米！"
+        }
+      ]
+    },
+    "output": {
+      "title": "试装版本",
+      "summary": "确认 v1.2.3。长度 2.5 米！周五复查？结果待核对。",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "version and decimal dots with English sentence ends",
+    "lang": "en",
+    "input": {
+      "title": "Display case trial",
+      "summary": "We chose v1.2.3. The width is 2.5 meters! Can we test Friday? Bring the wiring diagram. Set aside spare lights.",
+      "points": [
+        {
+          "text": "We chose v1.2.3."
+        },
+        {
+          "text": "Confirm delivery"
+        },
+        {
+          "text": "Confirm delivery"
+        },
+        {
+          "text": "Can we test Friday?"
+        },
+        {
+          "text": ""
+        }
+      ]
+    },
+    "output": {
+      "title": "Display case trial",
+      "summary": "We chose v1.2.3. The width is 2.5 meters! Can we test Friday? Bring the wiring diagram.",
+      "points": [
+        {
+          "text": "Confirm delivery",
+          "lines": []
+        }
+      ]
+    },
+    "problem": "summary has 5 sentences, at most 4 allowed"
+  },
+  {
+    "name": "punctuation alone is not a summary",
+    "lang": "en",
+    "input": {
+      "title": "Display case trial",
+      "summary": "?! ...",
+      "points": []
+    },
+    "output": null,
+    "problem": "Use a nonempty title and at least one summary sentence"
+  },
+  {
+    "name": "one sentence without terminal punctuation",
+    "lang": "en",
+    "input": {
+      "title": "Display case trial",
+      "summary": "We confirmed the width",
+      "points": []
+    },
+    "output": {
+      "title": "Display case trial",
+      "summary": "We confirmed the width",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "quoted sentence ends",
+    "lang": "en",
+    "input": {
+      "title": "Display case trial",
+      "summary": "They asked “Red?” I agreed. The width is 2.5 meters. Bring the diagram.",
+      "points": [
+        {
+          "text": "They asked “Red?”"
+        }
+      ]
+    },
+    "output": {
+      "title": "Display case trial",
+      "summary": "They asked “Red?” I agreed. The width is 2.5 meters. Bring the diagram.",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "eight English title words and eighty summary words are accepted",
+    "lang": "en",
+    "input": {
+      "title": "A trial layout for the new display case",
+      "summary": "sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample.",
+      "points": []
+    },
+    "output": {
+      "title": "A trial layout for the new display case",
+      "summary": "sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample.",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "nine English title words exceed the limit",
+    "lang": "en",
+    "input": {
+      "title": "A trial layout for the new display case design",
+      "summary": "We confirmed the width.",
+      "points": []
+    },
+    "output": null,
+    "problem": "title must have at most 8 words"
+  },
+  {
+    "name": "eighty-one English summary words exceed the limit",
+    "lang": "en",
+    "input": {
+      "title": "Display case trial",
+      "summary": "sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample sample.",
+      "points": []
+    },
+    "output": null,
+    "problem": "summary must have at most 80 words"
+  },
+  {
+    "name": "Chinese sentences with filenames",
+    "lang": "zh",
+    "input": {
+      "title": "工具升级",
+      "summary": "讨论升级 Node.js。决定先改 package.json 和 README.md。下周三复查。",
+      "points": [
+        {
+          "text": "下周三复查。"
+        }
+      ]
+    },
+    "output": {
+      "title": "工具升级",
+      "summary": "讨论升级 Node.js。决定先改 package.json 和 README.md。下周三复查。",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "English sentences with titles and abbreviations",
+    "lang": "en",
+    "input": {
+      "title": "Hinge order",
+      "summary": "Spoke with Dr. Vale about parts, e.g. hinges. The order was canceled.",
+      "points": [
+        {
+          "text": "The order was canceled."
+        }
+      ]
+    },
+    "output": {
+      "title": "Hinge order",
+      "summary": "Spoke with Dr. Vale about parts, e.g. hinges. The order was canceled.",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "web address and a final dot before a closing bracket",
+    "lang": "en",
+    "input": {
+      "title": "Workshop notes",
+      "summary": "Notes are at https://example.test/plan.v2. (The date is set.) Please bring printed notes. Meet at noon.",
+      "points": [
+        {
+          "text": "(The date is set.)"
+        }
+      ]
+    },
+    "output": {
+      "title": "Workshop notes",
+      "summary": "Notes are at https://example.test/plan.v2. (The date is set.) Please bring printed notes. Meet at noon.",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "truncate at the original fourth sentence boundary",
+    "lang": "en",
+    "input": {
+      "title": "Workshop notes",
+      "summary": "Check the latches.\t  Confirm the labels!\nAsk about paint?  They said “Use blue.”\nOrder more stock.",
+      "points": []
+    },
+    "output": {
+      "title": "Workshop notes",
+      "summary": "Check the latches.\t  Confirm the labels!\nAsk about paint?  They said “Use blue.”",
+      "points": []
+    },
+    "problem": "summary has 5 sentences, at most 4 allowed"
+  },
+  {
+    "name": "initials, punctuation, time abbreviations, and lowercase after etc",
+    "lang": "en",
+    "input": {
+      "title": "Delivery schedule",
+      "summary": "Prof. Vale listed screws, washers, etc. for lot No. 12 in the U.S. at 2 p.m. today. Mr. Grey and Ms. Pine arrive at 9 a.m.! Mrs. West prefers steel vs. brass, i.e. the original plan.",
+      "points": [
+        {
+          "text": "Mrs. West prefers steel vs. brass, i.e. the original plan."
+        }
+      ]
+    },
+    "output": {
+      "title": "Delivery schedule",
+      "summary": "Prof. Vale listed screws, washers, etc. for lot No. 12 in the U.S. at 2 p.m. today. Mr. Grey and Ms. Pine arrive at 9 a.m.! Mrs. West prefers steel vs. brass, i.e. the original plan.",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "etc counts as a sentence end before an uppercase word",
+    "lang": "en",
+    "input": {
+      "title": "Display supplies",
+      "summary": "Bring labels, tape, etc. Then sort the crates. Pack the tools. Check the lock. Leave by noon.",
+      "points": []
+    },
+    "output": {
+      "title": "Display supplies",
+      "summary": "Bring labels, tape, etc. Then sort the crates. Pack the tools. Check the lock.",
+      "points": []
+    },
+    "problem": "summary has 5 sentences, at most 4 allowed"
+  },
+  {
+    "name": "decimal, version and a dot next to a slash",
+    "lang": "en",
+    "input": {
+      "title": "Sample measurements",
+      "summary": "We chose v2.14.7 and measured 3.75 cm. The relevant path is sample./notes. Bring a copy. Keep the original.",
+      "points": [
+        {
+          "text": "The relevant path is sample./notes."
+        }
+      ]
+    },
+    "output": {
+      "title": "Sample measurements",
+      "summary": "We chose v2.14.7 and measured 3.75 cm. The relevant path is sample./notes. Bring a copy. Keep the original.",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "No before a number continues the sentence",
+    "lang": "en",
+    "input": {
+      "title": "Workshop notes",
+      "summary": "Check lot No. 5. The answer was No. Bring a copy. Meet at noon. Lock the door.",
+      "points": []
+    },
+    "output": {
+      "title": "Workshop notes",
+      "summary": "Check lot No. 5. The answer was No. Bring a copy. Meet at noon.",
+      "points": []
+    },
+    "problem": "summary has 5 sentences, at most 4 allowed"
+  },
+  {
+    "name": "a sentence that ends in no is counted",
+    "lang": "en",
+    "input": {
+      "title": "Workshop notes",
+      "summary": "The answer was no. We will retry. Labels are final. Drawings are checked. Lunch is booked.",
+      "points": []
+    },
+    "output": {
+      "title": "Workshop notes",
+      "summary": "The answer was no. We will retry. Labels are final. Drawings are checked.",
+      "points": []
+    },
+    "problem": "summary has 5 sentences, at most 4 allowed"
+  },
+  {
+    "name": "U.S. before a capitalized name stays in the sentence",
+    "lang": "en",
+    "input": {
+      "title": "Workshop notes",
+      "summary": "Labels are final. Drawings are checked. Mei books the booth. We ship samples to the U.S. Virgin Islands.",
+      "points": []
+    },
+    "output": {
+      "title": "Workshop notes",
+      "summary": "Labels are final. Drawings are checked. Mei books the booth. We ship samples to the U.S. Virgin Islands.",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "p.m. before a capitalized day stays in the sentence",
+    "lang": "en",
+    "input": {
+      "title": "Workshop notes",
+      "summary": "The U.S. Senate vote moved. We meet at 3 p.m. Friday. The booth is ready. Mei will send the list.",
+      "points": []
+    },
+    "output": {
+      "title": "Workshop notes",
+      "summary": "The U.S. Senate vote moved. We meet at 3 p.m. Friday. The booth is ready. Mei will send the list.",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "U.S. and p.m. inside Chinese text stay in the sentence",
+    "lang": "zh",
+    "input": {
+      "title": "Workshop notes",
+      "summary": "对标 U.S. 市场的报价定了。周五 3 p.m. 开评审。展柜尺寸确认。小周负责发清单。",
+      "points": []
+    },
+    "output": {
+      "title": "Workshop notes",
+      "summary": "对标 U.S. 市场的报价定了。周五 3 p.m. 开评审。展柜尺寸确认。小周负责发清单。",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "sentences that end in U.S. or p.m. are undercounted and never cut",
+    "lang": "en",
+    "input": {
+      "title": "Workshop notes",
+      "summary": "The answer was no. We will retry. The vendor is in the U.S. We call at 3 p.m. Lunch is booked. Done.",
+      "points": []
+    },
+    "output": {
+      "title": "Workshop notes",
+      "summary": "The answer was no. We will retry. The vendor is in the U.S. We call at 3 p.m. Lunch is booked. Done.",
+      "points": []
+    },
+    "problem": null
+  },
+  {
+    "name": "valid, invalid, duplicate, absent and omitted line references",
+    "lang": "zh",
+    "transcriptLines": [
+      1,
+      3,
+      6
+    ],
+    "input": {
+      "title": "展柜盘点安排",
+      "summary": "核对了展柜。",
+      "points": [
+        {
+          "text": "订灯具",
+          "lines": [
+            2,
+            6,
+            6,
+            99,
+            1,
+            3
+          ]
+        },
+        {
+          "text": "复查接线",
+          "lines": [
+            99,
+            -1
+          ]
+        },
+        {
+          "text": "整理图纸"
+        },
+        {
+          "text": "量底座",
+          "lines": [
+            3
+          ]
+        }
+      ]
+    },
+    "output": {
+      "title": "展柜盘点安排",
+      "summary": "核对了展柜。",
+      "points": [
+        {
+          "text": "订灯具",
+          "lines": [
+            6,
+            1
+          ]
+        },
+        {
+          "text": "复查接线",
+          "lines": []
+        },
+        {
+          "text": "整理图纸",
+          "lines": []
+        },
+        {
+          "text": "量底座",
+          "lines": [
+            3
+          ]
+        }
+      ]
+    },
+    "problem": null
+  },
+  {
+    "name": "duplicate point text retains sources from both copies",
+    "lang": "en",
+    "transcriptLines": [
+      2,
+      9
+    ],
+    "input": {
+      "title": "Display case plan",
+      "summary": "The group confirmed the dimensions.",
+      "points": [
+        {
+          "text": "Bring the diagram",
+          "lines": [
+            9
+          ]
+        },
+        {
+          "text": " Bring the diagram ",
+          "lines": [
+            2
+          ]
+        },
+        {
+          "text": "The group confirmed the dimensions.",
+          "lines": [
+            9
+          ]
+        }
+      ]
+    },
+    "output": {
+      "title": "Display case plan",
+      "summary": "The group confirmed the dimensions.",
+      "points": [
+        {
+          "text": "Bring the diagram",
+          "lines": [
+            9,
+            2
+          ]
+        }
+      ]
+    },
+    "problem": null
+  },
+  {
+    "name": "legacy string points keep their text with no references",
+    "lang": "zh",
+    "transcriptLines": [1],
+    "input": {
+      "title": "展柜盘点",
+      "summary": "定了盘点。",
+      "points": [" 带图纸 ", {"text": "准备样品", "lines": [1]}]
+    },
+    "output": {
+      "title": "展柜盘点",
+      "summary": "定了盘点。",
+      "points": [{"text": "带图纸", "lines": []}, {"text": "准备样品", "lines": [1]}]
+    },
+    "problem": null
+  }
+]

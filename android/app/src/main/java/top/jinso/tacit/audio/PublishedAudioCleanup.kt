@@ -8,8 +8,9 @@ internal data class AudioCleanupProtection(
     val activeSince: Long? = null,
     val playingClip: String? = null,
     val busyConversations: Set<String> = emptySet(),
+    val playingTail: String? = null,
 ) {
-    fun blocks(clip: JSONObject): Boolean = clip.optString("id") == playingClip ||
+    fun blocks(clip: JSONObject): Boolean = clip.optString("id") == playingClip || clip.optString("id") == playingTail ||
         clip.optString("conversation") in busyConversations || activeSince?.let {
             clip.audioEnd() >= it
         } == true
@@ -51,7 +52,8 @@ internal fun publishedAudioClip(
             rows.zip(expected).all { (saved, original) ->
                 saved.opt("text") is String && saved.getInt("start") == original.getInt("start") &&
                     saved.getInt("length") == original.getInt("length") &&
-                    saved.getString("speaker") == original.getString("speaker")
+                    saved.getString("speaker") == original.getString("speaker") &&
+                    saved.audioContinuation() == original.audioContinuation()
             } && hasLocalRecord(id, record)
     } && transcripts.map { it.getString("recordId") }.toSet() == byRecord.keys
 }

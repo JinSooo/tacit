@@ -6,7 +6,7 @@ import { chatAliases } from "../chat-aliases.ts";
 import { groupConversations } from "../conversations.ts";
 import { readGeneral } from "../general-settings.ts";
 import type { Lang } from "../../../packages/i18n/language.ts";
-import { speechUnits, summaryLength } from "../i18n/units.ts";
+import { hasCjkLeakage, speechUnits, summaryLength } from "../i18n/units.ts";
 import type { HubDB } from "../db.ts";
 import { localDateString, localDayStartAt, type DayBounds } from "../local-date.ts";
 import { unionSeconds, unionSpans } from "../durations.ts";
@@ -116,6 +116,8 @@ export interface ReviewDetail extends Partial<DayBounds> {
   item_claims?: Record<string, RecordClaims>;
   overview_input?: string;
   overview_checked_ms?: number;
+  /** Rejected overview drafts for one input; a past day stops asking after MAX_POLISH_FAILURES. */
+  overview_failure?: { input: string; count: number };
 }
 
 /** A whole-day heading is reusable only when its original interval is known. */
@@ -142,9 +144,14 @@ export function overviewFromDayItems(items: Pick<ReviewItem, "id" | "t_start" | 
   return fitSummary([...sentences].join(lang === "zh" ? "" : " "), lang) || null;
 }
 
-type PolishedSegment = {
+export type PolishedSegment = {
   id: string; anchor: string; start: number; end: number;
   record_ids: string[]; dependencies: string[]; model_dependencies?: string[]; pending?: true;
+  outcome?: "polished" | "omitted";
+  omission_reason?: "request_only" | "empty";
+  failure?: { reason: PolishFailure; count: number };
+  /** The displayed item that covers this checkpoint after the final local merge. */
+  item_id?: string;
 };
 
 function activeIntervals(spans: Span[]) {
@@ -305,7 +312,8 @@ function unclaimedSpans(start: number, end: number, claims: Span[]): Span[] {
 
 type DraftWindow = { cutoff?: number; covered: ReadonlySet<string>; includeRelated?: boolean; only?: string[] };
 
-function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownership: ReviewOwnership, draft?: DraftWindow): ReviewRecord[] {
+function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownership: ReviewOwnership, draft?: DraftWindow,
+  excludedIds?: Set<string>): ReviewRecord[] {
   type RawRow = {
     id: string; source: string; source_ref: string | null; title: string; effective_title: string; t_start: string; t_start_ms: number; t_end: string | null;
     context: string | null; key: string | null; thread_id: string | null; thread_title: string | null; project_id: string | null; project_name: string | null; device: string;
@@ -406,7 +414,11 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
       }
     }
   }
-  const present = presenceRecords(records.filter(r => !excluded.has(r.session ?? r.id)).sort((a, b) => a.start - b.start), windowStart, end);
+  const present = presenceRecords(records.filter(r => {
+    if (!excluded.has(r.session ?? r.id)) return true;
+    if (Date.parse(r.at) >= start) excludedIds?.add(r.id);
+    return false;
+  }).sort((a, b) => a.start - b.start), windowStart, end);
   return draft?.includeRelated ? present.filter(record => !record.key.startsWith("autonomous:")) : present;
 }
 
@@ -788,6 +800,7 @@ function limitCandidates<T extends Candidate>(candidates: T[], leadingActivity: 
     if (!seed) continue;
     selected.add(seed);
     if (seed.activity.projectId) projects.add(seed.activity.projectId);
+    if (selected.size === limit) return candidates.filter(c => selected.has(c));
   }
   for (const candidate of ranked) {
     const project = candidate.activity.projectId;
@@ -841,6 +854,22 @@ function recordMembership(a: Candidate, overlapping: ReviewRecord[]) {
   return overlapping.filter(r => !a.activity.projectId || !r.projectId || r.projectId === a.activity.projectId);
 }
 
+// Only accept cases that can be recognized from the local evidence. An assistant
+// reply or a user statement about the outcome makes the segment ineligible.
+const plainRequest = (text: string) => requestOnly(text) ||
+  /^(?:请(?:帮我)?(?:检查|核对|调整|修复|查看|测试|安装|运行|更新|继续|分析)[^。！？!?,，；;\r\n]*[。！？!?]?|please (?:check|review|fix|test|install|run|update|continue)\b[^.!?,;\r\n]*[.!?]?)$/iu
+    .test(text.trim()) && !/(?:…|已经|已通过|已验收|已完成|\b(?:already|passed|finished|approved)\b)/iu.test(text);
+const emptySpeech = (text: string) =>
+  /^(?:嗯[，, ]*那个|早安|早上好|你好|您好|嗨|今天早呀(?:[，, ]*天气不错)?|hello|hi|good morning)[。.!！?？\s]*$/iu.test(text.trim());
+
+function verifiedOmission(entries: UnnumberedEvidence[]): "request_only" | "empty" | null {
+  if (entries.length && entries.every(e => e.role === "user" &&
+    (AGENT_SESSION_SOURCES.has(e.source) ? plainRequest(e.text) : requestOnly(e.text)))) return "request_only";
+  if (entries.every(e => emptySpeech(e.text))) return "empty";
+  // Excluded sessions have already been removed by loadRecords using excludedSession.
+  return null;
+}
+
 function recordsInPiece(rows: ReviewRecord[], candidate: Candidate) {
   // 同时进行的其他活动有自己的段，它们的记录不算进这一段的记录和依据。
   return rows.filter(r => inPiece(r, candidate) && !candidate.peers?.has(r) && !overheard(r))
@@ -871,7 +900,8 @@ function reviewSegments(rows: ReviewRecord[], selected: Candidate[], evidenceLim
       .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
       .map((e, index) => ({ ...e, key: `r${index + 1}` }));
     const projectName = a.activity.projectId ? projectNames.get(a.activity.projectId) : undefined;
-    return { ...a, id: segmentId(a), dependencies: [...new Set(overlapping.map(r => r.id))], kind: a.activity.kind, key: `a${i + 1}`, projectName, records, apps, evidence };
+    return { ...a, id: segmentId(a), dependencies: [...new Set(overlapping.map(r => r.id))], kind: a.activity.kind, key: `a${i + 1}`,
+      projectName, records, apps, evidence, verifiedOmission: verifiedOmission(entries) };
   });
 }
 
@@ -892,10 +922,13 @@ function candidateClaims(candidate: Candidate): RecordClaims {
 }
 
 export function reviewPlan(hub: HubDB, start: number, end: number, gapMinutes = 30, lang = readGeneral(hub).language,
-  ownership: ReviewOwnership = reviewAttribution(hub, localDateString(start), start, end).ownership) {
-  const rows = loadRecords(hub, start, end, lang, ownership);
+  ownership: ReviewOwnership = reviewAttribution(hub, localDateString(start), start, end).ownership,
+  knownMembers: ReadonlySet<string> = new Set()) {
+  const excludedIds = new Set<string>();
+  const rows = loadRecords(hub, start, end, lang, ownership, undefined, excludedIds);
   const gap = gapMinutes * MINUTE;
-  const allCandidates = cutCandidates(rows, gap, eligible, audioDeviceGroup(hub));
+  const allCandidates = cutCandidates(rows, gap, (kind, records, seconds) => eligible(kind, records, seconds) ||
+    records.some(record => knownMembers.has(record.id)), audioDeviceGroup(hub));
   const candidates = allCandidates.filter(a => a.primary.some(r =>
     r.evidence.some(entry => evidenceInPiece(entry, r, a))));
   const candidateCount = allCandidates.length, evidenceCount = candidates.length;
@@ -911,7 +944,7 @@ export function reviewPlan(hub: HubDB, start: number, end: number, gapMinutes = 
     r.evidence.some(entry => evidenceInPiece(entry, r, a))));
   const omitted = [...withoutEvidence, ...candidates.filter(a => !selectedSet.has(a))]
     .sort((a, b) => a.start - b.start);
-  const omittedRecordIds = [...new Set([...rows.filter(r => !visibleIds.has(r.id)).map(r => r.id), ...omitted.flatMap(a => recordMembership(a, rows.filter(r => inPiece(r, a)))
+  const omittedRecordIds = [...new Set([...excludedIds, ...rows.filter(r => !visibleIds.has(r.id)).map(r => r.id), ...omitted.flatMap(a => recordMembership(a, rows.filter(r => inPiece(r, a)))
     .flatMap(r => visibleIds.has(r.id) ? [] : [r.id]))])];
   return {
     segments, omittedRecordIds, dependencyRecordIds: [...dependencyRecordIds],
@@ -922,6 +955,11 @@ export function reviewPlan(hub: HubDB, start: number, end: number, gapMinutes = 
 }
 
 const draftSpeech = (entry: UnnumberedEvidence) => entry.role !== "assistant" && !requestOnly(entry.text);
+const draftEntries = (record: ReviewRecord, candidate: Candidate, allowAssistant: boolean) => {
+  const entries = record.evidence.filter(e => evidenceInPiece(e, record, candidate));
+  const speech = entries.filter(draftSpeech);
+  return speech.length || !allowAssistant ? speech : entries.filter(e => e.role === "assistant");
+};
 
 const SEGMENT_QUIET_MS = 30 * MINUTE;
 const POLISH_EVIDENCE_PER_SEGMENT = 6;
@@ -929,8 +967,8 @@ const POLISH_EVIDENCE_PER_SEGMENT = 6;
 function draftCandidates(rows: ReviewRecord[], normalizeDevice?: (device: string | undefined) => string | undefined) {
   // 单条实质聊天或手记也可实时显示，无需等到模型整理的候选门槛。
   const candidates = cutCandidates(rows, SEGMENT_QUIET_MS, (_kind, records) =>
-    records.some(r => r.evidence.some(draftSpeech)), normalizeDevice).filter(a => a.primary.some(r =>
-      r.evidence.some(e => draftSpeech(e) && evidenceInPiece(e, r, a))));
+    records.some(r => r.evidence.some(draftSpeech)), normalizeDevice)
+    .filter(a => a.primary.some(r => draftEntries(r, a, false).length));
   return mergeAdjacent(candidates, SEGMENT_QUIET_MS);
 }
 
@@ -958,9 +996,9 @@ function sessionTopic({ title, opening }: ReviewRecord, threadTitle: string | un
   return (requestOnly(bare) || speechUnits(bare) < 5 ? threadTitle : undefined) ?? (topic || title);
 }
 
-function draftItem(a: Candidate, id: string, recordIds: string[]): DraftItem {
+function draftItem(a: Candidate, id: string, recordIds: string[], allowAssistant = false): DraftItem {
   const speaking = a.primary.flatMap(r => {
-    const entries = r.evidence.filter(e => draftSpeech(e) && evidenceInPiece(e, r, a));
+    const entries = draftEntries(r, a, allowAssistant);
     return entries.length ? [{ record: r, entries }] : [];
   });
   const primary = speaking[0]!.record;
@@ -1002,31 +1040,34 @@ export function dayDrafts(hub: HubDB, start: number, end: number, window: DraftW
 
 const sameIds = (a: string[], b: string[]) => a.length === b.length && a.every(id => b.includes(id));
 
-/** Cut the full day locally. Only pending, quiet candidates get evidence numbered for the model. */
-export function incrementalReview(hub: HubDB, start: number, now: number, detail: ReviewDetail | null,
-  { retained, ownership } = reviewAttribution(hub, localDateString(start), start, now + 1, detail)) {
-  const rows = loadRecords(hub, start, now + 1, readGeneral(hub).language, ownership, { covered: new Set(), includeRelated: true });
+type Checkpoint<T extends Candidate = Candidate> = { candidate: T; snapshot: PolishedSegment };
+
+function checkpoint<T extends Candidate>(candidate: T, overlapping: ReviewRecord[]): Checkpoint<T> {
+  const anchor = segmentId(candidate);
+  return { candidate, snapshot: {
+    id: anchor, anchor, start: candidate.start, end: candidate.end,
+    record_ids: [...new Set(recordMembership(candidate, overlapping).map(r => r.id))],
+    dependencies: [...new Set(overlapping.map(r => r.id))],
+  } };
+}
+
+function matchCheckpoints<T extends Candidate>(candidates: Checkpoint<T>[], detail: ReviewDetail | null, retained: ReviewItem[],
+  legacyOmitted: ReadonlySet<string> = new Set(), retryExhausted = false) {
   const retainedById = new Map(retained.map(item => [item.id, item]));
+  const priorItems = new Map((detail?.items ?? []).map(item => [item.id, item]));
   const previous: PolishedSegment[] = detail?.polished_segments ?? (detail?.items ?? [])
     .filter(item => Array.isArray(item.record_ids) || retainedById.has(item.id))
     .map(item => ({
       id: item.id, anchor: item.id, start: Date.parse(item.t_start), end: Date.parse(item.t_end),
       record_ids: item.record_ids ?? reviewMembership(item), dependencies: item.record_ids ?? reviewMembership(item),
-    } satisfies PolishedSegment));
-  const candidates = draftCandidates(rows, audioDeviceGroup(hub)).map(candidate => {
-    const overlapping = overlappingRecords(rows, candidate);
-    const anchor = segmentId(candidate);
-    const snapshot: PolishedSegment = {
-      id: anchor, anchor, start: candidate.start, end: candidate.end,
-      record_ids: [...new Set(recordMembership(candidate, overlapping).map(r => r.id))],
-      dependencies: [...new Set(overlapping.map(r => r.id))],
-    };
-    return { candidate, snapshot };
-  });
+      model_dependencies: detail?.record_ids,
+    }));
+  const ownerId = (segment: PolishedSegment) => segment.item_id ?? segment.id;
+  const mergedOwners = new Set(previous.flatMap(part => part.item_id ?? []));
   // Exact anchors win even when a late record splits a segment. Otherwise preserve the
   // old ID on the first overlapping piece with surviving members (including a deleted anchor).
   const matched = new Map<PolishedSegment, PolishedSegment>();
-  const unused = new Set(previous.filter(entry => !retainedById.has(entry.id)));
+  const unused = new Set(previous.filter(entry => !retainedById.has(ownerId(entry))));
   const byId = new Map([...unused].map(entry => [entry.id, entry]));
   const byAnchor = new Map([...unused].map(entry => [entry.anchor, entry]));
   for (const index of [byId, byAnchor]) {
@@ -1045,38 +1086,60 @@ export function incrementalReview(hub: HubDB, start: number, now: number, detail
     if (old) { matched.set(snapshot, old); unused.delete(old); }
   }
 
-  const preserved: PolishedSegment[] = [], pending: typeof candidates = [];
-  const projects = new Map<string, string | null>();
-  const legacyOmitted = new Set(detail?.polished_segments ? [] : detail?.omitted_record_ids);
+  const unchanged = new Set<PolishedSegment>();
+  for (const { candidate, snapshot } of candidates) {
+    const old = matched.get(snapshot);
+    if (!old) continue;
+    snapshot.id = old.id;
+    const oldClaims = detail?.item_claims?.[itemClaimKey({ id: old.id, t_start: toLocalIso(old.start) })];
+    const merged = mergedOwners.has(ownerId(old));
+    if (old.start === snapshot.start && old.end === snapshot.end &&
+        sameIds(old.record_ids, snapshot.record_ids) &&
+        (!detail?.polished_segments || sameIds(old.dependencies, snapshot.dependencies)) &&
+        (merged || !oldClaims || JSON.stringify(oldClaims) === JSON.stringify(candidateClaims(candidate)))) unchanged.add(old);
+  }
+  const incompleteGroups = new Set(previous.filter(part => !unchanged.has(part) || part.pending).map(ownerId));
+  const preserved: Checkpoint<T>[] = [], pending: Checkpoint<T>[] = [];
   for (const entry of candidates) {
     const { snapshot } = entry, old = matched.get(snapshot);
-    if (old) snapshot.id = old.id;
-    const oldClaims = detail?.item_claims?.[itemClaimKey({ id: snapshot.id, t_start: toLocalIso(snapshot.start) })];
-    if ((old && !old.pending && old.start === snapshot.start && old.end === snapshot.end &&
-      sameIds(old.record_ids, snapshot.record_ids) && sameIds(old.dependencies, snapshot.dependencies) &&
-      (!oldClaims || JSON.stringify(oldClaims) === JSON.stringify(candidateClaims(entry.candidate)))) ||
-      (!old && snapshot.record_ids.every(id => legacyOmitted.has(id)))) {
-      if (old?.model_dependencies) snapshot.model_dependencies = old.model_dependencies;
-      preserved.push(snapshot);
-      projects.set(snapshot.id, entry.candidate.activity.projectId);
+    if (old && unchanged.has(old) && !incompleteGroups.has(ownerId(old)) &&
+        (old.outcome || priorItems.has(ownerId(old)))) {
+      snapshot.model_dependencies = old.model_dependencies;
+      snapshot.outcome = old.outcome;
+      snapshot.omission_reason = old.omission_reason;
+      snapshot.item_id = old.item_id;
+      preserved.push(entry);
+    } else if (!old && snapshot.record_ids.every(id => legacyOmitted.has(id))) {
+      // Diaries written before there were checkpoints cannot tell us why a row was omitted.
+      snapshot.outcome = "omitted";
+      preserved.push(entry);
     } else {
-      if (old) snapshot.pending = true;
+      snapshot.pending = true;
+      if (!retryExhausted && old && unchanged.has(old) && old.failure) snapshot.failure = old.failure;
       pending.push(entry);
     }
   }
-  for (const old of previous) {
-    const item = retainedById.get(old.id);
-    if (!item || old.pending) continue;
-    // Finalized legacy diaries tracked model inputs for the entire day.
-    preserved.push(!detail?.polished_segments && detail?.record_ids
-      ? { ...old, model_dependencies: detail.record_ids } : old);
-    projects.set(old.id, item.project_id);
-  }
-  const keep = new Set(preserved.map(segment => segment.id));
-  const items = (detail?.items ?? []).filter(item => keep.has(item.id)).map(item => {
-    const project_id = projects.get(item.id) ?? null;
-    return project_id === item.project_id ? item : { ...item, project_id };
-  });
+  const keep = new Map(preserved.map(({ snapshot, candidate }) => [ownerId(snapshot), candidate.activity.projectId]));
+  const items = [...priorItems.values()].flatMap(item => keep.has(item.id) && !retainedById.has(item.id)
+    ? [{ ...item, project_id: keep.get(item.id) ?? null }] : []);
+  const carried = previous.filter(segment => !segment.pending && retainedById.has(ownerId(segment)));
+  return { preserved, carried, pending, items };
+}
+
+export const MAX_POLISH_FAILURES = 3;
+const canRetryPolish = ({ snapshot }: Checkpoint) => (snapshot.failure?.count ?? 0) < MAX_POLISH_FAILURES;
+
+/** Cut the full day locally. Only pending, quiet candidates get evidence numbered for the model. */
+export function incrementalReview(hub: HubDB, start: number, now: number, detail: ReviewDetail | null,
+  { retained, ownership } = reviewAttribution(hub, localDateString(start), start, now + 1, detail)) {
+  const rows = loadRecords(hub, start, now + 1, readGeneral(hub).language, ownership, { covered: new Set(), includeRelated: true });
+  const candidates = draftCandidates(rows, audioDeviceGroup(hub)).map(candidate =>
+    checkpoint(candidate, overlappingRecords(rows, candidate)));
+  const legacyOmitted = new Set(detail?.polished_segments ? [] : detail?.omitted_record_ids);
+  const matched = matchCheckpoints(candidates, detail, retained, legacyOmitted);
+  const { pending } = matched;
+  const items = [...matched.items, ...retained];
+  const preserved = [...matched.preserved.map(entry => entry.snapshot), ...matched.carried];
   const covered = new Set(candidates.flatMap(({ snapshot }) => snapshot.record_ids));
   const otherIds = hub.db.prepare<[number, number], { id: string; t_start_ms: number; t_end: string | null }>(
     "SELECT id,t_start_ms,t_end FROM records WHERE t_start_ms>=? AND t_start_ms<? ORDER BY t_start_ms,id"
@@ -1087,20 +1150,53 @@ export function incrementalReview(hub: HubDB, start: number, now: number, detail
     return !spans || unclaimedSpans(row.t_start_ms, end, spans).length > 0;
   }).map(row => row.id);
   const omittedIds = (items: ReviewItem[], snapshots: PolishedSegment[]) => {
+    const processed = new Set(snapshots.map(snapshot => snapshot.id));
     const visible = new Set([...items.flatMap(item => item.record_ids), ...pending
-      .filter(({ snapshot }) => !snapshots.includes(snapshot)).flatMap(({ snapshot }) => snapshot.record_ids)]);
+      .filter(({ snapshot }) => !processed.has(snapshot.id)).flatMap(({ snapshot }) => snapshot.record_ids)]);
     return [...new Set([...otherIds, ...snapshots.flatMap(segment => segment.record_ids)])].filter(id => !visible.has(id));
   };
   const quietBefore = now - SEGMENT_QUIET_MS;
   const ready = pending.filter(({ candidate }) => candidate.primary.every(record =>
     record.lastActivity < quietBefore && (record.related ?? []).every(related => related.lastActivity < quietBefore)))
-    .slice(0, MAX_REVIEW_CANDIDATES);
+    .filter(canRetryPolish).slice(0, MAX_REVIEW_CANDIDATES);
 
   return {
     items, ready, preserved, pending, omittedIds,
     drafts: () => pending.map(({ candidate, snapshot }) => draftItem(candidate, snapshot.id, snapshot.record_ids)),
     segments: () => reviewSegments(rows, ready.map(entry => entry.candidate), POLISH_EVIDENCE_PER_SEGMENT)
       .map((segment, index) => ({ ...segment, id: ready[index]!.snapshot.id })),
+  };
+}
+
+/** `retryExhausted` is a person asking for a past day again: segments that used up their retries get a fresh budget; written ones stay as they are. */
+export function closingReview(hub: HubDB, start: number, end: number, detail: ReviewDetail | null,
+  { retained, ownership } = reviewAttribution(hub, localDateString(start), start, end, detail), lang = readGeneral(hub).language,
+  retryExhausted = false) {
+  const knownMembers = new Set(detail?.polished_segments?.flatMap(segment => segment.record_ids));
+  const { segments, omittedRecordIds, dependencyRecordIds } = reviewPlan(hub, start, end, 30, lang, ownership, knownMembers);
+  const candidates = segments.map(segment => checkpoint(segment, segment.records));
+  for (const { candidate, snapshot } of candidates) snapshot.dependencies = candidate.dependencies;
+  const match = matchCheckpoints(candidates, detail, retained, undefined, retryExhausted);
+  const ready = match.pending.filter(canRetryPolish);
+  return { ...match, ready, omittedRecordIds, dependencyRecordIds,
+    segments: ready.map(({ candidate, snapshot }) => ({ ...candidate, id: snapshot.id })) };
+}
+
+export function closingDrafts(hub: HubDB, date: string, detail: ReviewDetail | null) {
+  if (!detail?.polished_segments?.some(segment => segment.failure)) return null;
+  const start = Date.parse(detail.day_start ?? "");
+  const end = Date.parse(detail.day_end ?? "");
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  const plan = closingReview(hub, start, end, detail, reviewAttribution(hub, date, start, end, detail, end));
+  const failed = plan.pending.filter(({ snapshot }) => snapshot.failure);
+  const readable = failed.filter(({ candidate }) => candidate.primary.some(r => draftEntries(r, candidate, true).length));
+  const limit = Math.max(0, MAX_REVIEW_SEGMENTS - detail.items.length);
+  const shown = new Set(limit ? limitCandidates(readable.map(entry => ({ ...entry.candidate, entry })), undefined, limit).map(a => a.entry) : []);
+  return {
+    drafts: readable.filter(entry => shown.has(entry))
+      // The existing late flag keeps a draft visible after its live day ends.
+      .map(({ candidate, snapshot }): DraftItem => ({ ...draftItem(candidate, snapshot.id, snapshot.record_ids, true), late: true })),
+    omitted: failed.filter(entry => !shown.has(entry)).flatMap(({ snapshot }) => snapshot.record_ids),
   };
 }
 
@@ -1126,72 +1222,107 @@ export function reviewMaterial(segments: ReviewSegment[]) {
 
 const singleLine = (text: string, limit: number) => {
   const line = text.trim();
-  return line && Array.from(line).length <= limit && !/[\r\n]/.test(line) ? line : null;
+  return line && Array.from(line).length <= limit && !/[\r\n\u2028\u2029]/u.test(line) ? line : null;
 };
 
 function summaryLine(text: string, lang: Lang): string | null {
   const line = redactString(text).text.replace(/\s*[\r\n\u2028\u2029]+\s*/gu, " ").trim();
   // 一句都放不下时按码点截，码点数不超过上限时按字数也一定不超。
   const fitted = fitSummary(line, lang);
-  if (lang === "en") return fitted && summarySentences(fitted, lang) >= 2 ? fitted : null;
+  if (lang === "en") return fitted && !hasCjkLeakage(fitted) && summarySentences(fitted, lang) >= 2 ? fitted : null;
   return fitted ?? Array.from(line).slice(0, MAX_DAY_SUMMARY_CHARS).join("").trimEnd();
 }
 
-function modelItem(a: ReviewSegment, candidate: DayOutput["items"][number] | undefined, lang: Lang) {
-  if (a.evidence.length && a.evidence.every(e => e.role === "user" && requestOnly(e.text))) return null;
-  if (!candidate) return null;
-  const limits = daySchema(lang).properties.items.items.properties;
-  const title = singleLine(redactString(candidate.title).text, limits.title.maxLength);
-  const description = singleLine(redactString(candidate.description).text, limits.description.maxLength);
-  if (!title || !description || !candidate.refs.length || !isReadableReviewItem({ title, description })) return null;
-  // 个别引用编号写坏时只丢那个引用；没有一条可用的直接依据才整段不收。
-  const references = candidate.refs.flatMap(key => a.evidence.find(entry => `${a.key}:${entry.key}` === key) ?? []);
-  if (!references.some(entry => !entry.secondary)) return null;
-  const evidence = [...new Map(references.map(entry => [entry.reference.id, entry.reference])).values()]
-    .sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
-  return { title, description, evidence };
-}
+type PolishFailure = "missing" | "invalid_refs" | "invalid_text" | "unverified_omission";
+type SegmentOutcome = { status: "polished" } | { status: "omitted"; reason: "request_only" | "empty" }
+  | { status: "retry"; reason: PolishFailure };
 
 function reviewResults(segments: ReviewSegment[], output: DayOutput, warn: (activity: string) => void, lang: Lang) {
   const written = new Map(output.items.map(item => [item.activity, item]));
   const omissions = new Map((output.omissions ?? []).map(item => [item.activity, item]));
+  const outcomes = new Map<string, SegmentOutcome>();
   const result = segments.flatMap(a => {
     const item = written.get(a.key), omission = omissions.get(a.key);
-    const excluded = !item || item.content === "request_only" || item.content === "empty";
-    if (excluded && omission && ["request_only", "empty", "excluded_session"].includes(omission.reason)) return [];
-    // 未说明、未知理由或旧 content 标签均不能静默丢弃。有文字则按结果校验，否则报警并保留原文。
-    if (excluded) warn(a.key);
-    const model = modelItem(a, item ?? (omission ? { ...omission, content: "result" } : undefined), lang);
-    if (!model) return [];
-    const cited = new Set(model.evidence.map(r => r.id));
+    const reportsOmission = !item || item.content === "request_only" || item.content === "empty";
+    const reason = reportsOmission ? omission?.reason ?? item?.content : undefined;
+    // The source text already proves a request-only segment, and a verified segment the model
+    // skipped has nothing left to retry: asking again cannot change either answer.
+    if (a.verifiedOmission && (reason === a.verifiedOmission || !a.evidence.length ||
+        a.verifiedOmission === "request_only" || !(item ?? omission))) {
+      outcomes.set(a.id, { status: "omitted", reason: a.verifiedOmission });
+      return [];
+    }
+    if (reportsOmission) warn(a.key);
+    const fail = (reason: PolishFailure) => {
+      outcomes.set(a.id, { status: "retry", reason });
+      if (!reportsOmission) warn(a.key);
+      return [];
+    };
+    const candidate = item ?? omission;
+    if (!candidate) return fail("missing");
+    if (reason && !candidate.title.trim() && !candidate.description.trim()) return fail("unverified_omission");
+
+    const limits = daySchema(lang).properties.items.items.properties;
+    const title = singleLine(redactString(candidate.title).text, limits.title.maxLength);
+    const description = singleLine(redactString(candidate.description).text, limits.description.maxLength);
+    if (!title || !description || !isReadableReviewItem({ title, description }) ||
+        (lang === "en" && (hasCjkLeakage(title) || hasCjkLeakage(description)))) return fail("invalid_text");
+    // Keep a valid primary ref even when the response also contains a mistyped ref.
+    const references = candidate.refs.flatMap(key => a.evidence.find(entry => `${a.key}:${entry.key}` === key) ?? []);
+    if (!references.some(entry => !entry.secondary)) return fail("invalid_refs");
+    const evidence = [...new Map(references.map(entry => [entry.reference.id, entry.reference])).values()]
+      .sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
+    const cited = new Set(evidence.map(r => r.id));
     const apps = timelineApps(a.records.filter(r => cited.has(r.id)));
     const segment: ReviewItem = {
-      id: a.id, title: model.title, description: model.description, t_start: toLocalIso(a.start), t_end: toLocalIso(a.end),
-      active_seconds: a.seconds, sources: [...new Set(apps.map(r => r.source))], evidence: model.evidence,
+      id: a.id, title, description, t_start: toLocalIso(a.start), t_end: toLocalIso(a.end),
+      active_seconds: a.seconds, sources: [...new Set(apps.map(r => r.source))], evidence,
       active_intervals: activeIntervals(a.spans),
       apps, record_ids: [...new Set(a.records.map(r => r.id))], project_id: a.activity.projectId,
     };
-    return [{ a, segment, summaryKeys: !excluded && a.seconds > 0 ? [a.key] : [] }];
+    outcomes.set(a.id, { status: "polished" });
+    return [{ a, segment, partIds: [a.id], summaryKeys: !reportsOmission && a.seconds > 0 ? [a.key] : [] }];
   });
-  if (output.items.some(item => item.content !== "request_only" && item.content !== "empty") && !result.length) return null;
-  return result;
+  return { result, outcomes };
 }
 
 export function composePolish(segments: ReviewSegment[], output: DayOutput, warn: (activity: string) => void, lang: Lang = "zh") {
-  const results = reviewResults(segments, output, warn, lang);
-  return results && { items: results.map(({ segment }) => segment),
-    item_claims: Object.fromEntries(results.map(({ a, segment }) => [itemClaimKey(segment), candidateClaims(a)])) };
+  const { result, outcomes } = reviewResults(segments, output, warn, lang);
+  return { items: result.map(({ segment }) => segment), outcomes,
+    item_claims: Object.fromEntries(result.map(({ a, segment }) => [itemClaimKey(segment), candidateClaims(a)])) };
 }
 
 export function composeReview(segments: ReviewSegment[], output: DayOutput, dayEnd: number, cutoff: string,
-  omitted: string[], dependencies: string[], warn: (activity: string) => void = () => {}, lang: Lang = "zh"): ReviewDetail | null {
-  let result = reviewResults(segments, output, warn, lang);
-  if (!result) return null;
+  omitted: string[], dependencies: string[], warn: (activity: string) => void = () => {}, lang: Lang = "zh",
+  previous?: Pick<ReturnType<typeof closingReview>, "items" | "preserved" | "pending">) {
+  const reviewed = reviewResults(segments, output, warn, lang);
+  const { outcomes } = reviewed;
+  const parts = new Map<string, Checkpoint<ReviewSegment>[]>();
+  for (const entry of previous?.preserved ?? []) {
+    const key = entry.snapshot.item_id ?? entry.snapshot.id;
+    const group = parts.get(key) ?? [];
+    group.push(entry);
+    parts.set(key, group);
+  }
+  let result: { a: Candidate; segment: ReviewItem; partIds: string[]; summaryKeys: string[] }[] = [...reviewed.result];
+  for (const item of previous?.items ?? []) {
+    const group = parts.get(item.id);
+    if (group?.length) {
+      result.push({ a: group.map(entry => entry.candidate as Candidate).reduce(mergedCandidate),
+        segment: item, partIds: group.map(entry => entry.snapshot.id), summaryKeys: [] });
+    }
+  }
+  result.sort((a, b) => a.a.start - b.a.start);
+  const unfinished = previous?.pending.filter(({ snapshot }) => {
+    const outcome = outcomes.get(snapshot.id);
+    return !outcome || outcome.status === "retry";
+  }) ?? [];
   // 模型省略中间候选后可能产生新的相邻段；同事项按相同规则兜底，不凭项目猜事项。
   for (let i = 0; i + 1 < result.length;) {
     const j = nextNeighbor(result, i, r => r.a);
     const x = result[i]!, y = result[j]!;
-    if (j < 0 || !canMerge(x.a, y.a, 30 * MINUTE)) { i++; continue; }
+    if (j < 0 || !canMerge(x.a, y.a, 30 * MINUTE) ||
+        unfinished.some(({ candidate }) => candidate.start >= x.a.end && candidate.end <= y.a.start)) { i++; continue; }
     const preferred = x.a.seconds >= y.a.seconds ? x.segment : y.segment;
     const other = preferred === x.segment ? y.segment : x.segment;
     x.a = { ...x.a, ...mergedCandidate(x.a, y.a) };
@@ -1204,6 +1335,7 @@ export function composeReview(segments: ReviewSegment[], output: DayOutput, dayE
       record_ids: [...new Set([...x.segment.record_ids, ...y.segment.record_ids])],
       evidence: [...new Map([...x.segment.evidence, ...y.segment.evidence].map(e => [e.id, e])).values()] };
     x.summaryKeys.push(...y.summaryKeys);
+    x.partIds.push(...y.partIds);
     result.splice(j, 1);
     // 合并后的覆盖率可能让前一对也满足条件。
     i = Math.max(0, i - 1);
@@ -1229,10 +1361,13 @@ export function composeReview(segments: ReviewSegment[], output: DayOutput, dayE
     start: toLocalIso(a.start).slice(11, 16), end: a.end === dayEnd ? "24:00" : toLocalIso(a.end).slice(11, 16), text: segment.title,
   })).filter(chapter => chapter.start !== chapter.end);
   const items = result.map(({ segment }) => segment);
-  const visible = new Set(items.flatMap(item => item.record_ids));
-  const omitted_record_ids = [...new Set([...omitted, ...segments.flatMap(a => a.records.map(r => r.id))])]
-    .filter(id => !visible.has(id));
+  const visible = new Set([...items.flatMap(item => item.record_ids),
+    ...unfinished.flatMap(({ snapshot }) => snapshot.record_ids)]);
+  const considered = [...segments.flatMap(a => a.records.map(r => r.id)),
+    ...(previous?.preserved ?? []).flatMap(({ snapshot }) => snapshot.record_ids)];
+  const omitted_record_ids = [...new Set([...omitted, ...considered])].filter(id => !visible.has(id));
   const record_ids = [...new Set([...dependencies, ...omitted_record_ids])];
   const item_claims = Object.fromEntries(result.map(({ a, segment }) => [itemClaimKey(segment), candidateClaims(a)]));
-  return { summary, timeline, items, cutoff, record_ids, omitted_record_ids, item_claims };
+  const itemIds = new Map(result.flatMap(({ partIds, segment }) => partIds.map(id => [id, segment.id] as const)));
+  return { summary, timeline, items, cutoff, record_ids, omitted_record_ids, item_claims, outcomes, itemIds };
 }

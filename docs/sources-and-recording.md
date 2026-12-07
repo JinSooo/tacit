@@ -37,6 +37,7 @@ Tacit includes read-only session readers for ten AI coding tools:
 
 How session capture works:
 
+- For Claude Code and Codex, Tacit keeps your input and the assistant's final replies. It skips marked progress messages, including Claude Code's text before a tool call, and conversations within marked subtasks. If a turn ends early, its progress messages stay excluded. Older logs without these markers are read as before, and existing Timeline records are kept.
 - Sessions upload once quiet for 3 minutes, or at most 15 minutes after the earliest pending message, so drafts appear on your Timeline quickly.
 - Presence duration counts active turns with real user input (capped at 30 minutes per input). Automated continuation runs, scheduled tasks, compaction summaries, and evaluation sessions are counted as 0 duration and excluded from the Simple timeline while remaining searchable.
 - If an upstream tool changes its local log format, Tacit shows a status notice in **Settings › Sources** instead of silently dropping records.
@@ -52,13 +53,14 @@ Tacit records and transcribes conversations locally on Mac, Windows, and Android
 
 Tacit asks you to confirm **your own voice** once. When it detects recurring speech, play the short sample and confirm if it sounds like you. On Android, the home screen asks after it detects about 45 seconds of speech from the same voice.
 
-- Before confirmation, original audio stays encrypted on your device within its retention period. Once confirmed, Tacit transcribes retained audio that meets the requirements below.
+- Before confirmation, original audio stays encrypted on your device within its retention period. Once confirmed, Tacit transcribes retained audio that meets the requirements below. On Mac, supported meetings are still transcribed and saved before you confirm your voice. When a meeting has remote speech and just one person speaks into your mic for at least 20 seconds after echoes are removed, the transcript view temporarily labels that person Me. Confirming your voice updates the labels for retained recordings. Ordinary recordings wait for confirmation.
 - Other speakers are labeled **Speaker 1**, **Speaker 2**, and so on per conversation (or **Others** in summaries) and never pile up in confirmation prompts.
 - Voiceprints of unconfirmed speakers are automatically deleted once all recordings containing them pass the retention window, while transcribed text remains intact.
 
 ### When audio is transcribed
 
-- On Mac and Windows, automatic transcription requires your voice or a supported meeting app actively using the microphone. Supported meeting apps include Zoom, Microsoft Teams, Google Meet desktop apps, Feishu/Lark, WeChat, DingTalk, QQ, Telegram, WeCom, Slack, Discord, and Webex. Calls in a web browser follow the ordinary recording rules. Outside meetings, system audio is used only for echo cancellation. Physical-device coverage on Windows is described in [Tacit for Windows](windows.md).
+- On Mac and Windows, automatic transcription requires your voice or a supported meeting app actively using the microphone. Supported meeting apps include Zoom, Microsoft Teams, Google Meet desktop apps, Feishu/Lark, WeChat, DingTalk, QQ, Telegram, WeCom, Slack, Discord, and Webex. Calls in a web browser follow the ordinary recording rules. On Mac, the transcript includes only the portion of system audio inside the detected meeting window. If a microphone clip crosses the boundary, its outside portion follows the ordinary echo rules. The window can extend slightly on either side to account for when Mac checks microphone use and saves buffered audio. System audio beyond that window on Mac, or outside meetings on Windows, is used only for echo cancellation. Outside meetings, a Mac requires at least one line to meet the usual voice match threshold on its own. A short clip tentatively labeled as you cannot put a conversation in history by itself. Physical-device coverage on Windows is described in [Tacit for Windows](windows.md).
+- Outside meetings on Mac, Tacit skips microphone clips classified as music or singing, including your own singing along. Clips where you are mainly talking over background music are still recorded. TV dialogue or announcements from another device can still be picked up as speech. The music filter starts once its optional model is ready.
 - **On Android**: Only microphone audio is recorded (never system audio, no meeting-app exception). Recording pauses automatically whenever the phone plays audio through its own speakers, and continues when using headphones or Bluetooth. A local music classifier (`ced-tiny`) skips singing and music, and a conversation is transcribed only when your confirmed voice totals at least 20 seconds.
 
 On the computer that made the recording, open that day's timeline and expand **Recordings available to transcribe**. Eligible clips appear here when automatic processing skipped the recording or used up its retries. Play the clips locally, select all the ones you want from that recording, then confirm. This computer transcribes them together and saves one text record on the current background service. The original audio keeps its existing retention period.
@@ -74,7 +76,8 @@ By default, Mac recording locks to the **built-in microphone** rather than follo
 Adjacent speech segments separated by no more than 10 minutes within the same meeting context (or all outside meetings) are grouped into a single **Conversation**:
 
 - Opening a conversation shows its summary and key points first, followed by a cleaned transcript (filler noise removed, consecutive lines by the same speaker merged), with the raw transcript expandable below.
-- Ten minutes after a conversation ends, if it is not marked Private and has enough spoken content, Tacit uses the Live summary model to generate a title, 2–4 sentence summary, and up to 5 key points.
+- On Mac and Android, select a key point with transcript sources to jump to the supporting words and briefly highlight them. On Mac, you can drag across lines in the expanded raw transcript to copy several passages together.
+- Ten minutes after a conversation ends, if it is not marked Private and has enough spoken content, Tacit uses the Live summary model to generate a title and a summary of two to four sentences. The conversation length sets the limit for key points, from two to seven.
 - On Android, you can optionally enable on-phone conversation summaries so standalone recordings get summaries without a Mac; when paired, Tacit never summarizes the same conversation twice.
 
 ### Speech models

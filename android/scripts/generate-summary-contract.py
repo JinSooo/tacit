@@ -30,9 +30,32 @@ def render(contract: dict) -> str:
         f'    const val WINDOW_MS = {rules["windowMs"]}L',
         f'    const val PER_ROUND = {rules["perRound"]}',
         f'    const val TRANSCRIPT_CHARS = {rules["transcriptChars"]}',
+        f'    const val MAX_CHUNKS = {rules["maxChunks"]}',
+        f'    const val MAX_SENTENCES = {rules["maxSentences"]}',
+        f'    val POINT_LIMIT_THRESHOLDS = listOf({", ".join(map(str, rules["pointLimitThresholds"]))})',
+        f'    const val MAX_POINTS = {contract["zh"]["schema"]["properties"]["points"]["maxItems"]}',
+        f'    const val MAX_POINT_SOURCES = {rules["maxPointSources"]}',
+        f'    const val CONSECUTIVE_SERVICE_FAILURES = {rules["consecutiveServiceFailures"]}',
+        f'    const val ENGLISH_TITLE_WORDS = {rules["englishTitleWords"]}',
+        f'    const val ENGLISH_SUMMARY_WORDS = {rules["englishSummaryWords"]}',
+        f'    val FAILURE_BACKOFF_HOURS = listOf({", ".join(map(str, rules["failureBackoffHours"]))})',
+        f'    const val SENTENCE_END_PATTERN = {kotlin_string(contract["sentenceEndPattern"])}',
+        f'    val SENTENCE_ABBREVIATIONS = listOf({", ".join(map(kotlin_string, contract["sentenceAbbreviations"]))})',
+        f'    val CONTINUATION_ABBREVIATIONS = listOf({", ".join(map(kotlin_string, contract["continuationAbbreviations"]))})',
+        f'    const val ABBREVIATION_CONTINUATION_PATTERN = {kotlin_string(contract["abbreviationContinuationPattern"])}',
+        f'    const val WORD_PATTERN = {kotlin_string(contract["wordPattern"])}',
         "}",
         "",
         "internal object SummaryContract {",
+        f'    const val LINE_DIGITS = {kotlin_string(contract["lineDigits"])}',
+        "",
+        "    // Valid names exclude quotes, backslashes and control characters. Keep Unicode unescaped as in JSON.stringify.",
+        "    fun knownTerms(instruction: String, terms: List<String>): String {",
+        '        if (terms.isEmpty()) return ""',
+        r'        val json = terms.joinToString(",", "[", "]") { "\"$it\"" }',
+        '        return "\\n\\n$instruction\\n$json\\n"',
+        "    }",
+        "",
     ]
     for lang in ("zh", "en"):
         prompt = contract[lang]["systemLines"]
@@ -45,6 +68,18 @@ def render(contract: dict) -> str:
             f"    const val SYSTEM_{lang.upper()} =\n        {system}",
             f"    const val SCHEMA_{lang.upper()} = {kotlin_string(schema)}",
         ]
+        for key, name in (
+            ("pointLimitInstruction", "POINT_LIMIT_INSTRUCTION"),
+            ("knownTermsInstruction", "KNOWN_TERMS_INSTRUCTION"),
+            ("chunkInstruction", "CHUNK_INSTRUCTION"),
+            ("omissionNotice", "OMISSION_NOTICE"),
+            ("mergeInstruction", "MERGE_INSTRUCTION"),
+            ("retryInstruction", "RETRY_INSTRUCTION"),
+            ("invalidJson", "INVALID_JSON"),
+            ("invalidFormat", "INVALID_FORMAT"),
+            ("truncated", "TRUNCATED"),
+        ):
+            lines.append(f"    const val {name}_{lang.upper()} = {kotlin_string(contract[lang][key])}")
     return "\n".join([*lines, "}", ""])
 
 

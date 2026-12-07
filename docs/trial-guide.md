@@ -49,7 +49,7 @@ On Mac, open **Settings › General › Appearance** (on Windows, **Settings ›
 
 ## Before you start recording
 
-- **Recording is on by default.** It downloads the basic speech models (about 280 MB) on first use. Tacit transcribes recordings that contain your voice and can transcribe others during meetings. Tell people before recording in-person conversations. You can turn it off under **Settings › Sources › Recording**.
+- **Recording is on by default.** It downloads the basic speech models (about 280 MB) on first use. Tacit transcribes recordings that contain your voice and can transcribe others during meetings. Outside meetings on Mac, the music filter skips microphone clips classified as music or singing, including your own singing along. Tell people before recording in-person conversations. You can turn it off under **Settings › Sources › Recording**.
 - **Summaries use your model allowance.** Calls through Claude Code count toward your Claude usage. An API provider bills API calls. Set a daily usage limit under **Settings › Advanced › Summaries**.
 - **Records are encrypted on your Mac.** Tacit sends the text needed for summaries to the model service you choose.
 - **Update available** appears at the top of the Timeline when a new version is ready. Click Update to install it and reopen Tacit. If you have an older version, see [when to use the DMG and grant permissions again](installation.md#mac).

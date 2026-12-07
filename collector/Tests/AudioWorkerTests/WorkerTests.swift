@@ -1,3 +1,4 @@
+@testable import AudioAnalysis
 import Foundation
 import Testing
 import CryptoKit
@@ -30,6 +31,7 @@ final class FakeRecoveryTranscriber: Transcription {
 final class FakeHub: HubTransport {
   var voice = true
   var hit = true
+  var voiceThreshold = Voiceprint.defaultThreshold
   var reject = false
   var duplicate = false
   var ingestOverride: [String: Any]?
@@ -49,7 +51,7 @@ final class FakeHub: HubTransport {
     var reply: [String: Any] = [:]
     if path.hasPrefix("/v1/audio/sync?") {
       let vector: [Float] = hit ? [1] + Array(repeating: 0, count: 511) : [0, 1] + Array(repeating: 0, count: 510)
-      reply = ["retention_days": 7, "voiceprint": voice ? ["vector": vector, "threshold": 0.49] : NSNull(), "sample_requests": requests, "delete_conversations": deleted, "purge_before": purgeBefore as Any? ?? NSNull()]
+      reply = ["retention_days": 7, "voiceprint": voice ? ["vector": vector, "threshold": voiceThreshold] : NSNull(), "sample_requests": requests, "delete_conversations": deleted, "purge_before": purgeBefore as Any? ?? NSNull()]
     } else if path == "/v1/audio/embeddings" {
       let speakers = json["speakers"] as! [[String: Any]]
       uploads.append(json)
@@ -65,6 +67,7 @@ final class FakeHub: HubTransport {
       reply = ingestOverride ?? ["accepted": reject || duplicate ? 0 : 1, "duplicates": duplicate ? 1 : 0, "rejected": reject ? [["index": 0, "errors": ["synthetic rejection"]]] : []]
     } else if path == "/v1/audio/lines" {
       lineUploads.append(json)
+      if let lines = json["lines"] as? [[String: Any]] { reply = ["stored": lines.count] }
     } else if path == "/v1/audio/samples" {
       // 和 hub 一样：每个说话人（测试里只有一个）最多存 3 段。
       let stored = samples.reduce(0) { $0 + ($1["clips"] as! [Any]).count }
@@ -283,7 +286,7 @@ func fixture(_ samples: [[Float]], meetings: [String] = [], age: TimeInterval = 
     let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { _ in synthetic }) { models }
     hub.voice = false
     #expect(try await worker.run() == 0)
-    #expect(try store.conversations().first?.status == .waiting_me)
+    #expect(try store.conversations().first?.status == (meetings.isEmpty ? .waiting_me : .done))
     hub.voice = true
     #expect(try await worker.run() == 0)
     #expect(try store.conversations().first?.status == .done)
@@ -297,6 +300,100 @@ func fixture(_ samples: [[Float]], meetings: [String] = [], age: TimeInterval = 
       #expect(Set(tracks ?? []) == ["mic", "sys"]); #expect(lines == 2)
     }
   }
+}
+
+@Test(arguments: [false, true], [false, true])
+func workerTranscribesMeetingsBeforeVoiceConfirmation(meeting: Bool, wasWaiting: Bool) async throws {
+  let audio = [[Float](repeating: 0.1, count: 48_000), [Float](repeating: 0.2, count: 48_000),
+               [Float](repeating: 0.3, count: 7_000)]
+  let (root, store, original) = try fixture(audio, meetings: meeting ? ["test.meeting"] : [],
+    encode: { Data([UInt8(audio.firstIndex(of: $0)!)]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  var meta = original
+  if wasWaiting { try meta.transition(to: .waiting_me, at: Date()) }
+  if !wasWaiting {
+    let start = try #require(AudioPolicy.date(meta.t_start)), end = try #require(AudioPolicy.date(meta.t_end))
+    meta.meeting_periods = meeting ? [.init(app: "test.meeting", start: start, end: end)] : []
+  }
+  try store.updateMetadata(meta)
+  let hub = FakeHub(), models = FakeModels()
+  hub.voice = false
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { audio[Int($0[0])] }) { models }
+  #expect(try await worker.run() == 0)
+  #expect(try store.conversations().first?.status == (meeting ? .done : .waiting_me))
+  if meeting {
+    let body = try #require(hub.records.first?["body"] as? String)
+    let lines = body.split(separator: "\n")
+    #expect(lines.count == 3)
+    #expect(lines.allSatisfy { $0.contains(" 对方：") })
+    #expect(!body.contains(" 我："))
+    #expect(hub.uploads.count == 1)
+    hub.requests = [["id": "synthetic-confirmation", "speaker_id": "speaker-test", "local": "S1", "conversation_ref": meta.id]]
+    #expect(try await worker.run() == 0)
+    #expect(hub.samples.count == 1)
+    #expect(hub.records.count == 1)
+  } else {
+    #expect(models.transcriptions == 0)
+    #expect(hub.records.isEmpty)
+  }
+}
+
+@Test(arguments: [false, true])
+func workerPublishesOnlyMeetingSystemSegmentsUnlessMetadataPredatesPeriods(legacy: Bool) async throws {
+  let audio = (1...6).map { [Float](repeating: Float($0) / 10, count: 48_000) }
+  let texts = ["outside microphone alpha", "outside speaker bravo", "live agenda", "system reply", "outside microphone charlie", "outside speaker delta"]
+  let (root, store, original) = try fixture(audio, meetings: ["test.meeting"], encode: { Data([UInt8(audio.firstIndex(of: $0)!)]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  var meta = original
+  let start = try #require(AudioPolicy.date(meta.t_start))
+  for i in meta.segments.indices {
+    let beginning = start.addingTimeInterval(Double(i / 2 * 12))
+    meta.segments[i].t_start = LocalTime.iso(beginning)
+    meta.segments[i].t_end = LocalTime.iso(beginning.addingTimeInterval(3))
+  }
+  if !legacy {
+    meta.meeting_periods = [.init(app: "test.meeting", start: start.addingTimeInterval(9), end: start.addingTimeInterval(20))]
+  }
+  meta.t_end = meta.segments.last?.t_end
+  try store.writeMetadata(meta)
+  let hub = FakeHub(), models = FakeModels()
+  models.text = { texts[Int(($0[0] * 10).rounded()) - 1] }
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { audio[Int($0[0])] }) { models }
+  #expect(try await worker.run() == 0)
+  #expect(try store.conversations().first?.status == .done)
+  let body = try #require(hub.records.first?["body"] as? String)
+  #expect(texts.filter(body.contains) == (legacy ? texts : Array(texts[2...3])))
+  #expect(models.transcriptions == (legacy ? 6 : 4))
+}
+
+@Test func workerDoesNotUseOutsideSystemVoiceForMeetingEchoDetection() async throws {
+  let audio = (1...4).map { [Float](repeating: Float($0) / 10, count: 48_000) }
+  let (root, store, original) = try fixture(audio, meetings: ["test.meeting"], encode: { Data([UInt8(audio.firstIndex(of: $0)!)]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  var meta = original
+  let start = try #require(AudioPolicy.date(meta.t_start))
+  for (i, bounds) in [(7.0, 10.0), (3, 8), (24, 27), (11, 14)].enumerated() {
+    meta.segments[i].t_start = LocalTime.iso(start.addingTimeInterval(bounds.0))
+    meta.segments[i].t_end = LocalTime.iso(start.addingTimeInterval(bounds.1))
+  }
+  // The outside clip's persisted end second ends exactly at the meeting start.
+  meta.meeting_periods = [.init(app: "test.meeting", start: start.addingTimeInterval(9), end: start.addingTimeInterval(20))]
+  meta.t_end = meta.segments[2].t_end
+  try store.writeMetadata(meta)
+  let hub = FakeHub(), models = FakeModels()
+  models.text = { samples in
+    switch samples[0] {
+    case 0.2: return "Outside playback reference"
+    case 0.3: return ""
+    default: return "Shared synthetic words"
+    }
+  }
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { audio[Int($0[0])] }) { models }
+  #expect(try await worker.run() == 0)
+  let body = try #require(hub.records.first?["body"] as? String)
+  #expect(body.contains(" 我：Shared synthetic words"))
+  #expect(body.contains(" 对方：Shared synthetic words"))
+  #expect(!body.contains("Outside playback reference"))
 }
 
 @Test func workerContinuesAfterCorruptConversationAndCapsRetries() async throws {
@@ -472,7 +569,7 @@ func clusterProbe() throws {
   for id in env["RA_CLUSTER_PROBE"]!.split(separator: ",").map(String.init) {
     guard var meta = try store.conversations().first(where: { $0.id == id }) else { continue }
     meta.segments.sort { $0.t_start == $1.t_start ? $0.file < $1.file : $0.t_start < $1.t_start }
-    let c = try worker.computeClusters(meta)
+    let c = try worker.analyzer.computeClusters(meta)
     let labelled = meta.segments.indices.filter { i in c.windows.contains { $0.segment == i } }.count
     print("cluster_probe \(id.suffix(6)) speakers=\(c.speakers.count) segments=\(meta.segments.count) labelled=\(labelled)")
     for s in c.speakers.sorted(by: { $0.seconds > $1.seconds }) {
@@ -682,6 +779,34 @@ func workerRequiresSelfSpeechAfterEchoRemoval(meeting: Bool, matchingLoopbackVoi
     #expect(models.transcriptions > 0)
     #expect(hub.records.isEmpty)
     #expect(hub.paths.contains("/v1/audio/conversations/\(meta.id)/skipped"))
+  }
+}
+
+@Test(arguments: [false, true])
+func workerRequiresADirectVoiceprintMatchBeyondTheLooselyAttachedSelfLine(directLineSurvives: Bool) async throws {
+  let audio = [[Float](repeating: 0.1, count: 48_000), [Float](repeating: 0.2, count: 48_000),
+               [Float](repeating: 0.3, count: 16_000)]
+  let (root, store, meta) = try fixture(audio, encode: { Data([UInt8(audio.firstIndex(of: $0)!)]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), models = FakeModels()
+  models.vector = { samples in
+    (samples[0] == 0.3 ? [0.35, sqrt(1 - 0.35 * 0.35)] : [1, 0]) + Array(repeating: 0, count: 510)
+  }
+  models.text = { samples in
+    if samples[0] == 0.3 { return "Synthetic short reply" }
+    return directLineSurvives ? "Synthetic direct match" : ""
+  }
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { audio[Int($0[0])] }) { models }
+  let cache = try worker.clustered(meta)
+  #expect(cache.windows.first { $0.segment == 2 }?.local == "S1")
+  #expect(try await worker.run() == 0)
+  #expect(try store.conversations().first?.status == (directLineSurvives ? .done : .skipped))
+  if directLineSurvives {
+    let body = try #require(hub.records.first?["body"] as? String)
+    #expect(body.contains(" 我：Synthetic short reply"))
+    #expect(body.contains(" 我：Synthetic direct match"))
+  } else {
+    #expect(hub.records.isEmpty)
   }
 }
 

@@ -11,6 +11,9 @@ class SecretsTest {
 
     @Test fun proxyCredentialsMatchSharedFixtures() = assertSharedFixtures("proxyCredentials")
 
+    // The screenReads group tests one accessibility or OCR read. Android has no screen source.
+    @Test fun asciiBoundariesMatchSharedFixtures() = assertSharedFixtures("asciiBoundaries")
+
     private fun assertSharedFixtures(group: String) {
         val fixture = JSONObject(File("../../schema/fixtures/redaction.json").readText())
         val examples = fixture.getJSONArray(group)

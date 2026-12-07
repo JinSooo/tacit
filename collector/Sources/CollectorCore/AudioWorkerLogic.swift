@@ -106,9 +106,10 @@ public enum WorkerLogic {
   /// 一段对话里，某个 mic 说话人的段多半是扬声器声音时，它就是扬声器那个声音（放的歌、视频），其余段也一并去掉。
   /// 有些段当时没有对应的系统声音、或短得比不出来，单段判断会漏（2026-11-11 实测：放歌 78 句只去掉 47 句，
   /// 漏掉的几乎都归在同一个说话人名下，它 65% 的段是扬声器声音；正常对话和开会里没有说话人超过 15%）。
-  public static func expandBleed(_ bleed: Set<Int>, windows: [VoiceWindow], segments: [AudioSegment], share: Double = 0.5, minimum: Int = 3) -> Set<Int> {
+  public static func expandBleed(_ bleed: Set<Int>, windows: [VoiceWindow], segments: [AudioSegment], share: Double = 0.5,
+                                 minimum: Int = 3, including: (AudioSegment) -> Bool = { _ in true }) -> Set<Int> {
     var bySpeaker: [String: [Int]] = [:]
-    for i in segments.indices where segments[i].track == .mic {
+    for i in segments.indices where segments[i].track == .mic && including(segments[i]) {
       let local = majority(windows.filter { $0.segment == i })
       if !local.isEmpty { bySpeaker[local, default: []].append(i) }
     }
@@ -159,14 +160,16 @@ public enum WorkerLogic {
 
   /// 会议里声纹相似仍可能混有本人发言，必须由邻近系统转写覆盖才隐藏。
   /// 非会议没有系统转写进记录，沿用声纹判定（包括同一说话人的扩展）。
-  public static func confirmedBleed(_ candidates: Set<Int>, segments: [AudioSegment], lines: [TranscriptLine], meeting: Bool) -> Set<Int> {
-    guard meeting else { return candidates }
-    let system = lines.filter { $0.segment.track == .sys }.sorted { $0.segment.t_start < $1.segment.t_start }
+  public static func confirmedBleed(_ candidates: Set<Int>, segments: [AudioSegment], lines: [TranscriptLine],
+                                    meeting: (AudioSegment) -> Bool,
+                                    sameMeeting: (AudioSegment, AudioSegment) -> Bool = { _, _ in true }) -> Set<Int> {
+    let system = lines.filter { $0.segment.track == .sys && meeting($0.segment) }.sorted { $0.segment.t_start < $1.segment.t_start }
     return Set(candidates.filter { i in
+      guard meeting(segments[i]) else { return true }
       guard let mic = lines.first(where: { $0.segment == segments[i] }) else { return false }
       let start = AudioPolicy.date(mic.segment.t_start)!.addingTimeInterval(-3)
       let end = AudioPolicy.date(mic.segment.t_end)!.addingTimeInterval(3)
-      let nearby = system.filter { start < AudioPolicy.date($0.segment.t_end)! && AudioPolicy.date($0.segment.t_start)! < end }
+      let nearby = system.filter { sameMeeting(mic.segment, $0.segment) && start < AudioPolicy.date($0.segment.t_end)! && AudioPolicy.date($0.segment.t_start)! < end }
       return coverage(mic.text, in: nearby.map(\.text).joined()) >= 0.6
     })
   }
@@ -221,9 +224,15 @@ public enum WorkerLogic {
     let counts = Dictionary(grouping: windows, by: \.local).mapValues(\.count)
     return counts.keys.sorted().max { counts[$0]! == counts[$1]! ? $0 > $1 : counts[$0]! < counts[$1]! } ?? ""
   }
-  public static func decision(speakers: [LocalSpeaker], voiceprint: [Float]?, threshold: Double, meetings: [String]) -> AudioStatus {
-    guard let voiceprint else { return .waiting_me }
-    return !meetings.isEmpty || speakers.contains { isSelf($0, voiceprint: voiceprint, threshold: threshold) } ? .done : .skipped
+  public static func decision(speakers: [LocalSpeaker], voiceprint: [Float]?, threshold: Double, meeting: Bool) -> AudioStatus {
+    decision(speakers: speakers, meeting: meeting, isSelf: voiceprint.map { vector in
+      { isSelf($0, voiceprint: vector, threshold: threshold) }
+    })
+  }
+  package static func decision(speakers: [LocalSpeaker], meeting: Bool, isSelf: ((LocalSpeaker) -> Bool)?) -> AudioStatus {
+    if meeting { return .done }
+    guard let isSelf else { return .waiting_me }
+    return speakers.contains(where: isSelf) ? .done : .skipped
   }
   public static func isSelf(_ speaker: LocalSpeaker, voiceprint: [Float], threshold: Double) -> Bool {
     speaker.track == .mic && cosine(speaker.centroid, voiceprint) >= threshold
@@ -300,9 +309,9 @@ public enum WorkerLogic {
   /// 麦克风录到的扬声器声音（视频、音乐、对方的声音）：和它同时播放的系统声音说的是同一段话。
   /// 两路切段不一样，所以把同时段的系统声音拼起来比，mic 一句的大部分字出现在里面就算回声
   /// （2026-11-11 实测：放歌时歌词以麦克风那路进了记录，整句相似度够不到 0.6）。短于 4 个字的只按整句相似度算，免得"是""对"被误删。
-  public static func removeEcho(_ lines: [TranscriptLine]) -> [TranscriptLine] {
+  public static func removeEcho(_ lines: [TranscriptLine], meeting: (AudioSegment) -> Bool = { _ in false }) -> [TranscriptLine] {
     lines.filter { mic in
-      guard mic.segment.track == .mic else { return true }
+      guard mic.segment.track == .mic, !meeting(mic.segment) else { return true }
       let a = AudioPolicy.date(mic.segment.t_start)!, b = AudioPolicy.date(mic.segment.t_end)!
       let overlapping = lines.filter { sys in
         sys.segment.track == .sys && a < AudioPolicy.date(sys.segment.t_end)! && AudioPolicy.date(sys.segment.t_start)! < b
@@ -317,17 +326,24 @@ public enum WorkerLogic {
     let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = seconds ? "HH:mm:ss" : "HH:mm"
     return f.string(from: AudioPolicy.date(text)!)
   }
-  public static func record(meta: AudioMetadata, device: String, lines: [TranscriptLine], labels: [String: String], ids: [String: String], retention: Int) -> [String: Any] {
-    let lines = lines.sorted {
+  public static func orderedTranscript(_ lines: [TranscriptLine]) -> [TranscriptLine] {
+    lines.sorted {
       let a = AudioPolicy.date($0.segment.t_start)!, b = AudioPolicy.date($1.segment.t_start)!
       return a == b ? $0.segment.file < $1.segment.file : a < b
     }
+  }
+  public static func record(meta: AudioMetadata, device: String, lines: [TranscriptLine], labels: [String: String], ids: [String: String],
+                            retention: Int, displayLabels: [AudioSegment: String] = [:]) -> [String: Any] {
+    let lines = orderedTranscript(lines)
     let used = Array(Set(lines.map(\.local))).sorted()
     // 同一人在对话内可能被拆成多个本地标签，标题按名字去重。
     var seen = Set<String>()
     let names = used.map { labels[$0] ?? ($0.isEmpty ? "未知说话人" : $0) }.filter { seen.insert($0).inserted }.joined(separator: "、")
     let title = "对话 · \(clock(meta.t_start, seconds: false))–\(clock(meta.t_end!, seconds: false)) · \(names)"
-    let body = lines.map { "[\(clock($0.segment.t_start, seconds: true))] \(labels[$0.local] ?? "未知说话人")：\($0.text)" }.joined(separator: "\n")
+    let body = lines.map {
+      let label = displayLabels[$0.segment] ?? labels[$0.local] ?? "未知说话人"
+      return "[\(clock($0.segment.t_start, seconds: true))] \(label)：\($0.text)"
+    }.joined(separator: "\n")
     func dbfs(_ track: AudioTrack) -> Any {
       let segments = meta.segments.filter { $0.track == track }
       return segments.isEmpty ? NSNull() : segments.reduce(0.0) { $0 + $1.dbfs } / Double(segments.count) as Any

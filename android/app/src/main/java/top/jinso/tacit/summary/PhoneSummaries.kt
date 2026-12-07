@@ -8,9 +8,13 @@ import kotlin.coroutines.resumeWithException
 import org.json.JSONArray
 import org.json.JSONObject
 import top.jinso.tacit.core.HistoryRecord
+import top.jinso.tacit.core.readableTranscriptTurns
+import top.jinso.tacit.core.transcriptLine
+import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.R
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.UiStrings
+import top.jinso.tacit.i18n.speechUnits
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.InetAddress
@@ -36,25 +40,151 @@ internal fun groupConversations(records: List<HistoryRecord>, sensitivity: (Hist
     return out
 }
 
-/** One readable turn ("我：……") of a record, with the record's start time. */
-internal data class SummaryTurn(val at: Long, val speaker: String, val text: String)
+internal data class SummaryLine(val text: String, val source: ConversationPointSource? = null)
 
-internal fun summaryTurns(at: Long, readable: String): List<SummaryTurn> = readable.split("\n\n").mapNotNull { turn ->
-    val line = turn.trim().replace('\n', ' ')
-    if (line.isEmpty()) return@mapNotNull null
-    val split = line.indexOf('：')
-    if (split <= 0) SummaryTurn(at, "", line) else SummaryTurn(at, line.substring(0, split).trim(), line.substring(split + 1).trim())
+/** One readable turn of a record, with each utterance still addressable. */
+internal data class SummaryTurn(val at: Long, val speaker: String, val lines: List<SummaryLine>)
+
+internal fun summaryTurns(record: HistoryRecord, correction: HistoryRecord?, rendered: String): List<SummaryTurn> {
+    val version = correction ?: record
+    fun bodyLines(body: String) = body.split('\n').map { it.replace('\r', ' ') }
+    val rawLines = bodyLines(version.body)
+    val renderedLines = bodyLines(rendered)
+    // The ledger can change names. Use it only when each line still matches the stored text.
+    val lines = if (correction == null &&
+        rawLines.map { transcriptLine(it).text } == renderedLines.map { transcriptLine(it).text }
+    ) renderedLines else rawLines
+    fun statement(index: Int, text: String) = SummaryLine(text, ConversationPointSource(record.id, version.id, index))
+    if (correction == null) {
+        return readableTranscriptTurns(lines.joinToString("\n")).mapNotNull { turn ->
+            val statements = turn.sourceLines.mapNotNull { index ->
+                val text = transcriptLine(lines[index]).text
+                text.takeIf(String::isNotBlank)?.let { statement(index, it) }
+            }
+            if (statements.isEmpty()) null else SummaryTurn(record.start, turn.line.speaker, statements)
+        }
+    }
+
+    // Corrections came to the model as paragraphs, without recognition-noise filtering.
+    val turns = mutableListOf<SummaryTurn>()
+    var statements = mutableListOf<SummaryLine>()
+    var speaker = ""
+    fun flush() {
+        if (statements.isNotEmpty()) turns += SummaryTurn(record.start, speaker, statements)
+        statements = mutableListOf()
+        speaker = ""
+    }
+    for ((index, raw) in lines.withIndex()) {
+        if (raw.isBlank()) {
+            flush()
+            continue
+        }
+        val line = transcriptLine(raw)
+        if (statements.isEmpty()) speaker = line.speaker
+        val text = if (line.speaker.isEmpty() || line.speaker == speaker) line.text else raw.trim()
+        if (text.isNotBlank()) statements += statement(index, text)
+    }
+    flush()
+    return turns
 }
 
-/** Like the hub: long transcripts keep the first two thirds and the last third of the budget. */
-internal fun summaryTranscript(turns: List<SummaryTurn>, budget: Int = SummaryRules.TRANSCRIPT_CHARS, lang: AppLang = AppLang.ZH): String {
+internal data class SummaryChunk(val index: Int, val text: String, val sources: Map<Int, ConversationPointSource?>)
+internal data class SummaryChunks(val chunks: List<SummaryChunk>, val total: Int, val omitted: Boolean, val pointLimit: Int) {
+    fun pointSources(points: List<SummaryPoint>): List<List<ConversationPointSource>> {
+        val sources = chunks.flatMap { it.sources.entries }.associate { it.toPair() }
+        return points.map { point -> point.lines.mapNotNull(sources::get).distinct() }
+    }
+}
+
+private val summarySentenceEnds = setOf("。", "！", "？", "!", "?", ".", "\n")
+private const val lineDigits = SummaryContract.LINE_DIGITS
+private val reservedDigits = Regex("[$lineDigits]")
+// Transcript text must not look like numbering: a spoken "#42" would otherwise become the prefix of the next marker.
+// Only a sign followed by digits can read as a prefix, so "C#" and "#release" reach the model unchanged.
+private val numberSign = Regex("#(?=[ \\u3000]*[0-9])")
+private fun escapeLineDigits(text: String) = numberSign.replace(reservedDigits.replace(text) { "(${lineDigits.indexOf(it.value)})" }, "＃")
+private fun linePrefix(number: Int) = "#${number / 10}"
+private fun String.characters() = codePointCount(0, length)
+
+/** Cut an overlong utterance at a sentence end when one falls in the second half. */
+private fun splitSummaryText(text: String, budget: Int): List<String> {
+    if (text.characters() <= budget) return listOf(text)
+    val points = text.codePoints().toArray().map { String(Character.toChars(it)) }
+    val parts = mutableListOf<String>()
+    var start = 0
+    while (start < points.size) {
+        var end = minOf(start + budget, points.size)
+        if (end < points.size) {
+            var i = end
+            while (i > start + budget / 2) {
+                if (points[i - 1] in summarySentenceEnds) { end = i; break }
+                i--
+            }
+        }
+        parts += points.subList(start, end).joinToString("")
+        start = end
+    }
+    return parts
+}
+
+internal fun summarySpeechUnits(turns: List<SummaryTurn>): Int =
+    turns.sumOf { turn -> turn.lines.sumOf { speechUnits(it.text) } }
+
+/** Pack whole turns, numbering their utterances globally before selecting which chunks to send. */
+internal fun summaryChunks(turns: List<SummaryTurn>, budget: Int = SummaryRules.TRANSCRIPT_CHARS): SummaryChunks {
     val clock = SimpleDateFormat("HH:mm", Locale.ROOT)
-    val text = turns.joinToString("\n") { t -> "${clock.format(Date(t.at))} ${if (t.speaker.isEmpty()) "" else t.speaker + "："}${t.text}" }
-    val points = text.codePoints().toArray()
-    if (points.size <= budget) return text
-    val head = budget * 2 / 3
-    val omitted = if (lang == AppLang.ZH) "（中间省略）" else "(middle omitted)"
-    return String(points, 0, head) + "\n$omitted\n" + String(points, points.size - (budget - head), budget - head)
+    val chunks = mutableListOf<SummaryChunk>()
+    val rows = mutableListOf<String>()
+    var size = 0
+    var next = 1
+    var sources = linkedMapOf<Int, ConversationPointSource?>()
+    fun flush() {
+        if (rows.isNotEmpty()) chunks += SummaryChunk(chunks.size + 1, rows.joinToString("\n"), sources)
+        rows.clear()
+        sources = linkedMapOf()
+        size = 0
+    }
+    val markerRoom = turns.sumOf { turn -> turn.lines.sumOf { it.text.length } }.toString().length + 2
+    fun leadingPrefix(number: Int) = if (number % 10 == 0) "" else linePrefix(number)
+    for (turn in turns) {
+        val header = escapeLineDigits(clock.format(Date(turn.at)) + turn.speaker)
+        val label = header.substring(0, header.offsetByCodePoints(0, minOf(header.characters(), budget / 2)))
+        val labelSize = label.characters()
+        val row = StringBuilder()
+        var rowSize = 0
+        val rowSources = linkedMapOf<Int, ConversationPointSource?>()
+        fun append() {
+            if (rowSources.isEmpty()) return
+            val prefix = leadingPrefix(rowSources.keys.first())
+            if (rows.isNotEmpty() && size + rowSize + labelSize + 1 > budget) flush()
+            rows += label + (if (rows.isEmpty()) prefix else "") + row
+            size += labelSize + rowSize + (if (rows.size == 1) prefix.length else 1)
+            sources.putAll(rowSources)
+            row.clear()
+            rowSize = 0
+            rowSources.clear()
+        }
+        for (line in turn.lines) {
+            val clean = escapeLineDigits(line.text)
+            for (part in splitSummaryText(clean, maxOf(1, budget - labelSize - markerRoom))) {
+                val number = next++
+                val marked = (if (number % 10 == 0) linePrefix(number) else "") + lineDigits[number % 10] + part
+                val length = marked.characters()
+                if (rowSources.isNotEmpty() && labelSize + leadingPrefix(rowSources.keys.first()).length + rowSize + length > budget) append()
+                row.append(marked)
+                rowSize += length
+                rowSources[number] = line.source
+            }
+        }
+        append()
+    }
+    flush()
+    val total = chunks.size
+    val cap = SummaryRules.MAX_CHUNKS
+    val indexes = if (total <= cap) chunks.indices.toList() else List(cap) { i -> i * (total - 1) / (cap - 1) }
+    val units = summarySpeechUnits(turns)
+    val pointLimit = 2 + SummaryRules.POINT_LIMIT_THRESHOLDS.count { units >= it }
+    return SummaryChunks(indexes.map(chunks::get), total, total > cap, pointLimit)
 }
 
 internal object SummaryPrompt {
@@ -68,20 +198,40 @@ internal object SummaryPrompt {
         AppLang.EN -> "${SummaryContract.SYSTEM_EN}\n\nReturn one JSON object matching this JSON Schema. Include every required field, with no extra fields. Follow all length and item limits.\n${SummaryContract.SCHEMA_EN}"
     }
 
-    fun user(start: Long, end: Long, transcript: String, lang: AppLang): String {
+    fun chunk(index: Int, total: Int, lang: AppLang): String {
+        val pattern = if (lang == AppLang.ZH) SummaryContract.CHUNK_INSTRUCTION_ZH else SummaryContract.CHUNK_INSTRUCTION_EN
+        return pattern.replace("{index}", index.toString()).replace("{total}", total.toString())
+    }
+
+    fun omission(lang: AppLang) = if (lang == AppLang.ZH) SummaryContract.OMISSION_NOTICE_ZH else SummaryContract.OMISSION_NOTICE_EN
+
+    fun merge(lang: AppLang) = if (lang == AppLang.ZH) SummaryContract.MERGE_INSTRUCTION_ZH else SummaryContract.MERGE_INSTRUCTION_EN
+
+    fun retry(reason: String, lang: AppLang): String {
+        val template = if (lang == AppLang.ZH) SummaryContract.RETRY_INSTRUCTION_ZH else SummaryContract.RETRY_INSTRUCTION_EN
+        return template.replace("{reason}", reason)
+    }
+
+    fun user(start: Long, end: Long, transcript: String, pointLimit: Int, lang: AppLang, terms: List<String> = emptyList()): String {
         val clock = SimpleDateFormat("MM-dd HH:mm", Locale.ROOT)
         val label = if (lang == AppLang.ZH) "时间：" else "Time: "
-        return "$label${clock.format(Date(start))}–${clock.format(Date(end))}\n<data>\n$transcript\n</data>"
+        val pattern = if (lang == AppLang.ZH) SummaryContract.POINT_LIMIT_INSTRUCTION_ZH else SummaryContract.POINT_LIMIT_INSTRUCTION_EN
+        val limit = pattern.replace("{limit}", pointLimit.toString())
+        val instruction = if (lang == AppLang.ZH) SummaryContract.KNOWN_TERMS_INSTRUCTION_ZH else SummaryContract.KNOWN_TERMS_INSTRUCTION_EN
+        val vocabulary = SummaryContract.knownTerms(instruction, terms)
+        return "$label${clock.format(Date(start))}–${clock.format(Date(end))}\n$limit$vocabulary\n<data>\n$transcript\n</data>"
     }
 }
 
-internal data class WrittenSummary(val title: String, val summary: String, val points: List<String>)
+internal data class SummaryPoint(val text: String, val lines: List<Int> = emptyList())
+internal data class WrittenSummary(val title: String, val summary: String, val points: List<SummaryPoint>)
 
 internal fun summaryLanguage(paired: Boolean, hub: String?, ui: AppLang): AppLang =
     (if (paired) AppLang.fromHub(hub) else null) ?: ui
 
 /** The schema used in the prompt also supplies the parser's field and length limits. */
-internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH): Pair<WrittenSummary?, String?> {
+internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH, allowed: Set<Int> = emptySet(),
+    pointLimit: Int = Int.MAX_VALUE): Pair<WrittenSummary?, String?> {
     fun why(zh: String, en: String) = null to if (lang == AppLang.ZH) zh else en
     val text = content.replace(Regex("^\\s*<think>[\\s\\S]*?</think>\\s*"), "")
     val start = text.indexOf('{'); val end = text.lastIndexOf('}')
@@ -96,8 +246,8 @@ internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH): Pair<Wri
     val summaryMax = props.getJSONObject("summary").getInt("maxLength")
     val pointsSchema = props.getJSONObject("points")
     val pointsMax = pointsSchema.getInt("maxItems")
-    val pointMax = pointsSchema.getJSONObject("items").getInt("maxLength")
-    fun String.characters() = codePointCount(0, length)
+    val pointSchema = pointsSchema.getJSONObject("items").getJSONObject("properties")
+    val pointMax = pointSchema.getJSONObject("text").getInt("maxLength")
     val title = (json.opt("title") as? String)?.trim().orEmpty()
     val summary = (json.opt("summary") as? String)?.trim().orEmpty()
     val points = json.optJSONArray("points") ?: return why("points 必须是数组", "points must be an array")
@@ -105,11 +255,21 @@ internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH): Pair<Wri
     if (summary.characters() !in 1..summaryMax) return why("summary 必须是 1–$summaryMax 字", "summary must be 1–$summaryMax characters")
     if (points.length() > pointsMax) return why("points 最多 $pointsMax 条", "points must have at most $pointsMax items")
     val list = (0 until points.length()).map {
-        val point = (points.opt(it) as? String)?.trim() ?: return why("每条 point 必须是字符串", "Each point must be a string")
-        if (point.characters() > pointMax) return why("每条 point 最多 $pointMax 字", "Each point must be at most $pointMax characters")
-        point
+        val point = points.opt(it)
+        val pointText = when (point) {
+            is String -> point
+            is JSONObject -> point.opt("text") as? String
+            else -> null
+        }?.trim() ?: return why("要点文字必须是字符串", "Point text must be a string")
+        if (pointText.characters() > pointMax) return why("每条 point 最多 $pointMax 字", "Each point must be at most $pointMax characters")
+        val refs = (point as? JSONObject)?.optJSONArray("lines")
+        val lines = if (refs == null) emptyList() else (0 until refs.length()).mapNotNull { index ->
+            val number = (refs.opt(index) as? Number)?.toDouble() ?: return@mapNotNull null
+            number.toInt().takeIf { it.toDouble() == number && it in allowed }
+        }.distinct().take(SummaryRules.MAX_POINT_SOURCES)
+        SummaryPoint(pointText, lines)
     }
-    return WrittenSummary(title, summary, list.filter(String::isNotEmpty)) to null
+    return WrittenSummary(title, summary, list.take(pointLimit).filter { it.text.isNotEmpty() }) to null
 }
 
 /** What the user filled in on the "AI 总结" page. */
@@ -135,7 +295,33 @@ internal enum class SummaryError(val label: Int, val needsUser: Boolean = false)
     fun reason(strings: UiStrings) = strings.text(label)
 }
 
-internal class SummaryFailure(val error: SummaryError, val retryAfterMs: Long = 0) : Exception(error.name)
+internal enum class SummaryFormatProblem {
+    JSON, FORMAT, TRUNCATED;
+
+    fun reason(lang: AppLang): String = when (this) {
+        JSON -> if (lang == AppLang.ZH) SummaryContract.INVALID_JSON_ZH else SummaryContract.INVALID_JSON_EN
+        FORMAT -> if (lang == AppLang.ZH) SummaryContract.INVALID_FORMAT_ZH else SummaryContract.INVALID_FORMAT_EN
+        TRUNCATED -> if (lang == AppLang.ZH) SummaryContract.TRUNCATED_ZH else SummaryContract.TRUNCATED_EN
+    }
+}
+
+internal class SummaryFailure(
+    val error: SummaryError,
+    val retryAfterMs: Long = 0,
+    val format: SummaryFormatProblem = SummaryFormatProblem.FORMAT,
+) : Exception(error.name) {
+    val pausesRound: Boolean get() = error.needsUser || error == SummaryError.RATE_LIMIT || retryAfterMs > 0
+}
+
+/** A service is free to echo prompt text in any error field. */
+internal fun summaryFailureLog(status: Int, reply: JSONObject?, hasTerms: Boolean): String {
+    if (hasTerms) return "HTTP $status"
+    val error = reply?.optJSONObject("error")
+    val code = reply?.optJSONObject("base_resp")?.optInt("status_code", 0)?.takeIf { it != 0 }
+    val parts = listOfNotNull("HTTP $status", error?.optString("type")?.takeIf(String::isNotBlank),
+        error?.optString("code")?.takeIf(String::isNotBlank), code?.let { "base_resp $it" })
+    return parts.joinToString(" ") { it.filter { c -> c.isLetterOrDigit() || c in "_.- " }.take(60) }
+}
 
 /** An OpenAI-compatible chat completions service: a cloud API, a relay, or a model server on this phone or the home network. */
 internal class SummaryClient(private val model: SummaryModel, private val lang: AppLang = AppLang.ZH, private val http: (String, Map<String, String>, String) -> Pair<Int, String> = ::post) {
@@ -143,23 +329,62 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
 
     init { if (model.model.isBlank()) throw SummaryFailure(SummaryError.CONFIG) }
 
-    fun summarize(start: Long, end: Long, transcript: String): WrittenSummary {
-        val system = SummaryPrompt.system(lang)
-        val user = SummaryPrompt.user(start, end, transcript, lang)
-        var (written, why) = parseSummary(chat(system, user), lang)
-        if (written == null) {
-            val retry = when (lang) {
-                AppLang.ZH -> "上一次的输出不符合要求：$why。只输出符合 schema 的 JSON 对象。"
-                AppLang.EN -> "The previous reply did not match the schema: $why. Return only a matching JSON object."
-            }
-            written = parseSummary(chat(system, "$user\n\n$retry"), lang).first
+    fun summarize(start: Long, end: Long, input: SummaryChunks,
+        onRetryPause: (SummaryFailure) -> Unit = { throw it }, terms: List<String> = emptyList(),
+        beforeRequest: () -> Unit = {}): WrittenSummary {
+        fun user(data: String) = SummaryPrompt.user(start, end, data, input.pointLimit, lang, terms)
+        val hasTerms = terms.isNotEmpty()
+        if (input.total == 1 && !input.omitted) {
+            val chunk = input.chunks.single()
+            return summarizePrompt(user(chunk.text), chunk.sources.keys, input.pointLimit, hasTerms, beforeRequest, onRetryPause)
         }
-        return written ?: throw SummaryFailure(SummaryError.FORMAT)
+        val notice = if (input.omitted) "\n${SummaryPrompt.omission(lang)}" else ""
+        val candidates = input.chunks.map { (index, text, sources) ->
+            val instruction = SummaryPrompt.chunk(index, input.total, lang)
+            summarizePrompt("$instruction$notice\n${user(text)}", sources.keys, input.pointLimit, hasTerms, beforeRequest)
+        }
+        val data = JSONArray(candidates.map { candidate ->
+            val points = JSONArray(candidate.points.map { JSONObject().put("text", it.text).put("lines", JSONArray(it.lines)) })
+            JSONObject().put("title", candidate.title).put("summary", candidate.summary).put("points", points)
+        })
+        val allowed = candidates.flatMap { it.points.flatMap(SummaryPoint::lines) }.toSet()
+        return summarizePrompt("${SummaryPrompt.merge(lang)}$notice\n${user(data.toString())}",
+            allowed, input.pointLimit, hasTerms, beforeRequest, onRetryPause)
     }
 
-    fun test() { chat(if (lang == AppLang.ZH) "只回复 ok。" else "Reply only with ok.", "ok") }
+    private fun summarizePrompt(user: String, allowed: Set<Int>, pointLimit: Int, hasTerms: Boolean, beforeRequest: () -> Unit,
+        onRetryPause: (SummaryFailure) -> Unit = { throw it }): WrittenSummary {
+        val system = SummaryPrompt.system(lang)
+        fun request(prompt: String): Pair<WrittenSummary?, String?> {
+            beforeRequest()
+            val content = try {
+                chat(system, prompt, hasTerms)
+            } catch (error: SummaryFailure) {
+                if (error.error != SummaryError.FORMAT) throw error
+                return null to error.format.reason(lang)
+            }
+            val (value, reason) = parseSummary(content, lang, allowed, pointLimit)
+            return if (value == null) null to reason else checkSummaryOutput(value, lang)
+        }
+        val (first, why) = request(user)
+        if (first != null && why == null) return first
+        val retry = SummaryPrompt.retry(requireNotNull(why), lang)
+        val (written, _) = try {
+            request("$user\n\n$retry")
+        } catch (error: SummaryFailure) {
+            if (first == null || error.error == SummaryError.REFUSED) throw error
+            if (error.pausesRound) onRetryPause(error)
+            return first
+        }
+        return written ?: first ?: throw SummaryFailure(SummaryError.FORMAT)
+    }
 
-    private fun chat(system: String, user: String): String {
+    fun test(onSuccess: () -> Unit = { PhoneSummarizer.clearBackoff() }) {
+        chat(if (lang == AppLang.ZH) "只回复 ok。" else "Reply only with ok.", "ok")
+        onSuccess()
+    }
+
+    private fun chat(system: String, user: String, hasTerms: Boolean = false): String {
         val body = JSONObject().put("model", model.model).put("messages", JSONArray()
             .put(JSONObject().put("role", "system").put("content", system))
             .put(JSONObject().put("role", "user").put("content", user)))
@@ -177,7 +402,9 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
         val reply = runCatching { JSONObject(text) }.getOrNull()
         // MiniMax reports some errors with HTTP 200.
         val code = reply?.optJSONObject("base_resp")?.optInt("status_code", 0) ?: 0
-        if (status != 200 || code != 0) logFailure(status, reply)
+        if (status != 200 || code != 0) {
+            runCatching { android.util.Log.w("TacitSummary", summaryFailureLog(status, reply, hasTerms)) }
+        }
         if (refusedForContent(reply)) throw SummaryFailure(SummaryError.REFUSED)
         when {
             status == 401 || status == 403 -> throw SummaryFailure(SummaryError.AUTH)
@@ -193,12 +420,13 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
             status >= 500 -> throw SummaryFailure(SummaryError.SERVER)
             status != 200 -> throw SummaryFailure(SummaryError.REJECTED)
         }
-        val json = reply ?: throw SummaryFailure(SummaryError.FORMAT)
+        val json = reply ?: throw SummaryFailure(SummaryError.FORMAT, format = SummaryFormatProblem.JSON)
         if (json.has("error") || code != 0) {
             throw SummaryFailure(if (code == 1004 || code == 2049) SummaryError.AUTH else SummaryError.REJECTED)
         }
         val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: throw SummaryFailure(SummaryError.FORMAT)
         val content = choice.optJSONObject("message")?.opt("content") as? String
+        if (choice.optString("finish_reason") == "length") throw SummaryFailure(SummaryError.FORMAT, format = SummaryFormatProblem.TRUNCATED)
         if (choice.optString("finish_reason") != "stop" || content == null) throw SummaryFailure(SummaryError.FORMAT)
         return content
     }
@@ -217,15 +445,6 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
             val error = reply.optJSONObject("error")
             if (error != null && (error.optString("code") == "content_filter" || "new_sensitive" in error.optString("message"))) return true
             return reply.optJSONArray("choices")?.optJSONObject(0)?.optString("finish_reason") == "content_filter"
-        }
-
-        /** Status and the service's own error code for `adb logcat`: never its message, which may quote the conversation. */
-        private fun logFailure(status: Int, reply: JSONObject?) {
-            val error = reply?.optJSONObject("error")
-            val code = reply?.optJSONObject("base_resp")?.optInt("status_code", 0)?.takeIf { it != 0 }
-            val parts = listOfNotNull("HTTP $status", error?.optString("type")?.takeIf(String::isNotBlank),
-                error?.optString("code")?.takeIf(String::isNotBlank), code?.let { "base_resp $it" })
-            runCatching { android.util.Log.w("TacitSummary", parts.joinToString(" ") { it.filter { c -> c.isLetterOrDigit() || c in "_.- " }.take(60) }) }
         }
 
         /** People often paste the full …/chat/completions URL. Plain HTTP only for this phone or the home network. */

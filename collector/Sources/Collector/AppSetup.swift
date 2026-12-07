@@ -242,6 +242,8 @@ final class AudioModelDownload {
   private let config: Config
   private let lock = NSLock()
   private var running = false
+  private var musicTaggingRunning = false
+  private var lastMusicTaggingCheck = Date.distantPast
   private(set) var lastFailure: String?
 
   init(config: Config) { self.config = config }
@@ -272,6 +274,36 @@ final class AudioModelDownload {
       lock.unlock()
       completion(ok)
     }
+  }
+
+  /// Optional preparation is scheduled only after recording starts. It has no effect on recording readiness.
+  @discardableResult
+  func prepareMusicTaggingIfNeeded(at now: Date, completion: @escaping (Bool) -> Void = { _ in }) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    guard !musicTaggingRunning, now.timeIntervalSince(lastMusicTaggingCheck) >= 60 else { return false }
+    lastMusicTaggingCheck = now
+    let directory = config.dataDir.appendingPathComponent("models/audio-tagging")
+    let filenames = ["model.int8.onnx", "class_labels_indices.csv"]
+    guard !filenames.allSatisfy({ FileManager.default.isReadableFile(atPath: directory.appendingPathComponent($0).path) }) else {
+      return false
+    }
+    guard let repo = config.repo, FileManager.default.isExecutableFile(atPath: config.bun) else {
+      fputs("audio_tagging_model_download_failed:installation\n", stderr)
+      return false
+    }
+    musicTaggingRunning = true
+    DispatchQueue.global(qos: .utility).async { [self] in
+      let result = try? Self.run(config: config, repo: repo, command: "music-tagging-models")
+      let ok = result?.status == 0
+      if !ok {
+        let category = RecoveryModelDownloadError(stderr: result?.stderr ?? "")
+        fputs("audio_tagging_model_download_failed:\(category)\n", stderr)
+      }
+      lock.withLock { musicTaggingRunning = false }
+      completion(ok)
+    }
+    return true
   }
 
   /// Invoked only for a confirmed recording recovery, including when a cached model needs verification.

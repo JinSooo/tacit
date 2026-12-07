@@ -271,7 +271,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
                 data.put("last", origin)
                 pullFromMac(data, destination, client::send)
                 sendDirect(destination, client, journal)
-                syncSummaries(destination, System.currentTimeMillis(), client::send)
+                syncSummaries(data, destination, System.currentTimeMillis(), client::send)
             } else {
                 if (journal.disabled) timeline.clear()
                 if (wait > 0) return@withLock
@@ -288,7 +288,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
                     relay.resumeWrites()
                     sendThroughRelay(destination, protocol, journal, mailbox, relay)
                     pullFromMac(data, destination, relay::send)
-                    syncSummaries(destination, journal.roundTime(), relay::send, relay = true)
+                    syncSummaries(data, destination, journal.roundTime(), relay::send, relay = true)
                     journal.finishRound()
                 }
             }
@@ -555,6 +555,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
         when (delivery.op) {
             "ingest" -> vault.applyUploadReceipt(destination, delivery.ids, reply, delivery.guarded)
             "delete" -> confirmDeletes(destination, delivery.ids, reply)
+            "conversations" -> return vault.receiveSummaryKnownTerms(destination, reply.optJSONArray("known_terms"))
         }
         data.put("lastSync", System.currentTimeMillis())
     }
@@ -722,26 +723,20 @@ internal class SyncCoordinator(private val app: TacitApp) {
     }
 
     private suspend fun syncSummaries(
-        destination: SyncDestination, now: Long, send: suspend (String, JSONObject) -> JSONObject, relay: Boolean = false,
+        connection: JSONObject, destination: SyncDestination, now: Long,
+        send: suspend (String, JSONObject) -> JSONObject, relay: Boolean = false,
     ) {
-        // Older Macs do not have these operations. A mailbox transport failure still ends the round.
-        try {
-            vault.pushOwnSummaries(destination, send)
-        } catch (error: Exception) {
-            if (!ignoreSummaryError(error, relay)) throw error
-        }
-        try {
-            val from = now - SUMMARY_WINDOW
-            val got = send("conversations", JSONObject().put("from", from).put("to", now))
-            vault.saveMacSummaries(destination, from, now, got.getJSONArray("conversations"))
-        } catch (error: Exception) {
-            if (!ignoreSummaryError(error, relay)) throw error
-        }
-    }
-
-    private fun ignoreSummaryError(error: Exception, relay: Boolean): Boolean {
-        if (error is CancellationException || error is DeviceRemoved) return false
-        return !relay || (error is DeviceStatus && error.status in setOf(400, 404))
+        val from = now - SUMMARY_WINDOW
+        val pullBody = JSONObject().put("from", from).put("to", now)
+            .put("known_terms_hash", vault.summaryKnownTermsHash(destination))
+        syncSummaryOperations(connection, pullBody, send, relay,
+            saveLimit = { vault.saveSyncConnection(connection) },
+            receiveSummaries = { reply ->
+                vault.receiveSummaryKnownTerms(destination, reply.optJSONArray("known_terms"))
+                vault.saveMacSummaries(destination, from, now, reply.getJSONArray("conversations"))
+            },
+            uploadSummaries = { request -> vault.pushOwnSummaries(destination, connection, request) },
+        )
     }
 
     private fun parseAddress(value: String): String? = value.trim().takeIf(String::isNotEmpty)?.let {

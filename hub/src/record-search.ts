@@ -2,10 +2,13 @@ import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
 import { chatAliases } from "./chat-aliases.ts";
 import { recordDeviceFamily, recordDeviceFilter, SCREEN_SOURCES, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
+import { foldSearchText, originalSearchRange, type SearchHitRange } from "../../packages/record/search-snippet.ts";
+
+const hanRun = /[\u3400-\u9fff\uf900-\ufaff]+/g;
 
 /** 与存储实验一致：中文重叠两字，非中文原样交给 unicode61。 */
 export function bigram(text: string): string {
-  return text.replace(/[\u3400-\u9fff\uf900-\ufaff]+/g, run => {
+  return text.replace(hanRun, run => {
     if (run.length === 1) return ` ${run} `;
     const out = [];
     for (let i = 0; i < run.length - 1; i++) out.push(run.slice(i, i + 2));
@@ -76,6 +79,128 @@ const isSingleHan = (term: string) => /^[\u3400-\u9fff\uf900-\ufaff]$/.test(term
 const ftsQuote = (text: string) => `"${text.replaceAll('"', '""')}"`;
 const ftsPhrase = (word: string) => ftsQuote(bigram(word).trim().replace(/\s+/g, " "));
 const ftsMatch = (row: string) => `EXISTS (SELECT 1 FROM records_fts WHERE records_fts MATCH ? AND rowid=${row}.rowid)`;
+
+function indexedVariants(term: string, aliases: ReturnType<typeof chatAliases>) {
+  return [term, ...aliases.variants(term).filter(variant => Array.from(variant).length > 1)];
+}
+
+function indexedPhrase(variants: string[]) {
+  return `(${variants.map(ftsPhrase).join(" OR ")})`;
+}
+
+function recordTermMatch(term: string, row: string, args: unknown[], variants?: string[]) {
+  if (variants) {
+    args.push(indexedPhrase(variants));
+    return ftsMatch(row);
+  }
+  args.push(`%${term}%`, `%${term}%`);
+  return `(${row}.title LIKE ? ESCAPE '\\' OR ${row}.body LIKE ? ESCAPE '\\')`;
+}
+
+function recordDates(params: URLSearchParams) {
+  const dates: { from?: number; to?: number } = {};
+  for (const field of ["from", "to"] as const) if (params.has(field)) {
+    const time = Date.parse(params.get(field)!);
+    if (!Number.isFinite(time)) throw new InputError(`${field} 必须是有效时间`);
+    dates[field] = time;
+  }
+  return dates;
+}
+
+// Mirror the Han split before applying unicode61's default letter/number/private-use token boundaries.
+function* excerptTokens(text: string) {
+  const runs = /[\u3400-\u9fff\uf900-\ufaff]+|(?:(?![\u3400-\u9fff\uf900-\ufaff])[\p{L}\p{N}\p{Co}])+/gu;
+  for (const { 0: run, index } of text.matchAll(runs)) {
+    if (run.length > 1 && isSingleHan(run[0]!)) {
+      for (let i = 0; i + 1 < run.length; i++) yield { token: run.slice(i, i + 2), start: index + i, end: index + i + 2 };
+    } else yield { token: run.toLowerCase(), start: index, end: index + run.length };
+  }
+}
+
+interface ExcerptHit extends SearchHitRange { term: number }
+
+function bestExcerptHit(hits: ExcerptHit[]) {
+  hits.sort((a, b) => a.end - b.end || a.start - b.start);
+  let best: SearchHitRange | undefined, distinct = 0;
+  const latestStarts = new Map<number, number>();
+  for (const hit of hits) {
+    latestStarts.set(hit.term, Math.max(hit.start, latestStarts.get(hit.term) ?? 0));
+    let count = 0, start = hit.end;
+    for (const [term, index] of latestStarts) {
+      if (hit.end - index > 120) latestStarts.delete(term);
+      else { count++; start = Math.min(start, index); }
+    }
+    if (!count) { start = hit.start; count = 1; }
+    if (!best || count > distinct || count === distinct && hit.end - start < best.end - best.start) {
+      best = { start, end: hit.end };
+      distinct = count;
+    }
+  }
+  return best;
+}
+
+function excerpt(text: string, hit?: SearchHitRange) {
+  if (!hit) {
+    let lead = "", size = 0;
+    for (const char of text) {
+      if (size++ === 120) return lead + "…";
+      lead += char;
+    }
+    return lead || undefined;
+  }
+  const points = Array.from(text);
+  if (points.length <= 120) return text || undefined;
+  const first = Array.from(text.slice(0, hit.start)).length, length = Array.from(text.slice(hit.start, hit.end)).length;
+  const start = Math.max(0, Math.min(first - Math.min(40, Math.max(0, 120 - length)), points.length - 120));
+  const end = start + 120;
+  return (start ? "…" : "") + points.slice(start, end).join("") + (end < points.length ? "…" : "");
+}
+
+/** Prepare once per query. Excerpts display stored spellings, even when the index matched an alias or folded text. */
+export function recordSearchExcerpt(hub: HubDB, terms: string[]) {
+  if (!terms.length) return (title: string, body: string) => excerpt(body);
+  const singles = new Set(terms.filter(isSingleHan));
+  const words = [...new Set(terms)].filter(term => !isSingleHan(term));
+  const starts = new Map<string, { term: number; tokens: string[] }[]>();
+  const aliases = words.length ? chatAliases(hub) : null;
+  words.forEach((word, term) => {
+    for (const variant of indexedVariants(word, aliases!)) {
+      const tokens = [...excerptTokens(foldSearchText(variant))].map(token => token.token);
+      const first = tokens[0];
+      if (!first) continue;
+      const sequences = starts.get(first) ?? [];
+      sequences.push({ term, tokens });
+      starts.set(first, sequences);
+    }
+  });
+  function find(text: string) {
+    const folded = foldSearchText(text);
+    const hits: ExcerptHit[] = [];
+    if (starts.size) {
+      const tokens = [...excerptTokens(folded)];
+      tokens.forEach(({ token, start }, i) => {
+        for (const candidate of starts.get(token) ?? []) {
+          if (candidate.tokens.every((part, offset) => part === tokens[i + offset]?.token)) {
+            hits.push({ term: candidate.term, start, end: tokens[i + candidate.tokens.length - 1]!.end });
+          }
+        }
+      });
+    }
+    [...singles].forEach((han, term) => {
+      for (let start = folded.indexOf(han); start >= 0; start = folded.indexOf(han, start + 1)) {
+        hits.push({ term: words.length + term, start, end: start + 1 });
+      }
+    });
+    const hit = bestExcerptHit(hits);
+    return hit && originalSearchRange(text, folded, hit);
+  }
+  return (title: string, body: string) => {
+    const bodyHit = find(body);
+    if (bodyHit) return excerpt(body, bodyHit);
+    const titleHit = find(title), preview = excerpt(body);
+    return titleHit ? `Title match: ${excerpt(title, titleHit)}${preview ? `\n${preview}` : ""}` : preview;
+  };
+}
 const ftsProbeSize = 1024;
 const orderedProbeSize = 512;
 const orderedProbeLimit = 8192;
@@ -130,12 +255,7 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   const cursor = listCursor(params.get("cursor"), prioritizeContent);
   const source = params.get("source");
   const device = params.get("device");
-  const dates: { from?: number; to?: number } = {};
-  for (const field of ["from", "to"] as const) if (params.has(field)) {
-    const time = Date.parse(params.get(field)!);
-    if (!Number.isFinite(time)) throw new InputError(`${field} 必须是有效时间`);
-    dates[field] = time;
-  }
+  const dates = recordDates(params);
   function timeFilter(row: string, args: unknown[], before?: Position, latest?: number) {
     const parts: string[] = [];
     if (dates.from !== undefined) { parts.push(`${row}.t_start_ms >= ?`); args.push(dates.from); }
@@ -153,14 +273,8 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   const terms = params.get("q")?.trim().split(/\s+/).filter(Boolean) ?? [];
   const words = terms.filter(term => !isSingleHan(term));
   const aliases = words.length ? chatAliases(hub) : null;
-  const match = words.map(term => {
-    const variants = aliases!.variants(term).filter(variant => Array.from(variant).length > 1);
-    return `(${[term, ...variants].map(ftsPhrase).join(" OR ")})`;
-  }).join(" AND ");
-  for (const term of terms.filter(isSingleHan)) matchPredicates.push((row, args) => {
-    args.push(`%${term}%`, `%${term}%`);
-    return `(${row}.title LIKE ? ESCAPE '\\' OR ${row}.body LIKE ? ESCAPE '\\')`;
-  });
+  const match = words.map(term => indexedPhrase(indexedVariants(term, aliases!))).join(" AND ");
+  for (const term of terms.filter(isSingleHan)) matchPredicates.push((row, args) => recordTermMatch(term, row, args));
 
   const keys: RecordPageKey[] = [];
   const sourceTier = source === null ? null : Number(SKELETON_SOURCES.has(source));
@@ -360,4 +474,273 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
     keys.push(...top);
   }
   return { keys: keys.slice(0, limit), hasMore: keys.length > limit };
+}
+
+export const approximateRecordLimits = {
+  results: 5,
+  rows: 256,
+  recentRows: 128,
+  postings: 128,
+  postingProbes: 32,
+  terms: 12,
+  termChars: 64,
+  scanChars: 262_144,
+  recordChars: 8192,
+  deadlineMs: 40,
+} as const;
+
+interface ApproximateRecordMatch {
+  id: string;
+  matched_terms: string[];
+  missing_terms: string[];
+  match_mode: "partial_terms" | "near_text";
+  matched_text?: string;
+  location?: SearchHitRange & { field: "body" | "title" };
+}
+
+interface ApproximateRow extends RecordPageKey {
+  screen_group: string | null;
+  match_flags: string;
+}
+
+const protectedCharacter = /[\p{N}不没沒別别未無无非勿否禁莫零〇一二三四五六七八九十百千万萬亿億两兩廿卅年月日时時分秒刻点點周週今昨明]/u;
+const protectedTerm = /[\p{N}]|版本|星期|[年月日时時分秒周週]|[今昨明][天早晚]|[不没沒別别未無无非勿否禁莫]/u;
+const nearPhrase = /^[\u3400-\u9fff\uf900-\ufaff]{6,}$/;
+
+export function approximateQueryTerms(q: string) {
+  const distinct = new Map<string, string>();
+  for (const term of q.trim().split(/\s+/).filter(Boolean)) {
+    if (term.length > approximateRecordLimits.termChars) return [];
+    const key = foldSearchText(term).toLowerCase();
+    if (!distinct.has(key)) distinct.set(key, term);
+    if (distinct.size > approximateRecordLimits.terms) return [];
+  }
+  const terms = [...distinct.values()];
+  return terms.length >= 3 || terms.some(term => nearPhrase.test(term)) ? terms : [];
+}
+
+function nearAnchors(term: string) {
+  const edits = term.length < 20 ? 1 : 2;
+  const count = 2 * edits + 1;
+  const anchors = Array.from({ length: count }, (_, i) => {
+    const offset = Math.floor(i * (term.length - 2) / (count - 1));
+    return { text: term.slice(offset, offset + 2), offset };
+  });
+  return { edits, anchors };
+}
+
+type NearPlan = ReturnType<typeof nearAnchors> & { term: string };
+
+function nearWindow(text: string, plan: NearPlan, frequencies: Map<string, number[]>, expired: () => boolean) {
+  const seen = new Set<number>();
+  let best: (SearchHitRange & { edits: number; score: number }) | undefined;
+  for (const { text: anchor, offset } of plan.anchors) {
+    for (let at = text.indexOf(anchor); at >= 0 && !expired(); at = text.indexOf(anchor, at + 1)) {
+      const start = at - offset, end = start + plan.term.length;
+      if (start < 0 || end > text.length || seen.has(start)) continue;
+      seen.add(start);
+      let edits = 0;
+      for (let j = 0; j < plan.term.length; j++) {
+        const actual = text[start + j]!, expected = plan.term[j]!;
+        if (actual === expected) continue;
+        if (!isSingleHan(actual) || protectedCharacter.test(actual) || protectedCharacter.test(expected)) {
+          edits = plan.edits + 1;
+          break;
+        }
+        if (++edits > plan.edits) break;
+      }
+      if (!edits || edits > plan.edits) continue;
+      const score = plan.anchors.reduce((sum, part) => {
+        const frequency = frequencies.get(part.text)?.length ?? approximateRecordLimits.postings;
+        return sum + (text.startsWith(part.text, start + part.offset) ? 1 / (1 + frequency) : 0);
+      }, 0);
+      if (!best || edits < best.edits || edits === best.edits && (score > best.score || score === best.score && start < best.start)) {
+        best = { start, end, edits, score };
+      }
+    }
+  }
+  return best;
+}
+
+/** Optional first-page search. Callers supply the complete strict IDs when there are fewer than three. */
+export function selectApproximateRecordMatches(hub: HubDB, params: URLSearchParams, options: RecordListOptions, strictIds: string[]) {
+  const cap = approximateRecordLimits;
+  if (params.has("cursor") || strictIds.length >= 3) return [];
+  const terms = approximateQueryTerms(params.get("q") ?? "");
+  const plans = terms.filter(term => nearPhrase.test(term)).map(term => ({ term, ...nearAnchors(term) }));
+  if (!terms.length || terms.length === 1 && strictIds.length > 0) return [];
+
+  const deadline = performance.now() + cap.deadlineMs;
+  const expired = () => performance.now() >= deadline;
+  const source = params.get("source"), device = params.get("device"), dates = recordDates(params);
+  const scopeArgs: unknown[] = [];
+  const scope: string[] = [];
+  if (source !== null) { scope.push("r.source=?"); scopeArgs.push(source); }
+  if (device !== null) { scope.push(recordDeviceFilter(device)); scopeArgs.push(device); }
+  if (dates.from !== undefined) { scope.push("r.t_start_ms>=?"); scopeArgs.push(dates.from); }
+  if (dates.to !== undefined) { scope.push("r.t_start_ms<=?"); scopeArgs.push(dates.to); }
+  if (options.recordFilter) scope.push(`(${options.recordFilter})`);
+
+  // Pick an ordered prefilter. The complete scope, including visibility, is applied
+  // during primary-key lookups so a sparse filter cannot scan the whole time index.
+  const indexes = new Set(hub.db.prepare<[], string>(
+    "SELECT name FROM main.sqlite_schema WHERE type='index' AND tbl_name='records'").pluck().all());
+  const sampleArgs: unknown[] = [];
+  const sampleScope: string[] = [];
+  let index = "records_time";
+  if (device !== null && !recordDeviceFamily(device) && indexes.has("records_device_time")) {
+    index = "records_device_time"; sampleScope.push("r.device=?"); sampleArgs.push(device);
+  } else if (source !== null && indexes.has("records_source_time")) {
+    index = "records_source_time"; sampleScope.push("r.source=?"); sampleArgs.push(source);
+  }
+  if (dates.from !== undefined) { sampleScope.push("r.t_start_ms>=?"); sampleArgs.push(dates.from); }
+  if (dates.to !== undefined) { sampleScope.push("r.t_start_ms<=?"); sampleArgs.push(dates.to); }
+  const recent = hub.db.prepare<unknown[], number>(`
+    SELECT r.rowid FROM records r INDEXED BY ${index} WHERE 1 ${condition(sampleScope)} ${ordered} LIMIT ?
+  `).pluck().all(...sampleArgs, cap.recentRows + 1);
+  const completeScope = recent.length <= cap.recentRows;
+  const ids = new Set(recent.slice(0, cap.recentRows));
+  const aliasIndex = terms.some(term => !isSingleHan(term)) ? chatAliases(hub) : null;
+  const variants = terms.map(term => isSingleHan(term) ? undefined : indexedVariants(term, aliasIndex!));
+
+  // Probe one token per term spelling. Reading a single posting list can stop
+  // at LIMIT even when the full multi-token phrase has no matches.
+  const termAnchors = variants.map(spellings => spellings?.map(spelling => {
+    let best = "";
+    for (const { token } of excerptTokens(foldSearchText(spelling))) if (token.length > best.length) best = token;
+    return best;
+  }).filter(Boolean) ?? []);
+  const postings = new Map<string, number[]>();
+  if (!completeScope) {
+    const tokens = new Set([...termAnchors.flat(), ...plans.flatMap(plan => plan.anchors.map(anchor => anchor.text))]);
+    const post = hub.db.prepare<[string, number], number>(
+      "SELECT rowid FROM records_fts WHERE records_fts MATCH ? ORDER BY rowid DESC LIMIT ?").pluck();
+    for (const token of tokens) {
+      if (postings.size === cap.postingProbes || expired()) break;
+      postings.set(token, post.all(ftsQuote(token), cap.postings + 1));
+    }
+    for (const rows of [...postings.values()].sort((a, b) => a.length - b.length)) {
+      // Dense terms already have a recent scoped sample. Let a few older
+      // postings compete without using up all slots before the next token.
+      for (const row of rows.slice(0, rows.length > cap.postings ? 8 : cap.postings)) {
+        if (ids.size === cap.rows) break;
+        ids.add(row);
+      }
+    }
+  }
+
+  const matchArgs: unknown[] = [];
+  const matches = terms.map((term, i) => recordTermMatch(term, "r", matchArgs, variants[i]));
+  const group = options.collapseScreenMatches ? `CASE WHEN ${screenSource("r.")} THEN ${screenKey("r.")} END` : "NULL";
+  const inspect = hub.db.prepare<unknown[], ApproximateRow>(`
+    SELECT r.rowid,r.id,r.t_start_ms,CASE WHEN ${tier(0, "r.")} THEN 0 ELSE 1 END AS tier,
+      ${group} AS screen_group,json_array(${matches.join(",")}) AS match_flags
+    FROM json_each(?) candidate CROSS JOIN records r ON r.rowid=candidate.value
+    WHERE 1 ${condition(scope)}
+  `);
+  const checked = new Set<number>();
+  const rows: { row: ApproximateRow; matched: string[]; missing: string[] }[] = [];
+  const frequencies = new Map<string, number>();
+  const singleHanCount = terms.filter(isSingleHan).length;
+  const sizes = singleHanCount ? hub.db.prepare<[string, ...unknown[]], { rowid: number; bytes: number }>(`
+    SELECT r.rowid,octet_length(r.title)+octet_length(r.body) AS bytes
+    FROM json_each(?) candidate CROSS JOIN records r ON r.rowid=candidate.value WHERE 1 ${condition(scope)}
+  `) : undefined;
+  let chars: number = cap.scanChars;
+  const shortlist = [...ids];
+  for (let i = 0; i < shortlist.length && !expired(); i += 8) {
+    let batch = shortlist.slice(i, i + 8);
+    if (sizes) {
+      const costs = new Map(sizes.all(JSON.stringify(batch), ...scopeArgs).map(row => [row.rowid, row.bytes * singleHanCount]));
+      batch = batch.filter(id => {
+        const cost = costs.get(id) ?? 0;
+        if (cost > chars) return false;
+        chars -= cost;
+        return true;
+      });
+    }
+    for (const row of inspect.all(...matchArgs, JSON.stringify(batch), ...scopeArgs)) {
+      const flags = JSON.parse(row.match_flags) as number[];
+      const matched = terms.filter((_, i) => flags[i]), missing = terms.filter((_, i) => !flags[i]);
+      for (const term of matched) frequencies.set(term, (frequencies.get(term) ?? 0) + 1);
+      rows.push({ row, matched, missing });
+    }
+    for (const id of batch) checked.add(id);
+  }
+  const checkedScope = completeScope && checked.size === ids.size;
+  const completeTerms = new Set(terms.filter((_, i) => checkedScope || termAnchors[i]!.length > 0 &&
+    termAnchors[i]!.every(token => {
+      const rows = postings.get(token);
+      return rows && rows.length <= cap.postings && rows.every(id => checked.has(id));
+    })));
+  const rareThreshold = checkedScope ? Math.max(2, Math.min(16, Math.floor(rows.length / 5))) : 16;
+  const rare = (term: string) => {
+    const frequency = frequencies.get(term);
+    return completeTerms.has(term) && frequency && frequency <= rareThreshold ? 1 / frequency : 0;
+  };
+  const fuzzyPlans = plans.filter(({ term }) => !frequencies.has(term) && (terms.length === 1 || completeTerms.has(term)));
+  const anchorMatch = [...new Set(fuzzyPlans.flatMap(plan => plan.anchors.map(anchor => ftsQuote(anchor.text))))].join(" OR ");
+  const strict = new Set(strictIds);
+  const strictGroups = new Set(rows.filter(({ row, missing }) => strict.has(row.id) || missing.length === 0)
+    .map(({ row }) => row.screen_group));
+  // A strict screen can be outside the bounded shortlist but still own its group.
+  if (options.collapseScreenMatches && strictIds.length) {
+    const strictScreens = hub.db.prepare<[string], string>(`
+      SELECT ${screenKey("r.")} FROM json_each(?) ids CROSS JOIN records r ON r.id=ids.value WHERE ${screenSource("r.")}
+    `).pluck().all(JSON.stringify(strictIds));
+    for (const group of strictScreens) strictGroups.add(group);
+  }
+
+  const readText = anchorMatch ? hub.db.prepare<[number, number, number, string], { title: string; body: string }>(
+    `SELECT substr(r.title,1,?) AS title,substr(r.body,1,?) AS body FROM records r WHERE r.rowid=? AND ${ftsMatch("r")}`) : undefined;
+  const ranked: { row: ApproximateRow; result: ApproximateRecordMatch; count: number; score: number }[] = [];
+  for (const { row, matched, missing } of rows) {
+    if (expired()) break;
+    if (strict.has(row.id) || missing.length === 0 || row.screen_group !== null && strictGroups.has(row.screen_group)) continue;
+    const common = { id: row.id, matched_terms: matched, missing_terms: missing };
+    const score = matched.reduce((sum, term) => sum + rare(term), 0);
+    let best: { location: NonNullable<ApproximateRecordMatch["location"]>; text: string; score: number; edits: number } | undefined;
+    const eligiblePlans = fuzzyPlans.filter(plan => !(terms.length === 2 && matched.length === 0) &&
+      !missing.some(term => term !== plan.term && protectedTerm.test(term)));
+    if (eligiblePlans.length && chars > 0) {
+      const textLimit = Math.min(chars, cap.recordChars);
+      const texts = readText!.get(Math.min(textLimit, 512), textLimit, row.rowid, anchorMatch);
+      for (const plan of texts ? eligiblePlans : []) {
+        for (const field of ["title", "body"] as const) {
+          if (!chars || expired()) break;
+          const original = texts![field].slice(0, chars);
+          chars -= original.length;
+          const hit = nearWindow(original, plan, postings, expired);
+          if (!hit || best && (hit.edits > best.edits || hit.edits === best.edits && hit.score < best.score)) continue;
+          best = { location: { field, start: hit.start, end: hit.end }, text: original.slice(hit.start, hit.end),
+            score: hit.score, edits: hit.edits };
+        }
+      }
+    }
+    if (best) ranked.push({ row, count: matched.length + 1, score: score + best.score,
+      result: { ...common, match_mode: "near_text", matched_text: best.text, location: best.location } });
+    else if (terms.length >= 3 && (matched.length >= Math.ceil(2 * terms.length / 3) || matched.length >= 2 && score > 0)) {
+      ranked.push({ row, result: { ...common, match_mode: "partial_terms" }, count: matched.length, score });
+    }
+  }
+  ranked.sort((a, b) => b.count - a.count || b.score - a.score ||
+    (options.prioritizeContent ? a.row.tier - b.row.tier : 0) || b.row.t_start_ms - a.row.t_start_ms ||
+    (a.row.id < b.row.id ? 1 : -1));
+  const results: ApproximateRecordMatch[] = [];
+  for (const { row, result } of ranked) {
+    if (row.screen_group !== null) {
+      if (strictGroups.has(row.screen_group)) continue;
+      strictGroups.add(row.screen_group);
+    }
+    results.push(result);
+    if (results.length === cap.results) break;
+  }
+  return results;
+}
+
+export function approximateRecordExcerpt(hub: HubDB, match: ApproximateRecordMatch, title: string, body: string) {
+  if (!match.location) return recordSearchExcerpt(hub, match.matched_terms)(title, body);
+  if (match.location.field === "body") return excerpt(body, match.location);
+  const preview = excerpt(body);
+  return `Title match: ${excerpt(title, match.location)}${preview ? `\n${preview}` : ""}`;
 }

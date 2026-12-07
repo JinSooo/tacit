@@ -197,7 +197,9 @@ export class Projection {
   projectEvidence(projectId: unknown) {
     if (typeof projectId !== "string" || !/^[\w-]{1,128}$/.test(projectId)) throw new InputError("项目 ID 无效");
     if (!this.store.project(projectId)) return { records: [] };
-    const rows = new AgentReads(this.hub).pendingProjectEvidence(projectId, this.clock, id => this.public(id));
+    // The agent context wants one line per task first; the page lists them newest first.
+    const rows = new AgentReads(this.hub).pendingProjectEvidence(projectId, this.clock, id => this.public(id))
+      .sort((a, b) => b.t_start_ms - a.t_start_ms || (a.id < b.id ? 1 : -1));
     return { records: rows.map(({ id, source, t_start_ms }) => ({ id, source, t_start: toLocalIso(t_start_ms) })) };
   }
 

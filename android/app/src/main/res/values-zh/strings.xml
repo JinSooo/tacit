@@ -61,6 +61,7 @@
     <string name="pairing_transcript_scope">连接后，手机上的转写会发到这台电脑，包括以前的非私密转写。录音留在手机，之前连过的电脑保留已收到的转写。</string>
     <string name="connection_test_passed">连接正常。</string>
     <string name="connection_unavailable">无法读取连接状态，请检查本机记录库</string>
+    <string name="conversation_jump_to_source">跳到要点引用的原话</string>
     <string name="conversation_no_transcript">这场对话没有可显示的完整转写。</string>
     <string name="conversation_private">一场私密对话</string>
     <string name="conversation_removed">这场对话的记录已移除。</string>
@@ -330,11 +331,12 @@
     <string name="undo_failed">暂时无法撤销，请稍后重试</string>
     <string name="untranscribed_already_removed">这段录音已不存在</string>
     <string name="untranscribed_already_transcribed">这段录音已转成文字，请在时间线中删除记录</string>
-
     <string name="untranscribed_audio_title">未转写录音</string>
     <string name="untranscribed_expired">音频已过保留期</string>
     <string name="untranscribed_no_speech">未识别到可读的转写文字</string>
     <string name="untranscribed_queued">排队等待补转写…</string>
+    <string name="untranscribed_retry_needs_voice">这场对话里你的声音不够，无法重试</string>
+    <string name="untranscribed_retry_not_pending">这段录音没有可重试的转写</string>
     <string name="untranscribed_transcribe_failed">补转写失败，请检查模型或存储后重试</string>
     <string name="untranscribed_transcribing">正在补转写…</string>
     <string name="untranscribed_waiting_models">等待准备语音模型</string>

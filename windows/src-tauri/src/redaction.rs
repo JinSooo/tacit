@@ -49,16 +49,25 @@ fn push_masked_words(output: &mut String, text: &str) {
 
 /// Apply only after a boundary has been found anywhere in this read.
 pub(crate) fn mask_private_key_text(text: &str) -> String {
+    static ADJACENT_MARKERS: OnceLock<Regex> = OnceLock::new();
+    let adjacent_markers = ADJACENT_MARKERS.get_or_init(|| {
+        Regex::new(r"\[已脱敏:私钥\](?:\p{White_Space}*\[已脱敏:私钥\])+").expect("static regex")
+    });
+    let text = text.replace("\r\n", "\n");
     let mut output = String::new();
     let mut previous_marker = false;
     let mut first_line = true;
     for line in text.split('\n') {
-        let pure_marker = is_private_key_body(line.trim())
-            || private_key_markers()
-                .find(line.trim())
-                .ok()
-                .flatten()
-                .is_some_and(|marker| marker.as_str() == line.trim());
+        let mut masked = String::new();
+        let mut cursor = 0;
+        for marker in private_key_markers().find_iter(line).flatten() {
+            push_masked_words(&mut masked, &line[cursor..marker.start()]);
+            masked.push_str(PRIVATE_KEY_PLACEHOLDER);
+            cursor = marker.end();
+        }
+        push_masked_words(&mut masked, &line[cursor..]);
+        let masked = adjacent_markers.replace_all(&masked, PRIVATE_KEY_PLACEHOLDER);
+        let pure_marker = masked.trim() == PRIVATE_KEY_PLACEHOLDER;
         if pure_marker && previous_marker {
             continue;
         }
@@ -67,21 +76,7 @@ pub(crate) fn mask_private_key_text(text: &str) -> String {
         }
         first_line = false;
         previous_marker = pure_marker;
-        if pure_marker {
-            output.push_str(PRIVATE_KEY_PLACEHOLDER);
-            continue;
-        }
-        let mut cursor = 0;
-        for marker in private_key_markers().find_iter(line).flatten() {
-            push_masked_words(&mut output, &line[cursor..marker.start()]);
-            output.push_str(PRIVATE_KEY_PLACEHOLDER);
-            cursor = marker.end();
-        }
-        if cursor == 0 {
-            output.push_str(line);
-        } else {
-            push_masked_words(&mut output, &line[cursor..]);
-        }
+        output.push_str(if pure_marker { PRIVATE_KEY_PLACEHOLDER } else { &masked });
     }
     output
 }
@@ -108,39 +103,40 @@ fn patterns() -> &'static Patterns {
     PATTERNS.get_or_init(|| {
         let re = |p: &str| Regex::new(p).unwrap_or_else(|e| panic!("invalid regex {p}: {e}"));
         Patterns {
-            auth_basic: re(r"(?i)(\b(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+)[A-Za-z0-9+/]+=*"),
+            auth_basic: re(r"(?i)((?<!(?-i:[A-Za-z0-9_]))(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+)[A-Za-z0-9+/]+=*"),
+            // ASCII word boundaries allow credentials immediately beside Han text.
             simple: vec![
                 ("私钥", re(r"-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\s\S]*?-----END \1-----")),
-                ("AWS", re(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")),
-                ("GitHub", re(r"\b(?:gh[pors]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")),
-                ("Anthropic", re(r"\bsk-ant-[A-Za-z0-9_-]{16,}")),
-                ("OpenAI", re(r"\bsk-(?!ant-)[A-Za-z0-9_-]{16,}")),
-                ("Slack", re(r"\bxox[a-z]-[A-Za-z0-9-]{10,}")),
-                ("Stripe", re(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}")),
-                ("Google", re(r"\bAIza[0-9A-Za-z_-]{35}")),
-                ("GitLab", re(r"\bglpat-[A-Za-z0-9_-]{20,}")),
-                ("HuggingFace", re(r"\bhf_[A-Za-z0-9]{30,}\b")),
-                ("JWT", re(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8,}\b")),
+                ("AWS", re(r"(?<![A-Za-z0-9_])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9_])")),
+                ("GitHub", re(r"(?<![A-Za-z0-9_])(?:gh[pors]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])")),
+                ("Anthropic", re(r"(?<![A-Za-z0-9_])sk-ant-[A-Za-z0-9_-]{16,}")),
+                ("OpenAI", re(r"(?<![A-Za-z0-9_])sk-(?!ant-)[A-Za-z0-9_-]{16,}")),
+                ("Slack", re(r"(?<![A-Za-z0-9_])xox[a-z]-[A-Za-z0-9-]{10,}")),
+                ("Stripe", re(r"(?<![A-Za-z0-9_])[sr]k_(?:live|test)_[A-Za-z0-9]{16,}")),
+                ("Google", re(r"(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}")),
+                ("GitLab", re(r"(?<![A-Za-z0-9_])glpat-[A-Za-z0-9_-]{20,}")),
+                ("HuggingFace", re(r"(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{30,}(?![A-Za-z0-9_])")),
+                ("JWT", re(r"(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_])")),
             ],
             map_key: re(r"(?i)([?&](?:amp;)?tk=)[a-f0-9]{32}(?![a-f0-9])"),
-            bearer: re(r"(?i)(\b(?:Bearer|Token)\s+)[A-Za-z0-9._~+/\-]{16,}=*"),
-            standalone_basic: re(r"(\bBasic[ \t]+)([A-Za-z0-9+/]{12,}={0,2})(?![A-Za-z0-9+/=])"),
-            url_password: re(r"(?i)(\b[a-z][a-z0-9+.-]*://[^\s/@:]+:)([^\s/@]+)(@)"),
-            url_creds: re(r"(?i)(\b(?:https?|wss?|socks(?:4a?|5h?)?)://)[^\s/@:?#]+(@)(?=[^\s/@?#])"),
+            bearer: re(r"(?i)((?<!(?-i:[A-Za-z0-9_]))(?:Bearer|Token)\s+)[A-Za-z0-9._~+/\-]{16,}=*"),
+            standalone_basic: re(r"((?<![A-Za-z0-9_])Basic[ \t]+)([A-Za-z0-9+/]{12,}={0,2})(?![A-Za-z0-9+/=])"),
+            url_password: re(r"(?i)((?<!(?-i:[A-Za-z0-9_]))[a-z][a-z0-9+.-]*://[^\s/@:]+:)([^\s/@]+)(@)"),
+            url_creds: re(r"(?i)((?<!(?-i:[A-Za-z0-9_]))(?:https?|wss?|socks(?:4a?|5h?)?)://)[^\s/@:?#]+(@)(?=[^\s/@?#])"),
             assignment: re(
                 r#"(?i)((?:["']?)(?:password|passwd|pwd|token|access_token|refresh_token|api[_-]?key|secret|client_secret)["']?\s*[:=]\s*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{16,})\2"#,
             ),
             account_pair: re(
-                r"(?i)((?:账号|帐号|账户|用户名|\busername|\baccount)[ \t]*(?:[/／][ \t]*)?(?:密码|口令|password|passwd|pwd)[ \t]*(?:是|为)?[ \t]*[:：=][ \t\r\n]*)([^\s/／:：=]{1,128}(?:[ \t]*[/／][ \t]*|[ \t]+|\r?\n[ \t]*))([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{1,128})",
+                r"(?i)((?:账号|帐号|账户|用户名|(?<!(?-i:[A-Za-z0-9_]))(?:username|account))[ \t]*(?:[/／][ \t]*)?(?:密码|口令|password|passwd|pwd)[ \t]*(?:是|为)?[ \t]*[:：=][ \t\r\n]*)([^\s/／:：=]{1,128}(?:[ \t]*[/／][ \t]*|[ \t]+|\r?\n[ \t]*))([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{1,128})",
             ),
             short_password: re(
-                r#"(?i)((?:\b(?:password|passwd|pwd)\b|密码|口令)["']?[ \t]*([:：=]|[为是][:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{4,128})(?=([㐀-鿿]?))\3"#,
+                r#"(?i)((?:(?<!(?-i:[A-Za-z0-9_]))(?:password|passwd|pwd)(?!(?-i:[A-Za-z0-9_]))|密码|口令)["']?[ \t]*([:：=]|[为是][:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{4,128})(?=([㐀-鿿]?))\3"#,
             ),
             login_line: re(
                 r"(?i)(https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)((?!https?://)[^\s㐀-鿿]{1,64})([ \t\r\n]+)((?!https?://)[A-Za-z0-9_+/.=~%!@#$^&*?:\-]{8,128})",
             ),
             single_line: re(r"(^|\n)([ \t]*)([^\s\n]+)([ \t]*)(?=\r?\n|$)"),
-            login_context: re(r"(?i)账号|帐号|用户名|密码|口令|\b(?:password|login|sign in)\b"),
+            login_context: re(r"(?i)账号|帐号|用户名|密码|口令|(?<!(?-i:[A-Za-z0-9_]))(?:password|login|sign in)(?!(?-i:[A-Za-z0-9_]))"),
             clip_exclusions: vec![
                 re(r"(?i)^(?:[a-z][a-z0-9+.-]*://|www\.)"),
                 re(r"^[^@]+@[^@]+\.[^@]+$"),
@@ -607,11 +603,21 @@ mod tests {
     }
 
     #[derive(Deserialize)]
+    struct ScreenRead {
+        name: String,
+        input: Vec<Vec<String>>,
+        rows: Vec<Vec<String>>,
+        count: usize,
+    }
+
+    #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Fixture {
         strings: Vec<Example>,
         proxy_credentials: Vec<Example>,
+        ascii_boundaries: Vec<Example>,
         clipboard: Vec<Example>,
+        screen_reads: Vec<ScreenRead>,
     }
 
     #[test]
@@ -622,7 +628,12 @@ mod tests {
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", fixture_path.display()));
         let fixture: Fixture = serde_json::from_str(&raw).unwrap();
 
-        for ex in fixture.strings.iter().chain(fixture.proxy_credentials.iter()) {
+        for ex in fixture
+            .strings
+            .iter()
+            .chain(&fixture.proxy_credentials)
+            .chain(&fixture.ascii_boundaries)
+        {
             let (text, count) = redact_string(&ex.input);
             assert_eq!(text, ex.text, "text mismatch for input: {:?}", ex.input);
             assert_eq!(count, ex.count, "count mismatch for input: {:?}", ex.input);
@@ -638,6 +649,32 @@ mod tests {
                 .filter(|(_, byte)| byte.redaction_start);
             assert_eq!(starts.clone().count() as u64, ex.count);
             assert!(starts.all(|(index, _)| screen_text[index..].starts_with(PLACEHOLDER_PREFIX)));
+        }
+
+        for ex in &fixture.screen_reads {
+            let rows = if read_has_private_key(ex.input.iter().flatten().map(String::as_str)) {
+                ex.input
+                    .iter()
+                    .map(|field| {
+                        if field.is_empty() {
+                            return Vec::new();
+                        }
+                        mask_private_key_text(&field.join("\n"))
+                            .split('\n')
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                ex.input.clone()
+            };
+            let count: usize = rows
+                .iter()
+                .flatten()
+                .map(|row| row.matches(PRIVATE_KEY_PLACEHOLDER).count())
+                .sum();
+            assert_eq!(rows, ex.rows, "{}", ex.name);
+            assert_eq!(count, ex.count, "{}", ex.name);
         }
 
         for ex in &fixture.clipboard {

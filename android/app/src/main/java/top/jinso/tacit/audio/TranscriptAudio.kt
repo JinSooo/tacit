@@ -8,8 +8,10 @@ internal data class TranscriptAudio(
     val utterance: Int,
     val startSample: Int,
     val endSample: Int,
+    val continuation: AudioContinuation? = null,
 ) {
     val key: String get() = "transcript:$recordId:$clipId:$utterance"
+    fun usesClip(matches: (String) -> Boolean) = matches(clipId) || continuation?.let { matches(it.clipId) } == true
 }
 
 internal data class RetainedUtterance(val audio: TranscriptAudio, val expiresAt: Long?)
@@ -23,6 +25,7 @@ internal fun retainedTranscriptAudio(
     now: Long,
     exists: (String) -> Boolean,
     hasLocalRecord: (String, String) -> Boolean,
+    findClip: (String) -> JSONObject? = { null },
 ): Map<Int, RetainedUtterance> {
     val clipId = clip.getString("id")
     val clipStart = clip.getLong("start")
@@ -48,7 +51,17 @@ internal fun retainedTranscriptAudio(
                 other != index && span.first <= range.last && range.first <= span.last
             }
             if (overlapping.isNotEmpty()) return@forEachIndexed
-            put(index, RetainedUtterance(TranscriptAudio(recordId, clipId, index, range.first, range.last + 1), expiresAt))
+            val tail = row.audioContinuation()
+            if (tail != null) {
+                val next = findClip(tail.clipId) ?: return@forEachIndexed
+                if (!exists(tail.clipId) || AudioPolicy.expired(next.getLong("start"), now, days) ||
+                    !validContinuation(clip, row, next) ||
+                    next.getJSONArray("utterances").objects().any { it.getInt("start") < tail.samples }) {
+                    return@forEachIndexed
+                }
+            }
+            val audio = TranscriptAudio(recordId, clipId, index, range.first, range.last + 1, tail)
+            put(index, RetainedUtterance(audio, expiresAt))
         }
     }
 }

@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { toLocalIso, ulid, type RecordV1 } from "../../packages/record/index.ts";
 import { recordListCursor, type HubDB } from "./db.ts";
+import { approximateQueryTerms, approximateRecordExcerpt, recordSearchExcerpt, selectApproximateRecordMatches } from "./record-search.ts";
 import { publicRecord, versionReferences, type VersionReference } from "./record-catalog.ts";
 import { localDayStart, localDayStartAt } from "./local-date.ts";
 import { summaryMatches } from "./summary-search.ts";
@@ -92,10 +93,11 @@ function recordFilters(times: { from: number | null; to: number | null }, source
   return query;
 }
 const line = (text: string) => text.replace(/\s+/g, " ").trim();
-function freshness(item: { updated_at?: string; needs_regen?: number }, lang: Lang) {
+function freshness(item: { updated_at?: string; needs_regen?: number }, lang: Lang, pending = false) {
   const time = item.updated_at ? toLocalIso(Date.parse(item.updated_at)).slice(0,16).replace("T"," ") : null;
-  return lang === "zh" ? `摘要截至 ${time ?? "时间未知"}${item.needs_regen ? "，有新活动待整理" : ""}`
-    : `summary up to ${time ?? "unknown time"}${item.needs_regen ? ", new activity pending" : ""}`;
+  const hasNewActivity = pending || item.needs_regen;
+  return lang === "zh" ? `摘要截至 ${time ?? "时间未知"}${hasNewActivity ? "，有新活动待整理" : ""}`
+    : `summary up to ${time ?? "unknown time"}${hasNewActivity ? ", new activity pending" : ""}`;
 }
 
 function truncateOpen(text: string, lang: Lang) {
@@ -135,24 +137,6 @@ function compactRecord(record: Item, ref: VersionReference, extra: Item = {}): I
   const context = compactContext(record.context);
   if (context) value.context = context;
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined && item !== null));
-}
-
-function snippet(body: string, terms: string[]): string | undefined {
-  if (!terms.length) {
-    let lead = "", size = 0;
-    for (const char of body) {
-      if (size++ === 120) return lead + "…";
-      lead += char;
-    }
-    return lead || undefined;
-  }
-  const lower = body.toLowerCase();
-  const matches = terms.map(term => lower.indexOf(term.toLowerCase())).filter(index => index >= 0);
-  if (!matches.length) return undefined;
-  // 用码点切片，避免截断 emoji 的代理对；优先留命中前 40 字，再补足 120 字。
-  const hit = Array.from(body.slice(0, Math.min(...matches))).length, points = Array.from(body);
-  const start = Math.max(0, Math.min(hit - 40, points.length - 120)), end = Math.min(points.length, start + 120);
-  return (start ? "…" : "") + points.slice(start, end).join("") + (end < points.length ? "…" : "");
 }
 
 export class AgentReads {
@@ -198,9 +182,10 @@ export class AgentReads {
       ORDER BY created_at DESC,id DESC LIMIT ?`).all(threadId, limit) as { text: string }[]).map(f => f.text);
   }
 
-  pendingProjectEvidence(projectId: string, now: number, visible?: (id: string) => boolean) {
-    type Evidence = { id: string; source: string; t_start_ms: number };
-    const rows = this.hub.db.prepare<[string, number], Evidence>(`SELECT r.id,r.source,r.t_start_ms
+  pendingProjectEvidence(projectId: string, now: number, visible?: (id: string) => boolean,
+    context?: { pending: Set<string>; thread?: (thread: Thread) => boolean }) {
+    type Evidence = { id: string; source: string; t_start_ms: number; thread_id: string };
+    const rows = this.hub.db.prepare<[string, number], Evidence>(`SELECT DISTINCT r.id,r.source,r.t_start_ms,t.id AS thread_id
       FROM threads t JOIN assignments a ON a.thread_id=t.id JOIN frame_records fr ON fr.frame_id=a.frame_id
       JOIN records r ON r.id=fr.record_id
       LEFT JOIN distill_state d ON d.k='digest:' || t.id
@@ -220,10 +205,22 @@ export class AgentReads {
             OR (t.needs_regen=1 AND (t.updated_at IS NULL OR
               julianday(r.t_received)>julianday(t.updated_at) OR julianday(r.t_start)>julianday(t.updated_at)))
         END
-      ORDER BY r.t_start_ms DESC,r.id DESC`).iterate(projectId, now - PAUSED_CONTEXT_MS);
-    const result: Evidence[] = [];
+      ORDER BY r.t_start_ms DESC,r.id DESC,t.id DESC`).iterate(projectId, now - PAUSED_CONTEXT_MS);
+    const firstByThread = new Map<string, Evidence>();
+    const firstIds = new Set<string>();
+    const extra = new Map<string, Evidence>();
+    // The query walks newest first. Keep the first readable record for each task
+    // and a small reserve of repeats to fill slots left after task coverage.
     for (const row of rows) {
+      const repeat = firstByThread.has(row.thread_id);
+      const canSelect = firstByThread.size < PROJECT_EVIDENCE_LIMIT && !firstIds.has(row.id)
+        && (!repeat || (extra.size < PROJECT_EVIDENCE_LIMIT - firstByThread.size && !extra.has(row.id)));
+      if (!canSelect && (!context || context.pending.has(row.thread_id))) continue;
       if (visible && !visible(row.id)) continue;
+      if (context?.thread && !context.pending.has(row.thread_id)) {
+        const thread = this.store.thread(row.thread_id);
+        if (!thread || !context.thread(thread)) continue;
+      }
       if (AGENT_SESSION_SOURCES.has(row.source)) {
         const record = this.hub.get(row.id);
         if (!record || excludedSession(record.body, record.context)) continue;
@@ -231,10 +228,17 @@ export class AgentReads {
       // get resolves thread aliases and project IDs before it falls back to a source record.
       const id = this.store.threadId(row.id);
       if (id !== row.id || this.store.thread(id) || this.store.project(id)) continue;
-      result.push(row);
-      if (result.length === PROJECT_EVIDENCE_LIMIT) break;
+      context?.pending.add(row.thread_id);
+      if (!canSelect) continue;
+      if (repeat) extra.set(row.id, row);
+      else {
+        firstByThread.set(row.thread_id, row);
+        firstIds.add(row.id);
+        extra.delete(row.id);
+      }
+      if (!context && firstByThread.size === PROJECT_EVIDENCE_LIMIT) break;
     }
-    return result;
+    return [...firstByThread.values(), ...extra.values()].slice(0, PROJECT_EVIDENCE_LIMIT);
   }
 
   projectContext(project: Pick<Project, "id" | "name">, options?: {
@@ -253,23 +257,33 @@ export class AgentReads {
         OR EXISTS(SELECT 1 FROM assignments a JOIN frame_records fr ON fr.frame_id=a.frame_id JOIN records r ON r.id=fr.record_id
           WHERE a.thread_id=t.id AND ${publicRecord}))
       ORDER BY COALESCE(t.last_ms,0) DESC,t.id DESC`).iterate(project.id, pausedAfter) as Iterable<Thread>;
+    const includeEvidence = options?.includeEvidence !== false;
+    const pending = new Set<string>();
     const entries: { thread: Thread & { open: string[] }; text: string }[] = [];
+    const taskLabel = lang === "zh" ? "事项" : "Task";
+    const status = (t: Thread, title: string) => {
+      const heading = `${taskLabel} ${title ? title + " " : ""}[${t.id}]`;
+      const asOf = freshness(t, lang, pending.has(t.id));
+      return lang === "zh"
+        ? `${heading}（${t.status === "active" ? "进行中" : "已暂停"}，${asOf}）`
+        : `${heading} (${t.status === "active" ? "in progress" : "paused"}, ${asOf})`;
+    };
     const entry = (t: Thread) => {
       const open = (options?.openFacts?.(t.id) ?? this.openFacts(t.id, 2)).map(text => truncateOpen(text, lang));
       const brief = line(t.brief!);
-      const title = line(t.title);
+      const heading = status(t, line(t.title));
       const text = lang === "zh"
-        ? `事项 ${title} [${t.id}]（${t.status === "active" ? "进行中" : "已暂停"}，${freshness(t, lang)}）：${brief}${open.length ? (/[。！？.!?]$/u.test(brief) ? "" : "。") + "未决：" + open.join("；") : ""}`
-        : `Task ${title} [${t.id}] (${t.status === "active" ? "in progress" : "paused"}, ${freshness(t, lang)}): ${brief}${open.length ? ` Open: ${open.join("; ")}` : ""}`;
+        ? `${heading}：${brief}${open.length ? (/[。！？.!?]$/u.test(brief) ? "" : "。") + "未决：" + open.join("；") : ""}`
+        : `${heading}: ${brief}${open.length ? ` Open: ${open.join("; ")}` : ""}`;
       return { thread: { ...t, open }, text };
     };
     const heading = [intro, `${lang === "zh" ? "项目：" : "Project: "}${line(project.name)}`];
     const refs: { id: string; text: string }[] = [];
     const render = () => [...heading, ...(refs.length ? [projectGap, ...refs.map(r => r.text)] : []), ...entries.map(e => e.text)].join("\n");
-    if (options?.includeEvidence !== false) {
-      for (const { id, t_start_ms, source } of this.pendingProjectEvidence(project.id, now)) {
+    if (includeEvidence) {
+      for (const { id, t_start_ms, source, thread_id } of this.pendingProjectEvidence(project.id, now, undefined, { pending, thread: options?.thread })) {
         const time = toLocalIso(t_start_ms).slice(0, 16).replace("T", " ");
-        const text = `- ${time} · ${source} · get ${JSON.stringify({ id, level: "detail" })}`;
+        const text = `- ${taskLabel} [${thread_id}] · ${time} · ${source} · get ${JSON.stringify({ id, level: "detail" })}`;
         if (estimateTokens([...heading, projectGap, ...refs.map(r => r.text), text].join("\n")) <= limit) refs.push({ id, text });
       }
     }
@@ -277,7 +291,16 @@ export class AgentReads {
     for (const thread of threads) {
       if (options?.thread && !options.thread(thread)) continue;
       entries.push(entry(thread));
-      if (estimateTokens(render()) > limit) { entries.pop(); break; }
+      if (estimateTokens(render()) <= limit) continue;
+      if (includeEvidence && entries.length === 1) {
+        const first = { thread: { ...thread, brief: null, open: [] }, text: status(thread, line(thread.title)) };
+        entries[0] = first;
+        if (estimateTokens(render()) <= limit) continue;
+        first.text = status(thread, "");
+        if (estimateTokens(render()) <= limit) continue;
+      }
+      entries.pop();
+      break;
     }
     if (!entries.length && !refs.length) return empty;
     const text = render();
@@ -384,18 +407,24 @@ export class AgentReads {
     const candidates: { kind: keyof SearchCursor; ms: number; id: string; item: Item }[] = [];
     const terms = q ? q.split(/\s+/) : [];
     const rp = recordFilters(times, source, device);
-    rp.set("limit", String(limit)); rp.set("body", "1");
+    const firstWithKeywords = !!q && !params.has("cursor");
+    // Read up to the strict threshold in the same query for a caller requesting a smaller page.
+    const recordLimit = firstWithKeywords && limit < 3 && approximateQueryTerms(q).length ? 3 : limit;
+    rp.set("limit", String(recordLimit)); rp.set("body", "1");
     if (q) rp.set("q", q);
     if (cursor.records) rp.set("cursor",encode(cursor.records));
-    const records = this.hub.list(rp, { collapseScreenMatches: !!q, prioritizeContent: true });
-    const refs = versionReferences(this.hub.db, records.records.map(row => row.id!));
-    for (const record of records.records) {
-      const { body, ...r } = record, excerpt = snippet(body ?? "", terms);
+    const recordOptions = { collapseScreenMatches: !!q, prioritizeContent: true };
+    const records = this.hub.list(rp, recordOptions);
+    const strictPage = records.records.slice(0, limit);
+    const refs = versionReferences(this.hub.db, strictPage.map(row => row.id!));
+    const excerptFor = strictPage.length ? recordSearchExcerpt(this.hub, terms) : undefined;
+    for (const record of strictPage) {
+      const { body, ...r } = record, excerpt = excerptFor!(r.title!, body ?? "");
       candidates.push({ kind: "records", ms: Date.parse(r.t_start!),id: r.id!,item: compactRecord(r, refs.get(r.id!)!, {
         ...(excerpt === undefined ? {} : { snippet: excerpt }),
       }) });
     }
-    let more = records.next_cursor !== null;
+    let more = records.next_cursor !== null || records.records.length > limit;
     const includeSummaries = !!q && source === null && device === null;
     for (const kind of includeSummaries ? ["threads","projects"] as const : []) {
       const { where, args } = summaryMatches(kind, terms);
@@ -439,7 +468,27 @@ export class AgentReads {
       taken++;
       cursor = next;
     }
-    return { value: { notice,...result,next_cursor: more || taken < candidates.length ? encode(cursor) : null }, ids: page.slice(0,taken).map(e => e.id) };
+    const value: typeof result & { notice: string; next_cursor: string | null; approximate_records?: Item[]; hint?: string } = {
+      notice, ...result, next_cursor: more || taken < candidates.length ? encode(cursor) : null,
+    };
+    const ids = page.slice(0, taken).map(entry => entry.id);
+    if (firstWithKeywords && records.records.length < 3) {
+      const matches = selectApproximateRecordMatches(this.hub, rp, recordOptions, records.records.map(row => row.id!));
+      const refs = versionReferences(this.hub.db, matches.map(match => match.id));
+      const approximate_records: Item[] = [];
+      const hint = "These approximate results use relaxed matching; verify the original with get before relying on them.";
+      for (const match of matches) {
+        const ref = refs.get(match.id), record = this.hub.stored(match.id);
+        if (!ref || !record) continue;
+        const { id, location, ...reason } = match;
+        const item = compactRecord(record, ref, { ...reason, snippet: approximateRecordExcerpt(this.hub, match, record.title, record.body) });
+        approximate_records.push(item);
+        if (!fitsResponse({ ...value, approximate_records, hint })) { approximate_records.pop(); continue; }
+        ids.push(id);
+      }
+      if (approximate_records.length) Object.assign(value, { approximate_records, hint });
+    }
+    return { value, ids };
   }
 
   private timeline(params: URLSearchParams) {
@@ -500,10 +549,12 @@ export class AgentReads {
     }
     const json = JSON.stringify(value);
     if (status === 200 && kind === "get") args.target_kind = (value as Item).kind;
-    // Search returns raw records last. Keep their count alongside the existing IDs so a
-    // summary sharing a record's ID cannot be mistaken for a result containing that record.
+    // Raw results (strict, then approximate) follow the summary IDs in search audit. The count is
+    // strict matches only, so a page that found nothing but approximate rows still reads as a miss.
     if (status === 200 && kind === "search") {
-      args.record_result_count = (value as Item).records.length;
+      const output = value as Item, approximate: Item[] = output.approximate_records ?? [];
+      args.record_result_count = output.records.length;
+      if (approximate.length) args.approximate_result_ids = approximate.map(row => row.version_id);
       if ((value as Item).next_cursor) args.has_more = true;
     }
     if (kind === "context" && status === 200) {
@@ -521,7 +572,8 @@ export class AgentReads {
       const output = value as Item;
       if (ids.length && (kind === "get" || kind === "search")) args.versioned_results = true;
       const raw: Item[] = kind === "get" && output.kind === "record" ? [output.item]
-        : kind === "search" || kind === "timeline" ? output.records : [];
+        : kind === "search" ? [...output.records, ...(output.approximate_records ?? [])]
+        : kind === "timeline" ? output.records : [];
       if (raw.length) args.result_versions = raw.map(r => ({ result_id: r.record_id, version_id: r.version_id, content_hash: r.content_hash }));
     }
     const row: AgentAuditRow = [auditId,new Date().toISOString(),tool,kind,JSON.stringify(args),JSON.stringify(ids),Buffer.byteLength(json),Number(status < 400)];

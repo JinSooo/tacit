@@ -230,10 +230,22 @@ export class EventParser {
   }
 }
 
-/** 普通日志只读新增字节；压缩归档逐块解压。offset 均以解压后的完整行字节计。 */
-export async function* readEvents(file: string, offset: number, size: number, additionalRootFields?: ReadonlySet<string>, additionalMessageFields?: ReadonlySet<string>, genaiParts?: "content" | "parts") {
+/** 普通日志从游标续读，按需核对首行。压缩归档逐块解压，offset 均以解压后的完整行字节计。 */
+export async function* readEvents(
+  file: string, offset: number, size: number,
+  additionalRootFields?: ReadonlySet<string>, additionalMessageFields?: ReadonlySet<string>,
+  genaiParts?: "content" | "parts", skipFileHeader?: (event: Json) => boolean,
+): AsyncGenerator<{ event: Json | null | undefined; damaged: boolean; end: number }> {
   const compressed = file.endsWith(".zst");
   if (!compressed && offset >= size) return;
+  let skipFile = false;
+  if (skipFileHeader && offset > 0) {
+    // Check only the header on resume. The committed prefix is never replayed.
+    for await (const { event, damaged } of readEvents(file, 0, size, additionalRootFields, additionalMessageFields, genaiParts)) {
+      skipFile = !!event && !damaged && skipFileHeader(event);
+      break;
+    }
+  }
   const input = fs.createReadStream(file, { highWaterMark: 64 * 1024, ...(compressed ? {} : { start: offset, end: size - 1 }) });
   const stream = compressed ? input.pipe(createZstdDecompress({ chunkSize: 64 * 1024 })) : input;
   // pipe 默认不会把源的错误传给目标。
@@ -241,6 +253,15 @@ export async function* readEvents(file: string, offset: number, size: number, ad
   let parser = new EventParser(additionalRootFields, additionalMessageFields, genaiParts); let decoder = new StringDecoder("utf8");
   let position = compressed ? 0 : offset;
   let lineStart = position;
+  const finishLine = () => {
+    if (!skipFile) {
+      parser.push(decoder.end());
+      const result = parser.finish();
+      if (lineStart === 0 && result.event && !result.damaged) skipFile = skipFileHeader?.(result.event) ?? false;
+      if (!skipFile) return { ...result, end: position };
+    }
+    return { event: undefined, damaged: false, end: position };
+  };
   try {
     for await (const value of stream) {
       const data = value as Buffer;
@@ -250,17 +271,15 @@ export async function* readEvents(file: string, offset: number, size: number, ad
         const end = newline < 0 ? data.length : newline;
         const length = end - start;
         // 已处理的压缩前缀不重新解析。
-        if (position + length > offset) parser.push(decoder.write(data.subarray(start + Math.max(0, offset - position), end)));
+        if (!skipFile && position + length > offset) parser.push(decoder.write(data.subarray(start + Math.max(0, offset - position), end)));
         position += length;
         if (newline < 0) break;
         position++;
-        if (position > offset) { parser.push(decoder.end()); yield { ...parser.finish(), end: position }; }
+        if (position > offset) yield finishLine();
         parser = new EventParser(additionalRootFields, additionalMessageFields, genaiParts); decoder = new StringDecoder("utf8"); lineStart = position; start = end + 1;
       }
     }
     // 归档是完整文件，允许最后一行无换行；活动日志半行留给下次。
-    if (compressed && position > Math.max(offset, lineStart)) {
-      parser.push(decoder.end()); yield { ...parser.finish(), end: position };
-    }
+    if (compressed && position > Math.max(offset, lineStart)) yield finishLine();
   } finally { stream.destroy(); input.destroy(); }
 }
