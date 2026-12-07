@@ -24,6 +24,8 @@ struct TimelineSearchPage: View {
   @State private var openingRecord: String?
   @State private var openError: String?
   @State private var resultAction: Task<Void, Never>?
+  /// 结果先出来，没把握的那几天读完整天的段再补上项目名。
+  @State private var labeling: Task<Void, Never>?
   /// 键盘选中的那一行。光标一直留在搜索框里，接着打字就是改搜索词。
   @State private var picked: String?
 
@@ -356,6 +358,7 @@ struct TimelineSearchPage: View {
 
   private func reset(_ key: QueryKey) async {
     resultAction?.cancel()
+    labeling?.cancel()
     let id = UUID()
     request = id
     let reading = self.reading
@@ -398,14 +401,12 @@ struct TimelineSearchPage: View {
       async let segments = segmentPage(text, filter: filter, more: previous != nil, cursor: previous?.segmentCursor)
       async let records = recordPage(text, filter: filter, more: previous != nil, cursor: previous?.recordCursor)
       let (foundSegments, foundRecords) = try await (segments, records)
+      // 每天要不要标项目名，要看那一整天的段，得把那几天的时间线都读一遍；后台一次只处理一个请求，结果跨十几天时要多等好几秒
+      // （2026-12-07 实测 4 秒）。所以先用搜到的段判断、马上给结果，没把握的那几天读完再补上项目名。
+      let days = localTimelineGroups(foundSegments?.days ?? [])
       var labeledDays = previous?.labeledProjectDays ?? []
-      for day in localTimelineGroups(foundSegments?.days ?? []) {
-        try Task.checkCancellation()
-        guard id == request, store.section == .search else { return }
-        guard let date = TimelineDay.date(day.date) else { continue }
-        let allItems = try await store.dataSource.diary(date)?.detail?.items ?? day.items
-        if TimelineProjectLabels.showsNames(in: allItems) { labeledDays.insert(day.date) }
-      }
+      for day in days where TimelineProjectLabels.showsNames(in: day.items) { labeledDays.insert(day.date) }
+      let unsure = days.filter { !labeledDays.contains($0.date) }
       try Task.checkCancellation()
       guard id == request, query == text, self.reading.filter == filter, store.section == .search else { return }
       let priorSegments = previous?.segments ?? []
@@ -418,6 +419,23 @@ struct TimelineSearchPage: View {
                          recordCursor: foundRecords?.nextCursor)
       // 新的一次搜索整体淡换（列表行不挪位置）；“加载更多”接在下面淡入。
       withAnimation(previous == nil ? Motion.quick : Motion.standard) { reading.result = next }
+      guard !unsure.isEmpty else { return }
+      let dataSource = store.dataSource
+      labeling = Task {
+        var more = Set<String>()
+        for day in unsure {
+          guard !Task.isCancelled, id == request, let date = TimelineDay.date(day.date) else { return }
+          guard let items = try? await dataSource.diary(date)?.detail?.items else { continue }
+          if TimelineProjectLabels.showsNames(in: items) { more.insert(day.date) }
+        }
+        guard !Task.isCancelled, !more.isEmpty, id == request, revision == store.revision,
+              let shown = reading.result, shown.query == text, shown.filter == filter else { return }
+        Motion.animate {
+          reading.result = Results(filter: shown.filter, query: shown.query, revision: shown.revision, segments: shown.segments,
+                                   labeledProjectDays: shown.labeledProjectDays.union(more), records: shown.records,
+                                   segmentCursor: shown.segmentCursor, recordCursor: shown.recordCursor)
+        }
+      }
     } catch is CancellationError {
     } catch {
       guard id == request, query == text, self.reading.filter == filter, store.section == .search else { return }
