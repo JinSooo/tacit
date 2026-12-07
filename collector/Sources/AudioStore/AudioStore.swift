@@ -23,9 +23,14 @@ public final class AudioStore {
   /// Only for an explicit request to inspect saved audio when the collector has no open store.
   /// Do not create or migrate a key, or create a directory.
   public static func openExisting(dataDirectory: URL, allowLegacyKey: Bool = true) throws -> AudioStore? {
+    try openExisting(dataDirectory: dataDirectory, allowLegacyKey: allowLegacyKey, key: nil)
+  }
+
+  /// The supplied key lets offline tools open synthetic data without accessing the Keychain.
+  package static func openExisting(dataDirectory: URL, allowLegacyKey: Bool = true, key: SymmetricKey?) throws -> AudioStore? {
     let root = dataDirectory.appendingPathComponent("audio", isDirectory: true)
     guard FileManager.default.fileExists(atPath: root.path) else { return nil }
-    guard let key = try readKey(migrate: false) ?? (allowLegacyKey ? readLegacy().map({ SymmetricKey(data: $0.data) }) : nil) else {
+    guard let key = try key ?? readKey(migrate: false) ?? (allowLegacyKey ? readLegacy().map({ SymmetricKey(data: $0.data) }) : nil) else {
       throw AudioError.keychain(errSecItemNotFound)
     }
     return try AudioStore(existingRoot: root, key: key)

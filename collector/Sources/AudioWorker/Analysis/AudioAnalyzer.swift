@@ -152,7 +152,7 @@ package final class AudioAnalyzer {
       if meta.meeting_periods != nil, segment.track == .sys, !meta.isMeeting(segment) { continue }
       let samples = try audio(segment, meta)
       var isMusic = knownMusicSegments?.contains(index) == true
-      if tagsMusic(segment, in: meta) {
+      if (tagger != nil || observeMusic != nil), tagsMusic(segment, in: meta) {
         if let tagger, !samples.isEmpty {
           do {
             let probabilities = try tagger.probabilities(MusicTaggingPolicy.window(samples))
@@ -262,6 +262,7 @@ package final class AudioAnalyzer {
     var totals = (mic: 0, sys: 0)
     for (index, clips) in outside {
       let segment = meta.segments[index]
+      if segment.track == .sys && !meta.hasMeetingContext { continue }
       let samples = try audio(segment, meta).indices
       let count = clips.reduce(0) { $0 + ($1.samples ?? samples).clamped(to: samples).count }
       if segment.track == .mic { totals.mic += count } else { totals.sys += count }
