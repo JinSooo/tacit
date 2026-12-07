@@ -155,11 +155,11 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     override fun speakers(): List<JSONObject> = index.getJSONArray("speakers").objects()
     override fun transcripts(): List<JSONObject> = index.optJSONArray("transcripts")?.objects().orEmpty()
     fun add(samples: ShortArray, start: Long, operationScope: String? = null,
-        captureRun: String? = null, captureElapsed: Long? = null): String {
+        captureRun: String? = null, captureElapsed: Long? = null, id: String = UUID.randomUUID().toString()): String {
         require(samples.isNotEmpty() && samples.size <= SAMPLE_RATE * AUDIO_CLIP_SECONDS)
-        val id = UUID.randomUUID().toString()
         // Load first: the load-time orphan scan must never see this PCM before its metadata exists.
         val clips = index.getJSONArray("clips")
+        check(!exists(id)) { "Audio clip already exists" }
         val bytes = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
         samples.forEach { bytes.putShort(it) }
         try { write(file(id), bytes.array()) } finally { bytes.array().fill(0) }
