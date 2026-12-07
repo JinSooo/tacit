@@ -1,4 +1,4 @@
-<!-- source: README.md @ 30c6e2a58eeceaea187d6dd1ca0625d5e076c9f0 -->
+<!-- source: README.md @ ebb3df87282aa91304ec3e261cb581c94de8471e -->
 
 [English](README.md) | 简体中文
 
@@ -10,7 +10,7 @@ Tacit 把 AI 对话、聊天和录音放进一条可搜索的时间线，方便�
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="site/src/assets/product/mac-timeline-zh-dark.png">
-  <img src="site/src/assets/product/mac-timeline-zh-light.png" width="1200" height="820" alt="Mac 上的 Tacit 时间线，显示当天概述和具体活动" decoding="async">
+  <img src="site/src/assets/product/mac-timeline-zh-light.png" width="100%" alt="Mac 上的 Tacit 时间线，显示当天概述和具体活动" decoding="async">
 </picture>
 
 *真实界面，示例数据。*
