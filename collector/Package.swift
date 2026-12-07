@@ -26,7 +26,7 @@ let package = Package(
     .executableTarget(name: "AudioShadow", dependencies: ["AudioAnalysis", "AudioStore", "CollectorCore"], swiftSettings: v5,
       linkerSettings: [.unsafeFlags(["-L", lib, "-Xlinker", "-rpath", "-Xlinker", localLib])]),
     // 测试直接运行构建产物，不在 app 包内；只有测试使用本地 vendor 的 rpath。
-    .testTarget(name: "AudioWorkerTests", dependencies: ["ra-audio-worker", "AudioAnalysis", "AudioStore", "CollectorCore"], swiftSettings: v5,
+    .testTarget(name: "AudioWorkerTests", dependencies: ["ra-audio-worker", "AudioAnalysis", "AudioShadow", "AudioStore", "CollectorCore"], swiftSettings: v5,
       linkerSettings: [.unsafeFlags(["-L", lib, "-Xlinker", "-rpath", "-Xlinker", lib])]),
     .executableTarget(name: "Collector", dependencies: ["CollectorCore", "AudioStore", "CSherpa"],
       swiftSettings: v5 + [.unsafeFlags(["-F", sparkle])],
