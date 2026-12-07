@@ -106,6 +106,7 @@ class PhoneSummariesTest {
         assertEquals(3, prompts.size)
         assertTrue(opening in prompts[0] && middle in prompts[0] && ending in prompts[1])
         assertTrue("以后面的更正为准" in prompts[2])
+        assertTrue(prompts.all { "这场对话最多写 6 条要点" in it })
         assertTrue(prompts[2].indexOf(candidates[0]) in 0 until prompts[2].indexOf(candidates[1]))
         assertEquals(candidates[2], result.summary)
         assertEquals(listOf(listOf(1, 2), listOf(3)), input.chunks.map { it.sources.keys.toList() })
@@ -114,9 +115,10 @@ class PhoneSummariesTest {
     }
 
     @Test fun writesSourcesAgainstTheImmutableTranscriptEvenWithRefreshedSpeakerNames() {
-        val original = record("r", 0, 1).copy(body = "[10:00:05] 我：核对宽度。\n[10:00:06] 对方 1：嗯。\n" +
+        val opening = "核对宽度。" + "逐项清点展具。".repeat(100)
+        val original = record("r", 0, 1).copy(body = "[10:00:05] 我：$opening\n[10:00:06] 对方 1：嗯。\n" +
             "[10:00:07] 对方 1：周六带底座。\n[10:00:07] 对方 1：带上清单。")
-        val rendered = "我：核对宽度。\n小林：嗯。\n小林：周六带底座。\n小林：带上清单。"
+        val rendered = "我：$opening\n小林：嗯。\n小林：周六带底座。\n小林：带上清单。"
         val input = summaryChunks(summaryTurns(original, null, rendered))
         val prompts = mutableListOf<String>()
         val client = SummaryClient(SummaryModel("https://api.example.com/v1", "m", "")) { _, _, body ->
@@ -168,7 +170,10 @@ class PhoneSummariesTest {
         val (ok, _) = parseSummary("<think>先想一想</think>```json\n{\"title\":\"新办公室装修预算\",\"summary\":\"约好周五看预算表。\",\"points\":[{\"text\":\"带上预算表\"},{\"text\":\"\"}]}\n```")
         assertEquals(WrittenSummary("新办公室装修预算", "约好周五看预算表。", listOf(SummaryPoint("带上预算表"))), ok)
         assertNull(parseSummary("{\"title\":\"${"长".repeat(41)}\",\"summary\":\"x\",\"points\":[]}").first)
-        assertNull(parseSummary("{\"title\":\"t\",\"summary\":\"x\",\"points\":[{},{},{},{},{},{}]}").first)
+        val reply = JSONObject().put("title", "t").put("summary", "x")
+        val points = JSONArray(List(7) { JSONObject().put("text", "point ${it + 1}") })
+        assertEquals(7, parseSummary(reply.put("points", points).toString()).first?.points?.size)
+        assertNull(parseSummary(reply.put("points", points.put(JSONObject().put("text", "point 8"))).toString()).first)
         assertNull(parseSummary("不是 JSON").first)
     }
 
@@ -226,6 +231,50 @@ class PhoneSummariesTest {
                 assertTrue(name, bodies.getValue(source.revisionId).split('\n')[source.lineIndex].contains(text))
             }
         }
+    }
+
+    @Test fun sharedFixturesComputePointLimitsFromSpeechInTheWholeConversation() {
+        val fixture = JSONObject(File("../../schema/fixtures/conversation-summary-point-limits.json").readText())
+        val boundaries = fixture.getJSONArray("boundaries")
+        for (i in 0 until boundaries.length()) {
+            val sample = boundaries.getJSONObject(i)
+            val parts = sample.getJSONArray("parts")
+            val lines = List(parts.length()) { j ->
+                val part = parts.getJSONObject(j)
+                SummaryLine(part.getString("text").repeat(part.getInt("repeat")))
+            }
+            val turns = listOf(SummaryTurn(0, "虚构说话人", lines))
+            assertEquals(sample.getInt("units"), summarySpeechUnits(turns))
+            assertEquals(sample.getInt("pointLimit"), summaryChunks(turns).pointLimit)
+        }
+    }
+
+    @Test fun overBudgetPointsAndTheirSourcesAreDroppedWithoutRetry() {
+        val fixture = JSONObject(File("../../schema/fixtures/conversation-summary-point-limits.json").readText())
+            .getJSONObject("overflow")
+        val prompts = mutableListOf<String>()
+        val client = SummaryClient(SummaryModel("https://api.example.com/v1", "m", "")) { _, _, body ->
+            prompts += JSONObject(body).getJSONArray("messages").getJSONObject(1).getString("content")
+            val content = JSONObject.quote(fixture.getJSONObject("reply").toString())
+            200 to """{"choices":[{"finish_reason":"stop","message":{"content":$content}}]}"""
+        }
+        val utterances = fixture.getJSONArray("utterances")
+        val lines = List(utterances.length()) { i ->
+            val part = utterances.getJSONObject(i)
+            SummaryLine(part.getString("text").repeat(part.getInt("repeat")), ConversationPointSource("r", "r", i))
+        }
+        val input = summaryChunks(listOf(SummaryTurn(0, "我", lines)))
+        val actual = client.summarize(0, minute, input)
+        val kept = fixture.getJSONArray("kept")
+        val expected = List(kept.length()) { i ->
+            val point = kept.getJSONObject(i)
+            val refs = point.getJSONArray("lines")
+            SummaryPoint(point.getString("text"), List(refs.length(), refs::getInt))
+        }
+        assertEquals(1, prompts.size)
+        assertTrue("这场对话最多写 ${fixture.getInt("pointLimit")} 条要点" in prompts.single())
+        assertEquals(expected, actual.points)
+        assertEquals(expected.map { point -> point.lines.map { lines[it - 1].source } }, input.pointSources(actual.points))
     }
 
     @Test fun sharedFixturesCheckSentenceCountsPointsAndEnglishWordLimits() {
@@ -296,7 +345,8 @@ class PhoneSummariesTest {
             200 to """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(content)}}}]}"""
         }
         assertEquals("Budget", client.summarize(0, minute, "10:00 我：We set the budget.").title)
-        assertEquals("e47b2554f1a3d59e1b04dc7707912be6dc6138df7a627b3b249a8d5dd061b39f", systemBytesHash(sent.first()))
+        assertEquals("d3dd3971ef1dae8d086dc73779a5605a8da294da1cf2298d0aabe1f269f5cf3b", systemBytesHash(sent.first()))
+        assertTrue(sent.all { "Write at most 2 points for this conversation, most important first; use an empty array if there are none." in it })
         assertTrue(sent.first().contains("我：We set the budget."))
         assertTrue(sent.last().contains("The previous reply did not match the schema"))
         assertEquals("Check your API key.", SummaryError.AUTH.reason(TestStrings(AppLang.EN)))
@@ -312,7 +362,7 @@ class PhoneSummariesTest {
             200 to """{"choices":[{"finish_reason":"stop","message":{"content":${org.json.JSONObject.quote(replies.removeFirst())}}}]}"""
         }
         assertEquals("预算讨论", client.summarize(0, minute, "10:00 我：定预算").title)
-        assertEquals("bea59263959fbd2019dc9f3384b496f9ad2049775d0ec5a8c14bbc55ff590016", systemBytesHash(sent.first()))
+        assertEquals("285407ca6530eeb698541df9dfbac1cbef888e41dd4ab424cd28fca89f0257af", systemBytesHash(sent.first()))
         assertTrue(sent[1].contains("上一次的输出不符合要求"))
     }
 

@@ -17,6 +17,7 @@ import { checkConversationOutput, normalizeConversationLines } from "../src/dist
 import type { ConversationOutput } from "../src/distill/prompts.ts";
 import inputCases from "../../schema/fixtures/conversation-summary-input.json";
 import outputCases from "../../schema/fixtures/conversation-summary-output.json";
+import limitCases from "../../schema/fixtures/conversation-summary-point-limits.json";
 import { historySegments } from "../src/history.ts";
 import { fixture, setup } from "./helpers.ts";
 import type { RecordV1 } from "../../packages/record/index.ts";
@@ -207,9 +208,18 @@ test("切块保留完整话轮，超出四块时均匀取块并标记省略", ()
   expect(split.chunks.flatMap(chunk => [...chunk.sources.values()].map(source => source.line_index))).toEqual([0, 0, 0]);
 });
 
+test("共用要点上限样例按整场正文的语音单位计算", () => {
+  for (const { parts, units, pointLimit } of limitCases.boundaries) {
+    const lines = parts.map(({ text, repeat }, line_index) => ({
+      text: text.repeat(repeat), source: { record_id: "fixture", revision_id: "fixture", line_index },
+    }));
+    expect(summaryChunks([{ label: "10:05虚构说话人", lines }]).pointLimit, String(units)).toBe(pointLimit);
+  }
+});
+
 test("要点原话准确回到合并、去重前的记录行，错号或缺号不移除要点", async () => {
   const first = talk("10:00:00", "10:00:20",
-    `${long("我", "10:00:05")}\n[10:00:19] 我：核对接线图。\n[10:00:19] 我：原样带回标签。`);
+    `${long("我", "10:00:05")}${"逐项核对样品。".repeat(400)}\n[10:00:19] 我：核对接线图。\n[10:00:19] 我：原样带回标签。`);
   const second = talk("10:00:20", "10:00:42", "[10:00:20] 我：核对接线图。\n[10:00:32] 我：周六带展示底座。");
   ctx.db.ingest([first, second]);
   const { llm, calls } = fakeLLM({
@@ -364,6 +374,7 @@ test("长对话保留中段决定，按时间顺序交给收敛请求处理尾�
   expect(prompts[0]).toContain(middle);
   expect(prompts[1]).toContain(ending);
   expect(prompts[2]).toContain("以后面的更正为准");
+  expect(prompts.every(prompt => prompt.includes("这场对话最多写 6 条要点"))).toBe(true);
   expect(prompts[2]!.indexOf(outputs[0]!)).toBeLessThan(prompts[2]!.indexOf(outputs[1]!));
   expect(prompts[0]!.match(/[#0⓪①②③④⑤⑥⑦⑧⑨]+(?=先提议|决定周六)/g)).toEqual(["#0①", "②"]);
   expect(prompts[1]!.match(/#0③(?=更正)/g)).toEqual(["#0③"]);
@@ -391,7 +402,8 @@ for (const sample of inputCases) {
       }
     }
     const digits = "⓪①②③④⑤⑥⑦⑧⑨";
-    const points = sample.hub.map(item => ({ text: `合成要点 ${item.number}`, lines: [item.number] }));
+    const numbers = sample.hub.map(item => item.number);
+    const points = [{ text: "合成要点 1", lines: numbers.slice(0, 2) }, { text: "合成要点 2", lines: numbers.slice(2) }];
     const { llm, calls } = fakeLLM({ title: "展柜盘点", summary: "核对了展柜。", points });
     const now = Date.parse(at("11:00:00"));
     expect(await conversationStep({ db: ctx.db, llm }, now)).toMatchObject({ calls: 1, done: 1 });
@@ -407,7 +419,7 @@ for (const sample of inputCases) {
       expect(transcript.slice(marker.index + marker[0].length).startsWith(item.text)).toBe(true);
       const record_id = records.get(item.record)!.id;
       const revision_id = records.get(item.revision)!.id;
-      expect(detail.point_sources?.[index]).toEqual([{ record_id, revision_id, line_index: item.line_index }]);
+      expect(detail.point_sources?.flat()[index]).toEqual({ record_id, revision_id, line_index: item.line_index });
       const raw = detail.records.find(row => row.id === record_id && row.revision_id === revision_id);
       expect(raw?.body.split("\n")[item.line_index]).toContain(item.text);
     }
@@ -457,6 +469,30 @@ function realSummaryAdapter(configuredModel = () => "synthetic-model", recordUsa
     return { minute: model, hour: model, day: model };
   }, recordUsage });
 }
+
+test("要点超过本场上限时直接截掉末尾要点和依据", async () => {
+  const { utterances, reply, kept, pointLimit } = limitCases.overflow;
+  const record = talk("10:00:00", "10:20:00", utterances.map(({ text, repeat }, index) =>
+    `[10:00:0${index + 1}] 我：${text.repeat(repeat)}`).join("\n"));
+  expect(ctx.db.ingest([record]).accepted).toBe(1);
+  const prompts: string[] = [];
+  const restore = mockSummaryHttp(prompt => {
+    prompts.push(prompt);
+    return summaryReply(JSON.stringify(reply));
+  });
+  try {
+    const now = Date.parse(at("11:00:00"));
+    expect(await conversationStep({ db: ctx.db, llm: realSummaryAdapter() }, now)).toMatchObject({ done: 1 });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain(`这场对话最多写 ${pointLimit} 条要点`);
+    expect(conversationDetail(ctx.db, record.id, now)).toMatchObject({
+      points: kept.map(point => point.text),
+      point_sources: kept.map(point => point.lines.map(number => ({
+        record_id: record.id, revision_id: record.id, line_index: number - 1,
+      }))),
+    });
+  } finally { restore(); }
+});
 
 test("五句摘要带句数重试一次，仍超长则保存第二次的前四句", async () => {
   const record = talk("10:00:00", "10:20:00", long("我", "10:00:05"));
