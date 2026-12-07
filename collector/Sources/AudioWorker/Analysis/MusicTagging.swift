@@ -14,6 +14,18 @@ enum MusicTaggingPolicy {
     categories.contains { (probabilities[$0] ?? 0) >= 0.4 }
   }
 
+  // Speech (0) against the vocal classes Singing (27), Song (266) and Vocal music (254).
+  static let speech = 0
+  static let vocalCategories = [27, 266, 254]
+  static let speechOverMusicMinimum: Float = 0.5
+
+  /// Music that is mostly someone talking over it, not singing along: only this may pass on the user's voiceprint.
+  static func isSpeechOverMusic(_ probabilities: [Int: Float]) -> Bool {
+    let speech = probabilities[speech] ?? 0
+    let vocal = vocalCategories.map { probabilities[$0] ?? 0 }.max() ?? 0
+    return speech >= speechOverMusicMinimum && speech > vocal
+  }
+
   static func window(_ samples: [Float]) -> ArraySlice<Float> {
     let start = max(0, (samples.count - windowSamples) / 2)
     return samples[start..<min(samples.count, start + windowSamples)]
