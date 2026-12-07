@@ -517,6 +517,7 @@ extension RecordReading: ReadingPlace {
   fileprivate(set) var position = ReadingPosition()
   var loadedRevision: Int?
   var loadedRefresh: Int?
+  var evidenceRefresh: Int?
   var showsEvidence = false
 }
 

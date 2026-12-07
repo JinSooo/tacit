@@ -428,12 +428,13 @@ struct TimelineSearchPage: View {
       let dataSource = store.dataSource
       labeling = Task {
         var more = Set<String>()
+        // 只认结果本身：切到“只看重点”再切回来，结果原样留着，项目名接着补。
         for day in unsure {
-          guard !Task.isCancelled, id == request, let date = TimelineDay.date(day.date) else { return }
+          guard !Task.isCancelled, let date = TimelineDay.date(day.date) else { return }
           guard let items = try? await dataSource.diary(date)?.detail?.items else { continue }
           if TimelineProjectLabels.showsNames(in: items) { more.insert(day.date) }
         }
-        guard !Task.isCancelled, !more.isEmpty, id == request, revision == store.revision,
+        guard !Task.isCancelled, !more.isEmpty, revision == store.revision,
               let shown = reading.result, shown.query == text, shown.filter == filter else { return }
         Motion.animate {
           reading.result = Results(filter: shown.filter, query: shown.query, revision: shown.revision, segments: shown.segments,
