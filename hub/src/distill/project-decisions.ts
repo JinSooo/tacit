@@ -19,14 +19,18 @@ function normalizeVersion(token: string) {
   return number!.replace(/(?:\.0)+$/, "") + version.slice(number!.length);
 }
 
+const nonVersionUnit = /^\s*(?:元|块|角|万|千|百|亿|%|％|‰|倍|个|次|人|天|日|号|月|年|周|小时|分钟|分|秒|点|(?:km|kg|k|w|m|gb|mb)\b)/i;
+
 function* versionMentions(text: string, object?: string) {
   for (const match of text.matchAll(/(?<![a-z0-9.])v?(\d+(?:\.\d+)*)(?:[-_+][a-z0-9]+(?:[._+-][a-z0-9]+)*)?(?![a-z0-9]|[._+-][a-z0-9])/gi)) {
     const [token, number] = match;
-    const start = match.index, before = text.slice(0, start).trimEnd();
+    const start = match.index, end = start + token.length;
+    const before = text.slice(0, start).trimEnd();
     // 裸数字只有在版本标记后，或本身带小数点且紧跟在指定对象名后，才算版本。
     if (/^v/i.test(token) || /(?:版本|\bversion)\s*[:：]?$/i.test(before)
-      || (object !== undefined && number!.includes(".") && before.endsWith(object))) {
-      yield { version: normalizeVersion(token), start, end: start + token.length };
+      || (object !== undefined && number!.includes(".") && before.endsWith(object)
+        && !/[¥￥$€£]/.test(text.charAt(start - 1)) && !nonVersionUnit.test(text.slice(end)))) {
+      yield { version: normalizeVersion(token), start, end, prefixed: /^v/i.test(token) };
     }
   }
 }
@@ -37,7 +41,8 @@ function namedVersions(text: string) {
 
 function matchesScope(turn: string, quote: string, { object, version }: DecisionReplacement["scope"]) {
   const mentions = [...versionMentions(turn, object)];
-  if (version === null) return !mentions.length;
+  const namesObject = quote.includes(object);
+  if (version === null) return namesObject && !mentions.length;
   const token = version.trim().replace(/^(?:版本|version)\s*[:：]?\s*/i, "");
   const label = normalizeVersion(token);
   if (!label) return false;
@@ -45,9 +50,13 @@ function matchesScope(turn: string, quote: string, { object, version }: Decision
   for (let start = turn.indexOf(quote); start >= 0; start = turn.indexOf(quote, start + 1)) {
     const end = start + quote.length;
     const quoted = mentions.filter(mention => mention.start < end && mention.end > start);
-    if (quoted.some(mention => mention.version !== label)
-      || !quoted.some(mention => mention.start >= start && mention.end <= end
-        && !/[a-z0-9](?:[._+-])?$/i.test(turn.slice(0, mention.start)))) return false;
+    if (quoted.some(mention => mention.version !== label) || !quoted.some(mention => {
+      if (mention.start < start || mention.end > end) return false;
+      const before = turn.slice(0, mention.start);
+      const identifier = mention.prefixed ? /([\p{L}\p{N}_.-]+)[-_]$/u.exec(before)?.[1] : undefined;
+      if (identifier?.toLowerCase().endsWith(object.toLowerCase()) && mention.start - object.length - 1 >= start) return true;
+      return namesObject && !/[a-z0-9](?:[._+-])?$/i.test(before);
+    })) return false;
   }
   return true;
 }
@@ -401,8 +410,8 @@ export function projectDecisions(store: DistillStore, projectId: string) {
         const mentionsScope = (turn: { text: string; confirmed_proposal?: string }) => {
           if (!turn.text.includes(cite.quote)) return false;
           if (turn.confirmed_proposal && cite.quote === turn.text)
-            return turn.confirmed_proposal.includes(scope.object) && matchesScope(turn.confirmed_proposal, turn.confirmed_proposal, scope);
-          return cite.quote.trim().length >= 5 && cite.quote.includes(scope.object) && matchesScope(turn.text, cite.quote, scope);
+            return matchesScope(turn.confirmed_proposal, turn.confirmed_proposal, scope);
+          return cite.quote.trim().length >= 5 && matchesScope(turn.text, cite.quote, scope);
         };
         if (!option?.refs.includes(cite.record_id) || !record?.user_turns.some(mentionsScope)) return null;
         const fact = store.fact(option.fact.id);
