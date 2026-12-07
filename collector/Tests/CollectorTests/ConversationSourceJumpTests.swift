@@ -52,3 +52,11 @@ import Testing
   #expect(reached)
   #expect(original.isSourceVisible(target))
 }
+
+@MainActor
+@Test func sourceJumpAcceptsATargetThatAppearsAfterASlowScroll() async {
+  // The first scroll outlasts the whole timeout, as a long layout on a busy Mac can.
+  let reached = await ConversationSourceJump.reach(timeout: .milliseconds(50), isCurrent: { true },
+    scroll: { try? await Task.sleep(for: .milliseconds(120)) }, isVisible: { true })
+  #expect(reached)
+}
