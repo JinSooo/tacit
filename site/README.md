@@ -67,6 +67,7 @@ The site looks like the app: paper, ink, serif headings, and copper green only w
 - Use the 24 × 24 monochrome symbols from `assets/sources.svg` with a 1.6 px stroke and `currentColor`. The header uses `lang` for language and `sun` / `moon` for theme.
 - Keep the page flat. Separate sections with whitespace instead of alternating backgrounds, and avoid glows, background gradients, and frosted glass. Only the three drawn windows carry a soft shadow, like real windows.
 - Motion explains a change. The day page writing itself, the dots taking ink, the search typing, the terminal lines arriving, and the ensō stroke each play once when they enter the viewport. The ensō opens clockwise from the gap in the ring, the way the brush moves. Under `prefers-reduced-motion: reduce` or without JavaScript, the final state shows immediately.
+- The share cards `assets/og-cover.png` and `assets/og-cover-en.png` (also the GitHub social preview) and the README images come from the built homepage: `bun scripts/render-readme-images.ts` builds the site and renders `assets/readme/card.html` in headless Chrome. Render again after changing the hero or the drawn interface.
 - Use at most four type sizes per homepage section. Avoid italics and all caps. Chinese text keeps default spacing, and large English headings are tightened slightly. Wrap times and numbers in `.num` for tabular digits.
 
 ## Copy

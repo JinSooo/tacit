@@ -1,0 +1,44 @@
+// 用本机 Chrome 无头模式把 assets/readme/card.html 渲染成 README 和官网分享卡用到的图片，按 2 倍输出。
+// 画面取自构建好的官网首页，所以先构建官网。用法（仓库根目录）：bun scripts/render-readme-images.ts
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+if (!existsSync(chrome)) throw new Error(`没找到 Chrome：${chrome}`);
+const root = resolve(import.meta.dir, "..");
+
+const build = Bun.spawnSync(["bun", "site/build.ts"], { cwd: root, stdout: "pipe", stderr: "pipe" });
+if (build.exitCode !== 0) throw new Error(`官网构建失败：${build.stderr.toString().slice(-400)}`);
+
+const page = pathToFileURL(join(root, "assets/readme/card.html")).href;
+type Kind = "card" | "hero" | "mark";
+const size: Record<Kind, [number, number]> = { card: [1200, 630], hero: [1200, 660], mark: [320, 88] };
+const targets: [Kind, "zh" | "en", "light" | "dark", string][] = [
+  // 分享卡只出浅色，不透明直角：聊天软件和社交平台会给透明圆角填黑。
+  ["card", "zh", "light", "site/src/assets/og-cover.png"],
+  ["card", "en", "light", "site/src/assets/og-cover-en.png"],
+  ["hero", "zh", "light", "assets/readme/hero-zh-light.png"],
+  ["hero", "zh", "dark", "assets/readme/hero-zh-dark.png"],
+  ["hero", "en", "light", "assets/readme/hero-en-light.png"],
+  ["hero", "en", "dark", "assets/readme/hero-en-dark.png"],
+  ["mark", "en", "light", "assets/readme/mark-light.png"],
+  ["mark", "en", "dark", "assets/readme/mark-dark.png"],
+];
+
+for (const [kind, lang, theme, out] of targets) {
+  const [width, height] = size[kind];
+  const profile = mkdtempSync(join(tmpdir(), "tacit-readme-"));
+  try {
+    const result = Bun.spawnSync([chrome, "--headless=new", `--user-data-dir=${profile}`, "--disable-gpu", "--hide-scrollbars",
+      "--allow-file-access-from-files", "--force-device-scale-factor=2", `--window-size=${width},${height}`,
+      ...(kind === "card" ? [] : ["--default-background-color=00000000"]),
+      "--virtual-time-budget=3000", `--screenshot=${join(root, out)}`, `${page}?lang=${lang}&theme=${theme}&kind=${kind}`],
+      { stdout: "pipe", stderr: "pipe" });
+    if (result.exitCode !== 0) throw new Error(`${out} 渲染失败：${result.stderr.toString().slice(-400)}`);
+  } finally {
+    rmSync(profile, { recursive: true, force: true });
+  }
+  console.log(out);
+}

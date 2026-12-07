@@ -1,4 +1,4 @@
-<!-- source: site/README.md @ 548cc9f73f7c65e7aa20ec186891876dacb92530 -->
+<!-- source: site/README.md @ 51058932833bd7c863f1eba11b8a545f19157252 -->
 
 [English](README.md) | 简体中文
 
@@ -67,6 +67,7 @@ bun test site/              # 运行官网构建、路由与文档链接测试
 - **统一符号集**：统一用 `assets/sources.svg` 里的 24×24 单色符号（1.6px 描边，`currentColor`），包括顶栏语言切换（`lang`）与深浅色切换（`sun` / `moon`）图标按钮。
 - **页面是平的**：节与节之间靠留白分开，不交替底色，不加光晕、渐变背景和毛玻璃。只有三个示意窗口像真窗口一样带一层柔和阴影。
 - **动效只交代变化**：当天页逐字写出、各节的点被墨洇满、搜索自己打字、终端逐行出现、圆相一笔写出，都只在进入视口时播一次。圆相从圆圈的开口处顺时针展开，和运笔方向一致。`prefers-reduced-motion: reduce` 和禁用 JavaScript 时直接显示终态。
+- **分享卡和 README 配图同源**：分享卡 `assets/og-cover.png`、`assets/og-cover-en.png`（也用作 GitHub 仓库分享图）和 README 的图片都取自构建好的首页：`bun scripts/render-readme-images.ts` 先构建官网，再用无头 Chrome 渲染 `assets/readme/card.html`。首屏或界面示意改了之后重新渲染一次。
 - **字号**：首页每节最多 4 级。不用斜体和全大写，中文不加字间距，英文大标题略收紧。数字和时间加 `.num`（等宽数字）。
 
 ## 文案
