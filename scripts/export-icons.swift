@@ -228,8 +228,8 @@ struct ExportIcons {
     }
     try text(mark(.init()), "\(site)/mark.svg")
     try text(mark(.init(weight: 1.45, tailFloor: 0.3, dryBrush: false)), "\(site)/mark-compact.svg")
-    // 显示在 40px 上下，飞白细到看不见，不画。
-    try text(glyph(.init(dryBrush: false)), "\(site)/enso.svg")
+    // 页面里的标志（顶栏、页脚、首屏、结尾）：和应用图标同一笔，含飞白，不带底色，跟着网页深浅色走。
+    try text(glyph(.init()), "\(site)/enso.svg")
     var siteFavicons: [(Int, Data)] = []
     for size in [16, 32, 48] {
       let data = try png(size == 32 ? "\(site)/favicon-32.png" : "\(base)/site/favicon-\(size).png", size: size) { rect in

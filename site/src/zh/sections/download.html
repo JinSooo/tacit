@@ -1,31 +1,18 @@
-<section class="section" id="download" aria-labelledby="download-heading">
-  <div class="wrap closing-download">
-    <div class="closing-copy">
-      <h2 class="heading" id="download-heading">下载 Tacit</h2>
-      <div class="platform-actions" data-platform-single>
-        <a class="btn btn-primary" data-platform-cta="mac" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}">下载 Mac 版</a>
-        <a class="btn btn-primary" data-platform-cta="android" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}">下载 Android 版</a>
-        <a class="btn btn-primary" data-platform-cta="other" href="download/">全部下载</a>
-        <a class="link caption" data-platform-more href="download/">全部下载</a>
-      </div>
-      <p class="caption" data-platform-req="mac">Apple 芯片 Mac · macOS 14 或更高版本</p>
-      <p class="caption" data-platform-req="android">arm64 · Android 9 或更高版本</p>
+<section class="chapter chapter-last" id="download" aria-labelledby="download-title">
+  <div class="home-wrap chapter-grid">
+    <div class="chapter-mark" aria-hidden="true">
+      <svg class="enso" data-enso aria-hidden="true"><use href="assets/sources.svg#enso"/></svg>
     </div>
-    <div class="closing-faq" id="faq">
-      <h3 class="title">常见问题</h3>
-      <details>
-        <summary>安装被系统拦住怎么办？</summary>
-        <p>Mac 在系统设置里放行。Android 要允许浏览器或文件管理器安装 APK。查看 <a class="link" href="download/#download-open">Mac 放行说明</a>和 <a class="link" href="download/#download-android">Android 安装说明</a>。</p>
-      </details>
-      <details>
-        <summary>手机需要电脑吗？</summary>
-        <p>不需要。Android 可以单独录音和转写。想在同一条时间线上看两台设备的记录时，再连接 Mac。</p>
-      </details>
-      <details>
-        <summary>要花钱吗？</summary>
-        <p>Tacit 免费开源，录音和本机转写无需订阅。用模型生成整理结果时，会用到你自己的模型账号或 API，服务商可能收取费用。</p>
-      </details>
-      <a class="link" href="docs/faq/">查看完整常见问题</a>
+    <div class="chapter-body closing">
+      <h2 class="closing-title" id="download-title">今天就开始记。</h2>
+      <div class="platform-actions" data-platform-single>
+        <a class="btn btn-primary" data-platform-cta="mac" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>下载 Mac 版</a>
+        <a class="btn btn-primary" data-platform-cta="android" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg>下载 Android 版</a>
+        <a class="btn btn-primary" data-platform-cta="other" href="download/">全部下载</a>
+        <a class="link" data-platform-more href="download/">全部下载</a>
+      </div>
+      <p class="caption" data-platform-req="mac">Apple 芯片 Mac，macOS 14 或更高版本。</p>
+      <p class="caption" data-platform-req="android">arm64，Android 9 或更高版本。</p>
     </div>
   </div>
 </section>
