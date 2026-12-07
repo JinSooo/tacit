@@ -41,8 +41,6 @@
 .home-wrap,
 body:has(> main.home) .nav .wrap,
 body:has(> main.home) .footer .wrap { width: min(100% - 2 * var(--gutter), 1200px); margin-inline: auto; }
-body:has(> main.home) .nav .btn-primary { background: none; color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
-body:has(> main.home) .nav .btn-primary:hover { background: var(--fill); box-shadow: inset 0 0 0 1px var(--faint); }
 /* The hero carries the name. The header shows it once the hero name has scrolled under the header. */
 body:has(> main.home) .nav .brand {
   opacity: 0; visibility: hidden; transform: translateY(6px);
@@ -66,9 +64,7 @@ html[data-platform]:not(:is([data-platform="mac"], [data-platform="android"])) [
 html[data-platform="android"] [data-platform-cta="android"],
 html[data-platform]:not(:is([data-platform="mac"], [data-platform="android"])) [data-platform-cta="other"] { display: inline-flex; }
 html[data-platform="android"] [data-platform-req="android"] { display: block; }
-.home .btn-primary { height: 52px; padding: 0 26px 0 22px; font-size: 16px; background: var(--accent); color: var(--on-accent); }
-.home .btn-primary:hover { background: color-mix(in oklab, var(--accent) 84%, var(--ink)); color: var(--on-accent); }
-.home .btn-primary:active { transform: scale(0.98); }
+.home .btn-primary { height: 52px; padding: 0 26px 0 22px; font-size: 16px; }
 .home .btn-primary svg { width: 17px; height: 17px; margin-top: -2px; }
 .home .platform-actions + .caption,
 .home .platform-actions ~ .caption { margin-top: 14px; }

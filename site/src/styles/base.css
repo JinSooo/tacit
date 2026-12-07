@@ -196,8 +196,9 @@ main > .section:nth-of-type(even) {
   font-size: var(--fs-body); font-weight: 600; white-space: nowrap;
   transition: background-color var(--t-quick) var(--ease), color var(--t-quick) var(--ease), border-color var(--t-quick) var(--ease);
 }
-.btn-primary { background: var(--ink); color: var(--paper); }
-.btn-primary:hover { background: var(--accent); color: var(--on-accent); }
+.btn-primary { background: var(--accent); color: var(--on-accent); }
+.btn-primary:hover { background: color-mix(in oklab, var(--accent) 84%, var(--ink)); color: var(--on-accent); }
+.btn-primary:active { transform: scale(0.98); }
 .btn-quiet { color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
 .btn-quiet:hover { box-shadow: inset 0 0 0 1px var(--faint); }
 .btn svg { width: 18px; height: 18px; flex: none; }
@@ -258,6 +259,9 @@ main > .section:nth-of-type(even) {
 .theme-toggle[data-active-theme="dark"] .icon-sun { display: block; }
 .theme-toggle[data-active-theme="light"] .icon-moon { display: block; }
 .nav .btn { height: 36px; padding: 0 16px; font-size: 15px; }
+/* The header Download is outlined on every page so it never competes with the page's own download. */
+.nav .btn-primary { background: none; color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
+.nav .btn-primary:hover { background: var(--fill); color: var(--ink); box-shadow: inset 0 0 0 1px var(--faint); }
 .nav .btn[aria-current="page"] { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 @media (max-width: 860px) {
   .nav-inner { gap: 16px; }
