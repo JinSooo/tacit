@@ -14,7 +14,7 @@
 | 位置 | 用途 |
 | --- | --- |
 | `../../collector/Resources/AppIcon.icon` | macOS 26 起的应用图标（Icon Composer 格式，含深色、染色、透明样式），构建时由 actool 编进 Assets.car |
-| `../../site/src/assets/` | 官网的 `mark.svg`、`mark-compact.svg`、favicon 和 Apple touch 图标；`enso.svg` 是正文里内联的单色圆相（`currentColor`，跟着网页深浅色走） |
+| `../../site/src/assets/` | 官网的 `mark.svg`、`mark-compact.svg`、favicon 和 Apple touch 图标；`enso.svg` 是页面上的标志（顶栏、页脚、首屏、结尾），和应用图标同一笔、含飞白、不带底色（`currentColor`，跟着网页深浅色走），构建时并进符号表 |
 | `generated/master-1024.png` | 透明画布上的应用图标母版，1024px |
 | `generated/macos/` | ICNS 和完整的 1× / 2× iconset；应用构建也从同一 Swift 源生成 |
 | `generated/menubar/` | 记录中、暂停、缺权限的 18 / 36 / 54px 黑色 alpha 模板；Mac 运行时由系统着色 |

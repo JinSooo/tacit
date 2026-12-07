@@ -1,62 +1,55 @@
-<section class="section" id="ai" aria-labelledby="ai-title">
-  <div class="wrap">
-    <header class="section-head" data-reveal>
-      <h2 class="heading" id="ai-title">让 AI 查到上次做到哪儿</h2>
-      <p class="lead">连接 AI 工具后，可以请它查项目进展或找回你说过的话。它可以查到回答所依据的原文。</p>
-    </header>
+<section class="chapter" id="ai" aria-labelledby="ai-title">
+  <div class="home-wrap chapter-grid">
+    <div class="chapter-mark" aria-hidden="true"><span>AI 工具</span><i class="chapter-dot"></i></div>
+    <div class="chapter-body">
+      <header class="chapter-head">
+        <h2 class="chapter-title" id="ai-title">让 AI 工具查你的记录</h2>
+        <p class="chapter-lead">记录和回看不连 AI 也能用。连上以后，在 Claude Code 或 Codex 里问上次定了什么、项目做到哪儿，它会先查 Tacit，回答时带上出处，你可以点回原文核对。</p>
+      </header>
 
-    <div class="ai-layout">
-      <div class="ai-terminal band-night" data-reveal>
-        <header class="ai-terminal-bar">
-          <span class="ai-terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-          <svg aria-hidden="true" width="18" height="18"><use href="assets/sources.svg#terminal"/></svg>
-          <span>Claude Code 终端示例</span>
-        </header>
+      <div class="ai-grid">
+        <div class="term" data-term>
+          <p class="term-bar" aria-hidden="true"><span class="term-lights"><i></i><i></i><i></i></span><span>claude — tide-notes</span></p>
 
-        <section class="ai-scene" aria-labelledby="ai-start-title">
-          <h3 id="ai-start-title">查询项目进展</h3>
-          <p class="ai-command"><span aria-hidden="true">$ </span><code>cd tide-notes &amp;&amp; claude</code></p>
-          <p class="ai-turn"><b>你</b><span>接着做访谈册的印刷版。</span></p>
-          <p class="ai-tool"><svg aria-hidden="true" width="16" height="16"><use href="assets/sources.svg#search"/></svg><span>MCP <code>tacit.project</code></span></p>
-          <div class="ai-context">
-            <p>Tacit 记录的近期上下文</p>
-            <p>项目：潮声计划</p>
-            <ul>
-              <li>事项 准备访谈册印刷版（进行中，摘要截至 <span class="num">12 月 2 日 11:34</span>）：转写稿已按话题分段，PDF 目录现在能跳到正确的页码。未决：码头照片要不要铺满两个页面？</li>
-            </ul>
-          </div>
-          <p class="ai-turn"><b lang="en">Claude</b><span>目录页码已经对上了，我接着排正文。码头照片要不要跨页还没定，两种版式我都先留着。</span></p>
-        </section>
+          <section class="term-scene" aria-labelledby="ai-start-title">
+            <h3 class="visually-hidden" id="ai-start-title">查询项目进展</h3>
+            <p class="term-line term-cmd"><span aria-hidden="true">$ </span><code>cd tide-notes &amp;&amp; claude</code></p>
+            <p class="term-line term-turn"><b>你</b><span>接着做访谈册的印刷版。</span></p>
+            <p class="term-line term-tool"><span>MCP <code>tacit.project</code></span></p>
+            <div class="term-line term-context">
+              <p>项目：潮声计划</p>
+              <p>准备访谈册印刷版（进行中，截至 <span class="num">12 月 2 日 11:34</span>）：转写稿已按话题分段，PDF 目录现在能跳到正确的页码。</p>
+              <p>未决：码头照片要不要铺满两个页面？</p>
+            </div>
+            <p class="term-line term-turn"><b lang="en">Claude</b><span>目录页码已经对上了，我接着排正文。码头照片要不要跨页还没定，两种版式我都先留着。</span></p>
+          </section>
 
-        <section class="ai-scene" aria-labelledby="ai-search-title">
-          <h3 id="ai-search-title">AI 主动查询</h3>
-          <p class="ai-turn"><b>你</b><span>目录页码上次是怎么修好的？</span></p>
-          <p class="ai-tool"><svg aria-hidden="true" width="16" height="16"><use href="assets/sources.svg#search"/></svg><span>MCP <code>tacit.search</code> → <code>tacit.get</code></span></p>
-          <p class="ai-turn"><b lang="en">Claude</b><span>导出时漏算了封面。把封面计入总页数、重导三份旧稿后，页码都对上了。</span></p>
-          <details class="ai-source">
-            <summary><span>出自 <span class="num">12 月 2 日 11:03</span> 与 Codex 的对话</span></summary>
-            <blockquote>
-              <p><b>我</b>　PDF 的目录页码差一页，帮我看看封面是怎么算的？</p>
-              <p><b lang="en">Codex</b>　导出时漏算了封面。我把它计入总页数并重导了三份旧稿，页码都对上了。</p>
-            </blockquote>
-          </details>
-        </section>
-      </div>
+          <section class="term-scene" aria-labelledby="ai-search-title">
+            <h3 class="visually-hidden" id="ai-search-title">找回原话</h3>
+            <p class="term-line term-turn"><b>你</b><span>目录页码上次是怎么修好的？</span></p>
+            <p class="term-line term-tool"><span>MCP <code>tacit.search</code> → <code>tacit.get</code></span></p>
+            <p class="term-line term-turn"><b lang="en">Claude</b><span>导出时漏算了封面。把封面计入总页数、重导三份旧稿后，页码都对上了。</span></p>
+            <details class="term-line term-source">
+              <summary>出自 <span class="num">12 月 2 日 11:03</span> 与 Codex 的对话</summary>
+              <blockquote>
+                <p><b>我</b>PDF 的目录页码差一页，帮我看看封面是怎么算的？</p>
+                <p><b lang="en">Codex</b>导出时漏算了封面。我把它计入总页数并重导了三份旧稿，页码都对上了。</p>
+              </blockquote>
+            </details>
+          </section>
+        </div>
 
-      <div class="ai-notes prose" data-reveal data-reveal-group style="--reveal-delay: 90ms">
-        <ul class="ai-rules">
-          <li><strong>连接 AI 工具</strong>在 Mac 的「设置 › AI」中连接 Claude Code、Codex、Claude Desktop 或 Antigravity。其他支持 MCP 的工具可使用标准配置。</li>
-          <li><strong>只给当前项目</strong>项目进展有长度上限，不含生活类内容。</li>
-          <li><strong>AI 以读取为主</strong>每次读取都留审计记录。只有你明确要求时才追加，已有记录不会被修改或删除。</li>
-        </ul>
-
-        <div class="ai-examples">
-          <h3>可以这样问</h3>
-          <ul>
-            <li>「昨天下午我主要在做什么？」</li>
-            <li>「这个项目上次定了哪些事，还有什么没做完？」</li>
-            <li>「把这次讨论的结论记到历史里。」</li>
+        <div class="ai-notes">
+          <h3 class="ai-notes-title">可以这样问</h3>
+          <ul class="ai-asks" role="list">
+            <li>昨天下午我主要在做什么？</li>
+            <li>这个项目上次定了哪些事，还有什么没做完？</li>
+            <li>把这次讨论的结论记到历史里。</li>
           </ul>
+          <dl class="ai-rules">
+            <div><dt>一键连接</dt><dd>在 Mac 的“设置 › AI”里连接 Claude Code、Codex、Claude Desktop 或 Antigravity。其他支持 MCP 的工具可以用标准配置。</dd></div>
+            <div><dt>读了什么都看得到</dt><dd>AI 工具每次查询都留记录，在 Mac 的“设置 › 隐私 › AI 读过什么”里能看到。只有你明确要求时，它才会追加一条记录，不会改动或删除已有的。</dd></div>
+          </dl>
         </div>
       </div>
     </div>

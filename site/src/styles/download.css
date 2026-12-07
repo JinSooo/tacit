@@ -70,54 +70,8 @@
   gap: 8px 20px;
 }
 
-.closing-download {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
-  align-items: start;
-  gap: clamp(32px, 7vw, 96px);
-}
-
-.closing-copy .heading {
-  margin-block-end: 20px;
-}
-
-.closing-faq .title,
-.closing-faq > .link {
-  display: block;
-  margin-block: 0 12px;
-}
-
-.closing-faq > .link {
-  width: fit-content;
-  margin-block: 16px 0;
-}
-
-.closing-faq details {
-  border-block-start: 1px solid var(--line);
-}
-
-.closing-faq details:last-of-type {
-  border-block-end: 1px solid var(--line);
-}
-
-.closing-faq summary {
-  padding-block: 12px;
-  cursor: pointer;
-  font-weight: 600;
-}
-
-.closing-faq summary::marker {
-  color: var(--accent);
-}
-
-.closing-faq details p {
-  padding-block-end: 16px;
-  color: var(--reading);
-}
-
 @media (max-width: 680px) {
-  .download-platforms,
-  .closing-download {
+  .download-platforms {
     grid-template-columns: minmax(0, 1fr);
   }
 }

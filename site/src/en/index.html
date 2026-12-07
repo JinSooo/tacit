@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tacit | See what you did each day</title>
-  <meta name="description" content="Tacit puts AI sessions, chats and recordings on a daily timeline so you can find the original words and let AI tools look them up when you choose.">
+  <title>Tacit | Your AI sessions, chats and recordings, on one timeline</title>
+  <meta name="description" content="Tacit puts your AI sessions, chats and recordings from Mac and Android on one timeline. Open any moment to read the original words, and let Claude Code or Codex look up where you left off.">
   <meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#181716" media="(prefers-color-scheme: dark)">
-  <meta property="og:title" content="Tacit | See what you did each day">
-  <meta property="og:description" content="Tacit puts AI sessions, chats and recordings on a daily timeline so you can find the original words and let AI tools look them up when you choose.">
+  <meta property="og:title" content="Tacit | Your AI sessions, chats and recordings, on one timeline">
+  <meta property="og:description" content="Tacit puts your AI sessions, chats and recordings from Mac and Android on one timeline. Open any moment to read the original words, and let Claude Code or Codex look up where you left off.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://tacit.jinso.top/en/">
   <meta property="og:locale" content="en_US">
@@ -26,19 +26,15 @@
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
   <script type="module" src="scripts/platform.js"></script>
   <link rel="stylesheet" href="styles/base.css">
-  <link rel="stylesheet" href="styles/hero.css">
-  <link rel="stylesheet" href="styles/day.css">
-  <link rel="stylesheet" href="styles/ai.css">
-  <link rel="stylesheet" href="styles/how.css">
-  <link rel="stylesheet" href="styles/privacy.css">
-  <link rel="stylesheet" href="styles/download.css">
+  <link rel="stylesheet" href="styles/home.css">
+  <noscript><style>body:has(> main.home) .nav .brand { opacity: 1; visibility: visible; transform: none; }</style></noscript>
 </head>
 <body>
   <header class="nav" id="nav">
     <div class="wrap nav-inner">
-      <a class="brand" href="#top" aria-label="Tacit home"><img src="assets/mark.svg" alt="">Tacit</a>
+      <a class="brand" href="#top" aria-label="Tacit home"><svg class="brand-mark" aria-hidden="true"><use href="assets/sources.svg#enso"/></svg>Tacit</a>
       <nav class="nav-links" aria-label="Page navigation">
-        <a href="#day" data-nav-anchor>Timeline</a>
+        <a href="#sources" data-nav-anchor>Recording</a>
         <a href="#ai" data-nav-anchor>AI tools</a>
         <a href="#privacy" data-nav-anchor>Privacy</a>
         <a href="docs/">Docs</a>
@@ -57,18 +53,19 @@
     </div>
   </header>
 
-  <main id="top">
+  <main class="home" id="top">
     <!-- include: sections/hero.html -->
-    <!-- include: sections/how.html -->
-    <!-- include: sections/day.html -->
+    <!-- include: sections/sources.html -->
+    <!-- include: sections/find.html -->
     <!-- include: sections/ai.html -->
+    <!-- include: sections/devices.html -->
     <!-- include: sections/privacy.html -->
     <!-- include: sections/download.html -->
   </main>
 
   <footer class="footer">
     <div class="wrap footer-inner caption">
-      <a class="brand" href="#top"><img src="assets/mark.svg" alt="">Tacit</a>
+      <a class="brand" href="#top"><svg class="brand-mark" aria-hidden="true"><use href="assets/sources.svg#enso"/></svg>Tacit</a>
       <nav class="footer-links" aria-label="Footer links">
         <a href="download/">Download</a>
         <a href="docs/">Docs</a>
@@ -81,6 +78,6 @@
   </footer>
 
   <script type="module" src="scripts/main.js"></script>
-  <script type="module" src="scripts/ai.js"></script>
+  <script type="module" src="scripts/home.js"></script>
 </body>
 </html>

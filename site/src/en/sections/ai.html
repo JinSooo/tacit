@@ -1,62 +1,55 @@
-<section class="section" id="ai" aria-labelledby="ai-title">
-  <div class="wrap">
-    <header class="section-head" data-reveal>
-      <h2 class="heading" id="ai-title">Let AI find where you left off</h2>
-      <p class="lead">Ask a connected AI tool to check project progress or find something you said. It can look up the original record behind an answer.</p>
-    </header>
+<section class="chapter" id="ai" aria-labelledby="ai-title">
+  <div class="home-wrap chapter-grid">
+    <div class="chapter-mark" aria-hidden="true"><span>AI tools</span><i class="chapter-dot"></i></div>
+    <div class="chapter-body">
+      <header class="chapter-head">
+        <h2 class="chapter-title" id="ai-title">Let AI tools look up your records</h2>
+        <p class="chapter-lead">Recording and reading back work without AI. Once connected, ask Claude Code or Codex what you decided last time or where a project left off. It checks Tacit first and answers with the source, so you can open the original to check.</p>
+      </header>
 
-    <div class="ai-layout">
-      <div class="ai-terminal band-night" data-reveal>
-        <header class="ai-terminal-bar">
-          <span class="ai-terminal-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-          <svg aria-hidden="true" width="18" height="18"><use href="assets/sources.svg#terminal"/></svg>
-          <span>Claude Code terminal example</span>
-        </header>
+      <div class="ai-grid">
+        <div class="term" data-term>
+          <p class="term-bar" aria-hidden="true"><span class="term-lights"><i></i><i></i><i></i></span><span>claude — tide-notes</span></p>
 
-        <section class="ai-scene" aria-labelledby="ai-start-title">
-          <h3 id="ai-start-title">Project progress</h3>
-          <p class="ai-command"><span aria-hidden="true">$ </span><code>cd tide-notes &amp;&amp; claude</code></p>
-          <p class="ai-turn"><b>You</b><span>Pick up the print edition of the interview booklet.</span></p>
-          <p class="ai-tool"><svg aria-hidden="true" width="16" height="16"><use href="assets/sources.svg#search"/></svg><span>MCP <code>tacit.project</code></span></p>
-          <div class="ai-context">
-            <p>Recent context recorded by Tacit</p>
-            <p>Project: Tide Notes</p>
-            <ul>
-              <li>Task: Prepare the interview booklet (in progress, summary up to <span class="num">Dec 2, 11:34</span>). The transcripts are grouped by topic, and the PDF contents now point to the right pages. Open: Should the harbor photo span two pages?</li>
-            </ul>
-          </div>
-          <p class="ai-turn"><b>Claude</b><span>The contents pages already line up, so I’ll continue with the body layout. The harbor photo spread is still open, so I’ll keep both layouts for now.</span></p>
-        </section>
+          <section class="term-scene" aria-labelledby="ai-start-title">
+            <h3 class="visually-hidden" id="ai-start-title">Project progress</h3>
+            <p class="term-line term-cmd"><span aria-hidden="true">$ </span><code>cd tide-notes &amp;&amp; claude</code></p>
+            <p class="term-line term-turn"><b>You</b><span>Pick up the print edition of the interview booklet.</span></p>
+            <p class="term-line term-tool"><span>MCP <code>tacit.project</code></span></p>
+            <div class="term-line term-context">
+              <p>Project: Tide Notes</p>
+              <p>Prepare the interview booklet (in progress, up to <span class="num">Dec 2, 11:34</span>): The transcripts are grouped by topic, and the PDF contents now point to the right pages.</p>
+              <p>Open: Should the harbor photo span two pages?</p>
+            </div>
+            <p class="term-line term-turn"><b lang="en">Claude</b><span>The contents pages already line up, so I’ll continue with the body layout. The harbor photo spread is still open, so I’ll keep both layouts for now.</span></p>
+          </section>
 
-        <section class="ai-scene" aria-labelledby="ai-search-title">
-          <h3 id="ai-search-title">Search from an AI tool</h3>
-          <p class="ai-turn"><b>You</b><span>How did we fix the page numbers in the contents?</span></p>
-          <p class="ai-tool"><svg aria-hidden="true" width="16" height="16"><use href="assets/sources.svg#search"/></svg><span>MCP <code>tacit.search</code> → <code>tacit.get</code></span></p>
-          <p class="ai-turn"><b>Claude</b><span>The exporter skipped the cover. Once it was counted and three older drafts were re-exported, the page numbers matched.</span></p>
-          <details class="ai-source">
-            <summary><span>Based on a Codex session, <span class="num">Dec 2, 11:03</span></span></summary>
-            <blockquote>
-              <p><b>Me</b> The PDF contents are one page off. Can you check how the cover is counted?</p>
-              <p><b>Codex</b> The exporter skipped the cover. I counted it and re-exported three older drafts. The page numbers now match.</p>
-            </blockquote>
-          </details>
-        </section>
-      </div>
+          <section class="term-scene" aria-labelledby="ai-search-title">
+            <h3 class="visually-hidden" id="ai-search-title">Find what was said</h3>
+            <p class="term-line term-turn"><b>You</b><span>How did we fix the page numbers in the contents?</span></p>
+            <p class="term-line term-tool"><span>MCP <code>tacit.search</code> → <code>tacit.get</code></span></p>
+            <p class="term-line term-turn"><b lang="en">Claude</b><span>The exporter skipped the cover. Once it was counted and three older drafts were re-exported, the page numbers matched.</span></p>
+            <details class="term-line term-source">
+              <summary>From a Codex session, <span class="num">Dec 2, 11:03</span></summary>
+              <blockquote>
+                <p><b>Me</b>The PDF contents are one page off. Can you check how the cover is counted?</p>
+                <p><b lang="en">Codex</b>The exporter skipped the cover. I counted it and re-exported three older drafts. The page numbers now match.</p>
+              </blockquote>
+            </details>
+          </section>
+        </div>
 
-      <div class="ai-notes prose" data-reveal data-reveal-group style="--reveal-delay: 90ms">
-        <ul class="ai-rules">
-          <li><strong>Connect your AI tools</strong>Connect Claude Code, Codex, Claude Desktop, or Antigravity under Settings › AI on Mac. Other MCP-compatible tools can use the standard configuration.</li>
-          <li><strong>Current project only</strong>Project progress has a length limit and leaves out personal activities.</li>
-          <li><strong>Reads are logged</strong>AI tools can add a record when you ask. They cannot change or delete existing records.</li>
-        </ul>
-
-        <div class="ai-examples">
-          <h3>Things you can ask</h3>
-          <ul>
-            <li>“What did I work on yesterday afternoon?”</li>
-            <li>“What did we decide last time, and what’s still open?”</li>
-            <li>“Save the decisions from this conversation.”</li>
+        <div class="ai-notes">
+          <h3 class="ai-notes-title">Things you can ask</h3>
+          <ul class="ai-asks" role="list">
+            <li>What did I work on yesterday afternoon?</li>
+            <li>What did we decide last time, and what’s still open?</li>
+            <li>Save the decisions from this conversation.</li>
           </ul>
+          <dl class="ai-rules">
+            <div><dt>One-click setup</dt><dd>Connect Claude Code, Codex, Claude Desktop or Antigravity under Settings › AI on Mac. Other MCP tools can use the standard configuration.</dd></div>
+            <div><dt>See what it read</dt><dd>Every lookup is logged under Settings › Privacy › What AI has read on Mac. AI tools add a record only when you ask, and never change or delete existing ones.</dd></div>
+          </dl>
         </div>
       </div>
     </div>

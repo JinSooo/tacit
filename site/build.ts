@@ -478,6 +478,14 @@ function expand(file: string, seen: string[] = []): string {
   );
 }
 
+// 圆相标志与应用图标同源（scripts/export-icons.swift 生成 assets/enso.svg），并进符号表后用 assets/sources.svg#enso 引用。
+function ensoSymbol(svg: string): string {
+  const viewBox = svg.match(/viewBox="([^"]+)"/)?.[1];
+  const body = svg.match(/<svg[^>]*>([\s\S]*)<\/svg>/)?.[1];
+  if (!viewBox || !body) throw new Error("assets/enso.svg 缺少 viewBox 或图形");
+  return `<symbol id="src-enso" viewBox="${viewBox}">${body.trim()}</symbol>`;
+}
+
 // 内联公共样式、脚本和来源符号，资源路径按页面深度前缀调整。
 // 来源符号的 id 加 src- 前缀，避免和页面区块 id（如 #ai）重名。
 // 脚本改成普通脚本并各自包一层块作用域，避免各脚本顶层变量重名。
@@ -486,7 +494,8 @@ function inline(html: string, assetPrefix: string): string {
   const sprite = read("assets/sources.svg")
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace("<svg ", '<svg aria-hidden="true" width="0" height="0" style="position:absolute" ')
-    .replace(/<symbol id="/g, '<symbol id="src-');
+    .replace(/<symbol id="/g, '<symbol id="src-')
+    .replace(/<\/svg>\s*$/, `${ensoSymbol(read("assets/enso.svg"))}</svg>`);
   return html
     .replace(/<link rel="stylesheet" href="([^"]+)">/g, (_, rel: string) => `<style>\n${read(rel)}</style>`)
     .replace(/<script type="module" src="([^"]+)"><\/script>/g, (_, rel: string) => `<script>{\n${read(rel)}}</script>`)
@@ -1229,8 +1238,8 @@ function renderDocsShell(options: {
     ? {
         homeAria: "Tacit 首页",
         navAria: "页面导航",
-        timeline: "时间线",
-        ai: "接续 AI",
+        timeline: "自动记录",
+        ai: "AI 工具",
         privacy: "隐私",
         download: "下载",
         docs: "文档",
@@ -1248,7 +1257,7 @@ function renderDocsShell(options: {
         searchLoading: "正在加载索引…",
         searchError: "无法加载搜索索引",
         searchHint: "按 / 聚焦搜索",
-        footerTagline: "把每天的对话与活动整理成时间线，让任意 AI 接上你的上下文。",
+        footerTagline: "把 AI 对话、聊天和录音放进一条可搜索的时间线。",
         footerAria: "页脚链接",
         releases: "版本记录",
         license: "许可证",
@@ -1256,7 +1265,7 @@ function renderDocsShell(options: {
     : {
         homeAria: "Tacit home",
         navAria: "Page navigation",
-        timeline: "Timeline",
+        timeline: "Recording",
         ai: "Session context",
         privacy: "Privacy",
         download: "Download",
@@ -1275,7 +1284,7 @@ function renderDocsShell(options: {
         searchLoading: "Loading index…",
         searchError: "Unable to load search index",
         searchHint: "Press / to search",
-        footerTagline: "A timeline for your day. Context for your AI tools.",
+        footerTagline: "Your AI sessions, chats and recordings on one searchable timeline.",
         footerAria: "Footer links",
         releases: "Releases",
         license: "License",
@@ -1358,9 +1367,9 @@ function renderDocsShell(options: {
 <body>
   <header class="nav" id="nav">
     <div class="wrap nav-inner">
-      <a class="brand" href="${homeHref}" aria-label="${navLabels.homeAria}"><img src="assets/mark.svg" alt="">Tacit</a>
+      <a class="brand" href="${homeHref}" aria-label="${navLabels.homeAria}"><svg class="brand-mark" aria-hidden="true"><use href="assets/sources.svg#enso"/></svg>Tacit</a>
       <nav class="nav-links" aria-label="${navLabels.navAria}">
-        <a href="${homeHref}#day" data-nav-anchor>${navLabels.timeline}</a>
+        <a href="${homeHref}#sources" data-nav-anchor>${navLabels.timeline}</a>
         <a href="${homeHref}#ai" data-nav-anchor>${navLabels.ai}</a>
         <a href="${homeHref}#privacy" data-nav-anchor>${navLabels.privacy}</a>
         <a href="${docsIndexHref}" aria-current="page">${navLabels.docs}</a>
@@ -1421,7 +1430,7 @@ function renderDocsShell(options: {
 
   <footer class="footer">
     <div class="wrap footer-inner caption">
-      <a class="brand" href="${homeHref}"><img src="assets/mark.svg" alt="">Tacit</a>
+      <a class="brand" href="${homeHref}"><svg class="brand-mark" aria-hidden="true"><use href="assets/sources.svg#enso"/></svg>Tacit</a>
       <span>${navLabels.footerTagline}</span>
       <nav class="footer-links" aria-label="${navLabels.footerAria}">
         <a href="${downloadHref}">${navLabels.download}</a>
