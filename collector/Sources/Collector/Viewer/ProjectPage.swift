@@ -153,8 +153,14 @@ struct ProjectPage: View {
     }
   }
 
+  /// 下面的“最近的进展”等上面“正在推进”就位再出，免得先出来又被整块推下去。
+  private var contextSettled: Bool { reading.contextRevision == store.revision }
+
   @ViewBuilder private var results: some View {
-    if current, let error = timeline.error {
+    if !contextSettled {
+      DelayedProgress(label: L10n.loadingProjectProgress)
+        .padding(.horizontal, TimelineReadingLayout.edge)
+    } else if current, let error = timeline.error {
       ReadingNote(text: error, tone: .problem) { Task { await load() } }
         .padding(.horizontal, TimelineReadingLayout.edge)
     } else if current, let page = timeline.value {
@@ -200,7 +206,8 @@ struct ProjectPage: View {
 
   private func loadOverview() async {
     let revision = store.revision
-    let project = try? await store.dataSource.project(id, level: "detail")
+    // 只用项目的一句话概况：简略档就有，不必拉详细档（真实项目约 1 MB，简略档 26 KB）。
+    let project = try? await store.dataSource.project(id, level: "brief")
     guard !Task.isCancelled, revision == store.revision else { return }
     let brief = project?.brief?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     reading.overview = brief.isEmpty ? nil : (revision, brief)
@@ -215,7 +222,8 @@ struct ProjectPage: View {
       return threads
     }
     if !Task.isCancelled, revision == store.revision, reading.contextRevision != revision {
-      Motion.animate { reading.contextRevision = revision }
+      // 第一次出内容时直接就位：两块同时淡入撑开时，下面“最近的进展”会滑过上面的字（2026-12-07 走查看到）。
+      reading.contextRevision = revision
     }
   }
 
@@ -230,7 +238,7 @@ struct ProjectPage: View {
       return page
     }
     if !Task.isCancelled, revision == store.revision, reading.loadedRevision != revision {
-      Motion.animate { reading.loadedRevision = revision }
+      reading.loadedRevision = revision
     }
   }
 

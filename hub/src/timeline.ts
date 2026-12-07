@@ -143,7 +143,9 @@ export function timelineDays(hub: HubDB, params: URLSearchParams, visible = (_da
     const corrected = store.correctedTimelineItems(row.date, detail.items);
     // 标题和描述在补查出处之前就定了（含用户的修正）。按词搜时先筛掉不含这些词的段，大多数天一段都不剩，
     // 不必再为它们查记录、设备和应用名（2026-12-07 实测每次搜索约 1 秒，几乎都花在这里）。
-    const candidates = q ? corrected.filter(item => matches(item, words)) : corrected;
+    // 按项目筛也一样：项目归属是存好的，先筛掉别的项目的段（按事项筛要等补查出处后才知道，仍走原路）。
+    const candidates = q ? corrected.filter(item => matches(item, words))
+      : project ? corrected.filter(item => item.project_id === project) : corrected;
     if (!candidates.length) continue;
     const items = store.readingItems(candidates).filter(isTimelineItem).filter(item => {
       if (!visible(row.date, item)) return false;
