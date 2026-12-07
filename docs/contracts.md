@@ -695,13 +695,18 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 | `delete` | `{ ids }`（1–100） | `{ deleted }` | `collect` 和 `view` 只删除本设备的记录，忽略已知属于其他设备的 id。中枢还没有的 id 留一个不含内容的墓碑，之后同 id 的记录到达时按重复处理。`admin` 可以删除任意已入库记录；远程设备删除其他设备的记录受 6.11.4 限额，删本设备记录不计入。所有路径走真删流程，连带删除目标的修正。 |
 | `sync` | `{ cursor, summary_exclusions? }`（首次 0） | `{ changes, cursor, more, language }` | 中枢下发给这台设备的变更，按 `seq` 升序，每页最多 200 条；Android 用 `summary_exclusions: true` 接收退出整理标记；`language` 为中枢当前的 `"zh" \| "en"`，供已配对手机对齐单场总结语言；见 6.6 |
 | `sync.ack` | `{ cursor, summary_exclusions? }` | `{ ok: true }` | 删除 `seq ≤ cursor` 的待下发变更。只有 Android 带 `summary_exclusions: true` 才确认并移除退出整理变更。 |
-| `conversations` | `{ from, to }`（毫秒，范围不超过 32 天） | `{ conversations: [{ id, record_ids, start_ms, end_ms, title, summary, points }] }` | 只读：中枢为这台设备自己的录音按场写好的总结（同 `GET /v1/conversations` 的分场和总结）。只返回已有总结且记录全属于调用方的场次；没写总结的场（太短、私密、已退出整理、还在等）不返回，手机照旧显示自己的原文。 |
-| `conversations.put` | `{ summarizing, summaries: [{ id, record_ids, title, summary, points }] }`（`summaries` 最多 50 项；title ≤ 80、summary ≤ 700、points ≤ 5 条且每条 ≤ 200 字符，兼容中文与英文上限） | `{ saved: [id], stale: [id], excluded_record_ids?: [id] }` | 手机每次同步都发：`summarizing` 说明它开没开“AI 总结”，开着时中枢不再给这台设备的对话写总结（已移除的设备不算）。每项是手机按 `conversations` 同一规则分出的一场；`record_ids` 和中枢分出的那一场完全一致、都属于调用方、不私密且未退出整理时才写进 `conversation_summaries`（`saved`），否则 `stale`，手机不再重发。若请求内有本设备已退出整理的录音原文，另回最多 200 个 `excluded_record_ids`，手机立即按 6.6 落库。普通 `stale` 不写退出标记。手机只在这一场的记录都已被中枢确认接收后才发。 |
+| `conversations` | `{ from, to, known_terms_hash? }`（毫秒，范围不超过 32 天） | `{ summary_max_points, known_terms?, conversations: [{ id, record_ids, start_ms, end_ms, title, summary, points, point_sources? }] }` | 只读：中枢为这台设备自己的录音按场写好的总结（同 `GET /v1/conversations` 的分场和总结）。只返回已有总结且记录全属于调用方的场次；没写总结的场（太短、私密、已退出整理、还在等）不返回，手机照旧显示自己的原文。 |
+| `conversations.put` | `{ summarizing, summaries: [{ id, record_ids, title, summary, points, point_sources? }] }`（`summaries` 最多 50 项；title ≤ 80、summary ≤ 700、points 最多 7 条且每条 ≤ 200 字符，兼容中文与英文上限） | `{ summary_max_points, saved: [id], stale: [id], excluded_record_ids?: [id] }` | 手机每次同步都发：`summarizing` 说明它开没开“AI 总结”，开着时中枢不再给这台设备的对话写总结（已移除的设备不算）。每项是手机按 `conversations` 同一规则分出的一场；`record_ids` 和中枢分出的那一场完全一致、都属于调用方、不私密且未退出整理时才写进 `conversation_summaries`（`saved`），否则 `stale`，手机不再重发。若请求内有本设备已退出整理的录音原文，另回最多 200 个 `excluded_record_ids`，手机立即按 6.6 落库。普通 `stale` 不写退出标记。手机只在这一场的记录都已被中枢确认接收后才发。 |
 | `audio.sync`、`audio.sync.ack`、`audio.embeddings`、`audio.skipped`（body 带 `conversation_ref`）、`audio.samples`、`audio.lines` | 同 5.4 对应接口 | 同 5.4 | `audio.lines` 对应本机 `POST /v1/audio/lines`（`{ conversation_ref, lines: [{ at, speaker_id, hidden }] }` → `{ stored }`）。设备只可上传分给自己的样本；对话键不能属于其他设备；上传 `audio.lines` 前须已上传该对话的记录或声纹。本机登记的 Mac（`platform=mac`、`local_only=1`）与历史 `device="mac"` 共享音频归属、清理与分场身份，远端设备按各自 `device_id` 隔离。 |
 | `leave` | `{}` | `{ deleted: true }` | 2026-12-05 起，手机断开连接时发一次，中枢按移除设备处理：已入库的记录保留，之后的请求一律 401，信箱随之删除。直连发不到就投进信箱；两边都不通时照常断开，由用户在电脑上移除。只接受 Android，其他平台返回 403；旧中枢不认识时返回 400。 |
 | `collector.status` | `{ time, transcription: { pending, failed } \| null, outbox_bytes, outbox_dropped, outbox_degraded, hub_busy, queue_peak }` | `{ ok: true }` | 采集端每 60 秒或出错时上报本机健康状态；`time` 为带时区的 RFC 3339，`transcription` 为 `null` 表示录音关闭。中枢按 `device_id` 存进 `distill_state`（`collector_status:<device_id>`），状态接口优先读取已登记设备的上报（优先本机 Mac），无上报时回落到 `collector-status.json`。移除设备时清除其上报。 |
 
 `android.audio` 与 `mac.audio` 记录的 `source_ref` 不能指向其他设备的对话（本机 Mac 与历史 `"mac"` 视为同一音频身份）。每次成功解开的请求都更新设备的 `last_seen`。
+
+- 后台在 `conversations` 和 `conversations.put` 的同步回复里用 `summary_max_points` 声明可接收的要点上限。手机记住当前配对后台最近一次声明的值，换配对或断开时清除。上传时同时截取要点和依据，最多发声明的条数且不超过 7 条，未收到声明时按 5 条。本机保存完整总结。（2026-12-07 Claude 决定，起因是旧后台按 5 条校验，会整批拒收新版手机的 6 到 7 条要点。）
+- 已配对 Android 开着手机对话总结时，在常规 `conversations` 拉取中带 `known_terms_hash`。手机没有名单时传空字符串，有名单时对按原顺序用换行连接的词取 UTF-8 SHA-256 小写十六进制值。后台只给已通过 `conversations.put` 声明开启的 Android 返回有变化的 `known_terms: string[]`，空数组撤下已有名单。省略字段表示无需写入，旧后台和旧手机照常同步。直连和信箱用同一个回复格式，不增加同步频率。名单单独保存在手机加密库，不进信箱同步日志或诊断导出。关闭手机对话总结、断开或换配对时清除。
+- 单场总结的可选 `point_sources` 由 `conversations.put` 上报、由 `conversations` 下发，并随 `GET /v1/conversations/:id` 和 `conversations.detail` 返回。它是与 `points: string[]` 按下标一一对应的数组，例：`"point_sources": [[{"record_id":"<原始记录 ID>","revision_id":"<正文版本 ID>","line_index":1}],[]]`。每条要点最多两个位置，空数组表示没有可用依据。无该字段是旧总结，仍照常读取；旧客户端可忽略该字段。 后台把依据按总结 ID 存在 `conversation_point_sources`，和总结同一事务写入。覆盖或删除总结时撤下旧依据。
+- `record_id` 指原始录音记录，`revision_id` 指引用时的当前正文版本（未修正时同原始记录 ID）。`line_index` 是正文按 LF 切开的零基行偏移，计入空行，与转写时间戳、整理后段落编号和模型行号独立。详情的 `records[].revision_id` 标明每条原文的当前正文版本；核对两个 ID，再取 `records[].body` 的对应行。同一秒多句或合并段中的各句可以分别定位。正文版本已更换、记录或行不可用时舍弃该位置，保持要点文字。删除原始记录仍撤下受影响的整份总结。
 
 ### 6.6 下发变更
 
@@ -966,6 +971,7 @@ CREATE TABLE project_context_cache (
 
 #### Android 查看端（2026-11-24）
 
+- 单场对话总结随常规 `conversations` 回复下发给采集和查看设备。开着手机对话总结的 Android 可随这份结果接收可选 `known_terms`，见 6.5。
 - Android 设备可使用采集或查看邀请，也可在这两种权限之间切换。Mac 设置的“添加设备 → 手机”签发查看邀请。既有手机配对继续有效。设备协议 `relay` 的加密成功回复含当前设备的 `role`，Android 仅在 `view` 下拉取，旧中枢未返回权限时按采集处理。
 - 打开 App、前台每 30 秒及现有的 15 分钟定期同步检查时间线。直连优先，经信箱处理 `projection.delta`、`projection.invalidate`、`projection.hint` 和 `projection.reset`，遇到缺口从已保存游标拉取。同步只保存 `day` 实体，冷启动使用 `window_days=30`。游标和最近 30 天的实体原子写入同一个 Android Keystore AES-GCM 加密快照，落盘后确认。删除、原文失效与重置先应用到缓存，采集权限、设备请求 401、解除配对或信箱凭证被拒时清空。
 - 时间线按天显示概述、已整理段落和当天草稿，手机本地录音的原文 ID 都被时间线覆盖时折叠为中枢段。多台设备出现在当天时间线时，简约档提供设备筛选，默认显示全部设备，筛选后只显示所选设备的段和本机录音，概述也随之收起；没有 `devices` 的旧缓存段继续显示以保持兼容。点开中枢段按需调用 `records.get`，带 `include_corrections` 以显示最新的修正，不传 `include_private`，原文只存在当前详情页内存，离页或失效时清除。经信箱的投影和原文读取回复不进入手机持久同步日志。

@@ -496,6 +496,11 @@ public struct ConversationRef: Decodable, Hashable, Sendable {
 /// 一场对话的整理结果（hub 的 /v1/conversations/:id）：整理过的原文和总结。
 public struct ConversationDetail: Decodable, Equatable, Sendable {
   public struct Turn: Decodable, Hashable, Sendable { public let at: String; public let speaker: String; public let text: String }
+  public struct PointSource: Decodable, Equatable, Sendable {
+    public let recordId: String
+    public let revisionId: String
+    public let lineIndex: Int
+  }
   public let id: String
   public let recordIds: [String]
   public let start: String
@@ -506,9 +511,15 @@ public struct ConversationDetail: Decodable, Equatable, Sendable {
   public let title: String?
   public let summary: String?
   public let points: [String]
+  public let pointSources: [[PointSource]]?
   public let turns: [Turn]
   /// 每条记录现在的正文（有修正时用修正）。
-  public struct Raw: Decodable, Hashable, Sendable { public let id: String; public let tStart: String; public let body: String }
+  public struct Raw: Decodable, Hashable, Sendable {
+    public let id: String
+    public let revisionId: String?
+    public let tStart: String
+    public let body: String
+  }
   public let records: [Raw]?
 }
 

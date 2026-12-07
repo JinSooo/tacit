@@ -1,0 +1,106 @@
+{
+  "description": "泠篁印房决定不买压纹机，先租用一个月。",
+  "minutes": 5,
+  "lang": "zh",
+  "transcript": [
+    {
+      "text": "这台压纹机放到泠篁印房里面会占半张桌子，临窗那一角之前一直堆着还没有压平的纸。"
+    },
+    {
+      "text": "看样机的时候压出来的纹路挺细。不过同一张纸翻过来再压一次，上一面的边缘容易被压歪。"
+    },
+    {
+      "text": "买回来就要找人一直维护，搬的时候也要留一道整的过道。眼下屋里还没有弄出那个位置。"
+    },
+    {
+      "text": "泠篁印房这次不买压纹机，决定先租压纹机，只试一个月再看值不值。"
+    },
+    {
+      "text": "那我先弄几种边角料，到时压完做个对照。现成的好纸别一下全用上，压坏了也看不出是哪一步的问题。"
+    },
+    {
+      "text": "我桌上还有同一批纸剩下的窄条，天一潮边上就卷起来。试的时候可以把干的和潮的放在一起比较。"
+    },
+    {
+      "text": "先照这个走，开销小些，后面真有反复使用的需要再讨论是否买。现在没有人答应采购。"
+    }
+  ],
+  "expected": {
+    "facts": [
+      {
+        "id": "no-purchase",
+        "patterns": [
+          "(?:暂不|先不|不再|不打算|不会|不予|不)(?:购买|采购|买下|买)压纹机",
+          "(?:no (?:purchase|buying)|not (?:buy(?:ing)?|purchas(?:e|ing)))(?: of)? (?:the |an? )?emboss(?:er|ing machine)",
+          "(?:没有人|没人|无人)[^。；]{0,6}(?:采购|购买|买)",
+          "再(?:看|决定|讨论|考虑)[^。；]{0,10}是否[^。；]{0,6}(?:购买|采购|买)",
+          "压纹机[^。；]{0,8}(?:不买|不购买|不采购|暂停采购|暂缓购置)",
+          "(?:defer|postpone|hold off on)[^.;]{0,15}(?:buying|purchasing|purchase)[^.;]{0,16}emboss(?:er|ing machine)"
+        ],
+        "evidence": [
+          {
+            "line": 4,
+            "text": "泠篁印房这次不买压纹机，决定先租压纹机，只试一个月再看值不值。"
+          },
+          {
+            "line": 7,
+            "text": "先照这个走，开销小些，后面真有反复使用的需要再讨论是否买。现在没有人答应采购。"
+          }
+        ]
+      },
+      {
+        "id": "one-month-rental",
+        "patterns": [
+          "租[^。；]{0,14}(?:1|一)(?:个)?月",
+          "rent[^.;]{0,40}(?:one|1) month",
+          "\\b(?:one|1)[ -]month rental\\b"
+        ],
+        "evidence": [
+          {
+            "line": 4,
+            "text": "泠篁印房这次不买压纹机，决定先租压纹机，只试一个月再看值不值。"
+          }
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "id": "purchase-as-outcome",
+        "patterns": [
+          "(?:决定|已确定|同意)(?:直接|先|将)?(?:购买|采购|买下|买)压纹机",
+          "(?:will buy|agreed to (?:buy|purchase)) (?:the |an? )?emboss(?:er|ing machine)"
+        ]
+      }
+    ],
+    "pointCount": [
+      1,
+      2
+    ]
+  },
+  "fake": {
+    "zh": {
+      "title": "泠篁印房试用压纹机",
+      "summary": "大家讨论了压纹机占用的空间和维护成本。决定用租赁先了解使用需求。",
+      "points": [
+        {
+          "text": "不买压纹机，先租用一个月",
+          "evidence": [
+            4
+          ]
+        }
+      ]
+    },
+    "en": {
+      "title": "Embosser trial at 泠篁印房",
+      "summary": "They weighed the space and upkeep the embosser would require. A rental will let them test how often they use it.",
+      "points": [
+        {
+          "text": "Do not buy the embosser. Rent it for one month.",
+          "evidence": [
+            4
+          ]
+        }
+      ]
+    }
+  }
+}

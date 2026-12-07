@@ -1,5 +1,5 @@
 import { isLoopback } from "../../../packages/model-settings/index.ts";
-import { observeRequest, parseModelOutput, stripLeadingThinking, tokens } from "./process.ts";
+import { observeRequest, parseModelOutput, stripLeadingThinking, tokens, TruncatedModelResponse } from "./process.ts";
 import { contentRefused, httpModelError, ModelError, modelErrorCategory } from "./error-category.ts";
 import type { BackendContext, ReadKey } from "./types.ts";
 import { proxiedFetch, proxyFor } from "../net/system-proxy.ts";
@@ -87,7 +87,7 @@ export async function httpComplete(ctx: BackendContext, readKey: ReadKey): Promi
         : u.prompt_tokens);
       ctx.metrics.outputTokens = tokens(anthropic ? body?.usage?.output_tokens : body?.usage?.completion_tokens);
       if (anthropic) {
-        if (body.stop_reason === "max_tokens") throw new ModelError("schema_mismatch");
+        if (body.stop_reason === "max_tokens") throw new TruncatedModelResponse();
         const tool = body?.content?.find((part: any) => part.type === "tool_use" && part.name === "emit_result");
         if (!tool && ctx.req.plainTextField && body.stop_reason === "end_turn") {
           const parts: { type: string; text?: string }[] = body.content ?? [];
@@ -100,6 +100,7 @@ export async function httpComplete(ctx: BackendContext, readKey: ReadKey): Promi
         return tool.input;
       }
       const choice = body?.choices?.[0];
+      if (choice?.finish_reason === "length") throw new TruncatedModelResponse();
       if (choice?.finish_reason !== "stop" || choice.message?.refusal || typeof choice.message?.content !== "string") throw new ModelError("schema_mismatch");
       ctx.metrics.outputChars = Array.from(choice.message.content).length;
       // 部分思考型模型把思考过程用 <think> 包在正文开头。

@@ -8,6 +8,7 @@ import type { Lang } from "../../../packages/i18n/language.ts";
 import { hasCjkLeakage, summaryLength } from "../i18n/units.ts";
 import * as zh from "./prompts/zh.ts";
 import * as en from "./prompts/en.ts";
+import conversationSummary from "./prompts/conversation-summary.json";
 
 export * from "./prompts/zh.ts";
 export { CONVERSATION_SYSTEM_EN, CONVERSATION_SCHEMA_EN } from "./prompts/en.ts";
@@ -198,7 +199,7 @@ export interface DayOutput {
 /**
  * 模型请求只使用新格式。本地校验前兼容仍返回单个编号的提供方。
  * 省略理由：模型常把类别和说明写在一起（“empty 仅收到食品推荐。”），按开头的类别名识别；
- * 认不出类别的省略按结果处理（有文字就成段，没有文字由 composeReview 报警并留在未入时间线）。
+ * 认不出类别的省略按结果校验。没有可用文字时留给逐段重试。
  */
 export function normalizeDayOutput(output: unknown, lang: Lang = "zh"): unknown {
   if (!output || typeof output !== "object" || !("highlight" in output)) return output;
@@ -236,12 +237,17 @@ export function normalizeDayOutput(output: unknown, lang: Lang = "zh"): unknown 
 
 // ---------- 对话总结（minute 档） ----------
 
-export function conversationPrompt(meta: { start: string; end: string; app: string | null }, transcript: string, lang: Lang = "zh"): string {
-  if (lang === "en") return `Time: ${meta.start}–${meta.end}${meta.app ? `, app: ${meta.app}` : ""}\n<data>\n${transcript}\n</data>`;
-  return `时间：${meta.start}–${meta.end}${meta.app ? `，会议软件：${meta.app}` : ""}\n<data>\n${transcript}\n</data>`;
+export function conversationPrompt(meta: { start: string; end: string; app: string | null }, transcript: string,
+  pointLimit: number, lang: Lang = "zh", terms: readonly string[] = []): string {
+  const header = lang === "en" ? `Time: ${meta.start}–${meta.end}${meta.app ? `, app: ${meta.app}` : ""}`
+    : `时间：${meta.start}–${meta.end}${meta.app ? `，会议软件：${meta.app}` : ""}`;
+  const vocabulary = terms.length ? `\n\n${conversationSummary[lang].knownTermsInstruction}\n${json(terms)}\n` : "";
+  const limit = conversationSummary[lang].pointLimitInstruction.replace("{limit}", String(pointLimit));
+  return `${header}\n${limit}${vocabulary}\n${dataBlock(transcript)}`;
 }
 
-export interface ConversationOutput { title: string; summary: string; points: string[] }
+export interface ConversationPoint { text: string; lines?: number[] }
+export interface ConversationOutput { title: string; summary: string; points: ConversationPoint[] }
 
 // ---------- 合并重复线程（每天一次，hour 档） ----------
 

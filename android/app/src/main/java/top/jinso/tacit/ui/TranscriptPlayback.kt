@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
@@ -34,6 +35,8 @@ import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.audio.RetainedUtterance
 import top.jinso.tacit.audio.TranscriptAudio
 import top.jinso.tacit.audio.TranscriptDetail
+import top.jinso.tacit.core.TranscriptLine
+import top.jinso.tacit.core.TranscriptTurn
 import top.jinso.tacit.core.readableTranscriptTurns
 import top.jinso.tacit.core.transcriptLine
 
@@ -114,51 +117,12 @@ internal fun TranscriptReading(
     val lines = remember(detail.body, audio.isNotEmpty()) {
         if (audio.isEmpty()) emptyList() else detail.body.lines().map(::transcriptLine)
     }
-    val strings = uiStrings()
-    val active = LocalContentActive.current
     SelectionContainer(modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(if (audio.isEmpty()) 20.dp else 24.dp)) {
             turns.forEachIndexed { index, turn ->
                 key(turn.sourceLines.first()) {
-                    val source = turn.sourceLines
-                    val single = source.singleOrNull()?.let(audio::get)
-                    var expanded by rememberSaveable { mutableStateOf(false) }
-                    val canExpand = source.size > 1 && source.any(audio::containsKey)
-                    val matches = highlights[index].orEmpty()
-                    val locate = onLocated.takeIf { index == first }
-                    Column {
-                        TranscriptSpeaker(turn.line.speaker)
-                        when {
-                            single != null -> TranscriptAudioLine(turn.line.text, single.audio, player, matches, locate)
-                            canExpand -> {
-                                val label = strings.text(if (expanded) R.string.transcript_hide_lines else R.string.transcript_show_lines)
-                                Row(
-                                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(active, label, Role.Button) {
-                                        if (expanded && source.any { audio[it]?.audio?.key == player.playing }) player.stop()
-                                        expanded = !expanded
-                                    },
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    TranscriptWords(turn.line.text, Modifier.weight(1f), matches, locate)
-                                    ExpandChevron(expanded, tacitColors.muted)
-                                }
-                                Reveal(expanded) {
-                                    ActiveScope(expanded) {
-                                        Column(Modifier.padding(start = 12.dp)) {
-                                            source.forEach { sourceIndex ->
-                                                val text = lines[sourceIndex].text
-                                                val target = audio[sourceIndex]
-                                                if (target != null) TranscriptAudioLine(text, target.audio, player)
-                                                else Text(text, Modifier.padding(vertical = 8.dp), color = tacitColors.readingBody, style = readingTextStyle)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            else -> TranscriptWords(turn.line.text, matches = matches, onLocated = locate)
-                        }
-                    }
+                    TranscriptTurnReading(turn, lines, audio, player, matches = highlights[index].orEmpty(),
+                        onLocated = onLocated.takeIf { index == first })
                 }
             }
         }
@@ -166,8 +130,59 @@ internal fun TranscriptReading(
 }
 
 @Composable
+internal fun TranscriptTurnReading(
+    turn: TranscriptTurn,
+    lines: List<TranscriptLine>,
+    audio: Map<Int, RetainedUtterance>,
+    player: TranscriptPlayer,
+    text: AnnotatedString = AnnotatedString(turn.line.text),
+    matches: List<IntRange> = emptyList(),
+    onLocated: (() -> Unit)? = null,
+) {
+    val strings = uiStrings()
+    val active = LocalContentActive.current
+    val source = turn.sourceLines
+    val single = source.singleOrNull()?.let(audio::get)
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val canExpand = source.size > 1 && source.any(audio::containsKey)
+    Column {
+        TranscriptSpeaker(turn.line.speaker)
+        when {
+            single != null -> TranscriptAudioLine(text, single.audio, player, matches, onLocated)
+            canExpand -> {
+                val label = strings.text(if (expanded) R.string.transcript_hide_lines else R.string.transcript_show_lines)
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(active, label, Role.Button) {
+                        if (expanded && source.any { audio[it]?.audio?.key == player.playing }) player.stop()
+                        expanded = !expanded
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TranscriptWords(text, Modifier.weight(1f), matches, onLocated)
+                    ExpandChevron(expanded, tacitColors.muted)
+                }
+                Reveal(expanded) {
+                    ActiveScope(expanded) {
+                        Column(Modifier.padding(start = 12.dp)) {
+                            source.forEach { index ->
+                                val line = lines[index].text
+                                val target = audio[index]
+                                if (target != null) TranscriptAudioLine(AnnotatedString(line), target.audio, player)
+                                else Text(line, Modifier.padding(vertical = 8.dp), color = tacitColors.readingBody, style = readingTextStyle)
+                            }
+                        }
+                    }
+                }
+            }
+            else -> TranscriptWords(text, matches = matches, onLocated = onLocated)
+        }
+    }
+}
+
+@Composable
 private fun TranscriptAudioLine(
-    text: String, target: TranscriptAudio, player: TranscriptPlayer, matches: List<IntRange> = emptyList(),
+    text: AnnotatedString, target: TranscriptAudio, player: TranscriptPlayer, matches: List<IntRange> = emptyList(),
     onLocated: (() -> Unit)? = null,
 ) {
     val playing = player.playing == target.key
@@ -188,6 +203,12 @@ private fun TranscriptAudioLine(
 @Composable
 internal fun TranscriptWords(
     text: String, modifier: Modifier = Modifier, matches: List<IntRange> = emptyList(), onLocated: (() -> Unit)? = null,
+) = TranscriptWords(AnnotatedString(text), modifier, matches, onLocated)
+
+@Composable
+internal fun TranscriptWords(
+    text: AnnotatedString, modifier: Modifier = Modifier, matches: List<IntRange> = emptyList(),
+    onLocated: (() -> Unit)? = null,
 ) {
     if (matches.isEmpty()) {
         Text(text, modifier, color = tacitColors.readingBody, style = readingTextStyle)

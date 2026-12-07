@@ -18,6 +18,7 @@ import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
+import java.util.UUID
 import top.jinso.tacit.MainActivity
 import top.jinso.tacit.R
 import top.jinso.tacit.i18n.AppLocale
@@ -125,6 +126,8 @@ class AudioRecorderService : Service() {
         val block = ShortArray(1600)
         var used = 0; var start = System.currentTimeMillis()
         var needsTimestamp = true
+        var captureRun: String? = null
+        var hasPreviousFull = false
         try {
             val minimum = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             check(minimum > 0)
@@ -210,11 +213,15 @@ class AudioRecorderService : Service() {
                 }
                 if (needsTimestamp) {
                     start = System.currentTimeMillis() - n * 1000L / SAMPLE_RATE
+                    captureRun = UUID.randomUUID().toString()
+                    synchronized(runtime.control) { runtime.activeCaptureRun = captureRun }
+                    hasPreviousFull = false
                     needsTimestamp = false
                 }
                 block.copyInto(segment, used, 0, n); used += n; block.fill(0)
                 if (used == segment.size) {
-                    runtime.captured(segment, start, token)
+                    runtime.captured(segment, start, token, checkNotNull(captureRun))
+                    hasPreviousFull = true
                     start += segment.size * 1000L / SAMPLE_RATE
                     segment.fill(0); used = 0
                 }
@@ -227,9 +234,15 @@ class AudioRecorderService : Service() {
             }
         } finally {
             runtime.app.captureState.microphoneChanged()
-            if (!silence.silenced && used >= SAMPLE_RATE / 2) {
-                val tail=segment.copyOf(used)
-                try { runtime.captured(tail,start,token,final=true) } catch (_: Exception) { runtime.report(R.string.recording_tail_failed) } finally { tail.fill(0) }
+            // A very short tail can finish speech from the preceding file. The VAD still
+            // discards it when it is isolated.
+            if (!silence.silenced && used > 0 && (used >= MIN_VOICE_SAMPLES || hasPreviousFull)) {
+                val tail = segment.copyOf(used)
+                try {
+                    runtime.captured(tail, start, token, checkNotNull(captureRun), final = true)
+                } catch (_: Exception) {
+                    runtime.report(R.string.recording_tail_failed)
+                } finally { tail.fill(0) }
             }
             synchronized(runtime.control) {
                 running = false
@@ -239,6 +252,7 @@ class AudioRecorderService : Service() {
                 if (token == runtime.generation) runtime.requested = false
                 runtime.recording = false
             }
+            captureRun?.let(runtime::captureFinished)
             segment.fill(0); block.fill(0)
             if (Build.VERSION.SDK_INT >= 29) callback?.let { cb -> runCatching { input?.unregisterAudioRecordingCallback(cb) } }
             runCatching { input?.stop() }; input?.release(); recorder = null

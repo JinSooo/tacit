@@ -1,0 +1,40 @@
+{
+  "boundaries": [
+    {"parts": [{"text": "展", "repeat": 599}], "units": 599, "pointLimit": 2},
+    {"parts": [{"text": "展", "repeat": 600}], "units": 600, "pointLimit": 3},
+    {"parts": [{"text": "展", "repeat": 1999}], "units": 1999, "pointLimit": 3},
+    {"parts": [{"text": "展", "repeat": 2000}], "units": 2000, "pointLimit": 4},
+    {"parts": [{"text": "展", "repeat": 4999}], "units": 4999, "pointLimit": 4},
+    {"parts": [{"text": "展", "repeat": 5000}], "units": 5000, "pointLimit": 5},
+    {"parts": [{"text": "展", "repeat": 11999}], "units": 11999, "pointLimit": 5},
+    {"parts": [{"text": "展", "repeat": 12000}], "units": 12000, "pointLimit": 6},
+    {"parts": [{"text": "展", "repeat": 29999}], "units": 29999, "pointLimit": 6},
+    {"parts": [{"text": "展", "repeat": 30000}], "units": 30000, "pointLimit": 7},
+    {"parts": [{"text": "blue! ", "repeat": 299}, {"text": "展。😀", "repeat": 2}], "units": 600, "pointLimit": 3}
+  ],
+  "overflow": {
+    "utterances": [
+      {"text": "先逐项检查展柜的摆放与色标再安排后续的准备工作。", "repeat": 10},
+      {"text": "接下来先查图纸。", "repeat": 1},
+      {"text": "周六带底座。", "repeat": 1}
+    ],
+    "pointLimit": 2,
+    "reply": {
+      "title": "展柜盘点",
+      "summary": "大家定下了展柜的盘点安排。",
+      "points": [
+        {"text": "先查图纸", "lines": [2]},
+        {"text": "周六带底座", "lines": [3]},
+        {"text": "先查图纸", "lines": [1]},
+        {"text": "把灯移到门边", "lines": [1]},
+        {"text": "清点备用标签", "lines": [2]},
+        {"text": "箱子留在墙边", "lines": [3]},
+        {"text": "按原顺序收尾", "lines": [3]}
+      ]
+    },
+    "kept": [
+      {"text": "先查图纸", "lines": [2]},
+      {"text": "周六带底座", "lines": [3]}
+    ]
+  }
+}

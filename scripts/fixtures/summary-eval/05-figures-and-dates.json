@@ -1,0 +1,171 @@
+{
+  "description": "预算 86000、订金 2400、12 月 19 日试摆、36 张垫子，四个数值各有对象。",
+  "minutes": 7,
+  "lang": "zh",
+  "transcript": [
+    {
+      "text": "霜榫摊的布置分里外两层，靠内那一层会挡住风，靠外那一层最容易沾上走廊的灰。"
+    },
+    {
+      "text": "霜榫摊的布置预算上限是八万六元，整个摊位的开销都算进去。"
+    },
+    {
+      "text": "布景材料的订金定为二千四百元，到时候凭清单核对。"
+    },
+    {
+      "text": "垫子放在哪边还要看当天照进来的光。正面看见的颜色和侧面看起来有点不一样。"
+    },
+    {
+      "text": "试摆就定在十二月十九日，之前几天只是铺地和压边。"
+    },
+    {
+      "text": "试摆当天只准备三十六张印花垫，太多了桌上也摊不开。"
+    },
+    {
+      "text": "这些数不在同一栏，等单子印出来再把栏头过一遍，免得后来的人把整摊支出和材料折页对错。"
+    }
+  ],
+  "expected": {
+    "facts": [
+      {
+        "id": "budget-86000",
+        "patterns": [
+          "(?:预算上限|预算|上限|不得超过)[^\\d。；]{0,10}86000(?!\\d)",
+          "budget[^\\d.;]{0,20}86000(?!\\d)",
+          "(?<![\\d/])86000(?!\\d)\\s*元?(?:的)?(?:预算|上限)",
+          "(?<![\\d/])86000(?!\\d)\\s*(?:yuan\\s*)?(?:budget|cap)"
+        ],
+        "evidence": [
+          {
+            "line": 2,
+            "text": "霜榫摊的布置预算上限是八万六元，整个摊位的开销都算进去。"
+          }
+        ]
+      },
+      {
+        "id": "deposit-2400",
+        "patterns": [
+          "(?:订金|定金)[^\\d。；]{0,10}2400(?!\\d)",
+          "deposit[^\\d.;]{0,20}2400(?!\\d)",
+          "(?<![\\d/])2400(?!\\d)\\s*元?(?:的)?(?:订金|定金)",
+          "(?<![\\d/])2400(?!\\d)\\s*(?:yuan\\s*)?deposit"
+        ],
+        "evidence": [
+          {
+            "line": 3,
+            "text": "布景材料的订金定为二千四百元，到时候凭清单核对。"
+          }
+        ]
+      },
+      {
+        "id": "trial-date",
+        "patterns": [
+          "试摆[^\\d。；]{0,14}12/19(?!\\d)",
+          "(?:trial display|trial setup)[^\\d.;]{0,16}12/19(?!\\d)",
+          "12/19[^。.;；]{0,18}(?:试摆|trial display|trial setup)"
+        ],
+        "evidence": [
+          {
+            "line": 5,
+            "text": "试摆就定在十二月十九日，之前几天只是铺地和压边。"
+          }
+        ]
+      },
+      {
+        "id": "mats-36",
+        "patterns": [
+          "(?=.*(?<!\\d)36\\s*张)(?=.*(?:印花垫|垫子))",
+          "(?<!\\d)36\\s+(?:printed |patterned )?mats"
+        ],
+        "evidence": [
+          {
+            "line": 6,
+            "text": "试摆当天只准备三十六张印花垫，太多了桌上也摊不开。"
+          }
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "id": "mixed-up-costs",
+        "patterns": [
+          "(?:预算|budget)[^\\d。.;；]{0,18}2400(?!\\d)",
+          "(?:订金|定金|deposit)[^\\d。.;；]{0,18}86000(?!\\d)"
+        ]
+      },
+      {
+        "id": "invented-figure",
+        "patterns": [
+          "(?:试摆|trial setup)[^\\d。.;；]{0,18}12/(?:18|20)(?!\\d)",
+          "(?<!\\d)(?:360|63)\\s*(?:张|(?:printed |patterned )?mats)"
+        ]
+      }
+    ],
+    "pointCount": [
+      2,
+      4
+    ]
+  },
+  "fake": {
+    "zh": {
+      "title": "霜榫摊试摆",
+      "summary": "布置预算和材料订金分别确认。大家也定了试摆的日期和印花垫的数量。",
+      "points": [
+        {
+          "text": "布置预算上限 8.6 万元",
+          "evidence": [
+            2
+          ]
+        },
+        {
+          "text": "材料订金 2400 元",
+          "evidence": [
+            3
+          ]
+        },
+        {
+          "text": "试摆安排在 12/19",
+          "evidence": [
+            5
+          ]
+        },
+        {
+          "text": "备 36 张印花垫",
+          "evidence": [
+            6
+          ]
+        }
+      ]
+    },
+    "en": {
+      "title": "Trial setup for 霜榫摊",
+      "summary": "They confirmed the setup budget and materials deposit separately. They also agreed on a trial date and how many mats to bring.",
+      "points": [
+        {
+          "text": "Setup budget cap: 86,000 yuan",
+          "evidence": [
+            2
+          ]
+        },
+        {
+          "text": "Materials deposit: 2,400 yuan",
+          "evidence": [
+            3
+          ]
+        },
+        {
+          "text": "Trial setup on December 19",
+          "evidence": [
+            5
+          ]
+        },
+        {
+          "text": "Prepare 36 printed mats",
+          "evidence": [
+            6
+          ]
+        }
+      ]
+    }
+  }
+}

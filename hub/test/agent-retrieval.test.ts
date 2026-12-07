@@ -12,6 +12,7 @@ import { sliceFrames } from "../src/distill/frames.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { Projection } from "../src/devices/projection.ts";
 import { fixture, setup } from "./helpers.ts";
+import searchExamples from "../../schema/fixtures/record-search-approximate.json";
 
 let ctx: ReturnType<typeof setup>;
 beforeEach(() => { ctx = setup(); });
@@ -343,4 +344,85 @@ test("branching corrections resolve the newest version, keep old pins and withdr
   expect(ctx.db.get(root.id)?.corrections.map(r => r.id)).toEqual([sibling.id]);
   expect((await read("get", { id: root.id, level: "detail" })).page.item)
     .toMatchObject({ version_id: sibling.id, sensitivity: "normal", body: sibling.body });
+});
+
+test("search appends labeled partial results only below three strict hits and audits returned versions", async () => {
+  const { partial } = searchExamples;
+  const note = (body: string, minute: number, fields: Partial<ReturnType<typeof fixture>> = {}) => fixture({
+    title: "展馆排练", source: "manual.note", body, t_start: new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString(), ...fields,
+  });
+  const weak = note(partial.weak, 0, { sensitivity: "private" });
+  const strong = note(partial.strong, 1);
+  const generic = Array.from({ length: 20 }, (_, i) => note(partial.generic, i + 2));
+  const perfect = Array.from({ length: 3 }, (_, i) => note(partial.query, i + 30));
+  expect(ctx.db.ingest([weak, strong, ...generic, ...perfect]).accepted).toBe(25);
+  const filters = { q: partial.query, from: weak.t_start, source: weak.source, device: weak.device, limit: "1" };
+  const until = (i: number) => note("", 29 + i).t_start;
+  for (let count = 0; count <= 3; count++) {
+    const args = { ...filters, to: until(count) };
+    const { page } = await read("search", args);
+    expect(page.records.map((record: any) => record.id)).toEqual(count ? [perfect[count - 1]!.id] : []);
+    if (count < 3) {
+      expect(page.approximate_records.map((record: any) => record.id)).toEqual([strong.id, weak.id]);
+      expect(page.approximate_records[1]).toMatchObject({
+        version_id: weak.id, match_mode: "partial_terms", matched_terms: partial.matched_terms,
+        missing_terms: partial.missing_terms, private: true,
+      });
+      expect(page.hint).toContain("verify the original with get");
+      expect(page.approximate_records[1].snippet).toBe(partial.weak);
+    } else expect(page).not.toHaveProperty("approximate_records");
+    if (count > 1) {
+      const next = (await read("search", { ...args, cursor: page.next_cursor })).page;
+      expect(next.records.map((record: any) => record.id)).toEqual([perfect[count - 2]!.id]);
+      expect(next).not.toHaveProperty("approximate_records");
+    } else expect(page.next_cursor).toBeNull();
+  }
+  const audits = new AgentReads(ctx.db).audit(new URLSearchParams({ limit: "100" })).reads;
+  const search = audits.find((row: any) => row.args.approximate_result_ids && row.result_ids.length === 3)!;
+  expect(search).toMatchObject({ args: { approximate_result_ids: [strong.id, weak.id], record_result_count: 1 },
+    result_ids: [perfect[1]!.id, strong.id, weak.id] });
+  expect(search.result_versions?.map((row: any) => row.version_id).sort()).toEqual([perfect[1]!.id, strong.id, weak.id].sort());
+  const narrow = (await read("search", { ...filters, q: "星舟 失踪词 星舟", to: until(0) })).page;
+  expect(narrow).not.toHaveProperty("approximate_records");
+  expect(narrow.notice).toContain("This search returned no matches");
+  const noKeywords = (await read("search", { ...filters, q: "", to: until(0) })).page;
+  expect(noKeywords).not.toHaveProperty("approximate_records");
+});
+
+for (const example of searchExamples.near) {
+  test(`search finds ${example.name} without widening time, source, device, or protected characters`, async () => {
+    const at = "2026-01-01T00:00:00.000Z";
+    const common = { title: "展馆测试", source: "manual.note", t_start: at, device: "mac" };
+    const valid = example.windows.map(window => fixture({ ...common, body: "引文：" + window + "。" }));
+    const outside = [
+      fixture({ ...common, body: example.query, t_start: "2026-01-02T00:00:00.000Z" }),
+      fixture({ ...common, body: example.query, device: "other" }),
+      fixture({ ...common, body: example.query, source: "mac.audio" }),
+    ];
+    const distractors = example.rejected.map(body => fixture({ ...common, body }));
+    const records = [...valid, ...outside, ...distractors];
+    expect(ctx.db.ingest(records).accepted).toBe(records.length);
+    const { page } = await read("search", { q: example.query, from: at, to: at, source: common.source, device: common.device });
+    expect(page.records).toEqual([]);
+    expect(page.next_cursor).toBeNull();
+    expect(page.approximate_records.map((row: any) => row.id).sort()).toEqual(valid.map(row => row.id).sort());
+    const windows = page.approximate_records.map((row: any) => row.matched_text);
+    expect(windows.sort()).toEqual(example.windows.slice().sort());
+    for (const hit of page.approximate_records) {
+      expect(hit).toMatchObject({ match_mode: "near_text", matched_terms: [], missing_terms: [example.query] });
+      expect(hit.snippet).toContain(hit.matched_text);
+      const pinned = (await read("get", { id: hit.record_id, version_id: hit.version_id, level: "detail" })).page;
+      expect(pinned.item.body).toContain(hit.matched_text);
+    }
+  });
+}
+
+test("search snippets explain title-only and joined Chinese/Latin keyword hits", async () => {
+  const { titleOnly, mixed } = searchExamples;
+  const records = [titleOnly, mixed].map(({ title, body }) => fixture({ title, body }));
+  expect(ctx.db.ingest(records).accepted).toBe(2);
+  const title = (await read("search", { q: titleOnly.query })).page;
+  expect(title.records[0].snippet).toBe(`Title match: ${titleOnly.title}\n${titleOnly.body}`);
+  const joined = (await read("search", { q: mixed.query })).page;
+  expect(joined.records[0].snippet).toBe(mixed.body);
 });

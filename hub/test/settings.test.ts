@@ -374,7 +374,7 @@ test("general：默认值、范围、只改给出的字段；注入上限和提�
   ctx.db.db.prepare("UPDATE distill_state SET v=? WHERE k='general_settings'").run(JSON.stringify({ inject_tokens: 99999, ask_done_days: 2 }));
   expect(readGeneral(ctx.db)).toEqual({ ...defaults, ask_done_days: 2 });
 
-  // 带入上限现读：800 时放得下两项，200 时两项都放不下。
+  // 带入上限现读：800 时放得下两项，200 时两项的摘要都放不下，只留第一项的状态行。
   const store = new DistillStore(ctx.db);
   store.upsertProject({ id: "p", name: "合成项目", confirmed: 1, keys: { repos: ["/synthetic/foo"], hosts: [], chats: [] }, brief: "合成项目摘要", last_ms: 1000 });
   for (const id of ["new", "old"]) {
@@ -387,7 +387,10 @@ test("general：默认值、范围、只改给出的字段；注入上限和提�
   expect((await inject()).text).toContain("合成事项old");
   await call(h, "PUT", "/v1/settings/general", { inject_tokens: 200 });
   const small = await inject();
-  expect(small).toMatchObject({ text: "", tokens_est: 0 });
+  expect(small.text).toContain("[old]");
+  expect(small.text).not.toContain("合成事项");
+  expect(small.tokens_est).toBeGreaterThan(0);
+  expect(small.tokens_est).toBeLessThanOrEqual(200);
 
   // 生命周期现读最新的归档天数，旧提问天数已退出日常整理。
   const now = Date.parse("2026-11-08T12:00:00+08:00"), DAY = 86_400_000;

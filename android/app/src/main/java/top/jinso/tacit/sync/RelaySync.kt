@@ -237,7 +237,17 @@ internal class RelayExchange(
             } finally {
                 journal.remove(nonce)
             }
-        } else journal.complete(nonce, message)
+        } else {
+            // Store vocabulary in its own cache, never with the replayable relay reply.
+            if (delivery.op == "conversations" && status == 200L) {
+                val body = message.getJSONObject("body")
+                if (body.has("known_terms")) {
+                    applyReceipt(delivery, body)
+                    body.remove("known_terms")
+                }
+            }
+            journal.complete(nonce, message)
+        }
     }
 
     suspend fun send(op: String, body: JSONObject = JSONObject()): JSONObject {

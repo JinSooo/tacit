@@ -4,7 +4,8 @@ import { hostname, networkInterfaces } from "node:os";
 import { AgentReads } from "../agent.ts";
 import { agentOperation } from "../agent-device.ts";
 import { AudioStore } from "../audio.ts";
-import { conversationsIn, saveSummary, setSelfSummarizing, storedSummary } from "../conversations.ts";
+import { conversationsIn, saveSummary, selfSummarizingDevices, setSelfSummarizing, storedSummary, SUMMARY_MAX_POINTS } from "../conversations.ts";
+import { knownTerms } from "../distill/known-terms.ts";
 import type { HubDB } from "../db.ts";
 import { InputError } from "../input-error.ts";
 import { isDatabaseBusy } from "../db-busy.ts";
@@ -60,6 +61,8 @@ type EventSocket = { local?: boolean; lastSeq?: number; device?: string; revisio
 type Result = { status: number; body: object };
 const uncachedReads = new Set(["runtime.call", "audio.sample.get", "operations.trace", "operations.list", "diagnostic.case.get"]);
 const historyWithdrawalReads = new Set(["history.import.changes", "history.import.verify"]);
+const requestsSummaryTerms = (op: unknown, body: Record<string, unknown> | null) =>
+  op === "conversations" && typeof body?.known_terms_hash === "string";
 const ok = (body: object): Result => ({ status: 200, body });
 const fail = (status: number, error: string): Result => ({ status, body: { error } });
 
@@ -645,7 +648,8 @@ export class DeviceService {
     // 邮件取信和设置已经在同一队列里，直连配对也在此队列里分配信箱。
     const reading = device !== null && typeof input?.op === "string" &&
       (input.op === "projection.pull" || input.op === "diagnostic.case.create" ||
-        historyWithdrawalReads.has(input.op) || uncachedReads.has(input.op) || projectionReads.has(input.op));
+        historyWithdrawalReads.has(input.op) || uncachedReads.has(input.op) || projectionReads.has(input.op) ||
+        requestsSummaryTerms(input.op, object(input.body)));
     const before = reading ? projectionHead(this.sql) : null;
     const revision = reading ? deviceAccess(this.sql, device!)?.role_revision : undefined;
     const serialized = !context && (device === null || typeof input?.op === "string" && viewerOperationNeedsRelayLock(input.op));
@@ -667,7 +671,12 @@ export class DeviceService {
         return await reseal(retry);
       }
     }
-    if (context && before && delivered) context.projectionRead = { ...before, revision: revision! };
+    // A conversations poll is tracked for withdrawal only when its reply carries names: unchanged lists are
+    // omitted and an empty list withdraws nothing, so tracking those would only queue useless mailbox deletes.
+    const summaryTermsRead = requestsSummaryTerms(input?.op, object(input?.body));
+    const termsInReply = (result.body as { known_terms?: unknown }).known_terms;
+    const carriesTerms = Array.isArray(termsInReply) && termsInReply.length > 0;
+    if (context && before && delivered && (!summaryTermsRead || carriesTerms)) context.projectionRead = { ...before, revision: revision! };
     if (context && input?.op === "settings.hub.put" && result.status === 200 &&
         "restarting" in result.body && result.body.restarting === true) {
       context.replyDelivered = this.restartAfterRelayReply;
@@ -718,7 +727,8 @@ export class DeviceService {
       ? fail(413, "响应超过信箱大小上限，请缩小查询范围或改用直连") : result;
     const remember = (result: Result) => {
       const limited = limitReply(result);
-      if (context && typeof input?.op === "string" && (freshRecordReads.has(input.op) || historyWithdrawalReads.has(input.op))) {
+      if (context && typeof input?.op === "string" && (freshRecordReads.has(input.op) || historyWithdrawalReads.has(input.op) ||
+          requestsSummaryTerms(input.op, object(input.body)))) {
         // Recheck access and current evidence when the mailbox redelivers a live read.
         if (!retryRead) saveReceipt("null");
         return limited;
@@ -890,6 +900,14 @@ export class DeviceService {
     });
   }
 
+  private conversationTerms(device: string, hash: unknown) {
+    if (typeof hash !== "string" || (hash !== "" && !/^[a-f0-9]{64}$/.test(hash)) ||
+        !selfSummarizingDevices(this.hub).has(device)) return {};
+    const terms = knownTerms(this.hub, this.clock());
+    const current = terms.length ? createHash("sha256").update(terms.join("\n")).digest("hex") : "";
+    return hash === current ? {} : { known_terms: terms };
+  }
+
   /** 手机自己写好的对话总结：组成和中枢按同一规则分出的那一场完全一致才采用，否则算过期，等下一次同步。 */
   private putConversations(device: string, body: Record<string, unknown>) {
     if (typeof body.summarizing !== "boolean") throw new InputError("summarizing 必须是布尔值");
@@ -901,9 +919,12 @@ export class DeviceService {
       const ids = it.record_ids, points = it.points ?? [];
       if (!text(it.id, 26) || !idPattern.test(it.id as string) || !Array.isArray(ids) || ids.length < 1 || ids.length > 500 ||
         !ids.every(id => typeof id === "string" && idPattern.test(id)) || !text(it.title, 80) || !text(it.summary, 700) ||
-        !Array.isArray(points) || points.length > 5 || !points.every(p => typeof p === "string" && p.length <= 200)) throw new InputError("对话总结格式无效");
+        !Array.isArray(points) || points.length > SUMMARY_MAX_POINTS || !points.every(p => typeof p === "string" && p.length <= 200)) throw new InputError("对话总结格式无效");
+      const kept = (points as string[]).map((point, index) => ({ text: point.trim(), index })).filter(point => point.text);
+      const sources = it.point_sources;
       return { id: it.id as string, record_ids: ids as string[], title: (it.title as string).trim(), summary: (it.summary as string).trim(),
-        points: (points as string[]).map(p => p.trim()).filter(Boolean) };
+        points: kept.map(point => point.text),
+        ...(Array.isArray(sources) && sources.length === points.length ? { point_sources: kept.map(point => sources[point.index]) } : {}) };
     });
     const first = this.sql.prepare<[string, string], { t_start_ms: number }>("SELECT t_start_ms FROM records WHERE id=? AND device=? AND source='android.audio'");
     return this.sql.transaction(() => {
@@ -917,7 +938,7 @@ export class DeviceService {
         saved.push(item.id);
       }
       const excluded = ownedSummaryExclusions(this.sql, androidAudioOwners(this.sql, device), items.flatMap(item => item.record_ids));
-      return { saved, stale, ...(excluded.length ? { excluded_record_ids: excluded } : {}) };
+      return { saved, stale, summary_max_points: SUMMARY_MAX_POINTS, ...(excluded.length ? { excluded_record_ids: excluded } : {}) };
     }).immediate();
   }
 
@@ -1117,7 +1138,8 @@ export class DeviceService {
       case "audio.skipped": return ok(this.audio.skipped(body.conversation_ref, device));
       case "audio.samples": return ok(this.audio.uploadSamples(body, device));
       case "audio.lines": return ok(this.audio.lines({ ...body, device }, device));
-      case "conversations": return ok({ conversations: this.conversations(device, body) });
+      case "conversations": return ok({ conversations: this.conversations(device, body), summary_max_points: SUMMARY_MAX_POINTS,
+        ...(access.platform === "android" ? this.conversationTerms(device, body.known_terms_hash) : {}) });
       case "conversations.put": return ok(this.putConversations(device, body));
       case "collector.status": return ok(this.saveCollectorStatus(device, body));
       case "timeline.catch-up": return ok(this.catchUpToday(device, body));

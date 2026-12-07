@@ -3,6 +3,7 @@ import PackageDescription
 import Foundation
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
 let lib = root + "/vendor/sherpa-onnx-v2.0.1-osx-arm64-shared-no-tts-lib/lib"
+let localLib = URL(fileURLWithPath: lib).resolvingSymlinksInPath().path
 // 应用内更新（scripts/fetch-sparkle.sh 准备）。只有采集端链接它。
 let sparkle = root + "/vendor/Sparkle-2.10.1"
 
@@ -17,10 +18,15 @@ let package = Package(
     .systemLibrary(name: "CSherpa"),
     .target(name: "AudioStore", dependencies: ["CollectorCore"], swiftSettings: v5),
     .target(name: "CollectorCore", swiftSettings: v5),
-    .executableTarget(name: "ra-audio-worker", dependencies: ["AudioStore", "CollectorCore", "CSherpa"], path: "Sources/AudioWorker", swiftSettings: v5,
+    .target(name: "AudioAnalysis", dependencies: ["AudioStore", "CollectorCore", "CSherpa"],
+      path: "Sources/AudioWorker/Analysis", swiftSettings: v5),
+    .executableTarget(name: "ra-audio-worker", dependencies: ["AudioAnalysis", "AudioStore", "CollectorCore"],
+      path: "Sources/AudioWorker", exclude: ["Analysis"], swiftSettings: v5,
       linkerSettings: [.unsafeFlags(["-L", lib, "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
+    .executableTarget(name: "AudioShadow", dependencies: ["AudioAnalysis", "AudioStore", "CollectorCore"], swiftSettings: v5,
+      linkerSettings: [.unsafeFlags(["-L", lib, "-Xlinker", "-rpath", "-Xlinker", localLib])]),
     // 测试直接运行构建产物，不在 app 包内；只有测试使用本地 vendor 的 rpath。
-    .testTarget(name: "AudioWorkerTests", dependencies: ["ra-audio-worker", "AudioStore", "CollectorCore"], swiftSettings: v5,
+    .testTarget(name: "AudioWorkerTests", dependencies: ["ra-audio-worker", "AudioAnalysis", "AudioShadow", "AudioStore", "CollectorCore"], swiftSettings: v5,
       linkerSettings: [.unsafeFlags(["-L", lib, "-Xlinker", "-rpath", "-Xlinker", lib])]),
     .executableTarget(name: "Collector", dependencies: ["CollectorCore", "AudioStore", "CSherpa"],
       swiftSettings: v5 + [.unsafeFlags(["-F", sparkle])],

@@ -235,6 +235,9 @@ public extension L10n {
   static var conversationContent: String { text(zh: "对话内容", en: "Conversation") }
   static var hideOriginalTranscript: String { text(zh: "收起转写原文", en: "Hide original transcript") }
   static var showOriginalTranscript: String { text(zh: "查看转写原文", en: "Show original transcript") }
+  static func goToSupportingTranscript(_ point: String) -> String {
+    text(zh: "查看“\(point)”的原文依据", en: "Go to the transcript for “\(point)”")
+  }
   static var theSummaryWillAppearLater: String { text(zh: "总结稍后生成", en: "The summary will appear later") }
   static var privateConversation: String { text(zh: "私密内容不生成总结", en: "Private content is excluded from summaries") }
   static var isThisYourVoice: String { text(zh: "这是你的声音吗？", en: "Is this your voice?") }

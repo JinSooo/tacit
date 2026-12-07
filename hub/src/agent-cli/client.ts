@@ -25,6 +25,25 @@ function httpFailure(status: number) {
   return message;
 }
 
+// Older hubs use fixed strings for cursor failures and HTTP 400 for all invalid inputs.
+// Recognize only these exact values and keep the response body out of the MCP result.
+const cursorErrors = new Set(["cursor 无效", "cursor 超出原文范围", "cursor 过长", "cursor 只用于原始记录续读", "cursor 需要 detail 或 evidence"]);
+
+function responseError(kind: string, status: number, body?: unknown, hasCursor = false, unavailable = status >= 500) {
+  if (status === 400) {
+    if (kind === "append") return new AgentError("Tacit rejected the record. Check the supplied fields (HTTP 400).");
+    const code = object(body)?.error;
+    if (hasCursor && typeof code === "string" && cursorErrors.has(code)) {
+      return new AgentError("Tacit rejected the cursor. Call the tool again without cursor to start at the first page.");
+    }
+    return new AgentError("Tacit rejected the tool parameters. Check the tool's input schema and try again.");
+  }
+  if (kind === "get" && status === 409) {
+    return new AgentError("The record was corrected. Call get again without cursor to start at the first page.");
+  }
+  return new AgentError(httpFailure(status), unavailable);
+}
+
 function readBinding(dir: string) {
   try { return readHubBinding(dir); }
   catch { throw new AgentError("Unable to read the Tacit background service configuration"); }
@@ -71,7 +90,7 @@ async function request(client: DeviceClient, kind: string, body: object, signal:
   catch (error) {
     if (signal.aborted) throw new AgentError(timedOut, true);
     if (error instanceof DeviceTransportError) {
-      throw new AgentError(httpFailure(error.status), error.status >= 500);
+      throw responseError(kind, error.status);
     }
     if (error instanceof TypeError) {
       throw new AgentError(remote ? remoteUnreachable : localUnreachable, true);
@@ -79,8 +98,7 @@ async function request(client: DeviceClient, kind: string, body: object, signal:
     throw new AgentError("Unable to verify the response from Tacit");
   }
   if (reply.status === 200) return reply.body;
-  if (kind === "append" && reply.status === 400) throw new AgentError("Tacit rejected the record. Check the supplied fields (HTTP 400).");
-  throw new AgentError(httpFailure(reply.status), reply.status >= 500);
+  throw responseError(kind, reply.status, reply.body, Object.hasOwn(body, "cursor"));
 }
 
 export async function readHub(kind: string, params: URLSearchParams, signal: AbortSignal, body?: unknown, options: AgentClientOptions & { launchedTool?: string } = {}) {
@@ -119,10 +137,12 @@ async function legacy(kind: string, params: URLSearchParams, signal: AbortSignal
     throw new AgentError(signal.aborted ? timedOut : localUnreachable);
   }
   if (!response.ok) {
-    // Error bodies can contain user data or text in the service's UI language.
+    const hasCursor = params.has("cursor");
+    if (response.status === 400 && hasCursor) {
+      throw responseError(kind, response.status, await response.json().catch(() => undefined), hasCursor);
+    }
     await response.body?.cancel();
-    if (body !== undefined && response.status === 400) throw new AgentError("Tacit rejected the record. Check the supplied fields (HTTP 400).");
-    throw new AgentError(httpFailure(response.status), response.status === 503);
+    throw responseError(kind, response.status, undefined, false, response.status === 503);
   }
   try { return await response.json(); }
   catch { throw new AgentError(signal.aborted ? timedOut : "Tacit returned invalid JSON"); }

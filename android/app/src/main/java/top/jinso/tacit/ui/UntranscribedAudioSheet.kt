@@ -11,9 +11,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import top.jinso.tacit.R
+import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.audio.ManualTranscriptionStatus
 import top.jinso.tacit.audio.conversationPlaybackKey
 import top.jinso.tacit.ui.components.Caption
@@ -40,6 +42,12 @@ internal fun UntranscribedAudioSheet(
     val strings = uiStrings()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var pendingDelete by remember { mutableStateOf<AudioConversationRow?>(null) }
+    val context = LocalContext.current
+    val audio = remember(context) { AudioController(context) }
+    var retryRejection by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(audio) {
+        audio.retryTranscriptionRejected.collect { retryRejection = it }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -62,7 +70,10 @@ internal fun UntranscribedAudioSheet(
                     style = MaterialTheme.typography.titleLarge,
                     color = tacitColors.ink,
                 )
-                if (!statusMessage.isNullOrBlank()) {
+                val rejection = retryRejection
+                if (rejection != null) {
+                    Caption(strings.text(rejection), color = tacitColors.attention)
+                } else if (!statusMessage.isNullOrBlank()) {
                     Caption(statusMessage, color = tacitColors.accent)
                 }
             }
@@ -77,7 +88,7 @@ internal fun UntranscribedAudioSheet(
                     val manualStatus = statuses[scene.conversationId]
                     val playable = scene.untranscribedAudioAvailable
                     val canConfirm = playable && scene.untranscribedClipIds.isNotEmpty()
-                    val retryableFailure = manualStatus == ManualTranscriptionStatus.FAILED && scene.transcribePending
+                    val failed = manualStatus == ManualTranscriptionStatus.FAILED && scene.transcribePending
                     val clipStart = scene.untranscribedStart ?: scene.start
                     val clipEnd = scene.untranscribedEnd ?: scene.end
                     GroupCard {
@@ -101,7 +112,10 @@ internal fun UntranscribedAudioSheet(
                                 }
                                 if (playable || isPlaying) {
                                     IconButton(
-                                        onClick = { onTogglePlay(scene.conversationId) },
+                                        onClick = {
+                                            retryRejection = null
+                                            onTogglePlay(scene.conversationId)
+                                        },
                                         enabled = !busy,
                                     ) {
                                         Icon(
@@ -119,17 +133,22 @@ internal fun UntranscribedAudioSheet(
                             ) {
                                 Box(Modifier.weight(1f)) {
                                     when {
-                                        retryableFailure -> Column(
+                                        failed -> Column(
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
                                             Caption(
                                                 strings.text(R.string.untranscribed_transcribe_failed),
                                                 color = tacitColors.attention,
                                             )
-                                            if (playable) {
+                                            // A clip that failed before any speech was found has nothing to play yet,
+                                            // but its audio is still there to analyze again.
+                                            if (scene.untranscribedClipIds.isNotEmpty()) {
                                                 TonalButton(
                                                     strings.text(R.string.retry),
-                                                    onClick = { onRetry(scene) },
+                                                    onClick = {
+                                                        retryRejection = null
+                                                        onRetry(scene)
+                                                    },
                                                     enabled = !busy,
                                                 )
                                             }
@@ -152,7 +171,10 @@ internal fun UntranscribedAudioSheet(
                                         scene.userConfirmed -> Caption(strings.text(R.string.untranscribed_no_speech))
                                         canConfirm -> TonalButton(
                                             strings.text(R.string.transcribe_this_clip),
-                                            onClick = { onTranscribe(scene) },
+                                            onClick = {
+                                                retryRejection = null
+                                                onTranscribe(scene)
+                                            },
                                             enabled = !busy,
                                         )
                                         else -> Caption(strings.text(R.string.untranscribed_expired))
@@ -183,6 +205,7 @@ internal fun UntranscribedAudioSheet(
                     strings.text(R.string.delete),
                     onClick = {
                         pendingDelete = null
+                        retryRejection = null
                         onDelete(target)
                     },
                     enabled = !busy,

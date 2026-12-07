@@ -8,9 +8,9 @@ import { chmodSync, openSync, closeSync, fsyncSync, readdirSync, lstatSync } fro
 import { copyLockedHistory, replaceFile, removeFile, unlinkFile, syncDirectory, retryFileOperation } from "./file-operations.ts";
 import { basename, dirname, join } from "node:path";
 import { AudioStore, audioSchema } from "./audio.ts";
-import { distillSchema, usageTaskSchema } from "./distill/schema.ts";
+import { distillSchema, projectDecisionReviewsSchema, usageTaskSchema } from "./distill/schema.ts";
 import { requestsSchema, regenDaysRequestsSchema } from "./distill/requests.ts";
-import { conversationSchema, lineSchema } from "./conversations.ts";
+import { conversationPointSourcesSchema, conversationSchema, lineSchema } from "./conversations.ts";
 import { DistillStore } from "./distill/store.ts";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { WireError } from "./devices/envelope.ts";
@@ -49,11 +49,11 @@ function setCipher(db: DatabaseTypes.Database, key: string): void {
   db.pragma(`key='${key.replaceAll("'", "''")}'`);
 }
 
-/** 打开已有加密库，不改动文件、不触发迁移。 */
-export function openExistingHistory(file: string, key: string, readonly: boolean) {
-  if (!key) throw new Error("数据库密钥不能为空");
+/** 打开已有库，不触发迁移。仅离线明文副本可显式传 null。 */
+export function openExistingHistory(file: string, key: string | null, readonly: boolean) {
+  if (key !== null && !key) throw new Error("数据库密钥不能为空");
   const db = new Database(file, { readonly, fileMustExist: true });
-  try { setCipher(db, key); return db; }
+  try { if (key !== null) setCipher(db, key); return db; }
   catch (error) { db.close(); throw error; }
 }
 
@@ -202,6 +202,7 @@ export class HubDB {
           this.db.exec(distillSchema);
         }
         if (version === 1) this.db.exec(distillSchema);
+        this.db.exec(projectDecisionReviewsSchema);
         new DistillStore(this).ensureFrameRecords();
         if (version < 3) {
           this.db.exec(`CREATE TABLE agent_reads(
@@ -222,6 +223,7 @@ export class HubDB {
         if (version < 6) this.db.exec(requestsSchema);
         if (version < 7) this.db.exec(conversationSchema);
         if (version < 8) this.db.exec(lineSchema);
+        this.db.exec(conversationPointSourcesSchema);
         if (version < 9) {
           const columns = this.db.pragma("table_info(llm_usage)") as { name: string }[];
           if (!columns.some(c => c.name === "task")) this.db.exec(usageTaskSchema);

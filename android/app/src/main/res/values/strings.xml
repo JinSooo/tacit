@@ -61,6 +61,7 @@
     <string name="pairing_transcript_scope">After connecting, this phone’s transcripts go to that computer, including past ones that aren’t private. Audio stays on the phone, and earlier computers keep their copies.</string>
     <string name="connection_test_passed">Connection works.</string>
     <string name="connection_unavailable">Couldn\'t read the connection status. Check the local record library.</string>
+    <string name="conversation_jump_to_source">Go to the cited transcript</string>
     <string name="conversation_no_transcript">There is no complete transcript for this conversation.</string>
     <string name="conversation_private">Private conversation</string>
     <string name="conversation_removed">The records for this conversation were removed.</string>
@@ -331,11 +332,12 @@
     <string name="undo_failed">Couldn\'t undo. Try again later.</string>
     <string name="untranscribed_already_removed">This recording was already removed</string>
     <string name="untranscribed_already_transcribed">Already transcribed. Delete the record from the timeline instead.</string>
-
     <string name="untranscribed_audio_title">Untranscribed recordings</string>
     <string name="untranscribed_expired">Audio expired</string>
     <string name="untranscribed_no_speech">No readable transcript</string>
     <string name="untranscribed_queued">Queued for transcription…</string>
+    <string name="untranscribed_retry_needs_voice">There isn\'t enough of your voice in this conversation to retry.</string>
+    <string name="untranscribed_retry_not_pending">There is no transcription to retry for this recording.</string>
     <string name="untranscribed_transcribe_failed">Transcription failed. Check models or storage, then retry.</string>
     <string name="untranscribed_transcribing">Transcribing…</string>
     <string name="untranscribed_waiting_models">Waiting for speech models</string>
@@ -371,8 +373,8 @@
     <string name="yesterday">Yesterday</string>
     <string name="yesterday_at">Yesterday at %1$s</string>
     <plurals name="audio_without_voice">
-        <item quantity="one">%1$s untranscribed clip</item>
-        <item quantity="other">%1$s untranscribed clips</item>
+        <item quantity="one">%1$s recording not transcribed</item>
+        <item quantity="other">%1$s recordings not transcribed</item>
     </plurals>
     <plurals name="backdrop_count">
         <item quantity="one">%1$s more screen or web record</item>
@@ -395,8 +397,8 @@
         <item quantity="other">%1$s days</item>
     </plurals>
     <plurals name="more_audio_without_voice">
-        <item quantity="one">%1$s more untranscribed clip</item>
-        <item quantity="other">%1$s more untranscribed clips</item>
+        <item quantity="one">%1$s more recording not transcribed</item>
+        <item quantity="other">%1$s more recordings not transcribed</item>
     </plurals>
     <plurals name="original_transcript_count">
         <item quantity="one">%1$s original transcript</item>

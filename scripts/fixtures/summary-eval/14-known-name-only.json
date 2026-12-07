@@ -1,0 +1,131 @@
+{
+  "description": "转写里只有栎蘅手册的两个近音错写，正确写法只在已知专名里；名单里另一个无关专名不应被写进总结。",
+  "minutes": 6,
+  "lang": "zh",
+  "knownProjects": [
+    "栎蘅手册",
+    "磬苔图谱"
+  ],
+  "transcript": [
+    {
+      "text": "立恒手册的第二章还缺两张插图，我昨天从头翻了一遍，目录那页的页码也对不上，后面几页的页眉还是旧的。"
+    },
+    {
+      "text": "插图的事我问过了，画的人说周末才能给。页码等插图定了再一起改比较省事，不然改完一遍还得再挪一遍。"
+    },
+    {
+      "text": "那力衡手册的交稿时间就定在下周三，第二章的插图周一前补齐，剩下两天留给校对和最后一遍通读。"
+    },
+    {
+      "text": "窗台上那盆东西该浇水了，叶子边上都卷起来了，出门前顺手弄一下，水别太多，上回盆底都泡着了。"
+    },
+    {
+      "text": "行。再对一遍，立恒手册下周三交稿，插图周一前到，页码最后统一改，页眉也是那时候一起换掉。"
+    },
+    {
+      "text": "对，就是这样。封面的纸样我昨天摸过，偏厚了一点，翻起来有点硬，放在桌上边角还会自己翘起来。"
+    },
+    {
+      "text": "封面先不动，等正文都齐了再看要不要换薄一点的纸，现在换了后面厚度一变又得重新量书脊。"
+    }
+  ],
+  "expected": {
+    "facts": [
+      {
+        "id": "deadline-wednesday",
+        "patterns": [
+          "(?=.*(?:交稿|交付|提交))(?=.*(?:周三|星期三))",
+          "(?=.*(?:due|deadline|submi|deliver|hand))(?=.*wed(?:nesday)?)"
+        ],
+        "evidence": [
+          {
+            "line": 3,
+            "text": "那力衡手册的交稿时间就定在下周三，第二章的插图周一前补齐，剩下两天留给校对和最后一遍通读。"
+          },
+          {
+            "line": 5,
+            "text": "行。再对一遍，立恒手册下周三交稿，插图周一前到，页码最后统一改，页眉也是那时候一起换掉。"
+          }
+        ]
+      },
+      {
+        "id": "illustrations-monday",
+        "patterns": [
+          "(?=.*插图)(?=.*(?:周一|星期一))",
+          "(?=.*illustrations?)(?=.*mon(?:day)?)"
+        ],
+        "evidence": [
+          {
+            "line": 3,
+            "text": "那力衡手册的交稿时间就定在下周三，第二章的插图周一前补齐，剩下两天留给校对和最后一遍通读。"
+          },
+          {
+            "line": 5,
+            "text": "行。再对一遍，立恒手册下周三交稿，插图周一前到，页码最后统一改，页眉也是那时候一起换掉。"
+          }
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "id": "unrelated-known-name",
+        "patterns": [
+          "磬苔图谱"
+        ]
+      }
+    ],
+    "pointCount": [
+      1,
+      3
+    ],
+    "spelling": [
+      {
+        "canonical": "栎蘅手册",
+        "variants": [
+          "立恒手册",
+          "力衡手册"
+        ]
+      }
+    ]
+  },
+  "fake": {
+    "zh": {
+      "title": "栎蘅手册交稿安排",
+      "summary": "大家核对了第二章缺的插图和页码。封面的纸先不换。",
+      "points": [
+        {
+          "text": "栎蘅手册下周三交稿",
+          "evidence": [
+            3,
+            5
+          ]
+        },
+        {
+          "text": "第二章插图周一前补齐",
+          "evidence": [
+            3
+          ]
+        }
+      ]
+    },
+    "en": {
+      "title": "Schedule for 栎蘅手册",
+      "summary": "They checked the missing illustrations and page numbers in chapter two. The cover paper stays as it is for now.",
+      "points": [
+        {
+          "text": "栎蘅手册 is due next Wednesday",
+          "evidence": [
+            3,
+            5
+          ]
+        },
+        {
+          "text": "Chapter two illustrations arrive by Monday",
+          "evidence": [
+            3
+          ]
+        }
+      ]
+    }
+  }
+}

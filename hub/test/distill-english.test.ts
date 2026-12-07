@@ -75,10 +75,10 @@ test("English schemas keep the same fields and enforce their character limits", 
   expect(enOverview({ summary: "x".repeat(700) })).toBe(true);
   expect(enOverview({ summary: "x".repeat(701) })).toBe(false);
   const enConversation = ajv.compile(conversationSchema("en"));
-  expect(enConversation({ title: "x".repeat(80), summary: "x".repeat(700), points: ["x".repeat(200)] })).toBe(true);
+  expect(enConversation({ title: "x".repeat(80), summary: "x".repeat(700), points: [{ text: "x".repeat(200), lines: [] }] })).toBe(true);
   expect(enConversation({ title: "x".repeat(81), summary: "x", points: [] })).toBe(false);
   expect(enConversation({ title: "x", summary: "x".repeat(701), points: [] })).toBe(false);
-  expect(enConversation({ title: "x", summary: "x", points: ["x".repeat(201)] })).toBe(false);
+  expect(enConversation({ title: "x", summary: "x", points: [{ text: "x".repeat(201), lines: [] }] })).toBe(false);
 });
 
 test("English day and conversation send one language retry through the model adapter", async () => {
@@ -121,8 +121,13 @@ test("English day and conversation send one language retry through the model ada
     expect(requests[1]!.content).toContain("Write the generated prose in English.");
     expect(store.day(date)?.detail.items[0].description).toBe("Exported the invoice files and shared them for review.");
 
+    expect(await dayStep(deps, store, date, Date.parse(at(520)))).toEqual({ calls: 0, ok: true });
+    expect(requests).toHaveLength(2);
+
     keepLeaking = true;
-    expect(await dayStep(deps, store, date, Date.parse(at(520)))).toEqual({ calls: 1, ok: false, error: "schema_mismatch" });
+    expect(ctx.db.ingest([chat(505, "Checked the backup export.", 1, "Fictional backup"),
+      chat(507, "Signed off on the backup file.", 1, "Fictional backup")]).accepted).toBe(2);
+    expect(await dayStep(deps, store, date, Date.parse(at(530)))).toEqual({ calls: 1, ok: false, error: "schema_mismatch" });
     expect(requests).toHaveLength(4);
     expect(store.day(date)?.detail.items[0].description).toBe("Exported the invoice files and shared them for review.");
 

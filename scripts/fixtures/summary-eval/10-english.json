@@ -1,0 +1,117 @@
+{
+  "description": "英文转写与英文总结，样布先晾十二小时，再装亚麻套。",
+  "minutes": 8,
+  "lang": "en",
+  "transcript": [
+    {
+      "text": "The tray for Wintmere Alcove looks a little darker at the back because the narrow window catches the afternoon light."
+    },
+    {
+      "text": "The two edges appear almost identical on the photograph, but the lower edge is visibly softer when you lean closer."
+    },
+    {
+      "text": "I put the leftover cloth on the bench so we could look at the weave without bending the finished edge."
+    },
+    {
+      "text": "We agreed to seal the test swatch in a linen sleeve before it goes to the display room."
+    },
+    {
+      "text": "One of the samples curled near the corner last time because the bench was still damp after we cleaned it."
+    },
+    {
+      "text": "I have a dry space on the back shelf that should let air pass through the cloth without putting weight on it."
+    },
+    {
+      "text": "The swatch needs to air for twelve hours first, and then it can go into the sleeve."
+    },
+    {
+      "text": "That should leave plenty of room for the next person to carry it without touching the surface of the cloth."
+    },
+    {
+      "text": "The photograph can stay on the bench for reference, since it only shows the color and cannot show the texture."
+    },
+    {
+      "text": "I will put the old tray back in the cupboard once we have finished talking and the cloth is off it."
+    }
+  ],
+  "expected": {
+    "facts": [
+      {
+        "id": "linen-sleeve",
+        "patterns": [
+          "(?=.*样布)(?=.*亚麻(?:套|袋))",
+          "(?=.*swatch)(?=.*linen (?:sleeve|pouch))"
+        ],
+        "evidence": [
+          {
+            "line": 4,
+            "text": "We agreed to seal the test swatch in a linen sleeve before it goes to the display room."
+          }
+        ]
+      },
+      {
+        "id": "dry-12-hours",
+        "patterns": [
+          "(?:晾干?|透气|放置)[^。；\\d]{0,10}12\\s*(?:个)?小时",
+          "\\b(?:air|dry)[^.;]{0,25}(?:12|twelve) hours"
+        ],
+        "evidence": [
+          {
+            "line": 7,
+            "text": "The swatch needs to air for twelve hours first, and then it can go into the sleeve."
+          }
+        ]
+      }
+    ],
+    "forbidden": [
+      {
+        "id": "invented-interval",
+        "patterns": [
+          "(?:晾|air|dry)[^。.;；]{0,16}(?:24|twenty-four)\\s*(?:个?小时|hours)"
+        ]
+      }
+    ],
+    "pointCount": [
+      1,
+      2
+    ]
+  },
+  "fake": {
+    "zh": {
+      "title": "Wintmere Alcove 样布准备",
+      "summary": "讨论从托盘光线转到如何保护样布。装套前要等样布晾好。",
+      "points": [
+        {
+          "text": "样布先晾十二小时",
+          "evidence": [
+            7
+          ]
+        },
+        {
+          "text": "样布随后装进亚麻套",
+          "evidence": [
+            4
+          ]
+        }
+      ]
+    },
+    "en": {
+      "title": "Swatch preparation for Wintmere Alcove",
+      "summary": "The group discussed how to protect a test swatch before moving it. It needs to air before being packed.",
+      "points": [
+        {
+          "text": "Air the swatch for twelve hours first",
+          "evidence": [
+            7
+          ]
+        },
+        {
+          "text": "Seal the swatch in a linen sleeve",
+          "evidence": [
+            4
+          ]
+        }
+      ]
+    }
+  }
+}

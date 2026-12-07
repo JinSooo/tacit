@@ -4,12 +4,24 @@ import Testing
 
 @Test func outboxRedactionMatchesSharedHubFixtures() throws {
   struct Example: Decodable { let input: String; let text: String; let count: Int }
-  struct Fixture: Decodable { let strings: [Example]; let proxyCredentials: [Example]; let clipboard: [Example] }
+  struct ScreenRead: Decodable { let name: String; let input: [[String]]; let rows: [[String]]; let count: Int }
+  struct Fixture: Decodable {
+    let strings: [Example]
+    let proxyCredentials: [Example]
+    let asciiBoundaries: [Example]
+    let clipboard: [Example]
+    let screenReads: [ScreenRead]
+  }
   let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../schema/fixtures/redaction.json").standardizedFileURL
   let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
-  for e in fixture.strings + fixture.proxyCredentials {
+  for e in fixture.strings + fixture.proxyCredentials + fixture.asciiBoundaries {
     let r = RecordRedaction.string(e.input)
-    #expect(r.text == e.text); #expect(r.count == e.count)
+    #expect(r.text == e.text, "\(e.input)"); #expect(r.count == e.count, "\(e.input)")
+  }
+  for e in fixture.screenReads {
+    let rows = RecordRedaction.screenRead(e.input)
+    #expect(rows == e.rows, "\(e.name)")
+    #expect(RecordRedaction.screenMarkerCount(rows.flatMap { $0 }.joined(separator: "\n")) == e.count, "\(e.name)")
   }
   for e in fixture.clipboard {
     let record = Record(device: "test", source: "mac.clipboard", kind: "text", start: Date(), context: nil, title: e.input, body: e.input, capture: .init(method: "test"))
