@@ -4,14 +4,24 @@ public enum AudioTrack: String, Codable, Sendable { case mic, sys }
 public enum AudioStatus: String, Codable, Sendable { case open, closed, waiting_me, skipped, done, failed }
 public enum AudioError: Error { case invalidMetadata, invalidTransition, invalidPath, busy, keychain(Int32), codec(Int32) }
 
-public struct AudioSegment: Codable, Equatable, Sendable {
+public struct AudioSegment: Codable, Hashable, Sendable {
   public var file: String
   public var track: AudioTrack
   public var t_start: String
   public var t_end: String
   public var dbfs: Double
   public init(file: String, track: AudioTrack, start: Date, end: Date, dbfs: Double) {
-    self.file = file; self.track = track; t_start = LocalTime.iso(start); t_end = LocalTime.iso(end); self.dbfs = dbfs
+    self.file = file; self.track = track
+    let formatter = ISO8601DateFormatter()
+    formatter.timeZone = .current
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    t_start = formatter.string(from: start); t_end = formatter.string(from: end)
+    self.dbfs = dbfs
+  }
+
+  public var coverageEnd: Date? {
+    // Recordings saved before fractional timestamps occupied the entire persisted end second.
+    AudioPolicy.date(t_end).map { t_end.contains(".") ? $0 : $0.addingTimeInterval(1) }
   }
 }
 
@@ -55,9 +65,8 @@ public struct AudioMetadata: Codable, Equatable, Sendable {
 
   public func isMeeting(_ segment: AudioSegment) -> Bool {
     guard let meeting_periods else { return !meeting_apps.isEmpty }
-    guard !meeting_periods.isEmpty, let start = AudioPolicy.date(segment.t_start), let end = AudioPolicy.date(segment.t_end) else { return false }
-    // LocalTime.iso rounds down to whole seconds. Include the entire persisted end second.
-    return meeting_periods.contains { $0.overlaps(start: start, end: end.addingTimeInterval(1)) }
+    guard let start = AudioPolicy.date(segment.t_start), let end = segment.coverageEnd else { return false }
+    return meeting_periods.contains { $0.overlaps(start: start, end: end) }
   }
   public mutating func transition(to next: AudioStatus, at date: Date, error: String? = nil) throws {
     let allowed: Bool

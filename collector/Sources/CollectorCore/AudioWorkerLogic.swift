@@ -161,14 +161,15 @@ public enum WorkerLogic {
   /// 会议里声纹相似仍可能混有本人发言，必须由邻近系统转写覆盖才隐藏。
   /// 非会议没有系统转写进记录，沿用声纹判定（包括同一说话人的扩展）。
   public static func confirmedBleed(_ candidates: Set<Int>, segments: [AudioSegment], lines: [TranscriptLine],
-                                    meeting: (AudioSegment) -> Bool) -> Set<Int> {
+                                    meeting: (AudioSegment) -> Bool,
+                                    sameMeeting: (AudioSegment, AudioSegment) -> Bool = { _, _ in true }) -> Set<Int> {
     let system = lines.filter { $0.segment.track == .sys && meeting($0.segment) }.sorted { $0.segment.t_start < $1.segment.t_start }
     return Set(candidates.filter { i in
       guard meeting(segments[i]) else { return true }
       guard let mic = lines.first(where: { $0.segment == segments[i] }) else { return false }
       let start = AudioPolicy.date(mic.segment.t_start)!.addingTimeInterval(-3)
       let end = AudioPolicy.date(mic.segment.t_end)!.addingTimeInterval(3)
-      let nearby = system.filter { start < AudioPolicy.date($0.segment.t_end)! && AudioPolicy.date($0.segment.t_start)! < end }
+      let nearby = system.filter { sameMeeting(mic.segment, $0.segment) && start < AudioPolicy.date($0.segment.t_end)! && AudioPolicy.date($0.segment.t_start)! < end }
       return coverage(mic.text, in: nearby.map(\.text).joined()) >= 0.6
     })
   }
@@ -303,17 +304,24 @@ public enum WorkerLogic {
     let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = seconds ? "HH:mm:ss" : "HH:mm"
     return f.string(from: AudioPolicy.date(text)!)
   }
-  public static func record(meta: AudioMetadata, device: String, lines: [TranscriptLine], labels: [String: String], ids: [String: String], retention: Int) -> [String: Any] {
-    let lines = lines.sorted {
+  public static func orderedTranscript(_ lines: [TranscriptLine]) -> [TranscriptLine] {
+    lines.sorted {
       let a = AudioPolicy.date($0.segment.t_start)!, b = AudioPolicy.date($1.segment.t_start)!
       return a == b ? $0.segment.file < $1.segment.file : a < b
     }
+  }
+  public static func record(meta: AudioMetadata, device: String, lines: [TranscriptLine], labels: [String: String], ids: [String: String],
+                            retention: Int, displayLabels: [AudioSegment: String] = [:]) -> [String: Any] {
+    let lines = orderedTranscript(lines)
     let used = Array(Set(lines.map(\.local))).sorted()
     // 同一人在对话内可能被拆成多个本地标签，标题按名字去重。
     var seen = Set<String>()
     let names = used.map { labels[$0] ?? ($0.isEmpty ? "未知说话人" : $0) }.filter { seen.insert($0).inserted }.joined(separator: "、")
     let title = "对话 · \(clock(meta.t_start, seconds: false))–\(clock(meta.t_end!, seconds: false)) · \(names)"
-    let body = lines.map { "[\(clock($0.segment.t_start, seconds: true))] \(labels[$0.local] ?? "未知说话人")：\($0.text)" }.joined(separator: "\n")
+    let body = lines.map {
+      let label = displayLabels[$0.segment] ?? labels[$0.local] ?? "未知说话人"
+      return "[\(clock($0.segment.t_start, seconds: true))] \(label)：\($0.text)"
+    }.joined(separator: "\n")
     func dbfs(_ track: AudioTrack) -> Any {
       let segments = meta.segments.filter { $0.track == track }
       return segments.isEmpty ? NSNull() : segments.reduce(0.0) { $0 + $1.dbfs } / Double(segments.count) as Any
