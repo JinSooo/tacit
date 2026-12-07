@@ -730,7 +730,7 @@ test("手机只能取回自己那几场对话的总结", async () => {
       point_sources: [[{ record_id: g.id, revision_id: g.id, line_index: 0 }]] });
 
     const got = await phone.send<{ conversations: { record_ids: string[]; title: string }[] }>("conversations", { from, to });
-    expect(got).toMatchObject({ status: 200, body: { conversations: [
+    expect(got).toMatchObject({ status: 200, body: { summary_max_points: 7, conversations: [
       { record_ids: [mine.id], title: "约会议时间", summary: "定在周五下午三点。", points: ["会议室"],
         point_sources: [[{ record_id: mine.id, revision_id: mine.id, line_index: 0 }]] },
     ] } });
@@ -750,12 +750,12 @@ test("手机自己写的总结：组成一致才采用，开着时中枢不再�
     expect((await phone.send("ingest", { records: [a, b] })).body).toMatchObject({ accepted: 2 });
     expect((await other.send("ingest", { records: [theirs] })).body).toMatchObject({ accepted: 1 });
     const summary = { title: "新办公室装修预算", summary: "约好周五下午三点在会议室看预算表。", points: ["带上预算表"] };
-    const put = (summaries: unknown[], summarizing = true) => phone.send<{ saved: string[]; stale: string[] }>("conversations.put", { summarizing, summaries });
+    const put = (summaries: unknown[], summarizing = true) => phone.send<{ saved: string[]; stale: string[]; summary_max_points: number }>("conversations.put", { summarizing, summaries });
 
     // 只交了其中一段（另一段还没传上来时手机分的场）、或者拿别的设备的记录来交，都不采用。
     expect((await put([{ id: a.id, record_ids: [a.id], ...summary }, { id: theirs.id, record_ids: [theirs.id], ...summary }])).body)
-      .toEqual({ saved: [], stale: [a.id, theirs.id] });
-    expect((await put([{ id: a.id, record_ids: [b.id, a.id], ...summary }])).body).toEqual({ saved: [a.id], stale: [] });
+      .toEqual({ summary_max_points: 7, saved: [], stale: [a.id, theirs.id] });
+    expect((await put([{ id: a.id, record_ids: [b.id, a.id], ...summary }])).body).toEqual({ summary_max_points: 7, saved: [a.id], stale: [] });
     const day = Date.parse("2026-11-08T00:00:00+08:00");
     const g = conversationsIn(hub.db, day, day + 86_400_000, phone.device!)[0]!;
     expect(storedSummary(hub.db, g)).toEqual(summary);
@@ -763,7 +763,7 @@ test("手机自己写的总结：组成一致才采用，开着时中枢不再�
     const otherDevice = { record_id: theirs.id, revision_id: theirs.id, line_index: 0 };
     expect((await put([{ id: a.id, record_ids: [a.id, b.id], ...summary, points: [" ", ...summary.points],
       point_sources: [[valid], [otherDevice, valid, { ...valid, line_index: 9 }]] }])).body)
-      .toEqual({ saved: [a.id], stale: [] });
+      .toEqual({ summary_max_points: 7, saved: [a.id], stale: [] });
     expect(storedSummary(hub.db, g)).toEqual({ ...summary, point_sources: [[valid]] });
     expect((await phone.send("conversations", { from: day, to: day + 86_400_000 })).body).toMatchObject({
       conversations: [{ ...summary, point_sources: [[valid]] }],
@@ -771,7 +771,7 @@ test("手机自己写的总结：组成一致才采用，开着时中枢不再�
     expect([...selfSummarizingDevices(hub.db)]).toEqual([phone.device!]);
     const longSummary = { title: "x".repeat(80), summary: "y".repeat(700), points: Array.from({ length: 7 }, (_, i) => i + "z".repeat(199)) };
     const longItem = { id: a.id, record_ids: [b.id, a.id], ...longSummary };
-    expect((await put([longItem])).body).toEqual({ saved: [a.id], stale: [] });
+    expect((await put([longItem])).body).toEqual({ summary_max_points: 7, saved: [a.id], stale: [] });
     expect(storedSummary(hub.db, g)).toEqual(longSummary);
     for (const tooLong of [
       { title: "x".repeat(81) }, { summary: "y".repeat(701) },
@@ -789,7 +789,7 @@ test("手机自己写的总结：组成一致才采用，开着时中枢不再�
     const now = Date.parse("2026-11-08T12:00:00+08:00");
     expect((await conversationStep({ db: hub.db, llm: llm as never }, now)).calls).toBe(1);
     expect(storedSummary(hub.db, g)).toBeNull();
-    expect((await put([], false)).body).toEqual({ saved: [], stale: [] });
+    expect((await put([], false)).body).toEqual({ summary_max_points: 7, saved: [], stale: [] });
     expect((await conversationStep({ db: hub.db, llm: llm as never }, now)).calls).toBe(1);
     expect(storedSummary(hub.db, g)).toEqual({ ...summary, point_sources: [[]] });
   } finally { await hub.dispose(); }
@@ -812,7 +812,7 @@ test("desktop admin exclusion withdraws the viewer's older projection and reject
     const id = "inventory:seed";
     const saved = { title: "Seed inventory summary", summary: "Checked the seed inventory labels.", points: [], id: original.id, record_ids: [original.id, neighbor.id] };
     const upload = () => phone.send("conversations.put", { summarizing: true, summaries: [saved] });
-    expect((await upload()).body).toEqual({ saved: [original.id], stale: [] });
+    expect((await upload()).body).toEqual({ summary_max_points: 7, saved: [original.id], stale: [] });
     new DistillStore(hub.db).upsertDay({ date, detail: { summary: saved.summary, record_ids: [original.id], items: [{
       id, title: saved.title, description: saved.summary, t_start: original.t_start, t_end: original.t_end, active_seconds: 60,
       sources: [original.source], apps: [], project_id: null, record_ids: [original.id],
@@ -835,10 +835,10 @@ test("desktop admin exclusion withdraws the viewer's older projection and reject
       expect.objectContaining({ kind: "record_gone", id: original.id, op: "delete" }),
     ]));
     expect(JSON.stringify(reconnect.body)).not.toContain(saved.summary);
-    expect((await upload()).body).toEqual({ saved: [], stale: [original.id], excluded_record_ids: [original.id] });
+    expect((await upload()).body).toEqual({ summary_max_points: 7, saved: [], stale: [original.id], excluded_record_ids: [original.id] });
     const partial = { ...saved, id: neighbor.id, record_ids: [neighbor.id] };
     expect((await phone.send("conversations.put", { summarizing: true, summaries: [partial] })).body)
-      .toEqual({ saved: [], stale: [neighbor.id] });
+      .toEqual({ summary_max_points: 7, saved: [], stale: [neighbor.id] });
     expect((await detail()).body).toMatchObject({ state: "excluded", summary: null,
       records: [{ body: original.body, id: original.id }, { id: neighbor.id }] });
     const pull = (receiver = phone, supports = true) =>
@@ -856,18 +856,18 @@ test("desktop admin exclusion withdraws the viewer's older projection and reject
     expect((await pull()).body.changes).toEqual([]);
     const controlSummary = { ...saved, id: control.id, record_ids: [control.id] };
     expect((await phone.send("conversations.put", { summarizing: true, summaries: [controlSummary] })).body)
-      .toEqual({ saved: [control.id], stale: [] });
+      .toEqual({ summary_max_points: 7, saved: [control.id], stale: [] });
     const privateCorrection = fixture({ device: admin.device!, source: "manual.correction", corrects: control.id,
       t_start: new Date(hub.time()).toISOString(), body: "Private fixture text", sensitivity: "private", capture: { method: "manual" } });
     expect(hub.db.ingest([privateCorrection]).accepted).toBe(1);
     expect((await phone.send("conversations.put", { summarizing: true, summaries: [controlSummary] })).body)
-      .toEqual({ saved: [], stale: [control.id] });
+      .toEqual({ summary_max_points: 7, saved: [], stale: [control.id] });
     expect((await pull()).body.changes).toEqual([]);
     expect(await hub.admin("/v1/records/" + original.id, "DELETE")).toMatchObject({ status: 200 });
     expect((await pull()).body.changes).toEqual([{ seq: expect.any(Number), id: original.id, kind: "delete",
       source: original.source, source_ref: original.source_ref ?? null }]);
     expect((await phone.send("conversations.put", { summarizing: true, summaries: [partial] })).body)
-      .toEqual({ saved: [neighbor.id], stale: [] });
+      .toEqual({ summary_max_points: 7, saved: [neighbor.id], stale: [] });
   } finally { await hub.dispose(); }
 });
 
@@ -980,8 +980,8 @@ test("fresh Android identity can recover old audio notices only with authenticat
     projectionWithdrawal(hub.db.db, () => markDistillExclusions(store, new Set([withdrawn.id, otherAudio.id]), hub.time()));
     const summary = { id: withdrawn.id, record_ids: [withdrawn.id], title: "Greenhouse", summary: "Greenhouse log.", points: [] };
     const read = (client: DeviceClient) => client.send("conversations.put", { summarizing: false, summaries: [summary], device: phone.device });
-    expect((await read(repaired)).body).toEqual({ saved: [], stale: [withdrawn.id], excluded_record_ids: [withdrawn.id] });
-    expect((await read(other)).body).toEqual({ saved: [], stale: [withdrawn.id] });
+    expect((await read(repaired)).body).toEqual({ summary_max_points: 7, saved: [], stale: [withdrawn.id], excluded_record_ids: [withdrawn.id] });
+    expect((await read(other)).body).toEqual({ summary_max_points: 7, saved: [], stale: [withdrawn.id] });
     const pull = (client: DeviceClient) => client.send<ReturnType<HubDB["deviceChanges"]>>("sync", {
       cursor: 0, summary_exclusions: true, device: phone.device,
     });
@@ -994,7 +994,7 @@ test("fresh Android identity can recover old audio notices only with authenticat
     expect((await pull(repaired)).body.changes).toEqual([]);
     expect((await pull(other)).body.changes).toMatchObject([{ id: otherAudio.id, kind: "summary_exclusion" }]);
     expect((await pull(unrelated)).body.changes).toEqual([]);
-    expect((await read(unrelated)).body).toEqual({ saved: [], stale: [withdrawn.id] });
+    expect((await read(unrelated)).body).toEqual({ summary_max_points: 7, saved: [], stale: [withdrawn.id] });
     expect((await repaired.send("delete", { ids: [withdrawn.id], device: phone.device })).body.deleted).toBe(0);
     expect((await other.send("delete", { ids: [withdrawn.id], device: phone.device })).body.deleted).toBe(0);
     expect((await repaired.send("records.get", { id: withdrawn.id })).status).toBe(403);

@@ -10,6 +10,7 @@ internal object SummaryRules {
     const val MAX_CHUNKS = 4
     const val MAX_SENTENCES = 4
     val POINT_LIMIT_THRESHOLDS = listOf(600, 2000, 5000, 12000, 30000)
+    const val MAX_POINTS = 7
     const val MAX_POINT_SOURCES = 2
     const val CONSECUTIVE_SERVICE_FAILURES = 2
     const val ENGLISH_TITLE_WORDS = 8

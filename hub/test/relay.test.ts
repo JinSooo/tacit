@@ -163,6 +163,23 @@ async function deviceConfig(phone: DeviceClient) {
   return response.body.relay!;
 }
 
+test("手机通过信箱读取和上传总结时收到后台可接收的要点上限", async () => {
+  const hub = await hubFixture(), relay = relayFixture({ createCode: "fixture-code" });
+  try {
+    const phone = await hub.pair();
+    await configure(hub, relay.url, "fixture-code");
+    const box = await deviceConfig(phone);
+    const to = Date.parse(hub.time());
+    const read = await submit(box, phone, "conversations", { from: to - dayMs, to }, hub.time());
+    expect(await reply(phone, box, read)).toEqual({ status: 200, body: { conversations: [], summary_max_points: 7 } });
+    const write = await submit(box, phone, "conversations.put", { summarizing: true, summaries: [] }, hub.time());
+    expect(await reply(phone, box, write)).toEqual({ status: 200, body: { saved: [], stale: [], summary_max_points: 7 } });
+  } finally {
+    await hub.dispose();
+    relay.stop(true);
+  }
+});
+
 test("管理令牌隔离，真实信箱上传、跨重启防重放并丢弃错投和错误消息编号", async () => {
   const hub = await hubFixture(), relay = relayFixture({ createCode: "fixture-code" });
   try {

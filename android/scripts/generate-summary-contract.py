@@ -33,6 +33,7 @@ def render(contract: dict) -> str:
         f'    const val MAX_CHUNKS = {rules["maxChunks"]}',
         f'    const val MAX_SENTENCES = {rules["maxSentences"]}',
         f'    val POINT_LIMIT_THRESHOLDS = listOf({", ".join(map(str, rules["pointLimitThresholds"]))})',
+        f'    const val MAX_POINTS = {contract["zh"]["schema"]["properties"]["points"]["maxItems"]}',
         f'    const val MAX_POINT_SOURCES = {rules["maxPointSources"]}',
         f'    const val CONSECUTIVE_SERVICE_FAILURES = {rules["consecutiveServiceFailures"]}',
         f'    const val ENGLISH_TITLE_WORDS = {rules["englishTitleWords"]}',
