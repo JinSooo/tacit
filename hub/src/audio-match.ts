@@ -48,6 +48,7 @@ export interface AudioMatchLineRef {
   rootId: string;
   versionId: string;
   lineIndex: number;
+  partIndex?: number;
 }
 
 interface MatchSide extends AudioInterval {
@@ -164,6 +165,11 @@ function intersection(mac: AudioInterval[], android: AudioInterval[], offset: nu
 
 const duration = (intervals: AudioInterval[]) => intervals.reduce((sum, interval) => sum + interval.endMs - interval.startMs, 0);
 
+/** Older Android paragraphs can contain several ordered anchors on one original line. */
+export function audioMatchTextParts(turn: Pick<AudioMatchTurn, "atMs" | "text">): string[] {
+  return turn.atMs === null ? turn.text.split(/(?<=[。！？!?；;]|\.)(?:\s+|(?=\p{Script=Han}))/u) : [turn.text];
+}
+
 function prepare(scene: AudioMatchScene): Scene | null {
   const roots = scene.roots.slice().sort((a, b) => a.startMs - b.startMs || a.rootId.localeCompare(b.rootId));
   if (!roots.length || roots.some(root => !Number.isFinite(root.startMs) || !Number.isFinite(root.endMs) || root.endMs < root.startMs)) return null;
@@ -172,15 +178,15 @@ function prepare(scene: AudioMatchScene): Scene | null {
   const units = roots.flatMap(root => {
     if (root.private || root.excluded || root.unsupported) return [];
     return root.turns.slice().sort((a, b) => a.lineIndex - b.lineIndex).flatMap(turn => {
-      // Older Android paragraphs can contain multiple ordered sentences with one line reference.
-      const parts = turn.atMs === null ? turn.text.split(/(?<=[。！？!?；;]|\.)(?:\s+|(?=\p{Script=Han}))/u) : [turn.text];
-      return parts.flatMap(text => {
+      const parts = audioMatchTextParts(turn);
+      return parts.flatMap((text, partIndex) => {
         const words = wordsOf(text);
         if (!words.tokens.length) return [];
         const grams = gramCounts(words.tokens);
         addCounts(features, grams);
         return [{ ...words, at: turn.atMs ?? root.startMs, root, speaker: turn.speaker, features: grams,
-          rootId: root.rootId, versionId: root.versionId, lineIndex: turn.lineIndex }];
+          rootId: root.rootId, versionId: root.versionId, lineIndex: turn.lineIndex,
+          ...(parts.length > 1 ? { partIndex } : {}) }];
       });
     });
   });
@@ -310,7 +316,8 @@ function median(values: number[]): number {
 type Side = "mac" | "android";
 function matchedLines(scene: Scene, anchors: Anchor[], side: Side): AudioMatchLineRef[][] {
   return anchors.map(anchor => scene.units.slice(anchor[side].start, anchor[side].end + 1)
-    .map(({ rootId, versionId, lineIndex }) => ({ rootId, versionId, lineIndex })));
+    .map(({ rootId, versionId, lineIndex, partIndex }) =>
+      ({ rootId, versionId, lineIndex, ...(partIndex === undefined ? {} : { partIndex }) })));
 }
 
 function hasDialogue(scene: Scene, anchors: Anchor[], side: Side): boolean {

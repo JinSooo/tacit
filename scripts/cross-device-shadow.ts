@@ -2,7 +2,7 @@ import { existsSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { matchAudioScenes, type AudioMatchCandidate, type AudioMatchLineRef, type AudioMatchScene } from "../hub/src/audio-match.ts";
+import { audioMatchTextParts, matchAudioScenes, type AudioMatchCandidate, type AudioMatchLineRef, type AudioMatchScene, type AudioMatchTurn } from "../hub/src/audio-match.ts";
 import { readAudioMatchScenes } from "../hub/src/conversations.ts";
 import { openHistoryReadOnly } from "../hub/src/db.ts";
 import { KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_SERVICE, runSystemSecurity } from "../hub/src/secrets/keychain.ts";
@@ -58,14 +58,20 @@ function readKey(): string {
 
 type Excerpt = { mac: string; android: string };
 function reportExcerpts(scenes: AudioMatchScene[], candidates: AudioMatchCandidate[]): Map<AudioMatchCandidate, Excerpt[]> {
-  const text = new Map<string, Map<number, string>>();
+  const text = new Map<string, Map<number, AudioMatchTurn>>();
   for (const scene of scenes) {
     for (const root of scene.roots) {
-      text.set(root.versionId, new Map(root.turns.map(turn => [turn.lineIndex, turn.text])));
+      text.set(root.versionId, new Map(root.turns.map(turn => [turn.lineIndex, turn])));
     }
   }
-  const excerpt = (lines: AudioMatchLineRef[]) => Array.from(lines.map(line => text.get(line.versionId)?.get(line.lineIndex) ?? "")
-    .join(" ").replace(/[\p{Cc}\p{Cf}]+/gu, " ")).slice(0, 140).join("");
+  const excerpt = (lines: AudioMatchLineRef[]) => {
+    const fragments = lines.map(line => {
+      const turn = text.get(line.versionId)?.get(line.lineIndex);
+      if (!turn) return "";
+      return line.partIndex === undefined ? turn.text : audioMatchTextParts(turn)[line.partIndex] ?? "";
+    });
+    return Array.from(fragments.join(" ").replace(/[\p{Cc}\p{Cf}]+/gu, " ")).slice(0, 140).join("");
+  };
   return new Map(candidates.filter(candidate => candidate.decision === "fold_shorter").map(candidate => {
     const last = candidate.aligned.length - 1;
     return [candidate, [0, Math.floor(last / 2), last].map(i => {

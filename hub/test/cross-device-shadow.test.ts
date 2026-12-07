@@ -1,14 +1,27 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { linkSync, readFileSync, readdirSync, renameSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import cases from "../../schema/fixtures/cross-device-audio.json";
+import { dataDirOf } from "../../packages/platform/paths.ts";
 import { fixture, setup } from "./helpers.ts";
 
 const script = fileURLToPath(new URL("../../scripts/cross-device-shadow.ts", import.meta.url));
 const digest = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+const pair = () => cases[0]!.records.map(record => fixture({
+  id: record.rootId,
+  source: record.source,
+  device: record.device,
+  source_ref: "fixture-" + record.rootId,
+  kind: "span",
+  t_start: record.t_start,
+  t_end: record.t_end,
+  context: { app: record.app },
+  body: record.body,
+  capture: { method: "asr" },
+}));
+
 function run(key: string, path: string, args: string[] = []) {
   const result = Bun.spawnSync([process.execPath, script, "--db", path, ...args], {
     env: { ...process.env, RA_DB_KEY: key },
@@ -19,21 +32,10 @@ function run(key: string, path: string, args: string[] = []) {
 
 test("encrypted copy is unchanged and excerpts appear only with --show-text", () => {
   const ctx = setup();
-  const path = join(ctx.dir, "synthetic copy #2?.db");
+  const path = join(ctx.dir, "synthetic copy #2.db");
   const json = join(ctx.dir, "report.json"), withText = join(ctx.dir, "report-with-text.json");
   try {
-    expect(ctx.db.ingest(cases[0]!.records.map(record => fixture({
-      id: record.rootId,
-      source: record.source,
-      device: record.device,
-      source_ref: "fixture-" + record.rootId,
-      kind: "span",
-      t_start: record.t_start,
-      t_end: record.t_end,
-      context: { app: record.app },
-      body: record.body,
-      capture: { method: "asr" },
-    }))).accepted).toBe(2);
+    expect(ctx.db.ingest(pair()).accepted).toBe(2);
     ctx.db.close();
     renameSync(ctx.file, path);
     const before = digest(path);
@@ -65,8 +67,26 @@ test("encrypted copy is unchanged and excerpts appear only with --show-text", ()
   } finally { ctx.cleanup(); }
 });
 
+test("undated excerpts quote the aligned sentence within an original paragraph", () => {
+  const ctx = setup();
+  try {
+    const records = pair();
+    const phone = records[1]!;
+    const phrases = phone.body.split("\n").map(line => line.slice(line.indexOf("：") + 1));
+    phone.body = "我：" + phrases.join("");
+    expect(ctx.db.ingest(records).accepted).toBe(2);
+    ctx.db.close();
+    const result = run(ctx.config.dbKey, ctx.file, ["--show-text"]);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toContain("fold_shorter legacy_ordered_coverage");
+    expect(Array.from(result.stdout.match(/^  [123] Android .+$/gm) ?? [])).toEqual(
+      [phrases[0], phrases[2], phrases[5]].map((text, i) => `  ${i + 1} Android ${JSON.stringify(text)}`),
+    );
+  } finally { ctx.cleanup(); }
+});
+
 test("default data directory and hard links are refused before opening a database", () => {
-  const forbidden = join(homedir(), "Library/Application Support/tacit", "synthetic-path-that-must-not-be-opened.db");
+  const forbidden = join(dataDirOf({}), "synthetic-path-that-must-not-be-opened.db");
   const live = run("synthetic-not-a-real-key", forbidden);
   expect(live.code).toBe(1);
   expect(live.stderr).toContain("outside the default Tacit data directory");
