@@ -785,6 +785,12 @@ test("对象后的金额、日期和计量单位不算版本，显式版本和�
     { object: "Atlas", number: "版本 3.0", version: "3" },
     { object: "Atlas", number: " v2", version: "v2" },
     { object: "Atlas", number: "版本 3.0 MB", version: "3" },
+    { object: "预算", number: " 1.5 USD", version: null },
+    { object: "预算", number: " 1.5美元", version: null },
+    { object: "上线", number: " 2026.12.07", version: null },
+    { object: "超时", number: " 1.5 ms", version: null },
+    { object: "容量", number: " 2.5 TB", version: null },
+    { object: "API", number: " 2.0", version: "2" },
   ];
   const results = [];
   for (const { object, number, version } of cases) {
@@ -803,7 +809,7 @@ test("对象后的金额、日期和计量单位不算版本，显式版本和�
 
 test("升级到 api-v3 时，可用明确撤回 api-v2 的原话作废旧决定", async () => {
   const results = [];
-  const identifiers = ["api-", "Service-API_", "foo-"];
+  const identifiers = ["api-", "Service-API_", "foo-", "myapi-", "订单api-"];
   for (const identifier of identifiers) {
     const ctx = seed();
     const object = identifier === "foo-" ? "api 的 " : "";
@@ -819,7 +825,21 @@ test("升级到 api-v3 时，可用明确撤回 api-v2 的原话作废旧决定"
       results.push([identifier, ctx.store.fact("old")?.superseded_by]);
     } finally { ctx.cleanup(); }
   }
-  expect(results).toEqual([["api-", "new"], ["Service-API_", "new"], ["foo-", null]]);
+  expect(results).toEqual([["api-", "new"], ["Service-API_", "new"], ["foo-", null], ["myapi-", null], ["订单api-", "new"]]);
+});
+
+test("对象名大小写不同的写法也能撤回同一版本", async () => {
+  const ctx = seed();
+  const older = note(0, "确定继续用 api-v2。");
+  const quote = "取消 API v2 方案";
+  const newer = note(5, `${quote}，改用 api-v3。`);
+  try {
+    ctx.add("old", "api", older.body, "decision", older);
+    ctx.add("new", "api", newer.body, "rejected", newer);
+    const llm = model([], req => [{ ...replacement(req, older, newer, "v2", older.body, quote), scope: { object: "api", version: "v2" } }]);
+    await projectStep({ db: ctx.db, llm }, ctx.store, base + 6 * 60_000);
+    expect(ctx.store.fact("old")?.superseded_by).toBe("new");
+  } finally { ctx.cleanup(); }
 });
 
 test("迟到的旧录音不能在同一事项重开已取消排期，仍可通过依据和搜索找到原记录", async () => {
