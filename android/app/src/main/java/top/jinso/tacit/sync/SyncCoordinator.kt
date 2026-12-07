@@ -29,7 +29,6 @@ import top.jinso.tacit.data.Keys
 import top.jinso.tacit.data.RecordChange
 import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.data.liveDestination
-import top.jinso.tacit.data.learnSummaryPointLimit
 import top.jinso.tacit.sources.Sources
 import java.io.IOException
 import java.time.Instant
@@ -727,31 +726,17 @@ internal class SyncCoordinator(private val app: TacitApp) {
         connection: JSONObject, destination: SyncDestination, now: Long,
         send: suspend (String, JSONObject) -> JSONObject, relay: Boolean = false,
     ) {
-        suspend fun sendAndLearn(op: String, body: JSONObject): JSONObject {
-            val reply = send(op, body)
-            if (connection.learnSummaryPointLimit(reply)) vault.saveSyncConnection(connection)
-            return reply
-        }
-        // Older Macs do not have these operations. A mailbox transport failure still ends the round.
-        try {
-            vault.pushOwnSummaries(destination, connection, ::sendAndLearn)
-        } catch (error: Exception) {
-            if (!ignoreSummaryError(error, relay)) throw error
-        }
-        try {
-            val from = now - SUMMARY_WINDOW
-            val got = sendAndLearn("conversations", JSONObject().put("from", from).put("to", now)
-                .put("known_terms_hash", vault.summaryKnownTermsHash(destination)))
-            vault.receiveSummaryKnownTerms(destination, got.optJSONArray("known_terms"))
-            vault.saveMacSummaries(destination, from, now, got.getJSONArray("conversations"))
-        } catch (error: Exception) {
-            if (!ignoreSummaryError(error, relay)) throw error
-        }
-    }
-
-    private fun ignoreSummaryError(error: Exception, relay: Boolean): Boolean {
-        if (error is CancellationException || error is DeviceRemoved) return false
-        return !relay || (error is DeviceStatus && error.status in setOf(400, 404))
+        val from = now - SUMMARY_WINDOW
+        val pullBody = JSONObject().put("from", from).put("to", now)
+            .put("known_terms_hash", vault.summaryKnownTermsHash(destination))
+        syncSummaryOperations(connection, pullBody, send, relay,
+            saveLimit = { vault.saveSyncConnection(connection) },
+            receiveSummaries = { reply ->
+                vault.receiveSummaryKnownTerms(destination, reply.optJSONArray("known_terms"))
+                vault.saveMacSummaries(destination, from, now, reply.getJSONArray("conversations"))
+            },
+            uploadSummaries = { request -> vault.pushOwnSummaries(destination, connection, request) },
+        )
     }
 
     private fun parseAddress(value: String): String? = value.trim().takeIf(String::isNotEmpty)?.let {
