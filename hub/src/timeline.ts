@@ -112,6 +112,11 @@ export function activeDaysInMonth(hub: HubDB, month: string, options: ActiveDays
   return { month, dates: [...active].sort(), ...(zone && { time_zone: zone }) };
 }
 
+function matches(item: { title?: string; description?: string }, words: string[]) {
+  const target = normalized(`${item.title}\n${item.description}`);
+  return words.every(word => target.includes(word));
+}
+
 export function timelineDays(hub: HubDB, params: URLSearchParams, visible = (_date: string, _item: ReviewItem) => true) {
   const filters = ["project_id", "thread_id", "q"].filter(key => params.has(key));
   const project = params.get("project_id"), thread = params.get("thread_id"), q = params.get("q")?.trim();
@@ -135,12 +140,16 @@ export function timelineDays(hub: HubDB, params: URLSearchParams, visible = (_da
   for (const row of rows) {
     const detail = JSON.parse(row.detail) as { items?: StoredReviewItem[] };
     if (!Array.isArray(detail.items)) continue;
-    const items = store.readingItems(store.correctedTimelineItems(row.date, detail.items)).filter(isTimelineItem).filter(item => {
+    const corrected = store.correctedTimelineItems(row.date, detail.items);
+    // 标题和描述在补查出处之前就定了（含用户的修正）。按词搜时先筛掉不含这些词的段，大多数天一段都不剩，
+    // 不必再为它们查记录、设备和应用名（2026-12-07 实测每次搜索约 1 秒，几乎都花在这里）。
+    const candidates = q ? corrected.filter(item => matches(item, words)) : corrected;
+    if (!candidates.length) continue;
+    const items = store.readingItems(candidates).filter(isTimelineItem).filter(item => {
       if (!visible(row.date, item)) return false;
       if (project) return item.project_id === project;
       if (thread) return "thread_id" in item && item.thread_id === thread;
-      const target = normalized(`${item.title}\n${item.description}`);
-      return words.every(word => target.includes(word));
+      return matches(item, words);
     });
     if (!items.length) continue;
     if (days.length === limit) return { days, next_cursor: days.at(-1)!.date };
