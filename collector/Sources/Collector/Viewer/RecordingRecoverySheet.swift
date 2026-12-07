@@ -64,12 +64,26 @@ extension RecoverableRecording {
   var startDate: Date? { AudioPolicy.date(start) }
   var endDate: Date? { AudioPolicy.date(end) }
 
-  /// 片段都是检出人声的部分，加起来就是这场里有人说话的时长。
+  /// 片段都是检出人声的部分，合起来就是这场里有人说话的时长。
+  /// 麦克风和会议声音常常同时在录，重叠的时间只算一次。
   var speechSeconds: TimeInterval {
-    clips.reduce(0) { sum, clip in
-      guard let a = AudioPolicy.date(clip.segment.t_start), let b = AudioPolicy.date(clip.segment.t_end) else { return sum }
-      return sum + max(0, b.timeIntervalSince(a))
+    let spans = clips.compactMap { clip -> (start: Date, end: Date)? in
+      guard let a = AudioPolicy.date(clip.segment.t_start), let b = AudioPolicy.date(clip.segment.t_end), b > a else { return nil }
+      return (a, b)
     }
+    .sorted { $0.start < $1.start }
+    var total: TimeInterval = 0
+    var open: (start: Date, end: Date)?
+    for span in spans {
+      if let current = open, span.start <= current.end {
+        open = (current.start, max(current.end, span.end))
+      } else {
+        if let current = open { total += current.end.timeIntervalSince(current.start) }
+        open = span
+      }
+    }
+    if let current = open { total += current.end.timeIntervalSince(current.start) }
+    return total
   }
 }
 
@@ -170,6 +184,7 @@ struct RecordingRecoverySheet: View {
         }
         Spacer()
         Button(text("完成", "Done")) { dismiss() }.keyboardShortcut(.defaultAction)
+          .disabled(working != nil)
       }
       .padding(.horizontal, 24).padding(.vertical, 16)
       .animation(Motion.standard, value: feedback)
@@ -178,7 +193,17 @@ struct RecordingRecoverySheet: View {
     .background(Palette.paper)
     .interactiveDismissDisabled(working != nil)
     .onDisappear { player.stop() }
-    .task { await state.reload(audio, day: day) }
+    // 正在放的那场转写好了、过期删了，或者换了一天，就停下，不让声音对不上列表。
+    .onChange(of: rows.map(\.id)) { _, ids in
+      if let playing = player.recording, !ids.contains(playing) { player.stop() }
+    }
+    .task(id: day) {
+      player.stop()
+      expanded = nil
+      excluded = [:]
+      transcribed = []
+      await state.reload(audio, day: day)
+    }
     .confirmationDialog(text("转写这段录音？", "Transcribe this recording?"), isPresented: Binding(
       get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
     ), titleVisibility: .visible, presenting: confirmation) { confirmed in
@@ -216,7 +241,7 @@ struct RecordingRecoverySheet: View {
         .buttonStyle(.plain)
         .accessibilityValue(open ? L10n.expanded : L10n.collapsed)
         Button {
-          if playing { player.stop() } else { player.play(recording.clips, of: recording.id) { clip in try await fetch(clip, of: recording) } }
+          if playing { player.stop() } else { play(recording.clips, of: recording) }
         } label: {
           PhIcon(playing ? "pause" : "play", fill: true, size: 12).frame(width: 24, height: 22).contentShape(Rectangle())
         }
@@ -248,7 +273,7 @@ struct RecordingRecoverySheet: View {
       .toggleStyle(.checkbox).disabled(working != nil)
       Spacer(minLength: 8)
       Button {
-        if current { player.stop() } else { player.play([clip], of: recording.id) { clip in try await fetch(clip, of: recording) } }
+        if current { player.stop() } else { play([clip], of: recording) }
       } label: { PhIcon(current ? "pause" : "play", fill: true, size: 10).frame(width: 24, height: 18).contentShape(Rectangle()) }
         .buttonStyle(.plain).foregroundStyle(Palette.muted)
         .disabled(working != nil)
@@ -262,6 +287,17 @@ struct RecordingRecoverySheet: View {
     Binding(get: { !excluded[recording.id, default: []].contains(clip.id) }, set: { on in
       if on { excluded[recording.id, default: []].remove(clip.id) } else { excluded[recording.id, default: []].insert(clip.id) }
     })
+  }
+
+  private func play(_ clips: [RecoverableRecording.Clip], of recording: RecoverableRecording) {
+    player.play(clips, of: recording.id) { clip in
+      try await fetch(clip, of: recording)
+    } skipped: { skipped, total, error in
+      // 一段都放不了时说原因；放了一部分时说跳过了几段，免得以为整场就这么短。
+      feedback = skipped == total ? message(error ?? RecordingRecoveryError.unavailable)
+        : L10n.count(skipped, one: "%@ clip couldn’t be played and was skipped.", other: "%@ clips couldn’t be played and were skipped.",
+                     zh: "有 \(skipped) 段放不了，跳过了。")
+    }
   }
 
   private func fetch(_ clip: RecoverableRecording.Clip, of recording: RecoverableRecording) async throws -> Data {
@@ -327,12 +363,20 @@ struct RecordingRecoverySheet: View {
   @ObservationIgnored private var queue: [RecoverableRecording.Clip] = []
   @ObservationIgnored private var fetch: ((RecoverableRecording.Clip) async throws -> Data)?
   @ObservationIgnored private var generation = UUID()
+  @ObservationIgnored private var total = 0
+  @ObservationIgnored private var skipped = 0
+  @ObservationIgnored private var lastError: Error?
+  @ObservationIgnored private var report: ((_ skipped: Int, _ total: Int, _ error: Error?) -> Void)?
 
+  /// 放不了的片段跳过、接着放下一段；放完后有跳过的才回报。
   func play(_ clips: [RecoverableRecording.Clip], of recording: String,
-            fetch: @escaping (RecoverableRecording.Clip) async throws -> Data) {
+            fetch: @escaping (RecoverableRecording.Clip) async throws -> Data,
+            skipped report: @escaping (_ skipped: Int, _ total: Int, _ error: Error?) -> Void) {
     stop()
     self.recording = recording
     self.fetch = fetch
+    self.report = report
+    total = clips.count
     queue = clips
     next()
   }
@@ -344,10 +388,20 @@ struct RecordingRecoverySheet: View {
     queue = []
     recording = nil
     clip = nil
+    fetch = nil
+    report = nil
+    skipped = 0
+    lastError = nil
+  }
+
+  private func finish() {
+    let (skipped, total, error, report) = (skipped, total, lastError, report)
+    stop()
+    if skipped > 0 { report?(skipped, total, error) }
   }
 
   private func next() {
-    guard !queue.isEmpty, let fetch else { stop(); return }
+    guard !queue.isEmpty, let fetch else { finish(); return }
     let current = queue.removeFirst()
     clip = current.id
     let attempt = generation
@@ -362,6 +416,8 @@ struct RecordingRecoverySheet: View {
       } catch {
         // 放不了的片段（已过期、正在处理）跳过，接着放下一段。
         guard attempt == generation else { return }
+        skipped += 1
+        lastError = error
         self.next()
       }
     }

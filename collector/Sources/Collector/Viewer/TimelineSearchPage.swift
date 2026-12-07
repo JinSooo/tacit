@@ -358,7 +358,6 @@ struct TimelineSearchPage: View {
 
   private func reset(_ key: QueryKey) async {
     resultAction?.cancel()
-    labeling?.cancel()
     let id = UUID()
     request = id
     let reading = self.reading
@@ -372,6 +371,8 @@ struct TimelineSearchPage: View {
       openingRecord = nil
       return
     }
+    // 结果原样留着时还在补的项目名接着补；要重搜了才停。
+    labeling?.cancel()
     // 数据变了重读时（结果已清空）留着展开的那段；换了关键词或筛选才收起。
     if result.map({ $0.query != key.text || $0.filter != key.filter }) ?? (key.text.isEmpty && !key.filter.isActive) { reading.expanded = nil }
     if result?.filter != key.filter || key.text.isEmpty && !key.filter.isActive || result?.revision != key.revision { reading.result = nil }
@@ -409,6 +410,10 @@ struct TimelineSearchPage: View {
       let unsure = days.filter { !labeledDays.contains($0.date) }
       try Task.checkCancellation()
       guard id == request, query == text, self.reading.filter == filter, store.section == .search else { return }
+      // 加载更多期间上一页补上的项目名也带上，不被这一页覆盖掉。
+      if previous != nil, let shown = reading.result, shown.query == text, shown.filter == filter {
+        labeledDays.formUnion(shown.labeledProjectDays)
+      }
       let priorSegments = previous?.segments ?? []
       let priorRecords = previous?.records ?? []
       let knownDays = Set(priorSegments.map(\.date)), knownRecords = Set(priorRecords.map(\.id))

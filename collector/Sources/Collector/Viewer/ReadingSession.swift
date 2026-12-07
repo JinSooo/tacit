@@ -434,6 +434,7 @@ extension TimelineSearchReading: ReadingPlace {
   var loadedMore = false
   var expandedSegment: String?
   var loadedRevision: Int?
+  var loadedRefresh: Int?
   var contextRevision: Int?
   fileprivate(set) var position = ReadingPosition()
 }
@@ -515,6 +516,7 @@ extension RecordReading: ReadingPlace {
   let evidence = Loader<[Evidence]>()
   fileprivate(set) var position = ReadingPosition()
   var loadedRevision: Int?
+  var loadedRefresh: Int?
   var showsEvidence = false
 }
 
@@ -531,6 +533,7 @@ extension TaskReading: ReadingPlace {
   let title = Loader<String>(animated: true)
   fileprivate(set) var position = ReadingPosition()
   var loadedRevision: Int?
+  var loadedRefresh: Int?
 }
 
 extension StoryReading: ReadingPlace {
@@ -544,6 +547,7 @@ extension StoryReading: ReadingPlace {
 @MainActor @Observable final class StoryUpdatesReading {
   let story = Loader<[HubAPI.TimelineResult.Day]>(animated: true)
   var loadedRevision: Int?
+  var loadedRefresh: Int?
   var expandedRecord: String?
 }
 

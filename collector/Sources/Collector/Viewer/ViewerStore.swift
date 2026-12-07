@@ -505,7 +505,7 @@ struct HistoryRecordFocus: Equatable {
     let binding = bindingRevision
     Task {
       if let latestProjects = try? await dataSource.projects(), binding == bindingRevision {
-        projects = latestProjects
+        adoptProjects(latestProjects)
       }
     }
   }
@@ -579,7 +579,7 @@ struct HistoryRecordFocus: Equatable {
       let latestProjects = try await dataSource.projects()
       try Task.checkCancellation()
       guard request == sharedRequest else { return }
-      projects = latestProjects
+      adoptProjects(latestProjects)
     } catch is CancellationError {
       return
     } catch {
@@ -626,19 +626,35 @@ struct HistoryRecordFocus: Equatable {
   func removeProject(_ id: String) async throws {
     try await api.removeProject(id)
     sharedRequest += 1
-    projects.removeAll { $0.id == id }
-    if readingPage == .project(id) || readingPath.contains(.project(id)) {
+    adoptProjects(projects.filter { $0.id != id })
+    // 移除项目不删任何原始记录，只是归属变了：通知缓存去取新的，页面原地重读，不清空正在看的内容（2026-12-07 用户报告移除后时间线先空一下）。
+    onRevision?()
+    refreshContentSoon()
+    await refreshShared()
+  }
+
+  /// 项目不在了（这里移除，或别的设备、AI 工具移除后同步过来），开着的项目页回到时间线，存着的那一页也丢掉。
+  private func adoptProjects(_ latest: [Project]) {
+    projects = latest
+    let kept = Set(latest.map(\.id))
+    func gone(_ page: Page) -> Bool {
+      if case .project(let id) = page { return !kept.contains(id) }
+      return false
+    }
+    func gone(_ route: Route) -> Bool {
+      switch route {
+      case .project(let id), .projectEvidenceRecord(project: let id, record: _): !kept.contains(id)
+      default: false
+      }
+    }
+    if gone(readingPage) || readingPath.contains(where: gone) {
       if settingsPresented {
         readingPage = .review
         readingPath = []
         reading = ReadingSession()
       } else { showReview() }
     }
-    parked.removeAll { $0.page == .project(id) || $0.path.contains(.project(id)) }
-    // 移除项目不删任何原始记录，只是归属变了：通知缓存去取新的，页面原地重读，不清空正在看的内容（2026-12-07 用户报告移除后时间线先空一下）。
-    onRevision?()
-    refreshContentSoon()
-    await refreshShared()
+    parked.removeAll { gone($0.page) || $0.path.contains(where: gone) }
   }
 
   /// 时间线正在看的那天。选回今天就继续跟随今天。

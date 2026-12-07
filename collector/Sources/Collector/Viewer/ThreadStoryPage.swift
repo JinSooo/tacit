@@ -33,11 +33,14 @@ struct ThreadStoryPage: View {
     .navigationTitle("")
     .modifier(QuietPageTitle())
     .toolbar { BackButton() }
-    .task(id: store.revision) { if reading.loadedRevision != store.revision { await load() } }
+    // 整理或移除项目后原地重读，旧内容留在屏幕上直到新内容到。
+    .task(id: store.contentKey) {
+      if reading.loadedRevision != store.revision || reading.loadedRefresh != store.contentRefresh { await load() }
+    }
   }
 
   private func load() async {
-    let revision = store.revision
+    let revision = store.revision, refresh = store.contentRefresh
     await title.run {
       let thread = try await store.dataSource.thread(id, level: "brief")
       try Task.checkCancellation()
@@ -47,6 +50,7 @@ struct ThreadStoryPage: View {
     if !Task.isCancelled, revision == store.revision, reading.loadedRevision != revision {
       Motion.animate { reading.loadedRevision = revision }
     }
+    if !Task.isCancelled, revision == store.revision { reading.loadedRefresh = refresh }
   }
 }
 
@@ -94,7 +98,10 @@ struct StoryUpdates: View {
           .padding(.horizontal, TimelineReadingLayout.edge)
       }
     }
-    .task(id: store.revision) { if reading.loadedRevision != store.revision { await load() } }
+    // 整理或移除项目后原地重读，旧内容留在屏幕上直到新内容到。
+    .task(id: store.contentKey) {
+      if reading.loadedRevision != store.revision || reading.loadedRefresh != store.contentRefresh { await load() }
+    }
   }
 
   private func updates(_ days: [HubAPI.TimelineResult.Day]) -> some View {
@@ -121,7 +128,7 @@ struct StoryUpdates: View {
   }
 
   private func load() async {
-    let revision = store.revision
+    let revision = store.revision, refresh = store.contentRefresh
     await story.run {
       var days: [HubAPI.TimelineResult.Day] = []
       var before: String?
@@ -137,5 +144,6 @@ struct StoryUpdates: View {
     if !Task.isCancelled, revision == store.revision, reading.loadedRevision != revision {
       Motion.animate { reading.loadedRevision = revision }
     }
+    if !Task.isCancelled, revision == store.revision { reading.loadedRefresh = refresh }
   }
 }

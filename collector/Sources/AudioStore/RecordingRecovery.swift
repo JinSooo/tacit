@@ -81,6 +81,20 @@ extension AudioStore {
     return (meta, context, selected)
   }
 
+  /// 试听一个片段只核对这一段：其余片段看文件在不在来判断能不能放，不逐个解密。
+  /// 一场录音可能有几百段，整场核对一遍要几秒，每点一下都这样就像卡住（2026-12-07）。
+  /// 转写仍走 resolveRecovery，逐段核对。
+  public func resolveRecoveryPlayback(_ request: RecordingRecoveryRequest) throws -> (meta: AudioMetadata, clip: RecoverableRecording.Clip) {
+    let meta = try recoveryMetadata(for: request)
+    guard request.clips.count == 1, let clip = request.clips.first else { throw RecordingRecoveryError.expired }
+    let directory = try self.directory(for: meta)
+    let present = Set(meta.segments.map(\.file).filter {
+      FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)
+    })
+    guard recoveryEligible(meta, retained: present).contains(clip.segment) else { throw RecordingRecoveryError.expired }
+    return (meta, clip)
+  }
+
   public func saveRecoveryRequest(_ request: RecordingRecoveryRequest) throws {
     let url = try recoveryRequestURL(request.locator)
     try writePrivateData(JSONEncoder().encode(request), to: url)

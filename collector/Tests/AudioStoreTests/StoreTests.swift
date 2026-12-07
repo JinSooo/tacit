@@ -47,6 +47,11 @@ import CollectorCore
   let request = row.request(for: [clip])
   let original = try store.resolveRecovery(request).original
   #expect(try store.readRecoveryClip(clip, in: original) == aac)
+  // Playing one clip decrypts only that clip, not every segment of the recording.
+  let beforePlayback = store.recoverySegmentReads
+  let playback = try store.resolveRecoveryPlayback(request)
+  #expect(try store.readRecoveryClip(playback.clip, in: playback.meta) == aac)
+  #expect(store.recoverySegmentReads - beforePlayback == 1)
 
   let directory = try store.directory(for: original)
   let path = directory.appendingPathComponent(clip.id)
@@ -70,6 +75,7 @@ import CollectorCore
   // The mic is still intact, but without its overlapping system segment it cannot be approved.
   try FileManager.default.removeItem(at: directory.appendingPathComponent("sys-0001.enc"))
   #expect(throws: RecordingRecoveryError.expired) { try store.resolveRecovery(updatedRequest) }
+  #expect(throws: RecordingRecoveryError.expired) { try store.resolveRecoveryPlayback(updatedRequest) }
   #expect(try scan().count == 7)
 }
 #endif
