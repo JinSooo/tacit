@@ -57,6 +57,38 @@ class SpeechDeviceTest {
         }
         pcm.fill(0f);bytes.fill(0)
     }
+    // Phone clips are 30 s files, but speech is detected across them (2026-12-06). With the real VAD, a sentence
+    // split anywhere between two files must come out as the same spans as when it is read in one piece.
+    @Test fun realVadFindsTheSameSentenceWhenItIsSplitAcrossTwoFiles() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val directory=SpeechModels(context).current();assumeTrue("Install approved model resources first",directory!=null)
+        val fixture=File(context.filesDir,"speech-fixture.pcm");assumeTrue("Provide the synthetic speech fixture",fixture.isFile)
+        val bytes=fixture.readBytes();val buffer=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val pcm=FloatArray(SAMPLE_RATE+bytes.size/2+SAMPLE_RATE).also{for(i in 0 until bytes.size/2)it[SAMPLE_RATE+i]=buffer.short/32768f}
+        LocalSpeechEngine(directory!!).use { engine ->
+            fun spans(vararg cuts:Int):List<DetectedSpeech> {
+                val found=mutableListOf<DetectedSpeech>()
+                StreamingSpeech(engine.detector()).use { stream ->
+                    var from=0
+                    // Spans are zeroed after use, so keep copies.
+                    fun keep(span:DetectedSpeech){found+=span.copy(samples=span.samples.copyOf())}
+                    for(cut in cuts+pcm.size){stream.accept(pcm,from,cut,::keep);from=cut}
+                    stream.finish(::keep)
+                }
+                return found
+            }
+            val whole=spans()
+            assertTrue("VAD must find the sentence",whole.isNotEmpty())
+            // An odd, frame-unaligned cut in the middle of the spoken sentence.
+            val split=spans(SAMPLE_RATE+bytes.size/4+77)
+            assertEquals(whole.map{it.start to it.samples.size},split.map{it.start to it.samples.size})
+            val text=engine.transcribe(split.maxBy{it.samples.size}.samples)
+            assertTrue(text,text.contains("本地")||text.contains("记录"))
+            engine.finishTranscription()
+            (whole+split).forEach{it.samples.fill(0f)}
+        }
+        pcm.fill(0f);bytes.fill(0)
+    }
     @Test fun audioIsEncryptedPrunedAndDeletedOnRealFilesystem() {
         val base=InstrumentationRegistry.getInstrumentation().targetContext
         val context=object:ContextWrapper(base){override fun getNoBackupFilesDir()=File(base.noBackupFilesDir,"audio-test-${id}").apply{mkdirs()};val id=UUID.randomUUID()}
