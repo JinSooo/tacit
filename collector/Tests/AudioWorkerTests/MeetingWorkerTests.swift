@@ -75,7 +75,7 @@ func unconfirmedMeetingLabelsOneMicrophoneSpeakerAfterEchoRemoval(lastPart: Int)
   #expect(try await worker.run() == 0)
   let record = try #require(hub.records.first)
   let body = try #require(record["body"] as? String)
-  #expect(body.split(separator: "\n").filter { $0.contains(" 对方：local update") }.count == 2)
+  #expect(body.split(separator: "\n").filter { $0.contains(" 对方 1：local update") }.count == 2)
   #expect(temporarySelfLines(record).compactMap { $0.split(separator: "/").first }.map(String.init) == (lastPart == 9 ? ["0", "2"] : []))
   #expect(body.split(separator: "\n").filter { $0.contains("remote response") }.count == 1)
   #expect(body.contains(" 对方：remote response"))
@@ -118,7 +118,7 @@ func unconfirmedMeetingLabelsOneMicrophoneSpeakerAfterEchoRemoval(lastPart: Int)
 
   #expect(try await worker.run() == 0)
   let body = try #require(hub.records.first?["body"] as? String)
-  #expect(body.contains(" 对方：local update"))
+  #expect(body.contains(" 对方 1：local update"))
   #expect(body.contains("speech from another call"))
   #expect(temporarySelfLines(try #require(hub.records.first)).isEmpty)
 }
@@ -129,7 +129,7 @@ func confirmedVoiceprintRelabelsFifteenSecondsOfMeetingSpeech(matches: Bool) asy
     SyntheticClip(track: .mic, start: 0, tones: [(15, 0.1)]),
     SyntheticClip(track: .sys, start: 15, tones: [(3, 0.4)])
   ], words: [0.1: "local update", 0.4: "remote response"],
-     originalLines: ["对方：local update", "对方：remote response"], selfIndex: 0, matches: matches)
+     originalLines: ["对方 1：local update", "对方：remote response"], selfIndex: 0, matches: matches)
 }
 
 @Test(arguments: [false, true])
@@ -148,7 +148,7 @@ func confirmedVoiceprintRelabelsMeetingWithoutSystemTranscript(matches: Bool) as
   try await expectRelabelWithoutTemporarySelf([
     SyntheticClip(track: .mic, start: 0, tones: [(21, 0.1)]),
     SyntheticClip(track: .sys, start: 21, tones: [(3, 0.4)])
-  ], words: [0.1: "local update"], originalLines: ["对方：local update"], selfIndex: 0, matches: matches)
+  ], words: [0.1: "local update"], originalLines: ["对方 1：local update"], selfIndex: 0, matches: matches)
 }
 
 private func expectRelabelWithoutTemporarySelf(_ clips: [SyntheticClip], words: [Float: String], originalLines: [String],
@@ -206,7 +206,7 @@ func confirmedVoiceprintTakesPrecedenceOverMeetingGuess(matches: Bool) async thr
 
   #expect(try await worker.run() == 0)
   let body = try #require(hub.records.first?["body"] as? String)
-  #expect(body.contains(matches ? " 我：local update" : " 对方：local update"))
+  #expect(body.contains(matches ? " 我：local update" : " 对方 1：local update"))
   #expect(hub.uploads.isEmpty)
   #expect(temporarySelfLines(try #require(hub.records.first)).isEmpty)
   #expect(try await worker.run() == 0)
@@ -264,7 +264,7 @@ func confirmedVoiceprintRelabelsOnlyTheRelevantOriginalMeetingLines(matches: Boo
   let body = try #require(record["body"] as? String)
   let original = body.split(separator: "\n")
   try #require(original.count == 3)
-  #expect(original[0].contains(" 对方：local update"))
+  #expect(original[0].contains(" 对方 1：local update"))
   #expect(temporarySelfLines(record).map { String($0.prefix(2)) } == ["0/"])
   #expect(original[1].contains(" 对方：remote response"))
   #expect(original[0].prefix(10) == original[1].prefix(10))

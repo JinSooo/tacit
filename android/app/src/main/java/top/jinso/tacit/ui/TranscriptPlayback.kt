@@ -3,6 +3,8 @@ package top.jinso.tacit.ui
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -13,8 +15,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -30,7 +37,6 @@ import top.jinso.tacit.audio.TranscriptAudio
 import top.jinso.tacit.audio.TranscriptDetail
 import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.core.TranscriptTurn
-import top.jinso.tacit.core.readableTranscript
 import top.jinso.tacit.core.readableTranscriptTurns
 import top.jinso.tacit.core.transcriptLine
 
@@ -98,19 +104,25 @@ internal fun rememberTranscriptPlayer(
 }
 
 @Composable
-internal fun TranscriptReading(detail: TranscriptDetail, player: TranscriptPlayer, modifier: Modifier = Modifier) {
+internal fun TranscriptReading(
+    detail: TranscriptDetail, player: TranscriptPlayer, modifier: Modifier = Modifier,
+    searchQuery: String? = null, onLocated: (() -> Unit)? = null,
+) {
     val audio = detail.audio.filterValues(player::available)
-    if (audio.isEmpty()) {
-        Box(modifier) { ReadingBody(readableTranscript(detail.body), transcript = true) }
-        return
-    }
     val turns = remember(detail.body) { readableTranscriptTurns(detail.body) }
-    val lines = remember(detail.body) { detail.body.lines().map(::transcriptLine) }
+    val highlights = remember(turns, searchQuery) {
+        searchQuery?.let { query -> transcriptHighlights(turns.map { it.line }, query) }.orEmpty()
+    }
+    val first = highlights.keys.firstOrNull()
+    val lines = remember(detail.body, audio.isNotEmpty()) {
+        if (audio.isEmpty()) emptyList() else detail.body.lines().map(::transcriptLine)
+    }
     SelectionContainer(modifier) {
-        Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
-            turns.forEach { turn ->
+        Column(verticalArrangement = Arrangement.spacedBy(if (audio.isEmpty()) 20.dp else 24.dp)) {
+            turns.forEachIndexed { index, turn ->
                 key(turn.sourceLines.first()) {
-                    TranscriptTurnReading(turn, lines, audio, player)
+                    TranscriptTurnReading(turn, lines, audio, player, matches = highlights[index].orEmpty(),
+                        onLocated = onLocated.takeIf { index == first })
                 }
             }
         }
@@ -124,6 +136,8 @@ internal fun TranscriptTurnReading(
     audio: Map<Int, RetainedUtterance>,
     player: TranscriptPlayer,
     text: AnnotatedString = AnnotatedString(turn.line.text),
+    matches: List<IntRange> = emptyList(),
+    onLocated: (() -> Unit)? = null,
 ) {
     val strings = uiStrings()
     val active = LocalContentActive.current
@@ -134,7 +148,7 @@ internal fun TranscriptTurnReading(
     Column {
         TranscriptSpeaker(turn.line.speaker)
         when {
-            single != null -> TranscriptAudioLine(text, single.audio, player)
+            single != null -> TranscriptAudioLine(text, single.audio, player, matches, onLocated)
             canExpand -> {
                 val label = strings.text(if (expanded) R.string.transcript_hide_lines else R.string.transcript_show_lines)
                 Row(
@@ -145,7 +159,7 @@ internal fun TranscriptTurnReading(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(text, Modifier.weight(1f), color = tacitColors.readingBody, style = readingTextStyle)
+                    TranscriptWords(text, Modifier.weight(1f), matches, onLocated)
                     ExpandChevron(expanded, tacitColors.muted)
                 }
                 Reveal(expanded) {
@@ -161,13 +175,16 @@ internal fun TranscriptTurnReading(
                     }
                 }
             }
-            else -> Text(text, color = tacitColors.readingBody, style = readingTextStyle)
+            else -> TranscriptWords(text, matches = matches, onLocated = onLocated)
         }
     }
 }
 
 @Composable
-private fun TranscriptAudioLine(text: AnnotatedString, target: TranscriptAudio, player: TranscriptPlayer) {
+private fun TranscriptAudioLine(
+    text: AnnotatedString, target: TranscriptAudio, player: TranscriptPlayer, matches: List<IntRange> = emptyList(),
+    onLocated: (() -> Unit)? = null,
+) {
     val playing = player.playing == target.key
     val label = uiStrings().text(if (playing) R.string.transcript_stop_audio else R.string.transcript_play_audio)
     Row(
@@ -177,8 +194,59 @@ private fun TranscriptAudioLine(text: AnnotatedString, target: TranscriptAudio, 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(text, Modifier.weight(1f), color = tacitColors.readingBody, style = readingTextStyle)
+        TranscriptWords(text, Modifier.weight(1f), matches, onLocated)
         Icon(if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, label, Modifier.size(20.dp),
             tint = if (playing) tacitColors.accent else tacitColors.muted)
     }
+}
+
+@Composable
+internal fun TranscriptWords(
+    text: String, modifier: Modifier = Modifier, matches: List<IntRange> = emptyList(), onLocated: (() -> Unit)? = null,
+) = TranscriptWords(AnnotatedString(text), modifier, matches, onLocated)
+
+@Composable
+internal fun TranscriptWords(
+    text: AnnotatedString, modifier: Modifier = Modifier, matches: List<IntRange> = emptyList(),
+    onLocated: (() -> Unit)? = null,
+) {
+    if (matches.isEmpty()) {
+        Text(text, modifier, color = tacitColors.readingBody, style = readingTextStyle)
+        return
+    }
+    val accent = tacitColors.accent
+    val annotated = remember(text, matches, accent) {
+        buildAnnotatedString {
+            append(text)
+            // Same mark as the search result list, readable in both themes.
+            val style = SpanStyle(color = accent, background = accent.copy(alpha = 0.14f))
+            matches.forEach { addStyle(style, it.first, it.last + 1) }
+        }
+    }
+    if (onLocated == null) {
+        Text(annotated, modifier, color = tacitColors.readingBody, style = readingTextStyle)
+        return
+    }
+    val requester = remember { BringIntoViewRequester() }
+    var bounds by remember { mutableStateOf<Rect?>(null) }
+    val located = rememberUpdatedState(onLocated)
+    val active = LocalContentActive.current
+    // Ask for room below the line so the match lands in the upper part of the screen, not on its bottom edge.
+    val below = LocalWindowInfo.current.containerSize.height * 0.6f
+    val laidOut = bounds != null
+    LaunchedEffect(active, laidOut) {
+        if (!active || !laidOut) return@LaunchedEffect
+        withFrameNanos { }
+        val line = bounds ?: return@LaunchedEffect
+        requester.bringIntoView(line.copy(bottom = line.bottom + below))
+        located.value()
+    }
+    Text(
+        annotated, modifier.bringIntoViewRequester(requester), color = tacitColors.readingBody, style = readingTextStyle,
+        onTextLayout = { layout: TextLayoutResult ->
+            // A long turn can wrap far below its speaker label. Bring the line containing the phrase into view.
+            val line = layout.getLineForOffset(matches.first().first)
+            bounds = Rect(0f, layout.getLineTop(line), layout.size.width.toFloat(), layout.getLineBottom(line))
+        },
+    )
 }

@@ -16,6 +16,27 @@ import enum CollectorCore.HistoryDeviceFilter
 import enum CollectorCore.L10n
 import struct CollectorCore.HubBinding
 
+enum CaptureSaveIssue: Equatable {
+  case encryptedOnDisk, refusedOnDisk, retryingInMemory, saveFailed, unavailable
+
+  var message: String {
+    switch self {
+    case .encryptedOnDisk:
+      return L10n.text(zh: "记录已加密暂存到磁盘，等待送达", en: "Encrypted records are on disk, awaiting delivery")
+    case .refusedOnDisk:
+      return L10n.text(zh: "记录已加密暂存到磁盘，后台服务没有收下", en: "Encrypted records are on disk; the background service didn't accept them")
+    case .retryingInMemory:
+      return L10n.text(zh: "有记录暂存在内存中，正在重试保存", en: "Some records are held in memory while saving is retried")
+    case .saveFailed:
+      return L10n.text(zh: "有记录未能保存", en: "Some records couldn't be saved")
+    case .unavailable:
+      return L10n.text(zh: "暂时无法保存记录", en: "Records can't be saved right now")
+    }
+  }
+
+  var needsAttention: Bool { self != .encryptedOnDisk }
+}
+
 /// 采集端自己的运行状态，由 AppDelegate 提供给窗口显示。只含计数和开关，不含内容。
 struct CaptureSnapshot: Equatable {
   enum State: Equatable { case recording, paused(Date), noPermission }
@@ -23,12 +44,14 @@ struct CaptureSnapshot: Equatable {
   var state: State = .recording
   var queue = 0
   var sent = 0
+  var saveIssue: CaptureSaveIssue?
   var hubError: String?
   /// 按注册表顺序显示的内置、已添加和已安装来源。
   var sources: [DataSourceStatus] = []
   var installedExtensions: [ExtensionPlugin] = []
   var canDeleteExtensionRecords = false
   var audio: [String] = []
+  var needsSpeechModel = false
   /// 麦克风选项（与菜单栏子菜单一致）和当前设置值。
   var microphones: [MicrophoneChoice] = []
   var microphone = "builtin"
@@ -40,7 +63,13 @@ struct CaptureSnapshot: Equatable {
   var statusTitle: String {
     let displayState: CaptureFooterStatus.State
     switch state {
-    case .recording: displayState = .recording
+    case .recording:
+      if let saveIssue, hasEnabledSource {
+        return saveIssue == .encryptedOnDisk
+          ? L10n.text(zh: "等待送达", en: "Awaiting delivery")
+          : L10n.text(zh: "保存遇到问题", en: "Saving issue")
+      }
+      displayState = .recording
     case .paused(let until): displayState = .paused(until)
     case .noPermission: displayState = .noPermission
     }
@@ -49,7 +78,7 @@ struct CaptureSnapshot: Equatable {
   var recordingEnabled: Bool { source("audio")?.enabled ?? false }
   /// 数据源全关时本来就没在记录，不给暂停。
   var hasEnabledSource: Bool { sources.contains(where: \.enabled) }
-  var canShowAgentReads: Bool { hubError == nil && queue == 0 && state == .recording && hasEnabledSource }
+  var canShowAgentReads: Bool { saveIssue == nil && queue == 0 && state == .recording && hasEnabledSource }
 }
 
 enum CaptureAction {

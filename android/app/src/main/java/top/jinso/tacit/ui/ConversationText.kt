@@ -10,6 +10,7 @@ import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,6 +39,8 @@ import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.audio.TranscriptDetail
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.localizeTranscriptLines
+import top.jinso.tacit.core.readableTranscriptTurns
+import top.jinso.tacit.core.speakerDisplayName
 import top.jinso.tacit.core.transcriptLine
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.data.ConversationSummary
@@ -53,6 +56,13 @@ private data class ConversationContent(
     val summary: ConversationSummary?,
     val sourceTranscripts: Map<String, ConversationTranscript>,
     val sources: List<List<ConversationPointSource>>,
+    val vaultVersion: Long,
+)
+
+private data class RenderedConversation(
+    val transcripts: List<ConversationTranscript>,
+    val parts: List<RenderedConversationPart>,
+    val audioVersion: Long,
 )
 
 private data class RenderedConversationPart(val transcript: ConversationTranscript, val detail: TranscriptDetail) {
@@ -89,15 +99,19 @@ private const val SOURCE_HIGHLIGHT_HOLD_MS = 1_500L
 @Composable
 internal fun ConversationDetail(
     records: List<HistoryRecord>, app: TacitApp, vault: Vault, onBack: () -> Unit, notify: (String) -> Unit,
+    target: ConversationSearchTarget?,
     onSelect: (HistoryRecord) -> Unit,
 ) {
+    val format = uiFormat()
     val strings = uiStrings()
     val ordered = remember(records) { records.sortedBy { it.start } }
     val audio = remember(app) { AudioController(app) }
     val audioChanges by audio.changes.collectAsState()
     val changes by vault.changes.collectAsState()
-    val content by produceState<ConversationContent?>(null, ordered, changes) {
-        value = withContext(Dispatchers.IO) {
+    var refresh by remember { mutableIntStateOf(0) }
+    // Keeps showing the last loaded version while a reload runs; a failed read offers a retry.
+    val loaded by produceState<Result<ConversationContent>?>(null, ordered, changes, refresh) {
+        value = try { Result.success(withContext(Dispatchers.IO) {
             val transcripts = ordered.mapNotNull { previous ->
                 ensureActive()
                 val record = vault.get(previous.id) ?: return@mapNotNull null
@@ -117,25 +131,30 @@ internal fun ConversationDetail(
             }
             val sourceTranscripts = byId + others.associateBy { it.record.id }
             ConversationContent(transcripts, excluded, summary, sourceTranscripts,
-                availablePointSources(summary?.pointSources, sourceTranscripts))
+                availablePointSources(summary?.pointSources, sourceTranscripts), changes)
+        }) } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
         }
     }
+    val content = loaded?.getOrNull()
     // The summary and its current source IDs can be shown before the audio ledger finishes rendering.
     val transcripts = content?.transcripts
-    val rendered by produceState<Pair<List<ConversationTranscript>, List<RenderedConversationPart>>?>(null, transcripts, audioChanges) {
+    val rendered by produceState<RenderedConversation?>(null, transcripts, audioChanges) {
         if (transcripts == null) return@produceState
         value = withContext(Dispatchers.IO) {
             val originals = transcripts.filter { it.record.source == Sources.AUDIO && !it.corrected }
                 .associate { it.record.id to it.revision.body }
             val details = if (originals.isEmpty()) emptyMap()
                 else runCatching { audio.transcriptDetails(originals).get() }.getOrDefault(emptyMap())
-            transcripts to transcripts.map { transcript ->
+            RenderedConversation(transcripts, transcripts.map { transcript ->
                 ensureActive()
                 RenderedConversationPart(transcript, details[transcript.record.id] ?: TranscriptDetail(transcript.revision.body))
-            }
+            }, audioChanges)
         }
     }
-    val reading = rendered?.takeIf { it.first == transcripts }?.second
+    val reading = rendered?.takeIf { it.transcripts == transcripts }?.parts
     var excluding by remember { mutableStateOf<Set<String>>(emptySet()) }
     val scope = rememberCoroutineScope()
     if (excluding.isNotEmpty()) AlertDialog(
@@ -163,20 +182,52 @@ internal fun ConversationDetail(
         dismissButton = { TextAction(strings.text(R.string.cancel), { excluding = emptySet() }) },
     )
     val context = LocalContext.current
-    val wholeText = remember(transcripts) { transcripts.orEmpty().joinToString("\n\n") { it.revision.body } }
     val details = remember(reading) { reading.orEmpty().map { it.detail } }
     val player = rememberTranscriptPlayer(audio, details, notify)
+    // Copying and sharing wait for the current revision of both the records and the audio ledger.
+    val currentContent = content?.takeIf { it.vaultVersion == changes }
+    val currentReading = rendered?.takeIf { currentContent != null && it.transcripts == currentContent.transcripts && it.audioVersion == audioChanges }
+    val summary = content?.summary
+    val title = summary?.title?.takeIf(String::isNotBlank)
+    val hasPrivate = transcripts.orEmpty().any { it.sensitive }
+    val dateTime = transcripts?.takeIf { it.isNotEmpty() }?.let { current ->
+        format.detailTimeLabel(current.first().record.start, current.maxOf { it.record.end ?: it.record.start }, includeYear = true)
+    }
+    // Check the live revisions before handing the text to another app or the clipboard.
+    fun exportText(): String? {
+        if (currentContent == null || currentReading == null || dateTime == null ||
+            vault.changes.value != currentContent.vaultVersion || audio.changes.value != currentReading.audioVersion) return null
+        val turns = currentReading.parts.flatMap { part ->
+            if (part.transcript.corrected) transcriptParagraphs(part.detail.body)
+            else readableTranscriptTurns(part.detail.body).map { it.line }
+        }
+        return conversationShareText(title, dateTime, summary?.summary, summary?.points.orEmpty(), turns) {
+            speakerDisplayName(it, format.lang, strings)
+        }
+    }
+    val canExport = LocalContentActive.current && currentReading != null && dateTime != null &&
+        details.any { it.body.isNotBlank() }
     Column(Modifier.fillMaxSize()) {
         PageBar("", onBack) {
-            IconButton(enabled = wholeText.isNotBlank(), onClick = {
-                copyRecordText(context, wholeText, transcripts.orEmpty().any { it.sensitive })
+            IconButton(enabled = canExport, onClick = {
+                val text = exportText() ?: return@IconButton
+                copyRecordText(context, text, hasPrivate)
                 notify(strings.text(R.string.copied))
             }) { Icon(Icons.Outlined.ContentCopy, strings.text(R.string.copy)) }
+            IconButton(enabled = canExport, onClick = {
+                exportText()?.let { if (!shareRecordText(context, it)) notify(strings.text(R.string.operation_failed)) }
+            }) { Icon(Icons.Outlined.Share, strings.text(R.string.share)) }
         }
-        LoadCrossfade(content == null) { loading ->
+        // Loading → the conversation as a cross-fade; the loading line itself only shows after a noticeable wait.
+        LoadCrossfade(loaded == null) { loading ->
             val current = content.takeUnless { loading }
-            if (current == null) Box(Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) { ProgressLine() }
-            else ConversationReading(current, reading, player, onSelect) { excluding = it }
+            when {
+                loading -> Box(Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) { ProgressLine() }
+                current == null -> Box(Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) {
+                    ReadRetryRow(strings.text(R.string.conversation_unavailable), { refresh++ })
+                }
+                else -> ConversationReading(current, reading, player, target, onSelect) { excluding = it }
+            }
         }
     }
 }
@@ -186,6 +237,7 @@ private fun ConversationReading(
     content: ConversationContent,
     reading: List<RenderedConversationPart>?,
     player: TranscriptPlayer,
+    target: ConversationSearchTarget?,
     onSelect: (HistoryRecord) -> Unit,
     onExclude: (Set<String>) -> Unit,
 ) {
@@ -225,6 +277,27 @@ private fun ConversationReading(
     val latestReading by rememberUpdatedState(reading)
     val latestTurns by rememberUpdatedState(turns)
     val latestOriginalLines by rememberUpdatedState(originalLines)
+    // Search: highlight every match in the conversation, and bring the opened record's first match into view once.
+    var located by rememberSaveable(target) { mutableStateOf(false) }
+    val searchMatches = remember(reading, target) {
+        val query = target?.query ?: return@remember emptyMap<String, List<IntRange>>()
+        turns.mapNotNull { row ->
+            val part = row.part
+            val ranges = if (row.turnIndex == null) transcriptHighlights(transcriptParagraphs(part.detail.body), query).values.flatten()
+                else transcriptHighlights(listOf(part.reading.turns[row.turnIndex].line), query)[0].orEmpty()
+            ranges.takeIf { it.isNotEmpty() }?.let { row.key to it }
+        }.toMap()
+    }
+    val locateKey = remember(searchMatches, target) {
+        turns.firstOrNull { it.part.transcript.record.id == target?.recordId && it.key in searchMatches }?.key
+    }
+    LaunchedEffect(locateKey, active) {
+        if (located || !active) return@LaunchedEffect
+        val key = locateKey ?: return@LaunchedEffect
+        // Compose the row first (one header precedes the turns); the row's own text then places the phrase.
+        val index = latestTurns.indexOfFirst { it.key == key }
+        if (index >= 0) listState.scrollToItem(1 + index)
+    }
     LaunchedEffect(jump, active) {
         val request = jump ?: return@LaunchedEffect
         try {
@@ -291,8 +364,8 @@ private fun ConversationReading(
                 DisableSelection {
                     val start = transcripts.first().record.start
                     val end = transcripts.maxOf { it.record.end ?: it.record.start }
-                    DetailInfo(Sources.AUDIO, start, end, private)
-                    DetailTitle(summary?.title ?: format.conversationTitle(private))
+                    DetailInfo(Sources.AUDIO, start, end, private, includeYear = true)
+                    DetailTitle(summary?.title?.takeIf(String::isNotBlank) ?: format.conversationTitle(private))
                 }
                 if (summary != null) {
                     ReadingBody(summary.summary)
@@ -324,12 +397,15 @@ private fun ConversationReading(
                     else -> 24.dp
                 }
                 Box(Modifier.padding(top = gap)) {
-                    if (row.turnIndex == null) ReadingBody(part.detail.body, transcript = true)
+                    val locate: (() -> Unit)? = if (!located && row.key == locateKey) ({ located = true }) else null
+                    if (row.turnIndex == null) ReadingBody(part.detail.body, transcript = true,
+                        searchQuery = target?.query, onLocated = locate)
                     else {
                         val turn = part.reading.turns[row.turnIndex]
                         val text = sourceHighlight(turn.line.text, row.key,
                             highlight?.takeIf { it.content == content && it.reading === reading })
-                        TranscriptTurnReading(turn, part.lines, audio, player, text)
+                        TranscriptTurnReading(turn, part.lines, audio, player, text,
+                            matches = searchMatches[row.key].orEmpty(), onLocated = locate)
                     }
                 }
             }

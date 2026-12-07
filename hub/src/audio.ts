@@ -25,7 +25,7 @@ CREATE TABLE audio_settings(k TEXT PRIMARY KEY,v TEXT);
 PRAGMA user_version=5;
 `;
 interface Speaker {
-  id: string; label: string; name: string | null; is_me: number; mic: number; status: string;
+  id: string; label: string; name: string | null; is_me: number; mic: number; status: string; merged_into: string | null;
   centroid: Buffer; conversations: number; seconds: number;
 }
 interface Embedding { conversation_ref: string; local: string; device: string; speaker_id: string; track: string; seconds: number; centroid: Buffer }
@@ -108,6 +108,7 @@ export class AudioStore {
       for (const s of this.sql.prepare("SELECT id FROM speakers WHERE status='new'").all() as { id: string }[]) this.ask(s.id);
       this.expireSampleRequests();
       this.pruneOrphans();
+      this.forgetOthers();
     });
     return this.sql.transaction(() => {
       const me = this.activeSpeakers().filter(s => s.is_me);
@@ -209,6 +210,7 @@ export class AudioStore {
       this.pruneOrphans();
       // 再按整段对话把拆碎的并回去，返回并过之后的叫法（采集端用它写转写里的说话人）。
       this.consolidateConversation(ref);
+      // 认出"我"以后别人的声音在下次同步时删掉（forgetOthers）：采集端拿到的 speaker_id 还要紧接着用来存每句是谁（lines）。
       return { speakers: input.map(s => this.mapping(s.local, (this.sql.prepare("SELECT speaker_id FROM voice_embeddings WHERE conversation_ref=? AND local=?").get(ref, s.local) as { speaker_id: string }).speaker_id)) };
     }).immediate();
   }
@@ -241,6 +243,35 @@ export class AudioStore {
     for (const id of ids) {
       this.sql.prepare("DELETE FROM voice_samples WHERE speaker_id=?").run(id);
       this.sql.prepare("DELETE FROM sample_requests WHERE speaker_id=?").run(id);
+      this.sql.prepare("DELETE FROM speakers WHERE id=?").run(id);
+    }
+    return ids.length;
+  }
+  /**
+   * 认出"我"以后只留"我"的声音（2026-12-06 用户决定）：别人一律是"对方"，在每段对话里按出场编号，
+   * 不再存他们的声纹中心、逐条声纹和试听样本，也不再问他们是谁。并进"我"的旧编号留着，旧转写里那个编号仍认作"我"；
+   * 别的转写正文里写的是当时的编号，删掉以后照样按"对方"编号显示（speakerNamer）。返回删掉的个数。
+   */
+  forgetOthers(): number {
+    const rows = this.sql.prepare("SELECT * FROM speakers").all() as Speaker[];
+    if (!rows.some(r => r.is_me && r.status !== "merged")) return 0;
+    const byId = new Map(rows.map(r => [r.id, r]));
+    const mine = (r: Speaker | undefined) => {
+      for (let i = 0; i < 10 && r; i++) {
+        if (r.is_me) return true;
+        if (r.status !== "merged" || !r.merged_into) return false;
+        r = byId.get(r.merged_into);
+      }
+      return false;
+    };
+    const ids = rows.filter(r => !mine(r)).map(r => r.id);
+    if (!ids.length) return 0;
+    // 删之前先记下已用到的编号，免得新编号和旧转写里的撞上。
+    this.set("label_seq", this.labelSeq());
+    const now = new Date().toISOString();
+    for (const id of ids) {
+      this.sql.prepare("UPDATE pending SET resolved_at=?,resolution='forgotten' WHERE kind='voice' AND resolved_at IS NULL AND json_extract(payload,'$.speaker_id')=?").run(now, id);
+      for (const table of ["voice_samples", "sample_requests", "voice_embeddings"]) this.sql.prepare(`DELETE FROM ${table} WHERE speaker_id=?`).run(id);
       this.sql.prepare("DELETE FROM speakers WHERE id=?").run(id);
     }
     return ids.length;
@@ -294,25 +325,18 @@ export class AudioStore {
     const said = lines.sort((a, b) => b.length - a.length)[0];
     return { at: record.t_start, ...(said ? { said: said.length > 60 ? `${said.slice(0, 60)}…` : said } : {}) };
   }
-  resolve(id: string, action: string, name?: string, target?: string) {
+  resolve(id: string, action: string) {
     const s = this.speaker(id);
     if (!s || s.status !== "asked") throw new InputError("说话人不存在或已处理");
     const now = new Date().toISOString();
+    // 只问"这是不是你"：别人不起名、不归到某个人（2026-12-06 用户决定）。
     if (action === "me") this.sql.prepare("UPDATE speakers SET is_me=1,name='我',status='confirmed',updated_at=? WHERE id=?").run(now,id);
-    else if (action === "rename") {
-      if (!name?.trim()) throw new InputError("需要说话人名字");
-      this.sql.prepare("UPDATE speakers SET name=?,status='confirmed',updated_at=? WHERE id=?").run(name.trim(),now,id);
-    } else if (action === "ignore") this.sql.prepare("UPDATE speakers SET status='ignored',updated_at=? WHERE id=?").run(now,id);
-    else if (action === "merge_into") {
-      const dest = target ? this.speaker(target) : undefined;
-      if (!dest || dest.id === id || dest.status === "merged") throw new InputError("说话人合并目标无效");
-      this.mergeInto(s, dest, now);
-      return;
-    } else throw new InputError("说话人操作无效");
+    else if (action === "ignore") this.sql.prepare("UPDATE speakers SET status='ignored',updated_at=? WHERE id=?").run(now,id);
+    else throw new InputError("说话人操作无效");
     this.sql.prepare("DELETE FROM voice_samples WHERE speaker_id=?").run(id);
     this.sql.prepare("DELETE FROM sample_requests WHERE speaker_id=?").run(id);
-    // 又标了一次"我"或者起了已有的名字：并到已确认的那个人身上，不留多个"我"（2026-11-12 实测：标了 8 次"我"，最后仍剩 3 个）。
-    if (action === "me" || action === "rename") this.mergeSameNames();
+    // 又标了一次"我"：并到已确认的那个"我"身上，不留多个"我"（2026-11-12 实测：标了 8 次"我"，最后仍剩 3 个）。
+    if (action === "me") { this.mergeSameNames(); this.forgetOthers(); }
   }
   /** s 并进 dest：声纹按秒数加权、对话数去掉两人同在的对话，逐条声纹改挂 dest；s 的试听样本删掉。 */
   private mergeInto(s: Speaker, dest: Speaker, now: string) {

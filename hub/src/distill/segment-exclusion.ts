@@ -43,7 +43,8 @@ export function validSegmentExclusionDate(date: string) {
   return Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === date;
 }
 
-export function excludeTimelineSegment(store: DistillStore, date: string, id: string, input: unknown, now = Date.now()) {
+export function excludeTimelineSegment(store: DistillStore, date: string, id: string, input: unknown, now = Date.now(),
+  { historicalDrafts = false } = {}) {
   if (store.hub.frozen) throw new WireError(409, "当前只能查看记录，无法退出整理");
   if (!validSegmentExclusionDate(date)) throw new InputError("日期无效");
   const { t_start, record_ids } = (input ?? {}) as { t_start?: unknown; record_ids?: unknown };
@@ -57,7 +58,7 @@ export function excludeTimelineSegment(store: DistillStore, date: string, id: st
   const sql = store.hub.db;
   return projectionWithdrawal(sql, () => {
     const before = projectionHead(sql).seq;
-    const row = store.dayView(date, { now });
+    const row = store.dayView(date, { now, historicalDrafts });
     const drafts: Segment[] = row?.drafts?.filter((segment: Segment) => segment.id === id) ?? [];
     // A live draft shadows the saved occurrence while its members are changing.
     const items: Segment[] = drafts.length ? drafts : row?.detail?.items ?? [];

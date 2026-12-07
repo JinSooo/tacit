@@ -94,8 +94,7 @@ public enum ReviewActivity {
         return enabled.contains(id)
       }
       // 已安装的插件与旧记录用 plugin.ext_... 命名，开关用 ext-...。
-      if record.source.hasPrefix("plugin.ext_") {
-        let id = record.source.dropFirst("plugin.".count).replacingOccurrences(of: "_", with: "-")
+      if let id = DataSourceCatalog.extensionID(for: record.source) {
         return enabled.contains(id)
       }
       return true

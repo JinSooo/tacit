@@ -109,10 +109,10 @@ async function dispatch(method: string, params: unknown, auditTool: string, sess
     if (project) {
       const text = object(value) && typeof value.text === "string" ? value.text : "";
       if (!fitsAgentText(text)) return toolError("Project progress exceeded the MCP page budget.");
-      const matched = object(value) && typeof value.project_id === "string" && value.project_id.length > 0;
-      const empty = matched
-        ? "Tacit matched a project here but has no progress to show. Use timeline for the relevant dates or search with one or two distinctive terms."
-        : "Tacit found no project matching this directory. Use search with one or two distinctive terms or timeline for the relevant dates.";
+      // An empty id is not a match; only a real project id gets the "found but empty" wording.
+      const empty = object(value) && typeof value.project_id === "string" && value.project_id.length > 0
+        ? "Tacit found a project for this directory. No progress summary is available yet. Use search with a project keyword or timeline with a date range to find source records."
+        : "No Tacit project matches this directory. Pass the repository's absolute working directory as cwd, or use search with a project keyword to find source records.";
       return { result: { content: [{ type: "text", text: text || empty }] } };
     }
     let text = JSON.stringify(value);

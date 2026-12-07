@@ -275,7 +275,8 @@ public struct NowState: Decodable, Equatable, Sendable {
 
   public var activityNotice: Notice? {
     if let feedback {
-      return feedback.hasPrefix("最近一次整理失败") ? .failed(feedback) : .pending(feedback)
+      return feedback.hasPrefix("最近一次整理失败") || feedback.hasPrefix("The last summary failed")
+        ? .failed(feedback) : .pending(feedback)
     }
     return [Self.pendingBrief, Self.englishPendingBrief].contains(brief ?? "") ? brief.map(Notice.pending) : nil
   }

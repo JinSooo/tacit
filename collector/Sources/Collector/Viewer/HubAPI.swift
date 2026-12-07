@@ -256,9 +256,14 @@ final class HubAPI: @unchecked Sendable {
     try await canonicalDiary(TimelineDay.key(day))
   }
 
-  func canonicalDiary(_ date: String) async throws -> DayDiary? {
+  func canonicalDiary(_ date: String) async throws -> DayDiary? { try await readDiary(date, pastDrafts: true) }
+
+  /// Calendar markers read a whole month of days and only need saved results.
+  func savedDiary(_ date: String) async throws -> DayDiary? { try await readDiary(date, pastDrafts: false) }
+
+  private func readDiary(_ date: String, pastDrafts: Bool) async throws -> DayDiary? {
     do {
-      let diary = try Self.decodeDiary(await request("/v1/days/\(date)"))
+      let diary = try Self.decodeDiary(await request("/v1/days/\(date)", query: pastDrafts ? [:] : ["drafts": "0"]))
       guard diary.date == date else { throw HubError(status: 0, kind: .badResponse) }
       return diary
     } catch let error as HubError where error.status == 404 {

@@ -150,8 +150,8 @@ struct TimelineSearchPage: View {
     @Bindable var reading = self.reading
     let filter = reading.filter
     let found = result?.filter == filter && result?.revision == store.revision ? result?.records.map(\.source) ?? [] : []
-    let options = SourceInfo.searchSources(sources + found + [filter.source].compactMap { $0 })
-    return HStack(spacing: 8) {
+    let options = SourceInfo.searchSources(sources + found + [filter.source].compactMap { $0 }, catalog: store.capture.sources)
+    return FlowLayout(spacing: 8) {
       Menu {
         Picker(L10n.text(zh: "日期", en: "Date"), selection: Binding(get: { filter.days }, set: { reading.filter.days = $0 })) {
           Text(L10n.text(zh: "全部日期", en: "Any date")).tag(ClosedRange<Date>?.none)
@@ -183,7 +183,7 @@ struct TimelineSearchPage: View {
         .foregroundStyle(Palette.muted).font(.system(size: TextSize.meta)).padding(.leading, 4)
       }
     }
-    .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).fixedSize()
+    .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
   }
 
   private var daysPicker: some View {
@@ -258,7 +258,7 @@ struct TimelineSearchPage: View {
                          projectName: result.labeledProjectDays.contains(TimelineDay.key(day)) ? store.project(item.projectId)?.name : nil,
                          highlight: result.query, selected: selected, expanded: reading.expanded == key) { toggle(item) }
     case .excerpt(let record, let snippet, _):
-      SearchExcerptRow(snippet: snippet, source: record.source, selected: selected) { open(record, query: result.query) }
+      SearchExcerptRow(snippet: snippet, selected: selected) { open(record, query: result.query) }
         .disabled(openingRecord != nil)
     case .record(let record):
       RecordRow(record: record, run: nil, selected: selected, expanded: false,
@@ -501,12 +501,12 @@ struct FilterChipLabel: View {
 
   var body: some View {
     HStack(spacing: 4) {
-      Text(title).lineLimit(1)
+      Text(title).fixedSize(horizontal: false, vertical: true)
       if menu { PhIcon("caret-down", size: 10) }
     }
     .font(.system(size: TextSize.meta, weight: .medium))
     .foregroundStyle(active ? accent : Palette.muted)
-    .padding(.horizontal, 10).frame(height: 26)
+    .padding(.horizontal, 10).padding(.vertical, 4).frame(minHeight: 26)
     .background(active ? accent.opacity(0.12) : hovering ? Palette.hairline : Palette.fill,
                 in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
     .contentShape(Rectangle())
@@ -562,10 +562,59 @@ enum SearchResultRow: Identifiable {
   }
 
   static func snippet(_ record: HistoryRecord, query: String) -> [SearchSnippet.Fragment]? {
-    let body = record.body ?? record.searchSnippet.map { $0.before + $0.match + $0.after } ?? ""
+    let raw = record.body ?? record.searchSnippet.map { $0.before + $0.match + $0.after } ?? ""
+    let body = spokenExcerptText(record, raw: raw)
     if !query.isEmpty, let hit = SearchSnippet.forSearchResult(body, query: query) { return hit }
-    // 命中的是群名或对方名字时，仍写出这条消息说了什么。
-    return query.isEmpty || ChatMessage.chat(record) != nil ? SearchSnippet.browsingPreview(body) : nil
+    // 命中的是群名、对方名字，或录音里已经去掉的说话人名字时，仍写出这条记录说了什么。
+    let hitInMarker = !query.isEmpty && raw != body && SearchSnippet.forSearchResult(raw, query: query) != nil
+    return query.isEmpty || ChatMessage.chat(record) != nil || hitInMarker ? SearchSnippet.browsingPreview(body) : nil
+  }
+
+  private static func spokenExcerptText(_ record: HistoryRecord, raw: String) -> String {
+    guard record.corrects == nil else { return raw }
+    guard record.body == nil, let remote = record.searchSnippet else {
+      return SpokenExcerpt.removingMarkers(raw, source: record.source)
+    }
+    // Remote excerpts have already lost their line breaks. Only the uncropped start
+    // and well-defined remnants at the clipping edges can identify a speaker marker.
+    let clippedStart = remote.before.hasPrefix("…")
+    let clippedEnd = remote.after.hasSuffix("…")
+    var text = SpokenExcerpt.removingMarkers(raw, source: record.source, startsAtBody: !clippedStart)
+    if AgentTools.session(source: record.source) != nil {
+      if clippedStart {
+        text = text.replacingOccurrences(of: #"^…(?:AI|I|我)?\][ \t]+"#, with: "…", options: .regularExpression)
+      }
+      if clippedEnd {
+        text = text.replacingOccurrences(of: #"(?<!\S)\[(?:A|AI|我)…$"#, with: "…", options: .regularExpression)
+      }
+    } else if AudioSource.isAudio(record.source) {
+      if clippedStart {
+        text = text.replacingOccurrences(of: #"^…[0-9]{2}:[0-9]{2}\][ \t]*(?:我|对方(?: *[0-9]+)?|其他人)[：:][ \t]*"#,
+                                         with: "…", options: .regularExpression)
+      }
+      if clippedEnd {
+        text = text.replacingOccurrences(of: #"(?<!\S)\[[0-9]{2}:[0-9]{2}:[0-9]{0,2}…$"#,
+                                         with: "…", options: .regularExpression)
+      }
+    }
+    return text
+  }
+}
+
+enum SpokenExcerpt {
+  static func removingMarkers(_ text: String, source: String, startsAtBody: Bool = true) -> String {
+    let pattern: String
+    if AgentTools.session(source: source) != nil {
+      // Match the turn boundaries used by SessionDialogue.
+      let start = startsAtBody ? #"(?:\A|(?<=\n\n))"# : #"(?<=\n\n)"#
+      pattern = start + #"\[(?:我|AI)\] "#
+    } else if AudioSource.isAudio(source) {
+      let start = startsAtBody ? #"(?m)^"# : #"(?<=\n)"#
+      pattern = start + #"\[[0-9]{2}:[0-9]{2}:[0-9]{2}\][ \t]*[^\[\]…：:\r\n]+[：:][ \t]*"#
+    } else {
+      return text
+    }
+    return text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
   }
 }
 
@@ -599,7 +648,6 @@ private struct RecentSearchRow: View {
 private struct SearchExcerptRow: View {
   @Environment(\.viewerAccent) private var accent
   let snippet: [SearchSnippet.Fragment]
-  let source: String
   let selected: Bool
   let action: () -> Void
   @State private var hovering = false
@@ -607,7 +655,7 @@ private struct SearchExcerptRow: View {
   var body: some View {
     let inset = TimelineReadingLayout.contentInset(timeWidth: TimelineReadingLayout.timeWidth)
     Button(action: action) {
-      Text(SearchText.attributed(snippet, source: source, accent: accent))
+      Text(SearchText.attributed(snippet, accent: accent))
         .readingText(Palette.muted)
         .lineLimit(2).multilineTextAlignment(.leading)
         .fixedSize(horizontal: false, vertical: true)
@@ -631,11 +679,10 @@ private struct SearchExcerptRow: View {
 }
 
 enum SearchText {
-  static func attributed(_ fragments: [SearchSnippet.Fragment], source: String = "", accent: Color) -> AttributedString {
-    let session = AgentTools.session(source: source) != nil
+  static func attributed(_ fragments: [SearchSnippet.Fragment], accent: Color) -> AttributedString {
     var result = AttributedString()
     for fragment in fragments {
-      var text = AttributedString(session ? L10n.inlineSpeakers(fragment.text) : fragment.text)
+      var text = AttributedString(fragment.text)
       if fragment.isMatch {
         text.foregroundColor = accent
         text.inlinePresentationIntent = .stronglyEmphasized

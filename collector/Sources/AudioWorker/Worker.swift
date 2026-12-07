@@ -222,12 +222,7 @@ final class Worker {
     let cache = try analyzer.computeClusters(context, filterMusic: false, voiceprint: sync.voiceprint)
     let speech = try analyzer.speech(context, cache: cache, selected: selected, using: loadTranscriber())
     guard !speech.isEmpty else { throw RecordingRecoveryError.noSpeech }
-    var labels = ["": "未知说话人"]
-    for speaker in cache.speakers {
-      labels[speaker.local] = sync.voiceprint.map {
-        WorkerLogic.isSelf(speaker, voiceprint: $0.vector, threshold: $0.threshold)
-      } == true ? "我" : "对方"
-    }
+    let labels = WorkerLogic.speakerLabels(cache.speakers, lines: speech, voiceprint: sync.voiceprint?.vector, threshold: sync.voiceprint?.threshold ?? 1)
     let fresh = try await syncAudio()
     try check(fresh, original)
     _ = try store.resolveRecovery(request)
@@ -293,13 +288,10 @@ final class Worker {
         var next = analyzer.initialAdmission(meta, cache: cache, voiceprint: sync.voiceprint)
         var saved: (recordID: String, receipt: DeliveryReceipt, hasSpeech: Bool)?
         if next == .done {
-          var labels = ["": "对方"]
-          for speaker in cache.speakers {
-            labels[speaker.local] = sync.voiceprint.map {
-              WorkerLogic.isSelf(speaker, voiceprint: $0.vector, threshold: $0.threshold)
-            } == true ? "我" : "对方"
-          }
           let speech = try analyzer.speech(meta, cache: cache)
+          // Others are numbered per conversation; without a confirmed voice nobody is labelled 我 here.
+          let labels = WorkerLogic.speakerLabels(cache.speakers, lines: speech, voiceprint: sync.voiceprint?.vector,
+                                                 threshold: sync.voiceprint?.threshold ?? 1)
           // 归簇决定显示标签。准入还要求消回声后保留的发言本身达到本人声纹门槛。
           if try !analyzer.passesSpeechAdmission(speech, cache: cache, meta: meta, voiceprint: sync.voiceprint) {
             next = .skipped

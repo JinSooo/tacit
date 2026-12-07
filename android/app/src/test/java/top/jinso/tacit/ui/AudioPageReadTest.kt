@@ -1,7 +1,10 @@
 package top.jinso.tacit.ui
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
@@ -21,10 +24,29 @@ class AudioPageReadTest {
     @Test fun leavingThePageCancelsReadWithoutReportingAFailure() {
         assertThrows(CancellationException::class.java) {
             runBlocking {
-                retryAudioPageRead(onFailure = { fail("Cancellation appeared as a load failure") }) {
+                retryAudioPageRead(
+                    onFailure = { fail("Cancellation appeared as a load failure") },
+                    wait = { fail("Cancelled read waited to retry") },
+                ) {
                     throw CancellationException()
                 }
             }
         }
+    }
+
+    @Test fun pressingRetryWakesTheReadWithoutWaitingForAutomaticBackoff() = runBlocking {
+        val retry = AudioPageReadRetry()
+        var failures = 0
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            retryAudioPageRead(onFailure = { failures++ }, wait = { retry.await(60_000L) }) {
+                if (failures == 0) throw IOException("Test: database unavailable")
+                listOf("虚构录音")
+            }
+        }
+
+        assertEquals(1, failures)
+        assertFalse(pending.isCompleted)
+        retry.request()
+        assertEquals(listOf("虚构录音"), withTimeout(3_000L) { pending.await() })
     }
 }

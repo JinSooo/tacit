@@ -7,14 +7,15 @@ Tacit is designed to keep your personal history under your own control while bei
 ## What stays on your device vs. what can leave
 
 > [!IMPORTANT]
-> Local storage does not mean data never leaves your device. If you choose a cloud model for summaries or let an AI tool query Tacit, the text needed for those actions goes to those services. Tacit collects no telemetry and offers no cloud data hosting.
+> You can record and read your history on your device. If you choose a cloud model for summaries or connect an AI tool to look up records, the text needed for those actions goes to those services. Tacit collects no telemetry and offers no cloud data hosting.
 
 | Data or action | Stays local? | Details |
 | --- | --- | --- |
 | **Database (`history.db`)** | Yes | Encrypted locally with SQLCipher. |
 | **Screenshots** | Memory only | Used transiently in memory for Screen text extraction and never written to disk. |
-| **Raw audio** | Yes (by default) | Encrypted locally on the recording device; retained for 7 days by default (configurable to custom days or **Don't auto-delete**). |
-| **Summary model requests** | Depends on model | Sent to the provider you configure in **Settings › AI › Summary model** on Mac or **Settings › AI models** on Windows (Anthropic, OpenAI-compatible API, locally signed-in Claude Code / Codex, or a self-hosted local model). |
+| **Original audio** | Yes (by default) | Encrypted locally on the recording device; retained for 7 days by default (configurable to custom days or **Don't auto-delete**). |
+| **Summary model requests** | Depends on model | Sent to the provider you configure in **Settings › AI › Summary model** on Mac or **Settings › AI models** on Windows (Anthropic, OpenAI-compatible API, the model service used by your signed-in Claude Code / Codex account, or a self-hosted OpenAI-compatible endpoint). |
+| **Android conversation search and sharing** | Search stays on the phone | **Search** uses transcripts saved on this phone. **Share** hands the conversation text to the Android app you choose. **Copy** puts the same text on the clipboard. |
 | **AI tool queries (MCP)** | Depends on tool | Records returned by `project`, `search`, `timeline`, or `get` enter that AI tool's conversation context. |
 | **Relay mailbox (optional)** | Encrypted in transit | Carries only HPKE end-to-end encrypted envelopes and deletes them after pickup. The relay can observe timing and size, never plaintext. Can be self-hosted or disabled. |
 | **Daily update check** | Metadata only | Mac, Windows, and Android fetch `https://tacit.jinso.top/latest.json` once a day with no cookies or device info (Windows also fetches `windows-update.json` when installing a signed update). The hosting provider can see the requesting IP address. |
@@ -29,14 +30,14 @@ Tacit is designed to keep your personal history under your own control while bei
 > [!WARNING]
 > If your encryption key is lost and you do not have a backup, Tacit cannot recover your encrypted database. If the database exists but its key is missing, Tacit refuses to overwrite it with a new key and prompts you to restore from backup.
 
-Export a key backup from **Settings › General › Automatic backup** on Mac or **Settings › Maintenance** on Windows and keep it in a password manager or offline storage separate from your data directory.
+Export a key backup from **Settings › General › Automatic backup** on Mac or **Settings › Maintenance** on Windows and keep it in a password manager or offline storage separate from your data directory. On a Mac using its local background service, a reminder appears on the Timeline once there are at least 1,000 records and automatic backup is off. This reminder is independent of the Setup checklist.
 
 To check an existing backup, open **Settings › Advanced › Full backup and verification › Verify text backup** on Mac or **Settings › Maintenance › Verify text backup** on Windows and choose a copy of `history.db` made after the background service was stopped. For a Mac backup, paste the exported `db-key` line or its hexadecimal key. For a Windows backup, place the matching `secrets.enc` beside the database and paste the exported master key. Tacit opens a temporary encrypted copy locally and reports the record count and dates of the oldest and newest records. Back up the original audio files separately.
 
 ## Daily backups and moving to a new computer
 
 1. On the old Mac, open **Settings › General › Automatic backup** (on an old Windows PC, **Settings › Maintenance › Automatic backup**) and choose a folder on your backup drive. Tacit creates **Tacit Backups** there. The first backup saves the encrypted text library. Later backups reuse blocks already on the drive. While the Hub is running it checks every 15 minutes and saves a new restore point when the previous one is at least a day old. Use **Back up now** before moving computers.
-2. Save the old computer’s key separately. Back up original recordings from each recording device if you want to keep them.
+2. Save the old computer’s key separately. Back up original audio from each recording device if you want to keep them.
 3. On the new computer, choose **Restore from backup** at first launch, or open it from **Settings › General › Automatic backup** on Mac (**Settings › Maintenance** on Windows) while the local library is still empty. Choose the backup folder, select the restore point by date and enter the old computer’s key. Tacit verifies the backup, installs the text history under the new computer’s protected key, and can then open it normally. Pair your other devices with the new computer.
 
 A restore point contains the library as it was when saved, including quote marks, summary exclusions and deletion markers. An older point may still contain something you deleted later. Keep the whole **Tacit Backups** folder together because points share blocks. Tacit refuses to replace a destination that already has history, deletion markers or remote device pairings. A version 1 full backup bundle can also be selected for desktop restore.
@@ -74,9 +75,8 @@ Before any record is written to disk or appended by an AI tool, Tacit scans for 
 
 Records marked **Private**:
 
-- Never enter cloud summaries, the Day overview, project progress, desktop widgets, or View-level synced devices.
+- Never enter summaries, the Day overview, project progress, desktop widgets, or View-level synced devices.
 - Can still be found if an AI tool explicitly runs `search` or `get`, or viewed temporarily in memory on an Admin device.
-- In settings, an optional toggle (off by default) allows Private records to be summarized only by a local model endpoint (such as local Ollama or LM Studio); cloud model tiers still never receive them, and they still never enter project progress.
 
 ## Deletion, corrections & Run log
 
@@ -121,4 +121,4 @@ Your Hub keeps encrypted operation events for up to **30 days**. They contain ti
 
 Tacit stores its data under `~/Library/Application Support/tacit/` on Mac and `%LOCALAPPDATA%\tacit-data` on Windows. Nothing is written into your source repositories.
 
-When reporting an issue, use **Settings › Advanced › Diagnostics › Preview and copy…** on Mac or **Settings › Maintenance › Diagnostics › Preview and copy…** on Windows. Diagnostics include versions, component states, counters, and fixed error categories—they exclude record text, titles, search terms, project names, and raw error details. Never share your data directory, key backup, raw audio, or screenshots containing private information.
+When reporting an issue, use **Settings › Advanced › Diagnostics › Preview and copy…** on Mac or **Settings › Maintenance › Diagnostics › Preview and copy…** on Windows. Diagnostics include versions, component states, counters, and fixed error categories. They exclude record text, titles, search terms, project names, and raw error details. Never share your data directory, key backup, original audio, or screenshots containing private information.

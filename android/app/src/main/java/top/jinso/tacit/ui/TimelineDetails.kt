@@ -233,7 +233,7 @@ internal fun TimelineDetails(
                 val scenes = AudioController(app).listConversations().get()
                     .filter { scene -> scene.recordIds.any { it in item.recordIds } }
                 val records = scenes.flatMap { it.recordIds }.distinct()
-                    .mapNotNull(app.vault::get).associateBy { it.id }
+                    .mapNotNull(app.vault::get).map { it.withCorrectionPrivacy(app.vault.latestCorrection(it.id)) }.associateBy { it.id }
                 matchingLocalConversations(audioConversationRows(scenes, records), item.recordIds)
             }
         } catch (error: CancellationException) {

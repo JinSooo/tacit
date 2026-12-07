@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -85,8 +86,10 @@ class AudioController internal constructor(
         ))
     }
     internal fun modelsReady() = runtime.models.current() != null
-    internal fun storageUsage(): CompletableFuture<AudioStorageUsage> = runtime.read {
-        synchronized(runtime.lock) { runtime.queries.storageUsage() }
+    internal fun retentionSettings(): CompletableFuture<Pair<Int?, AudioStorageUsage>> = runtime.read {
+        synchronized(runtime.lock) {
+            runtime.app.vault.macAudioPolicy()?.getInt("retention_days") to runtime.queries.storageUsage()
+        }
     }
     internal fun publishedAudioPreview() = runtime.read {
         synchronized(runtime.lock) {
@@ -123,10 +126,10 @@ class AudioController internal constructor(
     fun renderTranscript(recordId: String, fallbackBody: String): CompletableFuture<String> = runtime.read {
         synchronized(runtime.lock) { runtime.ledger.render(recordId, fallbackBody, runtime.macVoiceprint()) }
     }
-    internal fun transcriptDetails(records: Map<String, String>) = runtime.read {
+    internal fun transcriptDetails(records: Map<String, String>, includeAudio: Boolean = true) = runtime.read {
         synchronized(runtime.lock) {
             runtime.ledger.renderDetails(records, runtime.macVoiceprint(), runtime.retentionDays(),
-                hasPlayableRecord = runtime.app.vault::hasPlayableAudioTranscript)
+                hasPlayableRecord = runtime.app.vault::hasPlayableAudioTranscript, includeAudio = includeAudio)
         }
     }
     fun macVoiceKnown(): CompletableFuture<Boolean> = runtime.read {
@@ -180,7 +183,7 @@ class AudioController internal constructor(
         return runtime.change { synchronized(runtime.lock) { runtime.ledger.ignore(id, ignored) } }
     }
     fun ignore(id: String): CompletableFuture<Unit> = setIgnored(id, true)
-    internal fun modelPreparation() = runtime.modelPreparation
+    internal val modelPreparation get() = runtime.modelPreparation
     fun downloadModels(): CompletableFuture<Unit> = runtime.downloadModels()
     fun supportsNpu() = QnnCatalog.supported()
     fun accelerationUsingFallback() = runtime.accelerationFallback
@@ -191,9 +194,25 @@ class AudioController internal constructor(
     fun installStagedModels(): CompletableFuture<Unit> = runtime.importModels { runtime.models.installStaged() }
     fun prune(): CompletableFuture<Unit> = runtime.change {
         synchronized(runtime.lock) {
-            runtime.store.prune(runtime.retentionDays())
-            runtime.store.sweep()
-            runtime.reconcileManualStatusesLocked()
+            runtime.pruneAudioLocked(runtime.retentionDays())
+        }
+    }
+    /** Returns the number of clips needing confirmation, or zero after the new setting was saved. */
+    internal fun saveLocalRetention(days: Int, approvedDeletions: Int = 0): CompletableFuture<Int> = runtime.change {
+        synchronized(runtime.lock) {
+            check(runtime.app.vault.macAudioPolicy() == null)
+            val prefs = runtime.app.prefs
+            val now = System.currentTimeMillis()
+            val clipStarts = runtime.store.clips().asSequence()
+                .filterNot { it.optBoolean("pendingImport") }
+                .map { it.getLong("start") }
+            val deletions = AudioPolicy.shorteningDeletionCount(prefs.retentionDays, days, now, clipStarts)
+            if (deletions > approvedDeletions) return@synchronized deletions
+
+            prefs.retentionDays = days
+            check(prefs.retentionDays == days)
+            runtime.pruneAudioLocked(days, now)
+            0
         }
     }
     /** Removes recordings and voiceprints; already saved History is managed by Vault/UI separately. */
@@ -201,7 +220,7 @@ class AudioController internal constructor(
         stop(discardPending = true); stopPlayback()
         return runtime.change {
             synchronized(runtime.lock) {
-                runtime.playback.stopTranscript { true }
+                runtime.playback.stop()
                 runtime.store.clear()
             }
         }
@@ -273,11 +292,19 @@ internal class AudioRuntime private constructor(val context: Context) {
     val lock = Any()
     /** Guards only requested/generation and the recording start handshake; held for microseconds, safe on main. */
     val control = Any()
-    val store = EncryptedAudioStore(context)
+    val playback = SamplePlayback()
+    val store = EncryptedAudioStore(context, playback::stopClip, ::macVoiceprint)
     val ledger = AudioLedger(store)
     val queries = AudioQueries(store, ledger, ::retentionDays, ::sampledSpeakers, ::macVoiceprint)
 
     fun retentionDays(): Int = macPolicy()?.getInt("retention_days") ?: app.prefs.retentionDays
+
+    /** Caller holds [lock]. Use the same clock reading as a retention confirmation. */
+    fun pruneAudioLocked(days: Int, now: Long = System.currentTimeMillis()) {
+        store.prune(days, now)
+        store.sweep()
+        reconcileManualStatusesLocked()
+    }
 
     /** Called under [lock]; the capture buffer may still join the last conversation. */
     fun cleanupProtection() = AudioCleanupProtection(
@@ -314,6 +341,10 @@ internal class AudioRuntime private constructor(val context: Context) {
 
     fun forgetMacPolicy(persist: () -> Unit) {
         synchronized(lock) {
+            // Keep the computer's retention as the phone's own, so a shorter old local value cannot silently delete audio.
+            macPolicy()?.optInt("retention_days", -1)?.takeIf { it >= 0 }?.let { app.prefs.retentionDays = it }
+            // Likewise keep "me", so recordings after disconnecting are still transcribed without asking again.
+            ledger.adoptMacVoice(macVoiceprint())
             invalidatePolicy()
             playback.stopTranscript { true }
             persist()
@@ -432,33 +463,34 @@ internal class AudioRuntime private constructor(val context: Context) {
     private val modelWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "tacit-model-download") }
     private val modelLock = Any()
     private var modelCancellation: ModelDownloadCancellation? = null
-    @Volatile var modelPreparation = SpeechPreparationState()
-        private set
+    private val preparation = MutableStateFlow(SpeechPreparationState())
+    val modelPreparation = preparation.asStateFlow()
 
     private fun beginModelPreparation(phase: SpeechPreparationPhase): ModelDownloadCancellation = synchronized(modelLock) {
-        check(!modelPreparation.busy) { "模型正在准备，请等待完成或取消下载" }
+        check(!preparation.value.busy) { "模型正在准备，请等待完成或取消下载" }
         ModelDownloadCancellation().also {
             modelCancellation = it
-            modelPreparation = SpeechPreparationState(phase, message = if (phase == SpeechPreparationPhase.IMPORTING) UiMessage(R.string.model_wait_recording) else UiMessage(R.string.model_connecting_download))
+            preparation.value = SpeechPreparationState(phase, message = if (phase == SpeechPreparationPhase.IMPORTING) UiMessage(R.string.model_wait_recording) else UiMessage(R.string.model_connecting_download))
         }
     }
     fun cancelModelDownload() = synchronized(modelLock) {
-        if (modelPreparation.canCancel && modelCancellation?.cancel() == true)
-            modelPreparation = modelPreparation.copy(cancelling = true, message = UiMessage(R.string.model_cancelling))
+        if (preparation.value.canCancel && modelCancellation?.cancel() == true)
+            preparation.value = preparation.value.copy(cancelling = true, message = UiMessage(R.string.model_cancelling))
     }
     private fun updateModelPreparation(phase: SpeechPreparationPhase, bytes: Long, message: UiMessage) = synchronized(modelLock) {
-        modelPreparation = modelPreparation.copy(phase = phase, receivedBytes = bytes,
-            message = if (modelPreparation.cancelling) UiMessage(R.string.model_cancelling) else message)
+        preparation.value = preparation.value.copy(phase = phase, receivedBytes = bytes,
+            message = if (preparation.value.cancelling) UiMessage(R.string.model_cancelling) else message)
     }
     private fun modelFinished(error: Throwable?) = synchronized(modelLock) {
-        modelPreparation = modelPreparation.finished(error)
+        preparation.value = preparation.value.finished(error)
         modelCancellation = null
     }
     fun downloadModels(): CompletableFuture<Unit> {
         val cancellation = beginModelPreparation(SpeechPreparationPhase.DOWNLOADING)
         return CompletableFuture.supplyAsync({
-            val stage = models.download(cancellation) { bytes, path ->
-                updateModelPreparation(SpeechPreparationPhase.DOWNLOADING, bytes, if (bytes == 0L) UiMessage(R.string.model_connecting_download) else UiMessage(R.string.model_downloading_file, path))
+            val stage = models.download(cancellation) { bytes, _ ->
+                val label = if (bytes == 0L) R.string.model_connecting_download else R.string.model_downloading
+                updateModelPreparation(SpeechPreparationPhase.DOWNLOADING, bytes, UiMessage(label))
             }
             try {
                 cancellation.check()
@@ -482,7 +514,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     fun downloadAcceleration(): CompletableFuture<Unit> {
         check(QnnCatalog.supported()) { "当前设备不支持本机加速" }
         val cancellation = beginModelPreparation(SpeechPreparationPhase.DOWNLOADING)
-        synchronized(modelLock) { modelPreparation = modelPreparation.copy(totalBytes = QnnCatalog.archive.bytes) }
+        synchronized(modelLock) { preparation.value = preparation.value.copy(totalBytes = QnnCatalog.archive.bytes) }
         return CompletableFuture.supplyAsync({
             check(models.current() != null) { "请先准备语音模型" }
             val stage = qnnModels.download(cancellation) { bytes, _ ->
@@ -542,7 +574,6 @@ internal class AudioRuntime private constructor(val context: Context) {
     @Volatile var message: Int? = null
     @Volatile var processingProblem: Int? = null
     private var engine: AcceleratedSpeechEngine? = null
-    val playback = SamplePlayback()
     fun allowed() = app.prefs.enabled(AUDIO_SOURCE)
     fun invalidatePolicy() { policyRevisions.incrementAndGet() }
     fun report(text: Int) { message = text; changed() }

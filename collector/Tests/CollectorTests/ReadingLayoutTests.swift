@@ -1,0 +1,64 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import Collector
+@testable import CollectorCore
+
+@MainActor @Test func searchFiltersWrapInANarrowReadingColumn() {
+  _ = NSApplication.shared
+  func height(in width: CGFloat) -> CGFloat {
+    let host = NSHostingView(rootView: FlowLayout(spacing: 8) {
+      FilterChipLabel(title: "November 14 through December 12", active: true)
+      FilterChipLabel(title: "Community Archive Workstation", active: true)
+      FilterChipLabel(title: "Marked quotes only", active: true, menu: false)
+      Button("Clear filters") {}
+    }.frame(width: width))
+    return host.fittingSize.height
+  }
+
+  let wide = height(in: 700)
+  let narrow = height(in: 270)
+  #expect(wide >= 26)
+  #expect(narrow >= wide + 26)
+}
+
+@MainActor @Test func detailedActivityUsesEmptyRecordCountSpaceForItsTitleAndProject() throws {
+  _ = NSApplication.shared
+  let decoder = JSONDecoder()
+  let activity = try decoder.decode(HistorySegment.self, from: Data("""
+    {"id":"activity","kind":"thread","startMs":0,"endMs":420000,"activeSeconds":420,
+     "thread":{"id":"task","title":"Bind the winter field atlas","projectName":"Cedar Observatory"},
+     "apps":[{"source":"mac.audio","records":1,"seconds":420}],"recordIds":["record"],"private":0}
+    """.utf8))
+  let record = try HubJSON.decoder().decode(HistoryRecord.self, from: Data("""
+    {"id":"record","source":"mac.audio","t_start":"2026-02-03T09:00:00Z","t_end":"2026-02-03T09:07:00Z"}
+    """.utf8))
+  let block = SegmentBlock(segment: activity, records: [record])
+  func height(in width: CGFloat) -> CGFloat {
+    let row = SegmentRow(block: block, selected: false, expanded: false, action: {})
+    return NSHostingView(rootView: row.frame(width: width)).fittingSize.height
+  }
+
+  AppLanguage.$scopedLanguage.withValue(.en) {
+    let fullHeight = height(in: 700)
+    #expect(height(in: 530) == fullHeight)
+    #expect(height(in: 345) > fullHeight)
+  }
+
+  for language in AppLanguage.allCases {
+    AppLanguage.$scopedLanguage.withValue(language) {
+      func width(records: [HistoryRecord], largestRecordCount: Int) -> CGFloat {
+        let block = SegmentBlock(segment: activity, records: records)
+        let row = SegmentRow(block: block, selected: false, expanded: false,
+                             largestRecordCount: largestRecordCount, action: {})
+        return NSHostingView(rootView: row).fittingSize.width
+      }
+
+      let compact = width(records: [record], largestRecordCount: 1)
+      let reserved = width(records: [record], largestRecordCount: 12)
+      let withCount = width(records: [record, record], largestRecordCount: 12)
+      #expect(reserved > compact)
+      #expect(abs(reserved - withCount) < 1)
+    }
+  }
+}

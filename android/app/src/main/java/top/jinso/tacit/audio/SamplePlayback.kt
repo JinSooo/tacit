@@ -52,6 +52,10 @@ internal class SamplePlayback {
         if (active?.transcript == null && (clipId?.let(matches) == true || tailId?.let(matches) == true)) stop()
     }
 
+    @Synchronized fun stopClip(id: String) {
+        if (clipId == id || tailId == id) stop()
+    }
+
     @Synchronized fun stopTranscript(matches: (TranscriptAudio) -> Boolean) {
         if (active?.transcript?.let(matches) == true) stop()
     }

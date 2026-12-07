@@ -236,3 +236,21 @@ import Foundation
   // 只有两句命中，不够判断。
   #expect(WorkerLogic.expandBleed([0, 1], windows: windows, segments: segments) == [0, 1])
 }
+
+// 2026-12-06 用户决定：只认“我”，别人在每段对话里按开口先后叫“对方 1”“对方 2”，和手机一致。
+@Test func speakerLabelsNumberOthersWithinOneConversation() {
+  func s(_ local: String, _ v: [Float]) -> LocalSpeaker {
+    let u = WorkerLogic.unit(v)
+    return LocalSpeaker(local: local, track: .mic, seconds: 30, centroid: u, weightedSum: u.map { Double($0) * 30 })
+  }
+  func line(_ local: String, _ at: String) -> TranscriptLine {
+    TranscriptLine(segment: AudioSegment(file: "mic-\(at).enc", track: .mic, start: AudioPolicy.date("2026-11-11T10:\(at)+08:00")!,
+      end: AudioPolicy.date("2026-11-11T10:\(at)+08:00")!.addingTimeInterval(3), dbfs: -20), local: local, text: "合成")
+  }
+  let speakers = [s("S1", [1, 0, 0]), s("S2", [0, 1, 0]), s("S3", [0, 0, 1])]
+  // S3 先开口，S2 后开口；没归到人的短句叫“对方”。
+  let lines = [line("S1", "00:00"), line("S2", "00:30"), line("S3", "00:10"), line("", "00:40")]
+  let labels = WorkerLogic.speakerLabels(speakers, lines: lines, voiceprint: [1, 0, 0], threshold: 0.5)
+  #expect(labels["S1"] == "我"); #expect(labels["S3"] == "对方 1"); #expect(labels["S2"] == "对方 2"); #expect(labels[""] == "对方")
+  #expect(WorkerLogic.speakerLabels(speakers, lines: lines, voiceprint: nil, threshold: 1)["S1"] == "对方 1")
+}

@@ -97,9 +97,16 @@ final class HubClient: @unchecked Sendable {
   private var uploadFailure: UploadResponseFailure.Category?
   private var networkRoute: HubBinding.Route?
   private var storageError: String?
+  private var memoryRetryCount = 0
+  private var outboxSaveFailed = false
+  private var batchRejected = false
   private var storedCount = 0
   private var peak = 0
   private var diskStatus = OutboxStatus()
+  /// Discards already followed by a successful delivery; the menu keeps the lifetime count.
+  private var droppedBeforeDelivery = 0
+  /// The discard count when the batch in flight left; discards during the request stay unsettled.
+  private var droppedAtSend = 0
   var outboxStatus: OutboxStatus { lock.lock(); defer { lock.unlock() }; return diskStatus }
   var queuePeak: Int { lock.lock(); defer { lock.unlock() }; return peak }
   private var pendingWrites = 0
@@ -111,6 +118,28 @@ final class HubClient: @unchecked Sendable {
       return (networkError, uploadFailure)
     }
   }
+  struct CaptureDelivery {
+    let pending: Int
+    let issue: CaptureSaveIssue?
+    let diagnostic: String?
+  }
+
+  var captureDelivery: CaptureDelivery {
+    lock.withLock {
+      let issue: CaptureSaveIssue?
+      if outboxSaveFailed || batchRejected { issue = .saveFailed }
+      else if memoryRetryCount > 0 { issue = .retryingInMemory }
+      // A refused request keeps its records on disk, but may never go through on its own.
+      // Once the full queue has discarded its oldest records, waiting is no longer the whole story.
+      else if networkError != nil, storedCount > 0 {
+        issue = diskStatus.dropped > droppedBeforeDelivery ? .saveFailed : uploadFailure == nil ? .encryptedOnDisk : .refusedOnDisk
+      }
+      else if networkError != nil || storageError != nil { issue = .unavailable }
+      else { issue = nil }
+      return CaptureDelivery(pending: storedCount + pendingWrites, issue: issue, diagnostic: storageError ?? networkError)
+    }
+  }
+
   var pendingCount: Int { lock.lock(); defer { lock.unlock() }; return storedCount + pendingWrites }
   private var sentCount = 0
   private var rejectedCount = 0
@@ -190,6 +219,10 @@ final class HubClient: @unchecked Sendable {
     let becameDegraded = status.degraded && !diskStatus.degraded
     diskStatus = status
     storedCount = buffers[route]?.count ?? 0
+    memoryRetryCount = buffers.values.reduce(0) { $0 + $1.memory.count }
+    outboxSaveFailed = status.quarantined > 0 || buffers.values.contains {
+      $0.hasStorageError && $0.memory.count == 0
+    }
     peak = max(peak, buffers.values.map(\.queuePeak).max() ?? 0)
     pendingWrites -= writesCompleted
     if status.degraded {
@@ -233,7 +266,7 @@ final class HubClient: @unchecked Sendable {
     let observed = try? config.hubRoute()
     if observed != networkRoute {
       networkRoute = observed
-      lock.withLock { networkError = nil; uploadFailure = nil }
+      lock.withLock { networkError = nil; uploadFailure = nil; batchRejected = false }
     }
     guard let route = observed else {
       lock.withLock { networkError = "后台连接配置无法读取，待发送记录已保留。" }
@@ -252,6 +285,7 @@ final class HubClient: @unchecked Sendable {
     guard !batch.isEmpty else { return }
     do { try writeGate?.begin() } catch { return }
     inFlight = true
+    lock.withLock { droppedAtSend = diskStatus.dropped }
 
     Task { [weak self, writeGate] in
       guard let self else { writeGate?.end(); return }
@@ -297,6 +331,7 @@ final class HubClient: @unchecked Sendable {
     // 与本机路径一致：切换进行中不发；finish() 负责 end()。
     do { try writeGate?.begin() } catch { return }
     inFlight = true
+    lock.withLock { droppedAtSend = diskStatus.dropped }
     Task { [weak self, writeGate] in
       guard let self else { writeGate?.end(); return }
       do {
@@ -361,6 +396,8 @@ final class HubClient: @unchecked Sendable {
   }
 
   private func finish(on route: HubBinding.Route, rejectedStatus: Int) {
+    // A busy service clears on its own, on the relayed route as on the direct one.
+    if rejectedStatus == 503 { return finish(on: route, error: nil, done: nil, status: 503) }
     let failure = UploadResponseFailure(status: rejectedStatus)
     finish(on: route, error: failure.message, done: nil, failureCategory: failure.category)
   }
@@ -388,9 +425,11 @@ final class HubClient: @unchecked Sendable {
       if current, let status { deliveryMetrics.received(status: status) }
       inFlight = false
       if current { networkError = error; uploadFailure = failureCategory }
+      if current, error == nil, acknowledged != nil { droppedBeforeDelivery = max(droppedBeforeDelivery, droppedAtSend) }
       if let done = acknowledged {
         if done.0.remote == nil { sentCount += done.2 }
         else if current { remoteSent = (done.0, (remoteSent?.route == done.0 ? remoteSent?.count ?? 0 : 0) + done.2) }
+        if current { batchRejected = done.3 > 0 }
         rejectedCount += done.3
       }
       lock.unlock()

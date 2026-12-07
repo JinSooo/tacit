@@ -414,8 +414,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   @MainActor private func finishLaunchingAfterRecovery(recoveryMessage: String?) {
     let firstPreparedAt = AppSetup.firstPreparationDate(in: config.dataDir)
-    awaitingHistoryChoice = (try? AppSetup.awaitInitialHistoryChoice(in: config.dataDir)) == true
-    viewer.store.awaitingHistoryChoice = awaitingHistoryChoice
+    let initialChoice = AppSetup.awaitInitialHistoryChoice(in: config.dataDir) {
+      let alert = NSAlert()
+      alert.alertStyle = .critical
+      alert.messageText = L10n.Settings.initialHistoryUnavailable
+      alert.informativeText = L10n.Settings.initialHistoryUnavailableHelp
+      alert.addButton(withTitle: L10n.Settings.retry)
+      alert.addButton(withTitle: L10n.Settings.quit)
+      NSApp.activate()
+      return alert.runModal() == .alertFirstButtonReturn
+    }
+    guard let initialChoice else { NSApp.terminate(nil); return }
+    awaitingHistoryChoice = initialChoice
+    viewer.store.awaitingHistoryChoice = initialChoice
     AppSetup.start(config: config, startup: loginStartup, writeGate: switchWriteGate, standby: launchSource != .launchd)
     viewer.store.remoteBackend?.refreshContext()
     if let recoveryMessage { viewer.store.remoteBackend?.error = recoveryMessage }
@@ -799,7 +810,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       var title = s.title
       if s.enabled {
         if s.running { title += L10n.text(zh: "（正在运行）", en: " (running)") }
-        else if !s.ok, !s.detail.isEmpty { title += L10n.text(zh: "：", en: ": ") + (s.id == "audio" ? L10n.audioStatus(s.detail) : s.detail) }
+        else if !s.ok, !s.detail.isEmpty { title += L10n.text(zh: "：", en: ": ") + (s.id == "audio" ? L10n.Settings.recordingStatus(s.detail) : s.detail) }
         else if let last = s.lastRun { title += L10n.text(zh: "（\(ViewerFormat.clock(last)) 运行过）", en: " (last ran at \(ViewerFormat.clock(last)))") }
       }
       let toggle = item(title, #selector(toggleSource(_:)))
@@ -815,7 +826,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       sourceItems(s, into: menu)
       if s.id == "audio" {
         menu.addItem(microphoneMenu())
-        if s.enabled { for line in MicrophoneChoices.statusLines(Array(audio.status().dropFirst())) { menu.addItem(disabled("    " + L10n.audioStatus(line))) } }
+        if s.enabled { for line in MicrophoneChoices.statusLines(Array(audio.status().dropFirst())) { menu.addItem(disabled("    " + L10n.Settings.recordingStatus(line))) } }
       }
     }
     // AI 会话、浏览器和其他数据源放在一起，不另立“插件”子菜单；用户不需要知道哪个是插件。
@@ -1175,13 +1186,17 @@ extension AppDelegate: CaptureControlling {
   func captureSnapshot() -> CaptureSnapshot {
     var c = CaptureSnapshot()
     if missingAX { c.state = .noPermission } else if let p = pausedUntil, paused { c.state = .paused(p) }
-    c.queue = hub.pendingCount
+    let delivery = hub.captureDelivery
+    c.queue = delivery.pending
     c.sent = hub.sent
-    c.hubError = hub.lastError
+    c.saveIssue = delivery.issue
+    c.hubError = delivery.diagnostic
     c.sources = sources.statuses()
     c.installedExtensions = installedExtensions
     c.canDeleteExtensionRecords = config.allowsLocalHub
-    c.audio = enabled("audio") ? audio.status() : []
+    let recordingEnabled = enabled("audio")
+    c.audio = recordingEnabled ? audio.status() : []
+    c.needsSpeechModel = (!recordingEnabled || awaitingHistoryChoice) && !AudioModelDownload.isReady(in: config.dataDir)
     c.microphone = microphoneSetting
     c.microphones = microphoneChoices(setting: c.microphone)
     c.pluginsAvailable = plugins.available

@@ -19,6 +19,7 @@ export type DocSlug =
   | "privacy-and-data"
   | "faq"
   | "troubleshooting"
+  | "changelog"
   | "server-deployment"
   | "installation"
   | "plugins";
@@ -311,6 +312,15 @@ export const DOCS: readonly DocMeta[] = [
     summary: {
       en: "What to check when Tacit won’t open, a source stops recording, sync stalls, or AI tools cannot connect.",
       zh: "应用打不开、后台起不来、来源缺失、整理未更新、录音未转写与导出诊断信息的排查办法。",
+    },
+  },
+  {
+    slug: "changelog",
+    group: "help",
+    navTitle: { en: "Changelog", zh: "更新日志" },
+    summary: {
+      en: "What changed in each released version of Tacit for Mac and Android.",
+      zh: "查看 Tacit 已发布的 Mac 和 Android 版本有哪些变化。",
     },
   },
   {

@@ -8,6 +8,10 @@ struct ReviewPage: View {
 
   static func allowsDayRecords(backendSetup: AppSetup.ChecklistStep?) -> Bool { backendSetup == nil }
 
+  static func showsDayRecordsLink(hasOriginalRecords: Bool?, selection: TimelineDaySelection) -> Bool {
+    hasOriginalRecords ?? selection.hasActivity
+  }
+
   var body: some View {
     TimelineView(.everyMinute) { clock in
       let today = Calendar.current.startOfDay(for: clock.date)
@@ -48,6 +52,8 @@ private struct ReviewDayContent: View {
   @State private var dateEdge: HorizontalEdge = .trailing
   @State private var stale = false
   @State private var staleTimer: Task<Void, Never>?
+  @State private var distillStatus: TimelineDistillStatus?
+  @State private var organizingEmptyDay: Date?
   let today: Date
   let now: Date
   let refresh: Int
@@ -142,6 +148,15 @@ private struct ReviewDayContent: View {
       }
     }
     .task(id: store.isRemoteBackend) {
+      guard !store.isRemoteBackend else { reading.setupTools = nil; return }
+      while !Task.isCancelled {
+        let tools = try? await store.api.agentTools()
+        guard !Task.isCancelled else { return }
+        reading.setupTools = tools
+        await WindowVisibility.pause(.seconds(30))
+      }
+    }
+    .task(id: store.isRemoteBackend) {
       guard !store.isRemoteBackend else { return }
       let dataDir = Config.load().dataDir
       while !Task.isCancelled {
@@ -169,7 +184,7 @@ private struct ReviewDayContent: View {
             TimelineSegmentRow(day: day, item: item, records: records.value,
                                projectName: showsProjects ? store.project(item.projectId)?.name : nil,
                                offersThreadStory: true, isDraft: row.isDraft,
-                               isOrganizing: growing && row.isDraft && row.key == self.selection.drafts.last.map(segmentKey) && TimelineCatchUp.isRunning(store.catchUpRequest),
+                               isOrganizing: row.isDraft && row.key == self.selection.drafts.last.map(segmentKey) && catchUpIsOrganizing,
                                expanded: reading.expanded == row.key) {
               reading.expanded = reading.expanded == row.key ? nil : row.key
             }
@@ -229,10 +244,12 @@ private struct ReviewDayContent: View {
         }
       }
       SetupChecklist(backend: localSetup, backendChecked: reading.backendChecked || store.isRemoteBackend,
-                     health: localSetup == nil ? reading.setup?.readiness.health : nil,
-                     tools: localSetup == nil && !store.isRemoteBackend ? reading.setup?.readiness.tools : nil,
+                     readiness: localSetup == nil ? reading.setup.map {
+                       SetupReadiness(health: $0.health, tools: store.isRemoteBackend ? nil : reading.setupTools)
+                     } : nil,
                      minuteModel: reading.setup?.minuteModel)
         .transition(.notice)
+      BackupReminderLine()
       if localSetup == nil {
         if let update = store.update.available {
           TimelineUpdateLine(notice: store.update, update: update).id(update.version).transition(.notice)
@@ -264,6 +281,7 @@ private struct ReviewDayContent: View {
   @ViewBuilder private var filterToken: some View {
     let active = activeFilters
     if !active.isEmpty {
+      let label = L10n.onlyShowing(active.joined(separator: L10n.comma))
       Button {
         Motion.animate {
           if density == .detailed { reading.detailed.lane = nil }
@@ -271,12 +289,12 @@ private struct ReviewDayContent: View {
         }
       } label: {
         HStack(spacing: 6) {
-          Text(L10n.onlyShowing(active.joined(separator: L10n.comma))).lineLimit(1)
+          Text(label).lineLimit(1)
           PhIcon("x", size: 11).foregroundStyle(Palette.muted)
         }
       }
-      .help(L10n.clearFilter)
-      .accessibilityLabel(L10n.onlyShowing(active.joined(separator: L10n.comma)))
+      .help(label + "\n" + L10n.clearFilter)
+      .accessibilityLabel(label)
       .accessibilityHint(L10n.clearFilter)
     }
   }
@@ -286,7 +304,7 @@ private struct ReviewDayContent: View {
     @Bindable var filter = reading.detailed
     let lanes = self.lanes, devices = self.devices
     Section {
-      Button(L10n.addANoteMenu) { store.addingNote = true }.keyboardShortcut("n")
+      Button(L10n.addTimelineNote) { store.addingNote = true }.keyboardShortcut("n")
     }
     if density == .compact {
       Section {
@@ -386,28 +404,22 @@ private struct ReviewDayContent: View {
 
   @ViewBuilder private var compactStatus: some View {
     let selection = self.selection
-    let hasSegments = selection.reviewedItems != nil
     let hasContent = selection.hasContent
     if current, localSetup == nil, let error = diary.error ?? (hasContent ? nil : records.error) {
       ReadingNote(text: error, tone: .problem) { Task { await load() } }
-    } else if failed && !hasSegments {
+    } else if failed && selection.reviewedItems == nil {
+      // Shown above the drafts too: they are on screen precisely because organizing did not finish.
       status(L10n.lastSummaryFailed, color: Palette.attention)
+    } else if selection.hasActivity {
+      EmptyView()
     } else if diary.value == nil || (!hasContent && records.value == nil) {
       DelayedProgress(label: L10n.loadingTimeline)
-    } else if !selection.drafts.isEmpty {
-      EmptyView()
     } else if records.value?.isEmpty == true && review?.detail == nil {
       status(L10n.noRecordsForThisDay)
-    } else if let items = selection.reviewedItems, !items.isEmpty {
-      status(L10n.activitiesForThisDay)
-    } else if hasSegments {
-      status(L10n.noDaySummary)
-    } else if review?.detail != nil {
-      status(L10n.dayHasOriginalRecords)
-    } else if !isToday && review?.needsRegen?.value != true {
-      status(L10n.noDayTimeline)
-    } else {
+    } else if organizingEmptyDay == day, distillStatus?.distill.canOrganize(at: Date()) == true {
       status(L10n.summarizing)
+    } else {
+      status(L10n.noTimelineActivitiesForThisDay)
     }
   }
 
@@ -428,7 +440,9 @@ private struct ReviewDayContent: View {
             .rollingNumber(at)
         }
         if hasNote { Spacer(minLength: 0) }
-        if allowsDayRecords {
+        if allowsDayRecords, ReviewPage.showsDayRecordsLink(
+          hasOriginalRecords: records.value.map { !$0.isEmpty }, selection: selection
+        ) {
           Button(L10n.allRecordsForThisDay) { store.showDayRecords(day) }.buttonStyle(.accentLink)
         }
       }
@@ -450,18 +464,27 @@ private struct ReviewDayContent: View {
       .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
   }
 
-  private func loadSetup() async {
+  private func loadSetup() async -> TimelineDistillStatus? {
     let remote = store.isRemoteBackend
     do {
-      let readiness = try await store.api.setupReadiness(includeLocalTools: !remote)
-      let config = readiness.health.state == .working ? nil : try? await store.api.modelSettings().tiers["minute"]
+      let status = try await store.api.get(TimelineDistillStatus.self, "/v1/status", device: .init("status.get"))
+      let health = status.distill.health
+      let config = health.state == .working ? nil : try? await store.api.modelSettings().tiers["minute"]
       try Task.checkCancellation()
-      guard remote == store.isRemoteBackend else { return }
-      reading.setup = (readiness, config)
+      guard remote == store.isRemoteBackend else { return nil }
+      reading.setup = (health, config)
+      return status
     } catch is CancellationError {
     } catch {
       if remote == store.isRemoteBackend { reading.setup = nil }
     }
+    return nil
+  }
+
+  private var catchUpIsOrganizing: Bool {
+    guard let date = review?.catchUpDate, let request = store.catchUpRequest else { return false }
+    return distillStatus?.distill.canOrganize(at: Date()) == true
+      && TimelineDistillStatus.covers(request, range: DistillDateRange(from: date, to: date))
   }
 
   /// 打开今天的时间线时按需补整理（规则见 TimelineCatchUp）。返回 true 表示补整理刚结束，需要马上重新读取。
@@ -495,7 +518,7 @@ private struct ReviewDayContent: View {
     if switching { markStaleLater() } else { clearStale() }
     // 被下一次换天取消时不收尾，压淡交给接手的那次读取处理。
     defer { if switching, !Task.isCancelled { clearStale() } }
-    async let readiness: Void = loadSetup()
+    async let readiness = loadSetup()
     var nextDiary: DayDiary?
     var diaryError: String?
     do {
@@ -509,7 +532,7 @@ private struct ReviewDayContent: View {
     }
     let selection = TimelineDaySelection(diary: nextDiary, isToday: target == today, now: now)
     // 简约档已有整理段或草稿时不拉整天原文，展开单段再按需读取；详细档或空天再拉当天原始记录。
-    let needsRecords = density == .detailed || !selection.hasContent
+    let needsRecords = density == .detailed || !selection.hasActivity
     var nextRecords: [HistoryRecord]?
     var recordsError: String?
     if needsRecords {
@@ -523,9 +546,20 @@ private struct ReviewDayContent: View {
         recordsError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
       }
     }
-    _ = await readiness
+    let status = await readiness
+    var activeRequest = false
+    if density == .compact, !selection.hasActivity, let status, status.distill.canOrganize(at: Date()),
+       TimelineDistillStatus.hasSourceMaterial(nextRecords), !Task.isCancelled, target == selectedDay {
+      let requests = try? await store.api.distillRequests()
+      let range = status.canonicalRange(for: target)
+      activeRequest = requests?.contains { TimelineDistillStatus.covers($0, range: range) } == true
+    }
     guard !Task.isCancelled, target == selectedDay else { return }
     let settled = revision == store.revision
+    if settled {
+      distillStatus = status
+      organizingEmptyDay = activeRequest ? target : nil
+    }
     let intervals = TimelineActivity.confirmedIntervals(for: (selection.reviewedItems ?? []) + selection.drafts, on: target)
     if switching {
       // 新的一天整块淡换进来（翻页方向由日期栏数字的滚动交代）；详细档带工具栏和右侧详情栏，叠着过渡会闪，直接换。
@@ -581,6 +615,49 @@ private struct ReviewDayContent: View {
     staleTimer?.cancel()
     staleTimer = nil
     if stale { withAnimation(Motion.quick) { stale = false } }
+  }
+}
+
+/// Reads the existing status and dated request list. A dirty day can sit idle indefinitely.
+struct TimelineDistillStatus: Decodable {
+  struct Distill: Decodable {
+    private struct Cooldown: Decodable { let until: String }
+    private enum CodingKeys: String, CodingKey { case configError, cooldown }
+    let health: DistillHealth
+    private let configError: String?
+    private let cooldown: Cooldown?
+
+    init(from decoder: Decoder) throws {
+      let values = try decoder.container(keyedBy: CodingKeys.self)
+      health = try DistillHealth(from: decoder)
+      configError = try values.decodeIfPresent(String.self, forKey: .configError)
+      cooldown = try values.decodeIfPresent(Cooldown.self, forKey: .cooldown)
+    }
+
+    func canOrganize(at now: Date) -> Bool {
+      guard configError == nil, health.isResponding(at: now) else { return false }
+      if case .failing = health.state(at: now) { return false }
+      return cooldown.flatMap { ViewerTime.parse($0.until) }.map { $0 <= now } ?? true
+    }
+  }
+
+  let distill: Distill
+  private let timezone: RemoteBackendStatus.Timezone?
+
+  func canonicalRange(for day: Date) -> DistillDateRange {
+    DistillDateRange(start: day, end: day, hubTimeZone: timezone.flatMap { TimeZone(identifier: $0.current) })
+  }
+
+  static func covers(_ request: DistillRequestInfo, range: DistillDateRange) -> Bool {
+    guard TimelineCatchUp.isRunning(request), let from = request.from, let to = request.to else { return false }
+    return from <= range.to && to >= range.from
+  }
+
+  static func hasSourceMaterial(_ records: [HistoryRecord]?) -> Bool {
+    records?.contains { record in
+      let lane = Lane.of(record.source)
+      return record.sensitivity != "private" && lane != .screen && lane != .browser
+    } == true
   }
 }
 

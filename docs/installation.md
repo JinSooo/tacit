@@ -36,7 +36,7 @@ If the Background service fails before it starts listening, `hub-startup-error.j
 
 ## Speech models
 
-The first time you enable recording, Tacit uses `cli.ts audio-models` to download about 270 MB of models into `models/` in the data directory. It verifies each file's SHA-256 before moving it into place. See `hub/src/audio-models.ts`. Each file has three identical sources: ModelScope (fast from mainland China), Tacit's own GitHub Release mirror (`models-v1`), and either `sherpa-onnx` on GitHub (VAD, speaker) or Hugging Face (SenseVoice). Tacit first fetches a small piece from each, then downloads from the fastest and moves to the next if one fails or its checksum doesn't match. The ~1 GB `sherpa-onnx` archive on GitHub is the last resort. The recording status shows the reason for a failed download. Tacit retries when recording next starts, after a 60-second wait.
+The first time you enable recording, Tacit uses `cli.ts audio-models` to download the basic speech models (about 280 MB) into `models/` in the data directory. It verifies each file's SHA-256 before moving it into place. See `hub/src/audio-models.ts`. Each file has three identical sources: ModelScope (fast from mainland China), Tacit's own GitHub Release mirror (`models-v1`), and either `sherpa-onnx` on GitHub (VAD, speaker) or Hugging Face (SenseVoice). Tacit first fetches a small piece from each, then downloads from the fastest and moves to the next if one fails or its checksum doesn't match. The ~1 GB `sherpa-onnx` archive on GitHub is the last resort. The recording status shows the reason for a failed download. Tacit retries when recording next starts, after a 60-second wait.
 
 ## Install from source
 
@@ -149,6 +149,6 @@ Keep the update private key at `~/.config/tacit/tauri-updater.key` on the Mac an
 
 4. Once the APK is available on GitHub, run `bun scripts/publish-android-update.ts`. It verifies the local APK checksum and the public download URL, then writes the version, download URL and SHA-256 to `site/src/latest.json`. Commit the change, build the site and deploy it. Check that both download pages link to the APK and that the live `/latest.json` contains its checksum.
 
-   The phone checks this feed daily and shows an available update on the timeline. Recording problems take priority. Users can also choose **Check for updates** at the bottom of Settings. The request includes no cookies or device details.
+   The phone checks this feed daily and shows an available update on the timeline. Recording problems take priority. Users can also choose **Check for updates** at the bottom of Settings. The request includes no cookies or device details. The app downloads and verifies the APK before handing it to the Android installer. If the feed lacks a usable APK URL or checksum, it opens the release page for a manual download.
 
 macOS accessibility, screen recording, and microphone permissions are tied to Tacit's self-signed certificate. Android upgrades likewise require the same release signing key. Back up both offline. The release scripts fail if the signing material is missing. Android debug builds fall back to the default debug key when the release key is unavailable.

@@ -3,6 +3,7 @@ import struct CollectorCore.HubBinding
 import enum CollectorCore.ViewerTime
 import SwiftUI
 import Observation
+import struct CollectorCore.DistillHealth
 import struct CollectorCore.DayDiary
 import struct CollectorCore.HistoryRecord
 import struct CollectorCore.HistorySegment
@@ -317,7 +318,8 @@ struct ReadingPositionProbe: NSViewRepresentable {
   let records = Loader<[HistoryRecord]>(animated: true)
   var loadedRevision: Int?
   var expanded: String?
-  var setup: (readiness: SetupReadiness, minuteModel: ModelTierConfig?)?
+  var setup: (health: DistillHealth, minuteModel: ModelTierConfig?)?
+  var setupTools: [AgentToolState]?
   var backendSetup: AppSetup.ChecklistStep?
   var backendChecked = false
   let securityEvents = TimelineSecurityEventState()
