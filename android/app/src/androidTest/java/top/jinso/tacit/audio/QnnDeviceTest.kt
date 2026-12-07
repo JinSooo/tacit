@@ -95,6 +95,8 @@ class QnnDeviceTest {
                 // Same UID, only our disposable inference process. Simulate Android memory reclamation.
                 assertNotEquals(android.os.Process.myPid(),process.pid)
                 android.os.Process.killProcess(process.pid)
+                // The interrupted round pauses as a shared failure (no clip is charged); the next one uses the CPU.
+                assertThrows(AudioProcessingUnavailable::class.java){engine.transcribe(pcm)}
                 val text=engine.transcribe(pcm)
                 assertTrue(text,text.contains("本地")||text.contains("记录"))
                 assertTrue(states.toString(),states.contains("加速中断，使用 CPU"))

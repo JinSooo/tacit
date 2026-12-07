@@ -98,9 +98,8 @@ class AudioPipelineDeviceTest {
         assertTrue(publications[0].body.substringAfter("] ").startsWith("对方 1："))
         assertTrue(publications[1].body.substringAfter("] ").startsWith("我："))
         assertTrue(ledger.render("record:$second", "missing").startsWith("我："))
-        val other = store.speakers().first { it.getString("id") != meId(store) }.getString("id")
-        ledger.rename(other, "同事")
-        assertTrue(ledger.render("record:$first", "missing").startsWith("同事："))
+        // Others are not named (2026-12-06): the published label stays after their voice is gone.
+        assertTrue(ledger.render("record:$first", "missing").startsWith("对方 1："))
         assertTrue(publications[0].body.substringAfter("] ").startsWith("对方 1：")) // immutable published body
         assertFalse(ledger.render("record:$first", "missing").contains("ghp_"))
         val restored = EncryptedAudioStore(context)
@@ -285,7 +284,8 @@ class AudioPipelineDeviceTest {
 
 
 
-    @Test fun expiredUnconfirmedVoicesAreDroppedButUserDecisionsAndTextStay() = isolated { store, context ->
+    // Once "me" is known only "me" stays (2026-12-06): named and skipped voices go with their ended conversation.
+    @Test fun expiredOtherVoicesGoOnceMeIsKnownButTextStays() = isolated { store, context ->
         val day = 86_400_000L; val now = System.currentTimeMillis()
         val old = add(store, now - 8 * day); val fresh = add(store, now)
         fun heard(clip: String, vararg speakers: String) = store.clips().first { it.getString("id") == clip }
@@ -300,11 +300,13 @@ class AudioPipelineDeviceTest {
         }
         val ledger = AudioLedger(store); store.commit(store.clips(), store.speakers()); ledger.prepare()
         store.prune(7)
-        val kept = setOf("named", "ignored", "seed-me", "still-heard")
+        val kept = setOf("seed-me", "still-heard")
         assertEquals(kept, store.speakers().map { it.getString("id") }.toSet())
         assertFalse(File(context.noBackupFilesDir, "audio/passer-by.speaker.enc").exists())
         assertEquals(kept, EncryptedAudioStore(context).speakers().map { it.getString("id") }.toSet())
         // Published text keeps its own labels after the voice behind it is gone.
-        assertTrue(ledger.render("record-$old", "missing").contains("对方 1：第 0 句"))
+        // A voice under 6 seconds is plain 对方 (2026-12-06); either way the text is kept.
+        val rendered = ledger.render("record-$old", "missing")
+        assertTrue(rendered, Regex("对方( \\d+)?：第 0 句").containsMatchIn(rendered))
     }
 }
