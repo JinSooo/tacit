@@ -29,6 +29,7 @@ android {
     // Both locales must be present for the existing-install pin, even on English devices.
     bundle { language { enableSplit = false } }
     buildFeatures { compose = true; buildConfig = true }
+    sourceSets.getByName("testDebug").java.srcDir("src/debug/unitTest")
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     packaging {
