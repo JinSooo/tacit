@@ -20,7 +20,10 @@ function normalizeVersion(token: string) {
   return number!.replace(/(?:\.0)+$/, "") + version.slice(number!.length);
 }
 
-const nonVersionUnit = /^\s*(?:元|块|角|万|千|百|亿|%|％|‰|倍|个|次|人|天|日|号|月|年|周|小时|分钟|分|秒|点|(?:km|kg|k|w|m|gb|mb)\b)/i;
+const nonVersionUnit = /^\s*(?:元|块|角|万|千|百|亿|%|％|‰|倍|个|次|人|天|日|号|月|年|周|小时|分钟|分|秒|点|美元|美金|人民币|港元|港币|欧元|英镑|日元|(?:km|kg|k|w|m|gb|mb|kb|tb|ms|min|hz|khz|mhz|ghz|px|cm|mm|g|ml|usd|cny|rmb|eur|gbp|jpy|hkd)\b)/i;
+// 四位年份的点分日期（2026.12.07）不是版本。
+const dottedDate = /^(?:19|20)\d\d\.(?:0?[1-9]|1[0-2])\.(?:0?[1-9]|[12]\d|3[01])$/;
+const lower = (text: string) => text.toLowerCase();
 
 function* versionMentions(text: string, object?: string) {
   for (const match of text.matchAll(/(?<![a-z0-9.])v?(\d+(?:\.\d+)*)(?:[-_+][a-z0-9]+(?:[._+-][a-z0-9]+)*)?(?![a-z0-9]|[._+-][a-z0-9])/gi)) {
@@ -29,7 +32,7 @@ function* versionMentions(text: string, object?: string) {
     const before = text.slice(0, start).trimEnd();
     // 裸数字只有在版本标记后，或本身带小数点且紧跟在指定对象名后，才算版本。
     if (/^v/i.test(token) || /(?:版本|\bversion)\s*[:：]?$/i.test(before)
-      || (object !== undefined && number!.includes(".") && before.endsWith(object)
+      || (object !== undefined && number!.includes(".") && lower(before).endsWith(lower(object)) && !dottedDate.test(token)
         && !/[¥￥$€£]/.test(text.charAt(start - 1)) && !nonVersionUnit.test(text.slice(end)))) {
       yield { version: normalizeVersion(token), start, end, prefixed: /^v/i.test(token) };
     }
@@ -42,7 +45,7 @@ function namedVersions(text: string) {
 
 function matchesScope(turn: string, quote: string, { object, version }: DecisionReplacement["scope"]) {
   const mentions = [...versionMentions(turn, object)];
-  const namesObject = quote.includes(object);
+  const namesObject = lower(quote).includes(lower(object));
   if (version === null) return namesObject && !mentions.length;
   const token = version.trim().replace(/^(?:版本|version)\s*[:：]?\s*/i, "");
   const label = normalizeVersion(token);
@@ -55,7 +58,10 @@ function matchesScope(turn: string, quote: string, { object, version }: Decision
       if (mention.start < start || mention.end > end) return false;
       const before = turn.slice(0, mention.start);
       const identifier = mention.prefixed ? /([\p{L}\p{N}_.-]+)[-_]$/u.exec(before)?.[1] : undefined;
-      if (identifier?.toLowerCase().endsWith(object.toLowerCase()) && mention.start - object.length - 1 >= start) return true;
+      // 标识等于对象名，或以分隔符加对象名结尾（service-api-v2、订单api-v2）；myapi-v2 不算 api 的版本。
+      const id = identifier === undefined ? undefined : lower(identifier), obj = lower(object);
+      if (id !== undefined && (id === obj || (id.endsWith(obj) && /[^a-z0-9]$/.test(id.slice(0, -obj.length))))
+        && mention.start - object.length - 1 >= start) return true;
       return namesObject && !/[a-z0-9](?:[._+-])?$/i.test(before);
     })) return false;
   }
