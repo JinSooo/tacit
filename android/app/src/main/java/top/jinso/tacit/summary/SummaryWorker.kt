@@ -23,7 +23,6 @@ import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.AppLocale
 import top.jinso.tacit.i18n.UiStrings
-import top.jinso.tacit.i18n.speechUnits
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.sources.Sources
@@ -121,7 +120,7 @@ internal class PhoneSummarizer(private val app: TacitApp) {
                     else runCatching { audio.renderTranscript(r.id, r.body).get() }.getOrDefault(r.body)
                 summaryTurns(r, correction, rendered)
             }
-            if (turns.sumOf { turn -> turn.lines.sumOf { speechUnits(it.text) } } < SummaryRules.MIN_CHARS) return@mapNotNull null
+            if (summarySpeechUnits(turns) < SummaryRules.MIN_CHARS) return@mapNotNull null
             val input = summaryChunks(turns)
             if (input.chunks.isEmpty()) null else Pending(g, input, attempt)
         }.take(SummaryRules.PER_ROUND).toList()

@@ -490,9 +490,9 @@ function conversationRequests(g: ConversationGroup, turns: ReturnType<typeof gro
   const meta = { start: clock(g.start_ms), end: clock(g.end_ms), app: g.app };
   const request = (instruction: string, text: string, lines: Iterable<number>, candidateInput = false) => {
     const base: LLMRequest = { tier: "minute", task: "conversation_summary", system: P.getPrompts(lang).CONVERSATION_SYSTEM,
-      prompt: instruction + P.conversationPrompt(meta, text, lang), schema: contract.schema };
+      prompt: instruction + P.conversationPrompt(meta, text, input.pointLimit, lang), schema: contract.schema };
     return { base, forModel(terms: readonly string[]): LLMRequest {
-      const prompt = terms.length ? instruction + P.conversationPrompt(meta, text, lang, terms) : base.prompt;
+      const prompt = terms.length ? instruction + P.conversationPrompt(meta, text, input.pointLimit, lang, terms) : base.prompt;
       const allowed = new Set(candidateInput || summaryNumberingIntact(prompt, redactString(prompt).text) ? lines : []);
       return { ...base, prompt, normalizeOutput: value => normalizeConversationLines(value, allowed) };
     } };
@@ -509,6 +509,7 @@ function conversationRequests(g: ConversationGroup, turns: ReturnType<typeof gro
       return request(`${contract.mergeInstruction}${notice}\n`, JSON.stringify(candidates), lines, true);
     } : null,
     sources: new Map(input.chunks.flatMap(chunk => [...chunk.sources])),
+    pointLimit: input.pointLimit,
   };
 }
 
@@ -568,7 +569,7 @@ export async function conversationStep(d: Deps, now: number) {
   let calls = 0, done = 0, attempted = 0;
   for (const { g, turns, material, key, previous } of ready) {
     if (attempted >= conversationSummary.rules.perRound || revision !== contentRevision(d.db)) break;
-    const { parts, merge, sources } = conversationRequests(g, turns, lang);
+    const { parts, merge, sources, pointLimit } = conversationRequests(g, turns, lang);
     const first = parts[0];
     if (!first) continue; // No whole turn fits in the input budget.
     // A merge can be refused too. Cache that against the whole input so it can be skipped before calling any chunk.
@@ -596,7 +597,7 @@ export async function conversationStep(d: Deps, now: number) {
       }, store, clock, refusalInput(base));
       // Also filter injected model implementations that bypass the production schema pipeline.
       const normalize = (value: P.ConversationOutput) => req.normalizeOutput!(value) as P.ConversationOutput;
-      const checked = (value: P.ConversationOutput) => checkConversationOutput(normalize(value), lang);
+      const checked = (value: P.ConversationOutput) => checkConversationOutput(normalize(value), lang, pointLimit);
       const r = await complete<P.ConversationOutput>({ ...d, llm }, { ...req, recheck: (value, first) => {
         const check = checked(value as P.ConversationOutput);
         // On the retry, a usable four-sentence prefix is sufficient.
@@ -604,7 +605,7 @@ export async function conversationStep(d: Deps, now: number) {
       } },
         lang === "en" ? value => {
           const { title, summary, points } = normalize(value);
-          return [title, summary, ...points.map(point => point.text)].some(text => hasCjkLeakage(text)) ? P.EN_LANGUAGE_REMINDER : null;
+          return [title, summary, ...points.slice(0, pointLimit).map(point => point.text)].some(text => hasCjkLeakage(text)) ? P.EN_LANGUAGE_REMINDER : null;
         } : undefined)
         .catch((error: unknown): LLMResult<P.ConversationOutput> => {
           if (!(error instanceof ModelCooldown) || !fallback) throw error;
