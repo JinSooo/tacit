@@ -161,14 +161,15 @@ public enum WorkerLogic {
   /// 会议里声纹相似仍可能混有本人发言，必须由邻近系统转写覆盖才隐藏。
   /// 非会议没有系统转写进记录，沿用声纹判定（包括同一说话人的扩展）。
   public static func confirmedBleed(_ candidates: Set<Int>, segments: [AudioSegment], lines: [TranscriptLine],
-                                    meeting: (AudioSegment) -> Bool) -> Set<Int> {
+                                    meeting: (AudioSegment) -> Bool,
+                                    sameMeeting: (AudioSegment, AudioSegment) -> Bool = { _, _ in true }) -> Set<Int> {
     let system = lines.filter { $0.segment.track == .sys && meeting($0.segment) }.sorted { $0.segment.t_start < $1.segment.t_start }
     return Set(candidates.filter { i in
       guard meeting(segments[i]) else { return true }
       guard let mic = lines.first(where: { $0.segment == segments[i] }) else { return false }
       let start = AudioPolicy.date(mic.segment.t_start)!.addingTimeInterval(-3)
       let end = AudioPolicy.date(mic.segment.t_end)!.addingTimeInterval(3)
-      let nearby = system.filter { start < AudioPolicy.date($0.segment.t_end)! && AudioPolicy.date($0.segment.t_start)! < end }
+      let nearby = system.filter { sameMeeting(mic.segment, $0.segment) && start < AudioPolicy.date($0.segment.t_end)! && AudioPolicy.date($0.segment.t_start)! < end }
       return coverage(mic.text, in: nearby.map(\.text).joined()) >= 0.6
     })
   }
