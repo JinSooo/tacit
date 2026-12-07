@@ -6,7 +6,8 @@ import type { Lang } from "../../packages/i18n/language.ts";
 import { speakerDisplayName } from "./i18n/speakers.ts";
 import { speechUnits } from "./i18n/units.ts";
 import conversationSummary from "./distill/prompts/conversation-summary.json";
-import { anyExcludedRoots } from "./distill/segment-exclusion.ts";
+import { anyExcludedRoots, distillExclusionPrefix } from "./distill/segment-exclusion.ts";
+import type { AudioMatchRoot, AudioMatchScene, AudioMatchSource } from "./audio-match.ts";
 
 /**
  * 一场对话常被静音切成几条记录，按规则合成一组；
@@ -223,7 +224,7 @@ export function isNoise(text: string, { cjkMajority = true }: { cjkMajority?: bo
 
 export interface Turn { at: string; speaker: string; text: string }
 
-function readableLines<T extends Line>(lines: T[], name: (label: string, speakerId?: string | null) => string) {
+function readableLines<T extends Line>(lines: T[], name: (label: string, speakerId?: string | null) => string, keepShortMeaning?: (text: string) => boolean) {
   const kept: (T & { speaker: string })[] = [];
   const norm = (s: string) => s.replace(/[\s\p{P}\p{S}]/gu, "");
   let cjk = 0, letters = 0;
@@ -235,7 +236,7 @@ function readableLines<T extends Line>(lines: T[], name: (label: string, speaker
   }
   const cjkMajority = cjk > letters / 2;
   for (const l of lines.slice().sort((a, b) => a.at_ms - b.at_ms)) {
-    if (isNoise(l.text, { cjkMajority })) continue;
+    if (isNoise(l.text, { cjkMajority }) && !keepShortMeaning?.(l.text)) continue;
     const n = norm(l.text);
     if (kept.some(k => l.at_ms - k.at_ms <= 10_000 && norm(k.text) === n)) continue;
     kept.push({ ...l, speaker: name(l.label, l.speaker_id) });
@@ -269,7 +270,7 @@ interface SpeakerRow { id: string; label: string; name: string | null; is_me: nu
  * 转写时写进正文的是当时的叫法：确认过的名字、"我"、还没确认的编号或"未知说话人"。
  * 编号按现在的状态换：已确认的换成名字，被并走的跟到并入的那个人，其余按出场顺序叫"对方 1""对方 2"。
  */
-export function speakerNamer(db: HubDB): () => (label: string, speakerId?: string | null) => string {
+export function speakerNamer(db: Pick<HubDB, "db">): () => (label: string, speakerId?: string | null) => string {
   const rows = db.db.prepare("SELECT id,label,name,is_me,status,merged_into FROM speakers").all() as SpeakerRow[];
   const byLabel = new Map(rows.map(r => [r.label, r])), byId = new Map(rows.map(r => [r.id, r]));
   const resolve = (r: SpeakerRow): SpeakerRow => {
@@ -301,13 +302,36 @@ export function speakerNamer(db: HubDB): () => (label: string, speakerId?: strin
 }
 
 interface RecordRow { id: string; t_start: string; t_start_ms: number; t_end: string | null; context: string | null; sensitivity: string; body: string }
-type AudioMetaRow = Omit<RecordRow, "body"> & { source: string; device: string };
+type AudioMetaRow = Omit<RecordRow, "body"> & { source: string; device: string; version_id: string };
 
 function appOf(context: string | null): string | null {
   if (!context) return null;
   try { const app = (JSON.parse(context) as { app?: unknown }).app; return typeof app === "string" && app ? app : null; } catch { return null; }
 }
-function audioRows(db: HubDB, from: number, to: number, device?: string, matchDeviceGroup = false): AudioMetaRow[] {
+const crossDeviceSources = new Set<string>(["mac.audio", "android.audio"]);
+function audioRows(db: HubDB["db"], from: number, to: number, sources: Set<string>, deviceClause: string, deviceArgs: string[]): AudioMetaRow[] {
+  return db.prepare<[number, number, ...string[]], AudioMetaRow>(`SELECT r.id,r.source,r.device,r.t_start,r.t_start_ms,r.t_end,r.context,
+    COALESCE(c.id,r.id) AS version_id,
+    CASE WHEN r.sensitivity='private' OR ${privateLineage('c.id')} THEN 'private' ELSE COALESCE(c.sensitivity,r.sensitivity) END AS sensitivity
+    FROM records r
+    LEFT JOIN records c ON c.id=${newestCorrection('r.id')}
+    WHERE r.source IN (${sourceList(sources)}) AND r.t_start_ms>=? AND r.t_start_ms<=?${deviceClause}
+    ORDER BY r.t_start_ms,r.id`).all(from, to, ...deviceArgs);
+}
+const toAudio = (r: AudioMetaRow): AudioRow => ({ id: r.id, source: r.source, device: r.device, start_ms: r.t_start_ms, end_ms: Math.max(r.t_start_ms, r.t_end ? Date.parse(r.t_end) || r.t_start_ms : r.t_start_ms), app: appOf(r.context), private: r.sensitivity === "private" });
+
+function groupedAudio(db: HubDB["db"], from: number, to: number, sources: Set<string>, deviceClause = "", deviceArgs: string[] = []) {
+  const pad = 4 * 3600_000;
+  const rows = audioRows(db, from - pad, to + pad, sources, deviceClause, deviceArgs);
+  // The shared device identity lookup uses only the SQL handle.
+  const deviceGroup = audioDeviceGroup({ db } as HubDB);
+  const groups = groupConversations(rows.map(toAudio), deviceGroup)
+    .filter(g => g.end_ms >= from && g.start_ms <= to);
+  return { rows, groups, deviceGroup };
+}
+
+/** 范围内的对话分组。范围两头各多读一段，免得把跨边界的一场切开。 */
+export function conversationsIn(db: HubDB, from: number, to: number, device?: string, matchDeviceGroup = false): ConversationGroup[] {
   let deviceClause = "";
   let deviceArgs: string[] = [];
   if (device) {
@@ -319,20 +343,94 @@ function audioRows(db: HubDB, from: number, to: number, device?: string, matchDe
       deviceClause = deviceArgs.length === 1 ? " AND r.device=?" : ` AND r.device IN (${deviceArgs.map(() => "?").join(",")})`;
     }
   }
-  return db.db.prepare<[number, number, ...string[]], AudioMetaRow>(`SELECT r.id,r.source,r.device,r.t_start,r.t_start_ms,r.t_end,r.context,
-    CASE WHEN r.sensitivity='private' OR ${privateLineage('c.id')} THEN 'private' ELSE COALESCE(c.sensitivity,r.sensitivity) END AS sensitivity
-    FROM records r
-    LEFT JOIN records c ON c.id=${newestCorrection('r.id')}
-    WHERE r.source IN (${sourceList(AUDIO_SOURCES)}) AND r.t_start_ms>=? AND r.t_start_ms<=?${deviceClause}
-    ORDER BY r.t_start_ms,r.id`).all(from, to, ...deviceArgs);
+  return groupedAudio(db.db, from, to, AUDIO_SOURCES, deviceClause, deviceArgs).groups;
 }
-const toAudio = (r: AudioMetaRow): AudioRow => ({ id: r.id, source: r.source, device: r.device, start_ms: r.t_start_ms, end_ms: Math.max(r.t_start_ms, r.t_end ? Date.parse(r.t_end) || r.t_start_ms : r.t_start_ms), app: appOf(r.context), private: r.sensitivity === "private" });
 
-/** 范围内的对话分组。范围两头各多读一段，免得把跨边界的一场切开。 */
-export function conversationsIn(db: HubDB, from: number, to: number, device?: string, matchDeviceGroup = false): ConversationGroup[] {
-  const pad = 4 * 3600_000;
-  return groupConversations(audioRows(db, from - pad, to + pad, device, matchDeviceGroup).map(toAudio), audioDeviceGroup(db))
-    .filter(g => g.end_ms >= from && g.start_ms <= to);
+function visibleRecordLines<T extends { clock?: string; speaker_id?: string | null }>(db: HubDB["db"], source: string, ref: string | null, lines: T[]): T[] {
+  if (source === "android.audio") return lines;
+  const overrides = new Map(db.prepare<[string], { at: string; speaker_id: string | null; hidden: number }>(
+    "SELECT at,speaker_id,hidden FROM conversation_lines WHERE conversation_ref=?").all(ref ?? "").map(o => [o.at, o]));
+  return lines.flatMap(line => {
+    const o = line.clock ? overrides.get(line.clock) : undefined;
+    if (o?.hidden) return [];
+    return [o?.speaker_id ? { ...line, speaker_id: o.speaker_id } : line];
+  });
+}
+
+/** Match absolute clocks, including Mac recordings whose UTC offset changed mid-recording. */
+function matchingLineTimes(lines: (IndexedTranscriptTurn & { at_ms: number })[], row: AudioMetaRow, endMs: number) {
+  const startMs = Math.floor(row.t_start_ms / 1000) * 1000;
+  const offset = (at: string | null) => at?.match(/(Z|[+-]\d\d:\d\d)$/)?.[0];
+  const startOffset = offset(row.t_start), endOffset = offset(row.t_end);
+  const inRoot = (at: number) => at >= startMs && at <= endMs;
+  if (row.source === "android.audio" || !startOffset || !endOffset || startOffset === endOffset) {
+    if (lines.some(line => line.clock && !inRoot(line.at_ms))) return null;
+    return lines.map(line => line.clock ? line.at_ms : null);
+  }
+  // A Mac's written clock can cross a DST boundary. Resolve only if the root's
+  // bounds and original order uniquely fix the UTC time of each line.
+  const days = [...new Set([row.t_start.slice(0, 10), row.t_end!.slice(0, 10)])];
+  const choices = lines.map(line => days.flatMap(day => [startOffset, endOffset]
+    .map(zone => Date.parse(`${day}T${line.clock}${zone}`))).filter(inRoot).sort((a, b) => a - b));
+  const earliest: number[] = [];
+  for (const times of choices) {
+    const next = times.find(at => at >= (earliest.at(-1) ?? startMs));
+    if (next === undefined) return null;
+    earliest.push(next);
+  }
+  let latest = endMs;
+  for (let i = choices.length - 1; i >= 0; i--) {
+    const next = choices[i]!.findLast(at => at <= latest);
+    if (next === undefined || next !== earliest[i]) return null;
+    latest = next;
+  }
+  return earliest;
+}
+
+/** Read physical scenes and effective utterances without initializing a writable Hub. */
+export function readAudioMatchScenes(db: HubDB["db"], from: number, to: number): AudioMatchScene[] {
+  const { rows, groups, deviceGroup } = groupedAudio(db, from, to, crossDeviceSources);
+  const byId = new Map(rows.map(row => [row.id, row]));
+  const material = db.prepare<[string, string, string], { body: string | null; source_ref: string | null; excluded: number }>(`
+    SELECT r.source_ref,e.k IS NOT NULL AS excluded,
+      CASE WHEN e.k IS NULL THEN v.body END AS body
+    FROM records r JOIN records v ON v.id=?
+    LEFT JOIN distill_state e ON e.k=? || r.id
+    WHERE r.id=?`);
+  const makeNamer = speakerNamer({ db });
+  return groups.map(group => {
+    const namer = makeNamer();
+    const roots: AudioMatchRoot[] = group.record_ids.map(id => {
+      const row = byId.get(id)!;
+      const { start_ms: startMs, end_ms: endMs, private: isPrivate } = toAudio(row);
+      const root = { rootId: id, versionId: row.version_id, startMs, endMs, turns: [] };
+      if (isPrivate) return { ...root, private: true };
+      const version = material.get(row.version_id, distillExclusionPrefix, id);
+      if (version?.excluded) return { ...root, excluded: true };
+      const body = version?.body;
+      if (!body) return { ...root, unsupported: true };
+      const parsed = timedTranscriptRows(body, row.t_start, row.source);
+      const represented = parsed.reduce((count, line) => count + 1 + (line.continuations?.length ?? 0), 0);
+      if (!parsed.length || (row.version_id !== id && represented !== body.split("\n").filter(line => line.trim()).length)) {
+        return { ...root, unsupported: true };
+      }
+      // Timed corrections have one labeled utterance per line. Do not attach a
+      // newly added, unlabeled paragraph to a timed utterance.
+      if (row.version_id !== id && parsed.some(line => line.clock && line.continuations?.length)) return { ...root, unsupported: true };
+      const times = matchingLineTimes(parsed, row, endMs);
+      if (!times) return { ...root, unsupported: true };
+      const lines = visibleRecordLines(db, row.source, version.source_ref, parsed.map((line, index) =>
+        ({ ...line, atMs: times[index]!, speaker_id: undefined as string | undefined })));
+      const cleaned = readableLines(lines.map(line => ({ ...line, at_ms: line.atMs ?? startMs })), namer, text =>
+        /^(?:不|没|沒|无|無|别|別|不要|不能|否|no|not|never|[零〇一二两三四五六七八九十百千万]+|[+-]?\d+(?:[.,]\d+)*)$/iu
+          .test(text.normalize("NFKC").trim().replace(/[。！？!?.,，、；;]+$/u, ""))).kept;
+      return { ...root, turns: cleaned.map(line => ({
+        atMs: line.atMs, speaker: line.speaker, text: line.text, lineIndex: line.line_index,
+      })) };
+    });
+    const row = byId.get(group.id)!;
+    return { id: group.id, device: deviceGroup(row.device) ?? row.device, source: row.source as AudioMatchSource, roots };
+  });
 }
 
 function groupLines(db: HubDB, g: ConversationGroup) {
@@ -344,13 +442,7 @@ function groupLines(db: HubDB, g: ConversationGroup) {
     if (!r || !version) return [];
     const lines = timedTranscriptRows(version.body, r.t_start, r.source)
       .map(({ line_index, ...line }) => ({ ...line, source: { record_id: id, revision_id: version.id, line_index } }));
-    if (r.source === "android.audio") return lines;
-    const overrides = new Map((db.db.prepare("SELECT at,speaker_id,hidden FROM conversation_lines WHERE conversation_ref=?").all(r.source_ref ?? "") as { at: string; speaker_id: string | null; hidden: number }[]).map(o => [o.at, o]));
-    return lines.flatMap(l => {
-      const o = l.clock ? overrides.get(l.clock) : undefined;
-      if (o?.hidden) return [];
-      return [o?.speaker_id ? { ...l, speaker_id: o.speaker_id } : l];
-    });
+    return visibleRecordLines(db.db, r.source, r.source_ref, lines);
   });
 }
 
