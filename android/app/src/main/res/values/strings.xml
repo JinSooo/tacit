@@ -315,7 +315,7 @@
     <string name="undo_failed">Couldn\'t undo. Try again later.</string>
     <string name="untranscribed_already_removed">This recording was already removed</string>
     <string name="untranscribed_already_transcribed">Already transcribed. Delete the record from the timeline instead.</string>
-    <string name="untranscribed_audio_hint">These recordings didn\'t detect enough of your voice on this phone, so they weren\'t transcribed or uploaded. They clear automatically after the retention period.</string>
+    <string name="untranscribed_audio_hint">Recordings where your voice wasn\'t recognized aren\'t transcribed or uploaded. They clear automatically after the retention period.</string>
     <string name="untranscribed_audio_title">Untranscribed recordings</string>
     <string name="untranscribed_expired">Audio expired</string>
     <string name="untranscribed_no_speech">No speech recognized</string>
@@ -356,8 +356,8 @@
     <string name="yesterday">Yesterday</string>
     <string name="yesterday_at">Yesterday at %1$s</string>
     <plurals name="audio_without_voice">
-        <item quantity="one">%1$s clip skipped because your voice wasn\'t recognized</item>
-        <item quantity="other">%1$s clips skipped because your voice wasn\'t recognized</item>
+        <item quantity="one">%1$s recording not transcribed</item>
+        <item quantity="other">%1$s recordings not transcribed</item>
     </plurals>
     <plurals name="backdrop_count">
         <item quantity="one">%1$s more screen or web record</item>
@@ -376,8 +376,8 @@
         <item quantity="other">%1$s days</item>
     </plurals>
     <plurals name="more_audio_without_voice">
-        <item quantity="one">%1$s more clip skipped because your voice wasn\'t recognized</item>
-        <item quantity="other">%1$s more clips skipped because your voice wasn\'t recognized</item>
+        <item quantity="one">%1$s more recording not transcribed</item>
+        <item quantity="other">%1$s more recordings not transcribed</item>
     </plurals>
     <plurals name="original_transcript_count">
         <item quantity="one">%1$s original transcript</item>
