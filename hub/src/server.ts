@@ -239,12 +239,13 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
       }
       if (method === "GET" && url.pathname === "/v1/days/active") return Response.json(activeDaysInMonth(db, url.searchParams.get("month") ?? "", {}, url.searchParams.get("time_zone") ?? undefined));
       const day = /^\/v1\/days\/(\d{4}-\d{2}-\d{2})$/.exec(url.pathname);
-      if (method === "GET" && day) return respond(store.dayView(day[1]!));
+      // The month calendar reads many days at once and only needs saved results, so it opts out of past-day drafts.
+      if (method === "GET" && day) return respond(store.dayView(day[1]!, { historicalDrafts: url.searchParams.get("drafts") !== "0" }));
       const exclusion = /^\/v1\/days\/(\d{4}-\d{2}-\d{2})\/segments\/([\w:%.-]{1,200})\/exclude$/.exec(url.pathname);
       if (method === "POST" && exclusion) {
         let id: string;
         try { id = decodeURIComponent(exclusion[2]!); } catch { throw new InputError("段编号无效"); }
-        return Response.json(excludeTimelineSegment(store, exclusion[1]!, id, await readJSON()));
+        return Response.json(excludeTimelineSegment(store, exclusion[1]!, id, await readJSON(), Date.now(), { historicalDrafts: true }));
       }
       const segment = /^\/v1\/days\/(\d{4}-\d{2}-\d{2})\/segments\/([\w:%.-]{1,200})$/.exec(url.pathname);
       if (segment && (method === "PATCH" || method === "DELETE")) {

@@ -65,6 +65,14 @@ internal fun Caption(text: String, modifier: Modifier = Modifier, color: Color =
 }
 
 @Composable
+internal fun ReadRetryRow(message: String, retry: () -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Text(message, Modifier.weight(1f), color = tacitColors.attention)
+        TextAction(uiStrings().text(R.string.retry), retry, color = tacitColors.accent)
+    }
+}
+
+@Composable
 internal fun SectionLabel(text: String, modifier: Modifier = Modifier) {
     Text(text, modifier, style = MaterialTheme.typography.bodySmall,
         fontWeight = FontWeight.Medium, color = tacitColors.muted)

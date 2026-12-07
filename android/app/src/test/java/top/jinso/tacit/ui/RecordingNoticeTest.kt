@@ -5,7 +5,10 @@ import top.jinso.tacit.i18n.TestStrings
 import top.jinso.tacit.R
 import org.junit.Assert.*
 import org.junit.Test
+import top.jinso.tacit.audio.AudioSpeaker
 import top.jinso.tacit.audio.AudioState
+import top.jinso.tacit.audio.SpeechPreparationPhase
+import top.jinso.tacit.audio.SpeechPreparationState
 import top.jinso.tacit.sources.Sources
 
 class RecordingNoticeTest {
@@ -32,19 +35,19 @@ class RecordingNoticeTest {
         fun notice(state: AudioState, wanted: Boolean = true, microphone: Boolean = true, notifications: Boolean = true) =
             recordingNotice(state, wanted, microphone, notificationsBlocked = notifications, macRemoved = true, strings = strings, backgroundLimited = true)
 
-        assertEquals(Sources.AUDIO, notice(pending, microphone = false)?.route)
-        assertEquals("录音没有开启", notice(pending.copy(message = null), wanted = false)?.text)
-        assertEquals(failure, notice(pending)?.text)
-        assertTrue(notice(pending, wanted = false)!!.start)
+        assertEquals(Sources.AUDIO, (notice(pending, microphone = false) as RecordingNotice.Problem).route)
+        assertEquals(RecordingNotice.Problem("录音没有开启", start = true), notice(pending.copy(message = null), wanted = false))
+        assertEquals(RecordingNotice.Problem(failure, start = true), notice(pending))
+        assertEquals(RecordingNotice.Problem(failure, start = true), notice(pending, wanted = false))
 
         val paused = pending.copy(recording = true, message = R.string.recording_speaker_playing)
-        assertEquals(SettingsRoutes.SPEECH, notice(paused)?.route)
-        assertEquals(RecordingNotice(pause), notice(paused.copy(modelsReady = true)))
+        assertEquals(RecordingNotice.Models.DOWNLOAD, notice(paused))
+        assertEquals(RecordingNotice.Problem(pause), notice(paused.copy(modelsReady = true)))
 
         val recording = paused.copy(modelsReady = true, message = null)
-        assertTrue(notice(recording)!!.openNotifications)
+        assertTrue((notice(recording) as RecordingNotice.Problem).openNotifications)
         assertEquals(
-            RecordingNotice("这台手机已被移除，请在电脑的 Tacit 中重新添加", SettingsRoutes.MAC),
+            RecordingNotice.Problem("此手机已断开同步", SettingsRoutes.MAC),
             notice(recording, notifications = false),
         )
     }
@@ -54,9 +57,60 @@ class RecordingNoticeTest {
         fun notice(state: AudioState, wanted: Boolean) =
             recordingNotice(state, wanted, true, false, false, strings, backgroundLimited = true)
 
-        assertEquals(SettingsRoutes.BACKGROUND, notice(state, true)?.route)
-        assertEquals(SettingsRoutes.SPEECH, notice(state.copy(modelsReady = false), true)?.route)
-        assertTrue(notice(state.copy(recording = false), false)!!.start)
+        assertEquals(SettingsRoutes.BACKGROUND, (notice(state, true) as RecordingNotice.Problem).route)
+        assertEquals(RecordingNotice.Models.DOWNLOAD, notice(state.copy(modelsReady = false), true))
+        assertTrue((notice(state.copy(recording = false), false) as RecordingNotice.Problem).start)
+    }
+
+    @Test fun microphoneAndRecordingOffTakePriorityOverModelDownloadProgressAndFailure() {
+        val state = AudioState(recording = true, modelsReady = false, message = null)
+        val modelNotices = mapOf(
+            SpeechPreparationPhase.IDLE to RecordingNotice.Models.DOWNLOAD,
+            SpeechPreparationPhase.DOWNLOADING to RecordingNotice.Models.PREPARING,
+            SpeechPreparationPhase.VALIDATING to RecordingNotice.Models.PREPARING,
+            SpeechPreparationPhase.IMPORTING to RecordingNotice.Models.PREPARING,
+            SpeechPreparationPhase.CANCELLED to RecordingNotice.Models.DOWNLOAD,
+            SpeechPreparationPhase.ERROR to RecordingNotice.Models.RETRY,
+        )
+        modelNotices.forEach { (phase, modelNotice) ->
+            val preparation = SpeechPreparationState(phase)
+            fun notice(audio: AudioState = state, wanted: Boolean = true, microphone: Boolean = true) =
+                recordingNotice(audio, wanted, microphone, false, false, strings,
+                    preparation = preparation, waitingForVoice = true)
+
+            assertEquals(modelNotice, notice())
+            assertEquals(RecordingNotice.VoiceWaiting, notice(state.copy(modelsReady = true)))
+            assertEquals(Sources.AUDIO, (notice(microphone = false) as RecordingNotice.Problem).route)
+            assertTrue((notice(state.copy(recording = false), wanted = false) as RecordingNotice.Problem).start)
+        }
+    }
+
+    @Test fun voiceWaitingRequiresReadyModelsAndRecordedSpeechWithoutConfirmationOrCandidate() {
+        val unconfirmed = myVoiceOverview(emptyList(), macVoiceKnown = false)
+        val candidate = AudioSpeaker("voice-1", false, false, 4, 45.0, sampleAvailable = true)
+        assertTrue(voiceConfirmationWaiting(true, true, unconfirmed))
+        assertFalse(voiceConfirmationWaiting(false, true, unconfirmed))
+        assertFalse(voiceConfirmationWaiting(true, false, unconfirmed))
+        assertFalse(voiceConfirmationWaiting(true, true, myVoiceOverview(emptyList(), macVoiceKnown = true)))
+        assertFalse(voiceConfirmationWaiting(true, true, myVoiceOverview(listOf(candidate), macVoiceKnown = false)))
+        assertFalse(voiceConfirmationWaiting(true, true,
+            myVoiceOverview(listOf(candidate.copy(isMe = true, sampleAvailable = false)), macVoiceKnown = false)))
+    }
+
+    @Test fun anActionableRecordingProblemStillTakesPriorityOverVoiceWaiting() {
+        val waiting = AudioState(recording = true, modelsReady = true, message = null)
+        assertEquals(
+            RecordingNotice.VoiceWaiting,
+            recordingNotice(waiting, true, true, false, false, strings, waitingForVoice = true),
+        )
+        assertTrue((recordingNotice(waiting, true, true, true, false, strings,
+            waitingForVoice = true) as RecordingNotice.Problem).openNotifications)
+    }
+
+    @Test fun downloadSizeIsShownInTheHomeActionInBothLanguages() {
+        val english = TestStrings(AppLang.EN)
+        assertEquals("Download (about 280 MB)", english.text(R.string.models_download_with_size, english.speechModelSize()))
+        assertEquals("下载（约 280 MB）", strings.text(R.string.models_download_with_size, strings.speechModelSize()))
     }
 
     @Test fun normalRecordingAndAutomaticStartStayQuietWithoutARemovedMac() {

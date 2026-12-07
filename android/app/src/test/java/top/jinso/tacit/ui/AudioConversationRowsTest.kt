@@ -19,6 +19,18 @@ class AudioConversationRowsTest {
     private fun scene(id: String, start: Long, vararg recordIds: String) =
         AudioConversation(id, start, start + 5000, listOf("clip-$id"), recordIds.toList())
 
+    @Test fun aPrivateCorrectionMovesOnlyItsRecordToThePrivateRow() {
+        val a = record("a", 1000)
+        val b = record("b", 2000)
+        val privateCorrection = record("a-fix", 3000, "private")
+        val records = mapOf(a.id to a.withCorrectionPrivacy(privateCorrection), b.id to b.withCorrectionPrivacy(null))
+        val rows = audioConversationRows(listOf(scene("s", 1000, "a", "b")), records)
+        assertEquals(listOf(listOf("a") to true, listOf("b") to false).sortedBy { it.second },
+            rows.map { row -> row.records.map { it.id } to row.private }.sortedBy { it.second })
+        // A normal correction cannot make a private original public.
+        assertEquals("private", record("p", 1000, "private").withCorrectionPrivacy(record("p-fix", 2000)).sensitivity)
+    }
+
     @Test fun savedAudioWithoutTranscriptionStillHasAVisibleRow() {
         val scene = AudioConversation(
             id = "pending",

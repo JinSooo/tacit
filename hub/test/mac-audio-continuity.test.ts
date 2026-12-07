@@ -68,7 +68,7 @@ let ctx: ReturnType<typeof setup>;
 beforeEach(() => { ctx = setup(); });
 afterEach(() => ctx.cleanup());
 
-test.skipIf(bindDenied)("声纹与说话人连续性：旧 device=mac 切换到本机 mac-<id> 后我/命名说话人/待确认/同场对话/保留期清理均不断", async () => {
+test.skipIf(bindDenied)("声纹与说话人连续性：旧 device=mac 切换到本机 mac-<id> 后我/待确认/同场对话/保留期清理均不断，别人的声音不留", async () => {
   const keys = memoryKeys();
   const server = startServer({ db: ctx.db, token: ctx.config.token, port: 0, lanPort: 0, deviceDeps: { keys } });
   const origin = `http://127.0.0.1:${server.port}`;
@@ -153,13 +153,11 @@ test.skipIf(bindDenied)("声纹与说话人连续性：旧 device=mac 切换到�
       label: "我",
       is_me: true,
     });
-    // 断言：已起名的说话人名字沿用，复用旧 speaker_id。
-    expect(newEmb.body.speakers.find(s => s.local === "S2")).toEqual({
-      local: "S2",
-      speaker_id: linSpeaker.speaker_id,
-      label: "林工",
-      is_me: false,
-    });
+    // 断言：认出“我”以后别人的声音不留（2026-12-06 用户决定），升级前起过名字的“林工”在同步时已删，这次是新的对方。
+    const newOther = newEmb.body.speakers.find(s => s.local === "S2")!;
+    expect(newOther.is_me).toBe(false);
+    expect(newOther.speaker_id).not.toBe(linSpeaker.speaker_id);
+    expect(audio.speaker(linSpeaker.speaker_id)).toBeUndefined();
     // 断言：待确认里不会冒出重复的“我”（或新的声音提问）。
     expect(distill.pending().filter(p => p.kind === "voice")).toEqual([]);
 
@@ -224,11 +222,12 @@ test.skipIf(bindDenied)("声纹与说话人连续性：旧 device=mac 切换到�
       ],
     });
     expect(relabelEmb.status).toBe(200);
+    const relabelOther = (relabelEmb.body as { speakers: { local: string; speaker_id: string }[] }).speakers.find(s => s.local === "S2")!;
     const relabelLines = await macClient.send<{ stored: number }>("audio.lines", {
       conversation_ref: "conv-legacy-1",
       lines: [
         { at: clock(baseMs + 5_000), speaker_id: meSpeaker.speaker_id, hidden: false },
-        { at: clock(baseMs + 60_000), speaker_id: linSpeaker.speaker_id, hidden: false },
+        { at: clock(baseMs + 60_000), speaker_id: relabelOther.speaker_id, hidden: false },
       ],
     });
     expect(relabelLines.status).toBe(200);

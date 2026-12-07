@@ -2,6 +2,7 @@ package top.jinso.tacit.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import top.jinso.tacit.core.*
 import top.jinso.tacit.sources.Sources
@@ -302,12 +303,40 @@ class Vault(
         if(from != null) { where += "start>=?"; args += from.toString() }
         if(until != null) { where += "start<?"; args += until.toString() }
         return db.rawQuery("SELECT id,source,title,body,start,end,app,sensitivity,corrects,redactions FROM records WHERE ${where.joinToString(" AND ")} ORDER BY start DESC,id DESC LIMIT ${limit.coerceAtLeast(1)}",args.toTypedArray()).use { cursor ->
-            buildList { while(cursor.moveToNext()) add(HistoryRecord(cursor.getString(0),cursor.getString(1),cursor.getString(2),cursor.getString(3),cursor.getLong(4),if(cursor.isNull(5)) null else cursor.getLong(5),cursor.getString(6),cursor.getString(7),cursor.getString(8),cursor.getInt(9))) }
+            buildList { while(cursor.moveToNext()) add(cursor.historyRecord()) }
         }
     }
     @Synchronized fun get(id: String): HistoryRecord? = db.rawQuery("SELECT id,source,title,body,start,end,app,sensitivity,corrects,redactions FROM records WHERE id=?", arrayOf(id)).use { c ->
-        if(!c.moveToFirst()) null else HistoryRecord(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getLong(4),if(c.isNull(5)) null else c.getLong(5),c.getString(6),c.getString(7),c.getString(8),c.getInt(9))
+        if(!c.moveToFirst()) null else c.historyRecord()
     }
+
+    /** Phone-recorded audio and its latest visible correction. Reading it never depends on a pairing or audio retention. */
+    @Synchronized internal fun localConversationRecords(): List<Pair<HistoryRecord, HistoryRecord?>> {
+        val originals = mutableListOf<HistoryRecord>()
+        val latest = mutableMapOf<String, HistoryRecord>()
+        db.rawQuery(
+            """WITH RECURSIVE versions(root, id) AS (
+                 SELECT id,id FROM records WHERE source=? AND json_extract(wire,'$.device')=?
+                   AND json_extract(wire,'$.capture.method')='asr'
+                 UNION ALL SELECT v.root,r.id FROM versions v JOIN records r ON r.corrects=v.id
+               )
+               SELECT r.id,r.source,r.title,r.body,r.start,r.end,r.app,r.sensitivity,r.corrects,r.redactions,v.root
+               FROM versions v JOIN records r ON r.id=v.id ORDER BY r.start DESC,r.id DESC""",
+            arrayOf(Sources.AUDIO, prefs.device),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val root = cursor.getString(10)
+                if (cursor.getString(0) == root) originals += cursor.historyRecord()
+                else if (root !in latest) latest[root] = cursor.historyRecord()
+            }
+        }
+        return originals.map { it to latest[it.id] }
+    }
+
+    private fun Cursor.historyRecord() = HistoryRecord(
+        getString(0), getString(1), getString(2), getString(3), getLong(4),
+        if (isNull(5)) null else getLong(5), getString(6), getString(7), getString(8), getInt(9),
+    )
     @Synchronized fun sources(): List<String> = db.rawQuery("SELECT DISTINCT source FROM records ORDER BY source", emptyArray<String>()).use { c ->
         buildList { while(c.moveToNext()) add(c.getString(0)) }
     }
@@ -322,6 +351,8 @@ class Vault(
         }
         return result
     }
+    /** The newest version in a record's correction chain, the one readers show. */
+    @Synchronized fun latestCorrection(id: String): HistoryRecord? = corrections(id).maxWithOrNull(compareBy({ it.start }, { it.id }))
     @Synchronized fun count(): Long = db.rawQuery("SELECT count(*) FROM records", emptyArray<String>()).use { it.moveToFirst(); it.getLong(0) }
     @Synchronized fun wire(id: String): String? = db.rawQuery("SELECT wire FROM records WHERE id=?", arrayOf(id)).use { if(it.moveToFirst()) it.getString(0) else null }
     /** Wire payload for sync. Raw local records remain available through list/get/wire. */

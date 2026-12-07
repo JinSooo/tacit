@@ -12,6 +12,8 @@ import top.jinso.tacit.data.ConversationSummary
 class ReadingModel : ViewModel() {
     var detail by mutableStateOf<HistoryRecord?>(null)
     var conversation by mutableStateOf<List<HistoryRecord>>(emptyList())
+    internal var search by mutableStateOf<ConversationSearchState?>(null)
+    internal var searchTarget by mutableStateOf<ConversationSearchTarget?>(null)
     /** What the home page read last, so coming back to it shows the same list in the same place. */
     internal var recorded by mutableStateOf<RecordedConversations?>(null)
 }
@@ -19,4 +21,5 @@ class ReadingModel : ViewModel() {
 internal data class RecordedConversations(
     val speakers: List<AudioSpeaker>, val macVoice: Boolean,
     val rows: List<AudioConversationRow>, val summaries: Map<String, ConversationSummary>,
+    val hasRecordedSpeech: Boolean,
 )

@@ -72,7 +72,7 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     expect(readFileSync(join(distDir, "latest.json"), "utf8")).toBe(
       readFileSync(join(siteDir, "src/latest.json"), "utf8"),
     );
-    expect(result.docCount).toBe(12);
+    expect(result.docCount).toBe(13);
     expect(result.pages.length).toBe(1 + 2 * (1 + 1 + 1 + DOCS.length));
   });
 
@@ -121,17 +121,13 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     for (const locale of ["en", "zh"] as const) {
       const html = readFileSync(join(distDir, `${locale}/index.html`), "utf8");
       expect(html).toContain("data-platform-single");
-      expect(html).toContain('data-platform-cta="windows" data-platform-target="windows" href="' + readReleaseVersions(repoRoot).windows.download + '"');
+      expect(html).not.toContain('data-platform-target="windows"');
       expect(html).toContain('data-platform-cta="mac"');
       expect(html).toContain('data-platform-cta="android"');
       expect(html).toContain('data-platform-cta="other"');
       expect(html).toContain('href="download/"');
       expect(html).toContain('href="docs/faq/"');
-      expect(html).toContain('href="docs/server-deployment/"');
       expect(html).toContain('href="download/#download-open"');
-      expect(html).toContain('href="download/#download-windows-open"');
-      expect(html).toContain('href="docs/windows/"');
-      expect(html).toContain('data-platform-req="windows"');
       expect(html).not.toContain("https://github.com/JinSooo/tacit/blob/main/docs/server-deployment.md");
     }
   });
@@ -149,8 +145,8 @@ describe("site/build.ts 多页官网与文档站构建", () => {
       expect(html).toContain(`href="${versions.android.download}"`);
       expect(html).not.toContain(`href="${versions.mac.url}"`);
       expect(html).toContain(`Tacit-${versions.android.version}.apk`);
-      expect(html).toContain(`docker pull ghcr.io/jinsooo/tacit-hub:${versions.hub.version}`);
-      expect(html).toContain("xattr -dr com.apple.quarantine /Applications/Tacit.app");
+      expect(html).toContain(`v${versions.hub.version}</p>`);
+      expect(html).toContain('href="../docs/trial-guide/"');
       expect(html).toContain('href="../docs/server-deployment/"');
       expect(html).toContain('href="https://github.com/JinSooo/tacit/releases"');
       expect(html).toContain('aria-current="page"');
@@ -159,11 +155,13 @@ describe("site/build.ts 多页官网与文档站构建", () => {
   });
 
   test("两种语言的手机下载入口都能找到电脑配对步骤和随站发布的连接图", () => {
-    for (const [locale, computer] of [["en", "Mac or Windows"], ["zh", "Mac 或 Windows"]] as const) {
+    for (const [locale, optionalPairing, pairAnchor, phoneAnchor] of [["en", "Connect to a computer (optional)", "pair-your-phone", "use-android-on-its-own"], ["zh", "连接电脑（可选）", "配对手机", "手机单独使用"]] as const) {
       const download = readFileSync(join(distDir, locale, "download/index.html"), "utf8");
       const phone = download.split('id="download-android"')[1]!.split("</article>")[0]!;
-      expect(phone).toContain(computer);
-      expect(phone).toContain('href="../docs/android-and-sync/"');
+      expect(phone).toContain(optionalPairing);
+      expect(phone).toContain(`href="../docs/android-and-sync/#${pairAnchor}"`);
+      const home = readFileSync(join(distDir, locale, "index.html"), "utf8");
+      expect(home).toContain(`href="docs/android-and-sync/#${phoneAnchor}"`);
       const guide = readFileSync(join(distDir, locale, "docs/android-and-sync/index.html"), "utf8");
       const faq = readFileSync(join(distDir, locale, "docs/faq/index.html"), "utf8");
       const labels = readFileSync(join(import.meta.dir, "..", "android/app/src/main/res", locale === "en" ? "values" : "values-zh", "strings.xml"), "utf8");
@@ -174,6 +172,27 @@ describe("site/build.ts 多页官网与文档站构建", () => {
       expect(existsSync(join(distDir, "assets/sync-routes.svg"))).toBe(true);
       const markdown = readFileSync(join(distDir, locale, "docs/android-and-sync.md"), "utf8");
       expect(markdown).toContain("https://tacit.jinso.top/assets/sync-routes.svg");
+    }
+  });
+
+  test("publishes product screenshots from repository-relative guide images", () => {
+    for (const locale of ["en", "zh"] as const) {
+      const screenshots = {
+        "trial-guide": ["mac-setup-en-light"],
+        "ai-tools-and-models": ["mac-ai-settings-en-light"],
+        "timeline-and-projects": ["mac-timeline-expanded", "mac-day-records", "mac-project", "mac-search"]
+          .map((name) => `${name}-${locale}-light`),
+      };
+      for (const [slug, names] of Object.entries(screenshots)) {
+        const html = readFileSync(join(distDir, locale, "docs", slug, "index.html"), "utf8");
+        const markdown = readFileSync(join(distDir, locale, "docs", `${slug}.md`), "utf8");
+        for (const name of names) {
+          const asset = `assets/product/${name}.png`;
+          expect(html).toContain(`src="../../../${asset}"`);
+          expect(markdown).toContain(`https://tacit.jinso.top/${asset}`);
+          expect(existsSync(join(distDir, asset))).toBe(true);
+        }
+      }
     }
   });
 
@@ -525,5 +544,20 @@ describe("--serve 路由解析", () => {
     });
     expect(resolveServeTarget("/../package.json", "", distDir)).toEqual({ kind: "not-found" });
     expect(resolveServeTarget("/does-not-exist/", "", distDir)).toEqual({ kind: "not-found" });
+  });
+});
+
+describe("AI 区示例", () => {
+  test("和产品截图用同一份虚构数据，文字取自演示后台的真实返回", () => {
+    const demo = JSON.parse(readFileSync(join(import.meta.dir, "../schema/fixtures/docs-demo/day.json"), "utf8"));
+    const project = demo.projects[0];
+    const session = demo.activities.find((activity: { recordIds: string[] }) => activity.recordIds.includes(project.thread.open.record));
+    for (const language of ["zh", "en"] as const) {
+      const html = readFileSync(join(import.meta.dir, `src/${language}/sections/ai.html`), "utf8");
+      for (const text of [project.name[language], project.thread.title[language], project.thread.brief[language],
+        project.thread.open.text[language], session.lines[0].text[language], session.lines[1].text[language]]) {
+        expect(html).toContain(text);
+      }
+    }
   });
 });

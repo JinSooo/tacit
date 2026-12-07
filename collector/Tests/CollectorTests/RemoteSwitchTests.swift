@@ -1137,3 +1137,39 @@ private final class FakeSwitchLaunchd {
   try Data().write(to: upgraded.appendingPathComponent("app-setup.json"))
   #expect(try !AppSetup.awaitInitialHistoryChoice(in: upgraded))
 }
+
+@Test private func anEstablishedInstallWithAnUnreadableConnectionFileStillLaunches() throws {
+  let dataDir = try tempSwitchDirectory()
+  defer { try? FileManager.default.removeItem(at: dataDir) }
+  try Data("{}".utf8).write(to: dataDir.appendingPathComponent("app-setup.json"))
+  try FileManager.default.createDirectory(at: dataDir.appendingPathComponent(HubBinding.fileName), withIntermediateDirectories: false)
+  #expect(throws: HubBinding.Failure.self) { try HubBinding.read(from: dataDir) }
+
+  var asked = false
+  #expect(AppSetup.awaitInitialHistoryChoice(in: dataDir) { asked = true; return false } == false)
+  #expect(!asked)
+}
+
+@Test private func initialHistoryChoiceStaysPendingWhenItsDirectoryBecomesWritable() throws {
+  let root = try tempSwitchDirectory()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let dataDir = root.appendingPathComponent("history")
+  try Data().write(to: dataDir)
+
+  #expect(AppSetup.awaitInitialHistoryChoice(in: dataDir, retry: { false }) == nil)
+  var retries = 0
+  let choice = AppSetup.awaitInitialHistoryChoice(in: dataDir) {
+    retries += 1
+    guard retries == 1 else { return false }
+    do {
+      try FileManager.default.removeItem(at: dataDir)
+      return true
+    } catch {
+      Issue.record(error)
+      return false
+    }
+  }
+  #expect(retries == 1)
+  #expect(choice == true)
+  #expect(try AppSetup.awaitInitialHistoryChoice(in: dataDir))
+}

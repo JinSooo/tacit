@@ -68,6 +68,10 @@ internal fun audioConversationRows(
     }
 }
 
+/** Private when the original or its latest correction is, as in summaries and the detail page; home and search split rows by this. */
+internal fun HistoryRecord.withCorrectionPrivacy(latest: HistoryRecord?): HistoryRecord =
+    if (sensitivity != "private" && latest?.sensitivity == "private") copy(sensitivity = "private") else this
+
 /** A partially represented conversation stays visible so its remaining local records can still be opened. */
 internal fun undisplayedConversations(rows: List<AudioConversationRow>, projectedIds: Set<String>) =
     rows.filterNot { row -> row.records.isNotEmpty() && row.records.all { it.id in projectedIds } }

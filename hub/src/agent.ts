@@ -369,7 +369,6 @@ export class AgentReads {
   }
 
   private search(params: URLSearchParams) {
-    const notice = this.notice;
     const q = params.get("q")?.trim() ?? "", limit = limitOf(params), times = range(params);
     if (q.length > 4096 || /[\x00-\x1f\x7f]/.test(q)) throw new InputError("q 无效");
     const source = optionalFilter(params, "source"), device = optionalFilter(params, "device");
@@ -418,6 +417,13 @@ export class AgentReads {
     const rank = { threads: 0, projects: 1, records: 2 } as const;
     candidates.sort((a,b) => rank[a.kind]-rank[b.kind] || (a.kind === "records" && b.kind === "records" ? recordTier(a.item.source)-recordTier(b.item.source) : 0) || b.ms-a.ms || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
     const page = candidates.slice(0,limit), result: Record<keyof SearchCursor, Item[]> = { threads: [],projects: [],records: [] };
+    let notice = this.notice;
+    if (!candidates.length) {
+      const hasRecords = this.hub.db.prepare("SELECT 1 FROM records LIMIT 1").get();
+      notice = hasRecords
+        ? "Tacit has saved records. This search returned no matches. Try fewer or different keywords, a wider date range, or fewer filters."
+        : "Tacit has no saved records yet. Open Tacit, start recording, and retry after a record has been saved.";
+    }
     let taken = 0;
     for (const entry of page) {
       const next = { ...cursor };

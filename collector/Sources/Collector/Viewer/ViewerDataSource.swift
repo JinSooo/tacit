@@ -142,7 +142,7 @@ final class HTTPViewerDataSource: ViewerDataSource, @unchecked Sendable {
     }
     var diaries: [DayDiary] = []
     for key in keys.sorted() {
-      if let diary = try await api.canonicalDiary(key) { diaries.append(diary) }
+      if let diary = try await api.savedDiary(key) { diaries.append(diary) }
     }
     return diaries
   }

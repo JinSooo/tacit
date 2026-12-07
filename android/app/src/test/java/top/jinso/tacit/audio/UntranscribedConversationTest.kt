@@ -229,7 +229,8 @@ class UntranscribedConversationTest {
         AudioProcessor(store, Any(), speech).drain({ true }) { published += it; "rec:${it.clipId}" }
         assertEquals(listOf(firstClip), published.map { it.clipId })
         assertEquals(1, speech.transcribeCalls)
-        assertTrue(published.single().body.contains("对方 1：这是一段确认补转写的对话"))
+        // One 5-second voice that matches nobody is too short to number.
+        assertTrue(published.single().body.contains("对方：这是一段确认补转写的对话"))
         assertTrue(store.speakers().none { it.optBoolean("me") })
         assertNull(reloadedLedger.meVoice())
 
