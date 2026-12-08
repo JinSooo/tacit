@@ -1,23 +1,48 @@
-<section class="section" id="privacy" aria-labelledby="privacy-heading">
-  <div class="wrap">
-    <header class="section-head">
-      <h2 class="heading" id="privacy-heading">Where your data lives</h2>
-      <p class="lead">Your records are encrypted on your device. Tacit extracts screen text in memory and discards the screenshots.</p>
-    </header>
-    <dl class="privacy-list">
-      <div>
-        <dt>Audio</dt>
-        <dd>Speech transcription runs on your device by default. Original recordings are stored encrypted.</dd>
+<section class="chapter" id="privacy" aria-labelledby="privacy-title">
+  <div class="home-wrap chapter-grid">
+    <div class="chapter-mark" aria-hidden="true"><span>Privacy</span><i class="chapter-dot"></i></div>
+    <div class="chapter-body">
+      <header class="chapter-head">
+        <h2 class="chapter-title" id="privacy-title">Where your data lives</h2>
+        <p class="chapter-lead">Records and audio are encrypted on your devices. Tacit reads screen text in memory and discards the screenshot right away.</p>
+      </header>
+
+      <dl class="facts">
+        <div>
+          <dt>Audio</dt>
+          <dd>Transcribed on your device by default. Original audio is stored encrypted for as many days as you choose.</dd>
+        </div>
+        <div>
+          <dt>Keys</dt>
+          <dd>Private keys Tacit reads are replaced with a placeholder before anything is written, so they never reach disk.</dd>
+        </div>
+        <div>
+          <dt>Sync</dt>
+          <dd>End-to-end encrypted between your devices. The optional relay mailbox only carries encrypted messages.</dd>
+        </div>
+        <div>
+          <dt>Models and AI tools</dt>
+          <dd>If you choose a cloud model for summaries, it receives the relevant text. Records an AI tool retrieves enter that tool’s session.</dd>
+        </div>
+      </dl>
+      <p class="facts-foot">No telemetry. The code is open source under the MIT license.<a class="link" href="docs/privacy-and-data/">How Tacit handles your data</a></p>
+
+      <div class="faq" id="faq">
+        <h3 class="faq-title">Common questions</h3>
+        <details>
+          <summary>What if my system blocks the install?</summary>
+          <p>On Mac, allow Tacit to open in System Settings. On Android, allow your browser or file manager to install the APK. See the <a class="link" href="download/#download-open">Mac instructions</a> and the <a class="link" href="download/#download-android">Android instructions</a>.</p>
+        </details>
+        <details>
+          <summary>Does my phone need a computer?</summary>
+          <p>No. You can record and transcribe on Android by itself. Connect a Mac if you want to read records from both devices in one timeline.</p>
+        </details>
+        <details>
+          <summary>Does Tacit cost anything?</summary>
+          <p>Tacit is free and open source. Recording and on-device transcription need no subscription. Model summaries use your own model account or API, and your provider may charge for that use.</p>
+        </details>
+        <a class="link" href="docs/faq/">Read the full FAQ</a>
       </div>
-      <div>
-        <dt>Sync</dt>
-        <dd>When you connect devices, sync is end-to-end encrypted. The optional relay mailbox carries encrypted messages.</dd>
-      </div>
-      <div>
-        <dt>Models and AI tools</dt>
-        <dd>If you choose a cloud model for summaries, it receives the relevant text. Records an AI tool retrieves enter that tool’s session.</dd>
-      </div>
-    </dl>
-    <p class="prose privacy-footer">Tacit collects no telemetry. <a class="link" href="docs/privacy-and-data/">How Tacit handles your data</a></p>
+    </div>
   </div>
 </section>

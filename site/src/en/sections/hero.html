@@ -1,26 +1,111 @@
-<section id="hero" aria-labelledby="hero-title">
-  <div class="wrap hero-layout">
+<section class="hero" id="hero" aria-labelledby="hero-title">
+  <div class="home-wrap hero-grid">
     <header class="hero-copy">
-      <h1 class="display" id="hero-title">See what you did each day</h1>
-      <p class="lead">Tacit puts AI sessions, chats and recordings on a daily timeline so you can find the original words and let AI tools look them up when you choose.</p>
+      <h1 class="hero-name" id="hero-title" data-hero-name><svg class="hero-mark" aria-hidden="true"><use href="assets/sources.svg#enso"/></svg><span class="hero-word">Tacit</span></h1>
+      <p class="hero-title">Your AI sessions, chats and recordings, on one timeline.</p>
+      <p class="hero-lead">See what you did each day at a glance, and open any moment to read the original words. Connect Claude Code or Codex, and they can look up what you decided and where you left off. Your records stay encrypted on your own devices. Works on Mac and Android, free and open source.</p>
       <div class="hero-download">
         <div class="platform-actions" data-platform-single>
-          <a class="btn btn-primary" data-platform-cta="mac" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}">Download for Mac</a>
-          <a class="btn btn-primary" data-platform-cta="android" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}">Download for Android</a>
+          <a class="btn btn-primary" data-platform-cta="mac" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>Download for Mac</a>
+          <a class="btn btn-primary" data-platform-cta="android" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg>Download for Android</a>
           <a class="btn btn-primary" data-platform-cta="other" href="download/">All downloads</a>
-          <a class="link caption" data-platform-more href="download/">All downloads</a>
+          <a class="link" data-platform-more href="download/">All downloads</a>
         </div>
-        <p class="caption" data-platform-req="mac">Apple silicon Mac · macOS 14 or later</p>
-        <p class="caption" data-platform-req="android">arm64 · Android 9 or later</p>
+        <p class="caption" data-platform-req="mac">Apple silicon Mac, macOS 14 or later.</p>
+        <p class="caption" data-platform-req="android">arm64, Android 9 or later.</p>
       </div>
     </header>
-    <figure class="hero-window">
-      <picture>
-        <source data-dark-screenshot media="(prefers-color-scheme: dark)" srcset="assets/product/mac-timeline-en-dark.png">
-        <img class="product-screenshot" src="assets/product/mac-timeline-en-light.png" width="2400" height="1640"
-          alt="Tacit on Mac showing a daily overview and a timeline of conversations, decisions, and work on two projects" fetchpriority="high" decoding="async">
-      </picture>
-      <figcaption class="caption">Real interface, sample data</figcaption>
+
+    <figure class="sheet" id="hero-sheet" aria-label="Example: the timeline for December 2. Open a moment to read the original words.">
+      <div class="sheet-chrome" aria-hidden="true">
+        <span class="sheet-lights"><i></i><i></i><i></i></span>
+        <span class="sheet-nav"><svg viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg><b>Today</b><svg viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></svg></span>
+      </div>
+      <div class="sheet-page">
+        <header class="sheet-head">
+          <p class="sheet-date" data-step="date"><span class="sheet-day">December <b>2</b></span><span class="sheet-week">Wednesday</span></p>
+          <p class="sheet-summary" data-write>Tide Notes reorganized the harbor interviews by topic and fixed the PDF page numbers. Lighthouse agreed to ship province-wide offline maps first.</p>
+          <div class="sheet-bar" data-step="bar" aria-hidden="true">
+            <span class="num">9:05</span>
+            <span class="sheet-track">
+              <i style="--from: 0; --to: 7.5"></i>
+              <i style="--from: 26.9; --to: 30.1"></i>
+              <i style="--from: 47.2; --to: 59.5"></i>
+              <i style="--from: 97.2; --to: 100"></i>
+            </span>
+            <span class="num">13:17</span>
+          </div>
+        </header>
+
+        <ol class="rows" role="list">
+          <li class="row" data-row data-draft>
+            <button class="row-head" type="button" aria-expanded="false" aria-controls="hero-src-1">
+              <span class="row-time num"><span>14:02</span></span>
+              <span class="row-dot" aria-hidden="true"></span>
+              <span class="row-text"><b>Print both photo layouts</b><span>Print the harbor photo in both layouts.</span></span>
+              <span class="row-meta"><svg aria-hidden="true"><use href="assets/sources.svg#note"/></svg></span>
+            </button>
+            <div class="row-source" id="hero-src-1"><div>
+              <p class="source-line"><span>Note</span><span class="num">14:02</span></p>
+              <p class="say"><b class="me">Me</b>Print the harbor photo in both layouts.</p>
+            </div></div>
+          </li>
+          <li class="row" data-row data-seg="3" data-autoopen>
+            <button class="row-head" type="button" aria-expanded="false" aria-controls="hero-src-2">
+              <span class="row-time num"><span>13:10</span><span>13:17</span></span>
+              <span class="row-dot" aria-hidden="true"></span>
+              <span class="row-text"><b>Agreed on province-wide offline maps</b><span>Start with province packs and show their size before download. City packs can wait until the next release.</span></span>
+              <span class="row-meta"><em>Lighthouse</em><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg></span>
+            </button>
+            <div class="row-source" id="hero-src-2"><div>
+              <p class="source-line"><span>Recording</span><span class="num">7 min</span></p>
+              <p class="say"><b class="me">Me</b>Let's start with one offline download per province.</p>
+              <p class="say"><b>Map teammate</b>Can we show the size before anyone starts a download?</p>
+              <p class="say"><b class="me">Me</b>Yes. We'll add city packs in the next release.</p>
+            </div></div>
+          </li>
+          <li class="row" data-row data-seg="2">
+            <button class="row-head" type="button" aria-expanded="false" aria-controls="hero-src-3">
+              <span class="row-time num"><span>11:03</span><span>11:34</span></span>
+              <span class="row-dot" aria-hidden="true"></span>
+              <span class="row-text"><b>Fixed the PDF contents page</b><span>The cover was missing from the page count. Three older drafts now export with the right page numbers.</span></span>
+              <span class="row-meta"><em>Tide Notes</em><svg aria-hidden="true"><use href="assets/sources.svg#terminal"/></svg></span>
+            </button>
+            <div class="row-source" id="hero-src-3"><div>
+              <p class="source-line"><span>Codex</span><span class="num">31 min</span></p>
+              <p class="say"><b class="me">Me</b>The PDF contents are one page off. Can you check how the cover is counted?</p>
+              <p class="say"><b>Codex</b>The exporter skipped the cover. I counted it and re-exported three older drafts. The page numbers now match.</p>
+              <p class="say"><b class="me">Me</b>Keep the photo spread open until we print both layouts.</p>
+            </div></div>
+          </li>
+          <li class="row" data-row data-seg="1">
+            <button class="row-head" type="button" aria-expanded="false" aria-controls="hero-src-4">
+              <span class="row-time num"><span>10:12</span><span>10:20</span></span>
+              <span class="row-dot" aria-hidden="true"></span>
+              <span class="row-text"><b>Scheduled the offline map beta</b><span>The map team will send the Android beta on Friday and ask testers to try a download on mobile data.</span></span>
+              <span class="row-meta"><em>Lighthouse</em><svg aria-hidden="true"><use href="assets/sources.svg#chat"/></svg></span>
+            </button>
+            <div class="row-source" id="hero-src-4"><div>
+              <p class="source-line"><span>WeChat</span><span class="num">8 min</span></p>
+              <p class="say"><b>Map teammate</b>The Android beta is ready. Can we send it on Friday?</p>
+              <p class="say"><b class="me">Me</b>Friday works. Let's ask testers to try a map download on mobile data.</p>
+            </div></div>
+          </li>
+          <li class="row" data-row data-seg="0">
+            <button class="row-head" type="button" aria-expanded="false" aria-controls="hero-src-5">
+              <span class="row-time num"><span>09:05</span><span>09:24</span></span>
+              <span class="row-dot" aria-hidden="true"></span>
+              <span class="row-text"><b>Grouped the harbor interviews by topic</b><span>Kept the pauses in the transcript and flagged three uncertain place names for the archive team.</span></span>
+              <span class="row-meta"><em>Tide Notes</em><svg aria-hidden="true"><use href="assets/sources.svg#ai"/></svg></span>
+            </button>
+            <div class="row-source" id="hero-src-5"><div>
+              <p class="source-line"><span>Claude Code</span><span class="num">19 min</span></p>
+              <p class="say"><b class="me">Me</b>Group the harbor interviews by topic. Keep the pauses.</p>
+              <p class="say"><b>Claude</b>I grouped the transcript and marked three place names for the archive team to check.</p>
+            </div></div>
+          </li>
+        </ol>
+      </div>
     </figure>
   </div>
 </section>
