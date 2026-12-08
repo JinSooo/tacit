@@ -43,26 +43,32 @@ For manual deployment with `wrangler pages deploy`, copy `site/dist/` into a tem
 
 | Order | ID | Content |
 | --- | --- | --- |
-| 1 | `hero` | Product introduction, device-matched download, and a real Mac Timeline screenshot |
-| 2 | `how` | Three ways to start with Mac, Android, or a shared timeline |
-| 3 | `day` | Expanded original words, plus smaller images for search, projects, and all records for a day |
-| 4 | `ai` | Optional AI queries and a terminal example |
-| 5 | `privacy` | Where records live and what is sent when you use sync or a cloud model |
-| 6 | `download` | Device-matched download and three common questions |
+| 1 | `hero` | The Tacit icon and name, a one-line title, a short description, device-matched download, and a drawn December 2 page that writes its overview on load, opens one recording to its original words, and lets every activity open |
+| 2 | `sources` | What Tacit records: AI sessions, WeChat and recordings in full ink, the screen and web in a lighter tone |
+| 3 | `find` | A clickable mini Mac window: search types “photo” on its own, and the sidebar switches to the Timeline and two project pages |
+| 4 | `ai` | A Claude Code terminal that checks project progress and finds original words, with an expandable source |
+| 5 | `devices` | Mac only, Android only, or one timeline on both, next to a drawn Android home screen |
+| 6 | `privacy` | Where records live, plus three common questions |
+| 7 | `download` | The axis ends in the ensō, with a device-matched download |
 
 ## Visual direction
 
-The site uses the app’s warm paper surfaces, serif headings, and copper-green links.
+The site looks like the app: paper, ink, serif headings, and copper green only where it matters. Homepage styles live in `styles/home.css` and interactions in `scripts/home.js`.
 
-- Use `--paper`, a subtle alternating `--band`, and thin rules to divide sections. Align sections to the same content edges and let their height follow the content. Reserve the copper-green `--accent` for links, the current location, activity bars, and occasional emphasis.
-- The terminal in the `ai` section uses `.band-night`, the same warm charcoal as the icon. The rest of the section and the documentation code blocks stay on the paper background.
-- Use serif type for narrative headings, the Day overview, Task titles, and document titles (`.display`, `.heading`, and `.title`). Use sans serif for body copy, buttons, and interface lists. Set commands, paths, and code in monospace.
-- Use real screenshots with fictional records from `site/src/assets/product/`. The hero switches language and theme with the page. Captures of expanded records, search, projects, and all records for a day follow the theme too. The phone captures in the `how` section are light only. The AI section renders its terminal as text so it follows language and theme; its project, task, open question, and quoted lines come from the same fictional day as the screenshots (`schema/fixtures/docs-demo/day.json`), and `site/build.test.ts` checks them.
+- One thin axis runs down the page below the hero, like the app’s Timeline. Each section puts its name to the left of the axis and a dot on it. When the reader arrives, the dot fills with ink and sends out one ring, once. The axis ends in the ensō, drawn in one stroke.
+- Draw the product in HTML instead of using screenshots. The hero’s day page, the mini Mac window, and the Android home screen copy the real interface, stay sharp, follow language and theme, and respond to clicks. Their content comes from the fictional day in `schema/fixtures/docs-demo/day.json`, and `site/build.test.ts` checks the project, task, open question, and quoted lines in the AI section. Update them when the app’s interface changes.
+- In the sources section, conversations are set in full ink and the screen and web in a lighter tone, because the screen only marks time. The lighter tone keeps at least 3:1 contrast against the paper.
+- The terminal in the `ai` section is the only dark surface, in warm charcoal. Everything else stays on paper.
+- Use serif type for the hero title, section titles, the Day overview, and the closing title (New York or Georgia in English). Use sans serif for body copy, buttons, and the lists inside the drawn interface. Set commands and code in monospace.
+- The download buttons in the hero and closing use `--accent`. The header Download button is outlined so it doesn’t compete with the hero.
+- Every logo on the page is the app icon’s brush stroke from `assets/enso.svg`, without the icon’s paper tile, in the ink colour of the current theme. `scripts/export-icons.sh` generates it from the same drawing as the app icon, and the build adds it to the symbol sheet as `assets/sources.svg#enso`. Only the favicon and touch icon keep the tile.
+- On the homepage the header leaves out the icon and name while the hero name is visible. Once the hero name scrolls under the header, the ensō writes itself in the top-left corner and the name fades in. The hero ensō writes itself on load, and the closing one when it comes into view.
 - Follow the reader's language and theme. Every page under `/en/` and `/zh/` opens in the reader's language: an explicit language switch (saved as `tacit-lang`) wins, otherwise the browser language decides the same way as `/`. The redirect goes to the same path in the other language, keeps the query and fragment, and skips crawlers so each language is still indexed. Pages follow the system light or dark theme. The theme button overrides it only until the system theme changes, and the browser bar color follows the chosen theme. `site/platform.test.ts` covers these rules.
 - Use the 24 × 24 monochrome symbols from `assets/sources.svg` with a 1.6 px stroke and `currentColor`. The header uses `lang` for language and `sun` / `moon` for theme.
-- Use whitespace or a thin `--line` for separation. Avoid shadows, glows, background gradients, frosted glass, and nested cards.
-- Fade in elements marked `data-reveal` as they enter the viewport. Show their final state immediately under `prefers-reduced-motion: reduce`.
-- Use the six type sizes in `base.css` and at most four in one section. Avoid italics, all caps, and letter spacing. Wrap times and numbers in `.num` for tabular digits.
+- Keep the page flat. Separate sections with whitespace instead of alternating backgrounds, and avoid glows, background gradients, and frosted glass. Only the three drawn windows carry a soft shadow, like real windows.
+- Motion explains a change. The day page writing itself, the dots taking ink, the search typing, the terminal lines arriving, and the ensō stroke each play once when they enter the viewport. The ensō opens clockwise from the gap in the ring, the way the brush moves. Under `prefers-reduced-motion: reduce` or without JavaScript, the final state shows immediately.
+- The share cards `assets/og-cover.png` and `assets/og-cover-en.png` (also the GitHub social preview) and the README images come from the built homepage: `bun scripts/render-readme-images.ts` builds the site and renders `assets/readme/card.html` in headless Chrome. Render again after changing the hero or the drawn interface.
+- Use at most four type sizes per homepage section. Avoid italics and all caps. Chinese text keeps default spacing, and large English headings are tightened slightly. Wrap times and numbers in `.num` for tabular digits.
 
 ## Copy
 

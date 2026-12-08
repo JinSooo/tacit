@@ -1,123 +1,43 @@
-/* The standalone download page and the homepage's closing section. */
-.download-page {
-  padding-block: clamp(40px, 7vw, 88px);
-}
+/* The download page, on the same paper as the homepage: no cards, a hairline above each platform. */
+body:has(> main.download-page) .nav .wrap,
+body:has(> main.download-page) .footer .wrap,
+.download-page .wrap { width: min(100% - 2 * var(--gutter), 1200px); }
 
-.download-header {
-  display: grid;
-  gap: 16px;
-  margin-block-end: clamp(32px, 5vw, 60px);
-}
+.download-page { padding-block: clamp(56px, 8vw, 112px) clamp(72px, 9vw, 128px); }
+
+.download-header { display: grid; gap: 18px; margin-block-end: clamp(40px, 6vw, 72px); }
+.download-header .lead { max-width: 36em; font-size: 18px; line-height: 1.8; }
 
 .download-platforms {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 24px clamp(24px, 4vw, 48px);
+  gap: 0 clamp(32px, 5vw, 72px);
 }
 
 .download-card {
   display: grid;
   align-content: start;
   justify-items: start;
-  gap: 12px;
-  padding: clamp(20px, 3vw, 32px);
-  border: 1px solid var(--line);
-  border-radius: var(--r-group);
-  background: var(--raised);
-}
-
-.download-card .btn {
-  min-height: 48px;
-  height: auto;
-  padding-block: 8px;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.download-card .btn,
-.download-card .download-links {
-  margin-block: 4px;
-}
-
-.download-links {
-  display: grid;
-  gap: 6px;
-}
-
-.download-secondary {
-  margin-block-start: clamp(48px, 7vw, 84px);
-  padding-block-start: clamp(24px, 4vw, 40px);
+  gap: 14px;
+  padding-block: 32px 8px;
   border-top: 1px solid var(--line);
 }
+.download-card > .heading { font-size: clamp(30px, 3vw, 40px); }
+.download-card .prose { max-width: 34em; font-size: 16px; line-height: 1.75; }
+.download-card .btn { min-height: 52px; height: auto; margin-block: 6px 4px; padding: 8px 26px 8px 22px; font-size: 16px; white-space: normal; overflow-wrap: anywhere; }
+.download-card .btn svg { width: 17px; height: 17px; margin-top: -2px; }
 
-.download-secondary > .heading {
-  margin-block-end: 20px;
-}
+.download-links { display: flex; flex-wrap: wrap; gap: 6px 24px; margin-top: 4px; font-size: 15px; }
 
-.download-secondary .download-card {
-  background: transparent;
-}
+/* Other versions stay quieter: smaller names, outlined button. */
+.download-secondary { margin-block-start: clamp(72px, 9vw, 120px); }
+.download-secondary > .heading { font-size: clamp(24px, 2.4vw, 30px); margin-block-end: 20px; }
+.download-secondary .download-card { padding-block-start: 24px; }
+.download-secondary .download-card .btn { min-height: 44px; font-size: 15px; padding: 6px 20px; }
 
-.download-resources {
-  display: grid;
-  gap: 12px;
-  margin-block-start: 24px;
-}
+.download-resources { display: grid; gap: 12px; margin-block-start: 40px; }
 
-.download-resources .download-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 20px;
-}
-
-.closing-download {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
-  align-items: start;
-  gap: clamp(32px, 7vw, 96px);
-}
-
-.closing-copy .heading {
-  margin-block-end: 20px;
-}
-
-.closing-faq .title,
-.closing-faq > .link {
-  display: block;
-  margin-block: 0 12px;
-}
-
-.closing-faq > .link {
-  width: fit-content;
-  margin-block: 16px 0;
-}
-
-.closing-faq details {
-  border-block-start: 1px solid var(--line);
-}
-
-.closing-faq details:last-of-type {
-  border-block-end: 1px solid var(--line);
-}
-
-.closing-faq summary {
-  padding-block: 12px;
-  cursor: pointer;
-  font-weight: 600;
-}
-
-.closing-faq summary::marker {
-  color: var(--accent);
-}
-
-.closing-faq details p {
-  padding-block-end: 16px;
-  color: var(--reading);
-}
-
-@media (max-width: 680px) {
-  .download-platforms,
-  .closing-download {
-    grid-template-columns: minmax(0, 1fr);
-  }
+@media (max-width: 760px) {
+  .download-platforms { grid-template-columns: minmax(0, 1fr); }
+  .download-card + .download-card { margin-top: 24px; }
 }

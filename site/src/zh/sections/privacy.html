@@ -1,23 +1,48 @@
-<section class="section" id="privacy" aria-labelledby="privacy-heading">
-  <div class="wrap">
-    <header class="section-head">
-      <h2 class="heading" id="privacy-heading">你的数据放在哪里</h2>
-      <p class="lead">记录加密保存在你的设备上。Tacit 在内存里读取屏幕文字，读完就丢弃截图。</p>
-    </header>
-    <dl class="privacy-list">
-      <div>
-        <dt>录音</dt>
-        <dd>语音默认在设备上转写，原始音频加密保存。</dd>
+<section class="chapter" id="privacy" aria-labelledby="privacy-title">
+  <div class="home-wrap chapter-grid">
+    <div class="chapter-mark" aria-hidden="true"><span>隐私</span><i class="chapter-dot"></i></div>
+    <div class="chapter-body">
+      <header class="chapter-head">
+        <h2 class="chapter-title" id="privacy-title">数据放在哪里</h2>
+        <p class="chapter-lead">记录和音频都加密存在你的设备上。屏幕文字在内存里读，读完就丢掉截图。</p>
+      </header>
+
+      <dl class="facts">
+        <div>
+          <dt>录音</dt>
+          <dd>默认在设备上转写，原始音频加密保存，保留几天由你定。</dd>
+        </div>
+        <div>
+          <dt>密钥</dt>
+          <dd>读到的私钥在写入前就换成占位符，从不落盘。</dd>
+        </div>
+        <div>
+          <dt>同步</dt>
+          <dd>连接设备后端到端加密同步。可选的中转信箱只经手加密消息。</dd>
+        </div>
+        <div>
+          <dt>模型与 AI 工具</dt>
+          <dd>选用云端模型整理时，相关文字会发给模型服务商。AI 工具查到的记录会进入它的对话。</dd>
+        </div>
+      </dl>
+      <p class="facts-foot">不收集遥测数据，代码以 MIT 许可开源。<a class="link" href="docs/privacy-and-data/">数据与隐私说明</a></p>
+
+      <div class="faq" id="faq">
+        <h3 class="faq-title">常见问题</h3>
+        <details>
+          <summary>安装被系统拦住怎么办？</summary>
+          <p>Mac 在系统设置里放行。Android 要允许浏览器或文件管理器安装 APK。查看 <a class="link" href="download/#download-open">Mac 放行说明</a>和 <a class="link" href="download/#download-android">Android 安装说明</a>。</p>
+        </details>
+        <details>
+          <summary>手机需要电脑吗？</summary>
+          <p>不需要。Android 可以单独录音和转写。想在同一条时间线上看两台设备的记录时，再连接 Mac。</p>
+        </details>
+        <details>
+          <summary>要花钱吗？</summary>
+          <p>Tacit 免费开源，录音和本机转写无需订阅。用模型生成整理结果时，会用到你自己的模型账号或 API，服务商可能收取费用。</p>
+        </details>
+        <a class="link" href="docs/faq/">查看完整常见问题</a>
       </div>
-      <div>
-        <dt>同步</dt>
-        <dd>连接设备后，记录以端到端加密的方式同步。可选的中转信箱只经手加密消息。</dd>
-      </div>
-      <div>
-        <dt>模型与 AI 工具</dt>
-        <dd>如果选用云端模型整理，相关文字会发给模型服务商。AI 工具查到的记录会进入它的对话。</dd>
-      </div>
-    </dl>
-    <p class="prose privacy-footer">Tacit 不收集遥测数据。 <a class="link" href="docs/privacy-and-data/">查看数据与隐私说明</a></p>
+    </div>
   </div>
 </section>

@@ -196,8 +196,9 @@ main > .section:nth-of-type(even) {
   font-size: var(--fs-body); font-weight: 600; white-space: nowrap;
   transition: background-color var(--t-quick) var(--ease), color var(--t-quick) var(--ease), border-color var(--t-quick) var(--ease);
 }
-.btn-primary { background: var(--ink); color: var(--paper); }
-.btn-primary:hover { background: var(--accent); color: var(--on-accent); }
+.btn-primary { background: var(--accent); color: var(--on-accent); }
+.btn-primary:hover { background: color-mix(in oklab, var(--accent) 84%, var(--ink)); color: var(--on-accent); }
+.btn-primary:active { transform: scale(0.98); }
 .btn-quiet { color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
 .btn-quiet:hover { box-shadow: inset 0 0 0 1px var(--faint); }
 .btn svg { width: 18px; height: 18px; flex: none; }
@@ -214,7 +215,7 @@ main > .section:nth-of-type(even) {
 .nav[data-scrolled] { border-bottom-color: var(--line); }
 .nav-inner { height: 100%; display: flex; align-items: center; gap: 32px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; font-family: Georgia, var(--serif); font-size: 22px; font-weight: 400; }
-.brand img { width: 28px; height: 28px; }
+.brand-mark { width: 26px; height: 26px; flex: none; fill: currentColor; color: var(--ink); }
 .nav-links { display: flex; gap: 28px; margin-left: auto; font-size: 15px; color: var(--muted); }
 .nav-links a {
   position: relative;
@@ -258,6 +259,9 @@ main > .section:nth-of-type(even) {
 .theme-toggle[data-active-theme="dark"] .icon-sun { display: block; }
 .theme-toggle[data-active-theme="light"] .icon-moon { display: block; }
 .nav .btn { height: 36px; padding: 0 16px; font-size: 15px; }
+/* The header Download is outlined on every page so it never competes with the page's own download. */
+.nav .btn-primary { background: none; color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
+.nav .btn-primary:hover { background: var(--fill); color: var(--ink); box-shadow: inset 0 0 0 1px var(--faint); }
 .nav .btn[aria-current="page"] { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 @media (max-width: 860px) {
   .nav-inner { gap: 16px; }
@@ -275,7 +279,7 @@ main > .section:nth-of-type(even) {
 .footer { margin-top: 0; padding-block: 44px 52px; border-top: 1px solid var(--line); }
 .footer-inner { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 32px; }
 .footer .brand { font-size: 18px; }
-.footer .brand img { width: 22px; height: 22px; }
+.footer .brand-mark { width: 20px; height: 20px; }
 .footer-links { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-left: auto; }
 .footer-links a { transition: color var(--t-quick) var(--ease); }
 .footer-links a:hover { color: var(--ink); }
