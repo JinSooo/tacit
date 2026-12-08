@@ -21,7 +21,7 @@ if (existsSync(zhDirectory)) {
 }
 
 const docPairs = [
-  { source: "README.md", translation: "README.zh-CN.md" },
+  { source: "README.md", translation: "README.en.md" },
   ...Array.from(docNames, name => ({
     source: `docs/${name}`,
     translation: `docs/zh/${name}`,
@@ -80,7 +80,7 @@ let staleCount = 0;
 let sourceErrors = 0;
 let brokenLinks = 0;
 
-const legacyPaths = ["docs/en", ...topLevelDirectories.map(dir => `${dir}/README.en.md`)];
+const legacyPaths = ["README.zh-CN.md", "docs/en", ...topLevelDirectories.map(dir => `${dir}/README.en.md`)];
 for (const path of legacyPaths) {
   if (existsSync(join(root, path))) {
     console.error(`Legacy documentation path: ${path}`);
@@ -108,26 +108,26 @@ function checkLinks(doc: string, markdown: string): void {
 }
 
 for (const { source, translation } of docPairs) {
-  const english = readDocument(source);
-  const chinese = readDocument(translation);
+  const sourceText = readDocument(source);
+  const translationText = readDocument(translation);
 
-  if (english !== undefined) {
-    if (/^\s*<!--\s*source\s*:/i.test(english)) {
-      console.error(`English source must omit the source header: ${source}`);
+  if (sourceText !== undefined) {
+    if (/^\s*<!--\s*source\s*:/i.test(sourceText)) {
+      console.error(`Source doc must omit the source header: ${source}`);
       sourceErrors++;
     }
-    checkLinks(source, english);
+    checkLinks(source, sourceText);
   }
-  if (chinese === undefined) continue;
+  if (translationText === undefined) continue;
 
-  checkLinks(translation, chinese);
-  const header = /^<!-- source: (.+) @ ([a-f0-9]{40}|[a-f0-9]{64}) -->\r?(?:\n|$)/.exec(chinese);
+  checkLinks(translation, translationText);
+  const header = /^<!-- source: (.+) @ ([a-f0-9]{40}|[a-f0-9]{64}) -->\r?(?:\n|$)/.exec(translationText);
   if (!header || header[1] !== source) {
     console.error(`Invalid or missing source header in ${translation}. Expected ${source} and its Git blob hash.`);
     sourceErrors++;
     continue;
   }
-  if (english === undefined) continue;
+  if (sourceText === undefined) continue;
 
   const recorded = header[2];
   const current = execFileSync("git", ["hash-object", "--", source], {
@@ -141,7 +141,7 @@ for (const { source, translation } of docPairs) {
 }
 
 console.log(
-  `Checked ${docPairs.length} English docs and ${docPairs.length} Chinese translations: ` +
+  `Checked ${docPairs.length} source docs and ${docPairs.length} translations: ` +
   `${staleCount} stale, ${sourceErrors} source errors, ${brokenLinks} broken relative links.`,
 );
 if (sourceErrors || brokenLinks || (strict && staleCount)) process.exitCode = 1;

@@ -5,91 +5,91 @@
   </picture>
 </p>
 
-<h3 align="center">Your AI sessions, chats and recordings, on one timeline.</h3>
+<h3 align="center">AI 对话、聊天和录音，自动放进一条时间线。</h3>
 
-<p align="center">Open any moment to read the original words, and let Claude Code or Codex look up where you left off.</p>
+<p align="center">点开任何一段都能读到原话，通过 MCP 让任意 AI 工具查到你上次做到哪儿。</p>
 
 <p align="center">
-  <a href="https://tacit.jinso.top/en/download/"><b>Download</b></a> ·
-  <a href="https://tacit.jinso.top/en/">Website</a> ·
-  <a href="https://tacit.jinso.top/en/docs/">Docs</a> ·
-  <a href="docs/changelog.md">Changelog</a>
+  <a href="https://tacit.jinso.top/zh/download/"><b>下载</b></a> ·
+  <a href="https://tacit.jinso.top/zh/">官网</a> ·
+  <a href="https://tacit.jinso.top/zh/docs/">文档</a> ·
+  <a href="docs/zh/changelog.md">更新日志</a>
 </p>
 
-<p align="center"><sub>macOS 14+ on Apple silicon · Android 9+ (arm64) · MIT License · <a href="README.zh-CN.md">简体中文</a></sub></p>
+<p align="center"><sub>macOS 14+（Apple 芯片）· Android 9+（arm64）· MIT 许可证 · <a href="README.en.md">English</a></sub></p>
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-en-dark.png">
-    <img src="assets/readme/hero-en-light.png" width="100%" alt="The December 2 timeline with a recording opened to its original words, next to Claude Code looking up the same day through MCP">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-zh-dark.png">
+    <img src="assets/readme/hero-zh-light.png" width="100%" alt="12 月 2 日的时间线展开了一段录音的原话，旁边是 AI 工具通过 MCP 查同一天的记录">
   </picture>
 </p>
 
-## What Tacit records
+## 会记下哪些内容
 
-Open it once and it keeps recording. Each day the model you choose sorts it out: an overview of the day, related records grouped together, and the original words kept with each part.
+打开 Tacit 就开始记，不用手动操作。每天由你选的模型整理一遍：写出当天概述，把同一件事的记录归在一起，每段都留着原话。
 
-- **AI sessions**: what you say and the AI’s final replies in Claude Code, Codex, Gemini CLI, and other tools.
-- **WeChat**: the chat open on your Mac. Off until you turn it on.
-- **Recordings**: conversations recorded on your Mac or phone, transcribed on the device.
-- **Screen and web**: searchable, but only used to mark time when Tacit sorts your day.
+- **AI 对话**：本机各类 AI 工具里，你说的话和 AI 的最终回复。
+- **微信**：Mac 上正打开的聊天，默认关闭，需要时打开。
+- **录音**：Mac 或手机录下的谈话，在设备上转成文字。
+- **屏幕和网页**：文字可以搜到，整理每天时只用来标出时间。
 
-[Sources and recording](docs/sources-and-recording.md)
+[来源与录音](docs/zh/sources-and-recording.md)
 
-## Read the original words
+## 回看记录和原话
 
-Open an activity to read the AI session, chat, or conversation it came from. Search for a phrase you remember, view every record for a day, or open a project to see its progress and what’s still open. Summaries can miss details, so the original is always one click away. [Timeline, search, and projects](docs/timeline-and-projects.md)
+点开一段活动，就能读到它依据的 AI 对话、聊天或谈话。也可以搜一句记得的话、查看当天的全部记录，或打开项目看进展和还没定的事。总结难免漏掉细节，所以原文始终点一下就能看到。[时间线、搜索与项目](docs/zh/timeline-and-projects.md)
 
-## Let AI tools look up your records
+## 让 AI 工具查你的记录
 
-Recording and reading back work without AI. To connect, open **Settings › AI** on Mac and choose Claude Code, Codex, Claude Desktop, Antigravity, or another tool that supports MCP. Then ask in your own words:
+记录和回看不连 AI 也能用。Tacit 提供标准本地 MCP 服务：在 Mac 的 **设置 › AI** 里一键接入常用工具，或复制配置连上任意支持 MCP 的客户端，然后直接问：
 
-> What did I work on yesterday afternoon?
+> 昨天下午我主要在做什么？
 >
-> What did we decide last time, and what’s still open?
+> 这个项目上次定了哪些事，还有什么没做完？
 >
-> Save the decisions from this conversation.
+> 把这次讨论的结论记到历史里。
 
-AI tools read your records and add one only when you ask. They can’t change or delete existing records, and every lookup appears under **Settings › Privacy › What AI has read**. [Connect AI tools](docs/ai-tools-and-models.md)
+AI 工具只读你的记录，只有你明确要求时才追加一条，不能改动或删除已有记录；每次查询都能在 **设置 › 隐私 › AI 读过什么** 里看到。[连接 AI 工具](docs/zh/ai-tools-and-models.md)
 
-## Start with one device
+## 从一台设备开始
 
-- **Mac only.** Follow your AI sessions, chats, and recordings in a daily timeline. [Get started on Mac](docs/trial-guide.md)
-- **Android only.** Record and transcribe conversations on your phone without a computer. [Use Android on its own](docs/android-and-sync.md#use-android-on-its-own)
-- **One timeline on both.** Pair your Mac and Android phone to see records from both devices in one timeline. [Connect your devices](docs/android-and-sync.md#pair-your-phone)
+- **只用 Mac。** 在每天的时间线上回看 AI 对话、聊天和录音。[在 Mac 上开始](docs/zh/trial-guide.md)
+- **只用 Android。** 手机自己就能录音和转写，不需要电脑。[单独使用 Android](docs/zh/android-and-sync.md#手机单独使用)
+- **在两端看同一条时间线。** 配对 Mac 和 Android 后，两台设备的记录排在同一条时间线上。[连接两台设备](docs/zh/android-and-sync.md#配对手机)
 
-## Where your data lives
+## 数据放在哪里
 
-Records and audio are encrypted on your devices. Tacit reads screen text in memory and discards the screenshot right away.
+记录和音频都加密存在你的设备上。屏幕文字在内存里读，读完就丢掉截图。
 
-- **Audio**: transcribed on the device by default. You choose how many days the encrypted original is kept.
-- **Private keys**: replaced with a placeholder before anything is written, so they never reach disk.
-- **Sync**: end-to-end encrypted between your devices. The optional relay mailbox only carries encrypted messages.
-- **Models and AI tools**: if you choose a cloud model for summaries, it receives the relevant text. Records an AI tool retrieves enter that tool’s session.
+- **录音**：默认在设备上转写，原始音频加密保存，保留几天由你定。
+- **私钥**：读到的私钥在写入前就换成占位符，从不落盘。
+- **同步**：在你的设备之间端到端加密，可选的中转信箱只经手加密消息。
+- **模型与 AI 工具**：选用云端模型整理时，相关文字会发给模型服务商；AI 工具查到的记录会进入它的对话。
 
-Tacit collects no telemetry. Update checks carry no device information, but the website host can see their IP address. [Privacy and data](docs/privacy-and-data.md)
+Tacit 不收集遥测数据。检查更新不带设备信息，但官网托管方能看到请求的 IP 地址。[隐私与数据](docs/zh/privacy-and-data.md)
 
-## Download and install
+## 下载与安装
 
-- [Download page](https://tacit.jinso.top/en/download/) for Apple silicon Macs on macOS 14 or later and arm64 phones on Android 9 or later. If macOS blocks the first launch, look for **Open Anyway** under **System Settings › Privacy & Security**. [Mac setup and first launch](docs/trial-guide.md)
-- [Mac upgrade instructions](docs/installation.md#mac) and [Android updates](android/README.md).
-- Current development focuses on Mac and Android. The [existing Windows version](https://tacit.jinso.top/en/download/#download-windows) and a [self-hosted server with Docker](docs/server-deployment.md) remain available.
-- [FAQ](docs/faq.md) and [troubleshooting](docs/troubleshooting.md).
+- [下载页](https://tacit.jinso.top/zh/download/)：支持 macOS 14 或更高版本的 Apple 芯片 Mac，以及 Android 9 或更高版本的 arm64 手机。如果 macOS 拦住了首次打开，到 **系统设置 › 隐私与安全性** 找到 **仍要打开**。[Mac 安装与首次打开](docs/zh/trial-guide.md)
+- [Mac 升级说明](docs/zh/installation.md#mac)和 [Android 更新说明](android/README.zh-CN.md)。
+- 当前开发重心在 Mac 和 Android。[现有 Windows 版](https://tacit.jinso.top/zh/download/#download-windows)和 [Docker 自建服务端](docs/zh/server-deployment.md)仍可使用。
+- [常见问题](docs/zh/faq.md)和[故障排查](docs/zh/troubleshooting.md)。
 
-## Development
+## 参与开发
 
-| Directory | Contents |
+| 目录 | 内容 |
 | --- | --- |
-| [`collector/`](collector/) | Mac app in Swift and SwiftUI: capture, recording, on-device transcription, and widgets |
-| [`android/`](android/README.md) | Android app in Kotlin: recording, transcription, encrypted sync, and the timeline |
-| [`hub/`](hub/README.md) | Background service in Bun: encrypted database, summaries, and MCP |
-| [`relay/`](relay/README.md) | Relay mailbox for Cloudflare Workers or Docker |
-| [`site/`](site/README.md) | The [website](https://tacit.jinso.top/en/), static with no dependencies |
-| [`windows/`](windows/) | The existing Windows app in Tauri |
-| `packages/`, `plugins/`, `schema/` | Shared record types, built-in sources, and cross-platform fixtures |
+| [`collector/`](collector/) | Mac 应用（Swift / SwiftUI）：采集、录音、本机转写和桌面小组件 |
+| [`android/`](android/README.zh-CN.md) | Android 应用（Kotlin）：录音、转写、加密同步和时间线 |
+| [`hub/`](hub/README.zh-CN.md) | 后台服务（Bun）：加密数据库、整理和 MCP |
+| [`relay/`](relay/README.zh-CN.md) | 中转信箱，支持 Cloudflare Workers 或 Docker |
+| [`site/`](site/README.zh-CN.md) | [官网](https://tacit.jinso.top/zh/)，零依赖静态页 |
+| [`windows/`](windows/) | 现有的 Windows 应用（Tauri） |
+| `packages/`、`plugins/`、`schema/` | 共享记录类型、内置数据源和跨端测试样例 |
 
-[Install from source](docs/installation.md#install-from-source). Run the shared checks with `bun run verify`. Repository rules are in [AGENTS.md](AGENTS.md).
+[从源码安装](docs/zh/installation.md#从源码安装)。运行 `bun run verify` 执行通用检查，仓库规则见 [AGENTS.md](AGENTS.md)。
 
-## License
+## 许可证
 
-Tacit is available under the [MIT License](LICENSE). Third-party dependencies, fonts, and downloaded models have their own licenses. See the [bundled Phosphor license](collector/Resources/Phosphor/LICENSE).
+Tacit 采用 [MIT 许可证](LICENSE)。第三方依赖、字体和下载的模型遵循各自的许可证；内置 Phosphor 图标的许可证见[资源目录](collector/Resources/Phosphor/LICENSE)。

@@ -16,7 +16,7 @@ The build writes to `site/dist/`. Every page inlines shared styles, scripts, and
 
 | Route | Output | Description |
 | --- | --- | --- |
-| `/` | `index.html` | JavaScript reads the saved `tacit-lang` preference in `localStorage` or uses the browser language. Languages starting with `zh` go to `/zh/`, and all others go to `/en/`. The redirect keeps the query and fragment. With JavaScript disabled, a meta refresh goes to `/en/`. Configure a redirect at the hosting layer if you need to retain the query and fragment without JavaScript. |
+| `/` | `index.html` | Root entry with a Chinese-first bilingual title, description, and Chinese share card (`og-cover.png`). JavaScript reads the saved `tacit-lang` preference in `localStorage` or uses the browser language. Languages starting with `zh` go to `/zh/`, and all others go to `/en/`. The redirect keeps the query and fragment. With JavaScript disabled, a meta refresh goes to `/en/`. Configure a redirect at the hosting layer if you need to retain the query and fragment without JavaScript. |
 | `/en/`, `/zh/` | `en/index.html`, `zh/index.html` | Product homepages. The hero and closing section link directly to the Mac or Android installer on those devices. Other devices go to the download page. |
 | `/en/download/`, `/zh/download/` | `en/download/index.html`, `zh/download/index.html` | Mac and Android installers and setup guides. The existing Windows installer and self-hosted Docker service appear under Other versions. |
 | `/en/docs/`, `/zh/docs/` | `en/docs/index.html`, `zh/docs/index.html` | Grouped documentation indexes with client-side keyword search. |
@@ -46,7 +46,7 @@ For manual deployment with `wrangler pages deploy`, copy `site/dist/` into a tem
 | 1 | `hero` | The Tacit icon and name, a one-line title, a short description, device-matched download, and a drawn December 2 page that writes its overview on load, opens one recording to its original words, and lets every activity open |
 | 2 | `sources` | What Tacit records: AI sessions, WeChat and recordings in full ink, the screen and web in a lighter tone |
 | 3 | `find` | A clickable mini Mac window: search types “photo” on its own, and the sidebar switches to the Timeline and two project pages |
-| 4 | `ai` | A Claude Code terminal that checks project progress and finds original words, with an expandable source |
+| 4 | `ai` | An AI tool terminal that checks project progress and finds original words over MCP, with an expandable source |
 | 5 | `devices` | Mac only, Android only, or one timeline on both, next to a drawn Android home screen |
 | 6 | `privacy` | Where records live, plus three common questions |
 | 7 | `download` | The axis ends in the ensō, with a device-matched download |

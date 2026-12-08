@@ -1132,19 +1132,30 @@ export function renderRobotsTxt(): string {
 }
 
 function renderRootRedirectPage(): string {
+  const title = "Tacit | AI 对话、聊天和录音，自动放进一条时间线 | Your AI sessions, chats and recordings, on one timeline";
+  const description = "AI 对话、聊天和录音，自动放进一条时间线。点开读原话，通过 MCP 让任意 AI 工具查到你的上下文 | Your AI sessions, chats and recordings, on one timeline. Read the original words, or let any AI tool look up your context over MCP.";
   return `<!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tacit | Give AI the context it needs</title>
-  <meta name="description" content="Tacit turns AI sessions, chats and recordings into a daily timeline. Review your decisions and give AI tools your context through MCP.">
+  <title>${escapeHtml(title)}</title>
+  <meta name="description" content="${escapeHtml(description)}">
   <meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#181716" media="(prefers-color-scheme: dark)">
+  <meta property="og:title" content="${escapeHtml(title)}">
+  <meta property="og:description" content="${escapeHtml(description)}">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="${SITE_ORIGIN}/">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta property="og:image" content="${SITE_ORIGIN}/assets/og-cover.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="${SITE_ORIGIN}/assets/og-cover.png">
   <meta http-equiv="refresh" content="0; url=en/">
   <link rel="canonical" href="${SITE_ORIGIN}/en/">
-  <link rel="alternate" hreflang="en" href="${SITE_ORIGIN}/en/">
   <link rel="alternate" hreflang="zh-CN" href="${SITE_ORIGIN}/zh/">
+  <link rel="alternate" hreflang="en" href="${SITE_ORIGIN}/en/">
   <link rel="alternate" hreflang="x-default" href="${SITE_ORIGIN}/en/">
   <link rel="alternate" type="text/plain" title="llms.txt" href="${SITE_ORIGIN}/llms.txt">
   <link rel="icon" href="assets/favicon.ico" sizes="any">
@@ -1195,8 +1206,8 @@ function renderRootRedirectPage(): string {
   <main>
     <h1>Tacit</h1>
     <nav aria-label="Language">
-      <a href="en/" hreflang="en" lang="en">English</a>
       <a href="zh/" hreflang="zh-CN" lang="zh-CN">简体中文</a>
+      <a href="en/" hreflang="en" lang="en">English</a>
     </nav>
   </main>
 </body>

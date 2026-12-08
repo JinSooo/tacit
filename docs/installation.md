@@ -2,7 +2,7 @@ English | [简体中文](zh/installation.md)
 
 # Installation, the Background service, and releases
 
-Start with the [README](../README.md) if you're new to Tacit. This guide covers what the Mac app sets up after installation and how Mac, Windows, and Android installers are built and released. For Windows desktop installation and runtime details, see the [Windows guide](windows.md).
+Start with the [README](../README.en.md) if you're new to Tacit. This guide covers what the Mac app sets up after installation and how Mac, Windows, and Android installers are built and released. For Windows desktop installation and runtime details, see the [Windows guide](windows.md).
 
 ## Inside the app bundle
 
