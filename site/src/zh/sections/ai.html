@@ -4,16 +4,16 @@
     <div class="chapter-body">
       <header class="chapter-head">
         <h2 class="chapter-title" id="ai-title">让 AI 工具查你的记录</h2>
-        <p class="chapter-lead">记录和回看不连 AI 也能用。连上以后，在 Claude Code 或 Codex 里问上次定了什么、项目做到哪儿，它会先查 Tacit，回答时带上出处，你可以点回原文核对。</p>
+        <p class="chapter-lead">记录和回看不连 AI 也能用。通过标准 MCP 接入后，在任意 AI 工具里问上次定了什么、项目做到哪儿，它会先查 Tacit，回答时带上出处，你可以点回原文核对。</p>
       </header>
 
       <div class="ai-grid">
         <div class="term" data-term>
-          <p class="term-bar" aria-hidden="true"><span class="term-lights"><i></i><i></i><i></i></span><span>claude — tide-notes</span></p>
+          <p class="term-bar" aria-hidden="true"><span class="term-lights"><i></i><i></i><i></i></span><span>tide-notes — MCP</span></p>
 
           <section class="term-scene" aria-labelledby="ai-start-title">
             <h3 class="visually-hidden" id="ai-start-title">查询项目进展</h3>
-            <p class="term-line term-cmd"><span aria-hidden="true">$ </span><code>cd tide-notes &amp;&amp; claude</code></p>
+            <p class="term-line term-cmd"><span aria-hidden="true">~/</span><code>tide-notes · MCP: tacit</code></p>
             <p class="term-line term-turn"><b>你</b><span>接着做访谈册的印刷版。</span></p>
             <p class="term-line term-tool"><span>MCP <code>tacit.project</code></span></p>
             <div class="term-line term-context">
@@ -21,19 +21,19 @@
               <p>准备访谈册印刷版（进行中，截至 <span class="num">12 月 2 日 11:34</span>）：转写稿已按话题分段，PDF 目录现在能跳到正确的页码。</p>
               <p>未决：码头照片要不要铺满两个页面？</p>
             </div>
-            <p class="term-line term-turn"><b lang="en">Claude</b><span>目录页码已经对上了，我接着排正文。码头照片要不要跨页还没定，两种版式我都先留着。</span></p>
+            <p class="term-line term-turn"><b>AI</b><span>目录页码已经对上了，我接着排正文。码头照片要不要跨页还没定，两种版式我都先留着。</span></p>
           </section>
 
           <section class="term-scene" aria-labelledby="ai-search-title">
             <h3 class="visually-hidden" id="ai-search-title">找回原话</h3>
             <p class="term-line term-turn"><b>你</b><span>目录页码上次是怎么修好的？</span></p>
             <p class="term-line term-tool"><span>MCP <code>tacit.search</code> → <code>tacit.get</code></span></p>
-            <p class="term-line term-turn"><b lang="en">Claude</b><span>导出时漏算了封面。把封面计入总页数、重导三份旧稿后，页码都对上了。</span></p>
+            <p class="term-line term-turn"><b>AI</b><span>导出时漏算了封面。把封面计入总页数、重导三份旧稿后，页码都对上了。</span></p>
             <details class="term-line term-source">
-              <summary>出自 <span class="num">12 月 2 日 11:03</span> 与 Codex 的对话</summary>
+              <summary>出自 <span class="num">12 月 2 日 11:03</span> 的 AI 对话</summary>
               <blockquote>
                 <p><b>我</b>PDF 的目录页码差一页，帮我看看封面是怎么算的？</p>
-                <p><b lang="en">Codex</b>导出时漏算了封面。我把它计入总页数并重导了三份旧稿，页码都对上了。</p>
+                <p><b>AI</b>导出时漏算了封面。我把它计入总页数并重导了三份旧稿，页码都对上了。</p>
               </blockquote>
             </details>
           </section>
@@ -47,7 +47,7 @@
             <li>把这次讨论的结论记到历史里。</li>
           </ul>
           <dl class="ai-rules">
-            <div><dt>一键连接</dt><dd>在 Mac 的“设置 › AI”里连接 Claude Code、Codex、Claude Desktop 或 Antigravity。其他支持 MCP 的工具可以用标准配置。</dd></div>
+            <div><dt>标准 MCP 接入</dt><dd>提供本地标准 MCP 服务。可在 Mac 的“设置 › AI”里一键连接常用工具，或复制配置接入任意支持 MCP 的客户端。</dd></div>
             <div><dt>读了什么都看得到</dt><dd>AI 工具每次查询都留记录，在 Mac 的“设置 › 隐私 › AI 读过什么”里能看到。只有你明确要求时，它才会追加一条记录，不会改动或删除已有的。</dd></div>
           </dl>
         </div>

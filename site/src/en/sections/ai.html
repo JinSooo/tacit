@@ -4,16 +4,16 @@
     <div class="chapter-body">
       <header class="chapter-head">
         <h2 class="chapter-title" id="ai-title">Let AI tools look up your records</h2>
-        <p class="chapter-lead">Recording and reading back work without AI. Once connected, ask Claude Code or Codex what you decided last time or where a project left off. It checks Tacit first and answers with the source, so you can open the original to check.</p>
+        <p class="chapter-lead">Recording and reading back work without AI. Once connected over standard MCP, ask any AI tool what you decided last time or where a project left off. It checks Tacit first and answers with the source, so you can open the original to check.</p>
       </header>
 
       <div class="ai-grid">
         <div class="term" data-term>
-          <p class="term-bar" aria-hidden="true"><span class="term-lights"><i></i><i></i><i></i></span><span>claude — tide-notes</span></p>
+          <p class="term-bar" aria-hidden="true"><span class="term-lights"><i></i><i></i><i></i></span><span>tide-notes — MCP</span></p>
 
           <section class="term-scene" aria-labelledby="ai-start-title">
             <h3 class="visually-hidden" id="ai-start-title">Project progress</h3>
-            <p class="term-line term-cmd"><span aria-hidden="true">$ </span><code>cd tide-notes &amp;&amp; claude</code></p>
+            <p class="term-line term-cmd"><span aria-hidden="true">~/</span><code>tide-notes · MCP: tacit</code></p>
             <p class="term-line term-turn"><b>You</b><span>Pick up the print edition of the interview booklet.</span></p>
             <p class="term-line term-tool"><span>MCP <code>tacit.project</code></span></p>
             <div class="term-line term-context">
@@ -21,19 +21,19 @@
               <p>Prepare the interview booklet (in progress, up to <span class="num">Dec 2, 11:34</span>): The transcripts are grouped by topic, and the PDF contents now point to the right pages.</p>
               <p>Open: Should the harbor photo span two pages?</p>
             </div>
-            <p class="term-line term-turn"><b lang="en">Claude</b><span>The contents pages already line up, so I’ll continue with the body layout. The harbor photo spread is still open, so I’ll keep both layouts for now.</span></p>
+            <p class="term-line term-turn"><b>AI</b><span>The contents pages already line up, so I’ll continue with the body layout. The harbor photo spread is still open, so I’ll keep both layouts for now.</span></p>
           </section>
 
           <section class="term-scene" aria-labelledby="ai-search-title">
             <h3 class="visually-hidden" id="ai-search-title">Find what was said</h3>
             <p class="term-line term-turn"><b>You</b><span>How did we fix the page numbers in the contents?</span></p>
             <p class="term-line term-tool"><span>MCP <code>tacit.search</code> → <code>tacit.get</code></span></p>
-            <p class="term-line term-turn"><b lang="en">Claude</b><span>The exporter skipped the cover. Once it was counted and three older drafts were re-exported, the page numbers matched.</span></p>
+            <p class="term-line term-turn"><b>AI</b><span>The exporter skipped the cover. Once it was counted and three older drafts were re-exported, the page numbers matched.</span></p>
             <details class="term-line term-source">
-              <summary>From a Codex session, <span class="num">Dec 2, 11:03</span></summary>
+              <summary>From an AI session, <span class="num">Dec 2, 11:03</span></summary>
               <blockquote>
                 <p><b>Me</b>The PDF contents are one page off. Can you check how the cover is counted?</p>
-                <p><b lang="en">Codex</b>The exporter skipped the cover. I counted it and re-exported three older drafts. The page numbers now match.</p>
+                <p><b>AI</b>The exporter skipped the cover. I counted it and re-exported three older drafts. The page numbers now match.</p>
               </blockquote>
             </details>
           </section>
@@ -47,7 +47,7 @@
             <li>Save the decisions from this conversation.</li>
           </ul>
           <dl class="ai-rules">
-            <div><dt>One-click setup</dt><dd>Connect Claude Code, Codex, Claude Desktop or Antigravity under Settings › AI on Mac. Other MCP tools can use the standard configuration.</dd></div>
+            <div><dt>Standard MCP</dt><dd>Provides a local MCP server. Connect common tools in one click under Settings › AI on Mac, or copy the config for any MCP client.</dd></div>
             <div><dt>See what it read</dt><dd>Every lookup is logged under Settings › Privacy › What AI has read on Mac. AI tools add a record only when you ask, and never change or delete existing ones.</dd></div>
           </dl>
         </div>

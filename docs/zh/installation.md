@@ -1,10 +1,10 @@
-<!-- source: docs/installation.md @ 57cec69132d6e0fbc2f861e65a111fec0acee240 -->
+<!-- source: docs/installation.md @ 6efe983010fec46433d68f82c5f898654ba7889d -->
 
 [English](../installation.md) | 简体中文
 
 # 安装、后台服务与发布
 
-新用户先看根目录的 [README](../../README.zh-CN.md)。这里写 Mac 应用安装后自己做了什么，以及 Mac、Windows、Android 安装包怎么发布，方便排查。Windows 桌面端的安装与运行说明见 [Windows 使用说明](windows.md)。
+新用户先看根目录的 [README](../../README.md)。这里写 Mac 应用安装后自己做了什么，以及 Mac、Windows、Android 安装包怎么发布，方便排查。Windows 桌面端的安装与运行说明见 [Windows 使用说明](windows.md)。
 
 ## 应用包里有什么
 

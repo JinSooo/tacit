@@ -84,6 +84,9 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     expect(rootHtml).toContain('primary.startsWith("zh")');
     expect(rootHtml).toContain("location.replace(target + location.search + location.hash)");
     // 静态无 JS 回落（纯静态 HTML 仅跳转至默认英文首页，不拼接 query/hash）
+    expect(rootHtml).toContain('<html lang="zh-CN">');
+    expect(rootHtml).toContain('<title>Tacit | AI 对话、聊天和录音，自动放进一条时间线 | Your AI sessions, chats and recordings, on one timeline</title>');
+    expect(rootHtml).toContain('<meta property="og:image" content="https://tacit.jinso.top/assets/og-cover.png">');
     expect(rootHtml).toContain('<meta http-equiv="refresh" content="0; url=en/">');
     expect(rootHtml).toContain('<link rel="canonical" href="https://tacit.jinso.top/en/">');
     expect(rootHtml).toContain('<link rel="alternate" hreflang="en" href="https://tacit.jinso.top/en/">');
