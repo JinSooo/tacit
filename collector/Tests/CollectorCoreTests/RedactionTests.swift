@@ -3,10 +3,11 @@ import Testing
 @testable import CollectorCore
 
 @Test func outboxRedactionMatchesSharedHubFixtures() throws {
-  struct Example: Decodable { let input: String; let text: String; let count: Int }
+  struct Example: Decodable { let name: String?; let input: String; let text: String; let count: Int }
   struct ScreenRead: Decodable { let name: String; let input: [[String]]; let rows: [[String]]; let count: Int }
   struct Fixture: Decodable {
     let strings: [Example]
+    let urlAdjacentPasswords: [Example]
     let proxyCredentials: [Example]
     let asciiBoundaries: [Example]
     let clipboard: [Example]
@@ -14,9 +15,9 @@ import Testing
   }
   let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../schema/fixtures/redaction.json").standardizedFileURL
   let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
-  for e in fixture.strings + fixture.proxyCredentials + fixture.asciiBoundaries {
+  for e in fixture.strings + fixture.proxyCredentials + fixture.asciiBoundaries + fixture.urlAdjacentPasswords {
     let r = RecordRedaction.string(e.input)
-    #expect(r.text == e.text, "\(e.input)"); #expect(r.count == e.count, "\(e.input)")
+    #expect(r.text == e.text, "\(e.name ?? e.input)"); #expect(r.count == e.count, "\(e.name ?? e.input)")
   }
   for e in fixture.screenReads {
     let rows = RecordRedaction.screenRead(e.input)

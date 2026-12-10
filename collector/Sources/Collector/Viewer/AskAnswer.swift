@@ -1,0 +1,252 @@
+import SwiftUI
+import CollectorCore
+
+// 问问：在搜索页整句提问，回答的每句话后面挂着原话出处；找不到就说找不到（2026-12-10）。
+// 回答只留在这次打开的搜索页里：离开搜索页、关窗就清空，不存历史。
+
+struct AskQuery: Codable, Hashable, Sendable {
+  let keywords: String
+  let from: String?
+  let to: String?
+  let source: String?
+}
+
+struct AskEvidence: Decodable, Hashable, Sendable {
+  let n: Int
+  let recordId: String
+  let versionId: String
+  let title: String
+  let source: String
+  let tStart: String
+}
+
+struct AskSentence: Decodable, Hashable, Sendable {
+  let text: String
+  let cites: [Int]
+}
+
+struct AskReply: Decodable, Sendable {
+  let status: String
+  let sentences: [AskSentence]?
+  let evidence: [AskEvidence]?
+  let queries: [AskQuery]
+  let error: String?
+  let until: String?
+}
+
+extension HubAPI {
+  /// 问问最多调用三次模型，比普通读取等得久。
+  func ask(_ question: String, history: [(question: String, answer: String)], language: AppLanguage,
+           binding: HubBinding.Route) async throws -> AskReply {
+    let body: [String: Any] = [
+      "question": question, "language": language.rawValue,
+      "history": history.map { ["question": $0.question, "answer": $0.answer] },
+    ]
+    return try await call(AskReply.self, "POST", "/v1/ask", body, timeout: 230,
+                          device: binding.remote == nil ? nil : .init("ask"), expectedBinding: binding)
+  }
+}
+
+enum AskText {
+  static var ask: String { L10n.text(zh: "问", en: "Ask") }
+  static var followUp: String { L10n.text(zh: "接着问", en: "Ask a follow-up") }
+  static var asking: String { L10n.text(zh: "正在查…", en: "Looking…") }
+  static var notFound: String { L10n.text(zh: "没找到相关记录", en: "No related records found") }
+  static var searched: String { L10n.text(zh: "查过：", en: "Searched:") }
+
+  /// 冷却、用量上限按暂停到几点说；模型出错沿用整理错误的大白话。
+  static func error(_ code: String, until: Date?) -> String {
+    let category = code.split(separator: ":").first.map(String.init) ?? code
+    switch category {
+    case "budget":
+      return L10n.text(zh: "今天的模型用量已到上限，明天可以再问。", en: "Today's model usage limit is reached. You can ask again tomorrow.")
+    case "rate_limited", "quota", "network":
+      if let until {
+        let time = Fmt.dateTime(until)
+        return L10n.text(zh: "模型服务暂时用不了，\(time) 之后可以再问。", en: "The model service is unavailable for now. You can ask again after \(time).")
+      }
+    case "content_refused":
+      return L10n.text(zh: "模型服务的内容审核没让这次的问题通过。", en: "The model service's content review declined this question.")
+    case "timeout", "server_error", "schema_mismatch", "invalid_json", "unknown":
+      return L10n.text(zh: "这次没查完，可以再问一次。", en: "This lookup didn't finish. Try asking again.")
+    default: break
+    }
+    return ModelErrorText.plain(code)
+  }
+
+  /// 一组查询写成一行：关键词，日期，来源。
+  static func describe(_ query: AskQuery) -> String {
+    var parts: [String] = []
+    if !query.keywords.isEmpty { parts.append(query.keywords) }
+    let days = [query.from, query.to].compactMap { $0.flatMap { TimelineDay.date($0) } }
+    if let first = days.first {
+      let last = days.last ?? first
+      parts.append(first == last ? Fmt.date(first) : "\(Fmt.date(first)) – \(Fmt.date(last))")
+    }
+    if let source = query.source { parts.append(SourceInfo.name(source)) }
+    return parts.joined(separator: L10n.comma)
+  }
+}
+
+/// 搜索结果上方的回答。每句话后面跟出处编号，点一下打开那条记录的那一版。
+struct AskAnswerView: View {
+  @Environment(\.viewerAccent) private var accent
+  @Environment(ViewerStore.self) private var store
+  let session: AskSession
+  let open: (AskEvidence) -> Void
+  @State private var followUp = ""
+  @FocusState private var followUpFocused: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 24) {
+      ForEach(session.turns) { turn in
+        VStack(alignment: .leading, spacing: 8) {
+          Text(turn.question)
+            .font(.system(size: TextSize.reading, weight: .semibold)).foregroundStyle(Palette.ink)
+            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+          state(turn)
+        }
+        .transition(.opacity)
+      }
+      if !session.busy, !session.turns.isEmpty { followUpField }
+    }
+    .padding(.horizontal, TimelineReadingLayout.edge)
+  }
+
+  @ViewBuilder private func state(_ turn: AskSession.Turn) -> some View {
+    switch turn.state {
+    case .asking:
+      AskPending()
+    case .answered(let sentences, let evidence):
+      answer(sentences, evidence: evidence)
+    case .notFound(let queries):
+      VStack(alignment: .leading, spacing: 6) {
+        Text(AskText.notFound).readingText(Palette.muted)
+        if !queries.isEmpty {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(AskText.searched)
+            ForEach(Array(queries.enumerated()), id: \.offset) { _, query in Text(AskText.describe(query)) }
+          }
+          .font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
+          .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        }
+      }
+    case .failed(let message):
+      ReadingNote(text: message, tone: .problem, scale: .section) { session.retry(turn.id, api: store.api) }
+    }
+  }
+
+  private func answer(_ sentences: [AskSentence], evidence: [AskEvidence]) -> some View {
+    let byNumber = Dictionary(evidence.map { ($0.n, $0) }, uniquingKeysWith: { first, _ in first })
+    return VStack(alignment: .leading, spacing: 10) {
+      Text(Self.paragraph(sentences, accent: accent))
+        .readingText(Palette.readingBody)
+        .fixedSize(horizontal: false, vertical: true)
+        .textSelection(.enabled)
+        .environment(\.openURL, OpenURLAction { url in
+          guard url.scheme == "tacit-ask", let n = Int(url.lastPathComponent), let item = byNumber[n] else { return .discarded }
+          open(item)
+          return .handled
+        })
+      VStack(alignment: .leading, spacing: 2) {
+        ForEach(evidence.sorted { $0.n < $1.n }, id: \.n) { item in
+          AskSourceRow(item: item) { open(item) }
+        }
+      }
+    }
+  }
+
+  /// 句子连成一段，出处编号是小一号的铜绿上标，可以点。
+  static func paragraph(_ sentences: [AskSentence], accent: Color) -> AttributedString {
+    var result = AttributedString()
+    for (index, sentence) in sentences.enumerated() {
+      // 英文句子之间空一格，中文句号后面不空。
+      if index > 0, sentences[index - 1].text.last?.isASCII == true { result.append(AttributedString(" ")) }
+      // 编号挂在句末标点前面：“下个版本¹。”
+      let text = sentence.text
+      let end = text.last.map { "。！？；.!?;".contains($0) } == true ? text.index(before: text.endIndex) : text.endIndex
+      result.append(AttributedString(String(text[..<end])))
+      for n in sentence.cites {
+        var mark = AttributedString("\u{2009}\(n)")
+        mark.font = .system(size: TextSize.meta, weight: .semibold).monospacedDigit()
+        mark.baselineOffset = 5
+        mark.foregroundColor = accent
+        mark.link = URL(string: "tacit-ask://cite/\(n)")
+        result.append(mark)
+      }
+      result.append(AttributedString(String(text[end...])))
+    }
+    return result
+  }
+
+  private var followUpField: some View {
+    HStack(spacing: 10) {
+      TextField(AskText.followUp, text: $followUp)
+        .textFieldStyle(.plain).font(.system(size: TextSize.reading)).focused($followUpFocused)
+        .onSubmit(sendFollowUp)
+      if !followUp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        Button(AskText.ask, action: sendFollowUp)
+          .buttonStyle(.accentLink).font(.system(size: TextSize.reading))
+          .transition(.opacity)
+      }
+    }
+    .animation(Motion.quick, value: followUp.isEmpty)
+    .padding(.horizontal, 12).padding(.vertical, 8)
+    .background(Palette.fill, in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
+  }
+
+  private func sendFollowUp() {
+    let text = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty, !session.busy else { return }
+    followUp = ""
+    session.ask(text, followUp: true, api: store.api)
+  }
+}
+
+/// 出处一行：编号、来源、时间和标题，点一下和点编号一样。
+private struct AskSourceRow: View {
+  @Environment(\.viewerAccent) private var accent
+  let item: AskEvidence
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text("\(item.n)").monospacedDigit().foregroundStyle(accent)
+        Text(line).foregroundStyle(hovering ? Palette.ink : Palette.muted).lineLimit(1).truncationMode(.tail)
+        Spacer(minLength: 0)
+      }
+      .font(.system(size: TextSize.meta))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .hoverState($hovering)
+    .accessibilityHint(L10n.goToTimeline)
+  }
+
+  private var line: String {
+    var parts = [SourceInfo.name(item.source)]
+    if let date = ViewerTime.parse(item.tStart) { parts.append(Fmt.dateTime(date)) }
+    if !item.title.isEmpty { parts.append(item.title) }
+    return parts.joined(separator: L10n.comma)
+  }
+}
+
+/// 正在查：先什么都不写，过一会儿还没好才淡出“正在查…”和转圈。
+private struct AskPending: View {
+  @State private var visible = false
+
+  var body: some View {
+    HStack(spacing: 8) {
+      ProgressView().controlSize(.mini)
+      Text(AskText.asking).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
+    }
+    .opacity(visible ? 1 : 0)
+    .accessibilityElement(children: .combine)
+    .task {
+      try? await Task.sleep(for: Motion.loadingDelay)
+      withAnimation(Motion.quick) { visible = true }
+    }
+  }
+}

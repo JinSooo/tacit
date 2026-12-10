@@ -9,6 +9,7 @@ data class Draft(
     val app: String? = null, val sourceRef: String? = null,
     val method: String = "api", val private: Boolean = false,
     val corrects: String? = null,
+    val conversationScene: String? = null,
 )
 data class HistoryRecord(
     val id: String, val source: String, val title: String, val body: String,

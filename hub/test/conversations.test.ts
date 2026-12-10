@@ -3,7 +3,7 @@ import { updateGeneral } from "../src/general-settings.ts";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { AudioStore } from "../src/audio.ts";
-import { conversationDetail, conversationsIn, groupConversations, groupSummaryLines, saveSummary, isNoise, meetsSummaryMinimum, parseTranscript, readableTurns, speakerNamer, summaryChunks, type Line } from "../src/conversations.ts";
+import { conversationDetail, conversationsIn, groupConversations, groupSummaryLines, localSummaryInput, saveSummary, isNoise, meetsSummaryMinimum, parseTranscript, readableTurns, speakerNamer, summaryChunks, type Line } from "../src/conversations.ts";
 import { createBackup, restoreBackup } from "../src/backup.ts";
 import { HubDB } from "../src/db.ts";
 import { readDayEvidence } from "../src/distill/day-evidence.ts";
@@ -15,11 +15,12 @@ import { DistillRequests } from "../src/distill/requests.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { checkConversationOutput, normalizeConversationLines } from "../src/distill/prompts/conversation-output.ts";
 import type { ConversationOutput } from "../src/distill/prompts.ts";
+import readingCases from "../../schema/fixtures/conversation-readable.json";
 import inputCases from "../../schema/fixtures/conversation-summary-input.json";
 import outputCases from "../../schema/fixtures/conversation-summary-output.json";
 import limitCases from "../../schema/fixtures/conversation-summary-point-limits.json";
 import { historySegments } from "../src/history.ts";
-import { fixture, setup } from "./helpers.ts";
+import { fixture, ingestMacCapture, setup } from "./helpers.ts";
 import type { RecordV1 } from "../../packages/record/index.ts";
 
 // 全部是合成的转写文字和假模型，不读用户录音、不调用真实模型。
@@ -123,7 +124,7 @@ function fakeLLM(out: ConversationOutput | null = { title: "线上评审复盘",
 }
 
 test("对话结束 10 分钟后才写总结；太短、私密的不写；写完列表用总结标题", async () => {
-  ctx.db.ingest([
+  ingestMacCapture(ctx.db, [
     talk("10:00:00", "10:20:00", [long("我", "10:00:05"), long("说话人 A", "10:01:00")].join("\n")),
     talk("10:25:00", "10:30:00", long("我", "10:25:05")),
     talk("12:00:00", "12:01:00", "[12:00:05] 我：喂"),
@@ -154,7 +155,8 @@ test("对话结束 10 分钟后才写总结；太短、私密的不写；写完�
 
 // 回归（2026-11-23 用户反馈）：手机录音结束后要等到下一个 15 分钟常规轮次才写总结，太久。
 test("对话一满 10 分钟就在两轮之间写总结，不等下一个常规轮次；同一个结束点只写一次", async () => {
-  ctx.db.ingest([talk("10:00:00", "10:20:00", [long("我", "10:00:05"), long("说话人 A", "10:01:00")].join("\n"))]);
+  new DistillStore(ctx.db).setState("first_distill_model_success", true);
+  ingestMacCapture(ctx.db, [talk("10:00:00", "10:20:00", [long("我", "10:00:05"), long("说话人 A", "10:01:00")].join("\n"))]);
   const { llm, calls } = fakeLLM();
   const lines: string[] = [];
   const state: LoopState = { lastRound: Date.parse(at("10:25:00")), enabledDefault: 0 };
@@ -171,7 +173,7 @@ test("对话一满 10 分钟就在两轮之间写总结，不等下一个常规�
 });
 
 test("单场总结只处理最近七天，每轮先写最新四场", async () => {
-  ctx.db.ingest([3, 4, 5, 6, 7, 8].map(day => {
+  ingestMacCapture(ctx.db, [3, 4, 5, 6, 7, 8].map(day => {
     const date = `2026-11-0${day}`;
     const body = `[14:58:05] 我：${"展柜安装后先检查灯具，再确认展品摆放位置。".repeat(12)}展柜第${day}组。`;
     return talk("14:58:00", "15:00:00", body, {
@@ -186,7 +188,7 @@ test("单场总结只处理最近七天，每轮先写最新四场", async () =>
 });
 
 test("删掉其中一条记录时总结一起删，下一轮按剩下的重写；模型失败不写", async () => {
-  ctx.db.ingest([talk("10:00:00", "10:20:00", long("我", "10:00:05")), talk("10:25:00", "10:40:00", long("我", "10:25:05"))]);
+  ingestMacCapture(ctx.db, [talk("10:00:00", "10:20:00", long("我", "10:00:05")), talk("10:25:00", "10:40:00", long("我", "10:25:05"))]);
   const now = Date.parse(at("15:00:00"));
   await conversationStep({ db: ctx.db, llm: fakeLLM().llm }, now);
   const second = ctx.db.db.prepare("SELECT id FROM records WHERE t_start=?").get(at("10:25:00")) as { id: string };
@@ -227,7 +229,7 @@ test("要点原话准确回到合并、去重前的记录行，错号或缺号�
   const first = talk("10:00:00", "10:00:20",
     `${long("我", "10:00:05")}${"逐项核对样品。".repeat(400)}\n[10:00:19] 我：核对接线图。\n[10:00:19] 我：原样带回标签。`);
   const second = talk("10:00:20", "10:00:42", "[10:00:20] 我：核对接线图。\n[10:00:32] 我：周六带展示底座。");
-  ctx.db.ingest([first, second]);
+  ingestMacCapture(ctx.db, [first, second]);
   const { llm, calls } = fakeLLM({
     title: "展柜盘点安排", summary: "商量了盘点工作。",
     points: [
@@ -323,6 +325,36 @@ test("覆盖写入或残留的依据不会挂到新总结上，也不挡下一�
   expect(conversationDetail(ctx.db, record.id, now)).toMatchObject({ points: ["准备底座"], point_sources });
 });
 
+test("冻结的旧库仍可读历史总结，整库备份不能把采集凭据带到其他安装", () => {
+  const key = "c3".repeat(32);
+  ctx.db.close();
+  rmSync(ctx.file);
+  ctx.db = new HubDB(ctx.file, key);
+  const record = talk("10:00:00", "10:01:00", long("我", "10:00:05"));
+  expect(ingestMacCapture(ctx.db, [record]).accepted).toBe(1);
+  const now = Date.parse(at("11:00:00"));
+  const group = conversationsIn(ctx.db, now - 3600_000, now)[0]!;
+  expect(localSummaryInput(ctx.db, group)).toEqual({ [record.id]: record.id });
+  ctx.db.db.exec(`DROP TRIGGER conversation_versions_clear_on_update;
+    DROP TRIGGER conversation_versions_clear_on_insert; DROP TABLE conversation_versions`);
+  const summary = { title: "展柜盘点", summary: "核对了展柜。", points: [] };
+  ctx.db.db.prepare("INSERT INTO conversation_summaries VALUES(?,?,?,?,?,?)").run(
+    group.id, JSON.stringify(group.record_ids), summary.title, summary.summary, JSON.stringify(summary.points), at("11:00:00"));
+  const frozen = new HubDB(ctx.file, key, { frozen: true });
+  try {
+    expect(conversationDetail(frozen, record.id, now)).toMatchObject(summary);
+  } finally { frozen.close(); }
+
+  const bundle = join(ctx.dir, "portable-bundle"), target = join(ctx.dir, "portable-restore");
+  createBackup(ctx.dir, bundle, key);
+  restoreBackup(bundle, target, key);
+  const restored = new HubDB(join(target, "history.db"), key);
+  try {
+    expect(conversationDetail(restored, record.id, now)).toMatchObject(summary);
+    expect(localSummaryInput(restored, group)).toBeNull();
+  } finally { restored.close(); }
+});
+
 test("开发库已有额外列时，新代码正常读写和更新依据", async () => {
   const record = talk("10:00:00", "10:01:00", long("我", "10:00:05"));
   ctx.db.ingest([record]);
@@ -362,7 +394,7 @@ test("长对话保留中段决定，按时间顺序交给收敛请求处理尾�
   const ending = "更正：最终改为红色标记。" + "检查备品位置。".repeat(1770);
   const record = talk("10:00:00", "10:20:00",
     `[10:00:05] 我：${opening}\n[10:07:05] 对方 1：${middle}\n[10:15:05] 我：${ending}`);
-  ctx.db.ingest([record]);
+  ingestMacCapture(ctx.db, [record]);
   const outputs = ["提议蓝色标记。决定周六盘点。", "更正为红色标记。", "最终采用红色标记。周六盘点。"];
   const prompts: string[] = [];
   const llm: LLM = { async complete<T>(req: LLMRequest) {
@@ -392,8 +424,34 @@ test("长对话保留中段决定，按时间顺序交给收敛请求处理尾�
   });
 });
 
+for (const sample of readingCases) {
+  test(`共用可读对话样例：${sample.name}`, () => {
+    const ids = new Map<string, string>();
+    for (const entry of sample.records) {
+      const root = talk("10:00:00", "10:00:30", entry.original_body ?? entry.body, {
+        source: "android.audio", source_ref: entry.id, t_start: entry.t_start, t_end: entry.t_end,
+      });
+      ids.set(entry.id, root.id);
+      expect(ctx.db.ingest([root]).accepted).toBe(1);
+      const version = entry.original_body ? fixture({
+        source: "manual.correction", corrects: root.id, t_start: at("10:05:00"), body: entry.body,
+      }) : root;
+      if (version !== root) expect(ctx.db.ingest([version]).accepted).toBe(1);
+      ids.set(entry.revision_id, version.id);
+    }
+    const rootId = ids.get(sample.records[0]!.id)!;
+    const detail = conversationDetail(ctx.db, rootId);
+    expect(detail.turns).toEqual(sample.turns.map(turn => ({
+      ...turn, sources: turn.sources.map(source => ({
+        ...source, record_id: ids.get(source.record_id)!, revision_id: ids.get(source.revision_id)!,
+      })),
+    })));
+    expect(detail.records.map(record => record.body)).toEqual(sample.records.map(record => record.body));
+  });
+}
+
 for (const sample of inputCases) {
-  test(`共用转写依据样例：${sample.name}`, async () => {
+  test(`共用转写依据样例：${sample.name}`, () => {
     const records = new Map<string, RecordV1>();
     for (const entry of sample.records) {
       const start = entry.start;
@@ -408,12 +466,18 @@ for (const sample of inputCases) {
       }
     }
     const digits = "⓪①②③④⑤⑥⑦⑧⑨";
-    const numbers = sample.hub.map(item => item.number);
-    const points = [{ text: "合成要点 1", lines: numbers.slice(0, 2) }, { text: "合成要点 2", lines: numbers.slice(2) }];
-    const { llm, calls } = fakeLLM({ title: "展柜盘点", summary: "核对了展柜。", points });
     const now = Date.parse(at("11:00:00"));
-    expect(await conversationStep({ db: ctx.db, llm }, now)).toMatchObject({ calls: 1, done: 1 });
-    const transcript = calls[0]!.prompt.split("<data>\n")[1]!;
+    const group = conversationsIn(ctx.db, now - 3600_000, now)[0]!;
+    const turns: Parameters<typeof summaryChunks>[0] = [];
+    for (const line of groupSummaryLines(ctx.db, group, speakerNamer(ctx.db)())) {
+      if (line.startsTurn) turns.push({ label: line.speaker, lines: [] });
+      turns.at(-1)!.lines.push({ text: line.text, source: line.source });
+    }
+    const chunk = summaryChunks(turns).chunks[0]!;
+    const sources = sample.hub.map(item => chunk.sources.get(item.number)!);
+    expect(saveSummary(ctx.db, group, { title: "展柜盘点", summary: "核对了展柜。",
+      points: ["合成要点 1", "合成要点 2"], point_sources: [sources.slice(0, 2), sources.slice(2)] })).toBe(true);
+    const transcript = chunk.text;
     const markers = [...transcript.matchAll(/(?:#(\d+))?([⓪①②③④⑤⑥⑦⑧⑨])/gu)];
     expect(markers).toHaveLength(sample.hub.length);
     let prefix = 0;
@@ -442,7 +506,7 @@ for (const sample of outputCases) {
 
 test("模型返回旧格式字符串要点时保留文字且不重试", async () => {
   const record = talk("10:00:00", "10:20:00", long("我", "10:00:05"));
-  ctx.db.ingest([record]);
+  ingestMacCapture(ctx.db, [record]);
   let calls = 0;
   const restore = mockSummaryHttp(() => {
     calls++;
@@ -480,7 +544,7 @@ test("要点超过本场上限时直接截掉末尾要点和依据", async () =>
   const { utterances, reply, kept, pointLimit } = limitCases.overflow;
   const record = talk("10:00:00", "10:20:00", utterances.map(({ text, repeat }, index) =>
     `[10:00:0${index + 1}] 我：${text.repeat(repeat)}`).join("\n"));
-  expect(ctx.db.ingest([record]).accepted).toBe(1);
+  expect(ingestMacCapture(ctx.db, [record]).accepted).toBe(1);
   const prompts: string[] = [];
   const restore = mockSummaryHttp(prompt => {
     prompts.push(prompt);
@@ -502,7 +566,7 @@ test("要点超过本场上限时直接截掉末尾要点和依据", async () =>
 
 test("五句摘要带句数重试一次，仍超长则保存第二次的前四句", async () => {
   const record = talk("10:00:00", "10:20:00", long("我", "10:00:05"));
-  ctx.db.ingest([record]);
+  ingestMacCapture(ctx.db, [record]);
   const calls: string[] = [];
   const restore = mockSummaryHttp(prompt => {
     calls.push(prompt);
@@ -531,7 +595,7 @@ function waitingConversations(count: number, first = 1) {
     const start = `${8 + number}:00:00`.padStart(8, "0");
     return talk(start, start, long("我", start) + `展柜第${number}组。`);
   });
-  ctx.db.ingest(records);
+  ingestMacCapture(ctx.db, records);
   return records;
 }
 
@@ -590,7 +654,7 @@ test("最近四场已被内容审核拒绝，第五场仍能在同轮处理", as
 
 test("收敛请求被审核拒绝后，整场输入进入缓存且不重发切块", async () => {
   const text = "检查展柜照明。".repeat(2200);
-  ctx.db.ingest([talk("10:00:00", "10:20:00", `[10:00:05] 我：${text}\n[10:15:05] 对方 1：${text}`)]);
+  ingestMacCapture(ctx.db, [talk("10:00:00", "10:20:00", `[10:00:05] 我：${text}\n[10:15:05] 对方 1：${text}`)]);
   const prompts: string[] = [];
   const llm: LLM = { async complete<T>(req: LLMRequest) {
     prompts.push(req.prompt);
@@ -631,6 +695,7 @@ test("格式重试收到 429 时，即使首份摘要可裁成四句，也不能
 function summaryQueue(failureFor: (group: number) => string | undefined) {
   const calls: number[] = [];
   const store = new DistillStore(ctx.db);
+  store.setState("first_distill_model_success", true);
   const state: LoopState = { lastRound: 0, enabledDefault: readyTime };
   const llm: LLM = { async complete<T>(req: LLMRequest) {
     expect(req.task).toBe("conversation_summary");
@@ -833,7 +898,7 @@ for (const mode of ["timeout", "network", "schema"] as const) {
 test("归线程时对话片段给的是总结；没有事实可挂时也能把一条对话移出线程，且不能再分回去", async () => {
   const { DistillStore } = await import("../src/distill/store.ts");
   const { frameView, loadFrames, sliceStep } = await import("../src/distill/run.ts");
-  ctx.db.ingest([talk("10:00:00", "10:20:00", `[10:00:01] 未知说话人：Yeah.\n${long("我", "10:00:05")}`)]);
+  ingestMacCapture(ctx.db, [talk("10:00:00", "10:20:00", `[10:00:01] 未知说话人：Yeah.\n${long("我", "10:00:05")}`)]);
   const now = Date.parse(at("15:00:00"));
   const store = new DistillStore(ctx.db);
   store.setState("enabled_ms", Date.parse(at("00:00:00")));
@@ -863,7 +928,7 @@ test("采集端重认的每句说话人优先于正文里的叫法，扬声器�
   const audio = new AudioStore(ctx.db);
   const v = (axis: number) => { const a = Array<number>(512).fill(0); a[axis] = 1; return a; };
   const [li] = audio.embeddings({ device: "mac", conversation_ref: "c-10:00:00", t_start: at("10:00:00"), t_end: at("10:20:00"), speakers: [{ local: "S1", track: "mic", seconds: 200, centroid: v(1) }] }).speakers;
-  ctx.db.ingest([talk("10:00:00", "10:20:00", [long("我", "10:00:05"), "[10:01:00] 未知说话人：好，这里有点乱，几张表啊", "[10:02:00] 说话人 E：在清晨把影子叠进了风"].join("\n"))]);
+  ingestMacCapture(ctx.db, [talk("10:00:00", "10:20:00", [long("我", "10:00:05"), "[10:01:00] 未知说话人：好，这里有点乱，几张表啊", "[10:02:00] 说话人 E：在清晨把影子叠进了风"].join("\n"))]);
   const record = (ctx.db.db.prepare("SELECT id FROM records").get() as { id: string }).id;
   const now = Date.parse(at("15:00:00"));
   await conversationStep({ db: ctx.db, llm: fakeLLM().llm }, now);
@@ -960,8 +1025,8 @@ test("English conversation detail translates display labels and keeps canonical 
   expect(en.records[0]!.body).toBe(body);
 });
 
-// Windows 转写进程写的 windows.audio 记录和 Mac 一样走分场、整理过的原文、单场总结，且 private 的不进总结。
-test("windows.audio 对话：整理过的原文用“我 / 对方”，英文界面换成当地说法，结束 10 分钟后写总结，私密的不写", async () => {
+// Windows 记录仍能读整理过的原文。
+test("windows.audio 对话保留双语阅读，缺少同机录制证据时不排队写总结", async () => {
   const win = (start: string, end: string, body: string, extra: Partial<RecordV1> = {}) =>
     talk(start, end, body, { source: "windows.audio", device: "win-abcdefgh", context: { app: "zoom.exe" }, ...extra });
   ctx.db.ingest([
@@ -970,11 +1035,11 @@ test("windows.audio 对话：整理过的原文用“我 / 对方”，英文界
   ]);
   const { llm, calls } = fakeLLM();
   const now = Date.parse(at("15:00:00"));
-  expect(await conversationStep({ db: ctx.db, llm }, now)).toEqual({ calls: 1, done: 1, pending: 0 });
-  expect(calls.some(c => c.prompt.includes("13:00"))).toBe(false);
+  expect(await conversationStep({ db: ctx.db, llm }, now)).toEqual({ calls: 0, done: 0, pending: 0 });
+  expect(calls).toEqual([]);
   const first = ctx.db.db.prepare("SELECT id FROM records WHERE t_start=?").get(at("10:00:00")) as { id: string };
   const zh = conversationDetail(ctx.db, first.id, now, "zh");
-  expect(zh).toMatchObject({ state: "ready", title: "线上评审复盘", app: "zoom.exe" });
+  expect(zh).toMatchObject({ state: "unavailable", title: null, app: "zoom.exe" });
   expect(zh.turns.map(t => t.speaker)).toEqual(["我", "对方"]);
   const en = conversationDetail(ctx.db, first.id, now, "en");
   expect(en.turns.map(t => t.speaker)).toEqual(["Me", "Speaker"]);

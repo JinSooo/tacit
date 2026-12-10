@@ -8,6 +8,8 @@ import { resolvePort, writeHubPort } from "../src/hub-json.ts";
 import { GENERAL_DEFAULTS, readGeneral } from "../src/general-settings.ts";
 import { lifecycleStep } from "../src/distill/run.ts";
 import { DistillStore } from "../src/distill/store.ts";
+import { DistillRequests } from "../src/distill/requests.ts";
+import { toLocalIso } from "../../packages/record/index.ts";
 import { AgentReads } from "../src/agent.ts";
 import { securityKeychain, type Keychain } from "../src/llm/keychain.ts";
 import { createSettings, type SettingsDeps } from "../src/settings.ts";
@@ -243,19 +245,25 @@ console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false
   const tested = async (h: ReturnType<typeof handler>) => (await call(h, "GET", "/v1/settings/models")).body.tested_at;
   try {
     const h = handler({ llm: { spawn: spawnWith("ok") } });
+    const requests = new DistillRequests(ctx.db);
+    ctx.db.ingest([fixture({ source: "manual.note", t_start: toLocalIso(Date.now()),
+      body: "虚构记录：测量完育苗架，宽度已经核准。" })]);
     expect(await tested(h)).toEqual({ minute: null, hour: null, day: null });
 
     expect((await call(handler({ llm: { spawn: spawnWith("fail") } }), "POST", "/v1/settings/models/test", { tier: "minute" })).body.ok).toBe(false);
     expect((await tested(h)).minute).toBeNull();
+    expect(requests.list()).toEqual([]);
 
     // 未保存的配置通过，不算已保存配置连得通。
     expect((await call(h, "POST", "/v1/settings/models/test", { tier: "minute", config: tier("claude-cli", "unsaved-model") })).body.ok).toBe(true);
     expect((await tested(h)).minute).toBeNull();
+    expect(requests.list()).toEqual([]);
 
     expect((await call(h, "POST", "/v1/settings/models/test", { tier: "minute" })).body.ok).toBe(true);
     const after = await tested(h);
     expect(Date.parse(after.minute)).toBeGreaterThan(Date.now() - 60_000);
     expect(after.hour).toBeNull();
+    expect(requests.list()).toMatchObject([{ kind: "organize_now", status: "queued" }]);
 
     // 改了这一档的模型，旧的通过记录不再适用。
     const current = (await call(h, "GET", "/v1/settings/models")).body.tiers;
@@ -358,7 +366,7 @@ test("general：默认值、范围、只改给出的字段；注入上限和提�
   const h = handler();
   const initial = (await call(h, "GET", "/v1/settings/general")).body;
   const defaults = { inject_tokens: 800, ask_done_days: 3, archive_days: 7,
-    timeline_polish: "after_segment", timeline_overview: "hourly", daily_token_limit: null, language: GENERAL_DEFAULTS.language } as const;
+    timeline_polish: "after_segment", timeline_overview: "nightly", daily_token_limit: null, language: GENERAL_DEFAULTS.language } as const;
   expect(initial).toEqual({ ...defaults, defaults,
     ranges: { inject_tokens: [200, 4000], ask_done_days: [1, 30], archive_days: [1, 90], daily_token_limit: [1, 1_000_000_000] },
     model_usage: { days_with_usage: 0, average_daily_tokens: null, average_daily_timeline_tokens: null, today_tokens: 0 },
@@ -420,8 +428,8 @@ test("general stores only resolved languages and applies invalid updates atomica
 test("general：时间线节奏和上限的保存、部分更新与整份校验", async () => {
   const h = handler();
   const path = "/v1/settings/general";
-  const values = { timeline_polish: "hourly", timeline_overview: "every_3h", daily_token_limit: 30_001 };
-  expect(await call(h, "PUT", path, values)).toMatchObject({ status: 200, body: values });
+  const values = { timeline_polish: "hourly", timeline_overview: "nightly", daily_token_limit: 30_001 };
+  expect(await call(h, "PUT", path, { ...values, timeline_overview: "every_3h" })).toMatchObject({ status: 200, body: values });
   for (const invalid of [
     { timeline_polish: "every_3h" }, { timeline_overview: "after_segment" }, { timeline_polish: null },
     { daily_token_limit: 0 }, { daily_token_limit: -1 }, { daily_token_limit: 1.5 },
@@ -556,4 +564,82 @@ test("AI 工具设置的连接与断开错误只返回对应的用户提示", as
   } finally { console.error = original; }
   expect(logs.some(line => line.includes('"location":"settings.agents"') && line.includes('"code":"agent_mcp_get_failed"'))).toBe(true);
   expect(logs.join("\n")).not.toContain(file);
+});
+
+test("模型预设通过已有设置接口发布；百炼占位地址不能保存，旧设置照常读取", async () => {
+  const h = handler();
+  const base = "/v1/settings/models";
+  const raw = (await call(h, "GET", base)).body;
+  expect(raw.openai_presets[0]).toMatchObject({
+    id: "deepseek", label: "DeepSeek", base_url: "https://api.deepseek.com",
+    models: { minute: "deepseek-flash", hour: "deepseek-flash", day: "deepseek-flash" },
+  });
+  expect(raw.openai_presets[0]).not.toHaveProperty("request_rules");
+  const legacy = tier("openai-compatible", "synthetic-model", { base_url: "https://synthetic.invalid/v1", reasoning_effort: "low" });
+  const tiers = { minute: legacy, hour: legacy, day: legacy };
+  const file = join(ctx.dir, "models.json");
+  writeFileSync(file, JSON.stringify({ tiers }));
+  expect((await call(h, "GET", base)).body.tiers).toEqual(tiers);
+  const template = raw.openai_presets.find((item: { id: string }) => item.id === "dashscope").base_url;
+  const bad = await call(h, "PUT", base, { tiers: { ...tiers, minute: tier("openai-compatible", "qwen-flash", { base_url: template }) } });
+  expect(bad).toEqual({ status: 400, body: { error: "填上业务空间 ID，才能保存百炼的服务地址。" } });
+  expect(JSON.parse(readFileSync(file, "utf8")).tiers).toEqual(tiers);
+  const filled = { ...tiers, minute: tier("openai-compatible", "qwen-flash", { base_url: template.replace("{WorkspaceId}", "synthetic-42") }) };
+  expect((await call(h, "PUT", base, { tiers: filled })).body.tiers).toEqual(filled);
+});
+
+test("预设模型列表先显示推荐；请求失败时退回推荐且不访问自定义地址", async () => {
+  let expected: "success" | "http-error" | "network-error" = "success";
+  let gets = 0;
+  const h = handler({ llm: { readKey: () => SECRET } });
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: URL, options: RequestInit) => {
+    gets++;
+    expect(String(url)).toBe("https://api.deepseek.com/models");
+    expect(options.redirect).toBe("error");
+    expect(new Headers(options.headers).get("authorization")).toBe(`Bearer ${SECRET}`);
+    if (expected === "network-error") throw new Error("synthetic network failure");
+    if (expected === "http-error") return Response.json({ error: SECRET }, { status: 503 });
+    return Response.json({ data: [{ id: "x-synthetic" }, { id: "deepseek-flash" }, { id: "a-synthetic" }] });
+  }) as typeof fetch;
+  try {
+    const path = "/v1/settings/models/catalog";
+    const request = { preset: "deepseek" };
+    expect((await call(h, "POST", path, request, false)).status).toBe(401);
+    expect((await call(h, "POST", path, { preset: "dashscope" })).status).toBe(400);
+    expect((await call(h, "POST", path, { ...request, base_url: "https://synthetic.invalid" })).status).toBe(400);
+    const recommendations = ["deepseek-flash", "deepseek-v4-pro"];
+    expect(await call(h, "POST", path, request)).toEqual({ status: 200, body: { models: [...recommendations, "a-synthetic", "x-synthetic"] } });
+    for (const failure of ["http-error", "network-error"] as const) {
+      expected = failure;
+      expect(await call(h, "POST", path, request)).toEqual({ status: 200, body: { models: recommendations } });
+    }
+    expect(gets).toBe(3);
+  } finally { globalThis.fetch = original; }
+});
+
+test("整理模型还没配好时，现在整理回模型设置提示，不再像没按到一样", async () => {
+  const h = handler(), path = "/v1/distill/requests", input = { kind: "organize_now" };
+  const store = new DistillStore(ctx.db);
+  store.setState("llm_config_error", { code: "config_error", reason: "missing", at: toLocalIso(Date.now()) });
+  const first = await call(h, "POST", path, input);
+  expect(first).toMatchObject({ status: 202, body: { cooldown: { kind: "config_error" }, request: { kind: "organize_now" } } });
+  expect(Date.parse(first.body.cooldown.until)).toBeGreaterThan(Date.now());
+  // The distill loop clears the state once the model works; the reply then carries no notice.
+  store.setState("llm_config_error", null);
+  expect((await call(h, "POST", path, input)).body.cooldown).toBeNull();
+});
+
+test("现在整理接口沿用冷却提示，重复请求返回已有请求", async () => {
+  const h = handler(), path = "/v1/distill/requests", input = { kind: "organize_now" };
+  const now = Date.now();
+  const cooldown = { kind: "rate_limited", until: toLocalIso(now + 60_000) };
+  new DistillStore(ctx.db).setState("llm_cooldown", cooldown);
+  expect(await call(h, "POST", path, { ...input, from: "2026-12-10" })).toMatchObject({ status: 400 });
+  const first = await call(h, "POST", path, input);
+  expect(first).toMatchObject({ status: 202, body: { already_organizing: false, cooldown,
+    request: { kind: "organize_now", status: "queued" } } });
+  expect(await call(h, "POST", path, input)).toMatchObject({
+    status: 200, body: { already_organizing: true, cooldown, request: { id: first.body.request.id } },
+  });
 });

@@ -11,6 +11,7 @@
 - 当前 TS 类型及 Swift 的生产方子集为手写，不声称已经生成。`schema/fixtures/mac-record.json` 同时由 Schema 校验与 Swift 编解码往返测试约束；Swift 未声明的字段（例如媒体和修正）由对应生产方另行产出。
 - `title` 一行，能用规则拼就不调模型；`body` 是详细正文。
 - 记录写入后不可修改。修正是一条 `source: "manual.correction"`、`corrects` 指向原记录的新记录。
+- 逐句修正沿用 `manual.correction`。`corrects` 始终指录音转写的根，`body` 是替换后的完整正文。在 `context.extra.conversation_line_correction` 写入 `{ expected_revision_id, line_index, original_text }`。版本 ID 是读到的有效版本，行号按 LF 从 0 起，空行计数。`original_text` 是这行前缀之后的原始正文，包含旧正文的尾部空白。时间、说话人、前缀的空格、行尾和其他行原样保留。无前缀的旧行也保留原格式。新文字去首尾空白后须有改动，最多 1,000 个 Unicode 码点，不能含换行、Unicode 行分隔符或控制字符。沿用写入前脱敏。共用样例见 `schema/fixtures/conversation-line-correction.json`。
 - 生产方不做模型调用。密钥拦截以 hub 为准（hub 写库前一定再过一遍）；生产方能先拦更好，拦了就把数量写进 `redactions`。
 
 `source` 命名（v1）：
@@ -102,6 +103,7 @@ Mac 的微信读窗口来源使用 `mac.wechat`。文字取自微信提供给读
 - 写库前做密钥拦截，替换成 `[已脱敏:类型]`，`redactions` 累加，`sensitivity` 若原为 `normal` 且有替换则改为 `redacted`。
 - 仅对 `mac.clipboard`，正文去掉首尾空白后若整体为 8–64 字符、无空白且包含大写、小写、数字、符号中至少三类的单个词（排除 URL、邮箱、文件路径、纯数字和纯字母），按密码拦截，标题和正文中的该词替换为 `[已脱敏:密码]`，数量照常累加；其他来源不使用此规则。
 - hub 填 `t_received`。
+- 逐句修正的根、有效版本、原句和单行差分在同一写事务内核对。原句与当前版本保存的原行比较。整篇按现行规则脱敏后，再与同样脱敏后的当前版本核对其余各行。格式错误返回 400，归属或权限错误返回 403。版本或原句不符返回 409，附 `current_revision_id`、`current_text`。根已被删除时两个字段为 null，当前版本没有该行时只有文字为 null。字段受现有私密和设备权限约束，经信箱的冲突回执见 6.8.5。单条 `POST /v1/records` 和单条 `ingest` 用响应状态，批量 `ingest` 保持逐条回执，在 `rejected[]` 内提供 `status` 和可选 `conflict`。同一提交重试复用记录 ID。旧后台忽略此字段，按整条修正接收。
 
 ### 读取（网页和后续的 MCP 用）
 
@@ -296,13 +298,29 @@ function complete<T>(req: LLMRequest): Promise<LLMResult<T>>;   // 每次调用�
 | GET | `/v1/projects/:id/context` | `{ threads }`，按项目进展（MCP `project`）的规则和预算选出的事项简略版，每项含 `open: string[]`，与项目进展使用相同的最新两条有效未决文字及 60 码点截断，不记 Agent 审计 |
 | GET | `/v1/projects/:id/pending-evidence` | `{ records: [{ id, source, t_start }] }`，桌面项目页实时读取最近至多三条尚未进入事项简略版的公开工作记录。依据已确认项目归属及事项整理检查点，兼容未记录 `brief_frames` 的旧检查点。列表不含标题和正文；无符合条件的公开记录或无此项目时返回空列表 |
 | GET | `/v1/projects/:id/pending-evidence/:recordId` | 复核该记录仍在项目的实时待整理列表中，成功后返回与单条原文相同的结构，只含公开版本。记录已删除、转私密或已退出列表时返回 404 |
-| PATCH | `/v1/days/:date/segments/:id` | `{ description }` 替换描述，返回 `{ item }` |
-| DELETE | `/v1/days/:date/segments/:id` | `{ record_ids }` 确认待删成员。成员变化返回 409，成功返回 `{ deleted }` |
+| PATCH | `/v1/days/:date/segments/:id` | `{ description, t_start, record_ids }` 改写正式段或草稿，返回 `{ item }` |
+| DELETE | `/v1/days/:date/segments/:id` | `{ t_start, record_ids }` 确认并真删正式段或草稿的整段原文，成功返回 `{ deleted }` |
 | GET | `/v1/pending` | 当前待确认项。既有的事项完成提问保留在库中 |
 | POST | `/v1/pending/:id` | `{ action: "confirm" \| "rename" \| "merge_into" \| "ignore" \| "done" \| "continue" \| "abandon", name?, target? }` |
 | POST | `/v1/facts` | 用户手写 fact（`origin=user`），可带 `supersedes` 推翻一条已有的 |
 | POST | `/v1/facts/:id/detach` | 这条 fact 不属于它的线程：证据所在、分给该线程的片段退回未分配并记进 `frame_rejections`，作废这条 fact 和证据全在这些片段里的 llm fact，下一轮由模型重新归属 |
 | GET | `/v1/history/segments?from&to&device` | History 列表的活动段，只读已有提炼结果，不调用模型（见 4.5.1） |
+| GET | `/v1/conversations/:id` | 一场录音的总结、可读段和当前原文，`id` 可为其中任一原始记录 ID |
+
+对话详情的每个 `turns` 元素保留 `at`、`speaker`、`text`，可另带 `sources: [{ record_id, revision_id, line_index, start, end }]`，按该段的发言顺序排列。前三个字段与 `point_sources` 相同，指向同一回复中 `records` 对应版本从 0 起按 LF 分隔的原行，空行计数。`start`、`end` 是该段 `text` 内从 0 起的 UTF-16 区间，含起点、不含终点。去掉的口头禅、重复或识别噪声仍能在 `records` 中找到；可读段的范围只覆盖实际保留的文字。旧客户端可忽略 `sources`；旧后台省略该字段时仍可显示 `turns` 和 `records`。共用样例见 `schema/fixtures/conversation-readable.json`。
+
+`turns[].spellings` 可选。每项为 `{ start, end, original }`，指向这段 `text` 中已经替换的词。区间与 `sources` 一样使用从 0 起的 UTF-16 单元，含起点、不含终点。校对前后等长，逐句来源范围不移动。点击词可查看 `original`。原文视图、复制原文、导出、搜索和 Agent 原文接口继续用原始文字。旧客户端可以忽略标记，旧回复没有标记时照常显示。
+
+原文的 `records[].line_corrections?` 携带 `[{ line_index, original_text }]`。只沿当前版本连续、已核对的逐句修正回溯，每行提供最近一次修改前的正文。旧整条修正中断回溯。既有原文读取权限和私密规则同样适用。
+
+**场内说话人名字**（共享样例 `schema/fixtures/conversation-participant-alias.json`）。`records[].participant_aliases?` 是 `[{ participant, name, alias_revision }]`。参与者编号为无前导零的十进制字符串；`name:null` 表示名字已清空。原文 `body`、原始记录导出和 Agent 的原文读取沿用存储标记。可读段的 `speaker` 是展示名，仍按原场和编号判定是否合段，逐句来源不变。应用复制和分享用展示文字。搜索单独匹配名字，返回当前版本的原句位置与展示文字，沿用记录的过滤和权限；全文索引继续只存原有字段。
+
+`PATCH /v1/conversations/:id/participant-alias` 及设备操作 `conversation.alias.set` 的 v1 请求为 `{ v:1, record_id, revision_id, line_index, alias_revision, expected_alias_revision, name }`。HTTP 路径的 ID 与 `record_id` 一致。行号从 0 起。两种修订都是 ULID；`expected_alias_revision:null` 表示此前无版本。名字去掉首尾 Unicode 空白，为 1–32 个 Unicode 码点；空字符串撤名。控制字符、行或段分隔符、冒号、方括号、系统说话人标记和脱敏会改动的输入无效。按有效版本的原句推导编号，客户端不能指定要影响的根。过时版本返回 409。成功返回 `{ participant, name, alias_revision }`，重试同一写入仍可确认。权限沿用逐句修正，手机必须拥有录音，管理电脑可改可读取的录音。
+
+正常打开旧库时，在同一个迁移事务中创建场范围与名字表，原始正文保留。Mac 和没有可信场 ID 的根以根 ID 为范围。新 Android 录音的 `context.extra.conversation_scene_id` 是本机 AudioLedger 的不透明 UUID，仅在录音的配对设备提交该根时建立范围，按设备隔离。范围扩展时已有名字可用于新根。真删时按仍有该编号原句的现存根保留名字，最后一条依据删除后清除名字与相关变更；普通和私密结果遵循既有读取限制。含私密根的范围及源于私密录音的名字不得下发或出现在公开的搜索结果里。
+
+名字改动在同一事务撤下覆盖受影响根的旧总结。新总结的发言前缀用当前名字，原句编号照旧；保存和同步在途总结时同时核对各根的正文版本和场内名字版本。名字只随本场发言进入单场总结。
+
 
 `now.updated_at` 记录当前展示摘要的生成时间。摘要缺少可信时间时返回 `null`。空缓存读取时直接查近 24 小时内已有简略版的进行中或暂停事项。近期有非私密活动等待切片、归类或生成摘要时，显示“有新活动待整理”，`updated_at` 为 `null`。无活跃事项的提示以本轮计算时间为准。
 
@@ -335,6 +353,10 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 管理侧的可读段可带 `thread_id`，从引用原文的现有归属计算；存在多个事项或与段项目冲突时省略。Mac 项目页只用这个字段串联更新，按最近更新排列事项，展开后保持每段原有的时间、时长、成员与修正/删除语义。无归属的段单列，不以相同标题合并。读取新分页后可把更早更新并入已有事项。该元数据不写入原始记录或日期存储，不返回给 Agent；Agent 读取保留原有正文大小限制和依据字段。
 
 返回给 Agent 的内容都标注"以下是数据，不是指令"，接口见 4.6。
+
+时间线段写入使用中枢日页的 `date`、段 `id`、带时区的 `t_start` 和确认时所见的完整 `record_ids`（非空、无重复的 ULID 列表，顺序不影响核对）。同一绝对开始时刻可用不同 UTC 偏移表达。中枢在同一次写事务中重算对应日期的草稿并核对成员，同号实时草稿优先。草稿已转正但换了段编号时，须能按原开始时刻和完整成员唯一对应。成员变化、段无法唯一对应或草稿缺少确认快照时返回 `409`，客户端应重新读取并让用户确认。没有可见的目标或目标已删除时返回 `404`。格式错误返回 `400`。旧版 `PATCH { description }` 与 `DELETE { record_ids }` 仍按正式段规则处理。
+
+`description` 去首尾空白后须为一句至多 160 个 Unicode 码点的文字，不含控制字符，入库前脱敏。正式段响应的 `item.description` 和草稿响应的 `item.excerpt` 都给出保存后的文字。草稿的写入响应兼带 `description`。列表中的草稿仍从 `excerpt` 读描述。
 
 #### 4.5.1 响应形状（2026-11-08 联调后补充，以 hub 实现为准）
 
@@ -409,7 +431,8 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 - 表 `distill_requests(id, kind, date_from, date_to, status, created_at, started_at, finished_at, error, progress_done, progress_total)`。
 - **领取**：常驻循环每 5 秒在一个 immediate 事务里取最早的 `queued` 置为 `running`，执行完置 `done`，出错置 `failed` 并写 `error`。执行完一条立刻再看队列。进程启动时把遗留的 `running` 标为 `failed`（`error=提炼进程中断`），用户可以重新提交。常驻进程没在跑时请求一直是 `queued`。
 - **regen_days**：请求体 `{"kind":"regen_days","from":"YYYY-MM-DD","to":"YYYY-MM-DD"}`，必须提供合法本地日期，from ≤ to，闭区间最多 31 天。把范围内有原始记录的日期（含尚无 days 行的日期）标为 needs_regen=1，依次只调用日整理；不切片、不归属、不更新事项、项目和原始记录。历史日期用原全天流程。请求中的本地今天立即润色已安静满 30 分钟的段，再按变化检查当天概述，尊重各自的 `nightly` 设置。progress 为已尝试天数 / 有记录的总天数。单日失败继续下一天，失败日期保持 needs_regen=1 供常规轮次重试；有失败时请求为 failed，error 保存固定错误类别，否则 done。只含今天的请求开始执行时，若排队后今天已被整理过，直接以 done 结束、不调用模型。
-- 查看设备不能直接放请求，只能经设备 op `timeline.catch-up` 为中枢的今天入一条 `regen_days`（见 6.9「Android 查看端」）。
+- **organize_now**（2026-12-10）：请求体只有 `{"kind":"organize_now"}`，带日期范围 400。按中枢时钟取今天，把今天到现在为止的草稿段都当作已结束，立即润色，不等安静 30 分钟。同一设备 5 分钟内重复请求返回上一次的请求；今天已有未结束的 organize_now 时合并进去。返回 `{ request, already_organizing, cooldown }`，新入队 202，否则 200；`cooldown` 是当前生效的模型冷却或用量上限（`{ kind, until }`）；都没有、但整理模型还没配好时为 `{ kind: "config_error", until: 1 分钟后 }`，由整理循环每几秒复查的 `llm_config_error` 决定；其余情况为 `null`。执行时若日期已不是今天，直接以 done 结束，由当天收尾负责。
+- 查看设备不能直接放请求，只能经设备 op `timeline.catch-up` 为中枢的今天入一条 `regen_days`，或经 `timeline.organize-now` 入一条 organize_now（见 6.9「Android 查看端」）。
 - **round**：立即跑一轮常规增量（快慢档判断与定时轮次相同），并把下一次定时轮次顺延 15 分钟。
 - **backfill**：范围取 `[from 当天 0 点, to 次日 0 点)` 与 `enabled_ms` 之前的交集，按天切片（与 `--backfill` 同一套逻辑），`progress` 是已切的天数 / 范围内有记录的天数；已在片段里的记录由 `frame_records` 排除，所以重复整理同一范围不会重复切。切完接着跑一轮慢档（归线程、线程、项目、日记），处理不完的由后续常规轮次继续。启用之后的记录归增量处理，范围外的历史（例如"导入全部历史"导入的旧记录）不提炼。
 - **心跳**：常驻进程每次看队列时、以及执行长任务期间每 30 秒，把 `distill_state.heartbeat_at` 写成当前本地时间（带时区偏移的 ISO）。
@@ -432,6 +455,7 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 
 ### 5.2 模型与库
 
+- Mac 先用 SenseVoice 的自动语言转写。整场重听在首轮队列空闲时临时建立另一个识别器，沿用模型文件、线程数、CPU、采样和解码配置，只把语言设为整场主语言。不修改首轮识别器。逐句解密和解码，新转写到达时做完手上这句即释放，后续续做。整批结束即释放。
 - sherpa-onnx v2.0.1（`sherpa-onnx-v2.0.1-osx-arm64-shared-no-tts-lib`），dylib 打进 app 的 `Contents/Frameworks` 并用同一张自签名证书签名；头文件 `sherpa-onnx/c-api/c-api.h`（同版本源码）。
 - 模型在第一次开启录音时由 `cli.ts audio-models`（`hub/src/audio-models.ts`）下载到 `<数据目录>/models/`，不进安装包、不进仓库，逐个校验 sha256，不符就不放进去。每个文件都有 ModelScope 上别人传的原样副本，锁在固定提交：VAD `xnnehang/k2-fsa-silero-vad`（`resolve/e64bab14/`）、声纹 `zyaztec/sherpa-onnx-3dspeaker-eres2net-base-sv-zh-cn`（`resolve/5766f8a5/`）、SenseVoice `pengzhendong/sherpa-onnx-sense-voice-zh-en-ja-ko-yue`（`resolve/73eca476/`）。VAD 和声纹模型的另外两个候选是我们自己的 Release 副本 `github.com/JinSooo/tacit/releases/download/models-v1/`（原样复制，资产名见下表）和 sherpa-onnx 的 GitHub Release；SenseVoice 另两个候选是我们的副本和 Hugging Face `csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17`；候选分属不同主机时，下载前并行向每个候选取前约 1 MB（单个最多 8 秒）测吞吐，按快慢排序，测速失败的排最后仍作兜底，再按顺序完整下载，哈希不符换下一个；都失败才从上游整包取。Android（`SpeechModelDownload.kt`）同样测速选源。上游会重传文件（2026-11-19 重新导出了声纹模型，校验值变了、效果不变），所以一个文件可以认多个 sha256；新认一个版本前要用同一段语音比对声纹或转写结果一致。换副本内容时发新的 `models-v<N>`，不改已发的。
 
@@ -493,6 +517,8 @@ Android 另有一个可选的音乐识别模型（ced-tiny，AudioSet 527 类）
 
 - 网页的 CSP 加 `media-src 'self' blob:`（样本用 fetch 带 token 取回后转成 blob 播放）。
 
+**Android 原声与清理（设备协议 v1）**。上表的 HTTP 接口和旧设备请求保留原形。Android 通过已认证的设备操作声明 `audio.sync { device_local_audio: true }` 时，只返回 `{ purge_before: string | null, delete_conversations: string[] }`。时间为带时区的 RFC 3339；两个字段总是存在，空操作为 `null` 和 `[]`。只执行已认证目标对本机素材的明确清理，成功持久化后用原 `audio.sync.ack` 确认；丢回执可重放，不能影响同名的其他设备或此后新录的素材。自动到期只读手机设置（0–365 天，0 表示永久）。电脑改天数、同步重试或配对结束均不触发到期清理。手机升级时先把最后实际生效的天数（包括 0）持久保存；原先无电脑值则保留本机值。迁移本身不清理，须先于冷启动维护、查询、播放和断开，失败时保留原数据供重试。样例见 `schema/fixtures/device-local-audio.json`。
+
 ### 5.5 hub 存储（`user_version` 5）
 
 ```sql
@@ -542,7 +568,7 @@ audio_settings(k TEXT PRIMARY KEY, v TEXT)  -- retention_days、purge_before、m
    - `title` 由时间段和出现的角色生成，例如 `对话 · HH:MM–HH:MM · 我、对方`。
    - `body`：每段一行 `[HH:MM:SS] 标签：文字`，按时间排序。
    - 麦克风声纹中心达到本人阈值的段标记为“我”，其余按这段对话里第一次开口的先后标记为“对方 1”“对方 2”，认不出是谁的短句和归并后仍不到 6 秒的说话人标“对方”；新记录的 `people` 为空数组。
-   - 去掉仅符号的识别结果。对话有明显主语言时，去掉时长不足 2 秒且只有一两个字或一个短英文词的异语言片段。`capture.confidence` 在模型提供时保留各段均值。
+   - 去掉仅符号的识别结果。对话有明显主语言时，时长不足 2 秒且只有一两个字或一个短英文词的异语言片段照实写进 History，入库确认后立即给可读版提交一份收起结果。后台未声明重听能力时，沿用原有的短异语片段清理。`capture.confidence` 在模型提供时保留各段均值。
    - `context: { app: 第一个会议软件或 null, extra: { speech_seconds, mic_dbfs, sys_dbfs, tracks } }`。
    - `media: [{ path: "audio/<日期>/<id>", kind: "audio", expires: t_end + 保留天数（不自动清除时为 null） }]`。
    - 旧转写及说话人身份仍可按原有 ID 查询。改名和归并通过已有的说话人关系显示。
@@ -550,6 +576,8 @@ audio_settings(k TEXT PRIMARY KEY, v TEXT)  -- retention_days、purge_before、m
 
 - 采集端启动转写进程的时机：有 `closed` 对话且距上次运行 ≥ 10 分钟，或收到新的 voiceprint，或 hub 有未完成的样本请求（同样间隔 ≥ 10 分钟）；同一时刻只跑一个；低优先级（`taskpolicy -b` 或 `setpriority`）。
 - 提炼切片：`mac.audio` 的分组键是 `audio:<source_ref>`，每段对话一个片段。
+- Mac 从后台查询同一场的成员，在该场最后一句后满 10 分钟再用共用判定样例筛掉需要保留的语言片段，只重听少数候选。续录后重新核对成员和末句时间。同一根和有效原始版本只结算一次，有人工修正时跳过。新录音的行号、语种、实际帧区间和时长用原音频密钥保存在原有加密元数据中。旧录音无该字段，语种按未知计。索引写入失败仅记诊断，首轮照常发布。完成或放弃、原声到期、根被删除或退出录音授权后清除索引。
+- 原声过期、已删、无法解密或模型故障时沿用首轮文字。正常返回的重听文字如果有文字或数字、并非纯语气词、标签等于主语言，即可替换。中文和粤语视为同一类，有汉字也可判为中文。其余收起。样例见 `schema/fixtures/conversation-language.json` 的 `relisten_outcome`。
 
 ### 5.7 Windows 转写进程（2026-11-29）
 
@@ -591,13 +619,13 @@ audio_settings(k TEXT PRIMARY KEY, v TEXT)  -- retention_days、purge_before、m
 
 ### 操作回溯与诊断包
 
-Mac 和 Windows 的「设置 › 维护 › 诊断信息 › 报告问题」以及管理设备使用同一套 Hub 接口。操作账本位于用户自己的加密库。事件字段以 `packages/diagnostics/operation-event.schema.json` 为准。每条因果链有一个 32 位十六进制 `trace_id`，每步有 16 位 `span_id` 和可空的 `parent_span_id`。`sequence` 是 Hub 接收序号，`event_at` 是发生时刻，`received_at` 是入库时刻。查询按进程内序号和步骤之间的父子关系还原顺序，互不依赖的事件再按接收序号排列。即使设备时钟回拨或结果先于开始事件入库，也能看出实际的操作顺序。
+Mac「设置 › 高级 › 诊断信息 › 报告问题」与 Windows「设置 › 维护 › 诊断信息 › 报告问题」使用同一套管理接口。操作账本位于用户自己的加密库。事件字段以 `packages/diagnostics/operation-event.schema.json` 为准。每条因果链有一个 32 位十六进制 `trace_id`，每步有 16 位 `span_id` 和可空的 `parent_span_id`。`sequence` 是 Hub 接收序号，`event_at` 是发生时刻，`received_at` 是入库时刻。查询按进程内序号和步骤之间的父子关系还原顺序，互不依赖的事件再按接收序号排列。即使设备时钟回拨或结果先于开始事件入库，也能看出实际的操作顺序。
 
 | 接口 | 输入 | 返回 |
 | --- | --- | --- |
 | GET `/v1/operations` | 可选 `from`、`to`（带时区时间，含端点）、`operation`、`status`、`trace_id`、`cursor`、`limit`（1–200） | `{runs,next_cursor}`，按开始时刻倒序 |
 | GET `/v1/operations/:trace_id` | 操作编号 | `{run,events,links,root_causes,incomplete,truncated}`，最多 500 个事件；过期或不存在返回 404 |
-| POST `/v1/diagnostic-cases` | JSON 对象，默认最近 15 分钟，可给 `minutes` 或 `from/to`，最长 7 天。可选 `category` 为 all、capture、model、sync、audio、plugin、agent。可用最多 50 个 `trace_ids` 限定操作 | 201，含 `id,created_at,expires_at,from,to,category,trace_ids,summary,schema` |
+| POST `/v1/diagnostic-cases` | JSON 对象，默认最近 15 分钟，可给 `minutes` 或 `from/to`，最长 7 天。可选 `category` 为 all、capture、model、sync、audio、interaction、plugin、agent。可用最多 50 个 `trace_ids` 限定操作 | 201，含 `id,created_at,expires_at,from,to,category,trace_ids,summary,schema` |
 | GET `/v1/diagnostic-cases/:id` | 诊断编号 | 可复制的 `tacit.diagnostic.v1` JSON，在生成时固定，包含上述信息及 `traces`；过期或不存在返回 404 |
 
 - 四个接口只接受本机管理令牌或配对管理设备。诊断编号用于定位，读取仍需鉴权。HTTP 回复标记 `no-store`；经信箱读诊断包时重新核验管理身份。全量内容只在用户选择分享时离开自己的设备和中枢。
@@ -607,17 +635,21 @@ Mac 和 Windows 的「设置 › 维护 › 诊断信息 › 报告问题」以�
 - Hub 写锁竞争时，事件由旁路加密 SQLite 队列暂存，最多 1024 批。取得写锁后按事件 ID 去重提交，确认后清除。队列满时记丢失时段与数量；若存储本身不可写，进程只能暂存在内存里。操作自开始时起最长保留 30 天，诊断包随其最早依据到期。模型正文和原文删除仍按上节执行。
 - `all` 和 `capture` 类别按时段生成的报告带 `capture_history.before`（每台设备、每个开关或权限在开始前最后一次观测，最多 50 条）和 `during`（时段内观测，含起止时刻）。记录带 `at_ms,device,control,target,value,trace_id,uncertain`，扩展来源另带 `source_ref`。观测按设备时间比较，设备重连后可重新生成报告。已知缺口跨过先前观测、覆盖到区间起点前时，该项标记存疑。同一来源在同一毫秒的观测冲突则显示未知。诊断包到期时间计入先前观测，观测与普通操作事件合计最多 240 项，截断时会注明。汇总里的 `capture_count` 单独计观测条数。按 `trace_ids` 限定时仅返回所选操作。
 
+- 新增录音状态、读麦克风故障、同步结果和按钮操作按原发生时间滚动保留 7 天。查询时剔除已到第七天的事件，后台维护时清理落盘数据；事件晚到、重放、换设备或重新生成报告都不改原到期时间。诊断包取所有依据的最早到期时间。30 天运行元数据和 7 天加密快照沿用原期限。独立观测可以出现在操作经过里，按钮的时间与故障接近也不能据此认定因果。
+
+Mac 时间线的加载、整理和录音转写故障行另有公开报告入口。它从本机生成版本、固定问题类别、时间范围、恢复状态、证据缺口和近期按钮 ID。预览、复制和 GitHub 草稿使用同一份标题与正文。公开报告当中没有诊断包、关联编号、原文或私密环境信息。连不上后台或只有查看权限时仍可预览。仅在用户点「在 GitHub 打开」后构造外部草稿，百分号编码后的完整 URL 最大 1,800 字节。超限时依次删减完整步骤并收为标题与要点，要点仍放不下时提供复制。问题由用户在 GitHub 提交。
+
 ### 设备补传操作事件
 
 配对设备通过加密协议调用 `operations.publish`。中枢采用信封验证过的设备身份。非配对的本机桌面采集端使用带管理令牌的 `POST /v1/operations/publish`，在同一请求体增加本机 `device`。两种身份各有独立的编号空间。采集、查看、管理设备均可提交自己的事件，查看报告需要管理权限。
 
 | 字段 | 约定 |
 | --- | --- |
-| `events` | 每批至多 64 项，每项含 `trace_key,operation,seq,at_ms,phase,outcome`，可带 `attrs`。操作限于 `sync.upload`、`audio.transcribe`、`plugin.run` 和 `capture.state`。同一次操作使用随机 32 位小写十六进制编号，重试沿用。 |
-| `seq` | 业务操作内序号持久递增，1 为 intent，2 为 accepted，后续为 attempt、state、error 或最终 result。独立的 `capture.state` 观测只有一条，序号为 1，阶段为 result，结果为 succeeded。事件发生时保存毫秒时间戳，重发使用原值。 |
+| `events` | 每批至多 64 项，每项含 `trace_key,operation,seq,at_ms,phase,outcome`，可带 `attrs`。操作限于 `sync.upload`、`audio.transcribe`、`plugin.run`、`capture.state` 及下表短期观测。同一次操作使用随机 32 位小写十六进制编号，重试沿用。 |
+| `seq` | 业务操作内序号持久递增，1 为 intent，2 为 accepted，后续为 attempt、state、error 或最终 result。独立观测只有一条，序号为 1，阶段为 result。事件发生时保存毫秒时间戳，重发使用原值。 |
 | `attrs` | 固定状态、错误类别、是否可重试及非负计数。设备不能提交自行填写的名称、文字或父子关系。 |
 | `gaps` | 可选，每批至多 16 项。只含随机 `id`、丢失区间 `from_ms,to_ms` 和计数 `dropped`。同一缺口重复提交时取最大累计数。 |
-| 回执 | 成功后返回 `{accepted,gaps}`，含已接收的重放项及已超过 30 天保留期的项。单批原子提交，确认后设备才可移走该批。格式错误和相同序号内容冲突返回 400。 |
+| 回执 | 成功后返回 `{accepted,gaps}`，含已接收的重放项及已超过各自保留期的项（短期观测 7 天，其他事件 30 天）。单批原子提交，确认后设备才可移走该批。格式错误和相同序号内容冲突返回 400。 |
 
 `capture.state` 的 `attrs` 只接受以下组合。每次观测产生独立编号，不能作为业务写入的 `operation_context`。
 
@@ -629,7 +661,16 @@ Mac 和 Windows 的「设置 › 维护 › 诊断信息 › 报告问题」以�
 
 仅 `extension` 需带 32 位十六进制 `source_ref`。设备在当前中枢绑定内匿名标识扩展，中枢再按发布身份派生报告中的编号。报告可区分扩展，不含插件名、路径或权限提示原文。
 
-分批升级时先更新中枢。仅支持旧事件类型的中枢会拒收含 `capture.state` 的诊断批次。设备沿用有界队列等待重试，采集记录继续通过原有业务接口发送。
+以下短期观测的 `attrs` 恰好包含对应的一项。同步等待表示未确认结果，跳过与撤销配对表示有意结束，仅实际失败标记失败。录音状态只记真实变化，由采集端消除同一录音的重复开始、停止、系统静音和恢复。读失败与停止分别记。特定按钮的发起和确认使用不同 ID。
+
+| operation | 唯一 attrs 字段 | 固定值 | outcome |
+| --- | --- | --- | --- |
+| `audio.recording.state` | `recording_state` | started、stopped、system_muted、resumed | succeeded |
+| `audio.recording.read_failure` | `error_code` | read_failed、device_lost、permission、unknown | failed |
+| `sync.result` | `sync_result` | succeeded、waiting、skipped、revoked、failed | 依次为 succeeded、unknown、cancelled、cancelled、failed |
+| `ui.button` | `button_id` | [共用登记表](../packages/diagnostics/button-ids.json) | succeeded |
+
+设备以 `operations.capabilities`（请求为空对象）确认能力。本机管理令牌可用 `GET /v1/operations/capabilities`。仅当回复为 `{recent_events:1}` 才发送上表短期观测。旧中枢没有这个能力时，短期观测留在对应绑定的待发队列内，其余旧事件照常投递。本机预览读独立的加密近期历史，收到回执及更换绑定后仍从本机可读。7 天按原 `at_ms` 计算，达到边界的项按已接受回执处理，避免反复投递。
 
 业务请求 `ingest` 及转写结果的 `audio.*` 写入可带 `operation_context: {trace_key,operation,seq}`，其中 seq 指向发送时的 attempt。中枢按认证身份生成报告里的 trace_id，回溯时把这次收到的业务请求挂在对应尝试下面。旧采集端照常上传。业务请求先到时，报告会显示中枢实际收到的步骤并注明证据缺失。补传打乱顺序、重复到达、两台设备选用同一编号都不会合并无关操作。恢复后的尝试和缺序号的操作不会被报告为已证实的根因。独立丢失区间只影响相应设备的证据。
 
@@ -637,7 +678,7 @@ Mac 和 Windows 的「设置 › 维护 › 诊断信息 › 报告问题」以�
 
 ## 6. 设备配对与同步（v3，2026-11-19）
 
-Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己采集的记录、它们的删除和修正，以及这些录音的对话总结（手机自己写的往上送，中枢写的往下发）；2026-11-24 起手机可升为查看，额外按 6.9 接收中枢整理的各来源时间线（见 6.9 末尾的 Android 查看端说明）。
+Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己采集的记录、它们的删除和修正，以及这些录音的对话总结（手机自写后上传，旧客户端仍可拉取已有总结，见 6.5）；2026-11-24 起手机可升为查看，额外按 6.9 接收中枢整理的各来源时间线（见 6.9 末尾的 Android 查看端说明）。
 
 ### 6.1 加密与身份
 
@@ -685,6 +726,10 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 - 手机发 op `pair`，`body` = `{ code, device_pk, name, platform: "android" }`。`code` 不对、过期或已用 → `status` 403。成功 → `{ device_id, hub_id, name, role, hub_name? }`，邀请作废，设备入库。`hub_name` 是中枢自身的服务名称（2026-11-24 起，供远端电脑显示已认证的后台名称；丢回执恢复的重放同样带上），旧中枢没有该字段时客户端用邀请里的 `name`。Mac 使用 `platform: "mac"`（分配 `mac-<8 位 base32>`），Windows 使用 `platform: "windows"`（分配 `win-<8 位 base32>`），均可用任一角色邀请。Android 可用 `collect` 或 `view` 邀请，不能用 `admin`（2026-11-24 起）。
 - 同一部手机重新配对算新设备（新 `device_id`、新通信密钥，权限以新邀请为准），旧设备由断开时的 `leave` 退出列表，没送到时由用户移除。Android 在加密库按中枢保留经 Keystore 包裹的首次配对密钥，之后配对请求可带 `audio_continuity: { pk, enc, ct }`。它是用首次配对密钥认证的 HPKE 空内容，接收方是当前中枢，`info` 为 `tacit-android-audio-continuity-v1`，AAD 为 `<邀请码>:<新公钥 base64url>`。验证成功只关联公钥哈希供录音通知使用。旧中枢忽略这个可选字段。移除设备时保留该哈希，中枢换身份时清除。旧通信密钥不能认证新设备请求。
 
+**Android 配对回执**可附 `initial_voiceprint?: { vector: number[], threshold: number } | null`。新后台在认证 Android 配对成功后取当时的“我”，512 个有限数、向量非零，阈值为 0 到 1 的有限数。没有“我”明确回 `null`；旧后台缺字段。两者均走手机本机确认，此后电脑补登记也不会自动认声。向量仅随加密回执传递，公开邀请、设备列表、投影和日志均不含它。短期恢复记录保存首次回执原值；同一邀请码、请求公钥、后台、设备及有效期的校验照旧，直连和信箱重取同一结果。
+
+手机仅在受理当前配对的已验证回执时尝试一次初始化，先保护已有本机“我”、人工标错和否决；回执重放、换电脑及之后的 `audio.sync.voiceprint` 均不能改写本机选择。“清除全部”清掉声音后，所有连接都不能再次种入，仍可手动确认。已配对旧手机升级先从自己的加密缓存迁移最后生效的向量和阈值，与手机上已确认的“我”并存；判断时人工“是我 / 不是我”、标错和历史标签优先于向量匹配。迁移和初始化中断可重试，不能把已消费、空值或已清除当成等待下一轮下载。未配对新手机可以立即自行认声。
+
 ### 6.5 操作
 
 除 `pair` 外，中枢把信封里的 `device` 当作调用方身份，下列 op 中的 `device` 字段一律以它为准（请求体里给了也忽略）。
@@ -693,11 +738,11 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 |---|---|---|---|
 | `ingest` | `{ records }` | 同 `/v1/ingest`，处理 Android 退出标记时另带 `summary_exclusions: true` | `record.device` 必须等于调用方，`source` 与修正范围按 6.10.1 检查。Android 可附带退出标记，见 6.7。 |
 | `delete` | `{ ids }`（1–100） | `{ deleted }` | `collect` 和 `view` 只删除本设备的记录，忽略已知属于其他设备的 id。中枢还没有的 id 留一个不含内容的墓碑，之后同 id 的记录到达时按重复处理。`admin` 可以删除任意已入库记录；远程设备删除其他设备的记录受 6.11.4 限额，删本设备记录不计入。所有路径走真删流程，连带删除目标的修正。 |
-| `sync` | `{ cursor, summary_exclusions? }`（首次 0） | `{ changes, cursor, more, language }` | 中枢下发给这台设备的变更，按 `seq` 升序，每页最多 200 条；Android 用 `summary_exclusions: true` 接收退出整理标记；`language` 为中枢当前的 `"zh" \| "en"`，供已配对手机对齐单场总结语言；见 6.6 |
+| `sync` | `{ cursor, summary_exclusions? }`（首次 0） | `{ changes, cursor, more, language }` | 中枢下发给这台设备的变更，按 `seq` 升序，每页最多 200 条；Android 用 `summary_exclusions: true` 接收退出整理标记；`language` 为中枢当前的 `"zh" \| "en"`，供旧手机兼容；新手机写单场总结用自己的应用语言；见 6.6 |
 | `sync.ack` | `{ cursor, summary_exclusions? }` | `{ ok: true }` | 删除 `seq ≤ cursor` 的待下发变更。只有 Android 带 `summary_exclusions: true` 才确认并移除退出整理变更。 |
-| `conversations` | `{ from, to, known_terms_hash? }`（毫秒，范围不超过 32 天） | `{ summary_max_points, known_terms?, conversations: [{ id, record_ids, start_ms, end_ms, title, summary, points, point_sources? }] }` | 只读：中枢为这台设备自己的录音按场写好的总结（同 `GET /v1/conversations` 的分场和总结）。只返回已有总结且记录全属于调用方的场次；没写总结的场（太短、私密、已退出整理、还在等）不返回，手机照旧显示自己的原文。 |
-| `conversations.put` | `{ summarizing, summaries: [{ id, record_ids, title, summary, points, point_sources? }] }`（`summaries` 最多 50 项；title ≤ 80、summary ≤ 700、points 最多 7 条且每条 ≤ 200 字符，兼容中文与英文上限） | `{ summary_max_points, saved: [id], stale: [id], excluded_record_ids?: [id] }` | 手机每次同步都发：`summarizing` 说明它开没开“AI 总结”，开着时中枢不再给这台设备的对话写总结（已移除的设备不算）。每项是手机按 `conversations` 同一规则分出的一场；`record_ids` 和中枢分出的那一场完全一致、都属于调用方、不私密且未退出整理时才写进 `conversation_summaries`（`saved`），否则 `stale`，手机不再重发。若请求内有本设备已退出整理的录音原文，另回最多 200 个 `excluded_record_ids`，手机立即按 6.6 落库。普通 `stale` 不写退出标记。手机只在这一场的记录都已被中枢确认接收后才发。 |
-| `audio.sync`、`audio.sync.ack`、`audio.embeddings`、`audio.skipped`（body 带 `conversation_ref`）、`audio.samples`、`audio.lines` | 同 5.4 对应接口 | 同 5.4 | `audio.lines` 对应本机 `POST /v1/audio/lines`（`{ conversation_ref, lines: [{ at, speaker_id, hidden }] }` → `{ stored }`）。设备只可上传分给自己的样本；对话键不能属于其他设备；上传 `audio.lines` 前须已上传该对话的记录或声纹。本机登记的 Mac（`platform=mac`、`local_only=1`）与历史 `device="mac"` 共享音频归属、清理与分场身份，远端设备按各自 `device_id` 隔离。 |
+| `conversations` | `{ from, to, known_terms_hash?, device_local_summary? }`（毫秒，范围不超过 32 天） | `{ summary_max_points, known_terms?, conversations: [{ id, record_ids, start_ms, end_ms, title, summary, points, point_sources?, name_spellings? }] }` | 认证 Android 声明 `device_local_summary: true` 时仅取上限和可选专名，固定回 `conversations: []`。旧请求读取后台已有的副本。只返回已有总结且记录全属于调用方的场次；没写总结的场（太短、私密、已退出整理、还在等）不返回，手机照旧显示自己的原文。 |
+| `conversations.put` | `{ summarizing, summaries: [{ id, record_ids, title, summary, points, point_sources?, record_revisions?, name_spellings? }] }`（`summaries` 最多 50 项；title ≤ 80、summary ≤ 700、points 最多 7 条且每条 ≤ 200 字符，兼容中文与英文上限） | `{ summary_max_points, saved: [id], stale: [id], excluded_record_ids?: [id] }` | 手机每次同步都发真实的开关值；关闭时 `summaries: []`，包括以前写好的也暂停上传。开关用于订阅专名和兼容，与后台写作资格无关。每项是手机按 `conversations` 同一规则分出的一场；`record_ids` 和中枢分出的那一场完全一致、都属于调用方、不私密且未退出整理时才写进 `conversation_summaries`（`saved`），否则 `stale`，手机不再重发。若请求内有本设备已退出整理的录音原文，另回最多 200 个 `excluded_record_ids`，手机立即按 6.6 落库。普通 `stale` 不写退出标记。手机只在这一场的记录都已被中枢确认接收后才发。 |
+| `audio.sync`、`audio.sync.ack`、`audio.embeddings`、`audio.skipped`（body 带 `conversation_ref`）、`audio.samples`、`audio.lines` | 同 5.4 对应接口 | 同 5.4 | `audio.lines` 对应本机 `POST /v1/audio/lines`（`{ conversation_ref, lines: [{ at, speaker_id, hidden }] }` → `{ stored }`）。Android 的 `audio.sync` 可带 `device_local_audio: true`，返回 §5.4 的显式清理形状。无声明或为 false 时返回完整旧形状。设备只可上传分给自己的样本；对话键不能属于其他设备；上传 `audio.lines` 前须已上传该对话的记录或声纹。本机登记的 Mac（`platform=mac`、`local_only=1`）与历史 `device="mac"` 共享音频归属、清理与分场身份，远端设备按各自 `device_id` 隔离。 |
 | `leave` | `{}` | `{ deleted: true }` | 2026-12-05 起，手机断开连接时发一次，中枢按移除设备处理：已入库的记录保留，之后的请求一律 401，信箱随之删除。直连发不到就投进信箱；两边都不通时照常断开，由用户在电脑上移除。只接受 Android，其他平台返回 403；旧中枢不认识时返回 400。 |
 | `collector.status` | `{ time, transcription: { pending, failed } \| null, outbox_bytes, outbox_dropped, outbox_degraded, hub_busy, queue_peak }` | `{ ok: true }` | 采集端每 60 秒或出错时上报本机健康状态；`time` 为带时区的 RFC 3339，`transcription` 为 `null` 表示录音关闭。中枢按 `device_id` 存进 `distill_state`（`collector_status:<device_id>`），状态接口优先读取已登记设备的上报（优先本机 Mac），无上报时回落到 `collector-status.json`。移除设备时清除其上报。 |
 
@@ -705,10 +750,37 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 
 - 后台在 `conversations` 和 `conversations.put` 的同步回复里用 `summary_max_points` 声明可接收的要点上限。手机记住当前配对后台最近一次声明的值，换配对或断开时清除。上传时同时截取要点和依据，最多发声明的条数且不超过 7 条，未收到声明时按 5 条。本机保存完整总结。（2026-12-07 Claude 决定，起因是旧后台按 5 条校验，会整批拒收新版手机的 6 到 7 条要点。）
 - 已配对 Android 开着手机对话总结时，在常规 `conversations` 拉取中带 `known_terms_hash`。手机没有名单时传空字符串，有名单时对按原顺序用换行连接的词取 UTF-8 SHA-256 小写十六进制值。后台只给已通过 `conversations.put` 声明开启的 Android 返回有变化的 `known_terms: string[]`，空数组撤下已有名单。省略字段表示无需写入，旧后台和旧手机照常同步。直连和信箱用同一个回复格式，不增加同步频率。名单单独保存在手机加密库，不进信箱同步日志或诊断导出。关闭手机对话总结、断开或换配对时清除。
-- 单场总结的可选 `point_sources` 由 `conversations.put` 上报、由 `conversations` 下发，并随 `GET /v1/conversations/:id` 和 `conversations.detail` 返回。它是与 `points: string[]` 按下标一一对应的数组，例：`"point_sources": [[{"record_id":"<原始记录 ID>","revision_id":"<正文版本 ID>","line_index":1}],[]]`。每条要点最多两个位置，空数组表示没有可用依据。无该字段是旧总结，仍照常读取；旧客户端可忽略该字段。 后台把依据按总结 ID 存在 `conversation_point_sources`，和总结同一事务写入。覆盖或删除总结时撤下旧依据。
-- `record_id` 指原始录音记录，`revision_id` 指引用时的当前正文版本（未修正时同原始记录 ID）。`line_index` 是正文按 LF 切开的零基行偏移，计入空行，与转写时间戳、整理后段落编号和模型行号独立。详情的 `records[].revision_id` 标明每条原文的当前正文版本；核对两个 ID，再取 `records[].body` 的对应行。同一秒多句或合并段中的各句可以分别定位。正文版本已更换、记录或行不可用时舍弃该位置，保持要点文字。删除原始记录仍撤下受影响的整份总结。
+- 单场总结的可选 `point_sources` 由 `conversations.put` 上报、由 `conversations` 下发，并随 `GET /v1/conversations/:id` 和 `conversations.detail` 返回。它是与 `points: string[]` 按下标一一对应的数组，例：`"point_sources": [[{"record_id":"<原始记录 ID>","revision_id":"<正文版本 ID>","line_index":1}],[]]`。每条要点最多两个位置，空数组表示没有可用依据。无该字段且仍有效的旧总结可照常读取；旧客户端可忽略该字段。 后台把依据按总结 ID 存在 `conversation_point_sources`，和总结同一事务写入。覆盖或删除总结时撤下旧依据。
+- `record_id` 指原始录音记录，`revision_id` 指引用时的当前正文版本（未修正时同原始记录 ID）。`line_index` 是正文按 LF 切开的零基行偏移，计入空行，与转写时间戳、整理后段落编号和模型行号独立。详情的 `records[].revision_id` 标明每条原文的当前正文版本；核对两个 ID，再取 `records[].body` 的对应行。同一秒多句或合并段中的各句可以分别定位。仍有效的总结中，无法定位的依据不高亮，要点照常显示。删除或正文修正则撤下受影响的整份总结，按下文的版本约定处理。
+
+**可读版专名校对**（共用样例 `schema/fixtures/conversation-name-spelling.json`）。单场总结有常用专名时，读原转写的请求可附带模型字段 `name_spellings: [{ line, original, term }]`。行号与要点的 `lines` 同形，从 1 起。没有专名、模型不可用、私密或已退出整理时不要求该字段。长对话使用原有分块请求，合成请求仍只读摘要候选。可选字段缺失、类型不对或条目无效时，仍可使用正常返回的总结。每场最多处理 16 项，多余项略过，不为校对重试或增加模型调用。
+
+- 目标词必须逐字等于发给该次模型的某个名单词，原字必须在对应行正文出现。两者只含 U+4E00–U+9FFF 的汉字，字数相同、逐字读音相同且原字不同。用 `swift scripts/generate-mandarin-readings.swift [--check]` 从 macOS 默认转拼音生成 `hub/src/data/mandarin-readings.tsv` 和完全相同的 Android asset。文件从 U+4E00 起每字一行，去四声标记，保留 ü 等元音差异，空行表示无读音。多音字只用表中默认读音。同行每个不重叠的出现都替换，重复建议合并，冲突建议按模型顺序保留先核对通过的一项。
+- 上传或保存的 `name_spellings` 由核对通过的 `{ record_id, revision_id, line_index, start, end, term }` 构成。三个位置字段与 `point_sources` 一样。区间在去掉 LF 行中的钟点和说话人前缀后的正文内按 UTF-16 计，含起点、不含终点。后台接到手机上传时复核版本、行和读音，名单由实际写总结的设备核对。后台在同一事务按总结 ID 写入 `conversation_name_spellings`，旧写入者覆盖总结时触发撤下。手机随本机总结行保存。读时只应用到仍是同一版本的原句，撤下总结时一并撤下。校对不产生 `manual.correction`。
+
+**单场总结的录制归属与版本**（合成样例 `schema/fixtures/device-local-conversation.json`）。后台只有在能逐根证明整场是在后台所在电脑录制时才排入单场模型任务，提交前在同一写入边界再验录制归属、成员、有效正文版本、私密和退出状态。设备名称或前缀、是否仍在设备表、模型开关、导入者身份均不能证明录制者。独立后台可以按合格原文整理多设备的一天；后台既有总结保留，缺作者的按未知处理。手机只读写本机 own，旧缓存 `mac_summaries` 不展示、不抵消待写、不转成 own。
+
+新手机上传的每项带 `record_revisions`（对象，键为每个 `record_ids` 根 ID，值为写作时该根的最终正文版本 ID，未修正的值就是根 ID）。不论要点是否引用该根，都要覆盖；后台在保存事务里逐根比对，缺根、多根或版本过时不保存。旧手机省略字段仍按 v1 接收未修正的场次；有修正而不能证明所据版本时回 `stale`，不能让旧正文复活。`point_sources` 只定位少数依据，不是整场版本。修正到达时撤下受影响的旧副本；对已写好的旧格式 own 保留仍可用的场次，对有修正又无法验证版本的撤下重写。手机限于自己录制、模型已开且仍合资格的场次重新生成，保存和投递都复验版本。目标须已确认对应原文和所用修正。迟到的 saved/stale 只结算该目标该次送出的版本；新版结果仍可发。
+
+**v1 混版**。两个能力都是本次只读请求的可选布尔字段，只有严格为 true 且调用方为 Android 才启用，直连与经信箱相同。旧服务明确因新属性拒绝只读请求时，保留原时间窗等参数，去掉新增属性按旧形状重试一次；鉴权失败、移除、网络故障继续走原处理。按实际响应消费显式清理、退出、要点上限和可用专名。
+
+| 手机 | 后台 | 配对、清理、总结 |
+|---|---|---|
+| 新 | 新 | 回执可一次种入；按声明只给显式清理和总结上限/专名。手机用本机语言写，目标收到原文后可收总结。 |
+| 新 | 旧 | 回执缺种子，走本机确认；忽略同步中的天数、声纹、代写、后台语言。缺上限上传最多 5 个要点，本机保留全部；缺词或缺总结 op 不妨碍本机写。旧后台仍可能代写，也无法核对逐根上传版本。 |
+| 旧 | 新 | 旧请求仍有合法的 retention_days、voiceprint（可为 null）、sample_requests、purge_before、delete_conversations 和 sync.language；两种 conversations 操作保留原形。旧手机可能仍跟随策略、折叠本机行、读旧缓存；后台停止新增异机代写。 |
+| 旧 | 旧 | 原 v1 行为，包括跟随电脑策略、按开关分工和旧首页。 |
+
+同后台重配、换后台和迟到回执均按当前认证身份、后台公钥、设备和原文归属隔离。旧配对证明只沿用原撤回权限；不能用来上传或接收另一身份的总结。
+
+**Mac 录音重听（设备协议 v1）**。Mac 在 `audio.sync` 请求中带 `conversation_relisten: 1`，后台以同名同值字段声明能力。旧请求和旧后台返回旧形状。录制 Mac 调 `conversation.relisten.members { record_id }` 得到 `{ id, members, revision_id, eligible, body }`，沿用整场详情的分组。成员含根 ID、有效正文版本 ID、录音起止和可选有效发言时长。只有可结算的请求根带正文。本机兼容路径为 `GET /v1/audio/sync?device=mac&conversation_relisten=1` 及 `POST /v1/audio/conversation-relisten/members`。
+
+- `conversation.relisten.set`（本机兼容路径 `POST /v1/audio/conversation-relisten`）请求为 `{ record_id, revision_id, batch_id, lines: [{ line_index, original_text, replacement? | collapsed:true }] }`。ID 为 ULID，行号按 LF 切开从零起，计入空行。`original_text` 是去钟点和说话人前缀的原句。同一行只能指定一种动作，每个版本整份结果原子替换，空数组清掉之前的结果。重复的批次 ID 仍确认成功，不恢复已替换的旧版本。成功回 `{ duplicate: boolean }`。
+- 只接受录制设备写自己的 `mac.audio` 原始转写。格式错返回 400，越权 403，当前版本或原句不符返回 409 和 `current_revision_id`（根已删除时为 null）。已有人工修正时跳过。私密录音沿用原有可见性，信箱不经手私密原文。直连与信箱使用同一套动作，信箱只转发加密信封。后台以可选小表保存结果和无正文批次回执，History 正文不写回。
 
 ### 6.6 下发变更
+
+Android 可选发送 `sync.participant_aliases: 1`（即 `op:"sync"` 的请求字段），并使用 v1 的 `conversation.alias.set` 上报本机起名。支持时 `sync` 返回 `participant_aliases: 1` 和相应 `changes[]`。名字变更为 `{ seq, kind:"participant_alias", record_id, line_index, participant, name, alias_revision }`，只下发当前版本，手机核对本机录音归属、编号和现存根后落库。没有能力声明的后台不影响本机起名、改名或撤名。私密范围及其名字不经信箱下发。支持场内名字的手机在 `conversations.put` 各条带 `participant_alias_revisions`（根 ID 到该根涉及的名字版本列表），中枢核对后才保存。
 
 - 待下发变更写入 `device_changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, kind TEXT NOT NULL, record_id TEXT NOT NULL, source TEXT, source_ref TEXT, created_at TEXT NOT NULL)`。删除和修正与触发变更的写入在同一事务：
   - `delete`：删除一条 `device` 是已配对设备的记录（不论删除由谁发起，包括这台设备自己，回声无害）。删除可同步的修正时也向其原记录所属设备下发删除。
@@ -722,12 +794,14 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 ### 6.7 手机上传
 
 - 本地加密库为每条记录维护发送状态：待发送 → 已确认（accepted 或 duplicate）/ 被拒（保留原因，设置页可见，不重试）。回执校验同“Mac 待发送记录”：计数之和等于批大小才更新状态，否则整批重试。每批最多 200 条、信封不超过 8 MiB。
+- 手机仅能逐句修正本机录音的原文根。离线时在加密库写事务内核对后照常保存修正，沿用同一送达队列。收到版本冲突（409）后，该版本退出当前显示和整理，作为草稿供用户复核，此后不再上传到任何中枢。连接仍指向拒写的中枢时，等待现有下发流程带回新版本。断开或换电脑后，用户可按手机当前版本复核并再次保存。格式或权限拒绝（400、403）保留本机文字，连接页显示原因。编辑时保存发现该行或根已删除，手机复制用户输入并提示。已入库的草稿若在收到 409 后发现当前版本没有对应行，详情里暂时没有打开该草稿的入口。
+- 真删一个版本时，沿原修正链和 `expected_revision_id` 递归删除所有依赖版本。每个被删版本都按现有流程撤下总结和缓存、下发删除并留下无内容的墓碑。剩余最新版本恢复生效。
 - Android 换电脑配对前说明同步范围。按中枢身份分别确认本机转写的送达。新后台可补收手机里仍可同步的旧转写和本机修正。重发前检查原文和整条修正链，含私密版本的旧转写不向新后台重发。手机写的单场总结等对应转写在当前后台都确认后再发送，发送时复核私密状态和修正来源。旧版回执没有记下接收方。升级时沿用当前配对的待发队列。用户明确重新配对后，如果这台后台还没有独立回执，手机会重发仍可同步的转写，后台按原记录 ID 去重。收到新回执后，再换回这台后台时跳过这些记录。
 - 手机断开配对后写入的修正跟随父记录的已知接收方，首次待发的新原文和修正一起归到新配对。另一台电脑有同一转写的私密版本时，当前后台仍可接收写给它的本机普通或私密修正，前提是它已确认收到这次修改所指的记录。后台按当前设备身份核验修改权限。重新配对取得新身份后，旧身份上传的原记录仍属于旧身份。电脑拒绝这类修正时，手机保留本地文字，并在连接页显示原因。
 - 手机重发已学到退出标记、仍可同步的录音时，在该条发送副本内写 `distill_excluded: true`，修正也带保护字段。中枢在认证的 Android 上传时识别该字段，原文和退出标记在同一事务写入。重复原文须核对内容和归属才合并标记。修正仍按原有权限校验，其原文必须已退出整理。旧中枢的记录校验会拒收带字段的记录，手机见不到支持该字段的回执时保留这些条目待发，其他记录照常同步。直连和信箱都保护原文，回执丢失后按原 ID 重试。手机首次学到某段的退出标记时，其他中枢已确认收到的同一段重新列为待发，下次连到那个中枢时带标记补发一次。用户在手机上让一段录音退出整理时，所有已确认收到它的中枢（含当前中枢）都这样补发一次。当前配对在送达记录启用前已收到的录音同样补发。字段只在上传使用。
 - 手机上删的记录先进本地删除队列，经 `delete` 发出、成功后出队；本地墓碑阻止同一条再次上传。
 - 触发：有新记录后 30 秒、打开应用、网络恢复，以及 WorkManager 每 15 分钟一次（要求有网络）。连不上就指数退避，最长 1 小时；手机可以攒几天数据。
-- `android.audio` 的 `body` 按话轮顺序存放，每句一行 `[HH:MM:SS] 标签：文字`。钟点取该句在录音中的起点，使用手机本地时区在片段起点的偏移，该偏移也写入 `t_start`。标签以发布时为准，本人写「我」，其余写「对方 N」，N 是这场对话里的出场顺序；这场里不到 6 秒、又归不到已编号的人的声音写「对方」，不编号。手机认出“我”以后，别人的声音在这场对话结束后删掉，见 `docs/rules/audio.md`。中枢按 `t_start` 的日期和偏移还原每句话的时间，跨午夜的钟点算到次日。旧格式「对方 N：文字」仍用录音片段起点引用。中枢按同一设备的录音间隔成场、写总结。
+- `android.audio` 的 `body` 按话轮顺序存放，每句一行 `[HH:MM:SS] 标签：文字`。钟点取该句在录音中的起点，使用手机本地时区在片段起点的偏移，该偏移也写入 `t_start`。标签以发布时为准，本人写「我」，其余写「对方 N」，N 是这场对话里的出场顺序；这场里不到 6 秒、又归不到已编号的人的声音写「对方」，不编号。手机认出“我”以后，别人的声音在这场对话结束后删掉，见 `docs/rules/audio.md`。中枢按 `t_start` 的日期和偏移还原每句话的时间，跨午夜的钟点算到次日。旧格式「对方 N：文字」仍用录音片段起点引用。中枢按同一设备的录音间隔成场，接收录制设备提交的总结（6.5）。
 - `android.notification` 和 `android.usage` 仅保留对历史记录的兼容读取，不再新增；旧的 `android.notification` 只可搜索，不进时间线和整理。
 - `android.notification` 的 `title` 是会话名，`body` 是「发送人：正文」或仅正文。中枢把它当作收到的聊天。整理时在前后各两分钟内按会话、发送人和正文比对 Mac 微信，手机预览可为足够长的正文前缀；命中时使用 Mac 记录，手机原文仍可搜索。通知有应用包名时仅微信参与比对，否则用其余条件判断。
 - `android.usage` 只提供应用名和使用时段。
@@ -786,6 +860,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 #### 6.8.5 经信箱的请求和回复
 
 - 信封、加密、`op` 和回复格式都同 6.2、6.5，不改语义。设备把请求信封 PUT 到自己的 `up`。
+- Mac 可以经信箱提交公开原文的逐句修正。`ingest` 和 `records.create` 经信箱返回逐句修正冲突时，`current_text` 为 null，仍提供 `current_revision_id`，批量回执的逐条冲突也是如此。已经投递的回复无法随原文撤回，设备用现有详情读取或下发流程取得新版本。
 - 中枢逐条取出，先核对信封里的 `device` 与信箱所属设备一致（配对信箱要求 `null`），解开后核对消息 `id` 等于明文 `nonce`。不一致的直接删除、不处理。处理完把加密回复 PUT 到这台设备的 `down`（`id` 同请求，AAD 同 6.2，为请求的 `nonce`），回复写成功后再删请求。
 - 直连时以明文返回的错误（400、401、413）在信箱路径下不回复，删除请求并计入状态页的“无法处理”。
 - 防重放：经信箱的请求 `ts` 可以早于中枢时钟最多 30 天、晚于最多 10 分钟。中枢按设备持久保存 `nonce`（`device_nonces(device, nonce, seen_at)`，保留 31 天，配对用独立命名空间）。见过的请求只删除。直连也用这张表，时间窗仍是 10 分钟。
@@ -851,7 +926,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 - 桌面项目页的“有更新的原话”使用实时 `project.evidence`，列表与按需原文都不进离线投影和原文 LRU。中枢无法确认时收起入口，已同步的项目与事项摘要照常可读。实时读取不调用模型，也不使用或改变 Agent 的预算。
 - `now`：仅用通过上述检查的近期事项重建，沿用本机接口的状态反馈。
 - `day.drafts`：中枢本地今天带当天草稿；普通入库合并节流，首批等 30 秒，连续变化至少相隔 5 分钟。润色完成、删除和修正立即发出。收到往日补写时立即更新那一天；有整理结果的往日及更早日期沿用只带未整理补写的规则。最近 29 个往日中，没有保存整理结果的日期按本机时间线的规则生成基本草稿，每段带 `late: true`，每个日期最多 30 段。入库时随普通草稿批次安排更新；升级后从现有变更游标补发，首次同步沿用请求的日期窗口。每页最多为 4 个此类往日实时切段（中转信箱主动推送每次最多 1 个，其余由手机按提示自己拉取），后续日期随 `more` 翻页，继续适用原有体积上限。下推前复核原文公开性，撤下包含已删除或已退出整理记录的往日基本草稿；从事项标记为「不属于这里」的记录只离开那件事，仍留在时间线上，与本机时间线一致。中枢换时区后，窗口内没有整理结果的往日全部按新时区重新下推。
-- `day` 跨时区展示：下推实体仍以中枢自然日 `YYYY-MM-DD` 为键，可附 `day_start` / `day_end`；新客户端结合绝对时刻与必要的邻日 `day` 投影按查看设备本地自然日归日并保留中枢 `date` 与段 `id` 用于写入操作，当天概述与 4.5 规则一致。
+- `day` 跨时区展示：下推实体仍以中枢自然日 `YYYY-MM-DD` 为键，可附 `day_start` / `day_end`；新客户端结合绝对时刻与必要的邻日 `day` 投影按查看设备本地自然日归日并保留中枢 `date`、段 `id`、`t_start` 和完整 `record_ids` 用于写入操作，当天概述与 4.5 规则一致。
 
 #### 6.9.2 增量游标与存储结构
 
@@ -882,6 +957,7 @@ CREATE TABLE project_context_cache (
 - `devices` 表增加 `projection_cursor INTEGER NOT NULL DEFAULT 0` 与 `projection_epoch INTEGER NOT NULL DEFAULT 0`。
 - `distill_state` 维护 `projection_epoch`（整数，初值 1）。清理过旧变更窗口时递增 `projection_epoch`。手工换回旧库或重建全量整理后，在恢复设备服务前用 `bun hub/src/cli.ts projection reset` 切换到新世代；中枢重连已登记的信箱时清空查看设备的旧下行消息。
 - **合并写规则**：写入同一 `(kind, entity_id)` 的新变更时，由数据库触发器在来源写入事务内合并为新行版本，分配更大 `seq`。离线多日的设备只拿到该实体的最新状态，不重放历史中间态；若是删除或撤回，替换为墓碑或按当前记录重新序列化成安全版本，尚未拉取的设备只能读取更新后的状态。
+- 段改写存进 `distill_state` 的 `timeline_corrections:<中枢所属日>`。旧正式段改写继续读取 `{ record_ids, description, revision }`。草稿改写另存段发生时刻 `t_start`、`t_end` 和当时的成员，和旧条目共用依赖索引。改写按日页当前切段结果覆盖正式段 `description` 或草稿 `excerpt`。同一活动补进成员、草稿转正或换时区后，原成员和发生时刻仍能唯一对应时保留，多个适用改写按修订号择新。无法唯一对应时保留改写，列表暂不展示。其依赖被真删、退出整理或变为私密时撤下改写。
 - **拉取与确认操作（新增设备 `op`）**：
 
 | op | body | 返回 | 说明 |
@@ -911,7 +987,7 @@ CREATE TABLE project_context_cache (
 | `records.agent-reads` | `{ record_id, cursor?, limit? }` | 同 `GET /v1/records/:id/agent-reads` | 仅管理员，按时间分页返回工具、时间和读取类型。只列实际返回这条记录的搜索结果和请求原文的读取 |
 | `decision.history`、`decision.history.get` | `{ thread_id }`；详情另传 `fact_id`，续读时传 `record_id, offset` | 同 `GET /v1/threads/:id/decision-history[/:fact_id]` | 只读同项目明确替代的直接上一版和公开依据，每次读取重新核对 |
 | `history.segments` | `{ from, to, device?, include_private? }` | 同 `GET /v1/history/segments` | 详细档时间轴泳道与按小时列表 |
-| `conversations.detail` | `{ record_id, include_private? }` | 同 `GET /v1/conversations/:id` | 展开一场录音的总结与整理后原文 |
+| `conversations.detail` | `{ record_id, include_private? }` | 同 `GET /v1/conversations/:id` | 展开一场录音的总结、可读段与有效版本原文，可读段的可选逐句 `sources` 与校对标记 `spellings` 同 §4.5 |
 | `timeline.query` | `{ project_id?, thread_id?, q?, before?, limit? }` | 同 `GET /v1/timeline` | 项目页“加载更早”或超出本地 90 天窗口的历史段 |
 | `timeline.locate` | `{ record_id }` | 同 `GET /v1/timeline/record/:id` | 搜索结果定位到时间线段 |
 | `project.evidence` | `{ project_id }` | 同 `GET /v1/projects/:id/pending-evidence` | Mac / Windows 项目页实时读取待整理的公开原文入口 |
@@ -921,13 +997,23 @@ CREATE TABLE project_context_cache (
 - `records.list` 默认在过滤与搜索阶段排除有效版本为私密的记录，按原接口游标、响应体积分页。单条正文超出该传输模式上限时标 `body_truncated`，可用 `records.get` 续读正文。此时带 `q` 且请求正文的搜索，在正文有命中且空间放得下时附上 `search_snippet: { before, match, after }`，沿用同一可见性筛选。默认情况下，混合私密的一整场录音详情返回 404，经授权指定 `include_private: true` 后可读取整场。分段与查询接口如单组不可分页且超出响应体积，返回 413，可缩小日期范围或改用逐条读取。
 - 仅经信箱可达时，客户端照常发往 `up` 并在 `down` 等回复（超时 20 秒），界面显示加载态；断网时提示“当前离线，无法读取原文”，已缓存的整理结果照常可读。
 
+Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句的原文坐标，`sources` 的可读区间按新文字重算，收起的句子仍留在 `records[].body` 中。名字和人工修正沿用各自的现有优先级。
+
+`records.get` 返回 Mac 录音的有效版本时，可带 `relisten: { revision_id, lines: [{ line_index, replacement } | { line_index, collapsed: true }] }`。行号以完整版本按 LF 分行从零起算，和 `body_range` 的码点范围独立。一条重听结果随包含该原句起点的正文页返回，单条结果超过单页预算时仍可读取正文。翻页中换重听批次返回 409 并从第一页重读。安卓把同一有效版本分页中的结果拼起来，先应用替换和收起再组段，原文继续用 `body`。旧客户端可忽略可选字段，旧后台未携带时沿用现有组段。
+
+重听结果跟随原文可见性。只转私密且正文相同时，获准读取私密正文的设备继续看到结果，其他读者收到原有的私密标记。退出总结仍能读和提交重听结果。单场总结、搜索、MCP 查询和导出与导入继续读取首轮 History 及既有修正，重听结果不随之导出或导入。共用应用样例见 `schema/fixtures/conversation-language.json` 的 `relisten_application`。
+
+管理设备发起段改写或删除时，从可见日页取整段快照，原文可继续按上述权限与分页机制查看。按需读到的一页 ID 不能代替日页上的完整成员。`devices` 只用于展示来源。
+
 #### 6.9.4 删除和修正的失效链路
 
 满足 `AGENTS.md` “删除就是真删”“删除原始记录后立即撤下受影响的旧摘要、详细版和‘此刻’缓存”的约束：
 
 1. **中枢写入同事务**：`db.deleteMany`、`db.ingest`（收到 `manual.correction`）、`store.removeProject`、`store.detachFact`、`correctTimelineSegment`、`deleteTimelineSegment` 在现有撤下逻辑的同一数据库事务内：
    - 立即清理受影响的 `project_context_cache` 行；
+   - 真删录音根或正文版本时同事务级联删除对应重听结果和批次回执。有效正文发生改动时撤下该根的重听文字，保留无正文的重试回执。正文相同的转私密和退出总结沿用重听结果，读取按有效版本权限过滤。
    - 在 `projection_changes` 中为每个受影响的 `day`、`thread`、`project`、`project_context`、`now` 写入 `op='delete'`（已撤下待重整或已删除）或无被删内容的最新 `op='upsert'`，并标记 `urgent = 1`；
+   - 跨日原文涉及的已下推草稿一起撤下或重算，包括邻日尚无 `days.detail` 的情形。单独改写或撤下草稿改写也会刷新受影响的邻日投影。
    - 为每条被删原始记录和因修正需要清除缓存的原文版本写入 `(kind='record_gone', entity_id=record_id, op='delete', urgent=1)`；
    - 删除 `relay_receipts`（排除 `pair_reply`），用紧急序号标记已投递但仍可能留在信箱 `down` 的旧投影推送和原文读取回执，重连时优先清除。
 2. **即时触达**：
@@ -935,7 +1021,7 @@ CREATE TABLE project_context_cache (
    - 中转信箱：中枢优先 `DELETE` 该设备 `down` 中旧推送和可能含旧正文的读取回执，再投入一条不含正文的 `projection.invalidate`。客户端按列表清除缓存后，以原拉取游标续拉。若失效项无法装入一封信，改发 `projection.reset`。
 3. **设备端立即清除**：
    - 查看端本地加密缓存开启 `PRAGMA secure_delete = ON`，收到 `op='delete'` 或 `record_gone` 后在同一事务内删除对应缓存行、清掉内存中的原文 LRU、立即重算或删除桌面小组件快照；处理完成后发 `projection.ack`。
-   - 若删除本身由当前查看端发起，收到中枢 `200` 回复后立即在本地乐观清除受影响段和缓存，不必等下一轮拉取。
+   - 若删除由当前有写权限的管理设备发起，收到中枢 `200` 回复后立即在本地乐观清除受影响段和缓存，不必等下一轮拉取。
 4. **物理边界**：删除发生时处于离线状态的查看设备，在下次连上中枢前本地缓存仍会暂时保留旧摘要；重新连上后必须在展示刷新前优先应用 `projection.invalidate` / `projection.pull`。
 
 #### 6.9.5 传输方式：本机快路与经信箱（复用 6.8 `down`）
@@ -971,11 +1057,12 @@ CREATE TABLE project_context_cache (
 
 #### Android 查看端（2026-11-24）
 
-- 单场对话总结随常规 `conversations` 回复下发给采集和查看设备。开着手机对话总结的 Android 可随这份结果接收可选 `known_terms`，见 6.5。
+- 新 Android 只读这部手机写的单场总结；开着总结时可从当前后台取得专名（6.5）。断开、移除或丧失对应权限后撤下该连接的投影、内存原文、已失效的后台专名及旧总结缓存；本机录音、设置、声音、转写、own 和已经收到的真删、私密修正、退出整理继续生效。
 - Android 设备可使用采集或查看邀请，也可在这两种权限之间切换。Mac 设置的“添加设备 → 手机”签发查看邀请。既有手机配对继续有效。设备协议 `relay` 的加密成功回复含当前设备的 `role`，Android 仅在 `view` 下拉取，旧中枢未返回权限时按采集处理。
 - 打开 App、前台每 30 秒及现有的 15 分钟定期同步检查时间线。直连优先，经信箱处理 `projection.delta`、`projection.invalidate`、`projection.hint` 和 `projection.reset`，遇到缺口从已保存游标拉取。同步只保存 `day` 实体，冷启动使用 `window_days=30`。游标和最近 30 天的实体原子写入同一个 Android Keystore AES-GCM 加密快照，落盘后确认。删除、原文失效与重置先应用到缓存，采集权限、设备请求 401、解除配对或信箱凭证被拒时清空。
-- 时间线按天显示概述、已整理段落和当天草稿，手机本地录音的原文 ID 都被时间线覆盖时折叠为中枢段。多台设备出现在当天时间线时，简约档提供设备筛选，默认显示全部设备，筛选后只显示所选设备的段和本机录音，概述也随之收起；没有 `devices` 的旧缓存段继续显示以保持兼容。点开中枢段按需调用 `records.get`，带 `include_corrections` 以显示最新的修正，不传 `include_private`，原文只存在当前详情页内存，离页或失效时清除。经信箱的投影和原文读取回复不进入手机持久同步日志。
+- 时间线按天显示概述、已整理段落和当天草稿，按手机本地日和私密分组先建立本机对话行，音频索引过期但有本机转写也建行。逐段用 record_ids 对照这部手机实际录制的根 ID；全部为本机的重复投影仅保留相应本机行。混合段保留一次标题、描述及远端原文入口，内嵌每场匹配的本机对话入口，离线可读，不再另列同场。按手机本地日去重。同一场命中当天多个混合段时，按该日列表既定顺序仅在第一个匹配段放本机入口，其余段仍保留共享内容。跨日不移动本机行，也不把不同段或日期的 ID 汇总成覆盖证明。根 ID 缺失或无法可靠归属的旧段独立保留，不按时刻、标题或设备类别推断。多台设备出现在当天时间线时，简约档提供设备筛选，默认显示全部设备，筛选后只显示所选设备的段和本机录音，概述也随之收起；没有 `devices` 的旧缓存段继续显示以保持兼容。点开中枢段按需调用 `records.get`，带 `include_corrections` 以显示最新的修正，不传 `include_private`，原文只存在当前详情页内存，离页或失效时清除。经信箱的投影和原文读取回复不进入手机持久同步日志。
 - 补整理今天（2026-12-05）：今天的时间线在前台显示时，手机按 Mac、Windows 同一条规则判断（样例 `schema/fixtures/timeline-catch-up.json`：有草稿、`detail.cutoff` 落后至少 30 分钟、这台手机 30 分钟内没请求过），发 `timeline.catch-up { date }`，`date` 是草稿所在 `day` 实体的日期（中枢的今天）。中枢只受理自己的今天，每台设备 30 分钟最多一次（记在内存，重启后可提前一次），按 4.8 入一条 `regen_days`（from = to = 今天），同类请求在排队或执行时合并。返回 `{ request: { id, status } | null }`，`null` 表示不是今天或未到间隔；日期格式非法 400。直连收到请求对象后前台每 10 秒刷新一次，直到当天的已整理部分（`cutoff`、概述、已整理段）变化或满 3 分钟；经信箱只投递不等回复，结果随下一次下推到达，回复由下一次扫信箱删除。旧中枢不认识这个 op，回 400，手机忽略。
+- 现在整理（2026-12-10）：手机首页看今天、有草稿时，草稿数量后面带“现在整理”。点按发 `timeline.organize-now {}`，中枢按 4.8 的 organize_now 处理（设备键是这台手机），回 202 或 200 和 `{ request, already_organizing, cooldown }`；请求体里的其他字段忽略。手机按 `cooldown.kind` 显示冷却原因，直到 `until`。旧中枢不认识这个 op 回 400，只采集的设备回 403，手机收到 400、403、404 时隐藏入口。
 
 #### 6.9.7 实现说明与边界
 
@@ -1006,6 +1093,8 @@ CREATE TABLE project_context_cache (
   - `agent` 的写入走 `agent.append`，调用 `ingest` 返回加密 403。创建的 `manual.agent` 及其后续修正都用调用方 `device_id`。旧 HTTP 接口仍写历史身份 `"mac"`。
 - 历史 `device = "mac"` 的记录照常展示、搜索与整理。今后走设备协议采集的 Mac 记录使用 `mac-<8 位 base32>`。Mac 管理设备可删除和修正历史 `device = "mac"` 的记录。历史记录和活动段的读取筛选 `device=mac` 包含旧 `mac` 和新 `mac-<id>`；指定完整设备 ID 时仍精确匹配。归属、鉴权和同步继续校验完整设备 ID；唯一例外是本机登记的 Mac（`platform=mac`、`local_only=1`）在音频模块与历史 `device = "mac"` 视为同一音频身份，以保证已确认声纹、命名说话人、相邻 10 分钟内的对话分场、试听样本请求、补转写/重认及保留期清理连续不断，不改写已有记录。
 
+上述旧别名用于展示和已有音频连续性。单场总结按 6.5 在入队、落库时分别证实每个根的同机录制归属；历史导入保留原 ID，导入到这台机器本身不授予创作权。
+
 #### 6.10.2 同机时的本机快路
 
 - 本机监听 `127.0.0.1:<port>` 提供 `POST /v1/device`、`GET /v1/device/hello` 和 `GET /v1/device/events`。设备请求仍用 6.2 的 HPKE 信封与相同权限分发。已生成中枢身份时，`hello` 返回 `{ hub_id, v: 1 }`，否则返回 401。
@@ -1026,8 +1115,8 @@ CREATE TABLE project_context_cache (
   - 插件子进程不接触设备私钥与管理令牌，且中枢在远端时自动随宿主获得信箱回退能力。
 - **音频转写（`AudioCoordinator` + `ra-audio-worker`，已实施）**：
   - 有 `collector-link.json` 时，`AudioCoordinator` 直接经宿主共享 `HostDeviceSession` / `DeviceClient` 调用 `audio.sync` 与 `audio.sync.ack`，并以 `--device <mac-id> --transport stdio` 启动 `ra-audio-worker`（不传 `--hub`，子进程不读取 `token` 或设备私钥）。
-  - `ra-audio-worker` 在加载模型前先 `dup` 标准输入输出为私有描述符并将 fd 0/1 重定向到 `/dev/null`（避免原生 C 库日志破坏协议），再以逐行 JSONL 向宿主发出 `{"id":<序号>,"op":"<op>","body":{...}}`，宿主校验 `op` 仅限白名单（`audio.sync`、`audio.embeddings`、`audio.skipped`、`audio.samples`、`audio.lines`、`ingest`；其中 `ingest` 只允许 `source="mac.audio"` 并覆盖 `device` 为 `mac-<id>`），经 `DeviceClient` 发送后回写 `{"id":<序号>,"ok":true,"status":200,"body":{...}}` 或失败时的固定错误类别。
-  - 没有 `collector-link.json` 或收到 401 移除回退时，仍沿用原 `--hub` + `token` 路径。
+  - `ra-audio-worker` 在加载模型前先 `dup` 标准输入输出为私有描述符并将 fd 0/1 重定向到 `/dev/null`（避免原生 C 库日志破坏协议），再以逐行 JSONL 向宿主发出 `{"id":<序号>,"op":"<op>","body":{...}}`，宿主校验 `op` 仅限白名单（`audio.sync`、`audio.embeddings`、`audio.skipped`、`audio.samples`、`audio.lines`、`conversation.relisten.members`、`conversation.relisten.set`、`ingest`；其中 `ingest` 只允许 `source="mac.audio"` 并覆盖 `device` 为 `mac-<id>`），经 `DeviceClient` 发送后回写 `{"id":<序号>,"ok":true,"status":200,"body":{...}}` 或失败时的固定错误类别。
+  - 没有 `collector-link.json` 或收到 401 移除回退时，仍沿用原 `--hub` + `token` 路径。重听的能力协商、成员请求、临时收起及最终结果通过同一宿主代理传输。远端先直连，必要时经加密信箱重试同一批次。
 - **采集健康上报（`collector.status`，已实施）**：
   - 有 `collector-link.json` 时，采集端通过 `HostDeviceSession` 每 60 秒或在出错（待发送队列降级/丢弃、转写失败增加、hub 忙或发送报错，受 5 秒最短冷却约束）时发送 `op: "collector.status"`，载荷为 `{ time, transcription, outbox_bytes, outbox_dropped, outbox_degraded, hub_busy, queue_peak }`（录音关闭时 `transcription` 显式编码为 `null`）；同时保留本地 `collector-status.json` 供离线诊断与未登记回退使用。
   - 中枢在 `DeviceService` 严格校验字段后按 `device_id` 存入 `distill_state`（`collector_status:<device_id>`，移除设备时删除）；`hubStatus` 优先读取设备上报（优先本机 Mac，其次其他 Mac，按最新时间排序），无上报时回落到 `collector-status.json`，状态页展示保持不变。
@@ -1045,8 +1134,8 @@ CREATE TABLE project_context_cache (
 |---|---|---|---|
 | `records.create` | POST `/v1/records` | 1 节记录对象，顶层直传，`source` 为 `manual.*` | 写入回执 `{ accepted, duplicates, rejected }` |
 | `delete` | DELETE `/v1/records` | `{ ids }`（1–100 个 ULID），兼容 6.5 的 `device?`，忽略其值 | `{ deleted }`，非管理设备只删自身记录 |
-| `segment.correct` | PATCH `/v1/days/:date/segments/:id` | `{ date, id, description }` | `{ item }` |
-| `segment.delete` | DELETE `/v1/days/:date/segments/:id` | `{ date, id, record_ids }`，完整段成员 | `{ deleted }` |
+| `segment.correct` | PATCH `/v1/days/:date/segments/:id` | `{ date, id, description, t_start, record_ids }`，旧正式段请求见 4.5 | `{ item }` |
+| `segment.delete` | DELETE `/v1/days/:date/segments/:id` | `{ date, id, t_start, record_ids }`，旧正式段请求见 4.5 | `{ deleted }` |
 | `segment.exclude` | POST `/v1/days/:date/segments/:id/exclude` | `{ date, id, t_start, record_ids }`，HTTP 请求体只需开始时刻与完整成员 | `{ excluded, invalidation }`，仅管理员 |
 | `privacy.forget.preview` | POST `/v1/privacy/forget/preview` | `{ minutes }`，仅管理员 | `{ minutes, from, to, count, selection }` |
 | `privacy.forget` | POST `/v1/privacy/forget` | `{ minutes, to, selection }`，仅管理员，沿用跨设备删除限额 | `{ deleted }` |
@@ -1064,6 +1153,7 @@ CREATE TABLE project_context_cache (
 | `audio.sample.get` | GET `/v1/audio/samples/:id` | `{ id }` | `{ mime, data_base64 }`，标准 Base64，保留原 MIME 类型 |
 | `status.get` | GET `/v1/status` | — | 中枢状态，查看角色的 `database.file` 为 `null` |
 | `diagnostics.get` | GET `/v1/runtime/background?source=hub` | — | `{ source, events, skipped, modified_at? }`，中枢的结构化日志摘要 |
+| `operations.capabilities` | GET `/v1/operations/capabilities`（本机采集端） | `{}` | `{recent_events:1}`，采集、查看和管理设备可查询 |
 | `operations.publish` | POST `/v1/operations/publish`（本机采集端） | `{events,gaps?}`，本机另带 `device` | `{accepted,gaps}`，按已验证身份落库 |
 | `operations.list`、`operations.trace` | GET `/v1/operations` 或其 `:trace_id` 子路径 | 可选查询参数或 `{ trace_id }` | 操作列表或单条因果链，仅管理设备 |
 | `diagnostic.case.create`、`diagnostic.case.get` | POST `/v1/diagnostic-cases`、GET `/v1/diagnostic-cases/:id` | 时间范围和类型，或 `{ id }` | 诊断编号或该次预览的完整诊断包，仅管理设备 |
@@ -1090,8 +1180,10 @@ CREATE TABLE project_context_cache (
 | `devices.remove` | DELETE `/v1/settings/devices/:id` | `{ id }` | `{ deleted: true }` |
 | `devices.role.update` | PUT `/v1/settings/devices/:id/role` | `{ id, role }`（6.11.2） | `{ id, role }` |
 
+段改写和删除在本机 HTTP、直连设备和中转信箱共用同一套事务内确认。远程设备沿用其共享日页可见范围，按原文实时切出的往日基本草稿限最近 29 个往日。收到 `409` 时重新读当前段。新的请求重放已删除的段返回 `404`。同一加密信封的回执处理沿用设备协议。
+
 - 日期为有效的 `YYYY-MM-DD`。设备 ID 采用 6.2 格式，provider 只接受 `anthropic` 或 `openai-compatible`。段 ID 支持字母、数字、下划线、冒号、点和连字符，最长 200，单独的 `.` 和 `..` 非法。其余路径 ID 支持字母、数字、下划线和连字符，最长 128。多余参数、非法字段、无效路径参数和未登记的 op 返回 400（角色越权优先返回 403）。
-- `records.create` 和原 HTTP 写入一样在入库阶段校验：格式错误时返回 200 和含逐字段错误的 `rejected` 回执，不入库。
+- `records.create` 和原 HTTP 写入一样在入库阶段校验。普通记录的格式错误返回 200 和含逐字段错误的 `rejected` 回执。带逐句修正元数据的记录按第 3 节返回对应状态。
 - 管理身份允许表中所有操作。采集和查看身份的 `delete` 仍按 6.5 处理。查看身份另可调用 `status.get` 和 `diagnostics.get`。直接授予 `admin`、移除或降级最后一台管理设备沿用 6.11.2。目标不存在通常为 404，段成员变化或最后一台管理设备保护返回 409，删除限额为 429，设置和信箱的服务错误沿用原接口，如 502、503 或 507。
 - 经信箱的完整 UTF-8 JSON 回复（包括 `status`、`body` 以及音频 Base64 编码的开销）最多 **640 KiB**，超出返回 413。可缩小查询范围或改用直连。经信箱修改端口时，中枢先将成功回复写入下行信箱，再退出重启。音频样本和模型调用详情不进入回复缓存。Mac 将试听样本解码为内存中的音频数据，交给原有的波形显示和播放器。中枢的结构化日志通过 `diagnostics.get` 获取，运行记录页的整理、采集结构化日志通过 `runtime.background` 获取。
 - `diagnostics.get` 复用中枢的脱敏后台日志接口。`audit.list` 是 Agent 读取审计。完整安全审计由本机接口提供，安全事件提示另有管理设备 op（6.11.4）。
@@ -1150,11 +1242,16 @@ CREATE TABLE project_context_cache (
 | AI 查询与追加（`agent.now/get/search/timeline/context/append/audit_sync`） | 禁止 | 禁止（2026-11-24 起，AI 查询可读私密原文） | 允许 | 允许 |
 | 跨设备编辑与纠错（`records.create`、`segment.correct`、`facts.*`、`pending.*`、`distill.request/list`） | 禁止 | 禁止 | 允许 | 禁止 |
 | 补整理今天（`timeline.catch-up`，见 6.9「Android 查看端」） | 禁止 | 允许（只限中枢的今天，每台 30 分钟一次） | 允许 | 禁止 |
+| 现在整理（`timeline.organize-now`，见 6.9「Android 查看端」） | 禁止 | 允许（只限中枢的今天，每台 5 分钟一次） | 允许 | 禁止 |
 | 跨设备删除与移除项目（`delete` 任意设备、`segment.delete`、`project.remove`） | 禁止 | 禁止 | 允许（真删按 6.11.4 限流） | 禁止 |
 | 状态查看（`status.get`、`diagnostics.get`） | 禁止 | 允许（只读概况） | 允许（完整） | 禁止 |
 | 设置、密钥、审计、设备管理（`settings.*`、`devices.*`、`runtime.*`、`audit.list`、`settings.security-events.*`、`audio.settings.*`、`audio.purge`、`speakers.list`、`audio.sample.get`） | 禁止 | 禁止 | 允许 | 禁止 |
 
 - 权限校验统一在 `DeviceService.dispatch` 入口执行（基于信封解开后已验证的 `device` 对应数据库中的 `role`），越权一律返回加密的 `status: 403`（`{ "error": "当前设备权限不足" }`）并写入安全审计。已实现的设备 op 包括 6.5、6.9 的读写操作、6.10.5 的 Agent 直连操作，以及 6.10.4 的全部查看窗口 op。`agent` 的拉取只含 `project_context`，订阅只提示该类变更。私密原文只在中枢内存中生成回复，查看端的内存展示与清理待接入。
+
+Android 查看设备对共享段的 `segment.correct/delete` 返回 `403`。该设备自己采集的原文继续通过本设备的修正和删除协议同步。
+
+本机认声和阅读自己录制的对话不需要查看权。混合段里的其他设备原文仍按当前角色鉴权；撤回查看权时清除其远端详情，包括已经打开的页面。本机已有的删除、修正和退出标记不随连接撤销。
 
 #### 6.11.2 权限授予与变更流程
 
@@ -1199,7 +1296,7 @@ CREATE TABLE project_context_cache (
 1. **远程删除限流与熔断**：
    - 远程设备（`local_only=0`）通过设备 op 真删**其他设备**的原始记录时共用全库滑动窗口，包括 `delete` 和 `segment.delete`。按实际删除的其他设备记录及其连带修正计数，同一条只计一次；删除本设备自己采集的记录不计入（密钥泄露也只波及这台设备自己的数据，手机等采集端的删除不会被共享额度拦下）。每分钟最多 **200 条**、每 24 小时最多 **1,000 条**，重启或更换设备不清零。超出时整批不删，返回加密 `429`（`{ "error": "远程删除达到安全上限，请在中枢本机执行或稍后再试" }`）。
    - 本机登记设备（`local_only=1`）和旧本机管理接口不占远程限额。本机登记设备与中枢同机，原本即可使用本机管理令牌操作。远程限额防的是远程设备密钥泄露。
-   - `segment.delete { date, id, record_ids }` 沿用 4.5 的段删除，成员发生变化返回 `409`。 `project.remove` 只解除归属，保留原始记录，无删除计数。
+   - `segment.delete { date, id, t_start, record_ids }` 按 4.5 重算并复核整段原文，再核对额度。成员变化返回 `409`，超额返回 `429`，两种情况都不删除原文。成功回执的 `deleted` 含连带修正。 `project.remove` 只解除归属，保留原始记录，无删除计数。
    - `segment.exclude` 按中枢日期、段 ID、绝对开始时刻和确认时的成员核对，草稿按当前切段结果核对。成员已变或无法唯一定位返回 `409`。确认后以原始记录根 ID 保存排除状态，同事务撤下相关日概述、事项、项目及录音总结，并发送派生缓存失效通知。后续修正继承排除状态。原有原文读取权限与用户手动标记的公开原话照旧。共用同一原文的其他段也受影响。
 2. **安全审计表（`security_audit`）**：
    - 新增持久化审计表 `security_audit(id TEXT PRIMARY KEY, at TEXT NOT NULL, actor_device TEXT, action TEXT NOT NULL, target TEXT, ok INTEGER NOT NULL, detail_code TEXT)`（不含任何记录正文），定期清理超过 **90 天** 的事件。本机管理令牌可读 `GET /v1/settings/security-audit`，返回 `{ events }`（最近 200 条）。
@@ -1220,6 +1317,8 @@ CREATE TABLE project_context_cache (
 ### 6.12 Mac / Windows 连接远端后台与经信箱上传
 
 Mac 和 Windows 均可在「设置 › 后台服务」粘贴服务器或另一台电脑签发的邀请链接。切换后，新记录发往远端，本机既有记录按下述范围做一次可续传的导入，同时保留切换前的本机加密库以便切回。远端电脑可经 6.8 的信箱上传，同机模式继续走本机快路。Windows 端复用同一 `hub-binding.json` v1、`remote-<hub_id>/collector-link.json`、`remote-<hub_id>/agent-link.json` 和设备协议 v1（设备 ID 为 `win-<8 位 base32>`，来源含 `windows.screen`、`windows.browser`、`windows.audio`、`windows.wechat`，设备私钥和信箱令牌经当前用户 DPAPI 加密存放在 `remote-<hub_id>/`，查看投影缓存以 `viewer-cache.enc` 加密落盘，插件与音频转写子进程走 `--transport stdio`）。本节接在 6.9–6.11 后；`server-deployment.md` 第 6 节的整库搬迁仍适合需要保留既有整理结果的场景。
+
+**本轮边界**。设备独立录音、认声、保留期和单场写作的改动覆盖 Android 与后台。远端后台模式的 Mac 仍有以下桌面依赖，无法保证断网后完整工作，也没有远端录音单场写作的接替者；Windows 客户端维持冻结。手机断开时原后台尚未签收的待删不保证最终送达。
 
 #### 6.12.1 设置向导
 

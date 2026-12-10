@@ -44,6 +44,9 @@ struct RecordInspector: View {
   @State private var deleteError: String?
   /// 展开了“记录时的情况”的那条记录；换一条记录时自然又是收起的。
   @State private var contextOpen: String?
+  @State private var conversationShowsOriginal = false
+  @State private var conversationLineEdit: ConversationLineEdit?
+  @State private var lineGoneNotice: UUID?
 
   var body: some View {
     Group {
@@ -53,6 +56,19 @@ struct RecordInspector: View {
       else if let detail { ScrollViewReader { scroll in content(detail, scroll: scroll) } }
       else if let error = reading.error { pageNote(ReadingNote(text: error, tone: .problem) { reload += 1 }) }
       else { pageNote(DelayedProgress()) }
+    }
+    .safeAreaInset(edge: .bottom) {
+      if lineGoneNotice != nil {
+        ReadingNote(text: L10n.conversationLineGoneCopied)
+          .padding(12)
+          .frame(maxWidth: .infinity)
+          .background(.regularMaterial)
+      }
+    }
+    .task(id: lineGoneNotice) {
+      guard lineGoneNotice != nil else { return }
+      do { try await Task.sleep(for: .seconds(4)) } catch { return }
+      lineGoneNotice = nil
     }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in active = true }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in active = false; verifiedMark = nil }
@@ -104,6 +120,10 @@ struct RecordInspector: View {
       }
       try Task.checkCancellation()
       guard revision == store.revision, binding == store.api.currentBinding, markAvailable else { return }
+      if let edit = conversationLineEdit, edit.binding == binding, let transcript,
+         transcript.records?.contains(where: { edit.line(in: $0) != nil }) == false {
+        finishMissingLine(edit)
+      }
       verifiedMark = mark
       withAnimation(detail == nil ? Motion.standard : nil) {
         reading.conversation = transcript
@@ -116,7 +136,10 @@ struct RecordInspector: View {
     }
     catch is CancellationError {}
     catch {
-      guard !Task.isCancelled, revision == store.revision else { return }
+      guard !Task.isCancelled, revision == store.revision, binding == store.api.currentBinding else { return }
+      if let edit = conversationLineEdit, edit.binding == binding, (error as? HubError)?.status == 404 {
+        finishMissingLine(edit)
+      }
       verifiedMark = nil
       let message = marked == nil
         ? UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
@@ -127,6 +150,14 @@ struct RecordInspector: View {
         reading.error = message
       }
     }
+  }
+
+  private func finishMissingLine(_ edit: ConversationLineEdit) {
+    guard conversationLineEdit === edit else { return }
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(edit.input, forType: .string)
+    conversationLineEdit = nil
+    lineGoneNotice = UUID()
   }
 
   /// 聊天里的一句话单独看不出在说什么，带上同一个聊天里前后各几句。只有这一句时不算聊天。
@@ -165,6 +196,7 @@ struct RecordInspector: View {
     let matched = range == nil ? nil : version?.id
     let showOriginal = reading.showOriginal ?? (matched == r.id)
     let visibleMatch = matched == r.id && cur.id != r.id && !showOriginal ? nil : matched
+    let sentenceEdit = conversation?.records?.first { $0.id == r.id && $0.revisionId == cur.id }?.lineCorrections?.isEmpty == false
     return ScrollView {
       VStack(alignment: .leading, spacing: 28) {
         if let back {
@@ -181,7 +213,7 @@ struct RecordInspector: View {
           header(d)
           actions(d, quoting: version?.id ?? (shown == r.id ? cur.id : shown))
         }
-        if cur.id != r.id {
+        if cur.id != r.id && !sentenceEdit {
           // cur.start 是修正记录写入的时间。
           HStack(spacing: 8) {
             PhIcon("note-pencil", size: 14)
@@ -195,7 +227,11 @@ struct RecordInspector: View {
           .foregroundStyle(Palette.muted)
         }
         if let conversation {
-          ConversationBody(detail: conversation, scroll: scroll, userScrolling: $userScrolling)
+          ConversationBody(detail: conversation, record: r, scroll: scroll, userScrolling: $userScrolling,
+                           showRaw: $conversationShowsOriginal, lineEdit: $conversationLineEdit,
+                           onLineRefreshed: { reading.conversation = $0 },
+                           onLineGone: { finishMissingLine($0); reload += 1 },
+                           onLineSaved: { reload += 1; store.refreshContentSoon() }, search: search)
             .id(conversation.id)
         }
         if conversation == nil || matched == cur.id {
@@ -208,7 +244,7 @@ struct RecordInspector: View {
               .padding(.horizontal, -TimelineReadingLayout.edge)
           }
         }
-        if showOriginal, cur.id != r.id {
+        if showOriginal, cur.id != r.id && !sentenceEdit {
           VStack(alignment: .leading, spacing: 8) {
             Text(L10n.original).sectionTitle()
             RecordBodyText(text: r.body ?? "", source: r.source, searchRange: matched == r.id ? range : nil)
@@ -412,7 +448,7 @@ struct RecordInspector: View {
   private func copyButton(_ d: RecordDetail) -> some View {
     Button {
       NSPasteboard.general.clearContents()
-      let original = conversation.flatMap(ConversationBody.originalTranscript) ?? d.current.body ?? d.record.title
+      let original = conversation.flatMap { ConversationBody.originalTranscript($0) } ?? d.current.body ?? d.record.title
       NSPasteboard.general.setString(original, forType: .string)
       withAnimation(Motion.quick) { copied = true }
       copyReset?.cancel()
@@ -729,11 +765,17 @@ struct NoteSheet: View {
 /// The summary, readable paragraphs and original lines share the record's scroll view.
 struct ConversationBody: View {
   let detail: ConversationDetail
+  let record: HistoryRecord
   let scroll: ScrollViewProxy
   @Binding var userScrolling: Bool
+  @Binding var showRaw: Bool
+  @Binding var lineEdit: ConversationLineEdit?
+  let onLineRefreshed: (ConversationDetail) -> Void
+  let onLineGone: (ConversationLineEdit) -> Void
+  let onLineSaved: () -> Void
+  var search: RecordSearchFocus? = nil
   @Environment(\.viewerAccent) private var accent
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var showRaw = false
   @State private var showAll = false
   @State private var pending: Jump?
   @State private var highlighted: Jump?
@@ -741,8 +783,13 @@ struct ConversationBody: View {
   @State private var originalView = ConversationOriginalTextView.Reference()
   @State private var transcript: ConversationTranscript?
   @State private var visibleTurnJump: UUID?
+  @State private var playback = ConversationPartPlayback()
+  @State private var nameEdit: ConversationAliasEdit?
+  @State private var locatedName: RecordSearchFocus?
+  @Environment(ViewerStore.self) private var store
 
   private static let previewTurnCount = 80
+  private static let originalAnchor = "conversation-original"
 
   private struct Jump {
     let id = UUID()
@@ -767,7 +814,7 @@ struct ConversationBody: View {
   }
 
   private var readyToJump: Jump? {
-    guard !userScrolling, let pending, showRaw || !pending.needsOriginal,
+    guard !userScrolling, let pending, showRaw == pending.needsOriginal,
           showAll || !pending.needsAllTurns else { return nil }
     return pending
   }
@@ -775,33 +822,40 @@ struct ConversationBody: View {
   var body: some View {
     let c = detail
     let hasSummary = ["ready", "waiting", "private"].contains(c.state)
-    VStack(alignment: .leading, spacing: 0) {
-      LazyVStack(alignment: .leading, spacing: 0) {
-        summary(c)
-        if c.turns.isEmpty {
-          ReadingNote(text: L10n.noReadableTranscript).padding(.top, hasSummary ? 32 : 0)
-        } else {
-          Text(L10n.conversationContent).sectionTitle().padding(.top, hasSummary ? 32 : 0)
-          let count = showAll ? c.turns.count : min(c.turns.count, Self.previewTurnCount)
-          ForEach(0..<count, id: \.self) { index in
-            anchoredTurn(c.turns[index], index: index)
+    LazyVStack(alignment: .leading, spacing: 0) {
+      summary(c)
+      HStack(alignment: .firstTextBaseline) {
+        Text(L10n.conversationContent).sectionTitle()
+        Spacer()
+        if detail.records?.isEmpty == false {
+          Button(showRaw ? L10n.showReadableTranscript : L10n.showOriginalTranscript) {
+            pending = nil
+            highlighted = nil
+            guard lineEdit?.busy != true, nameEdit?.busy != true else { return }
+            nameEdit = nil
+            showRaw.toggle()
+            if !showRaw { lineEdit = nil }
+            if showRaw { playback.stop() }
           }
-          if c.turns.count > Self.previewTurnCount {
-            Button(showAll ? L10n.collapse : L10n.showTurns(c.turns.count)) { showAll.toggle() }
-              .buttonStyle(.accentLink).font(.system(size: TextSize.body)).padding(.top, 20)
-          }
+          .buttonStyle(.accentLink).font(.system(size: TextSize.body))
         }
       }
-      if detail.records?.isEmpty == false {
-        Button(showRaw ? L10n.hideOriginalTranscript : L10n.showOriginalTranscript) { Motion.animate { showRaw.toggle() } }
-          .buttonStyle(.accentLink).font(.system(size: TextSize.body)).padding(.top, 32)
-        if showRaw, let original = localizedOriginal {
-          let ranges = ConversationOriginalText.ranges(in: original, for: rawHighlightRows)
-          ConversationOriginalText(text: original, highlights: ranges.keys.sorted().compactMap { ranges[$0] },
-                                   accent: accent, reference: originalView,
-                                   intensity: highlighted?.needsOriginal == true ? 1 : 0)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 8)
+      .padding(.top, hasSummary ? 32 : 0)
+      if showRaw, let original = localizedOriginal {
+        originalReading(original)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.top, 20)
+          .id(Self.originalAnchor)
+      } else if c.turns.isEmpty {
+        ReadingNote(text: L10n.noReadableTranscript).padding(.top, 20)
+      } else {
+        let count = showAll ? c.turns.count : min(c.turns.count, Self.previewTurnCount)
+        ForEach(0..<count, id: \.self) { index in
+          anchoredTurn(c.turns[index], index: index)
+        }
+        if c.turns.count > Self.previewTurnCount {
+          Button(showAll ? L10n.collapse : L10n.showTurns(c.turns.count)) { showAll.toggle() }
+            .buttonStyle(.accentLink).font(.system(size: TextSize.body)).padding(.top, 20)
         }
       }
     }
@@ -811,10 +865,30 @@ struct ConversationBody: View {
       guard !Task.isCancelled else { return }
       transcript = prepared
     }
+    .task(id: transcript?.detail == c ? search : nil) {
+      guard let search, let index = search.participantLine, search != locatedName,
+            let row = transcript?.rawRows.firstIndex(where: {
+              $0.record.id == record.id && $0.record.revisionId == search.version && $0.index == index
+            }) else { return }
+      locatedName = search
+      showOriginal(rows: [row])
+    }
+    .task(id: transcript?.detail == c && !store.settingsPresented ? transcript?.detail : nil) {
+      playback.reset()
+      guard let transcript, transcript.detail == c, !store.settingsPresented,
+            record.source == "mac.audio", !transcript.playbackParts.isEmpty,
+            let route = store.api.currentBinding, let source = store.conversationAudio(on: route) else { return }
+      await playback.load(transcript, opening: record, source: source, on: route, store: store)
+    }
+    .onChange(of: store.momentWindowVisible) { _, visible in
+      if !visible { playback.stop() }
+    }
+    .onDisappear { playback.reset() }
     .onChange(of: userScrolling ? nil : pending?.id) {
       guard !userScrolling, let pending else { return }
       // Lay out any newly revealed rows before asking the proxy to find them.
-      if pending.needsOriginal { showRaw = true }
+      showRaw = pending.needsOriginal
+      if showRaw { playback.stop() }
       if pending.needsAllTurns { showAll = true }
     }
     .task(id: readyToJump?.id) {
@@ -844,6 +918,107 @@ struct ConversationBody: View {
     }
   }
 
+  private func originalReading(_ original: String) -> ConversationOriginalText {
+    let rows = transcript?.detail == detail ? transcript?.rawRows ?? [] : []
+    let ranges = ConversationOriginalText.ranges(in: original, for: Set(rows.indices).union(rawHighlightRows))
+    let lines = rows.enumerated().compactMap { index, row -> ConversationOriginalText.Line? in
+      guard let range = ranges[index], range.length > 0 else { return nil }
+      let editable = store.canManageBackend && !ConversationLine.trimmed(ConversationLine(row.text).text).isEmpty
+      return .init(row: index, range: range, before: row.before, editable: editable,
+                   nameable: store.canManageBackend && ConversationParticipantAlias.number(in: row.text) != nil)
+    }
+    let editor: ConversationOriginalText.Editor? = if let lineEdit, lineEdit.binding == store.api.currentBinding,
+      let row = rows.firstIndex(where: { $0.record.id == lineEdit.target.root && $0.index == lineEdit.target.index }) {
+      .init(row: row, height: (lineEdit.conflict == nil ? 68 : 124) + (lineEdit.error == nil ? 0 : 18),
+            view: AnyView(ConversationInlineLineEditor(edit: lineEdit, save: { Task { await saveLine(lineEdit) } },
+                                                      cancel: { self.lineEdit = nil })))
+    } else if let nameEdit, nameEdit.binding == store.api.currentBinding,
+              let row = rows.firstIndex(where: { $0.record.id == nameEdit.root && $0.index == nameEdit.index }) {
+      .init(row: row, height: 68 + (nameEdit.error == nil ? 0 : 18), view: AnyView(aliasEditor(nameEdit)))
+    } else { nil }
+    return ConversationOriginalText(text: original, highlights: rawHighlightRows.sorted().compactMap { ranges[$0] },
+                                    accent: accent, reference: originalView,
+                                    intensity: highlighted?.needsOriginal == true ? 1 : 0,
+                                    lines: lines, editor: editor, edit: { index in
+      guard lineEdit == nil, nameEdit == nil, rows.indices.contains(index) else { return }
+      lineEdit = ConversationLineEdit(row: rows[index], binding: store.api.currentBinding)
+    }, name: { index in
+      guard lineEdit == nil, nameEdit == nil, rows.indices.contains(index) else { return }
+      nameEdit = ConversationAliasEdit(row: rows[index], binding: store.api.currentBinding)
+    })
+  }
+
+  private func aliasEditor(_ edit: ConversationAliasEdit) -> some View {
+    ConversationAliasEditor(edit: edit, save: { Task { await saveAlias(edit) } }, cancel: { nameEdit = nil })
+  }
+
+  @MainActor private func saveAlias(_ edit: ConversationAliasEdit) async {
+    guard edit.canSave, edit.binding == store.api.currentBinding, let payload = edit.payload() else { return }
+    edit.busy = true
+    edit.error = nil
+    defer { edit.busy = false }
+    do {
+      try await store.api.saveParticipantAlias(payload, root: edit.root, on: edit.binding)
+      nameEdit = nil
+      onLineSaved()
+    } catch let error as HubError where error.status == 409 {
+      edit.error = L10n.text(zh: "转写或名字已更新，请核对后再保存。", en: "The transcript or name changed. Review it and save again.")
+      if let latest = try? await store.dataSource.conversation(edit.root),
+         edit.binding == store.api.currentBinding,
+         let record = latest.records?.first(where: { $0.id == edit.root }) { edit.adopt(record) }
+    } catch is CancellationError {
+      return
+    } catch {
+      edit.error = UserFacingError.message(for: error, fallback: L10n.recordSaveFailed)
+    }
+  }
+
+  @MainActor private func saveLine(_ edit: ConversationLineEdit) async {
+    guard edit.canSave, edit.binding == store.api.currentBinding else { return }
+    edit.busy = true
+    edit.error = nil
+    defer { edit.busy = false }
+    do {
+      if edit.needsRefresh {
+        try await refreshLine(edit)
+        return
+      }
+      let current = try await store.dataSource.record(edit.target.root)
+      guard edit.binding == store.api.currentBinding else { return }
+      try await store.api.saveManual(edit.record(device: store.device, current: current.current),
+                                     lineCorrection: true, on: edit.binding)
+      lineEdit = nil
+      onLineSaved()
+    } catch let conflict as ConversationLineConflict {
+      edit.conflict = conflict
+      edit.needsRefresh = true
+      guard conflict.currentRevisionId != nil else { onLineGone(edit); return }
+      do { try await refreshLine(edit) }
+      catch is CancellationError {}
+      catch { edit.error = UserFacingError.message(for: error, fallback: L10n.recordSaveFailed) }
+    } catch is CancellationError {
+      // A binding change invalidates the editor and its write.
+    } catch let error as HubError where error.status == 404 {
+      if edit.binding == store.api.currentBinding { onLineGone(edit) }
+    } catch {
+      edit.error = UserFacingError.message(for: error, fallback: L10n.recordSaveFailed)
+    }
+  }
+
+  @MainActor private func refreshLine(_ edit: ConversationLineEdit) async throws {
+    do {
+      let fresh = try await store.dataSource.conversation(edit.target.root)
+      guard edit.binding == store.api.currentBinding, lineEdit === edit else { throw CancellationError() }
+      onLineRefreshed(fresh)
+      guard let version = fresh.records?.first(where: { $0.id == edit.target.root }), edit.adopt(version) else {
+        onLineGone(edit)
+        return
+      }
+    } catch let error as HubError where error.status == 404 {
+      if edit.binding == store.api.currentBinding { onLineGone(edit) }
+    }
+  }
+
   private func reachSource(_ target: ConversationTranscript.Anchor, jump: Jump) async -> Bool {
     switch target {
     case .turn:
@@ -861,13 +1036,31 @@ struct ConversationBody: View {
         return false
       }
       return await ConversationSourceJump.reach(isCurrent: { readyToJump?.id == jump.id }, scroll: {
-        await originalView.view?.scrollToSource(range, animated: !reduceMotion)
+        if let originalText = originalView.view, originalText.window != nil {
+          await originalText.scrollToSource(range, animated: !reduceMotion)
+        } else {
+          scroll.scrollTo(Self.originalAnchor, anchor: .top)
+        }
       }, isVisible: { originalView.view?.isSourceVisible(range) == true })
     }
   }
 
   @ViewBuilder private func summary(_ c: ConversationDetail) -> some View {
-    let locationsByPoint = transcript?.detail == c ? transcript?.pointLocations : nil
+    let locationsByPoint: [[ConversationTranscript.Location]]? = if let transcript, transcript.detail == c {
+      if c.turns.contains(where: { $0.sources != nil }) || showRaw {
+        transcript.pointRawRows.map { $0.map { .raw($0) } }
+      } else {
+        transcript.pointLocations.map { locations in
+          guard let first = locations.first else { return [] }
+          return locations.filter { location in
+            switch (first, location) {
+            case (.raw, .raw), (.turn, .turn): true
+            default: false
+            }
+          }
+        }
+      }
+    } else { nil }
     switch c.state {
     case "ready":
       VStack(alignment: .leading, spacing: 10) {
@@ -895,12 +1088,21 @@ struct ConversationBody: View {
     }
   }
 
-  static func originalTranscript(_ conversation: ConversationDetail) -> String? {
+  static func originalTranscript(_ conversation: ConversationDetail, localized: Bool = false) -> String? {
     guard let records = conversation.records, !records.isEmpty else { return nil }
-    return records.map(\.body).joined(separator: "\n")
+    return records.map { record in
+      let aliases = record.participantAliases ?? []
+      return (record.body as NSString).components(separatedBy: "\n").map { raw in
+        if let number = ConversationParticipantAlias.number(in: raw),
+           let name = aliases.first(where: { $0.participant == number })?.name {
+          return ConversationParticipantAlias.display(raw, name: name)
+        }
+        return localized ? L10n.transcript(raw) : raw
+      }.joined(separator: "\n")
+    }.joined(separator: "\n")
   }
 
-  private var localizedOriginal: String? { Self.originalTranscript(detail).map { L10n.transcript($0) } }
+  private var localizedOriginal: String? { Self.originalTranscript(detail, localized: true) }
 
   private func anchoredTurn(_ t: ConversationDetail.Turn, index: Int) -> some View {
     let anchor = ConversationTranscript.Anchor.turn(index)
@@ -923,14 +1125,58 @@ struct ConversationBody: View {
       guard case .turn(let target, let range) = $0, target == index else { return nil }
       return range
     }
+    let nameRow = editableParticipant(in: index)
     return VStack(alignment: .leading, spacing: 4) {
       HStack(alignment: .firstTextBaseline, spacing: 8) {
-        SpeakerName(L10n.speaker(t.speaker), me: t.speaker == "我")
+        SpeakerName(t.namedParticipant == true ? t.speaker : L10n.speaker(t.speaker), me: t.speaker == "我")
         if let d = ViewerTime.parse(t.at) {
           Text(ViewerFormat.clock(d)).font(.system(size: TextSize.meta)).monospacedDigit().foregroundStyle(Palette.muted)
         }
+        if playback.available.contains(index) {
+          ConversationPartButton(playing: playback.selection == index, hovered: playback.hovered == index) { playback.toggle(index) }
+        }
+        originalSourceAction(index, hovered: playback.hovered == index).font(.system(size: TextSize.meta))
       }
-      transcriptText(t.text, ranges: ranges)
+      if t.validSpellings.isEmpty {
+        transcriptText(t.text, ranges: ranges)
+      } else {
+        ConversationSpellingText(turn: t, ranges: ranges, accent: accent)
+      }
+      if let nameEdit, let nameRow, nameEdit.root == nameRow.record.id, nameEdit.index == nameRow.index {
+        aliasEditor(nameEdit)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .contentShape(Rectangle())
+    .overlay {
+      if let nameRow, nameEdit == nil, lineEdit == nil {
+        ConversationNameMenu {
+          nameEdit = ConversationAliasEdit(row: nameRow, binding: store.api.currentBinding)
+        }
+        .accessibilityHidden(true)
+      }
+    }
+    .onHover { entered in playback.hover(index, entered: entered) }
+  }
+
+  private func editableParticipant(in index: Int) -> ConversationTranscript.RawLine? {
+    guard store.canManageBackend, let transcript, transcript.detail == detail,
+          transcript.turnRawRows.indices.contains(index) else { return nil }
+    return transcript.turnRawRows[index].lazy.map { transcript.rawRows[$0] }
+      .first { ConversationParticipantAlias.number(in: $0.text) != nil }
+  }
+
+  private func showOriginal(rows: [Int]) {
+    pending = Jump(locations: rows.map { .raw($0) })
+  }
+
+  @ViewBuilder private func originalSourceAction(_ index: Int, hovered: Bool) -> some View {
+    if let transcript, transcript.detail == detail {
+      let rows = transcript.turnRawRows[index]
+      if !rows.isEmpty {
+        OriginalSourceAction(rows: rows, lines: rows.map { L10n.transcript(transcript.rawLines[$0]) },
+                             hovered: hovered) { showOriginal(rows: [$0]) }
+      }
     }
   }
 
@@ -958,6 +1204,47 @@ struct ConversationBody: View {
   }
 }
 
+struct ConversationSpellingText: View {
+  let turn: ConversationDetail.Turn
+  let ranges: [NSRange]
+  let accent: Color
+  @State private var original: String?
+
+  static func annotated(_ turn: ConversationDetail.Turn, ranges: [NSRange] = [], accent: Color = .clear) -> AttributedString {
+    var text = AttributedString(turn.text)
+    for spelling in turn.validSpellings {
+      let range = NSRange(location: spelling.start, length: spelling.end - spelling.start)
+      guard let characters = Range(range, in: turn.text), let target = Range(characters, in: text) else { continue }
+      text[target].link = URL(string: "tacit-spelling:/\(spelling.start)")
+      text[target].foregroundColor = Palette.readingBody
+      text[target].underlineStyle = Text.LineStyle(pattern: .dot, color: Palette.muted)
+    }
+    for range in ranges {
+      if let characters = Range(range, in: turn.text), let target = Range(characters, in: text) {
+        text[target].backgroundColor = accent.opacity(0.13)
+      }
+    }
+    return text
+  }
+
+  var body: some View {
+    Text(Self.annotated(turn, ranges: ranges, accent: accent))
+      .recordReadingStyle()
+      .environment(\.openURL, OpenURLAction { url in
+        guard url.scheme == "tacit-spelling", let start = Int(url.lastPathComponent),
+              let spelling = turn.validSpellings.first(where: { $0.start == start }) else { return .discarded }
+        original = spelling.original
+        return .handled
+      })
+      .popover(isPresented: Binding(get: { original != nil }, set: { if !$0 { original = nil } }), arrowEdge: .bottom) {
+        if let original {
+          Text(L10n.originalSpelling(original)).readingText().padding(12)
+        }
+      }
+      .onChange(of: turn) { _, _ in original = nil }
+  }
+}
+
 @MainActor enum ConversationSourceJump {
   /// A lazy row can be missing on the first scroll request, even after its section expands.
   static func reach(timeout: Duration = .seconds(1), isCurrent: () -> Bool,
@@ -973,6 +1260,69 @@ struct ConversationBody: View {
       if isVisible() { return true }
     }
     return false
+  }
+}
+
+/// Like the play button, the jump to a turn's original lines only shows while the turn is hovered or the link has focus.
+private struct OriginalSourceAction: View {
+  let rows: [Int]
+  let lines: [String]
+  let hovered: Bool
+  let show: (Int) -> Void
+  @FocusState private var focused: Bool
+
+  var body: some View {
+    Group {
+      if rows.count == 1 {
+        Button(L10n.showTranscriptSource) { show(rows[0]) }
+          .buttonStyle(.accentLink)
+      } else {
+        Menu(L10n.showTranscriptSource) {
+          ForEach(Array(zip(rows, lines)), id: \.0) { row, line in
+            Button(line) { show(row) }
+          }
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+      }
+    }
+    .focused($focused)
+    .opacity(hovered || focused ? 1 : 0)
+  }
+}
+
+private struct ConversationPartButton: View {
+  let playing: Bool
+  let hovered: Bool
+  let action: () -> Void
+  @Environment(\.viewerAccent) private var accent
+  @FocusState private var focused: Bool
+
+  private var visible: Bool { playing || hovered || focused }
+  private var label: String { playing ? L10n.stopConversationPart : L10n.playConversationPart }
+
+  var body: some View {
+    Button(action: action) {
+      Group {
+        if playing {
+          RoundedRectangle(cornerRadius: 1).frame(width: 9, height: 9)
+            .frame(width: 12, height: 12)
+            .alignmentGuide(.firstTextBaseline) { $0.height * 0.9375 }
+            .accessibilityHidden(true)
+        } else {
+          PhIcon("play", fill: true, size: 12)
+        }
+      }
+      .opacity(visible ? 1 : 0)
+      .frame(width: 22, height: 20)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .foregroundStyle(playing ? accent : Palette.muted)
+    .accessibilityLabel(label)
+    .help(label)
+    .focused($focused)
+    .allowsHitTesting(visible)
   }
 }
 

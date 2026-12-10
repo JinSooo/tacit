@@ -7,6 +7,17 @@ public enum DiagnosticOperation: String, Codable, Sendable {
   case transcription = "audio.transcribe"
   case plugin = "plugin.run"
   case captureState = "capture.state"
+  case recordingState = "audio.recording.state"
+  case recordingReadFailure = "audio.recording.read_failure"
+  case syncResult = "sync.result"
+  case button = "ui.button"
+
+  var isRecent: Bool {
+    switch self {
+    case .recordingState, .recordingReadFailure, .syncResult, .button: true
+    default: false
+    }
+  }
 }
 
 public struct OperationContext: Codable, Equatable, Sendable {
@@ -29,6 +40,12 @@ public struct OperationContext: Codable, Equatable, Sendable {
 
 public struct OperationRecorder: Sendable {
   public static let publishOp = "operations.publish"
+  /// How long a write waits for its optional trace context before going without it.
+  public static let defaultAttemptWaitMilliseconds = 30
+
+  static func isDiagnosticTransportOp(_ operation: String) -> Bool {
+    operation == publishOp || operation == RecentDiagnosticEvent.capabilityOp
+  }
 
   public enum Phase: String, Codable, Sendable { case intent, accepted, attempt, state, error, result }
   public enum Outcome: String, Codable, Sendable { case running, succeeded, failed, cancelled, abandoned, unknown }
@@ -37,6 +54,7 @@ public struct OperationRecorder: Sendable {
   }
   public enum Code: String, Codable, Sendable {
     case network, timeout, storage, storage_busy, invalid_input, permission, unknown, interrupted
+    case readFailed = "read_failed", deviceLost = "device_lost"
   }
 
   public struct Attributes: Codable, Sendable {
@@ -53,6 +71,9 @@ public struct OperationRecorder: Sendable {
     private(set) var target: String?
     private(set) var value: String?
     private(set) var source_ref: String?
+    private(set) var recording_state: RecentDiagnosticEvent.RecordingState?
+    private(set) var sync_result: RecentDiagnosticEvent.SyncResult?
+    private(set) var button_id: DiagnosticButton?
 
     public init(status: Status? = nil, recordCount: Int? = nil, duration: TimeInterval? = nil,
                 accepted: Int? = nil, duplicates: Int? = nil, rejected: Int? = nil,
@@ -77,6 +98,15 @@ public struct OperationRecorder: Sendable {
       if case .extensionSource(let id) = field.source {
         let input = Data("capture.state.source-ref\n\(id)".utf8)
         source_ref = DeviceProtocol.hexEncode(Data(HMAC<SHA256>.authenticationCode(for: input, using: key).prefix(16)))
+      }
+    }
+
+    fileprivate init(recent event: RecentDiagnosticEvent) {
+      switch event {
+      case .recordingState(let state): self.init(); recording_state = state
+      case .readFailure(let reason): self.init(code: Code(rawValue: reason.rawValue))
+      case .syncResult(let result): self.init(); sync_result = result
+      case .button(let button): self.init(); button_id = button
       }
     }
 
@@ -113,6 +143,13 @@ public struct OperationRecorder: Sendable {
     let phase: Phase
     let outcome: Outcome
     let attrs: Attributes?
+
+    var identity: String { "\(trace_key):\(seq)" }
+  }
+
+  public struct RecentButtons: Sendable {
+    public let buttons: [DiagnosticButton]
+    public let incomplete: Bool
   }
 
   struct Gap: Codable, Sendable {
@@ -127,6 +164,7 @@ public struct OperationRecorder: Sendable {
     fileprivate let events: [Event]
     fileprivate let gaps: [Gap]
     public var isEmpty: Bool { events.isEmpty && gaps.isEmpty }
+    public var hasRecentEvents: Bool { events.contains { $0.operation.isRecent } }
 
     public func matches(_ data: Data) -> Bool {
       struct Receipt: Decodable { let accepted: Int; let gaps: Int }
@@ -148,18 +186,19 @@ public struct OperationRecorder: Sendable {
     var gap: Gap?
     var sending: Batch?
 
-    mutating func expire(before cutoff: Int64) -> Bool {
+    mutating func expire(before cutoff: Int64, recentCutoff: Int64) -> Bool {
+      let freshEvent: (Event) -> Bool = { $0.at_ms > ($0.operation.isRecent ? recentCutoff : cutoff) }
       let traceCount = traces.count, eventCount = events.count
       let expiredGap = gap.map { $0.from_ms <= cutoff } ?? false
       var changedBatch = false
       if let batch = sending {
-        let fresh = Batch(events: batch.events.filter { $0.at_ms > cutoff },
+        let fresh = Batch(events: batch.events.filter(freshEvent),
                           gaps: batch.gaps.filter { $0.from_ms > cutoff })
         changedBatch = fresh.events.count != batch.events.count || fresh.gaps.count != batch.gaps.count
         if changedBatch { sending = fresh.isEmpty ? nil : fresh }
       }
       traces = traces.filter { $0.value.at > cutoff }
-      events.removeAll { $0.at_ms <= cutoff }
+      events.removeAll { !freshEvent($0) }
       if expiredGap { gap = nil }
       return traceCount != traces.count || eventCount != events.count || changedBatch || expiredGap
     }
@@ -172,9 +211,9 @@ public struct OperationRecorder: Sendable {
         }
         for item in oldest.prefix(traces.count - 512) { traces.removeValue(forKey: item.key) }
       }
-      let protected = sending?.events.count ?? 0
-      while events.count > 512 {
-        let event = events.remove(at: protected)
+      let protected = Set(sending?.events.map(\.identity) ?? [])
+      while events.count > 512, let index = events.firstIndex(where: { !protected.contains($0.identity) }) {
+        let event = events.remove(at: index)
         var loss = gap ?? Gap(id: OperationRecorder.id(), from_ms: event.at_ms, to_ms: event.at_ms, dropped: 0)
         loss.from_ms = min(loss.from_ms, event.at_ms)
         loss.to_ms = max(loss.to_ms, event.at_ms)
@@ -229,16 +268,42 @@ public struct OperationRecorder: Sendable {
   private static let limit = 512 * 1024
   private let directory: URL
   private let writer: Writer
+  fileprivate let attemptWaitMilliseconds: Int
   private let name: String
+  private let isHistory: Bool
   public let scope: String
   private let readKey: @Sendable () -> SymmetricKey?
 
-  public init?(directory: URL, scope: String, readKey: @escaping @Sendable () -> SymmetricKey?) {
+  public init?(directory: URL, scope: String, attemptWaitMilliseconds: Int = defaultAttemptWaitMilliseconds,
+                readKey: @escaping @Sendable () -> SymmetricKey?) {
     guard Self.isID(scope) else { return nil }
+    self.init(directory: directory, scope: scope, name: "operation-outbox-\(scope).enc", isHistory: false,
+              attemptWaitMilliseconds: attemptWaitMilliseconds, readKey: readKey)
+  }
+
+  public static func recentHistory(in directory: URL, readKey: @escaping @Sendable () -> SymmetricKey?) -> Self {
+    // A local preview and its writer are independent of the host/worker outbox lock.
+    Self(directory: directory.appendingPathComponent("operation-recent", isDirectory: true),
+         scope: "", name: "history.enc", isHistory: true,
+         attemptWaitMilliseconds: defaultAttemptWaitMilliseconds, readKey: readKey)
+  }
+
+  private func prepareRecentDirectory() throws {
+    guard isHistory else { return }
+    let created = try BindingFile.withDirectory(directory.deletingLastPathComponent(), missing: false) { parent in
+      mkdirat(parent, directory.lastPathComponent, 0o700) == 0 || errno == EEXIST
+    }
+    guard created else { throw LocalDeviceLink.Failure.fileIO }
+  }
+
+  private init(directory: URL, scope: String, name: String, isHistory: Bool, attemptWaitMilliseconds: Int,
+               readKey: @escaping @Sendable () -> SymmetricKey?) {
     self.directory = directory
+    self.attemptWaitMilliseconds = attemptWaitMilliseconds
     self.scope = scope
     self.readKey = readKey
-    name = "operation-outbox-\(scope).enc"
+    self.name = name
+    self.isHistory = isHistory
     writer = Self.writers.get(directory.appendingPathComponent(name))
   }
 
@@ -271,7 +336,7 @@ public struct OperationRecorder: Sendable {
   }
 
   public func trace(_ operation: DiagnosticOperation, subject: String = OperationRecorder.id()) -> OperationTrace {
-    precondition(operation != .captureState, "Capture state uses single-event observations")
+    precondition(operation != .captureState && !operation.isRecent, "Observations are single events")
     return OperationTrace(recorder: self, operation: operation, subject: subject)
   }
 
@@ -298,6 +363,68 @@ public struct OperationRecorder: Sendable {
     }
   }
 
+  public func recordRecent(_ observation: RecentDiagnosticEvent, id: String = Self.id(), at date: Date = Date(),
+                           alsoEnqueueIn destination: Self? = nil) {
+    guard Self.isID(id) else { return }
+    let at = Int64(date.timeIntervalSince1970 * 1000)
+    submit {
+      let saved: Bool? = try? {
+        try prepareRecentDirectory()
+        return try transaction { state, _ in
+          guard at > Int64((Date().timeIntervalSince1970 - RecentDiagnosticEvent.retention) * 1000),
+                !state.events.contains(where: { $0.trace_key == id }) else { return (false, false) }
+          if isHistory, case .recordingState(let next) = observation,
+             !next.follows(state.events.last(where: { $0.operation == .recordingState })?.attrs?.recording_state) {
+            return (false, false)
+          }
+          state.events.append(Event(trace_key: id, operation: observation.operation, seq: 1, at_ms: at,
+                                    phase: .result, outcome: observation.outcome, attrs: .init(recent: observation)))
+          state.trim()
+          return (true, true)
+        }
+      }()
+      if saved == nil { Self.writers.missed(directory.appendingPathComponent(name), at: at) }
+      if saved != false { destination?.recordRecent(observation, id: id, at: date) }
+    }
+  }
+
+  /// Read a separately sealed local history. Acknowledging an outbox never changes these entries.
+  public func recentButtons(from: Date, to: Date, at now: Date = Date()) async -> RecentButtons {
+    precondition(isHistory)
+    return await withCheckedContinuation { continuation in
+      submit {
+        let low = Int64(from.timeIntervalSince1970 * 1000), high = Int64(to.timeIntervalSince1970 * 1000)
+        let value = try? transaction(now: now) { state, _ in
+          let buttons = state.events.filter { $0.at_ms >= low && $0.at_ms <= high }
+            .sorted { $0.at_ms > $1.at_ms }.compactMap { $0.attrs?.button_id }
+          let lost = state.gap.map { $0.from_ms <= high && $0.to_ms >= low } ?? false
+          return (RecentButtons(buttons: Array(buttons.prefix(8)),
+                                incomplete: lost || buttons.count > 8 || from < now.addingTimeInterval(-RecentDiagnosticEvent.retention)), false)
+        }
+        continuation.resume(returning: value ?? RecentButtons(buttons: [], incomplete: true))
+      }
+    }
+  }
+
+  public static func outboxScopes(in directory: URL) -> [String] {
+    let prefix = "operation-outbox-", suffix = ".enc"
+    let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+    return files.compactMap { name in
+      guard name.hasPrefix(prefix), name.hasSuffix(suffix) else { return nil }
+      let scope = String(name.dropFirst(prefix.count).dropLast(suffix.count))
+      return isID(scope) ? scope : nil
+    }
+  }
+
+  public func prune(at now: Date = Date()) async {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      submit {
+        _ = try? transaction(now: now) { _, _ in ((), false) }
+        continuation.resume()
+      }
+    }
+  }
+
   // The worker and host share the encrypted snapshot. Never wait for another process's file lock.
   private func transaction<T>(now: Date = Date(), _ change: (inout State, SymmetricKey) throws -> (T, Bool)) throws -> T? {
     guard let base = readKey() else { return nil }
@@ -312,8 +439,10 @@ public struct OperationRecorder: Sendable {
         let plain = try AES.GCM.open(AES.GCM.SealedBox(combined: sealed), using: key, authenticating: aad)
         state = try JSONDecoder().decode(State.self, from: plain)
       }
-      let cutoff = Int64(now.timeIntervalSince1970 * 1000) - 30 * 86_400_000
-      let expired = state.expire(before: cutoff)
+      let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+      let recentCutoff = nowMs - Int64(RecentDiagnosticEvent.retention * 1000)
+      let cutoff = isHistory ? recentCutoff : nowMs - 30 * 86_400_000
+      let expired = state.expire(before: cutoff, recentCutoff: recentCutoff)
       let file = directory.appendingPathComponent(name)
       let missed = Self.writers.loss(file)
       if let missed, missed.to_ms > cutoff {
@@ -363,13 +492,22 @@ public struct OperationRecorder: Sendable {
     return nil
   }
 
-  public func batch(at now: Date = Date()) async -> Batch? {
-    await withCheckedContinuation { continuation in
+  public func batch(at now: Date = Date(), supportsRecentEvents: Bool = false) async -> Batch? {
+    precondition(!isHistory)
+    return await withCheckedContinuation { continuation in
       writer.queue.async {
         let value = try? transaction(now: now) { state, _ in
-          if let batch = state.sending { return (batch, false) }
-          let batch = Batch(events: Array(state.events.prefix(64)), gaps: [state.gap].compactMap { $0 })
-          guard !batch.isEmpty else { return (batch, false) }
+          let hadSending = state.sending != nil
+          if let batch = state.sending {
+            let events = supportsRecentEvents ? batch.events : batch.events.filter { !$0.operation.isRecent }
+            if events.count == batch.events.count { return (batch, false) }
+            // A downgraded or replaced Hub can still receive old entries and existing gap notices.
+            state.sending = events.isEmpty && batch.gaps.isEmpty ? nil : Batch(events: events, gaps: batch.gaps)
+            if let compatible = state.sending { return (compatible, true) }
+          }
+          let compatible = state.events.lazy.filter { supportsRecentEvents || !$0.operation.isRecent }
+          let batch = Batch(events: Array(compatible.prefix(64)), gaps: [state.gap].compactMap { $0 })
+          guard !batch.isEmpty else { return (batch, hadSending) }
           state.sending = batch
           state.gap = nil
           return (batch, true)
@@ -384,9 +522,10 @@ public struct OperationRecorder: Sendable {
       writer.queue.async {
         _ = try? transaction { state, _ in
           guard let sending = state.sending,
-                sending.events.map({ "\($0.trace_key):\($0.seq)" }) == batch.events.map({ "\($0.trace_key):\($0.seq)" }),
+                sending.events.map(\.identity) == batch.events.map(\.identity),
                 sending.gaps.map(\.id) == batch.gaps.map(\.id) else { return ((), false) }
-          state.events.removeFirst(sending.events.count)
+          let delivered = Set(sending.events.map(\.identity))
+          state.events.removeAll { delivered.contains($0.identity) }
           state.sending = nil
           return ((), true)
         }
@@ -404,6 +543,28 @@ public struct OperationRecorder: Sendable {
   }
 
   fileprivate func submit(_ action: @escaping @Sendable () -> Void) { writer.queue.async(execute: action) }
+}
+
+extension OperationRecorder.Event {
+  init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    let operation = try values.decode(DiagnosticOperation.self, forKey: .operation)
+    let trace = try values.decode(String.self, forKey: .trace_key)
+    let seq = try values.decode(Int.self, forKey: .seq)
+    let at = try values.decode(Int64.self, forKey: .at_ms)
+    let phase = try values.decode(OperationRecorder.Phase.self, forKey: .phase)
+    let outcome = try values.decode(OperationRecorder.Outcome.self, forKey: .outcome)
+    let attributes = try values.decodeIfPresent(OperationRecorder.Attributes.self, forKey: .attrs)
+    if operation.isRecent {
+      let raw = try DeviceJSON(from: decoder).objectValue ?? [:]
+      guard raw.count == 7, seq == 1, phase == .result, at >= 0, OperationRecorder.isID(trace),
+            let attrs = raw["attrs"]?.objectValue, let event = RecentDiagnosticEvent(operation: operation, attrs: attrs),
+            event.outcome == outcome else {
+        throw DecodingError.dataCorruptedError(forKey: .operation, in: values, debugDescription: "Invalid recent diagnostic event")
+      }
+    }
+    self.init(trace_key: trace, operation: operation, seq: seq, at_ms: at, phase: phase, outcome: outcome, attrs: attributes)
+  }
 }
 
 public struct OperationTrace: Sendable {
@@ -426,7 +587,8 @@ public struct OperationTrace: Sendable {
       let reply = AttemptReply(continuation)
       recorder.submit { reply.complete(recorder.append(operation, subject: subject, date: at, phase: .attempt, outcome: .running, attrs: attrs)) }
       // Optional correlation must never wait for a keychain, disk or stalled writer.
-      DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(30)) { reply.complete(nil) }
+      let wait = DispatchTimeInterval.milliseconds(recorder.attemptWaitMilliseconds)
+      DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + wait) { reply.complete(nil) }
     }
   }
 

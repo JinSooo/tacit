@@ -4,7 +4,7 @@ import { projectionHead, projectionInvalidationSince, projectionWithdrawal } fro
 import { InputError } from "../input-error.ts";
 import { localDateString } from "../local-date.ts";
 import { recordRoot } from "../record-catalog.ts";
-import type { ReviewItem } from "./day-review.ts";
+import { segmentMembers, segmentStart, segmentTarget } from "./segment-target.ts";
 import type { DistillStore } from "./store.ts";
 
 export const distillExclusionPrefix = "distill_excluded:";
@@ -34,9 +34,6 @@ export function markDistillExclusions(store: DistillStore, roots: ReadonlySet<st
   return added.size;
 }
 
-type Segment = Pick<ReviewItem, "id" | "t_start" | "record_ids">;
-const recordID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-
 export function validSegmentExclusionDate(date: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
   const at = Date.parse(date + "T00:00:00Z");
@@ -48,27 +45,19 @@ export function excludeTimelineSegment(store: DistillStore, date: string, id: st
   if (store.hub.frozen) throw new WireError(409, "当前只能查看记录，无法退出整理");
   if (!validSegmentExclusionDate(date)) throw new InputError("日期无效");
   const { t_start, record_ids } = (input ?? {}) as { t_start?: unknown; record_ids?: unknown };
-  const start = typeof t_start === "string" ? Date.parse(t_start) : NaN;
-  if (!Number.isFinite(start) || !Array.isArray(record_ids) || !record_ids.length ||
-      record_ids.some(id => typeof id !== "string" || !recordID.test(id))) throw new InputError("缺少有效的段时刻或段内记录");
-  const expected = new Set<string>(record_ids);
-  if (expected.size !== record_ids.length) throw new InputError("段内记录不能重复");
+  const invalid = "缺少有效的段时刻或段内记录";
+  // Keep the exclusion endpoint's validation and conflict response.
+  const start = segmentStart(t_start, invalid);
+  const members = segmentMembers(record_ids, invalid);
   const changed = () => new WireError(409, "这段记录已更新，请刷新后再确认退出整理");
 
   const sql = store.hub.db;
   return projectionWithdrawal(sql, () => {
     const before = projectionHead(sql).seq;
-    const row = store.dayView(date, { now, historicalDrafts });
-    const drafts: Segment[] = row?.drafts?.filter((segment: Segment) => segment.id === id) ?? [];
-    // A live draft shadows the saved occurrence while its members are changing.
-    const items: Segment[] = drafts.length ? drafts : row?.detail?.items ?? [];
-    const matches = items.filter(item => item.id === id && Date.parse(item.t_start) === start);
-    const item = matches[0];
-    if (matches.length !== 1 || item?.record_ids?.length !== expected.size ||
-        new Set(item.record_ids).size !== expected.size || item.record_ids.some(member => !expected.has(member))) throw changed();
-
+    const target = segmentTarget(store, date, id, { start, members }, { now, historicalDrafts }, "exclude");
+    if (!target || "changed" in target) throw changed();
     const roots = new Set<string>();
-    for (const member of item.record_ids) {
+    for (const member of target.item.record_ids) {
       const root = store.hub.rootId(member);
       if (!root) throw changed();
       roots.add(root);

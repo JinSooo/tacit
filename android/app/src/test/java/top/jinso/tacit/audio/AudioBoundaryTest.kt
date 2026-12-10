@@ -332,6 +332,67 @@ class AudioBoundaryTest {
         assertTrue(publishedAudioClip(kept, disk.transcripts()) { _, _ -> true })
     }
 
+    @Test fun anExactBatchCanRetryAfterAudioFailureAndPreservesAnotherPartOfTheSameRecording() {
+        val a = first()
+        val bPcm = FloatArray(block).apply {
+            fill(2f, 0, 4800)
+            fill(3f, SAMPLE_RATE, 2 * SAMPLE_RATE)
+        }
+        val b = capture(at + 30_000, bPcm)
+        val c = capture(at + 60_000, FloatArray(block).apply { fill(1f, SAMPLE_RATE, 2 * SAMPLE_RATE) })
+        process()
+        val owners = setOf(a.audioClipId(), c.audioClipId())
+        val ids = owners.mapTo(mutableSetOf()) { "record:$it" }
+        val sibling = "record:${b.audioClipId()}"
+        val rows = disk.transcripts()
+        assertEquals(ids + sibling, rows.map { it.getString("recordId") }.toSet())
+        assertEquals(1, rows.map { it.getString("conversationId") }.distinct().size)
+        val failingStore = object : AudioErasureStore by disk {
+            override fun erase(clipIds: Set<String>, removeConversation: (JSONObject) -> Boolean,
+                removeTranscript: (JSONObject) -> Boolean) {
+                assertEquals(owners, clipIds)
+                throw IOException("Injected file cleanup failure")
+            }
+        }
+
+        assertThrows(IOException::class.java) { failingStore.eraseRecords(ids) { it in owners } }
+        assertEquals(ids + sibling, disk.transcripts().map { it.getString("recordId") }.toSet())
+        disk.eraseRecords(ids) { it in owners }
+        disk.reload()
+        disk.eraseRecords(ids) { it in owners }
+        process()
+        assertFalse(disk.exists(a.audioClipId()))
+        assertFalse(disk.exists(c.audioClipId()))
+        assertEquals(listOf(sibling), disk.transcripts().map { it.getString("recordId") })
+        assertArrayEquals(bPcm.apply { fill(0f, 0, 4800) }, disk.pcm(b.audioClipId()), 0f)
+    }
+
+    @Test fun deletingTheLaterRecordKeepsTheEarlierRecordsTailInItsFile() {
+        val earlier = first()
+        val later = capture(at + 30_000, FloatArray(block).apply {
+            fill(2f, 0, 4800)
+            fill(3f, SAMPLE_RATE, 2 * SAMPLE_RATE)
+        })
+        process()
+        val earlierRecord = "record:${earlier.audioClipId()}"
+        val laterRecord = "record:${later.audioClipId()}"
+        assertEquals(setOf(earlierRecord, laterRecord), disk.transcripts().map { it.getString("recordId") }.toSet())
+
+        disk.eraseRecords(setOf(laterRecord)) { it == later.audioClipId() }
+        disk.reload()
+        disk.eraseRecords(setOf(laterRecord)) { it == later.audioClipId() }
+        process()
+
+        assertArrayEquals(FloatArray(block).apply { fill(2f, 0, 4800) }, disk.pcm(later.audioClipId()), 0f)
+        assertEquals(listOf(earlierRecord), disk.transcripts().map { it.getString("recordId") })
+        val details = AudioLedger(disk).renderDetails(mapOf(earlierRecord to published.first().body),
+            now = at + 60_000, hasPlayableRecord = { _, _ -> true })
+        val audio = details.getValue(earlierRecord).audio.getValue(0).audio
+        assertEquals(AudioContinuation(later.audioClipId(), 4800), audio.continuation)
+        assertArrayEquals(FloatArray(9600) { if (it < 4800) 1f else 2f },
+            disk.joinAudio(disk.pcm(audio.clipId), audio.startSample, audio.endSample, audio.continuation), 0f)
+    }
+
     @Test fun remoteCleanupRemovesAnAnalyzedTailOnlyBlockEvenIfItsOwnerHasAlreadyExpired() {
         val a = first()
         val b = next(keepRecording = false)

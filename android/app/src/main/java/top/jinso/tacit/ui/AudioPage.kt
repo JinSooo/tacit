@@ -1,5 +1,7 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.data.DiagnosticButton
+import top.jinso.tacit.data.DiagnosticCategory
 import top.jinso.tacit.R
 import top.jinso.tacit.data.AppUpdate
 import androidx.compose.ui.platform.LocalUriHandler
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -41,6 +44,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.activity.compose.LocalActivity
@@ -57,10 +66,8 @@ import androidx.lifecycle.withResumed
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
@@ -75,9 +82,7 @@ import top.jinso.tacit.ui.onboarding.CollectionHealth
 import top.jinso.tacit.ui.onboarding.SystemPage
 import top.jinso.tacit.ui.onboarding.openSystemPage
 import top.jinso.tacit.sync.LocalTimelineDay
-import top.jinso.tacit.sync.LocalTimelineItem
 import top.jinso.tacit.sync.deviceKind
-import top.jinso.tacit.sync.matchesDevice
 import java.time.Instant
 import java.time.LocalDate
 import java.util.concurrent.CompletableFuture
@@ -100,8 +105,11 @@ import java.util.concurrent.CompletableFuture
     clock: TimelineClock,
     day: LocalDate,
     onDay: (LocalDate) -> Unit,
-    onTimelineItem: (LocalTimelineItem) -> Unit,
+    onTimelineItem: (PhoneTimelineEntry.Shared, LocalDate, String?) -> Unit,
     macRemoved: Boolean,
+    recordingsLoadFailed: Boolean,
+    retryRecordings: () -> Unit,
+    organizeNow: OrganizeNowAction?,
     health: CollectionHealth?,
 ) {
     val format = uiFormat()
@@ -115,13 +123,15 @@ import java.util.concurrent.CompletableFuture
     val recorded = reading.recorded
     val loaded = recorded != null
     val rows = recorded?.rows.orEmpty()
+    val localRoots = recorded?.localRootIds.orEmpty()
+    val mixedRoots = remember(timeline, localRoots) { mixedActivityRoots(timeline.values, localRoots) }
+    val activityActions = localActivityDialogs(app, day, notify) { deleted ->
+        reading.recorded = reading.recorded?.withoutActivityRecords(deleted)
+    }
     val speakers = recorded?.speakers.orEmpty()
     fun updateSpeakers(change: (List<AudioSpeaker>) -> List<AudioSpeaker>) {
         reading.recorded = reading.recorded?.let { it.copy(speakers = change(it.speakers)) }
     }
-    var loadFailed by remember { mutableStateOf(false) }
-    val readRetry = remember { AudioPageReadRetry() }
-    val includeIgnored = false
     val update by app.updates.state.collectAsState()
     LaunchedEffect(resumed) {
         app.updates.checkIfDue()
@@ -142,6 +152,7 @@ import java.util.concurrent.CompletableFuture
         }
     }
     val owner = activity as? LifecycleOwner
+    val reportRecording = rememberDiagnosticReport(app, DiagnosticCategory.RECORDING_READ)
     val startRecording = rememberRecordingStarter(app, audio, notify) { state = audio.state() }
     LaunchedEffect(owner, resumed) {
         // Opening Tacit picks recording back up after a reboot or a system stop, unless the user turned it off.
@@ -152,30 +163,10 @@ import java.util.concurrent.CompletableFuture
             state = audio.state()
         }
     }
-    LaunchedEffect(owner, resumed, includeIgnored) {
-        // Re-read only when recordings, voices or status change; nothing runs while the page is hidden.
-        // A sync that brings new Mac summaries only touches the vault, so listen to both.
-        owner?.lifecycle?.repeatOnLifecycle(Lifecycle.State.RESUMED) { merge(audio.changes, app.vault.changes).collectLatest {
-            state = audio.state()
-            reading.recorded = retryAudioPageRead(onFailure = { loadFailed = true }, wait = readRetry::await) {
-                withContext(Dispatchers.IO) {
-                    val voices = audio.listSpeakers(includeIgnored).get()
-                    val mac = audio.macVoiceKnown().get()
-                    val scenes = audio.listConversations().get().sortedByDescending { it.start }
-                    val text = scenes.flatMap { it.recordIds }.distinct().mapNotNull { app.vault.get(it) }
-                        .map { it.withCorrectionPrivacy(app.vault.latestCorrection(it.id)) }.associateBy { it.id }
-                    val rows = audioConversationRows(scenes, text)
-                    val written = app.vault.summaries().flatMap { m -> m.recordIds.map { it to m } }.toMap()
-                    val excluded = app.vault.summaryExclusions(text.keys)
-                    val byScene = rows.mapNotNull { scene ->
-                        if (scene.private || scene.records.any { it.id in excluded }) null
-                        else scene.records.firstNotNullOfOrNull { written[it.id] }?.let { scene.key to it }
-                    }.toMap()
-                    RecordedConversations(voices, mac, rows, byScene, scenes.any { it.audioAvailable })
-                }
-            }
-            loadFailed = false
-        } }
+    LaunchedEffect(owner, resumed) {
+        owner?.lifecycle?.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            audio.changes.collect { state = audio.state() }
+        }
     }
     val playingSpeaker by audio.playingSpeaker.collectAsState()
     val manualTranscriptions by audio.manualTranscriptions.collectAsState()
@@ -196,11 +187,11 @@ import java.util.concurrent.CompletableFuture
     // Each day has its own cards, so a sample playing for the old day would keep going with no stop button in sight.
     var showUntranscribed by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(day) { audio.stopSamplePlayback(); showUntranscribed = false; sheetMessage = null }
-    val voice = myVoiceOverview(speakers, recorded?.macVoice == true)
+    val voice = myVoiceOverview(speakers, recorded?.hasLocalVoice == true)
     val candidate = voice.candidate
     val today = clock.today
     val zone = clock.zone
-    val local = remember(rows, timeline, zone) { localConversationDays(rows, timeline, zone) }
+    val local = remember(rows, zone) { localConversationDays(rows, zone) }
     val untranscribedByDay = remember(rows, zone) {
         rows.filter { it.hasUntranscribedClips }
             .distinctBy { it.conversationId }
@@ -291,9 +282,9 @@ import java.util.concurrent.CompletableFuture
                 overview, eligible = dayVisible && visibleDevice == null && timeline.isNotEmpty() && !reduceMotion,
                 inViewport = overviewInViewport,
             )
-            val entries = (projected.filter { it.item.matchesDevice(visibleDevice) }.map { TimelineEntry.Projected(it) } +
-                scenes.filter { it.records.isNotEmpty() && (visibleDevice == null || visibleDevice == phone) }
-                    .map { TimelineEntry.Local(it) }).sortedByDescending { it.start }
+            val entries = remember(scenes, dayTimeline, recorded?.localRootIds, visibleDevice, phone) {
+                visiblePhoneTimelineEntries(scenes, dayTimeline, recorded?.localRootIds.orEmpty(), visibleDevice, phone)
+            }
             LazyColumn(Modifier.fillMaxSize().background(tacitColors.paper), state = listState,
                 contentPadding = PaddingValues(start = 20.dp, end = 8.dp, bottom = 32.dp)) {
         // The list holds on to its first row, so without this the overview would arrive out of sight above a notice.
@@ -304,7 +295,11 @@ import java.util.concurrent.CompletableFuture
                 Icon(Icons.Outlined.Close, strings.text(R.string.all_devices), Modifier.padding(start = 6.dp).size(16.dp))
             }
         }
-        if (visibleDevice == null && overview != null) {
+        if (day == today && organizeNow != null) {
+            item(key = "organize-now") {
+                OrganizeNowLine(organizeNow, Modifier.itemMotion(this).padding(top = 8.dp, end = 12.dp, bottom = 12.dp))
+            }
+        } else if (visibleDevice == null && overview != null) {
             item(key = "overview") {
                 val modifier = when {
                     overviewWrite != null && overviewWrite.previous == null -> Modifier
@@ -328,8 +323,17 @@ import java.util.concurrent.CompletableFuture
                 when (notice) {
                     is RecordingNotice.Problem -> {
                         val route = notice.route
+                        val readFailed = state.message == R.string.recording_read_interrupted
                         when {
-                            notice.start -> NoticeAction(notice.text, strings.text(R.string.recording_consent).takeIf { state.message == null }, strings.text(R.string.turn_on), !busy, startRecording)
+                            notice.start -> NoticeAction(notice.text,
+                                strings.text(R.string.recording_consent).takeIf { state.message == null },
+                                strings.text(R.string.turn_on), !busy, startRecording,
+                                report = if (readFailed) { { ReportAction(reportRecording) } } else null,
+                            )
+                            route != null && readFailed -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.weight(1f)) { NoticeRow(notice.text) { onOpenSettings(route) } }
+                                ReportAction(reportRecording)
+                            }
                             route != null -> NoticeRow(notice.text) { onOpenSettings(route) }
                             notice.openNotifications -> NoticeRow(notice.text) { openSystemPage(activity, SystemPage.NOTIFICATIONS, notify) }
                             else -> NoticeText(notice.text)
@@ -348,7 +352,12 @@ import java.util.concurrent.CompletableFuture
                         } else {
                             SpeechPreparationStatus(
                                 preparation, audio::cancelModelDownload, padding,
-                                retry = downloadModels.takeIf { notice == RecordingNotice.Models.RETRY },
+                                retry = if (notice == RecordingNotice.Models.RETRY) {
+                                    {
+                                        app.recentOperations.record(DiagnosticButton.RETRY)
+                                        downloadModels()
+                                    }
+                                } else null,
                             )
                         }
                     }
@@ -367,7 +376,12 @@ import java.util.concurrent.CompletableFuture
                 UpdateLine(
                     update = available,
                     install = update.install,
-                    onUpdate = { scope.launch { app.updates.startUpdate(activity) } },
+                    onUpdate = {
+                        if (update.install is top.jinso.tacit.data.UpdateCheck.Install.Failed) {
+                            app.recentOperations.record(DiagnosticButton.RETRY)
+                        }
+                        scope.launch { app.updates.startUpdate(activity) }
+                    },
                     skip = app.updates::skip,
                 )
             }
@@ -405,10 +419,13 @@ import java.util.concurrent.CompletableFuture
                 )
             }
         }
-                if ((!loaded && !loadFailed) || busy) item(key = "progress") { ProgressLine(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) }
-                if (loadFailed) item(key = "failed") {
+                if ((!loaded && !recordingsLoadFailed) || busy) item(key = "progress") { ProgressLine(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) }
+                if (recordingsLoadFailed) item(key = "failed") {
                     ReadRetryRow(
-                        strings.text(R.string.recordings_unavailable), readRetry::request,
+                        strings.text(R.string.recordings_unavailable), {
+                            app.recentOperations.record(DiagnosticButton.RETRY)
+                            retryRecordings()
+                        },
                         Modifier.itemMotion(this).padding(top = 8.dp, end = 12.dp),
                     )
         } else if (loaded && day !in availableDays) item(key = "empty") {
@@ -418,11 +435,11 @@ import java.util.concurrent.CompletableFuture
         }
         entries.forEachIndexed { index, entry ->
             item(key = entry.key) {
-                val summary = (entry as? TimelineEntry.Local)?.scene?.key?.let { recorded?.summaries?.get(it) }
+                val summary = (entry as? PhoneTimelineEntry.Local)?.row?.key?.let { recorded?.summaries?.get(it) }
                 // 还没整理的段（草稿、手机上还没写总结的对话）用空心点。
                 val draft = when (entry) {
-                    is TimelineEntry.Local -> summary == null
-                    is TimelineEntry.Projected -> entry.item.draft
+                    is PhoneTimelineEntry.Local -> summary == null
+                    is PhoneTimelineEntry.Shared -> entry.segment.item.draft
                 }
                 val rowInViewport by remember(listState, entry.key) {
                     derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.key == entry.key } }
@@ -431,10 +448,15 @@ import java.util.concurrent.CompletableFuture
                 val axis = Modifier.itemMotion(this).timelineAxis(index == 0, index == entries.lastIndex, draft, visible)
                 when (entry) {
                     // 和其他来源的段混排时才标手机录音图标；只有本机录音时不用强调。
-                    is TimelineEntry.Local -> RecordedConversation(entry.scene, summary, onConversation, axis,
-                        showsSource = dayTimeline != null, visible = visible)
-                    is TimelineEntry.Projected -> ProjectedTimelineRow(entry.item, axis, visible) {
-                        onTimelineItem(entry.value)
+                    is PhoneTimelineEntry.Local -> RecordedConversation(
+                        entry.row, summary, onConversation, axis,
+                        showsSource = dayTimeline != null, visible = visible,
+                        description = recorded?.activityDescriptions?.get(entry.row.key),
+                        target = entry.editableActivity(localRoots, mixedRoots),
+                        actions = activityActions,
+                    )
+                    is PhoneTimelineEntry.Shared -> ProjectedTimelineRow(entry.segment.item, axis, visible) {
+                        onTimelineItem(entry, day, visibleDevice)
                     }
                 }
             }
@@ -524,6 +546,7 @@ import java.util.concurrent.CompletableFuture
                 }
             },
             onRetry = { scene ->
+                app.recentOperations.record(DiagnosticButton.RETRY)
                 audio.stopPlayback()
                 scope.launch {
                     busy = true
@@ -630,6 +653,7 @@ internal fun rememberRecordingStarter(app: TacitApp, audio: AudioController, not
         } else recoverPermission(Manifest.permission.RECORD_AUDIO, strings.text(R.string.microphone_ungranted_recording))
     }
     return {
+        app.recentOperations.record(DiagnosticButton.CAPTURE_RESUME)
         val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= 33) permissions += Manifest.permission.POST_NOTIFICATIONS
         permission.launch(permissions.toTypedArray())
@@ -649,7 +673,7 @@ internal sealed interface RecordingNotice {
 }
 
 internal fun voiceConfirmationWaiting(modelsReady: Boolean, hasRecordedSpeech: Boolean, voice: MyVoiceOverview): Boolean =
-    modelsReady && hasRecordedSpeech && voice.confirmed.isEmpty() && !voice.syncedFromMac && voice.candidate == null
+    modelsReady && hasRecordedSpeech && voice.confirmed.isEmpty() && !voice.hasVoiceprint && voice.candidate == null
 
 internal fun recordingNotice(
     state: AudioState,
@@ -683,7 +707,10 @@ internal fun recordingNotice(
 }
 
 @Composable
-private fun NoticeAction(text: String, hint: String?, action: String, enabled: Boolean, onClick: () -> Unit) {
+private fun NoticeAction(
+    text: String, hint: String?, action: String, enabled: Boolean, onClick: () -> Unit,
+    report: (@Composable () -> Unit)? = null,
+) {
     Surface(color = tacitColors.fill, shape = MaterialTheme.shapes.medium) {
         // 按钮离右边和文字离左边一样都是 16dp；提示折成两行时也不会一边宽一边窄。
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp),
@@ -692,6 +719,7 @@ private fun NoticeAction(text: String, hint: String?, action: String, enabled: B
                 Text(text, color = tacitColors.ink)
                 if (hint != null) Caption(hint)
             }
+            report?.invoke()
             PrimaryButton(action, onClick, enabled)
         }
     }
@@ -814,13 +842,6 @@ private fun VoiceConfirmation(
     }
 }
 
-private sealed class TimelineEntry(val key: String, val start: Instant) {
-    class Projected(val value: LocalTimelineItem) : TimelineEntry("projected-${value.key}", value.item.start) {
-        val item get() = value.item
-    }
-    class Local(val scene: AudioConversationRow) : TimelineEntry("conversation-${scene.key}", Instant.ofEpochMilli(scene.start))
-}
-
 private class OverviewWrite(val previous: String?) {
     var finished by mutableStateOf(false)
 }
@@ -916,37 +937,62 @@ private fun OverviewText(text: String, write: OverviewWrite?, modifier: Modifier
 @Composable
 private fun RecordedConversation(
     scene: AudioConversationRow, summary: ConversationSummary?, onConversation: (List<HistoryRecord>) -> Unit,
-    modifier: Modifier, showsSource: Boolean, visible: Boolean,
+    modifier: Modifier, showsSource: Boolean, visible: Boolean, description: String?,
+    target: LocalActivityTarget?, actions: LocalActivityMenuActions,
 ) {
     val format = uiFormat()
+    val strings = uiStrings()
     val records = scene.records
-    Row(
-        modifier.fillMaxWidth().heightIn(min = 56.dp)
-            .clickable(enabled = records.isNotEmpty()) { onConversation(records) }.padding(top = 12.dp, bottom = 12.dp, end = 12.dp),
-    ) {
-        TimelineTimes(Instant.ofEpochMilli(scene.start), Instant.ofEpochMilli(scene.end), (scene.end - scene.start) / 1000.0)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            // The title and summary once the phone or the Mac has written them. Until then a mixed timeline titles it like the
-            // Mac's drafts ("一场对话" with the most telling sentence under it); the phone-only list uses that sentence as the title.
-            // When the summary arrives it cross-fades in place of the sentence.
-            val draftExcerpt = if (summary == null) telltaleSentence(records) else ""
-            val title = summary?.title ?: if (showsSource) format.conversationTitle(scene.private)
-                else draftExcerpt.ifBlank { format.conversationTitle(scene.private) }
-            val text = summary?.summary ?: draftExcerpt.takeIf { showsSource && it.isNotBlank() }
-            DraftTextSwap(title, text, summary == null, visible) { title, text, titleLayer, descriptionLayer ->
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    // The source and the lock sit at the end of the title's first line, as on the hub's rows.
-                    Row {
-                        Text(title, Modifier.weight(1f).then(titleLayer), style = MaterialTheme.typography.titleLarge,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (showsSource || scene.private) TitleLineMarks {
-                            if (showsSource) SourceIcon(AUDIO_SOURCE, 16.dp)
-                            if (scene.private) PrivacyLock()
+    val draftExcerpt = if (summary == null) telltaleSentence(records) else ""
+    val title = summary?.title ?: if (showsSource) format.conversationTitle(scene.private)
+        else (description ?: draftExcerpt).ifBlank { format.conversationTitle(scene.private) }
+    val text = if (summary != null || showsSource) {
+        description ?: summary?.summary ?: draftExcerpt.takeIf(String::isNotBlank)
+    } else null
+    var menu by remember(target) { mutableStateOf(false) }
+    val open = { onConversation(records) }
+    val interaction = if (target == null) Modifier.clickable(enabled = records.isNotEmpty(), onClick = open)
+        else Modifier.onPreviewKeyEvent { event ->
+            if (event.nativeKeyEvent.keyCode != android.view.KeyEvent.KEYCODE_MENU &&
+                !(event.key == Key.F10 && event.isShiftPressed)) return@onPreviewKeyEvent false
+            if (event.type == KeyEventType.KeyUp) menu = true
+            true
+        }.combinedClickable(
+            onClick = open,
+            onLongClickLabel = strings.text(R.string.activity_actions),
+            onLongClick = { menu = true },
+        )
+    Box {
+        Row(modifier.fillMaxWidth().heightIn(min = 56.dp).then(interaction)
+            .padding(top = 12.dp, bottom = 12.dp, end = 12.dp)) {
+            TimelineTimes(Instant.ofEpochMilli(scene.start), Instant.ofEpochMilli(scene.end), (scene.end - scene.start) / 1000.0)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // A phone-only draft uses its excerpt or rewritten description in the main text slot.
+                DraftTextSwap(title, text, summary == null, visible) { title, text, titleLayer, descriptionLayer ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row {
+                            Text(title, Modifier.weight(1f).then(titleLayer), style = MaterialTheme.typography.titleLarge,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (showsSource || scene.private) TitleLineMarks {
+                                if (showsSource) SourceIcon(AUDIO_SOURCE, 16.dp)
+                                if (scene.private) PrivacyLock()
+                            }
                         }
+                        if (text != null) Text(text, descriptionLayer, color = tacitColors.readingBody,
+                            style = readingTextStyle, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
-                    if (text != null) Text(text, descriptionLayer, color = tacitColors.readingBody, style = readingTextStyle, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
+        }
+        if (target != null) DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text(strings.text(R.string.activity_rewrite)) }, onClick = {
+                menu = false
+                actions.rewrite(target, description ?: summary?.summary ?: draftExcerpt)
+            })
+            DropdownMenuItem(text = { Text(strings.text(R.string.activity_delete), color = tacitColors.attention) }, onClick = {
+                menu = false
+                actions.delete(target)
+            })
         }
     }
 }

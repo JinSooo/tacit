@@ -1,5 +1,6 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.data.DiagnosticButton
 import top.jinso.tacit.R
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
@@ -7,6 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -21,6 +23,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import top.jinso.tacit.TacitApp
+import top.jinso.tacit.summary.OpenAIPreset
+import top.jinso.tacit.summary.hasWorkspacePlaceholder
+import top.jinso.tacit.summary.openAIPreset
+import top.jinso.tacit.summary.openAIPresets
+import top.jinso.tacit.summary.presetModelChoices
+import top.jinso.tacit.summary.sameSummaryOrigin
 import top.jinso.tacit.summary.SummaryClient
 import top.jinso.tacit.summary.SummaryFailure
 import top.jinso.tacit.summary.SummaryModel
@@ -51,6 +59,7 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
     val lang = uiFormat().lang
     val strings = uiStrings()
     val scope = rememberCoroutineScope()
+    val uriHandler = LocalUriHandler.current
     var saved by remember { mutableStateOf<JSONObject?>(null) }
     var loaded by remember { mutableStateOf(false) }
     LaunchedEffect(app) {
@@ -62,6 +71,7 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
     if (!loaded) { ProgressLine(); return }
     val savedModel = saved?.summaryModelConfig()
     var base by rememberSaveable { mutableStateOf(savedModel?.base.orEmpty()) }
+    var workspace by rememberSaveable { mutableStateOf(openAIPreset(base)?.workspaceFor(base).orEmpty()) }
     var model by rememberSaveable { mutableStateOf(savedModel?.model.orEmpty()) }
     var key by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -76,7 +86,37 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
     var setup by rememberSaveable { mutableStateOf(false) }
     val configured = savedModel != null && savedModel.base.isNotBlank() && savedModel.model.isNotBlank()
 
-    fun current() = SummaryModel(base.trim(), model.trim(), key.trim().ifBlank { savedModel?.key.orEmpty() })
+    val preset = openAIPreset(base)
+    val workspaceMissing = hasWorkspacePlaceholder(base)
+    val canSubmit = !busy && !workspaceMissing && base.isNotBlank() && model.isNotBlank()
+    val savedKeyForDraft = savedModel?.takeIf { sameSummaryOrigin(it.base, base) }?.key.orEmpty()
+    fun current() = SummaryModel(base.trim(), model.trim(), key.trim().ifBlank { savedKeyForDraft })
+
+    val lookupKey = current().key
+    var models by remember(preset?.id, lookupKey) { mutableStateOf(preset?.recommended().orEmpty()) }
+    LaunchedEffect(preset?.id, lookupKey) {
+        if (preset?.supportsModels == true && lookupKey.isNotBlank()) {
+            delay(600)
+            models = withContext(Dispatchers.IO) { presetModelChoices(preset, lookupKey) }
+        }
+    }
+
+    fun choose(next: OpenAIPreset?) {
+        if (next?.id == preset?.id) return
+        val kept = savedModel?.takeIf { openAIPreset(it.base)?.id == next?.id }
+        base = kept?.base ?: next?.base.orEmpty()
+        workspace = next?.workspaceFor(base).orEmpty()
+        model = kept?.model ?: next?.defaultModel("minute").orEmpty()
+        key = ""
+        message = null
+        testPassed = false
+    }
+
+    fun editBase(address: String) {
+        if (!sameSummaryOrigin(base, address)) key = ""
+        base = address
+        workspace = openAIPreset(base)?.workspaceFor(base).orEmpty()
+    }
 
     fun act(test: Boolean = false, block: suspend () -> Unit) {
         if (busy) return
@@ -103,6 +143,10 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
 
     suspend fun store(turnOn: Boolean) {
         val draft = current()
+        if (hasWorkspacePlaceholder(draft.base)) {
+            message = strings.text(R.string.summary_workspace_required)
+            return
+        }
         if (draft.base.isBlank() || draft.model.isBlank()) {
             message = strings.text(R.string.summary_required_fields)
             return
@@ -144,27 +188,52 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
     GroupNote(strings.text(R.string.ai_summary_hint))
     Reveal(enabled || setup) { GroupCard {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(base, { base = it.take(512) }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(strings.text(R.string.summary_provider))
+                SummaryChoices(preset?.name(lang) ?: strings.text(R.string.summary_custom_provider), !busy,
+                    openAIPresets.map { it.name(lang) } + strings.text(R.string.summary_custom_provider)) { index ->
+                    choose(openAIPresets.getOrNull(index))
+                }
+            }
+            if (preset?.workspacePlaceholder != null) {
+                OutlinedTextField(workspace, {
+                    workspace = it.take(63)
+                    val address = preset.address(workspace)
+                    if (!sameSummaryOrigin(base, address)) key = ""
+                    base = address
+                }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
+                    label = { Text(strings.text(R.string.summary_workspace_id)) },
+                    isError = workspaceMissing,
+                    supportingText = if (workspaceMissing) { { Text(strings.text(R.string.summary_workspace_required)) } } else null)
+            }
+            OutlinedTextField(base, { editBase(it.take(512)) }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
+                readOnly = preset?.workspacePlaceholder != null,
                 label = { Text(strings.text(R.string.service_address)) }, placeholder = { Text("https://api.example.com/v1") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
             OutlinedTextField(model, { model = it.take(200) }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
-                label = { Text(strings.text(R.string.model)) }, placeholder = { Text(strings.text(R.string.model_name)) })
+                label = { Text(strings.text(R.string.model)) }, placeholder = { Text(strings.text(R.string.model_name)) },
+                trailingIcon = if (models.isNotEmpty()) { {
+                    SummaryChoices(strings.text(R.string.summary_choose_model), !busy, models) { model = models[it] }
+                } } else null)
+            if (preset != null) TextAction(strings.text(R.string.summary_get_key), { uriHandler.openUri(preset.keyUrl) })
+            val hasDraftKey = savedKeyForDraft.isNotEmpty()
             OutlinedTextField(key, { key = it.take(512) }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
-                label = { Text(if (hasKey) strings.text(R.string.api_key_set) else strings.text(R.string.api_key)) },
-                placeholder = if (hasKey) { { Text(strings.text(R.string.keep_existing_key)) } } else null,
+                label = { Text(if (hasDraftKey) strings.text(R.string.api_key_set) else strings.text(R.string.api_key)) },
+                placeholder = if (hasDraftKey) { { Text(strings.text(R.string.keep_existing_key)) } } else null,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TonalButton(if (testing) strings.text(R.string.testing_connection) else strings.text(R.string.test_connection), {
+                    app.recentOperations.record(DiagnosticButton.MODEL_TEST)
                     act(test = true) {
                         val draft = current()
                         SummaryClient.testConnection(draft, lang)
                         withContext(Dispatchers.IO) { app.vault.clearSummaryFailure(draft) }
                     }
-                }, enabled = !busy && base.isNotBlank() && model.isNotBlank())
+                }, enabled = canSubmit)
                 if (testing) TextAction(strings.text(R.string.cancel), { task?.cancel() })
                 if (!enabled) PrimaryButton(strings.text(R.string.turn_on), { act { store(turnOn = true) } },
-                    enabled = !busy && base.isNotBlank() && model.isNotBlank())
+                    enabled = canSubmit)
                 val changed = enabled && (base != savedModel?.base.orEmpty() || model != savedModel?.model.orEmpty() || key.isNotBlank())
                 FadeVisibility(changed && !testing) {
                     TonalButton(strings.text(R.string.save), {
@@ -172,7 +241,7 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
                             store(turnOn = false)
                             if (message == null) notify(strings.text(R.string.saved))
                         }
-                    }, enabled = !busy)
+                    }, enabled = canSubmit)
                 }
             }
         }
@@ -212,5 +281,21 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
             },
             dismissButton = { TextAction(strings.text(R.string.cancel), { confirmDeleteKey = false }) },
         )
+    }
+}
+
+@Composable
+private fun SummaryChoices(label: String, enabled: Boolean, choices: List<String>, select: (Int) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextAction(label, { expanded = true }, enabled = enabled)
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }, modifier = Modifier.heightIn(max = 320.dp)) {
+            choices.forEachIndexed { index, choice ->
+                DropdownMenuItem(text = { Text(choice) }, onClick = {
+                    expanded = false
+                    select(index)
+                })
+            }
+        }
     }
 }

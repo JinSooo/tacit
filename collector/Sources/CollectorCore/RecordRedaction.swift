@@ -145,9 +145,12 @@ public enum RecordRedaction {
       return s.substring(with: m.range(at: 1)) + quote + "[已脱敏:密码]" + quote
     }
     text = short.0; count += short.1
-    let loginLine = replace(text, pattern: #"(?i)(https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)((?!https?://)[^\s㐀-鿿]{1,64})([ \t\r\n]+)((?!https?://)[A-Za-z0-9_+/.=~%!@#$^&*?:\-]{8,128})"#) { m, s in
+    let loginLine = replace(text, pattern: #"(?i)([(<"']?https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)((?!https?://)[^\s㐀-鿿]{1,64})([ \t\r\n]+)((?!https?://)[A-Za-z0-9_+/.=~%!@#$^&*?:\-]{8,128})"#) { m, s in
+      let url = s.substring(with: m.range(at: 1)), user = s.substring(with: m.range(at: 2))
+      guard !matches(url, #"^(?:\([\s\S]+\)|<[\s\S]+>|"[\s\S]+"|'[\s\S]+')[ \t\r\n]+$"#),
+            !matches(user, #"^(?:[-*+•]|[0-9]{1,9}[.)])$"#) else { return nil }
       guard classes(s.substring(with: m.range(at: 4))) >= 3 else { return nil }
-      return s.substring(with: m.range(at: 1)) + s.substring(with: m.range(at: 2)) + s.substring(with: m.range(at: 3)) + "[已脱敏:密码]"
+      return url + user + s.substring(with: m.range(at: 3)) + "[已脱敏:密码]"
     }
     text = loginLine.0; count += loginLine.1
     let lines = replace(text, pattern: #"(^|\n)([ \t]*)([^\s\n]+)([ \t]*)(?=\r?\n|$)"#) { m, s in

@@ -3,8 +3,11 @@ import type { HubDB } from "./db.ts";
 import { DistillStore, type Thread } from "./distill/store.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
 import { eligibleDistillRoot, eligibleDistillVersion } from "./distill/segment-exclusion.ts";
+import { localDayStartAt } from "./local-date.ts";
+import { newestCorrection, privateLineage } from "./record-catalog.ts";
 
 const day = 24 * 3600_000;
+const hour = 3600_000;
 export const emptyNowBrief = "最近 24 小时还没有整理出的活动。";
 export const englishEmptyNowBrief = "No activity summaries in the last 24 hours.";
 export const pendingBrief = "有新活动待整理。";
@@ -48,15 +51,48 @@ function pendingActivity(store: DistillStore, clock: number) {
   return !!pending;
 }
 
+function latestAgentActivity(hub: HubDB, after: number, clock: number) {
+  return hub.db.prepare<[number, number], { t_start_ms: number }>(`SELECT r.t_start_ms FROM records r
+    LEFT JOIN frame_records fr ON fr.record_id=r.id LEFT JOIN frames f ON f.id=fr.frame_id
+    WHERE r.t_start_ms>? AND r.t_start_ms<=? AND r.source<>'manual.correction' AND r.sensitivity<>'private'
+      AND COALESCE(f.status,'')<>'ignored' AND ${eligibleDistillRoot} AND NOT ${privateLineage(newestCorrection("r.id"))}
+    ORDER BY r.t_start_ms DESC LIMIT 1`).get(after, clock)?.t_start_ms;
+}
+
+function recentDrafts(store: DistillStore, after: number, clock: number, lang: Lang) {
+  const since = Math.max(after, clock - day), firstDay = localDayStartAt(since);
+  const drafts: ReturnType<DistillStore["nowDrafts"]> = [];
+  for (let start = localDayStartAt(clock); start >= firstDay; start = localDayStartAt(start, -1)) {
+    drafts.push(...store.nowDrafts(start, Math.min(clock, localDayStartAt(start, 1) - 1)));
+  }
+  return drafts.filter(draft => Date.parse(draft.t_end) > since)
+    .sort((a, b) => Date.parse(b.t_end) - Date.parse(a.t_end) || a.id.localeCompare(b.id))
+    .slice(0, 3).map(({ id, t_start, t_end, title, title_kind, excerpt, record_ids }) => {
+      const anchor = id.split(":", 1)[0]!;
+      return { t_start, t_end, title: lang === "en" && title_kind === "conversation" ? "A conversation" : title, excerpt,
+        record_ids: record_ids.includes(anchor) ? [anchor, ...record_ids.filter(recordId => recordId !== anchor)] : record_ids };
+    });
+}
+
 /** 在读取时计算，模型离线时也能看见状态；不把错误正文带到摘要中。 */
-export function currentNow(hub: HubDB, clock = Date.now(), lang: Lang = "zh") {
+export function currentNow(hub: HubDB, clock = Date.now(), lang: Lang = "zh", { agent = false } = {}) {
   const store = new DistillStore(hub);
   const saved = store.getState<{ brief?: string; detail?: unknown; updated_at?: string | null }>("now");
   const hasCachedSummary = !!saved?.brief?.trim() && !emptyBriefs.has(saved.brief);
   const live = hasCachedSummary ? null : nowSummary(store, clock, undefined, lang);
-  const summary = live?.detail.threads.length ? live : saved;
+  let summary = live?.detail.threads.length ? live : saved;
   const hasSummary = hasCachedSummary || !!live?.detail.threads.length;
-  const updated = Date.parse(summary?.updated_at ?? "") || 0;
+  let updated = Date.parse(summary?.updated_at ?? "") || 0;
+  const latest = agent && hasSummary && clock - updated > hour
+    ? latestAgentActivity(hub, updated || clock - day, clock) : undefined;
+  if (hasCachedSummary && latest !== undefined) {
+    const current = nowSummary(store, clock, undefined, lang);
+    const at = Date.parse(current.updated_at ?? "");
+    if (current.detail.threads.length && at > updated && at <= clock) {
+      summary = current;
+      updated = at;
+    }
+  }
   const call = hub.db.prepare("SELECT at,ok FROM llm_usage WHERE task IN ('assign','thread_digest','thread_brief') ORDER BY julianday(at) DESC,id DESC LIMIT 1").get() as { at: string; ok: number } | undefined;
   const failed = call && !call.ok && Date.parse(call.at) >= updated;
   if (!hasSummary && pendingActivity(store, clock)) {
@@ -66,7 +102,14 @@ export function currentNow(hub: HubDB, clock = Date.now(), lang: Lang = "zh") {
   let feedback: string | null = null;
   if (failed) feedback = lang === "zh" ? "最近一次整理失败，显示的摘要可能不是最新内容。请到设置检查 AI 模型连接。"
     : "The last summary failed and the recap may be out of date. Check the AI model connection in Settings.";
-  else if ((hasSummary || !summary) && clock - updated > 3600_000) {
+  if (latest !== undefined && latest > updated && clock - updated > hour && summary) {
+    const drafts = recentDrafts(store, updated, clock, lang);
+    const brief = lang === "zh" ? (drafts.length ? "最近活动（草稿）" : pendingBrief)
+      : drafts.length ? "Recent activity (drafts)" : "New activity is waiting to be summarized.";
+    return { brief, detail: { threads: [] }, updated_at: null, feedback, last_activity_at: toLocalIso(latest),
+      drafts, history: { ...summary, updated_at: updated ? summary.updated_at : null } };
+  }
+  if (!failed && (!agent || !hasSummary) && (hasSummary || !summary) && clock - updated > hour) {
     const latest = hub.db.prepare(`SELECT MAX(t_start_ms) ms FROM records r WHERE sensitivity!='private'
       AND ${eligibleDistillVersion}`).get() as { ms: number | null };
     if ((latest.ms ?? 0) > updated) feedback = lang === "zh"

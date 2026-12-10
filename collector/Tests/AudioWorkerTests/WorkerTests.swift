@@ -11,13 +11,14 @@ final class FakeModels: Inference {
   var transcriptions = 0
   var embeddings = 0
   var text: ([Float]) -> String = { _ in "合成测试文字" }
+  var language: ([Float]) -> String? = { _ in nil }
   var vector: ([Float]) -> [Float] = { _ in [1] + Array(repeating: 0, count: 511) }
   var afterTranscribe: () throws -> Void = {}
   func embedding(_ samples: [Float]) throws -> [Float] { embeddings += 1; return vector(samples) }
   func transcribe(_ samples: [Float]) throws -> Recognition {
     transcriptions += 1
     try afterTranscribe()
-    return Recognition(text: text(samples), confidence: 0.9)
+    return Recognition(text: text(samples), confidence: 0.9, language: language(samples))
   }
 }
 final class FakeRecoveryTranscriber: Transcription {
@@ -45,6 +46,8 @@ final class FakeHub: HubTransport {
   var samples: [[String: Any]] = []
   var uploads: [[String: Any]] = []
   var lineUploads: [[String: Any]] = []
+  var supportsRelisten = false
+  var relistenBatches: [[String: Any]] = []
   func request(_ path: String, body: Data?) async throws -> Data {
     paths.append(path)
     let json = try body.map { try JSONSerialization.jsonObject(with: $0) as! [String: Any] } ?? [:]
@@ -52,6 +55,7 @@ final class FakeHub: HubTransport {
     if path.hasPrefix("/v1/audio/sync?") {
       let vector: [Float] = hit ? [1] + Array(repeating: 0, count: 511) : [0, 1] + Array(repeating: 0, count: 510)
       reply = ["retention_days": 7, "voiceprint": voice ? ["vector": vector, "threshold": voiceThreshold] : NSNull(), "sample_requests": requests, "delete_conversations": deleted, "purge_before": purgeBefore as Any? ?? NSNull()]
+      if supportsRelisten { reply["conversation_relisten"] = 1 }
     } else if path == "/v1/audio/embeddings" {
       let speakers = json["speakers"] as! [[String: Any]]
       uploads.append(json)
@@ -73,6 +77,14 @@ final class FakeHub: HubTransport {
       let stored = samples.reduce(0) { $0 + ($1["clips"] as! [Any]).count }
       guard stored + (json["clips"] as! [Any]).count <= 3 else { throw WorkerError.http }
       samples.append(json)
+    } else if path == "/v1/audio/conversation-relisten/members" {
+      let root = json["record_id"] as! String
+      let saved = try #require(records.first { $0["id"] as? String == root })
+      reply = ["id": root, "revision_id": root, "eligible": true, "body": saved["body"]!,
+               "members": [["record_id": root, "revision_id": root, "t_start": saved["t_start"]!, "t_end": saved["t_end"]!]]]
+    } else if path == "/v1/audio/conversation-relisten" {
+      relistenBatches.append(json)
+      reply = ["duplicate": false]
     }
     return try JSONSerialization.data(withJSONObject: reply)
   }
@@ -1026,7 +1038,7 @@ func explicitRecoveryTranscribesOnlySelectedRetainedAudio(exhausted: Bool) async
   let (root, store, meta) = try fixture([Array(repeating: 0.2, count: 32_000)], meetings: ["synthetic meeting"])
   defer { try? FileManager.default.removeItem(at: root) }
   let scope = OperationRecorder.scope(route: .local, device: "mac-fixture", identity: "synthetic-hub")
-  let first = try #require(store.operationRecorder(directory: root, scope: scope))
+  let first = try #require(store.operationRecorder(directory: root, scope: scope, attemptWaitMilliseconds: 10_000))
   let hub = FakeHub()
   hub.onIngest = { _ in throw WorkerError.pendingDelivery }
   let worker = Worker(store: store, hub: hub, device: "mac-fixture", remoteDelivery: true, recorder: first) { FakeModels() }
@@ -1036,7 +1048,7 @@ func explicitRecoveryTranscribesOnlySelectedRetainedAudio(exhausted: Bool) async
   let before = try #require(await first.batch())
   await first.acknowledge(before)
 
-  let reopened = try #require(store.operationRecorder(directory: root, scope: scope))
+  let reopened = try #require(store.operationRecorder(directory: root, scope: scope, attemptWaitMilliseconds: 10_000))
   hub.onIngest = nil
   let restarted = Worker(store: store, hub: hub, device: "mac-fixture", remoteDelivery: true, recorder: reopened) { FakeModels() }
   #expect(try await restarted.run() == 0)

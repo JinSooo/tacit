@@ -7,12 +7,14 @@ internal data class AudioStorageUsage(val clips: Int, val hasVoiceprints: Boolea
 /** Query paths shared by AudioController and isolated storage tests; caller holds the runtime lock. */
 internal class AudioQueries(private val store: AudioStore, private val ledger: AudioLedger,
     private val retentionDays: () -> Int, private val sampledSpeakers: () -> Set<String>,
-    private val macVoiceprint: () -> MacVoiceprint? = { null }) {
-    /** The Mac already confirmed the user's voice, so the phone never asks "is this you?" again. */
-    fun macVoiceKnown(): Boolean = macVoiceprint() != null
+    private val voiceprint: () -> Voiceprint? = { store.localVoiceprint() }) {
+    /** This phone holds a voiceprint for "me" (upgraded or seeded once at pairing), so it need not ask again. */
+    fun macVoiceKnown(): Boolean = voiceprint() != null
+    /** This phone knows "me": its own print or a voice confirmed here. Never depends on a connection. */
+    fun hasLocalVoice(): Boolean = voiceprint() != null || store.hasMarkedMe()
     fun storageUsage(): AudioStorageUsage {
         store.prune(retentionDays())
-        return AudioStorageUsage(store.clips().size, store.speakers().isNotEmpty())
+        return AudioStorageUsage(store.clips().size, voiceprint() != null || store.speakers().isNotEmpty())
     }
 
     fun listClips(): List<AudioClip> {
@@ -33,7 +35,7 @@ internal class AudioQueries(private val store: AudioStore, private val ledger: A
     fun listSpeakers(includeIgnored: Boolean = false): List<AudioSpeaker> {
         store.prune(retentionDays())
         ledger.prepare()
-        val mac = macVoiceprint()
+        val mac = voiceprint()
         val ends = ledger.conversationEnds()
         val sampled = sampledSpeakers()
         return store.speakers().map { it to isMeSpeaker(it, mac) }.filter { (it, me) ->

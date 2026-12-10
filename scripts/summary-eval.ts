@@ -1,3 +1,4 @@
+import type { NameSpellingProposal } from "../hub/src/conversation-name-spelling.ts";
 import { isLoopback } from "../packages/model-settings/index.ts";
 import { readdirSync } from "node:fs";
 import { fixture, setup } from "../hub/test/helpers.ts";
@@ -11,11 +12,13 @@ import { updateGeneral } from "../hub/src/general-settings.ts";
 import { createLLM, type LLMRequest, type LLMResult } from "../hub/src/llm/index.ts";
 import { MODEL_ERROR_LABELS } from "../hub/src/llm/error-category.ts";
 import type { CallObserver } from "../hub/src/llm/types.ts";
+import type { HubDB } from "../hub/src/db.ts";
+import { localAudioInstallation } from "../hub/src/record-sources.ts";
 import { redactString } from "../hub/src/redact.ts";
 import { RuntimeLog } from "../hub/src/runtime-log.ts";
 import type { Lang } from "../packages/i18n/language.ts";
 import type { ModelConfig } from "../packages/model-settings/index.ts";
-import { toLocalIso } from "../packages/record/index.ts";
+import { toLocalIso, type RecordV1 } from "../packages/record/index.ts";
 
 type PointSource = NonNullable<Summary["point_sources"]>[number][number];
 type Turn = { text: string; speaker?: "我" | "对方 1" | "对方 2"; continuation?: boolean; gapBefore?: boolean };
@@ -254,6 +257,13 @@ function score(example: EvalCase, summary: Summary, positions: Positions, sent: 
     const correct = count(canonical);
     return { canonical, correct, total: correct + variants.reduce((n, name) => n + count(name), 0) };
   });
+  const expectedReadings = expectedReadingSpellings(example, positions);
+  const corrections = (summary.name_spellings ?? []).map(item => {
+    const original = expectedReadings.find(({ source, start, term, original }) =>
+      sourceKey(source) === sourceKey(item) && start === item.start && term === item.term && start + original.length === item.end);
+    return { ...item, correct: original !== undefined };
+  });
+  const correctCorrections = corrections.filter(correction => correction.correct).length;
   const sentenceCount = sentences(summary.summary).length;
   const pointCount = summary.points.length;
   const [minPoints, maxPoints] = example.expected.pointCount;
@@ -268,9 +278,23 @@ function score(example: EvalCase, summary: Summary, positions: Positions, sent: 
     uncitedPoints: citations.filter(sources => !sources.length).length,
     correctSpellings: spelling.reduce((n, name) => n + name.correct, 0),
     spellingMentions: spelling.reduce((n, name) => n + name.total, 0),
+    acceptedCorrections: corrections.length, correctCorrections, wrongCorrections: corrections.length - correctCorrections,
+    corrections,
     unscoredFacts: example.expected.facts.filter(fact => !eligible.some(entry => entry.fact === fact)).map(fact => fact.id),
     facts, forbidden, citations, spelling,
   };
+}
+
+function expectedReadingSpellings(example: EvalCase, positions: Positions) {
+  return [...positions].flatMap(([line, { source, raw }]) => (example.expected.spelling ?? []).flatMap(({ canonical, variants }) =>
+    variants.flatMap(original => {
+      const body = spokenText(raw).trim();
+      const matches: { line: number; source: PointSource; start: number; original: string; term: string }[] = [];
+      for (let start = body.indexOf(original); start !== -1; start = body.indexOf(original, start + original.length)) {
+        matches.push({ line, source, start, original, term: canonical });
+      }
+      return matches;
+    })));
 }
 
 type Backend = { kind: "fake" } | { kind: "claude"; model: string } | { kind: "openai"; config: ModelConfig; key: string };
@@ -365,13 +389,26 @@ function seedKnownProjects(db: ReturnType<typeof setup>["db"], names: string[]) 
   }
 }
 
+// The eval measures the summary itself, so it marks its synthetic transcripts as captured by this computer.
+// The hub's ownership gate stays as it is; phone-format cases go through the same path only to check chunking and line numbers.
+function ingestEvalRecording(db: HubDB, records: RecordV1[]) {
+  const installation = localAudioInstallation(db);
+  if (!installation) throw new Error("评测库缺少本机令牌");
+  return db.db.transaction(() => {
+    const result = db.ingest(records);
+    const mark = db.db.prepare("INSERT OR IGNORE INTO local_audio_capture(record_id,installation) VALUES(?,?)");
+    for (const record of records) mark.run(record.id, installation);
+    return result;
+  })();
+}
+
 export async function evaluateCase(example: EvalCase, backend: Backend = { kind: "fake" }, lang: Lang = example.lang, terms = true) {
   const turns = generateTranscript(example);
   const { records, positions } = recording(example, turns);
   const ctx = setup();
   try {
     updateGeneral(ctx.db, { language: lang });
-    if (ctx.db.ingest(records).accepted !== records.length) throw new Error("虚构转写未完整入库");
+    if (ingestEvalRecording(ctx.db, records).accepted !== records.length) throw new Error("虚构转写未完整入库");
     if (terms) seedKnownProjects(ctx.db, example.knownProjects ?? []);
     const now = start + (example.minutes + 20) * minute;
     const groups = conversationsIn(ctx.db, start, now);
@@ -430,6 +467,14 @@ export async function evaluateCase(example: EvalCase, backend: Backend = { kind:
         journal.calls++;
         journal.chars += inputChars(req.system, req.prompt);
         const data = fakeAnswer(example.fake[lang], numbers, positions, chunk, !!chunk && total > 1, lang);
+        if (chunk && req.prompt.includes(contract[lang].nameSpellingsInstruction)) {
+          const proposed = new Map<string, NameSpellingProposal>();
+          for (const { source, original, term } of expectedReadingSpellings(example, positions)) {
+            const line = numbers.get(sourceKey(source))?.find(n => chunk.spellings.get(n)?.promptText?.includes(original));
+            if (line !== undefined) proposed.set(JSON.stringify([line, original, term]), { line, original, term });
+          }
+          data.name_spellings = [...proposed.values()].slice(0, contract.rules.maxNameSpellings);
+        }
         observePointCount(data);
         return { ok: true, data: data as T, ms: 0 };
       },
@@ -458,7 +503,7 @@ export async function evaluateCase(example: EvalCase, backend: Backend = { kind:
   }
 }
 
-const usage = "bun scripts/summary-eval.ts [--case <名字>] [--backend fake|claude|openai] [--model <Claude 模型>] [--lang zh|en] [--repeat N] [--terms on|off] [--json <输出路径>]";
+const usage = "bun scripts/summary-eval.ts [--case <名字>] [--backend fake|claude|openai] [--model <Claude 模型>] [--lang zh|en] [--repeat N] [--terms on|off] [--json <输出路径>]\n校对评测：bun scripts/summary-eval.ts --case 14-known-name-only --backend fake\n校对过/对/误按可读版替换位置计数，同一行出现两次分开计。";
 type Args = { case?: string; backend: Backend["kind"]; model?: string; lang?: Lang; repeat: number; terms: boolean; json?: string };
 
 function parseArgs(argv: string[]): Args {
@@ -510,7 +555,8 @@ function configure(options: Args): { backend: Backend; error?: string } {
 
 type Result = Awaited<ReturnType<typeof evaluateCase>>;
 const scoreFields = ["hits", "omissions", "forbiddenHits", "attributionErrors", "sentenceCount", "pointCount",
-  "citationCount", "correctCitations", "wrongCitations", "plausibleCitations", "doubtfulCitations", "uncitedPoints", "correctSpellings", "spellingMentions"] as const;
+  "citationCount", "correctCitations", "wrongCitations", "plausibleCitations", "doubtfulCitations", "uncitedPoints", "correctSpellings", "spellingMentions",
+  "acceptedCorrections", "correctCorrections", "wrongCorrections"] as const;
 
 function totals(results: Result[]) {
   const scores = results.flatMap(result => result.score ? [result.score] : []);
@@ -552,7 +598,7 @@ async function main(argv: string[]) {
     }
   }
   const total = totals(results);
-  console.log("场次 | 语言 | 命中/遗漏 | 禁项 | 归属错 | 摘要句 | 要点 | 上限 | 曾超上限 | 引用总/对/错/相符/存疑 | 无引用要点 | 调用 | 输入字数 | 专名正确");
+  console.log("场次 | 语言 | 命中/遗漏 | 禁项 | 归属错 | 摘要句 | 要点 | 上限 | 曾超上限 | 引用总/对/错/相符/存疑 | 无引用要点 | 调用 | 输入字数 | 专名正确 | 校对过/对/误");
   for (const result of results) {
     const s = result.score;
     console.log([
@@ -562,6 +608,7 @@ async function main(argv: string[]) {
       result.pointLimit, result.pointLimitExceeded ? "是" : "否",
       ...(s ? [[s.citationCount, s.correctCitations, s.wrongCitations, s.plausibleCitations, s.doubtfulCitations].join("/"), s.uncitedPoints] : Array(2).fill("—")),
       result.calls, result.chars, s ? ratio(s.correctSpellings, s.spellingMentions) : "—",
+      s ? [s.acceptedCorrections, s.correctCorrections, s.wrongCorrections].join("/") : "—",
     ].join(" | "));
   }
   console.log([
@@ -571,6 +618,7 @@ async function main(argv: string[]) {
     "—", total.pointLimitExceeded + "/" + total.runs,
     [total.citationCount, total.correctCitations, total.wrongCitations, total.plausibleCitations, total.doubtfulCitations].join("/"), total.uncitedPoints,
     total.calls, total.chars, ratio(total.correctSpellings, total.spellingMentions),
+    [total.acceptedCorrections, total.correctCorrections, total.wrongCorrections].join("/"),
   ].join(" | "));
   if (options.json) {
     const model = backend.kind === "claude" ? backend.model

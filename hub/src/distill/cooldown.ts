@@ -37,6 +37,15 @@ export function activeCooldown(store: DistillStore, now: number): Cooldown | nul
   return readProviderCooldown(store, now);
 }
 
+/**
+ * What "organize now" reports back: an active cooldown or daily limit, else a model that is not set up yet. The distill
+ * loop re-checks the model settings every few seconds and keeps llm_config_error current, so the button is never silent.
+ */
+export function organizeNowCooldown(store: DistillStore, now: number): Cooldown | null {
+  return activeCooldown(store, now)
+    ?? (store.getState("llm_config_error") ? { kind: "config_error", until: toLocalIso(now + MIN) } : null);
+}
+
 function readProviderCooldown(store: DistillStore, now: number): Cooldown | null {
   const state = store.getState<Cooldown>(KEY);
   return providerCooldown(state, now);

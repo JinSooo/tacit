@@ -22,7 +22,7 @@ import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.ui.ConversationTranscript
 import top.jinso.tacit.ui.availablePointSources
-import top.jinso.tacit.ui.readableConversationPart
+import top.jinso.tacit.ui.readableConversation
 import java.time.Instant
 import java.time.ZoneOffset
 
@@ -139,12 +139,12 @@ class DemoLocalConversationsTest {
         for ((id, summary) in history.summaries) {
             val record = history.records.getValue(id)
             val transcript = ConversationTranscript(record, record)
-            val passages = readableConversationPart(transcript, rendered.getValue(id).body).passages
+            val passages = readableConversation(listOf(transcript), rendered).flatMap { it.sentences }.mapNotNull { it.source }.toSet()
             val sources = requireNotNull(summary.pointSources)
             assertEquals(summary.points.size, sources.size)
             assertEquals(sources, availablePointSources(sources, mapOf(id to transcript)))
             assertTrue(sources.all { it.size in 1..2 })
-            assertTrue(sources.flatten().all { it.lineIndex in passages })
+            assertTrue(sources.flatten().all { it in passages })
         }
         val chinese = history.summaries.values.single { it.points.size == 3 }
         val chineseRecord = history.records.getValue(chinese.id)

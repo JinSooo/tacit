@@ -1,5 +1,6 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.data.DiagnosticButton
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -129,7 +130,11 @@ internal fun ConversationSearchPage(
         if (visible == null) return@Column
         val days = visible.days
         if (days == null) {
-            ReadRetryRow(strings.text(R.string.operation_failed), { state.result = null; retry++ },
+            ReadRetryRow(strings.text(R.string.operation_failed), {
+                app.recentOperations.record(DiagnosticButton.RETRY)
+                state.result = null
+                retry++
+            },
                 Modifier.padding(horizontal = 24.dp, vertical = 24.dp))
         } else if (days.isEmpty()) {
             Text(

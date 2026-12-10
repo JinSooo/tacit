@@ -272,6 +272,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let backend = makeRemoteBackendSettings()
     store.remoteBackend = backend
     store.recordingRecovery = audio
+    store.localDiagnosticHistory = OperationPublishing.recentHistory(config: config)
+    store.recordDiagnosticButton = { [config] in OperationPublishing.recordButton($0, config: config) }
     historyImporter.onChange = { [weak backend] progress, backup in
       backend?.updateImport(progress, backup: backup)
     }
@@ -749,7 +751,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   func updateAudio() {
     guard !terminating else { return }
-    audio.update(enabled: enabled("audio") && !paused)
+    let recording = enabled("audio")
+    audio.update(enabled: recording && !paused, authorized: recording && SystemPermissions.microphoneAccess() != .denied)
   }
 
   // MARK: 菜单
@@ -890,12 +893,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     UserDefaults.standard.set(true, forKey: key)
     AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
   }
-  @objc func pauseHour() { pause(until: pauseClock().addingTimeInterval(3600)) }
+  @objc func pauseHour() {
+    OperationPublishing.recordButton(.pauseCapture, config: config)
+    pause(until: pauseClock().addingTimeInterval(3600))
+  }
   @objc func pauseTomorrow() {
+    OperationPublishing.recordButton(.pauseCapture, config: config)
     pause(until: ViewerTime.dayBounds(pauseClock(), calendar: pauseCalendar).end)
   }
   func pause(until: Date) { applyPause(until: until, observedAt: pauseClock()); updateIcon() }
   @objc func resume() {
+    OperationPublishing.recordButton(.resumeCapture, config: config)
     if awaitingHistoryChoice {
       MainActor.assumeIsolated { viewer.show() }
       return

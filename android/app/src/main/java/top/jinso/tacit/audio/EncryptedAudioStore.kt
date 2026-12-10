@@ -60,14 +60,14 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     private val dir: File,
     openKeystoreKey: (File) -> SecretKey,
     private val beforeRemoveClip: (String) -> Unit = {},
-    /** The computer's voiceprint when paired; decides which voices are "me" and stay. */
-    private val voiceprint: () -> MacVoiceprint? = { null },
+    /** False until the one-time local audio upgrade finished: voices are never dropped before "me" is in place. */
+    private val voiceSweepAllowed: () -> Boolean = { true },
 ) : AudioErasureStore {
     constructor(
         context: Context,
         beforeRemoveClip: (String) -> Unit = {},
-        voiceprint: () -> MacVoiceprint? = { null },
-    ) : this(File(context.noBackupFilesDir, "audio"), ::openAudioKeystoreKey, beforeRemoveClip, voiceprint)
+        voiceSweepAllowed: () -> Boolean = { true },
+    ) : this(File(context.noBackupFilesDir, "audio"), ::openAudioKeystoreKey, beforeRemoveClip, voiceSweepAllowed)
 
     init { dir.mkdirs() }
     private val keystoreKey: SecretKey by lazy { openKeystoreKey(dir) }
@@ -326,10 +326,10 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     fun sweep() { removeUnindexedPcm(clips().map { it.getString("id") }.toSet()); dropUnusedSpeakers() }
     /** Deletes voices [unusedVoices] no longer needs; returns how many. Transcripts keep their "对方 N" numbers. */
     private fun dropUnusedSpeakers(now: Long = System.currentTimeMillis()): Int {
-        voicesSweptAt = now
         // A skipped clip may still refer to otherwise unreferenced voices.
-        if (unreadableClipIds.isNotEmpty()) return 0
-        val drop = unusedVoices(speakers(), clips(), voiceprint(), now)
+        if (unreadableClipIds.isNotEmpty() || !voiceSweepAllowed()) return 0
+        voicesSweptAt = now
+        val drop = unusedVoices(speakers(), clips(), localVoiceprint(), now)
         if (drop.isEmpty()) return 0
         val gone = drop.mapTo(HashSet()) { it.getString("id") }
         index.put("speakers", JSONArray(speakers().filter { it.getString("id") !in gone }))
@@ -348,13 +348,17 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         dropUnusedSpeakers()
     }
 
-    fun applyRemoteCleanup(days: Int, before: Long?, refs: Set<String>, wireRef: (String) -> String) {
-        val now = System.currentTimeMillis()
-        fun expiredAt(start: Long) = (before != null && start < before) || AudioPolicy.expired(start, now, days)
-        cleanUnreadableClips(::expiredAt)
+    /**
+     * Only what the authenticated computer explicitly asked for: recordings started before [before] and the
+     * conversations in [refs]. Never applies a retention period; running it again gives the same result.
+     */
+    fun applyExplicitCleanup(before: Long?, refs: Set<String>, wireRef: (String) -> String) {
+        if (before == null && refs.isEmpty()) return
+        if (before != null) cleanUnreadableClips { it < before }
         eraseRemoteRecords(refs, wireRef)
-        val expired = clips().filter { expiredAt(it.getLong("start")) }.mapTo(HashSet()) { it.audioClipId() }
-        erase(expired, { false }, { false })
+        if (before != null) {
+            erase(clips().filter { it.getLong("start") < before }.mapTo(HashSet()) { it.audioClipId() }, { false }, { false })
+        }
         sweep()
     }
 
@@ -396,6 +400,8 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             retainedConversations.size != existingConversations.size
         if (clipIds.isEmpty() && retainedText.size == transcripts().size && !conversationsChanged) return
         clipIds.forEach(::removePcm)
+        // Keep the index's IDs available for retry if any file cleanup fails.
+        clipIds.forEach(::removeMeta)
         // Only top-level arrays are replaced, so a shallow copy is enough to roll back on a failed write.
         val names = previous.keys().asSequence().toList().toTypedArray()
         val updated = JSONObject(previous, names)
@@ -407,7 +413,6 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             loaded = previous
             throw error
         }
-        clipIds.forEach(::removeMeta)
     }
 
     private fun removePcm(id: String) {
@@ -425,8 +430,10 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         // Save durable text/labels first; failed PCM deletion must not erase already saved History metadata.
         val text = JSONArray(transcripts())
         val groups = index.optJSONArray("conversations") ?: JSONArray()
+        // "Me" goes with the voices, and no later pairing, replayed receipt or sync may bring a seed back.
         loaded = JSONObject().put("clips", JSONArray()).put("speakers", JSONArray())
             .put("transcripts", text).put("conversations", groups)
+            .put(LOCAL_VOICE, JSONObject().put("seed", "settled"))
         save()
         dir.listFiles()?.filter { f -> listOf(".pcm.enc", META, SPEAKER).any { f.name.endsWith(it) || f.name.endsWith("$it.bak") } }
             ?.forEach { check(it.delete()) { "Audio cleanup failed" } }

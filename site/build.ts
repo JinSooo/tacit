@@ -65,12 +65,14 @@ export interface ReleaseVersions {
     url: string;
     /** 安装包文件本身：官网按钮点了直接下载，不再先跳到 GitHub 的发布页。 */
     download: string;
+    mirror?: string;
   };
   android: {
     version: string;
     tag: string;
     url: string;
     download: string;
+    mirror?: string;
   };
   windows: { version: string; download: string };
   hub: {
@@ -139,10 +141,18 @@ export const REPO_BLOB_BASE = "https://github.com/JinSooo/tacit/blob/main";
 const RELEASE_TAG_BASE = "https://github.com/JinSooo/tacit/releases/tag";
 const RELEASE_DOWNLOAD_BASE = "https://github.com/JinSooo/tacit/releases/download";
 
+function firstMirror(mirrors: unknown): string | undefined {
+  const value: unknown = Array.isArray(mirrors) ? mirrors[0] : undefined;
+  if (typeof value !== "string" || !value.startsWith("https://")) return undefined;
+  const url = URL.parse(value);
+  return url?.hostname && !url.username && !url.password ? url.href : undefined;
+}
+
 export function readReleaseVersions(baseRepoRoot: string): ReleaseVersions {
   const latestPath = join(baseRepoRoot, "site/src/latest.json");
   const latest = JSON.parse(readFileSync(latestPath, "utf8")) as {
-    mac?: { version?: string; url?: string };
+    mac?: { version?: string; url?: string; mirrors?: unknown };
+    android?: { version?: string; mirrors?: unknown };
     windows?: { version?: string };
   };
   if (!latest?.mac?.version || !latest?.mac?.url) {
@@ -173,12 +183,22 @@ export function readReleaseVersions(baseRepoRoot: string): ReleaseVersions {
   const summary = `Mac v${macVersion} · Windows v${windowsVersion} · Android v${androidVersion}`;
 
   return {
-    mac: { version: macVersion, tag: macTag, url: macUrl, download: `${RELEASE_DOWNLOAD_BASE}/${macTag}/Tacit-${macVersion}.dmg` },
-    android: { version: androidVersion, tag: androidTag, url: androidUrl, download: `${RELEASE_DOWNLOAD_BASE}/${androidTag}/Tacit-${androidVersion}.apk` },
+    mac: { version: macVersion, tag: macTag, url: macUrl, download: `${RELEASE_DOWNLOAD_BASE}/${macTag}/Tacit-${macVersion}.dmg`,
+      mirror: firstMirror(latest.mac.mirrors) },
+    android: { version: androidVersion, tag: androidTag, url: androidUrl, download: `${RELEASE_DOWNLOAD_BASE}/${androidTag}/Tacit-${androidVersion}.apk`,
+      mirror: latest.android?.version === androidVersion ? firstMirror(latest.android.mirrors) : undefined },
     windows: { version: windowsVersion, download: installerUrl(windowsVersion) },
     hub: { version: hubVersion },
     summary,
   };
+}
+
+export function applyDownloadTokens(html: string, versions: ReleaseVersions, locale: Locale): string {
+  const label = locale === "zh" ? "国内下载" : "Download from ModelScope (China)";
+  const link = (url?: string) => url ? `<a class="link" href="${escapeHtml(url)}">${label}</a>` : "";
+  return applyReleaseTokens(html, versions)
+    .replace("{{MAC_MIRROR_LINK}}", () => link(versions.mac.mirror))
+    .replace("{{ANDROID_MIRROR_LINK}}", () => link(versions.android.mirror));
 }
 
 export function applyReleaseTokens(html: string, versions: ReleaseVersions): string {
@@ -1706,7 +1726,7 @@ export function build(): BuildResult {
     homeAudits[locale] = auditHtmlPage(`${locale}/index.html`, homeHtml);
 
     // 2. Download page: /en/download/ & /zh/download/
-    const downloadRaw = applyReleaseTokens(expand(join(src, locale, "download.html")), versions);
+    const downloadRaw = applyDownloadTokens(expand(join(src, locale, "download.html")), versions, locale);
     const downloadHtml = inline(downloadRaw, "../../");
     builtPages.set(`${locale}/download/index.html`, downloadHtml);
     downloadAudits[locale] = auditHtmlPage(`${locale}/download/index.html`, downloadHtml);

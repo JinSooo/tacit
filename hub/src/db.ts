@@ -10,14 +10,14 @@ import { basename, dirname, join } from "node:path";
 import { AudioStore, audioSchema } from "./audio.ts";
 import { distillSchema, projectDecisionReviewsSchema, usageTaskSchema } from "./distill/schema.ts";
 import { requestsSchema, regenDaysRequestsSchema } from "./distill/requests.ts";
-import { conversationPointSourcesSchema, conversationSchema, lineSchema } from "./conversations.ts";
+import { conversationNameSpellingsSchema, conversationPointSourcesSchema, conversationSchema, conversationVersionsSchema, lineSchema } from "./conversations.ts";
 import { DistillStore } from "./distill/store.ts";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { WireError } from "./devices/envelope.ts";
 import { localDateString } from "./local-date.ts";
 import { ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
-import { redactRecord } from "./redact.ts";
-import { AUDIO_SOURCES, deviceAllowsSource, requiresSourceRef } from "./record-sources.ts";
+import { redactRecord, redactString } from "./redact.ts";
+import { AUDIO_SOURCES, deviceAllowsSource, localAudioCaptureSchema, requiresSourceRef } from "./record-sources.ts";
 import { bigram, recordListCursor, recordSearchIndexes, selectRecordPage, type RecordListOptions } from "./record-search.ts";
 import { checkRecordFts, insertRecordFts, rebuildRecordFts, recordFtsSchema, startRecordFtsMaintenance } from "./record-fts.ts";
 import { ensureChatAliasState } from "./chat-aliases.ts";
@@ -26,7 +26,7 @@ import { ensureQuoteMarks, withdrawPrivateQuoteMarks } from "./quote-marks.ts";
 import { correctionFamily, ensureRecordCatalog, newestCorrection, privateLineage, publicRecord, recordRoot, recordTextHash } from "./record-catalog.ts";
 import { ensureAgentAuditSchema, registerAgentAudit, retainFrozenAuditVersions, stopAgentAudit } from "./agent-audit.ts";
 import { relaySchema } from "./devices/relay-store.ts";
-import { ensureTimelineCorrectionProjections, projectionSchema, projectionWithdrawal, scheduleProjectionDraft, touchProjectionDay } from "./devices/projection-store.ts";
+import { ensureDraftCorrectionProjections, ensureTimelineCorrectionProjections, projectionSchema, projectionWithdrawal, scheduleProjectionDraft, touchProjectionDay } from "./devices/projection-store.ts";
 import { deviceRoleSchema, pruneSecurityAudit, securityEventsSchema } from "./security-audit.ts";
 import { ensureHistoryExclusionChanges } from "./devices/history-import.ts";
 import { deviceSchema } from "./devices/store.ts";
@@ -37,9 +37,21 @@ import { initializeGeneralLanguage } from "./general-settings.ts";
 import { currentOperation, OperationLog } from "./operation-log.ts";
 import { operationSchema, pruneOperationLog } from "./operation-events.ts";
 import { closeOperationOutbox, registerOperationOutbox } from "./operation-outbox.ts";
+import { correctionKey, hasLineCorrection, lineMetadata, onlyLineChanged, splitLine, type LineConflict } from "./conversation-line-correction.ts";
+import { participantAliasChange, participantAliasSchema, participantScope, pruneParticipantAliases, registerParticipantRoot } from "./conversation-participant-alias.ts";
+import { conversationRelistenSchema } from "./conversation-relisten.ts";
+import type { ParticipantSearchHit } from "./conversation-participant-alias.ts";
 
 export type StoredRecord = RecordV1 & { t_received: string };
-export interface IngestResult { accepted: number; duplicates: number; verified_duplicates?: number; summary_exclusions?: true; rejected: { index: number; errors: string[] }[] }
+export interface IngestResult {
+  accepted: number; duplicates: number; verified_duplicates?: number; summary_exclusions?: true;
+  rejected: { index: number; errors: string[]; status?: number; conflict?: LineConflict }[];
+}
+
+/** Batch receipts still account for every position. A single failed sentence also has an HTTP/device status. */
+export function ingestStatus(result: IngestResult, count: number): number {
+  return count === 1 ? result.rejected[0]?.status ?? 200 : 200;
+}
 
 export { bigram, recordListCursor };
 
@@ -224,6 +236,9 @@ export class HubDB {
         if (version < 7) this.db.exec(conversationSchema);
         if (version < 8) this.db.exec(lineSchema);
         this.db.exec(conversationPointSourcesSchema);
+        this.db.exec(conversationVersionsSchema);
+        this.db.exec(conversationNameSpellingsSchema);
+        this.db.exec(localAudioCaptureSchema);
         if (version < 9) {
           const columns = this.db.pragma("table_info(llm_usage)") as { name: string }[];
           if (!columns.some(c => c.name === "task")) this.db.exec(usageTaskSchema);
@@ -250,7 +265,10 @@ export class HubDB {
         ensureHistoryExclusionChanges(this.db);
         if (version < 19) this.db.pragma("user_version=19");
         this.db.exec(summaryExclusionSyncSchema);
+        this.db.exec(participantAliasSchema);
+        this.db.exec(conversationRelistenSchema);
         ensureTimelineCorrectionProjections(this.db);
+        ensureDraftCorrectionProjections(this.db);
         this.db.exec(recordSearchIndexes);
         this.db.exec(`CREATE INDEX IF NOT EXISTS records_span_end ON records(julianday(t_end),t_start_ms,id)
           WHERE t_end IS NOT NULL AND source != 'manual.correction'`);
@@ -339,7 +357,9 @@ export class HubDB {
   checkRecordSearchIndex(): void { checkRecordFts(this); }
   rebuildRecordSearchIndex(): void { rebuildRecordFts(this); this.recordFtsMaintenance?.markActivity(true); }
 
-  ingest(records: unknown[], device?: string, platform = "android", options: { crossDeviceCorrections?: boolean; verifyAudioDuplicate?: boolean } = {}): IngestResult {
+  ingest(records: unknown[], device?: string, platform = "android", options: {
+    crossDeviceCorrections?: boolean; verifyAudioDuplicate?: boolean; publicLineCorrections?: boolean; fromRelay?: boolean;
+  } = {}): IngestResult {
     return this.db.transaction(() => {
       const result: IngestResult = { accepted: 0, duplicates: 0, rejected: [] };
       const exists = this.db.prepare(`SELECT 1 FROM records WHERE id=? OR (source=? AND source_ref=?)
@@ -358,48 +378,57 @@ export class HubDB {
       // 补写到往日的那些天：当天的草稿有自己的下推节奏，往日的要单独推。
       const lateDays = new Set<string>(), today = localDateString(Date.now());
       records.forEach((raw, i) => {
+        const lineEdit = hasLineCorrection(raw);
+        const reject = (status: 400 | 403, errors: string[]) =>
+          result.rejected.push({ index: i, errors, ...(lineEdit ? { status } : {}) });
         let carriedExclusion = false;
         if (android && raw && typeof raw === "object" && Object.hasOwn(raw, "distill_excluded")) {
           const { distill_excluded, ...wire } = raw as Record<string, unknown>;
           result.summary_exclusions = true;
           if (distill_excluded !== true) {
-            result.rejected.push({ index: i, errors: ["/distill_excluded 无效"] }); return;
+            reject(400, ["/distill_excluded 无效"]); return;
           }
           raw = wire;
           carriedExclusion = true;
         }
         const validation = validateRecord(raw);
-        if (!validation.ok) { result.rejected.push({ index: i, errors: validation.errors }); return; }
+        if (!validation.ok) { reject(400, validation.errors); return; }
         const r = raw as RecordV1;
+        const metadata = lineEdit ? lineMetadata(r) : null;
+        const invalidLine = () => reject(400, ["/context/extra/conversation_line_correction 无效"]);
+        if (lineEdit && (!metadata || r.source !== "manual.correction" || !r.corrects || r.source_ref != null)) {
+          invalidLine(); return;
+        }
         if (device !== undefined) {
           const errors = [];
           if (r.device !== device) errors.push("/device 必须与配对设备一致");
           if (r.source === "manual.correction") {
-            if (!options.crossDeviceCorrections && (!r.corrects || !owner.get(r.corrects, device))) errors.push("/corrects 必须指向本设备的记录");
+            if (!options.crossDeviceCorrections && (!r.corrects || !owner.get(r.corrects, device)) &&
+                (!metadata || r.corrects && this.stored(r.corrects))) errors.push("/corrects 必须指向本设备的记录");
           } else if (r.source !== "manual.note" && !deviceAllowsSource(platform, r.source)) {
             errors.push("/source 不支持此设备来源");
           }
-          if (errors.length) { result.rejected.push({ index: i, errors }); return; }
+          if (errors.length) { reject(403, errors); return; }
         }
         // schema 不表达来源特有的约束，按契约在入库边界补充校验。
         if (requiresSourceRef(r.source) && !r.source_ref) {
-          result.rejected.push({ index: i, errors: ["/source_ref 重读外部存储的来源必须提供稳定键"] }); return;
+          reject(400, ["/source_ref 重读外部存储的来源必须提供稳定键"]); return;
         }
         if (r.source === "manual.correction" && r.source_ref?.startsWith("history-private:")) {
-          result.rejected.push({ index: i, errors: ["/source_ref 为本机私密核对保留"] }); return;
+          reject(400, ["/source_ref 为本机私密核对保留"]); return;
         }
         if (r.source === "manual.correction" && !r.corrects) {
-          result.rejected.push({ index: i, errors: ["/corrects 修正记录必须指向原记录"] }); return;
+          reject(400, ["/corrects 修正记录必须指向原记录"]); return;
         }
         if (!Number.isFinite(Date.parse(r.t_start))) {
-          result.rejected.push({ index: i, errors: ["/t_start 无法转换为可排序的时间"] }); return;
+          reject(400, ["/t_start 无法转换为可排序的时间"]); return;
         }
         if (carriedExclusion) {
           const root = r.corrects && this.rootId(r.corrects);
           const supported = r.source === "android.audio" && !r.corrects && r.sensitivity !== "private" ||
             r.source === "manual.correction" && root && this.stored(root)?.source === "android.audio" &&
               (excluded.has(root) || excludedDistillRoot(this, root));
-          if (!supported) { result.rejected.push({ index: i, errors: ["/distill_excluded 需要已退出整理的录音原文"] }); return; }
+          if (!supported) { reject(400, ["/distill_excluded 需要已退出整理的录音原文"]); return; }
         }
         if (exists.get(r.id, r.source, r.source_ref ?? null, r.id, r.source, r.source_ref ?? null)) {
           if (carriedExclusion && r.source === "android.audio") {
@@ -424,15 +453,49 @@ export class HubDB {
           try { new AudioStore(this).assertDeviceConversation(r.source_ref, device); }
           catch (error) {
             if (!(error instanceof InputError)) throw error;
-            result.rejected.push({ index: i, errors: [`/source_ref ${error.message}`] });
+            reject(403, [`/source_ref ${error.message}`]);
             return;
           }
         }
-        const record: StoredRecord = { ...redactRecord(r), t_received: new Date().toISOString() };
+        const now = new Date().toISOString();
+        let record: StoredRecord;
+        if (metadata) {
+          const root = this.stored(r.corrects!);
+          if (root && (!AUDIO_SOURCES.has(root.source) || root.corrects)) {
+            invalidLine(); return;
+          }
+          if (root && android && (root.source !== "android.audio" || root.capture.method !== "asr")) {
+            reject(403, ["/corrects 只能修正本机录音转写"]); return;
+          }
+          const current = root && this.effective(root.id);
+          if (options.publicLineCorrections && (current?.sensitivity === "private" || r.sensitivity === "private")) {
+            reject(403, ["/corrects 不能在此连接修正私密记录"]); return;
+          }
+          const rawLine = current?.body.split("\n")[metadata.line_index];
+          const currentText = rawLine === undefined ? null : splitLine(rawLine).text;
+          if (!current || current.id !== metadata.expected_revision_id || currentText !== metadata.original_text) {
+            result.rejected.push({ index: i, status: 409, errors: ["/corrects 转写版本已更新"],
+              conflict: { current_revision_id: current?.id ?? null, current_text: options.fromRelay ? null : currentText } });
+            return;
+          }
+          const before = redactString(current.body).text;
+          if (!onlyLineChanged(current, metadata, r.body) && !onlyLineChanged(current, metadata, r.body, before, android)) {
+            invalidLine(); return;
+          }
+          const t_start = new Date(Math.max(Date.parse(r.t_start), Date.parse(current.t_start) + 1)).toISOString();
+          record = { ...redactRecord({ ...r, t_start, title: current.title,
+            sensitivity: current.sensitivity === "private" ? "private" : r.sensitivity }), t_received: now };
+          if (!onlyLineChanged(current, metadata, record.body, before, android)) { invalidLine(); return; }
+        } else {
+          record = { ...redactRecord(r), t_received: now };
+        }
         this.insertStoredRecord(record);
+        registerParticipantRoot(this, record, android);
         if (carriedExclusion && record.source === "android.audio") excluded.add(record.id);
         if (record.source === "manual.correction" && record.corrects) {
-          correction.run(record.id, record.t_received, record.corrects, this.rootId(record.id));
+          const root = this.rootId(record.id);
+          correction.run(record.id, record.t_received, record.corrects, root);
+          if (root) this.withdrawChangedConversationRelisten(root, record.id);
           projectionWithdrawal(this.db, () => new DistillStore(this).correctRecord(record.id));
         }
         if (AUDIO_SOURCES.has(record.source)) transcripts++;
@@ -452,7 +515,7 @@ export class HubDB {
         for (const date of lateDays) touchProjectionDay(this.db, date);
       }
       return result;
-    })();
+    }).immediate();
   }
 
   private insertStoredRecord(record: StoredRecord) {
@@ -483,15 +546,27 @@ export class HubDB {
     projectionWithdrawal(this.db, () => new DistillStore(this).correctRecord(root));
   }
 
-  list(params: URLSearchParams, options: RecordListOptions = {}): { records: Partial<StoredRecord>[]; next_cursor: string | null } {
+  private withdrawChangedConversationRelisten(root: string, revision: string) {
+    if (this.frozen) return;
+    // A delayed retry can acknowledge an earlier batch without restoring its text.
+    this.db.prepare(`UPDATE conversation_relisten SET lines=NULL WHERE record_id=? AND lines IS NOT NULL
+      AND EXISTS (SELECT 1 FROM records original JOIN records edit ON edit.id=?
+        WHERE original.id=conversation_relisten.record_id AND original.body<>edit.body
+          AND edit.id=${newestCorrection("original.id")})`).run(root, revision);
+  }
+
+  list(params: URLSearchParams, options: RecordListOptions = {}): { records: (Partial<StoredRecord> & { participant_match?: ParticipantSearchHit })[]; next_cursor: string | null } {
     this.recordFtsMaintenance?.markActivity();
     return this.db.transaction(() => {
-      const { keys, hasMore } = selectRecordPage(this, params, options);
+      const { keys, hasMore, aliasHits } = selectRecordPage(this, params, options);
       const body = params.get("body") === "1";
       const columns = body ? "r.*" : ["t_start_ms", ...fields.filter(field => field !== "body")].map(field => `r.${field}`).join(",");
       const records = keys.length ? this.db.prepare<[string], Row>(`
         SELECT r.rowid,${columns} FROM json_each(?) page CROSS JOIN records r ON r.rowid=page.value ORDER BY page.key
-      `).all(JSON.stringify(keys.map(key => key.rowid))).map(row => decode(row, body)) : [];
+      `).all(JSON.stringify(keys.map(key => key.rowid))).map(row => {
+        const hit = aliasHits.get(Number(row.rowid));
+        return { ...decode(row, body), ...(hit ? { participant_match: hit } : {}) };
+      }) : [];
       const last = keys.at(-1);
       return {
         records,
@@ -520,6 +595,10 @@ export class HubDB {
       SELECT ${recordRoot("r")} AS id FROM records r WHERE r.id=?`)).get(id)?.id ?? null;
   }
 
+  hasPrivateLineage(id: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM records r WHERE r.id=? AND ${privateLineage("r.id")}`).get(id);
+  }
+
   /** Keep the root's activity context and the immutable version that supplied the text. */
   effective(id: string): StoredRecord | null {
     const row = (this.effectiveStmt ??= this.db.prepare<[string], Row>(`
@@ -532,26 +611,33 @@ export class HubDB {
       sensitivity: row.inherited_private ? "private" : row.sensitivity }) : null;
   }
 
-  deviceChanges(device: string, cursor: number, includeExclusions = false) {
+  deviceChanges(device: string, cursor: number, includeExclusions = false, includeAliases = false) {
     const pageSize = 200;
-    const rows = this.db.prepare<[string, number, number, number], Row & {
-      seq: number; change_kind: "delete" | "correction" | "summary_exclusion"; record_id: string; change_source: string; change_ref: string | null;
+    const rows = this.db.prepare<[string, number, number, number, number], Row & {
+      seq: number; change_kind: "delete" | "correction" | "summary_exclusion" | "participant_alias"; record_id: string; change_source: string; change_ref: string | null;
     }>(`
       SELECT r.*, c.seq, c.kind AS change_kind, c.record_id, c.source AS change_source, c.source_ref AS change_ref
       FROM device_changes c LEFT JOIN records r ON c.kind='correction' AND r.id=c.record_id AND ${publicRecord}
-      WHERE c.device=? AND c.seq>? AND (? OR c.kind<>'summary_exclusion') ORDER BY c.seq LIMIT ?
-    `).all(device, cursor, Number(includeExclusions), pageSize + 1);
+      WHERE c.device=? AND c.seq>? AND (? OR c.kind<>'summary_exclusion')
+        AND (? OR c.kind<>'participant_alias') ORDER BY c.seq LIMIT ?
+    `).all(device, cursor, Number(includeExclusions), Number(includeAliases), pageSize + 1);
     const more = rows.length > pageSize;
     if (more) rows.pop();
     type Change =
       | { seq: number; kind: "delete"; id: string; source: string; source_ref: string | null }
       | { seq: number; kind: "summary_exclusion"; id: string }
-      | { seq: number; kind: "correction"; record: RecordV1 };
+      | { seq: number; kind: "correction"; record: RecordV1 }
+      | ({ seq: number; kind: "participant_alias" } & NonNullable<ReturnType<typeof participantAliasChange>>);
+    const owners = new Set(includeAliases ? androidAudioOwners(this.db, device) : []);
     const changes = rows.flatMap<Change>(row => {
       if (row.change_kind === "delete") {
         return [{ seq: row.seq, kind: row.change_kind, id: row.record_id, source: row.change_source, source_ref: row.change_ref }];
       }
       if (row.change_kind === "summary_exclusion") return [{ seq: row.seq, kind: row.change_kind, id: row.record_id }];
+      if (row.change_kind === "participant_alias") {
+        const alias = participantAliasChange(this, row.record_id, owners);
+        return alias ? [{ seq: row.seq, kind: "participant_alias", ...alias }] : [];
+      }
       if (!row.id) return [];
       return [{ seq: row.seq, kind: row.change_kind, record: decode(row, true, false) }];
     });
@@ -597,12 +683,13 @@ export class HubDB {
   }
 
   /** 有界批次共享一次引用清理和事务，包含原记录的所有修正。 */
-  deleteMany(ids: string[], device?: string, authorize?: (rows: { device: string; corrects: string | null; id: string }[]) => void): number {
+  deleteMany(ids: string[], device?: string, authorize?: (rows: DeletionTarget[]) => void): number {
     return projectionWithdrawal(this.db, () => {
       const input = JSON.stringify([...new Set(ids)]);
-      const rows = this.db.prepare<[string, string | null, string | null], Row & { device: string; corrects: string | null; id: string }>(`
+      const rows = this.db.prepare<[string, string | null, string | null], Row & DeletionTarget>(`
         ${deletionTargets}
-        SELECT rowid,* FROM records WHERE id IN targets
+        SELECT rowid,*,CASE WHEN source='manual.correction' THEN json_extract(context,'${lineRevisionPath}') END AS previous
+        FROM records WHERE id IN targets
       `).all(input, device ?? null, device ?? null);
       authorize?.(rows);
       if (device !== undefined) {
@@ -622,6 +709,8 @@ export class HubDB {
       if (this.frozen) retainFrozenAuditVersions(this, [...deleted]);
       const roots = new Map(rows.filter(row => row.source === "manual.correction").map(row => [row.id, this.rootId(row.id)]));
       const corrected = new Set([...roots.values()].filter((id): id is string => !!id && !deleted.has(id)));
+      const aliasScopes = new Set(rows.flatMap(row =>
+        typeof row.source === "string" && AUDIO_SOURCES.has(row.source) ? [participantScope(this, row.id)] : []));
       const privateRoots = new Set(rows.flatMap(row => {
         const root = roots.get(row.id);
         return root && !deleted.has(root) && typeof row.source_ref === "string" && row.source_ref.startsWith("history-private:")
@@ -645,6 +734,7 @@ export class HubDB {
         const contentHash = createHash("sha256").update(JSON.stringify(decode(r))).digest("hex");
         tombstone.run(r.id,r.source,r.source_ref,contentHash,at); fts.run(r.rowid); record.run(r.id);
       }
+      for (const scope of aliasScopes) pruneParticipantAliases(this, scope);
       const hasQuoteMarks = !this.frozen || !!this.db.prepare(
         "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='quote_marks'").get();
       for (const id of corrected) {
@@ -664,11 +754,18 @@ function sameRecording(original: RecordV1, replay: RecordV1) {
   return !original.corrects && (["source", "source_ref", "kind", "t_start", "t_end", "title", "body", "sensitivity"] as const).every(same);
 }
 
+type DeletionTarget = { device: string; corrects: string | null; id: string; previous: string | null };
+const lineRevisionPath = `$.extra.${correctionKey}.expected_revision_id`;
 // Keep the preview and the write in agreement about every dependent correction.
-const deletionTargets = `WITH RECURSIVE targets(id) AS (
+const deletionTargets = `WITH RECURSIVE line_dependencies(id, previous) AS MATERIALIZED (
+  SELECT id,json_extract(context,'${lineRevisionPath}')
+  FROM records WHERE source='manual.correction' AND context IS NOT NULL
+), targets(id) AS (
   SELECT id FROM records WHERE id IN (SELECT value FROM json_each(?)) AND (? IS NULL OR device=?)
   UNION
   SELECT r.id FROM targets t CROSS JOIN records r INDEXED BY records_corrects ON r.corrects=t.id WHERE r.source='manual.correction'
+  UNION
+  SELECT r.id FROM targets t JOIN line_dependencies r ON r.previous=t.id
   UNION
   SELECT r.id FROM records r JOIN targets t
     ON r.source_ref >= 'history-private:' || t.id || ':' AND r.source_ref < 'history-private:' || t.id || ';'

@@ -8,7 +8,7 @@ internal const val SPEAKER_ME = "我"
 internal const val SPEAKER_OTHER = "对方"
 private const val SPEAKER_OTHERS = "其他人"
 private val numberedSpeaker = Regex("^$SPEAKER_OTHER[ 　]*([0-9]+)$")
-private val transcriptClockPrefix = Regex("^\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*")
+internal val transcriptClockPrefix = Regex("^\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*")
 private val cjkEdge = Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}\\p{IsHangul}ー]")
 private val filler = Regex("(?i)(?:嗯|啊|呃|额|噢|哦|uh|um|hmm)+")
 private val noise = Regex("[\\s\\p{P}\\p{S}]")
@@ -74,40 +74,48 @@ internal fun transcriptLine(line: String): TranscriptLine {
     return TranscriptLine(speaker, payload.substring(colon + 1).trim())
 }
 
-/** Display-only cleanup within one <=30s record. Original text stays available verbatim. */
-fun readableTranscript(body: String): String = readableTranscriptTurns(body).joinToString("\n\n") { (line) ->
-    if (line.speaker.isBlank()) line.text else "${line.speaker}：${line.text}"
-}
+/** Display-only cleanup. Original text stays available verbatim. */
+fun readableTranscript(body: String, relisten: Map<Int, String?> = emptyMap()): String =
+    readableTranscriptTurns(body, relisten).joinToString("\n\n") { (line) ->
+        if (line.speaker.isBlank()) line.text else "${line.speaker}：${line.text}"
+    }
 
 internal data class TranscriptTurn(val line: TranscriptLine, val sourceLines: List<Int>)
 
-internal fun readableTranscriptTurns(body: String): List<TranscriptTurn> {
+internal fun TranscriptLine.isReadableSpeech(): Boolean {
+    if (speaker.isEmpty()) return text.isNotBlank()
+    val compact = text.replace(noise, "")
+    return compact.isNotEmpty() && !filler.matches(compact)
+}
+
+internal fun transcriptSeparator(previous: String, next: String): String {
+    val left = previous.codePoints().toArray().lastOrNull(Character::isLetterOrDigit)
+    val right = next.codePoints().toArray().firstOrNull(Character::isLetterOrDigit)
+    val cjk = left != null && right != null &&
+        cjkEdge.matches(String(Character.toChars(left))) && cjkEdge.matches(String(Character.toChars(right)))
+    return when {
+        cjk && previous.last() in "。！？、，；：!?….,;:" -> ""
+        cjk -> "，"
+        else -> " "
+    }
+}
+
+internal fun readableTranscriptTurns(body: String, relisten: Map<Int, String?> = emptyMap()): List<TranscriptTurn> {
     val turns = mutableListOf<TranscriptTurn>()
-    for ((index, line) in body.lineSequence().withIndex()) {
-        if (line.isBlank()) continue
-        val turn = transcriptLine(line)
-        if (turn.speaker.isEmpty()) {
-            turns += TranscriptTurn(turn, listOf(index))
-            continue
+    for ((index, raw) in body.splitToSequence('\n').withIndex()) {
+        val original = transcriptLine(raw)
+        val line = if (index in relisten) original.copy(text = relisten[index] ?: continue) else {
+            if (!original.isReadableSpeech()) continue
+            original
         }
-        val compact = turn.text.replace(noise, "")
-        if (compact.isEmpty() || filler.matches(compact)) continue
-        val lastTurn = turns.lastOrNull()
-        val previous = lastTurn?.line
-        if (previous?.speaker == turn.speaker) {
-            val last = previous.text.last()
-            val left = previous.text.codePoints().toArray().lastOrNull(Character::isLetterOrDigit)
-            val right = turn.text.codePoints().toArray().firstOrNull(Character::isLetterOrDigit)
-            val cjk = left != null && right != null &&
-                cjkEdge.matches(String(Character.toChars(left))) && cjkEdge.matches(String(Character.toChars(right)))
-            val separator = when {
-                cjk && last in "。！？、，；：!?….,;:" -> ""
-                cjk -> "，"
-                else -> " "
-            }
-            turns[turns.lastIndex] = TranscriptTurn(previous.copy(text = previous.text + separator + turn.text),
-                lastTurn.sourceLines + index)
-        } else turns += TranscriptTurn(turn, listOf(index))
+        val previous = turns.lastOrNull()
+        if (line.speaker.isNotEmpty() && previous?.line?.speaker == line.speaker) {
+            val words = previous.line.text
+            turns[turns.lastIndex] = TranscriptTurn(
+                previous.line.copy(text = words + transcriptSeparator(words, line.text) + line.text),
+                previous.sourceLines + index,
+            )
+        } else turns += TranscriptTurn(line, listOf(index))
     }
     return turns
 }

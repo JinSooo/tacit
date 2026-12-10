@@ -15,6 +15,8 @@ import enum CollectorCore.UserFacingError
 import enum CollectorCore.HistoryDeviceFilter
 import enum CollectorCore.L10n
 import struct CollectorCore.HubBinding
+import struct CollectorCore.OperationRecorder
+import enum CollectorCore.DiagnosticButton
 
 enum CaptureSaveIssue: Equatable {
   case encryptedOnDisk, refusedOnDisk, retryingInMemory, saveFailed, unavailable
@@ -223,6 +225,7 @@ enum ViewerStack: Hashable {
 struct RecordSearchFocus: Hashable {
   let version: String
   let query: String
+  var participantLine: Int? = nil
 }
 
 struct HistoryRecordFocus: Equatable {
@@ -359,8 +362,17 @@ struct HistoryRecordFocus: Equatable {
   var projects: [Project] = []
   /// 侧栏右键和项目页“…”菜单共用一个确认框，放在根视图上，侧栏收起时也能弹出。
   var projectToRemove: Project?
+  var projectEdit: ProjectEdit?
   /// 本机录音的补转服务；只有这台 Mac 自己录音时才有。
   @ObservationIgnored var recordingRecovery: (any RecordingRecoveryService)?
+  @ObservationIgnored var conversationAudioOverride: ConversationAudioSource?
+
+  func conversationAudio(on route: HubBinding.Route) -> ConversationAudioSource? {
+    if let conversationAudioOverride { return conversationAudioOverride }
+    guard let coordinator = recordingRecovery as? AudioCoordinator else { return nil }
+    return ConversationAudioSource(config: coordinator.config, route: route)
+  }
+
   /// 本机后台的准备状态，整个窗口共用一份：页面因为数据变了重建时，不再从“还没检查过”开始，
   /// 也不会因为后台一时忙、两秒没回话就把时间线换成首次安装的准备清单（2026-12-07 用户报告）。
   private(set) var backendSetup: AppSetup.ChecklistStep?
@@ -394,6 +406,13 @@ struct HistoryRecordFocus: Equatable {
   private var showsDayRecords = false
   /// 删除最近的记录的确认框挂在主窗口根上：侧栏暂停菜单和菜单栏面板都从这里弹，侧栏收起时也弹得出来。
   var recentDeletionRequest: RecentDeletionSheet.Request?
+  var segmentActionRequest: SegmentActionRequest?
+  var segmentActionNotice: String?
+  var issueReportRequest: IssueReportRequest?
+  @ObservationIgnored var localDiagnosticHistory: OperationRecorder?
+  @ObservationIgnored var recordDiagnosticButton: (DiagnosticButton) -> Void = { _ in }
+
+  func noteDiagnosticButton(_ button: DiagnosticButton) { recordDiagnosticButton(button) }
   var timelineSearch = ""
   /// 最近搜过、有结果的词，新的在前。只留在内存里，退出 Tacit 就没有。
   var recentSearches: [String] = []
@@ -542,6 +561,7 @@ struct HistoryRecordFocus: Equatable {
   }
 
   func resetForBindingChange() {
+    closeSegmentAction(notice: L10n.segmentConnectionChanged)
     bindingRevision += 1
     stopProjectCheck()
     sharedRequest += 1
@@ -554,6 +574,7 @@ struct HistoryRecordFocus: Equatable {
     backendChecked = false
     projects = []
     projectToRemove = nil
+    projectEdit = nil
     removingProject = false
     projectRemovalError = nil
     pending = []
@@ -584,6 +605,7 @@ struct HistoryRecordFocus: Equatable {
     bindingRevision += 1
     projects = []
     projectToRemove = nil
+    projectEdit = nil
     resetReading()
     resetSettingsDetail()
     activeDaysCache.clear()
@@ -656,6 +678,40 @@ struct HistoryRecordFocus: Equatable {
     onRevision?()
     refreshContentSoon()
     await refreshShared()
+  }
+
+  func editProject(_ edit: ProjectEdit, value: String) async throws {
+    let binding = bindingRevision
+    let id = edit.project.id
+    let result: Project
+    switch edit.kind {
+    case .rename: result = try await api.renameProject(id, name: value)
+    case .merge: result = try await api.mergeProject(id, into: value)
+    }
+    guard binding == bindingRevision else { throw CancellationError() }
+    if let index = projects.firstIndex(where: { $0.id == result.id }) { projects[index] = result }
+    else { projects.append(result) }
+    if edit.kind == .merge {
+      let showTarget = !settingsPresented && (readingPage == .project(id) || readingPath.contains(.project(id)))
+      removeProjectPages(id)
+      if showTarget { section = .project(result.id) }
+    }
+    sharedRequest += 1
+    pending.removeAll { item in
+      item.kind == "project" && item.payload.projectId == id ||
+        edit.kind == .merge && item.kind == "merge" && (item.payload.a == id || item.payload.b == id)
+    }
+    if pending.isEmpty { timelinePendingExpanded = false }
+    onRevision?()
+    refreshContentSoon()
+  }
+
+  func setTaskStatus(_ id: String, to status: HubAPI.TaskStatus) async throws {
+    let binding = bindingRevision
+    _ = try await api.setTaskStatus(id, to: status)
+    guard binding == bindingRevision else { throw CancellationError() }
+    onRevision?()
+    refreshContentSoon()
   }
 
   /// 读到新的项目列表。开着或存着的项目页对应的项目不在列表里时，先不换列表，隔一会儿再读一次：
@@ -765,7 +821,9 @@ struct HistoryRecordFocus: Equatable {
 
   /// 弹出删除最近的记录的确认框；这台设备管不了当前后台时什么也不做。
   func requestRecentDeletion() {
-    recentDeletionRequest = recentDeletionBinding.map { .init(binding: $0) }
+    guard let binding = recentDeletionBinding else { recentDeletionRequest = nil; return }
+    noteDiagnosticButton(.openRecentDeletion)
+    recentDeletionRequest = .init(binding: binding)
   }
 
   func showDayRecords(_ day: Date, record: String? = nil, search: RecordSearchFocus? = nil) {

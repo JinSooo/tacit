@@ -1,7 +1,6 @@
 package top.jinso.tacit.sync
 
 import kotlinx.coroutines.CancellationException
-import top.jinso.tacit.audio.voiceprint
 import top.jinso.tacit.core.optionalString
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.SyncDestination
@@ -11,28 +10,44 @@ import top.jinso.tacit.data.summaryUploadPointLimit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
+import java.time.OffsetDateTime
 
-internal data class AudioSync(
-    val retention: Int, val purgeBefore: String?, val deleted: List<String>,
-    val policy: JSONObject,
-) {
+/**
+ * A computer's explicit audio cleanup (docs/contracts.md §5.4). Only `purge_before` and `delete_conversations` are
+ * read; an older hub's `retention_days`, `voiceprint` and `sample_requests` never change this phone.
+ */
+internal data class ExplicitCleanup(val purgeBefore: String?, val deleted: List<String>) {
+    val cutoff: Instant? = purgeBefore?.let { OffsetDateTime.parse(it).toInstant() }
+    val isEmpty: Boolean get() = purgeBefore == null && deleted.isEmpty()
+
     companion object {
-        fun parse(body: JSONObject): AudioSync {
-            val days = body.integer("retention_days").also { require(it in 0L..365L) }.toInt()
-            val purge = body.optionalString("purge_before")?.also { Instant.parse(it) }
+        /** The new request; an older hub that rejects it is asked again with [LEGACY_REQUEST]. */
+        fun request(): JSONObject = JSONObject().put("device_local_audio", true)
+        val LEGACY_REQUEST: JSONObject get() = JSONObject()
+
+        fun parse(body: JSONObject): ExplicitCleanup {
+            val purge = body.optionalString("purge_before")
             val deleted = body.getJSONArray("delete_conversations").strings().also { refs ->
                 require(refs.all { it.isNotBlank() && it.length <= 512 })
             }
-            val voice = body.get("voiceprint")
-            if (voice != JSONObject.NULL) {
-                require(voice is JSONObject)
-                voice.voiceprint()
-            }
-            return AudioSync(days, purge, deleted, JSONObject().put("retention_days", days).put("voiceprint", voice))
+            return ExplicitCleanup(purge, deleted)
         }
     }
 
     fun ack(): JSONObject = JSONObject().put("purged_at", purgeBefore).put("deleted", JSONArray(deleted))
+}
+
+/**
+ * Sends a read-only request that carries one new capability flag. Only an explicit rejection of the request
+ * (400) is retried once without the flag, keeping every other field; removal, auth and network errors pass through.
+ */
+internal suspend fun sendWithCapability(
+    send: suspend (String, JSONObject) -> JSONObject, op: String, body: JSONObject, flag: String,
+): JSONObject = try {
+    send(op, body)
+} catch (error: DeviceStatus) {
+    if (error.status != 400 || !body.has(flag)) throw error
+    send(op, JSONObject(body.toString()).apply { remove(flag) })
 }
 
 internal fun summaryUploadBody(connection: JSONObject, summarizing: Boolean, summaries: List<ConversationSummary>): JSONObject {
@@ -57,7 +72,7 @@ internal suspend fun syncSummaryOperations(
 
     // Learn what this hub accepts before any upload can be acknowledged with fewer points.
     try {
-        receiveSummaries(sendAndLearn("conversations", pullBody))
+        receiveSummaries(sendWithCapability({ op, body -> sendAndLearn(op, body) }, "conversations", pullBody, "device_local_summary"))
         uploadSummaries(::sendAndLearn)
     } catch (error: Exception) {
         if (!ignoreSummaryError(error, relay)) throw error

@@ -697,7 +697,7 @@ test("存量跨事项改口保留旧事实与原文，撤下旧搜索摘要；�
     const result = await search();
     expect(result.threads).toEqual([]);
     expect(result.projects).toEqual([]);
-    expect(result.records.map((r: { id: string }) => r.id)).toContain(older.id);
+    expect(result.records.map((r: { id: string }) => r.id)).toContain(`v:${older.id}`);
 
     const followUp = note(7, "需另行核对展板的包装。");
     ctx.attach("shipping", followUp);
@@ -862,7 +862,7 @@ test("迟到的旧录音不能在同一事项重开已取消排期，仍可通�
     expect(ctx.store.getState<{ frames: string[] }>("digest:shipping")?.frames).toContain(late.id);
     expect(ctx.store.view("threads", "shipping", "evidence")?.records).toContainEqual(expect.objectContaining({ id: late.id }));
     const found = await (await new AgentReads(ctx.db).handle("search", new URLSearchParams({ q: "周五九点", tool: "codex" }))).json();
-    expect(found.records).toContainEqual(expect.objectContaining({ id: late.id }));
+    expect(found.records).toContainEqual(expect.objectContaining({ id: `v:${late.id}` }));
 
     const unrelated = note(12, "检查货架编号。");
     ctx.attach("shipping", unrelated);

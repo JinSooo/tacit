@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import top.jinso.tacit.core.readableTranscriptTurns
 import top.jinso.tacit.data.ReclaimedSpace
 import java.io.File
 import java.time.LocalDate
@@ -46,6 +47,45 @@ class TimelineSyncTest {
         }
         assertEquals("展览将在周日开幕", rows.single().body)
         assertEquals(Instant.parse("2026-11-24T10:17:00Z"), rows.single().start)
+    }
+
+    @Test fun remoteMacOriginalAppliesSharedRelistenLinesToItsVersionAcrossPages() = runBlocking {
+        val examples = JSONObject(File("../../schema/fixtures/conversation-language.json").readText())
+            .getJSONArray("relisten_application").objects()
+        for (example in examples) {
+            val original = example.getString("body")
+            val edits = example.getJSONArray("lines").objects()
+            val splitEdits = if (edits.size > 1) 1 else 0
+            val split = if (splitEdits == 1) {
+                original.split('\n').take(edits.first().getInt("line_index") + 1).joinToString("\n").length + 1
+            } else original.indexOf('\n') + 1
+            val rows = readTimelineOriginals(setOf("night-market")) { op, request ->
+                assertEquals("records.get", op)
+                val next = request.has("cursor")
+                val version = JSONObject().put("id", "privacy-revision").put("t_start", "2026-11-24T20:00:00+08:00")
+                    .put("body", if (next) original.substring(split) else original.substring(0, split))
+                if (edits.isNotEmpty()) {
+                    val matchesRevision = next || splitEdits > 0
+                    val pageEdits = when {
+                        next -> edits.drop(splitEdits)
+                        matchesRevision -> edits.take(splitEdits)
+                        else -> listOf(JSONObject().put("line_index", 0).put("collapsed", true))
+                    }
+                    version.put("relisten", JSONObject().put("revision_id", if (matchesRevision) "privacy-revision" else "other-revision")
+                        .put("lines", JSONArray(pageEdits)))
+                }
+                val correction = JSONObject().put("id", "night-market").put("corrections", JSONArray(listOf(version)))
+                val raw = JSONObject().put("id", "night-market").put("source", "mac.audio")
+                    .put("t_start", "2026-11-24T18:17:00+08:00").put("body", original)
+                JSONObject().put("records", JSONArray(if (next) listOf(correction) else listOf(raw, correction)))
+                    .apply { if (!next) put("next_cursor", "next") }
+            }
+            val record = rows.single()
+            assertEquals(example.getString("name"), original, record.body)
+            val applied = readableTranscriptTurns(record.body, record.relisten).map { it.sourceLines.single() to it.line.text }
+            val expected = example.getJSONArray("expected").objects().map { it.getInt("line_index") to it.getString("text") }
+            assertEquals(example.getString("name"), expected, applied)
+        }
     }
 
     @Test fun staleFooterNeedsFailedRefreshAndClearsAfterEmptySuccessfulPull() = runBlocking {
@@ -211,7 +251,10 @@ class TimelineSyncTest {
         assertEquals(listOf("phone"), androidThird.entries.filter { it.item.matchesDevice("android") }.map { it.item.id })
         val tokyoFourth = snapshot.localDays(now, tokyo).getValue(fourth)
         assertEquals(listOf("mac", "phone", "midnight"), tokyoFourth.entries.map { it.item.id })
-        assertEquals("中枢第四日整天概述", tokyoFourth.overview)
+        // 当天概述到夜里才写：今天还没过完时不显示，过完后才用中枢写好的那份。
+        assertNull(tokyoFourth.overview)
+        assertEquals("中枢第四日整天概述",
+            snapshot.localDays(Instant.parse("2026-12-04T15:00:00Z"), tokyo).getValue(fourth).overview)
         assertEquals(androidThird.entries.last().key, tokyoFourth.entries[1].key)
         assertEquals(setOf("phone-record"), tokyoFourth.entries[1].item.recordIds)
         val stored = disk.state!!.getJSONObject("days").getJSONObject(fourth.toString())
@@ -311,7 +354,9 @@ class TimelineSyncTest {
         val restored = TimelineCache(disk, zone = { taipei }) { today }.apply { bind("test-hub:test-phone") }
         val now = Instant.parse("2026-11-24T15:30:00Z")
         val snapshot = restored.snapshots.value
-        assertEquals("旧概述", snapshot.localDays(now, taipei).getValue(today).overview)
+        assertNull(snapshot.localDays(now, taipei).getValue(today).overview)
+        val dayOver = Instant.parse("2026-11-24T16:00:00Z")
+        assertEquals("旧概述", snapshot.localDays(dayOver, taipei).getValue(today).overview)
         assertEquals("确定路线。", snapshot.localDays(now, tokyo).getValue(today).overview)
         assertTrue(snapshot.localDays(now, tokyo).getValue(end).entries.single().item.draft)
         assertFalse(end in snapshot.localDays(Instant.parse("2026-11-24T16:00:00Z"), tokyo))
@@ -320,7 +365,8 @@ class TimelineSyncTest {
         val mixed = listOf(item("old", "${today}T08:00:00+08:00", "确定路线"),
             item("other-offset", "${today}T10:00:00+09:00", "发出通知"))
         cache.apply(1, 3, JSONArray(listOf(day(today, 3, null, "旧概述", mixed))))
-        assertEquals("确定路线。发出通知。", cache.snapshots.value.localDays(now, taipei).getValue(today).overview)
+        assertNull(cache.snapshots.value.localDays(now, taipei).getValue(today).overview)
+        assertEquals("确定路线。发出通知。", cache.snapshots.value.localDays(dayOver, taipei).getValue(today).overview)
     }
 
     @Test fun matchingDstRangeKeepsWrittenOverviewOnlyWithoutRowsFromAnotherCanonicalDay() {
@@ -353,7 +399,8 @@ class TimelineSyncTest {
         val endInNewYork = Instant.parse("2026-03-09T04:00:00Z")
         val snapshot = cache.snapshots.value
         val live = snapshot.localDays(endInNewYork.minusSeconds(1), zone).getValue(date)
-        assertEquals("Confirmed lighting.", live.overview)
+        assertNull(live.overview)
+        assertEquals("Confirmed lighting.", snapshot.localDays(Instant.parse("2026-03-09T05:00:00Z"), zone).getValue(date).overview)
         assertTrue(live.entries.any { it.item.draft })
         val expired = snapshot.localDays(endInNewYork, zone).getValue(date)
         assertEquals(listOf("polished"), expired.entries.map { it.item.id })
@@ -371,6 +418,17 @@ class TimelineSyncTest {
         assertEquals("edge", cache.snapshots.value.localDays(now, zone).getValue(oldest).entries.single().item.id)
     }
 
+    @Test fun todayShowsNoStitchedOverviewButKeepsOneTheHubClosed() {
+        val rows = listOf(item("bed", "${today}T10:00:00+08:00", "核对了苗床。"))
+        val now = Instant.parse("2026-11-24T12:00:00Z")
+        cache.apply(1, 1, JSONArray(listOf(day(today, 1, "+08:00", "白天写的旧概述", rows))))
+        assertNull(cache.snapshots.value.localDays(now, taipei).getValue(today).overview)
+        val closed = day(today, 2, "+08:00", "收尾写好的概述", rows)
+        closed.getJSONObject("data").getJSONObject("detail").put("overview_closed", true)
+        cache.apply(1, 2, JSONArray(listOf(closed)))
+        assertEquals("收尾写好的概述", cache.snapshots.value.localDays(now, taipei).getValue(today).overview)
+    }
+
     @Test fun localOverviewUsesOnlyFourDistinctShortPolishedSentences() {
         val descriptions = listOf(
             "Confirmed the exhibit date. A second sentence to leave in the activity.",
@@ -383,7 +441,7 @@ class TimelineSyncTest {
             item("fixture-$index", "${today}T10:0$index:00+08:00", description, title = "Ordered the posters")
         }.reversed()
         cache.apply(1, 1, JSONArray(listOf(day(today, 1, "+08:00", "Whole day", items))))
-        val overview = cache.snapshots.value.localDays(Instant.parse("2026-11-24T12:00:00Z"), tokyo)
+        val overview = cache.snapshots.value.localDays(Instant.parse("2026-11-24T15:00:00Z"), tokyo)
             .getValue(today).overview
         assertEquals("Confirmed the exhibit date. The artists chose a venue that was close to transit and had rooms for several " +
             "simultaneous workshops… Ordered the posters. The invites went out.", overview)
@@ -391,12 +449,12 @@ class TimelineSyncTest {
         val rows = lines.mapIndexed { i, line -> item("bed-$i", "${today}T10:0$i:00+08:00", line) }
         cache.apply(1, 2, JSONArray(listOf(day(today, 2, "+08:00", null, rows))))
         assertEquals(lines.take(3).joinToString(""), cache.snapshots.value
-            .localDays(Instant.parse("2026-11-24T12:00:00Z"), tokyo).getValue(today).overview)
+            .localDays(Instant.parse("2026-11-24T15:00:00Z"), tokyo).getValue(today).overview)
         val words = listOf("A", "B", "C").map { "$it " + "go ".repeat(27) + "on." } + "Done."
         val english = words.mapIndexed { i, line -> item("row-$i", "${today}T10:0$i:00+08:00", line) }
         cache.apply(1, 3, JSONArray(listOf(day(today, 3, "+08:00", null, english))))
         assertEquals(words.take(2).joinToString(" "), cache.snapshots.value
-            .localDays(Instant.parse("2026-11-24T12:00:00Z"), tokyo).getValue(today).overview)
+            .localDays(Instant.parse("2026-11-24T15:00:00Z"), tokyo).getValue(today).overview)
     }
 
     // 回归（2026-11-24 审查第 2 条）

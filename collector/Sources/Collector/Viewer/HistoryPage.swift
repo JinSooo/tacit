@@ -205,7 +205,8 @@ struct HistoryPage<Header: View>: View {
         .padding(.horizontal, HistoryLayout.inset).padding(.top, 28).padding(.bottom, 12)
       Section {
         if let error = dayError ?? activity.error {
-          Placeholder(kind: .error(error) { store.revision += 1 }).frame(height: 240)
+          TimelineFailureLine(text: error, request: { .init(.timelineLoad) }, retry: { store.revision += 1 })
+            .frame(maxWidth: .infinity).padding(.horizontal, HistoryLayout.inset).frame(height: 240)
         } else if loadedKey == nil || dayRecords == nil {
           Placeholder(kind: .loading).frame(height: 240)
         } else if records.isEmpty {

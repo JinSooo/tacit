@@ -26,6 +26,7 @@ body:has(> main.download-page) .footer .wrap,
 .download-card .prose { max-width: 34em; font-size: 16px; line-height: 1.75; }
 .download-card .btn { min-height: 52px; height: auto; margin-block: 6px 4px; padding: 8px 26px 8px 22px; font-size: 16px; white-space: normal; overflow-wrap: anywhere; }
 .download-card .btn svg { width: 17px; height: 17px; margin-top: -2px; }
+.download-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
 
 .download-links { display: flex; flex-wrap: wrap; gap: 6px 24px; margin-top: 4px; font-size: 15px; }
 

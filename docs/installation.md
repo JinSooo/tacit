@@ -50,9 +50,9 @@ Run `RA_NO_DISTILL=1 ./install.sh` to disable automatic summaries. Tacit keeps t
 
 After opening Tacit from Applications, right-click the desktop, choose **Edit Widgets**, search for Tacit, and add the Tacit Timeline widget. Clicking the widget opens today's Timeline. The app checks today's summaries at startup, on wake, when records change, and every 10 minutes. Changes trigger a widget refresh.
 
-Tacit writes today's Day overview, activity periods, and recent activities to `~/Library/Application Support/tacit/widget/today.json` for the medium and large widgets. The large widget displays four or five activities. The widget sandbox has read-only access to the directory. At midnight or when the app runs again, Tacit removes the snapshot from the previous day. Uninstalling clears the widget directory even if you keep your records.
+Tacit writes today's activity periods and recent activities to `~/Library/Application Support/tacit/widget/today.json` for the medium and large widgets. The snapshot includes the Day overview when available. The large widget displays four or five activities. The widget sandbox has read-only access to the directory. At midnight or when the app runs again, Tacit removes the snapshot from the previous day. Uninstalling clears the widget directory even if you keep your records.
 
-To verify widgets on a fresh Mac with System Integrity Protection enabled, generate today's summary after first launch and then add a widget from the gallery. Check that adding and refreshing it works without a prompt to access other apps' data. Compare the content with today's Timeline and verify that clicking the widget opens the correct day and that the previous day's snapshot is cleared.
+To verify widgets on a fresh Mac with System Integrity Protection enabled, first make sure today has a visible activity, then add a widget from the gallery. Check that adding and refreshing it works without a prompt to access other apps' data. Compare the content with today's Timeline and verify that clicking the widget opens the correct day and that the previous day's snapshot is cleared.
 
 ## Build and publish releases
 

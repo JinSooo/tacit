@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:tacit:diagnostic-button-id",
+  "oneOf": [
+    {
+      "const": "capture.pause",
+      "description": "Distinguish an intentional pause from a recording gap."
+    },
+    {
+      "const": "capture.resume",
+      "description": "Confirm the user tried to resume recording."
+    },
+    {
+      "const": "summary.run",
+      "description": "Distinguish manual organization from scheduled work."
+    },
+    {
+      "const": "recent_delete.open",
+      "description": "Show that the recent-record deletion preview was requested."
+    },
+    {
+      "const": "recent_delete.confirm",
+      "description": "Distinguish previewing recent-record deletion from confirming it."
+    },
+    {
+      "const": "segment.rewrite.open",
+      "description": "Show that the rewrite editor was opened."
+    },
+    {
+      "const": "segment.rewrite.confirm",
+      "description": "Distinguish opening the editor from saving a rewrite."
+    },
+    {
+      "const": "segment.delete.open",
+      "description": "Show that the single-segment deletion preview was requested."
+    },
+    {
+      "const": "segment.delete.confirm",
+      "description": "Distinguish previewing single-segment deletion from confirming it."
+    },
+    {
+      "const": "retry",
+      "description": "Distinguish a manual retry from automatic retries."
+    },
+    {
+      "const": "device.pair",
+      "description": "Identify an explicit pairing attempt around a connection issue."
+    },
+    {
+      "const": "device.disconnect",
+      "description": "Distinguish a user-initiated disconnect from loss of connectivity."
+    },
+    {
+      "const": "model.test",
+      "description": "Identify an explicit model connection test."
+    },
+    {
+      "const": "update.check",
+      "description": "Distinguish a manual check from automatic update checks."
+    },
+    {
+      "const": "report.open",
+      "description": "Identify when the local preview was requested."
+    },
+    {
+      "const": "report.github",
+      "description": "Identify an explicit request to open the preview in GitHub."
+    },
+    {
+      "const": "report.copy",
+      "description": "Identify an explicit request to copy the preview."
+    }
+  ]
+}

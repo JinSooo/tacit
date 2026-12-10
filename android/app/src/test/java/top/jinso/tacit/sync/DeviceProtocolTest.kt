@@ -1,6 +1,5 @@
 package top.jinso.tacit.sync
 
-import top.jinso.tacit.audio.voiceprint
 import top.jinso.tacit.data.RecordChange
 import top.jinso.tacit.core.optionalString
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair
@@ -114,6 +113,7 @@ class DeviceProtocolTest {
                 is RecordChange.Correction -> state[change.record.getString("id")] = change.record.getString("body")
                 is RecordChange.Delete -> { assertEquals("修正", state.remove("changed")); state.remove(change.id) }
                 is RecordChange.SummaryExclusion -> error("Unexpected summary exclusion")
+                is RecordChange.ParticipantName -> error("Unexpected participant name")
             }
         }
         assertEquals(listOf("sync 0", "apply 0", "sync.ack 100", "sync 100", "apply 2", "sync.ack 102"), events)
@@ -160,14 +160,13 @@ class DeviceProtocolTest {
         assertEquals("local-install", JSONObject(wire).getString("device"))
     }
 
-    @Test fun honorsMacAudioRetentionAndBuildsExactAck() {
+    @Test fun readsOnlyExplicitCleanupFromAnOldReplyAndBuildsExactAck() {
         val raw = JSONObject().put("retention_days", 0).put("purge_before", expiry.toString())
             .put("delete_conversations", JSONArray(listOf("conversation")))
             .put("voiceprint", JSONObject().put("threshold", 0.49)
                 .put("vector", JSONArray(List(512) { if (it == 0) 1 else 0 })))
-        val parsed = AudioSync.parse(raw)
-        assertEquals(0, parsed.retention)
-        assertEquals(0.49, parsed.policy.getJSONObject("voiceprint").voiceprint().threshold, 0.0)
+        val parsed = ExplicitCleanup.parse(raw)
+        assertEquals(ExplicitCleanup(expiry.toString(), listOf("conversation")), parsed)
         assertEquals(expiry.toString(), parsed.ack().getString("purged_at"))
         assertEquals(listOf("conversation"), parsed.ack().getJSONArray("deleted").strings())
     }

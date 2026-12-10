@@ -241,7 +241,8 @@ async function check(language: Language) {
 
     const q = demo.search.query[language], id = demo.search.record;
     const search = await get<{ records: { id: string }[] }>("/v1/agent/search", { q, tool: "docs-demo" }, true);
-    requireDemo(search.records.some(record => record.id === id), `Missing search hit for ${q}`);
+    // Search hits carry a version handle ("v:<record version>").
+    requireDemo(search.records.some(record => record.id.replace(/^v:/, "") === id), `Missing search hit for ${q}`);
     const bounds = localDayBounds(localDayStart(demo.date)!);
     const filtered = await get<{ records: { id: string; source: string }[] }>("/v1/records", {
       q, from: bounds.day_start, to: bounds.day_end,

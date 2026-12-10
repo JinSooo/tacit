@@ -42,7 +42,9 @@ Open the conversation and tap **Share** at the top. Choose an app in the Android
 
 ### 8. Summarize a conversation (optional)
 
-To get a summary and key points, open **Settings › Advanced › Phone conversation summaries** and configure an OpenAI-compatible service. The option also appears on the Settings home when it needs attention. Once enabled, Tacit sends non-private transcripts to the service you chose. Use HTTPS for public endpoints. Local and LAN endpoints can use HTTP.
+To get a summary and key points for a conversation recorded on your phone, open **Settings › Advanced › Phone conversation summaries**, configure an OpenAI-compatible model, and turn on summaries. The option also appears on the Settings home when it needs attention. Each new summary requires this setting to be on, including while paired. Tacit sends non-private transcripts to the service you chose. Use HTTPS for public endpoints. Local and LAN endpoints can use HTTP.
+
+New conversation summaries use Tacit's app language on this phone. Changing the app language applies to summaries written from then on. You can read existing summaries in the language they were written in.
 
 ### How Android recording works
 
@@ -50,9 +52,9 @@ Android records conversations through the microphone. It does not read your scre
 
 - If your phone restarts or Android stops recording, reopen Tacit to resume. You can stop recording from Settings or from the notification. If your phone often stops recording in the background, check **Settings › Advanced › Background operation**.
 - Recording pauses while audio plays through the phone's speaker and the home screen shows why. You can use headphones or Bluetooth to keep recording. Tacit filters out music and singing on the phone.
-- Use **Settings › Advanced › Speech transcription** to review or undo earlier voice confirmations. Supported Snapdragon 8 Gen 3 devices also offer **Chip-accelerated transcription**.
+- Under **Settings › Advanced › Speech transcription › My voice**, you can review or undo voice confirmations on this phone, including while paired. Supported Snapdragon 8 Gen 3 devices also offer **Chip-accelerated transcription**.
 
-On the phone that recorded a conversation, expand a speaker's turn and tap a sentence to hear the matching original audio if the clip is still available. Overlapping or redacted lines can still be read. Transcripts remain readable after the original audio expires or is cleared. On an unpaired phone, use **Settings › Original audio retention** to change the retention period. Tacit asks for confirmation if shortening it would delete clips.
+On the phone that recorded a conversation, expand a speaker's turn and tap a sentence to hear the matching original audio if the clip is still available. Overlapping or redacted lines can still be read. Transcripts remain readable after the original audio expires or is cleared. Use **Settings › Original audio retention** to change the retention period on this phone at any time. Tacit asks for confirmation if shortening it would delete clips.
 
 ## Connect to a computer
 
@@ -64,9 +66,11 @@ With the default **View** permission, your paired phone can read timeline entrie
 2. On Android, open **Settings › Connect to a computer**. Scan the code or paste the invite link.
 3. The connection page now shows the host name and last sync. With the default **View** permission, the phone also shows the host’s timeline alongside its own recordings.
 
-<img src="../site/src/assets/product/android-paired-en-light.png" width="280" alt="After pairing, the Android home screen shows the day's overview with AI sessions and chats from the computer alongside a phone conversation">
+<img src="../site/src/assets/product/android-paired-en-light.png" width="280" alt="The Android home screen shows AI sessions and chats from the computer alongside a phone conversation">
 
 *A paired phone shows the computer's timeline for the same day. Real interface, sample data.*
+
+When an already paired phone upgrades, it keeps the last retention period it used and the computer's most recently synced **Me** voice, if it received one. From then on, manage both on the phone.
 
 **Switching computers?** The new host receives eligible past transcripts. A transcript with a private original or correction stays within its original pairing. The previous host keeps copies it already received. To correct an earlier upload, open it on the host that received it.
 
@@ -88,11 +92,11 @@ Admins can view mailbox usage, change the mailbox, or turn it off on the compute
 
 | Permission | Devices | What it allows |
 | --- | --- | --- |
-| **Collect** | Phone, Mac, Windows | Upload its own records and conversation summaries. Receive corrections, deletions, voiceprint and retention settings. |
+| **Collect** | Phone, Mac, Windows | Upload its own records and eligible conversation summaries. Receive corrections and deletions. |
 | **View** | Phone (default), Mac, Windows | Also read the shared timeline, day overview, projects and today’s drafts. Open a record to fetch its non-private text. |
 | **Admin** | Mac, Windows | Manage devices, models and settings. View private records temporarily in memory. Requires an admin invite from the host that expires in five minutes. |
 
-Change a phone’s permission or remove it in **Settings › Devices** on Mac or **Settings › Devices & connections › Devices** on Windows. Removing the phone stops future sync. Records already delivered stay on the host. The phone can then clear the old connection and keep recording locally.
+Change a phone’s permission or remove it in **Settings › Devices** on Mac or **Settings › Devices & connections › Devices** on Windows. To disconnect from the phone, open the connection page in Settings and tap **Disconnect**. Disconnecting removes the shared timeline and access to records on the computer. Your phone keeps its settings, voice confirmations, recordings, transcripts, and the summaries it wrote. Records already delivered stay on the computer.
 
 Pairing the same phone with the same host again uses the permissions on the new invite. If the phone and host can verify the earlier pairing, the phone still receives deletion and summary-exclusion notices for its earlier transcripts.
 

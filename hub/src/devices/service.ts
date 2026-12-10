@@ -4,10 +4,14 @@ import { hostname, networkInterfaces } from "node:os";
 import { AgentReads } from "../agent.ts";
 import { agentOperation } from "../agent-device.ts";
 import { AudioStore } from "../audio.ts";
-import { conversationsIn, saveSummary, selfSummarizingDevices, setSelfSummarizing, storedSummary, SUMMARY_MAX_POINTS } from "../conversations.ts";
+import { conversationRelistenMembers, conversationsIn, saveSummary, selfSummarizingDevices, setSelfSummarizing, storedSummary, SUMMARY_MAX_POINTS } from "../conversations.ts";
+import { relistenCapability, relistenMembersOp, relistenSetOp, setConversationRelisten } from "../conversation-relisten.ts";
+import { ingestLocalMacAudio } from "../record-sources.ts";
+import { ingestStatus } from "../db.ts";
 import { knownTerms } from "../distill/known-terms.ts";
 import type { HubDB } from "../db.ts";
 import { InputError } from "../input-error.ts";
+import { setParticipantAlias } from "../conversation-participant-alias-write.ts";
 import { isDatabaseBusy } from "../db-busy.ts";
 import { logFailure } from "../diagnostics.ts";
 import { readGeneral } from "../general-settings.ts";
@@ -21,9 +25,10 @@ import { QuoteMarks, quoteMarkWrite } from "../quote-marks.ts";
 import { historyImportOps, auditOp, devicePermissionDenied, freshRecordReads, isPairingRole, operationAccess, projectionReads, projectionRoles, type DeviceRole, type PairingRole } from "./permissions.ts";
 import { historyImport } from "./history-import.ts";
 import { auditSecurity, remoteDeleteLimit, reserveRemoteDelete } from "../security-audit.ts";
-import { deleteTimelineSegment } from "../timeline.ts";
+import { correctTimelineSegment, deleteTimelineSegment } from "../timeline.ts";
 import { DistillStore } from "../distill/store.ts";
 import { DistillRequests } from "../distill/requests.ts";
+import { organizeNowCooldown } from "../distill/cooldown.ts";
 import { excludeTimelineSegment } from "../distill/segment-exclusion.ts";
 import { RelayService } from "./relay.ts";
 import { Projection } from "./projection.ts";
@@ -34,6 +39,7 @@ import { viewerOperation, viewerOperationNeedsRelayLock, type ViewerActor, type 
 import { hubStatus } from "../status.ts";
 import { dayMs, type RelayConfig, type RelayRequest } from "./relay-store.ts";
 import { currentOperation, inOperation, OperationLog, type OperationContext } from "../operation-log.ts";
+import { recentOperationCapabilities } from "../recent-operation-events.ts";
 import { journalPublisher, publishOperations, startUploadBatch, takeOperationContext } from "./operation-publisher.ts";
 
 import { httpOrigin } from "./http-origin.ts";
@@ -60,9 +66,7 @@ type Invitation = { code: Buffer; expires: number; relay: RelayConfig | null; ro
 type EventSocket = { local?: boolean; lastSeq?: number; device?: string; revision?: number; authenticating?: boolean; timer?: ReturnType<typeof setTimeout> };
 type Result = { status: number; body: object };
 const uncachedReads = new Set(["runtime.call", "audio.sample.get", "operations.trace", "operations.list", "diagnostic.case.get"]);
-const historyWithdrawalReads = new Set(["history.import.changes", "history.import.verify"]);
-const requestsSummaryTerms = (op: unknown, body: Record<string, unknown> | null) =>
-  op === "conversations" && typeof body?.known_terms_hash === "string";
+const historyWithdrawalReads = new Set(["history.import.changes", "history.import.verify", relistenMembersOp]);
 const ok = (body: object): Result => ({ status: 200, body });
 const fail = (status: number, error: string): Result => ({ status, body: { error } });
 
@@ -480,8 +484,8 @@ export class DeviceService {
   route(request: Request, server: Bun.Server<EventSocket>, local = false) {
     const path = new URL(request.url).pathname;
     if (request.method === "POST" && path === "/v1/device") {
-      // Encrypted settings operations can take up to 60 seconds to test a model.
-      server.timeout(request, 75);
+      // Encrypted settings operations can take up to 60 seconds to test a model; ask may call the model three times.
+      server.timeout(request, 240);
       return this.lanRequest(request, local);
     }
     if (request.method === "GET" && path === "/v1/device/hello") return this.lanRequest(request, local);
@@ -643,13 +647,13 @@ export class DeviceService {
       if (this.stopped || this.boundHubID() !== identity.hubID) throw unpaired();
       if (device !== null) this.touch(device, registered!.public_key);
       return await this.execute(input, nonce, device, pairKey, identity, envelope.ct.length - suite.aead.tagSize, context,
-        context && createHash("sha256").update(envelope.enc).update(envelope.ct).digest("hex"));
+        context && createHash("sha256").update(envelope.enc).update(envelope.ct).digest("hex"), local);
     };
     // 邮件取信和设置已经在同一队列里，直连配对也在此队列里分配信箱。
     const reading = device !== null && typeof input?.op === "string" &&
       (input.op === "projection.pull" || input.op === "diagnostic.case.create" ||
         historyWithdrawalReads.has(input.op) || uncachedReads.has(input.op) || projectionReads.has(input.op) ||
-        requestsSummaryTerms(input.op, object(input.body)));
+        input.op === "conversations");
     const before = reading ? projectionHead(this.sql) : null;
     const revision = reading ? deviceAccess(this.sql, device!)?.role_revision : undefined;
     const serialized = !context && (device === null || typeof input?.op === "string" && viewerOperationNeedsRelayLock(input.op));
@@ -671,12 +675,11 @@ export class DeviceService {
         return await reseal(retry);
       }
     }
-    // A conversations poll is tracked for withdrawal only when its reply carries names: unchanged lists are
-    // omitted and an empty list withdraws nothing, so tracking those would only queue useless mailbox deletes.
-    const summaryTermsRead = requestsSummaryTerms(input?.op, object(input?.body));
-    const termsInReply = (result.body as { known_terms?: unknown }).known_terms;
-    const carriesTerms = Array.isArray(termsInReply) && termsInReply.length > 0;
-    if (context && before && delivered && (!summaryTermsRead || carriesTerms)) context.projectionRead = { ...before, revision: revision! };
+    // Empty polls carry nothing that could later require mailbox withdrawal.
+    const { known_terms, conversations } = result.body as { known_terms?: unknown[]; conversations?: unknown[] };
+    if (context && before && delivered && (input?.op !== "conversations" || known_terms?.length || conversations?.length)) {
+      context.projectionRead = { ...before, revision: revision! };
+    }
     if (context && input?.op === "settings.hub.put" && result.status === 200 &&
         "restarting" in result.body && result.body.restarting === true) {
       context.replyDelivered = this.restartAfterRelayReply;
@@ -693,7 +696,7 @@ export class DeviceService {
 
   private async execute(input: Record<string, unknown> | null, nonce: string, device: string | null,
                         pairKey: Buffer | null, identity: Awaited<ReturnType<typeof identityFromRaw>>, requestBytes: number,
-                        context?: RelayRequest, hash?: string): Promise<Result | null> {
+                        context?: RelayRequest, hash?: string, local = false): Promise<Result | null> {
     const { hubID } = identity;
     const space = context?.mailbox.space, up = context?.mailbox.up;
     let retryRead = false;
@@ -706,7 +709,7 @@ export class DeviceService {
         if (device && input?.op === "diagnostic.case.create" && deviceAccess(this.sql, device)?.role !== "admin") {
           return this.denied(device, input.op);
         }
-        if (receipt.result !== "null") return JSON.parse(receipt.result) as Result;
+        if (receipt.result !== "null" && input?.op !== "conversations") return JSON.parse(receipt.result) as Result;
         retryRead = true;
       }
     }
@@ -728,7 +731,7 @@ export class DeviceService {
     const remember = (result: Result) => {
       const limited = limitReply(result);
       if (context && typeof input?.op === "string" && (freshRecordReads.has(input.op) || historyWithdrawalReads.has(input.op) ||
-          requestsSummaryTerms(input.op, object(input.body)))) {
+          input.op === "conversations")) {
         // Recheck access and current evidence when the mailbox redelivers a live read.
         if (!retryRead) saveReceipt("null");
         return limited;
@@ -766,7 +769,7 @@ export class DeviceService {
             if (!batch) operation = new OperationLog(this.hub).start(name,{transport},{device,component:"device",root:true,origin});
           }
           const dispatched = device === null ? fail(400, "配对信封只允许 pair") :
-            inOperation(operation, () => this.dispatch(device, op, body, !!context, hubID, requestBytes));
+            inOperation(operation, () => this.dispatch(device, op, body, !!context, hubID, requestBytes, local));
           if (typeof dispatched !== "function") return finish(remember(dispatched));
           // An interrupted async mutation must never be replayed. Keep a reply
           // for the caller even if the process stops before the result is recorded.
@@ -872,7 +875,9 @@ export class DeviceService {
         // A lost direct reply can be recovered through the original temporary mailbox.
         const mailbox = context?.mailbox ?? invite.relay;
         if (mailbox) this.relay.retainPairReply(mailbox, device_id);
-        const reply = { device_id, hub_id: hubID, hub_name: this.name, name, role: invite.role, ...(provisioned ? { relay: provisioned.relay } : {}) };
+        const reply = { device_id, hub_id: hubID, hub_name: this.name, name, role: invite.role,
+          ...(platform === "android" ? { initial_voiceprint: this.audio.initialVoiceprint() } : {}),
+          ...(provisioned ? { relay: provisioned.relay } : {}) };
         savePairReceipt(this.sql, key!, request!, invite.expires, reply, invite.relay);
         return remember(ok(reply));
       }).immediate();
@@ -889,11 +894,12 @@ export class DeviceService {
     }
   }
 
-  /** The summaries the Mac wrote for this device's own conversations; nothing from any other device. */
-  private conversations(device: string, body: Record<string, unknown>) {
+  /** Legacy polls can read existing summaries for this device's own conversations. */
+  private conversations(device: string, body: Record<string, unknown>, deviceLocal: boolean) {
     const from = body.from, to = body.to;
     if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || (from as number) > (to as number) ||
       (to as number) - (from as number) > 32 * 86_400_000) throw new InputError("from/to 必须是不超过 32 天的毫秒时间范围");
+    if (deviceLocal) return [];
     return conversationsIn(this.hub, from as number, to as number, device).flatMap(g => {
       const summary = storedSummary(this.hub, g);
       return summary ? [{ id: g.id, record_ids: g.record_ids, start_ms: g.start_ms, end_ms: g.end_ms, ...summary }] : [];
@@ -909,7 +915,7 @@ export class DeviceService {
   }
 
   /** 手机自己写好的对话总结：组成和中枢按同一规则分出的那一场完全一致才采用，否则算过期，等下一次同步。 */
-  private putConversations(device: string, body: Record<string, unknown>) {
+  private putConversations(device: string, body: Record<string, unknown>, android: boolean) {
     if (typeof body.summarizing !== "boolean") throw new InputError("summarizing 必须是布尔值");
     const list = body.summaries ?? [];
     if (!Array.isArray(list) || list.length > 50) throw new InputError("summaries 必须是最多 50 项的数组");
@@ -923,7 +929,8 @@ export class DeviceService {
       const kept = (points as string[]).map((point, index) => ({ text: point.trim(), index })).filter(point => point.text);
       const sources = it.point_sources;
       return { id: it.id as string, record_ids: ids as string[], title: (it.title as string).trim(), summary: (it.summary as string).trim(),
-        points: kept.map(point => point.text),
+        points: kept.map(point => point.text), record_revisions: it.record_revisions, uploaded_spellings: it.name_spellings,
+        alias_revisions: it.participant_alias_revisions,
         ...(Array.isArray(sources) && sources.length === points.length ? { point_sources: kept.map(point => sources[point.index]) } : {}) };
     });
     const first = this.sql.prepare<[string, string], { t_start_ms: number }>("SELECT t_start_ms FROM records WHERE id=? AND device=? AND source='android.audio'");
@@ -931,10 +938,13 @@ export class DeviceService {
       setSelfSummarizing(this.hub, device, body.summarizing as boolean);
       const saved: string[] = [], stale: string[] = [];
       for (const item of items) {
-        const row = first.get(item.record_ids[0]!, device);
+        const row = android && first.get(item.record_ids[0]!, device);
         const g = row && conversationsIn(this.hub, row.t_start_ms, row.t_start_ms, device).find(g => g.record_ids.includes(item.record_ids[0]!));
         const same = g && g.record_ids.length === item.record_ids.length && g.record_ids.every(id => item.record_ids.includes(id));
-        if (!g || !same || g.private || !saveSummary(this.hub, g, item)) { stale.push(item.id); continue; }
+        if (!g || !same || item.id !== g.id ||
+            !saveSummary(this.hub, g, item, undefined, {
+              device, revisions: item.record_revisions, spellings: item.uploaded_spellings, aliases: item.alias_revisions,
+            })) { stale.push(item.id); continue; }
         saved.push(item.id);
       }
       const excluded = ownedSummaryExclusions(this.sql, androidAudioOwners(this.sql, device), items.flatMap(item => item.record_ids));
@@ -987,10 +997,12 @@ export class DeviceService {
       const cross = new Set(rows.filter(row => row.device !== device && requested.has(row.id)).map(row => row.id));
       const corrections = new Map<string, string[]>();
       for (const row of rows) {
-        if (row.corrects === null) continue;
-        const children = corrections.get(row.corrects) ?? [];
-        children.push(row.id);
-        corrections.set(row.corrects, children);
+        for (const parent of [row.corrects, row.previous]) {
+          if (typeof parent !== "string") continue;
+          const children = corrections.get(parent) ?? [];
+          children.push(row.id);
+          corrections.set(parent, children);
+        }
       }
       // Set iteration includes the newly reached children, including deeper corrections.
       for (const id of cross) for (const child of corrections.get(id) ?? []) cross.add(child);
@@ -1014,6 +1026,18 @@ export class DeviceService {
     return { request: { id: request.id, status: request.status } };
   }
 
+  /**
+   * "Organize now" on the phone's home page is the same request as the Mac button (POST /v1/distill/requests
+   * organize_now), open to view devices: one per device every 5 minutes, merged while today's request is open.
+   * The body carries nothing; extra fields are ignored so a newer phone never loses the action to a 400.
+   */
+  private organizeToday(device: string): Result {
+    const now = this.clock();
+    const { request, created, already_organizing } = new DistillRequests(this.hub).organizeNow(now, device);
+    return { status: created ? 202 : 200,
+      body: { request, already_organizing, cooldown: organizeNowCooldown(new DistillStore(this.hub), now) } };
+  }
+
   private async runViewerOperation(route: ViewerOperation, actor: ViewerActor): Promise<Result> {
     const response = await this.viewerHandler!(route, actor);
     if (route.binary && response.ok) {
@@ -1023,7 +1047,8 @@ export class DeviceService {
     return { status: response.status, body: await response.json() as object };
   }
 
-  private dispatch(device: string, op: string, body: Record<string, unknown>, fromRelay: boolean, hubID: string, requestBytes: number): Result | (() => Promise<Result>) {
+  private dispatch(device: string, op: string, body: Record<string, unknown>, fromRelay: boolean, hubID: string, requestBytes: number,
+                   local: boolean): Result | (() => Promise<Result>) {
     const access = deviceAccess(this.sql, device);
     if (!access) throw unpaired();
     const { role, projection_reset, local_only } = access;
@@ -1037,6 +1062,7 @@ export class DeviceService {
     const permission = operationAccess(role, op);
     if (permission === "deny") return this.denied(device, op);
     if (permission === "unknown") return fail(400, "设备操作无效");
+    if (op === "operations.capabilities") return Object.keys(body).length ? fail(400, "设备操作无效") : ok(recentOperationCapabilities);
     if (op === "operations.publish") {
       const publisher = journalPublisher(device,false);
       return publisher ? ok(publishOperations(this.hub,publisher,body)) : this.denied(device,op);
@@ -1079,23 +1105,31 @@ export class DeviceService {
     }
     const remove = (ids: string[]) => this.deleteRecords(device, ids, role !== "admin", local_only === 1);
     switch (op) {
-      case "ingest":
-        if (!Array.isArray(body.records) || body.records.length > 200) throw new InputError("records 必须是最多 200 条的数组");
-        return ok(this.hub.ingest(body.records, device, access.platform, {
+      case "ingest": {
+        const records = body.records;
+        if (!Array.isArray(records) || records.length > 200) throw new InputError("records 必须是最多 200 条的数组");
+        const ingest = () => this.hub.ingest(records, device, access.platform, {
           crossDeviceCorrections: isDesktop && role === "admin", verifyAudioDuplicate: body.verify_audio_duplicate === true,
-        }));
+          fromRelay, publicLineCorrections: fromRelay || !isDesktop || role !== "admin",
+        });
+        const result = local && local_only && access.platform === "mac" ? ingestLocalMacAudio(this.hub, device, ingest) : ingest();
+        return { status: ingestStatus(result, records.length), body: result };
+      }
       case "delete":
         if (!Array.isArray(body.ids) || body.ids.length < 1 || body.ids.length > 100 ||
           !body.ids.every(id => typeof id === "string" && idPattern.test(id))) throw new InputError("每次删除需要 1–100 个有效记录 id");
         return ok({ deleted: remove(body.ids) });
       case "privacy.forget.preview": return ok(this.hub.previewRecentDeletion(body.minutes, this.clock()));
       case "privacy.forget": return ok(this.hub.forgetRecent(body, this.clock(), remove));
+      case "segment.correct":
       case "segment.delete": {
-        if (typeof body.date !== "string" || typeof body.id !== "string") throw new InputError("缺少日期或段编号");
-        const deleted = deleteTimelineSegment(new DistillStore(this.hub), body.date, body.id, body, remove);
-        if (!deleted) return fail(404, "内容不存在");
-        if (deleted.changed) return fail(409, "这段记录已更新，请刷新后再确认删除");
-        return ok(deleted);
+        // The registry has already checked the path parameters.
+        const date = body.date as string, id = body.id as string, now = this.clock();
+        const options = local_only ? { now, historicalDrafts: true } : new Projection(this.hub, now).segmentWriteOptions(date);
+        const store = new DistillStore(this.hub);
+        const result = op === "segment.correct" ? correctTimelineSegment(store, date, id, body, options)
+          : deleteTimelineSegment(store, date, id, body, remove, options);
+        return result ? ok(result) : fail(404, "内容不存在");
       }
       case "segment.exclude": {
         if (!isDesktop) return this.denied(device, op);
@@ -1116,6 +1150,22 @@ export class DeviceService {
         if (access.platform !== "android") return this.denied(device, op);
         return ok(removeDevice(this.sql, device, { actor: device, now: this.clock() }));
       case "relay": return ok({ relay: this.relay.config(device), role });
+      case "conversation.alias.set":
+        return setParticipantAlias(this.hub, body, { device, platform: access.platform, admin: role === "admin", relay: fromRelay });
+      case relistenMembersOp: {
+        const result = conversationRelistenMembers(this.hub, body.record_id, {
+          device, platform: access.platform, privateRead: role === "admin" && !fromRelay,
+        });
+        if (Buffer.byteLength(JSON.stringify(result)) > (fromRelay ? relayProjectionBytes : directProjectionBytes)) {
+          return fail(413, "转写超过响应上限");
+        }
+        return ok(result);
+      }
+      case relistenSetOp:
+        if (access.platform !== "mac") return this.denied(device, op);
+        return setConversationRelisten(this.hub, body, {
+          device, platform: access.platform, privateRead: role === "admin" && !fromRelay,
+        });
       case "sync": {
         const cursor = cursorOf(body.cursor);
         const includeExclusions = access.platform === "android" && body.summary_exclusions === true;
@@ -1126,23 +1176,31 @@ export class DeviceService {
             enqueueRepairedAndroidDeletions(this.sql, device, owners);
           }).immediate();
         }
-        return ok({ ...this.hub.deviceChanges(device, cursor, includeExclusions), language: readGeneral(this.hub).language });
+        const aliases = access.platform === "android" && body.participant_aliases === 1;
+        return ok({ ...this.hub.deviceChanges(device, cursor, includeExclusions, aliases), language: readGeneral(this.hub).language,
+          ...(aliases ? { participant_aliases: 1 } : {}) });
       }
       case "sync.ack":
         acknowledgeDeviceChanges(this.sql, device, cursorOf(body.cursor),
-          access.platform === "android", access.platform === "android" && body.summary_exclusions === true);
+          access.platform === "android", access.platform === "android" && body.summary_exclusions === true,
+          access.platform === "android" && body.participant_aliases === 1);
         return ok({ ok: true });
-      case "audio.sync": return ok(this.audio.sync(device));
+      case "audio.sync": return ok(access.platform === "android" && body.device_local_audio === true
+        ? this.audio.explicitCleanup(device) : {
+          ...this.audio.sync(device),
+          ...(access.platform === "mac" && !this.hub.frozen && body.conversation_relisten === 1 ? relistenCapability : {}),
+        });
       case "audio.sync.ack": return ok(this.audio.ack({ ...body, device }));
       case "audio.embeddings": return ok(this.audio.embeddings({ ...body, device }, device));
       case "audio.skipped": return ok(this.audio.skipped(body.conversation_ref, device));
       case "audio.samples": return ok(this.audio.uploadSamples(body, device));
       case "audio.lines": return ok(this.audio.lines({ ...body, device }, device));
-      case "conversations": return ok({ conversations: this.conversations(device, body), summary_max_points: SUMMARY_MAX_POINTS,
+      case "conversations": return ok({ conversations: this.conversations(device, body, access.platform === "android" && body.device_local_summary === true), summary_max_points: SUMMARY_MAX_POINTS,
         ...(access.platform === "android" ? this.conversationTerms(device, body.known_terms_hash) : {}) });
-      case "conversations.put": return ok(this.putConversations(device, body));
+      case "conversations.put": return ok(this.putConversations(device, body, access.platform === "android"));
       case "collector.status": return ok(this.saveCollectorStatus(device, body));
       case "timeline.catch-up": return ok(this.catchUpToday(device, body));
+      case "timeline.organize-now": return this.organizeToday(device);
       case "status.get": {
         if (this.deps.getStatus) return ok(this.deps.getStatus(role));
         const snapshot = this.viewerStatus?.() ?? hubStatus(this.hub, { port: null, lanPort: this.open ? this.lanPort : null, now: this.clock(), relay: this.relay.status() });

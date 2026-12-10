@@ -100,16 +100,179 @@ import enum CollectorCore.L10n
     let skipped = UserDefaults.standard.string(forKey: Self.skippedKey)
     let next = newest?.version == skipped ? nil : newest
     latest = newest
+    updaterDelegate.prepareSources(for: newest)
     if next != available { Motion.animate { self.available = next } }
   }
 }
 
 /// Sparkle 默认拿 CFBundleVersion 比新旧，而 Tacit 的 CFBundleVersion 是构建时间（collector/build.sh；后台准备也靠它认出换了构建）。
 /// appcast 里的 sparkle:version 写短版本号，这里把本机的构建号换成短版本号再比。
-final class UpdaterDelegate: NSObject, SPUUpdaterDelegate {
+@MainActor final class UpdaterDelegate: NSObject, SPUUpdaterDelegate {
   let comparator: ShortVersionComparator
+  private var manifest: UpdateManifest?
+  private var probe: Task<Void, Never>?
+  private var sources: UpdateSourceSelection?
   init(comparator: ShortVersionComparator = ShortVersionComparator()) { self.comparator = comparator }
   func versionComparator(for updater: SPUUpdater) -> (any SUVersionComparison)? { comparator }
+
+  func prepareSources(for update: UpdateManifest?) {
+    if manifest != update {
+      probe?.cancel()
+      probe = nil
+      manifest = update
+      sources = update.map { UpdateSourceSelection(version: $0.version) }
+    }
+    guard let update, !update.mirrors.isEmpty, sources?.primary == nil, probe == nil,
+          let feed = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String,
+          let appcast = UpdateManifest.httpsURL(feed) else { return }
+    probe = Task {
+      let ranked = await UpdateSourceProbe.rank(appcast: appcast, version: update.version, mirrors: update.mirrors)
+      guard !Task.isCancelled else { return }
+      if let ranked { sources?.recordRanking(primary: ranked.primary, ranked.urls) }
+      probe = nil
+    }
+  }
+
+  func updater(_ updater: SPUUpdater, willDownloadUpdate item: SUAppcastItem, with request: NSMutableURLRequest) {
+    guard !item.isDeltaUpdate, let original = request.url,
+          let selected = sources?.begin(version: item.versionString, original: original) else { return }
+    if selected != original { request.url = selected }
+  }
+
+  func updater(_ updater: SPUUpdater, failedToDownloadUpdate item: SUAppcastItem, error: any Error) {
+    sources?.fail(version: item.versionString)
+  }
+
+  func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
+    // Sparkle may report a corrupt package after the download, during signature validation or extraction.
+    let invalidPackage = [SUError.signatureError, .validationError, .unarchivingError].map { Int($0.rawValue) }
+    var reason: NSError? = error as NSError
+    while let current = reason {
+      if current.domain == SUSparkleErrorDomain, invalidPackage.contains(current.code) {
+        if let manifest { sources?.fail(version: manifest.version) }
+        break
+      }
+      reason = current.userInfo[NSUnderlyingErrorKey] as? NSError
+    }
+  }
+
+  func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
+    sources?.finish()
+  }
+}
+
+struct UpdateSourceSelection {
+  let version: String
+  private(set) var primary: URL?
+  private var ranked: [URL] = []
+  private var failed: Set<URL> = []
+  private var active: URL?
+
+  mutating func recordRanking(primary: URL, _ ranked: [URL]) {
+    self.primary = primary
+    self.ranked = ranked
+  }
+
+  mutating func begin(version: String, original: URL) -> URL? {
+    active = nil
+    guard version == self.version else { return nil }
+    var selected = original
+    if primary == original {
+      if let next = ranked.first(where: { !failed.contains($0) }) {
+        selected = next
+      } else {
+        // All sources have been tried. A later retry can recover after the network comes back.
+        failed.removeAll()
+      }
+    }
+    active = selected
+    return selected
+  }
+
+  mutating func fail(version: String) {
+    guard version == self.version, let active else { return }
+    failed.insert(active)
+    finish()
+  }
+
+  mutating func finish() { active = nil }
+}
+
+enum UpdateSourceProbe {
+  static func rank(appcast: URL, version: String, mirrors: [URL]) async -> (primary: URL, urls: [URL])? {
+    guard let primary = await appcastSource(appcast, version: version), !Task.isCancelled else { return nil }
+    var seen = Set<URL>()
+    let sources = ([primary] + mirrors).filter { seen.insert($0).inserted }
+    return await withTaskGroup(of: (Int, Double).self) { group in
+      for (index, url) in sources.enumerated() {
+        group.addTask { (index, await speed(url)) }
+      }
+      var speeds = Array(repeating: 0.0, count: sources.count)
+      for await (index, speed) in group { speeds[index] = speed }
+      let ordered = sources.indices.sorted { speeds[$0] == speeds[$1] ? $0 < $1 : speeds[$0] > speeds[$1] }
+      return (primary, ordered.map { sources[$0] })
+    }
+  }
+
+  private static func appcastSource(_ feed: URL, version: String) async -> URL? {
+    let session = session(timeout: 5)
+    defer { session.invalidateAndCancel() }
+    guard let (data, response) = try? await session.data(from: feed),
+          (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 64 * 1024 else { return nil }
+    return source(in: data, version: version)
+  }
+
+  static func source(in data: Data, version: String) -> URL? {
+    guard let xml = try? XMLDocument(data: data, options: .nodeLoadExternalEntitiesNever),
+          let items = try? xml.nodes(forXPath: "/rss/channel/item") else { return nil }
+    for case let item as XMLElement in items {
+      let versions = item.elements(forLocalName: "version", uri: "http://www.andymatuschak.org/xml-namespaces/sparkle")
+      guard versions.first?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) == version,
+            let value = item.elements(forName: "enclosure").first?.attribute(forName: "url")?.stringValue,
+            let url = UpdateManifest.httpsURL(value) else { continue }
+      return url
+    }
+    return nil
+  }
+
+  private static func speed(_ url: URL) async -> Double {
+    let sample = 256 * 1024
+    let session = session(timeout: 3)
+    defer { session.invalidateAndCancel() }
+    var request = URLRequest(url: url)
+    request.setValue("bytes=0-\(sample - 1)", forHTTPHeaderField: "Range")
+    request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+    let start = ProcessInfo.processInfo.systemUptime
+    guard let (bytes, response) = try? await session.bytes(for: request),
+          let http = response as? HTTPURLResponse, [200, 206].contains(http.statusCode) else { return 0 }
+    var count = 0
+    do {
+      for try await _ in bytes {
+        count += 1
+        if count == sample { return Double(sample) / max(ProcessInfo.processInfo.systemUptime - start, 0.001) }
+      }
+    } catch { return 0 }
+    return 0
+  }
+
+  private static func session(timeout: TimeInterval) -> URLSession {
+    let config = URLSessionConfiguration.ephemeral
+    config.httpCookieStorage = nil
+    config.urlCredentialStorage = nil
+    config.urlCache = nil
+    config.timeoutIntervalForRequest = timeout
+    config.timeoutIntervalForResource = timeout
+    config.httpAdditionalHeaders = ["User-Agent": "Tacit"]
+    return URLSession(configuration: config, delegate: UpdateProbeRedirects(), delegateQueue: nil)
+  }
+}
+
+private final class UpdateProbeRedirects: NSObject, URLSessionTaskDelegate {
+  func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                  newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+    let allowed = request.url.flatMap { UpdateManifest.httpsURL($0.absoluteString) }
+    completionHandler(allowed == nil ? nil : request)
+  }
 }
 
 final class ShortVersionComparator: NSObject, SUVersionComparison {
@@ -147,6 +310,7 @@ struct TimelineUpdateLine: View {
 
 /// 设置“关于”里的版本行：版本号 + 检查更新，结果就写在这一行。
 struct SettingsVersionRow: View {
+  @Environment(ViewerStore.self) private var store
   let notice: UpdateNotice
 
   var body: some View {
@@ -168,9 +332,16 @@ struct SettingsVersionRow: View {
       case .upToDate: Text(L10n.Settings.upToDate).foregroundStyle(Palette.muted)
       case .failed:
         Text(L10n.Settings.updateCheckFailed).foregroundStyle(Palette.muted)
-        Button(L10n.Settings.checkForUpdates) { notice.checkNow() }.buttonStyle(.accentLink).fixedSize()
-      case nil: Button(L10n.Settings.checkForUpdates) { notice.checkNow() }.buttonStyle(.accentLink).fixedSize()
+        checkButton
+      case nil: checkButton
       }
     }
+  }
+
+  private var checkButton: some View {
+    Button(L10n.Settings.checkForUpdates) {
+      store.noteDiagnosticButton(.checkUpdate)
+      notice.checkNow()
+    }.buttonStyle(.accentLink).fixedSize()
   }
 }

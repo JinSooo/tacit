@@ -212,7 +212,7 @@ function TimelineOptions({ lang }: { lang: Lang }) {
   const curr = { ...data, ...patch };
   const cap = limit === undefined ? curr.daily_token_limit : limit === "" ? null : Number(limit);
   const [min, max] = data.ranges.daily_token_limit;
-  const dirty = cap !== data.daily_token_limit || curr.timeline_polish !== data.timeline_polish || curr.timeline_overview !== data.timeline_overview;
+  const dirty = cap !== data.daily_token_limit || curr.timeline_polish !== data.timeline_polish;
   const valid = cap === null || (Number.isInteger(cap) && cap >= min && cap <= max);
   const number = new Intl.NumberFormat(lang, { maximumFractionDigits: 0 });
   const usage = data.model_usage;
@@ -245,13 +245,6 @@ function TimelineOptions({ lang }: { lang: Lang }) {
         onChange={event => setPatch({ ...patch, timeline_polish: event.target.value as TimelineSettings["timeline_polish"] })}>
         <option value="after_segment">{t.l("段落结束后", "After each activity")}</option>
         <option value="hourly">{t.l("每小时", "Every hour")}</option><option value="nightly">{t.l("只在晚上", "Only at night")}</option>
-      </select>
-    </Row>
-    <Row title={t.l("当天概述更新", "Day overview updates")}>
-      <select aria-label={t.l("当天概述更新", "Day overview updates")} value={curr.timeline_overview} disabled={busy}
-        onChange={event => setPatch({ ...patch, timeline_overview: event.target.value as TimelineSettings["timeline_overview"] })}>
-        <option value="hourly">{t.l("每小时", "Every hour")}</option><option value="every_3h">{t.l("每 3 小时", "Every 3 hours")}</option>
-        <option value="nightly">{t.l("只在晚上", "Only at night")}</option>
       </select>
     </Row>
     <Row title={t.l("每天模型用量上限", "Daily model usage limit")} detail={data.daily_token_limit !== null

@@ -14,6 +14,9 @@ const MAX_CLIPS = 3, MAX_CLIP_BYTES = 2 * 1024 * 1024;
 // 与采集端 WorkerLogic.consolidate 一致；elsewhere 是并走在别的对话也出现过的说话人时要求的整体相似度。
 const CONSOLIDATE = { big: 6, join: 0.5, attach: 0.3, elsewhere: 0.55 };
 
+export type Voiceprint = { vector: number[]; threshold: number };
+export type ExplicitCleanup = { purge_before: string | null; delete_conversations: string[] };
+
 export const audioSchema = `
 CREATE TABLE speakers(id TEXT PRIMARY KEY,label TEXT NOT NULL,name TEXT,is_me INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL,merged_into TEXT,centroid BLOB NOT NULL,conversations INTEGER NOT NULL DEFAULT 0,seconds REAL NOT NULL DEFAULT 0,created_at TEXT NOT NULL,updated_at TEXT);
 CREATE TABLE voice_embeddings(conversation_ref TEXT NOT NULL,local TEXT NOT NULL,device TEXT NOT NULL,speaker_id TEXT NOT NULL,track TEXT NOT NULL,seconds REAL NOT NULL,centroid BLOB NOT NULL,t_start TEXT NOT NULL,t_end TEXT NOT NULL,PRIMARY KEY(conversation_ref,local));
@@ -101,6 +104,28 @@ export class AudioStore {
     return this.settings();
   }
   purge() { const purge_before = new Date().toISOString(); this.set("purge_before", purge_before); return { purge_before }; }
+  private voiceprint(): Voiceprint | null {
+    const me = this.activeSpeakers().filter(s => s.is_me);
+    return me.length ? { vector: weighted(me), threshold: this.setting("me_threshold", DEFAULT_ME_THRESHOLD) } : null;
+  }
+  initialVoiceprint(): Voiceprint | null {
+    const seed = this.voiceprint();
+    return seed && seed.vector.length === VECTOR_SIZE && seed.vector.every(Number.isFinite) && seed.vector.some(value => value !== 0) &&
+      Number.isFinite(seed.threshold) && seed.threshold >= 0 && seed.threshold <= 1 ? seed : null;
+  }
+  private pendingCleanup(devices: string[]): ExplicitCleanup {
+    const purge = this.setting<string | null>("purge_before", null);
+    const cutoff = purge === null ? NaN : Date.parse(purge);
+    const acknowledged = devices.some(device => {
+      const at = this.setting<string | null>(`purged:${device}`, null);
+      return at !== null && Date.parse(at) >= cutoff;
+    });
+    const delete_conversations = [...new Set(devices.flatMap(device => this.setting<string[]>(`delete:${device}`, [])))];
+    return { purge_before: acknowledged ? null : purge, delete_conversations };
+  }
+  explicitCleanup(device: string): ExplicitCleanup {
+    return this.sql.transaction(() => this.pendingCleanup(audioEquivalentDevices(this.hub, deviceName(device))))();
+  }
   sync(value: unknown) {
     const device = deviceName(value);
     tryWriteWithoutWaiting(this.hub, () => {
@@ -111,20 +136,11 @@ export class AudioStore {
       this.forgetOthers();
     });
     return this.sql.transaction(() => {
-      const me = this.activeSpeakers().filter(s => s.is_me);
       const devices = audioEquivalentDevices(this.hub, device);
       const placeholders = devices.map(() => "?").join(",");
-      const purge = this.setting<string | null>("purge_before", null);
-      const ackMs = devices
-        .map(d => this.setting<string | null>(`purged:${d}`, null))
-        .filter((v): v is string => typeof v === "string" && Number.isFinite(Date.parse(v)))
-        .reduce((max, v) => Math.max(max, Date.parse(v)), -Infinity);
-      const deletes = [...new Set(devices.flatMap(d => this.setting<string[]>(`delete:${d}`, [])))];
       return {
-        ...this.settings(), purge_before: purge && (!Number.isFinite(ackMs) || ackMs < Date.parse(purge)) ? purge : null,
-        voiceprint: me.length ? { vector: weighted(me), threshold: this.setting("me_threshold", DEFAULT_ME_THRESHOLD) } : null,
+        ...this.settings(), ...this.pendingCleanup(devices), voiceprint: this.voiceprint(),
         sample_requests: this.sql.prepare(`SELECT id,speaker_id,conversation_ref,local FROM sample_requests WHERE device IN (${placeholders}) AND fulfilled_at IS NULL ORDER BY created_at,id`).all(...devices),
-        delete_conversations: deletes,
       };
     })();
   }

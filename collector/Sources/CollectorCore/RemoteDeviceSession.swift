@@ -495,11 +495,11 @@ public actor RemoteDeviceSession {
         if self.direct != nil { throw error }
         relayRequest = try await codec().makeSealedRequest(op: op, body: body)
       } catch {
-        if op != OperationRecorder.publishOp, Self.canRetryIngest(error) { checkedAt = .distantPast }
+        if !OperationRecorder.isDiagnosticTransportOp(op), Self.canRetryIngest(error) { checkedAt = .distantPast }
         throw error
       }
     }
-    guard Self.relayAllowed(op), case .relay(let config) = try await selectedEndpoint() else { throw Failure.unavailable }
+    guard Self.relayAllowed(op, body: body), case .relay(let config) = try await selectedEndpoint() else { throw Failure.unavailable }
     let mailbox = RemoteRelayMailbox(config)
     // Only a relay caller can resume an outstanding relay RPC.
     let freshRead = writeGate?.isPaused == true && Self.allowedDuringPause(op)
@@ -563,7 +563,7 @@ public actor RemoteDeviceSession {
     try validate()
     // Authenticated success is the only event that can reset the retry
     // delay or re-enable/refresh the mailbox configuration.
-    if let op = request.operation, op != "relay", op != OperationRecorder.publishOp {
+    if let op = request.operation, op != "relay", !OperationRecorder.isDiagnosticTransportOp(op) {
       let shouldRefresh = clock().timeIntervalSince(relayRefreshAt) >= 30
       if shouldRefresh || journal?.retryDelays?[op] != nil,
          let payload = try? await verified(reply, request: request), (200..<300).contains(payload.status) {
@@ -809,19 +809,25 @@ public actor RemoteDeviceSession {
   private static func isLiveRead(_ op: String) -> Bool {
     ["project.evidence", "project.evidence.get", "records.quote", "records.agent-reads",
      "decision.history", "decision.history.get", "quote-marks.list", "quote-marks.get", "quote-marks.selection",
-     "operations.list", "operations.trace", "diagnostic.case.get"].contains(op)
+     "operations.list", "operations.trace", "diagnostic.case.get", "conversation.relisten.members"].contains(op)
   }
 
-  private static func relayAllowed(_ op: String) -> Bool {
-    ["ingest", OperationRecorder.publishOp, "sync", "sync.ack", "audio.sync", "audio.sync.ack", "audio.embeddings", "audio.skipped",
+  private static func relayAllowed(_ op: String, body: [String: DeviceJSON]) -> Bool {
+    if op == "records.create" {
+      return body["source"] == .string("manual.correction") && body["sensitivity"] != .string("private") &&
+        body["context"]?.objectValue?["extra"]?.objectValue?["conversation_line_correction"]?.objectValue != nil
+    }
+    return ["ingest", "sync", "sync.ack", "audio.sync", "audio.sync.ack", "audio.embeddings", "audio.skipped",
      "audio.lines", "collector.status", "status.get", "agent.enroll", "records.get", "records.list", "records.sources", "history.segments",
-     "conversations.detail", "timeline.query", "timeline.locate", "quote-marks.set", "diagnostic.case.create"].contains(op)
-      || isLiveRead(op) || op.hasPrefix("projection.") || op.hasPrefix("history.import.")
+     "conversations.detail", "conversation.relisten.members", "conversation.relisten.set",
+     "timeline.query", "timeline.locate", "quote-marks.set", "diagnostic.case.create"].contains(op)
+      || OperationRecorder.isDiagnosticTransportOp(op) || isLiveRead(op) || op.hasPrefix("projection.") || op.hasPrefix("history.import.")
   }
 
   private static func canReseal(_ op: String) -> Bool {
-    op.hasPrefix("history.import.") || ["ingest", OperationRecorder.publishOp, "sync", "sync.ack", "audio.sync", "audio.sync.ack", "collector.status",
-     "records.get", "records.list", "records.sources", "history.segments", "conversations.detail", "timeline.query", "timeline.locate",
+    OperationRecorder.isDiagnosticTransportOp(op) || op.hasPrefix("history.import.") || ["ingest", "sync", "sync.ack", "audio.sync", "audio.sync.ack", "collector.status",
+     "records.get", "records.list", "records.sources", "history.segments", "conversations.detail",
+     "conversation.relisten.members", "conversation.relisten.set", "timeline.query", "timeline.locate",
      "projection.pull", "projection.ack", "projection.status", "status.get"].contains(op)
   }
 
@@ -842,6 +848,9 @@ public actor RemoteDeviceSession {
 
   private func enqueue(_ request: SealedDeviceRequest, mailbox: RemoteRelayMailbox, capture: Bool, freshRead: Bool = false) async throws -> String {
     guard let op = request.operation, var body = request.body else { throw Failure.invalidJournal }
+    if op == OperationRecorder.publishOp, RecentDiagnosticEvent.hasExpiredEvent(in: body, at: clock()) {
+      throw Failure.awaitingReceipt
+    }
     guard mailboxOperationAllowed(op) else { throw RemoteSwitchWriteGate.Paused() }
     if mailboxPaused(mailbox) { throw Failure.awaitingReceipt }
     if retryIsDelayed(op) {
@@ -889,10 +898,10 @@ public actor RemoteDeviceSession {
         throw Failure.journalFull
       }
     } else {
-      if op == OperationRecorder.publishOp {
+      if OperationRecorder.isDiagnosticTransportOp(op) {
         guard !pending.contains(where: { $0.operation == op }) else { throw Failure.journalFull }
       } else {
-        guard pending.filter({ $0.operation != OperationRecorder.publishOp }).count < (capture ? 8 : 5) else {
+        guard pending.filter({ !OperationRecorder.isDiagnosticTransportOp($0.operation) }).count < (capture ? 8 : 5) else {
           throw Failure.journalFull
         }
       }
@@ -1036,6 +1045,9 @@ public actor RemoteDeviceSession {
     let staleID: (RemoteRelayJournal.Superseded) -> Bool = { now.timeIntervalSince($0.createdAt) >= Self.mailboxRetention }
     let removable: (RemoteRelayJournal.Delivery) -> Bool = { [inUse] entry in
       let age = now.timeIntervalSince(entry.createdAt)
+      if entry.operation == OperationRecorder.publishOp, RecentDiagnosticEvent.hasExpiredEvent(in: entry.body, at: now) {
+        return true
+      }
       if entry.queueConfirmed || entry.abandoned { return entry.removedFromMailbox || expired.contains(entry.mailbox) || age >= Self.mailboxRetention }
       if entry.capture && entry.reply != nil { return false }  // Local acknowledgement still needs the receipt.
       if expired.contains(entry.mailbox) || age >= Self.mailboxRetention { return true }
@@ -1199,8 +1211,8 @@ public actor RemoteDeviceSession {
       !$0.abandoned && !$0.queueConfirmed && $0.mailbox == box && !$0.putConfirmed && $0.reply == nil && !$0.retry
         && !retryIsDelayed($0.operation)
     } ?? []
-    for entry in entries.filter(\.capture) + entries.filter({ !$0.capture && $0.operation != OperationRecorder.publishOp })
-      + entries.filter({ $0.operation == OperationRecorder.publishOp }) {
+    for entry in entries.filter(\.capture) + entries.filter({ !$0.capture && !OperationRecorder.isDiagnosticTransportOp($0.operation) })
+      + entries.filter({ OperationRecorder.isDiagnosticTransportOp($0.operation) }) {
       guard mailboxOperationAllowed(entry.operation), let wire = entry.wire else { continue }
       try validate()
       let limit = try await messageLimit(box)
@@ -1229,7 +1241,7 @@ public actor RemoteDeviceSession {
         submittedThisCycle = true
       }
       catch RelayMailboxError.httpError(413) {
-        if entry.operation == OperationRecorder.publishOp {
+        if OperationRecorder.isDiagnosticTransportOp(entry.operation) {
           try? discardOversized(entry)
           continue
         }
@@ -1250,7 +1262,7 @@ public actor RemoteDeviceSession {
         submittedThisCycle = true  // Recheck the advertised limit before the next batch.
         return
       } catch {
-        if entry.operation == OperationRecorder.publishOp {
+        if OperationRecorder.isDiagnosticTransportOp(entry.operation) {
           try? update { state in
             advanceRetry(entry.operation, in: &state)
           }
@@ -1315,7 +1327,7 @@ public actor RemoteDeviceSession {
   private func consumeReply(_ entry: RemoteRelayJournal.Delivery, wire: Data,
                             client: any RelayMailboxClient) async throws {
     guard let payload = try? await codec().openResponseEnvelope(wireData: wire, requestNonce: entry.nonce) else { return }
-    if payload.status == 401, entry.operation != OperationRecorder.publishOp {
+    if payload.status == 401, !OperationRecorder.isDiagnosticTransportOp(entry.operation) {
       access?.freeze(route)
       throw DeviceClientError.deviceRemoved(message: payload.errorMessage)
     }

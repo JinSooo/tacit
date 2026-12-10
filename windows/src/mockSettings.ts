@@ -22,7 +22,7 @@ export function createMockSettings(scenario: string, now: string) {
     config_error: null, last_failure_detail: invalidKey ? { day: "The fictional OpenAI-compatible service rejected the stored credential." } : {},
   };
   const general: GeneralSettings = {
-    timeline_polish: "after_segment", timeline_overview: "hourly", daily_token_limit: null, ranges: { daily_token_limit: [1, 1_000_000_000] },
+    timeline_polish: "after_segment", timeline_overview: "nightly", daily_token_limit: null, ranges: { daily_token_limit: [1, 1_000_000_000] },
     model_usage: { days_with_usage: 6, average_daily_tokens: 7_241, average_daily_timeline_tokens: 1_879, today_tokens: 5_306 },
   };
   const tools: AgentState[] = [

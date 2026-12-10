@@ -22,6 +22,10 @@ import java.util.UUID
 import top.jinso.tacit.MainActivity
 import top.jinso.tacit.R
 import top.jinso.tacit.i18n.AppLocale
+import top.jinso.tacit.data.DiagnosticButton
+import top.jinso.tacit.data.MicrophoneFailure
+import top.jinso.tacit.data.RecordingObservation
+import top.jinso.tacit.data.RecordingObservations
 
 /**
  * Started by AudioController.start(visibleActivity), never at boot. While it records it is sticky: if the process dies
@@ -54,7 +58,12 @@ class AudioRecorderService : Service() {
         } else super.dump(fd, writer, args)
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "stop") { AudioController(this).stop(); stopSelf(); return START_NOT_STICKY }
+        if (intent?.action == "stop") {
+            runtime.app.recentOperations.record(DiagnosticButton.CAPTURE_PAUSE)
+            AudioController(this).stop()
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val token = if (intent == null) resumeAfterRestart() else intent.getLongExtra("generation", -1)
         runtime.app.captureState.microphoneChanged()
         if (!runtime.requested || token != runtime.generation || !runtime.allowed() ||
@@ -121,7 +130,8 @@ class AudioRecorderService : Service() {
     private fun capture(token: Long) {
         var input: AudioRecord? = null
         var callback: AudioManager.AudioRecordingCallback? = null
-        val silence = CaptureSilenceGate()
+        val observed = RecordingObservations { runtime.app.recentOperations.record(it) }
+        val silence = CaptureSilenceGate(observed::silenced)
         val segment = ShortArray(SAMPLE_RATE * AUDIO_CLIP_SECONDS)
         val block = ShortArray(1600)
         var used = 0; var start = System.currentTimeMillis()
@@ -163,6 +173,7 @@ class AudioRecorderService : Service() {
                 runtime.app.prefs.audioCaptureWanted = true
                 runtime.app.captureState.sourceChanged()
                 runtime.message = null
+                silence.observeCurrent(observed::started)
                 runtime.recording = true
             }
             mainExecutor.execute { updateNotification() }
@@ -188,8 +199,23 @@ class AudioRecorderService : Service() {
                         mainExecutor.execute { updateNotification() }
                     }
                 }
-                val n = input.read(block, 0, minOf(block.size, segment.size - used), AudioRecord.READ_BLOCKING)
-                if (n < 0) { if (!running) break else error("AudioRecord read failed") }
+                val n = try {
+                    input.read(block, 0, minOf(block.size, segment.size - used), AudioRecord.READ_BLOCKING)
+                } catch (error: Exception) {
+                    val failure = if (error is SecurityException) MicrophoneFailure.PERMISSION else MicrophoneFailure.UNKNOWN
+                    observed.readFailed(failure, running && runtime.requested && token == runtime.generation)
+                    throw MicrophoneReadInterrupted()
+                }
+                if (n < 0) {
+                    if (!running) break
+                    val failure = when {
+                        checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED -> MicrophoneFailure.PERMISSION
+                        n == AudioRecord.ERROR_DEAD_OBJECT -> MicrophoneFailure.DEVICE_LOST
+                        else -> MicrophoneFailure.READ_FAILED
+                    }
+                    observed.readFailed(failure, running && runtime.requested && token == runtime.generation)
+                    throw MicrophoneReadInterrupted()
+                }
                 if (silence.drop(lastRevision)) {
                     block.fill(0); segment.fill(0); used = 0; needsTimestamp = true
                     if (runtime.silenced != silence.silenced) {
@@ -229,10 +255,14 @@ class AudioRecorderService : Service() {
             // Explicit stop retains the last segment; pause/revocation discards it.
         } catch (e: Exception) {
             if (running && runtime.requested) {
-                runtime.report(if (runtime.recording) R.string.recording_interrupted
-                    else R.string.recording_start_failed)
+                runtime.report(when {
+                    e is MicrophoneReadInterrupted -> R.string.recording_read_interrupted
+                    runtime.recording -> R.string.recording_interrupted
+                    else -> R.string.recording_start_failed
+                })
             }
         } finally {
+            observed.transition(RecordingObservation.STOPPED)
             runtime.app.captureState.microphoneChanged()
             // A very short tail can finish speech from the preceding file. The VAD still
             // discards it when it is isolated.
@@ -270,6 +300,8 @@ class AudioRecorderService : Service() {
         super.onDestroy()
     }
 }
+
+private class MicrophoneReadInterrupted : Exception()
 
 internal fun recordingNotificationTitle(recording: Boolean, silenced: Boolean, playingOut: Boolean): Int = when {
     !recording -> R.string.recording_notification_starting

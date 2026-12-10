@@ -5,6 +5,7 @@ import { OperationLog } from "../operation-log.ts";
 import { InputError } from "../input-error.ts";
 import { insertEvents, outcomes, retentionMs, safeOperationAttrs, tracePattern,
   type CollectorOrigin, type JournalEvent, type Outcome, type Phase } from "../operation-events.ts";
+import { isRecentOperation, readRecentAttributes, recentRetentionMs } from "../recent-operation-events.ts";
 import { deviceID, object } from "./envelope.ts";
 
 const businessTraces = new Set(["sync.upload", "audio.transcribe", "plugin.run"]);
@@ -128,6 +129,10 @@ function readEvent(p: Publisher, raw: unknown, now: number): JournalEvent {
   if (e.operation === "capture.state") {
     if (e.seq !== 1 || e.phase !== "result" || e.outcome !== "succeeded") throw invalid();
     attrs = captureAttributes(p, rawAttrs);
+  } else if (isRecentOperation(e.operation)) {
+    const recent = readRecentAttributes(e.operation,e.outcome,rawAttrs);
+    if (e.seq !== 1 || e.phase !== "result" || !recent) throw invalid();
+    attrs = recent;
   } else {
     if (!businessTraces.has(e.operation) || (e.seq === 1) !== (e.phase === "intent") || (e.seq === 2) !== (e.phase === "accepted") ||
         (e.phase === "result" ? e.outcome === "running" :
@@ -135,17 +140,17 @@ function readEvent(p: Publisher, raw: unknown, now: number): JournalEvent {
     attrs = safeOperationAttrs(rawAttrs);
     if (Object.keys(rawAttrs).some(k => !fields.has(k) || !Object.hasOwn(attrs,k) || attrs[k] !== rawAttrs[k])) throw invalid();
   }
-  const {span,process_instance,owner_host} = origin(p,e.operation,e.trace_key,Math.min(e.at_ms,now));
+  const {span,process_instance,owner_host} = origin(p,e.operation,e.trace_key,isRecentOperation(e.operation) ? e.at_ms : Math.min(e.at_ms,now));
   return {...span, event_id:eventID(span.trace_id,e.seq), event_ms:e.at_ms, process_instance, producer_seq:e.seq,
     owner_host, owner_pid:0, build:"unreported", phase:e.phase as Phase, outcome:e.outcome as Outcome, attrs};
 }
 
-export function publishOperations(hub: HubDB, publisher: Publisher, input: unknown) {
+export function publishOperations(hub: HubDB, publisher: Publisher, input: unknown, now = Date.now()) {
   const batch = object(input);
   if (!batch || !only(batch,["events","gaps"]) || !Array.isArray(batch.events) || batch.events.length > 64) throw invalid();
   const rawGaps = batch.gaps === undefined ? [] : batch.gaps;
   if (!Array.isArray(rawGaps) || rawGaps.length > 16) throw invalid();
-  const now = Date.now(), cutoff = now - retentionMs;
+  const cutoff = now - retentionMs;
   const events = batch.events.map(e => readEvent(publisher,e,now));
   const gaps = rawGaps.map(raw => {
     const g = object(raw);
@@ -159,7 +164,7 @@ export function publishOperations(hub: HubDB, publisher: Publisher, input: unkno
     const conflicts = hub.db.prepare(`SELECT 1 FROM operation_events WHERE trace_id=? AND span_id=? AND
       ((phase='result' AND producer_seq<=?) OR (?='result' AND producer_seq>=?)) LIMIT 1`);
     for (const event of events) {
-      if (event.event_ms <= cutoff) continue;
+      if (event.event_ms <= (isRecentOperation(event.operation) ? now - recentRetentionMs : cutoff)) continue;
       const old = lookup.get(event.event_id) as {phase:Phase; outcome:Outcome; event_ms:number; attrs_json:string} | undefined;
       if (old) {
         const before = JSON.parse(old.attrs_json) as JournalEvent["attrs"];
@@ -169,7 +174,7 @@ export function publishOperations(hub: HubDB, publisher: Publisher, input: unkno
         continue;
       }
       if (conflicts.get(event.trace_id,event.span_id,event.producer_seq,event.phase,event.producer_seq)) throw invalid();
-      insertEvents(hub.db,[event]);
+      insertEvents(hub.db,[event],now);
     }
     const saveGap = hub.db.prepare(`INSERT INTO operation_device_gaps(owner_host,id,from_ms,to_ms,dropped) VALUES(?,?,?,?,?)
       ON CONFLICT(owner_host,id) DO UPDATE SET from_ms=MIN(from_ms,excluded.from_ms),to_ms=MAX(to_ms,excluded.to_ms),dropped=MAX(dropped,excluded.dropped)`);

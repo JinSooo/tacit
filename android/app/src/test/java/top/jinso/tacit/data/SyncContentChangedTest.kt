@@ -24,8 +24,13 @@ class SyncContentChangedTest {
         assertTrue(syncContentChanged(before, null))
         assertTrue(syncContentChanged(before, connection().put("device", "phone-b")))
         assertTrue(syncContentChanged(before, connection().put("removed", true)))
-        assertTrue(syncContentChanged(before, connection("""{"retention_days":30}""")))
-        assertTrue(syncContentChanged(before, connection("""{"retention_days":7,"voiceprint":{"vector":[1]}}""")))
-        assertTrue(syncContentChanged(before, connection(null)))
+    }
+
+    // Audio settings belong to the phone now: the old cached computer policy changing or retiring is not a page change.
+    @Test fun oldAudioCacheDoesNotReloadRecordPages() {
+        val before = connection()
+        assertFalse(syncContentChanged(before, connection("""{"retention_days":30}""")))
+        assertFalse(syncContentChanged(before, connection("""{"retention_days":7,"voiceprint":{"vector":[1]}}""")))
+        assertFalse(syncContentChanged(before, connection(null)))
     }
 }

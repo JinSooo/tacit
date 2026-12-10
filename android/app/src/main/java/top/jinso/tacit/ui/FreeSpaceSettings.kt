@@ -1,5 +1,6 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.data.DiagnosticButton
 import android.text.format.Formatter
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
@@ -68,7 +69,10 @@ internal fun FreeSpaceSettings(app: TacitApp, resumed: Int, notify: (String) -> 
     GroupCard {
         SettingsRow(strings.text(R.string.timeline_cache), status = strings.text(R.string.timeline_cache_cleanup_hint),
             value = cacheUsage?.bytes?.let(::size)) {
-            if (cache?.isFailure == true) TextAction(strings.text(R.string.retry), { refresh++ }, enabled = !busy)
+            if (cache?.isFailure == true) TextAction(strings.text(R.string.retry), {
+                app.recentOperations.record(DiagnosticButton.RETRY)
+                refresh++
+            }, enabled = !busy)
             else if (cacheUsage?.canClear == true) {
                 TextAction(strings.text(R.string.clear_cache), { reclaim { app.sync.discardTimelineCache() } }, enabled = !busy)
             }
@@ -76,7 +80,10 @@ internal fun FreeSpaceSettings(app: TacitApp, resumed: Int, notify: (String) -> 
         GroupDivider()
         SettingsRow(strings.text(R.string.transcribed_recordings), status = strings.text(R.string.audio_cleanup_hint),
             value = audioPreview?.bytes?.let(::size)) {
-            if (recordings?.isFailure == true) TextAction(strings.text(R.string.retry), { refresh++ }, enabled = !busy)
+            if (recordings?.isFailure == true) TextAction(strings.text(R.string.retry), {
+                app.recentOperations.record(DiagnosticButton.RETRY)
+                refresh++
+            }, enabled = !busy)
             else if ((audioPreview?.bytes ?: 0L) > 0L) {
                 TextAction(strings.text(R.string.delete), { confirm = audioPreview }, enabled = !busy, color = tacitColors.attention)
             }

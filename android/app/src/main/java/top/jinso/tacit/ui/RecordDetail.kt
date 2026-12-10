@@ -117,11 +117,8 @@ internal fun RecordDetail(
         }
         loaded to rememberTranscriptPlayer(audio, listOf(loaded), notify)
     } else null
-    val body = latest?.body ?: when {
-        isAudio -> readableTranscript(transcript?.first?.body ?: record.body)
-        hasSpeakerMarkers(record.source) -> localizeTranscriptLines(record.body, format.lang, strings)
-        else -> record.body
-    }
+    val body = recordReadingText(record.body, latest?.body, transcript?.first?.body, isAudio,
+        if (hasSpeakerMarkers(record.source)) { text -> localizeTranscriptLines(text, format.lang, strings) } else null)
     val context = LocalContext.current
     val removed = versions != null && versions?.first == null
     if (removed) {
@@ -178,6 +175,14 @@ internal fun RecordDetail(
         confirmButton = { TextAction(strings.text(R.string.delete), { deleting = false; onDelete(record) }, color = tacitColors.attention) },
         dismissButton = { TextAction(strings.text(R.string.cancel), { deleting = false }) },
     )
+}
+
+/** A correction keeps the original's clock and speaker lines, so it reads through the same path as the original. */
+internal fun recordReadingText(original: String, correction: String?, rendered: String?, audio: Boolean,
+    localize: ((String) -> String)?): String = when {
+    audio -> readableTranscript(correction ?: rendered ?: original)
+    localize != null -> localize(correction ?: original)
+    else -> correction ?: original
 }
 
 @Composable
@@ -257,12 +262,12 @@ internal fun ReplyBody(text: String) {
 }
 
 @Composable
-internal fun TranscriptSpeaker(speaker: String) {
+internal fun TranscriptSpeaker(speaker: String, named: Boolean = false) {
     if (speaker.isBlank()) return
     val strings = uiStrings()
     val lang = uiFormat().lang
     DisableSelection {
-        Text(speakerDisplayName(speaker, lang, strings), style = MaterialTheme.typography.bodySmall,
+        Text(if (named) speaker else speakerDisplayName(speaker, lang, strings), style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.Medium, color = if (speaker == SPEAKER_ME) tacitColors.accent else tacitColors.muted)
     }
 }

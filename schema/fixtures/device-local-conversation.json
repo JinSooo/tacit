@@ -1,0 +1,903 @@
+{
+  "description": "全部为合成数据。wire 使用有效的 v1 操作体；其余组是可独立断言的输入和期望，不是设备信封。record_revisions 的键是录制根 ID。 状态示例中已通过时长和字数门槛；简短文字用于比较版本。home 中没有 ID 的旧段仍可显示自己的标题，remoteRoots 只列已知可请求的 ID。",
+  "wire": {
+    "newPull": {
+      "op": "conversations",
+      "body": {
+        "from": 1000,
+        "to": 2000,
+        "device_local_summary": true,
+        "known_terms_hash": ""
+      },
+      "reply": {
+        "conversations": [],
+        "summary_max_points": 7,
+        "known_terms": [
+          "纸船"
+        ]
+      }
+    },
+    "legacyPull": {
+      "op": "conversations",
+      "body": {
+        "from": 1000,
+        "to": 2000
+      },
+      "reply": {
+        "summary_max_points": 7,
+        "conversations": [
+          {
+            "id": "00000000000000000000000001",
+            "record_ids": [
+              "00000000000000000000000001",
+              "00000000000000000000000002"
+            ],
+            "start_ms": 1100,
+            "end_ms": 1600,
+            "title": "纸船",
+            "summary": "试用白纸。",
+            "points": []
+          }
+        ]
+      }
+    },
+    "newPut": {
+      "op": "conversations.put",
+      "body": {
+        "summarizing": true,
+        "summaries": [
+          {
+            "id": "00000000000000000000000001",
+            "record_ids": [
+              "00000000000000000000000001",
+              "00000000000000000000000002"
+            ],
+            "title": "纸船试验",
+            "summary": "改用蓝纸。",
+            "points": [
+              "改用蓝纸。"
+            ],
+            "record_revisions": {
+              "00000000000000000000000001": "00000000000000000000000001",
+              "00000000000000000000000002": "00000000000000000000000005"
+            },
+            "point_sources": [
+              [
+                {
+                  "record_id": "00000000000000000000000002",
+                  "revision_id": "00000000000000000000000005",
+                  "line_index": 0
+                }
+              ]
+            ]
+          }
+        ]
+      },
+      "reply": {
+        "summary_max_points": 7,
+        "saved": [
+          "00000000000000000000000001"
+        ],
+        "stale": []
+      }
+    },
+    "disabledPut": {
+      "op": "conversations.put",
+      "body": {
+        "summarizing": false,
+        "summaries": []
+      },
+      "reply": {
+        "summary_max_points": 7,
+        "saved": [],
+        "stale": []
+      }
+    }
+  },
+  "ownership": [
+    {
+      "id": "same-host",
+      "provenanceAtQueue": "authenticated-local-capture",
+      "provenanceAtCommit": "authenticated-local-capture",
+      "source": "mac.audio",
+      "device": "mac-aaaaaaaa",
+      "registered": true,
+      "summarizing": null,
+      "expectQueue": true,
+      "expectCommit": true
+    },
+    {
+      "id": "local-legacy-proven",
+      "provenanceAtQueue": "verified-same-host-capture",
+      "provenanceAtCommit": "verified-same-host-capture",
+      "source": "mac.audio",
+      "device": "mac",
+      "registered": false,
+      "summarizing": null,
+      "expectQueue": true,
+      "expectCommit": true
+    },
+    {
+      "id": "phone-on",
+      "provenanceAtQueue": "authenticated-remote-capture",
+      "provenanceAtCommit": "authenticated-remote-capture",
+      "source": "android.audio",
+      "device": "android-aaaaaaaa",
+      "registered": true,
+      "summarizing": true,
+      "expectQueue": false,
+      "expectCommit": false
+    },
+    {
+      "id": "phone-off",
+      "provenanceAtQueue": "authenticated-remote-capture",
+      "provenanceAtCommit": "authenticated-remote-capture",
+      "source": "android.audio",
+      "device": "android-aaaaaaaa",
+      "registered": true,
+      "summarizing": false,
+      "expectQueue": false,
+      "expectCommit": false
+    },
+    {
+      "id": "phone-removed",
+      "provenanceAtQueue": "authenticated-remote-capture",
+      "provenanceAtCommit": "authenticated-remote-capture",
+      "source": "android.audio",
+      "device": "android-aaaaaaaa",
+      "registered": false,
+      "summarizing": null,
+      "expectQueue": false,
+      "expectCommit": false
+    },
+    {
+      "id": "remote-mac",
+      "provenanceAtQueue": "authenticated-remote-capture",
+      "provenanceAtCommit": "authenticated-remote-capture",
+      "source": "mac.audio",
+      "device": "mac-aaaaaaaa",
+      "registered": true,
+      "summarizing": null,
+      "expectQueue": false,
+      "expectCommit": false
+    },
+    {
+      "id": "imported-alias",
+      "provenanceAtQueue": "history-import",
+      "provenanceAtCommit": "history-import",
+      "source": "mac.audio",
+      "device": "mac",
+      "registered": true,
+      "summarizing": null,
+      "expectQueue": false,
+      "expectCommit": false
+    },
+    {
+      "id": "unknown",
+      "provenanceAtQueue": "unknown",
+      "provenanceAtCommit": "unknown",
+      "source": "mac.audio",
+      "device": "mac",
+      "registered": false,
+      "summarizing": null,
+      "expectQueue": false,
+      "expectCommit": false
+    },
+    {
+      "id": "ownership-changed",
+      "provenanceAtQueue": "authenticated-local-capture",
+      "provenanceAtCommit": "unknown",
+      "source": "mac.audio",
+      "device": "mac-aaaaaaaa",
+      "registered": true,
+      "summarizing": null,
+      "expectQueue": true,
+      "expectCommit": false
+    },
+    {
+      "id": "mixed-provenance",
+      "rootProvenance": [
+        "authenticated-local-capture",
+        "history-import"
+      ],
+      "source": "mac.audio",
+      "device": "mac",
+      "expectQueue": false,
+      "expectCommit": false
+    }
+  ],
+  "language": [
+    {
+      "phone": "zh",
+      "hub": "en",
+      "expectNewOwn": "zh",
+      "expectShared": "en",
+      "existingOwnRewritten": false
+    },
+    {
+      "phone": "en",
+      "hub": "zh",
+      "expectNewOwn": "en",
+      "expectShared": "zh",
+      "existingOwnRewritten": false
+    },
+    {
+      "phone": "en",
+      "hub": null,
+      "expectNewOwn": "en",
+      "expectShared": null,
+      "existingOwnRewritten": false
+    },
+    {
+      "phone": "en",
+      "hub": "zh",
+      "duringAttemptPhoneChangesTo": "zh",
+      "expectAttemptAndRetries": "en",
+      "expectNextJob": "zh",
+      "expectShared": "zh",
+      "existingOwnRewritten": false
+    }
+  ],
+  "home": [
+    {
+      "id": "pure-local",
+      "local": [
+        {
+          "id": "phone-1",
+          "record_ids": [
+            "00000000000000000000000001",
+            "00000000000000000000000002"
+          ]
+        }
+      ],
+      "projection": [
+        {
+          "id": "S",
+          "record_ids": [
+            "00000000000000000000000001",
+            "00000000000000000000000002"
+          ]
+        }
+      ],
+      "expectStandalone": [
+        "phone-1"
+      ],
+      "expectShared": []
+    },
+    {
+      "id": "one-scene-two-pure-segments",
+      "local": [
+        {
+          "id": "phone-1",
+          "record_ids": [
+            "00000000000000000000000001",
+            "00000000000000000000000002"
+          ]
+        }
+      ],
+      "projection": [
+        {
+          "id": "S1",
+          "record_ids": [
+            "00000000000000000000000001"
+          ]
+        },
+        {
+          "id": "S2",
+          "record_ids": [
+            "00000000000000000000000002"
+          ]
+        }
+      ],
+      "expectStandalone": [
+        "phone-1"
+      ],
+      "expectShared": []
+    },
+    {
+      "id": "mixed-two-local-scenes",
+      "local": [
+        {
+          "id": "phone-1",
+          "record_ids": [
+            "00000000000000000000000001",
+            "00000000000000000000000002"
+          ]
+        },
+        {
+          "id": "phone-2",
+          "record_ids": [
+            "00000000000000000000000003"
+          ]
+        }
+      ],
+      "projection": [
+        {
+          "id": "S",
+          "record_ids": [
+            "00000000000000000000000001",
+            "00000000000000000000000002",
+            "00000000000000000000000003",
+            "00000000000000000000000004"
+          ]
+        }
+      ],
+      "expectStandalone": [],
+      "expectShared": [
+        {
+          "segment": "S",
+          "embedded": [
+            "phone-1",
+            "phone-2"
+          ],
+          "remoteRoots": [
+            "00000000000000000000000004"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "other-phone-same-time",
+      "local": [
+        {
+          "id": "phone-1",
+          "record_ids": [
+            "00000000000000000000000001",
+            "00000000000000000000000002"
+          ]
+        }
+      ],
+      "projection": [
+        {
+          "id": "S",
+          "record_ids": [
+            "00000000000000000000000007"
+          ]
+        }
+      ],
+      "expectStandalone": [
+        "phone-1"
+      ],
+      "expectShared": [
+        {
+          "segment": "S",
+          "embedded": [],
+          "remoteRoots": [
+            "00000000000000000000000007"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "legacy-without-ids",
+      "local": [
+        {
+          "id": "phone-1",
+          "record_ids": [
+            "00000000000000000000000001",
+            "00000000000000000000000002"
+          ]
+        }
+      ],
+      "projection": [
+        {
+          "id": "S"
+        }
+      ],
+      "expectStandalone": [
+        "phone-1"
+      ],
+      "expectShared": [
+        {
+          "segment": "S",
+          "embedded": [],
+          "remoteRoots": []
+        }
+      ]
+    },
+    {
+      "id": "offline-no-index",
+      "local": [
+        {
+          "id": "phone-1",
+          "record_ids": [
+            "00000000000000000000000001"
+          ],
+          "audioIndex": false,
+          "ownSummary": false
+        }
+      ],
+      "projection": [],
+      "expectStandalone": [
+        "phone-1"
+      ],
+      "expectShared": []
+    },
+    {
+      "id": "private-split",
+      "local": [
+        {
+          "id": "public",
+          "record_ids": [
+            "00000000000000000000000001"
+          ]
+        },
+        {
+          "id": "private",
+          "record_ids": [
+            "00000000000000000000000002"
+          ],
+          "private": true
+        }
+      ],
+      "projection": [
+        {
+          "id": "S",
+          "record_ids": [
+            "00000000000000000000000001",
+            "00000000000000000000000004"
+          ]
+        }
+      ],
+      "expectStandalone": [
+        "private"
+      ],
+      "expectShared": [
+        {
+          "segment": "S",
+          "embedded": [
+            "public"
+          ],
+          "remoteRoots": [
+            "00000000000000000000000004"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "same-day-two-mixed",
+      "local": [
+        {
+          "id": "phone-1",
+          "record_ids": [
+            "00000000000000000000000001",
+            "00000000000000000000000002"
+          ]
+        }
+      ],
+      "projection": [
+        {
+          "id": "S1",
+          "record_ids": [
+            "00000000000000000000000001",
+            "00000000000000000000000003"
+          ]
+        },
+        {
+          "id": "S2",
+          "record_ids": [
+            "00000000000000000000000002",
+            "00000000000000000000000004"
+          ]
+        }
+      ],
+      "expectStandalone": [],
+      "expectShared": [
+        {
+          "segment": "S1",
+          "embedded": [
+            "phone-1"
+          ],
+          "remoteRoots": [
+            "00000000000000000000000003"
+          ]
+        },
+        {
+          "segment": "S2",
+          "embedded": [],
+          "remoteRoots": [
+            "00000000000000000000000004"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "two-local-dates",
+      "local": [
+        {
+          "id": "phone-1",
+          "record_ids": [
+            "00000000000000000000000001"
+          ],
+          "localDate": "2030-05-02"
+        }
+      ],
+      "projection": [
+        {
+          "id": "S",
+          "record_ids": [
+            "00000000000000000000000001",
+            "00000000000000000000000004"
+          ],
+          "localDate": "2030-05-01"
+        }
+      ],
+      "expectStandalone": [
+        "phone-1"
+      ],
+      "expectShared": [
+        {
+          "segment": "S",
+          "embedded": [],
+          "remoteRoots": [
+            "00000000000000000000000004"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "view-downgrade",
+      "local": [
+        {
+          "id": "phone-1",
+          "record_ids": [
+            "00000000000000000000000001"
+          ]
+        }
+      ],
+      "projection": [],
+      "beforeRoleChange": {
+        "role": "view",
+        "openDetails": [
+          "S"
+        ],
+        "projection": [
+          {
+            "id": "S",
+            "record_ids": [
+              "00000000000000000000000001",
+              "00000000000000000000000004"
+            ]
+          }
+        ]
+      },
+      "role": "collect",
+      "expectOpenRemoteDetails": [],
+      "expectStandalone": [
+        "phone-1"
+      ],
+      "expectShared": []
+    }
+  ],
+  "freshness": [
+    {
+      "id": "ordinary-local-or-synced",
+      "initial": {
+        "own": {
+          "00000000000000000000000001": "用白纸。",
+          "00000000000000000000000003": "保留圆形。"
+        },
+        "hubCopies": [
+          "00000000000000000000000001",
+          "00000000000000000000000003"
+        ],
+        "rootRevisions": {
+          "00000000000000000000000001": "00000000000000000000000001",
+          "00000000000000000000000002": "00000000000000000000000002"
+        },
+        "oldResultInFlight": true
+      },
+      "events": [
+        "local or remote public correction to b: use blue paper",
+        "read before regeneration",
+        "complete old result",
+        "save newPut using corrected b",
+        "late old ACK"
+      ],
+      "expect": {
+        "withdrawnBeforeRewrite": [
+          "00000000000000000000000001"
+        ],
+        "oldCommitAccepted": false,
+        "untouched": [
+          "00000000000000000000000003"
+        ],
+        "savedSummary": "改用蓝纸。",
+        "savedRevisions": {
+          "00000000000000000000000001": "00000000000000000000000001",
+          "00000000000000000000000002": "00000000000000000000000005"
+        },
+        "savedEvidence": [
+          [
+            {
+              "record_id": "00000000000000000000000002",
+              "revision_id": "00000000000000000000000005",
+              "line_index": 0
+            }
+          ]
+        ],
+        "latestUploadAcknowledgedByOldAck": false
+      }
+    },
+    {
+      "id": "unquoted-root-changes",
+      "initial": {
+        "rootRevisions": {
+          "00000000000000000000000001": "00000000000000000000000001",
+          "00000000000000000000000002": "00000000000000000000000005"
+        },
+        "point_sources": [
+          [
+            {
+              "record_id": "00000000000000000000000002",
+              "revision_id": "00000000000000000000000005",
+              "line_index": 0
+            }
+          ]
+        ]
+      },
+      "events": [
+        "public correction to unquoted a",
+        "receive old newPut"
+      ],
+      "expect": {
+        "replyStale": [
+          "00000000000000000000000001"
+        ],
+        "saved": [],
+        "rewriteEligible": true
+      }
+    },
+    {
+      "id": "private-correction",
+      "initial": {
+        "own": [
+          "00000000000000000000000001"
+        ],
+        "roots": [
+          "00000000000000000000000001",
+          "00000000000000000000000002"
+        ]
+      },
+      "events": [
+        "receive private correction for b",
+        "disconnect",
+        "complete in-flight result"
+      ],
+      "expect": {
+        "own": [],
+        "rewriteEligible": false,
+        "acceptOld": false,
+        "effectivePrivate": [
+          "00000000000000000000000002"
+        ]
+      }
+    },
+    {
+      "id": "exit-summary",
+      "initial": {
+        "own": [
+          "00000000000000000000000001"
+        ],
+        "roots": [
+          "00000000000000000000000001",
+          "00000000000000000000000002"
+        ]
+      },
+      "events": [
+        "receive summary_exclusion for b",
+        "disconnect",
+        "complete in-flight result"
+      ],
+      "expect": {
+        "own": [],
+        "textsRemain": [
+          "00000000000000000000000001",
+          "00000000000000000000000002"
+        ],
+        "rewriteEligible": false,
+        "acceptOld": false
+      }
+    },
+    {
+      "id": "delete-root",
+      "initial": {
+        "own": [
+          "00000000000000000000000001"
+        ],
+        "roots": [
+          "00000000000000000000000001",
+          "00000000000000000000000002"
+        ]
+      },
+      "events": [
+        "receive delete for b",
+        "disconnect",
+        "complete in-flight result"
+      ],
+      "expect": {
+        "withdrawn": [
+          "00000000000000000000000001"
+        ],
+        "tombstones": [
+          "00000000000000000000000002"
+        ],
+        "eligibleRootsIfLongEnough": [
+          "00000000000000000000000001"
+        ],
+        "acceptOld": false
+      }
+    },
+    {
+      "id": "legacy-summary-without-versions",
+      "initial": {
+        "mac_summaries": [
+          "00000000000000000000000001"
+        ],
+        "hubHistoricalAuthor": null,
+        "own": []
+      },
+      "events": [
+        "upgrade",
+        "read phone",
+        "run enabled phone model on eligible scene"
+      ],
+      "expect": {
+        "displayBeforeWrite": [],
+        "migratedToOwn": [],
+        "eligible": [
+          "00000000000000000000000001"
+        ],
+        "hubHistoricalAuthor": null
+      }
+    },
+    {
+      "id": "legacy-own-revised",
+      "initial": {
+        "own": [
+          "00000000000000000000000001"
+        ],
+        "rootIds": [
+          "00000000000000000000000001",
+          "00000000000000000000000002"
+        ],
+        "record_revisions": null,
+        "currentRevisions": {
+          "00000000000000000000000001": "00000000000000000000000001",
+          "00000000000000000000000002": "00000000000000000000000005"
+        }
+      },
+      "events": [
+        "upgrade and read"
+      ],
+      "expect": {
+        "display": [],
+        "eligible": [
+          "00000000000000000000000001"
+        ]
+      }
+    },
+    {
+      "id": "terms-withdrawn",
+      "initial": {
+        "termsDestination": "A",
+        "ownModelEnabled": true
+      },
+      "events": [
+        "start two jobs, one using A terms and one using only local terms",
+        "switch to B"
+      ],
+      "expect": {
+        "commitWithATerms": false,
+        "retryWithLocalTerms": true,
+        "commitUsingOnlyLocal": true
+      }
+    }
+  ],
+  "delivery": [
+    {
+      "id": "old-limit",
+      "initial": {
+        "ownPoints": 7,
+        "ownEvidenceLists": 7,
+        "destinationLimit": null
+      },
+      "events": [
+        "upload to confirmed legacy destination"
+      ],
+      "expect": {
+        "wirePoints": 5,
+        "wireEvidenceLists": 5,
+        "ownPoints": 7
+      }
+    },
+    {
+      "id": "re-pair",
+      "initial": {
+        "own": [
+          "00000000000000000000000001"
+        ],
+        "record_revisions": {
+          "00000000000000000000000001": "00000000000000000000000001",
+          "00000000000000000000000002": "00000000000000000000000005"
+        },
+        "confirmedByA": [
+          "00000000000000000000000001",
+          "00000000000000000000000002",
+          "00000000000000000000000005"
+        ],
+        "confirmedByB": [
+          "00000000000000000000000001",
+          "00000000000000000000000002"
+        ]
+      },
+      "events": [
+        "switch to B",
+        "receive late saved from A"
+      ],
+      "expect": {
+        "pendingForB": [
+          "00000000000000000000000001"
+        ],
+        "uploadBeforeBCanVerifyRevision": false,
+        "acceptLateAckForB": false
+      }
+    },
+    {
+      "id": "disabled",
+      "initial": {
+        "own": [
+          "00000000000000000000000001"
+        ],
+        "modelEnabled": false
+      },
+      "events": [
+        "sync"
+      ],
+      "expect": {
+        "wire": "disabledPut",
+        "own": [
+          "00000000000000000000000001"
+        ]
+      }
+    },
+    {
+      "id": "old-phone-corrected-root",
+      "initial": {
+        "rootRevisions": {
+          "00000000000000000000000001": "00000000000000000000000001",
+          "00000000000000000000000002": "00000000000000000000000005"
+        },
+        "authenticatedOwner": true
+      },
+      "events": [
+        "old phone uploads matching roots without record_revisions"
+      ],
+      "expect": {
+        "saved": [],
+        "stale": [
+          "00000000000000000000000001"
+        ]
+      }
+    },
+    {
+      "id": "old-phone-uncorrected",
+      "initial": {
+        "rootRevisions": {
+          "00000000000000000000000001": "00000000000000000000000001",
+          "00000000000000000000000002": "00000000000000000000000002"
+        },
+        "authenticatedOwner": true
+      },
+      "events": [
+        "old phone uploads eligible scene without record_revisions"
+      ],
+      "expect": {
+        "saved": [
+          "00000000000000000000000001"
+        ],
+        "stale": []
+      }
+    }
+  ]
+}

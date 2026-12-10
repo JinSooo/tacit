@@ -52,6 +52,7 @@ public struct HistoryRecord: Decodable, Identifiable, Hashable, Sendable {
   public let tEnd: String?
   public let title: String
   public let searchSnippet: SearchSnippet?
+  public let participantMatch: ParticipantSearchMatch?
   public internal(set) var body: String?
   public let context: [String: JSONValue]?
   public let capture: Capture?
@@ -62,7 +63,7 @@ public struct HistoryRecord: Decodable, Identifiable, Hashable, Sendable {
   public let start: Date
   public let end: Date?
 
-  enum CodingKeys: String, CodingKey { case id, device, source, sourceRef, kind, tStart, tEnd, title, body, searchSnippet, context, capture, sensitivity, redactions, corrects, people }
+  enum CodingKeys: String, CodingKey { case id, device, source, sourceRef, kind, tStart, tEnd, title, body, searchSnippet, participantMatch, context, capture, sensitivity, redactions, corrects, people }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -75,6 +76,7 @@ public struct HistoryRecord: Decodable, Identifiable, Hashable, Sendable {
     tEnd = try c.decodeIfPresent(String.self, forKey: .tEnd)
     title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
     searchSnippet = try c.decodeIfPresent(SearchSnippet.self, forKey: .searchSnippet)
+    participantMatch = try c.decodeIfPresent(ParticipantSearchMatch.self, forKey: .participantMatch)
     body = try c.decodeIfPresent(String.self, forKey: .body)
     context = try c.decodeIfPresent([String: JSONValue].self, forKey: .context)
     capture = try c.decodeIfPresent(Capture.self, forKey: .capture)
@@ -434,12 +436,13 @@ public struct DayDiary: Decodable, Equatable, Sendable {
   }
   public struct Body: Decodable, Equatable, Sendable {
     public let summary: String?
+    public let overviewClosed: Bool?
     public let timeline: [Chapter]?
     public let items: [Item]?
     public let omittedRecordIds: [String]?
     public let cutoff: String?
-    public init(summary: String?, timeline: [Chapter]?, items: [Item]?, omittedRecordIds: [String]?, cutoff: String?) {
-      self.summary = summary; self.timeline = timeline; self.items = items
+    public init(summary: String?, timeline: [Chapter]?, items: [Item]?, omittedRecordIds: [String]?, cutoff: String?, overviewClosed: Bool? = nil) {
+      self.summary = summary; self.timeline = timeline; self.items = items; self.overviewClosed = overviewClosed
       self.omittedRecordIds = omittedRecordIds; self.cutoff = cutoff
     }
   }
@@ -495,7 +498,26 @@ public struct ConversationRef: Decodable, Hashable, Sendable {
 
 /// 一场对话的整理结果（hub 的 /v1/conversations/:id）：整理过的原文和总结。
 public struct ConversationDetail: Decodable, Equatable, Sendable {
-  public struct Turn: Decodable, Hashable, Sendable { public let at: String; public let speaker: String; public let text: String }
+  public struct ReadingSource: Decodable, Hashable, Sendable {
+    public let recordId: String
+    public let revisionId: String
+    public let lineIndex: Int
+    public let start: Int
+    public let end: Int
+  }
+  public struct ReadingSpelling: Decodable, Hashable, Sendable {
+    public let start: Int
+    public let end: Int
+    public let original: String
+  }
+  public struct Turn: Decodable, Hashable, Sendable {
+    public let at: String
+    public let speaker: String
+    public let text: String
+    public let sources: [ReadingSource]?
+    public let spellings: [ReadingSpelling]?
+    public let namedParticipant: Bool?
+  }
   public struct PointSource: Decodable, Equatable, Sendable {
     public let recordId: String
     public let revisionId: String
@@ -515,10 +537,16 @@ public struct ConversationDetail: Decodable, Equatable, Sendable {
   public let turns: [Turn]
   /// 每条记录现在的正文（有修正时用修正）。
   public struct Raw: Decodable, Hashable, Sendable {
+    public struct LineCorrection: Decodable, Hashable, Sendable {
+      public let lineIndex: Int
+      public let originalText: String
+    }
     public let id: String
     public let revisionId: String?
     public let tStart: String
     public let body: String
+    public let lineCorrections: [LineCorrection]?
+    public let participantAliases: [ConversationParticipantAlias]?
   }
   public let records: [Raw]?
 }

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
 import { isDatabaseBusy } from "./db-busy.ts";
+import { isObservation, recentCutoffSQL, recentRetentionMs } from "./recent-operation-events.ts";
 import { hasPendingEvents, writeEvents } from "./operation-outbox.ts";
 import { casePattern, localHost, makeEvent, newSpan, newTrace, outcomes, processInstance, retentionMs, safeDevice, tracePattern,
   type Attrs, type CollectorOrigin, type Component, type Entity, type JournalEvent, type Outcome, type Phase, type Span } from "./operation-events.ts";
@@ -146,9 +147,9 @@ export function timeBound(value: unknown, key: string) {
 // A parent often reports the same failure as a child. Keep the deepest evidenced failure on each branch.
 // Successful retries in the same span and failures compensated by a successful parent are not root causes.
 function failureEvidence(events: Event[], root: string) {
-  // A capture observation is one atomic reading. It has no intent or acknowledgement steps.
-  if (events.length === 1 && events[0]!.operation === "capture.state" && events[0]!.span_id === root &&
-      events[0]!.phase === "result" && events[0]!.outcome === "succeeded") return { failures: [], incomplete: false };
+  // An observation confirms what the device saw. It has no causal steps to attribute a root cause to.
+  if (events.length === 1 && isObservation(events[0]!.operation) && events[0]!.span_id === root &&
+      events[0]!.phase === "result") return { failures: [], incomplete: false };
   const spans = new Map<string, Event[]>();
   for (const event of events) {
     const entries = spans.get(event.span_id);
@@ -245,8 +246,9 @@ export class OperationLog {
   list(params: URLSearchParams) {
     const limit = Number(params.get("limit") ?? 50);
     if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new InputError("limit 必须是 1–200");
-    const where: string[] = ["started_ms>?"];
-    const args: (number | string)[] = [Date.now()-retentionMs];
+    const now = Date.now();
+    const where: string[] = ["started_ms>?", recentCutoffSQL()];
+    const args: (number | string)[] = [now-retentionMs, now-recentRetentionMs];
     for (const key of ["operation", "trace_id", "status"] as const) {
       const value = params.get(key);
       if (value === null) continue;
@@ -273,8 +275,8 @@ export class OperationLog {
   trace(id: string, range?: { from: number; to: number; limit: number }) {
     if (!tracePattern.test(id)) throw new InputError("trace_id 无效");
     return this.hub.db.transaction(() => {
-      const cutoff = Date.now()-retentionMs;
-      const row = this.hub.db.prepare(`SELECT ${runFields} FROM operation_runs WHERE trace_id=? AND started_ms>?`).get(id,cutoff) as RunRow | undefined;
+      const now = Date.now(), cutoff = now-retentionMs;
+      const row = this.hub.db.prepare(`SELECT ${runFields} FROM operation_runs WHERE trace_id=? AND started_ms>? AND ${recentCutoffSQL()}`).get(id,cutoff,now-recentRetentionMs) as RunRow | undefined;
       if (!row) return {run:null, events:[], links:[], root_causes:[], incomplete:true, truncated:false};
       const run = decodeRun(row);
       const from = range?.from ?? cutoff, to = range?.to ?? Number.MAX_SAFE_INTEGER, limit = range?.limit ?? 500;

@@ -9,7 +9,7 @@ import java.io.IOException
 import java.util.concurrent.TimeoutException
 
 class AudioQueueIsolationTest {
-    private val me = MacVoiceprint(floatArrayOf(1f, 0f), .8)
+    private val me = Voiceprint(floatArrayOf(1f, 0f), .8)
     private val start = 1_000_000L
 
     private class SyntheticSpeech(

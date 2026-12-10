@@ -100,6 +100,14 @@ struct TimelineSegmentRow: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(TimelineRowStyle())
+      .contextMenu {
+        if offersSegmentActions {
+          Button(L10n.rewriteSegment) { openSegmentAction(.rewrite) }
+          Button(role: .destructive) { openSegmentAction(.delete) } label: {
+            Text(L10n.deleteSegment).foregroundStyle(Palette.attention)
+          }
+        }
+      }
       .hoverState($hovering)
       .accessibilityAddTraits(selected ? .isSelected : [])
       .accessibilityValue((isOrganizing ? L10n.summarizing + L10n.comma : "") + (expanded ? L10n.expanded : L10n.collapsed))
@@ -108,7 +116,8 @@ struct TimelineSegmentRow: View {
         let recordLocation = location.child("records/\(location.subpage ?? "")/\(item.key(on: TimelineDay.key(day)))/\(item.timelineRowKey)")
         let state = store.session(in: location.stack).state(recordLocation) { TimelineSegmentRecordsReading() }
         TimelineSegmentRecords(day: day, item: item, dayRecords: records,
-                               offersThreadStory: offersThreadStory, isDraft: isDraft, recordsState: state)
+                               offersThreadStory: offersThreadStory, isDraft: isDraft, recordsState: state,
+                               segmentAction: offersSegmentActions ? openSegmentAction : nil)
           .padding(.bottom, 16)
           .transition(.reveal)
       }
@@ -152,6 +161,15 @@ struct TimelineSegmentRow: View {
       } catch { return }
       if polish?.moment == moment { polish = nil }
     }
+  }
+
+  private var offersSegmentActions: Bool {
+    guard let binding = store.segmentActionBinding else { return false }
+    return SegmentActionTarget(item, on: TimelineDay.key(day), binding: binding) != nil
+  }
+
+  private func openSegmentAction(_ action: SegmentActionRequest.Action) {
+    store.openSegmentAction(action, item: item, on: day)
   }
 
   private func marked(_ text: String) -> SwiftUI.Text {
@@ -259,12 +277,9 @@ struct TimelineSegmentRecords: View {
   var offersThreadStory = false
   var isDraft = false
   @Bindable var recordsState: TimelineSegmentRecordsReading
+  var segmentAction: ((SegmentActionRequest.Action) -> Void)?
 
   @Environment(ViewerStore.self) private var store
-  @State private var correcting = false
-  @State private var confirmsDeletion = false
-  @State private var deletionMembers: [String]?
-  @State private var deleting = false
   @State private var deleteError: String?
   @State private var confirmsExclusion = false
   @State private var exclusion: Exclusion?
@@ -315,22 +330,17 @@ struct TimelineSegmentRecords: View {
               exclusion = Exclusion(day: day, item: item, recordIds: members, binding: binding)
               deleteError = nil
               confirmsExclusion = true
-            }.buttonStyle(.accentLink).disabled(excluding || deleting)
+            }.buttonStyle(.accentLink).disabled(excluding)
           }
-          if !isDraft {
-            Button(L10n.thisActivityIsWrong) { correcting = true }.buttonStyle(.accentLink)
+          if let segmentAction {
+            Button(L10n.rewriteSegment) { segmentAction(.rewrite) }.buttonStyle(.accentLink)
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        if !isDraft {
-          // 删除和记录详情一样：放在右端、只染胭脂色文字，离常用操作远一点。
-          Button(L10n.delete) {
-            guard let members = item.recordIds, !members.isEmpty else { return }
-            deletionMembers = members
-            confirmsDeletion = true
-          }
-          .buttonStyle(.plain).foregroundStyle(Palette.attention).fixedSize()
-          .disabled(deleting || item.recordIds?.isEmpty != false)
+        if let segmentAction {
+          // 和记录详情一样，放在右端、只染胭脂色文字。
+          Button(L10n.deleteSegment) { segmentAction(.delete) }
+            .buttonStyle(.plain).foregroundStyle(Palette.attention).fixedSize()
         }
       }
       .padding(.leading, contentInset).padding(.trailing, TimelineReadingLayout.edge)
@@ -341,13 +351,6 @@ struct TimelineSegmentRecords: View {
     }
     .font(.system(size: TextSize.meta))
     .task(id: loadKey) { if recordsState.loadedKey != loadKey { await load() } }
-    .editSheet(isPresented: $correcting) { SegmentCorrectionSheet(day: day, item: item, onSaved: $0) }
-    .confirmationDialog(L10n.deleteThisActivitysRecords, isPresented: $confirmsDeletion, titleVisibility: .visible, presenting: deletionMembers) { members in
-      Button(L10n.delete, role: .destructive) { Task { await delete(recordIds: members) } }
-      Button(L10n.cancel, role: .cancel) {}
-    } message: { members in
-      Text(L10n.deletingActivityRecords(members.count))
-    }
     .confirmationDialog(L10n.excludeActivityFromSummaries, isPresented: $confirmsExclusion, titleVisibility: .visible, presenting: exclusion) { selection in
       Button(L10n.excludeFromSummaries) { Task { await exclude(selection) } }
       Button(L10n.cancel, role: .cancel) {}
@@ -454,19 +457,6 @@ struct TimelineSegmentRecords: View {
       return sorted
     }
     if !Task.isCancelled, records.error == nil { recordsState.loadedKey = key }
-  }
-
-  private func delete(recordIds: [String]) async {
-    deleteError = nil
-    deleting = true
-    defer { deleting = false }
-    do {
-      try await store.api.deleteSegment(item, on: day, recordIds: recordIds)
-      store.revision += 1
-    } catch {
-      let message = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
-      Motion.animate { deleteError = message }
-    }
   }
 
   private func exclude(_ selection: Exclusion) async {
@@ -601,54 +591,6 @@ struct TimelineRecordDisclosureStyle: DisclosureGroupStyle {
       .accessibilityValue(configuration.isExpanded ? L10n.expanded : L10n.collapsed)
       .padding(.leading, contentInset)
       if configuration.isExpanded { configuration.content.transition(.reveal) }
-    }
-  }
-}
-
-private struct SegmentCorrectionSheet: View {
-  let day: Date
-  let item: DayDiary.Item
-  let onSaved: () -> Void
-
-  @Environment(\.dismiss) private var dismiss
-  @Environment(ViewerStore.self) private var store
-  @State private var text = ""
-  @State private var busy = false
-  @State private var error: String?
-  private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(L10n.thisActivityIsWrong).font(.system(size: TextSize.title, weight: .semibold))
-      TextEditor(text: $text)
-        .font(.system(size: TextSize.body))
-        .scrollContentBackground(.hidden).padding(8).card(Radius.control).frame(minHeight: 105)
-        .accessibilityLabel(L10n.activityDescription)
-      if let error {
-        Text(error).font(.system(size: TextSize.body)).foregroundStyle(Palette.attention)
-      }
-      HStack {
-        Spacer()
-        Button(L10n.cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
-        Button(busy ? L10n.saving : L10n.save) { Task { await save() } }
-          .buttonStyle(.accent).keyboardShortcut(.defaultAction)
-          .disabled(busy || trimmed.isEmpty || trimmed == item.description)
-      }
-    }
-    .padding(24).frame(width: 480)
-    .onAppear { text = item.description }
-    .interactiveDismissDisabled(busy)
-  }
-
-  private func save() async {
-    busy = true
-    defer { busy = false }
-    do {
-      try await store.api.correctSegment(item, on: day, description: trimmed)
-      onSaved()
-      dismiss()
-    } catch {
-      self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
     }
   }
 }

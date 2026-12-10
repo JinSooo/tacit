@@ -50,13 +50,31 @@ class ConversationSearchTest {
 
     @Test fun `corrected transcript paragraphs highlight every literal match in reading order`() {
         val body = "我：纸风车和纸风车。\n\n对方 1：再试纸风车。"
-        val corrected = transcriptParagraphs(body)
+        val corrected = phoneSearchTurns("我：旧的说法。", body)
 
         val highlights = transcriptHighlights(corrected, "纸风车")
 
         assertEquals(listOf(0, 1), highlights.keys.toList())
         assertEquals(listOf(0..2, 4..6), highlights.getValue(0))
         assertEquals(listOf(2..4), highlights.getValue(1))
+    }
+
+    @Test fun `a line correction is searched sentence by sentence like the detail page`() {
+        // A corrected line keeps the transcript's clock and speaker lines; reading it as one blank-line paragraph
+        // once made the search title "[10:00:05] 我：…" with the raw speaker label.
+        val original = record("walk", "2026-12-06T02:00:00Z",
+            "[10:00:01] 我：我们先走一遍纸灯展的布置。\n[10:00:03] 对方 1：入口的牌子要往左挪半步。\n[10:00:05] 我：第一张桌子只放三种样纸。")
+        val corrected = original.body.replace("只放三种样纸", "只放粗纹、薄棉和半透明三种样纸")
+        val turns = phoneSearchTurns(original.body, corrected)
+
+        assertEquals(listOf("我", "对方 1", "我"), turns.map { it.speaker })
+        val search = PhoneConversationSearch(
+            phoneConversationRows(listOf(scene("walk-scene", original)), mapOf(original.id to original)),
+            mapOf(original.id to turns), emptyList(), emptySet(),
+        )
+        val hit = search.find("样纸", zone).single().hits.single()
+        assertEquals("第一张桌子只放粗纹、薄棉和半透明三种样纸。", hit.title)
+        assertEquals("…放粗纹、薄棉和半透明三种样纸。", hit.snippet.text)
     }
 
     @Test fun `phrase matching preserves original offsets and treats punctuation literally`() {
@@ -128,7 +146,7 @@ class ConversationSearchTest {
 
     private fun search(scenes: List<AudioConversation>, records: List<HistoryRecord>, summaries: List<ConversationSummary> = emptyList()) =
         PhoneConversationSearch(
-            phoneConversationSearchRows(scenes, records.associateBy { it.id }),
+            phoneConversationRows(scenes, records.associateBy { it.id }),
             records.associate { it.id to readableTranscriptTurns(it.body).map { turn -> turn.line } },
             summaries, emptySet(),
         )

@@ -175,14 +175,14 @@ internal fun readingText(text: String, source: String): String {
  */
 internal data class MyVoiceOverview(
     val confirmed: List<top.jinso.tacit.audio.AudioSpeaker>,
-    val syncedFromMac: Boolean,
+    val hasVoiceprint: Boolean,
     val candidate: top.jinso.tacit.audio.AudioSpeaker?,
     val skippedCandidateCount: Int = 0,
 )
 
 internal fun myVoiceOverview(
     speakers: List<top.jinso.tacit.audio.AudioSpeaker>,
-    macVoiceKnown: Boolean,
+    hasLocalVoice: Boolean,
 ): MyVoiceOverview {
     val visible = speakers.filterNot { it.ignored }
     val confirmed = visible.filter { it.isMe }.sortedWith(
@@ -190,14 +190,14 @@ internal fun myVoiceOverview(
             .thenByDescending { it.seconds },
     )
     // Prefer unnamed voices first, but still allow pre-upgrade named playable voices as fallback so the user is never locked out.
-    val candidate = if (macVoiceKnown || confirmed.isNotEmpty()) null
+    val candidate = if (hasLocalVoice || confirmed.isNotEmpty()) null
     else visible.filter { it.name == null && it.sampleAvailable }.maxByOrNull { it.seconds }
         ?: visible.filter { it.sampleAvailable }.maxByOrNull { it.seconds }
-    val skippedCandidateCount = if (macVoiceKnown || confirmed.isNotEmpty() || candidate != null) 0
+    val skippedCandidateCount = if (hasLocalVoice || confirmed.isNotEmpty() || candidate != null) 0
     else speakers.count { it.ignored && it.sampleAvailable }
     return MyVoiceOverview(
         confirmed = confirmed,
-        syncedFromMac = macVoiceKnown && confirmed.isEmpty(),
+        hasVoiceprint = hasLocalVoice && confirmed.isEmpty(),
         candidate = candidate,
         skippedCandidateCount = skippedCandidateCount,
     )

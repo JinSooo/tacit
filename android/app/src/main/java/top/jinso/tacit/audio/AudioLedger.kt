@@ -9,7 +9,7 @@ import top.jinso.tacit.R
 import top.jinso.tacit.core.Secrets
 import java.util.UUID
 
-/** A Mac voiceprint only claims a voice heard for at least this long, so one stray short span cannot pass. */
+/** A stored voiceprint only claims a voice heard for at least this long, so one stray short span cannot pass. */
 internal const val MAC_ME_MIN_SECONDS = 6.0
 
 internal data class VoiceMarkUndo(val speakerId: String, val locallyMarked: Boolean)
@@ -30,9 +30,9 @@ internal fun restoreVoiceMark(speakers: List<JSONObject>, undo: VoiceMarkUndo): 
 
 /**
  * Whether [speaker] is the user: marked "me" on this phone, or a whole voice (its cluster center, never a
- * single utterance) that matches the Mac voiceprint. Labels and transcription consent both use this.
+ * single utterance) that matches this phone's stored voiceprint. Labels and transcription consent both use this.
  */
-internal fun isMeSpeaker(speaker: JSONObject?, mac: MacVoiceprint?): Boolean {
+internal fun isMeSpeaker(speaker: JSONObject?, mac: Voiceprint?): Boolean {
     if (speaker == null || speaker.optBoolean("ignored") || speaker.optBoolean("notMe")) return false
     if (speaker.optBoolean("me")) return true
     if (mac == null || speaker.optDouble("seconds", 0.0) < MAC_ME_MIN_SECONDS) return false
@@ -49,7 +49,7 @@ internal fun isMeSpeaker(speaker: JSONObject?, mac: MacVoiceprint?): Boolean {
  * capture gap after its last clip has passed, because a later clip still joins its numbering by these voices.
  * Before "me" is known, a voice stays while retained audio has it, so the phone can ask whether it is the user.
  */
-internal fun unusedVoices(speakers: List<JSONObject>, clips: List<JSONObject>, mac: MacVoiceprint?, now: Long): List<JSONObject> {
+internal fun unusedVoices(speakers: List<JSONObject>, clips: List<JSONObject>, mac: Voiceprint?, now: Long): List<JSONObject> {
     val knowsMe = mac != null || speakers.any { it.optBoolean("me") && !it.optBoolean("ignored") }
     fun voicesOf(list: List<JSONObject>) = list.flatMapTo(HashSet()) { clip ->
         clip.optJSONArray("utterances")?.objects().orEmpty().map { it.getString("speaker") }
@@ -78,7 +78,7 @@ internal fun unusedVoices(speakers: List<JSONObject>, clips: List<JSONObject>, m
     }
 }
 
-internal fun transcriptSpeakerLabel(speaker: JSONObject?, mac: MacVoiceprint? = null, number: () -> Int): String {
+internal fun transcriptSpeakerLabel(speaker: JSONObject?, mac: Voiceprint? = null, number: () -> Int): String {
     if (isMeSpeaker(speaker, mac)) return SPEAKER_ME
     return speaker?.optString("name")?.takeIf(String::isNotEmpty)
         ?: number().let { if (it == UNNUMBERED) SPEAKER_OTHER else speakerNumber(it) }
@@ -273,7 +273,7 @@ internal class AudioLedger(private val store: AudioStore) {
     }
 
     /** One participant may hold several voices: it is "我" when any of them is, else the first name given to one. */
-    private fun participantName(conversation: JSONObject?, number: Int, speaker: String, mac: MacVoiceprint?,
+    private fun participantName(conversation: JSONObject?, number: Int, speaker: String, mac: Voiceprint?,
         find: (String) -> JSONObject? = ::findSpeaker, isMe: (JSONObject) -> Boolean = { isMeSpeaker(it, mac) }): String {
         val labels = conversation?.optJSONObject("labels")
         val members = if (number == UNNUMBERED) emptyList()
@@ -303,8 +303,8 @@ internal class AudioLedger(private val store: AudioStore) {
             .also { store.index.getJSONArray("speakers").put(it) }
     }
 
-    /** The voice that authorizes transcription: the Mac voiceprint when paired, otherwise the voice marked "me". */
-    fun meVoice(mac: MacVoiceprint? = null): FloatArray? =
+    /** The voice that authorizes transcription: this phone's stored print, otherwise the voice marked "me". */
+    fun meVoice(mac: Voiceprint? = null): FloatArray? =
         mac?.vector ?: store.speakers().firstOrNull { it.optBoolean("me") && !it.optBoolean("ignored") }?.vectorAt("vector")
 
     private fun confirmedClipIds(conversation: JSONObject?): Set<String> {
@@ -388,7 +388,7 @@ internal class AudioLedger(private val store: AudioStore) {
      * Retrying never authorizes new speech from the conversation.
      */
     fun retryConfirmedClips(conversationId: String, recordingEnabled: Boolean,
-        modelsReady: Boolean = true, mac: MacVoiceprint? = null): Set<String> {
+        modelsReady: Boolean = true, mac: Voiceprint? = null): Set<String> {
         val retained = store.clips().filter {
             it.transcriptionConversationId() == conversationId && store.exists(it.audioClipId())
         }
@@ -419,7 +419,7 @@ internal class AudioLedger(private val store: AudioStore) {
      * [presence] caches, per conversation, whether "me" speaks in retained audio. Pass one map for a whole
      * drain: any change that could flip the answer (me, deletion, pause) also ends that drain.
      */
-    fun eligible(clip: JSONObject, allowed: Boolean, mac: MacVoiceprint? = null,
+    fun eligible(clip: JSONObject, allowed: Boolean, mac: Voiceprint? = null,
         voice: FloatArray? = meVoice(mac), presence: MutableMap<String, Boolean> = mutableMapOf()): Boolean {
         val conversation = clip.optString("conversation")
         val confirmed = isClipConfirmed(clip)
@@ -449,27 +449,6 @@ internal class AudioLedger(private val store: AudioStore) {
         val clean = name?.trim()?.takeIf(String::isNotEmpty)
         require(clean == null || (clean.length <= 80 && clean.none(Char::isISOControl))) { "姓名需在 80 字以内" }
         store.saveSpeakers(listOf(speaker(id).put("name", clean?.let { Secrets.redact(it).text })))
-    }
-    /**
-     * The phone is about to lose the computer's voiceprint. Keep "me" on the phone so it still transcribes:
-     * the phone's own voices that print matched, averaged by speech time, else the print itself.
-     * Its own microphone's voices fit phone recordings better than a print enrolled on the computer.
-     */
-    fun adoptMacVoice(mac: MacVoiceprint?, now: Long = System.currentTimeMillis()): JSONObject? {
-        if (mac == null || store.speakers().any { it.optBoolean("me") && !it.optBoolean("ignored") }) return null
-        val matched = store.speakers().filter { isMeSpeaker(it, mac) }
-        val parts = matched.mapNotNull { s -> s.vectorOrNull("vector")?.takeIf { it.size == mac.vector.size }
-            ?.let { AudioPolicy.unit(it) to s.optDouble("seconds", 0.0) } }
-        val seconds = parts.sumOf { it.second }
-        val vector = if (seconds > 0) AudioPolicy.unit(FloatArray(mac.vector.size) { i ->
-            parts.sumOf { (v, w) -> v[i] * w }.toFloat()
-        }) else AudioPolicy.unit(mac.vector)
-        val me = JSONObject().put("id", UUID.randomUUID().toString()).putVector("vector", vector).put("me", true)
-            .put("order", now).put("seconds", seconds).put("segments", matched.sumOf { it.optInt("segments") })
-            .put("conversations", JSONArray())
-        store.index.getJSONArray("speakers").put(me)
-        store.saveSpeakers(listOf(me))
-        return me
     }
     fun markMe(id: String) {
         val target = speaker(id)
@@ -508,7 +487,7 @@ internal class AudioLedger(private val store: AudioStore) {
     private fun findSpeaker(id: String) = store.speakers().firstOrNull { it.getString("id") == id }
     private fun speaker(id: String) = requireNotNull(findSpeaker(id)) { "说话人已不存在" }
 
-    fun transcriptLabel(clip: JSONObject, speakerId: String, mac: MacVoiceprint? = null): String =
+    fun transcriptLabel(clip: JSONObject, speakerId: String, mac: Voiceprint? = null): String =
         participantName(conversation(clip.getString("conversation")), label(clip, speakerId), speakerId, mac)
 
     private fun conversation(id: String) = conversations.objects().firstOrNull { it.getString("id") == id }
@@ -529,7 +508,7 @@ internal class AudioLedger(private val store: AudioStore) {
             .put("utterances", JSONArray(rows)))
     }
 
-    fun render(record: String, fallback: String, mac: MacVoiceprint? = null): String =
+    fun render(record: String, fallback: String, mac: Voiceprint? = null): String =
         renderDetails(mapOf(record to fallback), mac).getValue(record).body
 
     /**
@@ -539,7 +518,7 @@ internal class AudioLedger(private val store: AudioStore) {
      */
     fun renderDetails(
         records: Map<String, String>,
-        mac: MacVoiceprint? = null,
+        mac: Voiceprint? = null,
         retentionDays: Int = 0,
         now: Long = System.currentTimeMillis(),
         hasPlayableRecord: ((String, String) -> Boolean)? = null,
@@ -562,7 +541,8 @@ internal class AudioLedger(private val store: AudioStore) {
             if (hasPlayableRecord != null && fallback.lines().map { it.substringAfter('：', "") } != published.map { it.second }) {
                 return@mapValues TranscriptDetail(fallback)
             }
-            val conversation = conversationsById[row.getString("conversationId")]
+            val conversationId = row.getString("conversationId")
+            val conversation = conversationsById[conversationId]
             val lines = published.map { (index, text) ->
                 val u = utterances[index]
                 val name = participantName(conversation, u.getInt("label"), u.getString("speaker"), mac,
@@ -572,9 +552,22 @@ internal class AudioLedger(private val store: AudioStore) {
             val clip = if (!includeAudio || hasPlayableRecord == null) null else clipsById[row.getString("clipId")]
             val audio = if (clip == null || hasPlayableRecord == null) emptyMap()
                 else retainedTranscriptAudio(clip, row, retentionDays, now, store::exists, hasPlayableRecord, clipsById::get)
+            val participants = buildMap {
+                published.forEachIndexed { line, (index, _) ->
+                    val number = utterances[index].getInt("label")
+                    if (conversationId.isNotEmpty() && number != UNNUMBERED) {
+                        put(line, TranscriptParticipant(conversationId, number))
+                    }
+                }
+            }
+            val spokenAt = clip?.let { current ->
+                published.mapIndexed { line, (index, _) ->
+                    line to (current.getLong("start") + utterances[index].getInt("start") * 1000L / SAMPLE_RATE)
+                }.toMap()
+            }.orEmpty()
             TranscriptDetail(lines.joinToString("\n"), buildMap {
                 published.forEachIndexed { line, (index, _) -> audio[index]?.let { put(line, it) } }
-            })
+            }, participants, spokenAt)
         }
     }
 

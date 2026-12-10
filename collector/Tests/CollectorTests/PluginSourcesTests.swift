@@ -140,7 +140,11 @@ import Testing
     let session = HostDeviceSession(origin: { config.hubURL }, files: files, keys: keys, transport: { _ in transport })
     let key = SymmetricKey(size: .bits256)
     let scope = OperationRecorder.scope(route: .local, device: deviceID, identity: publicKey)
-    let recorder = try #require(OperationRecorder(directory: root, scope: scope) { key })
+    // A slow key read stands in for a busy disk or keychain: past the default wait, writes lose their trace.
+    let recorder = try #require(OperationRecorder(directory: root, scope: scope, attemptWaitMilliseconds: 10_000) {
+      Thread.sleep(forTimeInterval: 0.05)
+      return key
+    })
     let scheduler = PluginScheduler(config: config, deviceSession: session) { value in value == scope ? recorder : nil }
 
     scheduler.setActive("browser", true)

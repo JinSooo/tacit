@@ -15,7 +15,11 @@ struct OperationReportPreview {
     struct Trace: Decodable {
       struct Run: Decodable { let traceId, operation: String; let startedMs: Double }
       struct Event: Decodable {
-        struct Attributes: Decodable { let status, errorCode: String?; let attempt: Int? }
+        struct Attributes: Decodable {
+          let status, errorCode, recordingState, syncResult: String?
+          let buttonId: DiagnosticButton?
+          let attempt: Int?
+        }
         let eventId, operation, phase, outcome: String
         let eventMs: Double
         let attrs: Attributes
@@ -36,6 +40,18 @@ struct OperationReportPreview {
 
 private func operationText(_ name: String) -> String {
   switch name {
+  case "ui.button": L10n.text(zh: "按钮操作", en: "Button press")
+  case "audio.recording.state": L10n.text(zh: "录音状态", en: "Recording state")
+  case "audio.recording.read_failure": L10n.text(zh: "麦克风读取失败", en: "Microphone read failed")
+  case "sync.result": L10n.text(zh: "同步结果", en: "Sync result")
+  case "started": L10n.text(zh: "已开始", en: "Started")
+  case "stopped": L10n.text(zh: "已停止", en: "Stopped")
+  case "system_muted": L10n.text(zh: "被系统静音", en: "Muted by system")
+  case "resumed": L10n.text(zh: "已继续录音", en: "Recording resumed")
+  case "waiting": L10n.text(zh: "等待同步", en: "Waiting to sync")
+  case "revoked": L10n.text(zh: "配对已撤销", en: "Pairing revoked")
+  case "read_failed": L10n.text(zh: "音频读取失败", en: "Audio read failed")
+  case "device_lost": L10n.text(zh: "麦克风已断开", en: "Microphone disconnected")
   case "capture.state": L10n.text(zh: "采集状态", en: "Capture state")
   case "settings.models.test": L10n.text(zh: "测试模型连接", en: "Test model connection")
   case "model.call": L10n.text(zh: "模型调用", en: "Model call")
@@ -129,11 +145,12 @@ struct OperationReportSheet: View {
                 ForEach(preview.report.traces, id: \.run.traceId) { trace in
                   DisclosureGroup {
                     ForEach(trace.events, id: \.eventId) { event in
-                      let phase = event.phase == "result" ? event.outcome : event.attrs.status ?? event.phase
+                      let phase = event.attrs.recordingState ?? event.attrs.syncResult
+                        ?? (event.phase == "result" ? event.outcome : event.attrs.status ?? event.phase)
                       HStack(alignment: .firstTextBaseline) {
                         Text(Date(timeIntervalSince1970: event.eventMs / 1000), format: .dateTime.hour().minute().second()).monospacedDigit()
                         let label = operationText(phase) + (event.attrs.attempt.map { " \($0)" } ?? "")
-                        Text(verbatim: [operationText(event.operation), label, event.attrs.errorCode.map(operationText)].compactMap { $0 }.joined(separator: " · "))
+                        Text(verbatim: [operationText(event.operation), event.attrs.buttonId?.rawValue ?? label, event.attrs.errorCode.map(operationText)].compactMap { $0 }.joined(separator: " · "))
                       }.font(.caption).frame(maxWidth: .infinity, alignment: .leading)
                     }
                   } label: {
@@ -165,6 +182,7 @@ struct OperationReportSheet: View {
           Text(L10n.text(zh: "采集状态", en: "Capture state")).tag("capture")
           Text(L10n.modelSummaries).tag("model")
           Text(L10n.text(zh: "设备同步", en: "Device sync")).tag("sync")
+          Text(L10n.text(zh: "按钮操作", en: "Button presses")).tag("interaction")
           Text(L10n.text(zh: "录音转写", en: "Transcription")).tag("audio")
           Text(L10n.text(zh: "采集插件", en: "Capture plugins")).tag("plugin")
           Text(L10n.text(zh: "AI 工具", en: "AI tools")).tag("agent")
