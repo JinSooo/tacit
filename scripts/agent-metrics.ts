@@ -9,8 +9,9 @@ type AuditRead = {
   tool: string;
   kind: string;
   args: { session?: string; cwd?: string; project?: string; event?: string; q?: string; q_length?: number; record_result_count?: number; approximate_result_ids?: string[];
-    has_more?: boolean; cursor?: string; source?: string; device?: string; from?: string; to?: string; limit?: string };
+    has_more?: boolean; cursor?: string; source?: string; device?: string; from?: string; to?: string; limit?: string; response_tokens_est?: number };
   result_ids: string[];
+  bytes?: number;
   ok: 0 | 1;
 };
 type AuditPage = { reads: AuditRead[]; next_cursor: string | null };
@@ -82,6 +83,7 @@ export function summarize(reads: AuditRead[], excludedProjects: ReadonlySet<stri
   const emptyTerms = new Map<string, number>();
   let emptyWithoutTerm = 0;
   const excludedRows = new Map([...excludedTools].map(tool => [tool, 0]));
+  const responseSizes = new Map<string, { count: number; bytes: number; tokens: number; tokens_from_bytes: number }>();
 
   // 接口按时间和 ID 倒序分页。逆序走同一会话才能判断查询是否发生在项目响应之后。
   for (const read of reads.toReversed()) {
@@ -120,6 +122,15 @@ export function summarize(reads: AuditRead[], excludedProjects: ReadonlySet<stri
     const project = kind === "context" && args.event === undefined;
     const history = historyReads.has(kind);
     if (!project && !history && kind !== "now") continue;
+    if (read.bytes !== undefined && read.bytes > 0) {
+      const tool = project ? "project" : kind;
+      const size = responseSizes.get(tool) ?? { count: 0, bytes: 0, tokens: 0, tokens_from_bytes: 0 };
+      size.count++;
+      size.bytes += read.bytes;
+      size.tokens += args.response_tokens_est ?? Math.ceil(read.bytes / 4);
+      if (args.response_tokens_est === undefined) size.tokens_from_bytes++;
+      responseSizes.set(tool, size);
+    }
     if (!args.session) { coverage.read_events_missing_session++; continue; }
     const key = JSON.stringify([read.tool, args.session]);
     let session = sessions.get(key);
@@ -157,6 +168,13 @@ export function summarize(reads: AuditRead[], excludedProjects: ReadonlySet<stri
   });
   return {
     excluded_tools: [...excludedRows].map(([tool, reads]) => ({ tool, reads })),
+    response_sizes: {
+      definition: "按 MCP 读取工具统计有大小记录的 Hub JSON 响应。旧审计缺少 token 估算时，用每 4 字节约 1 token。",
+      tools: [...responseSizes].sort(([a], [b]) => a.localeCompare(b)).map(([tool, size]) => ({
+        tool, responses: size.count, average_bytes: size.bytes / size.count, average_tokens_est: size.tokens / size.count,
+        tokens_estimated_from_bytes: size.tokens_from_bytes,
+      })),
+    },
     utilization: {
       overall: { ...overall, actual_ai_sessions: null, rate: null },
       projects: [...projects].map(([project, counts]) => ({ project, ...counts })),

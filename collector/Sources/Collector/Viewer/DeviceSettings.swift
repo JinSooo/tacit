@@ -83,7 +83,12 @@ struct DeviceSettingsSection: View {
         }
         if let error {
           SettingsMessage(text: error)
-          if settings == nil { Button(L10n.Settings.retry) { Task { await reload() } }.disabled(busy) }
+          if settings == nil {
+            Button(L10n.Settings.retry) {
+              store.noteDiagnosticButton(.retry)
+              Task { await reload() }
+            }.disabled(busy)
+          }
         } else if settings == nil {
           Text(L10n.Settings.loadingDevices).foregroundStyle(Palette.muted)
         }
@@ -134,6 +139,7 @@ struct DeviceSettingsSection: View {
     ), presenting: deviceToRemove) { device in
       Button(L10n.Settings.cancel, role: .cancel) {}
       Button(L10n.Settings.remove, role: .destructive) {
+        store.noteDiagnosticButton(.disconnect)
         Task { await mutate(failure: L10n.Settings.removeDeviceFailed) { try await store.api.removeDevice(device.id) } }
       }
     } message: { _ in
@@ -150,6 +156,7 @@ struct DeviceSettingsSection: View {
           step = .confirmAdmin
           sheetError = nil
         } invite: { role, platform in
+          store.noteDiagnosticButton(.pair)
           Task { await createInvitation(role, platform: platform) }
         } cancel: {
           closeSheet()

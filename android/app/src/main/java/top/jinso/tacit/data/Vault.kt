@@ -1,9 +1,15 @@
 package top.jinso.tacit.data
 
+import top.jinso.tacit.summary.NameSpelling
+import top.jinso.tacit.summary.decodeNameSpellings
+import top.jinso.tacit.summary.toSpellingJson
+
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import net.zetetic.database.sqlcipher.SQLiteDatabase
+import top.jinso.tacit.audio.AudioRecordDeletion
+import top.jinso.tacit.audio.PENDING_AUDIO_SEED
 import top.jinso.tacit.core.*
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.summary.SummaryRules
@@ -25,6 +31,12 @@ class Vault(
     private val onSendableChange: () -> Unit = {},
 ) {
     private val db: SQLiteDatabase
+    private val localActivities by lazy { LocalActivityDescriptions(db) }
+    private val conversationAliases by lazy { ConversationAliases(db) }
+    private val recentOperations by lazy { RecentOperationStore(db) }
+    // The rejected draft is durable in records. The receipt only bridges the gap until
+    // the authenticated edit pull supplies the full body used by a subsequent save.
+    private val lineConflictHeads = mutableMapOf<String, TranscriptLineConflict>()
     private var operationTablesReady = false
     private var operationJournal: OperationJournal? = null
     private var clearedUnpairedOperations = false
@@ -43,7 +55,7 @@ class Vault(
     /**
      * Sync bookkeeping (cursors, last sync, relay journal) is saved several times per round. Only pages that show
      * the connection listen to this; record pages listen to [changes], which a save bumps only when what they
-     * render can differ: a different Mac, removal, or the Mac's audio policy (voiceprint, retention).
+     * render can differ: a different Mac or removal. Audio changes come from the audio controller itself.
      */
     val syncChanges = MutableStateFlow(0L)
     init {
@@ -84,7 +96,22 @@ class Vault(
                 if (!hasSources) db.execSQL("ALTER TABLE $table ADD COLUMN point_sources TEXT")
             }
             db.execSQL("CREATE TABLE IF NOT EXISTS summary_exclusions(id TEXT PRIMARY KEY)")
+            localActivities.create()
+            conversationAliases.create()
+            db.execSQL("CREATE TABLE IF NOT EXISTS pending_activity_audio(id TEXT PRIMARY KEY, ref TEXT)")
+            // The final text version of every root a phone summary was written from; null for older summaries.
+            val hasRevisions = db.rawQuery("SELECT 1 FROM pragma_table_info('own_summaries') WHERE name='record_revisions'", emptyArray<String>())
+                .use { it.moveToFirst() }
+            if (!hasRevisions) db.execSQL("ALTER TABLE own_summaries ADD COLUMN record_revisions TEXT")
+            val hasAliasRevisions = db.rawQuery("SELECT 1 FROM pragma_table_info('own_summaries') WHERE name='participant_alias_revisions'", emptyArray<String>())
+                .use { it.moveToFirst() }
+            if (!hasAliasRevisions) db.execSQL("ALTER TABLE own_summaries ADD COLUMN participant_alias_revisions TEXT")
+            val hasSpellings = db.rawQuery("SELECT 1 FROM pragma_table_info('own_summaries') WHERE name='name_spellings'", emptyArray<String>())
+                .use { it.moveToFirst() }
+            if (!hasSpellings) db.execSQL("ALTER TABLE own_summaries ADD COLUMN name_spellings TEXT")
             migrateDeliveryScope()
+            // The phone only shows and counts summaries it wrote itself; the old computer cache is never read again.
+            db.delete("mac_summaries", null, null)
         }
         // 0.3 的手机端整理已撤下，派生文本不再展示，也不再维护：升级时直接删掉。
         db.execSQL("DROP TABLE IF EXISTS summary_sources")
@@ -94,6 +121,7 @@ class Vault(
         db.execSQL("CREATE TABLE IF NOT EXISTS summary_known_terms(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
         operationDestination = syncConnection().liveDestination()
         withOperationJournal { }
+        clearPreviousRecentDeliveries()
     }
 
     private fun migrateDeliveryScope() {
@@ -159,12 +187,18 @@ class Vault(
     @Synchronized internal fun receiveSummaryKnownTerms(destination: SyncDestination, value: JSONArray?) =
         summaryTerms.receive(destination, value)
 
+    /** The current backend's known terms with that backend, read together; null when none may be used now. */
+    @Synchronized internal fun currentSummaryTerms(): Pair<SyncDestination, List<String>>? = summaryTerms.current()
+
+    /**
+     * Times of this phone's recordings that may still back a locally confirmed name: public, not excluded, not
+     * deleted. Independent of any connection.
+     */
     @Synchronized internal fun localSummaryTermTimes(ids: Set<String>): Map<String, Long> {
-        if (syncConnection().liveDestination() != null) return emptyMap()
         val excluded = summaryExclusions(ids)
         return buildMap {
             for (id in ids - excluded) {
-                if (syncState(id) == "remote" || hasRestrictedSummaryInput(id, null)) continue
+                if (localSummaryRevision(id) == null || hasRestrictedSummaryInput(id, null)) continue
                 db.rawQuery("SELECT start FROM records WHERE id=? AND source=?", arrayOf(id, Sources.AUDIO)).use {
                     if (it.moveToFirst()) put(id, it.getLong(0))
                 }
@@ -172,18 +206,58 @@ class Vault(
         }
     }
 
-    @Synchronized internal fun ownSummaries(): List<ConversationSummary> = summaryRows("own_summaries", "")
+    /** Summaries this phone wrote that still match their recordings; see [ownSummaryCurrent]. */
+    @Synchronized internal fun ownSummaries(): List<ConversationSummary> =
+        summaryRows("own_summaries", "").filter(::ownSummaryValid)
 
-    @Synchronized internal fun saveOwnSummary(s: ConversationSummary): Boolean {
-        if (summaryExclusions(s.recordIds).isNotEmpty() || s.recordIds.any(::isRecordDeleted)) return false
-        transaction {
+    private fun ownSummaryValid(s: ConversationSummary): Boolean =
+        summaryInputRevisions(s.recordIds)?.let { ownSummaryCurrent(s.recordRevisions, it) } == true &&
+            s.aliasRevisions == summaryAliasRevisions(s.recordIds)
+
+    /**
+     * The final text version of each root when these recordings may be summarized on this phone: all recorded by
+     * this phone, present, not deleted, never private, not excluded. Null when they may not.
+     */
+    @Synchronized internal fun summaryInputRevisions(rootIds: List<String>): Map<String, String>? {
+        if (rootIds.isEmpty() || rootIds.toSet().size != rootIds.size) return null
+        if (summaryExclusions(rootIds).isNotEmpty()) return null
+        return buildMap { for (id in rootIds) put(id, localSummaryRevision(id) ?: return null) }
+    }
+
+    private fun localSummaryRevision(root: String): String? {
+        if (isRecordDeleted(root)) return null
+        val recorded = db.rawQuery(
+            """SELECT 1 FROM records WHERE id=? AND source=? AND corrects IS NULL AND json_extract(wire,'$.device')=?
+               AND json_extract(wire,'$.capture.method')='asr'""",
+            arrayOf(root, Sources.AUDIO, prefs.device),
+        ).use { it.moveToFirst() }
+        if (!recorded || syncState(root) == "remote") return null
+        val private = db.rawQuery("$RECORD_VERSIONS SELECT 1 FROM tree JOIN records r USING(id) WHERE r.sensitivity='private' LIMIT 1",
+            arrayOf(root)).use { it.moveToFirst() }
+        if (private) return null
+        return latestCorrection(root)?.id ?: root
+    }
+
+    /**
+     * Saves a summary only if every root is still at [expectedRevisions] (read when its input was), checked in the
+     * same write. The versions are stored and later sent with it.
+     */
+    @Synchronized internal fun saveOwnSummary(s: ConversationSummary, expectedRevisions: Map<String, String>): Boolean {
+        if (expectedRevisions.keys != s.recordIds.toSet()) return false
+        val saved = transaction {
+            if (summaryInputRevisions(s.recordIds) != expectedRevisions ||
+                summaryAliasRevisions(s.recordIds) != s.aliasRevisions) return@transaction false
             // A conversation that grew or shrank replaces the summary of its old shape.
             for (id in s.recordIds) deleteOwnSummariesForRecord(id)
             db.delete("summary_deliveries", "id=?", arrayOf(s.id))
-            db.execSQL("INSERT OR REPLACE INTO own_summaries(id,record_ids,start,end,title,summary,points,point_sources) VALUES(?,?,?,?,?,?,?,?)",
+            db.execSQL("INSERT OR REPLACE INTO own_summaries(id,record_ids,start,end,title,summary,points,point_sources,record_revisions,name_spellings,participant_alias_revisions) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 arrayOf<Any?>(s.id, JSONArray(s.recordIds).toString(), s.start, s.end, s.title, s.summary,
-                    JSONArray(s.points).toString(), s.pointSources?.toSourceJson()?.toString()))
+                    JSONArray(s.points).toString(), s.pointSources?.toSourceJson()?.toString(),
+                    JSONObject(expectedRevisions).toString(), s.nameSpellings.takeIf { it.isNotEmpty() }?.toSpellingJson()?.toString(),
+                    s.aliasRevisions.takeIf { it.isNotEmpty() }?.let(::aliasVersionJson)?.toString()))
+            true
         }
+        if (!saved) return false
         changes.value++
         if (syncConnection().liveDestination() != null) onSendableChange()
         return true
@@ -216,14 +290,35 @@ class Vault(
         if (destination != null) onSendableChange()
     }
 
-    /** Own summaries the Mac has not adopted yet, once every record in them has reached the Mac. */
+    /**
+     * Own summaries this destination has not settled, once it confirmed every root and holds each text version the
+     * summary was written from (it confirmed the edit, or sent the edit itself).
+     */
     @Synchronized internal fun unsentSummaries(destination: SyncDestination): List<ConversationSummary> {
         if (!isActive(destination) || summaryModel()?.optBoolean("enabled") != true) return emptyList()
         return summaryRows("own_summaries", "WHERE id NOT IN (SELECT id FROM summary_deliveries WHERE hub=?)", arrayOf(destination.hub))
-            .asSequence().filter { s -> s.recordIds.isNotEmpty() && summaryExclusions(s.recordIds).isEmpty() && s.recordIds.all { id ->
-                deliveryState(destination, id) == "confirmed" && !hasRestrictedSummaryInput(id, destination.hub)
-            } }.take(50).toList()
+            .asSequence().mapNotNull { s ->
+                val current = summaryInputRevisions(s.recordIds) ?: return@mapNotNull null
+                if (!ownSummaryCurrent(s.recordRevisions, current) || summaryAliasRevisions(s.recordIds) != s.aliasRevisions) return@mapNotNull null
+                val ready = summaryDeliverable(current, confirmed = { deliveryState(destination, it) == "confirmed" },
+                    fromTarget = { remoteCorrectionFrom(destination.hub, it) }) &&
+                    s.recordIds.none { hasRestrictedSummaryInput(it, destination.hub) } &&
+                    s.aliasRevisions.keys.all { root ->
+                        val version = latestCorrection(root) ?: get(root) ?: return@all false
+                        val scope = participantScope(root)
+                        participantAliases(root, version.body, allowPrivate = false).values.all {
+                            conversationAliases.confirmed(destination.hub, scope, it)
+                        }
+                    }
+                // An older summary without versions was proven unrevised above and goes out as before.
+                s.takeIf { ready }
+            }.take(50).toList()
     }
+
+    private fun remoteCorrectionFrom(hub: String, id: String): Boolean = db.rawQuery(
+        "SELECT 1 FROM records r JOIN sync_records s USING(id) WHERE r.id=? AND s.state='remote' AND r.sync_hub=?",
+        arrayOf(id, hub),
+    ).use { it.moveToFirst() }
 
     // A cached summary can predate a privacy correction or contain wording pulled from another hub.
     // SQLCipher binds rawQuery arguments as strings and rejects null, so the unpaired case gets its own query:
@@ -248,48 +343,154 @@ class Vault(
         }
     }
 
-    /** What the list and detail show: the phone's own summary first, the Mac's for conversations the phone did not write. */
-    @Synchronized internal fun summaries(): List<ConversationSummary> {
-        val own = ownSummaries()
-        val covered = own.flatMap { it.recordIds }.toSet()
-        return own + macSummaries().filter { m -> m.recordIds.none(covered::contains) }
-    }
+    /** What the list, detail, search and sharing show: only summaries this phone wrote and that are still current. */
+    @Synchronized internal fun summaries(): List<ConversationSummary> = ownSummaries()
 
-    private fun summaryRows(table: String, where: String, args: Array<String> = emptyArray()): List<ConversationSummary> =
-        db.rawQuery("SELECT id,record_ids,start,end,title,summary,points,point_sources FROM $table $where ORDER BY start", args).use { c ->
+    private fun summaryRows(table: String, where: String, args: Array<String> = emptyArray()): List<ConversationSummary> {
+        val revisions = if (table == "own_summaries") "record_revisions" else "NULL"
+        val spellings = if (table == "own_summaries") "name_spellings" else "NULL"
+        val aliases = if (table == "own_summaries") "participant_alias_revisions" else "NULL"
+        return db.rawQuery("SELECT id,record_ids,start,end,title,summary,points,point_sources,$revisions,$spellings,$aliases FROM $table $where ORDER BY start", args).use { c ->
             buildList {
                 while (c.moveToNext()) {
                     val ids = JSONArray(c.getString(1)); val points = JSONArray(c.getString(6))
                     val summary = ConversationSummary(c.getString(0), List(ids.length(), ids::getString), c.getLong(2), c.getLong(3),
                         c.getString(4), c.getString(5), List(points.length(), points::getString),
-                        if (c.isNull(7)) null else decodePointSources(JSONArray(c.getString(7)), points.length()))
+                        if (c.isNull(7)) null else decodePointSources(JSONArray(c.getString(7)), points.length()),
+                        if (c.isNull(8)) null else decodeRecordRevisions(JSONObject(c.getString(8))),
+                        if (c.isNull(9)) emptyList() else decodeNameSpellings(JSONArray(c.getString(9))),
+                        if (c.isNull(10)) emptyMap() else JSONObject(c.getString(10)).let { encoded ->
+                            encoded.keys().asSequence().associateWith { root ->
+                                encoded.getJSONArray(root).let { versions -> List(versions.length(), versions::getString) }
+                            }
+                        })
                     add(summary.withCurrentSources { id -> get(id)?.let { latestCorrection(id) ?: it } })
                 }
             }
         }
-
-    /** Replaces every cached summary in [from]..[to] with what the Mac returned for that window. */
-    @Synchronized internal fun saveMacSummaries(destination: SyncDestination, from: Long, to: Long, list: JSONArray) {
-        if (!isActive(destination)) return
-        val rows = (0 until list.length()).map { decodeConversationSummary(list.getJSONObject(it)) }
-        transaction {
-            db.execSQL("DELETE FROM mac_summaries WHERE end>=? AND start<=?", arrayOf(from, to))
-            for (r in rows) {
-                if (summaryExclusions(r.recordIds).isNotEmpty() || r.recordIds.any(::isRecordDeleted)) continue
-                db.execSQL("INSERT OR REPLACE INTO mac_summaries(id,record_ids,start,end,title,summary,points,point_sources) VALUES(?,?,?,?,?,?,?,?)",
-                    arrayOf<Any?>(r.id, JSONArray(r.recordIds).toString(), r.start, r.end, r.title, r.summary,
-                        JSONArray(r.points).toString(), r.pointSources?.toSourceJson()?.toString()))
-            }
-        }
-        changes.value++
     }
 
+    /** The old computer-written cache. Emptied on every open and never filled again; kept for older callers. */
     @Synchronized internal fun macSummaries(): List<ConversationSummary> = summaryRows("mac_summaries", "")
     /** Same source/ref returns its original ID, so an interrupted audio publish can finish its metadata.
      * Permission and tombstone rejection still return null; duplicates never rewrite the original. */
     fun ingest(draft: Draft): String? = ingest(draft, ZoneOffset.UTC)
 
-    @Synchronized internal fun ingest(draft: Draft, offset: ZoneOffset, localOnlyAudio: Boolean = false): String? {
+    @Synchronized internal fun ingest(draft: Draft, offset: ZoneOffset, localOnlyAudio: Boolean = false): String? =
+        ingestDraft(draft, offset, localOnlyAudio)
+
+    @Synchronized internal fun correctConversationLine(root: String, edit: TranscriptLineCorrection, input: String): String {
+        val record = get(root) ?: throw TranscriptLineConflict(null, null)
+        requireLocalActivityRecords(setOf(root))
+        val current = latestCorrection(root) ?: record
+        val body = replaceTranscriptLine(current.id, current.body, edit, input)
+        val draft = Draft(Sources.CORRECTION, current.title, body,
+            start = maxOf(System.currentTimeMillis(), current.start + 1), method = "manual",
+            private = record.sensitivity == "private" || current.sensitivity == "private", corrects = root)
+        return checkNotNull(ingestDraft(draft, ZoneOffset.UTC, false, edit))
+    }
+
+    private fun participantScope(root: String): String {
+        val scene = wire(root)?.let(::JSONObject)?.optJSONObject("context")?.optJSONObject("extra")
+            ?.optString("conversation_scene_id")?.takeIf(conversationSceneId::matches)
+        return conversationAliases.scope(root, scene)
+    }
+
+    private fun aliasLine(body: String, participant: String) =
+        body.lineSequence().indexOfFirst { numberedParticipant(it) == participant }
+
+    private fun aliasRoots(scope: String): List<Pair<HistoryRecord, HistoryRecord>> =
+        conversationAliases.roots(scope).mapNotNull { id ->
+            get(id)?.takeIf { it.source == Sources.AUDIO && it.corrects == null }?.let { it to (latestCorrection(id) ?: it) }
+        }
+
+    @Synchronized internal fun participantAliases(root: String, body: String, allowPrivate: Boolean = true): Map<String, ParticipantAlias> {
+        val scope = participantScope(root)
+        val aliases = conversationAliases.forScope(scope)
+        if (!allowPrivate && aliases.isNotEmpty() && aliasRoots(scope).any(::privateAliasRoot)) return emptyMap()
+        return aliases.filter { (participant, alias) -> (allowPrivate || !alias.private) && aliasLine(body, participant) >= 0 }
+    }
+
+    private fun privateAliasRoot(pair: Pair<HistoryRecord, HistoryRecord>) =
+        pair.first.sensitivity == "private" || pair.second.sensitivity == "private"
+
+    @Synchronized internal fun summaryAliasRevisions(roots: List<String>): Map<String, List<String>> = buildMap {
+        for (root in roots) {
+            val version = latestCorrection(root) ?: this@Vault.get(root) ?: continue
+            val aliases = participantAliases(root, version.body, allowPrivate = false).values.map(ParticipantAlias::revision)
+            if (aliases.isNotEmpty()) put(root, aliases)
+        }
+    }
+
+    @Synchronized internal fun setParticipantAlias(root: String, revision: String, line: Int, expected: String?,
+        input: String, sameScene: Set<String>) {
+        val name = requireNotNull(normalizeParticipantName(input)).takeIf(String::isNotEmpty)
+        transaction {
+            requireLocalActivityRecords(setOf(root))
+            val current = latestCorrection(root) ?: checkNotNull(get(root))
+            check(current.id == revision)
+            val participant = checkNotNull(current.body.split('\n').getOrNull(line)?.let(::numberedParticipant))
+            val scope = participantScope(root)
+            check(conversationAliases.forScope(scope)[participant]?.revision == expected)
+            // Previously recorded pieces can still be proven by AudioLedger on this phone.
+            val scopes = (sameScene + root).filter(::canCorrectConversationLine).map(::participantScope).toSet()
+            val private = scopes.any { aliasRoots(it).any(::privateAliasRoot) }
+            for (memberScope in scopes) {
+                val affected = aliasRoots(memberScope).filter { (_, version) -> aliasLine(version.body, participant) >= 0 }
+                if (affected.isEmpty()) continue
+                conversationAliases.write(memberScope, ParticipantAlias(participant, name, Ids.next(), private), local = true)
+                affected.forEach { (record, _) -> deleteSummariesForRecord(record.id) }
+            }
+        }
+        changes.value++
+        if (syncConnection().liveDestination() != null) onSendableChange()
+    }
+
+    @Synchronized internal fun pendingParticipantAliases(destination: SyncDestination, limit: Int): List<AliasWrite> {
+        if (!isActive(destination)) return emptyList()
+        return conversationAliases.pending(destination.hub).asSequence().mapNotNull { (scope, alias, expected) ->
+            val roots = aliasRoots(scope)
+            if (roots.any(::privateAliasRoot)) return@mapNotNull null
+            roots.firstNotNullOfOrNull { (root, version) ->
+                val line = aliasLine(version.body, alias.participant)
+                if (line < 0 || !canCorrectConversationLine(root.id) || deliveryState(destination, root.id) != "confirmed" ||
+                    (version.id != root.id && deliveryState(destination, version.id) != "confirmed" &&
+                        !remoteCorrectionFrom(destination.hub, version.id))) null
+                else AliasWrite(scope, root.id, version.id, line, alias, expected)
+            }
+        }.take(limit).toList()
+    }
+
+    @Synchronized internal fun confirmParticipantAlias(destination: SyncDestination, write: AliasWrite, reply: JSONObject) {
+        if (!isActive(destination) || conversationAliases.forScope(write.scope)[write.alias.participant] == null) return
+        if (reply.optBoolean("conflict") && !reply.has("alias_revision")) return
+        val confirmed = reply.optString("alias_revision").takeIf { !reply.isNull("alias_revision") && it.isNotEmpty() }
+        conversationAliases.confirm(destination.hub, write.scope, write.alias.participant, write.alias.revision, confirmed)
+    }
+
+    private fun receiveParticipantAlias(destination: SyncDestination, change: AliasChange) {
+        if (!canCorrectConversationLine(change.recordId)) return
+        val scope = participantScope(change.recordId)
+        val roots = aliasRoots(scope)
+        val current = roots.firstOrNull { it.first.id == change.recordId }?.second ?: return
+        if (roots.any(::privateAliasRoot) ||
+            current.body.split('\n').getOrNull(change.lineIndex)?.let(::numberedParticipant) != change.alias.participant) return
+        val previous = conversationAliases.forScope(scope)[change.alias.participant]
+        val pending = conversationAliases.pending(destination.hub).any { (key, alias) ->
+            key == scope && alias.participant == change.alias.participant
+        }
+        // Preserve an edit that was still in progress locally when the remote change arrived.
+        if (pending && previous != null) {
+            conversationAliases.confirm(destination.hub, scope, previous.participant, previous.revision, change.alias.revision)
+            return
+        }
+        if (previous == change.alias) return
+        conversationAliases.write(scope, change.alias, local = false)
+        conversationAliases.confirm(destination.hub, scope, change.alias.participant, change.alias.revision, change.alias.revision)
+        roots.forEach { (root, _) -> deleteSummariesForRecord(root.id) }
+    }
+
+    private fun ingestDraft(draft: Draft, offset: ZoneOffset, localOnlyAudio: Boolean, edit: TranscriptLineCorrection? = null): String? {
         // 手机只采集录音；补写和修正是用户或 Mac 写的。其他来源只剩旧版本留下的记录，不再接收新的。
         val manual = draft.source in setOf(Sources.NOTE, Sources.CORRECTION)
         require(!localOnlyAudio || draft.source == Sources.AUDIO)
@@ -318,8 +519,18 @@ class Vault(
             .put("capture", JSONObject().put("method", draft.method))
         draft.end?.let { wire.put("t_end", time(it)) }
         app?.let { wire.put("context", JSONObject().put("app", it.text)) }
+        if (draft.source == Sources.AUDIO && draft.method == "asr") {
+            draft.conversationScene?.takeIf(conversationSceneId::matches)?.let { scene ->
+                val context = wire.optJSONObject("context") ?: JSONObject()
+                wire.put("context", context.put("extra", JSONObject().put("conversation_scene_id", scene)))
+            }
+        }
         ref?.let { wire.put("source_ref", it) }
         draft.corrects?.let { wire.put("corrects", it) }
+        edit?.let {
+            val safe = it.copy(originalText = Secrets.redact(it.originalText).text)
+            wire.put("context", JSONObject().put("extra", JSONObject().put(LINE_CORRECTION_KEY, safe.wire())))
+        }
         val connection = syncConnection()
         val replay = !localOnlyAudio && !draft.private && when (draft.source) {
             Sources.AUDIO -> draft.method == "asr" && ref != null && body.text.isNotBlank()
@@ -336,8 +547,27 @@ class Vault(
             put("sync_hub", connection.liveDestination()?.hub)
         }
         fun insert() = db.insertWithOnConflict("records",null,values,SQLiteDatabase.CONFLICT_IGNORE)
-        val row = if (localOnlyAudio) transaction {
-            insert().also { if (it != -1L) setSyncState(id, "local") }
+        val row = if (localOnlyAudio || draft.corrects != null) transaction {
+            if (edit != null) {
+                val root = checkNotNull(draft.corrects)
+                val record = get(root) ?: throw TranscriptLineConflict(null, null)
+                requireLocalActivityRecords(setOf(root))
+                val current = latestCorrection(root) ?: record
+                val currentText = current.body.split('\n').getOrNull(edit.lineIndex)?.let(::editableTranscriptLine)?.text
+                if (current.id != edit.expectedRevisionId || currentText != edit.originalText) {
+                    throw TranscriptLineConflict(current.id, currentText)
+                }
+                require(changedTranscriptText(current.body, body.text, edit, Secrets.redact(current.body).text) != null)
+            }
+            insert().also {
+                if (it != -1L && localOnlyAudio) setSyncState(id, "local")
+                // Any edit, public or private, withdraws summaries written from the older text, in the same write.
+                if (it != -1L) draft.corrects?.let { parent ->
+                    val root = rootOf(parent)
+                    deleteSummariesForRecord(root)
+                    if (draft.private) localActivities.removeFor(root)
+                }
+            }
         } else insert()
         if (row == -1L) return ref?.let {
             db.rawQuery("SELECT id FROM records WHERE source=? AND ref=?", arrayOf(draft.source,it)).use { c -> if(c.moveToFirst())c.getString(0) else null }
@@ -373,13 +603,16 @@ class Vault(
         val latest = mutableMapOf<String, HistoryRecord>()
         db.rawQuery(
             """WITH RECURSIVE versions(root, id) AS (
-                 SELECT id,id FROM records WHERE source=? AND json_extract(wire,'$.device')=?
+                 SELECT id,id FROM records WHERE source=? AND corrects IS NULL AND json_extract(wire,'$.device')=?
                    AND json_extract(wire,'$.capture.method')='asr'
+                   AND NOT EXISTS (SELECT 1 FROM sync_records s WHERE s.id=records.id AND s.state='remote')
                  UNION ALL SELECT v.root,r.id FROM versions v JOIN records r ON r.corrects=v.id
                )
                SELECT r.id,r.source,r.title,r.body,r.start,r.end,r.app,r.sensitivity,r.corrects,r.redactions,v.root
-               FROM versions v JOIN records r ON r.id=v.id ORDER BY r.start DESC,r.id DESC""",
-            arrayOf(Sources.AUDIO, prefs.device),
+               FROM versions v JOIN records r ON r.id=v.id
+               WHERE NOT EXISTS (SELECT 1 FROM record_deliveries d WHERE d.id=r.id AND d.state='rejected' AND d.reason LIKE ?)
+               ORDER BY r.start DESC,r.id DESC""",
+            arrayOf(Sources.AUDIO, prefs.device, "$LINE_CORRECTION_CONFLICT%"),
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val root = cursor.getString(10)
@@ -397,19 +630,87 @@ class Vault(
     @Synchronized fun sources(): List<String> = db.rawQuery("SELECT DISTINCT source FROM records ORDER BY source", emptyArray<String>()).use { c ->
         buildList { while(c.moveToNext()) add(c.getString(0)) }
     }
-    @Synchronized fun corrections(id: String): List<HistoryRecord> {
+    @Synchronized fun corrections(id: String, includeConflicted: Boolean = false): List<HistoryRecord> {
         val ids = mutableListOf(id)
         val result = mutableListOf<HistoryRecord>()
         var i = 0
         while(i < ids.size) {
             db.rawQuery("SELECT id FROM records WHERE corrects=? ORDER BY start,id", arrayOf(ids[i++])).use { c ->
-                while(c.moveToNext()) if(c.getString(0) !in ids) { ids += c.getString(0); get(c.getString(0))?.let { result += it } }
+                while(c.moveToNext()) if(c.getString(0) !in ids) {
+                    val child = c.getString(0)
+                    ids += child
+                    if (includeConflicted || lineRejection(child) == null) get(child)?.let { result += it }
+                }
             }
         }
         return result
     }
     /** The newest version in a record's correction chain, the one readers show. */
     @Synchronized fun latestCorrection(id: String): HistoryRecord? = corrections(id).maxWithOrNull(compareBy({ it.start }, { it.id }))
+
+    @Synchronized internal fun isCurrentConversationRevision(root: String, revision: String): Boolean =
+        get(root) != null && (latestCorrection(root)?.id ?: root) == revision
+    @Synchronized internal fun canCorrectConversationLine(root: String): Boolean =
+        runCatching { requireLocalActivityRecords(setOf(root)) }.isSuccess
+
+    @Synchronized internal fun previousConversationLines(root: String, current: HistoryRecord): Map<Int, String> = buildMap {
+        var version = current
+        val seen = mutableSetOf<String>()
+        while (version.corrects == root && seen.add(version.id)) {
+            val edit = lineCorrection(version.id) ?: break
+            val previous = this@Vault.get(edit.expectedRevisionId)?.takeIf { rootOf(it.id) == root } ?: break
+            if (previous.sensitivity == "private" && current.sensitivity != "private" ||
+                storedLineReplacement(previous.body, version.body, edit) == null) break
+            if (edit.lineIndex !in this) put(edit.lineIndex, edit.originalText)
+            version = previous
+        }
+    }
+
+    @Synchronized internal fun conflictedConversationLines(root: String): Map<Int, RejectedConversationLine> = buildMap {
+        if (!canCorrectConversationLine(root)) return@buildMap
+        val destination = syncConnection().liveDestination()
+        val seen = mutableSetOf<Int>()
+        for (version in corrections(root, includeConflicted = true).sortedWith(compareByDescending<HistoryRecord> { it.start }.thenByDescending { it.id })) {
+            if (syncState(version.id) == "remote") continue
+            val edit = lineCorrection(version.id) ?: continue
+            if (!seen.add(edit.lineIndex)) continue
+            lineRejection(version.id) ?: continue
+            val previous = this@Vault.get(edit.expectedRevisionId) ?: continue
+            val savedVersion = destination?.let { lineRejection(version.id, it) }?.removePrefix(LINE_CORRECTION_CONFLICT)
+            val conflict = savedVersion?.takeIf { it.startsWith("|") }?.let {
+                lineConflictHeads[version.id] ?: TranscriptLineConflict(it.drop(1).ifEmpty { null }, null)
+            }
+            val awaiting = conflict?.takeIf {
+                it.revisionId == null || this@Vault.get(it.revisionId) == null
+            }
+            storedLineReplacement(previous.body, version.body, edit)?.let { put(edit.lineIndex, RejectedConversationLine(it, awaiting)) }
+        }
+    }
+
+    private fun storedLineReplacement(before: String, after: String, edit: TranscriptLineCorrection): String? =
+        changedTranscriptText(before, after, edit)
+            ?: changedTranscriptText(before, after, edit, Secrets.redact(before).text)
+
+    private fun lineCorrection(id: String) = wire(id)?.let { TranscriptLineCorrection.read(JSONObject(it)) }
+
+    private fun lineRejection(id: String, destination: SyncDestination? = null): String? {
+        val args = listOf(id, "$LINE_CORRECTION_CONFLICT%")
+        val scope = if (destination == null) "" else " AND hub=? AND device=?"
+        return db.rawQuery("SELECT reason FROM record_deliveries WHERE id=? AND state='rejected' AND reason LIKE ?$scope LIMIT 1",
+            (args + listOfNotNull(destination?.hub, destination?.device)).toTypedArray()).use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    }
+
+    private fun hasRejectedLineBase(id: String): Boolean {
+        val seen = mutableSetOf<String>()
+        var revision: String? = id
+        while (revision != null && seen.add(revision)) {
+            if (lineRejection(revision) != null) return true
+            revision = lineCorrection(revision)?.expectedRevisionId
+        }
+        return false
+    }
     @Synchronized fun count(): Long = db.rawQuery("SELECT count(*) FROM records", emptyArray<String>()).use { it.moveToFirst(); it.getLong(0) }
     @Synchronized fun wire(id: String): String? = db.rawQuery("SELECT wire FROM records WHERE id=?", arrayOf(id)).use { if(it.moveToFirst()) it.getString(0) else null }
     /** Wire payload for sync. Raw local records remain available through list/get/wire. */
@@ -439,6 +740,7 @@ class Vault(
                 Triple(c.getString(0), c.getString(1), c.getInt(2))
             }
             if (source !in Sources.UPLOADABLE) return null
+            if (source == Sources.CORRECTION && hasRejectedLineBase(current)) return null
             // 0.3 used the same source IDs for general notifications and imported/meeting audio.
             if ((source == Sources.AUDIO || source == Sources.NOTIFICATION) && scope < CHAT_AND_MICROPHONE_SCOPE) return null
             if ((source == Sources.CORRECTION) != (parent != null)) return null
@@ -468,6 +770,58 @@ class Vault(
 
     @Synchronized fun delete(id: String): Int = deleteRecords(listOf(id))
 
+    @Synchronized internal fun localActivityDescriptions(): List<LocalActivityDescription> = localActivities.read()
+
+    @Synchronized internal fun saveLocalActivityDescription(ids: Set<String>, description: String) {
+        transaction {
+            requireLocalActivityRecords(ids)
+            localActivities.save(ids, description)
+        }
+        changes.value++
+    }
+
+    /** Atomically withdraws the text, its derivatives, and saves the exact PCM erasure work. */
+    @Synchronized internal fun deleteLocalActivityRecords(ids: Set<String>): Set<String> {
+        val connection = syncConnection()
+        val destination = connection.liveDestination()
+        val legacyPairing = connection?.optBoolean("replayLegacy") == false
+        val removed = transaction {
+            val sources = requireLocalActivityRecords(ids)
+            val versions = ids.flatMap(::deletionTargets).toSet()
+            for ((id, ref) in sources) {
+                db.execSQL("INSERT INTO pending_activity_audio VALUES(?,?)", arrayOf(id, ref))
+                deleteTree(id, destination, legacyPairing)
+            }
+            versions
+        }
+        // secure_delete is enabled. A later disk/notification failure cannot roll back this already committed batch.
+        changes.value++
+        if (destination != null) runCatching(onSendableChange)
+        return removed
+    }
+
+    @Synchronized internal fun pendingActivityAudio(): List<AudioRecordDeletion> =
+        db.rawQuery("SELECT id,ref FROM pending_activity_audio", emptyArray<String>()).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(AudioRecordDeletion(cursor.getString(0), cursor.getString(1))) }
+        }
+
+    @Synchronized internal fun finishActivityAudioDeletion(ids: Set<String>) {
+        db.delete("pending_activity_audio", "id IN (SELECT value FROM json_each(?))", arrayOf(JSONArray(ids).toString()))
+    }
+
+    private fun requireLocalActivityRecords(ids: Set<String>): Map<String, String?> {
+        require(ids.isNotEmpty())
+        val records = db.rawQuery(
+            """SELECT r.id,r.ref FROM json_each(?) members JOIN records r ON r.id=members.value
+               WHERE r.source=? AND r.corrects IS NULL AND json_extract(r.wire,'$.device')=?
+                 AND json_extract(r.wire,'$.capture.method')='asr'
+                 AND NOT EXISTS (SELECT 1 FROM sync_records s WHERE s.id=r.id AND s.state='remote')""",
+            arrayOf(JSONArray(ids).toString(), Sources.AUDIO, prefs.device),
+        ).use { cursor -> buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1)) } }
+        check(records.keys == ids && ids.none(::isRecordDeleted))
+        return records
+    }
+
     /** Deletes every recording transcript that touches the period, with its corrections. Returns the deleted IDs. */
     @Synchronized internal fun deleteRecordings(from: Long, until: Long): Set<String> {
         val ids = db.rawQuery("SELECT id FROM records WHERE source=? AND start<? AND coalesce(end,start)>CAST(? AS INTEGER)",
@@ -475,7 +829,7 @@ class Vault(
             buildList { while (c.moveToNext()) add(c.getString(0)) }
         }
         if (ids.isEmpty()) return emptySet()
-        val removed = ids.toSet() + ids.flatMap { corrections(it) }.map { it.id }
+        val removed = ids.flatMap(::deletionTargets).toSet()
         deleteRecords(ids)
         return removed
     }
@@ -491,8 +845,26 @@ class Vault(
         return count
     }
 
+    private fun deletionTargets(id: String): List<String> = db.rawQuery(
+        """WITH RECURSIVE targets(id) AS (
+             SELECT ?
+             UNION SELECT r.id FROM records r JOIN targets t ON r.corrects=t.id
+             UNION SELECT r.id FROM records r JOIN targets t
+               ON json_extract(r.wire,'$.context.extra.$LINE_CORRECTION_KEY.expected_revision_id')=t.id
+               WHERE r.source='manual.correction'
+           ) SELECT id FROM targets""", arrayOf(id),
+    ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+
     private fun deleteTree(id: String, destination: SyncDestination?, legacyPairing: Boolean = false): Int {
-        val ids = listOf(id) + corrections(id).map { it.id }
+        val ids = deletionTargets(id)
+        // Deleting a correction changes the root's effective text too. Resolve it while all links still exist.
+        val root = rootOf(id)
+        val aliasScope = get(root)?.takeIf { it.source == Sources.AUDIO }?.let { participantScope(root) }
+        if (root == id) localActivities.removeFor(id)
+        if (root != id) {
+            deleteSummariesForRecord(root)
+            onTranscriptInvalidated(root)
+        }
         // Only the current paired device can delete its uploads, including writes that are awaiting a reply.
         if (destination != null) for (target in ids) {
             val delivery = deliveryState(destination, target)
@@ -511,13 +883,30 @@ class Vault(
             }
             db.delete("sync_records", "id=?", arrayOf(target))
             db.delete("record_deliveries", "id=?", arrayOf(target))
+            lineConflictHeads.remove(target)
             db.delete("summary_exclusions", "id=?", arrayOf(target))
             if (destination == null) db.delete("sync_deletes", "id=?", arrayOf(target))
             // A summary of a conversation that lost a record is wrong now; the phone rewrites it from what is left.
             deleteSummariesForRecord(target)
             count += db.delete("records", "id=?", arrayOf(target))
         }
+        if (aliasScope != null) for (participant in conversationAliases.forScope(aliasScope).keys) {
+            if (aliasRoots(aliasScope).none { (_, version) -> aliasLine(version.body, participant) >= 0 }) {
+                conversationAliases.remove(aliasScope, participant)
+            }
+        }
         return count
+    }
+
+    private fun rootOf(id: String): String {
+        var current = id
+        val seen = mutableSetOf<String>()
+        while (seen.add(current)) {
+            current = db.rawQuery("SELECT corrects FROM records WHERE id=?", arrayOf(current)).use {
+                if (it.moveToFirst() && !it.isNull(0)) it.getString(0) else null
+            } ?: return current
+        }
+        return current
     }
 
     private fun deleteOwnSummariesForRecord(id: String) {
@@ -576,7 +965,21 @@ class Vault(
             if (it.moveToFirst()) JSONObject(it.getString(0)) else null
         }
 
-    internal fun macAudioPolicy(): JSONObject? = syncConnection()?.optJSONObject("audio")
+    /** Removes that cache after the upgrade saved the phone's own values, also from a removed connection. */
+    @Synchronized internal fun retireLegacyAudioPolicy() {
+        val data = syncConnection() ?: return
+        if (data.remove("audio") == null) return
+        writeSyncConnection(data)
+        syncChanges.value++
+    }
+
+    @Synchronized internal fun retirePendingAudioSeed(connection: JSONObject) {
+        val pairing = connection.pairedDestination() ?: return
+        val current = syncConnection()?.takeIf { it.pairedDestination() == pairing } ?: return
+        if (current.remove(PENDING_AUDIO_SEED) == null) return
+        writeSyncConnection(current)
+        syncChanges.value++
+    }
 
     @Synchronized internal fun pairingKey(hub: String): Pair<String, String>? =
         db.rawQuery("SELECT public,wrapped FROM sync_pairing_keys WHERE hub=?", arrayOf(hub)).use {
@@ -593,6 +996,12 @@ class Vault(
     @Synchronized internal fun saveSyncConnection(data: JSONObject?) {
         val before = syncConnection()
         if (data != null && before.liveDestination()?.let { it == data.pairedDestination() } != true) return
+        // A sync round may have read its copy before offline audio initialization retired these fields.
+        // Only pairing and the audio initialization paths own their lifetime.
+        if (data != null && before != null) {
+            if (!before.has("audio")) data.remove("audio")
+            if (!before.has(PENDING_AUDIO_SEED)) data.remove(PENDING_AUDIO_SEED)
+        }
         storeSyncConnection(before, data)
     }
 
@@ -613,8 +1022,10 @@ class Vault(
             writeSyncConnection(data)
         }
         if (changedDestination) {
+            lineConflictHeads.clear()
             operationDestination = data.liveDestination()
             withOperationJournal { }
+            clearPreviousRecentDeliveries()
         }
         syncChanges.value++
         if (syncContentChanged(before, data)) changes.value++
@@ -650,6 +1061,39 @@ class Vault(
 
     // Capture observations snapshot this without opening the database or waiting on the Vault lock.
     internal fun operationDestination(): SyncDestination? = operationDestination
+
+    private fun clearPreviousRecentDeliveries() {
+        runCatching {
+            val store = recentOperations
+            transaction { store.binding(operationDestination?.let(::operationScope)) }
+        }
+    }
+
+    @Synchronized internal fun writeRecentOperation(event: RecentOperation, destination: SyncDestination?, gapAt: Long?) {
+        val store = recentOperations
+        transaction {
+            val scope = destination?.takeIf { it == operationDestination }?.let(::operationScope)
+            store.write(event, scope, System.currentTimeMillis(), gapAt)
+        }
+    }
+
+    @Synchronized internal fun recentOperationSnapshot(now: Long, gapAt: Long?): RecentOperationsSnapshot {
+        val store = recentOperations
+        return transaction { store.snapshot(now, gapAt) }
+    }
+
+    @Synchronized internal fun pruneRecentOperations() {
+        val store = recentOperations
+        transaction { store.prune(System.currentTimeMillis()) }
+    }
+
+    @Synchronized internal fun <T> withRecentOperationDelivery(
+        destination: SyncDestination, block: RecentOperationStore.(String) -> T,
+    ): T? {
+        if (destination != operationDestination) return null
+        val store = recentOperations
+        return transaction { store.block(operationScope(destination)) }
+    }
 
     /** Diagnostic storage is best effort and stays outside business transactions. */
     @Synchronized internal fun <T> withOperationJournal(
@@ -825,18 +1269,35 @@ class Vault(
         db.execSQL("INSERT OR REPLACE INTO record_deliveries VALUES(?,?,?,?,?)", arrayOf(destination.hub, id, destination.device, state, reason))
     }
 
-    @Synchronized internal fun applyReceipt(destination: SyncDestination, ids: List<String>, rejected: Map<Int, String>, deferred: Set<String> = emptySet()) {
+    @Synchronized internal fun applyReceipt(
+        destination: SyncDestination, ids: List<String>, rejected: Map<Int, String>,
+        deferred: Set<String> = emptySet(), conflicts: Map<Int, TranscriptLineConflict> = emptyMap(),
+    ) {
         if (!isActive(destination)) return
+        val invalidated = mutableSetOf<String>()
+        val receivedConflicts = mutableMapOf<String, TranscriptLineConflict>()
         transaction {
             ids.forEachIndexed { position, id ->
                 if (id !in deferred && deliveryState(destination, id) == "sending") {
                     val reason = rejected[position]
-                    setDeliveryState(destination, id, if (reason == null) "confirmed" else "rejected", reason)
+                    val lineConflict = reason == LINE_CORRECTION_CONFLICT && lineCorrection(id) != null
+                    val head = conflicts[position]?.takeIf { lineConflict }
+                    val savedReason = if (head == null) reason else "$LINE_CORRECTION_CONFLICT|${head.revisionId.orEmpty()}"
+                    setDeliveryState(destination, id, if (reason == null) "confirmed" else "rejected", savedReason)
                     if (reason == null) db.execSQL("UPDATE records SET sync_hub=? WHERE id=? AND sync_hub IS NULL",
                         arrayOf(destination.hub, id))
+                    if (lineConflict) {
+                        if (head != null) receivedConflicts[id] = head
+                        rootOf(id).let { root ->
+                            deleteSummariesForRecord(root)
+                            invalidated += root
+                        }
+                    }
                 }
             }
         }
+        lineConflictHeads.putAll(receivedConflicts)
+        invalidated.forEach(onTranscriptInvalidated)
         changes.value++
     }
 
@@ -866,11 +1327,13 @@ class Vault(
 
     @Synchronized internal fun rejectedReasons(includeReasons: Boolean): Map<String, Int> {
         val hub = syncConnection().liveDestination()?.hub ?: return emptyMap()
+        // A sentence edit that lost to a newer version is offered again on its conversation page, not reported here.
+        val pending = "FROM record_deliveries WHERE hub=? AND state='rejected' AND coalesce(reason,'') NOT LIKE ?"
         return db.rawQuery(
-            if (includeReasons) "SELECT reason,count(*) FROM record_deliveries WHERE hub=? AND state='rejected' GROUP BY reason ORDER BY count(*) DESC"
-            else "SELECT '',count(*) FROM record_deliveries WHERE hub=? AND state='rejected'",
-            arrayOf(hub),
-        ).use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getInt(1)) } }
+            if (includeReasons) "SELECT reason,count(*) $pending GROUP BY reason ORDER BY count(*) DESC"
+            else "SELECT '',count(*) $pending",
+            arrayOf(hub, "$LINE_CORRECTION_CONFLICT%"),
+        ).use { c -> buildMap { while (c.moveToNext()) if (c.getInt(1) > 0) put(c.getString(0), c.getInt(1)) } }
     }
 
     @Synchronized internal fun applyChanges(destination: SyncDestination, page: List<RecordChange>) {
@@ -882,6 +1345,7 @@ class Vault(
                     deleteTree(change.id, null)
                 }
                 is RecordChange.Correction -> insertRemoteCorrection(destination, change.record)
+                is RecordChange.ParticipantName -> receiveParticipantAlias(destination, change.change)
                 is RecordChange.SummaryExclusion -> {
                     if (!hasTombstone("id:${change.id}")) {
                         // Other hubs already holding this recording still need to learn about a new exclusion.
@@ -894,6 +1358,7 @@ class Vault(
                 }
             }
         }
+        lineConflictHeads.entries.removeAll { it.value.revisionId?.let { id -> get(id) != null } == true }
         if (page.isNotEmpty()) changes.value++
     }
 
@@ -902,6 +1367,12 @@ class Vault(
         val parent = record.getString("corrects")
         if (wire(id) != null || hasTombstone("id:" + id) || hasTombstone("id:" + parent)) return
         check(record.getString("source") == Sources.CORRECTION)
+        val expected = record.optJSONObject("context")?.optJSONObject("extra")
+            ?.optJSONObject(LINE_CORRECTION_KEY)?.optionalString("expected_revision_id")
+        if (expected != null && hasTombstone("id:" + expected)) {
+            deleteTree(id, null)
+            return
+        }
         val ref = record.optionalString("source_ref")
         if (ref != null && hasTombstone(Sources.CORRECTION + ":" + ref)) return
         val values = ContentValues().apply {
@@ -922,6 +1393,9 @@ class Vault(
         db.insertOrThrow("records", null, values)
         onTranscriptInvalidated(parent)
         setSyncState(id, "remote")
+        val root = rootOf(parent)
+        deleteSummariesForRecord(root)
+        if (record.getString("sensitivity") == "private") localActivities.removeFor(root)
     }
 
     @Synchronized fun close() { db.close() }
@@ -941,6 +1415,7 @@ internal sealed interface RecordChange {
     data class Delete(val id: String, val source: String?, val ref: String?) : RecordChange
     data class Correction(val record: JSONObject) : RecordChange
     data class SummaryExclusion(val id: String) : RecordChange
+    data class ParticipantName(val change: AliasChange) : RecordChange
 }
 
 internal const val RECORD_TOO_LARGE = "record_too_large"
@@ -981,12 +1456,20 @@ internal fun JSONObject.learnSummaryPointLimit(reply: JSONObject): Boolean {
 internal fun JSONObject.summaryUploadPointLimit(): Int =
     optLong(SUMMARY_MAX_POINTS_FIELD, 5).coerceAtMost(SummaryRules.MAX_POINTS.toLong()).toInt()
 
-/** A conversation summary of this phone's records, written by the phone itself or by the Mac. */
+/**
+ * A conversation summary of this phone's records, written by the phone itself. [recordRevisions] maps every root to
+ * the text version it was written from; null only for summaries saved before versions were kept.
+ */
 internal data class ConversationSummary(val id: String, val recordIds: List<String>, val start: Long, val end: Long,
-    val title: String, val summary: String, val points: List<String>, val pointSources: List<List<ConversationPointSource>>? = null) {
+    val title: String, val summary: String, val points: List<String>, val pointSources: List<List<ConversationPointSource>>? = null,
+    val recordRevisions: Map<String, String>? = null, val nameSpellings: List<NameSpelling> = emptyList(),
+    val aliasRevisions: Map<String, List<String>> = emptyMap()) {
     fun uploadJson(pointLimit: Int = points.size): JSONObject = JSONObject().put("id", id).put("record_ids", JSONArray(recordIds))
         .put("title", title).put("summary", summary).put("points", JSONArray(points.take(pointLimit))).apply {
             pointSources?.let { put("point_sources", it.take(pointLimit).toSourceJson()) }
+            recordRevisions?.let { put("record_revisions", JSONObject(it)) }
+            if (nameSpellings.isNotEmpty()) put("name_spellings", nameSpellings.toSpellingJson())
+            if (aliasRevisions.isNotEmpty()) put("participant_alias_revisions", aliasVersionJson(aliasRevisions))
         }
 
     fun withCurrentSources(version: (String) -> HistoryRecord?): ConversationSummary {
@@ -1006,6 +1489,30 @@ internal data class ConversationSummary(val id: String, val recordIds: List<Stri
 
 internal data class ConversationPointSource(val recordId: String, val revisionId: String, val lineIndex: Int)
 
+private fun aliasVersionJson(versions: Map<String, List<String>>) =
+    JSONObject().apply { versions.forEach { (root, revisions) -> put(root, JSONArray(revisions)) } }
+
+/**
+ * Whether a saved summary still matches its recordings. With versions they must equal the current ones; an older
+ * summary without versions only stays while no root has been edited.
+ */
+internal fun ownSummaryCurrent(saved: Map<String, String>?, current: Map<String, String>): Boolean =
+    if (saved == null) current.all { (root, revision) -> root == revision } else saved == current
+
+/**
+ * Whether a destination can check a summary: it confirmed every root and holds each edit the summary used, either
+ * because it confirmed the edit or because the edit came from that destination.
+ */
+internal fun summaryDeliverable(
+    revisions: Map<String, String>, confirmed: (String) -> Boolean, fromTarget: (String) -> Boolean,
+): Boolean = revisions.all { (root, revision) ->
+    confirmed(root) && (revision == root || confirmed(revision) || fromTarget(revision))
+}
+
+private fun decodeRecordRevisions(json: JSONObject): Map<String, String>? = buildMap {
+    for (key in json.keys()) put(key, json.opt(key) as? String ?: return null)
+}
+
 private fun List<List<ConversationPointSource>>.toSourceJson() = JSONArray(map { point ->
     JSONArray(point.map { source -> JSONObject().put("record_id", source.recordId)
         .put("revision_id", source.revisionId).put("line_index", source.lineIndex) })
@@ -1016,7 +1523,8 @@ internal fun decodeConversationSummary(json: JSONObject): ConversationSummary {
     val points = json.getJSONArray("points")
     return ConversationSummary(json.getString("id"), List(ids.length(), ids::getString),
         json.getLong("start_ms"), json.getLong("end_ms"), json.getString("title"), json.getString("summary"),
-        List(points.length(), points::getString), decodePointSources(json.optJSONArray("point_sources"), points.length()))
+        List(points.length(), points::getString), decodePointSources(json.optJSONArray("point_sources"), points.length()),
+        nameSpellings = decodeNameSpellings(json.optJSONArray("name_spellings")))
 }
 
 private fun decodePointSources(array: JSONArray?, points: Int): List<List<ConversationPointSource>>? {
@@ -1039,5 +1547,4 @@ private fun decodePointSources(array: JSONArray?, points: Int): List<List<Conver
 internal fun syncContentChanged(before: JSONObject?, after: JSONObject?): Boolean =
     (before == null) != (after == null) || before.liveDestination() != after.liveDestination() ||
         before?.optString("device") != after?.optString("device") ||
-        before?.optBoolean("removed") != after?.optBoolean("removed") ||
-        before?.optJSONObject("audio")?.toString() != after?.optJSONObject("audio")?.toString()
+        before?.optBoolean("removed") != after?.optBoolean("removed")

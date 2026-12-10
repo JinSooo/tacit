@@ -1,6 +1,8 @@
 package top.jinso.tacit.sync
 
 import top.jinso.tacit.core.optionalString
+import top.jinso.tacit.core.TranscriptLineCorrection
+import top.jinso.tacit.core.changedTranscriptText
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -118,7 +120,31 @@ internal class TimelineSync(private val cache: TimelineCache, private val now: (
     }
 }
 
-internal data class TimelineOriginal(val id: String, val source: String, val title: String, val body: String, val start: Instant)
+internal data class TimelineOriginal(
+    val id: String, val source: String, val title: String, val body: String, val start: Instant,
+    val previousLines: Map<Int, String> = emptyMap(),
+    // A present line index with a null value is collapsed.
+    val relisten: Map<Int, String?> = emptyMap(),
+)
+
+private data class TimelineOriginalVersion(val body: StringBuilder, val edit: TranscriptLineCorrection?, val parent: String?) {
+    val relisten = mutableMapOf<Int, String?>()
+
+    fun append(page: JSONObject, readRelisten: Boolean) {
+        body.append(page.getString("body"))
+        if (!readRelisten) return
+        val result = page.optJSONObject("relisten")?.takeIf { it.optString("revision_id") == page.getString("id") }
+        val lines = result?.optJSONArray("lines") ?: return
+        for (position in 0 until lines.length()) {
+            val line = lines.optJSONObject(position) ?: continue
+            val index = line.optInt("line_index", -1).takeIf { it >= 0 } ?: continue
+            val replacement = line.opt("replacement") as? String
+            if (line.opt("collapsed") == true && replacement == null) relisten[index] = null
+            else if (replacement != null && replacement.isNotBlank() && '\n' !in replacement && '\r' !in replacement &&
+                !line.has("collapsed")) relisten[index] = replacement
+        }
+    }
+}
 
 /**
  * Results belong to the requesting detail page. This reader has no storage or relay journal.
@@ -129,7 +155,7 @@ internal suspend fun readTimelineOriginals(ids: Set<String>, send: TimelineReque
     var retries = 0
     while (true) {
         val records = linkedMapOf<String, TimelineOriginal>()
-        val versions = mutableMapOf<String, MutableMap<Pair<Instant, String>, StringBuilder>>()
+        val versions = mutableMapOf<String, MutableMap<Pair<Instant, String>, TimelineOriginalVersion>>()
         try {
             for (batch in ids.chunked(50)) {
                 val body = JSONObject().put("ids", JSONArray(batch)).put("include_corrections", true)
@@ -145,8 +171,10 @@ internal suspend fun readTimelineOriginals(ids: Set<String>, send: TimelineReque
                             if (corrections == null) records.getOrPut(id) {
                                 TimelineOriginal(id, record.getString("source"), record.optionalString("title").orEmpty(), "", start(record))
                             }
-                            val key = if (corrections == null) Instant.MIN to "" else start(version) to version.getString("id")
-                            versions.getOrPut(id, ::mutableMapOf).getOrPut(key, ::StringBuilder).append(version.getString("body"))
+                            val key = if (corrections == null) Instant.MIN to id else start(version) to version.getString("id")
+                            versions.getOrPut(id, ::mutableMapOf).getOrPut(key) {
+                                TimelineOriginalVersion(StringBuilder(), TranscriptLineCorrection.read(version), version.optionalString("corrects"))
+                            }.append(version, records[id]?.source == "mac.audio")
                         }
                     }
                     val next = page.optionalString("next_cursor")
@@ -155,7 +183,22 @@ internal suspend fun readTimelineOriginals(ids: Set<String>, send: TimelineReque
                 } while (cursor != null)
             }
             return records.values.map { record ->
-                record.copy(body = versions.getValue(record.id).maxWith(compareBy({ it.key.first }, { it.key.second })).value.toString())
+                val available = versions.getValue(record.id)
+                val current = available.maxWith(compareBy({ it.key.first }, { it.key.second }))
+                val byId = available.entries.associate { it.key.second to it.value }
+                val previous = buildMap {
+                    val seen = mutableSetOf<String>()
+                    var version = current.value
+                    while (version.parent == record.id) {
+                        val edit = version.edit ?: break
+                        if (!seen.add(edit.expectedRevisionId)) break
+                        val prior = byId[edit.expectedRevisionId] ?: break
+                        if (changedTranscriptText(prior.body.toString(), version.body.toString(), edit) == null) break
+                        if (edit.lineIndex !in this) put(edit.lineIndex, edit.originalText)
+                        version = prior
+                    }
+                }
+                record.copy(body = current.value.body.toString(), previousLines = previous, relisten = current.value.relisten.toMap())
             }
         } catch (error: DeviceStatus) {
             if (error.status != 409 || retries++ >= 2) throw error

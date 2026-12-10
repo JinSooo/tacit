@@ -6,7 +6,7 @@ English | [简体中文](zh/ai-tools-and-models.md)
 | --- | --- |
 | Record AI sessions in the timeline | **Settings › Sources › AI sessions**. Mac and Windows share ten session readers. [Supported tools](sources-and-recording.md) |
 | Let an assistant look up your history | **Settings › AI** (Mac) or **Settings › AI tools** (Windows). Connect a local tool or copy the standard MCP configuration for another client. |
-| Summarize your timeline | Mac: the model under **Settings › AI › Summary model**, how often under **Settings › Advanced › Summaries**. Windows: both under **Settings › AI models**. |
+| Summarize activities in your timeline | Mac has model settings in **Settings › AI › Summary model** and timing in **Settings › Advanced › Summaries**. Windows has both in **Settings › AI models**. |
 
 ## Connecting AI tools (MCP)
 
@@ -69,6 +69,8 @@ Open **Settings › AI › Summary model** on Mac or **Settings › AI models** 
 - **Anthropic API**: Direct Anthropic API key (stored in macOS Keychain on Mac or protected with Windows DPAPI on Windows; never echoed back in the UI).
 - **OpenAI-compatible API / custom base URL**: Works with OpenAI, third-party relays, or your own self-hosted OpenAI-compatible server (including Ollama or LM Studio).
 
+On Mac, choose a preset in **Settings › AI › Summary model**. On Android, look in **Settings › Advanced › Phone conversation summaries**. Presets include DeepSeek, Alibaba Cloud Model Studio, Kimi, Zhipu AI, Volcano Ark (Doubao), MiniMax, SiliconFlow, Tencent Hunyuan, Baidu Qianfan, StepFun, and OpenRouter. Tacit fills in the service address and suggests a model. Enter your API key, and for Alibaba Cloud Model Studio, enter your workspace ID too.
+
 On first launch, if no model is configured yet, Tacit automatically checks your computer and defaults to Claude Code if installed, or Codex if only Codex is installed. If neither is present, the Setup checklist tells you right away so you can enter an API key or install a CLI.
 
 ### Unified vs. per-task model setup
@@ -83,11 +85,12 @@ Tacit runs three summary tasks: **Live** (polishing individual activities and co
 
 Under **Settings › Advanced › Summaries** on Mac (**Settings › AI models › Timeline summaries** on Windows), you control how often Tacit calls your model:
 
-- **Summarize timeline**: After each activity (once it has been quiet for 30 minutes), Hourly, or Only at night.
-- **Day overview**: Hourly, Every 3 hours, or Only at night.
+- **Summarize timeline** on Mac (**Timeline polish** on Windows) lets you choose after each activity (once it has been quiet for 30 minutes), hourly, or only at night.
 - **Daily token limit**: Unlimited by default, or set a daily token cap. When the cap is reached, all background summary calls pause until the next day while draft activities continue normally and **Test connection** remains usable.
 
 Next to these controls, Tacit shows your **7-day average daily token usage** and how much of it goes to the Timeline.
+
+Tacit writes the Day overview after the day ends. These settings control when individual activities are summarized.
 
 If a provider returns rate-limit or quota errors, Tacit automatically enters a cooldown (30 minutes for rate limits, 2 hours for exhausted quota, or longer if `Retry-After` specifies, up to 6 hours; 15 minutes after repeated timeouts or network failures). Errors requiring your action (invalid key, out of quota, missing CLI login) appear immediately in plain language; transient network or format errors retry automatically and only surface if a task fails for a full hour. Click **View reason** under an error row to inspect the redacted failure detail locally on your Mac.
 

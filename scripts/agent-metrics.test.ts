@@ -11,6 +11,24 @@ const search = (tool: string, result_ids: string[], session = tool + "-mcp") => 
   args: { session, cwd: "/synthetic/project", q: "synthetic search" }, result_ids, ok: 1 as const,
 });
 
+test("响应大小按 MCP 工具汇总，旧行只用已有字节数估算", () => {
+  const row = search("codex", []);
+  const report = summarize([
+    { ...row, bytes: 180, args: { ...row.args, response_tokens_est: 90 } },
+    { ...row, bytes: 120 },
+    { ...row, bytes: 0 },
+    { ...row, bytes: 80, kind: "timeline" },
+    { ...row, bytes: 900, kind: "append" },
+    { ...row, bytes: 1000, tool: "accuracy-eval" },
+    { ...context("codex"), bytes: 60 },
+  ], new Set());
+  expect(report.response_sizes.tools).toEqual([
+    { tool: "project", responses: 1, average_bytes: 60, average_tokens_est: 15, tokens_estimated_from_bytes: 1 },
+    { tool: "search", responses: 2, average_bytes: 150, average_tokens_est: 60, tokens_estimated_from_bytes: 1 },
+    { tool: "timeline", responses: 1, average_bytes: 80, average_tokens_est: 20, tokens_estimated_from_bytes: 1 },
+  ]);
+});
+
 test("默认排除评测和发布检查，排除工具不参与利用率或命中率", () => {
   const reads = [search("accuracy-eval", []), search("release-check", []), search("codex", ["result"]),
     context("accuracy-eval"), context("release-check"), context("codex")];

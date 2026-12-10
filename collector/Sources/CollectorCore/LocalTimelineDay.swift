@@ -140,13 +140,16 @@ public struct LocalTimelineDay: Sendable {
       return source
     } : nil
     let reviewed = !items.isEmpty || preserved?.detail?.reviewedItems != nil
-    let summary = preserved == nil ? Self.summary(from: items) : preserved?.detail?.summary
+    let overviewClosed = preserved?.detail?.overviewClosed
+    let summary = now < interval.end && overviewClosed != true
+      ? nil : preserved == nil ? Self.summary(from: items) : preserved?.detail?.summary
     let cutoff = preserved?.detail?.cutoff
     let detail: DayDiary.Body?
     if reviewed || summary != nil || cutoff != nil || sameDate?.detail != nil || !omitted.isEmpty {
       let referenced = Set(items.flatMap { $0.recordIds ?? [] })
       detail = .init(summary: summary, timeline: reviewed ? chapters(items) : preserved?.detail?.timeline,
-                     items: reviewed ? items : nil, omittedRecordIds: omitted.subtracting(referenced).sorted(), cutoff: cutoff)
+                     items: reviewed ? items : nil, omittedRecordIds: omitted.subtracting(referenced).sorted(),
+                     cutoff: cutoff, overviewClosed: overviewClosed)
     } else {
       detail = nil
     }

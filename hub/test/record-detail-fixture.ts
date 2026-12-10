@@ -58,7 +58,9 @@ export async function recordDetailFixture() {
     await agent("search", { tool: "summary-only", q: "Summary-only heading" });
     await agent("get", { tool: "brief-only", id: original.id, level: "brief" });
     const found = await agent("search", { tool: "codex", q: "violet rack" });
-    if (!found.records.some((row: { id: string }) => [old.id, original.id].includes(row.id))) throw new Error("Missing synthetic search result");
+    if (!found.records.some((row: { id: string }) => [`v:${old.id}`, `v:${original.id}`].includes(row.id))) {
+      throw new Error("Missing synthetic search result");
+    }
     await agent("get", { tool: "claude-code", id: old.id, level: "detail" });
     await agent("get", { tool: "current-read", id: original.id, level: "evidence" });
     ctx.db.db.prepare("UPDATE agent_reads SET args=json_remove(args, '$.target_kind') WHERE tool='current-read'").run();

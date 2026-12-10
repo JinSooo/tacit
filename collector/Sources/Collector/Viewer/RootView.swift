@@ -5,6 +5,7 @@ import CollectorCore
 struct RootView: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
+  @State private var segmentActionMessage: String?
   @AppStorage("viewer.sidebarVisible") private var sidebarVisible = true
 
   private var columnVisibility: Binding<NavigationSplitViewVisibility> {
@@ -58,10 +59,30 @@ struct RootView: View {
     .sheet(item: Binding(get: { store.recentDeletionRequest }, set: { store.recentDeletionRequest = $0 })) { request in
       RecentDeletionSheet(binding: request.binding)
     }
+    .sheet(item: Binding(get: { store.segmentActionRequest }, set: { store.segmentActionRequest = $0 }), onDismiss: {
+      segmentActionMessage = store.segmentActionNotice
+      store.segmentActionNotice = nil
+    }) { request in
+      SegmentActionSheet(request: request)
+    }
+    .alert(segmentActionMessage ?? "", isPresented: Binding(
+      get: { segmentActionMessage != nil }, set: { if !$0 { segmentActionMessage = nil } }
+    )) { Button(L10n.gotIt) { segmentActionMessage = nil } }
+    .onChange(of: store.api.currentBinding) { _, binding in
+      if let request = store.segmentActionRequest, request.target.binding != binding {
+        store.closeSegmentAction(notice: L10n.segmentConnectionChanged)
+      }
+    }
+    .sheet(item: Binding(get: { store.issueReportRequest }, set: { store.issueReportRequest = $0 })) { request in
+      IssueReportSheet(request: request)
+    }
     .onChange(of: store.recentDeletionBinding) { _, binding in
       if store.recentDeletionRequest?.binding != binding { store.recentDeletionRequest = nil }
     }
     .toolbar(removing: .sidebarToggle)
+    .sheet(item: Binding(get: { store.projectEdit }, set: { store.projectEdit = $0 })) { edit in
+      ProjectEditSheet(edit: edit)
+    }
     .projectRemovalConfirmation(
       isPresented: Binding(get: { store.projectToRemove != nil }, set: { if !$0 { store.projectToRemove = nil } }),
       presenting: store.projectToRemove, name: { $0.name }
@@ -317,8 +338,7 @@ struct Sidebar: View {
       .accessibilityValue(p.confirmed.value ? "" : L10n.unconfirmedProjectStatus)
       .help(p.confirmed.value ? p.name : L10n.unconfirmedProject(p.name))
       .contextMenu {
-        Button(L10n.removeProject, role: .destructive) { store.projectToRemove = p }
-          .disabled(store.removingProject)
+        ProjectMenuActions(project: p)
       }
       .tag(Page.project(p.id))
   }
@@ -451,9 +471,9 @@ struct CaptureFooter: View {
         Menu {
           Button(L10n.Menu.pauseHour) { store.perform(.pauseHour) }
           Button(L10n.Menu.pauseTomorrow) { store.perform(.pauseTomorrow) }
-          if let binding = store.recentDeletionBinding {
+          if store.recentDeletionBinding != nil {
             Divider()
-            Button(L10n.Settings.deleteRecentRecords, role: .destructive) { store.recentDeletionRequest = .init(binding: binding) }
+            Button(L10n.Settings.deleteRecentRecords, role: .destructive) { store.requestRecentDeletion() }
           }
         } label: { PhIcon("pause-circle", size: 18, label: L10n.pauseRecording).frame(width: 28, height: 28).contentShape(Rectangle()) }
           .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()

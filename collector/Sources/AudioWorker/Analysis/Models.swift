@@ -24,8 +24,10 @@ package protocol Transcription {
 }
 package protocol Inference: Transcription {
   func embedding(_ samples: [Float]) throws -> [Float]
+  func makeRelistener(language: String) throws -> any Transcription
 }
 package extension Inference {
+  func makeRelistener(language: String) throws -> any Transcription { throw WorkerError.models }
   func embedding(_ window: VoiceWindow, in samples: [Float]) throws -> [Float] {
     guard window.offset >= 0, window.offset <= samples.count, window.count > 0,
           window.count <= samples.count - window.offset else { throw WorkerError.cache }
@@ -36,12 +38,19 @@ package final class Models: Inference {
   let strings = Strings()
   let directory: URL
   private let speakerModelFile: URL
+  private let language: String
   private var recognizer: OpaquePointer?
   private var extractor: OpaquePointer?
-  package init(directory: URL, speakerModelFile: URL? = nil) throws {
+  package init(directory: URL, speakerModelFile: URL? = nil, language: String = "auto") throws {
     self.directory = directory
     self.speakerModelFile = speakerModelFile ??
       directory.appendingPathComponent("3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx")
+    self.language = language
+  }
+  package func makeRelistener(language: String) throws -> any Transcription {
+    let relistener = try Models(directory: directory, speakerModelFile: speakerModelFile, language: language)
+    _ = try relistener.transcriptionModel()
+    return relistener
   }
   private func speakerModel() throws -> OpaquePointer {
     if let extractor { return extractor }
@@ -63,7 +72,7 @@ package final class Models: Inference {
     var rc = SherpaOnnxOfflineRecognizerConfig()
     rc.feat_config.sample_rate = 16000; rc.feat_config.feature_dim = 80
     rc.model_config.sense_voice.model = strings.c(model.path)
-    rc.model_config.sense_voice.language = strings.c("auto"); rc.model_config.sense_voice.use_itn = 1
+    rc.model_config.sense_voice.language = strings.c(language); rc.model_config.sense_voice.use_itn = 1
     rc.model_config.tokens = strings.c(tokens.path)
     rc.model_config.num_threads = 4; rc.model_config.provider = strings.c("cpu"); rc.decoding_method = strings.c("greedy_search")
     guard let value = SherpaOnnxCreateOfflineRecognizer(&rc) else { throw WorkerError.models }

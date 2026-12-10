@@ -2,7 +2,9 @@ English | [简体中文](zh/troubleshooting.md)
 
 # Troubleshooting Tacit
 
-When reporting a problem, include what happened, when it happened, and your diagnostics. In Tacit, open **Settings › Advanced › Diagnostics** on Mac or **Settings › Maintenance › Diagnostics** on Windows, click **Preview and copy…**, review the contents, and click **Copy**. If the app won't open, start with what happened and when.
+On Mac, click **Report** next to a Timeline, summary, or transcription error. Review the draft, then click **Open in GitHub** or **Copy**. The preview works offline. You submit the issue yourself.
+
+If the error has no **Report** button, include what happened and roughly when. For local diagnostics, open **Settings › Advanced › Diagnostics** on Mac or **Settings › Maintenance › Diagnostics** on Windows, click **Preview and copy…**, review the contents, and click **Copy**. If the app won't open, start with what happened and when.
 
 Keep your data directory, key backup, and links with access tokens private.
 
@@ -40,7 +42,7 @@ In **Settings › Advanced › Run log** on Mac (**Settings › Maintenance › 
 2. Open **Settings › AI › Summary model** on Mac or **Settings › AI models** on Windows. If an error appears, click **View reason** under the error message (shown only locally on this computer) to see the details. Click **Test connection** to verify your model; if you made changes and see **Connection successful. Save to apply.**, click **Save** so they take effect.
 3. On Mac, if you use a proxy, Tacit uses the macOS HTTP/HTTPS system proxy automatically. PAC auto-proxy isn't supported yet—switch your proxy app to System Proxy / Global or TUN mode and test again.
 
-When reporting the issue, send the text from **View reason** together with your diagnostics from **Settings › Advanced › Diagnostics** on Mac or **Settings › Maintenance › Diagnostics** on Windows.
+On Mac, use **Report** beside a summary failure on the Timeline. If it’s unavailable, use the local diagnostics preview in **Settings › Advanced › Diagnostics**. On Windows, use **Settings › Maintenance › Diagnostics**. Keep the details from **View reason** on your computer.
 
 ## A recording hasn't been transcribed
 

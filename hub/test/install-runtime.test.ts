@@ -1,11 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { stageRuntime } from "../../scripts/stage-runtime.ts";
 import { relocateInstall } from "../src/relocate-install.ts";
 import { agentStatus } from "../src/agents-install.ts";
+import { tacitSkill, TACIT_SKILL_MARKER } from "../src/agent-cli/prompts.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -37,6 +38,40 @@ test("Windows upgrade migrates MCP registrations and removes backslash-path hook
     tacit: { command: bun, args: [cli, "mcp", "--tool", "claude-desktop"] }, other: { command: "other" },
   });
   expect(upgrade()).toEqual([]);
+});
+
+test("Upgrade refreshes only existing Tacit-managed skills and keeps the previous version", () => {
+  const home = temp(), claude = join(home, "claude-profile"), codex = join(home, "codex-profile");
+  const managed = join(claude, "skills", "tacit", "SKILL.md"), user = join(codex, "skills", "tacit", "SKILL.md");
+  const old = `${TACIT_SKILL_MARKER}\nSynthetic old skill\n`, userSkill = "Synthetic user skill\n";
+  const options = { windows: true, env: { Claude_Config_Dir: claude, Codex_Home: codex } };
+  const upgrade = () => relocateInstall("D:\\Runtime", "D:\\Runtime\\bun.exe", home, () => {}, options);
+  write(managed, old);
+  expect(upgrade()).toEqual([managed]);
+  expect(existsSync(user)).toBe(false);
+  expect(readFileSync(managed, "utf8")).toBe(tacitSkill());
+  const backup = readdirSync(claude).filter(name => name.startsWith(".tacit-skill.ra-backup-"));
+  expect(backup).toHaveLength(1);
+  expect(readFileSync(join(claude, backup[0]!), "utf8")).toBe(old);
+  write(user, userSkill);
+  expect(upgrade()).toEqual([]);
+  expect(readFileSync(user, "utf8")).toBe(userSkill);
+  expect(readdirSync(claude).filter(name => name.startsWith(".tacit-skill.ra-backup-"))).toEqual(backup);
+});
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("A skill refresh failure logs a fixed category and the upgrade still refreshes the other skill", () => {
+  const home = temp(), claude = join(home, ".claude"), codex = join(home, ".codex");
+  const blocked = join(claude, "skills", "tacit", "SKILL.md"), managed = join(codex, "skills", "tacit", "SKILL.md");
+  const old = `${TACIT_SKILL_MARKER}\nSynthetic old skill\n`;
+  write(blocked, old); write(managed, old);
+  chmodSync(claude, 0o500);
+  const log: string[] = [];
+  try {
+    expect(relocateInstall(join(home, "runtime"), process.execPath, home, category => log.push(category), { env: {} })).toEqual([managed]);
+    expect(log).toEqual(["agent_skill_refresh_failed"]);
+    expect(readFileSync(blocked, "utf8")).toBe(old);
+    expect(readFileSync(managed, "utf8")).toBe(tacitSkill());
+  } finally { chmodSync(claude, 0o700); }
 });
 
 // macOS 模式迁移：在 Windows 主机上 join() 会产出反斜杠路径，与 macOS 模式的 POSIX 判定混用，不是真实场景；Windows 由上一条用例覆盖。

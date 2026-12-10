@@ -131,6 +131,25 @@ export function ensureTimelineCorrectionProjections(sql: SQL) {
     "s.v", `substr(s.k,length(${prefix})+1)`));
 }
 
+/** Draft edit owners can be visible on another cached date without a saved day row. */
+export function ensureDraftCorrectionProjections(sql: SQL) {
+  if (sql.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='projection_draft_edit_insert'").get()) return;
+  const prefix = "'timeline_corrections:'";
+  for (const event of ["INSERT", "UPDATE", "DELETE"] as const) {
+    const key = `${event === "DELETE" ? "OLD" : "NEW"}.k`;
+    const date = `substr(${key},length(${prefix})+1)`;
+    const anchored = (row: "OLD" | "NEW") => `EXISTS (SELECT 1 FROM json_each(${row}.v) edit
+      WHERE json_type(edit.value,'$.t_start')='text')`;
+    const changed = event === "INSERT" ? anchored("NEW") : event === "DELETE" ? anchored("OLD")
+      : `OLD.v IS NOT NEW.v AND (${anchored("OLD")} OR ${anchored("NEW")})`;
+    sql.exec(trigger("draft_edit_" + event.toLowerCase(), event, "distill_state",
+      enqueue("day", "cached.entity_id", "'upsert'", "FROM projection_changes cached",
+        `cached.kind='day' AND cached.op='upsert' AND cached.entity_id<>${date}
+          AND cached.entity_id BETWEEN date(${date},'-2 days') AND date(${date},'+2 days')`, "1"),
+      `${key} GLOB 'timeline_corrections:*' AND ${changed}`));
+  }
+}
+
 /** The marker and affected rows share the enclosing write transaction. */
 export function projectionWithdrawal<T>(sql: SQL, write: () => T): T {
   return sql.transaction(() => {
@@ -158,12 +177,13 @@ export function historicalDraftDate(date: string, now: number) {
 }
 
 /** Withdrawals can affect projected drafts on dates with no saved day. */
-export function touchUnreviewedProjectionDays(sql: SQL, start: number, end: number, now: number) {
+export function touchUnreviewedProjectionDays(sql: SQL, start: number, end: number, now: number, includeReviewed = false) {
   const days = sql.prepare<[string, string, string], { date: string }>(`
     SELECT c.entity_id AS date FROM projection_changes c LEFT JOIN days d ON d.date=c.entity_id
     WHERE c.kind='day' AND c.op='upsert' AND c.entity_id BETWEEN ? AND ?
-      AND c.entity_id<? AND (d.detail IS NULL OR d.detail='null')`).all(
-    localDateString(Math.max(start, historicalDraftWindowStart(now))), localDateString(end), localDateString(now));
+      AND c.entity_id<=? ${includeReviewed ? "" : "AND (d.detail IS NULL OR d.detail='null')"}`).all(
+    localDateString(Math.max(start, historicalDraftWindowStart(now))), localDateString(end),
+    localDateString(includeReviewed ? now : localDayStartAt(now, -1)));
   for (const { date } of days) touchProjectionDay(sql, date);
 }
 

@@ -4,6 +4,7 @@ import enum CollectorCore.ViewerTime
 
 struct RemoteBackendSettingsSection<LocalRows: View>: View {
   @Bindable var model: RemoteBackendSettingsModel
+  @Environment(ViewerStore.self) private var store
   let queue: Int
   let sent: Int
   let openModels: () -> Void
@@ -110,7 +111,7 @@ struct RemoteBackendSettingsSection<LocalRows: View>: View {
     SettingsRow(L10n.Settings.inviteLink) {
       SecureField(L10n.Settings.inviteLink, text: $model.invitationText, prompt: Text(L10n.Settings.pasteInvite))
         .labelsHidden().textFieldStyle(.roundedBorder)
-        .onSubmit { Task { await model.checkConnection() } }
+        .onSubmit(checkInvitation)
         .disabled(model.busy)
     }
     if let invitation = model.invitation {
@@ -124,7 +125,7 @@ struct RemoteBackendSettingsSection<LocalRows: View>: View {
       SettingsRow(L10n.Settings.directAddress) {
         TextField(L10n.Settings.directAddress, text: $model.manualAddress, prompt: Text(verbatim: "https://tacit.example.com"))
           .labelsHidden().textFieldStyle(.roundedBorder).disabled(model.busy)
-          .onSubmit { Task { await model.checkConnection() } }
+          .onSubmit(checkInvitation)
       }
     }
     if model.busy {
@@ -132,9 +133,14 @@ struct RemoteBackendSettingsSection<LocalRows: View>: View {
     }
     actions {
       Button(L10n.Settings.cancel) { Task { await model.cancel() } }.disabled(model.busy)
-      Button(model.offerManualAddress ? L10n.Settings.retry : L10n.Settings.checkConnection) { Task { await model.checkConnection() } }
+      Button(model.offerManualAddress ? L10n.Settings.retry : L10n.Settings.checkConnection, action: checkInvitation)
         .buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(!model.canCheck)
     }
+  }
+
+  private func checkInvitation() {
+    if model.offerManualAddress, model.canCheck { store.noteDiagnosticButton(.retry) }
+    Task { await model.checkConnection() }
   }
 
   @ViewBuilder private var targetRows: some View {
@@ -149,6 +155,7 @@ struct RemoteBackendSettingsSection<LocalRows: View>: View {
         }
         .disabled(model.busy)
         Button(model.repairing ? L10n.Settings.rePair : L10n.Settings.continueAction) {
+          if model.repairing { store.noteDiagnosticButton(.pair) }
           Task {
             if model.repairing { await model.commitReplacement() }
             else { await model.loadSwitchPreview() }
@@ -184,7 +191,10 @@ struct RemoteBackendSettingsSection<LocalRows: View>: View {
       }
       actions {
         Button(L10n.Settings.cancel) { Task { await model.cancel() } }.disabled(model.busy)
-        Button(L10n.Settings.switchBackend) { Task { await model.commit() } }
+        Button(L10n.Settings.switchBackend) {
+          store.noteDiagnosticButton(.pair)
+          Task { await model.commit() }
+        }
           .buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(!model.canConfirm)
       }
     }
@@ -297,6 +307,7 @@ private struct RemoteBackendModelStatusRows: View {
 }
 
 struct RemoteBackendDetails: View {
+  @Environment(ViewerStore.self) private var store
   @Environment(\.viewerAccent) private var accent
   let model: RemoteBackendSettingsModel
   let close: () -> Void
@@ -331,7 +342,10 @@ struct RemoteBackendDetails: View {
                     if issue.category != "kept_in_backup" {
                       Button(L10n.Settings.keepInBackup) { Task { await model.keepIssue(issue.id) } }.disabled(!model.canKeepIssue)
                     }
-                    Button(L10n.Settings.retry) { Task { await model.retryIssue(issue.id) } }.disabled(!model.canRetryIssue)
+                    Button(L10n.Settings.retry) {
+                      store.noteDiagnosticButton(.retry)
+                      Task { await model.retryIssue(issue.id) }
+                    }.disabled(!model.canRetryIssue)
                   }
                 } label: {
                   VStack(alignment: .leading, spacing: 2) {

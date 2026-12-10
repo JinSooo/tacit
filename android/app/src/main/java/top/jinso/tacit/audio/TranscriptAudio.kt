@@ -16,7 +16,13 @@ internal data class TranscriptAudio(
 
 internal data class RetainedUtterance(val audio: TranscriptAudio, val expiresAt: Long?)
 
-internal data class TranscriptDetail(val body: String, val audio: Map<Int, RetainedUtterance> = emptyMap())
+internal data class TranscriptParticipant(val conversationId: String, val number: Int)
+internal data class TranscriptDetail(
+    val body: String,
+    val audio: Map<Int, RetainedUtterance> = emptyMap(),
+    val participants: Map<Int, TranscriptParticipant> = emptyMap(),
+    val spokenAt: Map<Int, Long> = emptyMap(),
+)
 
 internal fun retainedTranscriptAudio(
     clip: JSONObject,

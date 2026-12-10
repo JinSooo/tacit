@@ -45,11 +45,15 @@ internal fun TimelineSnapshot.localDays(now: Instant, zone: ZoneId): Map<LocalDa
     return (entries.keys + overviews.keys).mapNotNull { date ->
         val dayEntries = entries[date].orEmpty().sortedWith(compareBy({ it.item.start }, { it.key }))
         val owner = overviews[date]?.singleOrNull()
+        // The day's overview is written once, at night (docs/rules/timeline.md): until this local day is over, show
+        // only an overview the hub marked as written at its own day close, and never stitch one from the segments.
+        val dayOver = now >= date.timelineRange(zone).end
         val written = owner?.value?.overview?.takeIf {
             val range = date.timelineRange(zone)
-            dayEntries.all { it.canonicalDate == owner.key } && owner.value.items.all { it.start in range }
+            (dayOver || owner.value.overviewClosed) &&
+                dayEntries.all { it.canonicalDate == owner.key } && owner.value.items.all { it.start in range }
         }
-        val overview = written ?: timelineOverview(dayEntries.map { it.item })
+        val overview = written ?: if (dayOver) timelineOverview(dayEntries.map { it.item }) else null
         if (dayEntries.isEmpty() && overview == null) null else date to LocalTimelineDay(overview, dayEntries)
     }.toMap()
 }

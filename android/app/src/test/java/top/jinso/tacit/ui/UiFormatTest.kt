@@ -106,18 +106,18 @@ class UiFormatTest {
                 voice("c", false, 600.0, null),
                 voice("d", false, 40.0, day, ignored = true),
             ),
-            macVoiceKnown = false,
+            hasLocalVoice = false,
         )
         assertEquals(listOf("b", "a"), confirmed.confirmed.map { it.id })
-        assertFalse(confirmed.syncedFromMac)
+        assertFalse(confirmed.hasVoiceprint)
         assertNull(confirmed.candidate)
         assertEquals("今天 10:00 · 共 1 分钟", chinese.speakerStatus(confirmed.confirmed[0], now = day + 3_600_000))
         assertEquals("昨天 10:00 · 不到 1 分钟", chinese.speakerStatus(confirmed.confirmed[1], now = day + 3_600_000))
 
-        val macOnly = myVoiceOverview(listOf(voice("c", false, 600.0, day)), macVoiceKnown = true)
-        assertTrue(macOnly.confirmed.isEmpty())
-        assertTrue(macOnly.syncedFromMac)
-        assertNull(macOnly.candidate)
+        val voiceprintOnly = myVoiceOverview(listOf(voice("c", false, 600.0, day)), hasLocalVoice = true)
+        assertTrue(voiceprintOnly.confirmed.isEmpty())
+        assertTrue(voiceprintOnly.hasVoiceprint)
+        assertNull(voiceprintOnly.candidate)
 
         val unconfirmed = myVoiceOverview(
             listOf(
@@ -127,10 +127,10 @@ class UiFormatTest {
                 voice("short", false, 25.0, day),
                 voice("long", false, 90.0, day),
             ),
-            macVoiceKnown = false,
+            hasLocalVoice = false,
         )
         assertTrue(unconfirmed.confirmed.isEmpty())
-        assertFalse(unconfirmed.syncedFromMac)
+        assertFalse(unconfirmed.hasVoiceprint)
         assertEquals("long", unconfirmed.candidate?.id)
         assertEquals(0, unconfirmed.skippedCandidateCount)
         assertEquals("共 10 分钟", chinese.speakerStatus(voice("c", false, 600.0, null), now = day))
@@ -138,7 +138,7 @@ class UiFormatTest {
         // 升级前已命名的可试听声音在无其他匿名候选时仍可作为回退候选，避免无法确认“我”。
         val namedOnly = myVoiceOverview(
             listOf(voice("named", false, 120.0, day, name = "小林")),
-            macVoiceKnown = false,
+            hasLocalVoice = false,
         )
         assertEquals("named", namedOnly.candidate?.id)
         assertEquals(0, namedOnly.skippedCandidateCount)
@@ -149,7 +149,7 @@ class UiFormatTest {
                 voice("ignored-playable", false, 180.0, day, ignored = true, sampleAvailable = true),
                 voice("ignored-expired", false, 120.0, day, ignored = true, sampleAvailable = false),
             ),
-            macVoiceKnown = false,
+            hasLocalVoice = false,
         )
         assertNull(allSkipped.candidate)
         assertEquals(1, allSkipped.skippedCandidateCount)

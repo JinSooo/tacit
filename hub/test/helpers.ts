@@ -6,6 +6,8 @@ import { toLocalIso, ulid, type RecordV1 } from "../../packages/record/index.ts"
 import { loadConfig } from "../src/config.ts";
 import { removeFile } from "../src/file-operations.ts";
 import { HubDB } from "../src/db.ts";
+import type { Voiceprint } from "../src/audio.ts";
+import { ingestLocalMacAudio } from "../src/record-sources.ts";
 import type { DayOutput } from "../src/distill/prompts.ts";
 import type { DistillStore } from "../src/distill/store.ts";
 
@@ -13,6 +15,17 @@ export const emptyDayOutput: DayOutput = { highlight: null, items: [], omissions
 
 export function fixture(overrides: Partial<RecordV1> = {}): RecordV1 {
   return { id: ulid(), schema: 1, device: "mac", source: "mac.screen", kind: "event", t_start: "2026-11-08T10:00:00+08:00", title: "合成活动", body: "这是合成的测试内容", capture: { method: "ax" }, sensitivity: "normal", ...overrides };
+}
+
+export function ingestMacCapture(db: HubDB, records: RecordV1[]) {
+  return ingestLocalMacAudio(db, "mac", () => db.ingest(records));
+}
+
+export function seedVoiceprint(db: HubDB, voiceprint: Voiceprint) {
+  db.db.prepare(`INSERT INTO speakers(id,label,is_me,status,centroid,conversations,seconds,created_at)
+    VALUES('fixture-me','我',1,'confirmed',?,1,60,?) ON CONFLICT(id) DO UPDATE SET centroid=excluded.centroid`)
+    .run(Buffer.from(new Float32Array(voiceprint.vector).buffer), new Date().toISOString());
+  db.db.prepare("INSERT OR REPLACE INTO audio_settings VALUES('me_threshold',?)").run(JSON.stringify(voiceprint.threshold));
 }
 export function reviewEvidence(store: DistillStore, threadID: string, at = Date.now()) {
   const time = toLocalIso(at);

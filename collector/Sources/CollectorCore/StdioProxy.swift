@@ -134,9 +134,10 @@ public struct AudioProxyResponse: Codable, Equatable, Sendable {
 }
 
 public enum AudioProxy {
-  /// 音频子进程只能代理这 6 个音频/写入操作，不能越权调用删除或设置类 op。
+  /// 音频子进程只代理音频和入库操作。
   public static let allowedOps: Set<String> = [
     "audio.sync", "audio.embeddings", "audio.skipped", "audio.samples", "audio.lines", "ingest",
+    "conversation.relisten.members", "conversation.relisten.set",
   ]
 
   public static func jsonEncoder() -> JSONEncoder {
@@ -154,7 +155,12 @@ public enum AudioProxy {
     }
     switch cleanPath {
     case "/v1/audio/sync":
-      return ("audio.sync", [:])
+      let probe = URLComponents(string: path)?.queryItems?.contains { $0.name == "conversation_relisten" && $0.value == "1" } == true
+      return ("audio.sync", probe ? ["conversation_relisten": .int(1)] : [:])
+    case "/v1/audio/conversation-relisten/members":
+      return ("conversation.relisten.members", try decodeBody())
+    case "/v1/audio/conversation-relisten":
+      return ("conversation.relisten.set", try decodeBody())
     case "/v1/audio/embeddings":
       var obj = try decodeBody()
       obj.removeValue(forKey: "device")

@@ -86,11 +86,18 @@ class AudioController internal constructor(
         ))
     }
     internal fun modelsReady() = runtime.models.current() != null
-    internal fun retentionSettings(): CompletableFuture<Pair<Int?, AudioStorageUsage>> = runtime.read {
+    /** The phone's own retention (editable at any time, 0 = forever) and what is stored now. */
+    internal fun retentionSettings(): CompletableFuture<Pair<Int, AudioStorageUsage>> = runtime.read {
         synchronized(runtime.lock) {
-            runtime.app.vault.macAudioPolicy()?.getInt("retention_days") to runtime.queries.storageUsage()
+            runtime.retentionDays() to runtime.queries.storageUsage()
         }
     }
+    /** Completes once the one-time upgrade to phone-owned retention and "me" is durable; failures are not success. */
+    internal fun ensureLocalAudioInitialized(): CompletableFuture<Unit> = runtime.read { }
+    internal fun hasLocalVoice(): CompletableFuture<Boolean> = runtime.read {
+        synchronized(runtime.lock) { runtime.queries.hasLocalVoice() }
+    }
+    fun retentionDays(): Int = runtime.retentionDays()
     internal fun publishedAudioPreview() = runtime.read {
         synchronized(runtime.lock) {
             runtime.store.publishedAudioPreview(runtime.cleanupProtection(), runtime.app.vault::hasLocalAudioTranscript)
@@ -124,11 +131,11 @@ class AudioController internal constructor(
     fun restoreIgnoredCandidates(): CompletableFuture<Int> =
         runtime.restoreIgnoredCandidates()
     fun renderTranscript(recordId: String, fallbackBody: String): CompletableFuture<String> = runtime.read {
-        synchronized(runtime.lock) { runtime.ledger.render(recordId, fallbackBody, runtime.macVoiceprint()) }
+        synchronized(runtime.lock) { runtime.ledger.render(recordId, fallbackBody, runtime.voiceprint()) }
     }
     internal fun transcriptDetails(records: Map<String, String>, includeAudio: Boolean = true) = runtime.read {
         synchronized(runtime.lock) {
-            runtime.ledger.renderDetails(records, runtime.macVoiceprint(), runtime.retentionDays(),
+            runtime.ledger.renderDetails(records, runtime.voiceprint(), runtime.retentionDays(),
                 hasPlayableRecord = runtime.app.vault::hasPlayableAudioTranscript, includeAudio = includeAudio)
         }
     }
@@ -200,7 +207,6 @@ class AudioController internal constructor(
     /** Returns the number of clips needing confirmation, or zero after the new setting was saved. */
     internal fun saveLocalRetention(days: Int, approvedDeletions: Int = 0): CompletableFuture<Int> = runtime.change {
         synchronized(runtime.lock) {
-            check(runtime.app.vault.macAudioPolicy() == null)
             val prefs = runtime.app.prefs
             val now = System.currentTimeMillis()
             val clipStarts = runtime.store.clips().asSequence()
@@ -215,9 +221,13 @@ class AudioController internal constructor(
             0
         }
     }
-    /** Removes recordings and voiceprints; already saved History is managed by Vault/UI separately. */
+    /**
+     * Removes recordings and voices, "me" included; already saved History is managed by Vault/UI separately.
+     * Afterwards no pairing or sync can bring a seeded voice back; "me" can only be confirmed again on the phone.
+     */
     fun clearAudio(): CompletableFuture<Unit> {
         stop(discardPending = true); stopPlayback()
+        runtime.invalidatePolicy()
         return runtime.change {
             synchronized(runtime.lock) {
                 runtime.playback.stop()
@@ -232,6 +242,7 @@ class AudioController internal constructor(
         val request = runtime.playback.toggle(id) ?: return CompletableFuture.completedFuture(Unit)
         return runtime.read {
             val pcm = synchronized(runtime.lock) {
+                runtime.requireInitialized()
                 val span = requireNotNull(runtime.sample(id)) { "试听已过保留期" }
                 runtime.playback.selectClip(request, span.clipId, span.tail?.clipId)
                 span.read(runtime.store)
@@ -244,6 +255,7 @@ class AudioController internal constructor(
         val request = runtime.playback.toggle(key) ?: return CompletableFuture.completedFuture(Unit)
         return runtime.read {
             val pcm = synchronized(runtime.lock) {
+                runtime.requireInitialized()
                 val span = requireNotNull(runtime.conversationSample(conversationId)) { "试听已过保留期" }
                 runtime.playback.selectClip(request, span.first)
                 val all = runtime.store.pcm(span.first)
@@ -293,11 +305,43 @@ internal class AudioRuntime private constructor(val context: Context) {
     /** Guards only requested/generation and the recording start handshake; held for microseconds, safe on main. */
     val control = Any()
     val playback = SamplePlayback()
-    val store = EncryptedAudioStore(context, playback::stopClip, ::macVoiceprint)
+    private val barrier = LocalAudioBarrier(lock, ::initializeLocked)
+    val store = EncryptedAudioStore(context, playback::stopClip) { barrier.done }
     val ledger = AudioLedger(store)
-    val queries = AudioQueries(store, ledger, ::retentionDays, ::sampledSpeakers, ::macVoiceprint)
+    val queries = AudioQueries(store, ledger, ::retentionDays, ::sampledSpeakers, ::voiceprint)
+    @Volatile private var activityAudioPending = false
 
-    fun retentionDays(): Int = macPolicy()?.getInt("retention_days") ?: app.prefs.retentionDays
+    /** Only this phone's setting decides automatic expiry; a computer's value never does. */
+    fun retentionDays(): Int = app.prefs.retentionDays
+
+    /**
+     * Every statistic, playback, processing pass, sync, disconnect and removal passes here first. The first call
+     * upgrades from the computer-following settings; see [migrateLocalAudio]. Throws if the upgrade cannot be saved.
+     */
+    fun requireInitialized() {
+        barrier.require()
+        if (activityAudioPending) synchronized(lock) { finishActivityAudioDeletionLocked() }
+    }
+
+    private fun initializeLocked() {
+        val settings = object : LocalAudioSettings {
+            override var retentionDays: Int
+                get() = app.prefs.retentionDays
+                set(value) { app.prefs.retentionDays = value }
+            override var localAudioVersion: Int
+                get() = app.prefs.localAudioVersion
+                set(value) { app.prefs.localAudioVersion = value }
+        }
+        // Read the old cache before the store loads, so nothing can be judged without the old "me".
+        val vault = app.vault
+        val upgraded = initializeLocalAudio(store, settings, vault::syncConnection, vault::retireLegacyAudioPolicy,
+            vault::retirePendingAudioSeed, ::seedAdopted)
+        activityAudioPending = vault.pendingActivityAudio().isNotEmpty()
+        if (upgraded) {
+            invalidatePolicy()
+            changed()
+        }
+    }
 
     /** Caller holds [lock]. Use the same clock reading as a retention confirmation. */
     fun pruneAudioLocked(days: Int, now: Long = System.currentTimeMillis()) {
@@ -315,45 +359,49 @@ internal class AudioRuntime private constructor(val context: Context) {
         playingTail = playback.playingTail(),
         busyConversations = manualTranscriptions.value.keys + pendingDeletes,
     )
-    private fun macPolicy() = app.vault.macAudioPolicy()
-    /** Caller holds [lock]. */
-    fun macVoiceprint() = macPolicy()?.optJSONObject("voiceprint")?.voiceprint()
+    /** This phone's stored print for "me", or null. Caller holds [lock]. */
+    fun voiceprint(): Voiceprint? = store.localVoiceprint()
 
-    fun applyMacAudio(retentionDays: Int, purgeBefore: Instant?, deleted: Set<String>, persist: () -> Unit) {
+    /** Pairing can persist a receipt after this process has already passed the startup barrier. */
+    fun consumePendingSeed() = synchronized(lock) {
+        requireInitialized()
+        val vault = app.vault
+        store.consumePendingVoiceprint(vault.syncConnection(), vault::retirePendingAudioSeed, ::seedAdopted)
+    }
+
+    private fun seedAdopted() {
+        invalidatePolicy()
+        changed()
+        schedule()
+    }
+
+    /**
+     * A computer's explicit cleanup: recordings before [before] and the conversations in [refs]. Nothing else: no
+     * retention, no stopping unrelated playback. An empty request touches nothing, not even running playback.
+     */
+    fun applyExplicitCleanup(before: Instant?, refs: Set<String>) {
+        requireInitialized()
+        if (before == null && refs.isEmpty()) return
         synchronized(lock) {
             invalidatePolicy()
-            val deadlineChanged = retentionDays != retentionDays()
-            val beforeMillis = purgeBefore?.toEpochMilli()
+            val beforeMillis = before?.toEpochMilli()
             fun removes(id: String): Boolean {
                 val clip = store.clips().firstOrNull { it.audioClipId() == id } ?: return true
-                return AudioPolicy.expired(clip.getLong("start"), System.currentTimeMillis(), retentionDays) ||
-                    (beforeMillis != null && clip.getLong("start") < beforeMillis) ||
-                    clip.optString("conversation") in deleted || app.vault.audioSourceRef(id) in deleted
+                return (beforeMillis != null && clip.getLong("start") < beforeMillis) ||
+                    clip.optString("conversation") in refs || app.vault.audioSourceRef(id) in refs
             }
-            playback.stopTranscript { target -> deadlineChanged || target.usesClip(::removes) }
+            playback.stopTranscript { target -> target.usesClip(::removes) }
             playback.stopSampleUsing(::removes)
-            store.applyRemoteCleanup(retentionDays, purgeBefore?.toEpochMilli(), deleted, app.vault::audioSourceRef)
-            persist()
+            store.applyExplicitCleanup(beforeMillis, refs, app.vault::audioSourceRef)
+            reconcileManualStatusesLocked()
         }
         changed()
         schedule()
     }
 
-    fun forgetMacPolicy(persist: () -> Unit) {
-        synchronized(lock) {
-            // Keep the computer's retention as the phone's own, so a shorter old local value cannot silently delete audio.
-            macPolicy()?.optInt("retention_days", -1)?.takeIf { it >= 0 }?.let { app.prefs.retentionDays = it }
-            // Likewise keep "me", so recordings after disconnecting are still transcribed without asking again.
-            ledger.adoptMacVoice(macVoiceprint())
-            invalidatePolicy()
-            playback.stopTranscript { true }
-            persist()
-        }
-        schedule()
-    }
-
     /** Hold the audio lock until History tombstones are saved so backfill cannot recreate the records. */
     fun applyRecordDeletions(deletes: List<AudioRecordDeletion>, persist: () -> Unit) = synchronized(lock) {
+        requireInitialized()
         invalidatePolicy()
         for (deletion in deletes) {
             playback.stopTranscript { target ->
@@ -363,6 +411,28 @@ internal class AudioRuntime private constructor(val context: Context) {
             store.deleteRecord(deletion.id) { clip -> app.vault.audioSourceRef(clip) == deletion.sourceRef }
         }
         persist()
+        changed()
+    }
+
+    /** Caller holds [lock]. The encrypted queue was committed with all of the record tombstones. */
+    fun markActivityAudioPendingLocked() {
+        activityAudioPending = true
+    }
+
+    fun finishActivityAudioDeletionLocked() {
+        if (!activityAudioPending) return
+        val vault = app.vault
+        val deletions = vault.pendingActivityAudio()
+        val ids = deletions.mapTo(HashSet()) { it.id }
+        val refs = deletions.mapNotNullTo(HashSet()) { it.sourceRef }
+        val clips = store.transcripts().filter { it.getString("recordId") in ids }
+            .mapTo(HashSet()) { it.getString("clipId") }
+        fun matches(clip: String) = clip in clips || vault.audioSourceRef(clip) in refs
+        playback.stopTranscript { it.recordId in ids || it.usesClip(::matches) }
+        playback.stopSampleUsing(::matches)
+        store.eraseRecords(ids, ::matches)
+        vault.finishActivityAudioDeletion(ids)
+        activityAudioPending = false
         changed()
     }
 
@@ -438,7 +508,7 @@ internal class AudioRuntime private constructor(val context: Context) {
             synchronized(lock) {
                 try {
                     ledger.retryConfirmedClips(conversationId, recordingEnabled = allowed(),
-                        modelsReady = models.current() != null, mac = macVoiceprint())
+                        modelsReady = models.current() != null, mac = voiceprint())
                 } catch (rejected: AudioRetryRejected) {
                     retryTranscriptionRejected.tryEmit(rejected.messageId)
                     throw rejected
@@ -579,9 +649,10 @@ internal class AudioRuntime private constructor(val context: Context) {
     fun report(text: Int) { message = text; changed() }
     fun <T> submit(block: () -> T): CompletableFuture<T> = CompletableFuture.supplyAsync(block, worker)
     /** Read-only queries that hold [lock] themselves; they run beside the processing [worker]. */
-    fun <T> read(block: () -> T): CompletableFuture<T> = CompletableFuture.supplyAsync(block, reader)
+    fun <T> read(block: () -> T): CompletableFuture<T> =
+        CompletableFuture.supplyAsync({ requireInitialized(); block() }, reader)
     /** For work that changes recordings or voices: signals pages even when the work fails halfway. */
-    fun <T> change(block: () -> T): CompletableFuture<T> = submit { try { block() } finally { changed() } }
+    fun <T> change(block: () -> T): CompletableFuture<T> = submit { try { requireInitialized(); block() } finally { changed() } }
     fun closeEngine() { engine?.close(); engine = null; accelerationFallback = false }
     /**
      * Called on the microphone thread. Encryption and disk writes happen on the worker so a slow write
@@ -679,11 +750,11 @@ internal class AudioRuntime private constructor(val context: Context) {
 
     fun drain(): AudioDrainOutcome {
         val token = generation
+        requireInitialized()
         val (policy, voiceprint) = synchronized(lock) {
-            val mac = macPolicy()
-            store.prune(mac?.getInt("retention_days") ?: app.prefs.retentionDays)
+            store.prune(retentionDays())
             reconcileManualStatusesLocked()
-            policyRevision to macVoiceprint()
+            policyRevision to voiceprint()
         }
         if (!allowed()) return AudioDrainOutcome()
         val dir = models.current() ?: return AudioDrainOutcome()
@@ -709,7 +780,7 @@ internal class AudioRuntime private constructor(val context: Context) {
             ) { p ->
                 app.vault.ingest(Draft(source = AUDIO_SOURCE, title = STORED_CONVERSATION_TITLE, body = p.body,
                     start = p.start, end = p.end,
-                    sourceRef = "audio:${p.clipId}", method = "asr"), offset = p.offset)
+                    sourceRef = "audio:${p.clipId}", method = "asr", conversationScene = p.conversationScene), offset = p.offset)
             }
         } finally {
             synchronized(lock) { reconcileManualStatusesLocked() }

@@ -1,0 +1,247 @@
+[
+  {
+    "preset": "deepseek",
+    "base_url": "https://api.deepseek.com",
+    "model": "deepseek-flash",
+    "parameters": {
+      "thinking": {
+        "type": "disabled"
+      }
+    },
+    "omit_response_format": false
+  },
+  {
+    "preset": "deepseek",
+    "base_url": "https://api.deepseek.com/",
+    "model": "deepseek-v4-pro",
+    "parameters": {
+      "thinking": {
+        "type": "disabled"
+      }
+    },
+    "omit_response_format": false
+  },
+  {
+    "preset": "dashscope",
+    "base_url": "https://synthetic-42.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    "model": "qwen-flash",
+    "parameters": {
+      "enable_thinking": false
+    },
+    "omit_response_format": false
+  },
+  {
+    "preset": "dashscope",
+    "base_url": "https://synthetic-42.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    "model": "qwen-plus",
+    "parameters": {
+      "enable_thinking": false
+    },
+    "omit_response_format": false
+  },
+  {
+    "preset": "kimi",
+    "base_url": "https://api.moonshot.cn/v1",
+    "model": "kimi-k3.1-pro",
+    "parameters": {
+      "reasoning_effort": "low",
+      "max_completion_tokens": 16384
+    },
+    "omit_response_format": true
+  },
+  {
+    "preset": "kimi",
+    "base_url": "https://api.moonshot.cn/v1",
+    "model": "kimi-k3.1-pro-highspeed",
+    "parameters": {
+      "reasoning_effort": "low",
+      "max_completion_tokens": 16384
+    },
+    "omit_response_format": true
+  },
+  {
+    "preset": "bigmodel",
+    "base_url": "https://open.bigmodel.cn/api/paas/v4",
+    "model": "glm-5.3-flashx",
+    "parameters": {
+      "temperature": 1,
+      "top_p": 0.95,
+      "thinking": {
+        "type": "enabled",
+        "clear_thinking": false
+      },
+      "reasoning_effort": "low",
+      "max_tokens": 16384
+    },
+    "omit_response_format": true
+  },
+  {
+    "preset": "bigmodel",
+    "base_url": "https://open.bigmodel.cn/api/paas/v4",
+    "model": "glm-4.5-air",
+    "parameters": {
+      "thinking": {
+        "type": "disabled"
+      }
+    },
+    "omit_response_format": false
+  },
+  {
+    "preset": "bigmodel",
+    "base_url": "https://open.bigmodel.cn/api/paas/v4",
+    "model": "glm-5.2",
+    "parameters": {
+      "thinking": {
+        "type": "disabled"
+      }
+    },
+    "omit_response_format": false
+  },
+  {
+    "preset": "bigmodel",
+    "base_url": "https://open.bigmodel.cn/api/paas/v4",
+    "model": "glm-4.0",
+    "parameters": {},
+    "omit_response_format": false
+  },
+  {
+    "preset": "ark",
+    "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+    "model": "doubao-seed-2-1-lite-260915",
+    "parameters": {
+      "thinking": {
+        "type": "disabled"
+      }
+    },
+    "omit_response_format": false
+  },
+  {
+    "preset": "minimax",
+    "base_url": "https://api.minimax.cn/v1",
+    "model": "MiniMax-M3.1-Flash",
+    "parameters": {
+      "reasoning_split": true,
+      "max_completion_tokens": 16384,
+      "reasoning_effort": "low"
+    },
+    "omit_response_format": true
+  },
+  {
+    "preset": "minimax",
+    "base_url": "https://api.minimax.cn/v1",
+    "model": "MiniMax-M3",
+    "parameters": {
+      "reasoning_split": true,
+      "max_completion_tokens": 16384,
+      "thinking": {
+        "type": "disabled"
+      }
+    },
+    "omit_response_format": true
+  },
+  {
+    "preset": "siliconflow",
+    "base_url": "https://api.siliconflow.cn/v1",
+    "model": "Qwen/Qwen3.5-35B-A3B",
+    "parameters": {
+      "enable_thinking": false
+    },
+    "omit_response_format": false
+  },
+  {
+    "preset": "siliconflow",
+    "base_url": "https://api.siliconflow.cn/v1",
+    "model": "deepseek-ai/DeepSeek-V4.1-Flash",
+    "parameters": {
+      "enable_thinking": false
+    },
+    "omit_response_format": false
+  },
+  {
+    "preset": "siliconflow",
+    "base_url": "https://api.siliconflow.cn/v1",
+    "model": "deepseek-v4-pro",
+    "parameters": {},
+    "omit_response_format": false
+  },
+  {
+    "preset": "hunyuan",
+    "base_url": "https://tokenhub.tencentmaas.com/v1",
+    "model": "hy3",
+    "parameters": {
+      "reasoning_effort": "low",
+      "max_tokens": 16384
+    },
+    "omit_response_format": true
+  },
+  {
+    "preset": "hunyuan",
+    "base_url": "https://tokenhub.tencentmaas.com/v1",
+    "model": "hy4-preview",
+    "parameters": {
+      "reasoning_effort": "low",
+      "max_tokens": 16384
+    },
+    "omit_response_format": true
+  },
+  {
+    "preset": "stepfun",
+    "base_url": "https://api.stepfun.com/v1",
+    "model": "step-3.5-flash-2603",
+    "parameters": {
+      "reasoning_effort": "low",
+      "max_tokens": 16384
+    },
+    "omit_response_format": true
+  },
+  {
+    "preset": "stepfun",
+    "base_url": "https://api.stepfun.com/v1",
+    "model": "step-3.7-flash",
+    "parameters": {},
+    "omit_response_format": false
+  },
+  {
+    "preset": "openrouter",
+    "base_url": "https://openrouter.ai/api/v1",
+    "model": "deepseek/deepseek-v4.1-flash",
+    "parameters": {
+      "thinking": {
+        "type": "disabled"
+      }
+    },
+    "omit_response_format": false
+  },
+  {
+    "preset": "qianfan",
+    "base_url": "https://qianfan.baidubce.com/v2",
+    "model": "deepseek-v4.1-flash-1017",
+    "parameters": {
+      "thinking": {
+        "type": "disabled"
+      }
+    },
+    "omit_response_format": false
+  },
+  {
+    "preset": null,
+    "base_url": "https://api.deepseek.com.synthetic.invalid/v1",
+    "model": "deepseek-flash",
+    "parameters": {},
+    "omit_response_format": false
+  },
+  {
+    "preset": null,
+    "base_url": "https://synthetic.invalid/v1",
+    "model": "MiniMax-M3.1-Flash",
+    "parameters": {},
+    "omit_response_format": false
+  },
+  {
+    "preset": null,
+    "base_url": "https://invalid.workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    "model": "qwen-plus",
+    "parameters": {},
+    "omit_response_format": false
+  }
+]

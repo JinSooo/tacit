@@ -4,14 +4,16 @@ import { currentNow } from "./now-status.ts";
 import { logFailure } from "./diagnostics.ts";
 import { isDatabaseBusy } from "./db-busy.ts";
 import { createHash } from "node:crypto";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute, resolve, win32 } from "node:path";
 import { toLocalIso, ulid, type RecordV1 } from "../../packages/record/index.ts";
-import { recordListCursor, type HubDB } from "./db.ts";
+import type { HubDB } from "./db.ts";
 import { approximateQueryTerms, approximateRecordExcerpt, recordSearchExcerpt, selectApproximateRecordMatches } from "./record-search.ts";
-import { publicRecord, versionReferences, type VersionReference } from "./record-catalog.ts";
-import { localDayStart, localDayStartAt } from "./local-date.ts";
+import { publicRecord, recordRoot, versionReferences, type VersionReference } from "./record-catalog.ts";
+import { localDayBounds, localDayStart, localDayStartAt } from "./local-date.ts";
+import { overviewFromDayItems, type DraftItem, type ReviewItem } from "./distill/day-review.ts";
+import { timelineDayDates } from "./timeline.ts";
 import { summaryMatches } from "./summary-search.ts";
-import { estimateTokens, fitItem, fitsResponse } from "./agent-response.ts";
+import { estimateTokens, fitItem, fitsResponse, sourceVersionId } from "./agent-response.ts";
 export { estimateTokens, AGENT_TEXT_LIMIT } from "./agent-response.ts";
 import { InputError } from "./input-error.ts";
 import { redactString } from "./redact.ts";
@@ -22,7 +24,7 @@ import { GENERAL_DEFAULTS, readGeneral } from "./general-settings.ts";
 import { auditQueryExpiry, enqueueAgentAudit, flushAgentAudit, insertAgentAudit, type AgentAuditRow, type AgentAuditVersion } from "./agent-audit.ts";
 import { RuntimeLog, contentRevision } from "./runtime-log.ts";
 import { OperationLog, httpError } from "./operation-log.ts";
-import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
+import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, recordDeviceFamily, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
 import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
 import { framing } from "../../packages/record/context-framing.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
@@ -36,10 +38,13 @@ export const AGENT_SOURCE = "manual.agent";
 const projectEvidenceSources = sourceList([...AGENT_SESSION_SOURCES, ...AUDIO_SOURCES, "mac.wechat", "manual.note", AGENT_SOURCE]);
 // 旧令牌接口仍用历史 Mac 身份。
 const LEGACY_AGENT_DEVICE = "mac";
+const NO_PROJECT = "No Tacit project matches this directory. Pass the repository's absolute working directory as cwd, or use search with a project keyword to find source records.";
 type Item = Record<string, any>;
 type Position = [number, string] | null;
 type RecordPosition = [number, number, string] | null;
 type SearchCursor = { records: RecordPosition; threads: Position; projects: Position };
+type TimelineCursor = [string, Position];
+type ReadResult = { value: Item; ids: string[]; status?: number; versions?: VersionReference[]; project?: string };
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 function decode(value: string, strict = false): unknown {
   try {
@@ -139,6 +144,46 @@ function compactRecord(record: Item, ref: VersionReference, extra: Item = {}): I
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined && item !== null));
 }
 
+function clip(text: string, limit: number) {
+  let value = "", size = 0;
+  for (const ch of text) {
+    if (size++ === limit) return value + "…";
+    value += ch;
+  }
+  return value;
+}
+
+// A root ULID by itself means "latest" to get. The prefix pins even an uncorrected
+// search hit to its immutable text when a correction arrives before the next call.
+const versionHandle = (id: string) => `v:${id}`;
+const segmentHandle = (date: string, id: string) => `seg:${date}:${id}`;
+// Older MCP processes attach cwd to every call for audit attribution alone.
+const scopesQuery = (params: URLSearchParams) => params.has("cwd") && (!params.has("session") || params.get("scope") === "project");
+
+function searchRecord(record: Item, snippet?: string) {
+  const context: Record<string, string> = {};
+  for (const key of ["app", "chat", "repo"]) {
+    const value = record.context?.[key] ?? (key === "repo" ? record.context?.cwd : undefined);
+    if (typeof value !== "string" || !value) continue;
+    context[key] = clip(key === "repo" ? win32.basename(value) : value, 60);
+  }
+  return { id: versionHandle(record.id), title: clip(record.title, 120), source: clip(record.source, 128),
+    t_start: record.t_start, t_end: record.t_end ?? undefined, snippet,
+    ...(Object.keys(context).length && { context }) };
+}
+
+function timelineSegment(date: string, item: ReviewItem | DraftItem) {
+  const draft = "excerpt" in item;
+  const apps = [...new Set((item.apps ?? []).flatMap(app => {
+    const name = app.name || app.app;
+    return name ? [clip(name, 60)] : [];
+  }))].slice(0, 16);
+  return { id: segmentHandle(date, item.id), title: clip(item.title, 160), t_start: item.t_start, t_end: item.t_end,
+    summary: clip((draft ? item.excerpt : item.description) || "", 320) || undefined,
+    sources: (item.sources ?? []).slice(0, 16).map(source => clip(source, 128)),
+    ...(apps.length > 0 && { apps }), ...(draft && { draft: true }) };
+}
+
 export class AgentReads {
   readonly store: DistillStore;
   constructor(readonly hub: HubDB) { this.store = new DistillStore(hub); }
@@ -157,6 +202,13 @@ export class AgentReads {
     const ignored = this.store.ignoredProjectKeys();
     if (ignoredRepo(absolute, ignored.repos)) return null;
     return project ?? (remote && !ignored.remotes?.includes(remote) ? projectForRemote(remote, projects) : null);
+  }
+
+  private scopedProject(params: URLSearchParams, remote: string | null) {
+    if (!scopesQuery(params)) return undefined;
+    const cwd = required(params, "cwd");
+    if (!isAbsolute(cwd)) throw new InputError("cwd 必须是绝对路径");
+    return this.projectAt(cwd, remote)?.id ?? null;
   }
 
   private context(params: URLSearchParams, includeCache: boolean, remote: string | null) {
@@ -310,23 +362,44 @@ export class AgentReads {
 
   private now() {
     const { language } = readGeneral(this.hub);
-    const now = currentNow(this.hub, Date.now(), language) as { detail?: { threads?: { thread_id: string }[] } } | null;
+    type ThreadList = { threads?: { thread_id: string }[] };
+    const now = currentNow(this.hub, Date.now(), language, { agent: true }) as {
+      detail?: ThreadList; drafts?: { record_ids: string[] }[]; history?: { detail?: ThreadList };
+    } | null;
     const value: Item = { notice: framing[language].notice, now };
     if (now && !fitsResponse(value)) {
       value.truncated = true;
+      const history = now.history;
+      if (history) fitItem(history, () => fitsResponse(history));
+      // Shorten large evidence lists before dropping any of the recent draft cards.
+      while (!fitsResponse(value) && now.drafts?.some(draft => draft.record_ids.length > 1)) {
+        for (const draft of now.drafts) {
+          draft.record_ids = draft.record_ids.slice(0, Math.max(1, Math.floor(draft.record_ids.length / 2)));
+        }
+      }
+      if (history) fitItem(history, () => fitsResponse(value));
       fitItem(now, () => fitsResponse(value));
     }
-    return { value, ids: (now?.detail?.threads ?? []).map(t => t.thread_id) };
+    const threads = now?.history?.detail?.threads ?? now?.detail?.threads ?? [];
+    return { value, ids: [...new Set([...(now?.drafts ?? []).flatMap(draft => draft.record_ids),
+      ...threads.map(t => t.thread_id)])] };
   }
 
   private get(params: URLSearchParams) {
     const asked = required(params,"id",128), level = params.get("level") ?? "brief";
+    if (!["brief","detail","evidence"].includes(level)) throw new InputError("level 无效");
+    const version = sourceVersionId(asked);
+    if (version) {
+      const requested = params.get("version_id");
+      if (requested !== null && requested !== version) throw new InputError("version_id 无效");
+      return this.record(version, level, params, version);
+    }
     if (params.has("version_id")) {
-      if (!["brief","detail","evidence"].includes(level)) throw new InputError("level 无效");
       return this.record(asked, level, params);
     }
+    const segment = /^seg:(\d{4}-\d{2}-\d{2}):(.+)$/.exec(asked);
+    if (segment) return this.segment(segment[1]!, segment[2]!, params);
     const id = /^\d{4}-\d{2}-\d{2}$/.test(asked) ? asked : this.store.threadId(asked);
-    if (!["brief","detail","evidence"].includes(level)) throw new InputError("level 无效");
     const kind = /^\d{4}-\d{2}-\d{2}$/.test(id) ? "day" : this.store.thread(id) ? "thread" : "project";
     let item: Item | null = kind === "day" ? this.store.dayView(id, { agent: true }) : this.store.view(kind === "thread" ? "threads" : "projects",id,level);
     if (!item) return this.record(asked, level, params);
@@ -345,8 +418,8 @@ export class AgentReads {
     return { value, ids: [...ids], status: 200 };
   }
 
-  private record(id: string, level: string, params: URLSearchParams) {
-    const requested = params.has("version_id") ? required(params, "version_id", 128) : null;
+  private record(id: string, level: string, params: URLSearchParams, pinned?: string) {
+    const requested = pinned ?? (params.has("version_id") ? required(params, "version_id", 128) : null);
     const r = requested ? this.hub.stored(requested) : this.hub.effective(id) ?? this.hub.stored(id);
     if (!r) return { value: { error: "内容不存在或已删除" }, ids: [], status: 404 };
     const refs = versionReferences(this.hub.db, [...new Set([id, r.id])]);
@@ -391,7 +464,48 @@ export class AgentReads {
     return { value, ids: [...new Set([ref.record_id, r.id])], status: 200 };
   }
 
-  private search(params: URLSearchParams) {
+  private segment(date: string, id: string, params: URLSearchParams): ReadResult {
+    if (localDayStart(date) === null) throw new InputError("日期无效");
+    const day = this.store.dayView(date, { historicalDrafts: true });
+    const item = ([...(day?.detail?.items ?? []), ...(day?.drafts ?? [])] as (ReviewItem | DraftItem)[])
+      .find(item => item.id === id);
+    if (!item) return { value: { error: "内容不存在或已删除" }, ids: [], status: 404 };
+    const handle = segmentHandle(date, id);
+    let after: Position = null;
+    if (params.has("cursor")) {
+      const c = decode(params.get("cursor")!, true);
+      if (!Array.isArray(c) || c.length !== 2 || c[0] !== handle || !position(c[1]) || c[1] === null) {
+        throw new InputError("cursor 无效");
+      }
+      after = c[1];
+    }
+    const evidence: Item[] = [], versionIds: string[] = [];
+    const value = { notice: this.notice, kind: "segment", item: timelineSegment(date, item), evidence, next_cursor: null as string | null };
+    const excerpt = recordSearchExcerpt(this.hub, []);
+    const members = this.hub.db.prepare<[string], { id: string; t_start_ms: number; t_start: string; source: string }>(`
+      SELECT r.id,r.t_start_ms,r.t_start,r.source FROM records r WHERE r.id IN (SELECT value FROM json_each(?))
+      AND ${publicRecord} ORDER BY r.t_start_ms,r.id`).all(JSON.stringify(item.record_ids ?? []));
+    let previous = after;
+    for (const member of members) {
+      if (after && (member.t_start_ms < after[0] || member.t_start_ms === after[0] && member.id <= after[1])) continue;
+      const record = this.hub.effective(member.id);
+      if (!record) continue;
+      if (evidence.length === 20) { value.next_cursor = encode([handle, previous]); break; }
+      evidence.push({ id: versionHandle(record.id), t_start: member.t_start, source: clip(member.source, 128), snippet: excerpt(record.title, record.body) });
+      const next = [member.t_start_ms, member.id] satisfies Position;
+      if (!fitsResponse({ ...value, next_cursor: encode([handle, next]) })) {
+        evidence.pop();
+        value.next_cursor = encode([handle, previous]);
+        break;
+      }
+      versionIds.push(record.id);
+      previous = next;
+    }
+    const versions = [...versionReferences(this.hub.db, versionIds).values()];
+    return { value, ids: [handle, ...versionIds], versions };
+  }
+
+  private search(params: URLSearchParams, remote: string | null): ReadResult {
     const q = params.get("q")?.trim() ?? "", limit = limitOf(params), times = range(params);
     if (q.length > 4096 || /[\x00-\x1f\x7f]/.test(q)) throw new InputError("q 无效");
     const source = optionalFilter(params, "source"), device = optionalFilter(params, "device");
@@ -404,6 +518,8 @@ export class AgentReads {
         || parsed.records && !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(parsed.records[2])) throw new InputError("cursor 无效");
       cursor = parsed;
     }
+    const project = this.scopedProject(params, remote);
+    if (project === null) return { value: { notice: NO_PROJECT, threads: [], projects: [], records: [], next_cursor: null }, ids: [] };
     const candidates: { kind: keyof SearchCursor; ms: number; id: string; item: Item }[] = [];
     const terms = q ? q.split(/\s+/) : [];
     const rp = recordFilters(times, source, device);
@@ -413,21 +529,30 @@ export class AgentReads {
     rp.set("limit", String(recordLimit)); rp.set("body", "1");
     if (q) rp.set("q", q);
     if (cursor.records) rp.set("cursor",encode(cursor.records));
-    const recordOptions = { collapseScreenMatches: !!q, prioritizeContent: true };
+    const recordOptions = {
+      collapseScreenMatches: !!q, prioritizeContent: true,
+      ...(project && {
+        recordFilter: `EXISTS (SELECT 1 FROM frame_records f JOIN assignments a ON a.frame_id=f.frame_id
+          JOIN threads t ON t.id=a.thread_id WHERE f.record_id=(${recordRoot("r")}) AND t.project_id=?)`,
+        recordFilterArgs: [project],
+      }),
+    };
     const records = this.hub.list(rp, recordOptions);
     const strictPage = records.records.slice(0, limit);
-    const refs = versionReferences(this.hub.db, strictPage.map(row => row.id!));
     const excerptFor = strictPage.length ? recordSearchExcerpt(this.hub, terms) : undefined;
     for (const record of strictPage) {
-      const { body, ...r } = record, excerpt = excerptFor!(r.title!, body ?? "");
-      candidates.push({ kind: "records", ms: Date.parse(r.t_start!),id: r.id!,item: compactRecord(r, refs.get(r.id!)!, {
-        ...(excerpt === undefined ? {} : { snippet: excerpt }),
-      }) });
+      const { body, participant_match, ...r } = record, excerpt = participant_match?.text ?? excerptFor!(r.title!, body ?? "");
+      const item = participant_match ? {
+        ...searchRecord({ ...r, id: participant_match.revision_id }, excerpt),
+        record_id: r.id, line_index: participant_match.line_index,
+      } : searchRecord(r, excerpt);
+      candidates.push({ kind: "records", ms: Date.parse(r.t_start!), id: r.id!, item });
     }
     let more = records.next_cursor !== null || records.records.length > limit;
     const includeSummaries = !!q && source === null && device === null;
     for (const kind of includeSummaries ? ["threads","projects"] as const : []) {
       const { where, args } = summaryMatches(kind, terms);
+      if (project) { where.push(kind === "threads" ? "project_id=?" : "id=?"); args.push(project); }
       if (times.from !== null) { where.push("COALESCE(last_ms,0)>=?"); args.push(times.from); }
       if (times.to !== null) { where.push("COALESCE(last_ms,0)<=?"); args.push(times.to); }
       const pos = cursor[kind];
@@ -435,10 +560,19 @@ export class AgentReads {
       const rows = this.hub.db.prepare(`SELECT * FROM ${kind} WHERE ${where.join(" AND ")} ORDER BY COALESCE(last_ms,0) DESC,id DESC LIMIT ?`).all(...args,limit+1) as Item[];
       more ||= rows.length > limit;
       for (const row of rows.slice(0,limit)) {
-        delete row.detail;
-        if (kind === "projects") row.keys = JSON.parse(row.keys);
-        else row.open = this.openFacts(row.id, 3);
-        candidates.push({ kind,ms: row.last_ms ?? 0,id: row.id,item: row });
+        const title = kind === "threads" ? row.title : row.name;
+        // Thread hits keep the latest three open facts (2026-11-18 rule); everything else stays one line.
+        const open = kind === "threads" ? this.openFacts(row.id, 3) : [];
+        const snippets = [row.brief, ...open]
+          .filter((text): text is string => typeof text === "string" && !!text.trim());
+        const snippet = snippets.find(text => terms.some(term => text.toLowerCase().includes(term.toLowerCase()))) ?? snippets[0];
+        const start = row.first_ms ?? row.last_ms;
+        candidates.push({ kind, ms: row.last_ms ?? 0, id: row.id, item: {
+          id: row.id, title: clip(title, 120), source: kind === "threads" ? "thread" : "project",
+          t_start: start == null ? undefined : toLocalIso(start), t_end: row.last_ms == null ? undefined : toLocalIso(row.last_ms),
+          snippet: snippet === undefined ? undefined : clip(line(snippet), 120),
+          ...(open.length && { open: open.map(text => clip(line(text), 60)) }),
+        } });
       }
     }
     // 线程和项目（整理好的摘要）排在原始记录前面，各自按时间倒序；用户 2026-11-12 确认：
@@ -472,46 +606,93 @@ export class AgentReads {
       notice, ...result, next_cursor: more || taken < candidates.length ? encode(cursor) : null,
     };
     const ids = page.slice(0, taken).map(entry => entry.id);
+    const recordIds = page.slice(0, taken).filter(entry => entry.kind === "records").map(entry => entry.id);
     if (firstWithKeywords && records.records.length < 3) {
       const matches = selectApproximateRecordMatches(this.hub, rp, recordOptions, records.records.map(row => row.id!));
-      const refs = versionReferences(this.hub.db, matches.map(match => match.id));
       const approximate_records: Item[] = [];
       const hint = "These approximate results use relaxed matching; verify the original with get before relying on them.";
       for (const match of matches) {
-        const ref = refs.get(match.id), record = this.hub.stored(match.id);
-        if (!ref || !record) continue;
-        const { id, location, ...reason } = match;
-        const item = compactRecord(record, ref, { ...reason, snippet: approximateRecordExcerpt(this.hub, match, record.title, record.body) });
+        const record = this.hub.stored(match.id);
+        if (!record) continue;
+        const { id, match_mode, matched_terms, missing_terms } = match;
+        const item = { ...searchRecord(record, approximateRecordExcerpt(this.hub, match, record.title, record.body)),
+          match_mode, matched_terms, missing_terms };
         approximate_records.push(item);
         if (!fitsResponse({ ...value, approximate_records, hint })) { approximate_records.pop(); continue; }
         ids.push(id);
+        recordIds.push(id);
       }
       if (approximate_records.length) Object.assign(value, { approximate_records, hint });
     }
-    return { value, ids };
+    return { value, ids, versions: [...versionReferences(this.hub.db, recordIds).values()], project };
   }
 
-  private timeline(params: URLSearchParams) {
-    const notice = this.notice, query = recordFilters(range(params), optionalFilter(params, "source"), optionalFilter(params, "device"));
-    query.set("limit", String(limitOf(params)));
-    if (params.has("cursor")) query.set("cursor", params.get("cursor")!);
-    const page = this.hub.list(query);
-    const refs = versionReferences(this.hub.db, page.records.map(r => r.id!));
-    const records: Item[] = [];
-    let next: string | null = null;
-    for (const r of page.records) {
-      const item = compactRecord(r, refs.get(r.id!)!);
-      records.push(item);
-      const position = recordListCursor(Date.parse(r.t_start!), r.id!);
-      const nextCursor = records.length < page.records.length ? position : page.next_cursor;
-      const fits = () => fitsResponse({ notice, records, next_cursor: nextCursor });
-      if (!fits()) {
-        if (records.length > 1) { records.pop(); break; }
-        fitItem(item, fits);
-      }
-      next = nextCursor;
+  private timeline(params: URLSearchParams, remote: string | null): ReadResult {
+    const notice = this.notice, times = range(params), limit = limitOf(params);
+    const source = optionalFilter(params, "source"), device = optionalFilter(params, "device");
+    const family = recordDeviceFamily(device);
+    const matchDevice = family && new RegExp(`^${family.glob}$`);
+    const cursor = params.has("cursor") ? decode(params.get("cursor")!, true) : null;
+    if (params.has("cursor") && (!Array.isArray(cursor) || cursor.length !== 2 ||
+        typeof cursor[0] !== "string" || localDayStart(cursor[0]) === null || !position(cursor[1]))) {
+      throw new InputError("cursor 无效");
     }
-    return { value: { notice,records,next_cursor: next }, ids: records.map(r => r.id) };
+    const after = cursor as TimelineCursor | null;
+    const days: { date: string; summary?: string; segments: ReturnType<typeof timelineSegment>[] }[] = [];
+    const value = { notice, days, next_cursor: null as string | null };
+    const project = this.scopedProject(params, remote);
+    if (project === null) return { value: { ...value, notice: NO_PROJECT }, ids: [] };
+    const now = Date.now(), restricted = project || source || device;
+    const ids: string[] = [];
+    const before = after ? localDayStartAt(localDayStart(after[0])!, 1) - 1 : times.to;
+    const upper = before !== null ? Math.min(before, times.to ?? before) : null;
+    let taken = 0, previous: TimelineCursor | null = null;
+    for (const date of timelineDayDates(this.hub, times.from, upper, now)) {
+      if (date === after?.[0] && after[1] === null) continue;
+      const row = this.store.dayView(date, { historicalDrafts: true, now });
+      if (!row) continue;
+      const items = ([...(row.detail?.items ?? []), ...(row.drafts ?? [])] as (ReviewItem | DraftItem)[])
+        .filter(item => {
+          const start = Date.parse(item.t_start);
+          return Number.isFinite(start) && (times.from === null || start >= times.from) && (times.to === null || start <= times.to) &&
+            (!project || item.project_id === project) && (!source || item.sources?.includes(source)) &&
+            (!device || item.devices?.some(id => id === device || matchDevice?.test(id)));
+        })
+        .sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start) || a.id.localeCompare(b.id));
+      const heading = restricted
+        ? overviewFromDayItems(items.filter((item): item is ReviewItem => "description" in item),
+          localDayBounds(localDayStart(date)!), readGeneral(this.hub).language)
+        : row.detail?.summary ?? row.brief;
+      const summary = date !== after?.[0] && typeof heading === "string" && heading ? clip(heading, 1200) : undefined;
+      const afterPosition = date === after?.[0] ? after[1] : null;
+      const page = afterPosition ? items.filter(item => {
+        const start = Date.parse(item.t_start);
+        return start < afterPosition[0] || start === afterPosition[0] && item.id.localeCompare(afterPosition[1]) > 0;
+      }) : items;
+      if (!page.length && !summary) continue;
+      const day: typeof days[number] = { date, summary, segments: [] };
+      days.push(day);
+      for (const item of page.length ? page : [null]) {
+        const segment = item && timelineSegment(date, item);
+        if (segment) day.segments.push(segment);
+        const next: TimelineCursor = [date, item ? [Date.parse(item.t_start), item.id] : null];
+        if (taken >= limit || !fitsResponse({ ...value, next_cursor: encode(next) })) {
+          if (segment) day.segments.pop();
+          if (!day.segments.length) days.pop();
+          value.next_cursor = encode(previous);
+          return { value, ids, project };
+        }
+        taken++;
+        previous = next;
+        ids.push(segment?.id ?? date);
+      }
+    }
+    return { value, ids, project };
+  }
+
+  /** 问问复用 MCP search / timeline 的同一套查找；不在这里记审计，问问只把实际送给模型的记录记进审计。 */
+  askRead(kind: "search" | "timeline", params: URLSearchParams): ReadResult {
+    return this.hub.db.transaction(() => kind === "search" ? this.search(params, null) : this.timeline(params, null))();
   }
 
   async handle(kind: string, params: URLSearchParams): Promise<Response> {
@@ -533,15 +714,22 @@ export class AgentReads {
       args.q_length = q.length;
       args.q = Array.from(redactString(q.trim()).text).slice(0, QUERY_AUDIT_CHARS).join("");
     }
-    if (kind !== "context" && typeof args.cwd === "string" && isAbsolute(args.cwd)) {
+    const scoped = (kind === "search" || kind === "timeline") && scopesQuery(params);
+    if (!scoped && kind !== "context" && typeof args.cwd === "string" && isAbsolute(args.cwd)) {
       try { const project = this.projectAt(args.cwd); if (project) args.project = project.id; } catch { /* 项目只是统计口径，查不到不影响读取 */ }
     }
+    const remote = options?.remote ?? params.get("remote");
     let value: unknown, ids: string[] = [], status = 200;
+    let versions: VersionReference[] | undefined;
     const auditId = ulid(), revision = contentRevision(this.hub);
     const operation = new OperationLog(this.hub).start("agent.read", { kind,tool }, { device,component:"agent",link:{type:"agent_read",id:auditId} });
     try {
-      const result = this.hub.db.transaction(() => kind === "context" ? this.context(params, options?.cache ?? false, options?.remote ?? null) : kind === "now" ? this.now() : kind === "get" ? this.get(params) : kind === "search" ? this.search(params) : kind === "timeline" ? this.timeline(params) : { value: { error: "接口不存在" },ids: [],status: 404 })();
-      value = result.value; ids = result.ids; status = "status" in result && typeof result.status === "number" ? result.status : 200;
+      const result: ReadResult = this.hub.db.transaction(() => kind === "context" ? this.context(params, options?.cache ?? false, options?.remote ?? null) : kind === "now" ? this.now() : kind === "get" ? this.get(params) : kind === "search" ? this.search(params, remote) : kind === "timeline" ? this.timeline(params, remote) : { value: { error: "接口不存在" },ids: [],status: 404 })();
+      value = result.value; ids = result.ids; status = result.status ?? 200; versions = result.versions;
+      if (scoped) {
+        if (result.project) args.project = result.project;
+        else delete args.project;
+      }
     } catch (error) {
       if (error instanceof InputError) { operation.fail(error); throw error; }
       if (!isDatabaseBusy(error)) logFailure("agent.storage", error);
@@ -554,7 +742,7 @@ export class AgentReads {
     if (status === 200 && kind === "search") {
       const output = value as Item, approximate: Item[] = output.approximate_records ?? [];
       args.record_result_count = output.records.length;
-      if (approximate.length) args.approximate_result_ids = approximate.map(row => row.version_id);
+      if (approximate.length) args.approximate_result_ids = ids.slice(-approximate.length);
       if ((value as Item).next_cursor) args.has_more = true;
     }
     if (kind === "context" && status === 200) {
@@ -571,11 +759,10 @@ export class AgentReads {
     if (status === 200) {
       const output = value as Item;
       if (ids.length && (kind === "get" || kind === "search")) args.versioned_results = true;
-      const raw: Item[] = kind === "get" && output.kind === "record" ? [output.item]
-        : kind === "search" ? [...output.records, ...(output.approximate_records ?? [])]
-        : kind === "timeline" ? output.records : [];
+      const raw = versions ?? (kind === "get" && output.kind === "record" ? [output.item as VersionReference] : []);
       if (raw.length) args.result_versions = raw.map(r => ({ result_id: r.record_id, version_id: r.version_id, content_hash: r.content_hash }));
     }
+    args.response_tokens_est = estimateTokens(json);
     const row: AgentAuditRow = [auditId,new Date().toISOString(),tool,kind,JSON.stringify(args),JSON.stringify(ids),Buffer.byteLength(json),Number(status < 400)];
     // 设备请求已持有写事务，审计随 nonce 一起提交。
     if (device) insertAgentAudit(this.hub).run(...row);

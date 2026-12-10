@@ -1,5 +1,7 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.data.DiagnosticButton
+import top.jinso.tacit.data.DiagnosticCategory
 import top.jinso.tacit.R
 import top.jinso.tacit.core.SPEAKER_ME
 import top.jinso.tacit.core.chatOf
@@ -43,6 +45,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
@@ -53,13 +56,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
-import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.core.HistoryRecord
+import top.jinso.tacit.core.localizeTranscriptLines
 import top.jinso.tacit.sync.TimelineItem
 import top.jinso.tacit.sync.TimelineOriginal
 import top.jinso.tacit.ui.components.Caption
@@ -219,38 +220,24 @@ internal fun TitleLineMarks(content: @Composable RowScope.() -> Unit) {
 
 @Composable
 internal fun TimelineDetails(
-    app: TacitApp, item: TimelineItem, invalidation: Long, onBack: () -> Unit,
+    app: TacitApp, entry: PhoneTimelineEntry.Shared, invalidation: Long, onBack: () -> Unit,
     onOpenLocal: (List<HistoryRecord>) -> Unit,
 ) {
     val format = uiFormat()
     val strings = uiStrings()
     val owner = LocalActivity.current as? LifecycleOwner
-    // Survives sync invalidation so the page reloads in place instead of flashing through loading.
-    var local by remember(item.id) { mutableStateOf<List<AudioConversationRow>?>(null) }
-    LaunchedEffect(item.recordIds, invalidation) {
-        local = try {
-            withContext(Dispatchers.IO) {
-                val scenes = AudioController(app).listConversations().get()
-                    .filter { scene -> scene.recordIds.any { it in item.recordIds } }
-                val records = scenes.flatMap { it.recordIds }.distinct()
-                    .mapNotNull(app.vault::get).map { it.withCorrectionPrivacy(app.vault.latestCorrection(it.id)) }.associateBy { it.id }
-                matchingLocalConversations(audioConversationRows(scenes, records), item.recordIds)
-            }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-    val remoteIds = local?.let { rows -> item.recordIds - rows.flatMap { row -> row.records.map { it.id } }.toSet() }
+    val reportOriginals = rememberDiagnosticReport(app, DiagnosticCategory.ORIGINALS)
+    val item = entry.segment.item
+    val local = entry.localRows
+    val remoteIds = entry.remoteRoots
     // The previous result stays on screen while a sync change is refetched; rows are keyed by record ID,
     // so a retracted original leaves and the rest move up. A failed refetch clears it, like the Mac.
     var fetched by remember(item.id) { mutableStateOf<List<TimelineOriginal>?>(null) }
-    val originals = fetched?.let { list -> remoteIds?.let { ids -> list.filter { it.id in ids } } }
+    val originals = fetched?.filter { it.id in remoteIds }
     var offline by remember(remoteIds, invalidation) { mutableStateOf(false) }
     val retries = remember(remoteIds, invalidation) { Channel<Unit>(Channel.CONFLATED) }
     LaunchedEffect(owner, remoteIds, invalidation) {
-        if (remoteIds.isNullOrEmpty()) return@LaunchedEffect
+        if (remoteIds.isEmpty()) return@LaunchedEffect
         owner?.lifecycle?.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val connectivity = app.getSystemService(ConnectivityManager::class.java)
             val activeNetwork = AtomicReference(connectivity.activeNetwork)
@@ -299,29 +286,33 @@ internal fun TimelineDetails(
                     if (item.description.isNotBlank()) ReadingBody(item.description)
                 }
             }
-            local.orEmpty().forEach { row ->
+            local.forEach { row ->
                 item(key = row.key) {
                     TextButton(onClick = { onOpenLocal(row.records) }, Modifier.itemMotion(this).then(gap)) {
-                        Text(if (local.orEmpty().size == 1) strings.text(R.string.phone_conversation)
+                        Text(if (local.size == 1) strings.text(R.string.phone_conversation)
                             else strings.text(R.string.phone_conversation_at, format.clock(row.start)))
                     }
                 }
             }
             // Keyed so the loading line fades out as the originals fade in.
             when {
-                remoteIds?.isEmpty() == true && local.orEmpty().isNotEmpty() -> Unit
-                remoteIds?.isEmpty() == true -> item(key = "none") { Text(strings.text(R.string.originals_empty), Modifier.itemMotion(this).then(gap), color = tacitColors.muted) }
+                remoteIds.isEmpty() && local.isNotEmpty() -> Unit
+                remoteIds.isEmpty() -> item(key = "none") { Text(strings.text(R.string.originals_empty), Modifier.itemMotion(this).then(gap), color = tacitColors.muted) }
                 offline -> item(key = "offline") {
                     Row(Modifier.itemMotion(this).then(gap), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(strings.text(R.string.originals_unavailable), color = tacitColors.muted)
-                        TextAction(strings.text(R.string.retry), { retries.trySend(Unit) })
+                        Text(strings.text(R.string.originals_unavailable), Modifier.weight(1f), color = tacitColors.muted)
+                        TextAction(strings.text(R.string.retry), {
+                            app.recentOperations.record(DiagnosticButton.RETRY)
+                            retries.trySend(Unit)
+                        })
+                        ReportAction(reportOriginals)
                     }
                 }
                 originals == null -> item(key = "loading") { ProgressLine(Modifier.itemMotion(this).then(gap).fillMaxWidth()) }
                 originals.isNullOrEmpty() -> item(key = "none") { Text(strings.text(R.string.originals_empty), Modifier.itemMotion(this).then(gap), color = tacitColors.muted) }
                 else -> {
-                    val (main, backdrop) = splitBackdrop(originals, local.orEmpty().isNotEmpty()) { it.source }
+                    val (main, backdrop) = splitBackdrop(originals, local.isNotEmpty()) { it.source }
                     val chats = main.filter { it.body.isNotBlank() && chatOf(it.source, it.title) != null }
                         .groupBy { chatOf(it.source, it.title)?.first }
                     val listed = mutableSetOf<String?>()
@@ -384,6 +375,7 @@ private fun OriginalRecord(record: TimelineOriginal, modifier: Modifier) {
     val format = uiFormat()
     val strings = uiStrings()
     val turns = if (record.source in agentSessionTools) sessionTurns(record.body) else emptyList()
+    var showRaw by remember(record.id) { mutableStateOf(false) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(if (turns.isEmpty() && !isConversation(record.source)) 4.dp else 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SourceIcon(record.source)
@@ -400,7 +392,18 @@ private fun OriginalRecord(record: TimelineOriginal, modifier: Modifier) {
                     if (turn.speaker == "AI") ReplyBody(turn.text) else ReadingBody(turn.text)
                 }
             }
-        } else if (isConversation(record.source)) ReadingBody(readableTranscript(record.body), transcript = true)
+        } else if (isConversation(record.source)) {
+            DetailLink(strings.text(if (showRaw) R.string.conversation_show_readable else R.string.conversation_show_original)) {
+                showRaw = !showRaw
+            }
+            if (showRaw) {
+                record.body.split('\n').forEachIndexed { index, line ->
+                    if (line.isBlank()) Spacer(Modifier.height(12.dp))
+                    else ConversationOriginalLine(AnnotatedString(localizeTranscriptLines(line, format.lang, strings)),
+                        before = record.previousLines[index])
+                }
+            } else ReadingBody(readableTranscript(record.body, record.relisten), transcript = true)
+        }
         else ReadingBody(readingText(record.body, record.source))
     }
 }

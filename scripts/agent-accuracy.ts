@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { sourceVersionId } from "../hub/src/agent-response.ts";
 import { dataDirOf, resolvePort } from "../hub/src/hub-json.ts";
 import { collectEvidence, object, parseVerdict, quoteLimit, recordId, reviewCandidates, savedEvidence, sourcePage,
   type Evidence, type Fields as ObjectValue, type SourcePage, type Verdict } from "./accuracy-evidence.ts";
@@ -207,12 +208,17 @@ function analyze(output: string) {
       const page = sourcePage(response);
       if (page) pages.push(page);
     }
-    if (call.tool === "search" || call.tool === "timeline") {
-      if (Array.isArray(response.records)) for (const hit of response.records) {
-        const version = object(hit)?.version_id;
+    if (call.tool === "search" || call.tool === "timeline" || call.tool === "get" && response.kind === "segment") {
+      const hits = response.kind === "segment" ? response.evidence : response.records;
+      if (Array.isArray(hits)) for (const hit of hits) {
+        const row = object(hit), version = sourceVersionId(row?.id) ?? row?.version_id;
         if (typeof version === "string" && recordId.test(version)) found.add(version);
       }
-      call.result_count = [response.records, response.projects, response.threads].reduce<number>(
+      const segments = Array.isArray(response.days) ? response.days.flatMap(day => {
+        const items = object(day)?.segments;
+        return Array.isArray(items) ? items : [];
+      }) : [];
+      call.result_count = [hits, response.projects, response.threads, segments].reduce<number>(
         (n, group) => n + (Array.isArray(group) ? group.length : 0), 0);
     }
   }
@@ -223,7 +229,7 @@ function prompt(question: Question, dataset: Dataset, legacy: boolean) {
   const hints = {
     now: "先查 now，再用日期明确的原始记录核实。",
     search: "先用 search 缩小范围，必要时翻页。",
-    timeline: "先按题目提到的日期和时间查 timeline，必要时用 search 定位。",
+    timeline: "先按题目提到的日期和时间查 timeline，找到相关活动段后用 get 看它的依据，必要时用 search 定位。",
   };
   return [
     "[tacit-tool-session:accuracy-eval]",

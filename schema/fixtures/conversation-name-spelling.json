@@ -1,0 +1,506 @@
+{
+  "checks": [
+    {
+      "name": "exact homophones",
+      "rows": [
+        "📐 先核对纸园档案。",
+        "然后检查展柜。"
+      ],
+      "terms": [
+        "纸鸢档案"
+      ],
+      "proposals": [
+        {
+          "line": 1,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        }
+      ],
+      "expected_ranges": 1
+    },
+    {
+      "name": "original belongs to a different line",
+      "rows": [
+        "📐 先核对纸园档案。",
+        "然后检查展柜。"
+      ],
+      "terms": [
+        "纸鸢档案"
+      ],
+      "proposals": [
+        {
+          "line": 2,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        }
+      ],
+      "expected_ranges": 0
+    },
+    {
+      "name": "cannot cross lines",
+      "rows": [
+        "先核对纸园",
+        "档案已经备好"
+      ],
+      "terms": [
+        "纸鸢档案"
+      ],
+      "proposals": [
+        {
+          "line": 1,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        }
+      ],
+      "expected_ranges": 0
+    },
+    {
+      "name": "different length",
+      "rows": [
+        "📐 先核对纸园档案。",
+        "然后检查展柜。"
+      ],
+      "terms": [
+        "纸鸢档案"
+      ],
+      "proposals": [
+        {
+          "line": 1,
+          "original": "纸园",
+          "term": "纸鸢档案"
+        }
+      ],
+      "expected_ranges": 0
+    },
+    {
+      "name": "different reading",
+      "rows": [
+        "先核对纸团档案"
+      ],
+      "terms": [
+        "纸鸢档案"
+      ],
+      "proposals": [
+        {
+          "line": 1,
+          "original": "纸团档案",
+          "term": "纸鸢档案"
+        }
+      ],
+      "expected_ranges": 0
+    },
+    {
+      "name": "ü and u are different vowels",
+      "rows": [
+        "鹿灯索引"
+      ],
+      "terms": [
+        "绿灯索引"
+      ],
+      "proposals": [
+        {
+          "line": 1,
+          "original": "鹿灯索引",
+          "term": "绿灯索引"
+        }
+      ],
+      "expected_ranges": 0
+    },
+    {
+      "name": "term is absent from the list",
+      "rows": [
+        "📐 先核对纸园档案。",
+        "然后检查展柜。"
+      ],
+      "terms": [
+        "铜灯笔记"
+      ],
+      "proposals": [
+        {
+          "line": 1,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        }
+      ],
+      "expected_ranges": 0
+    },
+    {
+      "name": "mixed language even when on the list",
+      "rows": [
+        "纸园AI 要更新"
+      ],
+      "terms": [
+        "纸鸢AI"
+      ],
+      "proposals": [
+        {
+          "line": 1,
+          "original": "纸园AI",
+          "term": "纸鸢AI"
+        }
+      ],
+      "expected_ranges": 0
+    },
+    {
+      "name": "same line twice with emoji before the names",
+      "rows": [
+        "📐 纸园档案和纸园档案"
+      ],
+      "terms": [
+        "纸鸢档案"
+      ],
+      "proposals": [
+        {
+          "line": 1,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        }
+      ],
+      "expected_ranges": 2
+    },
+    {
+      "name": "no change",
+      "rows": [
+        "纸鸢档案"
+      ],
+      "terms": [
+        "纸鸢档案"
+      ],
+      "proposals": [
+        {
+          "line": 1,
+          "original": "纸鸢档案",
+          "term": "纸鸢档案"
+        }
+      ],
+      "expected_ranges": 0
+    },
+    {
+      "name": "version changed",
+      "rows": [
+        "📐 先核对纸园档案。",
+        "然后检查展柜。"
+      ],
+      "terms": [
+        "纸鸢档案"
+      ],
+      "proposals": [
+        {
+          "line": 1,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        }
+      ],
+      "expected_ranges": 1,
+      "stale": true
+    },
+    {
+      "name": "private conversation",
+      "rows": [
+        "📐 先核对纸园档案。",
+        "然后检查展柜。"
+      ],
+      "terms": [
+        "纸鸢档案"
+      ],
+      "proposals": [
+        {
+          "line": 1,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        }
+      ],
+      "expected_ranges": 0,
+      "private": true
+    },
+    {
+      "name": "excluded conversation",
+      "rows": [
+        "📐 先核对纸园档案。",
+        "然后检查展柜。"
+      ],
+      "terms": [
+        "纸鸢档案"
+      ],
+      "proposals": [
+        {
+          "line": 1,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        }
+      ],
+      "expected_ranges": 0,
+      "excluded": true
+    },
+    {
+      "name": "empty list",
+      "rows": [
+        "📐 先核对纸园档案。",
+        "然后检查展柜。"
+      ],
+      "terms": [],
+      "proposals": [
+        {
+          "line": 1,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        }
+      ],
+      "expected_ranges": 0
+    },
+    {
+      "name": "malformed array",
+      "rows": [
+        "📐 先核对纸园档案。",
+        "然后检查展柜。"
+      ],
+      "terms": [
+        "纸鸢档案"
+      ],
+      "proposals": {
+        "line": 1,
+        "original": "纸园档案",
+        "term": "纸鸢档案"
+      },
+      "expected_ranges": 0
+    },
+    {
+      "name": "malformed entries don't suppress a usable sibling",
+      "rows": [
+        "📐 先核对纸园档案。",
+        "然后检查展柜。"
+      ],
+      "terms": [
+        "纸鸢档案"
+      ],
+      "proposals": [
+        null,
+        {
+          "line": "1",
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        },
+        {
+          "line": 1,
+          "original": "纸园档案",
+          "term": "纸鸢档案",
+          "extra": 1
+        },
+        {
+          "line": 1,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        }
+      ],
+      "expected_ranges": 1
+    },
+    {
+      "name": "more than 16 proposals",
+      "rows": [
+        "第1处纸园档案。",
+        "第2处纸园档案。",
+        "第3处纸园档案。",
+        "第4处纸园档案。",
+        "第5处纸园档案。",
+        "第6处纸园档案。",
+        "第7处纸园档案。",
+        "第8处纸园档案。",
+        "第9处纸园档案。",
+        "第10处纸园档案。",
+        "第11处纸园档案。",
+        "第12处纸园档案。",
+        "第13处纸园档案。",
+        "第14处纸园档案。",
+        "第15处纸园档案。",
+        "第16处纸园档案。",
+        "第17处纸园档案。"
+      ],
+      "terms": [
+        "纸鸢档案"
+      ],
+      "proposals": [
+        {
+          "line": 1,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        },
+        {
+          "line": 2,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        },
+        {
+          "line": 3,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        },
+        {
+          "line": 4,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        },
+        {
+          "line": 5,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        },
+        {
+          "line": 6,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        },
+        {
+          "line": 7,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        },
+        {
+          "line": 8,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        },
+        {
+          "line": 9,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        },
+        {
+          "line": 10,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        },
+        {
+          "line": 11,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        },
+        {
+          "line": 12,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        },
+        {
+          "line": 13,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        },
+        {
+          "line": 14,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        },
+        {
+          "line": 15,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        },
+        {
+          "line": 16,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        },
+        {
+          "line": 17,
+          "original": "纸园档案",
+          "term": "纸鸢档案"
+        }
+      ],
+      "expected_ranges": 16
+    }
+  ],
+  "display": {
+    "wire": {
+      "id": "kite",
+      "record_ids": [
+        "kite"
+      ],
+      "start": "2026-12-10T10:00:03+08:00",
+      "end": "2026-12-10T10:00:25+08:00",
+      "state": "ready",
+      "title": "纸鸢档案位置",
+      "summary": "先核对档案，再把档案移到左侧。",
+      "points": [],
+      "records": [
+        {
+          "id": "kite",
+          "revision_id": "kite",
+          "t_start": "2026-12-10T10:00:03+08:00",
+          "t_end": "2026-12-10T10:00:25+08:00",
+          "body": "[10:00:03] 我：📐 先核对纸园档案，再把纸园档案移到左侧。"
+        }
+      ],
+      "turns": [
+        {
+          "at": "2026-12-10T10:00:03+08:00",
+          "speaker": "我",
+          "text": "📐 先核对纸鸢档案，再把纸鸢档案移到左侧。",
+          "sources": [
+            {
+              "record_id": "kite",
+              "revision_id": "kite",
+              "line_index": 0,
+              "start": 0,
+              "end": 22
+            }
+          ],
+          "spellings": [
+            {
+              "start": 6,
+              "end": 10,
+              "original": "纸园档案"
+            },
+            {
+              "start": 13,
+              "end": 17,
+              "original": "纸园档案"
+            }
+          ]
+        }
+      ]
+    },
+    "original_text": "📐 先核对纸园档案，再把纸园档案移到左侧。",
+    "stored": [
+      {
+        "record_id": "kite",
+        "revision_id": "kite",
+        "line_index": 0,
+        "start": 6,
+        "end": 10,
+        "term": "纸鸢档案"
+      },
+      {
+        "record_id": "kite",
+        "revision_id": "kite",
+        "line_index": 0,
+        "start": 13,
+        "end": 17,
+        "term": "纸鸢档案"
+      }
+    ]
+  },
+  "summary_text": [
+    {
+      "name": "summary wording uses the accepted name",
+      "pairs": {
+        "纸园档案": "纸鸢档案"
+      },
+      "text": "先核对纸园档案，再移展柜",
+      "expected": "先核对纸鸢档案，再移展柜"
+    },
+    {
+      "name": "longest original first, replacements are not rescanned",
+      "pairs": {
+        "纸园": "纸鸢",
+        "纸园档案": "纸鸢档案"
+      },
+      "text": "纸园档案和纸园",
+      "expected": "纸鸢档案和纸鸢"
+    },
+    {
+      "name": "no accepted pairs leaves the wording alone",
+      "pairs": {},
+      "text": "先核对纸园档案",
+      "expected": "先核对纸园档案"
+    }
+  ]
+}

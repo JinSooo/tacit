@@ -1,15 +1,31 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.audio.RetainedUtterance
+import top.jinso.tacit.audio.TranscriptDetail
 import top.jinso.tacit.core.HistoryRecord
-import top.jinso.tacit.core.TranscriptTurn
-import top.jinso.tacit.core.readableTranscriptTurns
+import top.jinso.tacit.core.ParticipantAlias
+import top.jinso.tacit.core.displayParticipantLine
+import top.jinso.tacit.core.numberedParticipant as participantNumber
+import top.jinso.tacit.core.SPEAKER_ME
+import top.jinso.tacit.core.TranscriptLine
+import top.jinso.tacit.core.isReadableSpeech
+import top.jinso.tacit.core.transcriptClockPrefix
 import top.jinso.tacit.core.transcriptLine
+import top.jinso.tacit.core.transcriptSeparator
 import top.jinso.tacit.data.ConversationPointSource
+import top.jinso.tacit.summary.NameSpelling
+import top.jinso.tacit.summary.ReadingSpelling
+import top.jinso.tacit.summary.spellReadableLine
 
-internal data class ConversationTranscript(val record: HistoryRecord, val revision: HistoryRecord) {
+internal data class ConversationTranscript(val record: HistoryRecord, val revision: HistoryRecord,
+    val aliases: Map<String, ParticipantAlias> = emptyMap()) {
     val lines = revision.body.split('\n')
     val corrected get() = record.id != revision.id
     val sensitive get() = record.sensitivity == "private" || revision.sensitivity == "private"
+
+    fun source(index: Int) = ConversationPointSource(record.id, revision.id, index)
+    fun alias(index: Int) = lines.getOrNull(index)?.let(::participantNumber)?.let(aliases::get)
+    fun displayLine(index: Int) = alias(index)?.name?.let { displayParticipantLine(lines[index], it) } ?: lines[index]
 }
 
 internal fun availablePointSources(
@@ -22,36 +38,103 @@ internal fun availablePointSources(
     }
 }
 
-internal data class ReadablePassage(val turnIndex: Int, val range: IntRange)
-
-internal data class ReadableConversationPart(
-    val turns: List<TranscriptTurn>,
-    val passages: Map<Int, ReadablePassage>,
+internal data class ConversationSentence(
+    val line: TranscriptLine,
+    val source: ConversationPointSource?,
+    val audio: RetainedUtterance?,
+    val range: IntRange,
 )
 
-internal fun readableConversationPart(
-    transcript: ConversationTranscript,
-    renderedBody: String,
-): ReadableConversationPart {
-    if (transcript.corrected) return ReadableConversationPart(emptyList(), emptyMap())
-    val turns = readableTranscriptTurns(renderedBody)
-    // The ledger can refresh names. Only reuse its indices when the spoken text still lines up.
-    val rendered = renderedBody.lines().map(::transcriptLine)
-    if (rendered.map { it.text } != transcript.lines.map { transcriptLine(it).text }) {
-        return ReadableConversationPart(turns, emptyMap())
+internal data class ConversationParagraph(val line: TranscriptLine, val sentences: List<ConversationSentence>, val named: Boolean = false)
+
+/** Apply versioned ranges at display time, keeping the paragraph used by search and export intact. */
+internal fun spellConversationParagraph(paragraph: ConversationParagraph,
+    spellings: Map<ConversationPointSource, List<NameSpelling>>,
+): Pair<String, List<ReadingSpelling>> {
+    val text = StringBuilder(paragraph.line.text)
+    val marks = mutableListOf<ReadingSpelling>()
+    for (sentence in paragraph.sentences) {
+        val items = sentence.source?.let(spellings::get).orEmpty()
+        if (items.isEmpty()) continue
+        val (corrected, lineMarks) = spellReadableLine(sentence.line.text, items)
+        val start = sentence.range.first
+        text.replace(start, sentence.range.last + 1, corrected)
+        marks += lineMarks.map { it.copy(start = it.start + start, end = it.end + start) }
     }
-    val passages = buildMap {
-        turns.forEachIndexed { turnIndex, turn ->
-            var afterPrevious = 0
-            // Follow the original order, including repeated sentences within one merged turn.
-            for (lineIndex in turn.sourceLines) {
-                val text = rendered[lineIndex].text
-                val start = turn.line.text.indexOf(text, afterPrevious)
-                if (start < 0) break
-                afterPrevious = start + text.length
-                put(lineIndex, ReadablePassage(turnIndex, start until afterPrevious))
+    return text.toString() to marks
+}
+
+private val numberedParticipant = Regex("^对方[ 　]*[0-9]+$")
+private const val PARAGRAPH_GAP_MS = 60_000L
+
+/** Read the supplied scene in record order, keeping coordinates in each effective version. */
+internal fun readableConversation(
+    fragments: List<ConversationTranscript>,
+    details: Map<String, TranscriptDetail>,
+): List<ConversationParagraph> = buildList {
+    var previousParticipant: String? = null
+    var previousAt: Long? = null
+    var previousEnd: Long? = null
+    var previousRoot: String? = null
+    var words = StringBuilder()
+    var sentences = mutableListOf<ConversationSentence>()
+    var speaker = ""
+    var named = false
+
+    fun finishParagraph() {
+        if (sentences.isNotEmpty()) add(ConversationParagraph(TranscriptLine(speaker, words.toString()), sentences, named))
+        words = StringBuilder()
+        sentences = mutableListOf()
+    }
+
+    for (fragment in fragments) {
+        val record = fragment.record
+        val detail = details[record.id]
+        val body = if (fragment.corrected) fragment.revision.body else detail?.body ?: fragment.revision.body
+        val lines = body.split('\n').map(::transcriptLine)
+        val sourceMatches = lines.map { it.text } == fragment.lines.map { transcriptLine(it).text }
+        // A correction may replace sentences, but only unchanged clock/speaker headers can still use the original identity.
+        fun header(raw: String): Pair<String?, String> {
+            val trimmed = raw.trim()
+            return transcriptClockPrefix.find(trimmed)?.value?.trim() to transcriptLine(trimmed).speaker
+        }
+        val metadataMatches = if (fragment.corrected) {
+            record.body.split('\n').map(::header) == fragment.lines.map(::header)
+        } else sourceMatches
+        for ((index, line) in lines.withIndex()) {
+            if (!line.isReadableSpeech()) continue
+            val alias = fragment.alias(index)?.name?.takeIf { sourceMatches }
+            val displaySpeaker = alias ?: line.speaker
+            val identity = detail?.participants?.get(index)?.takeIf { metadataMatches }
+            val participant = when {
+                line.speaker == SPEAKER_ME -> "self"
+                identity != null -> "scene:${identity.conversationId}:${identity.number}"
+                numberedParticipant.matches(line.speaker) -> "root:${record.id}:${line.speaker}"
+                else -> null
             }
+            val at = detail?.spokenAt?.get(index)?.takeIf { metadataMatches }
+            val sameRoot = previousRoot == record.id
+            val gap = if (at != null && previousAt != null) at - previousAt
+                else if (sameRoot) 0 else record.start - (previousEnd ?: record.start)
+            val continues = sentences.isNotEmpty() && participant != null && participant == previousParticipant &&
+                displaySpeaker == speaker && gap <= PARAGRAPH_GAP_MS
+            // An identical, overlapping clock at a fragment boundary is a duplicate. Untimed repeats remain readable.
+            if (continues && !sameRoot && at != null && gap == 0L && sentences.last().line.text == line.text) continue
+            if (!continues) {
+                finishParagraph()
+                speaker = displaySpeaker
+                named = alias != null
+            }
+            if (words.isNotEmpty()) words.append(transcriptSeparator(sentences.last().line.text, line.text))
+            val start = words.length
+            words.append(line.text)
+            sentences += ConversationSentence(line, fragment.source(index).takeIf { sourceMatches },
+                detail?.audio?.get(index)?.takeIf { sourceMatches && !fragment.corrected }, start until words.length)
+            previousParticipant = participant
+            previousAt = at
+            previousEnd = record.end ?: record.start
+            previousRoot = record.id
         }
     }
-    return ReadableConversationPart(turns, passages)
+    finishParagraph()
 }

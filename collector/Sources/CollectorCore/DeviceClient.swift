@@ -791,7 +791,7 @@ public actor DeviceClient {
       let message = parsePlaintextErrorMessage(reply.body)
       switch reply.statusCode {
       case 401 where currentDeviceID != nil:
-        if op != OperationRecorder.publishOp {
+        if !OperationRecorder.isDiagnosticTransportOp(op) {
           onAuthorizationFailure?()
           isRemoved = true
         }
@@ -814,11 +814,15 @@ public actor DeviceClient {
       await (transport as? RelayDeviceTransport)?.confirmAuthenticatedReply(sealed.nonce)
     }
     if payload.status == 401, currentDeviceID != nil {
-      if op != OperationRecorder.publishOp {
+      if !OperationRecorder.isDiagnosticTransportOp(op) {
         onAuthorizationFailure?()
         isRemoved = true
       }
       throw DeviceClientError.deviceRemoved(message: payload.errorMessage)
+    }
+    // A sentence conflict carries a current revision and text the editor needs to keep its draft open.
+    if op == "records.create", payload.status == 409, payload.body["current_revision_id"] != nil {
+      return payload
     }
     if !(200..<300).contains(payload.status) {
       throw DeviceClientError.operationError(op: op, status: payload.status, message: payload.errorMessage)

@@ -137,7 +137,7 @@ if (!isAgent) {
   const call = (id, tool, value) => emit({ id, type: "mcp_tool_call", server: "tacit_eval", tool, arguments: {},
     result: { content: [{ type: "text", text: JSON.stringify(value) }] } });
   const hits = e === cases[2] ? [cases[0].id, e.id] : [e.id];
-  call("s","search",{ records: hits.map(version_id => ({version_id})) });
+  call("s","search",{ records: hits.map(version_id => e === cases[2] ? { id: "v:" + version_id } : { version_id }) });
   call("g","get",{ kind:"record", citation_ref:"p4", item: record });
   const facts = { 结果: e.answer }, citations = { 结果: e.quote ? [{ ref:"p4", quote:e.quote }] : [] };
   if (e.prompt.includes("工具")) { facts.工具 = "喷壶"; citations.工具 = [{ ref:"p4", quote:"喷壶" }]; }

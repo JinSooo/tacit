@@ -1,5 +1,6 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.data.DiagnosticButton
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -14,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.R
+import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.ui.components.*
 
@@ -21,7 +23,7 @@ private val recentMinutes = listOf(15, 60, 180)
 
 /** Deletes what this phone just recorded. The period shown when confirming is the period that is deleted. */
 @Composable
-internal fun RecentRecordingDeletion(audio: AudioController, connected: Boolean, notify: (String) -> Unit) {
+internal fun RecentRecordingDeletion(app: TacitApp, audio: AudioController, connected: Boolean, notify: (String) -> Unit) {
     val strings = uiStrings()
     val format = uiFormat()
     val scope = rememberCoroutineScope()
@@ -33,6 +35,7 @@ internal fun RecentRecordingDeletion(audio: AudioController, connected: Boolean,
         value = if (busy) strings.text(R.string.deleting) else null,
         onClick = {
             if (!busy) {
+                app.recentOperations.record(DiagnosticButton.RECENT_DELETE_OPEN)
                 minutes = recentMinutes.first()
                 opened = System.currentTimeMillis()
             }
@@ -63,6 +66,7 @@ internal fun RecentRecordingDeletion(audio: AudioController, connected: Boolean,
         },
         confirmButton = {
             TextAction(strings.text(R.string.delete_permanently), {
+                app.recentOperations.record(DiagnosticButton.RECENT_DELETE_CONFIRM)
                 opened = null
                 busy = true
                 scope.launch {

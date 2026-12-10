@@ -278,11 +278,23 @@ package final class AudioAnalyzer {
     return totals
   }
 
-  private func audio(_ clip: SpeechClip, _ meta: AudioMetadata, selected: RecoverableRecording.Clip? = nil) throws -> [Float] {
+  private func clipAudio(_ clip: SpeechClip, _ meta: AudioMetadata, selected: RecoverableRecording.Clip? = nil) throws -> (samples: [Float], frames: Range<Int>) {
     let samples = try selected.map { WorkerLogic.trimPadding(try decode(store.readRecoveryClip($0, in: meta))) }
       ?? audio(meta.segments[clip.source], meta)
-    guard let range = clip.samples else { return samples }
-    return Array(samples[range.clamped(to: samples.indices)])
+    guard let range = clip.samples else { return (samples, samples.indices) }
+    let frames = range.clamped(to: samples.indices)
+    return (Array(samples[frames]), frames)
+  }
+
+  private func audio(_ clip: SpeechClip, _ meta: AudioMetadata) throws -> [Float] {
+    try clipAudio(clip, meta).samples
+  }
+
+  package func relistenAudio(_ line: AudioRelistenIndex.Line, in meta: AudioMetadata) throws -> [Float] {
+    guard let segment = meta.segments.first(where: { $0.file == line.file }) else { throw WorkerError.cache }
+    let samples = try audio(segment, meta)
+    guard line.firstFrame >= 0, line.firstFrame < line.endFrame, line.endFrame <= samples.count else { throw WorkerError.cache }
+    return Array(samples[line.firstFrame..<line.endFrame])
   }
 
   private func speechWindows(_ windows: [VoiceWindow], clips: [SpeechClip]) -> [VoiceWindow] {
@@ -334,12 +346,14 @@ package final class AudioAnalyzer {
       if segment.track == .sys && clip.period == nil && !WorkerLogic.overlapsMic(segment, segments) { continue }
       if skipping.contains(i) { continue }
       if let selected, selected[segment.file] == nil { continue }
-      let samples = try audio(clip, meta, selected: selected?[segment.file])
+      let (samples, frames) = try clipAudio(clip, meta, selected: selected?[segment.file])
       guard !samples.isEmpty else { continue }
       let recognition = try (transcriber ?? inference()).transcribe(samples)
       if !recognition.text.isEmpty {
-        lines.append(TranscriptLine(segment: segment, local: WorkerLogic.majority(windowsByClip[i] ?? []),
-          text: recognition.text, confidence: recognition.confidence, language: recognition.language, clipSeconds: Double(samples.count) / 16000))
+        var line = TranscriptLine(segment: segment, local: WorkerLogic.majority(windowsByClip[i] ?? []),
+          text: recognition.text, confidence: recognition.confidence, language: recognition.language, clipSeconds: Double(samples.count) / 16000)
+        line.clipFrames = frames
+        lines.append(line)
       }
     }
     return lines
@@ -347,7 +361,8 @@ package final class AudioAnalyzer {
   package func speech(_ meta: AudioMetadata, cache: SpeakerCache,
                       selected: [String: RecoverableRecording.Clip]? = nil,
                       using transcriber: (any Transcription)? = nil,
-                      observeEcho: ((EchoObservation) -> Void)? = nil) throws -> [TranscriptLine] {
+                      observeEcho: ((EchoObservation) -> Void)? = nil,
+                      preserveFragments: Bool = false) throws -> [TranscriptLine] {
     let clips = speechClips(meta, split: true)
     let segments = clips.map(\.segment)
     let periods = Dictionary(uniqueKeysWithValues: clips.compactMap { clip in clip.period.map { (clip.segment, $0) } })
@@ -367,7 +382,12 @@ package final class AudioAnalyzer {
       let keptMic = kept.filter { $0.segment.track == .mic }.count
       observeEcho(.init(acousticClipsSkipped: acoustic, textClipsRemoved: recognizedMic - keptMic))
     }
-    return WorkerLogic.cleanTranscript(kept.filter { $0.segment.track == .mic || meeting($0.segment) })
+    let speech = kept.filter { $0.segment.track == .mic || meeting($0.segment) }
+    return preserveFragments ? WorkerLogic.transcriptFragments(speech).lines : WorkerLogic.cleanTranscript(speech)
+  }
+
+  package func makeRelistener(language: String) throws -> any Transcription {
+    try inference().makeRelistener(language: language)
   }
 
   package func unconfirmedMeetingLabels(_ speech: [TranscriptLine], cache: SpeakerCache, meta: AudioMetadata) -> [AudioSegment: String] {

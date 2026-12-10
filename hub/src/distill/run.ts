@@ -1,6 +1,7 @@
+import { acceptedSpellingPairs, resolveNameSpellings, spellSummaryText } from "../conversation-name-spelling.ts";
 import { createHash } from "node:crypto";
 import { contentRevision, appliedCall, discardedCall } from "../runtime-log.ts";
-import { anyExcludedRoots, eligibleDistillRoot, excludedDistillRoot } from "./segment-exclusion.ts";
+import { eligibleDistillRoot, excludedDistillRoot } from "./segment-exclusion.ts";
 // 提炼流程：切片 → 归线程 → 线程详细版 → 简略版 → 项目 → 当前状态 → 日记。契约：docs/contracts.md 第 4 节。
 // 模型调用都在事务之外；每一步落库用小事务，失败只影响这一步，下一轮再试。
 // 日志只写计数，不写任何记录内容或标题。
@@ -18,6 +19,7 @@ import { DistillStore, type Thread } from "./store.ts";
 import type { Frame } from "./frames.ts";
 import { DistillRules, projectByName } from "./rules.ts";
 import { DistillRequests } from "./requests.ts";
+import { watchFirstModelSuccess } from "./first-model-success.ts";
 import { localDateString, localDayBounds, localDayStart, localDayStartAt } from "../local-date.ts";
 import * as P from "./prompts.ts";
 import { digestPieces, digestFrameSize } from "./digest-input.ts";
@@ -30,7 +32,7 @@ import { decisionEvidenceReader, isDecision, publicEvidenceRecord } from "./deci
 import { groundedQuote } from "./quotes.ts";
 import { materialBody } from "./material.ts";
 import { evidenceTime } from "./evidence-time.ts";
-import { AUDIO_SOURCES, SKELETON_SOURCES, sourceList } from "../record-sources.ts";
+import { AUDIO_SOURCES, localAudioInstallation, SKELETON_SOURCES, sourceList } from "../record-sources.ts";
 import type { Lang } from "../../../packages/i18n/language.ts";
 import { hasCjkLeakage } from "../i18n/units.ts";
 import { readGeneral, readTimelineSettings } from "../general-settings.ts";
@@ -38,8 +40,9 @@ import { nowSummary } from "../now-status.ts";
 import { closingReview, composePolish, composeReview, copyItemClaims, incrementalReview, MAX_POLISH_FAILURES,
   overviewFromDayItems, reviewAttribution, reviewMaterial, reviewWindowChanged, type PolishedSegment, type ReviewDetail } from "./day-review.ts";
 import { redactString } from "../redact.ts";
-import { CONVERSATION_GAP_MS, conversationsIn, groupSummaryLines, saveSummary, selfSummarizingDevices, storedSummary, summaryChunks, summaryNumberingIntact, summaryState, speakerNamer, type ConversationGroup, type Summary } from "../conversations.ts";
+import { CONVERSATION_GAP_MS, conversationsIn, groupSummaryLines, localSummaryInput, matchingSummaryRevisions, saveLocalSummary, storedSummary, summaryChunks, summaryNumberingIntact, summaryState, speakerNamer, type ConversationGroup, type Summary } from "../conversations.ts";
 import conversationSummary from "./prompts/conversation-summary.json";
+import { matchingAliasRevisions, participantAliasRevisions } from "../conversation-participant-alias.ts";
 import { checkConversationOutput, normalizeConversationLines } from "./prompts/conversation-output.ts";
 import { knownTerms } from "./known-terms.ts";
 
@@ -192,6 +195,23 @@ export function sliceStep(db: HubDB, backfill = false, now = Date.now(), enabled
 export function touchThread(store: DistillStore, threadId: string, frame: Frame) {
   const t = store.thread(threadId);
   if (!t) return;
+  if (skeletonOnly(store, frame, true)) {
+    const sql = store.hub.db;
+    sql.transaction(() => {
+      sql.prepare("UPDATE threads SET last_ms=MAX(COALESCE(last_ms,?),?) WHERE id=?").run(frame.t_end_ms, frame.t_end_ms, threadId);
+      if (t.needs_regen || !t.brief?.trim()) return;
+      const key = `digest:${threadId}`, mark = store.getState<DigestMark>(key);
+      if (!mark || mark.parts?.length || mark.frames.includes(frame.id)) return;
+      const prior = threadFrames(store, threadId).filter(f => f.id !== frame.id);
+      const covered = new Set(mark.frames);
+      if (prior.length !== covered.size || prior.some(f => !covered.has(f.id)) ||
+          prior.reduce((count, f) => count + f.record_ids.length, 0) !== mark.records) return;
+      // Keep the next digest incremental without marking any other frame as published.
+      store.setState(key, { ...mark, frames: [...mark.frames, frame.id], records: mark.records + frame.record_ids.length,
+        ...(mark.brief_frames ? { brief_frames: [...new Set([...mark.brief_frames, frame.id])] } : {}) } satisfies DigestMark);
+    })();
+    return;
+  }
   const newSession = !t.last_ms || frame.t_start_ms - t.last_ms > LIMITS.newSession;
   let project_hint = t.project_hint ?? null;
   if (!project_hint) project_hint = new DistillRules(store).projectForFrame(frame)?.id ?? null;
@@ -284,7 +304,7 @@ export function frameView(store: DistillStore, frame: Frame, opts: { maxRecords:
     // private 记录的标题和正文都不发给模型；同一片段里的其他记录照常发送。
     if (originalEffective.sensitivity === "private") { hidden++; return []; }
     if (original.context?.repo) repos.add(original.context.repo);
-    if (SKELETON_SOURCES.has(original.source) && (originalEffective.source !== "manual.correction" || original.source === "android.usage")) {
+    if (skeletonMaterial(original.source, originalEffective.source)) {
       // 骨架只提供活动时间和标题，正文留给 History 和主动查询。
       return [{ id, source: original.source, title: originalEffective.title, recorded_at: original.t_start,
         ...(original.t_end ? { recorded_until: original.t_end } : {}), excerpt: "" }];
@@ -433,9 +453,16 @@ export async function assignStep(d: Deps, store: DistillStore, now: number) {
   return { calls, assigned, created_threads: created, ignored, failed, candidates: candidates.length };
 }
 
-function skeletonOnly(store: DistillStore, f: Frame): boolean {
-  const sources = f.record_ids.map(id => store.hub.stored(id)?.source).filter((s): s is string => !!s);
-  return sources.length > 0 && sources.every(s => SKELETON_SOURCES.has(s));
+function skeletonMaterial(source: string, effectiveSource?: string) {
+  return SKELETON_SOURCES.has(source) && (effectiveSource !== "manual.correction" || source === "android.usage");
+}
+
+function skeletonOnly(store: DistillStore, f: Frame, respectCorrections = false): boolean {
+  return f.record_ids.length > 0 && f.record_ids.every(id => {
+    const source = store.hub.stored(id)?.source;
+    return source !== undefined && SKELETON_SOURCES.has(source) &&
+      (!respectCorrections || skeletonMaterial(source, store.hub.effective(id)?.source));
+  });
 }
 
 // ---------------- 3. 线程详细版 + 简略版 ----------------
@@ -492,9 +519,14 @@ function conversationRequests(g: ConversationGroup, turns: ReturnType<typeof gro
     const base: LLMRequest = { tier: "minute", task: "conversation_summary", system: P.getPrompts(lang).CONVERSATION_SYSTEM,
       prompt: instruction + P.conversationPrompt(meta, text, input.pointLimit, lang), schema: contract.schema };
     return { base, forModel(terms: readonly string[]): LLMRequest {
-      const prompt = terms.length ? instruction + P.conversationPrompt(meta, text, input.pointLimit, lang, terms) : base.prompt;
+      const spellings = !candidateInput && terms.length > 0;
+      const prompt = terms.length ? instruction + P.conversationPrompt(meta, text, input.pointLimit, lang, terms, spellings) : base.prompt;
+      // Strict structured-output providers require every declared property in the request schema.
+      // Model replies may still omit this field, which normalization treats as an empty list.
+      const schema = spellings ? { ...base.schema, required: [...contract.schema.required, "name_spellings"],
+        properties: { ...contract.schema.properties, name_spellings: conversationSummary.nameSpellingsSchema } } : base.schema;
       const allowed = new Set(candidateInput || summaryNumberingIntact(prompt, redactString(prompt).text) ? lines : []);
-      return { ...base, prompt, normalizeOutput: value => normalizeConversationLines(value, allowed) };
+      return { ...base, prompt, schema, normalizeOutput: value => normalizeConversationLines(value, allowed, spellings) };
     } };
   };
   const partial = input.total > 1 || input.omitted;
@@ -506,9 +538,11 @@ function conversationRequests(g: ConversationGroup, turns: ReturnType<typeof gro
     }),
     merge: partial ? (candidates: P.ConversationOutput[]) => {
       const lines = candidates.flatMap(candidate => candidate.points.flatMap(point => point.lines ?? []));
-      return request(`${contract.mergeInstruction}${notice}\n`, JSON.stringify(candidates), lines, true);
+      return request(`${contract.mergeInstruction}${notice}\n`, JSON.stringify(candidates.map(({ title, summary, points }) => ({ title, summary, points }))), lines, true);
     } : null,
     sources: new Map(input.chunks.flatMap(chunk => [...chunk.sources])),
+    spellingLines: new Map(input.chunks.flatMap(chunk => [...chunk.spellings].map(([n, line]) =>
+      [n, { ...line, promptText: redactString(line.promptText ?? line.text).text }] as const))),
     pointLimit: input.pointLimit,
   };
 }
@@ -528,19 +562,19 @@ function conversationBackoff(db: HubDB, now: number) {
   return failures;
 }
 
-/** 结束超过 10 分钟（不会再接上新的一段）、还没有总结或组成变了的对话，各写一段总结。私密的不发给模型；自己写总结的设备跳过。 */
+/** 结束超过 10 分钟、没有有效总结的本机录音才进入单场模型任务。 */
 export async function conversationStep(d: Deps, now: number) {
   const revision = contentRevision(d.db);
   const lang = readGeneral(d.db).language;
   const groups = conversationsIn(d.db, now - conversationSummary.rules.windowMs, now);
   const namer = speakerNamer(d.db);
-  // 自己写总结的设备由它写、跟着记录传上来（见 devices/service.ts 的 conversations.put），这里不重复花一次钱。
-  const selfWritten = selfSummarizingDevices(d.db);
-  const todo = groups.filter(g => !g.private && now - g.end_ms >= CONVERSATION_GAP_MS &&
-    !(g.device && selfWritten.has(g.device)) && !anyExcludedRoots(d.db, g.record_ids)).flatMap(g => {
+  const todo = groups.filter(g => !g.private && now - g.end_ms >= CONVERSATION_GAP_MS).flatMap(g => d.db.db.transaction(() => {
+    const captured = localSummaryInput(d.db, g);
+    if (!captured) return [];
     const turns = groupSummaryLines(d.db, g, namer());
-    return summaryState(g, turns, storedSummary(d.db, g), now) === "waiting" ? [{ g, turns }] : [];
-  });
+    const aliases = participantAliasRevisions(d.db, g.record_ids);
+    return summaryState(g, turns, storedSummary(d.db, g), now) === "waiting" ? [{ g, turns, captured, aliases }] : [];
+  })());
   // 新的先写：刚结束的对话最可能马上被打开看。
   todo.sort((a, b) => b.g.start_ms - a.g.start_ms);
   const store = new DistillStore(d.db);
@@ -549,14 +583,14 @@ export async function conversationStep(d: Deps, now: number) {
   const backoff = conversationBackoff(d.db, now);
   const model = todo.length ? await d.llm.conversationModelKey?.() : undefined;
   // Freeze eligibility for this round so that an early release takes effect on the next one.
-  const ready = todo.flatMap(({ g, turns }) => {
+  const ready = todo.flatMap(({ g, turns, captured, aliases }) => {
     const material = createHash("sha256").update(JSON.stringify([g.record_ids, turns])).digest("hex");
     const key = JSON.stringify([model, lang, material]);
     const entry = backoff.get(g.id);
     const previous = entry?.key === key ? entry : undefined;
     if (entry && !previous) backoff.delete(g.id);
     if (previous && model !== null && previous.until > now) return [];
-    return [{ g, turns, material, key, previous }];
+    return [{ g, turns, captured, aliases, material, key, previous }];
   });
   // 排到队尾的场次里，最久没试的先试：不然排最前的一场一直连不上，后面的永远轮不到。
   const tailAt = (entry: typeof ready[number]) => entry.previous?.queueTail ? entry.previous.at : -1;
@@ -567,9 +601,12 @@ export async function conversationStep(d: Deps, now: number) {
   let consecutiveServiceFailures = 0;
   let pause: ModelCooldown | undefined;
   let calls = 0, done = 0, attempted = 0;
-  for (const { g, turns, material, key, previous } of ready) {
+  for (const { g, turns, captured, aliases, material, key, previous } of ready) {
     if (attempted >= conversationSummary.rules.perRound || revision !== contentRevision(d.db)) break;
-    const { parts, merge, sources, pointLimit } = conversationRequests(g, turns, lang);
+    const current = localSummaryInput(d.db, g);
+    if (!current || !matchingSummaryRevisions(current, captured) ||
+        !matchingAliasRevisions(participantAliasRevisions(d.db, g.record_ids), aliases)) continue;
+    const { parts, merge, sources, spellingLines, pointLimit } = conversationRequests(g, turns, lang);
     const first = parts[0];
     if (!first) continue; // No whole turn fits in the input budget.
     // A merge can be refused too. Cache that against the whole input so it can be skipped before calling any chunk.
@@ -582,7 +619,7 @@ export async function conversationStep(d: Deps, now: number) {
     let stopAfterFallback = false;
     let failure: { error: ModelErrorCode; discarded?: boolean } | undefined;
     const summarize = async ({ base, forModel }: typeof first) => {
-      const req = forModel(terms ??= knownTerms(d.db, now));
+      const req = forModel(model === null ? [] : terms ??= knownTerms(d.db, now));
       calls++;
       // Scope the generic cooldown to one call. This step counts failures by conversation.
       let fallback: Extract<LLMResult<unknown>, { ok: true }> | undefined;
@@ -667,14 +704,18 @@ export async function conversationStep(d: Deps, now: number) {
       }
       consecutiveServiceFailures = 0;
       backoff.delete(g.id);
-      const persisted: Summary = { title: out.title, summary: out.summary, points: out.points.map(point => point.text),
+      const nameSpellings = resolveNameSpellings(candidates.flatMap(candidate => candidate.name_spellings ?? []), terms ?? [], spellingLines);
+      const spelled = acceptedSpellingPairs(nameSpellings, spellingLines);
+      const spell = (text: string) => spellSummaryText(text, spelled);
+      const persisted: Summary = {
+        ...(nameSpellings.length ? { name_spellings: nameSpellings } : {}), title: spell(out.title), summary: spell(out.summary),
+        points: out.points.map(point => spell(point.text)),
         point_sources: out.points.map(point => (point.lines ?? []).flatMap(line => sources.get(line) ?? [])) };
       // 调用期间记录可能被删或者接上了新的一段：组成变了就不写，下一轮重来。
       applied = d.db.db.transaction(() => {
-        const current = conversationsIn(d.db, g.start_ms, g.start_ms).find(c => c.id === g.id);
-        if (revision !== contentRevision(d.db) || !current || current.private ||
-            JSON.stringify(current.record_ids) !== JSON.stringify(g.record_ids) ||
-            JSON.stringify(groupSummaryLines(d.db, current, namer())) !== JSON.stringify(turns) || !saveSummary(d.db, current, persisted)) return false;
+        if (revision !== contentRevision(d.db) ||
+            JSON.stringify(groupSummaryLines(d.db, g, namer())) !== JSON.stringify(turns) ||
+            !saveLocalSummary(d.db, g, captured, persisted, aliases)) return false;
         for (const id of used) appliedCall(d.db, id);
         return true;
       }).immediate();
@@ -1089,13 +1130,19 @@ export function lifecycleStep(store: DistillStore, now: number) {
 
 // ---------------- 7. 日记 ----------------
 
-type DayStepResult = { calls: number; ok: boolean; error?: ModelErrorCode };
+type DayStepResult = { calls: number; ok: boolean; error?: ModelErrorCode; more?: boolean };
 
 type PolishOutcomes = ReturnType<typeof composePolish>["outcomes"];
+type ReviewSegments = Parameters<typeof reviewMaterial>[0];
+type ReviewCheckpoints = { snapshot: PolishedSegment }[];
 
-function settleSegments(pending: { snapshot: PolishedSegment }[], outcomes: PolishOutcomes | undefined,
-  modelDependencies: string[]) {
-  const exhausted: { id: string; reason: string; count: number }[] = [];
+function reviewSystem(lang: Lang, step: "DAY_SYSTEM" | "DAY_POLISH_SYSTEM", material: ReturnType<typeof reviewMaterial>) {
+  const prompts = P.getPrompts(lang);
+  return material.some(segment => segment.retry) ? `${prompts[step]}\n\n${prompts.DAY_RETRY_REFS_HINT}` : prompts[step];
+}
+
+function settleSegments(pending: ReviewCheckpoints, outcomes: PolishOutcomes | undefined, modelDependencies: string[]) {
+  const exhausted: NonNullable<PolishedSegment["failure"]>["reason"][] = [];
   const snapshots = pending.map(({ snapshot }) => {
     const outcome = outcomes?.get(snapshot.id);
     if (!outcome) return snapshot;
@@ -1103,22 +1150,37 @@ function settleSegments(pending: { snapshot: PolishedSegment }[], outcomes: Poli
     if (outcome.status !== "retry") return { ...entry, outcome: outcome.status, model_dependencies: modelDependencies,
       ...(outcome.status === "omitted" ? { omission_reason: outcome.reason } : {}) };
     const next = { reason: outcome.reason, count: (failure?.count ?? 0) + 1 };
-    if (next.count === MAX_POLISH_FAILURES) exhausted.push({ id: snapshot.id, ...next });
+    if (next.count === MAX_POLISH_FAILURES) exhausted.push(next.reason);
     return { ...snapshot, failure: next };
   });
   return { snapshots, exhausted };
 }
 
-function logPolishResult(d: Deps, step: "day" | "day_polish", callId: string | undefined, warnings: string[],
+function logPolishResult(d: Deps, step: "day" | "day_polish", callId: string | undefined,
+  segments: ReviewSegments, ready: ReviewCheckpoints, outcomes: PolishOutcomes,
   exhausted: ReturnType<typeof settleSegments>["exhausted"]) {
   appliedCall(d.db, callId);
-  if (warnings.length) {
-    if (callId) d.db.db.prepare("UPDATE runtime_calls SET error='schema_mismatch' WHERE id=? AND content_state='available'").run(callId);
-    d.log?.(JSON.stringify({ step, category: "schema_mismatch", count: warnings.length }));
+  const sent = new Set(segments.filter(segment => segment.evidence.length).map(segment => segment.id));
+  const retried = ready.filter(({ snapshot }) => snapshot.failure && sent.has(snapshot.id)).length;
+  const counts = { missing: 0, unverified_omission: 0, invalid_text: 0, invalid_refs: 0,
+    invalid_refs_unmatched: 0, invalid_refs_secondary_only: 0, omission_accepted: 0 };
+  for (const outcome of outcomes.values()) {
+    if (outcome.status === "retry") {
+      counts[outcome.reason]++;
+      if (outcome.invalid_refs) counts[`invalid_refs_${outcome.invalid_refs}`]++;
+    } else if (outcome.status === "polished" && outcome.reported_omission) counts.omission_accepted++;
   }
-  for (const { id, reason, count } of exhausted) {
-    (d.log ?? console.log)(JSON.stringify({ step, segment_id: id, reason, count }));
+  const count = counts.missing + counts.unverified_omission + counts.invalid_text + counts.invalid_refs + counts.omission_accepted;
+  if (count && callId) d.db.db.prepare("UPDATE runtime_calls SET error='schema_mismatch' WHERE id=? AND content_state='available'").run(callId);
+  const exhaustedCounts: Record<string, number> = {};
+  for (const reason of exhausted) {
+    const key = `exhausted_${reason}`;
+    exhaustedCounts[key] = (exhaustedCounts[key] ?? 0) + 1;
   }
+  // Diagnostics treat every step + category line as an error, so clean results stay out of the log.
+  if (!count) return;
+  d.log?.(JSON.stringify({ step, category: "schema_mismatch", count, ...counts,
+    first_pass: sent.size - retried, retried, exhausted: exhausted.length, ...exhaustedCounts }));
 }
 
 const noAcceptedSegments = (outcomes: PolishOutcomes) =>
@@ -1141,7 +1203,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
       plan: closingReview(d.db, start, end, previous, attribution, lang, retryExhausted) };
   })();
   const { segments, omittedRecordIds, dependencyRecordIds } = plan;
-  const material = reviewMaterial(segments);
+  const material = reviewMaterial(segments, plan.ready);
   const failed = (calls: number, discarded = false, error?: ModelErrorCode) => {
     store.hub.db.transaction(() => {
       store.upsertDay({ date, needs_regen: 1 });
@@ -1149,7 +1211,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
     })();
     return { calls, ok: false, ...(error ? { error } : {}) };
   };
-  const result = material.length ? await complete<P.DayOutput>(d, { tier: "day", task: "day", system: P.getPrompts(lang).DAY_SYSTEM, timeoutMs: 300_000,
+  const result = material.length ? await complete<P.DayOutput>(d, { tier: "day", task: "day", system: reviewSystem(lang, "DAY_SYSTEM", material), timeoutMs: 300_000,
     prompt: P.dayPrompt(date, material, cutoff, lang), schema: P.daySchema(lang),
     normalizeOutput: value => P.normalizeDayOutput(value, lang),
     ...(lang === "en" ? { recheck: (value: unknown) => {
@@ -1160,9 +1222,8 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
   const calls = Number(!!result);
   if (result?.ok === false) return result.discarded ? failed(calls, true) : failed(calls, false, classifyModelError(result.error));
 
-  const warnings: string[] = [];
   const { outcomes, itemIds, ...composed } = composeReview(segments, result?.data ?? { highlight: null, items: [] },
-    next, cutoff, omittedRecordIds, dependencyRecordIds, activity => warnings.push(activity), lang, plan);
+    next, cutoff, omittedRecordIds, dependencyRecordIds, undefined, lang, plan);
   const rejected = noAcceptedSegments(outcomes);
   const modelDependencies = [...new Set(segments.flatMap(segment =>
     [...segment.dependencies, ...segment.evidence.map(e => e.reference.id)]))];
@@ -1185,7 +1246,9 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
   const pending = settled.snapshots.some(segment => segment.pending && hasRetryBudget(segment));
   const items = [...composed.items, ...attribution.retained].sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
   const members = new Set(items.flatMap(item => [...(item.record_ids ?? []), ...item.evidence.map(ref => ref.id)]));
-  const cachedOverview = !reviewWindowChanged(previous, bounds) ? previous?.overview_input : undefined;
+  const cachedOverview = !reviewWindowChanged(previous, bounds) &&
+    (previous?.overview_closed || (previous?.overview_checked_ms ?? 0) >= next)
+    ? previous?.overview_input : undefined;
   const fullDayOverview = result?.ok && !pending && !plan.items.length
     ? dayOverviewInput(store, date, items).input : undefined;
   const detail: ReviewDetail = {
@@ -1196,6 +1259,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
     omitted_record_ids: composed.omitted_record_ids.filter(id => !members.has(id)),
     record_ids: [...new Set([...composed.record_ids, ...members])],
     polished_segments: [...snapshots, ...plan.carried],
+    ...(now >= next && (fullDayOverview || previous?.overview_closed && cachedOverview) ? { overview_closed: true } : {}),
     ...(fullDayOverview ? { overview_input: fullDayOverview, overview_checked_ms: now }
       : cachedOverview ? { overview_input: cachedOverview, overview_checked_ms: previous?.overview_checked_ms } : {}),
     ...(previous?.overview_failure ? { overview_failure: previous.overview_failure } : {}),
@@ -1212,20 +1276,20 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
     store.upsertDay({ date, detail, brief: detail.summary, needs_regen: Number(pending || overviewDue),
       ...(!rejected ? { updated_at: toLocalIso(now) } : {}) });
     store.setState(`day_failed:${date}`, rejected && pending ? true : null);
-    if (result?.ok) logPolishResult(d, "day", result.call_id, warnings, settled.exhausted);
+    if (result?.ok) logPolishResult(d, "day", result.call_id, segments, plan.ready, outcomes, settled.exhausted);
     if (overviewDue) expected = daySummaryInput(store, date, start, end);
     return true;
   }).immediate();
   if (!saved) return failed(calls, true);
   if (overviewDue) {
-    const overview = await overviewStep(d, store, date, now, detail, stillCurrent, lang, true);
+    const overview = await overviewStep(d, store, date, now, detail, stillCurrent, lang);
     return { ...overview, calls: calls + overview.calls };
   }
   return rejected && pending ? { calls, ok: false, error: "schema_mismatch" } : { calls, ok: true };
 }
 
-/** 今天的文本逐段发布。独立保存概述，保证概述失败时段落仍可读。 */
-async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fast" | "hourly" | "manual", progress: RoundProgress): Promise<DayStepResult> {
+/** 今天只逐段润色；概述由跨天收尾写入。 */
+async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fast" | "hourly" | "manual", progress: RoundProgress, organizeThrough?: number): Promise<DayStepResult> {
   progress.step = "today";
   const date = localDateString(now), start = localDayStartAt(now);
   const bounds = localDayBounds(start);
@@ -1235,30 +1299,29 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
     const attribution = reviewAttribution(d.db, date, start, end, previous, Date.parse(bounds.day_end));
     return { revision: contentRevision(d.db), previous, lang: readGeneral(d.db).language,
       snapshot: daySummaryInput(store, date, start, end, attribution.ownership),
-      plan: incrementalReview(d.db, start, now, previous, attribution) };
+      plan: incrementalReview(d.db, start, now, previous, attribution, false, organizeThrough) };
   })();
-  let input = snapshot;
   const stillCurrent = () => localDayStart(date) === start && localDayStartAt(start, 1) === Date.parse(bounds.day_end) &&
-    revision === contentRevision(d.db) && input === daySummaryInput(store, date, start, end);
-  const { polish, overview } = readTimelineSettings(d.db);
+    revision === contentRevision(d.db) && snapshot === daySummaryInput(store, date, start, end);
+  const { polish } = readTimelineSettings(d.db);
   if (!previous && !plan.pending.length && !plan.omittedIds([], []).length) return { calls: 0, ok: true };
 
   let calls = 0, error: ModelErrorCode | undefined;
-  const mayPolish = polish === "after_segment" || (polish === "hourly" && timing !== "fast");
+  const mayPolish = organizeThrough !== undefined || polish === "after_segment" || (polish === "hourly" && timing !== "fast");
   const segments = mayPolish ? plan.segments() : [];
-  const material = reviewMaterial(segments);
-  const recentItems = store.correctedTimelineItems(date, plan.items.filter(item => localDateString(Date.parse(item.t_start)) === date).slice(-5));
+  const material = reviewMaterial(segments, plan.ready);
+  if (organizeThrough !== undefined && !material.length) return { calls: 0, ok: true };
+  const recentItems = store.correctedTimelineItems(date, plan.items, plan.drafts()).filter(item => localDateString(Date.parse(item.t_start)) === date).slice(-5);
   const recent = recentItems.map(({ title, description }) => ({ title, description }));
   if (material.length) progress.step = "day_polish";
   const result = material.length ? await complete<P.DayOutput>(d, {
-    tier: "day", task: "day_polish", system: P.getPrompts(lang).DAY_POLISH_SYSTEM, timeoutMs: 300_000,
+    tier: "day", task: "day_polish", system: reviewSystem(lang, "DAY_POLISH_SYSTEM", material), timeoutMs: 300_000,
     prompt: P.dayPolishPrompt(date, material, recent, lang),
     schema: P.daySchema(lang), normalizeOutput: value => P.normalizeDayOutput(value, lang),
     ...(lang === "en" ? { recheck: (value: unknown) => englishDayProblem(value as P.DayOutput) } : {}),
   }) : null;
-  const warnings: string[] = [];
   const polished = segments.length && result?.ok !== false
-    ? composePolish(segments, result?.data ?? { highlight: null, items: [] }, key => warnings.push(key), lang) : null;
+    ? composePolish(segments, result?.data ?? { highlight: null, items: [] }, lang) : null;
   if (result) {
     calls++;
     if (!result.ok) error = classifyModelError(result.error);
@@ -1280,23 +1343,22 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
   const detail: ReviewDetail = {
     ...previous, ...bounds, items,
     item_claims: { ...copyItemClaims(previous, plan.items), ...polished?.item_claims },
-    summary: windowChanged ? overviewFromDayItems(store.correctedTimelineItems(date, items), bounds, lang) : previous?.summary ?? null,
+    summary: windowChanged ? null : previous?.summary ?? null,
     timeline: items.map(item => ({ start: item.t_start.slice(11, 16), end: item.t_end.slice(11, 16), text: item.title }))
       .filter(item => item.start !== item.end),
     cutoff: toLocalIso(Math.max(Date.parse(previous?.cutoff ?? "") || start,
       ...completed.map(snapshot => snapshot.end))),
     omitted_record_ids: plan.omittedIds(items, processed),
     polished_segments: snapshots,
+    ...(organizeThrough !== undefined && plan.boundaries.length ? { organize_boundaries: plan.boundaries } : {}),
     record_ids: [],
   };
   if (windowChanged) {
     delete detail.overview_input;
     delete detail.overview_checked_ms;
+    delete detail.overview_closed;
   }
   detail.record_ids = [...new Set([...detail.omitted_record_ids, ...snapshots.flatMap(segment => segment.dependencies)])];
-  const overviewDue = overview !== "nightly" && timing !== "fast" &&
-    (timing === "manual" || overview === "hourly" || now - (detail.overview_checked_ms ?? 0) >= 3 * HOUR);
-
   const saved = d.db.db.transaction(() => {
     if (!stillCurrent()) {
       discardedCall(d.db, result?.call_id);
@@ -1309,21 +1371,15 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
     }
     if (result) {
       store.setState(`day_failed:${date}`, error ? true : null);
-      if (polished) logPolishResult(d, "day_polish", result.call_id, warnings, settled.exhausted);
+      if (polished) logPolishResult(d, "day_polish", result.call_id, segments, plan.ready, polished.outcomes, settled.exhausted);
       else discardedCall(d.db, result.call_id);
     }
-    if (overviewDue) input = daySummaryInput(store, date, start, end);
     return true;
   }).immediate();
   if (!saved) return { calls, ok: false, error: "unknown" };
 
-  if (overviewDue) {
-    progress.step = "today";
-    const headline = await overviewStep(d, store, date, now, detail, stillCurrent, lang);
-    calls += headline.calls;
-    error ??= headline.error;
-  }
-  return { calls, ok: !error, ...(error ? { error } : {}) };
+  return { calls, ok: !error, ...(error ? { error } : {}),
+    ...(organizeThrough !== undefined && !error && plan.moreReady ? { more: true } : {}) };
 }
 
 function dayOverviewInput(store: DistillStore, date: string, items: ReviewDetail["items"]) {
@@ -1342,7 +1398,7 @@ function dayOverviewInput(store: DistillStore, date: string, items: ReviewDetail
 }
 
 async function overviewStep(d: Deps, store: DistillStore, date: string, now: number,
-  detail: ReviewDetail, stillCurrent: () => boolean, lang: Lang, closeDay = false): Promise<DayStepResult> {
+  detail: ReviewDetail, stillCurrent: () => boolean, lang: Lang): Promise<DayStepResult> {
   const { activities, prompt, input } = dayOverviewInput(store, date, detail.items);
   const changed = input !== detail.overview_input;
   const result = changed && activities.length ? await complete<{ summary: string | null }>(d, {
@@ -1358,7 +1414,7 @@ async function overviewStep(d: Deps, store: DistillStore, date: string, now: num
   // 过往日期的概述反复写不合格时，同一份输入最多试 MAX_POLISH_FAILURES 次，之后留用已有的概述，不再每小时重试。
   // 限流、额度、网络这类错误不是这份输入的问题，不计数。
   const rejectedOverview = (error: ModelErrorCode): DayStepResult => {
-    if (!closeDay || error !== "schema_mismatch") return { calls: 1, ok: false, error };
+    if (error !== "schema_mismatch") return { calls: 1, ok: false, error };
     return d.db.db.transaction((): DayStepResult => {
       if (!stillCurrent()) return { calls: 1, ok: false, error };
       const count = (detail.overview_failure?.input === input ? detail.overview_failure.count : 0) + 1;
@@ -1387,8 +1443,10 @@ async function overviewStep(d: Deps, store: DistillStore, date: string, now: num
     }
     const { overview_failure: _settled, ...rest } = detail;
     // An unchanged input made no call, so there is nothing that settles its failure count.
-    const next = { ...(changed ? rest : detail), summary: changed ? summary : detail.summary, overview_input: input, overview_checked_ms: now };
-    store.upsertDay({ date, detail: next, brief: next.summary, ...(closeDay ? { needs_regen: 0 } : {}), ...(result ? { updated_at: new Date(d.now?.() ?? now).toISOString() } : {}) });
+    const next = { ...(changed ? rest : detail), summary: changed ? summary : detail.summary,
+      overview_input: input, overview_checked_ms: now,
+      ...(now >= Date.parse(detail.day_end ?? "") ? { overview_closed: true } : {}) };
+    store.upsertDay({ date, detail: next, brief: next.summary, needs_regen: 0, ...(result ? { updated_at: new Date(d.now?.() ?? now).toISOString() } : {}) });
     appliedCall(d.db, result?.call_id);
     return { calls, ok: true };
   }).immediate();
@@ -1534,14 +1592,17 @@ export interface LoopState {
 }
 
 /**
- * 某台设备的最后一段录音刚满 10 分钟（这场不会再接上）就为真，不必等下一个 15 分钟的常规轮次；
- * 每个结束点只触发一次，每分钟最多查一次（2026-11-23 用户反馈手机录音的总结要等太久）。
+ * 本机最后一段录音刚满 10 分钟就为真，不必等下一个 15 分钟的常规轮次。
+ * 每个结束点只触发一次，每分钟最多查一次。
  */
 function conversationsDue(db: HubDB, state: LoopState, now: number) {
   if (now - (state.conversationCheckAt ?? 0) < MIN) return false;
   state.conversationCheckAt = now;
-  const rows = db.db.prepare<[number], { device: string; start: number; t_end: string | null }>(`SELECT device, MAX(t_start_ms) AS start, t_end
-    FROM records WHERE source IN (${sourceList(AUDIO_SOURCES)}) AND t_start_ms>? GROUP BY device`).all(now - DAY);
+  const installation = localAudioInstallation(db);
+  if (!installation) return false;
+  const rows = db.db.prepare<[Buffer, number], { device: string; start: number; t_end: string | null }>(`SELECT device, MAX(t_start_ms) AS start, t_end
+    FROM records JOIN local_audio_capture ON record_id=records.id
+    WHERE installation=? AND source='mac.audio' AND t_start_ms>? GROUP BY device`).all(installation, now - DAY);
   const ends = state.conversationEnds ??= {};
   let due = false;
   for (const row of rows) {
@@ -1553,7 +1614,9 @@ function conversationsDue(db: HubDB, state: LoopState, now: number) {
 /** 常驻循环的一步：有排队请求就领取执行；否则到时间了跑常规一轮。返回这一步做了什么。 */
 export async function distillTick(deps: Deps, state: LoopState, at?: number): Promise<"request" | "round" | "idle"> {
   const clock = deps.now ?? (at === undefined ? Date.now : () => at);
-  const now = at ?? clock(), d = { ...deps, now: clock };
+  const now = at ?? clock();
+  const llm = watchFirstModelSuccess(deps.db, deps.llm, clock);
+  const d = { ...deps, llm, now: clock };
   const store = new DistillStore(d.db), requests = new DistillRequests(d.db);
   const log = d.log ?? console.log;
   const settleRequest = () => {
@@ -1569,18 +1632,26 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
   if (configError) store.setState("llm_config_error", { code: "config_error", reason: configError, at: toLocalIso(now) });
   else if (store.getState("llm_config_error") !== null) store.setState("llm_config_error", null);
   const req = configError || activeCooldown(store, now) ? null : requests.claim(now);
-  const progress: RoundProgress = { step: req?.kind === "regen_days" ? "day" : "round" };
+  const progress: RoundProgress = { step: req?.kind === "regen_days" ? "day" : req?.kind === "organize_now" ? "today" : "round" };
   if (req) {
     const parent = requests.operation(req.id);
     if (parent) d.llm = {
-      conversationModelKey: deps.llm.conversationModelKey?.bind(deps.llm),
-      complete: <T>(input: LLMRequest) => deps.llm.complete<T>({...input, operation:parent}),
+      conversationModelKey: llm.conversationModelKey?.bind(llm),
+      complete: <T>(input: LLMRequest) => llm.complete<T>({...input, operation:parent}),
     };
     let error: ModelErrorCode | undefined, requeue = false;
     try {
-      // 打开时间线排的当天补整理：排队后常规轮次已经写过今天，就不再重写一遍。
       const today = localDateString(now);
-      if (req.kind === "regen_days" && req.from === today && req.to === today && !requests.regenProgress(req.id)
+      if (req.kind === "organize_now") {
+        const result: DayStepResult = req.from === today
+          ? await todayStep({ ...d, llm: withModelCooldown(d.llm, store, clock) }, store, now, "manual", progress,
+            Date.parse(req.created_at) + 1)
+          : { calls: 0, ok: true }; // Today's drafts now belong to the normal day-closing path.
+        if (!result.ok) error = result.error ?? "unknown";
+        requeue = result.more === true;
+        log(JSON.stringify({ request: req.id, organize_now: result }));
+      // 打开时间线排的补整理，若排队后常规轮次已写过今天就跳过。
+      } else if (req.kind === "regen_days" && req.from === today && req.to === today && !requests.regenProgress(req.id)
           && (Date.parse(store.day(today)?.updated_at ?? "") || 0) >= Date.parse(req.created_at)) {
         log(JSON.stringify({ request: req.id, regen_days: { days: 0, calls: 0, skipped: "fresh" } }));
       } else if (req.kind === "regen_days") {
@@ -1662,7 +1733,7 @@ async function regularRound(d: Deps, state: LoopState, progress: RoundProgress) 
   const now = d.now?.() ?? Date.now();
   // 失败也算跑过一轮，避免出错时每 5 秒重试一次。
   state.lastRound = now;
-  // 只有一个整点钟：快步骤每 15 分钟；到点后按顺序写事项、项目、当天概述与过往日期的日记。
+  // 快步骤每 15 分钟；慢轮写事项、项目，并为已经结束的日期收尾。
   const slowDue = now - (store.getState<number>("slow_ms") ?? 0) >= HOUR;
   const result = await runRound(d, { slow: slowDue, days: "all", enabledDefault: state.enabledDefault, wantedDigestsOnFast: true }, progress);
   progress.step = "round";
@@ -1685,7 +1756,7 @@ export async function runDistill({ db, llm, once, backfill, range, log = console
   const d: Deps = { db, llm, log, checkModelConfig };
   const enabledDefault = localDayStartAt(Date.now());
   if (range) log(JSON.stringify(backfillRange(db, range.from, range.to, { enabledDefault })));
-  if (once || backfill) { log(JSON.stringify(await distillRound(d, { backfill: backfill && !range, slow: true, days: "all", enabledDefault }))); if (once) return; }
+  if (once || backfill) { log(JSON.stringify(await distillRound({ ...d, llm: watchFirstModelSuccess(db, llm, Date.now) }, { backfill: backfill && !range, slow: true, days: "all", enabledDefault }))); if (once) return; }
   new DistillRequests(db).recoverInterrupted();
   // 长任务（一轮可能几分钟）期间也写心跳，状态页据此判断提炼进程是否还活着。
   const beat = setInterval(() => { try { store.setState("heartbeat_at", toLocalIso(Date.now())); } catch { /* 库忙时下一次再写 */ } }, 30_000);

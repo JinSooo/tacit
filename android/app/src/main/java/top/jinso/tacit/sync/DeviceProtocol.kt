@@ -1,6 +1,10 @@
 package top.jinso.tacit.sync
 
+import top.jinso.tacit.audio.Voiceprint
+import top.jinso.tacit.audio.voiceprint
+
 import top.jinso.tacit.core.optionalString
+import top.jinso.tacit.core.TranscriptLineConflict
 import top.jinso.tacit.data.RECORD_TOO_LARGE
 import top.jinso.tacit.data.RecordChange
 import top.jinso.tacit.data.SyncDestination
@@ -29,6 +33,8 @@ internal class InviteExpired : Exception()
 internal class MacUnavailable(val networkMismatch: Boolean, val incomplete: Boolean = false) : IOException()
 internal class DeviceRemoved : Exception()
 internal class DeviceStatus(val status: Int, val operation: String) : IOException()
+internal class OrganizeTimelineUnavailable : Exception()
+internal const val ORGANIZE_TIMELINE_OP = "timeline.organize-now"
 internal class EnvelopeTooLarge : Exception()
 
 internal data class Invitation(
@@ -165,12 +171,24 @@ internal class DeviceMessages(
         val status = message.integer("status")
         require(status in 100..599)
         if (status == 401L && device != null) throw DeviceRemoved()
-        if (status != 200L) throw DeviceStatus(status.toInt(), op)
+        if (op == ORGANIZE_TIMELINE_OP && status in setOf(400L, 403L, 404L)) throw OrganizeTimelineUnavailable()
+        if (op == "ingest") singleIngestRefusal(status, message)?.let { return it }
+        if (op == "conversation.alias.set" && status == 409L) return message.getJSONObject("body").put("conflict", true)
+        if (status != 200L && !(op == ORGANIZE_TIMELINE_OP && status == 202L)) throw DeviceStatus(status.toInt(), op)
         return message.getJSONObject("body")
     }
 }
 
-internal data class PairedDevice(val id: String, val relay: RelayConfig?)
+internal fun singleIngestRefusal(status: Long, message: JSONObject): JSONObject? {
+    if (status != 400L && status != 403L && status != 409L) return null
+    return message.optJSONObject("body")?.takeIf { it.optJSONArray("rejected")?.length() == 1 }
+}
+
+/**
+ * [initialVoiceprint] is the one-time "me" seed of an authenticated Android pairing receipt. A missing field (older
+ * hub), null and an unusable value all mean no seed, and all end the phone's one chance (§6.4).
+ */
+internal data class PairedDevice(val id: String, val relay: RelayConfig?, val initialVoiceprint: Voiceprint? = null)
 
 internal fun pairDevice(
     invite: Invitation,
@@ -190,7 +208,8 @@ internal fun pairBody(invite: Invitation, keys: AsymmetricCipherKeyPair, phoneNa
 internal fun pairedDevice(invite: Invitation, response: JSONObject): PairedDevice {
     require(response.getString("hub_id") == invite.hubId)
     val id = response.getString("device_id").also { require(deviceIdPattern.matches(it)) }
-    return PairedDevice(id, response.optJSONObject("relay")?.let(RelayConfig::parse))
+    val seed = (response.opt("initial_voiceprint") as? JSONObject)?.let { runCatching { it.voiceprint() }.getOrNull() }
+    return PairedDevice(id, response.optJSONObject("relay")?.let(RelayConfig::parse), seed)
 }
 
 internal fun sendingCopy(wire: String, deviceId: String): JSONObject = JSONObject(wire).put("device", deviceId)
@@ -211,7 +230,16 @@ internal fun Vault.applyUploadReceipt(
 ): Set<String> {
     val rejected = uploadReceipt(body, ids.size)
     val deferred = if (acceptsGuardedUpload(body)) emptySet() else guarded
-    applyReceipt(destination, ids, rejected, deferred)
+    val conflicts = buildMap {
+        for (entry in body.getJSONArray("rejected").objects()) {
+            if (entry.optInt("status") != 409) continue
+            val details = entry.optJSONObject("conflict") ?: continue
+            val revision = details.optionalString("current_revision_id")
+            if (revision != null && !revision.matches(Regex("[0-9A-HJKMNP-TV-Z]{26}"))) continue
+            put(entry.getInt("index"), TranscriptLineConflict(revision, details.optionalString("current_text")))
+        }
+    }
+    applyReceipt(destination, ids, rejected, deferred, conflicts)
     // An older hub rejects guarded records before storing any byte of their transcript.
     val positions = ids.indices.filter { ids[it] !in deferred }
     if (positions.isNotEmpty()) withOperationJournal(destination) {
@@ -270,10 +298,12 @@ internal fun summaryExclusion(id: String): RecordChange.SummaryExclusion {
 }
 
 internal inline fun pullChanges(send: (String, JSONObject) -> JSONObject,
-    onLanguage: (String) -> Unit = {}, apply: (List<RecordChange>) -> Unit) {
+    onLanguage: (String) -> Unit = {}, onAliases: (Boolean) -> Unit = {}, apply: (List<RecordChange>) -> Unit) {
     var cursor = 0L
     do {
-        val page = send("sync", JSONObject().put("cursor", cursor).put("summary_exclusions", true))
+        val page = send("sync", JSONObject().put("cursor", cursor).put("summary_exclusions", true).put("participant_aliases", 1))
+        val aliases = page.optInt("participant_aliases") == 1
+        onAliases(aliases)
         val next = page.integer("cursor")
         val more = page.get("more") as Boolean
         val rows = page.getJSONArray("changes")
@@ -288,12 +318,15 @@ internal inline fun pullChanges(send: (String, JSONObject) -> JSONObject,
                 "delete" -> RecordChange.Delete(row.getString("id"), row.optionalString("source"), row.optionalString("source_ref"))
                 "correction" -> RecordChange.Correction(row.getJSONObject("record"))
                 "summary_exclusion" -> summaryExclusion(row.getString("id"))
+                "participant_alias" -> RecordChange.ParticipantName(top.jinso.tacit.data.AliasChange.read(row))
                 else -> error("Unknown sync change")
             }
         }
         if (next > cursor) {
             apply(changes)
-            check(send("sync.ack", JSONObject().put("cursor", next).put("summary_exclusions", true)).get("ok") == true)
+            val ack = JSONObject().put("cursor", next).put("summary_exclusions", true)
+            if (aliases) ack.put("participant_aliases", 1)
+            check(send("sync.ack", ack).get("ok") == true)
         }
         syncLanguage(page)?.let(onLanguage)
         cursor = next

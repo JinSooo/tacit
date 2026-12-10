@@ -20,12 +20,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioController
+import top.jinso.tacit.data.ConversationSummary
+import top.jinso.tacit.data.SyncDestination
+import top.jinso.tacit.data.Vault
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.AppLocale
 import top.jinso.tacit.i18n.UiStrings
-import top.jinso.tacit.data.ConversationSummary
-import top.jinso.tacit.data.Vault
-import top.jinso.tacit.data.liveDestination
 import top.jinso.tacit.sources.Sources
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit.MINUTES
@@ -33,13 +33,16 @@ import java.util.concurrent.TimeUnit.MINUTES
 /** Writes a summary for each finished conversation, like the Mac does, when the user turned on "AI 总结". */
 internal class PhoneSummarizer(private val app: TacitApp) {
     private val vault get() = app.vault
+    private val readings by lazy {
+        runCatching {
+            app.assets.open(MandarinReadings.FILE).bufferedReader().use { MandarinReadings(it.readLines()) }
+        }.getOrNull()
+    }
 
     suspend fun run(now: Long = System.currentTimeMillis()): Int = lock.withLock {
         val state = vault.summaryModel()?.takeIf { it.optBoolean("enabled") } ?: return@withLock 0
         val model = state.summaryModelConfig()
-        val destination = vault.syncConnection().liveDestination()
-        val paired = destination != null
-        val lang = summaryLanguage(paired, app.prefs.hubLanguage, AppLocale.language(app))
+        val lang = AppLocale.language(app)
         backoff.prepare(model, lang, now)
         val audio = AudioController(app)
         val pending = todo(now, audio, state.refusedSummaries())
@@ -55,36 +58,24 @@ internal class PhoneSummarizer(private val app: TacitApp) {
             fail(model, e)
             return@withLock 0
         }
-        val context = currentCoroutineContext()
-        val localTerms by lazy {
-            val evidence = audio.namedSpeakerEvidence().get()
+        val evidence by lazy { audio.namedSpeakerEvidence().get() }
+        fun localTerms(): List<String> =
             localSummaryKnownTerms(evidence, vault.localSummaryTermTimes(evidence.values.flatten().toSet()), now)
-        }
-        writePhoneSummaries(pending, backoff, Pending::attempt, active = { vault.usesSummaryModel(model) }, write = { (group, input, attempt), onRetryPause ->
-            fun currentInput(): Boolean = vault.usesSummaryModel(model) &&
-                group.recordIds.all { id -> vault.get(id)?.let { it.sensitivity != "private" } == true } &&
-                refusalKey(group) == attempt.key
-            fun excluded() = vault.summaryExclusions(group.recordIds).isNotEmpty()
-            try {
-                writePhoneSummary(vault, excluded = ::excluded, generate = {
-                    val terms = if (paired) vault.summaryKnownTerms() else localTerms
-                    client.summarize(group.start, group.end, input, onRetryPause, terms) {
-                        context.ensureActive()
-                        if (excluded() || !currentInput() || vault.syncConnection().liveDestination() != destination) throw StaleSummaryInput()
-                    }
-                }) { summary ->
-                    if (!currentInput()) return@writePhoneSummary false
-                    vault.clearSummaryFailure(model, requireEnabled = true)
-                    // A newly arrived record may change which records make up this conversation.
-                    val current = groups(now).firstOrNull { it.id == group.id }
-                    if (current?.recordIds != group.recordIds || current.private) return@writePhoneSummary false
-                    vault.saveOwnSummary(ConversationSummary(group.id, group.recordIds, group.start, group.end,
-                        summary.title, summary.summary, summary.points.map(SummaryPoint::text), input.pointSources(summary.points)))
+        val active = { vault.usesSummaryModel(model) }
+        writePhoneSummaries(pending, backoff, Pending::attempt, active = active, write = { (group, input, _, revisions, aliases), onRetryPause ->
+            // A newly arrived record can change which records make up this conversation.
+            fun sameGroup() = groups(now).firstOrNull { it.id == group.id }
+                ?.let { it.recordIds == group.recordIds && !it.private } == true
+            if (!synchronized(vault) { sameGroup() }) return@writePhoneSummaries false
+            writeVersionedPhoneSummary(vault, group, input, revisions, client, active,
+                currentRevisions = { vault.summaryInputRevisions(group.recordIds)?.takeIf { vault.summaryAliasRevisions(group.recordIds) == aliases } },
+                currentTerms = vault::currentSummaryTerms, localTerms = ::localTerms, onRetryPause = onRetryPause,
+                readings = { readings },
+            ) { summary, expectedRevisions ->
+                if (!sameGroup()) return@writeVersionedPhoneSummary false
+                vault.saveOwnSummary(summary.copy(aliasRevisions = aliases), expectedRevisions).also { saved ->
+                    if (saved) vault.clearSummaryFailure(model, requireEnabled = true)
                 }
-            } catch (_: StaleSummaryInput) {
-                false
-            } catch (error: SummaryFailure) {
-                if (excluded() || !currentInput()) false else throw error
             }
         }, onFailure = { (_, _, attempt), error ->
             if (error.error == SummaryError.REFUSED) {
@@ -104,33 +95,44 @@ internal class PhoneSummarizer(private val app: TacitApp) {
 
     private fun latestCorrection(id: String) = vault.latestCorrection(id)
 
-    private fun refusalKey(g: SummaryGroup) = summaryRefusalKey(g.recordIds.map { id -> id to latestCorrection(id)?.id })
+    private fun refusalKey(g: SummaryGroup) = summaryRefusalKey(g.recordIds.map { id -> id to latestCorrection(id)?.id }) +
+        vault.summaryAliasRevisions(g.recordIds).values.flatten().joinToString("-")
 
-    private data class Pending(val group: SummaryGroup, val input: SummaryChunks, val attempt: SummaryAttempt)
+    private data class Pending(
+        val group: SummaryGroup, val input: SummaryChunks, val attempt: SummaryAttempt, val revisions: Map<String, String>,
+        val aliases: Map<String, List<String>>,
+    )
 
     private fun todo(now: Long, audio: AudioController, refused: Set<String>): List<Pending> {
-        val own = vault.ownSummaries().map { it.recordIds.toSet() }.toSet()
-        val mac = vault.macSummaries().map { it.recordIds.toSet() }.toSet()
         val groups = groups(now)
         val excluded = vault.summaryExclusions(groups.flatMap { it.recordIds })
-        val eligible = groups.filter { g ->
-            now - g.end >= SummaryRules.GAP_MS && now - g.end <= SummaryRules.WINDOW_MS && !g.private &&
-                g.recordIds.none(excluded::contains) && g.recordIds.toSet().let { it !in own && it !in mac }
-        }
+        val eligible = eligiblePhoneSummaryGroups(groups, vault.ownSummaries(), excluded, now)
         backoff.retain(eligible.map { it.id }.toSet())
         val ordered = eligible.sortedByDescending { it.start }.map { it to SummaryAttempt(it.id, refusalKey(it)) }
         // Freeze eligibility before writing. Render transcripts only for work this round can try.
         return backoff.orderedReady(ordered, now) { it.second }.asSequence().mapNotNull { (g, attempt) ->
             if (attempt.key in refused) return@mapNotNull null
-            val turns = g.recordIds.mapNotNull(vault::get).sortedBy { it.start }.flatMap { r ->
-                val correction = latestCorrection(r.id)
-                val rendered = if (correction != null) r.body
+            // Vault serializes corrections with this read. Never wait for the audio thread while holding its lock.
+            val (revisions, records, aliasVersions) = synchronized(vault) {
+                val revisions = vault.summaryInputRevisions(g.recordIds) ?: return@mapNotNull null
+                val key = refusalKey(g)
+                if (key != attempt.key) return@mapNotNull null
+                val records = g.recordIds.map { id ->
+                    val record = vault.get(id) ?: return@mapNotNull null
+                    val revision = revisions.getValue(id)
+                    val correction = if (revision == id) null else vault.get(revision) ?: return@mapNotNull null
+                    Triple(record, correction, vault.participantAliases(id, (correction ?: record).body, allowPrivate = false))
+                }
+                Triple(revisions, records, vault.summaryAliasRevisions(g.recordIds))
+            }
+            val turns = records.flatMap { (r, correction, aliases) ->
+                val rendered = if (correction != null || aliases.isNotEmpty()) r.body
                     else runCatching { audio.renderTranscript(r.id, r.body).get() }.getOrDefault(r.body)
-                summaryTurns(r, correction, rendered)
+                summaryTurns(r, correction, rendered, aliases)
             }
             if (summarySpeechUnits(turns) < SummaryRules.MIN_CHARS) return@mapNotNull null
             val input = summaryChunks(turns)
-            if (input.chunks.isEmpty()) null else Pending(g, input, attempt)
+            if (input.chunks.isEmpty()) null else Pending(g, input, attempt, revisions, aliasVersions)
         }.take(SummaryRules.PER_ROUND).toList()
     }
 
@@ -152,6 +154,78 @@ internal class PhoneSummarizer(private val app: TacitApp) {
 }
 
 private class StaleSummaryInput : Exception()
+private class WithdrawnSummaryTerms : Exception()
+
+internal fun eligiblePhoneSummaryGroups(
+    groups: List<SummaryGroup>, ownSummaries: List<ConversationSummary>, excluded: Set<String>, now: Long,
+): List<SummaryGroup> {
+    val own = ownSummaries.map { it.recordIds.toSet() }.toSet()
+    return groups.filter { group ->
+        now - group.end in SummaryRules.GAP_MS..SummaryRules.WINDOW_MS && !group.private &&
+            group.recordIds.none(excluded::contains) && group.recordIds.toSet() !in own
+    }
+}
+
+internal suspend fun writeVersionedPhoneSummary(
+    lock: Any, group: SummaryGroup, input: SummaryChunks, expectedRevisions: Map<String, String>, client: SummaryClient,
+    active: () -> Boolean, currentRevisions: () -> Map<String, String>?,
+    currentTerms: () -> Pair<SyncDestination, List<String>>?, localTerms: () -> List<String>,
+    onRetryPause: (SummaryFailure) -> Unit,
+    readings: () -> MandarinReadings? = { null },
+    save: (ConversationSummary, Map<String, String>) -> Boolean,
+): Boolean {
+    if (group.private) return false
+    val context = currentCoroutineContext()
+    fun currentInput() = active() && currentRevisions() == expectedRevisions
+    // Resample withdrawn terms once. If they change again during the retry, leave the scene for the next round.
+    repeat(2) {
+        context.ensureActive()
+        if (!synchronized(lock) { currentInput() }) return false
+        val backend = currentTerms()
+        val terms = backend?.second ?: localTerms()
+        fun checkTerms() {
+            if (backend == null) return
+            val current = currentTerms()
+            if (current?.first != backend.first || !current.second.containsAll(terms)) throw WithdrawnSummaryTerms()
+        }
+        var pause: SummaryFailure? = null
+        try {
+            val saved = writePhoneSummary(lock, excluded = { !active() }, generate = {
+                try {
+                    client.summarize(group.start, group.end, input, { pause = it }, terms) {
+                        context.ensureActive()
+                        synchronized(lock) {
+                            if (!currentInput()) throw StaleSummaryInput()
+                            checkTerms()
+                        }
+                    }
+                } catch (error: SummaryFailure) {
+                    synchronized(lock) {
+                        if (!currentInput()) throw StaleSummaryInput()
+                        checkTerms()
+                        throw error
+                    }
+                }
+            }) { written ->
+                checkTerms()
+                val spellingLines = input.chunks.flatMap { it.spellingLines.entries }.associate { it.toPair() }
+                val spellings = resolveNameSpellings(written.nameSpellings, terms, spellingLines, readings = readings)
+                val spelled = acceptedSpellingPairs(spellings, spellingLines)
+                val summary = ConversationSummary(group.id, group.recordIds, group.start, group.end,
+                    spellSummaryText(written.title, spelled), spellSummaryText(written.summary, spelled),
+                    written.points.map { spellSummaryText(it.text, spelled) }, input.pointSources(written.points), nameSpellings = spellings)
+                save(summary, expectedRevisions)
+            }
+            if (saved) pause?.let(onRetryPause)
+            return saved
+        } catch (_: StaleSummaryInput) {
+            return false
+        } catch (_: WithdrawnSummaryTerms) {
+            // The result or error belongs to an obsolete prompt, including any earlier chunks.
+        }
+    }
+    return false
+}
 
 internal data class SummaryAttempt(val id: String, val key: String)
 

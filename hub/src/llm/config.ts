@@ -1,4 +1,5 @@
 import { DEFAULT_MODELS, PROVIDERS, REASONING_EFFORTS, TIERS, type ModelConfig, type Provider, type ReasoningEffort, type Tier } from "../../../packages/model-settings/index.ts";
+import { hasWorkspacePlaceholder } from "../../../packages/model-settings/openai-presets.ts";
 import { readFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
@@ -11,6 +12,7 @@ import { defaultSecretStore, providerAccount, secretBackendOf } from "../secrets
 const defaultTiers = (provider: "claude-cli" | "codex-cli") =>
   Object.fromEntries(TIERS.map(tier => [tier, { provider, model: DEFAULT_MODELS[provider]![tier] }])) as Record<Tier, ModelConfig>;
 export const DEFAULT_TIERS = defaultTiers("claude-cli");
+const WORKSPACE_REQUIRED = "填上业务空间 ID，才能保存百炼的服务地址。";
 export const SERVER_CLI_ERROR = "远端后台只支持 API 模型";
 export const SERVER_NO_MODELS_ERROR = "服务端中枢尚未配置 API 模型，请先在设置中配置 models.json 和对应 API key";
 
@@ -42,7 +44,7 @@ function resolveMode(opts?: ModelModeOptions): HubMode {
 /** 设置页保存、测试时给用户看的说法：去掉 models.json、tiers.minute.base_url 这类字段路径（2026-11-25）。 */
 export function friendlyConfigError(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
-  if (message === SERVER_CLI_ERROR) return message;
+  if (message === SERVER_CLI_ERROR || message === WORKSPACE_REQUIRED) return message;
   if (/\.model 必须是非空字符串/.test(message)) return "请填写模型名。";
   if (/\.model 不能超过/.test(message)) return "模型名太长，或含有特殊字符。";
   if (/\.base_url 只适用于/.test(message)) return "这个提供商不用填地址。";
@@ -71,6 +73,9 @@ export function validateTier(item: unknown, prefix: string, opts?: ModelModeOpti
     if (!REASONING_EFFORTS.includes(item.reasoning_effort as ReasoningEffort)) throw new ModelConfigError(`${prefix}.reasoning_effort 必须为 none、low、medium 或 high`);
   }
   if (item.base_url !== undefined) {
+    if (item.provider === "openai-compatible" && typeof item.base_url === "string" && hasWorkspacePlaceholder(item.base_url)) {
+      throw new ModelConfigError(WORKSPACE_REQUIRED);
+    }
     if ((item.provider as string).endsWith("-cli")) throw new ModelConfigError(`${prefix}.base_url 只适用于 HTTP 后端`);
     try {
       if (typeof item.base_url !== "string" || item.base_url.length > 2000) throw new Error();

@@ -61,8 +61,9 @@ public final class AudioStore {
   }
   public static func existingDiagnosticKey() -> SymmetricKey? { try? readKey(migrate: false) }
 
-  public func operationRecorder(directory: URL, scope: String) -> OperationRecorder? {
-    OperationRecorder(directory: directory, scope: scope) { [key] in key }
+  public func operationRecorder(directory: URL, scope: String,
+                                attemptWaitMilliseconds: Int = OperationRecorder.defaultAttemptWaitMilliseconds) -> OperationRecorder? {
+    OperationRecorder(directory: directory, scope: scope, attemptWaitMilliseconds: attemptWaitMilliseconds) { [key] in key }
   }
 
   private static func readKey(migrate: Bool = true) throws -> SymmetricKey? {
@@ -124,6 +125,23 @@ public final class AudioStore {
   public func updateMetadata(_ meta: AudioMetadata) throws {
     let dir = try directory(for: meta)
     try writePrivateData(try meta.encoded(), to: dir.appendingPathComponent("meta.json"))
+  }
+
+  private var relistenStopFile: URL { root.appendingPathComponent(".relisten-disabled") }
+
+  package var allowsRelisten: Bool { !fm.fileExists(atPath: relistenStopFile.path) }
+
+  package func setRelistenAllowed(_ allowed: Bool) throws {
+    guard allowed != allowsRelisten else { return }
+    if allowed { try fm.removeItem(at: relistenStopFile) }
+    else { try atomic(Data(), to: relistenStopFile) }
+  }
+
+  package func clearRelistenIndices() throws {
+    for var meta in try conversations(readOnly: true) where meta.relisten != nil {
+      meta.relisten = nil
+      try updateMetadata(meta)
+    }
   }
   public func readMetadata(at directory: URL, readOnly: Bool = false) throws -> AudioMetadata {
     try rejectLink(directory); try rejectLink(directory.appendingPathComponent("meta.json"))
@@ -235,7 +253,7 @@ public final class AudioStore {
   public func readSegment(_ file: String, meta: AudioMetadata) throws -> Data {
     try validateFile(file)
     let url = try directory(for: meta).appendingPathComponent(file); try rejectLink(url)
-    return try AES.GCM.open(AES.GCM.SealedBox(combined: Data(contentsOf: url)), using: key)
+    return try decryptSegment(Data(contentsOf: url))
   }
 
   public func readRecoveryClip(_ clip: RecoverableRecording.Clip, in meta: AudioMetadata) throws -> Data {
@@ -251,8 +269,23 @@ public final class AudioStore {
     recoveryReadLock.withLock { recoveryReadCount += 1 }
     #endif
     let encrypted = try Data(contentsOf: url)
-    let data = try AES.GCM.open(AES.GCM.SealedBox(combined: encrypted), using: key)
+    let data = try decryptSegment(encrypted)
     return (Data(SHA256.hash(data: encrypted)).base64EncodedString(), data)
+  }
+
+  private func decryptSegment(_ encrypted: Data) throws -> Data {
+    try AES.GCM.open(AES.GCM.SealedBox(combined: encrypted), using: key)
+  }
+
+  /// Look up the recording by its original transcript's path without migrating metadata or scanning the day.
+  package func transcriptMetadata(reference: String, start: String) throws -> AudioMetadata {
+    try readMetadata(at: recoveryDirectory(day: String(start.prefix(10)), id: reference), readOnly: true)
+  }
+
+  package func containsSegment(_ segment: AudioSegment, in meta: AudioMetadata) -> Bool {
+    guard let directory = try? directory(for: meta),
+          (try? stamp(directory.appendingPathComponent(segment.file))) != nil else { return false }
+    return true
   }
 
   public struct SavedAudioPreview: Sendable {

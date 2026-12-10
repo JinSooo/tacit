@@ -185,6 +185,8 @@ const DAY_REVIEW_SYSTEM = `${DATA_RULES}
 - ${STATUS_FIDELITY}
 输出用中文，专有名词保持原文。`;
 
+export const DAY_RETRY_REFS_HINT = "retry.reason 为 invalid_refs 表示上一版没有引用本段的主证据，重写时从该段的 retry.primary_refs 选至少一条实际支持描述的编号。";
+
 export const DAY_SYSTEM = `${DAY_REVIEW_SYSTEM}
 - items 尽量最多 30 段，结果较多时完整返回，由程序处理上限。
 - highlight 是当天概述。按用户在场时间和结果内容选最多 ${MAX_DAY_SUMMARY_ACTIVITIES} 条主线，可跨项目，也包括聊天和录音中的工作沟通与生活。只依据 summary_eligible=true 且有结果或明确判断的 items，activities 填入支撑概述的 1–${MAX_DAY_SUMMARY_ACTIVITIES} 个 activity 编号。

@@ -1,0 +1,178 @@
+{
+  "base_url": "https://github.com/JinSooo/tacit/issues/new",
+  "url_limit": 1800,
+  "sample": {
+    "category": "timeline_load",
+    "app_version": "1.2.3",
+    "system": [
+      15,
+      2,
+      0
+    ],
+    "chinese": true,
+    "from": "2026-01-02T03:00:00Z",
+    "to": "2026-01-02T03:15:00Z",
+    "recovery": "unresolved",
+    "buttons": ["report.open", "retry", "report.copy", "summary.run"],
+    "incomplete": true,
+    "disallowed": {
+      "original_text": "fictional-original_text",
+      "record_title": "fictional-record_title",
+      "search": "fictional-search",
+      "raw_error": "fictional-raw_error",
+      "device_name": "fictional-device_name",
+      "hub_url": "fictional-hub_url",
+      "relay_url": "fictional-relay_url",
+      "path": "fictional-path",
+      "account": "fictional-account",
+      "secret": "fictional-secret",
+      "trace_id": "fictional-trace_id",
+      "device_id": "fictional-device_id",
+      "record_id": "fictional-record_id"
+    },
+    "title": "时间线加载失败",
+    "body": "Tacit 1.2.3，macOS 15.2.0\n恢复状态：尚未恢复\n时间范围：2026-01-02T03:00:00Z 至 2026-01-02T03:15:00Z\n证据缺口：本机仅有部分近期操作，原因待确认。\n\n近期按钮操作\n- retry\n- summary.run",
+    "url": "https://github.com/JinSooo/tacit/issues/new?title=%E6%97%B6%E9%97%B4%E7%BA%BF%E5%8A%A0%E8%BD%BD%E5%A4%B1%E8%B4%A5&body=Tacit%201.2.3%EF%BC%8CmacOS%2015.2.0%0A%E6%81%A2%E5%A4%8D%E7%8A%B6%E6%80%81%EF%BC%9A%E5%B0%9A%E6%9C%AA%E6%81%A2%E5%A4%8D%0A%E6%97%B6%E9%97%B4%E8%8C%83%E5%9B%B4%EF%BC%9A2026-01-02T03%3A00%3A00Z%20%E8%87%B3%202026-01-02T03%3A15%3A00Z%0A%E8%AF%81%E6%8D%AE%E7%BC%BA%E5%8F%A3%EF%BC%9A%E6%9C%AC%E6%9C%BA%E4%BB%85%E6%9C%89%E9%83%A8%E5%88%86%E8%BF%91%E6%9C%9F%E6%93%8D%E4%BD%9C%EF%BC%8C%E5%8E%9F%E5%9B%A0%E5%BE%85%E7%A1%AE%E8%AE%A4%E3%80%82%0A%0A%E8%BF%91%E6%9C%9F%E6%8C%89%E9%92%AE%E6%93%8D%E4%BD%9C%0A-%20retry%0A-%20summary.run"
+  },
+  "encoding": {
+    "title": "中文 + & # %",
+    "essential": [
+      "Spaces and + signs & # %",
+      "Line two"
+    ],
+    "details": [],
+    "heading": "Recent button presses",
+    "steps": [],
+    "body": "Spaces and + signs & # %\nLine two",
+    "url": "https://github.com/JinSooo/tacit/issues/new?title=%E4%B8%AD%E6%96%87%20%2B%20%26%20%23%20%25&body=Spaces%20and%20%2B%20signs%20%26%20%23%20%25%0ALine%20two"
+  },
+  "length_cases": [
+    {
+      "name": "exactly at URL budget",
+      "title": "Issue",
+      "essential": {
+        "text": "key",
+        "count": 1
+      },
+      "detail": {
+        "text": "",
+        "count": 0
+      },
+      "steps": [
+        {
+          "text": "x",
+          "count": 1702
+        }
+      ],
+      "shown_steps": 1,
+      "keeps_detail": true,
+      "url_bytes": 1800
+    },
+    {
+      "name": "one byte over the URL budget",
+      "title": "Issue",
+      "essential": {
+        "text": "key",
+        "count": 1
+      },
+      "detail": {
+        "text": "",
+        "count": 0
+      },
+      "steps": [
+        {
+          "text": "x",
+          "count": 1703
+        }
+      ],
+      "shown_steps": 0,
+      "keeps_detail": true,
+      "url_bytes": 64
+    },
+    {
+      "name": "drop an older step, keep the newer step",
+      "title": "Issue",
+      "essential": {
+        "text": "key",
+        "count": 1
+      },
+      "detail": {
+        "text": "",
+        "count": 0
+      },
+      "steps": [
+        {
+          "text": "x",
+          "count": 1702
+        },
+        {
+          "text": "字",
+          "count": 1
+        }
+      ],
+      "shown_steps": 1,
+      "keeps_detail": true,
+      "url_bytes": 1800
+    },
+    {
+      "name": "details alone are too long",
+      "title": "Issue",
+      "essential": {
+        "text": "key",
+        "count": 1
+      },
+      "detail": {
+        "text": "字",
+        "count": 200
+      },
+      "steps": [
+        {
+          "text": "字",
+          "count": 200
+        }
+      ],
+      "shown_steps": 0,
+      "keeps_detail": false,
+      "url_bytes": 64
+    },
+    {
+      "name": "essential body alone is too long",
+      "title": "Issue",
+      "essential": {
+        "text": "字",
+        "count": 200
+      },
+      "detail": {
+        "text": "",
+        "count": 0
+      },
+      "steps": [],
+      "shown_steps": 0,
+      "keeps_detail": false,
+      "url_bytes": null
+    }
+  ],
+  "android_sample": {
+    "category": "originals",
+    "app_version": "1.2.3",
+    "system": [
+      15,
+      2,
+      0
+    ],
+    "chinese": true,
+    "from": "2026-01-02T03:00:00Z",
+    "to": "2026-01-02T03:15:00Z",
+    "recovery": "unresolved",
+    "buttons": [
+      "report.open",
+      "retry",
+      "report.copy",
+      "summary.run"
+    ],
+    "incomplete": true,
+    "title": "共享原文读取失败",
+    "body": "Tacit 1.2.3，Android 15.2.0\n恢复状态：尚未恢复\n时间范围：2026-01-02T03:00:00Z 至 2026-01-02T03:15:00Z\n证据缺口：本机仅有部分近期操作，原因待确认。\n\n近期按钮操作\n- retry\n- summary.run",
+    "url": "https://github.com/JinSooo/tacit/issues/new?title=%E5%85%B1%E4%BA%AB%E5%8E%9F%E6%96%87%E8%AF%BB%E5%8F%96%E5%A4%B1%E8%B4%A5&body=Tacit%201.2.3%EF%BC%8CAndroid%2015.2.0%0A%E6%81%A2%E5%A4%8D%E7%8A%B6%E6%80%81%EF%BC%9A%E5%B0%9A%E6%9C%AA%E6%81%A2%E5%A4%8D%0A%E6%97%B6%E9%97%B4%E8%8C%83%E5%9B%B4%EF%BC%9A2026-01-02T03%3A00%3A00Z%20%E8%87%B3%202026-01-02T03%3A15%3A00Z%0A%E8%AF%81%E6%8D%AE%E7%BC%BA%E5%8F%A3%EF%BC%9A%E6%9C%AC%E6%9C%BA%E4%BB%85%E6%9C%89%E9%83%A8%E5%88%86%E8%BF%91%E6%9C%9F%E6%93%8D%E4%BD%9C%EF%BC%8C%E5%8E%9F%E5%9B%A0%E5%BE%85%E7%A1%AE%E8%AE%A4%E3%80%82%0A%0A%E8%BF%91%E6%9C%9F%E6%8C%89%E9%92%AE%E6%93%8D%E4%BD%9C%0A-%20retry%0A-%20summary.run"
+  }
+}

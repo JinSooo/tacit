@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { Voiceprint } from "../audio.ts";
 import type { HubDB } from "../db.ts";
 import type { PairingRole } from "./permissions.ts";
 import type { RelayConfig, RelayRequest } from "./relay-store.ts";
@@ -10,6 +11,7 @@ export type PairReceipt = {
   hub_name?: string;
   name: string;
   role: PairingRole;
+  initial_voiceprint?: Voiceprint | null;
   relay?: RelayConfig;
 };
 const prefix = "device_pair_receipt:";

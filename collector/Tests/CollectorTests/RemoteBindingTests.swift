@@ -1513,7 +1513,10 @@ func finalReviewInvalidRetainedIdentityCanPairAgain(scenario: String) async thro
     if op == "segment.correct" {
       #expect(body?["date"] == .string("2026-11-29"))
       #expect(body?["id"] == .string("repeat"))
-      return try reply(sealed, hub: hub, client: mac.publicKey, body: [:])
+      #expect(body?["t_start"] == .string("2026-11-29T22:05:00-12:00"))
+      #expect(body?["record_ids"] == .array([.string("harbor-report")]))
+      return try reply(sealed, hub: hub, client: mac.publicKey,
+                       body: ["item": .object(["description": .string("Updated harbor report.")])])
     }
     throw DeviceClientError.transportError("Synthetic offline projection.", code: .notConnectedToInternet)
   }
@@ -1568,7 +1571,8 @@ func finalReviewInvalidRetainedIdentityCanPairAgain(scenario: String) async thro
   let todayItems = try #require(today.detail?.items)
   #expect(today.date == "2026-12-01")
   #expect(todayItems.map(\.canonicalDate) == ["2026-11-29", "2026-11-30"])
-  #expect(today.summary == "Sent the harbor report. Harbor meeting")
+  // 当天概述到本地这一天结束才出现；收尾后的拼合见 LocalTimelineDayTests。
+  #expect(today.summary == nil)
   #expect(today.catchUpDate == "2026-11-29")
   #expect(today.drafts?.map(\.id) == ["same-day-draft"])
   let previousDay = try #require(calendar.date(byAdding: .day, value: -1, to: now))
@@ -1594,7 +1598,8 @@ func finalReviewInvalidRetainedIdentityCanPairAgain(scenario: String) async thro
                        deviceAction: { op, params, timeout, route in
                          try await source.sendAction(op: op, body: params, timeout: timeout, on: route)
                        }, hubRoute: { try access.route() })
-  try await actions.correctSegment(todayItems[0], on: now, description: "Updated harbor report.")
+  let target = try #require(SegmentActionTarget(todayItems[0], on: TimelineDay.key(now), binding: try access.route()))
+  #expect(try await actions.correctSegment(target, description: "Updated harbor report.") == "Updated harbor report.")
   #expect(!state.trace.contains("unexpected HTTP"))
 
   let withdrawn = try sync.cache.applyInvalidate(epoch: 1, items: [.init(kind: .day, id: "2026-11-29")], now: now)

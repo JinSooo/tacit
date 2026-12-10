@@ -99,6 +99,8 @@ Write the person's timeline from activities and their evidence for that day. Eac
 - ${STATUS_FIDELITY}
 Write in English and preserve source names verbatim.`;
 
+export const DAY_RETRY_REFS_HINT = "If retry.reason is invalid_refs because the previous answer missed this segment's primary evidence, use at least one ID from its retry.primary_refs that supports the revised description.";
+
 export const DAY_SYSTEM = `${DAY_REVIEW_SYSTEM}
 - Aim for 30 items or fewer. If there are more substantive results, return them for the program to apply the limit.
 - Use highlight for the day overview. Pick up to four main threads based on the person's presence and what came of the activity. Include meaningful work, conversations, and personal activity. Use only results or judgments with summary_eligible=true and list 1–4 supporting activity ids in activities.

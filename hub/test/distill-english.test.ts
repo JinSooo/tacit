@@ -7,13 +7,13 @@ import {
   CONVERSATION_SYSTEM_EN, briefSchema, conversationSchema, dayOverviewSchema, daySchema,
   fitSummary, getPrompts, summaryProblem, summarySentences,
 } from "../src/distill/prompts.ts";
-import { localDayStart } from "../src/local-date.ts";
+import { localDayStart, localDayStartAt } from "../src/local-date.ts";
 import { conversationStep, dayStep } from "../src/distill/run.ts";
 import { requestOnly } from "../src/distill/session-purpose.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { createLLM } from "../src/llm/index.ts";
-import { fixture, setup } from "./helpers.ts";
+import { fixture, ingestMacCapture, setup } from "./helpers.ts";
 
 const date = "2026-02-06", start = localDayStart(date)!;
 const at = (minutes: number) => toLocalIso(start + minutes * 60_000);
@@ -115,27 +115,28 @@ test("English day and conversation send one language retry through the model ada
     const deps = { db: ctx.db, llm };
     expect(ctx.db.ingest([chat(480, "Exported the Sunledger invoice files."),
       chat(482, "Shared the CSV with the finance team.")]).accepted).toBe(2);
-    expect(await dayStep(deps, store, date, Date.parse(at(520)))).toEqual({ calls: 1, ok: true });
+    const closing = localDayStartAt(start, 1);
+    expect(await dayStep(deps, store, date, closing)).toEqual({ calls: 1, ok: true });
     expect(requests).toHaveLength(2);
     expect(requests[0]!.system).toContain(getPrompts("en").DAY_SYSTEM);
     expect(requests[1]!.content).toContain("Write the generated prose in English.");
     expect(store.day(date)?.detail.items[0].description).toBe("Exported the invoice files and shared them for review.");
 
-    expect(await dayStep(deps, store, date, Date.parse(at(520)))).toEqual({ calls: 0, ok: true });
+    expect(await dayStep(deps, store, date, closing)).toEqual({ calls: 0, ok: true });
     expect(requests).toHaveLength(2);
 
     keepLeaking = true;
     expect(ctx.db.ingest([chat(505, "Checked the backup export.", 1, "Fictional backup"),
       chat(507, "Signed off on the backup file.", 1, "Fictional backup")]).accepted).toBe(2);
-    expect(await dayStep(deps, store, date, Date.parse(at(530)))).toEqual({ calls: 1, ok: false, error: "schema_mismatch" });
+    expect(await dayStep(deps, store, date, closing + 60_000)).toEqual({ calls: 1, ok: false, error: "schema_mismatch" });
     expect(requests).toHaveLength(4);
     expect(store.day(date)?.detail.items[0].description).toBe("Exported the invoice files and shared them for review.");
 
     keepLeaking = false;
     const clock = new Date(start + 541 * 60_000).toTimeString().slice(0, 8);
-    const audio = fixture({ source: "mac.audio", kind: "span", t_start: at(540), t_end: at(545),
+    const audio = fixture({ source: "mac.audio", kind: "span", capture: { method: "asr" }, t_start: at(540), t_end: at(545),
       body: `[${clock}] 我：${"Reviewed sample invoices and compared export options for the Sunledger team. ".repeat(12)}` });
-    ctx.db.ingest([audio]);
+    ingestMacCapture(ctx.db, [audio]);
     expect(await conversationStep(deps, Date.parse(at(570)))).toMatchObject({ calls: 1, done: 1 });
     expect(requests).toHaveLength(6);
     expect(requests[4]!.system).toContain(CONVERSATION_SYSTEM_EN);

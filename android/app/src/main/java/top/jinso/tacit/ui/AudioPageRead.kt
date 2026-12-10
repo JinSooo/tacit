@@ -1,6 +1,18 @@
 package top.jinso.tacit.ui
 
+import androidx.activity.compose.LocalActivity
+import androidx.compose.runtime.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.withContext
+import top.jinso.tacit.TacitApp
+import top.jinso.tacit.audio.AudioController
+import top.jinso.tacit.data.Vault
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -35,4 +47,42 @@ internal suspend fun <T> retryAudioPageRead(
             backoff = (backoff * 2).coerceAtMost(30_000L)
         }
     }
+}
+
+/** Home and an open shared detail use the same current rows, including local corrections and deletions. */
+@Composable
+internal fun rememberRecordedConversations(
+    app: TacitApp, vault: Vault?, reading: ReadingModel, resumed: Int, active: Boolean,
+): Pair<Boolean, () -> Unit> {
+    val audio = remember(app) { AudioController(app) }
+    val owner = LocalActivity.current as? LifecycleOwner
+    var failed by remember { mutableStateOf(false) }
+    val retry = remember { AudioPageReadRetry() }
+    LaunchedEffect(vault, owner, resumed, active) {
+        if (vault == null || !active) return@LaunchedEffect
+        owner?.lifecycle?.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            merge(audio.changes, vault.changes).collectLatest {
+                reading.recorded = retryAudioPageRead(onFailure = { failed = true }, wait = retry::await) {
+                    withContext(Dispatchers.IO) {
+                        val voices = audio.listSpeakers(includeIgnored = false).get()
+                        val localVoice = audio.hasLocalVoice().get()
+                        val scenes = audio.listConversations().get()
+                        synchronized(vault) {
+                            val text = vault.localActivityText()
+                            val rows = phoneConversationRows(scenes, text)
+                            val written = vault.summaries().indexByConversationRoot()
+                            val excluded = vault.summaryExclusions(text.keys)
+                            val summaries = rows.mapNotNull { row ->
+                                row.phoneSummary(written, excluded)?.let { row.key to it }
+                            }.toMap()
+                            val descriptions = localActivityDescriptions(rows, vault.localActivityDescriptions())
+                            RecordedConversations(voices, localVoice, rows, summaries, scenes.any { it.audioAvailable }, text.keys, descriptions)
+                        }
+                    }
+                }
+                failed = false
+            }
+        }
+    }
+    return failed to retry::request
 }

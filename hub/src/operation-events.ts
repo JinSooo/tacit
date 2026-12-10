@@ -8,6 +8,7 @@ import { AGENT_TOOLS } from "../../packages/record/agent-tools.ts";
 import { ulid } from "../../packages/record/index.ts";
 import { deviceID } from "./devices/envelope.ts";
 import { MODEL_ERROR_LABELS } from "./llm/error-category.ts";
+import { isObservation, isRecentOperation, recentOperationSQL, recentRetentionMs } from "./recent-operation-events.ts";
 import type { HubDB } from "./db.ts";
 
 export const retentionMs = 30 * 86_400_000;
@@ -118,10 +119,11 @@ CREATE INDEX IF NOT EXISTS diagnostic_cases_expiry ON diagnostic_cases(expires_m
 export function pruneOperationLog(db: HubDB["db"], now = Date.now()) {
   const cutoff = now - retentionMs;
   db.transaction(() => {
-    const expired = "SELECT trace_id FROM operation_runs WHERE started_ms<=?";
-    db.prepare(`DELETE FROM operation_links WHERE trace_id IN (${expired}) OR event_id IN (SELECT event_id FROM operation_events WHERE event_ms<=?)`).run(cutoff,cutoff);
-    db.prepare(`DELETE FROM operation_events WHERE trace_id IN (${expired}) OR event_ms<=?`).run(cutoff, cutoff);
-    db.prepare("DELETE FROM operation_runs WHERE started_ms<=?").run(cutoff);
+    const expired = `SELECT trace_id FROM operation_runs WHERE started_ms<=? OR (operation IN ${recentOperationSQL} AND started_ms<=?)`;
+    const recentCutoff = now - recentRetentionMs;
+    db.prepare(`DELETE FROM operation_links WHERE trace_id IN (${expired}) OR event_id IN (SELECT event_id FROM operation_events WHERE event_ms<=?)`).run(cutoff,recentCutoff,cutoff);
+    db.prepare(`DELETE FROM operation_events WHERE trace_id IN (${expired}) OR event_ms<=?`).run(cutoff,recentCutoff,cutoff);
+    db.prepare(`DELETE FROM operation_runs WHERE trace_id IN (${expired})`).run(cutoff,recentCutoff);
     db.prepare("DELETE FROM diagnostic_cases WHERE expires_ms<=?").run(now);
     db.prepare("DELETE FROM operation_gaps WHERE from_ms<=?").run(cutoff);
     db.prepare("DELETE FROM operation_device_gaps WHERE from_ms<=?").run(cutoff);
@@ -129,8 +131,7 @@ export function pruneOperationLog(db: HubDB["db"], now = Date.now()) {
 }
 
 /** Called inside a transaction. A crash between committing a replay and acknowledging it is harmless. */
-export function insertEvents(db: HubDB["db"], events: JournalEvent[]) {
-  const now = Date.now();
+export function insertEvents(db: HubDB["db"], events: JournalEvent[], now = Date.now()) {
   const insert = db.prepare(`INSERT INTO operation_events(event_id,trace_id,span_id,parent_span_id,operation,component,device,
     event_ms,received_ms,process_instance,producer_seq,build,phase,outcome,attrs_json)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`);
@@ -140,14 +141,14 @@ export function insertEvents(db: HubDB["db"], events: JournalEvent[]) {
     WHERE ? OR (excluded.started_ms<operation_runs.started_ms AND NOT EXISTS (
       SELECT 1 FROM operation_events WHERE trace_id=excluded.trace_id AND span_id=excluded.span_id AND phase='intent'))`);
   for (const e of events) {
-    if (e.started_ms <= now - retentionMs) continue;
+    if (e.started_ms <= now - (isRecentOperation(e.operation) ? recentRetentionMs : retentionMs)) continue;
     const attrs = JSON.stringify(e.attrs);
     if (!insert.run(e.event_id,e.trace_id,e.span_id,e.parent_span_id,e.operation,e.component,e.device,e.event_ms,now,
       e.process_instance,e.producer_seq,e.build,e.phase,e.outcome,attrs).changes) continue;
     const origin = e.origin ?? (e.component === "collector" && !e.parent_span_id ? {span:e, process_instance:e.process_instance, owner_host:e.owner_host} : undefined);
     if (origin) {
       const {span, process_instance, owner_host} = origin;
-      const startsRun = e.component === "collector" && (e.phase === "intent" || e.operation === "capture.state");
+      const startsRun = e.component === "collector" && (e.phase === "intent" || isObservation(e.operation));
       ensureOrigin.run(span.trace_id,span.span_id,span.operation,span.component,span.device,span.started_ms,
         startsRun ? attrs : "{}",process_instance,owner_host,Number(startsRun));
     } else if (!e.parent_span_id && e.phase === "intent") {

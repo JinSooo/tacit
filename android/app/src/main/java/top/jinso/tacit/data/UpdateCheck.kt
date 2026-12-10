@@ -6,7 +6,9 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +27,7 @@ data class AppUpdate(
     val page: String,
     val apk: String? = null,
     val sha256: String? = null,
+    val mirrors: List<String> = emptyList(),
 ) {
     /** True when the feed carries both an HTTPS APK URL and its SHA-256 digest for in-app install. */
     val canInstallInApp: Boolean get() = apk != null && sha256 != null
@@ -52,17 +55,21 @@ object UpdateManifest {
         val rawApk = android.optString("apk").takeIf { it.isNotBlank() }
         val rawSha = android.optString("sha256").takeIf { it.isNotBlank() }
         val inApp = rawApk != null && rawSha != null && isHttpsUrl(rawApk) && SHA256_REGEX.matches(rawSha)
+        val mirrors = android.optJSONArray("mirrors")?.let { urls ->
+            (0 until urls.length()).mapNotNull { urls.opt(it) as? String }.filter(::isHttpsUrl).distinct()
+        }.orEmpty()
         return AppUpdate(
             version = version,
             page = url,
             apk = if (inApp) rawApk else null,
             sha256 = if (inApp) rawSha!!.lowercase() else null,
+            mirrors = mirrors,
         )
     }
 
     internal fun isHttpsUrl(url: String): Boolean {
         val uri = runCatching { URI(url) }.getOrNull() ?: return false
-        return uri.scheme == "https" && !uri.host.isNullOrEmpty()
+        return uri.scheme == "https" && !uri.host.isNullOrEmpty() && uri.userInfo == null
     }
 
     internal fun compare(a: List<Int>, b: List<Int>): Int =
@@ -173,7 +180,10 @@ class UpdateCheck(private val appContext: Context, private val current: String) 
             }
             if (!cachedOk) {
                 mutable.update { it.copy(install = Install.Downloading(null)) }
-                val ok = downloadAndVerify(apkUrl, expectedSha, target)
+                val ok = downloadFromSources(listOf(apkUrl) + update.mirrors) { source ->
+                    mutable.update { it.copy(install = Install.Downloading(null)) }
+                    downloadAndVerify(source, expectedSha, target)
+                }
                 if (!ok) {
                     mutable.update { it.copy(install = Install.Failed) }
                     return
@@ -241,7 +251,7 @@ class UpdateCheck(private val appContext: Context, private val current: String) 
         part.delete()
         var connection: HttpURLConnection? = null
         try {
-            connection = openHttpsFollowingRedirects(url) ?: return@withContext false
+            connection = openDownloadSource(url) ?: return@withContext false
             val total = connection.contentLengthLong.takeIf { it > 0 && it <= MAX_APK_BYTES }
             val digest = MessageDigest.getInstance("SHA-256")
             var written = 0L
@@ -250,6 +260,7 @@ class UpdateCheck(private val appContext: Context, private val current: String) 
                 part.outputStream().use { output ->
                     val buffer = ByteArray(65_536)
                     while (true) {
+                        ensureActive()
                         val n = input.read(buffer)
                         if (n < 0) break
                         written += n
@@ -267,51 +278,22 @@ class UpdateCheck(private val appContext: Context, private val current: String) 
                 }
             }
             val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-            if (actualSha != expectedSha) {
-                part.delete()
-                return@withContext false
-            }
+            if (actualSha != expectedSha) return@withContext false
             if (target.exists()) target.delete()
-            if (!part.renameTo(target)) {
-                part.delete()
-                return@withContext false
-            }
+            if (!part.renameTo(target)) return@withContext false
             // Remove older cached APKs once the new verified file is in place.
             dir.listFiles()?.forEach { file ->
                 if (file.name != target.name) file.delete()
             }
             true
+        } catch (error: CancellationException) {
+            throw error
         } catch (_: Exception) {
-            part.delete()
             false
         } finally {
             connection?.disconnect()
+            part.delete()
         }
-    }
-
-    private fun openHttpsFollowingRedirects(startUrl: String): HttpURLConnection? {
-        var current = startUrl
-        repeat(MAX_REDIRECTS + 1) {
-            if (!UpdateManifest.isHttpsUrl(current)) return null
-            val conn = URI(current).toURL().openConnection() as HttpURLConnection
-            conn.useCaches = false
-            conn.instanceFollowRedirects = false
-            conn.connectTimeout = 20_000
-            conn.readTimeout = 60_000
-            conn.setRequestProperty("User-Agent", "Tacit")
-            val code = conn.responseCode
-            if (code == HttpURLConnection.HTTP_OK) return conn
-            if (code in setOf(301, 302, 303, 307, 308)) {
-                val location = conn.getHeaderField("Location")
-                conn.disconnect()
-                if (location.isNullOrBlank()) return null
-                current = runCatching { URI(current).resolve(location).toString() }.getOrNull() ?: return null
-            } else {
-                conn.disconnect()
-                return null
-            }
-        }
-        return null
     }
 
     private fun pruneOldApks() {
@@ -383,7 +365,6 @@ class UpdateCheck(private val appContext: Context, private val current: String) 
         const val BODY = "body"
         const val LIMIT = 16 * 1024
         const val MAX_APK_BYTES = 256L * 1024L * 1024L
-        const val MAX_REDIRECTS = 5
         const val DAY_MS = 24 * 3600 * 1000L
     }
 }

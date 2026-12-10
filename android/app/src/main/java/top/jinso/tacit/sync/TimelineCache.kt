@@ -47,6 +47,8 @@ internal data class TimelineDay(
     val range: TimelineDayRange?, val draftRange: TimelineDayRange? = range,
     /** Where the computer's polishing has reached on this day; the catch-up rule compares against it. */
     val cutoff: Instant? = null,
+    /** The hub wrote this overview when the day closed, so it may show before the phone's own day ends. */
+    val overviewClosed: Boolean = false,
 )
 
 internal data class TimelineSnapshot(
@@ -123,7 +125,8 @@ private class CachedDay(private val date: LocalDate, val data: JSONObject) {
             TimelineDayRange(ranges.maxOf { it.start }, ranges.minOf { it.end }).ordered()
         }
         day = TimelineDay(detail?.optionalString("summary") ?: data.optionalString("brief"),
-            items.items(), drafts.items(draft = true), range, draftRange, detail?.offsetTime("cutoff")?.toInstant())
+            items.items(), drafts.items(draft = true), range, draftRange, detail?.offsetTime("cutoff")?.toInstant(),
+            overviewClosed = detail?.optBoolean("overview_closed") == true)
     }
     val references = (day.items + day.drafts).flatMap { it.recordIds }.toSet() +
         detail?.optJSONArray("omitted_record_ids")?.strings().orEmpty()

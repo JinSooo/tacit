@@ -97,7 +97,7 @@ try {
   client.device = link.device_id;
   const found = await client.send<{ records: { id: string; title: string }[] }>("agent.search", { tool: "codex", q: "虚构记录" });
   assert.equal(found.status, 200);
-  assert.equal(found.body.records[0]?.id, row.id);
+  assert.equal(found.body.records[0]?.id, `v:${row.id}`);
   console.log(`HTTP/HPKE agent.search：200，命中「${found.body.records[0]!.title}」`);
   const denied = await client.send("delete", { ids: [row.id] });
   assert.deepEqual(denied, { status: 403, body: { error: "当前设备权限不足" } });

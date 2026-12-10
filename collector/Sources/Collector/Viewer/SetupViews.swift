@@ -519,7 +519,10 @@ struct SetupChecklist: View {
         } else {
           step(done: done, title: L10n.Settings.backgroundService, detail: retryError ?? message) {
             VStack(alignment: .trailing, spacing: 4) {
-              Button(L10n.Settings.prepareAgain) { Task { await retry() } }
+              Button(L10n.Settings.prepareAgain) {
+                store.noteDiagnosticButton(.retry)
+                Task { await retry() }
+              }
               OpenLogsButton().buttonStyle(.accentLink).font(.system(size: TextSize.meta))
             }.fixedSize()
           }
@@ -567,7 +570,10 @@ struct SetupChecklist: View {
           Button(L10n.Settings.openModelSettings) { store.openModelSettings() }
         }
         if let model, testResult?.ok != true {
-          Button(testing ? L10n.Settings.testing : L10n.Settings.testConnection) { Task { await testConnection(model) } }
+          Button(testing ? L10n.Settings.testing : L10n.Settings.testConnection) {
+            store.noteDiagnosticButton(.testModel)
+            Task { await testConnection(model) }
+          }
             .disabled(testing)
         }
       }

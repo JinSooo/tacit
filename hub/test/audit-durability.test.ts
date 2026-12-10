@@ -20,7 +20,7 @@ test("重开数据库时丢弃坏审计暂存，恢复真实子进程的加密�
     import {HubDB} from './hub/src/db.ts'; import {AgentReads} from './hub/src/agent.ts';
     const db=new HubDB(process.env.PROBE_DB!,process.env.PROBE_KEY!);
     console.log('ready'); await Bun.stdin.text();
-    const r=await new AgentReads(db).handle('timeline',new URLSearchParams({tool:'codex'}));
+    const r=await new AgentReads(db).handle('search',new URLSearchParams({tool:'codex',source:'mac.screen'}));
     console.log(JSON.stringify({status:r.status,hasRecord:(await r.text()).includes(process.env.PROBE_RECORD!)}));
     process.exit(0);
   `], { cwd: fileURLToPath(new URL("../../", import.meta.url)), env: { ...process.env, PROBE_DB: ctx.file, PROBE_KEY: ctx.config.dbKey, PROBE_RECORD: original.id }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
@@ -65,7 +65,7 @@ test("加密审计也不能写入时，不向 Agent 返回未经审计的内容"
   try {
     writeFileSync(`${ctx.file}.audit-pending`, "synthetic blocking file");
     const handler = createHandler({ db: ctx.db, token: ctx.config.token });
-    const response = await handler(new Request("http://127.0.0.1:47823/v1/agent/timeline?tool=codex", { headers: { host: "127.0.0.1:47823", authorization: `Bearer ${ctx.config.token}` } }));
+    const response = await handler(new Request("http://127.0.0.1:47823/v1/agent/search?tool=codex&source=mac.screen", { headers: { host: "127.0.0.1:47823", authorization: `Bearer ${ctx.config.token}` } }));
     expect(response.status).toBe(500); expect(await response.text()).not.toContain(r.body);
   } finally { ctx.cleanup(); }
 });
@@ -78,7 +78,7 @@ test("检索词横跨审计长度边界时，落盘前应先识别完整凭据",
     const q = prefix + syntheticToken + " 额外搜索文字";
     expect((await reads.handle("search", new URLSearchParams({ tool: "codex", q }))).status).toBe(200);
     const args = reads.audit(new URLSearchParams()).reads[0]!.args;
-    expect(args).toEqual({ record_result_count: 0, q_length: q.length, q: prefix + "[已脱敏:Bearer]" });
+    expect(args).toMatchObject({ record_result_count: 0, q_length: q.length, q: prefix + "[已脱敏:Bearer]" });
   } finally { ctx.cleanup(); }
 });
 
@@ -101,9 +101,9 @@ test("审计接口到期即隐藏检索词，保留参数和未到期的检索�
       expect(response.status).toBe(200);
       const audit = (await response.json()).reads;
       expect(audit.find((row: { tool: string }) => row.tool === "old").args)
-        .toEqual({ record_result_count: 0, q_length: 4, session: "synthetic-session" });
+        .toEqual({ record_result_count: 0, q_length: 4, session: "synthetic-session", response_tokens_est: expect.any(Number) });
       expect(audit.find((row: { tool: string }) => row.tool === "fresh").args)
-        .toEqual({ record_result_count: 0, q_length: 4, session: "synthetic-session", q: "合成检索" });
+        .toEqual({ record_result_count: 0, q_length: 4, session: "synthetic-session", q: "合成检索", response_tokens_est: expect.any(Number) });
     } finally { time.mockRestore(); }
   } finally { ctx.cleanup(); }
 });
@@ -123,7 +123,8 @@ test("另一个后台连接重放已缓存的待写审计时，不恢复真删�
     ctx.db.db.exec("DROP TRIGGER reject_audit");
     const audit = new AgentReads(other).audit(new URLSearchParams()).reads;
     expect(audit).toHaveLength(1);
-    expect(audit[0]!.args).toEqual({ record_result_count: 0, q_length: 4, session: "synthetic-session" });
+    expect(audit[0]!.args).toMatchObject({ record_result_count: 0, q_length: 4, session: "synthetic-session" });
+    expect(audit[0]!.args).not.toHaveProperty("q");
   } finally {
     other?.close();
     ctx.cleanup();

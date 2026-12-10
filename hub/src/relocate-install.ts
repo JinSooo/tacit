@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, win32 } from "node:path";
-import { antigravityConfig, antigravityHooks, codexApprovals, isLegacySessionStartHook, LEGACY_SERVER, SERVER, ownsMcpEntry, saveConnectionPlan } from "./agents-install.ts";
+import { antigravityConfig, antigravityHooks, codexApprovals, isLegacySessionStartHook, LEGACY_SERVER, SERVER, ownsMcpEntry, refreshAgentSkill, saveConnectionPlan } from "./agents-install.ts";
 import { windowsEnvValue } from "./windows-env.ts";
 
 const tomlKey = (key: string) => /^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(key);
@@ -37,7 +37,7 @@ function renameCodexServer(text: string, parsed: any, windows: boolean): string 
 }
 
 type MigrationCategory = "agent_config_read_failed" | "agent_config_invalid_json" | "agent_config_invalid_toml"
-  | "agent_config_migration_failed" | "agent_config_write_failed" | "agent_config_no_tacit_entry";
+  | "agent_config_migration_failed" | "agent_config_write_failed" | "agent_config_no_tacit_entry" | "agent_skill_refresh_failed";
 
 function parseToml(text: string) {
   return Bun.TOML.parse(text) as any;
@@ -160,6 +160,16 @@ export function relocateInstall(
       catch { log("agent_config_write_failed"); break; }
       updated.push(plan.file);
     }
+  }
+  const skillEnv = {
+    platform: windows ? "win32" as const : process.platform,
+    variables: options.env ?? (resolve(home) === resolve(homedir()) ? process.env : {}),
+  };
+  for (const tool of ["claude-code", "codex"] as const) {
+    try {
+      const file = refreshAgentSkill(tool, home, skillEnv);
+      if (file) updated.push(file);
+    } catch { log("agent_skill_refresh_failed"); }
   }
   return updated;
 }

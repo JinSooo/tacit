@@ -1,3 +1,6 @@
+import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { AGENT_SESSION_SOURCES } from "../../packages/record/agent-tools.ts";
 import { MAC_BROWSER_SOURCE, MAC_SCREEN_SOURCE, WINDOWS_AUDIO_SOURCE, WINDOWS_BROWSER_SOURCE, WINDOWS_SCREEN_SOURCE, WINDOWS_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
 import type { HubDB } from "./db.ts";
@@ -63,4 +66,45 @@ export function audioEquivalentDevices(hub: HubDB, device: string): string[] {
 export function audioDeviceGroup(hub: HubDB): (device: string | undefined) => string | undefined {
   const localMacs = new Set(localMacDeviceIds(hub));
   return device => (device && localMacs.has(device) ? "mac" : device);
+}
+
+export const localAudioCaptureSchema = `
+CREATE TABLE IF NOT EXISTS local_audio_capture(
+  record_id TEXT PRIMARY KEY NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+  installation BLOB NOT NULL
+) WITHOUT ROWID;
+`;
+
+// The local token is installation-specific and stays out of portable History backups.
+// A copied History database cannot use the original installation's capture receipts.
+export function localAudioInstallation(hub: HubDB): Buffer | null {
+  if (hub.frozen || hub.db.name === ":memory:") return null;
+  try {
+    const token = readFileSync(join(dirname(hub.db.name), "token"), "utf8").trim();
+    return token ? createHmac("sha256", token).update("tacit.local-audio-capture.v1").digest() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Only call from a verified same-host Mac ingest path. Existing rows and duplicates gain no provenance. */
+export function ingestLocalMacAudio<T>(hub: HubDB, device: string, ingest: () => T): T {
+  const installation = localAudioInstallation(hub);
+  if (!installation) return ingest();
+  return hub.db.transaction(() => {
+    const before = hub.db.prepare<[], { seq: number }>("SELECT COALESCE(MAX(seq),0) AS seq FROM record_ingest_seq").get()!.seq;
+    const result = ingest();
+    hub.db.prepare(`INSERT INTO local_audio_capture(record_id,installation)
+      SELECT r.id,? FROM record_ingest_seq i JOIN records r ON r.id=i.record_id
+      WHERE i.seq>? AND r.device=? AND r.source='mac.audio' AND r.corrects IS NULL
+        AND json_extract(r.capture,'$.method')='asr'`).run(installation, before, device);
+    return result;
+  }).immediate();
+}
+
+export function isLocalMacAudio(hub: HubDB, roots: readonly string[]): boolean {
+  const installation = roots.length && localAudioInstallation(hub);
+  return !!installation && !hub.db.prepare(`SELECT 1 FROM json_each(?) root
+    LEFT JOIN local_audio_capture capture ON capture.record_id=root.value AND capture.installation=?
+    WHERE capture.record_id IS NULL LIMIT 1`).get(JSON.stringify(roots), installation);
 }

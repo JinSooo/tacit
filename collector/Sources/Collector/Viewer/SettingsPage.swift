@@ -376,7 +376,10 @@ struct BackendSettingsView: View {
     .sheet(isPresented: Binding(get: { model?.returnPreview != nil }, set: { if !$0 { model?.returnPreview = nil } })) {
       if let model, let preview = model.returnPreview {
         RemoteBackendConfirmation(action: .switchBack(preview), cancel: { model.returnPreview = nil },
-                                  confirm: { Task { await model.switchBack() } }, busy: model.switchingBack)
+                                  confirm: {
+                                    store.noteDiagnosticButton(.disconnect)
+                                    Task { await model.switchBack() }
+                                  }, busy: model.switchingBack)
       }
     }
     .sheet(isPresented: Binding(get: { model?.confirmDelete == true }, set: { model?.confirmDelete = $0 })) {
@@ -517,7 +520,10 @@ struct PrivacySettingsView: View {
       // 会删东西的放最后、单独一组，和暂停菜单里的位置一致。
       if let binding = store.recentDeletionBinding {
         Section {
-          Button { deletionRequest = .init(binding: binding) } label: {
+          Button {
+            store.noteDiagnosticButton(.openRecentDeletion)
+            deletionRequest = .init(binding: binding)
+          } label: {
             Text(L10n.Settings.deleteRecentRecords).foregroundStyle(Palette.attention)
               .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
           }
@@ -564,6 +570,9 @@ struct AdvancedSettingsView: View {
           SettingsLinkRow(title: L10n.Settings.freeUpSpace) { store.path.append(.settings(.spaceCleanup)) }
         }
         SettingsLinkRow(title: L10n.Settings.fullBackupAndVerification) { store.path.append(.settings(.fullBackup)) }
+        if !remote, let app = store.controls as? AppDelegate {
+          UserExportSettingsRow(config: app.config)
+        }
         SettingsRow(L10n.Settings.dataFolder(onThisMac: remote)) {
           Button(L10n.Settings.showInFinder) { NSWorkspace.shared.activateFileViewerSelecting([Config.load().dataDir]) }
         }

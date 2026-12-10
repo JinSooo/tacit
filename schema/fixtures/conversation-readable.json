@@ -1,0 +1,236 @@
+[
+  {
+    "name": "three fragments, same second, midnight, filler, correction, and homonyms",
+    "records": [
+      {
+        "id": "kite-first",
+        "revision_id": "kite-first",
+        "t_start": "2026-12-09T23:59:40+08:00",
+        "t_end": "2026-12-10T00:00:10+08:00",
+        "body": "[23:59:58] 我：📐 先把纸鸢档案的尺寸标好。\n[23:59:58] 我：再检查展柜里的底座。\n\n[00:00:03] 我：嗯。\n[00:00:05] 我：这次需要留两厘米余量。"
+      },
+      {
+        "id": "kite-second",
+        "revision_id": "kite-second-revised",
+        "t_start": "2026-12-10T00:00:10+08:00",
+        "t_end": "2026-12-10T00:00:40+08:00",
+        "body": "[00:00:11] 我：把蓝色标签贴在外侧。\n[00:00:18] 我：下午用样件确认一遍。",
+        "original_body": "[00:00:11] 我：把绿色标签贴在外侧。\n[00:00:18] 我：下午用样件确认一遍。"
+      },
+      {
+        "id": "kite-third",
+        "revision_id": "kite-third",
+        "t_start": "2026-12-10T00:00:40+08:00",
+        "t_end": "2026-12-10T00:01:10+08:00",
+        "body": "[00:00:45] 小岚：我带一张新的尺寸表。\n[00:00:45] 小岚：我去借一把木尺。\n[00:01:00] 我：明天再核对纸鸢的编号。",
+        "participants": {
+          "0": 1,
+          "1": 2
+        }
+      }
+    ],
+    "turns": [
+      {
+        "at": "2026-12-09T15:59:58.000Z",
+        "speaker": "我",
+        "text": "📐 先把纸鸢档案的尺寸标好。再检查展柜里的底座。这次需要留两厘米余量。把蓝色标签贴在外侧。下午用样件确认一遍。",
+        "sources": [
+          {
+            "record_id": "kite-first",
+            "revision_id": "kite-first",
+            "line_index": 0,
+            "start": 0,
+            "end": 15
+          },
+          {
+            "record_id": "kite-first",
+            "revision_id": "kite-first",
+            "line_index": 1,
+            "start": 15,
+            "end": 25
+          },
+          {
+            "record_id": "kite-first",
+            "revision_id": "kite-first",
+            "line_index": 4,
+            "start": 25,
+            "end": 36
+          },
+          {
+            "record_id": "kite-second",
+            "revision_id": "kite-second-revised",
+            "line_index": 0,
+            "start": 36,
+            "end": 46
+          },
+          {
+            "record_id": "kite-second",
+            "revision_id": "kite-second-revised",
+            "line_index": 1,
+            "start": 46,
+            "end": 56
+          }
+        ]
+      },
+      {
+        "at": "2026-12-09T16:00:45.000Z",
+        "speaker": "小岚",
+        "text": "我带一张新的尺寸表。",
+        "sources": [
+          {
+            "record_id": "kite-third",
+            "revision_id": "kite-third",
+            "line_index": 0,
+            "start": 0,
+            "end": 10
+          }
+        ]
+      },
+      {
+        "at": "2026-12-09T16:00:45.000Z",
+        "speaker": "小岚",
+        "text": "我去借一把木尺。",
+        "sources": [
+          {
+            "record_id": "kite-third",
+            "revision_id": "kite-third",
+            "line_index": 1,
+            "start": 0,
+            "end": 8
+          }
+        ]
+      },
+      {
+        "at": "2026-12-09T16:01:00.000Z",
+        "speaker": "我",
+        "text": "明天再核对纸鸢的编号。",
+        "sources": [
+          {
+            "record_id": "kite-third",
+            "revision_id": "kite-third",
+            "line_index": 2,
+            "start": 0,
+            "end": 11
+          }
+        ]
+      }
+    ],
+    "point_sources": [
+      [
+        {
+          "record_id": "kite-second",
+          "revision_id": "kite-second-revised",
+          "line_index": 0
+        }
+      ],
+      [
+        {
+          "record_id": "kite-third",
+          "revision_id": "kite-third",
+          "line_index": 1
+        },
+        {
+          "record_id": "kite-first",
+          "revision_id": "kite-first",
+          "line_index": 1
+        }
+      ],
+      [
+        {
+          "record_id": "kite-first",
+          "revision_id": "kite-first",
+          "line_index": 3
+        }
+      ]
+    ],
+    "raw_rows": [
+      [
+        5
+      ],
+      [
+        8,
+        1
+      ],
+      [
+        3
+      ]
+    ]
+  },
+  {
+    "name": "legacy without clocks, blank LF row, and unnumbered speakers",
+    "records": [
+      {
+        "id": "legacy",
+        "revision_id": "legacy",
+        "t_start": "2026-12-10T09:00:00Z",
+        "t_end": "2026-12-10T09:00:30Z",
+        "body": "我：先摆出北辰码表\n\n我：再准备纸质登记册。\n对方：等我找出封箱胶带。\n对方：记得带一盒彩笔。"
+      }
+    ],
+    "turns": [
+      {
+        "at": "2026-12-10T09:00:00.000Z",
+        "speaker": "我",
+        "text": "先摆出北辰码表，再准备纸质登记册。",
+        "sources": [
+          {
+            "record_id": "legacy",
+            "revision_id": "legacy",
+            "line_index": 0,
+            "start": 0,
+            "end": 7
+          },
+          {
+            "record_id": "legacy",
+            "revision_id": "legacy",
+            "line_index": 2,
+            "start": 8,
+            "end": 17
+          }
+        ]
+      },
+      {
+        "at": "2026-12-10T09:00:00.000Z",
+        "speaker": "对方",
+        "text": "等我找出封箱胶带。",
+        "sources": [
+          {
+            "record_id": "legacy",
+            "revision_id": "legacy",
+            "line_index": 3,
+            "start": 0,
+            "end": 9
+          }
+        ]
+      },
+      {
+        "at": "2026-12-10T09:00:00.000Z",
+        "speaker": "对方",
+        "text": "记得带一盒彩笔。",
+        "sources": [
+          {
+            "record_id": "legacy",
+            "revision_id": "legacy",
+            "line_index": 4,
+            "start": 0,
+            "end": 8
+          }
+        ]
+      }
+    ],
+    "point_sources": [
+      [
+        {
+          "record_id": "legacy",
+          "revision_id": "legacy",
+          "line_index": 2
+        }
+      ]
+    ],
+    "raw_rows": [
+      [
+        2
+      ]
+    ]
+  }
+]

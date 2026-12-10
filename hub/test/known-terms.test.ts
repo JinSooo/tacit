@@ -4,6 +4,7 @@ import { toLocalIso, type RecordV1 } from "../../packages/record/index.ts";
 import { AudioStore } from "../src/audio.ts";
 import { conversationDetail } from "../src/conversations.ts";
 import { knownTerms } from "../src/distill/known-terms.ts";
+import contract from "../src/distill/prompts/conversation-summary.json";
 import { conversationPrompt } from "../src/distill/prompts.ts";
 import { conversationStep, type LLM } from "../src/distill/run.ts";
 import { markDistillExclusions } from "../src/distill/segment-exclusion.ts";
@@ -12,7 +13,7 @@ import { updateGeneral } from "../src/general-settings.ts";
 import type { LLMRequest } from "../src/llm/index.ts";
 import baseline from "./fixtures/conversation-request-baseline.sha256.json";
 import vocabulary from "../../schema/fixtures/conversation-summary-known-terms.json";
-import { fixture, setup } from "./helpers.ts";
+import { fixture, ingestMacCapture, setup } from "./helpers.ts";
 
 const MIN = 60_000, DAY = 24 * 60 * MIN;
 const at = (minute: number) => new Date(2026, 10, 11, 10, minute).getTime();
@@ -51,8 +52,10 @@ function assignProject(record: RecordV1, status: "active" | "archived") {
 }
 
 function audio(body = transcript, fields: Partial<RecordV1> = {}) {
-  return ingest(fixture({ source: "mac.audio", source_ref: "sample-audio", kind: "span", t_start: toLocalIso(at(0)),
-    t_end: toLocalIso(at(5)), body, capture: { method: "asr" }, context: { app: null }, ...fields }));
+  const record = fixture({ source: "mac.audio", source_ref: "sample-audio", kind: "span", t_start: toLocalIso(at(0)),
+    t_end: toLocalIso(at(5)), body, capture: { method: "asr" }, context: { app: null }, ...fields });
+  expect(ingestMacCapture(ctx.db, [record]).accepted).toBe(1);
+  return record;
 }
 
 function chunkedAudio() {
@@ -206,8 +209,11 @@ test("known terms correct summary spelling through the model and preserve the or
     const section = chineseSection + '["青屿计划"]\n';
     expect(prompt).toContain(section + "\n<data>\n");
     expect(prompt.split("\n<data>\n")[1]).toContain("青鱼计划周五入库。");
-    const withoutTerms = prompt.replace(section, "");
-    expect(createHash("sha256").update(JSON.stringify({ task, tier, system, prompt: withoutTerms, schema })).digest("hex")).toBe(baseline.zh);
+    expect(prompt).toContain("\n" + contract.zh.nameSpellingsInstruction + section);
+    expect(schema).toEqual({ ...contract.zh.schema, required: [...contract.zh.schema.required, "name_spellings"],
+      properties: { ...contract.zh.schema.properties, name_spellings: contract.nameSpellingsSchema } });
+    const withoutTerms = prompt.replace("\n" + contract.zh.nameSpellingsInstruction + section, "");
+    expect(createHash("sha256").update(JSON.stringify({ task, tier, system, prompt: withoutTerms, schema: contract.zh.schema })).digest("hex")).toBe(baseline.zh);
     const name = prompt.includes(section) ? "青屿计划" : "青鱼计划";
     return { ok: true, data: { title: name + "入库安排", summary: "讨论了" + name + "的样品。", points: [{ text: name + "周五入库", lines: [1] }] } as T, ms: 0 };
   } };

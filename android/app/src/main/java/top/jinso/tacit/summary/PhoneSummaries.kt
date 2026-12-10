@@ -8,6 +8,8 @@ import kotlin.coroutines.resumeWithException
 import org.json.JSONArray
 import org.json.JSONObject
 import top.jinso.tacit.core.HistoryRecord
+import top.jinso.tacit.core.ParticipantAlias
+import top.jinso.tacit.core.numberedParticipant
 import top.jinso.tacit.core.readableTranscriptTurns
 import top.jinso.tacit.core.transcriptLine
 import top.jinso.tacit.data.ConversationPointSource
@@ -40,28 +42,36 @@ internal fun groupConversations(records: List<HistoryRecord>, sensitivity: (Hist
     return out
 }
 
-internal data class SummaryLine(val text: String, val source: ConversationPointSource? = null)
+internal data class SummaryLine(val text: String, val source: ConversationPointSource? = null, val originalText: String = text)
 
 /** One readable turn of a record, with each utterance still addressable. */
 internal data class SummaryTurn(val at: Long, val speaker: String, val lines: List<SummaryLine>)
 
-internal fun summaryTurns(record: HistoryRecord, correction: HistoryRecord?, rendered: String): List<SummaryTurn> {
+internal fun summaryTurns(record: HistoryRecord, correction: HistoryRecord?, rendered: String,
+    aliases: Map<String, ParticipantAlias> = emptyMap()): List<SummaryTurn> {
     val version = correction ?: record
     fun bodyLines(body: String) = body.split('\n').map { it.replace('\r', ' ') }
-    val rawLines = bodyLines(version.body)
+    val originalLines = version.body.split('\n')
+    val rawLines = originalLines.map { it.replace('\r', ' ') }
     val renderedLines = bodyLines(rendered)
     // The ledger can change names. Use it only when each line still matches the stored text.
-    val lines = if (correction == null &&
+    val lines = if (correction == null && aliases.isEmpty() &&
         rawLines.map { transcriptLine(it).text } == renderedLines.map { transcriptLine(it).text }
     ) renderedLines else rawLines
-    fun statement(index: Int, text: String) = SummaryLine(text, ConversationPointSource(record.id, version.id, index))
+    fun statement(index: Int, text: String) = SummaryLine(text, ConversationPointSource(record.id, version.id, index),
+        transcriptLine(originalLines[index]).text)
+    fun turn(label: String, statements: List<SummaryLine>): SummaryTurn {
+        val alias = statements.first().source?.lineIndex?.let(originalLines::getOrNull)
+            ?.let(::numberedParticipant)?.let(aliases::get)?.name
+        return SummaryTurn(record.start, alias ?: label, statements)
+    }
     if (correction == null) {
         return readableTranscriptTurns(lines.joinToString("\n")).mapNotNull { turn ->
             val statements = turn.sourceLines.mapNotNull { index ->
                 val text = transcriptLine(lines[index]).text
                 text.takeIf(String::isNotBlank)?.let { statement(index, it) }
             }
-            if (statements.isEmpty()) null else SummaryTurn(record.start, turn.line.speaker, statements)
+            if (statements.isEmpty()) null else turn(turn.line.speaker, statements)
         }
     }
 
@@ -70,7 +80,7 @@ internal fun summaryTurns(record: HistoryRecord, correction: HistoryRecord?, ren
     var statements = mutableListOf<SummaryLine>()
     var speaker = ""
     fun flush() {
-        if (statements.isNotEmpty()) turns += SummaryTurn(record.start, speaker, statements)
+        if (statements.isNotEmpty()) turns += turn(speaker, statements)
         statements = mutableListOf()
         speaker = ""
     }
@@ -80,6 +90,7 @@ internal fun summaryTurns(record: HistoryRecord, correction: HistoryRecord?, ren
             continue
         }
         val line = transcriptLine(raw)
+        if (aliases.isNotEmpty() && line.speaker.isNotEmpty() && line.speaker != speaker) flush()
         if (statements.isEmpty()) speaker = line.speaker
         val text = if (line.speaker.isEmpty() || line.speaker == speaker) line.text else raw.trim()
         if (text.isNotBlank()) statements += statement(index, text)
@@ -88,7 +99,8 @@ internal fun summaryTurns(record: HistoryRecord, correction: HistoryRecord?, ren
     return turns
 }
 
-internal data class SummaryChunk(val index: Int, val text: String, val sources: Map<Int, ConversationPointSource?>)
+internal data class SummaryChunk(val index: Int, val text: String, val sources: Map<Int, ConversationPointSource?>,
+    val spellingLines: Map<Int, SpellingLine> = emptyMap())
 internal data class SummaryChunks(val chunks: List<SummaryChunk>, val total: Int, val omitted: Boolean, val pointLimit: Int) {
     fun pointSources(points: List<SummaryPoint>): List<List<ConversationPointSource>> {
         val sources = chunks.flatMap { it.sources.entries }.associate { it.toPair() }
@@ -138,10 +150,12 @@ internal fun summaryChunks(turns: List<SummaryTurn>, budget: Int = SummaryRules.
     var size = 0
     var next = 1
     var sources = linkedMapOf<Int, ConversationPointSource?>()
+    var spellings = linkedMapOf<Int, SpellingLine>()
     fun flush() {
-        if (rows.isNotEmpty()) chunks += SummaryChunk(chunks.size + 1, rows.joinToString("\n"), sources)
+        if (rows.isNotEmpty()) chunks += SummaryChunk(chunks.size + 1, rows.joinToString("\n"), sources, spellings)
         rows.clear()
         sources = linkedMapOf()
+        spellings = linkedMapOf()
         size = 0
     }
     val markerRoom = turns.sumOf { turn -> turn.lines.sumOf { it.text.length } }.toString().length + 2
@@ -153,6 +167,7 @@ internal fun summaryChunks(turns: List<SummaryTurn>, budget: Int = SummaryRules.
         val row = StringBuilder()
         var rowSize = 0
         val rowSources = linkedMapOf<Int, ConversationPointSource?>()
+        val rowSpellings = linkedMapOf<Int, SpellingLine>()
         fun append() {
             if (rowSources.isEmpty()) return
             val prefix = leadingPrefix(rowSources.keys.first())
@@ -160,9 +175,11 @@ internal fun summaryChunks(turns: List<SummaryTurn>, budget: Int = SummaryRules.
             rows += label + (if (rows.isEmpty()) prefix else "") + row
             size += labelSize + rowSize + (if (rows.size == 1) prefix.length else 1)
             sources.putAll(rowSources)
+            spellings.putAll(rowSpellings)
             row.clear()
             rowSize = 0
             rowSources.clear()
+            rowSpellings.clear()
         }
         for (line in turn.lines) {
             val clean = escapeLineDigits(line.text)
@@ -174,6 +191,7 @@ internal fun summaryChunks(turns: List<SummaryTurn>, budget: Int = SummaryRules.
                 row.append(marked)
                 rowSize += length
                 rowSources[number] = line.source
+                line.source?.let { rowSpellings[number] = SpellingLine(it, line.originalText, part) }
             }
         }
         append()
@@ -193,9 +211,9 @@ internal object SummaryPrompt {
     private val englishSchema by lazy { JSONObject(SummaryContract.SCHEMA_EN) }
     fun schema(lang: AppLang) = if (lang == AppLang.ZH) chineseSchema else englishSchema
 
-    fun system(lang: AppLang): String = when (lang) {
-        AppLang.ZH -> "${SummaryContract.SYSTEM_ZH}\n\n$SCHEMA_NOTE\n${SummaryContract.SCHEMA_ZH}"
-        AppLang.EN -> "${SummaryContract.SYSTEM_EN}\n\nReturn one JSON object matching this JSON Schema. Include every required field, with no extra fields. Follow all length and item limits.\n${SummaryContract.SCHEMA_EN}"
+    fun system(lang: AppLang, spellings: Boolean = false): String = when (lang) {
+        AppLang.ZH -> "${SummaryContract.SYSTEM_ZH}\n\n$SCHEMA_NOTE\n${if (spellings) SummaryContract.SPELLING_SCHEMA_ZH else SummaryContract.SCHEMA_ZH}"
+        AppLang.EN -> "${SummaryContract.SYSTEM_EN}\n\nReturn one JSON object matching this JSON Schema. Include every required field, with no extra fields. Follow all length and item limits.\n${if (spellings) SummaryContract.SPELLING_SCHEMA_EN else SummaryContract.SCHEMA_EN}"
     }
 
     fun chunk(index: Int, total: Int, lang: AppLang): String {
@@ -212,26 +230,26 @@ internal object SummaryPrompt {
         return template.replace("{reason}", reason)
     }
 
-    fun user(start: Long, end: Long, transcript: String, pointLimit: Int, lang: AppLang, terms: List<String> = emptyList()): String {
+    fun user(start: Long, end: Long, transcript: String, pointLimit: Int, lang: AppLang, terms: List<String> = emptyList(), spellings: Boolean = false): String {
         val clock = SimpleDateFormat("MM-dd HH:mm", Locale.ROOT)
         val label = if (lang == AppLang.ZH) "时间：" else "Time: "
         val pattern = if (lang == AppLang.ZH) SummaryContract.POINT_LIMIT_INSTRUCTION_ZH else SummaryContract.POINT_LIMIT_INSTRUCTION_EN
         val limit = pattern.replace("{limit}", pointLimit.toString())
         val instruction = if (lang == AppLang.ZH) SummaryContract.KNOWN_TERMS_INSTRUCTION_ZH else SummaryContract.KNOWN_TERMS_INSTRUCTION_EN
         val vocabulary = SummaryContract.knownTerms(instruction, terms)
-        return "$label${clock.format(Date(start))}–${clock.format(Date(end))}\n$limit$vocabulary\n<data>\n$transcript\n</data>"
+        val spellingInstruction = if (!spellings || terms.isEmpty()) "" else "\n" +
+            if (lang == AppLang.ZH) SummaryContract.NAME_SPELLINGS_INSTRUCTION_ZH else SummaryContract.NAME_SPELLINGS_INSTRUCTION_EN
+        return "$label${clock.format(Date(start))}–${clock.format(Date(end))}\n$limit$spellingInstruction$vocabulary\n<data>\n$transcript\n</data>"
     }
 }
 
 internal data class SummaryPoint(val text: String, val lines: List<Int> = emptyList())
-internal data class WrittenSummary(val title: String, val summary: String, val points: List<SummaryPoint>)
-
-internal fun summaryLanguage(paired: Boolean, hub: String?, ui: AppLang): AppLang =
-    (if (paired) AppLang.fromHub(hub) else null) ?: ui
+internal data class WrittenSummary(val title: String, val summary: String, val points: List<SummaryPoint>,
+    val nameSpellings: List<NameSpellingProposal> = emptyList())
 
 /** The schema used in the prompt also supplies the parser's field and length limits. */
 internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH, allowed: Set<Int> = emptySet(),
-    pointLimit: Int = Int.MAX_VALUE): Pair<WrittenSummary?, String?> {
+    pointLimit: Int = Int.MAX_VALUE, spellings: Boolean = false): Pair<WrittenSummary?, String?> {
     fun why(zh: String, en: String) = null to if (lang == AppLang.ZH) zh else en
     val text = content.replace(Regex("^\\s*<think>[\\s\\S]*?</think>\\s*"), "")
     val start = text.indexOf('{'); val end = text.lastIndexOf('}')
@@ -239,6 +257,8 @@ internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH, allowed: 
     val json = try { JSONObject(text.substring(start, end + 1)) } catch (_: Exception) {
         return why("JSON 无法解析", "Invalid JSON")
     }
+    val proposals = if (spellings) nameSpellingProposals(json.optJSONArray("name_spellings"), allowed) else emptyList()
+    json.remove("name_spellings")
     val schema = SummaryPrompt.schema(lang)
     val props = schema.getJSONObject("properties")
     if (json.keys().asSequence().toSet() != props.keys().asSequence().toSet()) return why("JSON 字段不符", "Incorrect JSON fields")
@@ -269,7 +289,7 @@ internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH, allowed: 
         }.distinct().take(SummaryRules.MAX_POINT_SOURCES)
         SummaryPoint(pointText, lines)
     }
-    return WrittenSummary(title, summary, list.take(pointLimit).filter { it.text.isNotEmpty() }) to null
+    return WrittenSummary(title, summary, list.take(pointLimit).filter { it.text.isNotEmpty() }, proposals) to null
 }
 
 /** What the user filled in on the "AI 总结" page. */
@@ -332,38 +352,39 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
     fun summarize(start: Long, end: Long, input: SummaryChunks,
         onRetryPause: (SummaryFailure) -> Unit = { throw it }, terms: List<String> = emptyList(),
         beforeRequest: () -> Unit = {}): WrittenSummary {
-        fun user(data: String) = SummaryPrompt.user(start, end, data, input.pointLimit, lang, terms)
+        fun user(data: String, spellings: Boolean) = SummaryPrompt.user(start, end, data, input.pointLimit, lang, terms, spellings)
         val hasTerms = terms.isNotEmpty()
         if (input.total == 1 && !input.omitted) {
             val chunk = input.chunks.single()
-            return summarizePrompt(user(chunk.text), chunk.sources.keys, input.pointLimit, hasTerms, beforeRequest, onRetryPause)
+            return summarizePrompt(user(chunk.text, hasTerms), chunk.sources.keys, input.pointLimit, hasTerms, beforeRequest, onRetryPause, spellings = hasTerms)
         }
         val notice = if (input.omitted) "\n${SummaryPrompt.omission(lang)}" else ""
         val candidates = input.chunks.map { (index, text, sources) ->
             val instruction = SummaryPrompt.chunk(index, input.total, lang)
-            summarizePrompt("$instruction$notice\n${user(text)}", sources.keys, input.pointLimit, hasTerms, beforeRequest)
+            summarizePrompt("$instruction$notice\n${user(text, hasTerms)}", sources.keys, input.pointLimit, hasTerms, beforeRequest, spellings = hasTerms)
         }
         val data = JSONArray(candidates.map { candidate ->
             val points = JSONArray(candidate.points.map { JSONObject().put("text", it.text).put("lines", JSONArray(it.lines)) })
             JSONObject().put("title", candidate.title).put("summary", candidate.summary).put("points", points)
         })
         val allowed = candidates.flatMap { it.points.flatMap(SummaryPoint::lines) }.toSet()
-        return summarizePrompt("${SummaryPrompt.merge(lang)}$notice\n${user(data.toString())}",
+        return summarizePrompt("${SummaryPrompt.merge(lang)}$notice\n${user(data.toString(), false)}",
             allowed, input.pointLimit, hasTerms, beforeRequest, onRetryPause)
+            .copy(nameSpellings = candidates.flatMap(WrittenSummary::nameSpellings).take(SummaryRules.MAX_NAME_SPELLINGS))
     }
 
     private fun summarizePrompt(user: String, allowed: Set<Int>, pointLimit: Int, hasTerms: Boolean, beforeRequest: () -> Unit,
-        onRetryPause: (SummaryFailure) -> Unit = { throw it }): WrittenSummary {
-        val system = SummaryPrompt.system(lang)
+        onRetryPause: (SummaryFailure) -> Unit = { throw it }, spellings: Boolean = false): WrittenSummary {
+        val system = SummaryPrompt.system(lang, spellings)
         fun request(prompt: String): Pair<WrittenSummary?, String?> {
             beforeRequest()
             val content = try {
-                chat(system, prompt, hasTerms)
+                chat(system, prompt, hasTerms, summarizing = true)
             } catch (error: SummaryFailure) {
                 if (error.error != SummaryError.FORMAT) throw error
                 return null to error.format.reason(lang)
             }
-            val (value, reason) = parseSummary(content, lang, allowed, pointLimit)
+            val (value, reason) = parseSummary(content, lang, allowed, pointLimit, spellings)
             return if (value == null) null to reason else checkSummaryOutput(value, lang)
         }
         val (first, why) = request(user)
@@ -384,10 +405,11 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
         onSuccess()
     }
 
-    private fun chat(system: String, user: String, hasTerms: Boolean = false): String {
+    private fun chat(system: String, user: String, hasTerms: Boolean = false, summarizing: Boolean = false): String {
         val body = JSONObject().put("model", model.model).put("messages", JSONArray()
             .put(JSONObject().put("role", "system").put("content", system))
             .put(JSONObject().put("role", "user").put("content", user)))
+        if (summarizing) applySummaryModelRule(body, model)
         val headers = buildMap {
             put("Content-Type", "application/json")
             if (model.key.isNotBlank()) put("Authorization", "Bearer ${model.key.trim()}")
@@ -449,6 +471,7 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
 
         /** People often paste the full …/chat/completions URL. Plain HTTP only for this phone or the home network. */
         fun endpointOf(base: String): String {
+            if (hasWorkspacePlaceholder(base)) throw SummaryFailure(SummaryError.ADDRESS_FORMAT)
             val trimmed = base.trim().trimEnd('/').removeSuffix("/chat/completions")
             val uri = try { URI(trimmed) } catch (_: java.net.URISyntaxException) {
                 throw SummaryFailure(SummaryError.ADDRESS_FORMAT)
@@ -501,20 +524,29 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
             post(url, headers, body, 120_000) {}
 
         private fun post(url: String, headers: Map<String, String>, body: String, timeout: Int,
+            onConnection: (HttpURLConnection) -> Unit): Pair<Int, String> =
+            request(url, headers, body, timeout, 15_000, onConnection)
+
+        fun getModels(url: String, key: String): Pair<Int, String> =
+            request(url, mapOf("Authorization" to "Bearer $key"), null, 5_000, 5_000) {}
+
+        private fun request(url: String, headers: Map<String, String>, body: String?, timeout: Int, connectTimeout: Int,
             onConnection: (HttpURLConnection) -> Unit): Pair<Int, String> {
             val connection = URI(url).toURL().openConnection() as HttpURLConnection
             try {
                 connection.instanceFollowRedirects = false
                 connection.useCaches = false
-                connection.connectTimeout = 15_000
+                connection.connectTimeout = connectTimeout
                 connection.readTimeout = timeout
                 onConnection(connection)
-                connection.requestMethod = "POST"
-                connection.doOutput = true
                 headers.forEach(connection::setRequestProperty)
-                val bytes = body.toByteArray()
-                connection.setFixedLengthStreamingMode(bytes.size)
-                connection.outputStream.use { it.write(bytes) }
+                if (body != null) {
+                    connection.requestMethod = "POST"
+                    connection.doOutput = true
+                    val bytes = body.toByteArray()
+                    connection.setFixedLengthStreamingMode(bytes.size)
+                    connection.outputStream.use { it.write(bytes) }
+                }
                 val status = connection.responseCode
                 val stream = if (status in 200..299) connection.inputStream else connection.errorStream
                 val text = stream?.use { input ->

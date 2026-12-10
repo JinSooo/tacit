@@ -62,7 +62,10 @@
       <article class="download-card" id="download-mac">
         <h2 class="heading">Mac</h2>
         <p class="caption num">Apple silicon · macOS 14 or later</p>
-        <a class="btn btn-primary" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>Download Tacit-{{MAC_VERSION}}.dmg</a>
+        <div class="download-actions">
+          <a class="btn btn-primary" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>Download Tacit-{{MAC_VERSION}}.dmg</a>
+          {{MAC_MIRROR_LINK}}
+        </div>
         <p class="prose">Open the DMG, drag Tacit into Applications, then open the app and choose <strong>Start recording</strong>.</p>
         <p class="prose" id="download-open">If macOS blocks the first launch, look for Open Anyway under System Settings › Privacy &amp; Security.</p>
         <ul class="download-links" role="list">
@@ -74,7 +77,10 @@
       <article class="download-card" id="download-android">
         <h2 class="heading">Android</h2>
         <p class="caption num">arm64 · Android 9 or later</p>
-        <a class="btn btn-primary" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg>Download Tacit-{{ANDROID_VERSION}}.apk</a>
+        <div class="download-actions">
+          <a class="btn btn-primary" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg>Download Tacit-{{ANDROID_VERSION}}.apk</a>
+          {{ANDROID_MIRROR_LINK}}
+        </div>
         <p class="prose">Open the APK and allow your browser or file manager to install apps if prompted. To transcribe, enable recording, download the speech models (about 280 MB), and confirm your voice.</p>
         <ul class="download-links" role="list">
           <li><a class="link" href="../docs/android-and-sync/#use-android-on-its-own">Record and transcribe on Android</a></li>

@@ -30,6 +30,8 @@ android {
     bundle { language { enableSplit = false } }
     buildFeatures { compose = true; buildConfig = true }
     sourceSets.getByName("testDebug").java.srcDir("src/debug/unitTest")
+    // Instrumented tests read the shared samples as assets/fixtures/<name>, the same files unit tests read from disk.
+    sourceSets.getByName("androidTest").assets.srcDir("../../schema")
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     packaging {

@@ -28,8 +28,12 @@ public enum AgentTools {
 
   private static var otherMCPLabel: String { L10n.text(zh: "其他 AI 工具", en: "Other AI tool") }
 
+  /// 搜索页里的整句提问：送给模型的原文按这个读者记进读取审计。
+  private static var askLabel: String { L10n.text(zh: "问问", en: "Ask") }
+
   public static func auditTool(id: String) -> Tool {
-    byID[id] ?? Tool(id: id, source: nil, label: id == "mcp" ? otherMCPLabel : id, bundle: nil,
+    if id == "ask" { return Tool(id: id, source: nil, label: askLabel, bundle: nil, symbol: "magnifying-glass", alias: nil, substitute: nil) }
+    return byID[id] ?? Tool(id: id, source: nil, label: id == "mcp" ? otherMCPLabel : id, bundle: nil,
                       symbol: "circle-dashed", alias: nil, substitute: nil)
   }
 }

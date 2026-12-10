@@ -212,15 +212,18 @@ class VaultTest {
             assertTrue(key.exists())
         } finally {vault.close();context.noBackupFilesDir.deleteRecursively()}
     }
-    // Regression: SQLCipher rejects null bind values, so the unpaired known-names lookup once aborted every phone
-    // summary in the round. JVM tests do not load SQLCipher; this runs the real query on the encrypted store.
+    // Regression: SQLCipher rejects null bind values, so the known-names lookup once aborted every phone summary in
+    // the round. JVM tests do not load SQLCipher; this runs the real query on the encrypted store, paired or not.
     @Test fun unpairedKnownNameTimesRunOnTheEncryptedStore() {
         val context=isolated();val prefs=Preferences(context);prefs.setEnabled(Sources.AUDIO,true);val vault=Vault(context,prefs)
         try {
-            val kept=vault.ingest(Draft(Sources.AUDIO,"synthetic","对方：样品清单已经核对",start=1_000,sourceRef="kept"))!!
-            val hidden=vault.ingest(Draft(Sources.AUDIO,"synthetic","对方：私密内容",start=2_000,sourceRef="hidden",private=true))!!
-            val excluded=vault.ingest(Draft(Sources.AUDIO,"synthetic","对方：不进总结",start=3_000,sourceRef="excluded"))!!
+            val kept=vault.ingest(Draft(Sources.AUDIO,"synthetic","对方：样品清单已经核对",start=1_000,sourceRef="kept",method="asr"))!!
+            val hidden=vault.ingest(Draft(Sources.AUDIO,"synthetic","对方：私密内容",start=2_000,sourceRef="hidden",method="asr",private=true))!!
+            val excluded=vault.ingest(Draft(Sources.AUDIO,"synthetic","对方：不进总结",start=3_000,sourceRef="excluded",method="asr"))!!
             vault.excludeFromSummaries(listOf(excluded))
+            assertEquals(mapOf(kept to 1_000L),vault.localSummaryTermTimes(setOf(kept,hidden,excluded,"missing")))
+            // A pairing no longer hides the phone's own names.
+            vault.pairSyncConnection(JSONObject().put("hub","fixture-hub").put("device","android-aaaaaaaa"))
             assertEquals(mapOf(kept to 1_000L),vault.localSummaryTermTimes(setOf(kept,hidden,excluded,"missing")))
         } finally {vault.close()}
     }

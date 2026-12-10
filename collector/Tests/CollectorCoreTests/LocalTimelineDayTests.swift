@@ -17,7 +17,8 @@ import Testing
      }]}}
     """.utf8))
   let projected = try #require(local.project([saved], now: reference))
-  #expect(projected.summary == "Preserved DST overview")
+  #expect(projected.summary == nil)
+  #expect(local.project([saved], now: local.interval.end)?.summary == "Preserved DST overview")
   let item = try #require(projected.detail?.items?.first)
   #expect(item.canonicalDate == "2026-03-08")
   #expect(item.end?.timeIntervalSince(try #require(item.start)) == 1200)
@@ -34,7 +35,8 @@ import Testing
     }]}}
     """.utf8))
   #expect(LocalTimelineDay.canonicalBounds(of: legacy) == local.interval)
-  #expect(local.project([legacy], now: reference)?.summary == "Legacy DST overview")
+  #expect(local.project([legacy], now: reference)?.summary == nil)
+  #expect(local.project([legacy], now: local.interval.end)?.summary == "Legacy DST overview")
 
   let fall = try #require(ViewerTime.parse("2026-11-01T01:15:00-07:00"))
   let fallDay = LocalTimelineDay(fall, calendar: localCalendar)
@@ -87,13 +89,14 @@ import Testing
      "detail":{"summary":"Do not use the Hub overview","items":[\(rows)]}}
     """.utf8))
   let local = LocalTimelineDay(now, calendar: tokyo)
-  #expect(local.project([cached], now: now)?.summary == "Loaded the gear. Fallback title Checked the tide. Packed the v2.1 meter.")
+  #expect(local.project([cached], now: now)?.summary == nil)
+  #expect(local.project([cached], now: local.interval.end)?.summary == "Loaded the gear. Fallback title Checked the tide. Packed the v2.1 meter.")
   let longRows = rows.replacingOccurrences(of: "Loaded the gear.", with: String(repeating: "survey ", count: 76) + "completed. 次句不计入概述。")
   let longDiary = try HubJSON.decoder().decode(DayDiary.self, from: Data("""
     {"date":"2026-12-04","day_start":"2026-12-04T00:00:00+08:00","day_end":"2026-12-05T00:00:00+08:00",
      "detail":{"items":[\(longRows)]}}
     """.utf8))
-  let shortened = try #require(local.project([longDiary], now: now)?.summary)
+  let shortened = try #require(local.project([longDiary], now: local.interval.end)?.summary)
   #expect(shortened.contains("survey") && shortened.split(separator: " ").count <= 70)
   let titles = ["甲", "乙", "丙"].map { $0 + String(repeating: "育苗标签", count: 13) + "。" } + ["最后完成。"]
   let titledRows = titles.enumerated().map { i, title in
@@ -106,7 +109,7 @@ import Testing
     {"date":"2026-12-04","day_start":"2026-12-04T00:00:00+08:00","day_end":"2026-12-05T00:00:00+08:00",
      "detail":{"items":[\(titledRows)]}}
     """.utf8))
-  #expect(local.project([titled], now: now)?.summary == titles.prefix(2).joined(separator: " "))
+  #expect(local.project([titled], now: local.interval.end)?.summary == titles.prefix(2).joined(separator: " "))
   #expect(LocalTimelineDay(local.interval.start.addingTimeInterval(-1), calendar: tokyo)
     .project([cached], now: now)?.detail?.items?.isEmpty ?? true)
 }
@@ -161,7 +164,10 @@ import Testing
   let rows = try #require(diary.detail?.items)
   #expect(rows.map(\.id) == ["shared", "mirror", "shared"])
   #expect(rows.map(\.canonicalDate) == ["2026-12-03", "2026-12-03", "2026-12-04"])
-  #expect(diary.summary == "Completed the harbor check. Sent the report. Checked another dock.")
+  #expect(diary.summary == nil)
+  let local = LocalTimelineDay(now, calendar: tokyo)
+  #expect(local.project([old, current], now: local.interval.end)?.summary
+          == "Completed the harbor check. Sent the report. Checked another dock.")
 }
 
 @Test func localDayUsesRealActivityWithoutAnInferableLegacyDayAndExpiresLegacyDraftsConservatively() throws {
@@ -180,7 +186,9 @@ import Testing
   let diary = try #require(LocalTimelineDay(now, calendar: tokyo).project([unknown], now: now))
   #expect(LocalTimelineDay.canonicalBounds(of: unknown) == nil)
   #expect(diary.detail?.items?.map(\.id) == ["reviewed"])
-  #expect(diary.summary == "Filed the report.")
+  #expect(diary.summary == nil)
+  let local = LocalTimelineDay(now, calendar: tokyo)
+  #expect(local.project([unknown], now: local.interval.end)?.summary == "Filed the report.")
   #expect(diary.drafts == nil)
 
   let spring = try HubJSON.decoder().decode(DayDiary.self, from: Data("""

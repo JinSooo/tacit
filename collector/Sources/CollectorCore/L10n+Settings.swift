@@ -83,6 +83,42 @@ public extension L10n {
     public static var copied: String { L10n.text(zh: "已复制", en: "Copied") }
     public static var copy: String { L10n.text(zh: "复制", en: "Copy") }
     public static var showInFinder: String { L10n.text(zh: "在访达中显示", en: "Show in Finder") }
+    public static var exportAndImport: String { L10n.text(zh: "导出与导入", en: "Export and import") }
+    public static var importAction: String { L10n.text(zh: "导入…", en: "Import…") }
+    public static var importPrompt: String { L10n.text(zh: "导入", en: "Import") }
+    public static var importMessage: String {
+      L10n.text(zh: "选一个 Tacit 导出的文件夹，里面的记录会并进现有记录，已有的会跳过。", en: "Choose a Tacit export folder. Its records join your library, and ones you already have are skipped.")
+    }
+    public static var importInProgress: String { L10n.text(zh: "正在导入…", en: "Importing…") }
+    public static var importInvalidFolder: String {
+      L10n.text(zh: "这个文件夹不是完整的 Tacit 导出。", en: "This folder isn’t a complete Tacit export.")
+    }
+    public static var importFailed: String {
+      L10n.text(zh: "导入没有完成。已经导入的会保留，可以再导一次。", en: "Import didn’t finish. Records already imported are kept, so you can run it again.")
+    }
+    public static func importResult(imported: Int, skipped: Int, rejected: Int) -> String {
+      let zh = "已导入 \(imported) 条" + (skipped > 0 ? "，跳过 \(skipped) 条已有的" : "") + "。"
+        + (rejected > 0 ? "另有 \(rejected) 条没通过检查，没有导入。" : "")
+      let en = "Imported \(imported)." + (skipped > 0 ? " Skipped \(skipped) already in your library." : "")
+        + (rejected > 0 ? " \(rejected) didn’t pass checks and weren’t imported." : "")
+      return L10n.text(zh: zh, en: en)
+    }
+    public static var exportAction: String { L10n.text(zh: "导出…", en: "Export…") }
+    public static var exportPrompt: String { L10n.text(zh: "导出", en: "Export") }
+    public static var exportPlainText: String {
+      L10n.text(zh: "导出的文件没有加密，任何编辑器都能打开，请放在安全的位置。", en: "Exported files aren’t encrypted and open in any editor. Keep them somewhere safe.")
+    }
+    public static var exportIncludePrivate: String { L10n.text(zh: "包含私密内容", en: "Include private content") }
+    public static var exportInProgress: String { L10n.text(zh: "正在导出…", en: "Exporting…") }
+    public static var exportFailed: String {
+      L10n.text(zh: "导出未完成。请检查保存位置和磁盘空间后重试。", en: "Export could not finish. Check the destination and available space, then try again.")
+    }
+    public static var exportRecordsChanged: String {
+      L10n.text(zh: "导出期间有记录被修正或删除，请重试。", en: "Records were corrected or deleted during export. Try again.")
+    }
+    public static var exportFolderExists: String {
+      L10n.text(zh: "这个位置已有同名导出。请选择其他文件夹。", en: "An export with this name already exists. Choose another folder.")
+    }
     public static var inProgress: String { L10n.text(zh: "进行中…", en: "In progress…") }
     public static var reinstallTacit: String { L10n.text(zh: "安装不完整，请重新安装 Tacit 再试。", en: "Reinstall Tacit and try again.") }
     public static var keyBackupFailed: String { L10n.text(zh: "有密钥没读到，备份不完整，所以没有复制；可以复制下面的诊断信息排查。", en: "Some keys couldn't be read, so the backup was cancelled. Copy diagnostics below to investigate.") }
@@ -193,8 +229,6 @@ public extension L10n {
     public static var hourly: String { L10n.text(zh: "每小时", en: "Hourly") }
     public static var nightly: String { L10n.text(zh: "只在晚上", en: "Only at night") }
     public static var timelinePolishNote: String { L10n.text(zh: "越晚整理用量越少，草稿始终实时出现。", en: "Summarizing later uses fewer tokens, and drafts still appear as you go.") }
-    public static var dayOverview: String { L10n.text(zh: "当天概述", en: "Day overview") }
-    public static var everyThreeHours: String { L10n.text(zh: "每 3 小时", en: "Every 3 hours") }
     public static var dailyUsageLimit: String { L10n.text(zh: "每天用量上限", en: "Daily token limit") }
     public static var unlimited: String { L10n.text(zh: "不限", en: "Unlimited") }
     public static var custom: String { L10n.text(zh: "自定义", en: "Custom") }
@@ -206,6 +240,13 @@ public extension L10n {
     public static var provider: String { L10n.text(zh: "提供商", en: "Provider") }
     public static var selectProvider: String { L10n.text(zh: "选择提供商", en: "Select a provider") }
     public static var model: String { L10n.text(zh: "模型", en: "Model") }
+    public static var customOpenAIProvider: String { L10n.text(zh: "OpenAI 兼容（自定义）", en: "OpenAI-compatible (custom)") }
+    public static var getAPIKey: String { L10n.text(zh: "去哪拿 key", en: "Get an API key") }
+    public static var workspaceID: String { L10n.text(zh: "业务空间 ID", en: "Workspace ID") }
+    public static var workspaceRequired: String {
+      L10n.text(zh: "填上有效的业务空间 ID，才能保存百炼的服务地址。", en: "Enter a valid workspace ID to save the Model Studio address.")
+    }
+    public static var chooseModel: String { L10n.text(zh: "选择模型", en: "Choose a model") }
     public static var localModels: String { L10n.text(zh: "本机模型", en: "Local models") }
     public static var loadingLocalModels: String { L10n.text(zh: "正在读取本机模型…", en: "Loading local models…") }
     public static var noLocalModels: String { L10n.text(zh: "服务已连接，但没有可用模型，请先在模型服务中下载或加载模型。", en: "Download or load a model in your local model service.") }
@@ -898,6 +939,8 @@ public extension L10n {
 
     public static func agentNote(_ note: String) -> String {
       switch note {
+      case "同名技能已存在，已跳过。", "A skill named tacit already exists. Skipped installing the Tacit skill.":
+        return L10n.text(zh: "同名技能已存在，已跳过。", en: "A skill named tacit already exists. Skipped installing the Tacit skill.")
       case "重开 Antigravity 后生效，它会在首次调用 Tacit 查询时请你批准。":
         return L10n.text(zh: note, en: "Reopen Antigravity, then approve its first Tacit query when prompted.")
       case "重开 Antigravity 后生效。":

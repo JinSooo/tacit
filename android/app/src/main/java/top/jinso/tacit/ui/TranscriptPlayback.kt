@@ -138,6 +138,8 @@ internal fun TranscriptTurnReading(
     text: AnnotatedString = AnnotatedString(turn.line.text),
     matches: List<IntRange> = emptyList(),
     onLocated: (() -> Unit)? = null,
+    speakerAction: (@Composable () -> Unit)? = null,
+    namedSpeaker: Boolean = false,
 ) {
     val strings = uiStrings()
     val active = LocalContentActive.current
@@ -146,7 +148,11 @@ internal fun TranscriptTurnReading(
     var expanded by rememberSaveable { mutableStateOf(false) }
     val canExpand = source.size > 1 && source.any(audio::containsKey)
     Column {
-        TranscriptSpeaker(turn.line.speaker)
+        if (speakerAction == null) TranscriptSpeaker(turn.line.speaker, named = namedSpeaker)
+        else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TranscriptSpeaker(turn.line.speaker, named = namedSpeaker)
+            speakerAction()
+        }
         when {
             single != null -> TranscriptAudioLine(text, single.audio, player, matches, onLocated)
             canExpand -> {

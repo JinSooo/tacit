@@ -27,7 +27,10 @@ struct RecentDeletionSheet: View {
       }.pickerStyle(.segmented).disabled(busy)
       if let message {
         Text(message).foregroundStyle(Palette.attention)
-        Button(L10n.text(zh: "重新预览", en: "Refresh preview")) { retry += 1 }
+        Button(L10n.text(zh: "重新预览", en: "Refresh preview")) {
+          store.noteDiagnosticButton(.retry)
+          retry += 1
+        }
       } else {
         VStack(alignment: .leading, spacing: 4) {
           Text(current.map(summary) ?? L10n.loading)
@@ -42,7 +45,10 @@ struct RecentDeletionSheet: View {
         Spacer()
         Button(L10n.cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
         Button(L10n.text(zh: "永久删除", en: "Delete permanently"), role: .destructive) {
-          if let current, !busy { Task { await remove(current) } }
+          if let current, !busy {
+            store.noteDiagnosticButton(.confirmRecentDeletion)
+            Task { await remove(current) }
+          }
         }.tint(Palette.attention).disabled(busy || (current?.count ?? 0) == 0)
       }
     }

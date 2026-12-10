@@ -62,5 +62,5 @@ internal fun checkSummaryOutput(value: WrittenSummary, lang: AppLang): Pair<Writ
         AppLang.ZH -> "摘要有 ${sentences.size} 句，最多 $maxSentences 句"
         AppLang.EN -> "summary has ${sentences.size} sentences, at most $maxSentences allowed"
     }
-    return WrittenSummary(title, summary, points) to problem
+    return value.copy(title = title, summary = summary, points = points) to problem
 }

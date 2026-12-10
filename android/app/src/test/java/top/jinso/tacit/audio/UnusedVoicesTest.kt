@@ -17,7 +17,7 @@ class UnusedVoicesTest {
 
     private val hour = 3_600_000L
     private val now = 100 * hour
-    private val mac = MacVoiceprint(vector(1f, 0f), threshold = 0.49)
+    private val mac = Voiceprint(vector(1f, 0f), threshold = 0.49)
     private fun ids(list: List<JSONObject>) = list.map { it.getString("id") }.toSet()
 
     @Test fun onceMeIsKnownOnlyMeStaysAfterAConversationEnds() {

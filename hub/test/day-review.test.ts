@@ -486,7 +486,7 @@ test("定时整理关闭旧问题、按使用天归档，暂停事项跨天仍�
     expect(store.thread("older")?.status).toBe("archived");
     expect(store.thread("other")?.status).toBe("paused");
 
-    const followup = fixture({ t_start: toLocalIso(now) });
+    const followup = fixture({ source: "manual.note", t_start: toLocalIso(now), body: "已补测温室北侧的水压。" });
     expect(ctx.db.ingest([followup]).accepted).toBe(1);
     const frame = { id: "later", key: "app:test", record_ids: [followup.id], chars: 5, private: 0,
       status: "new" as const, t_start_ms: now, t_end_ms: now + 60_000 };
