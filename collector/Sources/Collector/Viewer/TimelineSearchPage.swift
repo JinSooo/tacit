@@ -2,6 +2,7 @@ import SwiftUI
 import CollectorCore
 
 struct TimelineSearchPage: View {
+  @Environment(\.readingScale) private var readingScale
   @Environment(ViewerStore.self) private var store
   @FocusState private var focused: Bool
   @State private var request = UUID()
@@ -62,7 +63,7 @@ struct TimelineSearchPage: View {
             QuoteMarkSearchResults(query: key.text, filter: key.filter, binding: binding)
               .id(MarkedSearchKey(query: key, binding: binding))
           } else if key.markedOnly {
-            ReadingNote(text: L10n.text(zh: "暂时读不到重点原话。", en: "Marked quotes are unavailable."), tone: .problem) { retry += 1 }
+            ReadingNote(readingScale: readingScale, text: L10n.text(zh: "暂时读不到重点原话。", en: "Marked quotes are unavailable."), tone: .problem) { retry += 1 }
               .padding(.horizontal, TimelineReadingLayout.edge)
           } else {
             if !asking.turns.isEmpty { AskAnswerView(session: asking) { openCitation($0) } }
@@ -221,7 +222,7 @@ struct TimelineSearchPage: View {
 
   @ViewBuilder private var content: some View {
     if let openError {
-      Text(openError).font(.system(size: TextSize.meta)).foregroundStyle(Palette.attention)
+      Text(openError).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.attention)
         .padding(.horizontal, TimelineReadingLayout.edge)
         .transition(.notice)
     }
@@ -231,15 +232,15 @@ struct TimelineSearchPage: View {
         Button(L10n.loadMoreResults) {
           resultAction = Task { await load(query, filter: result.filter, previous: result, request: request) }
         }
-          .buttonStyle(.accentLink).font(.system(size: TextSize.meta)).disabled(loading)
+          .buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).disabled(loading)
           .padding(.horizontal, TimelineReadingLayout.edge)
       }
       if let loadError {
-        Text(loadError).font(.system(size: TextSize.meta)).foregroundStyle(Palette.attention)
+        Text(loadError).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.attention)
           .padding(.horizontal, TimelineReadingLayout.edge)
       }
     } else if let loadError {
-      ReadingNote(text: loadError, tone: .problem) { retry += 1 }
+      ReadingNote(readingScale: readingScale, text: loadError, tone: .problem) { retry += 1 }
         .padding(.horizontal, TimelineReadingLayout.edge)
     } else if let result, result.filter == reading.filter {
       // 打字时先淡淡地留着上一次的结果占位，新结果到了再整体淡换，不每敲一个字就塌成空白；占位不能点。
@@ -251,7 +252,7 @@ struct TimelineSearchPage: View {
     VStack(alignment: .leading, spacing: 20) {
       // 整句提问时关键词常常一条都对不上，回答已经说了找没找到，不再多写一句。
       if result.rows.isEmpty, asking.turns.isEmpty {
-        ReadingNote(text: L10n.noMatchingActivitiesOrRecords)
+        ReadingNote(readingScale: readingScale, text: L10n.noMatchingActivitiesOrRecords)
           .padding(.horizontal, TimelineReadingLayout.edge)
       }
       LazyVStack(alignment: .leading, spacing: 0) {
@@ -725,6 +726,7 @@ private struct RecentSearchRow: View {
 
 /// 命中的原话，和上面那段共用一条细轴。
 private struct SearchExcerptRow: View {
+  @Environment(\.readingScale) private var readingScale
   @Environment(\.viewerAccent) private var accent
   let snippet: [SearchSnippet.Fragment]
   let selected: Bool
@@ -732,7 +734,7 @@ private struct SearchExcerptRow: View {
   @State private var hovering = false
 
   var body: some View {
-    let inset = TimelineReadingLayout.contentInset(timeWidth: TimelineReadingLayout.timeWidth)
+    let inset = TimelineReadingLayout.contentInset(readingScale)
     Button(action: action) {
       Text(SearchText.attributed(snippet, accent: accent))
         .readingText(Palette.muted)
@@ -751,7 +753,7 @@ private struct SearchExcerptRow: View {
     .padding(.bottom, 8)
     .background(alignment: .leading) {
       Rectangle().fill(Palette.hairline).frame(width: 1)
-        .offset(x: TimelineReadingLayout.axis(timeWidth: TimelineReadingLayout.timeWidth))
+        .offset(x: TimelineReadingLayout.axis(readingScale))
         .accessibilityHidden(true).allowsHitTesting(false)
     }
   }

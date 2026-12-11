@@ -457,11 +457,10 @@
     <string name="recording_background_limited">Battery restrictions may interrupt recording. Check background operation settings.</string>
     <string name="advanced">Advanced</string>
     <string name="appearance">Appearance</string>
-    <string name="appearance_mode">Display mode</string>
     <string name="appearance_system">Follow system</string>
     <string name="appearance_light">Light</string>
     <string name="appearance_dark">Dark</string>
-    <string name="theme_accent">Accent color</string>
+    <string name="theme_accent">Theme color</string>
     <string name="accent_jade">Jade</string>
     <string name="accent_blue">Mist blue</string>
     <string name="accent_plum">Plum</string>

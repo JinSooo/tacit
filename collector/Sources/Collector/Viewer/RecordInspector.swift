@@ -6,6 +6,7 @@ private enum RecordTextAnchor { case searchHit }
 
 /// 一条记录的全部内容、上下文、修正和删除。单独成页，也用在详细档的右侧栏。
 struct RecordInspector: View {
+  @Environment(\.readingScale) private var readingScale
   @Environment(\.viewerAccent) private var accent
   /// 记录所在的活动段，点了回到那一段。
   struct Back { let title: String; let action: () -> Void }
@@ -51,10 +52,10 @@ struct RecordInspector: View {
   var body: some View {
     Group {
       if !markAvailable || pendingProject != nil && !store.canReadLiveProjectEvidence {
-        pageNote(ReadingNote(text: L10n.recordNotFound))
+        pageNote(ReadingNote(readingScale: readingScale, text: L10n.recordNotFound))
       }
       else if let detail { ScrollViewReader { scroll in content(detail, scroll: scroll) } }
-      else if let error = reading.error { pageNote(ReadingNote(text: error, tone: .problem) { reload += 1 }) }
+      else if let error = reading.error { pageNote(ReadingNote(readingScale: readingScale, text: error, tone: .problem) { reload += 1 }) }
       else { pageNote(DelayedProgress()) }
     }
     .safeAreaInset(edge: .bottom) {
@@ -216,14 +217,14 @@ struct RecordInspector: View {
         if cur.id != r.id && !sentenceEdit {
           // cur.start 是修正记录写入的时间。
           HStack(spacing: 8) {
-            PhIcon("note-pencil", size: 14)
+            PhIcon("note-pencil", size: TextSize.scaled(14, readingScale))
             Text(L10n.correctedAt(cur.start))
             Spacer()
             Button(showOriginal ? L10n.hideOriginal : L10n.showOriginal) {
               Motion.animate { reading.showOriginal = !showOriginal }
             }.buttonStyle(.accentLink)
           }
-          .font(.system(size: TextSize.body))
+          .font(.system(size: TextSize.scaled(TextSize.body, readingScale)))
           .foregroundStyle(Palette.muted)
         }
         if let conversation {
@@ -240,20 +241,20 @@ struct RecordInspector: View {
             RecordBodyText(text: cur.body ?? "", source: r.source, searchRange: hit)
           } else {
             ChatExcerpt(name: nil, messages: reading.chat, selected: r.id, focus: .init(text: cur.body ?? "", hit: hit),
-                        timeWidth: TimelineReadingLayout.timeWidth, gutter: 12, open: show)
+                        timeWidth: TimelineReadingLayout.timeWidth(readingScale), gutter: 12, open: show)
               .padding(.horizontal, -TimelineReadingLayout.edge)
           }
         }
         if showOriginal, cur.id != r.id && !sentenceEdit {
           VStack(alignment: .leading, spacing: 8) {
-            Text(L10n.original).sectionTitle()
+            Text(L10n.original).sectionTitle(readingScale: readingScale)
             RecordBodyText(text: r.body ?? "", source: r.source, searchRange: matched == r.id ? range : nil)
           }
           .transition(.reveal)
         }
         if let version, let range, version.id != cur.id, version.id != r.id {
           VStack(alignment: .leading, spacing: 8) {
-            Text(L10n.correctedAt(version.start)).sectionTitle()
+            Text(L10n.correctedAt(version.start)).sectionTitle(readingScale: readingScale)
             RecordBodyText(text: version.body ?? "", source: r.source, searchRange: range)
           }
         }
@@ -295,13 +296,13 @@ struct RecordInspector: View {
       ?? RecordText.title(r, appShown: !TimelineSourceIdentity(record: r).isDesktopWindow)
     // 右侧栏窄，标题仍用 17；单独成页时是这一页的题目，用 22。
     return VStack(alignment: .leading, spacing: 10) {
-      Text(title).font(.system(size: docked ? TextSize.title : TextSize.heading, weight: .semibold)).foregroundStyle(Palette.ink)
-        .lineSpacing(docked ? 2 : 4)
+      Text(title).font(.system(size: TextSize.scaled(docked ? TextSize.title : TextSize.heading, readingScale), weight: .semibold)).foregroundStyle(Palette.ink)
+        .lineSpacing(TextSize.scaled(docked ? 2 : 4, readingScale))
         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled).accessibilityAddTraits(.isHeader)
       HStack(spacing: 8) {
-        SourceGlyph(record: r, size: 20).accessibilityHidden(true)
+        SourceGlyph(record: r, size: 20, readingScale: readingScale).accessibilityHidden(true)
         Text("\(SourceInfo.name(r.source, catalog: store.capture.sources)) · \(time)")
-          .font(.system(size: TextSize.meta)).monospacedDigit().foregroundStyle(Palette.muted)
+          .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit().foregroundStyle(Palette.muted)
       }
     }
   }
@@ -331,9 +332,9 @@ struct RecordInspector: View {
         Button { Motion.animate { contextOpen = open ? nil : r.id } } label: {
           HStack(spacing: 6) {
             Text(L10n.recordingContext)
-            DisclosureChevron(expanded: open, size: 10)
+            DisclosureChevron(expanded: open, size: TextSize.scaled(10, readingScale))
           }
-          .sectionTitle()
+          .sectionTitle(readingScale: readingScale)
           .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -343,7 +344,7 @@ struct RecordInspector: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
               let (key, label, value) = row
               GridRow {
-                Text(label).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
+                Text(label).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
                   .fixedSize().gridColumnAlignment(.leading)
                 if key == "url", let url = URL(string: value), ["http", "https"].contains(url.scheme ?? "") {
                   Link(destination: url) {
@@ -351,7 +352,7 @@ struct RecordInspector: View {
                   }.lineLimit(3)
                 } else if ["repo", "cwd", "dir", "path"].contains(key) {
                   Button { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: (value as NSString).expandingTildeInPath) } label: {
-                    Text(value).font(.mono(TextSize.body)).foregroundStyle(Palette.readingBody).multilineTextAlignment(.leading)
+                    Text(value).font(.mono(TextSize.scaled(TextSize.body, readingScale))).foregroundStyle(Palette.readingBody).multilineTextAlignment(.leading)
                   }
                   .buttonStyle(.plain).help(L10n.showInFinder)
                 } else {
@@ -360,7 +361,7 @@ struct RecordInspector: View {
               }
             }
           }
-          .font(.system(size: TextSize.body))
+          .font(.system(size: TextSize.scaled(TextSize.body, readingScale)))
           .transition(.reveal)
         }
       }
@@ -510,6 +511,7 @@ struct RecordActionStyle: ButtonStyle {
 }
 
 private struct RecordBodyText: View {
+  @Environment(\.readingScale) private var readingScale
   @Environment(\.viewerAccent) private var accent
   let text: String
   let source: String
@@ -523,7 +525,7 @@ private struct RecordBodyText: View {
     } else if let searchRange {
       searchText(text, searchRange)
     } else if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      ReadingNote(text: L10n.thisRecordHasNoText)
+      ReadingNote(readingScale: readingScale, text: L10n.thisRecordHasNoText)
     } else {
       let lines = RecordReadingLines.display(AudioSource.isAudio(source) ? L10n.transcript(text) : text, source: source)
       VStack(alignment: .leading, spacing: 8) {
@@ -536,7 +538,7 @@ private struct RecordBodyText: View {
 
   private var showAllButton: some View {
     Button(showAll ? L10n.collapse : L10n.showAll) { showAll.toggle() }
-      .buttonStyle(.accentLink).font(.system(size: TextSize.body))
+      .buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.body, readingScale)))
   }
 
   /// 命中的文字跨了两个人的发言（或就是标记本身）时不拆，照原文显示。
@@ -594,12 +596,13 @@ private struct RecordBodyText: View {
 /// 正文里的说话人：小字淡色，像剧本里的人名，让话本身当主角。
 /// “我”用主题色，和手机一样：用户自己说的话最该先看到。
 struct SpeakerName: View {
+  @Environment(\.readingScale) private var readingScale
   @Environment(\.viewerAccent) private var accent
   let name: String
   let me: Bool
   init(_ name: String, me: Bool) { self.name = name; self.me = me }
   var body: some View {
-    Text(name).font(.system(size: TextSize.meta, weight: .semibold)).foregroundStyle(me ? accent : Palette.muted)
+    Text(name).font(.system(size: TextSize.scaled(TextSize.meta, readingScale), weight: .semibold)).foregroundStyle(me ? accent : Palette.muted)
   }
 }
 
@@ -764,6 +767,7 @@ struct NoteSheet: View {
 
 /// The summary, readable paragraphs and original lines share the record's scroll view.
 struct ConversationBody: View {
+  @Environment(\.readingScale) private var readingScale
   let detail: ConversationDetail
   let record: HistoryRecord
   let scroll: ScrollViewProxy
@@ -825,7 +829,7 @@ struct ConversationBody: View {
     LazyVStack(alignment: .leading, spacing: 0) {
       summary(c)
       HStack(alignment: .firstTextBaseline) {
-        Text(L10n.conversationContent).sectionTitle()
+        Text(L10n.conversationContent).sectionTitle(readingScale: readingScale)
         Spacer()
         if detail.records?.isEmpty == false {
           Button(showRaw ? L10n.showReadableTranscript : L10n.showOriginalTranscript) {
@@ -837,7 +841,7 @@ struct ConversationBody: View {
             if !showRaw { lineEdit = nil }
             if showRaw { playback.stop() }
           }
-          .buttonStyle(.accentLink).font(.system(size: TextSize.body))
+          .buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.body, readingScale)))
         }
       }
       .padding(.top, hasSummary ? 32 : 0)
@@ -847,7 +851,7 @@ struct ConversationBody: View {
           .padding(.top, 20)
           .id(Self.originalAnchor)
       } else if c.turns.isEmpty {
-        ReadingNote(text: L10n.noReadableTranscript).padding(.top, 20)
+        ReadingNote(readingScale: readingScale, text: L10n.noReadableTranscript).padding(.top, 20)
       } else {
         let count = showAll ? c.turns.count : min(c.turns.count, Self.previewTurnCount)
         ForEach(0..<count, id: \.self) { index in
@@ -855,7 +859,7 @@ struct ConversationBody: View {
         }
         if c.turns.count > Self.previewTurnCount {
           Button(showAll ? L10n.collapse : L10n.showTurns(c.turns.count)) { showAll.toggle() }
-            .buttonStyle(.accentLink).font(.system(size: TextSize.body)).padding(.top, 20)
+            .buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.body, readingScale))).padding(.top, 20)
         }
       }
     }
@@ -1071,8 +1075,9 @@ struct ConversationBody: View {
           let point = c.points[index]
           let locations = locationsByPoint?[index] ?? []
           HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Circle().fill(Palette.faint).frame(width: 4, height: 4)
-              .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+            let diameter = TextSize.scaled(4, readingScale)
+            Circle().fill(Palette.faint).frame(width: diameter, height: diameter)
+              .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + TextSize.scaled(5, readingScale) }
               .accessibilityHidden(true)
             if locations.isEmpty {
               Text(point).recordReadingStyle()
@@ -1082,8 +1087,8 @@ struct ConversationBody: View {
           }
         }
       }
-    case "waiting": ReadingNote(text: L10n.theSummaryWillAppearLater)
-    case "private": ReadingNote(text: L10n.privateConversation)
+    case "waiting": ReadingNote(readingScale: readingScale, text: L10n.theSummaryWillAppearLater)
+    case "private": ReadingNote(readingScale: readingScale, text: L10n.privateConversation)
     default: EmptyView()
     }
   }
@@ -1130,7 +1135,7 @@ struct ConversationBody: View {
       HStack(alignment: .firstTextBaseline, spacing: 8) {
         SpeakerName(t.namedParticipant == true ? t.speaker : L10n.speaker(t.speaker), me: t.speaker == "我")
         if let d = ViewerTime.parse(t.at) {
-          Text(ViewerFormat.clock(d)).font(.system(size: TextSize.meta)).monospacedDigit().foregroundStyle(Palette.muted)
+          Text(ViewerFormat.clock(d)).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit().foregroundStyle(Palette.muted)
         }
         if playback.available.contains(index) {
           ConversationPartButton(playing: playback.selection == index, hovered: playback.hovered == index) { playback.toggle(index) }

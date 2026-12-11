@@ -517,6 +517,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         widgetPublisher = WidgetSnapshotPublisher(dataSource: viewerDataSource, file: file,
                                                   hubRoute: { [config] in try config.hubRoute() })
         widgetPublisher?.languageChanged(to: LanguageStore.shared.resolved)
+        let preferences = viewer.store.preferences
+        widgetPublisher?.themeChanged(to: ViewerTheme(preference: preferences.string(forKey: ViewerTheme.preferenceKey)))
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: preferences,
+                                               queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated {
+            self?.widgetPublisher?.themeChanged(to: ViewerTheme(preference: preferences.string(forKey: ViewerTheme.preferenceKey)))
+          }
+        }
       }
       ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { self?.widgetPublisher?.refresh() }

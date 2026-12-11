@@ -114,27 +114,32 @@ struct SourceGlyph: View {
   var size: CGFloat = 22
   var showsTile = false
   var symbol: String? = nil
+  var readingScale: CGFloat = 1
 
-  init(source: String, app: String? = nil, size: CGFloat = 22, showsTile: Bool = false, symbol: String? = nil) {
+  init(source: String, app: String? = nil, size: CGFloat = 22, showsTile: Bool = false, symbol: String? = nil, readingScale: CGFloat = 1) {
     self.source = source; self.app = app; self.size = size; self.showsTile = showsTile; self.symbol = symbol
+    self.readingScale = readingScale
   }
 
-  init(record: HistoryRecord, size: CGFloat = 22) {
-    self.init(source: record.source, app: record.contextText("app"), size: size)
+  init(record: HistoryRecord, size: CGFloat = 22, readingScale: CGFloat = 1) {
+    self.init(source: record.source, app: record.contextText("app"), size: size, readingScale: readingScale)
   }
 
   var body: some View {
     let identity = TimelineSourceIdentity(source: source, app: app)
+    let glyphSize = TextSize.scaled(size, readingScale)
     if let image = identity.nativeBundles.lazy.compactMap(AppIcons.icon).first {
-      Image(nsImage: image).resizable().interpolation(.high).frame(width: size + 4, height: size + 4).padding(-2)
+      let bleed = TextSize.scaled(2, readingScale)
+      Image(nsImage: image).resizable().interpolation(.high)
+        .frame(width: glyphSize + 2 * bleed, height: glyphSize + 2 * bleed).padding(-bleed)
     } else if showsTile || size >= 20 || identity.kind != nil {
       // 没有应用图标时画来源符号：底色只用暖灰，和真实应用图标一样大。
-      RoundedRectangle(cornerRadius: min(Radius.control, size * 0.3), style: .continuous)
+      RoundedRectangle(cornerRadius: min(Radius.control, glyphSize * 0.3), style: .continuous)
         .fill(Palette.fill)
-        .overlay(PhIcon(symbol ?? identity.symbol, size: (size * 0.76).rounded()).foregroundStyle(Palette.ink))
-        .frame(width: size, height: size)
+        .overlay(PhIcon(symbol ?? identity.symbol, size: (glyphSize * 0.76).rounded()).foregroundStyle(Palette.ink))
+        .frame(width: glyphSize, height: glyphSize)
     } else {
-      PhIcon(symbol ?? identity.symbol, size: size).foregroundStyle(Palette.muted)
+      PhIcon(symbol ?? identity.symbol, size: glyphSize).foregroundStyle(Palette.muted)
     }
   }
 }
@@ -174,8 +179,8 @@ extension View {
   }
 
   /// 分块的小标题：比正文小一级、加粗、淡色，靠上面的留白和下面的内容分开，不画线。
-  func sectionTitle() -> some View {
-    font(.system(size: TextSize.meta, weight: .semibold)).foregroundStyle(Palette.muted)
+  func sectionTitle(readingScale: CGFloat = 1) -> some View {
+    font(.system(size: TextSize.scaled(TextSize.meta, readingScale), weight: .semibold)).foregroundStyle(Palette.muted)
   }
 }
 
@@ -194,16 +199,18 @@ struct CardModifier: ViewModifier {
 
 /// 项目小标签：文件夹图标 + 名字。还没确认的项目用虚线文件夹（和待确认里"新项目"同一个图标）。
 struct ProjectTag: View {
+  @Environment(\.readingScale) private var readingScale
   let name: String
   var unconfirmed = false
   @ObservedObject private var language = LanguageStore.shared
   var body: some View {
+    let size = TextSize.scaled(TextSize.meta, readingScale)
     HStack(spacing: 4) {
-      PhIcon(unconfirmed ? "folder-dashed" : "folder", size: 12,
+      PhIcon(unconfirmed ? "folder-dashed" : "folder", size: size,
              label: unconfirmed ? L10n.unconfirmedProjectStatus : nil)
       Text(name).lineLimit(1)
     }
-    .font(.system(size: TextSize.meta, weight: .medium))
+    .font(.system(size: size, weight: .medium))
     .foregroundStyle(Palette.muted)
     .help(unconfirmed
       ? L10n.text(zh: "项目 \(name)，还没确认", en: "Project \(name), not yet confirmed", lang: language.resolved)
@@ -252,15 +259,16 @@ extension ButtonStyle where Self == AccentLinkStyle {
 struct Placeholder: View {
   enum Kind { case loading, error(String, () -> Void), empty(String, String) }
   let kind: Kind
+  var readingScale: CGFloat = 1
   var body: some View {
     Group {
       switch kind {
       case .loading:
         DelayedProgress()
       case .error(let message, let retry):
-        ReadingNote(text: message, tone: .problem, alignment: .center, retry: retry)
+        ReadingNote(readingScale: readingScale, text: message, tone: .problem, alignment: .center, retry: retry)
       case .empty(_, let text):
-        ReadingNote(text: text, alignment: .center)
+        ReadingNote(readingScale: readingScale, text: text, alignment: .center)
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -274,6 +282,7 @@ struct ReadingNote: View {
   enum Tone { case quiet, problem }
   /// page：整页（或一天）没有内容，宋体那一句；section：一页里的某一块没有内容，正文淡字。
   enum Scale { case page, section }
+  var readingScale: CGFloat = 1
   let text: String
   var tone: Tone = .quiet
   var scale: Scale = .page
@@ -284,17 +293,18 @@ struct ReadingNote: View {
   private var serif: Bool { tone == .quiet && scale == .page }
 
   var body: some View {
+    let size = TextSize.scaled(serif ? TextSize.title : TextSize.reading, readingScale)
     VStack(alignment: alignment, spacing: 10) {
       Text(text)
-        .font(serif ? .serif(TextSize.title) : .system(size: TextSize.reading))
-        .lineSpacing(serif ? TextSize.serifLineSpacing(TextSize.title) : TextSize.readingLineSpacing())
+        .font(serif ? .serif(size) : .system(size: size))
+        .lineSpacing(serif ? TextSize.serifLineSpacing(size) : TextSize.readingLineSpacing(size))
         .foregroundStyle(tone == .quiet ? Palette.muted : Palette.attention)
         .multilineTextAlignment(alignment == .center ? .center : .leading)
         .fixedSize(horizontal: false, vertical: true)
         .textSelection(.enabled)
       if let retry {
         Button(L10n.text(zh: "重试", en: "Retry", lang: language.resolved), action: retry)
-          .buttonStyle(.accentLink).font(.system(size: TextSize.body))
+          .buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.body, readingScale)))
       }
     }
     .frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment, vertical: .center))
@@ -304,7 +314,7 @@ struct ReadingNote: View {
 extension View {
   /// 阅读正文：15pt、约 1.8 倍行高（docs/ui.md 第 3 节）。
   func readingText(_ color: Color = Palette.readingBody) -> some View {
-    font(.system(size: TextSize.reading)).lineSpacing(TextSize.readingLineSpacing()).foregroundStyle(color)
+    modifier(ReadingTextStyle(color: color))
   }
 
   /// 标题栏和纸面连成一片：窗口标题栏是透明的（ViewerWindow），这里在它下面铺一层纸色，
@@ -322,5 +332,15 @@ extension View {
       .allowsHitTesting(false)
       .accessibilityHidden(true)
     }
+  }
+}
+
+private struct ReadingTextStyle: ViewModifier {
+  @Environment(\.readingScale) private var readingScale
+  let color: Color
+
+  func body(content: Content) -> some View {
+    let size = TextSize.scaled(TextSize.reading, readingScale)
+    content.font(.system(size: size)).lineSpacing(TextSize.readingLineSpacing(size)).foregroundStyle(color)
   }
 }

@@ -48,6 +48,7 @@ struct DecisionHistoryResponse: Decodable, Sendable {
 }
 
 struct DecisionHistoryDisclosure: View {
+  @Environment(\.readingScale) private var readingScale
   let thread: String
   let fact: String
   let checkedAt: Date
@@ -67,7 +68,7 @@ struct DecisionHistoryDisclosure: View {
         } label: {
           Text(L10n.text(zh: "此前怎么定的", en: "Previous decision"))
         }
-        .font(.system(size: TextSize.meta))
+        .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
         .padding(.top, 4)
       }
     }
@@ -76,6 +77,7 @@ struct DecisionHistoryDisclosure: View {
 }
 
 private struct DecisionHistoryContent: View {
+  @Environment(\.readingScale) private var readingScale
   let thread: String
   let fact: String
   let withdraw: () -> Void
@@ -93,6 +95,7 @@ private struct DecisionHistoryContent: View {
             Text(reason).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
           }
         }
+        .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
         .padding(.vertical, 8)
       } else {
         ProgressView().controlSize(.small).padding(.vertical, 8)
@@ -118,7 +121,7 @@ private struct DecisionHistoryContent: View {
         Text(label).foregroundStyle(Palette.muted)
       }
       if let text = side.text {
-        Text(text).font(.system(size: TextSize.body)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.system(size: TextSize.scaled(TextSize.body, readingScale))).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
       }
       ForEach(Array(side.evidence.enumerated()), id: \.offset) { _, evidence in
         DecisionHistoryOriginal(thread: thread, fact: fact, evidence: evidence, withdraw: withdraw)

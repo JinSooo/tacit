@@ -254,7 +254,7 @@ struct InkOverview<Placeholder: View>: View {
 
   private func label(_ text: String) -> some View {
     ReviewHeadline(text: text, size: TextSize.title)
-      .foregroundStyle(Palette.ink).lineSpacing(TextSize.serifLineSpacing(TextSize.title))
+      .foregroundStyle(Palette.ink)
       .fixedSize(horizontal: false, vertical: true)
   }
 
