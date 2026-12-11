@@ -370,6 +370,7 @@ export class HubDB {
       const result: IngestResult = { accepted: 0, duplicates: 0, rejected: [] };
       const exists = this.db.prepare(`SELECT 1 FROM records WHERE id=? OR (source=? AND source_ref=?)
         UNION ALL SELECT 1 FROM tombstones WHERE id=? OR (source=? AND source_ref=?) LIMIT 1`);
+      const deletedTarget = this.db.prepare("SELECT 1 FROM tombstones WHERE id=?");
       const matchingAudio = options.verifyAudioDuplicate && this.db.prepare(`SELECT 1 FROM records
         WHERE id=? AND device=? AND source=? AND source_ref=? AND t_start=? AND t_end IS ? AND body=? AND sensitivity=?`);
       if (matchingAudio) result.verified_duplicates = 0;
@@ -490,6 +491,11 @@ export class HubDB {
               result.verified_duplicates!++;
             }
           }
+          return;
+        }
+        // 原记录已经删掉：晚到的修正按重复处理，删掉的内容不借修正回来（逐行修正另由版本核对回冲突）。
+        if (r.source === "manual.correction" && r.corrects && !lineEdit && deletedTarget.get(r.corrects)) {
+          result.duplicates++;
           return;
         }
         if (device !== undefined && AUDIO_SOURCES.has(r.source) && r.source_ref) {

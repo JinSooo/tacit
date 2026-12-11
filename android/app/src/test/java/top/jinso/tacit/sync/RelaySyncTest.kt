@@ -508,6 +508,23 @@ class RelaySyncTest {
         assertEquals(1, requests)
     }
 
+    @Test fun directUploadsWaitForCorrectionsOfRecordsStillInTheMailbox() = runBlocking {
+        // Regression: a sentence edit sent directly reached the hub before its recording, which was still in the
+        // mailbox, and the hub refused it as an edit of a deleted recording.
+        val journal = journal()
+        assertEquals(emptySet<String>(), journal.directUploadHolds { fail("No mailbox upload to look up"); emptySet() })
+        val batch = listOf("recording-1" to JSONObject().put("body", "虚构录音"))
+        val upload = requireNotNull(relayUpload(protocol, batch, DEFAULT_MESSAGE_BYTES))
+        try {
+            RelayExchange(protocol, journal, fake.client(), { _, _ -> fail() }, waitMillis = 0)
+                .sendWrite("ingest", upload.request, listOf("recording-1"))
+            fail("Expected outstanding delivery")
+        } catch (_: RelayWaiting) { }
+        val corrections = mapOf("recording-1" to setOf("edit-1", "edit-of-edit-1"))
+        assertEquals(setOf("recording-1", "edit-1", "edit-of-edit-1"),
+            journal.directUploadHolds { ids -> ids.flatMap { corrections[it].orEmpty() }.toSet() })
+    }
+
     @Test fun pendingBatchesSurviveRestartWithoutRepackingAndExpireWithNewNonce() = runBlocking {
         val batch = listOf("record-1" to JSONObject().put("body", "虚构录音"))
         suspend fun depositUnconfirmed(journal: RelayJournal) {

@@ -94,8 +94,6 @@ export function projectForRemote<T extends { keys: { remotes?: string[] } }>(rem
   return matching.length === 1 ? matching[0]! : null;
 }
 
-export const repositoryArgs = (cwd: string) => ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"];
-
 export function repositoryRoot(commonDir: string, worktree: string, platform = process.platform): string {
   const common = repositoryPath(commonDir, platform);
   if (platform === "win32") return win32.basename(common).toLowerCase() === ".git"

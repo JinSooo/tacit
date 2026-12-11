@@ -64,12 +64,22 @@ object Secrets {
         return ':' in decoded && decoded.none { it < '\u0020' || it == '\u007f' || it == '\ufffd' }
     }
 
+    private val plainEnglishWord = Regex("[A-Z]?[a-z]+(?:-[a-z]+)*\\.?")
+
     fun redact(input: String): Result {
         var count = 0; var text = input
         fun token(): String { count++; return "[已脱敏]" }
         text = basicHeader.replace(text) { it.groupValues[1] + token() }
-        for (pattern in patterns) text = pattern.replace(text) { token() }
-        text = Regex("((?<!(?-i:[A-Za-z0-9_]))(?:Bearer|Token)\\s+)[A-Za-z0-9._~+/-]{16,}=*", RegexOption.IGNORE_CASE).replace(text) { it.groupValues[1] + token() }
+        // 一个密钥紧贴着另一个时，前一个遮掉后后一个才露出边界；重复到不再变化。
+        while (true) {
+            val before = text
+            for (pattern in patterns) text = pattern.replace(text) { token() }
+            if (text == before) break
+        }
+        // 只有一个普通英文单词（the token responsibilities）是叙述，不是凭据。
+        text = Regex("((?<!(?-i:[A-Za-z0-9_]))(?:Bearer|Token)\\s+)[A-Za-z0-9._~+/-]{16,}=*", RegexOption.IGNORE_CASE).replace(text) {
+            if (plainEnglishWord.matches(it.value.substring(it.groupValues[1].length))) it.value else it.groupValues[1] + token()
+        }
         text = bareBasic.replace(text) {
             if (isBasicCredential(it.groupValues[2])) it.groupValues[1] + token() else it.value
         }
