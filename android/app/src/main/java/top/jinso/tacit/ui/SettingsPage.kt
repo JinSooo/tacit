@@ -145,7 +145,6 @@ internal fun SettingsPage(
                         SettingsRoutes.SUMMARY -> SummarySettings(app, notify)
                         SettingsRoutes.RETENTION -> AudioStorageSettings(app, notify)
                         SettingsRoutes.FREE_SPACE -> FreeSpaceSettings(app, resumed, notify)
-                        SettingsRoutes.APPEARANCE -> AppearanceSettings(app.prefs)
                         SettingsRoutes.BACKGROUND -> BackgroundChecklist(health, { open(Sources.AUDIO) }, ::requestNotifications, notify)
                         SettingsRoutes.ADVANCED -> AdvancedSettings(app, upkeep, ::open)
                         Sources.AUDIO -> {
@@ -220,11 +219,8 @@ private fun UpkeepCard(routes: List<String>, upkeep: Upkeep, open: (String) -> U
 private fun AdvancedSettings(app: TacitApp, upkeep: Upkeep, open: (String) -> Unit) {
     val strings = uiStrings()
     UpkeepCard(listOf(SettingsRoutes.SPEECH, SettingsRoutes.SUMMARY, SettingsRoutes.BACKGROUND), upkeep, open)
+    AppearanceSettings(app.prefs)
     GroupCard {
-        val appearance by app.prefs.appearance.collectAsState()
-        SettingsRow(strings.text(R.string.appearance), value = strings.text(appearance.mode.title()),
-            onClick = { open(SettingsRoutes.APPEARANCE) })
-        GroupDivider()
         SettingsRow(strings.text(R.string.free_up_space), onClick = { open(SettingsRoutes.FREE_SPACE) })
     }
 }
