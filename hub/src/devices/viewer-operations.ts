@@ -67,6 +67,7 @@ const routes: ReadonlyMap<string, Route> = new Map<string, Route>([
   ["diagnostic.case.get", { method: "GET", path: "/v1/diagnostic-cases/:id", params: { id: caseID } }],
   ["settings.security-events.list", { method: "GET", path: "/v1/settings/security-events" }],
   ["settings.security-events.ack", { method: "POST", path: "/v1/settings/security-events/:id/ack", params: { id: securityEventID } }],
+  ["settings.copy", { method: "GET", path: "/v1/settings/copy" }],
   ["settings.hub.get", { method: "GET", path: "/v1/settings/hub" }],
   ["settings.hub.put", { method: "PUT", path: "/v1/settings/hub", body: ["port"] }],
   ["settings.models.get", { method: "GET", path: "/v1/settings/models" }],

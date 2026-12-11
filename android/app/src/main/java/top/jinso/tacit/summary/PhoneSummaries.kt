@@ -298,7 +298,11 @@ internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH, allowed: 
 }
 
 /** What the user filled in on the "AI 总结" page. */
-internal data class SummaryModel(val base: String, val model: String, val key: String)
+internal data class SummaryModel(
+    val base: String, val model: String, val key: String, val reasoningEffort: String? = null,
+) {
+    override fun toString() = "SummaryModel"
+}
 
 // Matches the wording in CollectorCore/RuntimeModels.swift (the phone has no thinking setting).
 internal enum class SummaryError(val label: Int, val needsUser: Boolean = false) {
@@ -422,7 +426,10 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
         val body = JSONObject().put("model", model.model).put("messages", JSONArray()
             .put(JSONObject().put("role", "system").put("content", system))
             .put(JSONObject().put("role", "user").put("content", user)))
-        if (summarizing) applySummaryModelRule(body, model)
+        if (summarizing) {
+            model.reasoningEffort?.let { body.put("reasoning_effort", it) }
+            applySummaryModelRule(body, model)
+        }
         val headers = buildMap {
             put("Content-Type", "application/json")
             if (model.key.isNotBlank()) put("Authorization", "Bearer ${model.key.trim()}")

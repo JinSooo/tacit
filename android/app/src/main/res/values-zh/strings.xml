@@ -263,6 +263,11 @@
     <string name="retry">重试</string>
     <string name="save">保存</string>
     <string name="save_address">保存地址</string>
+    <string name="copy_computer_settings">用电脑的设置</string>
+    <string name="copy_computer_settings_question">用电脑的设置吗？</string>
+    <string name="copy_computer_settings_replace">会替换这部手机上现在的设置。</string>
+    <string name="copy_computer_settings_use">用</string>
+    <string name="copy_computer_settings_skip">不用</string>
     <string name="save_failed">保存失败，请重试。</string>
     <string name="saved">已保存</string>
     <string name="scan_mac_qr">扫描电脑上的二维码</string>
