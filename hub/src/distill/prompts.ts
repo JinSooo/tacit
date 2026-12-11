@@ -129,10 +129,6 @@ export function keepGroundedFacts<T extends { evidence: string[] }>(facts: T[], 
 
 // ---------- 4. 项目详细版（hour 档，输入是线程的简略版，不含原始记录） ----------
 
-export function projectPrompt(name: string, threads: ThreadView[], facts: FactView[]): string {
-  return `项目：${name}\n\n<data>\n${json({ threads, facts })}\n</data>`;
-}
-
 export interface ProjectOutput { goal: string; status: string; people: string[] }
 
 // ---------- 5. 每日回顾 ----------

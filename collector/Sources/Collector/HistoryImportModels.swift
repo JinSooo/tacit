@@ -32,7 +32,6 @@ struct HistoryBackupInfo: Equatable {
   let lastReconciledAt: Date?
   let recovery: Recovery
   var canDelete: Bool
-  var recoveryAfterDeletion: Recovery { .emptyLocalBackend }
 }
 
 enum HistoryReconcileResult: Equatable {
