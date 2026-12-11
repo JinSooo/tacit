@@ -97,4 +97,14 @@ final class TimelineFoldTests: XCTestCase {
     XCTAssertEqual(L10n.minorItems(start: "09:06", end: "09:33", count: 3, lang: .zh), "09:06–09:33 · 3 段零碎内容")
     XCTAssertEqual(L10n.minorItems(start: "09:06", end: "09:33", count: 3, lang: .en), "09:06–09:33 · 3 minor items")
   }
+
+  func testDraftsCarryQuietAndFocusIntoTheirItems() throws {
+    let json = #"""
+    {"id":"d","title":"Notion · 灯塔周报","excerpt":"在前台约 67 分钟","t_start":"2026-11-03T13:00:00+08:00",
+     "t_end":"2026-11-03T14:07:00+08:00","active_seconds":4020,"sources":[],"apps":[],"record_ids":[],"kind":"focus"}
+    """#
+    let draft = try HubJSON.decoder().decode(DayDiary.Draft.self, from: Data(json.utf8))
+    XCTAssertTrue(draft.item.isFocus)
+    XCTAssertFalse(draft.item.isQuiet)
+  }
 }
