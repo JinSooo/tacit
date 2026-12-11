@@ -42,6 +42,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioController
@@ -129,10 +130,13 @@ internal fun RecordDetail(
     } else Column(Modifier.fillMaxSize()) {
         PageBar("", onBack) {
             val copy = latest?.body ?: record.body
+            var copied by remember { mutableStateOf(false) }
+            LaunchedEffect(copied) { if (copied) { delay(Motion.COPY_REVERT_MS); copied = false } }
             IconButton(enabled = copy.isNotBlank(), onClick = {
                 copyRecordText(context, copy, record.sensitivity == "private" || latest?.sensitivity == "private")
                 notify(strings.text(R.string.copied))
-            }) { Icon(PhIcons.Copy, strings.text(R.string.copy)) }
+                copied = true
+            }) { CopyCheckIcon(copied, strings.text(R.string.copy)) }
         }
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
@@ -207,8 +211,8 @@ internal fun DetailInfo(source: String, start: Long, end: Long?, private: Boolea
 }
 
 @Composable
-internal fun DetailTitle(title: String) {
-    Text(title, Modifier.padding(top = 12.dp, bottom = 20.dp),
+internal fun DetailTitle(title: String, origin: Modifier = Modifier) {
+    Text(title, Modifier.padding(top = 12.dp, bottom = 20.dp).then(origin),
         style = MaterialTheme.typography.headlineMedium)
 }
 

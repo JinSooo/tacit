@@ -183,8 +183,12 @@ struct MenuBarPanel: View {
     return HStack(spacing: 10) {
       // 圆点跟着标题那一行（和侧栏底部一样），小字折成两行时不往下沉；右边的按钮仍居中。
       HStack(alignment: .firstTextBaseline, spacing: 10) {
-        Circle().fill(dot).frame(width: 8, height: 8)
-          .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
+        if listening {
+          ListeningMark(size: 16).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
+        } else {
+          Circle().fill(dot).frame(width: 8, height: 8)
+            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
+        }
         VStack(alignment: .leading, spacing: 2) {
           Text(title).font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(.primary)
           Group {
@@ -224,6 +228,12 @@ struct MenuBarPanel: View {
       }
     }
     .animation(Motion.quick, value: c.state)
+  }
+
+  /// 录音开着、没有保存问题时，圆点换成录音标记，面板开着时跟着说话声起伏。
+  var listening: Bool {
+    let c = store.capture
+    return c.state == .recording && c.recordingEnabled && c.saveIssue == nil
   }
 
   var dot: Color {

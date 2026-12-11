@@ -198,7 +198,8 @@ internal fun ProjectedTimelineRow(item: TimelineItem, modifier: Modifier, visibl
                     // Sources sit at the end of the title's first line; the description below uses the full
                     // width, so every row wraps at the same edge (same as the Mac timeline).
                     Row {
-                        Text(title, Modifier.weight(1f).then(titleLayer), style = MaterialTheme.typography.titleLarge)
+                        Text(title, Modifier.weight(1f).pageOrigin(item.id).then(titleLayer),
+                            style = MaterialTheme.typography.titleLarge)
                         if (item.sources.isNotEmpty()) TitleLineMarks {
                             item.sources.distinct().forEach { SourceIcon(it, 16.dp) }
                         }
@@ -297,7 +298,7 @@ internal fun TimelineDetails(
                 Column {
                     val end = format.segmentTimes(item.start, item.end, item.activeSeconds).second
                     Caption(format.dateAndClock(item.start.toEpochMilli()) + end?.let { "–$it" }.orEmpty())
-                    DetailTitle(item.title)
+                    DetailTitle(item.title, Modifier.pageOrigin(item.id))
                     if (item.description.isNotBlank()) ReadingBody(item.description)
                 }
             }
