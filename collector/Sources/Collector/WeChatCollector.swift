@@ -39,6 +39,7 @@ final class WeChatCollector {
   private var times = WeChatTimes()
   private var speakers = WeChatSpeakers()
   private var lastPage: (pid: pid_t, page: WeChatPage)?
+  private var axChats: [CGWindowID: (name: String, isGroup: Bool)] = [:]
   /// 正在截图，这时不再截第二张。
   private var running = false
   private var lastRead = Date.distantPast
@@ -95,7 +96,13 @@ final class WeChatCollector {
     Thread.sleep(forTimeInterval: 0.3)
     guard WeChatAXElement.read(pid: pid) == read else { return .idle }
     // 微信重开过，列表的序号从头算。
-    if lastPage?.pid != pid { speakers = WeChatSpeakers() }
+    if lastPage?.pid != pid {
+      speakers = WeChatSpeakers()
+      axChats.removeAll()
+    }
+    let windows = Self.windows(pid: pid)
+    axChats = axChats.filter { entry in windows.contains { $0.id == entry.key } }
+    if let id = Self.windowID(in: windows, frame: page.window) { axChats[id] = (page.chat, page.isGroup) }
     lastPage = (pid, page)
     looked = nil
     return read
@@ -127,15 +134,47 @@ final class WeChatCollector {
   /// 读不到文字时截图识字。
   private func recognize(pid: pid_t, generation: Int) {
     running = true
-    hold(ocr.recognizeLines(pid: pid, frame: nil, windowRank: WeChatLayout.windowRank) { [self] lines, size, _, image in
+    let known = lastPage?.pid == pid ? axChats : [:]
+    hold(Task.detached(priority: .utility) { [self] in
+      let windows = known.isEmpty ? [] : Self.windows(pid: pid)
+      let shot = try? await ocr.capture(pid: pid, frame: nil, windowRank: WeChatLayout.windowRank)
+      let lines = shot.flatMap { try? OCRReader.lines(in: $0.image, size: $0.window.size) }
       queue.async { [self] in
         defer { running = false }
         guard isCurrent(generation) else { return }
-        let complete = image.map { WeChatShortBubbleOCR.supplement(lines, image: $0, size: size) } ?? lines
-        let view = size.width > 0 ? WeChatLayout.parse(complete, width: size.width, height: size.height, image: image) : nil
+        var view: WeChatView?
+        if let shot, let lines {
+          let size = shot.window.size
+          let complete = WeChatShortBubbleOCR.supplement(lines, image: shot.image, size: size)
+          // 通过窗口位置核对截图前后的窗口编号，有重叠或换了窗口就不用旧名字。
+          let axChat: (name: String, isGroup: Bool)? = Self.windowID(in: windows, frame: shot.window).flatMap { id in
+            guard Self.windowID(in: Self.windows(pid: pid), frame: shot.window) == id,
+                  let chat = known[id], let latest = axChats[id],
+                  chat.name == latest.name, chat.isGroup == latest.isGroup else { return nil }
+            return chat
+          }
+          view = WeChatLayout.parse(complete, width: size.width, height: size.height, image: shot.image, axChat: axChat)
+        }
         deliver(view, list: nil, method: "ocr", generation: generation)
       }
     }, generation: generation)
+  }
+
+  private static func windows(pid: pid_t) -> [(id: CGWindowID, frame: CGRect)] {
+    let windows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
+    return windows.compactMap { window in
+      guard window[kCGWindowOwnerPID as String] as? pid_t == pid,
+            window[kCGWindowLayer as String] as? Int == 0,
+            let id = window[kCGWindowNumber as String] as? CGWindowID,
+            let bounds = window[kCGWindowBounds as String] as? [String: Any],
+            let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
+      return (id, frame.integral)
+    }
+  }
+
+  private static func windowID(in windows: [(id: CGWindowID, frame: CGRect)], frame: CGRect) -> CGWindowID? {
+    let matches = windows.filter { $0.frame == frame.integral }
+    return matches.count == 1 ? matches.first?.id : nil
   }
 
   /// 停用时取消还没截完的图。
@@ -164,7 +203,7 @@ final class WeChatCollector {
 
   /// 只在 queue 上调用。
   func records(_ read: WeChatView, now: Date, list: WeChatListRow? = nil, method: String = "ocr") -> [Record] {
-    let (chat, cluster) = method == "ax" ? (read.chat, names.exact(read.chat)) : names.resolve(read)
+    let (chat, cluster) = method == "ax" || read.axName ? (read.chat, names.exact(read.chat)) : names.resolve(read)
     var view = read
     if chat != read.chat {
       // 单聊里对方就是会话名，跟着一起改。
