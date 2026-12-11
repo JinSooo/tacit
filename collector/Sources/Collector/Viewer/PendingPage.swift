@@ -140,19 +140,20 @@ struct PendingCard: View {
         case "voice":
           // 只需要认出“我”；别人一律是“对方”，不起名、不归到某个人（2026-12-06 用户决定）。
           Button(L10n.itsMe) { resolve("me") }.buttonStyle(.accent)
-          Button(L10n.notMe) { resolve("ignore") }.help(L10n.ignoreVoiceHelp)
+          Button(L10n.notMe) { resolve("ignore") }.buttonStyle(.neutral).help(L10n.ignoreVoiceHelp)
         case "project":
           Button(L10n.confirmProject) { resolve("confirm") }.buttonStyle(.accent)
-          Button(L10n.rename) { name = p.name ?? ""; renaming = true }
+          Button(L10n.rename) { name = p.name ?? ""; renaming = true }.buttonStyle(.neutral)
           let others = store.projects.filter { $0.id != p.projectId }
           if !others.isEmpty {
-            Menu(L10n.mergeIntoExistingProject) { ForEach(others) { o in Button(o.name) { resolve("merge_into", target: o.id) } } }.fixedSize()
+            Menu(L10n.mergeIntoExistingProject) { ForEach(others) { o in Button(o.name) { resolve("merge_into", target: o.id) } } }
+              .fixedSize().valueMenuTint()
           }
-          Button(L10n.removeProject, role: .destructive) { confirmingProjectRemoval = true }
-            .buttonStyle(.borderless).foregroundStyle(Palette.attention)
+          // 回答卡片上的问题，不是删东西：中性按钮。确认框照旧写明原始记录不删（2026-12-11 用户确认）。
+          Button(L10n.notAProject) { confirmingProjectRemoval = true }.buttonStyle(.neutral)
         default:
           Button(L10n.merge) { resolve("merge") }.buttonStyle(.accent)
-          Button(L10n.keepSeparate) { resolve("keep") }.buttonStyle(.borderless).foregroundStyle(Palette.muted)
+          Button(L10n.keepSeparate) { resolve("keep") }.buttonStyle(.neutral)
         }
       }
       if busy { DelayedProgress(label: L10n.loadingAccessibility) }

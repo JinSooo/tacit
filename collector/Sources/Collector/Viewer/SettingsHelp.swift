@@ -21,7 +21,7 @@ struct SettingsHelp: View {
       if pinned { close() }
       else { pinned = true }
     } label: {
-      PhIcon("info", size: 15)
+      PhIcon("info", size: 16)
         .foregroundStyle(Palette.muted)
         .frame(width: 22, height: 22)
         .contentShape(Rectangle())

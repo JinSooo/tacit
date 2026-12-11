@@ -48,7 +48,7 @@ struct TranscriptionSettingsView: View {
           Text(Self.label(.local)).tag(CloudTranscriptionSettings.Mode.local)
           Text(Self.label(.cloud)).tag(CloudTranscriptionSettings.Mode.cloud)
         }
-        .disabled(working)
+        .disabled(working).valueMenuTint()
       }
       if saved.mode == .cloud {
         Section {
@@ -61,6 +61,7 @@ struct TranscriptionSettingsView: View {
               Text(L10n.text(zh: preset.label, en: preset.labelEN)).tag(preset.id)
             }
           }
+          .valueMenuTint()
           if let provider = saved.provider {
             if provider.needsWorkspace {
               field(L10n.Settings.workspaceID, $draft.workspaceID)

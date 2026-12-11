@@ -298,7 +298,7 @@ struct RecordInspector: View {
     let title = conversation.map { $0.title ?? SourceInfo.name(r.source, catalog: store.capture.sources) } ?? (reading.chat.isEmpty ? nil : ChatMessage.chat(r))
       ?? RecordText.title(r, appShown: !TimelineSourceIdentity(record: r).isDesktopWindow)
     // 右侧栏窄，标题仍用 17；单独成页时是这一页的题目，用 22。
-    return VStack(alignment: .leading, spacing: 10) {
+    return VStack(alignment: .leading, spacing: 8) {
       Text(title).font(.system(size: TextSize.scaled(docked ? TextSize.title : TextSize.heading, readingScale), weight: .semibold)).foregroundStyle(Palette.ink)
         .lineSpacing(TextSize.scaled(docked ? 2 : 4, readingScale))
         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled).accessibilityAddTraits(.isHeader)
@@ -333,7 +333,7 @@ struct RecordInspector: View {
       VStack(alignment: .leading, spacing: 8) {
         // 平时收起：要看窗口、网址、采集方式的人少，展开就在原地。
         Button { Motion.animate { contextOpen = open ? nil : r.id } } label: {
-          HStack(spacing: 6) {
+          HStack(spacing: 8) {
             Text(L10n.recordingContext)
             DisclosureChevron(expanded: open, size: TextSize.scaled(10, readingScale))
           }
@@ -547,7 +547,7 @@ struct RecordActionRow<Actions: View, MenuItems: View>: View {
     HStack(spacing: 16) {
       actions
       if showsMenu {
-        Menu { menu } label: { PhIcon("dots-three", size: 20, label: L10n.more).frame(width: 24) }
+        Menu { menu } label: { PhIcon("dots-three", size: 18, label: L10n.more).frame(width: 24) }
           .menuStyle(.button).menuIndicator(.hidden).fixedSize()
           .help(L10n.more)
       }
@@ -557,19 +557,12 @@ struct RecordActionRow<Actions: View, MenuItems: View>: View {
   }
 }
 
+/// 记录详情头部那一排操作：和时间线展开区的编辑操作同一种暖灰文字操作，只是字号固定、行高一致。
 struct RecordActionStyle: ButtonStyle {
-  @Environment(\.isEnabled) private var enabled
-  @State private var hovering = false
-
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label
+    QuietActionStyle().makeBody(configuration: configuration)
       .font(.system(size: TextSize.body))
-      .foregroundStyle(hovering ? Palette.ink : Palette.muted)
-      .opacity(!enabled ? 0.5 : configuration.isPressed ? 0.7 : 1)
-      .pressFeedback(configuration.isPressed)
       .frame(minHeight: 24)
-      .contentShape(Rectangle())
-      .hoverState($hovering)
   }
 }
 
@@ -725,7 +718,7 @@ struct CorrectionSheet: View {
       if let error { Text(error).font(.system(size: TextSize.body)).foregroundStyle(Palette.attention) }
       HStack {
         Spacer()
-        Button(L10n.cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(L10n.cancel) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
         Button(busy ? L10n.correcting : L10n.correct) { Task { await save() } }
           .buttonStyle(.accent)
           .keyboardShortcut(.defaultAction).disabled(busy || text.count > 200_000 || text == (original.body ?? ""))
@@ -768,6 +761,7 @@ struct NoteSheet: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       Text(L10n.addANote).font(.system(size: TextSize.title, weight: .semibold))
+      // 13 不是 4 的倍数：和下面 TextEditor 自带的 5pt 文字内边距加 8pt 外边距对齐，标题和正文的字落在同一条左边线上。
       TextField(L10n.title, text: $title, prompt: Text(L10n.whatDidYouDo))
         .textFieldStyle(.plain).font(.system(size: TextSize.body)).focused($titleFocused)
         .padding(.horizontal, 13).padding(.vertical, 8).card(Radius.control)
@@ -792,7 +786,7 @@ struct NoteSheet: View {
       if let error { Text(error).font(.system(size: TextSize.body)).foregroundStyle(Palette.attention) }
       HStack {
         Spacer()
-        Button(L10n.cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(L10n.cancel) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
         Button(busy ? L10n.saving : L10n.save) { Task { await save() } }
           .buttonStyle(.accent)
           .keyboardShortcut(.defaultAction)
@@ -1140,14 +1134,14 @@ struct ConversationBody: View {
     } else { nil }
     switch c.state {
     case "ready":
-      VStack(alignment: .leading, spacing: 10) {
+      VStack(alignment: .leading, spacing: 8) {
         if let s = c.summary {
           Text(s).recordReadingStyle()
         }
         ForEach(c.points.indices, id: \.self) { index in
           let point = c.points[index]
           let locations = locationsByPoint?[index] ?? []
-          HStack(alignment: .firstTextBaseline, spacing: 10) {
+          HStack(alignment: .firstTextBaseline, spacing: 8) {
             let diameter = TextSize.scaled(4, readingScale)
             Circle().fill(Palette.faint).frame(width: diameter, height: diameter)
               .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + TextSize.scaled(5, readingScale) }

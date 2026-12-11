@@ -204,9 +204,8 @@ struct AgentToolRows: View {
   private func row(_ tool: AgentToolState) -> some View {
     SettingsRow(tool.label) {
       HStack(spacing: 8) {
-        if tool.connected {
-          Text(L10n.Settings.toolConnected).foregroundStyle(Palette.muted)
-        } else if tool.partial {
+        // 连好了不写“已连接”：右边的“断开”已经说明了（docs/ui.md 第 5 节）。只有出问题才写。
+        if !tool.connected, tool.partial {
           Text(L10n.Settings.toolPartiallyConnected)
             .foregroundStyle(Palette.attention)
         }
@@ -319,6 +318,10 @@ struct SetupChecklist: View {
   let backendChecked: Bool
   let readiness: SetupReadiness?
   let minuteModel: ModelTierConfig?
+  /// 页首有待确认时让位：只剩等第一次整理、没有要你做的事时不占那一行。
+  var yields = false
+  /// “准备好了”正在亮时为真，页首同一格的其他提示先等它收起。
+  var playing: Binding<Bool>? = nil
   @Environment(ViewerStore.self) private var store
   @AppStorage("setupChecklist.collapsedWith") private var collapsedWith = ""
   @State private var retrying = false
@@ -375,15 +378,41 @@ struct SetupChecklist: View {
   }
 
   private var modelMissing: Bool {
-    guard health?.lastOkAt == nil, !store.isRemoteBackend, let provider = minuteModel?.provider, let tools else { return false }
+    Self.modelMissing(health: health, remote: store.isRemoteBackend, minuteModel: minuteModel, tools: tools)
+  }
+
+  /// 选了靠命令行工具整理、那个工具却没装：要你去换模型。
+  static func modelMissing(health: DistillHealth?, remote: Bool, minuteModel: ModelTierConfig?, tools: [AgentToolState]?) -> Bool {
+    guard health?.lastOkAt == nil, !remote, let provider = minuteModel?.provider, let tools else { return false }
     let tool = provider == "claude-cli" ? "claude-code" : provider == "codex-cli" ? "codex" : nil
     guard let tool else { return false }
     return tools.contains { $0.id == tool && !$0.installed }
   }
 
+  /// 页首只留一个提示位（2026-12-11 用户确认）：要你动手的准备步骤最先，然后是待确认，
+  /// 然后是“只剩等第一次整理”这一句，最后才是 AI 第一次来查。
+  enum Slot: Equatable { case none, needsYou, waiting }
+
+  static func slot(backend: AppSetup.ChecklistStep?, backendChecked: Bool, missingPermissions: Bool,
+                   health: DistillHealth?, modelMissing: Bool) -> Slot {
+    if (backend != nil && backendChecked) || missingPermissions || modelMissing { return .needsYou }
+    switch health?.state {
+    case .failing: return .needsYou
+    case .waiting: return backend == nil && backendChecked ? .waiting : .none
+    case .working, nil: return .none
+    }
+  }
+
+  private var slot: Slot {
+    Self.slot(backend: backend, backendChecked: backendChecked, missingPermissions: !permissions.required.isEmpty,
+              health: health, modelMissing: modelMissing)
+  }
+
   var body: some View {
     let unfinished = unfinished
-    let expanded = !backendChecked || TimelineSetup.isExpanded(unfinished: unfinished, collapsedWith: remembered)
+    // 只剩等第一次整理时没有要你做的事：整张清单收成一句，不展开、不放按钮。
+    let waiting = slot == .waiting && phase == .checklist
+    let expanded = !waiting && (!backendChecked || TimelineSetup.isExpanded(unfinished: unfinished, collapsedWith: remembered))
     let resolved = backendChecked && backend == nil && health != nil
     let moment = Moment(day: store.reviewDay, unfinished: unfinished, resolved: resolved,
                         onPage: store.showsTimelineForMoments, windowVisible: store.momentWindowVisible,
@@ -391,26 +420,32 @@ struct SetupChecklist: View {
     let permissions = permissions
     let currentSteps = Steps(backend: backend, required: permissions.required, optionalSafari: permissions.optionalSafari)
     Group {
-      if backend != nil || !unfinished.isEmpty || phase != .checklist || (sawUnfinished && hadUnfinished) {
+      if waiting && yields {
+        EmptyView()
+      } else if backend != nil || !unfinished.isEmpty || phase != .checklist || (sawUnfinished && hadUnfinished) {
         VStack(alignment: .leading, spacing: 0) {
           ZStack(alignment: .leading) {
-            Button {
-              Motion.animate { collapsedWith = expanded ? unfinished.sorted().joined(separator: "|") : "" }
-            } label: {
-              HStack(spacing: 8) {
-                PhIcon("check-circle", size: 14)
-                Text(L10n.Settings.setupChecklist)
-                Spacer()
-                DisclosureChevron(expanded: expanded, sideways: true)
+            if waiting {
+              waitingLine
+            } else {
+              Button {
+                Motion.animate { collapsedWith = expanded ? unfinished.sorted().joined(separator: "|") : "" }
+              } label: {
+                HStack(spacing: 8) {
+                  PhIcon("check-circle", size: 14)
+                  Text(L10n.Settings.setupChecklist)
+                  Spacer()
+                  DisclosureChevron(expanded: expanded, sideways: true)
+                }
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
               }
-              .padding(.vertical, 4)
-              .contentShape(Rectangle())
+              .disabled(!backendChecked || phase != .checklist)
+              .buttonStyle(.accentLink).font(.system(size: TextSize.body))
+              .accessibilityValue(expanded ? L10n.Settings.expanded : L10n.Settings.collapsed)
+              .opacity(phase == .ready ? 0 : 1)
+              .accessibilityHidden(phase == .ready)
             }
-            .disabled(!backendChecked || phase != .checklist)
-            .buttonStyle(.accentLink).font(.system(size: TextSize.body))
-            .accessibilityValue(expanded ? L10n.Settings.expanded : L10n.Settings.collapsed)
-            .opacity(phase == .ready ? 0 : 1)
-            .accessibilityHidden(phase == .ready)
             if phase == .ready {
               HStack(spacing: 8) {
                 EnsoMark(size: 15, duration: Motion.setupInkDuration, delay: Motion.setupReadyDelay)
@@ -420,7 +455,7 @@ struct SetupChecklist: View {
             }
           }
           .onMomentViewportChange { inViewport = $0; noteSeen(inViewport: $0) }
-          if (phase == .checklist && (expanded || (hadUnfinished && remembered.isEmpty))) || phase == .checking {
+          if (phase == .checklist && !waiting && (expanded || (hadUnfinished && remembered.isEmpty))) || phase == .checking {
             VStack(alignment: .leading, spacing: 0) { steps }.transition(.reveal)
           }
         }
@@ -487,12 +522,15 @@ struct SetupChecklist: View {
     .onChange(of: reduceMotion) { _, reduced in
       if reduced && phase == .checking { phase = .ready }
     }
+    .onChange(of: phase == .checking || phase == .ready, initial: true) { _, on in playing?.wrappedValue = on }
+    .onDisappear { playing?.wrappedValue = false }
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)
       .receive(on: DispatchQueue.main)) { _ in noteSeen() }
     .onChange(of: [unfinished, completed], initial: true) {
       collapsedWith = TimelineSetup.rememberedCollapse(unfinished: unfinished, completed: completed, collapsedWith: remembered)
         .sorted().joined(separator: "|")
     }
+    .onChange(of: waiting && yields) { _, hidden in if hidden { inViewport = false } }
     .onChange(of: minuteModel) { testResult = nil }
     .onChange(of: backend) { retryError = nil }
   }
@@ -547,22 +585,46 @@ struct SetupChecklist: View {
         modelAction(health.state).fixedSize()
       }
     }
-    if tools?.contains(where: \.installed) == true, tools?.contains(where: \.connected) == false {
-      Divider().padding(.vertical, 8)
+    if offersTools {
+      // 连接 AI 工具不算未完成项（docs/rules/settings-ui.md）：不画勾圈，标题用暖灰，和必做的几步分开，不再画分隔线、不写“（可选）”。
       HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Text(L10n.Settings.optionalAITools).foregroundStyle(Palette.muted)
+        Color.clear.frame(width: 14, height: 1)
+        Text(L10n.Settings.connectAITools).font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(Palette.muted)
         Spacer(minLength: 12)
         Button(L10n.Settings.connectEllipsis) { store.showSettings(.ai) }
       }
       .font(.system(size: TextSize.body))
-      .padding(.vertical, 10)
+      .padding(.vertical, 8)
     }
   }
 
-  /// 等第一次整理时只要试连接；没连上或整理失败才需要去设置里看。
+  private var offersTools: Bool {
+    tools?.contains(where: \.installed) == true && tools?.contains(where: \.connected) == false
+  }
+
+  /// 只剩等第一次整理：一句被动的话；装了 AI 工具还没连的，顺手给一个去连的入口。
+  private var waitingLine: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+      PhIcon("hourglass", size: 14).foregroundStyle(Palette.muted)
+      Text(L10n.Settings.firstSummaryNote).foregroundStyle(Palette.muted)
+        .fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 12)
+      if offersTools {
+        Button(L10n.Settings.connectAIToolsMeanwhile) { store.showSettings(.ai) }.buttonStyle(.quiet)
+      }
+    }
+    .font(.system(size: TextSize.body))
+    .padding(.vertical, 4)
+    .accessibilityElement(children: .contain)
+  }
+
+  /// 等第一次整理时不放按钮：测试连接不会让整理变快，整理出错时这一步会换成出错的原因（2026-12-11）。
+  /// 出错了才给去设置里看和测试连接。
   @ViewBuilder private func modelAction(_ state: DistillHealth.State) -> some View {
     if modelMissing {
       Button(L10n.Settings.openModelSettings) { store.openModelSettings() }
+    } else if state == .waiting, testResult == nil {
+      EmptyView()
     } else {
       let model = store.canManageBackend ? minuteModel : nil
       HStack(spacing: 8) {
@@ -626,7 +688,7 @@ struct SetupChecklist: View {
       if !done { action().font(.system(size: TextSize.body)) }
     }
     // 各步之间不画线，靠留白分开。
-    .padding(.vertical, 10)
+    .padding(.vertical, 8)
     .animation(inViewport && store.showsTimelineForMoments && store.momentWindowVisible ? Motion.standard : nil, value: done)
   }
 }

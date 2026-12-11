@@ -48,7 +48,7 @@ struct TimelineDateButton<Label: View>: View {
 
   var body: some View {
     Button { picking = true } label: {
-      HStack(alignment: .firstTextBaseline, spacing: 10) {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
         label
         DisclosureChevron(expanded: picking, size: chevronSize)
           .foregroundStyle(hovering || picking ? Palette.muted : Palette.faint)

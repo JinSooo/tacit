@@ -243,8 +243,8 @@ struct HistoryPage<Header: View>: View {
     }
     .padding(.horizontal, HistoryLayout.inset).padding(.vertical, 12)
     .background(Palette.paper)
-    // 活动行滚上来时在泳道下面淡出，不画线。
-    .overlay(alignment: .bottom) {
+    // 活动行滚上来时在泳道下面淡出，不画线。放在背景里：泳道的悬停卡伸出页首时要盖在淡出之上。
+    .background(alignment: .bottom) {
       LinearGradient(colors: [Palette.paper, Palette.paper.opacity(0)], startPoint: .top, endPoint: .bottom)
         .frame(height: 16).offset(y: 16).allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -257,7 +257,7 @@ struct HistoryPage<Header: View>: View {
       HStack(spacing: 4) {
         PhIcon(symbol, size: 12)
         Text(text).monospacedDigit()
-        PhIcon("x", size: 10)
+        PhIcon("x", size: 12)
       }
       .font(.system(size: TextSize.meta, weight: .medium))
       .padding(.horizontal, 8).padding(.vertical, 4)

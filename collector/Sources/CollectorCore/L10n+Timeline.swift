@@ -14,7 +14,7 @@ public extension L10n {
   static var collapsed: String { text(zh: "已折叠", en: "Collapsed") }
   static var timeline: String { text(zh: "时间线", en: "Timeline") }
   static func firstAgentRead(_ tool: String) -> String {
-    text(zh: "\(tool) 第一次向 Tacit 发出请求", en: "\(tool) sent its first request to Tacit")
+    text(zh: "\(tool) 第一次来查你的记录了", en: "\(tool) looked up your records for the first time")
   }
   static var seeAgentRequest: String { text(zh: "查看这次请求", en: "View the request") }
   static func firstReadResults(_ n: Int, query: String? = nil, lang: AppLanguage) -> String {
@@ -24,8 +24,11 @@ public extension L10n {
     }
     return count(n, one: "It found %@ result.", other: "It found %@ results.", zh: "找到 %@ 个结果。", lang: lang)
   }
-  static func firstReadFoundNothing(lang: AppLanguage) -> String {
-    text(zh: "此次查询没有匹配的结果。", en: "This query returned no matches.", lang: lang)
+  static func firstReadFoundNothing(query: String? = nil, lang: AppLanguage) -> String {
+    if let query {
+      return text(zh: "它搜了“\(query)”，这次没找到相关记录。", en: "It searched “\(query)” and found nothing related this time.", lang: lang)
+    }
+    return text(zh: "这次没找到相关记录。", en: "It found nothing related this time.", lang: lang)
   }
   static func firstReadFailed(lang: AppLanguage) -> String {
     text(zh: "这次请求未能完成。", en: "This request couldn't be completed.", lang: lang)
@@ -44,6 +47,7 @@ public extension L10n {
   static var projects: String { text(zh: "项目", en: "Projects") }
   static var earlier: String { text(zh: "更早", en: "Earlier") }
   static var removeProject: String { text(zh: "移除项目…", en: "Remove project…") }
+  static var notAProject: String { text(zh: "不是项目", en: "Not a project") }
   static var renameProject: String { text(zh: "改名", en: "Rename") }
   static var mergeIntoAnotherProject: String { text(zh: "并入另一个项目", en: "Move into another project") }
   static var mergeProject: String { text(zh: "并入", en: "Move") }
@@ -110,14 +114,13 @@ public extension L10n {
   }
   static var delete: String { text(zh: "删除", en: "Delete") }
   static var deleteThisActivitysRecords: String { text(zh: "删除这段记录？", en: "Delete this activity's records?") }
-  static var excludeFromSummaries: String { text(zh: "退出整理", en: "Exclude from summaries") }
-  static var excludeActivityFromSummaries: String { text(zh: "让这段退出整理？", en: "Exclude this activity from summaries?") }
+  // 原来叫“退出整理”，读起来像退出某个模式；改成说出结果（2026-12-11 用户确认）。手机和 Windows 还叫“退出整理”。
+  static var excludeFromSummaries: String { text(zh: "撤下这段…", en: "Remove from summaries…") }
+  static var excludeActivityFromSummaries: String { text(zh: "撤下这段？", en: "Remove this activity from summaries?") }
+  static var excludeConfirm: String { text(zh: "撤下", en: "Remove") }
   static var excludingActivityFromSummaries: String {
     text(zh: "这段的原文和读取权限会保留。原文以后不再参与整理，引用它们的摘要会撤下，包括其他段共用原文的摘要。",
          en: "Original records and access permissions are kept. Tacit will stop using these records for summaries and remove summaries that used them, including summaries of other activities that share the records.")
-  }
-  static var exclusionSegmentChanged: String {
-    text(zh: "这段记录已更新，请刷新后再确认退出整理。", en: "This activity changed. Refresh it before confirming again.")
   }
   static var activityDescription: String { text(zh: "这段活动的描述", en: "Activity description") }
   static var saving: String { text(zh: "正在保存…", en: "Saving…") }
@@ -163,11 +166,15 @@ public extension L10n {
   static var backToSimple: String { text(zh: "回到简约", en: "Back to Simple") }
   static var addANoteMenu: String { text(zh: "补写…", en: "Add Note…") }
   static var addTimelineNote: String { text(zh: "补写…", en: "Add note…") }
+  static var addNoteForThisDay: String { text(zh: "补写这一天…", en: "Add a note for this day…") }
+  static func nearestEarlierDay(_ date: String) -> String { text(zh: "最近有记录的是 \(date)", en: "Last day with records: \(date)") }
+  static func earliestRecordDay(_ date: String) -> String { text(zh: "最早的记录在 \(date)", en: "Earliest records: \(date)") }
   static func onlyShowing(_ names: String) -> String { text(zh: "只看：\(names)", en: "Only: \(names)") }
   static var clearFilter: String { text(zh: "清除筛选", en: "Clear filter") }
   static var noTasksInProgress: String { text(zh: "现在没有正在推进的事。", en: "No tasks in progress.") }
   static var newSessionsGetContextForTheseTasks: String { text(zh: "AI 工具查项目进展时会看到这几件事。", en: "AI tools see these tasks when they check project progress.") }
   static var loadingTasksInProgress: String { text(zh: "正在读取正在推进的事", en: "Loading tasks in progress…") }
+  static var nothingInProjectLately: String { text(zh: "这个项目最近没有动静。", en: "Nothing has happened in this project lately.") }
   static var noRecentProjectActivity: String { text(zh: "这个项目还没有最近活动。", en: "No recent activity in this project yet.") }
   static var loadEarlierDays: String { text(zh: "加载更早的日期", en: "Load earlier days") }
   static var loadingProjectProgress: String { text(zh: "正在读取项目进展", en: "Loading project progress…") }

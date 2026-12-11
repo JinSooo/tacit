@@ -79,7 +79,7 @@ struct ThreadPage: View {
   func content(_ d: EntityDetail) -> some View {
     let facts = d.facts ?? []
     return VStack(alignment: .leading, spacing: 36) {
-      VStack(alignment: .leading, spacing: 10) {
+      VStack(alignment: .leading, spacing: 8) {
         HStack(spacing: 12) {
           if let p = store.project(d.projectId), store.section != .project(p.id) {
             Button { store.section = .project(p.id) } label: { ProjectTag(name: p.name, unconfirmed: !p.confirmed.value) }.buttonStyle(.plain)
@@ -250,7 +250,7 @@ struct FactGroup: View {
     let newest = Array(rows.reversed())
     let shown = expanded ? newest : Array(newest.prefix(limit))
     // 一条一段，靠留白分开，不画线。
-    VStack(alignment: .leading, spacing: 6) {
+    VStack(alignment: .leading, spacing: 8) {
       Text(label).sectionTitle(readingScale: readingScale).accessibilityAddTraits(.isHeader)
       ForEach(shown) { f in
         FactRow(thread: thread, fact: f, evidence: evidence, loadEvidence: loadEvidence,
@@ -289,7 +289,7 @@ struct FactRow: View {
   var canDetach: Bool { fact.threadId != nil }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
+    VStack(alignment: .leading, spacing: 8) {
       Text(fact.text).readingText(Palette.ink)
         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
       if let r = fact.reason, !r.isEmpty {
@@ -308,11 +308,11 @@ struct FactRow: View {
         if hovering || focus != nil || showEvidence || confirmDetach || detaching {
           if canCorrect {
             Button(L10n.thisIsWrong, action: onCorrect)
-              .buttonStyle(.accentLink).focused($focus, equals: .correct)
+              .buttonStyle(.quiet).focused($focus, equals: .correct)
           }
           if canDetach {
             Button(detaching ? L10n.removing : L10n.doesntBelongHere) { confirmDetach = true }
-              .buttonStyle(.accentLink).focused($focus, equals: .detach).disabled(detaching)
+              .buttonStyle(.quiet).focused($focus, equals: .detach).disabled(detaching)
           }
         }
         if let detachError { Text(detachError).foregroundStyle(Palette.attention).lineLimit(2) }
@@ -405,7 +405,7 @@ struct EvidenceRow: View {
         Spacer()
         PhIcon("arrow-up-right", size: TextSize.scaled(13, readingScale)).foregroundStyle(Palette.muted).opacity(hovering ? 1 : 0)
       }
-      .padding(.horizontal, 8).padding(.vertical, 6)
+      .padding(.horizontal, 8).padding(.vertical, 8)
       .background(hovering ? Palette.fill : .clear, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
       .contentShape(Rectangle())
     }
@@ -459,7 +459,7 @@ struct FactCorrectionSheet: View {
       if let error { Text(error).font(.system(size: TextSize.body)).foregroundStyle(Palette.attention) }
       HStack {
         Spacer()
-        Button(L10n.cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(L10n.cancel) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
         Button(busy ? L10n.correcting : L10n.correct) {
           Task {
             busy = true; defer { busy = false }

@@ -27,14 +27,16 @@ import CollectorCore
     #expect(FirstAgentRead.select([tomorrow, invalid], now: now, calendar: calendar) == .none)
   }
 
-  @Test func searchUsesTheQueryUnlessItFoundNothingOrHasNoQuery() throws {
+  /// 没找到时也写它搜了什么，用平和的话说“这次没找到”，不报“没有匹配”（2026-12-11 界面走查）。
+  @Test func searchUsesTheQueryUnlessItHasNoQuery() throws {
     let query = "abcdefghijklmnopq"
     let found = try read("search", kind: "search", query: query, results: ["record-a", "record-b"])
     let empty = try read("empty", kind: "search", query: query)
     let noQuery = try read("no-query", kind: "search", results: ["record-a"])
     #expect(FirstAgentRead.detail(found, lang: .en) == "It searched “abcdefghijklmnop…” and found 2 results.")
     #expect(FirstAgentRead.detail(found, lang: .zh) == "它搜了“abcdefghijklmnop…”，找到 2 个结果。")
-    #expect(FirstAgentRead.detail(empty, lang: .en) == "This query returned no matches.")
+    #expect(FirstAgentRead.detail(empty, lang: .en) == "It searched “abcdefghijklmnop…” and found nothing related this time.")
+    #expect(FirstAgentRead.detail(empty, lang: .zh) == "它搜了“abcdefghijklmnop…”，这次没找到相关记录。")
     #expect(FirstAgentRead.detail(noQuery, lang: .en) == "It found 1 result.")
   }
 

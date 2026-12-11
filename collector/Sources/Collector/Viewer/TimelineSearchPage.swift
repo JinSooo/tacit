@@ -79,7 +79,14 @@ struct TimelineSearchPage: View {
     // 搜索框和筛选留在上面，翻到后面的结果也能接着改。
     .safeAreaInset(edge: .top, spacing: 0) {
       VStack(alignment: .leading, spacing: 12) {
-        searchField
+        VStack(alignment: .leading, spacing: 4) {
+          searchField
+          if showsAsk {
+            SearchAskRow(query: query, armed: askArmed, busy: asking.busy) { askQuestion() }
+              .transition(.opacity)
+          }
+        }
+        .animation(Motion.quick, value: showsAsk)
         filterBar
       }
       .padding(.horizontal, TimelineReadingLayout.edge)
@@ -131,26 +138,18 @@ struct TimelineSearchPage: View {
 
   private var searchField: some View {
     @Bindable var store = store
-    return HStack(spacing: 10) {
+    return HStack(spacing: 8) {
       PhIcon("magnifying-glass", size: 16).foregroundStyle(Palette.muted).accessibilityHidden(true)
       TextField(L10n.searchTimelineAndRecords, text: $store.timelineSearch)
         .textFieldStyle(.plain).font(.system(size: TextSize.reading)).focused($focused)
         .onKeyPress(keys: [.downArrow, .upArrow, .return, .escape], action: pick)
       if loading { DelayedProgress(size: .mini, label: L10n.searching).transition(.opacity) }
-      if !query.isEmpty {
-        Button(AskText.ask) { askQuestion() }
-          .buttonStyle(.accentLink).font(.system(size: TextSize.reading))
-          .keyboardShortcut(.return, modifiers: .command)
-          .disabled(asking.busy)
-          .help(L10n.text(zh: "整句提问，回答附原话出处（⌘↩）", en: "Ask in a full sentence; answers cite original records (⌘↩)"))
-          .transition(.opacity)
-      }
       if !store.timelineSearch.isEmpty {
         Button {
           store.timelineSearch = ""
           focused = true
         } label: {
-          PhIcon("x", size: 13).foregroundStyle(Palette.muted)
+          PhIcon("x", size: 12).foregroundStyle(Palette.muted)
         }
         .buttonStyle(.plain).help(L10n.clearSearch).accessibilityLabel(L10n.clearSearch)
         .transition(.opacity)
@@ -159,7 +158,7 @@ struct TimelineSearchPage: View {
     .animation(Motion.quick, value: store.timelineSearch.isEmpty)
     .animation(Motion.quick, value: loading)
     // 搜索框是纸面上浅浅的一块，不描边。
-    .padding(.horizontal, 12).padding(.vertical, 10)
+    .padding(.horizontal, 12).padding(.vertical, 12)
     .background(Palette.fill, in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
   }
 
@@ -339,7 +338,12 @@ struct TimelineSearchPage: View {
       guard let at else { return .ignored }
       picked = at == 0 ? nil : choices[at - 1]
     case .return:
-      guard let at else { return .ignored }
+      // 一条都没搜到时“问一问”那一行是选中的，回车就问。
+      guard let at else {
+        guard askArmed else { return .ignored }
+        askQuestion()
+        return .handled
+      }
       activate(choices[at])
     default:
       if at != nil { picked = nil }
@@ -498,6 +502,16 @@ struct TimelineSearchPage: View {
     return try await store.dataSource.records(q, cursor: cursor)
   }
 
+  /// 搜索框下面的“问一问”：有词就出现；这一句已经问过、回答就在下面时不再重复。
+  private var showsAsk: Bool { !query.isEmpty && asking.turns.first?.question != query }
+
+  /// 这一句搜完一条都没有：“问一问”选中，回车就问（2026-12-11 用户确认）。有结果时它不抢回车。
+  private var askArmed: Bool {
+    guard showsAsk, !reading.markedOnly, !loading, loadError == nil, picked == nil,
+          let result, result.query == query, result.filter == reading.filter else { return false }
+    return result.rows.isEmpty
+  }
+
   private func askQuestion() {
     guard !query.isEmpty, !asking.busy else { return }
     picked = nil
@@ -563,6 +577,41 @@ enum SearchDays {
   }
 }
 
+/// 搜索框下面的一整行：把整句交给 AI 查原话作答。问问不受日期和来源筛选影响，所以排在筛选上面。
+/// 选中（一条都没搜到，回车就是问）时和其他选中行一样铺主题色浅底、提示回车；平时提示 ⌘↩。
+struct SearchAskRow: View {
+  let query: String
+  let armed: Bool
+  let busy: Bool
+  let action: () -> Void
+  @Environment(\.viewerAccent) private var accent
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 8) {
+        PhIcon("sparkle", size: 16).foregroundStyle(Palette.muted)
+        (Text(AskText.askPrefix).foregroundStyle(Palette.muted) + Text(query).foregroundStyle(Palette.ink))
+          .font(.system(size: TextSize.reading)).lineLimit(1).truncationMode(.tail)
+        Spacer(minLength: 12)
+        Text(armed ? "↩" : "⌘↩").font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
+          .accessibilityHidden(true)
+      }
+      .padding(.horizontal, 12).frame(minHeight: 32)
+      .background(armed ? accent.opacity(0.13) : hovering ? Palette.fill : .clear, in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .keyboardShortcut(.return, modifiers: .command)
+    .disabled(busy)
+    .hoverState($hovering)
+    .help(L10n.text(zh: "整句提问，回答附原话出处", en: "Ask in a full sentence; answers cite original records"))
+    .accessibilityLabel(AskText.askPrefix + query)
+    .accessibilityAddTraits(armed ? .isSelected : [])
+    .animation(Motion.quick, value: armed)
+  }
+}
+
 struct FilterChipLabel: View {
   @Environment(\.viewerAccent) private var accent
   let title: String
@@ -573,11 +622,11 @@ struct FilterChipLabel: View {
   var body: some View {
     HStack(spacing: 4) {
       Text(title).fixedSize(horizontal: false, vertical: true)
-      if menu { PhIcon("caret-down", size: 10) }
+      if menu { PhIcon("caret-down", size: 12) }
     }
     .font(.system(size: TextSize.meta, weight: .medium))
     .foregroundStyle(active ? accent : Palette.muted)
-    .padding(.horizontal, 10).padding(.vertical, 4).frame(minHeight: 26)
+    .padding(.horizontal, 12).padding(.vertical, 4).frame(minHeight: 24)
     .background(active ? accent.opacity(0.12) : hovering ? Palette.hairline : Palette.fill,
                 in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
     .contentShape(Rectangle())
@@ -708,7 +757,7 @@ private struct RecentSearchRow: View {
   var body: some View {
     Button(action: action) {
       // 图标和文字跟搜索框里的对齐。
-      HStack(spacing: 10) {
+      HStack(spacing: 8) {
         PhIcon("clock-counter-clockwise", size: 16).foregroundStyle(Palette.muted)
         Text(text).font(.system(size: TextSize.reading)).foregroundStyle(Palette.ink).lineLimit(1)
         Spacer(minLength: 0)
@@ -741,7 +790,7 @@ private struct SearchExcerptRow: View {
         .lineLimit(2).multilineTextAlignment(.leading)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 6).padding(.leading, inset).padding(.trailing, TimelineReadingLayout.edge)
+        .padding(.vertical, 8).padding(.leading, inset).padding(.trailing, TimelineReadingLayout.edge)
         .background(selected ? accent.opacity(0.13) : hovering ? Palette.fill.opacity(0.7) : .clear,
                     in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
         .contentShape(Rectangle())

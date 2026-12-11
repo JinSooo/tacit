@@ -49,6 +49,7 @@ extension HubAPI {
 
 enum AskText {
   static var ask: String { L10n.text(zh: "问", en: "Ask") }
+  static var askPrefix: String { L10n.text(zh: "问一问：", en: "Ask: ") }
   static var followUp: String { L10n.text(zh: "接着问", en: "Ask a follow-up") }
   static var asking: String { L10n.text(zh: "正在查…", en: "Looking…") }
   static var notFound: String { L10n.text(zh: "没找到相关记录", en: "No related records found") }
@@ -120,7 +121,7 @@ struct AskAnswerView: View {
     case .answered(let sentences, let evidence):
       answer(sentences, evidence: evidence)
     case .notFound(let queries):
-      VStack(alignment: .leading, spacing: 6) {
+      VStack(alignment: .leading, spacing: 8) {
         Text(AskText.notFound).readingText(Palette.muted)
         if !queries.isEmpty {
           VStack(alignment: .leading, spacing: 2) {
@@ -138,7 +139,7 @@ struct AskAnswerView: View {
 
   private func answer(_ sentences: [AskSentence], evidence: [AskEvidence]) -> some View {
     let byNumber = Dictionary(evidence.map { ($0.n, $0) }, uniquingKeysWith: { first, _ in first })
-    return VStack(alignment: .leading, spacing: 10) {
+    return VStack(alignment: .leading, spacing: 8) {
       Text(Self.paragraph(sentences, accent: accent))
         .readingText(Palette.readingBody)
         .fixedSize(horizontal: false, vertical: true)
@@ -180,7 +181,7 @@ struct AskAnswerView: View {
   }
 
   private var followUpField: some View {
-    HStack(spacing: 10) {
+    HStack(spacing: 8) {
       TextField(AskText.followUp, text: $followUp)
         .textFieldStyle(.plain).font(.system(size: TextSize.reading)).focused($followUpFocused)
         .onSubmit(sendFollowUp)
