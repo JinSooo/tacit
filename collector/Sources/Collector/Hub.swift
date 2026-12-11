@@ -238,13 +238,18 @@ final class HubClient: @unchecked Sendable {
     if newDrops || newQuarantine || becameDegraded { onHealthEvent?() }
   }
 
-  func enqueue(_ records: [Record], onQueued: ((Set<String>) -> Void)? = nil) {
+  func enqueue(_ records: [Record], retrying: Bool = false, onQueued: ((Set<String>) -> Void)? = nil) {
     guard !records.isEmpty else { onQueued?([]); return }
     lock.lock(); pendingWrites += records.count; lock.unlock()
     io.async { [self] in
       let buffer = buffer(for: try? config.hubRoute())
-      buffer.retry(at: ProcessInfo.processInfo.systemUptime)
-      buffer.enqueue(records, at: ProcessInfo.processInfo.systemUptime)
+      let uptime = ProcessInfo.processInfo.systemUptime
+      if retrying {
+        buffer.retry(records, at: uptime)
+      } else {
+        buffer.retry(at: uptime)
+        buffer.enqueue(records, at: uptime)
+      }
       publishOutbox(writesCompleted: records.count)
       if let onQueued { onQueued(buffer.persistedIDs(records.map(\.id))) }
     }

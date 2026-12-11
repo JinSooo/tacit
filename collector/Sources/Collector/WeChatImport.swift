@@ -163,7 +163,7 @@ enum WeChatImportDecision {
 
 struct WeChatImportSave {
   let records: [Record]
-  let counts: WeChatImportCounts
+  private let previous: Int
   private let form: WeChatImportForm
   private let name: String
 
@@ -177,7 +177,7 @@ struct WeChatImportSave {
       guard let ref = record.source_ref else { return false }
       return seen.insert(ref).inserted
     }
-    counts = .init(saved: records.count, skipped: form.batch.skipped, previous: draft.count - records.count)
+    previous = draft.count - records.count
   }
 
   func memory(persistedIDs: Set<String>, now: Date = .now) -> WeChatImportMemory {
@@ -187,5 +187,14 @@ struct WeChatImportSave {
     memory.remember(refs: persisted.compactMap(\.source_ref),
                     batchID: persisted.count == records.count ? form.batch.identity : nil)
     return memory
+  }
+
+  func receipt(persistedIDs: Set<String>) -> WeChatImportCounts {
+    .init(saved: records.count - remainingRecords(persistedIDs: persistedIDs).count,
+          skipped: form.batch.skipped, previous: previous)
+  }
+
+  func remainingRecords(persistedIDs: Set<String>) -> [Record] {
+    records.filter { !persistedIDs.contains($0.id) }
   }
 }

@@ -329,8 +329,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private let weChatRecentReads = WeChatRecentReads()
   @MainActor private lazy var weChatImport = WeChatImportWindow(
     dataDirectory: config.dataDir, device: config.device, recentReads: { [weChatRecentReads] in weChatRecentReads.snapshot() }
-  ) { [unowned self] records, onQueued in
-    self.hub.enqueue(records, onQueued: onQueued)
+  ) { [unowned self] records, retrying, onQueued in
+    self.hub.enqueue(records, retrying: retrying, onQueued: onQueued)
   }
   @MainActor private var weChatInbox: WeChatInboxWatcher?
   lazy var segmenter = Segmenter(device: config.device)
