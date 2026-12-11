@@ -1,7 +1,7 @@
 import { toLocalIso, type RecordV1 } from "../../../packages/record/index.ts";
 import { parseTranscript } from "../conversations.ts";
 import { recordChat } from "../chat.ts";
-import { AGENT_SESSION_SOURCES, AUDIO_SOURCES } from "../record-sources.ts";
+import { isAgentSessionRecord, AUDIO_SOURCES } from "../record-sources.ts";
 import { redactString } from "../redact.ts";
 import { materialBody } from "./material.ts";
 import { excerpt } from "./prompts.ts";
@@ -15,6 +15,7 @@ export interface DayReference { id: string; at: string; source: string; title: s
 export interface DayEvidence extends DayEvidenceInput {
   reference: DayReference;
   position?: "first" | "last" | "within_batch";
+  isSession?: true;
 }
 export type UnnumberedEvidence = Omit<DayEvidence, "key">;
 type Spoken = Pick<UnnumberedEvidence, "at" | "role" | "text" | "position" | "chat" | "speaker">;
@@ -70,7 +71,7 @@ export function sessionOpening(record: Pick<RecordV1, "source" | "title" | "body
 
 function spoken(record: Pick<RecordV1, "source" | "body" | "context">, original: DayRecord, end: number): Spoken[] | null {
   const at = original.t_start;
-  if (AGENT_SESSION_SOURCES.has(record.source)) {
+  if (isAgentSessionRecord(record.source, record.context)) {
     const finish = original.t_end ?? at;
     const messages = sessionMessages(record.body);
 
@@ -110,10 +111,11 @@ export function readDayEvidence({ id, at, source, title }: DayReference, origina
   if (body === null) return [];
   const reference = { id, at, source, title };
   const entries = spoken({ source: corrected ? "manual.correction" : original.source, body, context: original.context }, original, end);
+  const isSession = isAgentSessionRecord(original.source, original.context);
   return entries?.flatMap(entry => {
     const at = Date.parse(entry.at), text = entry.text.trim();
     return at >= start && at < end && text
-      ? [{ ...entry, source: original.source, text: excerpt(text, entry.role === "user" ? 600 : 350), reference }]
+      ? [{ ...entry, source: original.source, text: excerpt(text, entry.role === "user" ? 600 : 350), reference, ...(isSession ? { isSession: true as const } : {}) }]
       : [];
   }) ?? null;
 }
