@@ -140,7 +140,8 @@ export interface ProjectOutput { goal: string; status: string; people: string[] 
 // Keep the Chinese boundaries unchanged. The English form skips common abbreviations
 // and recognizes sentence-ending dots after numbers and before closing quotes.
 const SENTENCE_END = /(?:[。！？!?]+|(?<![\d.])\.(?=\s|$))[”’」』）)"']*/gu;
-const EN_SENTENCE_END = /(?:[。！？!?]+|(?<!\.)(?<!\b(?:e\.g|i\.e|Mr|Mrs|Ms|Dr|vs|etc))\.(?=[”’)"']*(?:\s|$)))[”’)"']*/giu;
+// Keep these never-ending abbreviations in step with sentenceAbbreviations in prompts/conversation-summary.json.
+const EN_SENTENCE_END = /(?:[。！？!?]+|(?<!\.)(?<!\b(?:e\.g|i\.e|Mr|Mrs|Ms|Dr|Prof|vs|etc|a\.m|p\.m|U\.S))\.(?=[”’)"']*(?:\s|$)))[”’)"']*/giu;
 const MAX_DAY_SUMMARY_SENTENCES = 4;
 const summaryLimit = (lang: Lang) => lang === "en" ? en.DAY_SUMMARY_WORDS : MAX_DAY_SUMMARY_CHARS;
 
