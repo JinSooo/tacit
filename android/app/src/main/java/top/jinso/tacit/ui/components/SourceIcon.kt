@@ -78,7 +78,7 @@ internal fun SourceIcon(source: String, size: Dp = 16.dp) {
     } else {
         Box(Modifier.size(size).background(tacitColors.fill, RoundedCornerShape(size * 0.28f))
             .semantics { contentDescription = name }, contentAlignment = Alignment.Center) {
-            Icon(painterResource(tool?.glyph ?: sourceGlyph(source)), null, Modifier.size(size * 0.66f), tint = tacitColors.muted)
+            Icon(painterResource(tool?.glyph ?: sourceGlyph(source)), null, Modifier.size(size * 0.75f), tint = tacitColors.muted)
         }
     }
 }

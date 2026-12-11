@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import top.jinso.tacit.R
+import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.ask.AskEvidence
 import top.jinso.tacit.ask.AskReply
@@ -37,7 +38,7 @@ internal fun AskPanel(
     val strings = uiStrings()
     val format = uiFormat()
     val accent = tacitColors.accent
-    LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 32.dp)) {
+    LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 32.dp)) {
         when {
             pending -> item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -57,7 +58,8 @@ internal fun AskPanel(
                         Text(strings.text(R.string.ask_not_found), color = tacitColors.muted, style = readingTextStyle)
                     }
                     if (answer.queries.isNotEmpty()) item {
-                        val conditions = answer.queries.joinToString("\n") { query ->
+                        // One quiet line of what was looked for; the answer, not the search terms, is the point.
+                        val conditions = answer.queries.joinToString(if (format.lang == AppLang.ZH) "、" else "; ") { query ->
                             val dates = listOfNotNull(query.from, query.to).distinct().joinToString("–")
                             listOfNotNull(query.keywords.takeIf(String::isNotBlank), dates.takeIf(String::isNotBlank),
                                 query.source?.let(format::sourceName)).joinToString(", ")
@@ -77,7 +79,8 @@ internal fun AskPanel(
                         }
                     }, Modifier.padding(bottom = 12.dp), color = tacitColors.readingBody, style = readingTextStyle)
                 }
-                if (followUp) item {
+                // Following up on "nothing found" has nothing to follow; the question stays in the box to reword.
+                if (followUp && sentences.isNotEmpty()) item {
                     TextButton(onFollowUp, contentPadding = PaddingValues(end = 12.dp)) { Text(strings.text(R.string.ask_follow_up)) }
                 }
             }
@@ -127,7 +130,7 @@ internal fun AskOriginalDetail(app: TacitApp, selection: AskOriginalSelection, i
     }
     Column(Modifier.fillMaxSize()) {
         PageBar("", onBack)
-        LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 32.dp)) {
+        LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 32.dp)) {
             val result = records
             when {
                 failed -> item { ReadRetryRow(strings.text(R.string.originals_unavailable), { retry++ }) }

@@ -1,5 +1,7 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.ui.components.PhIcons
+
 import top.jinso.tacit.data.DiagnosticButton
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -8,8 +10,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -55,6 +55,18 @@ import top.jinso.tacit.ui.components.Caption
 import top.jinso.tacit.ui.components.PrivacyLock
 import top.jinso.tacit.ui.components.ReadRetryRow
 import java.time.ZoneId
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import top.jinso.tacit.sync.LocalTimelineDay
+import top.jinso.tacit.ui.components.SourceIcon
+import top.jinso.tacit.ui.components.TextAction
+import java.time.LocalDate
 
 internal class ConversationSearchState {
     val list = LazyListState()
@@ -76,6 +88,9 @@ internal fun ConversationSearchPage(
     invalidation: Long, onBack: () -> Unit,
     onHit: (List<HistoryRecord>, ConversationSearchTarget) -> Unit,
     onRemoteCitation: (SyncDestination, AskEvidence) -> Unit,
+    timelineDays: Map<LocalDate, LocalTimelineDay> = emptyMap(),
+    localRootIds: Set<String> = emptySet(),
+    onTimelineHit: (String, LocalDate) -> Unit = { _, _ -> },
 ) {
     val strings = uiStrings()
     val format = uiFormat()
@@ -250,6 +265,9 @@ internal fun ConversationSearchPage(
         }, modifier = Modifier.focusRequester(focus), canAsk = canAsk,
             canSubmit = askJob == null && validAskQuestion(phrase), onAsk = ::submitAsk,
             onBack = { keyboard?.hide(); onBack() }, onSearch = { keyboard?.hide() },
+            placeholder = strings.text(
+                if (timelineDays.isEmpty()) R.string.search_phone_conversations else R.string.search_phone_and_timeline,
+            ),
         )
         if (askJob != null || askReply != null || askError != null) {
             AskPanel(askJob != null, askReply, askError, canAsk, onCancel = ::clearAsk, onFollowUp = {
@@ -264,37 +282,64 @@ internal fun ConversationSearchPage(
         }
         if (visible == null) return@Column
         val days = visible.days
+        // The computer's timeline the home page shows is searched too, so what you just read can be found again.
+        val timelineHits = remember(phrase, timelineDays, localRootIds) { findTimelineSegments(timelineDays, localRootIds, phrase) }
         if (days == null) {
             ReadRetryRow(strings.text(R.string.operation_failed), {
                 app.recentOperations.record(DiagnosticButton.RETRY)
                 state.result = null
                 retry++
             },
-                Modifier.padding(horizontal = 24.dp, vertical = 24.dp))
-        } else if (days.isEmpty()) {
-            Text(
-                strings.text(R.string.search_no_results),
-                Modifier.padding(horizontal = 24.dp, vertical = 24.dp),
-                style = MaterialTheme.typography.titleLarge, color = tacitColors.muted, fontFamily = FontFamily.Serif,
-            )
+                Modifier.padding(horizontal = 20.dp, vertical = 24.dp))
+        } else if (days.isEmpty() && timelineHits.isEmpty()) {
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    strings.text(R.string.search_no_results),
+                    style = MaterialTheme.typography.titleLarge, color = tacitColors.muted, fontFamily = FontFamily.Serif,
+                )
+                // Not on this phone is not the end: asking reads everything the computer keeps.
+                if (canAsk) Box(Modifier.offset(x = (-12).dp)) {
+                    TextAction(strings.text(R.string.search_ask_instead), ::submitAsk,
+                        enabled = askJob == null && validAskQuestion(phrase), color = tacitColors.accent)
+                }
+            }
         } else LazyColumn(
             state = state.list, contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
         ) {
-            days.forEach { day ->
-                item(key = "day-${day.date}") {
-                    val start = day.date.atStartOfDay(zone).toInstant().toEpochMilli()
+            val phoneByDay = days.associate { it.date to it.hits }
+            val timelineByDay = timelineHits.groupBy(TimelineSearchHit::date)
+            val dates = (phoneByDay.keys + timelineByDay.keys).sortedDescending()
+            dates.forEach { date ->
+                item(key = "day-$date") {
+                    val start = date.atStartOfDay(zone).toInstant().toEpochMilli()
                     Text(
-                        format.calendarDate(start, year = day.date.year != clock.today.year),
+                        format.calendarDate(start, year = date.year != clock.today.year),
                         Modifier.padding(top = 16.dp, bottom = 4.dp).semantics { heading() },
                         style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif,
                     )
                 }
-                items(day.hits, key = { "conversation-${it.conversation.key}" }) { hit ->
-                    SearchConversationRow(hit) {
-                        // The conversation page reads the current text itself, so a tap never waits for a refresh.
-                        if (active && state.query.trim() == phrase) {
-                            keyboard?.hide()
-                            onHit(hit.conversation.records, hit.target)
+                val rows = phoneByDay[date].orEmpty().map { it.conversation.start to it } +
+                    timelineByDay[date].orEmpty().map { it.segment.item.start.toEpochMilli() to it }
+                items(rows.sortedByDescending { it.first }.map { it.second }, key = { hit ->
+                    when (hit) {
+                        is ConversationSearchHit -> "conversation-${hit.conversation.key}"
+                        is TimelineSearchHit -> hit.entryKey
+                        else -> hit.hashCode()
+                    }
+                }) { hit ->
+                    when (hit) {
+                        is ConversationSearchHit -> SearchConversationRow(hit) {
+                            // The conversation page reads the current text itself, so a tap never waits for a refresh.
+                            if (active && state.query.trim() == phrase) {
+                                keyboard?.hide()
+                                onHit(hit.conversation.records, hit.target)
+                            }
+                        }
+                        is TimelineSearchHit -> SearchTimelineRow(hit) {
+                            if (active && state.query.trim() == phrase) {
+                                keyboard?.hide()
+                                onTimelineHit(hit.entryKey, hit.date)
+                            }
                         }
                     }
                 }
@@ -307,30 +352,82 @@ internal fun ConversationSearchPage(
 internal fun ConversationSearchInput(
     query: String, onChange: (String) -> Unit, modifier: Modifier = Modifier,
     canAsk: Boolean, canSubmit: Boolean, onAsk: () -> Unit, onBack: () -> Unit, onSearch: () -> Unit,
+    placeholder: String = uiStrings().text(R.string.search_phone_conversations),
 ) {
     val strings = uiStrings()
     Row(
-        Modifier.fillMaxWidth().padding(start = 4.dp, end = 20.dp, top = 8.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth().padding(start = 4.dp, end = if (canAsk && query.isNotBlank()) 8.dp else 20.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Outlined.ArrowBack, strings.text(R.string.back), tint = tacitColors.ink)
+            Icon(PhIcons.Back, strings.text(R.string.back), tint = tacitColors.ink)
         }
-        OutlinedTextField(
+        // A quiet filled field like the Mac's: no heavy outline; clearing sits inside, asking sits outside, apart.
+        BasicTextField(
             value = query,
             onValueChange = onChange,
-            modifier = Modifier.weight(1f).then(modifier)
-                .semantics { contentDescription = strings.text(R.string.search_phone_conversations) },
-            placeholder = {
-                Text(strings.text(R.string.search_phone_conversations), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            },
+            modifier = Modifier.weight(1f).then(modifier).semantics { contentDescription = placeholder },
             singleLine = true,
-            trailingIcon = if (canAsk) {
-                { TextButton(onAsk, enabled = canSubmit, shape = MaterialTheme.shapes.small) { Text(strings.text(R.string.ask)) } }
-            } else null,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = tacitColors.ink),
+            cursorBrush = SolidColor(tacitColors.accent),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+            decorationBox = { field ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .background(tacitColors.fill, MaterialTheme.shapes.medium).padding(start = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(PhIcons.Search, null, Modifier.size(20.dp), tint = tacitColors.muted)
+                    Box(Modifier.weight(1f).padding(start = 8.dp, end = if (query.isEmpty()) 12.dp else 0.dp)) {
+                        if (query.isEmpty()) Text(placeholder, color = tacitColors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        field()
+                    }
+                    AnimatedVisibility(query.isNotEmpty(), enter = fadeIn(Motion.quick()), exit = fadeOut(Motion.quick())) {
+                        IconButton(onClick = { onChange("") }) {
+                            Icon(PhIcons.Close, strings.text(R.string.clear_search), Modifier.size(18.dp), tint = tacitColors.muted)
+                        }
+                    }
+                }
+            },
         )
+        // Asking needs a question; until there is one the button is not there rather than grey.
+        AnimatedVisibility(canAsk && query.isNotBlank(), enter = fadeIn(Motion.quick()) + expandHorizontally(Motion.enter()),
+            exit = fadeOut(Motion.quick()) + shrinkHorizontally(Motion.exit())) {
+            TextAction(strings.text(R.string.ask), onAsk, enabled = canSubmit, color = tacitColors.accent)
+        }
+    }
+}
+
+/** A computer timeline segment found in search: the words that matched first, the segment's title under them. */
+@Composable
+private fun SearchTimelineRow(hit: TimelineSearchHit, onClick: () -> Unit) {
+    val format = uiFormat()
+    val item = hit.segment.item
+    val accent = tacitColors.accent
+    fun marked(text: String, range: IntRange?) = buildAnnotatedString {
+        append(text)
+        if (range != null) addStyle(SpanStyle(color = accent, background = accent.copy(alpha = 0.14f)), range.first, range.last + 1)
+    }
+    val lead = hit.snippet?.let { marked(it.text, it.highlight) } ?: marked(item.title, hit.titleMatch)
+    val under = if (hit.snippet != null) marked(item.title, hit.titleMatch) else marked(item.description, null)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
+            .clearAndSetSemantics { contentDescription = listOf(format.clock(item.start.toEpochMilli()), item.title, item.description)
+                .filter(String::isNotBlank).joinToString(", ") }
+            .padding(vertical = 12.dp),
+    ) {
+        Caption(format.clock(item.start.toEpochMilli()), Modifier.width(format.timeColumnWidth.dp), color = tacitColors.ink)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(lead, color = tacitColors.readingBody, style = readingTextStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (under.isNotBlank()) Text(under, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                    color = if (hit.snippet != null) tacitColors.ink else tacitColors.muted,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                else Spacer(Modifier.weight(1f))
+                item.sources.firstOrNull()?.let { SourceIcon(it) }
+            }
+        }
     }
 }
 

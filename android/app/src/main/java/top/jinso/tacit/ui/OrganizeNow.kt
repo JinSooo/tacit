@@ -6,11 +6,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withLink
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
+import top.jinso.tacit.ui.components.TextAction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -120,19 +122,20 @@ internal fun rememberOrganizeNowAction(
 internal fun OrganizeNowLine(action: OrganizeNowAction, modifier: Modifier) {
     val strings = uiStrings()
     val text = when (val status = action.status) {
-        OrganizeNowStatus.Ready -> buildAnnotatedString {
-            append(strings.quantity(R.plurals.organize_draft_count, action.drafts, countLabel(action.drafts)))
-            append(" · ")
-            withLink(
-                LinkAnnotation.Clickable(
-                    "organize-now", TextLinkStyles(style = SpanStyle(color = tacitColors.accent)),
-                    linkInteractionListener = { action.request() },
-                ),
-            ) { append(strings.text(R.string.organize_now)) }
+        // The count and its button sit side by side; the button keeps a full touch target instead of a link in the text.
+        OrganizeNowStatus.Ready -> {
+            Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(strings.quantity(R.plurals.organize_draft_count, action.drafts, countLabel(action.drafts)),
+                    Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = tacitColors.muted)
+                TextAction(strings.text(R.string.organize_now), action.request, color = tacitColors.accent)
+            }
+            return
         }
-        is OrganizeNowStatus.Working -> buildAnnotatedString { append(strings.text(R.string.organizing_now)) }
-        is OrganizeNowStatus.Note -> buildAnnotatedString { append(strings.text(status.text)) }
+        is OrganizeNowStatus.Working -> strings.text(R.string.organizing_now)
+        is OrganizeNowStatus.Note -> strings.text(status.text)
         OrganizeNowStatus.Unavailable -> return
     }
-    Text(text, modifier, style = MaterialTheme.typography.bodyMedium, color = tacitColors.muted)
+    Box(modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = tacitColors.muted)
+    }
 }

@@ -1,5 +1,11 @@
 package top.jinso.tacit.ui
 
+import androidx.compose.ui.platform.LocalHapticFeedback
+
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+
+import top.jinso.tacit.ui.components.TacitMenu
+
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
@@ -38,14 +44,16 @@ internal fun ParticipantNameMenu(onName: (() -> Unit)?, private: Boolean, copyTe
     val context = LocalContext.current
     val label = strings.text(R.string.conversation_name_participant)
     var menu by remember { mutableStateOf(false) }
+    // Long press gives the same tick as a long press on a segment, so both read as "a menu is coming".
+    val haptic = LocalHapticFeedback.current
     // Long press opens this menu instead of a text selection, like an original line. The menu also lives outside the
     // page's selection: a selectable in a popup crashes the selection manager ("layouts are not part of the same hierarchy").
     DisableSelection {
         Box(Modifier.fillMaxWidth()
-            .pointerInput(Unit) { detectTapGestures(onLongPress = { menu = true }) }
+            .pointerInput(Unit) { detectTapGestures(onLongPress = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }) }
             .semantics { onLongClick(label) { menu = true; true } }) {
             content()
-            DropdownMenu(menu, onDismissRequest = { menu = false }) {
+            TacitMenu(menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; onName() })
                 DropdownMenuItem(text = { Text(strings.text(R.string.copy)) }, onClick = {
                     menu = false
