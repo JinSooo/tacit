@@ -2,6 +2,7 @@ import SwiftUI
 import CollectorCore
 
 struct ThreadStoryPage: View {
+  @Environment(\.readingScale) private var readingScale
   let id: String
   @Environment(ViewerStore.self) private var store
   let location: ReadingSession.Location
@@ -12,12 +13,12 @@ struct ThreadStoryPage: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 28) {
         if reading.loadedRevision == store.revision, let error = title.error {
-          ReadingNote(text: error, tone: .problem) { Task { await load() } }
+          ReadingNote(readingScale: readingScale, text: error, tone: .problem) { Task { await load() } }
             .padding(.horizontal, TimelineReadingLayout.edge)
         } else if reading.loadedRevision == store.revision, let name = title.value {
           Text(name)
-            .font(.system(size: TextSize.heading, weight: .semibold)).foregroundStyle(Palette.ink)
-            .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+            .font(.system(size: TextSize.scaled(TextSize.heading, readingScale), weight: .semibold)).foregroundStyle(Palette.ink)
+            .lineSpacing(TextSize.scaled(4, readingScale)).fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, TimelineReadingLayout.edge)
             .accessibilityAddTraits(.isHeader)
           StoryUpdates(threadId: id, location: location, standalone: true)
@@ -54,12 +55,13 @@ struct ThreadStoryPage: View {
 /// 按天分组的页面里每一天的小标题：和时间线的大日期同一种宋体，星期用淡色小字。
 /// 天和天之间靠这一行和上面的留白分开，不画线。
 struct TimelineDayHeading: View {
+  @Environment(\.readingScale) private var readingScale
   let day: Date
 
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
       Text(Fmt.date(day)).font(.serif(TextSize.title)).foregroundStyle(Palette.ink)
-      Text(ViewerFormat.weekday(day)).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
+      Text(ViewerFormat.weekday(day)).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
     }
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(.isHeader)
@@ -68,6 +70,7 @@ struct TimelineDayHeading: View {
 
 /// 按时间正序读经过，同一天只标一次日期。
 struct StoryUpdates: View {
+  @Environment(\.readingScale) private var readingScale
   let threadId: String
   @Environment(ViewerStore.self) private var store
   var location = ReadingSession.Location()
@@ -81,11 +84,11 @@ struct StoryUpdates: View {
   var body: some View {
     Group {
       if reading.loadedRevision == store.revision, let error = story.error {
-        ReadingNote(text: error, tone: .problem) { Task { await load() } }
+        ReadingNote(readingScale: readingScale, text: error, tone: .problem) { Task { await load() } }
           .padding(.horizontal, TimelineReadingLayout.edge)
       } else if reading.loadedRevision == store.revision, let days = story.value {
         if days.isEmpty {
-          ReadingNote(text: L10n.noTaskActivity, scale: standalone ? .page : .section)
+          ReadingNote(readingScale: readingScale, text: L10n.noTaskActivity, scale: standalone ? .page : .section)
             .padding(.horizontal, TimelineReadingLayout.edge)
         } else {
           updates(days)

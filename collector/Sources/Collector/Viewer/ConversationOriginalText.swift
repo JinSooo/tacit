@@ -3,6 +3,7 @@ import SwiftUI
 
 /// The original stays in one text storage so selection and line wrapping survive a source jump.
 struct ConversationOriginalText: View, Animatable {
+  @Environment(\.readingScale) private var readingScale
   let text: String
   let highlights: [NSRange]
   let accent: Color
@@ -16,7 +17,8 @@ struct ConversationOriginalText: View, Animatable {
 
   var body: some View {
     OriginalTextRepresentable(text: text, highlights: intensity > 0 ? highlights : [], reference: reference,
-                              highlightColor: NSColor(accent).withAlphaComponent(0.13 * intensity))
+                              highlightColor: NSColor(accent).withAlphaComponent(0.13 * intensity),
+                              fontSize: TextSize.scaled(TextSize.reading, readingScale))
   }
 
   /// Citations count literal LF boundaries, even when the stored line is blank or ends with CR.
@@ -44,6 +46,7 @@ private struct OriginalTextRepresentable: NSViewRepresentable {
   let highlights: [NSRange]
   let reference: ConversationOriginalTextView.Reference
   let highlightColor: NSColor
+  let fontSize: CGFloat
 
   func makeNSView(context: Context) -> ConversationOriginalTextView {
     let view = ConversationOriginalTextView()
@@ -52,13 +55,13 @@ private struct OriginalTextRepresentable: NSViewRepresentable {
   }
 
   func updateNSView(_ view: ConversationOriginalTextView, context: Context) {
-    view.setTranscript(text)
+    view.setTranscript(text, fontSize: fontSize)
     view.setHighlights(highlights, color: highlightColor)
   }
 
   func sizeThatFits(_ proposal: ProposedViewSize, nsView: ConversationOriginalTextView, context: Context) -> CGSize? {
     guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-    nsView.setTranscript(text)
+    nsView.setTranscript(text, fontSize: fontSize)
     return nsView.transcriptSize(width: width)
   }
 }
@@ -72,6 +75,7 @@ final class ConversationOriginalTextView: NSTextView {
   private var highlightColor: NSColor?
   /// Compare against the Swift string we set: reading `string` bridges the whole storage on every animation frame.
   private var currentText = ""
+  private var currentFontSize = TextSize.reading
   private let storage = NSTextStorage()
 
   init() {
@@ -94,18 +98,26 @@ final class ConversationOriginalTextView: NSTextView {
 
   required init?(coder: NSCoder) { nil }
 
-  func setTranscript(_ text: String) {
-    guard currentText != text else { return }
+  func setTranscript(_ text: String, fontSize: CGFloat = TextSize.reading) {
+    let textChanged = currentText != text
+    guard textChanged || currentFontSize != fontSize else { return }
     currentText = text
-    highlighted = []
-    highlightColor = nil
+    currentFontSize = fontSize
     let paragraph = NSMutableParagraphStyle()
-    paragraph.lineSpacing = TextSize.readingLineSpacing()
-    textStorage?.setAttributedString(NSAttributedString(string: text, attributes: [
-      .font: NSFont.systemFont(ofSize: TextSize.reading),
+    paragraph.lineSpacing = TextSize.readingLineSpacing(fontSize)
+    let attributes: [NSAttributedString.Key: Any] = [
+      .font: NSFont.systemFont(ofSize: fontSize),
       .foregroundColor: NSColor(Palette.readingBody),
       .paragraphStyle: paragraph,
-    ]))
+    ]
+    if textChanged {
+      highlighted = []
+      highlightColor = nil
+      storage.setAttributedString(NSAttributedString(string: text, attributes: attributes))
+    } else {
+      // Relayout in place when only the font changes, preserving the selected range.
+      storage.setAttributes(attributes, range: NSRange(location: 0, length: storage.length))
+    }
     invalidateIntrinsicContentSize()
   }
 
