@@ -43,13 +43,12 @@ enum SettingsGroup: String, CaseIterable, Identifiable {
 
 /// 设置里点进去的下一级页面。
 enum SettingsSubpage: String, Hashable {
-  case models, screenSources, appearance, backup, privacyRules, audioRetention, catchUp, spaceCleanup, fullBackup, backend, audit
+  case models, screenSources, backup, privacyRules, audioRetention, catchUp, spaceCleanup, fullBackup, backend, audit
 
   var title: String {
     switch self {
     case .models: return L10n.Settings.summaryModelRow
     case .screenSources: return L10n.Settings.screenAndWeb
-    case .appearance: return L10n.Settings.appearance
     case .backup: return L10n.Settings.automaticBackup
     case .privacyRules: return L10n.Settings.passwordsAndPrivateContent
     case .audioRetention: return L10n.Settings.keepOriginalAudio
@@ -109,7 +108,6 @@ struct SettingsSubpageView: View {
         DirectConnectionNotice(message: RemoteBackendSettingsModel.modelsNotice)
       }
     case .screenSources: ScreenSourcesSettingsView()
-    case .appearance: SettingsForm { AppearanceSettingsSection() }.tint(accent)
     case .backup: BackupSettingsView()
     case .privacyRules: PrivacyRulesView()
     case .audioRetention: SettingsForm { AudioRetentionSettings() }.tint(accent)
@@ -261,15 +259,17 @@ struct GeneralSettingsView: View {
   @Environment(\.viewerAccent) private var accent
   @EnvironmentObject private var language: LanguageStore
   @Environment(ViewerStore.self) private var store
-  @AppStorage(ViewerAppearance.preferenceKey) private var appearance = ViewerAppearance.system
 
   var body: some View {
+    // 三组：让它一直在跑、数据有备份；看起来什么样；版本（docs/rules/settings-ui.md）。
     SettingsForm {
-      if !store.isRemoteBackend, let app = store.controls as? AppDelegate {
-        Section { AutoBackupSummaryRow(config: app.config) }
+      Section {
+        if !store.isRemoteBackend, let app = store.controls as? AppDelegate {
+          AutoBackupSummaryRow(config: app.config)
+        }
+        LoginStartupRows()
       }
       Section {
-        LoginStartupRows()
         SettingsRow {
           Picker(L10n.Settings.displayLanguage, selection: $language.preference) {
             ForEach(LanguagePreference.allCases, id: \.self) { preference in
@@ -286,9 +286,8 @@ struct GeneralSettingsView: View {
             SettingsHelp(topic: L10n.Settings.language, text: L10n.Settings.languageNote)
           }
         }
-        SettingsLinkRow(title: L10n.Settings.appearance, value: appearance.title) {
-          store.path.append(.settings(.appearance))
-        }
+        AppearanceSettingsRow()
+        ThemeColorSettingsRow()
       }
       Section {
         SettingsVersionRow(notice: store.update)
