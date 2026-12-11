@@ -46,8 +46,11 @@ import CollectorCore
       let store = try AudioStore(dataDirectory: root)
       let recorder = diagnosticRoot.flatMap { directory in scope.flatMap { store.operationRecorder(directory: directory, scope: $0) } }
       let launch = env["RA_OPERATION_WORKER"].flatMap { recorder?.trace(.transcription, subject: $0) }
+      let settingsDirectory = remoteDelivery ? diagnosticRoot ?? root : root
+      let cloud = CloudTranscription(settings: { CloudTranscriptionSettings.load(in: settingsDirectory) },
+                                     readKey: CloudTranscriptionSecrets().read)
       let worker = Worker(store: store, hub: transport, device: device, remoteDelivery: remoteDelivery,
-                          recorder: recorder, launch: launch, loadMusicTagger: {
+                          recorder: recorder, launch: launch, cloud: cloud, loadMusicTagger: {
         try MusicTaggerProcess.load(directory: models.appendingPathComponent("audio-tagging", isDirectory: true),
                                     executable: URL(fileURLWithPath: CommandLine.arguments[0]))
       }) { try Models(directory: models) }

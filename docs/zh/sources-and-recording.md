@@ -1,4 +1,4 @@
-<!-- source: docs/sources-and-recording.md @ 4e9f1274f06236c2e83ac5198d77474cae9110a7 -->
+<!-- source: docs/sources-and-recording.md @ 282ee538d3f4b214eaf3af650d5b307957b99be3 -->
 
 [English](../sources-and-recording.md) | 简体中文
 
@@ -89,7 +89,7 @@ Mac 录音默认固定使用 **自带麦克风**，不跟随系统默认输入�
 
 在 Android 上，[从首页下载语音模型](android-and-sync.md#3-下载语音模型)，大小约 280 MB。
 
-转写始终在录音的那台设备上完成，Tacit 不会把音频发给云端转写服务。
+默认在录音的那台设备上转写。想改用云端服务，在 Mac 的 **设置 › 记录 › 录音 › 转写** 或 Android 的 **设置 › 高级 › 语音转写 › 转写** 选 **云端**，再选阿里百炼、硅基流动或 OpenAI 兼容服务并填入 API key，点 **测试连接** 核对。只有需要转写的人声片段会上传到所选提供商；认出你的声音、分清说话人仍在本机完成，电脑上的后台服务不接收音频。提供商连不上或报错时，这一段改用本机模型转写。
 
 ## 微信对话（Mac 与 Windows，可选）
 

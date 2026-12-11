@@ -370,13 +370,16 @@ public enum WorkerLogic {
       "media": [["path": "audio/\(meta.t_start.prefix(10))/\(meta.id)", "kind": "audio", "expires": retention == 0 ? NSNull() : LocalTime.iso(AudioPolicy.date(meta.t_end)!.addingTimeInterval(Double(retention) * 86400)) as Any]]]
   }
   public static func wav(_ samples: [Float]) -> Data {
+    wav(pcm16: samples.lazy.map { Int16((max(-1, min(1, $0)) * 32767).rounded()) })
+  }
+  package static func wav(pcm16 samples: some Collection<Int16>) -> Data {
     var data = Data()
     func text(_ s: String) { data.append(contentsOf: s.utf8) }
     func u32(_ n: UInt32) { var n = n.littleEndian; withUnsafeBytes(of: &n) { data.append(contentsOf: $0) } }
     func u16(_ n: UInt16) { var n = n.littleEndian; withUnsafeBytes(of: &n) { data.append(contentsOf: $0) } }
     text("RIFF"); u32(UInt32(36 + samples.count * 2)); text("WAVEfmt "); u32(16); u16(1); u16(1); u32(16000); u32(32000); u16(2); u16(16)
     text("data"); u32(UInt32(samples.count * 2))
-    for s in samples { u16(UInt16(bitPattern: Int16((max(-1, min(1, s)) * 32767).rounded()))) }
+    for sample in samples { u16(UInt16(bitPattern: sample)) }
     return data
   }
 }
