@@ -61,6 +61,24 @@ test.each([
   } finally { ctx.cleanup(); }
 });
 
+test("一台设备离说话人更近、多听到很多话时仍算同一场", () => {
+  // Regression: requiring each side to cover half of the other rejected every
+  // real pair, because the nearer device hears far more speech.
+  const ctx = setup();
+  try {
+    const nearOnly = [...different, "仓库北门的旧推车已经换上了新的橡胶轮子。", "下午的茶歇改在二楼会议室的落地窗旁边。",
+      "打印好的签到表夹在前台左侧的黑色文件夹里。", "备用的延长线放进了工具柜最下面一层抽屉。"];
+    const near: Utterance[] = shared.flatMap((text, i) => [[1 + i * 2, text], [2 + i * 2, nearOnly[i * 2]!], [2 + i * 2, nearOnly[i * 2 + 1]!]] as Utterance[]);
+    const records = [
+      recording("mac.audio", "synthetic-desktop", 0, 10, near),
+      recording("android.audio", "synthetic-remote", 0, 10, shared.map((text, i) => [1 + i * 2, text] as const)),
+    ];
+    expect(ctx.db.ingest(records).accepted).toBe(2);
+    const drafts = dayDrafts(ctx.db, base, base + 40 * minute, { covered: new Set() });
+    expect(drafts.map(({ record_ids }) => record_ids)).toEqual([records.map(r => r.id)]);
+  } finally { ctx.cleanup(); }
+});
+
 test("Windows 录音也可参与同一场，时间重叠只算一次", () => {
   const ctx = setup();
   try {
