@@ -600,4 +600,5 @@
     <string name="phone_archive_invalid">文件已损坏，或导出格式不受支持。</string>
     <string name="phone_archive_changed">导出期间记录有变动，请重试。</string>
     <string name="phone_archive_cleanup_failed">无法移除未完成的导出文件，请在文件管理中删除。</string>
+    <string name="screen_text_expired">屏幕文字只保留 2 天，应用、标题和时长仍在。</string>
 </resources>

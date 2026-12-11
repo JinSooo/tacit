@@ -3,6 +3,7 @@ import SwiftUI
 import CollectorCore
 
 struct RecordQuote: Decodable {
+  enum Unavailable: Error, Equatable { case bodyExpired }
   let recordId: String
   let versionId: String
   let text: String
@@ -10,6 +11,7 @@ struct RecordQuote: Decodable {
   let tStart: String
   let versionSource: String
   let versionTime: String
+  let bodyExpired: Bool?
 
   var clipboardText: String {
     let provenance = [
@@ -32,6 +34,7 @@ struct RecordQuote: Decodable {
 
   @MainActor static func canSelect(record: HistoryRecord, version: HistoryRecord, project: String?,
                                    api: HubAPI, binding: HubBinding.Route) async throws -> Bool {
+    if version.bodyExpired { throw Unavailable.bodyExpired }
     guard let body = version.body else { return false }
     let scalars = body.unicodeScalars
     // JavaScript trim treats a BOM as whitespace and U+0085 as text. A single scalar also keeps the probe bounded.
@@ -40,6 +43,7 @@ struct RecordQuote: Decodable {
     }) else { return false }
     let range = NSRange(first..<scalars.index(after: first), in: body)
     let quote = try await api.recordQuote(record.id, version: version.id, range: range, project: project, binding: binding)
+    if quote.bodyExpired == true { throw Unavailable.bodyExpired }
     return quote.matches(record: record, version: version, selection: String(scalars[first]))
   }
 
@@ -54,6 +58,7 @@ struct RecordQuote: Decodable {
     let quote = try await api.recordQuote(record.id, version: version.id, range: range, project: project, binding: binding)
     try Task.checkCancellation()
     guard active(), api.currentBinding == binding else { throw CancellationError() }
+    if quote.bodyExpired == true { throw Unavailable.bodyExpired }
     guard quote.matches(record: record, version: version, selection: selection) else {
       throw HubError(status: 0, kind: .badResponse)
     }
@@ -99,6 +104,7 @@ struct RecordLiveActions<Actions: View, Leading: View, Trailing: View>: View {
   @State private var pickedVersion: String?
   @State private var verifiedVersion: String?
   @State private var versionUnavailable = false
+  @State private var expiredVersions = Set<String>()
   @State private var selection = NSRange()
   @State private var copied = false
   @State private var quoteError = false
@@ -110,7 +116,7 @@ struct RecordLiveActions<Actions: View, Leading: View, Trailing: View>: View {
   @State private var readsCursor: String?
 
   private var versions: [HistoryRecord] {
-    ([detail.record] + detail.corrections).filter { $0.sensitivity != "private" && !($0.body ?? "").isEmpty }
+    ([detail.record] + detail.corrections).filter { !$0.bodyExpired && $0.sensitivity != "private" && !($0.body ?? "").isEmpty }
   }
 
   private var version: HistoryRecord? {
@@ -124,10 +130,10 @@ struct RecordLiveActions<Actions: View, Leading: View, Trailing: View>: View {
       RecordActionRow(showsMenu: hasOwnItems || isPublic) { actions } menu: {
         leading
         if isPublic {
-          if version != nil {
+          if let version, !expiredVersions.contains(version.id) {
             Button(L10n.selectAQuote + "…") {
               guard !quoteOpen else { return }
-              if version?.id == preferredVersion, let initialRange { selection = initialRange }
+              if version.id == preferredVersion, let initialRange { selection = initialRange }
               Motion.animate { quoteOpen = true }
             }
           }
@@ -177,14 +183,19 @@ struct RecordLiveActions<Actions: View, Leading: View, Trailing: View>: View {
           }
         }
       }
-      if verifiedVersion == version.id {
+      if expiredVersions.contains(version.id) {
+        Text(L10n.screenTextExpired).foregroundStyle(Palette.muted)
+      } else if verifiedVersion == version.id {
         RecordQuoteField(text: version.body ?? "", label: label, selection: $selection) { copy($0, version: version) }
           .id(version.id)
           .frame(height: 170)
           .card(Radius.control)
         FlowLayout(spacing: 8) {
           if markable(selection, in: version) {
-            QuoteMarkAction(record: detail.record.id, version: version.id, range: selection, binding: binding)
+            QuoteMarkAction(record: detail.record.id, version: version.id, range: selection, binding: binding) {
+              verifiedVersion = nil
+              expiredVersions.insert(version.id)
+            }
               .id([version.id, String(selection.location), String(selection.length)])
           }
           Button(L10n.text(zh: "复制原话与出处", en: "Copy quote with source")) { copy(selection, version: version) }
@@ -195,7 +206,7 @@ struct RecordLiveActions<Actions: View, Leading: View, Trailing: View>: View {
       } else if !versionUnavailable {
         ProgressView().controlSize(.small)
       }
-      if quoteError || versionUnavailable { Text(L10n.text(zh: "无法核对这句原话，请重新打开记录。", en: "Couldn’t verify the quote. Reopen the record."))
+      if !expiredVersions.contains(version.id), quoteError || versionUnavailable { Text(L10n.text(zh: "无法核对这句原话，请重新打开记录。", en: "Couldn’t verify the quote. Reopen the record."))
         .foregroundStyle(Palette.attention) }
     }
   }
@@ -241,8 +252,17 @@ struct RecordLiveActions<Actions: View, Leading: View, Trailing: View>: View {
   private func verifyVersion(_ version: HistoryRecord) async {
     let revision = store.revision
     while !Task.isCancelled {
-      let available = try? await RecordQuote.canSelect(record: detail.record, version: version, project: project,
-        api: store.api, binding: binding)
+      let available: Bool
+      do {
+        available = try await RecordQuote.canSelect(record: detail.record, version: version, project: project,
+          api: store.api, binding: binding)
+      } catch RecordQuote.Unavailable.bodyExpired {
+        guard !Task.isCancelled, quoteOpen, self.version?.id == version.id, revision == store.revision,
+              store.api.currentBinding == binding else { return }
+        resetSelection()
+        expiredVersions.insert(version.id)
+        return
+      } catch { available = false }
       guard !Task.isCancelled, quoteOpen, !versionUnavailable, self.version?.id == version.id, revision == store.revision,
             store.api.currentBinding == binding else { return }
       guard available == true else {
@@ -283,6 +303,10 @@ struct RecordLiveActions<Actions: View, Leading: View, Trailing: View>: View {
             quoteOpen && verifiedVersion == version.id && revision == store.revision && store.canReadLiveProjectEvidence
           }
         copied = true
+      } catch RecordQuote.Unavailable.bodyExpired {
+        guard !Task.isCancelled else { return }
+        verifiedVersion = nil
+        expiredVersions.insert(version.id)
       } catch {
         guard !Task.isCancelled else { return }
         if let error = error as? HubError, [401, 403, 404].contains(error.status) {

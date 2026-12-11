@@ -7,6 +7,7 @@ import { version } from "../../package.json";
 import { createHandler } from "../src/server.ts";
 import { connectAgent } from "../src/agents-install.ts";
 import { DistillStore } from "../src/distill/store.ts";
+import { expireScreenTextBatch } from "../src/screen-text-retention.ts";
 import { fixture, networkDenied, reviewEvidence, setup } from "./helpers.ts";
 
 import { readHub } from "../src/agent-cli/client.ts";
@@ -413,6 +414,17 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
       ["claude-code", "/synthetic-empty", "empty", undefined],
     ]);
     expect(contexts[0].session).toMatch(/^[0-9a-f-]{36}$/);
+    expect(expireScreenTextBatch(ctx.db, Date.parse(source.t_start) + 49 * 3_600_000)).toBe(1);
+    const expired = await run(ctx.dir, ["mcp", "--tool", "codex"], [
+      call(12, "search", { query: "needle", source: source.source }),
+      call(13, "get", { id: `v:${source.id}`, level: "detail" }),
+    ].join("\n"), env);
+    expect(expired.code).toBe(0);
+    expect(expired.stderr).toBe("");
+    const [hits, opened] = expired.stdout.trim().split("\n").map(line => JSON.parse(JSON.parse(line).result.content[0].text));
+    expect(hits.records[0]).toMatchObject({ id: `v:${source.id}`, body: "", body_expired: true });
+    expect(opened.item).toMatchObject({ version_id: source.id, content_hash: pinned.item.content_hash, body: "", body_expired: true });
+    expect(opened.citation_ref).toBeUndefined();
   } finally { await server?.stop(true); ctx.cleanup(); }
 }, process.platform === "win32" ? 20_000 : undefined);
 

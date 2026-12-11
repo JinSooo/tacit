@@ -63,12 +63,13 @@ export function reviewEvidence(store: DistillStore, threadID: string, at = Date.
   store.assign(id,threadID,"user",1);
   return { id: record.id, at: time };
 }
-export function setup() {
+export function setup(screenTextClock: () => number = () => 0) {
   const dir = mkdtempSync(join(tmpdir(), "ra-hub-test-"));
   // 每个测试只传入合成环境，绝不会读取或创建真实钥匙串。
   const config = loadConfig({ RA_DATA_DIR: dir, RA_DB_KEY: "synthetic-db-key-0123456789", RA_PORT: "0" });
   const file = join(dir, "history.db");
-  const db = new HubDB(file, config.dbKey);
+  // Most test fixtures represent historical events but exercise unrelated read and write behavior.
+  const db = new HubDB(file, config.dbKey, { screenTextClock });
   const ctx = { dir, config, file, db, cleanup() { ctx.db.close(); removeFile(dir, { recursive: true, force: true }); } };
   return ctx;
 }
