@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-package struct WeChatForwardMessage: Equatable {
+package struct WeChatForwardMessage: Equatable, Sendable {
   package let sender: String
   package let time: Date
   package let localMinute: String

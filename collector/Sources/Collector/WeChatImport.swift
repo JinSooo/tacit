@@ -3,6 +3,26 @@ import CollectorCore
 import CryptoKit
 import Foundation
 
+@MainActor final class WeChatImportArchiveReader {
+  private let queue = DispatchQueue(label: "tacit.wechat-import", qos: .userInitiated)
+  private let parse: @Sendable (WeChatForwardArchive.Input) -> [WeChatForwardMessage]?
+
+  init(parse: @escaping @Sendable (WeChatForwardArchive.Input) -> [WeChatForwardMessage]? = { $0.read() }) {
+    self.parse = parse
+  }
+
+  func read(_ urls: [URL], receive: @escaping @MainActor ([WeChatForwardMessage]?) -> Void) {
+    for url in urls {
+      // Retain the open file before the caller can unlink its temporary copy.
+      let input = WeChatForwardArchive.Input(url)
+      queue.async { [parse] in
+        let messages = input.flatMap(parse)
+        DispatchQueue.main.async { receive(messages) }
+      }
+    }
+  }
+}
+
 struct WeChatImportOpenURLs {
   let timelineDay: Date?
   let archives: [URL]

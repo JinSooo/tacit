@@ -14,6 +14,8 @@ import SwiftUI
   private var window: NSPanel?
   private var ready = false
   private var pending: [[WeChatForwardMessage]?] = []
+  private var reading = 0
+  private let archiveReader = WeChatImportArchiveReader()
   private var memory: WeChatImportMemory?
   private let memoryFile: WeChatImportMemoryFile
   private let device: String
@@ -29,16 +31,20 @@ import SwiftUI
     self.enqueue = enqueue
   }
 
-  var hasPending: Bool { !pending.isEmpty }
+  var hasPending: Bool { reading > 0 || !pending.isEmpty }
 
   func receive(_ urls: [URL]) {
-    // WeChat owns these temporary URLs. Retain the parsed messages before returning to AppKit.
-    pending.append(contentsOf: urls.map { WeChatForwardArchive.read($0) })
     if let window, ready {
       window.makeKeyAndOrderFront(nil)
       NSApp.activate()
     }
-    presentNext()
+    reading += urls.count
+    archiveReader.read(urls) { [weak self] messages in
+      guard let self else { return }
+      self.reading -= 1
+      self.pending.append(messages)
+      self.presentNext()
+    }
   }
 
   func start() {

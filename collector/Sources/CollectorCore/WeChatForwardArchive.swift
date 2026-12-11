@@ -27,15 +27,31 @@ package enum WeChatForwardArchive {
     var components: [Substring] { name.split(omittingEmptySubsequences: false) { $0 == "/" || $0 == "\\" } }
   }
 
+  /// Holds the file open so a temporary archive can be parsed even after its path is removed.
+  package struct Input: Sendable {
+    private let file: FileHandle
+    private let size: Int
+
+    package init?(_ url: URL) {
+      // File URLs may point at a pipe or device. Avoid blocking and only read regular files.
+      let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+      guard descriptor >= 0 else { return nil }
+      var info = stat()
+      guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size >= 26 else {
+        close(descriptor)
+        return nil
+      }
+      file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+      size = Int(info.st_size)
+    }
+
+    package func read(zone: TimeZone = .current) -> [WeChatForwardMessage]? {
+      try? WeChatForwardArchive.read(file, size: size, zone: zone)
+    }
+  }
+
   package static func read(_ url: URL, zone: TimeZone = .current) -> [WeChatForwardMessage]? {
-    // File URLs may point at a pipe or device. Avoid blocking and only read regular files.
-    let descriptor = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-    guard descriptor >= 0 else { return nil }
-    let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-    defer { try? file.close() }
-    var info = stat()
-    guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size >= 26 else { return nil }
-    return try? read(file, size: Int(info.st_size), zone: zone)
+    Input(url)?.read(zone: zone)
   }
 
   private static func read(_ file: FileHandle, size: Int, zone: TimeZone) throws -> [WeChatForwardMessage]? {
