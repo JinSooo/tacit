@@ -2,7 +2,7 @@ import { mkdtempSync, copyFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export const MODELSCOPE_REPO = "PENDING/tacit-releases";
+export const MODELSCOPE_REPO = "JinSoo/tacit-releases";
 const ORIGIN = "https://www.modelscope.cn";
 const CREDENTIAL_SERVICE = "tacit-modelscope-git";
 const TOKEN_ENV = "TACIT_MODELSCOPE_GIT_TOKEN";
