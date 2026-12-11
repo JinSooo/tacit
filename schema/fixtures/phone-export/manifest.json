@@ -1,0 +1,16 @@
+{
+  "format": "tacit-export",
+  "version": 1,
+  "exported_at": "2026-12-11T09:30:00.000Z",
+  "record_count": 2,
+  "date_range": {
+    "from": "2026-12-11",
+    "to": "2026-12-11"
+  },
+  "include_private": false,
+  "sha256": {
+    "records.jsonl": "d67ced6adf0bb6fe31879030d99a4feda7094e67f36da97f90c0e6288f6230ee",
+    "days/2026-12-11.md": "f05484a3451d7f866b1aeb9275c426d70b95aca90b664271b4f57870fc0e5072",
+    "README.md": "434b7c0fae97369ab0cc1b3e297147e8c5e46e84d91a950e1ca8178ed5485b3f"
+  }
+}

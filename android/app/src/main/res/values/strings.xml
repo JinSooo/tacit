@@ -572,4 +572,18 @@
         <item quantity="one">%d message already saved</item>
         <item quantity="other">%d messages already saved</item>
     </plurals>
+    <string name="phone_archive">Export and import</string>
+    <string name="phone_archive_export">Export…</string>
+    <string name="phone_archive_import">Import…</string>
+    <string name="phone_archive_private">Include private content</string>
+    <string name="phone_archive_note">Keep the unencrypted export of this phone’s text records somewhere private.</string>
+    <string name="phone_archive_exporting">Exporting…</string>
+    <string name="phone_archive_importing">Importing…</string>
+    <string name="phone_archive_exported">Export saved</string>
+    <string name="phone_archive_imported">Imported %1$d · Skipped %2$d</string>
+    <string name="phone_archive_import_stopped">Import stopped. Records already saved are kept.</string>
+    <string name="phone_archive_export_stopped">Export cancelled</string>
+    <string name="phone_archive_invalid">This file is damaged or uses an unsupported export format.</string>
+    <string name="phone_archive_changed">Records changed during export. Try again.</string>
+    <string name="phone_archive_cleanup_failed">Could not remove the incomplete export. Delete it in Files.</string>
 </resources>
