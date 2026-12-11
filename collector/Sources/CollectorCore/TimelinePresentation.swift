@@ -36,6 +36,39 @@ public struct TimelineDaySelection {
   }
 }
 
+/// 菜单栏面板的“此刻”：今天时间线上开始得最晚的一段，标题和描述与主窗口那一行相同；
+/// 草稿就用草稿的标题和那句原话（docs/rules/settings-ui.md，2026-12-11）。
+public struct LatestTimelineSegment: Equatable, Sendable {
+  public let title: String
+  public let description: String
+  public let start: Date
+  /// 没有在场时长的段只有开始时刻。
+  public let end: Date?
+  public let isDraft: Bool
+
+  public init(title: String, description: String, start: Date, end: Date?, isDraft: Bool) {
+    self.title = title; self.description = description; self.start = start; self.end = end; self.isDraft = isDraft
+  }
+
+  public init?(diary: DayDiary?, now: Date, calendar: Calendar = .current, lang: AppLanguage = .current) {
+    let day = TimelineDay.key(now, calendar: calendar)
+    guard let diary, diary.date == day else { return nil }
+    let selection = TimelineDaySelection(diary: diary, isToday: true, now: now)
+    let candidates = (selection.reviewedItems ?? []).map { ($0, false) } + selection.drafts.map { ($0, true) }
+    let latest = candidates.compactMap { item, isDraft -> (item: DayDiary.Item, isDraft: Bool, start: Date)? in
+      guard let start = item.start, TimelineDay.key(start, calendar: calendar) == day,
+            !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+      return (item, isDraft, start)
+    }.max { ($0.start, $0.item.occurrenceKey(on: day)) < ($1.start, $1.item.occurrenceKey(on: day)) }
+    guard let latest else { return nil }
+    let end = latest.item.end.flatMap { end in
+      TimelinePresence.hasDuration(activeSeconds: latest.item.activeSeconds, start: latest.start, end: end) ? end : nil
+    }
+    self.init(title: latest.isDraft ? L10n.draftTitle(latest.item.title, lang: lang) : latest.item.title,
+              description: latest.item.description, start: latest.start, end: end, isDraft: latest.isDraft)
+  }
+}
+
 /// Count the whole day's distinct project identities, before brush/search filtering.
 public enum TimelineProjectLabels {
   public static func showsNames(in items: [DayDiary.Item], projectFiltered: Bool = false) -> Bool {

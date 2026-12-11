@@ -19,13 +19,14 @@ import CollectorCore
   let recent = try #require(model.snapshot.recent)
   #expect(hour.map(\.id) == ["fixture-span"])
   #expect(recent.map(\.id) == ["fixture-span"])
-  #expect(model.snapshot.nowSummary == "Sorting postcards")
+  #expect(model.snapshot.latestSegment?.title == "Sorting postcards")
+  #expect(model.snapshot.latestSegment?.description == "Blue ones first.")
 
   model.presented = false
   model.prepareToPresent(using: store)
   #expect(model.snapshot.hour == hour)
   #expect(model.snapshot.recent == recent)
-  #expect(model.snapshot.nowSummary == "Sorting postcards")
+  #expect(model.snapshot.latestSegment?.title == "Sorting postcards")
   #expect(model.snapshot.staleRecentReadAt == nil)
 }
 
@@ -36,9 +37,17 @@ private final class MenuBarReadsStub: URLProtocol, @unchecked Sendable {
   override func startLoading() {
     let body: String
     let status: Int
+    let today = Calendar.current.dateInterval(of: .day, for: Date())!
     switch request.url?.path {
-    case "/v1/now":
-      body = #"{"now":{"brief":"Sorting postcards"}}"#
+    case "/v1/days/\(TimelineDay.key(today.start))":
+      let start = DeviceProtocol.formatRFC3339(max(today.start, Date().addingTimeInterval(-60)))
+      body = """
+        {"date":"\(TimelineDay.key(today.start))","day_start":"\(DeviceProtocol.formatRFC3339(today.start))",
+         "day_end":"\(DeviceProtocol.formatRFC3339(today.end))","detail":null,
+         "drafts":[{"id":"fixture-draft","title":"Sorting postcards","excerpt":"Blue ones first.",
+           "t_start":"\(start)","t_end":"\(start)","active_seconds":0,"sources":["manual.note"],"apps":[],
+           "record_ids":["fixture-span"]}]}
+        """
       status = 200
     case "/v1/records":
       let date = Date()
@@ -62,14 +71,16 @@ private final class MenuBarReadsStub: URLProtocol, @unchecked Sendable {
 }
 
 @MainActor @Test func menuBarSeparatesCachedReadsFromFreshActivityAndSummaryStatus() throws {
-  let decoder = JSONDecoder()
-  decoder.keyDecodingStrategy = .convertFromSnakeCase
-  let pending = try decoder.decode(NowState.self, from: Data("""
-    {"brief":"New activity is waiting to be summarized.","updated_at":null}
+  var calendar = Calendar(identifier: .gregorian)
+  calendar.timeZone = TimeZone(identifier: "UTC")!
+  let decoder = HubJSON.decoder()
+  let empty = try decoder.decode(DayDiary.self, from: Data("""
+    {"date":"2026-02-03","detail":{"items":[]}}
     """.utf8))
-  let failed = try decoder.decode(NowState.self, from: Data("""
-    {"brief":"Sorting postcards","feedback":"The last summary failed. Check the AI model connection in Settings.",
-     "updated_at":"2026-02-03T10:10:00Z"}
+  let failed = try decoder.decode(DayDiary.self, from: Data("""
+    {"date":"2026-02-03","failed":true,"detail":{"items":[{"id":"postcards","title":"Sorting postcards",
+      "description":"Blue ones first.","t_start":"2026-02-03T10:00:00Z","t_end":"2026-02-03T10:10:00Z",
+      "active_seconds":600,"sources":["manual.note"],"record_ids":["span"],"evidence":[]}]}}
     """.utf8))
   let rows = try decoder.decode([HistoryRecord].self, from: Data("""
     [{"id":"instant","source":"manual.note","t_start":"2026-02-03T10:10:00Z"},
@@ -84,30 +95,34 @@ private final class MenuBarReadsStub: URLProtocol, @unchecked Sendable {
 
   var snapshot = MenuBarPanelModel.Snapshot()
   #expect(snapshot.hourSpans(within: range).isEmpty)
-  snapshot.apply(now: .success(pending), hour: .success(Array(rows.prefix(3))), recent: .success(rows), readAt: readAt)
+  #expect(!snapshot.showsLatestPlaceholder)
+  snapshot.apply(today: .success(empty), hour: .success(Array(rows.prefix(3))), recent: .success(rows),
+                 readAt: readAt, calendar: calendar)
   #expect(snapshot.hourSpans(within: range).isEmpty)
-  #expect(snapshot.nowNotice == .pending("New activity is waiting to be summarized."))
-  #expect(snapshot.nowSummary == nil)
-  #expect(!snapshot.showsNowPlaceholder)
+  #expect(snapshot.latestSegment == nil)
+  #expect(snapshot.showsLatestPlaceholder)
 
-  snapshot.apply(now: .success(failed), hour: .success(rows), recent: .success(rows), readAt: readAt)
-  #expect(snapshot.nowNotice == .failed("The last summary failed. Check the AI model connection in Settings."))
-  #expect(snapshot.nowSummary == "Sorting postcards")
-  #expect(snapshot.nowUpdatedAt == start.addingTimeInterval(600))
+  snapshot.apply(today: .success(failed), hour: .success(rows), recent: .success(rows), readAt: readAt, calendar: calendar)
+  #expect(snapshot.latestFailed)
+  #expect(!snapshot.showsLatestPlaceholder)
+  #expect(snapshot.latestSegment?.title == "Sorting postcards")
+  #expect(snapshot.latestSegment?.end == start.addingTimeInterval(600))
   #expect(snapshot.hourSpans(within: range) == [DateInterval(start: start, duration: 900)])
   #expect(snapshot.staleRecentReadAt == nil)
 
-  snapshot.apply(now: .failure(offline), hour: .failure(offline), recent: .failure(offline),
-                 readAt: readAt.addingTimeInterval(30))
-  #expect(snapshot.nowError != nil)
-  #expect(snapshot.nowSummary == "Sorting postcards")
+  snapshot.apply(today: .failure(offline), hour: .failure(offline), recent: .failure(offline),
+                 readAt: readAt.addingTimeInterval(30), calendar: calendar)
+  #expect(snapshot.latestError != nil)
+  #expect(snapshot.latestSegment?.title == "Sorting postcards")
   #expect(snapshot.hourSpans(within: range).isEmpty)
   #expect(snapshot.recent == rows)
   #expect(snapshot.staleRecentReadAt == readAt)
 
-  snapshot.apply(now: .success(nil), hour: .success([]), recent: .success([]), readAt: readAt.addingTimeInterval(60))
-  #expect(snapshot.showsNowPlaceholder)
-  #expect(snapshot.nowError == nil)
+  snapshot.apply(today: .success(nil), hour: .success([]), recent: .success([]),
+                 readAt: readAt.addingTimeInterval(60), calendar: calendar)
+  #expect(snapshot.showsLatestPlaceholder)
+  #expect(!snapshot.latestFailed)
+  #expect(snapshot.latestError == nil)
   #expect(snapshot.recentError == nil)
   #expect(snapshot.staleRecentReadAt == nil)
 }

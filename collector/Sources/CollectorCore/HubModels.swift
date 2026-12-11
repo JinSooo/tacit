@@ -260,40 +260,6 @@ public struct AuditRead: Decodable, Identifiable, Hashable, Sendable {
   public var date: Date? { ViewerTime.parse(at) }
 }
 
-public struct NowState: Decodable, Equatable, Sendable {
-  public let feedback: String?
-  public let brief: String?
-  public let updatedAt: String?
-
-  public enum Notice: Equatable, Sendable {
-    case pending(String), failed(String)
-  }
-
-  public var activitySummary: String? {
-    let text = brief?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    // /v1/now 为没有真实摘要的情况返回占位文字。
-    return text.isEmpty || Self.placeholderBriefs.contains(text) ? nil : text
-  }
-
-  public var activityNotice: Notice? {
-    if let feedback {
-      return feedback.hasPrefix("最近一次整理失败") || feedback.hasPrefix("The last summary failed")
-        ? .failed(feedback) : .pending(feedback)
-    }
-    return [Self.pendingBrief, Self.englishPendingBrief].contains(brief ?? "") ? brief.map(Notice.pending) : nil
-  }
-
-  private static let pendingBrief = "有新活动待整理。"
-  private static let englishPendingBrief = "New activity is waiting to be summarized."
-  private static let emptyBrief = "最近 24 小时还没有整理出的活动。"
-  private static let englishEmptyBrief = "No activity summaries in the last 24 hours."
-  private static let placeholderBriefs: Set<String> = [
-    pendingBrief, englishPendingBrief, emptyBrief, englishEmptyBrief,
-    // 仍可能连到旧版后台。
-    "最近 24 小时没有活跃的线程。", "No active tasks in the last 24 hours.",
-  ]
-}
-
 public struct DayDiary: Decodable, Equatable, Sendable {
   public struct Chapter: Decodable, Hashable, Sendable {
     public let start: String

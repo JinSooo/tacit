@@ -492,8 +492,6 @@ private func locateBun() -> String? {
       switch path {
       case "/v1/projects":
         return (200, Data(#"{"projects":[{"id":"01JAA000000000000000000001","name":"风帆日志","brief":"测试项目","confirmed":1,"last_ms":1763890000000,"thread_count":1}]}"#.utf8))
-      case "/v1/now":
-        return (200, Data(#"{"now":{"brief":"正在整理航线脚本","updated_at":"2026-11-23T09:30:00Z","feedback":null}}"#.utf8))
       case "/v1/audio/settings":
         #expect(request.httpMethod == "PUT")
         return (200, Data(#"{"retention_days":9}"#.utf8))
@@ -518,14 +516,12 @@ private func locateBun() -> String? {
     #expect(adaptive.isUsingCache == false)
 
     let projects = try await adaptive.projects()
-    let now = try await adaptive.now()
     let actions = HubAPI(base: { origin }, token: { "test-token" }, configuration: sessionConfig,
                          deviceAction: adaptive.sendAction)
     try await actions.setRetentionDays(9)
 
     #expect(projects.map(\.name) == ["风帆日志"])
-    #expect(now?.brief == "正在整理航线脚本")
-    #expect(paths.snapshot == ["/v1/projects", "/v1/now", "/v1/audio/settings"])
+    #expect(paths.snapshot == ["/v1/projects", "/v1/audio/settings"])
     #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("viewer-cache.db").path))
   }
 
@@ -879,7 +875,6 @@ private func locateBun() -> String? {
       let diaries: [String: DayDiary]
       let calendar: Calendar
       func diary(_ day: Date) async throws -> DayDiary? { diaries[TimelineDay.key(day, calendar: calendar)] }
-      func now() async throws -> NowState? { nil }
       func projects() async throws -> [Project] { [] }
       func project(_ id: String, level: String) async throws -> EntityDetail { throw HubError(message: "404", status: 404) }
       func projectContext(_ id: String) async throws -> [HubThread] { [] }
@@ -1479,11 +1474,11 @@ private func locateBun() -> String? {
     #expect(cacheThreadStory == httpThreadStory)
     #expect(cacheThreadStory.days.count == 2)
 
-    // 4. 此刻（now）
-    let httpNow = try await httpSource.now()
-    let cacheNow = try await adaptiveSource.now()
-    #expect(cacheNow == httpNow)
-    #expect(cacheNow?.brief != nil)
+    // 4. 菜单栏的此刻：今天时间线最新的一段，两边相同
+    let httpLatest = LatestTimelineSegment(diary: httpTodayDiary, now: today)
+    let cacheLatest = LatestTimelineSegment(diary: cacheTodayDiary, now: today)
+    #expect(cacheLatest == httpLatest)
+    #expect(cacheLatest != nil)
 
     // 5. 小组件快照（两边相等，且都不含私密内容）
     let snapshotTime = today
@@ -1586,7 +1581,7 @@ private func locateBun() -> String? {
     print("""
     [EQUIVALENCE OK] device=\(link.device_id) origin=\(origin.absoluteString)
     - days: yesterday=\(seeded.yesterdayDate) (items=\(cacheYesterdayDiary.detail?.items?.count ?? 0)), today=\(seeded.todayDate) (items=\(cacheTodayDiary.detail?.items?.count ?? 0), corrected seg-t1 matched)
-    - projects=\(cacheProjects.count), threadA_story_days=\(cacheThreadStory.days.count), now_brief=\(cacheNow?.brief ?? "nil")
+    - projects=\(cacheProjects.count), threadA_story_days=\(cacheThreadStory.days.count), latest=\(cacheLatest?.title ?? "nil")
     - detailed today records=\(cacheTodayRecords.count) (private record present in both HTTP & cache; absent from widget & viewer-cache.db)
     - after deleting \(seeded.ids.recT2) & \(seeded.ids.recT3): gone=\(afterDeleteSync.goneRecordIDs), today_items_after=\(cacheAfterDelete?.detail?.items?.count ?? 0), widget_segments_before=\(widgetBeforeDelete.segments.count) -> after=\(widgetAfterDelete.segments.count)
     """)

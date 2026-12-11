@@ -17,7 +17,6 @@ struct ProjectEvidence: Decodable, Identifiable, Sendable {
 /// 写操作及管理接口由 HubAPI 复用 AdaptiveViewerDataSource 的设备会话。
 protocol ViewerDataSource: Sendable {
   func diary(_ day: Date) async throws -> DayDiary?
-  func now() async throws -> NowState?
   func projects() async throws -> [Project]
   func project(_ id: String, level: String) async throws -> EntityDetail
   func projectContext(_ id: String) async throws -> [HubThread]
@@ -89,7 +88,6 @@ final class HTTPViewerDataSource: ViewerDataSource, @unchecked Sendable {
     let diaries = try await readCanonicalDays(covering: local, read: api.canonicalDiary)
     return local.project(diaries, now: clock())
   }
-  func now() async throws -> NowState? { try await api.now() }
   func projects() async throws -> [Project] { try await api.projects() }
   func project(_ id: String, level: String) async throws -> EntityDetail { try await api.project(id, level: level) }
   func projectContext(_ id: String) async throws -> [HubThread] { try await api.projectContext(id) }
@@ -222,12 +220,6 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
       return key < cutoff ? try await httpFallback.api.canonicalDiary(key) : nil
     }
     return local.project(loaded, now: clock())
-  }
-
-  func now() async throws -> NowState? {
-    try await ensureReady()
-    guard let entity = try sync.cache.get(kind: .now, id: "current") else { return nil }
-    return try HubJSON.decoder().decode(NowState.self, from: entity.payloadData)
   }
 
   func projects() async throws -> [Project] {
@@ -1152,10 +1144,6 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
 
   func diary(_ day: Date) async throws -> DayDiary? {
     try await route({ try await $0.diary(day) }, fallback: { try await $0.diary(day) })
-  }
-
-  func now() async throws -> NowState? {
-    try await route({ try await $0.now() }, fallback: { try await $0.now() })
   }
 
   func projects() async throws -> [Project] {
