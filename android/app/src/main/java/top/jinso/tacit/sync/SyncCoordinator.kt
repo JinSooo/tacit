@@ -489,24 +489,10 @@ internal class SyncCoordinator(private val app: TacitApp) {
 
     /** Best effort: the share screen only uses the answer to fill in a chat name it would otherwise ask for. */
     suspend fun matchWeChatChat(messages: List<WeChatMessage>): WeChatChatMatch? = withContext(Dispatchers.IO) {
-        val request = JSONObject().put("messages", JSONArray(messages.map {
-            JSONObject().put("sender", it.sender).put("t", it.time.toInstant().toEpochMilli()).put("body", it.body)
-        }))
-        val reply = try {
-            withTimeoutOrNull(WECHAT_MATCH_BUDGET) {
-                originalReads.withLock {
-                    val data = vault.syncConnection()
-                    if (data?.liveDestination() == null) return@withLock null
-                    val config = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
-                    withTimelineTransport(data, config) { send -> send(WECHAT_CHAT_MATCH_OP, request) }
-                }
-            }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            null
+        matchForwardedWeChat(originalReads, vault::syncConnection, messages) { data, request ->
+            val config = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
+            withTimelineTransport(data, config) { send -> send(WECHAT_CHAT_MATCH_OP, request) }
         }
-        reply?.let(WeChatChatMatch::decode)
     }
 
     private suspend fun <T> withTimelineTransport(
@@ -853,7 +839,6 @@ internal class SyncCoordinator(private val app: TacitApp) {
         // Enough for one full pass: known addresses in parallel (2 s), then Bonjour (5 s).
         const val NETWORK_BUDGET = 7_500L
         /** The share screen waits this long for a chat name before asking for one. */
-        const val WECHAT_MATCH_BUDGET = 5_000L
         /** The Mac accepts at most 32 days per request. */
         const val SUMMARY_WINDOW = 31 * 86_400_000L
     }
