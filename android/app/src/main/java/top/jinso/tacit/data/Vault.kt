@@ -10,6 +10,7 @@ import android.database.Cursor
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import top.jinso.tacit.audio.AudioRecordDeletion
 import top.jinso.tacit.audio.PENDING_AUDIO_SEED
+import top.jinso.tacit.audio.TranscriptionSettings
 import top.jinso.tacit.core.*
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.summary.SummaryRules
@@ -126,6 +127,7 @@ class Vault(
         db.execSQL("DROP TABLE IF EXISTS conversation_summaries")
         // The model the user filled in for "AI 总结"; its API key stays in this encrypted database.
         db.execSQL("CREATE TABLE IF NOT EXISTS summary_model(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS transcription_model(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS summary_known_terms(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
         operationDestination = syncConnection().liveDestination()
         withOperationJournal { }
@@ -181,6 +183,15 @@ class Vault(
             if (data?.optBoolean("enabled") != true) summaryTerms.clear()
         }
         changes.value++
+    }
+
+    @Synchronized internal fun transcriptionSettings(): TranscriptionSettings =
+        db.rawQuery("SELECT data FROM transcription_model WHERE slot=1", emptyArray<String>()).use {
+            if (it.moveToFirst()) TranscriptionSettings.fromVault(JSONObject(it.getString(0))) else TranscriptionSettings()
+        }
+
+    @Synchronized internal fun saveTranscriptionSettings(settings: TranscriptionSettings) {
+        db.execSQL("INSERT OR REPLACE INTO transcription_model VALUES(1,?)", arrayOf(settings.vaultJson().toString()))
     }
 
     private fun storedSummaryKnownTerms(): List<String> =

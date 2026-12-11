@@ -12,6 +12,7 @@ import top.jinso.tacit.audio.AudioProcessor
 import top.jinso.tacit.audio.EncryptedAudioStore
 import top.jinso.tacit.audio.SAMPLE_RATE
 import top.jinso.tacit.audio.SpeechEngine
+import top.jinso.tacit.audio.TranscriptionSettings
 import top.jinso.tacit.audio.VoiceSegment
 import top.jinso.tacit.core.Ids
 import top.jinso.tacit.sync.applyUploadReceipt
@@ -67,6 +68,35 @@ class VaultTest {
             assertNull(vault.ingest(draft))
             vault.close();vault=Vault(context,prefs);assertEquals(0L,vault.count());assertNull(vault.ingest(draft))
         } finally {vault.close();context.noBackupFilesDir.deleteRecursively()}
+    }
+
+    @Test fun cloudTranscriptionKeyStaysInVaultAndCanBeCleared() {
+        val context = isolated()
+        val prefs = Preferences(context)
+        val plain = context.getSharedPreferences(Preferences.FILE, Context.MODE_PRIVATE)
+        val settings = TranscriptionSettings(cloud = true, provider = "dashscope",
+            workspace = "ws-synthetic-42", key = "sk-synthetic-vault-only")
+        Vault(context, prefs).useVault { vault ->
+            assertFalse(vault.transcriptionSettings().cloud)
+            val before = plain.all.toMap()
+            vault.saveTranscriptionSettings(settings)
+            assertEquals(before, plain.all)
+            assertFalse(vault.recentOperationSnapshot(System.currentTimeMillis(), null).toString().contains(settings.key))
+        }
+        Vault(context, prefs).useVault { vault ->
+            assertEquals(settings, vault.transcriptionSettings())
+            val files = context.noBackupFilesDir.listFiles().orEmpty().filter { it.name.startsWith("history.db") }
+            assertTrue(files.any { it.name == "history.db" })
+            assertFalse(files.any { it.readBytes().toString(Charsets.ISO_8859_1).contains(settings.key) })
+            vault.saveTranscriptionSettings(settings.copy(key = "sk-synthetic-replacement"))
+            assertEquals("sk-synthetic-replacement", vault.transcriptionSettings().key)
+            vault.saveTranscriptionSettings(settings.copy(key = ""))
+        }
+        Vault(context, prefs).useVault { vault ->
+            assertTrue(vault.transcriptionSettings().cloud)
+            assertTrue(vault.transcriptionSettings().key.isEmpty())
+            assertNull(vault.transcriptionSettings().target())
+        }
     }
 
     @Test fun addsWeChatColumnsToEncryptedLegacyDatabaseWithoutRewritingRecords() {

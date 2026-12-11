@@ -645,6 +645,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     private val policyRevision get() = policyRevisions.get()
     @Volatile var message: Int? = null
     @Volatile var processingProblem: Int? = null
+    private val cloudTranscription = CloudTranscriptionClient()
     private var engine: AcceleratedSpeechEngine? = null
     fun allowed() = app.prefs.enabled(AUDIO_SOURCE)
     fun invalidatePolicy() { policyRevisions.incrementAndGet() }
@@ -762,9 +763,15 @@ internal class AudioRuntime private constructor(val context: Context) {
         }
         if (!allowed()) return AudioDrainOutcome()
         val dir = models.current() ?: return AudioDrainOutcome()
-        val speech = engine ?: AcceleratedSpeechEngine(LocalSpeechEngine(dir), context, qnnModels.current()) { status ->
+        val local = engine ?: AcceleratedSpeechEngine(LocalSpeechEngine(dir), context, qnnModels.current()) { status ->
             accelerationFallback = status == QNN_UNAVAILABLE || status == QNN_INTERRUPTED
         }.also { engine = it }
+        val speech = CloudSpeechEngine(
+            local,
+            target = { runCatching { app.vault.transcriptionSettings().target() }.getOrNull() },
+            client = cloudTranscription,
+            logFailure = { android.util.Log.w("TacitCloudTranscription", it) },
+        )
         val destination = runCatching { app.vault.operationDestination() }.getOrNull()
         var retry = false
         var hadFailure = false
