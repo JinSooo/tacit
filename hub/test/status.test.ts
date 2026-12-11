@@ -91,6 +91,7 @@ test("GET /v1/status 需要 token；空库也能返回", async () => {
   expect(await (await request(`Bearer ${ctx.config.token}`)).json()).toMatchObject({ language });
   expect(body.listen.port).toBe(5000);
   expect(body.records).toEqual({ total: 0, tombstones: 0, by_source: [], by_device: [] });
+  expect(body.source_health).toEqual({ issues: [], wechat: { ax: 0, ocr: 0 } });
   expect(body.distill.last_round_at).toBeNull();
   expect(body.distill.last_error).toBeNull();
   expect(body.distill.last_ok_at).toBeNull();
