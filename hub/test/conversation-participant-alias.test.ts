@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { ulid } from "../../packages/record/index.ts";
 import cases from "../../schema/fixtures/conversation-participant-alias.json";
 import { conversationDetail, conversationsIn, groupSummaryLines, saveSummary, speakerNamer } from "../src/conversations.ts";
-import { displayParticipantLine, normalizeParticipantName, numberedParticipant, participantAliases } from "../src/conversation-participant-alias.ts";
+import { displayParticipantLine, normalizeParticipantName, numberedParticipant, participantAliases, participantSearchFrom } from "../src/conversation-participant-alias.ts";
 import { publicRecord } from "../src/record-catalog.ts";
 import { fixture, setup } from "./helpers.ts";
 
@@ -88,5 +88,15 @@ for (const sample of cases.cases) test(sample.case, () => {
     expect(db.deleteMany(sample.active.map(id => records.get(id)!.id))).toBe(sample.active.length);
     expect(db.db.prepare("SELECT count(*) n FROM conversation_participant_aliases").get()).toEqual({ n: 0 });
     expect(db.list(new URLSearchParams({ q: sample.input })).records).toEqual([]);
+  } finally { ctx.cleanup(); }
+});
+
+test("按参与者名字搜索从已命名的人出发，不在每次搜索时走遍所有录音", () => {
+  // 回归：一年约 5.5 万段录音时，每次搜索都多花约 110 毫秒走遍录音。
+  const ctx = setup();
+  try {
+    const plan = ctx.db.db.prepare(`EXPLAIN QUERY PLAN SELECT a.*,r.rowid,r.id FROM ${participantSearchFrom}
+      WHERE a.name IS NOT NULL ORDER BY a.participant`).all() as { detail: string }[];
+    expect(plan[0]!.detail).toBe("SCAN a");
   } finally { ctx.cleanup(); }
 });

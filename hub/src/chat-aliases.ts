@@ -170,12 +170,28 @@ export function buildChatAliases(rows: Iterable<Row>): ChatAliases {
 
 const chatRecord = (prefix = "", sources: Iterable<string> = WECHAT_SOURCES) =>
   `${prefix}source IN (${sourceList(sources)}) AND json_type(${prefix}context,'$.chat')='text'`;
+/**
+ * Everything the alias scan reads from a chat message. Building the aliases after a restart reads these from one
+ * index instead of every record page: about 1 s down to 0.1 s on a year of synthetic history with 110k messages.
+ */
+const aliasRowFields = [
+  "json_extract(context,'$.app')", "json_extract(context,'$.chat')", "json_extract(context,'$.extra.from_me')",
+  "json_extract(context,'$.extra.shown_time')", "json_extract(context,'$.extra.chat_name_source')",
+  "json_extract(capture,'$.method')", "json_extract(context,'$.extra.import')", "body", "id", "sensitivity",
+];
+export const chatAliasRowIndex = "records_chat_alias_rows";
+/**
+ * `publicRecord` for a chat message, which is never a correction itself. Without corrections its root is itself and
+ * no newer version exists, so its own flag decides and the record page is not read; otherwise the full check runs.
+ */
+export const publicChatRecord = `CASE WHEN NOT EXISTS (SELECT 1 FROM records c INDEXED BY records_corrects WHERE c.corrects=r.id)
+  THEN r.sensitivity<>'private' ELSE ${publicRecord} END`;
 type AliasStamp = { changed: string; reset: string; privacy?: string };
 type IndexedChat = Row & { rowid: number; id: string };
 type CachedAliases = AliasStamp & { last: number; id: string; index: AliasIndex; aliases: ChatAliases; hidden: Set<string> | null; hiddenLast: number };
 type AliasScope = "raw" | "distill" | "public";
 const caches: Record<AliasScope, WeakMap<HubDB, CachedAliases>> = { raw: new WeakMap(), distill: new WeakMap(), public: new WeakMap() };
-const scopeFilter: Record<AliasScope, string> = { raw: "", distill: ` AND ${eligibleDistillRoot}`, public: ` AND ${publicRecord}` };
+const scopeFilter: Record<AliasScope, string> = { raw: "", distill: ` AND ${eligibleDistillRoot}`, public: ` AND ${publicChatRecord}` };
 
 export function ensureChatAliasState(sql: HubDB["db"]) {
   const trigger = sql.prepare<[], { sql: string }>(
@@ -196,6 +212,7 @@ export function ensureChatAliasState(sql: HubDB["db"]) {
     CREATE TABLE IF NOT EXISTS wechat_copies(source TEXT NOT NULL, source_ref TEXT NOT NULL, record_id TEXT NOT NULL,
       forward INTEGER NOT NULL, app TEXT, chat TEXT, created_at TEXT NOT NULL, PRIMARY KEY(source,source_ref));
     CREATE INDEX IF NOT EXISTS records_chat_alias_source ON records(source) WHERE ${chatRecord("", [MAC_WECHAT_SOURCE, WINDOWS_WECHAT_SOURCE])};
+    CREATE INDEX IF NOT EXISTS ${chatAliasRowIndex} ON records(source,${aliasRowFields.join(",")}) WHERE ${chatRecord()};
     CREATE TRIGGER IF NOT EXISTS chat_alias_insert AFTER INSERT ON records WHEN ${chatRecord("new.")} BEGIN
       UPDATE chat_alias_state SET changed=hex(randomblob(16)) WHERE k=1;
     END;
@@ -246,11 +263,14 @@ export function chatAliases(hub: HubDB, scope: AliasScope = "raw"): ChatAliases 
   const index = incremental ? cached!.index : new AliasIndex();
   let last = incremental ? cached!.last : 0, id = incremental ? cached!.id : "";
   cache.delete(hub);
+  // SQLite would otherwise pick the (source, source_ref) index, which still reads each message's record page.
+  const indexed = sql.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?").get(chatAliasRowIndex)
+    ? `INDEXED BY ${chatAliasRowIndex}` : "";
   const rows = sql.prepare<[number], IndexedChat>(`SELECT rowid,id,json_extract(context,'$.app') app,
     json_extract(context,'$.chat') chat,json_extract(context,'$.extra.from_me') me,json_extract(context,'$.extra.shown_time') shown,
     json_extract(context,'$.extra.chat_name_source')='selected_row' selected,json_extract(capture,'$.method')='ax' exact,
-    json_extract(context,'$.extra.import')='forward' forward,body${scope === "distill" ? `, ${publicRecord} public_name` : ""}
-    FROM records r WHERE ${chatRecord()} AND rowid>?${scopeFilter[scope]}`).iterate(last);
+    json_extract(context,'$.extra.import')='forward' forward,body${scope === "distill" ? `, ${publicChatRecord} public_name` : ""}
+    FROM records r ${indexed} WHERE ${chatRecord()} AND rowid>?${scopeFilter[scope]}`).iterate(last);
   for (const row of rows) {
     index.add(row);
     if (row.rowid > last) { last = row.rowid; id = row.id; }
@@ -268,7 +288,7 @@ export function chatAliases(hub: HubDB, scope: AliasScope = "raw"): ChatAliases 
     hidden = new Set(reuse?.hidden);
     for (const row of sql.prepare<[number, number], { app: string | null; chat: string }>(`SELECT DISTINCT
       json_extract(context,'$.app') app,json_extract(context,'$.chat') chat FROM records r
-      WHERE rowid>? AND rowid<=? AND ${chatRecord()} AND NOT ${publicRecord}`).all(after, hiddenLast)) {
+      WHERE rowid>? AND rowid<=? AND ${chatRecord()} AND NOT ${publicChatRecord}`).all(after, hiddenLast)) {
       hidden.add(node(row.app ?? MAC_WECHAT_SOURCE, row.chat));
     }
   }
