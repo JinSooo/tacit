@@ -24,14 +24,12 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import top.jinso.tacit.R
 import top.jinso.tacit.data.DisplayMode
@@ -45,6 +43,7 @@ import top.jinso.tacit.ui.components.SettingsRow
 private val ringInset = 4.dp
 private const val previewWidth = 68f
 private const val previewHeight = 44f
+private val maxPreviewWidth = 96.dp
 
 private fun DisplayMode.title(): Int = when (this) {
     DisplayMode.SYSTEM -> R.string.appearance_system
@@ -73,26 +72,21 @@ internal fun AppearanceSettings(prefs: Preferences) {
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium,
             )
-            // Align the thumbnail itself with the title and leave room for its selection ring.
-            BoxWithConstraints(Modifier.padding(horizontal = GroupTextInset - ringInset, vertical = 4.dp)) {
-                val gap = 16.dp - ringInset * 2
-                val modes = DisplayMode.entries
-                val choiceWidth = with(LocalDensity.current) {
-                    val available = constraints.maxWidth - gap.roundToPx() * (modes.size - 1)
-                    minOf(previewWidth.dp + ringInset * 2, (available / modes.size).coerceAtLeast(0).toDp())
-                }
-                Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    modes.forEach { mode ->
-                        DisplayModeChoice(
-                            label = strings.text(mode.title()),
-                            mode = mode,
-                            selected = appearance.mode == mode,
-                            width = choiceWidth,
-                            light = lightPreview,
-                            dark = darkPreview,
-                            choose = { prefs.setDisplayMode(mode) },
-                        )
-                    }
+            // Three equal columns across the card; the ring sits in the inset so the thumbnails line up with the title.
+            Row(
+                Modifier.padding(horizontal = GroupTextInset - ringInset, vertical = 4.dp).selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp - ringInset * 2),
+            ) {
+                DisplayMode.entries.forEach { mode ->
+                    DisplayModeChoice(
+                        label = strings.text(mode.title()),
+                        mode = mode,
+                        selected = appearance.mode == mode,
+                        light = lightPreview,
+                        dark = darkPreview,
+                        choose = { prefs.setDisplayMode(mode) },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
@@ -108,22 +102,22 @@ private fun DisplayModeChoice(
     label: String,
     mode: DisplayMode,
     selected: Boolean,
-    width: Dp,
     light: TacitPalette,
     dark: TacitPalette,
     choose: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = tacitColors
     val ringShape = MaterialTheme.shapes.medium
     Column(
-        Modifier.width(width).heightIn(min = 48.dp).clip(ringShape)
+        modifier.heightIn(min = 48.dp).clip(ringShape)
             .selectable(selected, role = Role.RadioButton, onClick = choose)
             .semantics { contentDescription = label },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Box(
-            Modifier.fillMaxWidth()
+            Modifier.widthIn(max = maxPreviewWidth + ringInset * 2).fillMaxWidth()
                 .then(if (selected) Modifier.border(2.dp, colors.accent, ringShape) else Modifier)
                 .padding(ringInset),
         ) {
