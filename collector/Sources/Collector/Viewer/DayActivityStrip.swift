@@ -5,10 +5,13 @@ struct DayActivityStrip: View {
   @Environment(\.readingScale) private var readingScale
   @Environment(\.viewerAccent) private var accent
   let intervals: [DateInterval]
+  /// 零碎内容和专注块：画在同一条线上，颜色更淡。
+  var lightIntervals: [DateInterval] = []
   let day: Date
 
   var body: some View {
-    if let first = intervals.first, let last = intervals.last {
+    let all = TimelineActivity.union(intervals + lightIntervals)
+    if let first = all.first, let last = all.last {
       let start = first.start, end = last.end
       HStack(spacing: 8) {
         Text(ReviewTime.clock(start, on: day))
@@ -26,11 +29,13 @@ struct DayActivityStrip: View {
             context.fill(Path(CGRect(x: position(tick), y: center - 3, width: 1, height: 7)), with: .color(Palette.hairline))
             tick = tick.addingTimeInterval(3600)
           }
-          for interval in intervals {
-            let left = position(interval.start), width = position(interval.end) - left
-            let inset = min(1, width / 4)
-            let bar = CGRect(x: left + inset, y: center - 2.5, width: width - 2 * inset, height: 5)
-            context.fill(Capsule().path(in: bar), with: .color(accent))
+          for (list, color) in [(lightIntervals, accent.opacity(0.3)), (intervals, accent)] {
+            for interval in list {
+              let left = position(interval.start), width = position(interval.end) - left
+              let inset = min(1, width / 4)
+              let bar = CGRect(x: left + inset, y: center - 2.5, width: width - 2 * inset, height: 5)
+              context.fill(Capsule().path(in: bar), with: .color(color))
+            }
           }
         }
         .frame(height: 14)
@@ -42,7 +47,7 @@ struct DayActivityStrip: View {
       .accessibilityElement(children: .ignore)
       .accessibilityAddTraits(.isImage)
       .accessibilityLabel(L10n.confirmedActivityPeriods)
-      .accessibilityValue(intervals.map {
+      .accessibilityValue(all.map {
         L10n.activityPeriod(from: ReviewTime.clock($0.start, on: day), to: ReviewTime.clock($0.end, on: day))
       }.joined(separator: L10n.listSeparator))
     }
