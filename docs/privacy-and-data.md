@@ -107,7 +107,7 @@ Deleting a record in Tacit permanently deletes its content from the database:
 
 ### Keep the original and exclude it from summaries
 
-On Mac or Windows, a Hub administrator can expand a timeline segment and exclude it from summarization. Check which originals the segment contains before confirming. An original shared by several segments is excluded wherever it was used. Tacit withdraws the summaries that used it and skips it when building new summaries. You can still open the original in History. An AI tool that already has access can still search for it and read it.
+A Hub administrator can exclude a timeline segment from summarization: on Mac, right-click the segment (or expand it and use the row at the bottom) and choose **Remove from summaries…**; on Windows, expand it and choose **Exclude from summaries**. Check which originals the segment contains before confirming. An original shared by several segments is excluded wherever it was used. Tacit withdraws the summaries that used it and skips it when building new summaries. You can still open the original in History. An AI tool that already has access can still search for it and read it.
 
 You can also exclude one of the phone's own recordings on Android: open the conversation and choose **Exclude from summaries** at the end. Connected computers learn about it after the next sync.
 

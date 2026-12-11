@@ -203,13 +203,16 @@ struct SegmentInspector: View {
   @Environment(ViewerStore.self) private var store
 
   var segment: HistorySegment { block.segment }
+  /// 时间线里已经写成了段时，段的标题才是这里的标题；事项名降成页首的一行小字，不和段标题上下叠两个标题（2026-12-11）。
+  private var threadAsLabel: Bool { !items.isEmpty && segment.thread.map { !$0.title.isEmpty } == true }
+  private var day: Date { Calendar.current.startOfDay(for: segment.start) }
 
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 28) {
         header
         if !items.isEmpty {
-          VStack(alignment: .leading, spacing: 20) { ForEach(items, id: \.timelineRowKey) { summary($0) } }
+          VStack(alignment: .leading, spacing: 24) { ForEach(items, id: \.timelineRowKey) { summary($0) } }
         } else if segment.thread == nil, let windows = SegmentText.windows(block, limit: 6) {
           text(windows)
         }
@@ -221,12 +224,17 @@ struct SegmentInspector: View {
   }
 
   private func summary(_ item: DayDiary.Item) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      if item.title != SegmentText.title(block) {
-        Text(item.title).font(.system(size: TextSize.scaled(TextSize.reading, readingScale), weight: .medium)).foregroundStyle(Palette.ink)
+    VStack(alignment: .leading, spacing: 8) {
+      if threadAsLabel || item.title != SegmentText.title(block) {
+        Text(item.title).font(.system(size: TextSize.scaled(TextSize.title, readingScale), weight: .semibold)).foregroundStyle(Palette.ink)
+          .lineSpacing(TextSize.scaled(4, readingScale))
           .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
       }
       if !item.description.isEmpty { text(item.description) }
+      // 和时间线展开一段、右键菜单同一组操作。
+      SegmentActionRow(item: item, day: day, offersThreadStory: true, deleteBelow: true)
+        .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
+        .padding(.top, 4)
     }
   }
 
@@ -238,7 +246,7 @@ struct SegmentInspector: View {
 
   var header: some View {
     VStack(alignment: .leading, spacing: 12) {
-      HStack(spacing: 10) {
+      HStack(spacing: 12) {
         HStack(spacing: -TextSize.scaled(8, readingScale)) {
           ForEach(Array(segment.apps.prefix(3).enumerated()), id: \.offset) { i, a in
             SourceGlyph(source: a.source, app: a.app, size: 30, readingScale: readingScale).zIndex(Double(3 - i))
@@ -251,6 +259,15 @@ struct SegmentInspector: View {
                 Button { store.section = .project(id) } label: { ProjectTag(name: p) }.buttonStyle(.plain)
               } else { ProjectTag(name: p) }
             }
+            if threadAsLabel, let thread = segment.thread {
+              // 项目名和事项名常有同一个词，中间用中点隔开，不读成一串。
+              if segment.thread?.projectName != nil {
+                Text("·").font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
+                  .accessibilityHidden(true)
+              }
+              Text(thread.title).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
+                .lineLimit(1).truncationMode(.tail).help(thread.title)
+            }
             if let s = threadStatus(segment.thread?.status ?? ""), segment.thread?.status != "active" {
               Text(s).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
             }
@@ -258,8 +275,10 @@ struct SegmentInspector: View {
           Text(timeLine).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit().foregroundStyle(Palette.muted)
         }
       }
-      Text(SegmentText.title(block)).font(.system(size: TextSize.scaled(TextSize.title, readingScale), weight: .semibold)).foregroundStyle(Palette.ink)
-        .lineSpacing(TextSize.scaled(4, readingScale)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+      if !threadAsLabel {
+        Text(SegmentText.title(block)).font(.system(size: TextSize.scaled(TextSize.title, readingScale), weight: .semibold)).foregroundStyle(Palette.ink)
+          .lineSpacing(TextSize.scaled(4, readingScale)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+      }
     }
   }
 

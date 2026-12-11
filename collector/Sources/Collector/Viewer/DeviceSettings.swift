@@ -415,7 +415,7 @@ struct DeviceSettingsRow: View {
       Image(systemName: device.platform == "android" ? "iphone" : device.platform == "windows" ? "desktopcomputer" : "laptopcomputer")
         .frame(width: 20).foregroundStyle(Palette.muted).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
           Text(device.name).lineLimit(1).help(device.name)
           if isCurrent {
             Text(L10n.Settings.thisDevice).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
@@ -526,7 +526,7 @@ struct DeviceInvitationChoices: View {
       HStack(spacing: 8) {
         if step != .type { Button(L10n.Settings.back, action: back) }
         Spacer()
-        Button(L10n.Settings.cancel, action: cancel).keyboardShortcut(.cancelAction)
+        Button(L10n.Settings.cancel, action: cancel).buttonStyle(.neutral).keyboardShortcut(.cancelAction)
         if step == .confirmAdmin {
           Button(L10n.Settings.generateInvite) { invite(.admin, "mac") }
             .buttonStyle(.accent).keyboardShortcut(.defaultAction)

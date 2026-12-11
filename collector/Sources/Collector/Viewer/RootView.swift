@@ -261,7 +261,7 @@ private struct ReadingCaptureStatus: View {
         }
         RecentDeletionMenuItem()
       } label: {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
           Circle()
             .fill(capture.state == .noPermission || capture.saveIssue?.needsAttention == true
                   ? Palette.attention : Palette.muted)

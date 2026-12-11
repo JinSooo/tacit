@@ -43,7 +43,7 @@ struct RecentDeletionSheet: View {
       }
       HStack {
         Spacer()
-        Button(L10n.cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
+        Button(L10n.cancel) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction).disabled(busy)
         Button(L10n.text(zh: "永久删除", en: "Delete permanently"), role: .destructive) {
           if let current, !busy {
             store.noteDiagnosticButton(.confirmRecentDeletion)

@@ -41,10 +41,23 @@ struct SegmentActionTarget: Equatable {
 
 struct SegmentActionRequest: Identifiable {
   enum Action {
-    case rewrite, delete
+    case rewrite, exclude, delete
 
-    var openEvent: DiagnosticButton { self == .rewrite ? .openSegmentRewrite : .openSegmentDeletion }
-    var confirmEvent: DiagnosticButton { self == .rewrite ? .confirmSegmentRewrite : .confirmSegmentDeletion }
+    /// 撤下这段以前没有诊断事件，按钮编号是各端共用的登记，这里不新增。
+    var openEvent: DiagnosticButton? {
+      switch self {
+      case .rewrite: .openSegmentRewrite
+      case .delete: .openSegmentDeletion
+      case .exclude: nil
+      }
+    }
+    var confirmEvent: DiagnosticButton? {
+      switch self {
+      case .rewrite: .confirmSegmentRewrite
+      case .delete: .confirmSegmentDeletion
+      case .exclude: nil
+      }
+    }
   }
 
   let id = UUID()
@@ -60,8 +73,14 @@ extension ViewerStore {
   func openSegmentAction(_ action: SegmentActionRequest.Action, item: DayDiary.Item, on day: Date) {
     guard segmentActionRequest == nil, let binding = segmentActionBinding,
           let target = SegmentActionTarget(item, on: TimelineDay.key(day), binding: binding) else { return }
-    noteDiagnosticButton(action.openEvent)
+    if let event = action.openEvent { noteDiagnosticButton(event) }
     segmentActionRequest = .init(action: action, target: target)
+  }
+
+  /// 这一段能不能改写、撤下和删除：要能管这个后台，段也要有开始时刻和不重复的原始记录。
+  func offersSegmentActions(_ item: DayDiary.Item, on day: Date) -> Bool {
+    guard let binding = segmentActionBinding else { return false }
+    return SegmentActionTarget(item, on: TimelineDay.key(day), binding: binding) != nil
   }
 
   func closeSegmentAction(notice: String? = nil) {
@@ -97,12 +116,13 @@ struct SegmentActionSheet: View {
   }
 
   private var isRewrite: Bool { request.action == .rewrite }
+  private var isExclude: Bool { request.action == .exclude }
   private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var current: Bool { store.segmentActionRequest?.id == request.id }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(isRewrite ? L10n.rewriteSegment : L10n.deleteThisActivitysRecords)
+      Text(isRewrite ? L10n.rewriteSegment : isExclude ? L10n.excludeActivityFromSummaries : L10n.deleteThisActivitysRecords)
         .font(.system(size: TextSize.title, weight: .semibold))
       if changed {
         Text(L10n.segmentChanged).foregroundStyle(Palette.muted)
@@ -116,6 +136,9 @@ struct SegmentActionSheet: View {
           .font(.system(size: TextSize.body))
           .scrollContentBackground(.hidden).padding(8).card(Radius.control).frame(height: 121)
           .accessibilityLabel(L10n.activityDescription).disabled(busy)
+      } else if isExclude {
+        Text(L10n.excludingActivityFromSummaries).foregroundStyle(Palette.muted)
+          .fixedSize(horizontal: false, vertical: true)
       } else {
         Text(L10n.deletingActivityRecords(target.recordIDs.count))
       }
@@ -124,7 +147,7 @@ struct SegmentActionSheet: View {
       }
       HStack {
         Spacer()
-        Button(L10n.cancel) { store.closeSegmentAction() }.keyboardShortcut(.cancelAction).disabled(busy)
+        Button(L10n.cancel) { store.closeSegmentAction() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction).disabled(busy)
         if needsReload {
           Button(L10n.retry) {
             busy = true
@@ -133,11 +156,14 @@ struct SegmentActionSheet: View {
               await reload(target)
               busy = false
             }
-          }.disabled(busy)
+          }.buttonStyle(.neutral).disabled(busy)
         } else if isRewrite {
           Button(busy ? L10n.saving : L10n.save, action: confirm)
             .buttonStyle(.accent).keyboardShortcut(.defaultAction)
             .disabled(busy || trimmed.isEmpty || trimmed == target.item.description)
+        } else if isExclude {
+          Button(L10n.excludeConfirm, action: confirm)
+            .buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(busy)
         } else {
           Button(L10n.delete, role: .destructive, action: confirm)
             .tint(Palette.attention).disabled(busy)
@@ -159,7 +185,7 @@ struct SegmentActionSheet: View {
       error = L10n.segmentAccessDenied
       return
     }
-    store.noteDiagnosticButton(request.action.confirmEvent)
+    if let event = request.action.confirmEvent { store.noteDiagnosticButton(event) }
     let confirmed = target, description = trimmed
     error = nil
     busy = true
@@ -169,9 +195,13 @@ struct SegmentActionSheet: View {
   private func submit(_ confirmed: SegmentActionTarget, description: String) async {
     defer { busy = false }
     do {
-      if isRewrite {
+      switch request.action {
+      case .rewrite:
         text = try await store.api.correctSegment(confirmed, description: description)
-      } else {
+      case .exclude:
+        guard let day = TimelineDay.date(confirmed.date) else { throw HubError(status: 0, kind: .badResponse) }
+        try await store.api.excludeSegment(confirmed.item, on: day, recordIds: confirmed.recordIDs, binding: confirmed.binding)
+      case .delete:
         try await store.api.deleteSegment(confirmed)
       }
       store.editHints.recordCompletion(.timeline)
@@ -194,7 +224,7 @@ struct SegmentActionSheet: View {
         store.closeSegmentAction(notice: L10n.segmentGone)
       case 403:
         self.error = L10n.segmentAccessDenied
-      case 429 where !isRewrite:
+      case 429 where request.action == .delete:
         self.error = L10n.segmentDeleteLimit
       default:
         self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
@@ -228,5 +258,78 @@ struct SegmentActionSheet: View {
         needsReload = true
       }
     }
+  }
+}
+
+/// 一段的操作，右键菜单、展开后那一行、详细档右侧详情三处同一组、同一顺序（2026-12-11 用户确认）：
+/// 这件事的经过 ｜ 改写这段…、撤下这段… ｜ 删除这段…。改写、撤下和删除都走同一个确认框。
+struct SegmentContextMenuItems: View {
+  @Environment(ViewerStore.self) private var store
+  let item: DayDiary.Item
+  let day: Date
+  var offersThreadStory = false
+
+  var body: some View {
+    let story = offersThreadStory ? item.threadId : nil
+    let edits = store.offersSegmentActions(item, on: day)
+    if let story {
+      Button(L10n.taskHistory) { store.path.append(.threadStory(story)) }
+      if edits { Divider() }
+    }
+    if edits {
+      Button(L10n.rewriteSegment) { store.openSegmentAction(.rewrite, item: item, on: day) }
+      Button(L10n.excludeFromSummaries) { store.openSegmentAction(.exclude, item: item, on: day) }
+      Divider()
+      Button(role: .destructive) { store.openSegmentAction(.delete, item: item, on: day) } label: {
+        Text(L10n.deleteSegment).foregroundStyle(Palette.attention)
+      }
+    }
+  }
+}
+
+/// 同一组操作排成一行：只有跳去“这件事的经过”用强调色；改写、撤下是改内容的操作，用暖灰，悬停才变深；
+/// 删除放在右端、只染胭脂色文字，和记录详情一样。
+struct SegmentActionRow: View {
+  @Environment(ViewerStore.self) private var store
+  let item: DayDiary.Item
+  let day: Date
+  var offersThreadStory = false
+  /// 窄的右侧详情里删除单独放在下一行，隔开一段，不跟其他操作挤在一起折行。
+  var deleteBelow = false
+
+  var body: some View {
+    let story = offersThreadStory ? item.threadId : nil
+    let edits = store.offersSegmentActions(item, on: day)
+    if story != nil || edits {
+      if deleteBelow {
+        VStack(alignment: .leading, spacing: 12) {
+          actions(story: story, edits: edits)
+          if edits { delete }
+        }
+      } else {
+        HStack(alignment: .top, spacing: 16) {
+          actions(story: story, edits: edits)
+          if edits { delete }
+        }
+      }
+    }
+  }
+
+  private func actions(story: String?, edits: Bool) -> some View {
+    FlowLayout(spacing: 16, lineSpacing: 8) {
+      if let story {
+        Button(L10n.taskHistory) { store.path.append(.threadStory(story)) }.buttonStyle(.accentLink)
+      }
+      if edits {
+        Button(L10n.rewriteSegment) { store.openSegmentAction(.rewrite, item: item, on: day) }.buttonStyle(.quiet)
+        Button(L10n.excludeFromSummaries) { store.openSegmentAction(.exclude, item: item, on: day) }.buttonStyle(.quiet)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private var delete: some View {
+    Button(L10n.deleteSegment) { store.openSegmentAction(.delete, item: item, on: day) }
+      .buttonStyle(.plain).foregroundStyle(Palette.attention).fixedSize()
   }
 }

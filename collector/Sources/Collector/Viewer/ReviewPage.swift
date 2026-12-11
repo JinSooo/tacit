@@ -63,6 +63,10 @@ private struct ReviewDayContent: View {
     case failure(String)
   }
   @State private var showingRecovery = false
+  /// 键盘选中的那一段（简约档）。↑↓ 换段，回车或空格展开收起，Esc 收起；和搜索结果同一种选中样子。
+  @State private var picked: String?
+  @State private var setupPlaying = false
+  @FocusState private var listFocused: Bool
   let today: Date
   let now: Date
   let refresh: Int
@@ -141,6 +145,7 @@ private struct ReviewDayContent: View {
     .animation(Motion.standard, value: localSetup)
     .animation(Motion.standard, value: store.deletedRecords)
     .onChange(of: selectedDay) { old, new in
+      picked = nil
       dateEdge = new < old ? .leading : .trailing
       store.deletedRecords = nil
       organizeNotice = nil
@@ -199,48 +204,88 @@ private struct ReviewDayContent: View {
   }
 
   private var compactList: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 0) {
-        // 页首和列表之间不画线，靠一段留白分开。
-        dayHeader().padding(.horizontal, TimelineReadingLayout.edge).padding(.bottom, 20)
-        // 惰性排版：展开动画时只有看得见的几段逐帧挪位置；全量 VStack 实测每帧都超出 120Hz 的预算。
-        LazyVStack(spacing: 0) {
-          let rows = compactRows
-          let showsProjects = TimelineProjectLabels.showsNames(in: rows.map(\.item))
-          let hasEditableActivity = store.segmentActionBinding.map { binding in
-            rows.contains { SegmentActionTarget($0.item, on: TimelineDay.key(day), binding: binding) != nil }
-          } ?? false
-          // 草稿和整理好的段放在同一个列表里、按开始时刻统一倒序：草稿整理好后编号不变，这一行原位换成正式的样子。
-          ForEach(rows, id: \.key) { row in
-            let item = row.item
-            TimelineSegmentRow(day: day, item: item, records: records.value,
-                               projectName: showsProjects ? store.project(item.projectId)?.name : nil,
-                               offersThreadStory: true, isDraft: row.isDraft,
-                               isOrganizing: row.isDraft && row.key == self.selection.drafts.last.map(segmentKey) && catchUpIsOrganizing,
-                               showsEditHint: row.key == rows.first?.key &&
-                                 store.editHints.shouldShow(.timeline, hasContent: hasEditableActivity),
-                               expanded: reading.expanded == row.key) {
-              reading.expanded = reading.expanded == row.key ? nil : row.key
+    ScrollViewReader { scroll in
+      ScrollView {
+        VStack(alignment: .leading, spacing: 0) {
+          // 页首和列表之间不画线，靠一段留白分开。
+          dayHeader().padding(.horizontal, TimelineReadingLayout.edge).padding(.bottom, 20)
+          // 惰性排版：展开动画时只有看得见的几段逐帧挪位置；全量 VStack 实测每帧都超出 120Hz 的预算。
+          LazyVStack(spacing: 0) {
+            let rows = compactRows
+            let showsProjects = TimelineProjectLabels.showsNames(in: rows.map(\.item))
+            let hasEditableActivity = store.segmentActionBinding.map { binding in
+              rows.contains { SegmentActionTarget($0.item, on: TimelineDay.key(day), binding: binding) != nil }
+            } ?? false
+            // 草稿和整理好的段放在同一个列表里、按开始时刻统一倒序：草稿整理好后编号不变，这一行原位换成正式的样子。
+            ForEach(rows, id: \.key) { row in
+              let item = row.item
+              TimelineSegmentRow(day: day, item: item, records: records.value,
+                                 projectName: showsProjects ? store.project(item.projectId)?.name : nil,
+                                 offersThreadStory: true, isDraft: row.isDraft,
+                                 isOrganizing: row.isDraft && row.key == self.selection.drafts.last.map(segmentKey) && catchUpIsOrganizing,
+                                 selected: picked == row.key,
+                                 showsEditHint: row.key == rows.first?.key &&
+                                   store.editHints.shouldShow(.timeline, hasContent: hasEditableActivity),
+                                 expanded: reading.expanded == row.key) {
+                reading.expanded = reading.expanded == row.key ? nil : row.key
+              }
+              .transition(.opacity)
             }
-            .transition(.opacity)
           }
-        }
-        .id(day)
-        .transition(.dayChange)
-        .opacity(stale ? 0.45 : 1)
-        footer.padding(.horizontal, TimelineReadingLayout.edge).padding(.top, 20)
           .id(day)
           .transition(.dayChange)
+          .opacity(stale ? 0.45 : 1)
+          footer.padding(.horizontal, TimelineReadingLayout.edge).padding(.top, 20)
+            .id(day)
+            .transition(.dayChange)
+        }
+        .modifier(TimelineReadingWidth())
+        .rememberReadingPosition(reading.compactPosition, ready: current)
       }
-      .modifier(TimelineReadingWidth())
-      .rememberReadingPosition(reading.compactPosition, ready: current)
+      // 整页接键盘：不画系统焦点框，选中的那段自己有底色。
+      .focusable()
+      .focused($listFocused)
+      .focusEffectDisabled()
+      .onKeyPress(keys: [.upArrow, .downArrow, .return, .space, .escape], action: navigate)
+      .onChange(of: picked) { _, key in
+        guard let key else { return }
+        Motion.animate(Motion.quick) { scroll.scrollTo(key) }
+      }
+      .onAppear { listFocused = true }
     }
+  }
+
+  private func navigate(_ press: KeyPress) -> KeyPress.Result {
+    guard press.modifiers.isDisjoint(with: [.command, .option, .control]) else { return .ignored }
+    let keys = compactRows.map(\.key)
+    let at = picked.flatMap(keys.firstIndex)
+    switch press.key {
+    case .downArrow:
+      guard !keys.isEmpty else { return .ignored }
+      // 第一次按从展开着的那段开始，没有就从第一段开始。
+      if let at { picked = keys[min(at + 1, keys.count - 1)] }
+      else { picked = reading.expanded.flatMap { keys.contains($0) ? $0 : nil } ?? keys[0] }
+    case .upArrow:
+      guard let at else { return .ignored }
+      picked = keys[max(at - 1, 0)]
+    case .return, .space:
+      guard let picked, keys.contains(picked) else { return .ignored }
+      Motion.animate { reading.expanded = reading.expanded == picked ? nil : picked }
+    case .escape:
+      if let picked, reading.expanded == picked { Motion.animate { reading.expanded = nil } }
+      else if picked != nil { picked = nil }
+      else if reading.expanded != nil { Motion.animate { reading.expanded = nil } }
+      else { return .ignored }
+    default:
+      return .ignored
+    }
+    return .handled
   }
 
   private func dayHeader(stats: HistoryDayStats? = nil, filteredDevice: String? = nil) -> some View {
     let activeDevice = density == .compact ? compactDevice : filteredDevice
     return VStack(alignment: .leading, spacing: 16) {
-      FirstAgentReadLine(day: day, showingToday: isToday && selectedDay == day) {
+      FirstAgentReadLine(day: day, showingToday: isToday && selectedDay == day, yields: setupSlot != .none || setupPlaying || !store.pending.isEmpty) {
         dateLine(stats)
         if localSetup == nil || hasSegments {
           headline(filteredDevice: activeDevice)
@@ -289,14 +334,14 @@ private struct ReviewDayContent: View {
                      readiness: localSetup == nil ? reading.setup.map {
                        SetupReadiness(health: $0.health, tools: store.isRemoteBackend ? nil : reading.setupTools)
                      } : nil,
-                     minuteModel: reading.setup?.minuteModel)
+                     minuteModel: reading.setup?.minuteModel, yields: !store.pending.isEmpty, playing: $setupPlaying)
         .transition(.notice)
       BackupReminderLine()
       if localSetup == nil {
         if let update = store.update.available {
           TimelineUpdateLine(notice: store.update, update: update).id(update.version).transition(.notice)
         }
-        if !store.pending.isEmpty { TimelinePendingLine().transition(.notice) }
+        if !store.pending.isEmpty, setupSlot != .needsYou { TimelinePendingLine().transition(.notice) }
         if reading.recovery.failedCount > 0 {
           RecordingRecoveryNotice(report: { dayIssue(.recordingRecovery) }, failed: reading.recovery.failedCount) {
             showingRecovery = true
@@ -304,6 +349,18 @@ private struct ReviewDayContent: View {
         }
       }
     }
+  }
+
+  /// 页首只留一个提示位：要你动手的准备步骤 > 待确认 > 等第一次整理 > AI 第一次来查（2026-12-11 用户确认）。
+  private var setupSlot: SetupChecklist.Slot {
+    let health = localSetup == nil ? reading.setup?.health : nil
+    let tools = store.isRemoteBackend ? nil : reading.setupTools
+    return SetupChecklist.slot(
+      backend: localSetup, backendChecked: store.backendChecked || store.isRemoteBackend,
+      missingPermissions: !TimelineSetup.missingPermissions(in: store.capture.sources).required.isEmpty,
+      health: health,
+      modelMissing: SetupChecklist.modelMissing(health: health, remote: store.isRemoteBackend,
+                                                minuteModel: reading.setup?.minuteModel, tools: tools))
   }
 
   /// 当天能筛的来源和设备。简约档只按设备筛，详细档两样都有。
@@ -334,9 +391,9 @@ private struct ReviewDayContent: View {
           reading.detailed.device = nil
         }
       } label: {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
           Text(label).lineLimit(1)
-          PhIcon("x", size: 11).foregroundStyle(Palette.muted)
+          PhIcon("x", size: 12).foregroundStyle(Palette.muted)
         }
       }
       .help(label + "\n" + L10n.clearFilter)
@@ -430,13 +487,12 @@ private struct ReviewDayContent: View {
   }
 
   private var dateStamp: SwiftUI.Text {
-    guard density == .compact else {
-      return Text(ViewerFormat.date(selectedDay, now: today)).font(.serif(TextSize.scaled(TextSize.display, readingScale)))
-    }
-    let numerals = Font.system(size: TextSize.scaled(46, readingScale), design: .serif)
+    // 详细档用同一种写法（大数字、小“月”“日”），只是整体小一号：它是下一级页面，日期不用那么大（2026-12-11）。
+    let compact = density == .compact
+    let numerals = Font.system(size: TextSize.scaled(compact ? 46 : TextSize.display, readingScale), design: .serif)
     if AppLanguage.current == .zh {
       let parts = Calendar.current.dateComponents([.year, .month, .day], from: selectedDay)
-      let units = Font.serif(TextSize.scaled(20, readingScale))
+      let units = Font.serif(TextSize.scaled(compact ? 20 : TextSize.body, readingScale))
       let month = Text(String(parts.month ?? 0)).font(numerals)
       let day = Text(String(parts.day ?? 0)).font(numerals)
       let monthUnit = Text("月").font(units), dayUnit = Text("日").font(units)
@@ -448,13 +504,14 @@ private struct ReviewDayContent: View {
       return monthAndDay
     }
     return Text(ReviewDateStamp.englishDate(selectedDay, today: today))
-      .font(.system(size: TextSize.scaled(38, readingScale), design: .serif))
+      .font(.system(size: TextSize.scaled(compact ? 38 : TextSize.display, readingScale), design: .serif))
   }
 
   @ViewBuilder private func headline(filteredDevice: String? = nil) -> some View {
     let overview = InkOverviewSnapshot(day: day, text: review?.summary, unfiltered: filteredDevice == nil,
                                        loaded: diary.value != nil && day == selectedDay)
-    InkOverview(snapshot: overview, maxWidth: density == .compact ? TimelineReadingLayout.headlineWidth : .infinity) {
+    // 详细档的页面更宽，概述也限在阅读栏的宽度里，一行不超过约 40 个字。
+    InkOverview(snapshot: overview, maxWidth: TimelineReadingLayout.headlineWidth) {
       if density == .compact { compactStatus }
     }
   }
@@ -472,7 +529,10 @@ private struct ReviewDayContent: View {
     } else if diary.value == nil || (!hasContent && records.value == nil) {
       DelayedProgress(label: L10n.loadingTimeline)
     } else if records.value?.isEmpty == true && review?.detail == nil {
-      status(L10n.noRecordsForThisDay)
+      VStack(alignment: .leading, spacing: 12) {
+        status(L10n.noRecordsForThisDay)
+        EmptyDayNextSteps(day: day, today: today) { selectedDay = $0 }
+      }
     } else if organizingEmptyDay == day, distillStatus?.distill.canOrganize(at: Date()) == true {
       status(L10n.summarizing)
     } else {
@@ -484,13 +544,15 @@ private struct ReviewDayContent: View {
     let selection = self.selection
     // 左边没有截止时间时，“这一天的全部记录”靠左跟在页首下面，不孤零零挂在右端。
     let emptyDay = selection.reviewedItems?.isEmpty == true && cutoff != nil && selection.drafts.isEmpty
-    let hasNote = emptyDay ? failed : (selection.reviewedItems != nil && cutoff != nil)
+    // 过去的一天已经整理到 24:00、没有草稿也没出错时，“内容截至 24:00”没有信息量，不写（2026-12-11）。
+    let wholeDay = cutoff.map { $0 >= ViewerTime.dayBounds(day).end } == true && selection.drafts.isEmpty && !failed
+    let hasNote = emptyDay ? failed : (selection.reviewedItems != nil && cutoff != nil && !wholeDay)
     return VStack(alignment: .leading, spacing: 4) {
       HStack(alignment: .firstTextBaseline, spacing: 16) {
         if let items = selection.reviewedItems, cutoff != nil, items.isEmpty, selection.drafts.isEmpty {
           // 空白的一天只在整理失败时显示这一行。
           if failed { TimelineFailureLine(text: L10n.lastSummaryFailed, request: { dayIssue(.summary) }) }
-        } else if selection.reviewedItems != nil, let at = cutoff {
+        } else if selection.reviewedItems != nil, let at = cutoff, !wholeDay {
           // 有草稿时截止时间只代表润色到哪，草稿本身已经更新到最新。
           Text(L10n.timelineCutoff(ReviewTime.clock(at, on: day), hasDrafts: growing && !selection.drafts.isEmpty, failed: failed))
             .foregroundStyle(failed ? Palette.attention : Palette.muted)

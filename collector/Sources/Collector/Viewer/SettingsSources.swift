@@ -104,6 +104,7 @@ struct SourceListRow: View {
         PhIcon("caret-right", size: 14).foregroundStyle(Palette.muted).frame(height: 24).contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityHidden(true)
     }
+    .modifier(SettingsRowHighlight())
   }
 }
 
@@ -211,6 +212,7 @@ private struct AudioSourceSettings: View {
         Divider()
         ForEach(c.microphones.filter { $0.group != .mode }, id: \.self) { Text($0.title).tag($0.value).selectionDisabled(!$0.selectable) }
       }
+      .valueMenuTint()
       // c.audio：第 0 行今天的计数，第 1 行麦克风，之后是问题。按原始位置拆开，麦克风行可能被 statusLines 去掉。
       if let mic = c.audio.dropFirst().first.flatMap({ MicrophoneChoices.statusLines([$0]).first }) {
         Text(L10n.Settings.recordingStatus(mic)).foregroundStyle(Palette.muted)
@@ -304,7 +306,7 @@ struct AudioRetentionSettings: View {
       Picker(L10n.Settings.originalAudioRetention, selection: draft.keepForever) {
         Text(L10n.Settings.clearAfterDays).tag(false)
         Text(L10n.Settings.neverClearAutomatically).tag(true)
-      }.labelsHidden().fixedSize()
+      }.labelsHidden().fixedSize().valueMenuTint()
     }
     if !draft.wrappedValue.keepForever {
       SettingsRow(L10n.Settings.retentionDays) {
