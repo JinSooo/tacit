@@ -12,6 +12,7 @@ import top.jinso.tacit.data.liveDestination
 import top.jinso.tacit.wechat.WeChatChatMatch
 import top.jinso.tacit.wechat.WeChatMessage
 import top.jinso.tacit.wechat.skipWeChatMedia
+import java.util.concurrent.TimeUnit
 
 private const val WECHAT_MATCH_BUDGET = 5_000L
 private const val MAX_MATCH_MESSAGES = 200
@@ -23,10 +24,13 @@ internal suspend fun matchForwardedWeChat(
     connection: () -> JSONObject?,
     messages: List<WeChatMessage>,
     destination: SyncDestination,
-    send: suspend (JSONObject, JSONObject) -> JSONObject,
+    budgetMillis: Long = WECHAT_MATCH_BUDGET,
+    send: suspend (JSONObject, JSONObject, () -> Int) -> JSONObject,
 ): WeChatChatMatch? {
-    val reply = try {
-        withTimeoutOrNull(WECHAT_MATCH_BUDGET) {
+    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMillis)
+    val remainingMillis = { TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()).coerceAtLeast(0).toInt() }
+    return try {
+        withTimeoutOrNull(budgetMillis) {
             reads.withLock {
                 val data = connection() ?: return@withLock null
                 if (data.liveDestination() != destination) return@withLock null
@@ -43,7 +47,7 @@ internal suspend fun matchForwardedWeChat(
                     batch.put(JSONObject().put("sender", sender).put("t", message.time.toInstant().toEpochMilli())
                         .put("body", message.body.truncateUtf16(MAX_MATCH_BODY)))
                 }
-                val match = WeChatChatMatch.decode(send(data, JSONObject().put("messages", batch)))
+                val match = WeChatChatMatch.decode(send(data, JSONObject().put("messages", batch), remainingMillis))
                 // The form uses full export names. A truncated name shared by two speakers identifies neither.
                 match.copy(speakers = buildMap {
                     for ((sender, fromMe) in match.speakers) {
@@ -58,7 +62,6 @@ internal suspend fun matchForwardedWeChat(
     } catch (_: Exception) {
         null
     }
-    return reply
 }
 
 private fun String.truncateUtf16(max: Int): String {
