@@ -13,6 +13,7 @@ import { hubModeOf, timezoneStatus, type HubMode } from "./hub-json.ts";
 import { inspectModelConfig } from "./llm/config.ts";
 import { localDateString, localDayStartAt } from "./local-date.ts";
 import { modelUsageRows, usageTokens } from "./model-usage.ts";
+import { sourceHealth } from "./source-health.ts";
 
 /**
  * 中枢状态页的数据：只给计数、时间和状态，不读记录的标题和正文。
@@ -276,6 +277,7 @@ export function hubStatus(hub: HubDB, options: {
       by_source: bySource,
       by_device: byDevice,
     },
+    source_health: sourceHealth(hub, now),
     distill: {
       enabled_at: time(state("enabled_ms")),
       heartbeat_at: time(state("heartbeat_at")),
