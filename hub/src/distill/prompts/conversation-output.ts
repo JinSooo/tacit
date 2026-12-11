@@ -1,3 +1,4 @@
+import { nameSpellingProposals } from "../../conversation-name-spelling.ts";
 import type { Lang } from "../../../../packages/i18n/language.ts";
 import type { ConversationOutput } from "../prompts.ts";
 import contract from "./conversation-summary.json";
@@ -38,9 +39,10 @@ export function filterConversationLines(value: unknown, allowed: ReadonlySet<num
   return [...new Set(value.filter(line => typeof line === "number" && allowed.has(line)))].slice(0, contract.rules.maxPointSources);
 }
 
-export function normalizeConversationLines(value: unknown, allowed: ReadonlySet<number>): unknown {
+export function normalizeConversationLines(value: unknown, allowed: ReadonlySet<number>, spellings = false): unknown {
   if (!value || typeof value !== "object" || !("points" in value) || !Array.isArray(value.points)) return value;
-  return { ...value, points: value.points.map(point => {
+  const { name_spellings, ...fields } = value as { name_spellings?: unknown; points: unknown[] };
+  return { ...fields, ...(spellings ? { name_spellings: nameSpellingProposals(name_spellings, allowed) } : {}), points: value.points.map(point => {
     if (typeof point === "string") return { text: point, lines: [] };
     return point && typeof point === "object" && !Array.isArray(point)
       ? { ...point, lines: filterConversationLines(point.lines, allowed) } : point;
@@ -74,5 +76,5 @@ export function checkConversationOutput(value: ConversationOutput, lang: Lang,
   const problem = !overflow ? null : lang === "zh"
     ? `摘要有 ${sentences.length} 句，最多 ${maxSentences} 句`
     : `summary has ${sentences.length} sentences, at most ${maxSentences} allowed`;
-  return { output: { title, summary, points: [...points].map(([text, lines]) => ({ text, lines })) }, problem };
+  return { output: { title, summary, ...(value.name_spellings ? { name_spellings: value.name_spellings } : {}), points: [...points].map(([text, lines]) => ({ text, lines })) }, problem };
 }

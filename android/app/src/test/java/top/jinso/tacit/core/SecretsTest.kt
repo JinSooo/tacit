@@ -9,6 +9,8 @@ class SecretsTest {
     // The clipboard group tests mac.clipboard records. Android records audio and has no clipboard source.
     @Test fun stringsMatchSharedFixtures() = assertSharedFixtures("strings")
 
+    @Test fun urlAdjacentPasswordsMatchSharedFixtures() = assertSharedFixtures("urlAdjacentPasswords")
+
     @Test fun proxyCredentialsMatchSharedFixtures() = assertSharedFixtures("proxyCredentials")
 
     // The screenReads group tests one accessibility or OCR read. Android has no screen source.
@@ -19,12 +21,13 @@ class SecretsTest {
         val examples = fixture.getJSONArray(group)
         for (index in 0 until examples.length()) {
             val example = examples.getJSONObject(index)
+            val name = example.optString("name", "$group[$index]")
             // Android writes a generic "[已脱敏]" token; compare without the hub's category labels.
             val generic = Regex("\\[已脱敏:[^\\]]+\\]")
             val expected = example.getString("text").replace(generic, "[已脱敏]")
             val result = Secrets.redact(example.getString("input"))
-            assertEquals("text for $group[$index]", expected, result.text.replace(generic, "[已脱敏]"))
-            assertEquals("count for $group[$index]", example.getInt("count"), result.count)
+            assertEquals("text for $name", expected, result.text.replace(generic, "[已脱敏]"))
+            assertEquals("count for $name", example.getInt("count"), result.count)
         }
     }
 

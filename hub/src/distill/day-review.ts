@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { newestCorrection, privateLineage, publicRecord } from "../record-catalog.ts";
 import { toLocalIso } from "../../../packages/record/index.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
-import { chatKey, recordChat } from "../chat.ts";
+import { chatApp, chatBodyKey, chatKey, isForwardImport, recordChat } from "../chat.ts";
 import { chatAliases } from "../chat-aliases.ts";
 import { groupConversations } from "../conversations.ts";
 import { readGeneral } from "../general-settings.ts";
@@ -12,7 +13,7 @@ import { localDateString, localDayStartAt, type DayBounds } from "../local-date.
 import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
 import { dayDisplayName, readDayEvidence, sampleDayEvidence, sessionOpening, showTitleReferences, type DayReference, type UnnumberedEvidence } from "./day-evidence.ts";
-import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SKELETON_SOURCES, WECHAT_SOURCES, audioDeviceGroup, sourceList } from "../record-sources.ts";
+import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SKELETON_SOURCES, WECHAT_SOURCES, audioDeviceGroup, isWeChatSource, sourceList } from "../record-sources.ts";
 import { excludedSession, requestOnly } from "./session-purpose.ts";
 import { frameKey } from "./frames.ts";
 import { daySchema, fitSummary, MAX_DAY_SUMMARY_CHARS, MAX_REVIEW_CANDIDATES, MAX_REVIEW_SEGMENTS, summarySentences, type DayOutput } from "./prompts.ts";
@@ -81,7 +82,7 @@ export interface ReviewItem {
 }
 type TimelineFields = "apps" | "record_ids" | "project_id";
 export type StoredReviewItem = Omit<ReviewItem, TimelineFields> & Partial<Pick<ReviewItem, TimelineFields>>;
-type TimelineCorrection = { record_ids: string[]; description: string; revision?: number };
+export type TimelineCorrection = { record_ids: string[]; description: string; revision?: number; t_start?: string; t_end?: string };
 export type TimelineCorrections = Record<string, TimelineCorrection>;
 export const timelineCorrectionKey = (date: string) => `timeline_corrections:${date}`;
 
@@ -116,6 +117,8 @@ export interface ReviewDetail extends Partial<DayBounds> {
   item_claims?: Record<string, RecordClaims>;
   overview_input?: string;
   overview_checked_ms?: number;
+  overview_closed?: boolean;
+  organize_boundaries?: number[];
   /** Rejected overview drafts for one input; a past day stops asking after MAX_POLISH_FAILURES. */
   overview_failure?: { input: string; count: number };
 }
@@ -147,6 +150,8 @@ export function overviewFromDayItems(items: Pick<ReviewItem, "id" | "t_start" | 
 export type PolishedSegment = {
   id: string; anchor: string; start: number; end: number;
   record_ids: string[]; dependencies: string[]; model_dependencies?: string[]; pending?: true;
+  /** Which activity (app, chat or session) the rows were grouped under, hashed: a renamed chat is written again. */
+  activity?: string;
   outcome?: "polished" | "omitted";
   omission_reason?: "request_only" | "empty";
   failure?: { reason: PolishFailure; count: number };
@@ -310,7 +315,7 @@ function unclaimedSpans(start: number, end: number, claims: Span[]): Span[] {
   return spans;
 }
 
-type DraftWindow = { cutoff?: number; covered: ReadonlySet<string>; includeRelated?: boolean; only?: string[] };
+type DraftWindow = { from?: number; cutoff?: number; covered: ReadonlySet<string>; includeRelated?: boolean; only?: string[]; excludeIgnored?: boolean };
 
 function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownership: ReviewOwnership, draft?: DraftWindow,
   excludedIds?: Set<string>): ReviewRecord[] {
@@ -321,7 +326,7 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
   };
   const cutoff = draft?.cutoff;
   const only = draft?.only && [JSON.stringify(draft.only)];
-  const queryStart = cutoff === undefined ? start : Math.max(start, cutoff);
+  const queryStart = Math.max(start, draft?.from ?? start, cutoff ?? start);
   const rows = hub.db.prepare<unknown[], RawRow>(`SELECT r.id,r.source,r.source_ref,r.title,COALESCE(c.title,r.title) AS effective_title,r.t_start,r.t_start_ms,r.t_end,r.context,r.device,f.key,a.thread_id,t.title AS thread_title,t.project_id,p.name AS project_name,
     CASE WHEN r.source IN (${sourceList(SKELETON_SOURCES)}) THEN NULL ELSE COALESCE(c.body,r.body) END AS body,
     c.id IS NOT NULL AS corrected
@@ -332,6 +337,7 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
     LEFT JOIN records c ON c.id=${newestCorrection("r.id")}
     WHERE ${reviewWindowFilter}
       AND r.sensitivity<>'private' AND NOT ${privateLineage('c.id')} AND ${eligibleDistillRoot}
+      ${draft?.excludeIgnored ? "AND COALESCE(f.status,'')<>'ignored'" : ""}
       ${only ? "AND r.id IN (SELECT value FROM json_each(?))" : ""}
     ORDER BY r.t_start_ms,r.id`).iterate(...reviewWindowArgs(queryStart, end), ...only ?? []);
   const records: ReviewRecord[] = [];
@@ -339,16 +345,20 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
   const aliases = chatAliases(hub, "distill");
   // 同一条微信消息在聊天名被读成几种写法时存了几遍：只留第一条当原文，其余挂在它下面（2026-11-26）。
   const firstCopy = new Map<string, { record: ReviewRecord; read: string }>();
-  const windowStart = Math.max(start, cutoff ?? start);
-  const evidenceStart = cutoff === undefined ? start : Math.max(start, cutoff + 1);
+  const windowStart = queryStart;
+  const evidenceStart = Math.max(windowStart, cutoff === undefined ? start : cutoff + 1);
   for (const row of rows) {
     let context = row.context ? JSON.parse(row.context) as Parameters<typeof frameKey>[0]["context"] : undefined;
     let copyKey: string | undefined, readChat: string | undefined;
-    if (WECHAT_SOURCES.has(row.source) && context?.chat) {
-      const read = readChat = context.chat, chat = aliases.name(context.app ?? row.source, read), extra = context.extra;
+    if (isWeChatSource(row.source) && context?.chat) {
+      const app = chatApp({ source: row.source, context });
+      const read = readChat = context.chat, chat = aliases.name(app, read), extra = context.extra;
       const sender = extra?.group === 0 && extra.sender === read ? chat : extra?.sender;
       if (chat !== read) context = { ...context, chat, ...(extra ? { extra: { ...extra, sender } } : {}) };
-      copyKey = [context.app ?? row.source, chatKey(chat), extra?.from_me, (row.body ?? "").replace(/[^\p{L}\p{N}]/gu, ""), extra?.shown_time ?? ""].join("\u0000");
+      // 转发记录没有读窗口的时间分隔，跨来源已在入库去重。保留批次里独立编号的消息。
+      if (!isForwardImport({ source: row.source, context })) {
+        copyKey = [app, chatKey(chat), extra?.from_me, chatBodyKey(row.body ?? ""), extra?.shown_time ?? ""].join("\u0000");
+      }
     }
     const original = { ...row, context };
     const isSession = AGENT_SESSION_SOURCES.has(row.source);
@@ -392,7 +402,8 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
         ...(claims && AUDIO_SOURCES.has(row.source) ? { audioClaims: claims } : {}),
         app: context?.app ? redactString(context.app).text : null, chat: redactString(recordChat(original) ?? "").text || null,
         name: recordedAppName(row.source, context?.app, title),
-        chatApp: row.source, device: row.device, ...(context?.extra?.group === 1 ? { group: true } : {}),
+        // One chat is one activity whichever device saved it: a phone export joins the Mac window's chat, as frames do.
+        chatApp: chatApp({ source: row.source, context }), device: row.device, ...(context?.extra?.group === 1 ? { group: true } : {}),
       };
       // 只合并因聊天名读法不同而重复存下的；同一写法下的两条一样的话照旧各算一条。
       const first = copyKey === undefined ? undefined : firstCopy.get(copyKey);
@@ -1048,6 +1059,7 @@ function checkpoint<T extends Candidate>(candidate: T, overlapping: ReviewRecord
     id: anchor, anchor, start: candidate.start, end: candidate.end,
     record_ids: [...new Set(recordMembership(candidate, overlapping).map(r => r.id))],
     dependencies: [...new Set(overlapping.map(r => r.id))],
+    activity: createHash("sha256").update(candidate.activity.key).digest("hex").slice(0, 16),
   } };
 }
 
@@ -1096,6 +1108,8 @@ function matchCheckpoints<T extends Candidate>(candidates: Checkpoint<T>[], deta
     if (old.start === snapshot.start && old.end === snapshot.end &&
         sameIds(old.record_ids, snapshot.record_ids) &&
         (!detail?.polished_segments || sameIds(old.dependencies, snapshot.dependencies)) &&
+        // Checkpoints written before the activity was kept are taken as unchanged rather than written again.
+        (old.activity === undefined || old.activity === snapshot.activity) &&
         (merged || !oldClaims || JSON.stringify(oldClaims) === JSON.stringify(candidateClaims(candidate)))) unchanged.add(old);
   }
   const incompleteGroups = new Set(previous.filter(part => !unchanged.has(part) || part.pending).map(ownerId));
@@ -1115,7 +1129,9 @@ function matchCheckpoints<T extends Candidate>(candidates: Checkpoint<T>[], deta
       preserved.push(entry);
     } else {
       snapshot.pending = true;
-      if (!retryExhausted && old && unchanged.has(old) && old.failure) snapshot.failure = old.failure;
+      if (old && unchanged.has(old) && old.failure) {
+        snapshot.failure = retryExhausted ? { ...old.failure, count: 0 } : old.failure;
+      }
       pending.push(entry);
     }
   }
@@ -1129,12 +1145,25 @@ function matchCheckpoints<T extends Candidate>(candidates: Checkpoint<T>[], deta
 export const MAX_POLISH_FAILURES = 3;
 const canRetryPolish = ({ snapshot }: Checkpoint) => (snapshot.failure?.count ?? 0) < MAX_POLISH_FAILURES;
 
-/** Cut the full day locally. Only pending, quiet candidates get evidence numbered for the model. */
+/** Cut the full day locally. An explicit boundary keeps later activity in its own draft until day close. */
 export function incrementalReview(hub: HubDB, start: number, now: number, detail: ReviewDetail | null,
-  { retained, ownership } = reviewAttribution(hub, localDateString(start), start, now + 1, detail)) {
-  const rows = loadRecords(hub, start, now + 1, readGeneral(hub).language, ownership, { covered: new Set(), includeRelated: true });
-  const candidates = draftCandidates(rows, audioDeviceGroup(hub)).map(candidate =>
-    checkpoint(candidate, overlappingRecords(rows, candidate)));
+  { retained, ownership } = reviewAttribution(hub, localDateString(start), start, now + 1, detail),
+  excludeIgnored = false, organizeThrough?: number) {
+  const savedBoundaries = detail?.organize_boundaries ?? [];
+  const boundaries = [...new Set(organizeThrough === undefined ? savedBoundaries : [...savedBoundaries, organizeThrough])]
+    .filter(at => at > start && at <= now + 1).sort((a, b) => a - b);
+  const cuts = [...new Set([start, ...boundaries, now + 1])];
+  const normalizeDevice = audioDeviceGroup(hub);
+  const lang = readGeneral(hub).language;
+  const windows = cuts.slice(1).map((end, index) => {
+    const from = cuts[index]!;
+    const rows = loadRecords(hub, start, end, lang, ownership, {
+      from, covered: new Set(), includeRelated: true, excludeIgnored,
+    });
+    return { rows, candidates: draftCandidates(rows, normalizeDevice) };
+  });
+  const candidates = windows.flatMap(({ rows, candidates }) =>
+    candidates.map(candidate => checkpoint(candidate, overlappingRecords(rows, candidate))));
   const legacyOmitted = new Set(detail?.polished_segments ? [] : detail?.omitted_record_ids);
   const matched = matchCheckpoints(candidates, detail, retained, legacyOmitted);
   const { pending } = matched;
@@ -1156,15 +1185,21 @@ export function incrementalReview(hub: HubDB, start: number, now: number, detail
     return [...new Set([...otherIds, ...snapshots.flatMap(segment => segment.record_ids)])].filter(id => !visible.has(id));
   };
   const quietBefore = now - SEGMENT_QUIET_MS;
-  const ready = pending.filter(({ candidate }) => candidate.primary.every(record =>
-    record.lastActivity < quietBefore && (record.related ?? []).every(related => related.lastActivity < quietBefore)))
-    .filter(canRetryPolish).slice(0, MAX_REVIEW_CANDIDATES);
+  const eligible = pending.filter(({ candidate }) => candidate.primary.every(record =>
+    [record, ...record.related ?? []].every(part => organizeThrough === undefined
+      ? part.lastActivity < quietBefore : part.start < organizeThrough && part.lastActivity <= organizeThrough)))
+    .filter(canRetryPolish);
+  const ready = eligible.slice(0, MAX_REVIEW_CANDIDATES);
+  const readyByCandidate = new Map(ready.map(entry => [entry.candidate, entry.snapshot]));
 
   return {
-    items, ready, preserved, pending, omittedIds,
+    items, ready, preserved, pending, omittedIds, boundaries, moreReady: eligible.length > ready.length,
     drafts: () => pending.map(({ candidate, snapshot }) => draftItem(candidate, snapshot.id, snapshot.record_ids)),
-    segments: () => reviewSegments(rows, ready.map(entry => entry.candidate), POLISH_EVIDENCE_PER_SEGMENT)
-      .map((segment, index) => ({ ...segment, id: ready[index]!.snapshot.id })),
+    segments: () => windows.flatMap(({ rows, candidates }) => {
+      const selected = candidates.filter(candidate => readyByCandidate.has(candidate));
+      return reviewSegments(rows, selected, POLISH_EVIDENCE_PER_SEGMENT)
+        .map((segment, i) => ({ ...segment, id: readyByCandidate.get(selected[i]!)!.id }));
+    }).map((segment, i) => ({ ...segment, key: `a${i + 1}` })),
   };
 }
 
@@ -1205,17 +1240,19 @@ export function reviewInput(hub: HubDB, start: number, end: number, gapMinutes =
 }
 
 type ReviewSegment = ReturnType<typeof reviewInput>[number];
-export function reviewMaterial(segments: ReviewSegment[]) {
+export function reviewMaterial(segments: ReviewSegment[], ready: readonly { snapshot: PolishedSegment }[] = []) {
+  const retryRefs = new Set(ready.filter(({ snapshot }) => snapshot.failure?.reason === "invalid_refs").map(({ snapshot }) => snapshot.id));
   const previous = new Map<string, string>();
   return segments.filter(a => a.evidence.length).map(a => {
     const continues = previous.get(a.activity.key);
     previous.set(a.activity.key, a.key);
+    const evidence = a.evidence.map(({ reference: _reference, position, ...entry }) =>
+      ({ ...entry, key: `${a.key}:${entry.key}`, ...(position === "within_batch" ? { at: undefined } : {}) }));
     return {
       key: a.key, kind: a.kind, start: toLocalIso(a.start).slice(11, 16), continues,
       project: dayDisplayName(a.projectName, MAX_DAY_SUMMARY_CHARS) ?? null, active_minutes: Math.round(a.seconds / 60),
-      summary_eligible: a.seconds > 0,
-      evidence: a.evidence.map(({ reference: _reference, position, ...entry }) =>
-        ({ ...entry, key: `${a.key}:${entry.key}`, ...(position === "within_batch" ? { at: undefined } : {}) })),
+      summary_eligible: a.seconds > 0, evidence,
+      ...(retryRefs.has(a.id) ? { retry: { reason: "invalid_refs", primary_refs: evidence.filter(entry => !entry.secondary).map(entry => entry.key) } } : {}),
     };
   });
 }
@@ -1234,8 +1271,9 @@ function summaryLine(text: string, lang: Lang): string | null {
 }
 
 type PolishFailure = "missing" | "invalid_refs" | "invalid_text" | "unverified_omission";
-type SegmentOutcome = { status: "polished" } | { status: "omitted"; reason: "request_only" | "empty" }
-  | { status: "retry"; reason: PolishFailure };
+type InvalidRefs = "unmatched" | "secondary_only";
+type SegmentOutcome = { status: "polished"; reported_omission: boolean } | { status: "omitted"; reason: "request_only" | "empty" }
+  | { status: "retry"; reason: PolishFailure; invalid_refs?: InvalidRefs };
 
 function reviewResults(segments: ReviewSegment[], output: DayOutput, warn: (activity: string) => void, lang: Lang) {
   const written = new Map(output.items.map(item => [item.activity, item]));
@@ -1253,8 +1291,8 @@ function reviewResults(segments: ReviewSegment[], output: DayOutput, warn: (acti
       return [];
     }
     if (reportsOmission) warn(a.key);
-    const fail = (reason: PolishFailure) => {
-      outcomes.set(a.id, { status: "retry", reason });
+    const fail = (reason: PolishFailure, invalidRefs?: InvalidRefs) => {
+      outcomes.set(a.id, { status: "retry", reason, ...(invalidRefs ? { invalid_refs: invalidRefs } : {}) });
       if (!reportsOmission) warn(a.key);
       return [];
     };
@@ -1269,7 +1307,7 @@ function reviewResults(segments: ReviewSegment[], output: DayOutput, warn: (acti
         (lang === "en" && (hasCjkLeakage(title) || hasCjkLeakage(description)))) return fail("invalid_text");
     // Keep a valid primary ref even when the response also contains a mistyped ref.
     const references = candidate.refs.flatMap(key => a.evidence.find(entry => `${a.key}:${entry.key}` === key) ?? []);
-    if (!references.some(entry => !entry.secondary)) return fail("invalid_refs");
+    if (!references.some(entry => !entry.secondary)) return fail("invalid_refs", references.length ? "secondary_only" : "unmatched");
     const evidence = [...new Map(references.map(entry => [entry.reference.id, entry.reference])).values()]
       .sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
     const cited = new Set(evidence.map(r => r.id));
@@ -1280,14 +1318,14 @@ function reviewResults(segments: ReviewSegment[], output: DayOutput, warn: (acti
       active_intervals: activeIntervals(a.spans),
       apps, record_ids: [...new Set(a.records.map(r => r.id))], project_id: a.activity.projectId,
     };
-    outcomes.set(a.id, { status: "polished" });
+    outcomes.set(a.id, { status: "polished", reported_omission: reportsOmission });
     return [{ a, segment, partIds: [a.id], summaryKeys: !reportsOmission && a.seconds > 0 ? [a.key] : [] }];
   });
   return { result, outcomes };
 }
 
-export function composePolish(segments: ReviewSegment[], output: DayOutput, warn: (activity: string) => void, lang: Lang = "zh") {
-  const { result, outcomes } = reviewResults(segments, output, warn, lang);
+export function composePolish(segments: ReviewSegment[], output: DayOutput, lang: Lang = "zh") {
+  const { result, outcomes } = reviewResults(segments, output, () => {}, lang);
   return { items: result.map(({ segment }) => segment), outcomes,
     item_claims: Object.fromEntries(result.map(({ a, segment }) => [itemClaimKey(segment), candidateClaims(a)])) };
 }

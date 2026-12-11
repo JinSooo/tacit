@@ -35,6 +35,8 @@ def render(contract: dict) -> str:
         f'    val POINT_LIMIT_THRESHOLDS = listOf({", ".join(map(str, rules["pointLimitThresholds"]))})',
         f'    const val MAX_POINTS = {contract["zh"]["schema"]["properties"]["points"]["maxItems"]}',
         f'    const val MAX_POINT_SOURCES = {rules["maxPointSources"]}',
+        f'    const val MAX_NAME_SPELLINGS = {rules["maxNameSpellings"]}',
+        f'    const val MAX_NAME_LENGTH = {contract["nameSpellingsSchema"]["items"]["properties"]["term"]["maxLength"]}',
         f'    const val CONSECUTIVE_SERVICE_FAILURES = {rules["consecutiveServiceFailures"]}',
         f'    const val ENGLISH_TITLE_WORDS = {rules["englishTitleWords"]}',
         f'    const val ENGLISH_SUMMARY_WORDS = {rules["englishSummaryWords"]}',
@@ -63,14 +65,22 @@ def render(contract: dict) -> str:
             kotlin_string(line + ("\n" if i < len(prompt) - 1 else ""))
             for i, line in enumerate(prompt)
         )
-        schema = json.dumps(contract[lang]["schema"], ensure_ascii=False, separators=(",", ":"))
+        base_schema = contract[lang]["schema"]
+        schema = json.dumps(base_schema, ensure_ascii=False, separators=(",", ":"))
+        spelling_schema = json.dumps({
+            **base_schema,
+            "required": [*base_schema["required"], "name_spellings"],
+            "properties": {**base_schema["properties"], "name_spellings": contract["nameSpellingsSchema"]},
+        }, ensure_ascii=False, separators=(",", ":"))
         lines += [
             f"    const val SYSTEM_{lang.upper()} =\n        {system}",
             f"    const val SCHEMA_{lang.upper()} = {kotlin_string(schema)}",
+            f"    const val SPELLING_SCHEMA_{lang.upper()} = {kotlin_string(spelling_schema)}",
         ]
         for key, name in (
             ("pointLimitInstruction", "POINT_LIMIT_INSTRUCTION"),
             ("knownTermsInstruction", "KNOWN_TERMS_INSTRUCTION"),
+            ("nameSpellingsInstruction", "NAME_SPELLINGS_INSTRUCTION"),
             ("chunkInstruction", "CHUNK_INSTRUCTION"),
             ("omissionNotice", "OMISSION_NOTICE"),
             ("mergeInstruction", "MERGE_INSTRUCTION"),

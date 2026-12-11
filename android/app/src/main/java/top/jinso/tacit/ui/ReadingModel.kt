@@ -14,12 +14,24 @@ class ReadingModel : ViewModel() {
     var conversation by mutableStateOf<List<HistoryRecord>>(emptyList())
     internal var search by mutableStateOf<ConversationSearchState?>(null)
     internal var searchTarget by mutableStateOf<ConversationSearchTarget?>(null)
+    internal var organizeSession by mutableStateOf<OrganizeNowSession?>(null)
     /** What the home page read last, so coming back to it shows the same list in the same place. */
     internal var recorded by mutableStateOf<RecordedConversations?>(null)
 }
 
 internal data class RecordedConversations(
-    val speakers: List<AudioSpeaker>, val macVoice: Boolean,
+    val speakers: List<AudioSpeaker>, val hasLocalVoice: Boolean,
     val rows: List<AudioConversationRow>, val summaries: Map<String, ConversationSummary>,
-    val hasRecordedSpeech: Boolean,
-)
+    val hasRecordedSpeech: Boolean, val localRootIds: Set<String>, val activityDescriptions: Map<String, String>,
+) {
+    /** Withdraws the last displayed rows even if cleanup temporarily prevents a fresh read. */
+    fun withoutActivityRecords(ids: Set<String>): RecordedConversations {
+        val affected = rows.filter { row -> row.records.any { it.id in ids } }.mapTo(mutableSetOf()) { it.key }
+        return copy(
+            rows = rows.filterNot { it.key in affected },
+            summaries = summaries - affected,
+            localRootIds = localRootIds - ids,
+            activityDescriptions = activityDescriptions - affected,
+        )
+    }
+}

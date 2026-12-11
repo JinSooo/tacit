@@ -14,6 +14,8 @@ import { Projection } from "../src/devices/projection.ts";
 import { fixture, setup } from "./helpers.ts";
 import searchExamples from "../../schema/fixtures/record-search-approximate.json";
 
+const hitId = (id: string) => "v:" + id;
+
 let ctx: ReturnType<typeof setup>;
 beforeEach(() => { ctx = setup(); });
 afterEach(() => ctx.cleanup());
@@ -34,19 +36,22 @@ test("filter-only search includes the entire local day, scopes every hit and kee
   const filter = { from: day, to: day, source: "manual.note", device: "mac" };
   const { page } = await read("search", filter);
   expect(page.threads).toEqual([]); expect(page.projects).toEqual([]);
-  expect(page.records.map((r: any) => r.id)).toEqual([original.id]);
+  expect(page.records.map((r: any) => r.id)).toEqual([hitId(original.id)]);
   const expected = createHash("sha256").update(JSON.stringify([original.title, original.body])).digest("hex");
   const ref = { record_id: original.id, version_id: original.id, content_hash: expected };
-  expect(page.records[0]).toMatchObject(ref);
-  expect(page.records[0].snippet).toStartWith("预算初稿");
-  expect((await read("timeline", filter)).page.records[0]).toMatchObject(ref);
-  expect((await read("search", { q: "终稿" })).page.records[0]).toMatchObject({ id: revised.id, record_id: original.id, version_id: revised.id });
+  expect(page.records[0]).toEqual({ id: hitId(original.id), title: original.title, source: original.source,
+    t_start: original.t_start, snippet: expect.stringMatching(/^预算初稿/) });
+  const revisedHit = (await read("search", { q: "终稿" })).page.records[0];
+  expect(revisedHit.id).toBe(hitId(revised.id));
+  expect((await read("get", { id: revisedHit.id, level: "detail" })).page.item).toMatchObject({
+    record_id: original.id, version_id: revised.id, content_hash: expect.stringMatching(/^[a-f0-9]{64}$/), body: revised.body,
+  });
   const store = new DistillStore(ctx.db);
   store.upsertThread({ id: original.id, title: "试航纪要", status: "active" });
   expect((await read("search", { ...filter, q: "试航" })).page.threads).toEqual([]);
   expect((await read("get", { id: original.id })).page.kind).toBe("thread");
 
-  const pinned = { id: original.id, version_id: original.id, level: "detail" };
+  const pinned = { id: page.records[0].id, level: "detail" };
   const first = (await read("get", { ...pinned, citation_ref: "p5" })).page;
   expect(first.citation_ref).toBe("p5");
   expect(first.item).toMatchObject(ref); expect(first.next_cursor).toBeTruthy();
@@ -60,9 +65,11 @@ test("filter-only search includes the entire local day, scopes every hit and kee
     body += next.item.body; cursor = next.next_cursor;
   }
   expect(body).toBe(original.body);
-  expect((await read("get", { ...pinned, version_id: other.id })).status).toBe(404);
+  expect((await read("get", { id: original.id, version_id: other.id, level: "detail" })).status).toBe(404);
   const audit = new AgentReads(ctx.db).audit(new URLSearchParams({ limit: "100" }));
-  expect(audit.reads.filter((r: any) => r.args.version_id === original.id && r.ok).every((r: any) =>
+  const pinnedReads = audit.reads.filter((r: any) => r.args.id === pinned.id && r.ok);
+  expect(pinnedReads.length).toBeGreaterThan(0);
+  expect(pinnedReads.every((r: any) =>
     r.result_versions.length === 1 && r.result_versions[0].content_hash === expected)).toBe(true);
   ctx.db.deleteMany([original.id]);
   expect((await read("get", pinned)).status).toBe(404);
@@ -82,10 +89,11 @@ test("a fragment of a misrecognized quote finds the original with the same date,
   const filters = { from: day, to: day, device: record.device, source: record.source };
   expect((await read("search", { ...filters, q: "校准风向传感器并拧紧底座" })).page.records).toEqual([]);
   const { page } = await read("search", { ...filters, q: "拧紧底座" });
-  expect(page.records.map((r: { id: string }) => r.id)).toEqual([record.id]);
+  expect(page.records.map((r: { id: string }) => r.id)).toEqual([hitId(record.id)]);
   const hit = page.records[0];
-  const original = await read("get", { id: hit.record_id, version_id: hit.version_id, level: "detail" });
-  expect(original.page.item).toMatchObject({ body, content_hash: hit.content_hash });
+  const original = await read("get", { id: hit.id, level: "detail" });
+  expect(original.page.item).toMatchObject({ body, version_id: record.id,
+    content_hash: createHash("sha256").update(JSON.stringify([record.title, body])).digest("hex") });
 });
 
 test("a control character at the JSON size limit always advances a long-record cursor", async () => {
@@ -116,27 +124,27 @@ test("filter-only discovery includes repeated screen activity that keyword searc
   const rows = [fixture({ title: "展板" }), fixture({ title: "展板", t_start: "2026-11-08T11:10:00+08:00" })];
   expect(ctx.db.ingest(rows).accepted).toBe(2);
   expect((await read("search", { q: "展板" })).page.records).toHaveLength(1);
-  expect((await read("search", { source: "mac.screen" })).page.records.map((r: any) => r.id)).toEqual([rows[1]!.id, rows[0]!.id]);
+  expect((await read("search", { source: "mac.screen" })).page.records.map((r: any) => r.id)).toEqual([hitId(rows[1]!.id), hitId(rows[0]!.id)]);
 });
 
-test("a later private correction labels the matched public text and all pinned reads as private", async () => {
+test("a pinned read keeps a later private correction marked private", async () => {
   const original = fixture({ source: "manual.note", body: "预算初稿" });
   const correction = fixture({ source: "manual.correction", corrects: original.id, sensitivity: "private", body: "最终私密" });
   expect(ctx.db.ingest([original, correction]).accepted).toBe(2);
-  expect((await read("search", { q: "初稿" })).page.records[0].private).toBe(true);
-  expect((await read("get", { id: original.id, version_id: original.id, level: "detail" })).page.item.private).toBe(true);
+  const hit = (await read("search", { q: "初稿" })).page.records[0];
+  expect(hit.id).toBe(hitId(original.id));
+  expect((await read("get", { id: hit.id, level: "detail" })).page.item.private).toBe(true);
 });
 
-test("opaque oversized metadata cannot strand the first record on a search, timeline or source-text page", async () => {
+test("opaque oversized metadata cannot strand the first record on a search or source-text page", async () => {
   const record = fixture({ source: "custom." + "r".repeat(65000), title: "试航", body: "清单".repeat(22000),
     context: { extra: { transcript: "synthetic hidden context".repeat(4000) } } });
   expect(ctx.db.ingest([record]).accepted).toBe(1);
-  for (const tool of ["search", "timeline"]) {
-    const { page } = await read(tool, { ...(tool === "search" ? { q: "试航" } : {}) });
-    expect(page.records[0]).toMatchObject({ id: record.id, version_id: record.id, truncated: true });
-    expect(page.records[0]).not.toHaveProperty("body"); expect(page.next_cursor).toBeNull();
-  }
-  const { page } = await read("get", { id: record.id, version_id: record.id, level: "detail" });
+  const { page: search } = await read("search", { q: "试航" });
+  expect(search.records[0]).toEqual({ id: hitId(record.id), title: record.title, source: expect.stringMatching(/^custom\./),
+    t_start: record.t_start, snippet: expect.stringContaining("清单") });
+  expect(search.next_cursor).toBeNull();
+  const { page } = await read("get", { id: search.records[0].id, level: "detail" });
   expect(page.item.truncated).toBe(true); expect(page.item.body_range.end).toBeGreaterThan(0);
   expect(page.next_cursor).toBeTruthy();
 });
@@ -214,7 +222,7 @@ test("search-index CLI checks and rebuilds both projections on an encrypted data
   expect(JSON.parse(repaired.stdout).status).toBe("ok");
   expect(run("check").status).toBe(0);
   ctx.db = new HubDB(ctx.file, ctx.config.dbKey);
-  expect((await read("search", { q: "舱门" })).page.records[0].id).toBe(record.id);
+  expect((await read("search", { q: "舱门" })).page.records[0].id).toBe(hitId(record.id));
   expect((await read("search", { q: "预算" })).page.threads[0].id).toBe("t");
 });
 
@@ -333,7 +341,7 @@ test("branching corrections resolve the newest version, keep old pins and withdr
   const active = (await read("get", { id: first.id, level: "detail" })).page.item;
   expect(active).toMatchObject({ record_id: root.id, version_id: inherited.id, body: inherited.body, private: true });
   expect((await get(sibling.id, root.id)).page.item).toMatchObject({ body: root.body, sensitivity: "private" });
-  expect((await read("search", { q: "Launch", source: "manual.note" })).page.records[0]).toMatchObject({ id: root.id, private: true });
+  expect((await read("search", { q: "Launch", source: "manual.note" })).page.records[0]).toMatchObject({ id: hitId(root.id) });
   expect(projection().read("records.get", { ids: [root.id, inherited.id], include_corrections: true }, 100_000, false))
     .toMatchObject({ records: [{ id: root.id, redacted_private: true }, { id: inherited.id, redacted_private: true }] });
   expect(() => projection().recordQuote(root.id, { version_id: sibling.id, start: 0, end: 6 })).toThrow("记录不存在");
@@ -361,19 +369,19 @@ test("search appends labeled partial results only below three strict hits and au
   for (let count = 0; count <= 3; count++) {
     const args = { ...filters, to: until(count) };
     const { page } = await read("search", args);
-    expect(page.records.map((record: any) => record.id)).toEqual(count ? [perfect[count - 1]!.id] : []);
+    expect(page.records.map((record: any) => record.id)).toEqual(count ? [hitId(perfect[count - 1]!.id)] : []);
     if (count < 3) {
-      expect(page.approximate_records.map((record: any) => record.id)).toEqual([strong.id, weak.id]);
-      expect(page.approximate_records[1]).toMatchObject({
-        version_id: weak.id, match_mode: "partial_terms", matched_terms: partial.matched_terms,
-        missing_terms: partial.missing_terms, private: true,
+      expect(page.approximate_records.map((record: any) => record.id)).toEqual([hitId(strong.id), hitId(weak.id)]);
+      expect(page.approximate_records[1]).toEqual({
+        id: hitId(weak.id), title: weak.title, source: weak.source, t_start: weak.t_start, snippet: partial.weak,
+        match_mode: "partial_terms", matched_terms: partial.matched_terms, missing_terms: partial.missing_terms,
       });
       expect(page.hint).toContain("verify the original with get");
       expect(page.approximate_records[1].snippet).toBe(partial.weak);
     } else expect(page).not.toHaveProperty("approximate_records");
     if (count > 1) {
       const next = (await read("search", { ...args, cursor: page.next_cursor })).page;
-      expect(next.records.map((record: any) => record.id)).toEqual([perfect[count - 2]!.id]);
+      expect(next.records.map((record: any) => record.id)).toEqual([hitId(perfect[count - 2]!.id)]);
       expect(next).not.toHaveProperty("approximate_records");
     } else expect(page.next_cursor).toBeNull();
   }
@@ -405,14 +413,13 @@ for (const example of searchExamples.near) {
     const { page } = await read("search", { q: example.query, from: at, to: at, source: common.source, device: common.device });
     expect(page.records).toEqual([]);
     expect(page.next_cursor).toBeNull();
-    expect(page.approximate_records.map((row: any) => row.id).sort()).toEqual(valid.map(row => row.id).sort());
-    const windows = page.approximate_records.map((row: any) => row.matched_text);
-    expect(windows.sort()).toEqual(example.windows.slice().sort());
+    expect(page.approximate_records.map((row: any) => row.id).sort()).toEqual(valid.map(row => hitId(row.id)).sort());
     for (const hit of page.approximate_records) {
       expect(hit).toMatchObject({ match_mode: "near_text", matched_terms: [], missing_terms: [example.query] });
-      expect(hit.snippet).toContain(hit.matched_text);
-      const pinned = (await read("get", { id: hit.record_id, version_id: hit.version_id, level: "detail" })).page;
-      expect(pinned.item.body).toContain(hit.matched_text);
+      const window = example.windows.find(text => hit.snippet.includes(text));
+      expect(window).toBeDefined();
+      const pinned = (await read("get", { id: hit.id, level: "detail" })).page;
+      expect(pinned.item.body).toContain(window);
     }
   });
 }

@@ -16,9 +16,10 @@ internal object VoiceDiagnostics {
     }
 
     fun report(runtime: AudioRuntime): String = synchronized(runtime.lock) {
+        runtime.requireInitialized()
         val store = runtime.store
         val load = "last load: ${(store as? EncryptedAudioStore)?.loadStats ?: "unknown"} voicesNow=${store.speakers().size}"
-        val mac = runtime.macVoiceprint() ?: return "no computer voiceprint\n$load"
+        val mac = runtime.voiceprint() ?: return "no stored voiceprint\n$load"
         val voices = store.speakers().filter { !it.optBoolean("ignored") }.mapNotNull { s ->
             s.vectorOrNull("vector")?.takeIf { it.size == mac.vector.size }?.let { Triple(s, AudioPolicy.unit(it), s.seconds()) }
         }
@@ -32,9 +33,9 @@ internal object VoiceDiagnostics {
         }
         val out = StringBuilder()
         fun line(text: String) { out.appendLine(text) }
-        line("threshold=${mac.threshold} voices=${voices.size} long(>=${MAC_ME_MIN_SECONDS}s)=${voices.count { it.third >= MAC_ME_MIN_SECONDS }} matchedByComputer=${matched.size} (${"%.0f".format(matched.sumOf { it.third })}s)")
+        line("threshold=${mac.threshold} voices=${voices.size} long(>=${MAC_ME_MIN_SECONDS}s)=${voices.count { it.third >= MAC_ME_MIN_SECONDS }} matchedByStored=${matched.size} (${"%.0f".format(matched.sumOf { it.third })}s)")
         val bins = listOf(0.6 to 9.0, 0.49 to 0.6, 0.4 to 0.49, 0.3 to 0.4, -9.0 to 0.3)
-        for ((name, scores) in listOf("computer" to toMac, "phone(loo)" to toPhone)) {
+        for ((name, scores) in listOf("stored" to toMac, "phone(loo)" to toPhone)) {
             line("similarity to $name print, long voices by bin (count / seconds):")
             for ((lo, hi) in bins) {
                 val inBin = voices.filter { (s, _, w) -> w >= MAC_ME_MIN_SECONDS && scores.getValue(s.getString("id")).let { it >= lo && it < hi } }

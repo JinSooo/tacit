@@ -29,12 +29,15 @@ struct TimelineSearchPage: View {
   @State private var labeling: Task<Void, Never>?
   /// 键盘选中的那一行。光标一直留在搜索框里，接着打字就是改搜索词。
   @State private var picked: String?
+  /// 问问的回答只留在这次打开的搜索页里，离开就清空。
+  @State private var asking = AskSession()
 
   private typealias Results = TimelineSearchReading.Results
   private struct QueryKey: Hashable {
     let text: String
     let filter: TimelineSearchReading.Filter
     let revision: Int
+    let refresh: Int
     let retry: Int
     let markedOnly: Bool
   }
@@ -51,7 +54,7 @@ struct TimelineSearchPage: View {
 
   var body: some View {
     let reading = self.reading
-    let key = QueryKey(text: query, filter: reading.filter, revision: store.revision, retry: retry, markedOnly: reading.markedOnly)
+    let key = QueryKey(text: query, filter: reading.filter, revision: store.revision, refresh: store.contentRefresh, retry: retry, markedOnly: reading.markedOnly)
     let idle = key.text.isEmpty && !key.filter.isActive
     ScrollViewReader { scroll in
       ScrollView {
@@ -62,7 +65,10 @@ struct TimelineSearchPage: View {
           } else if key.markedOnly {
             ReadingNote(readingScale: readingScale, text: L10n.text(zh: "暂时读不到重点原话。", en: "Marked quotes are unavailable."), tone: .problem) { retry += 1 }
               .padding(.horizontal, TimelineReadingLayout.edge)
-          } else if idle { recentSearches } else { content }
+          } else {
+            if !asking.turns.isEmpty { AskAnswerView(session: asking) { openCitation($0) } }
+            if idle { recentSearches } else { content }
+          }
         }
         .modifier(TimelineReadingWidth())
         .padding(.top, -16)
@@ -106,6 +112,7 @@ struct TimelineSearchPage: View {
     .onDisappear {
       resultAction?.cancel()
       request = UUID()
+      asking.clear()
     }
   }
 
@@ -130,6 +137,14 @@ struct TimelineSearchPage: View {
         .textFieldStyle(.plain).font(.system(size: TextSize.reading)).focused($focused)
         .onKeyPress(keys: [.downArrow, .upArrow, .return, .escape], action: pick)
       if loading { DelayedProgress(size: .mini, label: L10n.searching).transition(.opacity) }
+      if !query.isEmpty {
+        Button(AskText.ask) { askQuestion() }
+          .buttonStyle(.accentLink).font(.system(size: TextSize.reading))
+          .keyboardShortcut(.return, modifiers: .command)
+          .disabled(asking.busy)
+          .help(L10n.text(zh: "整句提问，回答附原话出处（⌘↩）", en: "Ask in a full sentence; answers cite original records (⌘↩)"))
+          .transition(.opacity)
+      }
       if !store.timelineSearch.isEmpty {
         Button {
           store.timelineSearch = ""
@@ -235,7 +250,8 @@ struct TimelineSearchPage: View {
 
   private func results(_ result: Results) -> some View {
     VStack(alignment: .leading, spacing: 20) {
-      if result.rows.isEmpty {
+      // 整句提问时关键词常常一条都对不上，回答已经说了找没找到，不再多写一句。
+      if result.rows.isEmpty, asking.turns.isEmpty {
         ReadingNote(readingScale: readingScale, text: L10n.noMatchingActivitiesOrRecords)
           .padding(.horizontal, TimelineReadingLayout.edge)
       }
@@ -310,6 +326,10 @@ struct TimelineSearchPage: View {
   private func pick(_ press: KeyPress) -> KeyPress.Result {
     // 拼音还没上屏时，方向键、回车和 Esc 归输入法。
     if NSApp.windows.contains(where: { ($0.firstResponder as? NSTextView)?.hasMarkedText() == true }) { return .ignored }
+    if press.key == .return, press.modifiers.contains(.command) {
+      askQuestion()
+      return .handled
+    }
     let choices = self.choices, at = picked.flatMap(choices.firstIndex)
     switch press.key {
     case .downArrow:
@@ -353,7 +373,8 @@ struct TimelineSearchPage: View {
   private func open(_ record: HistoryRecord, query: String) {
     resultAction?.cancel()
     if !query.isEmpty { store.rememberSearch(query) }
-    let focus = query.isEmpty ? nil : RecordSearchFocus(version: record.id, query: query)
+    let focus = query.isEmpty ? nil : RecordSearchFocus(version: record.participantMatch?.revisionId ?? record.id,
+                                                       query: query, participantLine: record.participantMatch?.lineIndex)
     resultAction = Task { await showRecord(record, search: focus) }
   }
 
@@ -367,7 +388,7 @@ struct TimelineSearchPage: View {
       openingRecord = nil
       return
     }
-    if key.retry == 0, result?.query == key.text, result?.filter == key.filter, result?.revision == key.revision {
+    if key.retry == 0, result?.query == key.text, result?.filter == key.filter, result?.revision == key.revision, result?.refresh == key.refresh {
       loading = false
       openingRecord = nil
       return
@@ -394,7 +415,7 @@ struct TimelineSearchPage: View {
 
   private func load(_ text: String, filter: TimelineSearchReading.Filter, previous: Results?, request id: UUID) async {
     guard id == request, query == text, self.reading.filter == filter, store.section == .search, !loading, previous.map({ $0.query == text && $0.revision == store.revision }) ?? true else { return }
-    let revision = store.revision
+    let revision = store.revision, refresh = store.contentRefresh
     let reading = self.reading
     loading = true
     loadError = nil
@@ -418,8 +439,8 @@ struct TimelineSearchPage: View {
       let priorSegments = previous?.segments ?? []
       let priorRecords = previous?.records ?? []
       let knownDays = Set(priorSegments.map(\.date)), knownRecords = Set(priorRecords.map(\.id))
-      guard revision == store.revision else { return }
-      let next = Results(filter: filter, query: text, revision: revision, segments: priorSegments + (foundSegments?.days ?? []).filter { !knownDays.contains($0.date) },
+      guard revision == store.revision, refresh == store.contentRefresh else { return }
+      let next = Results(filter: filter, query: text, revision: revision, refresh: refresh, segments: priorSegments + (foundSegments?.days ?? []).filter { !knownDays.contains($0.date) },
                          labeledProjectDays: labeledDays, records: priorRecords + (foundRecords?.records ?? []).filter { !knownRecords.contains($0.id) },
                          segmentCursor: foundSegments?.nextCursor,
                          recordCursor: foundRecords?.nextCursor)
@@ -438,7 +459,7 @@ struct TimelineSearchPage: View {
         guard !Task.isCancelled, !more.isEmpty, revision == store.revision,
               let shown = reading.result, shown.query == text, shown.filter == filter else { return }
         Motion.animate {
-          reading.result = Results(filter: shown.filter, query: shown.query, revision: shown.revision, segments: shown.segments,
+          reading.result = Results(filter: shown.filter, query: shown.query, revision: shown.revision, refresh: shown.refresh, segments: shown.segments,
                                    labeledProjectDays: shown.labeledProjectDays.union(more), records: shown.records,
                                    segmentCursor: shown.segmentCursor, recordCursor: shown.recordCursor)
         }
@@ -475,6 +496,31 @@ struct TimelineSearchPage: View {
     q.limit = 50
     q.body = true
     return try await store.dataSource.records(q, cursor: cursor)
+  }
+
+  private func askQuestion() {
+    guard !query.isEmpty, !asking.busy else { return }
+    picked = nil
+    asking.ask(query, followUp: false, api: store.api)
+  }
+
+  /// 和点搜索结果一样：切到那天的详细档，展开并定位那条记录的那一版。
+  private func openCitation(_ item: AskEvidence) {
+    guard openingRecord == nil else { return }
+    resultAction?.cancel()
+    resultAction = Task {
+      do {
+        guard let record = try await store.dataSource.recordsByIDs([item.versionId]).first else {
+          openError = L10n.recordNotFound
+          return
+        }
+        try Task.checkCancellation()
+        await showRecord(record, search: RecordSearchFocus(version: record.id, query: ""))
+      } catch is CancellationError {
+      } catch {
+        openError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
+      }
+    }
   }
 
   private func showRecord(_ record: HistoryRecord, search: RecordSearchFocus?) async {
@@ -587,6 +633,9 @@ enum SearchResultRow: Identifiable {
   }
 
   static func snippet(_ record: HistoryRecord, query: String) -> [SearchSnippet.Fragment]? {
+    if let match = record.participantMatch {
+      return SearchSnippet.forSearchResult(match.text, query: query) ?? SearchSnippet.browsingPreview(match.text)
+    }
     let raw = record.body ?? record.searchSnippet.map { $0.before + $0.match + $0.after } ?? ""
     let body = spokenExcerptText(record, raw: raw)
     if !query.isEmpty, let hit = SearchSnippet.forSearchResult(body, query: query) { return hit }
@@ -596,23 +645,29 @@ enum SearchResultRow: Identifiable {
   }
 
   private static func spokenExcerptText(_ record: HistoryRecord, raw: String) -> String {
-    guard record.corrects == nil else { return raw }
+    // 手写的修正保持原样；改一句只换了一行，正文仍是录音转写，按录音去掉时间和说话人。
+    var lineCorrection = false
+    if case .object(let extra)? = record.context?["extra"], case .object? = extra["conversation_line_correction"] {
+      lineCorrection = true
+    }
+    guard record.corrects == nil || lineCorrection else { return raw }
+    let source = lineCorrection ? "mac.audio" : record.source
     guard record.body == nil, let remote = record.searchSnippet else {
-      return SpokenExcerpt.removingMarkers(raw, source: record.source)
+      return SpokenExcerpt.removingMarkers(raw, source: source)
     }
     // Remote excerpts have already lost their line breaks. Only the uncropped start
     // and well-defined remnants at the clipping edges can identify a speaker marker.
     let clippedStart = remote.before.hasPrefix("…")
     let clippedEnd = remote.after.hasSuffix("…")
-    var text = SpokenExcerpt.removingMarkers(raw, source: record.source, startsAtBody: !clippedStart)
-    if AgentTools.session(source: record.source) != nil {
+    var text = SpokenExcerpt.removingMarkers(raw, source: source, startsAtBody: !clippedStart)
+    if AgentTools.session(source: source) != nil {
       if clippedStart {
         text = text.replacingOccurrences(of: #"^…(?:AI|I|我)?\][ \t]+"#, with: "…", options: .regularExpression)
       }
       if clippedEnd {
         text = text.replacingOccurrences(of: #"(?<!\S)\[(?:A|AI|我)…$"#, with: "…", options: .regularExpression)
       }
-    } else if AudioSource.isAudio(record.source) {
+    } else if AudioSource.isAudio(source) {
       if clippedStart {
         text = text.replacingOccurrences(of: #"^…[0-9]{2}:[0-9]{2}\][ \t]*(?:我|对方(?: *[0-9]+)?|其他人)[：:][ \t]*"#,
                                          with: "…", options: .regularExpression)

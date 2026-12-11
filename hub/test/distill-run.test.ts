@@ -7,7 +7,7 @@ import { DistillStore } from "../src/distill/store.ts";
 import * as P from "../src/distill/prompts.ts";
 import { assignStep, classifyStep, digestStep, touchThread, projectStep, dayStep, LIMITS, distillRound, type LLM } from "../src/distill/run.ts";
 import { createLLM, type LLMRequest } from "../src/llm/index.ts";
-import { fixture, setup, removeProjectionSchema } from "./helpers.ts";
+import { fixture, setup, removeProjectionSchema, ingestMacCapture } from "./helpers.ts";
 import { AgentReads } from "../src/agent.ts";
 import { HubDB } from "../src/db.ts";
 import { localDateString, localDayStartAt } from "../src/local-date.ts";
@@ -257,12 +257,13 @@ test("当天概述等待期间修正了段落，下轮只更新概述", async ()
   expect(ctx.db.ingest([original]).accepted).toBe(1);
   const at = base + 60 * MIN, date = localDateString(base), model = fakeLLM();
   const corrected = "已确认合成展板比例";
+  await round(model.llm, at);
+  const closing = localDayStartAt(at, 1) + MIN;
   await round(duringCall(model.llm, "day_brief", () => {
     const id = store.day(date)!.detail.items[0].id;
     expect(correctTimelineSegment(store, date, id, { description: corrected })).not.toBeNull();
-  }), at);
-  expect(store.day(date)?.brief).toBeNull();
-  await round(model.llm, at + MIN);
+  }), closing);
+  await round(model.llm, closing + MIN);
   expect(model.calls.filter(c => c.kind === "day_polish")).toHaveLength(1);
   expect(model.calls.filter(c => c.kind === "day_brief").at(-1)?.req.prompt).toContain(corrected);
   expect(store.day(date)?.brief).toBe("合成项目展板有了进展。已核对版式。");
@@ -316,7 +317,8 @@ test("完整一轮：建线程与项目、事实有依据、private 不外发、
   expect(t.project_id).toBe(project.id); expect(project.brief).toBe("合成简略");
   expect(store.pending().map(p => p.kind).sort()).toEqual(["project"]);
   expect(ctx.db.db.prepare("SELECT status FROM frames WHERE key LIKE 'url:%'").get()).toEqual({ status: "ignored" });
-  expect(store.day("2026-11-08")?.brief).toBe("合成项目展板有了进展。已核对版式。");
+  expect(store.day("2026-11-08")?.brief).toBeNull();
+  expect(store.day("2026-11-08")?.detail.items.length).toBeGreaterThan(0);
   // 当前状态用线程的简略版，简略版没提到项目名时补上项目名，不重复拼标题。
   expect((store.getState<{ brief: string }>("now"))!.brief).toBe("synthetic-repo：合成简略");
 
@@ -639,7 +641,7 @@ test("回顾把同一聊天的历史空格变体合成一件事", async () => {
 
 
 test("假模型完整一轮经真实适配器写用量，润色和概述分别写用量且不存正文", async () => {
-  ctx.db.ingest([session(0, 20, "合成开发会话"), fixture({ source: "mac.audio", source_ref: "usage-audio", kind: "span",
+  ingestMacCapture(ctx.db, [session(0, 20, "合成开发会话"), fixture({ source: "mac.audio", source_ref: "usage-audio", kind: "span",
     t_start: iso(base + 30 * MIN), t_end: iso(base + 35 * MIN), body: `[10:30:00] 我：${"这是本轮的合成对话内容。".repeat(30)}`, capture: { method: "asr" } })]);
   for (const id of ["old-a", "old-b"]) store.upsertThread({ id, title: "旧线程", status: "active", brief: "旧简略", detail: {}, last_ms: base, needs_regen: 0 });
   const fake = fakeLLM({ strictReferences: true }), originalFetch = globalThis.fetch;
@@ -657,6 +659,7 @@ test("假模型完整一轮经真实适配器写用量，润色和概述分别�
   try {
     const llm: LLM = { complete<T>(req: LLMRequest) { request = req; return adapter.complete<T>(req); } };
     await round(llm, base + 4 * 60 * MIN);
+    await dayStep({ db: ctx.db, llm }, store, localDateString(base), localDayStartAt(base, 1));
   } finally { globalThis.fetch = originalFetch; }
   expect(ctx.db.db.prepare("SELECT brief FROM threads WHERE brief=?").get("已核对合成展板。")).toEqual({ brief: "已核对合成展板。" });
   expect(store.projects()[0]?.brief).toBe("展板已完成合成试排。");

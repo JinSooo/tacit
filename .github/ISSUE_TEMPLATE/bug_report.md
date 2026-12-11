@@ -22,9 +22,9 @@ Describe what you saw and roughly when it happened.
 
 ## Environment and diagnostics / 环境与诊断信息
 
-On Mac, open **Settings › Maintenance › Copy diagnostics**, review the preview, then paste the copied information below. Diagnostics include versions, component status, and error categories. They omit record text. On Android, include your phone model, Android version, and Tacit version.
+On Mac, use **Report** beside the error on the Timeline. You can also open **Settings › Advanced › Diagnostics**, choose **Preview and copy…**, then paste the reviewed information below. On Android, include your phone model, Android version, and Tacit version.
 
-在 Mac 端打开 **设置 › 维护 › 复制诊断信息**，预览后复制到下面。诊断信息包含版本号、组件状态和错误类别，不含记录正文。Android 端请注明机型、系统版本与 Tacit 版本号。
+Mac 端可点时间线出错行旁边的**报告**。也可以打开 **设置 › 高级 › 诊断信息**，选**预览并复制…**，确认后粘贴到下面。Android 端请注明机型、系统版本和 Tacit 版本号。
 
 ```text
 ```

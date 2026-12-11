@@ -12,6 +12,12 @@ internal class SummaryTermsCache(
 ) {
     fun terms(): List<String> = if (active() != null) read() else emptyList()
 
+    /** The destination and its terms from one read, so a caller can tell later whether they were withdrawn. */
+    fun current(): Pair<SyncDestination, List<String>>? {
+        val destination = active() ?: return null
+        return read().takeIf { it.isNotEmpty() }?.let { destination to it }
+    }
+
     fun requestHash(destination: SyncDestination): String? =
         if (active() == destination) summaryKnownTermsHash(read()) else null
 

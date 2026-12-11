@@ -4,6 +4,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import top.jinso.tacit.audio.AudioConversation
 import top.jinso.tacit.core.HistoryRecord
+import top.jinso.tacit.sync.LocalTimelineDay
+import top.jinso.tacit.sync.LocalTimelineItem
 import top.jinso.tacit.sync.TimelineDay
 import top.jinso.tacit.sync.TimelineItem
 import top.jinso.tacit.sync.TimelineSnapshot
@@ -65,16 +67,7 @@ class AudioConversationRowsTest {
         assertEquals(2, rows.map { it.key }.distinct().size)
     }
 
-    @Test fun onlyFullyProjectedConversationsAreHidden() {
-        val first = record("first", 1000)
-        val second = record("second", 1500)
-        val rows = audioConversationRows(listOf(scene("phone", 1000, first.id, second.id), scene("pending", 3000)),
-            listOf(first, second).associateBy { it.id })
-        assertEquals(rows, undisplayedConversations(rows, setOf(first.id)))
-        assertEquals(listOf("pending"), undisplayedConversations(rows, setOf(first.id, second.id)).map { it.key })
-    }
-
-    @Test fun localConversationReappearsOnItsLocalDayWhenACachedDraftExpires() {
+    @Test fun localConversationSurvivesBeforeAndAfterItsCachedDraftExpires() {
         val third = LocalDate.parse("2026-12-03")
         val fourth = third.plusDays(1)
         val taipei = ZoneId.of("Asia/Taipei")
@@ -90,34 +83,44 @@ class AudioConversationRowsTest {
 
         val visible = snapshot.localDays(range.end.minusSeconds(1), tokyo)
         assertEquals(setOf(third), visible.keys)
-        assertEquals(setOf(fourth), localConversationDays(rows, visible, tokyo).keys)
         val expired = snapshot.localDays(range.end, tokyo)
-        val local = localConversationDays(rows, expired, tokyo)
-        assertEquals("covered", local.getValue(third).single().conversationId)
+        assertTrue(expired.isEmpty())
+        val local = localConversationDays(rows, tokyo)
+        assertEquals(setOf(third, fourth), local.keys)
+        for (projection in listOf(visible, expired)) {
+            val merged = phoneTimelineEntries(local.getValue(third), projection[third], setOf(recorded.id, pending.id))
+            assertEquals("covered", (merged.single() as PhoneTimelineEntry.Local).row.conversationId)
+        }
         assertEquals("local", local.getValue(fourth).single().conversationId)
-        assertEquals(setOf(third), localConversationDays(rows, expired, taipei).keys)
+        assertEquals(setOf(third), localConversationDays(rows, taipei).keys)
     }
 
-    // 回归（2026-11-24 审查第 5 条）
-    @Test fun mergedAndSplitProjectionCanOpenTheEntireLocalConversation() {
+    @Test fun mixedSegmentOpensTheWholePublicConversationAndNeverReadsThePrivateRootRemotely() {
         val first = record("first", 1000)
         val second = record("second", 1500)
         val private = record("private", 2000, "private")
         val rows = audioConversationRows(listOf(scene("phone", 1000, first.id, second.id, private.id)),
             listOf(first, second, private).associateBy { it.id })
-        assertEquals(listOf("phone:private"), undisplayedConversations(rows, setOf(first.id, second.id)).map { it.key })
-        for (ids in listOf(setOf(first.id, second.id, "mac"), setOf(first.id), setOf(second.id))) {
-            assertEquals(listOf(first, second), matchingLocalConversations(rows, ids).single().records)
-        }
-        assertTrue(matchingLocalConversations(rows, setOf("mac", private.id)).isEmpty())
+        val item = TimelineItem("segment", Instant.ofEpochMilli(1000), "展览", "", emptyList(), setOf("phone", "mac"),
+            setOf(first.id, private.id, "mac"))
+        val day = LocalTimelineDay(null, listOf(LocalTimelineItem(LocalDate.of(2030, 5, 1), item)))
+
+        val entries = phoneTimelineEntries(rows, day, setOf(first.id, second.id, private.id))
+        assertEquals(listOf(private), entries.filterIsInstance<PhoneTimelineEntry.Local>().single().row.records)
+        val shared = entries.filterIsInstance<PhoneTimelineEntry.Shared>().single()
+        assertEquals(listOf(first, second), shared.localRows.single().records)
+        assertEquals(setOf("mac"), shared.remoteRoots)
     }
 
-    @Test fun newestConversationsComeFirstAndDeletedRecordsAreOmitted() {
-        val earlier = record("earlier", 1100)
-        val later = record("later", 1200)
-        val rows = audioConversationRows(listOf(scene("old", 1000, "later", "deleted", "earlier"), scene("new", 3000)),
-            listOf(earlier, later).associateBy { it.id })
-        assertEquals(listOf(3000L, 1100L), rows.map { it.start })
-        assertEquals(listOf(earlier, later), rows.last().records)
+    @Test fun filteringKeepsTheVisibleLocalConversationAndNeverTreatsItsRootAsRemote() {
+        val phoneRecord = record("phone", 1000)
+        val rows = audioConversationRows(listOf(scene("phone", 1000, phoneRecord.id)), mapOf(phoneRecord.id to phoneRecord))
+        val item = TimelineItem("mix", Instant.ofEpochMilli(1000), "展览", "", emptyList(), setOf("android", "mac"),
+            setOf(phoneRecord.id, "mac"))
+        val day = LocalTimelineDay(null, listOf(LocalTimelineItem(LocalDate.of(2030, 5, 1), item)))
+        val mac = visiblePhoneTimelineEntries(rows, day, setOf(phoneRecord.id), "mac", "android")
+            .filterIsInstance<PhoneTimelineEntry.Shared>().single()
+        assertTrue(mac.localRows.isEmpty())
+        assertEquals(setOf("mac"), mac.remoteRoots)
     }
 }

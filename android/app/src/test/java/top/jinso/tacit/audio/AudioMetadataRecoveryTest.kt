@@ -63,10 +63,10 @@ class AudioMetadataRecoveryTest {
         store.addUnconfirmedVoice()
 
         store.deleteRecord("fictional-record") { true }
-        store.applyRemoteCleanup(0, before = null, refs = setOf("fictional-record")) { "fictional-record" }
+        store.applyExplicitCleanup(before = null, refs = setOf("fictional-record")) { "fictional-record" }
         assertTrue(olderMeta.exists() && olderPcm.exists() && recentMeta.exists() && recentPcm.exists())
 
-        store.applyRemoteCleanup(0, before = now - DAY, refs = emptySet()) { it }
+        store.applyExplicitCleanup(before = now - DAY, refs = emptySet()) { it }
         assertFalse("Remote cleanup includes unreadable recordings within its time range", olderMeta.exists())
         assertFalse(olderPcm.exists())
         assertTrue(recentMeta.exists() && recentPcm.exists())

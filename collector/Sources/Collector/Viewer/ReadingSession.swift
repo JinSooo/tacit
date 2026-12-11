@@ -393,6 +393,7 @@ extension TimelineSegmentRecordsReading: ReadingPlace {
     let query: String
     /// 读到这批结果时的数据版本；删除、修正之后旧结果不再显示。
     let revision: Int
+    let refresh: Int
     let segments: [HubAPI.TimelineResult.Day]
     let labeledProjectDays: Set<String>
     let records: [HistoryRecord]
@@ -401,9 +402,9 @@ extension TimelineSegmentRecordsReading: ReadingPlace {
     let rows: [SearchResultRow]
     var hasMore: Bool { segmentCursor != nil || recordCursor != nil }
 
-    init(filter: Filter, query: String, revision: Int, segments: [HubAPI.TimelineResult.Day], labeledProjectDays: Set<String>,
+    init(filter: Filter, query: String, revision: Int, refresh: Int, segments: [HubAPI.TimelineResult.Day], labeledProjectDays: Set<String>,
          records: [HistoryRecord], segmentCursor: String?, recordCursor: String?) {
-      self.filter = filter; self.query = query; self.revision = revision
+      self.filter = filter; self.query = query; self.revision = revision; self.refresh = refresh
       self.segments = segments; self.labeledProjectDays = labeledProjectDays; self.records = records
       self.segmentCursor = segmentCursor; self.recordCursor = recordCursor
       rows = SearchResultRow.rows(segments: segments, records: records, query: query)

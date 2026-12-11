@@ -55,6 +55,7 @@ public struct AudioMetadata: Codable, Equatable, Sendable {
   public private(set) var removing_original_audio: Bool?
   /// The successful retry may cover only part of the retained conversation.
   public private(set) var manually_recovered: Bool?
+  package var relisten: AudioRelistenIndex?
 
   public init(id: String = ULID.make(), start: Date) {
     self.id = id; t_start = LocalTime.iso(start); t_end = nil; segments = []; meeting_apps = []
@@ -103,6 +104,7 @@ public struct AudioMetadata: Codable, Equatable, Sendable {
   public mutating func beginOriginalAudioRemoval() throws {
     guard status == .done, saved_transcript_id != nil, manually_recovered != true else { throw AudioError.invalidTransition }
     removing_original_audio = true
+    relisten = nil
   }
   public func encoded() throws -> Data {
     try validate()

@@ -196,7 +196,7 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
     return LocalTimelineDay.shift(canonicalKey: key, byDays: -(sync.cache.policy.dayRetentionDays - 1)) ?? key
   }
 
-  private func canonicalDiary(_ key: String) async throws -> DayDiary? {
+  fileprivate func canonicalDiary(_ key: String) async throws -> DayDiary? {
     if let entity = try sync.cache.get(kind: .day, id: key) {
       let diary = try HubAPI.decodeDiary(entity.payloadData)
       guard diary.date == key else { throw HubError(status: 0, kind: .badResponse) }
@@ -996,6 +996,20 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
     guard (try? remoteAccess.route()) == route else { throw CancellationError() }
   }
 
+  func reloadSegmentDay(_ date: String, on binding: HubBinding.Route) async throws -> DayDiary? {
+    let (route, session) = try await resolve(forActions: true, on: binding)
+    guard let session else { return try await http.api.canonicalDiary(date, on: route) }
+    do {
+      _ = try await session.sync.pullToLatest()
+      let diary = try await session.cached.canonicalDiary(date)
+      try check(route)
+      guard await isCurrent(session.id, route: route) else { throw CancellationError() }
+      return diary
+    } catch let error as DeviceClientError {
+      throw Self.mapDeviceError(error)
+    }
+  }
+
   func sendAction(op: String, body: [String: DeviceJSON], timeout: TimeInterval?,
                   on expected: HubBinding.Route? = nil) async throws -> DeviceResponsePayload? {
     let (route, session) = try await resolve(forActions: true, on: expected)
@@ -1019,8 +1033,15 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
         reply = try await session.sync.client.send(op: op, body: body, timeout: timeout)
       }
       if op == "records.create", body["source"] == .string("manual.correction"),
-         reply.body["accepted"] == .int(1), let originalID = body["corrects"]?.stringValue {
+         reply.body["accepted"] == .int(1) || reply.body["duplicates"] == .int(1) || reply.status == 409,
+         let originalID = body["corrects"]?.stringValue {
         await session.sync.recordWasCorrected(originalID)
+      }
+      if op == "segment.delete", let ids = body["record_ids"]?.arrayValue?.compactMap(\.stringValue) {
+        session.sync.rawCache.evict(recordIDs: ids)
+      }
+      if op == "segment.correct" || op == "segment.delete" {
+        _ = try? await session.sync.pullToLatest()
       }
       if op == "segment.exclude", let invalidation = reply.body["invalidation"],
          let push = try? RelayPushMessage.decode(from: JSONEncoder().encode(invalidation)) {

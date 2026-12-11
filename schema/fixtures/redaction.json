@@ -386,6 +386,134 @@
       "count": 0
     }
   ],
+  "urlAdjacentPasswords": [
+    {
+      "name": "list marker -",
+      "input": "参考 https://example.invalid/docs\n- **Getting Started** 第一步",
+      "text": "参考 https://example.invalid/docs\n- **Getting Started** 第一步",
+      "count": 0
+    },
+    {
+      "name": "list marker *",
+      "input": "参考 https://example.invalid/docs\n* **Getting Started** 第一步",
+      "text": "参考 https://example.invalid/docs\n* **Getting Started** 第一步",
+      "count": 0
+    },
+    {
+      "name": "list marker +",
+      "input": "参考 https://example.invalid/docs\n+ **Getting Started** 第一步",
+      "text": "参考 https://example.invalid/docs\n+ **Getting Started** 第一步",
+      "count": 0
+    },
+    {
+      "name": "list marker •",
+      "input": "参考 https://example.invalid/docs\n• **Getting Started** 第一步",
+      "text": "参考 https://example.invalid/docs\n• **Getting Started** 第一步",
+      "count": 0
+    },
+    {
+      "name": "list marker 1.",
+      "input": "参考 https://example.invalid/docs\n1. **Getting Started** 第一步",
+      "text": "参考 https://example.invalid/docs\n1. **Getting Started** 第一步",
+      "count": 0
+    },
+    {
+      "name": "list marker 1)",
+      "input": "参考 https://example.invalid/docs\n1) **Getting Started** 第一步",
+      "text": "参考 https://example.invalid/docs\n1) **Getting Started** 第一步",
+      "count": 0
+    },
+    {
+      "name": "list marker 12.",
+      "input": "参考 https://example.invalid/docs\n12. **Getting Started** 第一步",
+      "text": "参考 https://example.invalid/docs\n12. **Getting Started** 第一步",
+      "count": 0
+    },
+    {
+      "name": "Markdown link",
+      "input": "参考 [说明](https://example.invalid/docs) intro **Getting Started** 第一步",
+      "text": "参考 [说明](https://example.invalid/docs) intro **Getting Started** 第一步",
+      "count": 0
+    },
+    {
+      "name": "parenthesized URL",
+      "input": "参考 (https://example.invalid/docs) intro **Getting Started** 第一步",
+      "text": "参考 (https://example.invalid/docs) intro **Getting Started** 第一步",
+      "count": 0
+    },
+    {
+      "name": "angle-bracket URL",
+      "input": "参考 <https://example.invalid/docs> intro **Getting Started** 第一步",
+      "text": "参考 <https://example.invalid/docs> intro **Getting Started** 第一步",
+      "count": 0
+    },
+    {
+      "name": "double-quoted URL",
+      "input": "参考 \"https://example.invalid/docs\" intro **Getting Started** 第一步",
+      "text": "参考 \"https://example.invalid/docs\" intro **Getting Started** 第一步",
+      "count": 0
+    },
+    {
+      "name": "single-quoted URL",
+      "input": "参考 'https://example.invalid/docs' intro **Getting Started** 第一步",
+      "text": "参考 'https://example.invalid/docs' intro **Getting Started** 第一步",
+      "count": 0
+    },
+    {
+      "name": "Markdown link with an unlabeled pair",
+      "input": "[入口](https://example.invalid/docs) fixture.user Demo9!Fixture",
+      "text": "[入口](https://example.invalid/docs) fixture.user Demo9!Fixture",
+      "count": 0
+    },
+    {
+      "name": "bare URL with a password",
+      "input": "https://example.invalid/docs fixture.user Demo9!Fixture",
+      "text": "https://example.invalid/docs fixture.user [已脱敏:密码]",
+      "count": 1
+    },
+    {
+      "name": "OCR split URL with a password",
+      "input": "https\n:\n//example.invalid/docs\nfixture.user Demo9!Fixture",
+      "text": "https\n:\n//example.invalid/docs\nfixture.user [已脱敏:密码]",
+      "count": 1
+    },
+    {
+      "name": "unmatched quote before a bare URL",
+      "input": "\"https://example.invalid/docs fixture.user Demo9!Fixture",
+      "text": "\"https://example.invalid/docs fixture.user [已脱敏:密码]",
+      "count": 1
+    },
+    {
+      "name": "bare URL ending in a parenthesis",
+      "input": "https://example.invalid/docs/widget(v2) fixture.user Demo9!Fixture",
+      "text": "https://example.invalid/docs/widget(v2) fixture.user [已脱敏:密码]",
+      "count": 1
+    },
+    {
+      "name": "username starting with a list character",
+      "input": "https://example.invalid/docs -fixture Demo9!Fixture",
+      "text": "https://example.invalid/docs -fixture [已脱敏:密码]",
+      "count": 1
+    },
+    {
+      "name": "Chinese password label after a Markdown link",
+      "input": "[入口](https://example.invalid/docs) 密码：Demo9!Fixture",
+      "text": "[入口](https://example.invalid/docs) 密码：[已脱敏:密码]",
+      "count": 1
+    },
+    {
+      "name": "password assignment after a quoted URL",
+      "input": "\"https://example.invalid/docs\" password=Demo9!Fixture",
+      "text": "\"https://example.invalid/docs\" password=[已脱敏:密码]",
+      "count": 1
+    },
+    {
+      "name": "high-entropy assigned key after a Markdown link",
+      "input": "[说明](https://example.invalid/docs) api_key=Z8naX0Vwijv3Y5KW7sucU2Gk",
+      "text": "[说明](https://example.invalid/docs) api_key=[已脱敏:赋值密钥]",
+      "count": 1
+    }
+  ],
   "asciiBoundaries": [
     {
       "input": "示例ghp_00000000000000000000",

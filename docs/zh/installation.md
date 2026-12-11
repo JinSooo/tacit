@@ -1,4 +1,4 @@
-<!-- source: docs/installation.md @ 6efe983010fec46433d68f82c5f898654ba7889d -->
+<!-- source: docs/installation.md @ 9010e281ba9b1a6c4fb227aa0fa76c4335afa5e5 -->
 
 [English](../installation.md) | 简体中文
 
@@ -16,6 +16,7 @@
 | `Contents/MacOS/ra-audio-worker` | 本机转写进程 |
 | `Contents/Helpers/Tacit` | 后台运行时（Bun），来源须为 Bun 官方签名版本，拷入后改名并用本应用证书重签，沿用原有权限；系统“后台运行”提示因此显示 Tacit |
 | `Contents/PlugIns/TacitWidget.appex` | 中号和大号桌面小组件，与主应用使用同一张证书签名 |
+| `Contents/PlugIns/TacitShare.appex` | 共享菜单里的入口，接收从微信转发的聊天，与主应用使用同一张证书签名 |
 | `Contents/Resources/runtime/` | 后台服务、整理、内置数据源和网页的固定快照 |
 | `Contents/Resources/uninstall.sh` | 卸载脚本 |
 
@@ -52,9 +53,9 @@
 
 从“应用程序”打开 Tacit 后，在桌面空白处右键选择“编辑小组件”，搜索 Tacit 并添加“Tacit 时间线”。点击小组件应打开当日时间线。主程序在启动、唤醒、记录变更和每 10 分钟检查一次当天整理结果，变化时刷新小组件。
 
-主程序把中号和大号小组件所需的当天概述、活动时段和最近几段（大号展示四至五段）写到 `~/Library/Application Support/tacit/widget/today.json`。该目录只给小组件沙盒授予只读访问。跨天后小组件切到新的一天，主程序在零点或重新运行时移除旧文件。卸载时即使保留历史记录也会清理该目录。
+主程序把中号和大号小组件所需的活动时段和最近几段（大号展示四至五段）写到 `~/Library/Application Support/tacit/widget/today.json`，有当天概述时也会一起写入。该目录只给小组件沙盒授予只读访问。跨天后小组件切到新的一天，主程序在零点或重新运行时移除旧文件。卸载时即使保留历史记录也会清理该目录。
 
-在开启 SIP 的全新机器上验证小组件时，建议首次打开后生成当天整理再从图库添加小组件，确认首次添加与后续刷新均不弹出“访问其他 App 的数据”授权，显示的内容与当天时间线一致，并核对点击跳转和跨天清理。
+在开启 SIP 的全新机器上验证小组件时，先确认今天的时间线上有一段活动，再从图库添加小组件。确认首次添加与后续刷新均不弹出“访问其他 App 的数据”授权，显示的内容与当天时间线一致，并核对点击跳转和跨天清理。
 
 ## 发布安装包
 

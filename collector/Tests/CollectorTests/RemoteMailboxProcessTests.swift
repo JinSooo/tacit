@@ -198,7 +198,8 @@ private final class FixtureKeys: @unchecked Sendable {
   try await waitFor("one row after retry") { (try? String(contentsOf: countFile, encoding: .utf8)) == "1" }
   if diagnosticOnly {
     await session.setForeground(true)
-    let recorder = try #require(OperationRecorder(directory: data, scope: connection.diagnosticScope) { queueKey })
+    let recorder = try #require(OperationRecorder(directory: data, scope: connection.diagnosticScope,
+                                                      attemptWaitMilliseconds: 10_000) { queueKey })
     let trace = recorder.trace(.upload)
     trace.queued()
     await recorder.drain()

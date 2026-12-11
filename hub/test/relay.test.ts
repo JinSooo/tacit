@@ -4,11 +4,11 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startRelay } from "../../relay/src/bun.ts";
 import { defaultLimits, hello, RelayError } from "../../relay/src/core.ts";
-import { ulid } from "../../packages/record/index.ts";
+import { toLocalIso, ulid } from "../../packages/record/index.ts";
 import { HubDB } from "../src/db.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { excludedDistillRoot } from "../src/distill/segment-exclusion.ts";
-import { localDateString } from "../src/local-date.ts";
+import { localDateString, localDayStartAt } from "../src/local-date.ts";
 import { projectionHead, pruneProjection, resetProjection, relayProjectionBytes } from "../src/devices/projection-store.ts";
 import type { ProjectionPage } from "../src/devices/projection.ts";
 import { dayMs, type RelayConfig } from "../src/devices/relay-store.ts";
@@ -16,7 +16,9 @@ import { updateDeviceRole } from "../src/devices/store.ts";
 import { startServer } from "../src/server.ts";
 import { suite } from "../src/devices/envelope.ts";
 import { decodePairing, DeviceClient, type ResponseEnvelope } from "../src/devices/client.ts";
-import { fixture, setup, removeProjectionSchema } from "./helpers.ts";
+import localAudio from "../../schema/fixtures/device-local-audio.json";
+import localConversations from "../../schema/fixtures/device-local-conversation.json";
+import { fixture, seedVoiceprint, setup, removeProjectionSchema } from "./helpers.ts";
 
 const path = "/v1/settings/relay";
 const id = () => randomBytes(16).toString("base64url");
@@ -163,6 +165,35 @@ async function deviceConfig(phone: DeviceClient) {
   return response.body.relay!;
 }
 
+test("sentence conflicts sent through the mailbox contain only the current version ID", async () => {
+  const hub = await hubFixture(), relay = relayFixture();
+  try {
+    const phone = await hub.pair(), mac = await hub.pair(true);
+    updateDeviceRole(hub.db.db, mac.device, "admin");
+    await configure(hub, relay.url);
+    const root = fixture({ device: phone.device!, source: "android.audio", capture: { method: "asr" },
+      source_ref: ulid(), body: "我：已放进纸盒" });
+    expect((await phone.send("ingest", { records: [root] })).body).toMatchObject({ accepted: 1 });
+    const edit = fixture({ device: phone.device!, source: "manual.correction", capture: { method: "manual" },
+      corrects: root.id, body: "我：已放进抽屉", context: { extra: { conversation_line_correction: {
+        expected_revision_id: root.id, line_index: 0, original_text: "昨天的内容",
+      } } } });
+    const direct = await phone.send("ingest", { records: [edit] });
+    expect(direct).toMatchObject({ status: 409, body: { rejected: [
+      { conflict: { current_revision_id: root.id, current_text: "已放进纸盒" } },
+    ] } });
+    const phoneBox = await deviceConfig(phone), macBox = await deviceConfig(mac);
+    const safe = { current_revision_id: root.id, current_text: null };
+    const single = await reply(phone, phoneBox, await submit(phoneBox, phone, "ingest", { records: [edit] }, hub.time()));
+    const batch = await reply(phone, phoneBox, await submit(phoneBox, phone, "ingest", { records: [edit, edit] }, hub.time()));
+    const viewer = await reply(mac, macBox, await submit(macBox, mac, "records.create", { ...edit, device: mac.device! }, hub.time()));
+    expect(single).toMatchObject({ status: 409, body: { rejected: [{ conflict: safe }] } });
+    expect(batch).toMatchObject({ status: 200, body: { rejected: [{ conflict: safe }, { conflict: safe }] } });
+    expect(viewer).toMatchObject({ status: 409, body: { ...safe, rejected: [{ conflict: safe }] } });
+    for (const response of [single, batch, viewer]) expect(JSON.stringify(response)).not.toContain("已放进纸盒");
+  } finally { await hub.dispose(); relay.stop(true); }
+});
+
 test("手机通过信箱读取和上传总结时收到后台可接收的要点上限", async () => {
   const hub = await hubFixture(), relay = relayFixture({ createCode: "fixture-code" });
   try {
@@ -212,6 +243,36 @@ test("a collection phone receives the vocabulary in its encrypted relay summary 
     expect((await remote(box, box.down, "GET", nonce)).status).toBe(404);
     expect((await put(false)).status).toBe(200);
     expect((await reply(phone, box, await read(hash))).body).not.toHaveProperty("known_terms");
+  } finally {
+    await hub.dispose();
+    relay.stop(true);
+  }
+});
+
+test("a correction withdraws an unread legacy summary reply from a collect phone's mailbox", async () => {
+  const hub = await hubFixture(), relay = relayFixture({ createCode: "fixture-code" });
+  try {
+    const phone = await hub.pair();
+    await configure(hub, relay.url, "fixture-code");
+    const box = await deviceConfig(phone);
+    const { legacyPull, newPull, newPut } = localConversations.wire;
+    const scene = legacyPull.reply.conversations[0]!;
+    const records = scene.record_ids.map((id, i) => fixture({ id, device: phone.device!, source: "android.audio",
+      source_ref: "fixture-relay-summary-" + i, t_start: new Date(scene.start_ms + i * 100).toISOString(),
+      t_end: new Date(scene.end_ms).toISOString(), title: scene.title, body: scene.summary }));
+    expect((await phone.send("ingest", { records })).body).toMatchObject({ accepted: records.length });
+    expect((await phone.send(newPut.op, { summarizing: true, summaries: [scene] })).body).toEqual(newPut.reply);
+    const nonce = await submit(box, phone, legacyPull.op, legacyPull.body, hub.time());
+    expect((await reply(phone, box, nonce)).body).toEqual(legacyPull.reply);
+    expect((await reply(phone, box, await submit(box, phone, newPull.op, newPull.body, hub.time()))).body)
+      .toMatchObject({ conversations: newPull.reply.conversations });
+    const revision = Object.values(newPut.body.summaries[0]!.record_revisions).at(-1)!;
+    const correction = fixture({ id: revision, device: phone.device!, source: "manual.correction",
+      corrects: records[1]!.id, capture: { method: "manual" }, body: newPut.body.summaries[0]!.summary });
+    expect((await phone.send("ingest", { records: [correction] })).body).toMatchObject({ accepted: 1 });
+    const current = await submit(box, phone, legacyPull.op, legacyPull.body, hub.time());
+    expect((await reply(phone, box, current)).body).toMatchObject({ conversations: [] });
+    await eventually(async () => (await remote(box, box.down, "GET", nonce)).status === 404 ? true : undefined);
   } finally {
     await hub.dispose();
     relay.stop(true);
@@ -273,6 +334,8 @@ test("配对回执跨重启和直连/信箱可恢复，两个临时信箱到期�
   const hub = await hubFixture(undefined, { local: 48617, lan: 48616 }), relay = relayFixture({ port: 48618 });
   try {
     await configure(hub, relay.url);
+    const originalSeed = localAudio.wire.pairSeed.initial_voiceprint;
+    seedVoiceprint(hub.db, originalSeed);
     const { pairing, phone } = await hub.invite();
     const temporary = pairing.relay!;
     expect(temporary.url).toBe(relay.url);
@@ -281,10 +344,14 @@ test("配对回执跨重启和直连/信箱可恢复，两个临时信箱到期�
     const body = await phone.pairingBody(pairing);
     const nonce = await submit(temporary, phone, "pair", body, hub.time());
     const paired = await reply<{ device_id: string; relay: RelayConfig }>(phone, temporary, nonce);
-    expect(paired).toMatchObject({ status: 200, body: { relay: { url: relay.url } } });
+    expect(paired).toMatchObject({ status: 200, body: { relay: { url: relay.url }, initial_voiceprint: originalSeed } });
+    seedVoiceprint(hub.db, { ...originalSeed, vector: [...originalSeed.vector].reverse() });
+    const { newSync, noCleanup } = localAudio.wire;
     phone.device = paired.body.device_id;
     expect(paired.body.relay.up).not.toBe(temporary.up);
     expect(await deviceConfig(phone)).toEqual(paired.body.relay);
+    const cleanup = await submit(paired.body.relay, phone, newSync.op, newSync.body, hub.time());
+    expect(await reply(phone, paired.body.relay, cleanup)).toEqual({ status: 200, body: noCleanup });
     const relayOp = await submit(paired.body.relay, phone, "relay", {}, hub.time());
     expect(await reply(phone, paired.body.relay, relayOp)).toEqual({ status: 200, body: { relay: paired.body.relay, role: "collect" } });
     expect((await remote(temporary, temporary.down, "DELETE", nonce)).status).toBe(200);
@@ -292,6 +359,8 @@ test("配对回执跨重启和直连/信箱可恢复，两个临时信箱到期�
     hub.start();
     const retryDirect = new DeviceClient(phone.hub, phone.keys, hub.lan);
     expect(await retryDirect.send("pair", body, { nonce })).toEqual(paired);
+    const retryFromMailbox = await submit(temporary, retryDirect, "pair", body, hub.time());
+    expect(await reply(retryDirect, temporary, retryFromMailbox)).toEqual(paired);
 
     const inviteResponse = await hub.admin("/v1/settings/devices/pairing", "POST", { role: "admin" });
     const directInvite = decodePairing((await inviteResponse.json() as { uri: string }).uri);
@@ -1236,3 +1305,73 @@ test("an encrypted mailbox delivers offline capture events after the Hub restart
       capture_history:{before:[{control:"permission",target:"audio",value:"denied",at_ms:now-60_000}],during:[]}});
   } finally { await hub.dispose(); await relay.stop(); }
 }, 15_000);
+
+test("mailbox verifies a draft again on delivery and withdraws its projected copy after deletion", async () => {
+  const hub = await hubFixture(), relay = relayFixture();
+  try {
+    await configure(hub, relay.url);
+    const invite = decodePairing((await (await hub.admin("/v1/settings/devices/pairing", "POST", { role: "admin" })).json()).uri);
+    const admin = await DeviceClient.fromInvite(invite, hub.lan);
+    expect((await admin.pair(invite, "mac")).status).toBe(200);
+    const adminBox = await deviceConfig(admin);
+    const viewer = await hub.pair(true), viewerBox = await deviceConfig(viewer);
+    const start = localDayStartAt(Date.parse(hub.time()), -1) + 9 * 3_600_000, date = localDateString(start);
+    const batch = (offset: number) => fixture({ source: "codex.session", source_ref: "mailbox-nursery#" + offset,
+      kind: "span", title: "合成苗圃", body: "[我] 虚构苗圃的石桥标签已经核验。",
+      t_start: toLocalIso(start + offset * 60_000), t_end: toLocalIso(start + (offset + 1) * 60_000) });
+    const first = batch(0), second = batch(2);
+    expect(hub.db.ingest([first]).accepted).toBe(1);
+    const pull = async (cursor: number, epoch?: number) => (await viewer.send<ProjectionPage>("projection.pull", { cursor, epoch })).body;
+    const initial = await pull(0);
+    const draft = (initial.changes.find(change => change.kind === "day" && change.id === date)?.data as
+      { drafts: { id: string; t_start: string; record_ids: string[] }[] }).drafts[0]!;
+    const old = { date, id: draft.id, t_start: draft.t_start, record_ids: draft.record_ids };
+    const description = "虚构苗圃的入口已完成最终核对。";
+    const via = async (op: string, body: object, device = admin, box = adminBox) =>
+      reply(device, box, await submit(box, device, op, body, hub.time()));
+    expect((await via("segment.correct", { ...old, description }, viewer, viewerBox)).status).toBe(403);
+    expect(await via("segment.correct", { ...old, description })).toMatchObject({ status: 200, body: { item: { excerpt: description } } });
+    const cached = await pull(initial.cursor, initial.epoch);
+    expect(cached.changes).toContainEqual(expect.objectContaining({ kind: "day", id: date, data: expect.objectContaining({
+      drafts: [expect.objectContaining({ excerpt: description })],
+    }) }));
+    // Hold an old request in the mailbox until a second batch has arrived.
+    await hub.stop();
+    const stale = await submit(adminBox, admin, "segment.delete", old, hub.time());
+    expect(hub.db.ingest([second]).accepted).toBe(1);
+    hub.start();
+    expect((await reply(admin, adminBox, stale)).status).toBe(409);
+    expect(hub.db.get(first.id)).not.toBeNull();
+    const current = { ...old, record_ids: [first.id, second.id] };
+    expect((await via("segment.delete", current, viewer, viewerBox)).status).toBe(403);
+    expect(await via("segment.delete", current)).toEqual({ status: 200, body: { deleted: 2 } });
+    expect((await via("segment.delete", current)).status).toBe(404);
+    const withdrawn = await pull(cached.cursor, cached.epoch);
+    expect(withdrawn.changes).toContainEqual(expect.objectContaining({ kind: "day", id: date, op: "delete" }));
+    expect(withdrawn.changes).toContainEqual(expect.objectContaining({ kind: "record_gone", id: first.id, op: "delete" }));
+  } finally { await hub.dispose(); relay.stop(true); }
+});
+
+test("a recording Mac submits relisten results through an encrypted mailbox", async () => {
+  const hub = await hubFixture(), relay = relayFixture();
+  try {
+    const mac = await hub.pair(true);
+    await configure(hub, relay.url);
+    const box = await deviceConfig(mac);
+    const root = fixture({ device: mac.device!, source: "mac.audio", capture: { method: "asr" }, kind: "span",
+      t_end: "2026-11-08T10:00:09+08:00", body: "[10:00:00] 我：晚市灯塔的底座已经固定。\n[10:00:05] 对方 1：あお" });
+    expect((await mac.send("ingest", { records: [root] })).body).toMatchObject({ accepted: 1 });
+    const input = { record_id: root.id, revision_id: root.id, batch_id: ulid(),
+      lines: [{ line_index: 1, original_text: "あお", replacement: "点亮灯塔。" }] };
+    const nonce = await submit(box, mac, "conversation.relisten.set", input, hub.time());
+    expect(await reply(mac, box, nonce)).toEqual({ status: 200, body: { duplicate: false } });
+    const read = await submit(box, mac, "records.get", { ids: [root.id], include_corrections: true }, hub.time());
+    expect(await reply(mac, box, read)).toMatchObject({ status: 200, body: { records: [{
+      body: root.body, relisten: { revision_id: root.id, lines: [{ line_index: 1, replacement: "点亮灯塔。" }] },
+    }] } });
+    const detail = await mac.send("conversations.detail", { record_id: root.id });
+    expect(detail.body).toMatchObject({ records: [{ body: root.body }], turns: [
+      { text: "晚市灯塔的底座已经固定。" }, { text: "点亮灯塔。" },
+    ] });
+  } finally { await hub.dispose(); await relay.server.stop(true); }
+});

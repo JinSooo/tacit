@@ -1,7 +1,7 @@
 import { updateGeneral } from "../src/general-settings.ts";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { AgentReads } from "../src/agent.ts";
-import { conversationDetail } from "../src/conversations.ts";
+import { conversationDetail, conversationsIn, saveSummary } from "../src/conversations.ts";
 import { dayDrafts, reviewPlan } from "../src/distill/day-review.ts";
 import { assignStep, conversationStep, digestStep, frameView, sliceStep, type LLM } from "../src/distill/run.ts";
 import { DistillStore } from "../src/distill/store.ts";
@@ -111,10 +111,10 @@ test("只有手机应用使用记录时没有时间线正文或新事项，Agent
     ids.push(...page.records.map((r: { id: string }) => r.id));
     cursor = page.next_cursor;
   } while (cursor);
-  expect(ids).toEqual([chat.id, clip.id, usage.id]);
+  expect(ids).toEqual([chat, clip, usage].map(record => `v:${record.id}`));
 });
 
-test("手机录音分场、区分话轮并按十分钟、字数和私密规则总结，删除后按剩余记录重写", async () => {
+test("手机录音仍分场并参与跨设备整理，采用已有总结，真删后撤下总结", async () => {
   const paragraph = "合成温室的传感器校准已经完成，日照记录已按编号归档。".repeat(10);
   const first = audio(60, `对方 1：${paragraph}\n对方 2：上周的温度记录也备份好了。`);
   const next = audio(65, "我：我会把校准表交给管理员。\n对方 1：明天上午交接。");
@@ -136,14 +136,14 @@ test("手机录音分场、区分话轮并按十分钟、字数和私密规则�
     return { ok: true, ms: 1, data: { title: "温室校准", summary: "温室已完成校准。校准表随后交接。", points: [] } as T };
   } };
   expect((await conversationStep({ db: ctx.db, llm }, Date.parse(at(78.99)))).calls).toBe(0);
-  expect(await conversationStep({ db: ctx.db, llm }, Date.parse(at(140)))).toEqual({ calls: 1, done: 1, pending: 0 });
-  expect(calls[0]!.prompt).toContain("我③我会把校准表交给管理员");
-  expect(calls[0]!.prompt).not.toContain("私密录音");
+  expect(await conversationStep({ db: ctx.db, llm }, Date.parse(at(140)))).toEqual({ calls: 0, done: 0, pending: 0 });
+  expect(calls).toEqual([]);
+  const group = conversationsIn(ctx.db, Date.parse(at(0)), Date.parse(at(140)), phone)[0]!;
+  expect(saveSummary(ctx.db, group, { title: "温室校准", summary: "温室已完成校准。校准表随后交接。", points: [] })).toBe(true);
   expect(conversationDetail(ctx.db, first.id)).toMatchObject({ state: "ready", title: "温室校准", record_ids: [first.id, next.id] });
   framesAt(150);
   expect(view(first.id).records[0]?.conversation_summary?.summary).toContain("完成校准");
   expect(ctx.db.delete(next.id)).toBe(true);
-  expect(conversationDetail(ctx.db, first.id)).toMatchObject({ state: "waiting", summary: null, record_ids: [first.id] });
-  expect((await conversationStep({ db: ctx.db, llm }, Date.parse(at(150)))).done).toBe(1);
-  expect(calls[1]!.prompt).not.toContain("管理员");
+  expect(conversationDetail(ctx.db, first.id)).toMatchObject({ state: "unavailable", summary: null, record_ids: [first.id] });
+  expect((await conversationStep({ db: ctx.db, llm }, Date.parse(at(150)))).calls).toBe(0);
 });

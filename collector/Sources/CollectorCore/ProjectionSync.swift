@@ -1612,7 +1612,7 @@ public actor ProjectionSync {
     return try await cachedRead(op: "history.segments", body: body, invalidateOnAnyRecordGone: true)
   }
 
-  /// 按需调用 `conversations.detail`，结果缓存在内存 LRU 并绑定涉及的 `record_ids`。
+  /// A conversation's readable text can change while its original records keep the same versions.
   public func conversationDetail(recordID: String, includePrivate: Bool = false) async throws -> DeviceResponsePayload {
     var body: [String: DeviceJSON] = ["record_id": .string(recordID)]
     if includePrivate { body["include_private"] = .bool(true) }
@@ -1620,7 +1620,8 @@ public actor ProjectionSync {
       op: "conversations.detail",
       body: body,
       extraRecordIDs: [recordID],
-      invalidateOnAnyRecordGone: false
+      invalidateOnAnyRecordGone: false,
+      useCache: false
     )
   }
 

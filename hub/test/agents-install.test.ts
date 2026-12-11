@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { agentStatus, connectAgent, runAgents, type InstallEnvironment } from "../src/agents-install.ts";
+import { agentSkillPath, agentStatus, connectAgent, runAgents, type InstallEnvironment } from "../src/agents-install.ts";
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 function setup() {
@@ -34,6 +34,78 @@ test("预览给出 unified diff 和外部命令，既不写文件也不调用外
   expect(ctx.output.join("\n")).toContain(`${ctx.file}：无需改动`);
   expect(ctx.output.join("\n")).toContain("--scope user tacit --");
   expect(ctx.output.join("\n")).not.toContain("hook session-start");
+});
+
+test("Tacit skill previews, installs idempotently, and backs up updates and removal in both config homes", () => {
+  const ctx = setup();
+  const claude = join(ctx.home, "claude-profile"), codex = join(ctx.home, "codex-profile");
+  ctx.env.variables = { HOME: ctx.home, CLAUDE_CONFIG_DIR: claude, TACIT_CLI_ENV: JSON.stringify({ CODEX_HOME: codex }) };
+  const files = [claude, codex].map(config => join(config, "skills", "tacit", "SKILL.md"));
+  runAgents(["install"], ctx.env);
+  for (const file of files) {
+    expect(ctx.output).toContainEqual(expect.stringContaining(`--- /dev/null\n+++ ${file}`));
+    expect(existsSync(file)).toBe(false);
+  }
+  expect(ctx.calls).toHaveLength(0);
+  runAgents(["install", "--yes"], ctx.env);
+  const skill = readFileSync(files[0]!, "utf8");
+  expect(readFileSync(files[1]!, "utf8")).toBe(skill);
+  expect(Bun.YAML.parse(skill.split("---\n")[1]!)).toMatchObject({ name: "tacit", description: expect.any(String) });
+  for (const workflow of ["resume", "standup", "week", "decisions", "owed", "brief"]) expect(skill).toContain(`## ${workflow}\n`);
+  const stats = files.map(file => statSync(file));
+  runAgents(["install", "--yes"], ctx.env);
+  for (const [i, file] of files.entries()) {
+    expect(readFileSync(file, "utf8")).toBe(skill);
+    expect(statSync(file).ino).toBe(stats[i]!.ino);
+    expect(statSync(file).mtimeMs).toBe(stats[i]!.mtimeMs);
+  }
+
+  const old = skill + "Older synthetic managed content\n";
+  writeFileSync(files[0]!, old);
+  runAgents(["install", "--yes"], ctx.env);
+  expect(readFileSync(files[0]!, "utf8")).toBe(skill);
+  const backups = (config: string) => readdirSync(config).filter(name => name.startsWith(".tacit-skill.ra-backup-")).map(name => readFileSync(join(config, name), "utf8"));
+  expect(backups(claude)).toEqual([old]);
+
+  runAgents(["uninstall"], ctx.env);
+  for (const file of files) {
+    expect(ctx.output).toContainEqual(expect.stringContaining(`--- ${file}\n+++ /dev/null`));
+    expect(existsSync(file)).toBe(true);
+  }
+  runAgents(["uninstall", "--yes"], ctx.env);
+  for (const config of [claude, codex]) {
+    expect(existsSync(join(config, "skills"))).toBe(false);
+    expect(backups(config)).toEqual([skill]);
+  }
+});
+
+test("A user skill stays untouched and an existing skills folder survives disconnection", () => {
+  const ctx = setup();
+  const unrelated = join(ctx.home, ".claude", "skills", "tacit", "SKILL.md");
+  const managed = join(ctx.home, ".codex", "skills", "tacit", "SKILL.md");
+  const custom = "---\nname: tacit\ndescription: Synthetic user skill\n---\n";
+  mkdirSync(dirname(unrelated), { recursive: true });
+  writeFileSync(unrelated, custom);
+  mkdirSync(dirname(managed), { recursive: true });
+  runAgents(["install", "--yes"], ctx.env);
+  expect(ctx.output).toContainEqual(expect.stringContaining("同名技能已存在，已跳过。"));
+  expect(connectAgent("claude-code", true, ctx.env).note).toBe("同名技能已存在，已跳过。");
+  expect(readFileSync(unrelated, "utf8")).toBe(custom);
+  expect(existsSync(managed)).toBe(true);
+  runAgents(["uninstall", "--yes"], ctx.env);
+  expect(readFileSync(unrelated, "utf8")).toBe(custom);
+  expect(existsSync(managed)).toBe(false);
+  expect(readdirSync(dirname(managed))).toEqual([]);
+});
+
+test("Windows skill paths use the user profile and honor case-insensitive config-home overrides", () => {
+  const profile = "C:\\Users\\Synthetic Person";
+  const windows = { platform: "win32", variables: {} } as const;
+  expect(agentSkillPath("claude-code", profile, windows)).toBe(`${profile}\\.claude\\skills\\tacit\\SKILL.md`);
+  expect(agentSkillPath("codex", profile, windows)).toBe(`${profile}\\.codex\\skills\\tacit\\SKILL.md`);
+  const custom = { ...windows, variables: { claude_config_dir: "D:\\AI Config\\Claude", codex_home: "D:\\AI Config\\Codex" } };
+  expect(agentSkillPath("claude-code", profile, custom)).toBe("D:\\AI Config\\Claude\\skills\\tacit\\SKILL.md");
+  expect(agentSkillPath("codex", profile, custom)).toBe("D:\\AI Config\\Codex\\skills\\tacit\\SKILL.md");
 });
 
 test.skipIf(process.platform === "win32")("Desktop 不依赖 CLI 或 hook：预览不泄密，连接幂等并保留其他配置，断开只删自身", () => {
@@ -108,7 +180,7 @@ test("默认安装不连接 Desktop；默认卸载包含卸载应用后留下的
   runAgents(["uninstall", "--yes"], ctx.env);
   expect(agentStatus(ctx.env).find(t => t.id === "claude-desktop")?.connected).toBe(false);
 });
-test.skipIf(process.platform === "win32")("两工具连接只登记 MCP：删掉旧版会话开始钩子，保留用户 hook、字段顺序、权限和最近一份备份；断开不再改动", () => {
+test.skipIf(process.platform === "win32")("两工具连接和断开清理旧会话开始钩子，保留用户 hook、字段顺序、权限和最近一份钩子备份", () => {
   const ctx = setup(); ctx.write(ctx.withOldHook("claude-code")); chmodSync(ctx.file, 0o640);
   const codexFile = join(ctx.home, ".codex/hooks.json"); ctx.write(ctx.withOldHook("codex"), codexFile);
   const clean = JSON.stringify(ctx.original, null, 2) + "\n";
@@ -124,7 +196,7 @@ test.skipIf(process.platform === "win32")("两工具连接只登记 MCP：删掉
     expect(readFileSync(codexFile, "utf8")).toBe(clean);
   }
   expect(statSync(ctx.file).mode & 0o777).toBe(0o640);
-  expect(readdirSync(dirname(ctx.file)).filter(name => name.includes(".ra-backup-"))).toHaveLength(1);
+  expect(readdirSync(dirname(ctx.file)).filter(name => name.startsWith("settings.json.ra-backup-"))).toHaveLength(1);
   // 新旧两个名字都查；旧名称和当前名称已注册时先移除再登记。
   expect(ctx.calls.slice(0, 5).map(call => `${call[2]} ${call.includes("record-anything") ? "record-anything" : "tacit"}`)).toEqual(["get tacit", "get record-anything", "remove record-anything", "remove tacit", "add tacit"]);
   expect(ctx.calls.some(call => call.includes("--scope"))).toBe(true);

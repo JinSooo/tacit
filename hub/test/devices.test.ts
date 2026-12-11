@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HubDB } from "../src/db.ts";
 import { updateGeneral } from "../src/general-settings.ts";
-import { conversationsIn, saveSummary, selfSummarizingDevices, storedSummary } from "../src/conversations.ts";
+import { conversationDetail, conversationsIn, localSummaryInput, saveSummary, selfSummarizingDevices, storedSummary } from "../src/conversations.ts";
 import { DistillStore, type Fact } from "../src/distill/store.ts";
 import { DistillRequests } from "../src/distill/requests.ts";
 import { projectDecisions } from "../src/distill/project-decisions.ts";
@@ -16,14 +16,18 @@ import { identityFromRaw, openRequest, readEnvelope, suite, utf8 } from "../src/
 import { OperationLog } from "../src/operation-log.ts";
 import { startServer } from "../src/server.ts";
 import { toLocalIso, ulid, validateRecord } from "../../packages/record/index.ts";
+import { ANDROID_WECHAT_SOURCE, WINDOWS_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
 import vectors from "../../schema/fixtures/device-envelope.json";
+import localAudio from "../../schema/fixtures/device-local-audio.json";
+import recentDiagnostics from "../../schema/fixtures/diagnostic-recent-events.json";
+import localConversations from "../../schema/fixtures/device-local-conversation.json";
 import { operationAccess, type DeviceRole, type PairingRole } from "../src/devices/permissions.ts";
 import { Projection, type ProjectionPage } from "../src/devices/projection.ts";
 import { localDateString, localDayStartAt } from "../src/local-date.ts";
 import { auditSecurity, pruneSecurityAudit } from "../src/security-audit.ts";
 import { decodePairing, DeviceClient, type ResponseEnvelope } from "../src/devices/client.ts";
 import { deviceFixture } from "./generate-device-fixture.ts";
-import { fixture, reviewEvidence, setup, removeDeviceRoleSchema, removeProjectionSchema } from "./helpers.ts";
+import { fixture, reviewEvidence, seedVoiceprint, setup, removeDeviceRoleSchema, removeProjectionSchema, weChatMessage } from "./helpers.ts";
 
 import { readHub } from "../src/agent-cli/client.ts";
 import { gitOrigin } from "../src/agent-cli/context-cache.ts";
@@ -104,6 +108,91 @@ test("LAN 仅在邀请或设备存在时监听，hello 返回身份，本机管�
     expect((await hub.settings("/pairing", "DELETE")).status).toBe(200);
     expect(await (await hub.admin("/v1/settings/hub")).json()).toMatchObject({ lan: false });
     await expect(fetch(hub.lan + "/v1/device/hello")).rejects.toThrow();
+  } finally { await hub.dispose(); }
+});
+
+test("device ingest accounts for sentence schema and ownership errors in single and batch receipts", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair(), other = await hub.pair();
+    const root = fixture({ source: "android.audio", capture: { method: "asr" },
+      device: other.device!, source_ref: ulid(), body: "我：折纸" });
+    expect((await other.send("ingest", { records: [root] })).body).toMatchObject({ accepted: 1 });
+    const edit = fixture({
+      device: phone.device!, source: "manual.correction", capture: { method: "manual" }, corrects: root.id,
+      body: "我：白纸", context: { extra: { conversation_line_correction: {
+        expected_revision_id: root.id, line_index: 0, original_text: "折纸",
+      } } },
+    });
+    const { title: _title, ...malformed } = edit;
+    const wrongDevice = { ...edit, device: other.device };
+    for (const [record, status] of [[malformed, 400], [edit, 403], [wrongDevice, 403]] as const) {
+      expect(await phone.send("ingest", { records: [record] })).toMatchObject({
+        status, body: { accepted: 0, rejected: [{ index: 0, status }] },
+      });
+    }
+    const ordinary = { ...malformed, context: undefined };
+    expect(await phone.send("ingest", { records: [ordinary] })).toMatchObject({ status: 200, body: { accepted: 0 } });
+    expect(await phone.send("ingest", { records: [malformed, edit, ordinary] })).toMatchObject({
+      status: 200, body: { accepted: 0, rejected: [{ status: 400 }, { status: 403 }, { index: 2 }] },
+    });
+  } finally { await hub.dispose(); }
+});
+
+test("phone collect and HTTP ingest keep the first copy of a WeChat import or window read", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair("collect", "android");
+    const imported = (body: string) => weChatMessage({ source: ANDROID_WECHAT_SOURCE, device: phone.device!, body });
+    const sendPhone = (record: ReturnType<typeof weChatMessage>) => phone.send("ingest", { records: [record] });
+    const sendHTTP = async (record: ReturnType<typeof weChatMessage>) => {
+      const res = await hub.admin("/v1/ingest", "POST", { device: record.device, records: [record] });
+      return { status: res.status, body: await res.json() };
+    };
+    const accepted = { status: 200, body: { accepted: 1, duplicates: 0, rejected: [] } };
+    const duplicate = { status: 200, body: { accepted: 0, duplicates: 1, rejected: [] } };
+    const phoneFirst = imported("纸模型，\n已经完成。");
+    const desktopSecond = weChatMessage({ body: "纸模型已经完成" });
+    const desktopFirst = weChatMessage({ source: WINDOWS_WECHAT_SOURCE, device: "win-demo", body: "种子已到" });
+    const phoneSecond = imported("种子已到");
+    expect(await sendPhone(phoneFirst)).toMatchObject(accepted);
+    expect(await sendHTTP(desktopSecond)).toEqual(duplicate);
+    expect(await sendHTTP(desktopFirst)).toEqual(accepted);
+    expect(await sendPhone(phoneSecond)).toMatchObject(duplicate);
+    expect(hub.db.stored(phoneFirst.id)?.body).toBe(phoneFirst.body);
+    expect(hub.db.stored(desktopFirst.id)?.source).toBe(WINDOWS_WECHAT_SOURCE);
+    expect(hub.db.stored(desktopSecond.id)).toBeFalsy();
+    expect(hub.db.stored(phoneSecond.id)).toBeFalsy();
+
+    const forbidden = weChatMessage({ device: phone.device! });
+    expect(await sendPhone(forbidden)).toMatchObject({
+      status: 200, body: { accepted: 0, duplicates: 0, rejected: [{ index: 0, errors: ["/source 不支持此设备来源"] }] },
+    });
+  } finally { await hub.dispose(); }
+});
+
+test("remote deletion counts each dependent sentence version and tells the recording phone to remove it", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair(), editor = await hub.pair("admin"), remover = await hub.pair("admin");
+    const root = fixture({ source: "android.audio", device: phone.device!, capture: { method: "asr" },
+      source_ref: ulid(), body: "我：白纸" });
+    expect((await phone.send("ingest", { records: [root] })).body).toMatchObject({ accepted: 1 });
+    const edit = (previous: string, original: string, replacement: string) => fixture({
+      device: editor.device!, source: "manual.correction", capture: { method: "manual" }, corrects: root.id,
+      body: "我：" + replacement, context: { extra: { conversation_line_correction: {
+        expected_revision_id: previous, line_index: 0, original_text: original,
+      } } },
+    });
+    const first = edit(root.id, "白纸", "彩纸"), second = edit(first.id, "彩纸", "色卡");
+    for (const record of [first, second]) expect((await editor.send("records.create", record)).body).toMatchObject({ accepted: 1 });
+    expect(await remover.send("delete", { ids: [first.id] })).toEqual({ status: 200, body: { deleted: 2 } });
+    expect(hub.db.db.prepare("SELECT detail_code FROM security_audit WHERE action='remote.delete'").all())
+      .toEqual([{ detail_code: "2" }]);
+    const pull = await phone.send<{ changes: { kind: string; id: string }[] }>("sync", { cursor: 0 });
+    expect(pull.body.changes.filter(change => change.kind === "delete").map(change => change.id).sort())
+      .toEqual([first.id, second.id].sort());
+    expect(hub.db.effective(root.id)?.id).toBe(root.id);
   } finally { await hub.dispose(); }
 });
 
@@ -787,6 +876,55 @@ test("手机断开时自己退出设备列表，记录留在中枢；电脑不�
   } finally { await hub.dispose(); }
 });
 
+test("Android 回执重取保留 null；新旧清理形状、跨设备隔离及 ACK 重放", async () => {
+  const hub = await runningHub();
+  try {
+    const { pairNull, pairSeed, newSync, oldSync, noCleanup, ack } = localAudio.wire;
+    const invite = await hub.invite("view");
+    const phone = await DeviceClient.fromInvite(invite, hub.lan);
+    const pair = { ...await phone.pairingBody(invite), name: pairNull.name };
+    const first = await phone.send<typeof pairNull>("pair", pair);
+    expect(first).toEqual({ status: 200, body: { ...pairNull, device_id: expect.stringMatching(/^android-/),
+      hub_id: invite.hub_id, hub_name: invite.name } });
+    phone.device = first.body.device_id;
+    seedVoiceprint(hub.db, pairSeed.initial_voiceprint);
+    expect(await phone.send(newSync.op, newSync.body)).toEqual({ status: 200, body: noCleanup });
+    const retry = new DeviceClient(phone.hub, phone.keys, hub.lan);
+    expect(await retry.send("pair", pair)).toEqual(first);
+    const other = await hub.pair(), desktop = await hub.pair("admin", "mac");
+    expect((await (await hub.settings()).json()).devices.every((item: object) => !("initial_voiceprint" in item))).toBe(true);
+
+    const set = hub.db.db.prepare("INSERT OR REPLACE INTO audio_settings VALUES(?,?)");
+    set.run("retention_days", JSON.stringify(oldSync.reply.retention_days));
+    set.run("purge_before", JSON.stringify(newSync.reply.purge_before));
+    set.run("delete:" + phone.device, JSON.stringify(newSync.reply.delete_conversations));
+    for (const sample of localAudio.compatibility.filter(sample => sample.hub === "new")) {
+      const request = localAudio.wire[sample.request as "newSync" | "oldSync"];
+      const shape = localAudio.wire[sample.reply as "newSync" | "oldSync"].reply;
+      const expected = sample.consumeSyncVoice ? { ...shape, voiceprint: pairSeed.initial_voiceprint } : shape;
+      expect((await phone.send(request.op, request.body)).body).toEqual(expected);
+    }
+    expect((await phone.send(newSync.op, { device_local_audio: "true" })).body).toEqual({ ...oldSync.reply, voiceprint: pairSeed.initial_voiceprint });
+    expect((await desktop.send(newSync.op, newSync.body)).body).toEqual({
+      ...oldSync.reply, voiceprint: pairSeed.initial_voiceprint, delete_conversations: [],
+    });
+    expect((await (await hub.admin("/v1/audio/sync?device=" + phone.device)).json())).toEqual({
+      ...oldSync.reply, voiceprint: pairSeed.initial_voiceprint,
+    });
+    expect((await phone.send(newSync.op, newSync.body)).body).toEqual(newSync.reply);
+    expect((await phone.send(ack.op, { ...ack.body, device: other.device })).body).toEqual(ack.reply);
+    expect((await phone.send(ack.op, ack.body)).body).toEqual(ack.reply);
+    expect((await phone.send(newSync.op, newSync.body)).body).toEqual(noCleanup);
+    expect((await other.send(newSync.op, newSync.body)).body).toEqual({ ...newSync.reply, delete_conversations: [] });
+    const later = new Date(Date.parse(newSync.reply.purge_before) + minute).toISOString();
+    set.run("purge_before", JSON.stringify(later));
+    expect((await phone.send(ack.op, ack.body)).body).toEqual(ack.reply);
+    expect((await phone.send(newSync.op, newSync.body)).body).toEqual({ ...noCleanup, purge_before: later });
+    await phone.send("leave", {});
+    await expect(phone.send(newSync.op, newSync.body)).rejects.toThrow();
+  } finally { await hub.dispose(); }
+});
+
 test("手机只能取回自己那几场对话的总结", async () => {
   const hub = await runningHub();
   try {
@@ -809,6 +947,224 @@ test("手机只能取回自己那几场对话的总结", async () => {
     expect((await phone.send("conversations", { from, to: from + 40 * 86_400_000 })).status).toBe(400);
   } finally { await hub.dispose(); }
 });
+
+for (const sample of localConversations.ownership) {
+  test(`单场录制归属样例：${sample.id}`, async () => {
+    const hub = await runningHub();
+    try {
+      updateGeneral(hub.db, { language: "zh" });
+      const clock = hub.time(), start = clock - 60 * minute;
+      const provenance = sample.rootProvenance ?? [sample.provenanceAtQueue!];
+      const scene = localConversations.wire.newPut.body.summaries[0]!;
+      const roots: string[] = [];
+      for (const [index, origin] of provenance.entries()) {
+        const stamp = new Date(start + index * minute).toISOString();
+        const record = fixture({ id: scene.record_ids[index]!, device: sample.device, source: sample.source,
+          source_ref: `fixture-ownership-${index}`, kind: "span", title: scene.title,
+          t_start: stamp, t_end: new Date(Date.parse(stamp) + 30_000).toISOString(),
+          body: `[${stamp.slice(11, 19)}] 我：${scene.summary.repeat(60)}`, capture: { method: "asr" } });
+        if (origin === "history-import") {
+          const importer = await hub.pair("admin", "mac");
+          const { hub_id } = await (await hub.settings()).json();
+          const begun = await importer.send<{ session_id: string }>("history.import.begin", { hub_id,
+            snapshot_id: "a".repeat(64), identities: [{ device: sample.device, kind: "mac", sources: [sample.source] }] });
+          expect(begun.status).toBe(200);
+          const batch = { session_id: begun.body.session_id, batch_number: 1, records: [{ ...record, distill_excluded: false }] };
+          expect((await importer.send("history.import.batch", batch)).body).toMatchObject({ counts: { added: 1 } });
+          const duplicate = await hub.admin("/v1/ingest", "POST", { device: "mac", records: [record] });
+          expect(await duplicate.json()).toMatchObject({ duplicates: 1 });
+        } else if (origin === "verified-same-host-capture" || (origin === "authenticated-local-capture" && sample.device === "mac")) {
+          const response = await hub.admin("/v1/ingest", "POST", { device: sample.device, records: [record] });
+          expect(await response.json()).toMatchObject({ accepted: 1 });
+        } else if (origin === "unknown") {
+          expect(hub.db.ingest([record]).accepted).toBe(1);
+        } else {
+          const phone = sample.source === "android.audio";
+          const client = origin === "authenticated-local-capture" ? (await localClients(hub)).admin
+            : await hub.pair("collect", phone ? "android" : "mac");
+          expect((await client.send("ingest", { records: [{ ...record, device: client.device }] })).body).toMatchObject({ accepted: 1 });
+          if (sample.summarizing !== null && sample.summarizing !== undefined) {
+            expect((await client.send("conversations.put", { summarizing: sample.summarizing })).status).toBe(200);
+          }
+          if (sample.registered === false) expect((await client.send("leave", {})).status).toBe(200);
+        }
+        roots.push(record.id);
+      }
+      const group = conversationsIn(hub.db, start, clock)[0]!;
+      expect(group.record_ids).toEqual(roots);
+      expect(localSummaryInput(hub.db, group) !== null).toBe(sample.expectQueue);
+      const llm: LLM = { async complete<T>() {
+        if (sample.provenanceAtCommit === "unknown" && sample.expectQueue) {
+          // Rotate the fixture installation's local credential while the model result is in flight.
+          writeFileSync(join(hub.dir, "token"), randomBytes(32).toString("hex"));
+        }
+        return { ok: true, ms: 1, data: { title: scene.title, summary: scene.summary, points: [] } as T };
+      } };
+      expect(await conversationStep({ db: hub.db, llm }, clock)).toMatchObject({
+        calls: Number(sample.expectQueue), done: Number(sample.expectCommit),
+      });
+      const detail = conversationDetail(hub.db, group.id, clock);
+      expect(detail.summary).toBe(sample.expectCommit ? scene.summary : null);
+      expect(detail.state).toBe(sample.expectCommit ? "ready" : "unavailable");
+    } finally { await hub.dispose(); }
+  });
+}
+
+async function ingestSummaryFixture(phone: DeviceClient) {
+  const scene = localConversations.wire.legacyPull.reply.conversations[0]!;
+  const records = scene.record_ids.map((id, index) => fixture({ id, device: phone.device!, source: "android.audio",
+    source_ref: "fixture-summary-" + index, kind: "span", capture: { method: "asr" },
+    t_start: new Date(scene.start_ms + index * 100).toISOString(), t_end: new Date(scene.end_ms).toISOString(),
+    title: scene.title, body: scene.summary }));
+  expect((await phone.send("ingest", { records })).body).toMatchObject({ accepted: records.length });
+  return scene;
+}
+
+test("新手机只拉上限和当前专名；旧请求仍读原有作者未知的总结", async () => {
+  const hub = await runningHub();
+  try {
+    const { newPull, legacyPull, newPut, disabledPut } = localConversations.wire;
+    const phone = await hub.pair("view", "android");
+    const scene = await ingestSummaryFixture(phone);
+    hub.db.db.prepare("INSERT INTO conversation_summaries VALUES(?,?,?,?,?,?)").run(
+      scene.id, JSON.stringify(scene.record_ids), scene.title, scene.summary, JSON.stringify(scene.points), new Date().toISOString());
+    const history = localConversations.freshness.find(sample => sample.id === "legacy-summary-without-versions")!;
+    expect(hub.db.db.prepare(`SELECT v.author FROM conversation_summaries s
+      LEFT JOIN conversation_versions v ON v.summary_id=s.id WHERE s.id=?`).get(scene.id))
+      .toEqual({ author: history.expect.hubHistoricalAuthor });
+    expect((await phone.send(legacyPull.op, legacyPull.body)).body).toEqual(legacyPull.reply);
+    expect((await phone.send(newPull.op, { ...newPull.body, device_local_summary: "true" })).body).toEqual(legacyPull.reply);
+    expect((await phone.send(newPull.op, { ...newPull.body, to: newPull.body.from - 1 })).status).toBe(400);
+    expect((await phone.send(newPull.op, newPull.body)).body).toEqual({
+      summary_max_points: newPull.reply.summary_max_points, conversations: newPull.reply.conversations,
+    });
+    await phone.send(newPut.op, { ...newPut.body, summaries: [] });
+    const store = new DistillStore(hub.db);
+    const project = "fixture-paper-boat", thread = "fixture-paper-inventory";
+    store.upsertProject({ id: project, name: newPull.reply.known_terms[0]!, keys: { repos: [], hosts: [], chats: [] } });
+    store.upsertThread({ id: thread, title: newPull.reply.known_terms[0]!, project_id: project, status: "active" });
+    const evidence = reviewEvidence(store, thread, hub.time());
+    expect((await phone.send(newPull.op, newPull.body)).body).toEqual(newPull.reply);
+    expect(hub.db.delete(evidence.id)).toBe(true);
+    const hash = createHash("sha256").update(newPull.reply.known_terms.join("\n")).digest("hex");
+    expect((await phone.send(newPull.op, { ...newPull.body, known_terms_hash: hash })).body).toEqual({ ...newPull.reply, known_terms: [] });
+    expect((await phone.send(disabledPut.op, disabledPut.body)).body).toEqual(disabledPut.reply);
+    expect((await phone.send(newPull.op, newPull.body)).body).not.toHaveProperty("known_terms");
+    expect((await phone.send(legacyPull.op, legacyPull.body)).body).toEqual(legacyPull.reply);
+  } finally { await hub.dispose(); }
+});
+
+test("录音详情通过 HTTP 和设备协议返回同一组逐句锚点", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair("view", "android");
+    const record = fixture({ source: "android.audio", device: phone.device!, body: "我：先准备纸鸢的底座。\n我：再把尺子递过来。" });
+    expect((await phone.send("ingest", { records: [record] })).body).toMatchObject({ accepted: 1 });
+    const direct = await hub.admin(`/v1/conversations/${record.id}`);
+    const device = await phone.send("conversations.detail", { record_id: record.id });
+    expect(direct.status).toBe(200);
+    expect(device.status).toBe(200);
+    expect(device.body).toEqual(await direct.json());
+    expect(device.body).toMatchObject({ turns: [{ sources: [
+      { record_id: record.id, revision_id: record.id, line_index: 0 },
+      { record_id: record.id, revision_id: record.id, line_index: 1 },
+    ] }] });
+  } finally { await hub.dispose(); }
+});
+
+test("手机上传逐根版本核对，改过但没被引用的原文也会撤下旧总结", async () => {
+  const hub = await runningHub();
+  try {
+    const { legacyPull, newPut } = localConversations.wire;
+    const normal = localConversations.freshness.find(sample => sample.id === "ordinary-local-or-synced")!;
+    const omitted = localConversations.freshness.find(sample => sample.id === "unquoted-root-changes")!;
+    const oldAccepted = localConversations.delivery.find(sample => sample.id === "old-phone-uncorrected")!;
+    const oldRejected = localConversations.delivery.find(sample => sample.id === "old-phone-corrected-root")!;
+    const viewer = await hub.pair("view", "android");
+    const scene = await ingestSummaryFixture(viewer), newer = newPut.body.summaries[0]!;
+    const [a, b] = scene.record_ids as [string, string];
+    const { start_ms: _, end_ms: __, ...old } = scene;
+    const put = async (item: object, sender = viewer) => (await sender.send(newPut.op, { ...newPut.body, summaries: [item] })).body;
+    const pull = async () => (await viewer.send(legacyPull.op, legacyPull.body)).body;
+    const detail = async () => (await viewer.send("conversations.detail", { record_id: a })).body;
+    const summaryRows = () => hub.db.db.prepare("SELECT id FROM conversation_summaries ORDER BY id").all();
+    const correction = async (root: string, id = ulid()) => {
+      const record = fixture({ id, device: viewer.device!, source: "manual.correction", corrects: root,
+        t_start: new Date(scene.end_ms + 100).toISOString(), capture: { method: "manual" }, body: newer.summary });
+      expect((await viewer.send("ingest", { records: [record] })).body).toMatchObject({ accepted: 1 });
+    };
+    expect(await put(old)).toEqual({ ...oldAccepted.expect, summary_max_points: newPut.reply.summary_max_points });
+    const extra = normal.expect.untouched![0]!;
+    const separate = fixture({ id: extra, source: "android.audio", device: viewer.device! });
+    expect((await viewer.send("ingest", { records: [separate] })).body).toMatchObject({ accepted: 1 });
+    expect(await put({ ...old, id: extra, record_ids: [extra] })).toMatchObject({ saved: normal.expect.untouched });
+    expect((await pull()).conversations).toEqual(legacyPull.reply.conversations);
+
+    await correction(b, newer.record_revisions[b as keyof typeof newer.record_revisions]);
+    expect(summaryRows()).toEqual(normal.expect.untouched!.map(id => ({ id })));
+    expect((await pull()).conversations).toEqual([]);
+    expect(await detail()).toMatchObject({ summary: null, points: [] });
+    expect(await put(old)).toEqual({ ...oldRejected.expect, summary_max_points: newPut.reply.summary_max_points });
+    expect(await put({ ...newer, record_revisions: normal.initial.rootRevisions })).toMatchObject({ saved: [], stale: [a] });
+    for (const record_revisions of [null, [], { [a]: a }, { ...newer.record_revisions, [extra]: extra }]) {
+      expect(await put({ ...newer, record_revisions })).toMatchObject({ saved: [], stale: [a] });
+    }
+    const other = await hub.pair("view", "android");
+    expect(await put({ ...newer, device: viewer.device }, other)).toMatchObject({ saved: [], stale: [a] });
+    expect(await put(newer)).toEqual(newPut.reply);
+    expect(await detail()).toMatchObject({ summary: normal.expect.savedSummary, point_sources: normal.expect.savedEvidence,
+      records: [{ id: a, revision_id: a }, { id: b, revision_id: newer.record_revisions[b as keyof typeof newer.record_revisions] }] });
+    const stored = hub.db.db.prepare<[string], { author: string; record_revisions: string }>(
+      "SELECT author,record_revisions FROM conversation_versions WHERE summary_id=?").get(a)!;
+    expect(stored.author).toBe(viewer.device!);
+    expect(JSON.parse(stored.record_revisions)).toEqual(normal.expect.savedRevisions);
+    expect(await put({ ...newer, record_revisions: normal.initial.rootRevisions })).toMatchObject({ stale: [a] });
+    expect(await detail()).toMatchObject({ summary: normal.expect.savedSummary });
+
+    // The evidence still points to the current version of b. A correction of unquoted a invalidates the whole result.
+    await correction(a);
+    expect(await put({ ...newer, record_revisions: omitted.initial.rootRevisions })).toMatchObject({
+      saved: omitted.expect.saved, stale: omitted.expect.replyStale,
+    });
+    expect(summaryRows()).toEqual(normal.expect.untouched!.map(id => ({ id })));
+    expect((await pull()).conversations).toEqual([]);
+    expect(await detail()).toMatchObject({ summary: null, points: [] });
+  } finally { await hub.dispose(); }
+});
+
+for (const scenario of localConversations.freshness.filter(sample => ["private-correction", "exit-summary", "delete-root"].includes(sample.id))) {
+  test(`单场总结撤下样例：${scenario.id}`, async () => {
+    const hub = await runningHub();
+    try {
+      const { legacyPull, newPut } = localConversations.wire;
+      const phone = await hub.pair("view", "android");
+      const scene = await ingestSummaryFixture(phone);
+      const [a, b] = scene.record_ids as [string, string];
+      const initial = { ...newPut.body.summaries[0]!, record_revisions: { [a]: a, [b]: b }, point_sources: [] };
+      const put = (item: object) => phone.send(newPut.op, { ...newPut.body, summaries: [item] });
+      expect((await put(initial)).body).toMatchObject({ saved: [a] });
+      if (scenario.id === "private-correction") {
+        const correction = fixture({ device: phone.device!, source: "manual.correction", corrects: b, sensitivity: "private",
+          t_start: new Date(scene.end_ms + 1).toISOString(), capture: { method: "manual" } });
+        expect((await phone.send("ingest", { records: [correction] })).body).toMatchObject({ accepted: 1 });
+        expect(scene.record_ids.filter(id => hub.db.effective(id)?.sensitivity === "private")).toEqual(scenario.expect.effectivePrivate!);
+      } else if (scenario.id === "exit-summary") {
+        projectionWithdrawal(hub.db.db, () => markDistillExclusions(new DistillStore(hub.db), new Set([b]), hub.time()));
+        expect(scene.record_ids.filter(id => hub.db.stored(id))).toEqual(scenario.expect.textsRemain!);
+      } else {
+        expect((await phone.send("delete", { ids: [b] })).body).toEqual({ deleted: 1 });
+        expect(hub.db.db.prepare("SELECT id FROM tombstones").all()).toEqual(scenario.expect.tombstones!.map(id => ({ id })));
+        expect(conversationsIn(hub.db, scene.start_ms, scene.end_ms)[0]?.record_ids).toEqual(scenario.expect.eligibleRootsIfLongEnough!);
+      }
+      expect((await put(initial)).body).toMatchObject({ saved: [], stale: scenario.expect.acceptOld ? [] : [a] });
+      expect((await phone.send(legacyPull.op, legacyPull.body)).body).toMatchObject({ conversations: [] });
+      const detail = await phone.send("conversations.detail", { record_id: a });
+      if (scenario.id === "private-correction") expect(detail.status).toBe(404);
+      else expect(detail.body).toMatchObject({ summary: null, points: [] });
+      expect(hub.db.db.prepare("SELECT summary_id FROM conversation_point_sources").all()).toEqual([]);
+    } finally { await hub.dispose(); }
+  });
+}
 
 test("only an opted-in paired Android receives changed vocabulary with its summary sync", async () => {
   const hub = await runningHub();
@@ -842,7 +1198,7 @@ test("only an opted-in paired Android receives changed vocabulary with its summa
   } finally { await hub.dispose(); }
 });
 
-test("手机自己写的总结：组成一致才采用，开着时中枢不再重复写", async () => {
+test("手机自己写的总结：组成一致才采用，模型开关不改变后台同机写作规则", async () => {
   const hub = await runningHub();
   try {
     const phone = await hub.pair(), other = await hub.pair();
@@ -885,17 +1241,17 @@ test("手机自己写的总结：组成一致才采用，开着时中枢不再�
     }
     expect(storedSummary(hub.db, g)).toEqual(longSummary);
 
-    // 开着“AI 总结”的手机，中枢只给别的设备写；关掉以后中枢接着写。
+    // 手机模型开关只影响专名订阅。
     expect((await hub.admin("/v1/settings/general", "PUT", { language: "zh" })).status).toBe(200);
     const calls: string[] = [];
     const llm = { complete: async <T,>(req: { prompt: string }) => { calls.push(req.prompt); return { ok: true as const, ms: 1, call_id: "c", data: { ...summary, points: summary.points.map(text => ({ text })) } as T }; } };
     hub.db.db.prepare("DELETE FROM conversation_summaries").run();
     const now = Date.parse("2026-11-08T12:00:00+08:00");
-    expect((await conversationStep({ db: hub.db, llm: llm as never }, now)).calls).toBe(1);
+    expect((await conversationStep({ db: hub.db, llm: llm as never }, now)).calls).toBe(0);
     expect(storedSummary(hub.db, g)).toBeNull();
     expect((await put([], false)).body).toEqual({ summary_max_points: 7, saved: [], stale: [] });
-    expect((await conversationStep({ db: hub.db, llm: llm as never }, now)).calls).toBe(1);
-    expect(storedSummary(hub.db, g)).toEqual({ ...summary, point_sources: [[]] });
+    expect((await conversationStep({ db: hub.db, llm: llm as never }, now)).calls).toBe(0);
+    expect(storedSummary(hub.db, g)).toBeNull();
   } finally { await hub.dispose(); }
 });
 
@@ -975,7 +1331,7 @@ test("desktop admin exclusion withdraws the viewer's older projection and reject
   } finally { await hub.dispose(); }
 });
 
-test("Android replay carries an exclusion between live hubs before either model path can read the recording", async () => {
+test("Android replay carries an exclusion between live hubs before shared distillation can read the recording", async () => {
   const a = await runningHub(), b = await runningHub();
   try {
     const old = await a.pair(), phone = await b.pair();
@@ -1015,25 +1371,14 @@ test("Android replay carries an exclusion between live hubs before either model 
     sliceStep(b.db, false, now, now - 180 * minute);
     await assignStep({ db: b.db, llm }, store, now);
     await conversationStep({ db: b.db, llm }, now);
-    for (const task of ["assign", "conversation_summary"]) {
-      expect(prompts[task]?.join("\n")).toContain("玉米展品");
-      expect(prompts[task]?.join("\n")).not.toContain("南瓜");
-    }
+    expect(prompts.assign?.join("\n")).toContain("玉米展品");
+    expect(prompts.assign?.join("\n")).not.toContain("南瓜");
+    expect(prompts.conversation_summary).toBeUndefined();
     expect(await (await b.admin(`/v1/records/${withdrawn.id}`)).json()).toMatchObject({
       id: withdrawn.id, sensitivity: "normal",
     });
     expect(b.db.stored(withdrawn.id)?.body).toBe(withdrawn.body);
 
-    const inFlight = { ...audio("番茄展品", 200), device: phone.device };
-    expect((await phone.send("ingest", { records: [inFlight] })).body.accepted).toBe(1);
-    const raced: LLM = { async complete<T>(request: Parameters<LLM["complete"]>[0]) {
-      expect(request.prompt).toContain("番茄展品");
-      expect((await phone.send("ingest", { records: [{ ...inFlight, distill_excluded: true }] })).body.duplicates).toBe(1);
-      return { ok: true, ms: 1, data: { title: "Late result", summary: "Old model result.", points: [] } as T };
-    } };
-    expect(await conversationStep({ db: b.db, llm: raced }, now)).toMatchObject({ calls: 1, done: 0 });
-    expect(excludedDistillRoot(b.db, inFlight.id)).toBe(true);
-    expect((await conversationStep({ db: b.db, llm }, now)).calls).toBe(0);
   } finally { await b.dispose(); await a.dispose(); }
 });
 
@@ -1165,7 +1510,7 @@ test("角色矩阵覆盖设备写入、投影、原文、AI、状态、编辑、
   const groups: [string[], DeviceRole[]][] = [
     [["ingest", "delete", "sync.ack", "audio.lines", "conversations.put", "collector.status", "relay", "operations.publish", "leave"], ["collect", "view", "admin"]],
     [["projection.pull", "projection.ack", "events.subscribe"], ["view", "admin", "agent"]],
-    [["records.get", "records.list", "history.segments", "conversations.detail", "timeline.query", "days.active", "timeline.catch-up"], ["view", "admin"]],
+    [["records.get", "records.list", "history.segments", "conversations.detail", "timeline.query", "days.active", "timeline.catch-up", "timeline.organize-now"], ["view", "admin"]],
     // 回归（2026-11-24）：查看设备经 agent.* 能读到私密原文。
     [["agent.now", "agent.get", "agent.search", "agent.append", "agent.audit_sync"], ["admin", "agent"]],
     [["status.get", "diagnostics.get"], ["view", "admin"]],
@@ -1211,6 +1556,28 @@ test("查看设备打开今天时能请后台补整理今天：只认今天，�
     const again = await catchUp(viewer);
     expect(again.body.request).toMatchObject({ status: "queued" });
     expect(again.body.request!.id).not.toBe(id);
+  } finally { await hub.dispose(); }
+});
+
+test("查看设备能发现在整理：和 Mac 按钮同一个请求，重复点或第二台手机拿回已有请求，只采集的设备不能发", async () => {
+  const hub = await runningHub();
+  try {
+    const viewer = await hub.pair("view"), second = await hub.pair("view"), phone = await hub.pair();
+    type Reply = { request: { id: string; kind: string; status: string }; already_organizing: boolean; cooldown: unknown };
+    const organize = (client: typeof viewer, body: Record<string, unknown> = {}) =>
+      client.send<Reply>("timeline.organize-now", body, { ts: new Date(hub.time()).toISOString() });
+    const requests = () => new DistillRequests(hub.db).list();
+    const today = localDateString(hub.time());
+
+    const first = await organize(viewer);
+    expect(first).toMatchObject({ status: 202, body: { request: { kind: "organize_now", status: "queued" }, already_organizing: false, cooldown: null } });
+    const id = first.body.request.id;
+    expect(requests()).toEqual([expect.objectContaining({ id, kind: "organize_now", from: today, to: today })]);
+    // A newer phone may add fields; they are ignored instead of hiding the action behind a 400.
+    expect(await organize(viewer)).toMatchObject({ status: 200, body: { request: { id }, already_organizing: true } });
+    expect(await organize(second, { extra: true })).toMatchObject({ status: 200, body: { request: { id }, already_organizing: true } });
+    expect(requests()).toHaveLength(1);
+    expect((await organize(phone)).status).toBe(403);
   } finally { await hub.dispose(); }
 });
 
@@ -1468,9 +1835,10 @@ test("Agent 项目投影和查看端缓存按原文读取权限隔离", async ()
 
     const correction = fixture({ source: "manual.correction", corrects: evidence.id, sensitivity: "private", body: "合成私密内容" });
     expect(hub.db.ingest([correction]).accepted).toBe(1);
-    const found = await agent.send<{ records: { id: string; version_id: string }[] }>("agent.search", { tool: "codex", source: "manual.note" });
-    expect(found.body.records).toContainEqual(expect.objectContaining({ id: evidence.id, version_id: evidence.id }));
-    expect(await agent.send("agent.get", { tool: "codex", id: evidence.id, version_id: evidence.id, level: "detail" }))
+    const found = await agent.send<{ records: { id: string }[] }>("agent.search", { tool: "codex", source: "manual.note" });
+    const hit = found.body.records.find(record => record.id === `v:${evidence.id}`);
+    expect(hit).toBeDefined();
+    expect(await agent.send("agent.get", { tool: "codex", id: hit!.id, level: "detail" }))
       .toMatchObject({ status: 200, body: { item: { version_id: evidence.id, private: true } } });
     const refreshed = await pull(agent, live.cursor, live.epoch);
     expect(refreshed.changes).toContainEqual(expect.objectContaining({ kind: "project_context" }));
@@ -1878,6 +2246,42 @@ test("查看窗口 op 拒绝无效路径、额外字段以及查看与 Agent 越
         expect((await client.send(op, {})).status).toBe(403);
       }
     }
+  } finally { await hub.dispose(); }
+});
+
+test("项目编辑仅管理设备可写，查看设备增量收到改名、事项状态和并入", async () => {
+  const hub = await runningHub();
+  try {
+    const { admin, agent } = await localClients(hub);
+    const viewer = await hub.pair("view", "android"), collector = await hub.pair("collect");
+    const store = new DistillStore(hub.db);
+    for (const id of ["nursery", "garden"]) {
+      store.upsertProject({ id, name: id, keys: { repos: [], hosts: [], chats: [] } });
+    }
+    store.upsertThread({ id: "labels", title: "校对标签", project_id: "nursery", status: "active", last_ms: hub.time() });
+    reviewEvidence(store, "labels", hub.time());
+    const first = await viewer.send<ProjectionPage>("projection.pull", { cursor: 0 });
+    const rename = { id: "nursery", name: "春季苗圃" };
+    const status = { id: "labels", status: "done" };
+    const merge = { id: "nursery", target: "garden" };
+    for (const client of [collector, agent, viewer]) {
+      expect((await client.send("project.rename", rename)).status).toBe(403);
+      expect((await client.send("thread.status", status)).status).toBe(403);
+      expect((await client.send("project.merge", merge)).status).toBe(403);
+    }
+    expect(await admin.send("project.rename", rename)).toMatchObject({ status: 200, body: { name: rename.name } });
+    expect(await admin.send("thread.status", status)).toMatchObject({ status: 200, body: { status: "done" } });
+    const edited = await viewer.send<ProjectionPage>("projection.pull", { cursor: first.body.cursor, epoch: first.body.epoch });
+    expect(edited.body.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "project", id: "nursery", data: expect.objectContaining({ name: rename.name }) }),
+      expect.objectContaining({ kind: "thread", id: "labels", data: expect.objectContaining({ status: "done" }) }),
+    ]));
+    expect(await admin.send("project.merge", merge)).toMatchObject({ status: 200, body: { id: "garden", thread_count: 1 } });
+    const merged = await viewer.send<ProjectionPage>("projection.pull", { cursor: edited.body.cursor, epoch: edited.body.epoch });
+    expect(merged.body.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "project", id: "nursery", op: "delete" }),
+      expect.objectContaining({ kind: "thread", id: "labels", data: expect.objectContaining({ project_id: "garden" }) }),
+    ]));
   } finally { await hub.dispose(); }
 });
 
@@ -2329,6 +2733,14 @@ test("offline events join only their sender's upload, including late arrivals, r
   try {
     const phone = await hub.pair("collect","android");
     const desktop = await hub.pair("admin","windows");
+    expect(await phone.send("operations.capabilities",{})).toMatchObject({
+      status:200,body:recentDiagnostics.mixed_batches.new_capabilities,
+    });
+    const observation = {...recentDiagnostics.valid.find(e=>e.operation === "ui.button")!, at_ms:Date.now()};
+    expect(await phone.send("operations.publish",{events:[observation]})).toMatchObject({status:200,body:{accepted:1,gaps:0}});
+    expect(new OperationLog(hub.db).list(new URLSearchParams({operation:"ui.button"})).runs).toMatchObject([
+      {device:phone.device,attrs:{button_id:"retry"}},
+    ]);
     const trace_key = "a".repeat(32), operation = "sync.upload", now = Date.now()-2000;
     const context = (seq: number) => ({trace_key,operation,seq});
     const event = (seq: number, phase: string, outcome = "running", attrs = {}) => ({
@@ -2382,4 +2794,57 @@ test("offline events join only their sender's upload, including late arrivals, r
       expect(JSON.stringify(value)).not.toContain("fictional private content");
     }
   } finally { await hub.dispose(); }
+});
+
+test("remote draft writes verify full membership and share the existing atomic delete limit", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair("view", "android");
+    const admin = await hub.pair("admin");
+    const start = localDayStartAt(hub.time(), -1) + 9 * 60 * minute, date = localDateString(start);
+    const batch = (offset: number) => fixture({ device: phone.device!, source: "codex.session",
+      source_ref: "fictional-path#" + offset, kind: "span", title: "检查合成步道",
+      t_start: toLocalIso(start + offset * minute), t_end: toLocalIso(start + (offset + 1) * minute),
+      body: "[我] 检查了虚构步道的方向标，已经标好入口。" });
+    const first = batch(0), second = batch(2);
+    expect(hub.db.ingest([first]).accepted).toBe(1);
+    const getDraft = async (): Promise<DraftItem> => (await (await hub.admin(`/v1/days/${date}`)).json()).drafts[0];
+    const draft = await getDraft();
+    const body = { date, id: draft.id, t_start: draft.t_start, record_ids: draft.record_ids };
+    const description = "确认虚构步道东侧入口。";
+    expect((await phone.send("segment.correct", { ...body, description })).status).toBe(403);
+    expect((await phone.send("segment.delete", body)).status).toBe(403);
+    expect(await admin.send("segment.correct", { ...body, description })).toMatchObject({ status: 200, body: { item: { excerpt: description } } });
+    expect(hub.db.ingest([second]).accepted).toBe(1);
+    expect((await admin.send("segment.correct", { ...body, description })).status).toBe(409);
+    expect((await admin.send("segment.delete", body)).status).toBe(409);
+    const current = { ...body, record_ids: (await getDraft()).record_ids };
+    expect(current.record_ids).toEqual([first.id, second.id]);
+    auditSecurity(hub.db.db, "remote.delete", { actor: admin.device!, ok: true, code: "199", now: hub.time() });
+    expect((await admin.send("segment.delete", current)).status).toBe(429);
+    expect(hub.db.get(first.id)).not.toBeNull();
+    expect(hub.db.get(second.id)).not.toBeNull();
+    expect((await getDraft()).excerpt).toBe(description);
+    hub.advance(minute + 1);
+    expect(await admin.send("segment.delete", current)).toEqual({ status: 200, body: { deleted: 2 } });
+    expect((await admin.send("segment.delete", current)).status).toBe(404);
+  } finally { await hub.dispose(); }
+});
+
+test("手机问微信转发来自哪个群：查看设备拿到群名，只采集的设备被拒", async () => {
+  const h = await runningHub();
+  try {
+    const chat = "合成苗圃群";
+    const reads = ["温室三号棚的滴灌管今天换好了", "滴灌管换好后记得把阀门拧紧，不然会漏水"].map((body, i) =>
+      weChatMessage({ chat, sender: "苗圃老周", at: `2026-12-10T10:0${i}:00+08:00`, body }));
+    expect(h.db.ingest(reads).accepted).toBe(2);
+    const messages = reads.map(record => ({ sender: "Grove Zhou", t: Date.parse(record.t_start), body: record.body }));
+    const viewer = await h.pair("view", "android");
+    expect(await viewer.send("wechat.forward.match", { messages })).toEqual({
+      status: 200, body: { chat, speakers: { "Grove Zhou": "other" } },
+    });
+    expect((await viewer.send("wechat.forward.match", { messages: [] })).status).toBe(400);
+    const collector = await h.pair("collect", "android");
+    expect((await collector.send("wechat.forward.match", { messages })).status).toBe(403);
+  } finally { await h.dispose(); }
 });

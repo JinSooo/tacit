@@ -25,7 +25,7 @@ The app is free. Summaries use your own model allowance:
 - If you use a locally signed-in Claude Code or Codex account, summary calls count toward that account's usage.
 - If you configure an API provider or custom endpoint, calls are billed by that provider.
 
-You can control cost under **Settings › Advanced › Summaries** on Mac (**Settings › AI models** on Windows) by choosing when to **Summarize timeline** (After each activity, Hourly, or Only at night) and how often the **Day overview** updates (Hourly, Every 3 hours, or Only at night), and setting a daily token limit. When the daily limit is reached, Tacit pauses summary calls until the next day while draft activities continue to appear. Settings also shows your 7-day average daily token usage without estimating currency prices.
+You can control cost under **Settings › Advanced › Summaries** on Mac (**Settings › AI models** on Windows) by choosing when to summarize activities and setting a daily token limit. Tacit writes the Day overview after the day ends. When the daily limit is reached, Tacit pauses summary calls until the next day while draft activities continue to appear. Settings also shows your 7-day average daily token usage without estimating currency prices.
 
 ## Timeline, summaries & accuracy
 
@@ -60,13 +60,13 @@ Tacit supports English and Simplified Chinese. Fresh installs follow your system
 - **Mac & Windows**: Change the language in **Settings › General** (Follow system, 中文, or English).
 - **Android**: Change the app language in Android system settings.
 
-New summaries follow the resolved language of your Mac or Windows device (or `TACIT_LANGUAGE` on a standalone server). Switching language affects future summaries only; it does not rewrite earlier days, and original quotes, file paths, names, project names, and chat names remain in their original language.
+Shared timeline and project summaries follow the app language set by the computer that manages Tacit. A standalone server can also set its language with `TACIT_LANGUAGE`. Conversation summaries written on Android use Tacit's app language on that phone. Changing the language affects future summaries. Existing summaries, quotes, file paths, and names stay as written.
 
 ## Recording & sources
 
 ### Does recording send my audio to the cloud?
 
-No. Each device transcribes its own audio locally using on-device speech models, and original audio never leaves the device where it was recorded. Only transcribed text, voiceprint vectors, and quality metrics sync to your background service.
+No. Each device transcribes its own audio using on-device speech models, and original audio stays on the device where it was recorded. When you pair Android with a computer, the phone syncs transcripts and eligible summaries and keeps its voice data on the phone.
 
 ### Will Tacit transcribe music, videos, or nearby conversations?
 

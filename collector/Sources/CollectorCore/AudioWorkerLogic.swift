@@ -23,6 +23,7 @@ public struct TranscriptLine {
   public var confidence: Double?
   public var language: String?
   public var clipSeconds: Double?
+  package var clipFrames: Range<Int>?
   public init(segment: AudioSegment, local: String, text: String, confidence: Double? = nil, language: String? = nil, clipSeconds: Double? = nil) {
     self.segment = segment; self.local = local; self.text = text; self.confidence = confidence
     self.language = language; self.clipSeconds = clipSeconds
@@ -255,6 +256,10 @@ public enum WorkerLogic {
     return labels
   }
   public static func cleanTranscript(_ lines: [TranscriptLine]) -> [TranscriptLine] {
+    let (speech, fragments) = transcriptFragments(lines)
+    return speech.enumerated().compactMap { fragments.contains($0.offset) ? nil : $0.element }
+  }
+  package static func transcriptFragments(_ lines: [TranscriptLine]) -> (lines: [TranscriptLine], fragments: Set<Int>) {
     let speech = lines.compactMap { line -> (line: TranscriptLine, words: String, language: String?)? in
       let words = line.text.filter { $0.isLetter || $0.isNumber }
       guard !words.isEmpty else { return nil }
@@ -268,14 +273,15 @@ public enum WorkerLogic {
       }
     }
     guard let main = seconds.max(by: { $0.value < $1.value }),
-          main.value >= max(5, seconds.values.reduce(0, +) * 0.75) else { return speech.map(\.line) }
-    return speech.compactMap { entry in
+          main.value >= max(5, seconds.values.reduce(0, +) * 0.75) else { return (speech.map(\.line), []) }
+    let fragments = speech.enumerated().compactMap { index, entry -> Int? in
       guard let language = entry.language, language != main.key,
-            let duration = entry.line.clipSeconds, duration < 2 else { return entry.line }
+            let duration = entry.line.clipSeconds, duration < 2 else { return nil }
       // 只收掉极短的异语言碎片，保留主语言里的短回应和可用的外语句子。
       let shortWord = entry.words.range(of: "^[A-Za-z]{1,5}$", options: .regularExpression) != nil
-      return entry.words.count <= 2 || shortWord ? nil : entry.line
+      return entry.words.count <= 2 || shortWord ? index : nil
     }
+    return (speech.map(\.line), Set(fragments))
   }
   public static func similarity(_ lhs: String, _ rhs: String) -> Double {
     let a = Array(lhs), b = Array(rhs)

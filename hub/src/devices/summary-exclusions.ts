@@ -113,7 +113,8 @@ export function enqueueSummaryExclusions(hub: HubDB, device: string, owners: str
     ORDER BY s.k LIMIT 201`).run({ device, owners: JSON.stringify(owners), at: new Date(now).toISOString() });
 }
 
-export function acknowledgeDeviceChanges(sql: SQL, device: string, cursor: number, android: boolean, acceptExclusions: boolean) {
+export function acknowledgeDeviceChanges(sql: SQL, device: string, cursor: number, android: boolean,
+  acceptExclusions: boolean, acceptAliases = false) {
   sql.transaction(() => {
     if (android) sql.prepare(`
       INSERT OR IGNORE INTO android_audio_deletion_acks
@@ -125,8 +126,9 @@ export function acknowledgeDeviceChanges(sql: SQL, device: string, cursor: numbe
       INSERT OR IGNORE INTO ${acknowledgments}
       SELECT device,record_id FROM device_changes WHERE device=? AND seq<=? AND kind='${kind}'
     `).run(device, cursor);
-    sql.prepare(`DELETE FROM device_changes WHERE device=? AND seq<=? AND (? OR kind<>'${kind}')`)
-      .run(device, cursor, Number(acceptExclusions));
+    sql.prepare(`DELETE FROM device_changes WHERE device=? AND seq<=? AND (? OR kind<>'${kind}')
+      AND (? OR kind<>'participant_alias')`)
+      .run(device, cursor, Number(acceptExclusions), Number(acceptAliases));
   }).immediate();
 }
 

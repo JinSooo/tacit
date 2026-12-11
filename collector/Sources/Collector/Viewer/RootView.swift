@@ -5,6 +5,7 @@ import CollectorCore
 struct RootView: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
+  @State private var segmentActionMessage: String?
   @AppStorage("viewer.sidebarVisible") private var sidebarVisible = true
 
   private var columnVisibility: Binding<NavigationSplitViewVisibility> {
@@ -58,10 +59,30 @@ struct RootView: View {
     .sheet(item: Binding(get: { store.recentDeletionRequest }, set: { store.recentDeletionRequest = $0 })) { request in
       RecentDeletionSheet(binding: request.binding)
     }
+    .sheet(item: Binding(get: { store.segmentActionRequest }, set: { store.segmentActionRequest = $0 }), onDismiss: {
+      segmentActionMessage = store.segmentActionNotice
+      store.segmentActionNotice = nil
+    }) { request in
+      SegmentActionSheet(request: request)
+    }
+    .alert(segmentActionMessage ?? "", isPresented: Binding(
+      get: { segmentActionMessage != nil }, set: { if !$0 { segmentActionMessage = nil } }
+    )) { Button(L10n.gotIt) { segmentActionMessage = nil } }
+    .onChange(of: store.api.currentBinding) { _, binding in
+      if let request = store.segmentActionRequest, request.target.binding != binding {
+        store.closeSegmentAction(notice: L10n.segmentConnectionChanged)
+      }
+    }
+    .sheet(item: Binding(get: { store.issueReportRequest }, set: { store.issueReportRequest = $0 })) { request in
+      IssueReportSheet(request: request)
+    }
     .onChange(of: store.recentDeletionBinding) { _, binding in
       if store.recentDeletionRequest?.binding != binding { store.recentDeletionRequest = nil }
     }
     .toolbar(removing: .sidebarToggle)
+    .sheet(item: Binding(get: { store.projectEdit }, set: { store.projectEdit = $0 })) { edit in
+      ProjectEditSheet(edit: edit)
+    }
     .projectRemovalConfirmation(
       isPresented: Binding(get: { store.projectToRemove != nil }, set: { if !$0 { store.projectToRemove = nil } }),
       presenting: store.projectToRemove, name: { $0.name }
@@ -120,13 +141,41 @@ struct RootView: View {
     }
   }
 
-  private var compactReadingNavigation: some ToolbarContent {
-    ToolbarItem(placement: .primaryAction) {
-      if !sidebarVisible {
+  @ToolbarContentBuilder private var compactReadingNavigation: some ToolbarContent {
+    if !sidebarVisible {
+      ToolbarItem(placement: .navigation) { ReadingCaptureStatus() }
+      ToolbarItemGroup(placement: .primaryAction) {
+        Button { store.showSearch(store.timelineSearch) } label: {
+          PhIcon("magnifying-glass", size: PhIcon.toolbar)
+        }
+        .help(L10n.search).accessibilityLabel(L10n.search)
+
+        projectsMenu
+      }
+      ToolbarItem(placement: .primaryAction) {
         Button { store.showSettings() } label: { PhIcon("gear-six", size: PhIcon.toolbar) }
           .help(L10n.Menu.settings).accessibilityLabel(L10n.Menu.settings)
       }
     }
+  }
+
+  private var projectsMenu: some View {
+    Menu {
+      let (recent, older) = Project.byRecency(store.projects, now: .now)
+      ForEach(recent) { projectButton($0) }
+      if !older.isEmpty {
+        Menu(L10n.earlier) { ForEach(older) { projectButton($0) } }
+      }
+    } label: {
+      PhIcon("folder", size: PhIcon.toolbar, label: L10n.projects)
+    }
+    .menuIndicator(.hidden)
+    .help(L10n.projects)
+    .disabled(store.projects.isEmpty)
+  }
+
+  private func projectButton(_ project: Project) -> some View {
+    Button(project.name) { store.section = .project(project.id) }
   }
 
   @ToolbarContentBuilder private var compactSettingsNavigation: some ToolbarContent {
@@ -189,6 +238,69 @@ struct RootView: View {
     case .runtime: RuntimePage().toolbar { BackButton() }
     case .source(let id): SourceDetailPage(id: id).toolbar { BackButton() }
     case .settings(let page): SettingsSubpageView(page: page).toolbar { BackButton() }
+    }
+  }
+}
+
+private struct ReadingCaptureStatus: View {
+  @Environment(ViewerStore.self) private var store
+
+  var body: some View {
+    if let title {
+      let capture = store.capture
+      Menu {
+        if case .paused = capture.state {
+          Button(L10n.Menu.resume) { store.perform(.resume) }
+        }
+        if capture.hasEnabledSource {
+          if capture.state == .noPermission {
+            Button(L10n.grantAccess) { store.perform(.requestAX) }
+          } else {
+            CapturePauseMenuItems()
+          }
+        }
+        RecentDeletionMenuItem()
+      } label: {
+        HStack(spacing: 6) {
+          Circle()
+            .fill(capture.state == .noPermission || capture.saveIssue?.needsAttention == true
+                  ? Palette.attention : Palette.muted)
+            .frame(width: 6, height: 6)
+          Text(title).font(.system(size: TextSize.caption))
+        }
+        .accessibilityLabel(title)
+      }
+      .menuIndicator(.hidden)
+    }
+  }
+
+  private var title: String? {
+    let capture = store.capture
+    if capture.state == .noPermission, capture.hasEnabledSource { return L10n.permissionNeeded }
+    if capture.state != .recording || !capture.hasEnabledSource || capture.saveIssue != nil {
+      return capture.statusTitle
+    }
+    if capture.hubError != nil { return L10n.Settings.connectionInterrupted }
+    return nil
+  }
+}
+
+private struct CapturePauseMenuItems: View {
+  @Environment(ViewerStore.self) private var store
+
+  var body: some View {
+    Button(L10n.Menu.pauseHour) { store.perform(.pauseHour) }
+    Button(L10n.Menu.pauseTomorrow) { store.perform(.pauseTomorrow) }
+  }
+}
+
+private struct RecentDeletionMenuItem: View {
+  @Environment(ViewerStore.self) private var store
+
+  var body: some View {
+    if store.recentDeletionBinding != nil {
+      Divider()
+      Button(L10n.Settings.deleteRecentRecords, role: .destructive) { store.requestRecentDeletion() }
     }
   }
 }
@@ -317,8 +429,7 @@ struct Sidebar: View {
       .accessibilityValue(p.confirmed.value ? "" : L10n.unconfirmedProjectStatus)
       .help(p.confirmed.value ? p.name : L10n.unconfirmedProject(p.name))
       .contextMenu {
-        Button(L10n.removeProject, role: .destructive) { store.projectToRemove = p }
-          .disabled(store.removingProject)
+        ProjectMenuActions(project: p)
       }
       .tag(Page.project(p.id))
   }
@@ -449,12 +560,8 @@ struct CaptureFooter: View {
     case .recording:
       if store.capture.hasEnabledSource {
         Menu {
-          Button(L10n.Menu.pauseHour) { store.perform(.pauseHour) }
-          Button(L10n.Menu.pauseTomorrow) { store.perform(.pauseTomorrow) }
-          if let binding = store.recentDeletionBinding {
-            Divider()
-            Button(L10n.Settings.deleteRecentRecords, role: .destructive) { store.recentDeletionRequest = .init(binding: binding) }
-          }
+          CapturePauseMenuItems()
+          RecentDeletionMenuItem()
         } label: { PhIcon("pause-circle", size: 18, label: L10n.pauseRecording).frame(width: 28, height: 28).contentShape(Rectangle()) }
           .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
           .foregroundStyle(Palette.muted)

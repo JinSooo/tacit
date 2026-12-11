@@ -102,7 +102,8 @@ private class VaultDemoHistory(private val vault: Vault) : DemoHistory {
     override fun ingest(draft: Draft, offset: ZoneOffset) = vault.ingest(draft, offset, localOnlyAudio = true)
     override fun record(id: String) = vault.get(id)
     override fun summaryRecordIds() = vault.ownSummaries().flatMap { it.recordIds }.toSet()
-    override fun saveSummary(summary: ConversationSummary) = vault.saveOwnSummary(summary)
+    override fun saveSummary(summary: ConversationSummary) =
+        vault.summaryInputRevisions(summary.recordIds)?.let { vault.saveOwnSummary(summary, it) } == true
     override fun hasCorrection(id: String) = vault.latestCorrection(id) != null
     override fun delete(id: String) { vault.delete(id) }
 }

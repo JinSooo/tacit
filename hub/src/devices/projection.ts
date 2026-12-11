@@ -1,4 +1,5 @@
 import { readRecordQuote } from "../record-quote.ts";
+import { matchWeChatChat } from "../wechat-match.ts";
 import { QuoteMarks } from "../quote-marks.ts";
 import { publicRecord } from "../record-catalog.ts";
 import { createHash } from "node:crypto";
@@ -7,6 +8,7 @@ import { searchSnippet } from "../../../packages/record/search-snippet.ts";
 import { AgentReads } from "../agent.ts";
 import { flushAgentAudit } from "../agent-audit.ts";
 import { conversationDetail } from "../conversations.ts";
+import { conversationRelistenReading, relistenReadRevision, type RelistenLine } from "../conversation-relisten.ts";
 import { recordListCursor, type HubDB, type StoredRecord } from "../db.ts";
 import { InputError } from "../input-error.ts";
 import type { DraftItem, ReviewDetail, ReviewItem } from "../distill/day-review.ts";
@@ -24,6 +26,18 @@ const validID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const dayMs = 86_400_000;
 const historicalDraftsPerPage = 4;
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+/** Attach the edit to the body page containing the first code point of its original LF line. */
+function positionedRelistenLines(points: string[], lines: RelistenLine[], offset: number) {
+  const actions = new Map(lines.map(line => [line.line_index, line]));
+  const result: { at: number; line: RelistenLine }[] = [];
+  for (let at = 0, index = 0; at < points.length; index++) {
+    const line = actions.get(index);
+    if (line && at >= offset) result.push({ at, line });
+    do { at++; } while (at < points.length && points[at - 1] !== "\n");
+  }
+  return result;
+}
 const fits = (body: object, max: number) => bytes({ status: 200, body }) <= max;
 const text = (value: unknown) => typeof value === "string" ? value : undefined;
 const strings = (value: unknown) => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : undefined;
@@ -260,7 +274,7 @@ export class Projection {
         FROM (SELECT DISTINCT v.audit_id FROM visible
           JOIN agent_read_versions v ON v.version_id=visible.id WHERE v.result_id IN (SELECT id FROM visible)) matched
         JOIN agent_reads a ON a.id=matched.audit_id WHERE a.ok=1 AND
-          (a.kind='search' OR (a.kind='get' AND json_extract(a.args,'$.level') IN ('detail','evidence')))
+          (a.kind IN ('search','ask') OR (a.kind='get' AND json_extract(a.args,'$.level') IN ('detail','evidence')))
           ${before ? "AND (a.at,a.id)<(?,?)" : ""}
         UNION ALL
         SELECT a.id,a.at,a.tool,a.kind FROM agent_reads a
@@ -309,6 +323,12 @@ export class Projection {
     return canShareTimelineItem(item, this.inputs(date), id => this.public(id));
   }
 
+  segmentWriteOptions(date: string) {
+    return { now: this.clock, historicalDrafts: historicalDraftDate(date, this.clock),
+      visible: (item: ReviewItem | DraftItem) => "excerpt" in item
+        ? this.publicEvidence(item.record_ids) : this.dayItem(date, item) };
+  }
+
   private cleanItem(item: ReviewItem | DraftItem) {
     const { id, title, t_start, t_end, active_seconds, active_intervals, sources, apps, record_ids, project_id } = item;
     const thread = (item as DraftItem).thread_id;
@@ -337,6 +357,7 @@ export class Projection {
     return { date, ...(row.day_start && row.day_end ? { day_start: row.day_start, day_end: row.day_end } : {}),
       brief: safe ? row.brief ?? null : null, detail: row.detail ? {
       summary, cutoff: row.detail.cutoff, items,
+      ...(summary && row.detail.overview_closed ? { overview_closed: true } : {}),
       omitted_count: ((row.detail.omitted_record_ids ?? []) as string[]).filter(id => this.public(id)).length,
       // 只下推公开记录的 ID（不含正文），查看端据此给详细档标“未入时间线”。
       omitted_record_ids: ((row.detail.omitted_record_ids ?? []) as string[]).filter(id => this.public(id)),
@@ -488,6 +509,7 @@ export class Projection {
       case "records.quote": return this.recordQuote(body.record_id, body);
       case "records.agent-reads": return this.recordAgentReads(body.record_id, body);
       case "records.list": return this.recordsList(body, max, includePrivate);
+      case "wechat.forward.match": result = matchWeChatChat(this.hub, body, includePrivate); break;
       case "history.segments": {
         const history = historySegments(this.hub, parameters(body, ["from", "to", "device"]), includePrivate ? undefined : id => this.public(id));
         if (includePrivate) { result = history; break; }
@@ -561,7 +583,7 @@ export class Projection {
 
   private recordsList(body: Record<string, unknown>, max: number, includePrivate: boolean) {
     const p = parameters(body, ["from", "to", "device", "source", "q", "limit", "cursor", "body"]);
-    const list = this.hub.list(p, { recordFilter: includePrivate ? "" : publicRecord });
+    const list = this.hub.list(p, { recordFilter: includePrivate ? "" : publicRecord, publicAliasesOnly: !includePrivate });
     const records: Partial<StoredRecord>[] = [];
     let used = 0;
     const budget = max - 1024;
@@ -597,7 +619,8 @@ export class Projection {
     const budget = max - 2048; // Up to 50 missing IDs, plus the wrapper and cursor.
     const scope = includePrivate ? [true] : publicCorrectionsOnly ? ["project.evidence"] : [];
     const key = createHash("sha256").update(JSON.stringify([ids, corrections, ...scope])).digest("base64url");
-    const revision = this.store.getState<number>("content_revision") ?? 0;
+    const contentRevision = this.store.getState<number>("content_revision") ?? 0;
+    const revision = publicCorrectionsOnly ? contentRevision : `${contentRevision}/${this.store.getState<number>(relistenReadRevision) ?? 0}`;
     let index = 0, part = 0, offset = 0;
     const cursor = (i: number, p: number, at: number) => encode([key, revision, i, p, at]);
     if (body.cursor !== undefined) {
@@ -615,6 +638,9 @@ export class Projection {
       const versions = (includePrivate || this.public(id)) && corrections
         ? [record, ...record.corrections.filter(entry => !publicCorrectionsOnly || this.public(entry.id))]
         : [record];
+      const effective = !publicCorrectionsOnly && record.source === "mac.audio" && (includePrivate || this.public(id))
+        ? record.corrections.at(-1) ?? record : undefined;
+      const relisten = effective && conversationRelistenReading(this.hub, id, effective, record.body);
       if (part >= versions.length) throw new InputError("cursor 无效");
       for (; part < versions.length; part++, offset = 0) {
         const entry = versions[part]!;
@@ -623,10 +649,15 @@ export class Projection {
         const meta = visible ? { id: version, device, source, kind, t_start, t_end, title, source_ref, context, people, capture, sensitivity, redactions, corrects, t_received, schema: entry.schema }
           : { id: version, redacted_private: true };
         const points = visible ? Array.from(entry.body) : [];
+        const edits = visible && relisten?.revision_id === version && relisten.lines.length
+          ? positionedRelistenLines(points, relisten.lines, offset) : [];
         if (offset > points.length) throw new InputError("cursor 超出原文范围");
+        let includeRelisten = true;
         const value = (end: number) => {
+          const lines = includeRelisten ? edits.filter(edit => edit.at < end).map(edit => edit.line) : [];
           const page = visible ? { ...meta, body: points.slice(offset, end).join(""),
-            body_range: { start: offset, end, total: points.length } } : meta;
+            body_range: { start: offset, end, total: points.length },
+            ...(lines.length ? { relisten: { revision_id: version, lines } } : {}) } : meta;
           return part === 0 ? page : { id, corrections: [page] };
         };
         const next = (end: number) => end < points.length ? cursor(index, part, end) : part + 1 < versions.length ?
@@ -637,8 +668,10 @@ export class Projection {
           return serialized.length <= 38_000 && used + Buffer.byteLength(serialized) + 1 <= budget;
         };
         if (!room(minimum)) {
-          if (!records.length && !missing.length) throw new WireError(413, "记录元数据超过响应上限");
-          return { records, missing, next_cursor: cursor(index, part, offset) };
+          if (records.length || missing.length) return { records, missing, next_cursor: cursor(index, part, offset) };
+          // A replacement can exceed the page limit by itself. The original remains readable.
+          includeRelisten = false;
+          if (!room(minimum)) throw new WireError(413, "记录元数据超过响应上限");
         }
         let low = minimum, high = Math.min(points.length, offset + 38_000);
         while (low < high) {

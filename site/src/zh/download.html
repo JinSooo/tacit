@@ -62,7 +62,10 @@
       <article class="download-card" id="download-mac">
         <h2 class="heading">Mac</h2>
         <p class="caption num">Apple 芯片 · macOS 14 或更高版本</p>
-        <a class="btn btn-primary" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>下载 Tacit-{{MAC_VERSION}}.dmg</a>
+        <div class="download-actions">
+          <a class="btn btn-primary" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>下载 Tacit-{{MAC_VERSION}}.dmg</a>
+          {{MAC_MIRROR_LINK}}
+        </div>
         <p class="prose">打开 DMG，把 Tacit 拖进「应用程序」，打开应用后点击<strong>开始记录</strong>。</p>
         <p class="prose" id="download-open">如果 macOS 拦住了首次打开，到「系统设置 › 隐私与安全性」找到「仍要打开」。</p>
         <ul class="download-links" role="list">
@@ -74,7 +77,10 @@
       <article class="download-card" id="download-android">
         <h2 class="heading">Android</h2>
         <p class="caption num">arm64 · Android 9 或更高版本</p>
-        <a class="btn btn-primary" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg>下载 Tacit-{{ANDROID_VERSION}}.apk</a>
+        <div class="download-actions">
+          <a class="btn btn-primary" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg>下载 Tacit-{{ANDROID_VERSION}}.apk</a>
+          {{ANDROID_MIRROR_LINK}}
+        </div>
         <p class="prose">打开 APK。系统提示时，允许浏览器或文件管理器安装应用。要转写时，开启录音，下载约 280 MB 的语音模型，再确认你的声音。</p>
         <ul class="download-links" role="list">
           <li><a class="link" href="../docs/android-and-sync/#手机单独使用">用 Android 录音和转写</a></li>

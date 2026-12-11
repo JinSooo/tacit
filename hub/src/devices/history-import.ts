@@ -351,7 +351,10 @@ class HistoryImport {
         if (distill_excluded) excluded.add(found);
         return { id, status: "exists", remote_id: found };
       }
-      if (this.hub.ingest([record]).accepted !== 1) throw new Error("history_import_insert_invariant");
+      const result = this.hub.ingest([record]);
+      // A WeChat copy from another source can match without being the same record for migration.
+      if (result.duplicates) return conflict();
+      if (result.accepted !== 1) throw new Error("history_import_insert_invariant");
       map.run(session.id, record.id, record.id);
       if (distill_excluded) excluded.add(record.id);
       return { id, status: "added", remote_id: record.id };

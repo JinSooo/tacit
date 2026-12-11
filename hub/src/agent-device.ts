@@ -43,7 +43,7 @@ export function agentOperation(reads: AgentReads, actor: string, kind: string, b
     if (typeof value !== "string" && !(key === "limit" && typeof value === "number")) throw new InputError(`${key} 无效`);
     params.set(key, String(value));
   }
-  if (kind === "context") {
+  if (kind === "context" || kind === "search" || kind === "timeline") {
     if (cache !== undefined && typeof cache !== "boolean" || remote !== undefined && !clean(remote, 768)) {
       throw new InputError("上下文缓存或仓库标识无效");
     }

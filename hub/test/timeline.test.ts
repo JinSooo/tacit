@@ -1,9 +1,13 @@
 import { expect, test } from "bun:test";
 import { setTimeZone } from "bun:jsc";
 import { toLocalIso } from "../../packages/record/index.ts";
-import type { ReviewItem } from "../src/distill/day-review.ts";
+import type { DraftItem, ReviewItem } from "../src/distill/day-review.ts";
+import actions from "../../schema/fixtures/timeline-segment-actions.json";
+import { segmentTarget } from "../src/distill/segment-target.ts";
+import { operationAccess, type DeviceRole } from "../src/devices/permissions.ts";
 import appIcons from "../../schema/fixtures/timeline-app-icons.json";
 import { DistillStore } from "../src/distill/store.ts";
+import { localDateString, localDayStartAt } from "../src/local-date.ts";
 import { Projection } from "../src/devices/projection.ts";
 import { startServer } from "../src/server.ts";
 import { fixture, setup } from "./helpers.ts";
@@ -386,5 +390,95 @@ test("按月查询活跃日期支持原始记录、整理段、跨月边界与�
       expect((await ctx.send(bad)).status).toBe(400);
     }
     expect((await ctx.send("/v1/days/active?month=2026-06", "GET", undefined, ctx.config.agentToken)).status).toBe(403);
+  } finally { await ctx.cleanup(); }
+});
+
+for (const sample of actions.confirmation) {
+  test(`segment confirmation fixture: ${sample.id}`, () => {
+    const ctx = setup();
+    try {
+      const store = new DistillStore(ctx.db);
+      const items = sample.current.map(row => ({ ...segment(row.id, row.record_ids), ...row }));
+      store.dayView = () => ({
+        detail: { items: items.filter(row => row.kind === "formal") },
+        drafts: items.filter(row => row.kind !== "formal").map(item => ({
+          ...item, excerpt: "校验苗圃标签。", ...(item.kind === "late" ? { late: true } : {}),
+        })),
+      });
+      const { id, t_start, record_ids } = sample.confirm;
+      const result = segmentTarget(store, sample.date, id, { start: Date.parse(t_start), members: new Set(record_ids) }, {}, "edit");
+      expect(!result ? 404 : "changed" in result ? 409 : 200).toBe(sample.status);
+      if (sample.id === "live_draft_shadows_same_id") expect(result).toMatchObject({ item: { excerpt: "校验苗圃标签。" } });
+    } finally { ctx.cleanup(); }
+  });
+}
+
+for (const sample of actions.correction_read) {
+  test(`segment correction fixture: ${sample.id}`, () => {
+    const ctx = setup();
+    try {
+      const store = new DistillStore(ctx.db);
+      const date = "2026-12-09";
+      const items = sample.items.map(row => ({ ...segment(row.id, row.record_ids), ...row }));
+      const records = [...new Set(items.flatMap(row => row.record_ids))].map(id =>
+        fixture({ id, source: "manual.note", t_start: items[0]!.t_start, body: "检查了虚构苗圃的标签。" }));
+      expect(ctx.db.ingest(records).accepted).toBe(records.length);
+      store.upsertDay({ date, detail: { items } });
+      store.setState("timeline_corrections:" + date, sample.edits);
+      for (const id of sample.private_record_ids ?? []) expect(ctx.db.ingest([
+        fixture({ source: "manual.correction", corrects: id, sensitivity: "private", body: "虚构私密改写。" }),
+      ]).accepted).toBe(1);
+      for (const id of sample.deleted_record_ids ?? []) expect(ctx.db.delete(id)).toBe(true);
+      const displayed = store.correctedTimelineItems(date, items);
+      expect(displayed.map((item, i) => item.description === items[i]!.description ? null : item.description)).toEqual(sample.expected);
+      expect(store.getState("timeline_corrections:" + date)).toEqual(
+        sample.private_record_ids?.length || sample.deleted_record_ids?.length ? null : sample.edits);
+    } finally { ctx.cleanup(); }
+  });
+}
+
+test("segment role fixtures limit shared edits to admins", () => {
+  for (const { role, correct, delete: deletion } of actions.permissions) {
+    expect(operationAccess(role as DeviceRole, "segment.correct") === "allow" ? 200 : 403).toBe(correct);
+    expect(operationAccess(role as DeviceRole, "segment.delete") === "allow" ? 200 : 403).toBe(deletion);
+  }
+});
+
+test("HTTP checks a live draft again after a late arrival and deletes only current members", async () => {
+  const ctx = timelineFixture();
+  try {
+    // A historical day is stable even when run at midnight.
+    const start = localDayStartAt(Date.now(), -1), past = localDateString(start);
+    const batch = (offset: number, key: string) => fixture({ source: "codex.session", source_ref: `fictional-${key}#${offset}`,
+      kind: "span", title: "苗圃地图", body: "[我] 已经核对西侧的苗圃标签并留了记录。",
+      t_start: toLocalIso(start + offset * 60_000), t_end: toLocalIso(start + (offset + 1) * 60_000) });
+    const first = batch(480, "nursery"), late = batch(482, "nursery"), independent = batch(610, "rail");
+    expect(ctx.db.ingest([first, independent]).accepted).toBe(2);
+    const read = async (): Promise<DraftItem[]> => (await (await ctx.send(`/v1/days/${past}`)).json()).drafts;
+    const initial = (await read()).find(item => item.record_ids.includes(first.id))!;
+    const path = `/v1/days/${past}/segments/${initial.id}`;
+    const selection = (item: DraftItem) => ({ t_start: item.t_start, record_ids: item.record_ids });
+    const description = "把西侧标签更新为已核对。";
+    for (const [method, body] of [["PATCH", { description }], ["DELETE", { record_ids: initial.record_ids }]] as const) {
+      expect((await ctx.send(path, method, body)).status).toBe(actions.result_shapes.stale_confirmation_status);
+    }
+    const response = await ctx.send(path, "PATCH", { ...selection(initial), description });
+    expect(response.status).toBe(200);
+    expect((await response.json()).item[actions.result_shapes.draft_description_field]).toBe(description);
+    expect(ctx.db.get(first.id)?.body).toBe(first.body);
+    expect(ctx.db.ingest([late]).accepted).toBe(1);
+    const expanded = (await read()).find(item => item.record_ids.includes(first.id))!;
+    expect(expanded.record_ids).toEqual([first.id, late.id]);
+    expect(expanded.excerpt).toBe(description);
+    for (const [method, body] of [["PATCH", { ...selection(initial), description: "另一句。" }], ["DELETE", selection(initial)]] as const) {
+      expect((await ctx.send(path, method, body)).status).toBe(actions.result_shapes.stale_confirmation_status);
+    }
+    const deleteResponse = await ctx.send(path, "DELETE", selection(expanded));
+    expect(deleteResponse.status).toBe(200);
+    expect(await deleteResponse.json()).toEqual({ deleted: 2 });
+    expect((await read()).map(item => item.record_ids)).toEqual([[independent.id]]);
+    expect(ctx.db.db.prepare("SELECT id FROM tombstones WHERE id IN (?,?)").all(first.id, late.id)).toHaveLength(2);
+    expect(ctx.store.getState(`timeline_corrections:${past}`)).toBeNull();
+    expect((await ctx.send(path, "DELETE", selection(expanded))).status).toBe(actions.result_shapes.gone_status);
   } finally { await ctx.cleanup(); }
 });

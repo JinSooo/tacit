@@ -2,7 +2,6 @@ package top.jinso.tacit.ui
 
 import kotlinx.coroutines.ensureActive
 import top.jinso.tacit.audio.AudioController
-import top.jinso.tacit.audio.AudioConversation
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.core.readableTranscriptTurns
@@ -13,7 +12,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.coroutines.coroutineContext
 
-internal data class ConversationSearchTarget(val recordId: String, val query: String)
+internal data class ConversationSearchTarget(val recordId: String, val query: String, val lineIndex: Int? = null)
 
 internal data class TranscriptMatch(val paragraph: Int, val range: IntRange)
 
@@ -60,19 +59,19 @@ internal data class ConversationSearchHit(
 )
 
 internal data class ConversationSearchDay(val date: LocalDate, val hits: List<ConversationSearchHit>)
+internal data class ParticipantNameHit(val line: Int, val name: String, val display: String)
 
 internal data class PhoneConversationSearch(
     val rows: List<AudioConversationRow>,
     val turns: Map<String, List<TranscriptLine>>,
     val summaries: List<ConversationSummary>,
     val excluded: Set<String>,
+    val names: Map<String, List<ParticipantNameHit>> = emptyMap(),
 ) {
     fun find(query: String, zone: ZoneId, checkActive: () -> Unit = {}): List<ConversationSearchDay> {
         val phrase = query.trim()
         if (phrase.isEmpty()) return emptyList()
-        val summaryOrderByRecord = buildMap {
-            summaries.forEachIndexed { index, summary -> for (id in summary.recordIds) putIfAbsent(id, index) }
-        }
+        val written = summaries.indexByConversationRoot()
         val found = rows.mapNotNull { row ->
             checkActive()
             val ordered = row.records.sortedWith(correctionOrder)
@@ -81,17 +80,22 @@ internal data class PhoneConversationSearch(
             for (record in ordered) {
                 checkActive()
                 val paragraphs = turns[record.id].orEmpty()
-                for (match in transcriptMatches(paragraphs, phrase)) {
+                fun hit(snippet: ConversationSnippet, line: Int? = null) {
                     count++
-                    if (firstHit != null) continue
-                    val summary = if (row.private || row.records.any { it.id in excluded }) null
-                        else row.records.mapNotNull { summaryOrderByRecord[it.id] }.minOrNull()?.let(summaries::get)
+                    if (firstHit != null) return
+                    val summary = row.phoneSummary(written, excluded)
                     val title = summary?.title?.takeIf(String::isNotBlank)
                         ?: telltaleFromTurns(row.records.asSequence().flatMap { turns[it.id].orEmpty() })
-                    firstHit = ConversationSearchHit(
-                        row, title, conversationSnippet(paragraphs[match.paragraph].text, match.range),
-                        1, ConversationSearchTarget(record.id, phrase),
-                    )
+                    firstHit = ConversationSearchHit(row, title, snippet, 1, ConversationSearchTarget(record.id, phrase, line))
+                }
+                for (named in names[record.id].orEmpty()) {
+                    if (!named.name.contains(phrase, ignoreCase = true)) continue
+                    val nameStart = named.display.indexOf(named.name)
+                    val start = nameStart + named.name.indexOf(phrase, ignoreCase = true)
+                    if (nameStart >= 0) hit(conversationSnippet(named.display, start until start + phrase.length), named.line)
+                }
+                for (match in transcriptMatches(paragraphs, phrase)) {
+                    hit(conversationSnippet(paragraphs[match.paragraph].text, match.range))
                 }
             }
             firstHit?.copy(count = count)
@@ -101,17 +105,9 @@ internal data class PhoneConversationSearch(
     }
 }
 
-/** Keep transcripts whose audio metadata is gone searchable, using the transcript itself as the conversation. */
-internal fun phoneConversationSearchRows(
-    scenes: List<AudioConversation>, records: Map<String, HistoryRecord>,
-): List<AudioConversationRow> {
-    val indexed = scenes.flatMap { it.recordIds }.toSet()
-    val standalone = (records.keys - indexed).map { id ->
-        val record = records.getValue(id)
-        AudioConversation(id, record.start, record.end ?: record.start, emptyList(), listOf(id))
-    }
-    return audioConversationRows(scenes + standalone, records).filter { it.records.isNotEmpty() }
-}
+/** The detail page reads every version line by line; a line correction keeps the clock and speaker on each line. */
+internal fun phoneSearchTurns(original: String, correction: String?): List<TranscriptLine> =
+    readableTranscriptTurns(correction ?: original).map { it.line }
 
 /** Load only local conversation text. The rendered words use the same turns as the detail page. */
 internal suspend fun loadPhoneConversationSearch(vault: Vault, audio: AudioController): PhoneConversationSearch {
@@ -124,13 +120,21 @@ internal suspend fun loadPhoneConversationSearch(vault: Vault, audio: AudioContr
         else audio.transcriptDetails(originals, includeAudio = false).get()
     val turns = locals.associate { (record, correction) ->
         coroutineContext.ensureActive()
-        record.id to if (correction != null) transcriptParagraphs(correction.body)
-            else readableTranscriptTurns(rendered[record.id]?.body ?: record.body).map { it.line }
+        record.id to phoneSearchTurns(rendered[record.id]?.body ?: record.body, correction?.body)
     }
     val records = locals.associate { (record, correction) ->
         record.id to record.withCorrectionPrivacy(correction)
     }
-    return PhoneConversationSearch(phoneConversationSearchRows(scenes, records), turns, vault.summaries(), vault.summaryExclusions(records.keys))
+    val names = locals.associate { (record, correction) ->
+        val version = correction ?: record
+        val private = record.sensitivity == "private" || version.sensitivity == "private"
+        val transcript = ConversationTranscript(record, version, vault.participantAliases(record.id, version.body, allowPrivate = private))
+        record.id to transcript.lines.indices.mapNotNull { line ->
+            transcript.alias(line)?.name?.let { ParticipantNameHit(line, it, transcript.displayLine(line)) }
+        }
+    }
+    return PhoneConversationSearch(phoneConversationRows(scenes, records).filter { it.records.isNotEmpty() },
+        turns, vault.summaries(), vault.summaryExclusions(records.keys), names)
 }
 
 /** Letters and digits of scripts that put spaces between words, so CJK text can still be cut anywhere. */

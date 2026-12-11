@@ -143,7 +143,7 @@ extension AudioStore {
     return retained
   }
 
-  private func recoveryDirectory(day: String, id: String) throws -> URL {
+  func recoveryDirectory(day: String, id: String) throws -> URL {
     guard day.range(of: "^\\d{4}-\\d{2}-\\d{2}$", options: .regularExpression) != nil,
           AudioPolicy.validID(id) else { throw RecordingRecoveryError.expired }
     let parent = root.appendingPathComponent(day, isDirectory: true)

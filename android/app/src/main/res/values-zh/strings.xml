@@ -90,6 +90,23 @@
     <string name="delete_old_connection_message">会删除这台电脑的连接记录，本机录音会保留。</string>
     <string name="delete_old_connection_title">删除旧连接？</string>
     <string name="delete_record_title">删除这条记录？</string>
+    <string name="activity_actions">这段的操作</string>
+    <string name="activity_rewrite">改写这段…</string>
+    <string name="activity_rewrite_title">改写这段</string>
+    <string name="activity_description">描述</string>
+    <string name="activity_delete">删除这段…</string>
+    <string name="activity_delete_title">删除这段？</string>
+    <string name="activity_delete_changed">这段有变化，请查看后再确认。</string>
+    <string name="activity_delete_message">将永久删除%1$s和%2$s。</string>
+    <string name="activity_delete_text_message">将永久删除%1$s。</string>
+    <string name="activity_delete_audio_pending">录音还没清理完</string>
+    <string name="activity_no_longer_available">这段有变化，请重新选择。</string>
+    <plurals name="activity_audio_count">
+        <item quantity="other">%1$s 段录音</item>
+    </plurals>
+    <plurals name="activity_text_count">
+        <item quantity="other">%1$s 条转写文字</item>
+    </plurals>
     <string name="delete_retry">删除未完成，请重试</string>
     <string name="delete_untranscribed_message">这段本机原始音频将永久删除。</string>
     <string name="delete_untranscribed_title">删除这段原始音频？</string>
@@ -97,7 +114,7 @@
     <string name="deleted_record_corrections">已删除记录和关联修正</string>
     <string name="disconnect">断开连接</string>
     <string name="disconnect_confirm">断开</string>
-    <string name="disconnect_message">手机上的原始音频、转写文字和已确认的声音会保留，从电脑同步来的时间线和认声资料会移除。如果只在电脑上认过你的声音，需要回首页重新确认，才会继续自动转写。</string>
+    <string name="disconnect_message">断开后会移除共享时间线和电脑原文入口，手机上的设置、声音、原始音频、转写文字和手机写的总结会保留。</string>
     <string name="disconnect_title">断开连接？</string>
     <string name="download_again">重新下载</string>
     <string name="download_cancel">取消下载</string>
@@ -107,7 +124,6 @@
     <string name="duration_short">不到 1 分钟</string>
     <string name="duration_total">共 %1$s</string>
     <string name="earlier_recordings">更早的录音</string>
-    <string name="follows_mac">跟随电脑设置</string>
     <string name="hide_original">收起原文</string>
     <string name="invite_link">邀请链接</string>
     <string name="invite_paste">粘贴邀请链接</string>
@@ -234,7 +250,6 @@
     <string name="removed">已移除</string>
     <string name="retention_days">保留天数</string>
     <string name="retention_hint">转写文字在原始音频清除后仍会保留。</string>
-    <string name="retention_period">保留期限</string>
     <string name="retention_range">请输入 1 至 %1$d 天</string>
     <string name="retention_shorten_confirm">保存并删除</string>
     <string name="retention_shorten_title">缩短原始音频保留期？</string>
@@ -363,7 +378,6 @@
     <string name="voice_review_skipped">重新核对</string>
     <string name="voice_skipped_recovery_hint">已跳过全部候选声音，可恢复后重新试听确认。</string>
     <string name="voice_skipped_restored">已恢复跳过的声音，可重新确认</string>
-    <string name="voice_synced_from_mac">已同步电脑声纹</string>
     <string name="voice_try_another">好的，换一段再问</string>
     <string name="voice_unmarked">已取消“我”的标记</string>
     <string name="voice_yes">是我</string>
@@ -392,9 +406,10 @@
     <plurals name="more_audio_without_voice">
         <item quantity="other">另有 %1$s 段录音未转写</item>
     </plurals>
-    <plurals name="original_transcript_count">
-        <item quantity="other">%1$s 条转写原文</item>
-    </plurals>
+    <string name="conversation_spelling_original">原字：%1$s</string>
+    <string name="conversation_show_original">查看转写原文</string>
+    <string name="conversation_show_readable">查看可读版</string>
+    <string name="conversation_show_source">查看原句</string>
     <plurals name="record_count">
         <item quantity="other">%1$s 条</item>
     </plurals>
@@ -451,4 +466,78 @@
     <string name="exclude_from_summaries_failed">退出整理未完成，请重试</string>
     <string name="excluded_from_summaries">已退出整理</string>
     <string name="recording_consent">当面聊天前，请先告诉对方你在录音。</string>
+    <string name="summary_provider">提供商</string>
+    <string name="summary_custom_provider">OpenAI 兼容（自定义）</string>
+    <string name="summary_workspace_id">业务空间 ID</string>
+    <string name="summary_workspace_required">填上有效的业务空间 ID，才能保存百炼的服务地址。</string>
+    <string name="summary_choose_model">选择模型</string>
+    <string name="summary_get_key">去哪拿 key</string>
+    <plurals name="organize_draft_count">
+        <item quantity="other">还有 %1$s 段没整理</item>
+    </plurals>
+    <string name="organize_now">现在整理</string>
+    <string name="organizing_now">正在整理…</string>
+    <string name="organize_daily_limit">今天的模型用量已达上限。</string>
+    <string name="organize_cooldown">模型服务暂时不可用。</string>
+    <string name="organize_request_failed">没能请电脑开始整理，请稍后再试。</string>
+    <string name="organize_computer_unavailable">暂时连不上电脑。</string>
+    <string name="conversation_line_actions">这句的操作</string>
+    <string name="conversation_name_participant">这是谁…</string>
+    <string name="conversation_edit_line">改这句…</string>
+    <string name="conversation_copy_line">复制这句</string>
+    <string name="conversation_line_corrected">已修正</string>
+    <string name="conversation_line_before">改前原句</string>
+    <string name="conversation_line_current">新的版本</string>
+    <string name="conversation_line_syncing">等待同步这句的新版本…</string>
+    <string name="conversation_line_gone_copied">这句已经不在了，你输入的文字已复制</string>
+    <string name="conversation_line_conflict_action">查看冲突</string>
+    <string name="recording_read_interrupted">@string/recording_interrupted</string>
+    <string name="diagnostic_report">报告</string>
+    <string name="diagnostic_history">近期操作</string>
+    <string name="diagnostic_history_range">%1$s 至 %2$s</string>
+    <string name="diagnostic_history_gap">部分近期操作缺失</string>
+    <string name="diagnostic_history_empty">最近 7 天没有操作记录</string>
+    <string name="diagnostic_copy">复制报告</string>
+    <string name="diagnostic_github">在 GitHub 打开</string>
+    <string name="diagnostic_public_notice">GitHub 上的问题是公开的，由你确认后提交。</string>
+    <string name="diagnostic_browser_unavailable">无法打开 GitHub，可以复制报告。</string>
+    <string name="diagnostic_recording_started">录音开始</string>
+    <string name="diagnostic_recording_stopped">录音停止</string>
+    <string name="diagnostic_recording_resumed">录音恢复</string>
+    <string name="diagnostic_recording_read_failed">麦克风读取失败</string>
+    <string name="diagnostic_recording_device_lost">麦克风连接中断</string>
+    <string name="diagnostic_recording_read_unknown">麦克风读取出错，原因未知</string>
+    <string name="diagnostic_sync_succeeded">同步成功</string>
+    <string name="diagnostic_sync_skipped">跳过本轮同步</string>
+    <string name="diagnostic_sync_failed">同步失败</string>
+    <string name="diagnostic_recording_pause_button">点击停止录音</string>
+    <string name="diagnostic_recording_resume_button">点击开启录音</string>
+    <string name="diagnostic_confirm_recent_delete">确认删除最近录音</string>
+    <string name="diagnostic_confirm_rewrite">点击保存改写</string>
+    <string name="diagnostic_confirm_segment_delete">确认删除片段</string>
+
+    <string name="wechat_import_connect_hint">要先连接电脑，微信聊天记录才能存进 Tacit</string>
+    <string name="wechat_import_connect">去连接</string>
+    <string name="wechat_import_not_chat">这不是微信聊天记录</string>
+    <string name="wechat_import_only_media">这批只有图片或视频，没有可存的文字</string>
+    <string name="wechat_import_who">哪位是你？</string>
+    <string name="wechat_import_nobody">都不是</string>
+    <string name="wechat_import_chat_name">聊天名称</string>
+    <string name="wechat_import_name_separator">、</string>
+    <plurals name="wechat_import_more_names">
+        <item quantity="other">%1$s等 %2$d 人</item>
+    </plurals>
+    <string name="wechat_import_save">存入</string>
+    <plurals name="wechat_import_header">
+        <item quantity="other">微信聊天记录 · %1$d 条 · %2$s</item>
+    </plurals>
+    <plurals name="wechat_import_saved">
+        <item quantity="other">已存入 %d 条</item>
+    </plurals>
+    <plurals name="wechat_import_skipped">
+        <item quantity="other">跳过 %d 条图片和视频</item>
+    </plurals>
+    <plurals name="wechat_import_previous">
+        <item quantity="other">%d 条之前存过</item>
+    </plurals>
 </resources>

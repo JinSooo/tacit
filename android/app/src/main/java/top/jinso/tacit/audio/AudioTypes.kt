@@ -9,15 +9,15 @@ const val AUDIO_SOURCE = Sources.AUDIO
 internal const val SAMPLE_RATE = 16000
 internal const val AUDIO_CLIP_SECONDS = 30
 
-internal data class MacVoiceprint(val vector: FloatArray, val threshold: Double)
+internal data class Voiceprint(val vector: FloatArray, val threshold: Double)
 
-internal fun JSONObject.voiceprint(): MacVoiceprint {
+internal fun JSONObject.voiceprint(): Voiceprint {
     val vector = getJSONArray("vector")
     require(vector.length() == 512)
     val values = FloatArray(vector.length()) { (vector.get(it) as Number).toFloat() }
     val threshold = (get("threshold") as Number).toDouble()
     require(values.all { it.isFinite() } && values.any { it != 0f } && threshold in 0.0..1.0)
-    return MacVoiceprint(values, threshold)
+    return Voiceprint(values, threshold)
 }
 
 internal data class AudioRecordDeletion(val id: String, val sourceRef: String?)

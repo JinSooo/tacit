@@ -3,6 +3,7 @@ import { copyFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
+import buttonIDs from "../../packages/diagnostics/button-ids.json";
 import eventSchema from "../../packages/diagnostics/operation-event.schema.json";
 import { createHandler } from "../src/server.ts";
 import { HubDB } from "../src/db.ts";
@@ -43,6 +44,7 @@ test("a successful HTTP exchange keeps the model's quota failure, its parent cli
     const traced = log.trace(id);
     const ajv = new Ajv2020();
     addFormats(ajv);
+    ajv.addSchema(buttonIDs);
     const validEvent = ajv.compile(eventSchema);
     for (const event of traced.events) expect(validEvent(event)).toBe(true);
     expect(traced.run).toMatchObject({operation:"settings.models.test",status:"failed"});

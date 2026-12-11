@@ -2,6 +2,11 @@ package top.jinso.tacit.ui
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.json.JSONArray
+import top.jinso.tacit.audio.TranscriptDetail
+import top.jinso.tacit.audio.TranscriptParticipant
+import java.io.File
+import java.time.Instant
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.data.ConversationPointSource
 
@@ -19,14 +24,89 @@ class ConversationSourcesTest {
         transcript: ConversationTranscript = this.transcript,
     ) = availablePointSources(listOf(sources.toList()), mapOf(record.id to transcript)).single()
 
+    private fun reading(transcript: ConversationTranscript, body: String) =
+        readableConversation(listOf(transcript), mapOf(transcript.record.id to TranscriptDetail(body)))
+
+    @Test fun sharedReadableConversationFixtures() {
+        val cases = JSONArray(File("../../schema/fixtures/conversation-readable.json").readText())
+        for (caseIndex in 0 until cases.length()) {
+            val sample = cases.getJSONObject(caseIndex)
+            val name = sample.getString("name")
+            val records = sample.getJSONArray("records")
+            val details = mutableMapOf<String, TranscriptDetail>()
+            val fragments = (0 until records.length()).map { index ->
+                val item = records.getJSONObject(index)
+                val id = item.getString("id")
+                val body = item.getString("body")
+                val root = record.copy(id = id, body = item.optString("original_body", body),
+                    start = Instant.parse(item.getString("t_start")).toEpochMilli(),
+                    end = Instant.parse(item.getString("t_end")).toEpochMilli())
+                val participants = item.optJSONObject("participants")
+                details[id] = TranscriptDetail(root.body, participants = participants?.keys()?.asSequence()?.associate {
+                    it.toInt() to TranscriptParticipant(name, participants.getInt(it))
+                }.orEmpty())
+                ConversationTranscript(root, root.copy(id = item.getString("revision_id"), body = body))
+            }
+            val paragraphs = readableConversation(fragments, details)
+            val expected = sample.getJSONArray("turns")
+            assertEquals(name, expected.length(), paragraphs.size)
+            for ((index, turn) in paragraphs.withIndex()) {
+                val wire = expected.getJSONObject(index)
+                assertEquals(name, wire.getString("speaker"), turn.line.speaker)
+                assertEquals(name, wire.getString("text"), turn.line.text)
+                val sources = wire.getJSONArray("sources")
+                assertEquals(name, sources.length(), turn.sentences.size)
+                for ((i, sentence) in turn.sentences.withIndex()) {
+                    val position = sources.getJSONObject(i)
+                    assertEquals(name, ConversationPointSource(position.getString("record_id"),
+                        position.getString("revision_id"), position.getInt("line_index")), sentence.source)
+                    assertEquals(name, position.getInt("start") until position.getInt("end"), sentence.range)
+                    assertEquals(name, sentence.line.text, turn.line.text.substring(sentence.range))
+                }
+            }
+            val points = sample.getJSONArray("point_sources")
+            val locations = sample.getJSONArray("raw_rows")
+            val pointSources = (0 until points.length()).map { index ->
+                val sources = points.getJSONArray(index)
+                (0 until sources.length()).map {
+                    val item = sources.getJSONObject(it)
+                    ConversationPointSource(item.getString("record_id"), item.getString("revision_id"), item.getInt("line_index"))
+                }
+            }
+            val byId = fragments.associateBy { it.record.id }
+            assertEquals(name, pointSources, availablePointSources(pointSources, byId))
+            for ((index, point) in pointSources.withIndex()) {
+                for ((i, source) in point.withIndex()) {
+                    val row = fragments.takeWhile { it.record.id != source.recordId }.sumOf { it.lines.size } + source.lineIndex
+                    assertEquals(name, locations.getJSONArray(index).getInt(i), row)
+                }
+            }
+            val export = conversationShareText(null, "2026-12-10", null, emptyList(), paragraphs) { it }
+            assertEquals(name, "2026-12-10" + paragraphs.joinToString("") { "\n\n${it.line.speaker}\n${it.line.text}" }, export)
+        }
+    }
+
+    @Test fun usesIdentityAcrossFragmentsAndPreservesSameNamedParticipants() {
+        val one = record.copy(id = "one", body = "小岚：Check the blank.")
+        val two = one.copy(id = "two", body = "小岚：Mark the edge.\n小岚：Confirm the color.")
+        val secondVersion = two.copy(id = "two-revised", body = "小岚：Mark both edges.\n小岚：Confirm the color.")
+        val firstPerson = TranscriptParticipant("scene", 1)
+        val secondPerson = TranscriptParticipant("scene", 2)
+        val details = mapOf(one.id to TranscriptDetail(one.body, participants = mapOf(0 to firstPerson)),
+            two.id to TranscriptDetail(two.body, participants = mapOf(0 to firstPerson, 1 to secondPerson)))
+        val paragraphs = readableConversation(listOf(ConversationTranscript(one, one), ConversationTranscript(two, secondVersion)), details)
+        assertEquals(listOf("Check the blank. Mark both edges.", "Confirm the color."), paragraphs.map { it.line.text })
+        assertEquals(ConversationPointSource(two.id, secondVersion.id, 0), paragraphs.first().sentences[1].source)
+    }
+
     @Test fun findsOnlyTheCitedSecondSentenceInTheMergedTurn() {
         val source = source(1)
         assertEquals(listOf(source), available(source))
-        val reading = readableConversationPart(transcript, "对方：$first\n对方：$second")
-        val passage = reading.passages.getValue(source.lineIndex)
-        assertEquals(0, passage.turnIndex)
+        val paragraph = reading(transcript, "对方 1：$first\n对方 1：$second").single()
+        val passage = paragraph.sentences[1]
+        assertEquals(source, passage.source)
         assertEquals(first.length + 1 until first.length + 1 + second.length, passage.range)
-        assertEquals(second, reading.turns[passage.turnIndex].line.text.substring(passage.range))
+        assertEquals(second, paragraph.line.text.substring(passage.range))
     }
 
     @Test fun retainsBothSourcesInCitationOrderAndKeepsRepeatedSentencesSeparate() {
@@ -34,9 +114,9 @@ class ConversationSourcesTest {
         val transcript = ConversationTranscript(repeated, repeated)
         val references = listOf(source(1), source(0))
         assertEquals(references, available(*references.toTypedArray(), transcript = transcript))
-        val reading = readableConversationPart(transcript, repeated.body)
-        assertEquals((first.length + 1) until (2 * first.length + 1), reading.passages.getValue(1).range)
-        assertEquals(0 until first.length, reading.passages.getValue(0).range)
+        val sentences = reading(transcript, repeated.body).single().sentences
+        assertEquals((first.length + 1) until (2 * first.length + 1), sentences[1].range)
+        assertEquals(0 until first.length, sentences[0].range)
     }
 
     @Test fun keepsBlankLinesInTheOriginalNumbering() {
@@ -45,7 +125,7 @@ class ConversationSourcesTest {
         val references = available(source(1), source(2), transcript = transcript)
         assertEquals(listOf(source(2)), references)
         assertEquals("我：$second", transcript.lines[2])
-        assertEquals(first.length + 1, readableConversationPart(transcript, withBlank.body).passages.getValue(2).range.first)
+        assertEquals(first.length + 1, reading(transcript, withBlank.body).single().sentences.last().range.first)
     }
 
     @Test fun ignoresSourcesWhoseRecordIsMissing() {
@@ -53,13 +133,13 @@ class ConversationSourcesTest {
             availablePointSources(listOf(listOf(source(0))), emptyMap()))
     }
 
-    @Test fun usesTheMatchingCorrectionAndFallsBackToItsExactRawLine() {
+    @Test fun usesTheMatchingCorrectionInBothViews() {
         val correction = record.copy(id = "revision", body = "Leave the box by the window.", corrects = record.id)
         val transcript = ConversationTranscript(record, correction)
         val source = source(0, correction.id)
         assertEquals(listOf(source), available(source, transcript = transcript))
         assertEquals(correction.body, transcript.lines[source.lineIndex])
-        assertTrue(readableConversationPart(transcript, correction.body).passages.isEmpty())
+        assertEquals(source, reading(transcript, correction.body).single().sentences.single().source)
     }
 
     @Test fun ignoresSourcesForSupersededRevisionsWhileKeepingValidOnes() {
@@ -77,14 +157,13 @@ class ConversationSourcesTest {
         val withFiller = record.copy(body = "我：嗯\n我：$second")
         val transcript = ConversationTranscript(withFiller, withFiller)
         assertEquals(listOf(source(0)), available(source(0), transcript = transcript))
-        assertNull(readableConversationPart(transcript, withFiller.body).passages[0])
+        assertEquals(source(1), reading(transcript, withFiller.body).single().sentences.single().source)
         assertEquals("我：嗯", transcript.lines[0])
     }
 
     @Test fun fallsBackToTheRawLineIfRenderedTextNoLongerMatches() {
-        val reading = readableConversationPart(transcript, "我：$second\n我：$first")
-        assertEquals(1, reading.turns.size)
-        assertTrue(reading.passages.isEmpty())
+        val paragraph = reading(transcript, "我：$second\n我：$first").single()
+        assertTrue(paragraph.sentences.all { it.source == null })
     }
 
     @Test fun legacySummariesWithNullSourcesHaveNoClickablePoints() {

@@ -6,11 +6,25 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.TestStrings
 
 class ConversationReadingTest {
+    @Test fun aCorrectedTranscriptReadsThroughTheSamePathAsTheOriginal() {
+        // A line correction keeps "[clock] speaker：" on each line; shown as-is it became one paragraph of raw lines.
+        val original = "[10:00:01] 我：先把纸灯挂在门口。\n[10:00:03] 对方 1：门口风大，挂在窗边吧。"
+        val corrected = original.replace("挂在窗边吧", "挂在窗边的钩子上吧")
+
+        assertEquals(
+            listOf(TranscriptLine("我", "先把纸灯挂在门口。"), TranscriptLine("对方 1", "门口风大，挂在窗边的钩子上吧。")),
+            transcriptParagraphs(recordReadingText(original, corrected, rendered = null, audio = true, localize = null)),
+        )
+        assertEquals("localized:改过的", recordReadingText("原来的", "改过的", null, audio = false, localize = { "localized:$it" }))
+        assertEquals("改过的", recordReadingText("原来的", "改过的", null, audio = false, localize = null))
+    }
+
     @Test fun originalSourceHighlightsTheEntireLocalizedLine() {
         val strings = TestStrings(AppLang.EN)
         val style = SpanStyle(background = Color.Yellow)

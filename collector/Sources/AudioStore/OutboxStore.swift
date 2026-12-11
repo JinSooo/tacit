@@ -336,6 +336,19 @@ public final class OutboxBuffer {
     updateMetrics()
   }
 
+  public func retry(_ records: [Record], at uptime: TimeInterval) {
+    // An explicit retry can recover as soon as the key or disk is available. Keep any copy still in memory.
+    nextAttempt = uptime
+    retry(at: uptime)
+    let waiting = Set(memory.peek(memory.capacity).map(\.id))
+    enqueue(records.filter { !waiting.contains($0.id) }, at: uptime)
+  }
+
+  public func persistedIDs(_ ids: [String]) -> Set<String> {
+    guard let store else { return [] }
+    return Set(ids.filter(store.contains))
+  }
+
   /// true 表示已保存，或同 ID/超限策略已决定不保留内存副本。
   private func save(_ record: Record, to store: OutboxStore) throws -> Bool {
     do { _ = try store.append(record); return true }

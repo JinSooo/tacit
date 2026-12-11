@@ -31,6 +31,15 @@ public enum AudioSource {
   }
 }
 
+public enum WeChatSource {
+  public static let android = "android.wechat"
+  public static let sources = ["mac.wechat", "windows.wechat", android]
+  public static let androidApp = "com.tencent.mm"
+  public static let desktopBundle = "com.tencent.xinWeChat"
+
+  public static func contains(_ source: String) -> Bool { sources.contains(source) }
+}
+
 /// 记录标题的显示写法。采集端存的标题是"应用 · 窗口""复制 · 文字""对话 · 时间 · 人""微信 · 会话 · 发言人"，
 /// 界面上不用中间点拼接：旁边已经有应用图标时去掉应用名，其余前缀改成冒号。空标题返回 nil，由调用方用来源名代替。
 public enum RecordTitles {
@@ -55,7 +64,7 @@ public enum RecordTitles {
       let window = parts.dropFirst().filter { $0 != head && $0 != "无标题" && $0 != "（无标题）" }.joined(separator: comma)
       if window.isEmpty { return head }
       return appShown ? window : head + colon + window
-    case "mac.wechat", "windows.wechat":
+    case _ where WeChatSource.contains(source):
       if parts.count >= 3 {
         let speaker = parts.dropFirst(2).joined(separator: comma)
         // 一对一聊天里对方的话，会话名和发言人是同一个。
@@ -568,11 +577,12 @@ public enum Lane: Int, CaseIterable, Sendable {
   case screen, browser, agent, terminal, voice, other
   public static func of(_ source: String) -> Lane {
     if AgentTools.session(source: source) != nil { return .agent }
+    if WeChatSource.contains(source) { return .voice }
     switch source {
     case "mac.screen", "windows.screen", "mac.app", "android.usage": return .screen
     case "mac.browser", "windows.browser": return .browser
     case "mac.shell", "mac.git": return .terminal
-    case "mac.audio", "windows.audio", "android.audio", "mac.calendar", "mac.wechat", "windows.wechat", "android.notification": return .voice
+    case "mac.audio", "windows.audio", "android.audio", "mac.calendar", "android.notification": return .voice
     default: return .other
     }
   }

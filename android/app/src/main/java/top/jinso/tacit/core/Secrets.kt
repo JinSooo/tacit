@@ -31,9 +31,11 @@ object Secrets {
         RegexOption.IGNORE_CASE,
     )
     private val loginLine = Regex(
-        """(https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)((?!https?://)[^\s㐀-鿿]{1,64})([ \t\r\n]+)((?!https?://)[A-Za-z0-9_+/.=~%!@#$^&*?:-]{8,128})""",
+        """([(<"']?https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)((?!https?://)[^\s㐀-鿿]{1,64})([ \t\r\n]+)((?!https?://)[A-Za-z0-9_+/.=~%!@#$^&*?:-]{8,128})""",
         RegexOption.IGNORE_CASE,
     )
+    private val wrappedLoginUrl = Regex("""(?:\([\s\S]+\)|<[\s\S]+>|"[\s\S]+"|'[\s\S]+')[ \t\r\n]+""")
+    private val listMarker = Regex("""(?:[-*+•]|[0-9]{1,9}[.)])""")
     private val standaloneValue = Regex("""(^|\n)([ \t]*)([^\s\n]+)([ \t]*)(?=\r?\n|$)""")
     private val credentialContext = Regex("""账号|帐号|用户名|密码|口令|(?<!(?-i:[A-Za-z0-9_]))(?:password|login|sign in)(?!(?-i:[A-Za-z0-9_]))""", RegexOption.IGNORE_CASE)
     private val digits = Regex("[0-9]+")
@@ -87,6 +89,7 @@ object Secrets {
         }
         text = loginLine.replace(text) {
             val (_, url, user, space, value) = it.groupValues
+            if (wrappedLoginUrl.matches(url) || listMarker.matches(user)) return@replace it.value
             if (classes(value) >= 3) url + user + space + token() else it.value
         }
         val context = text

@@ -41,7 +41,7 @@ class AudioPolicyTest {
         assertTrue(AudioPolicy.candidate(1, 45.0))
     }
     @Test fun unknownAndOtherSpeakersMustNeverPassTheUserGate() {
-        val mac = MacVoiceprint(floatArrayOf(2f, 0f), .49)
+        val mac = Voiceprint(floatArrayOf(2f, 0f), .49)
         fun voice(x: Float, y: Float, seconds: Double) =
             org.json.JSONObject().putVector("vector", floatArrayOf(x, y)).put("seconds", seconds)
         assertFalse(isMeSpeaker(null, mac))

@@ -1,11 +1,16 @@
 import { createServer } from "node:net";
+import { createHash } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { toLocalIso, ulid, type RecordV1 } from "../../packages/record/index.ts";
+import { ANDROID_WECHAT_SOURCE, MAC_WECHAT_SOURCE, WECHAT_ANDROID_APP, WECHAT_DESKTOP_APP } from "../../packages/record/desktop-sources.ts";
+import { chatKey } from "../src/chat.ts";
 import { loadConfig } from "../src/config.ts";
 import { removeFile } from "../src/file-operations.ts";
 import { HubDB } from "../src/db.ts";
+import type { Voiceprint } from "../src/audio.ts";
+import { ingestLocalMacAudio } from "../src/record-sources.ts";
 import type { DayOutput } from "../src/distill/prompts.ts";
 import type { DistillStore } from "../src/distill/store.ts";
 
@@ -13,6 +18,40 @@ export const emptyDayOutput: DayOutput = { highlight: null, items: [], omissions
 
 export function fixture(overrides: Partial<RecordV1> = {}): RecordV1 {
   return { id: ulid(), schema: 1, device: "mac", source: "mac.screen", kind: "event", t_start: "2026-11-08T10:00:00+08:00", title: "合成活动", body: "这是合成的测试内容", capture: { method: "ax" }, sensitivity: "normal", ...overrides };
+}
+
+export function weChatMessage({
+  source = MAC_WECHAT_SOURCE, device = "mac", at = "2026-12-10T10:00:00+08:00",
+  chat = "合成苗圃群", sender = "示例甲", fromMe = false, body = "带来两袋种子",
+  occurrence = 0, method = "ocr", shownTime = "2026-12-10 10:00", imported = source === ANDROID_WECHAT_SOURCE,
+}: {
+  source?: string; device?: string; at?: string; chat?: string; sender?: string; fromMe?: boolean; body?: string;
+  occurrence?: number; method?: "ocr" | "ax"; shownTime?: string; imported?: boolean;
+} = {}): RecordV1 {
+  const who = fromMe ? "我" : sender;
+  const sourceRef = imported ? "wxf:" + createHash("sha256").update([
+    chatKey(chat), fromMe ? "\u0001me" : sender, at.slice(0, 16).replace("T", " "), body, occurrence,
+  ].join("\u0000")).digest("hex").slice(0, 24) : `fp:${ulid()}`;
+  return fixture({
+    source, device, source_ref: sourceRef, t_start: at, title: `微信 · ${chat} · ${who}`, body,
+    context: {
+      app: source === ANDROID_WECHAT_SOURCE ? WECHAT_ANDROID_APP : WECHAT_DESKTOP_APP, chat,
+      extra: { sender: who, from_me: fromMe ? 1 : 0, group: 1,
+        ...(imported ? { import: "forward" } : { shown_time: shownTime }) },
+    },
+    capture: { method: imported ? "file" : method },
+  });
+}
+
+export function ingestMacCapture(db: HubDB, records: RecordV1[]) {
+  return ingestLocalMacAudio(db, "mac", () => db.ingest(records));
+}
+
+export function seedVoiceprint(db: HubDB, voiceprint: Voiceprint) {
+  db.db.prepare(`INSERT INTO speakers(id,label,is_me,status,centroid,conversations,seconds,created_at)
+    VALUES('fixture-me','我',1,'confirmed',?,1,60,?) ON CONFLICT(id) DO UPDATE SET centroid=excluded.centroid`)
+    .run(Buffer.from(new Float32Array(voiceprint.vector).buffer), new Date().toISOString());
+  db.db.prepare("INSERT OR REPLACE INTO audio_settings VALUES('me_threshold',?)").run(JSON.stringify(voiceprint.threshold));
 }
 export function reviewEvidence(store: DistillStore, threadID: string, at = Date.now()) {
   const time = toLocalIso(at);

@@ -3,7 +3,11 @@ import Foundation
 /// 聊天名的采集规则与比较键；不改写已入库记录。
 public enum ChatNames {
   public static func key(_ name: String) -> String {
-    name.components(separatedBy: .whitespacesAndNewlines).joined()
+    key(name, whitespace: .whitespacesAndNewlines)
+  }
+
+  package static func key(_ name: String, whitespace: CharacterSet) -> String {
+    name.components(separatedBy: whitespace).joined()
   }
 
   public static func normalize(_ name: String) -> String {

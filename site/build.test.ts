@@ -1,8 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  applyDownloadTokens,
   applyReleaseTokens,
   auditHtmlPage,
   build,
@@ -208,6 +209,38 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     expect(feed).toMatch(/<sparkle:informationalUpdate>\s*<sparkle:belowVersion>0\.8\.0<\/sparkle:belowVersion>\s*<\/sparkle:informationalUpdate>/);
     expect(feed).toContain(`<enclosure url="${mac.download}"`);
     expect(renderAppcast({ ...entry, version: "0.7.10" }, versions)).not.toContain("<sparkle:informationalUpdate>");
+  });
+
+  test("the download page links the first published mirror for each current installer", () => {
+    const root = mkdtempSync(join(tmpdir(), "tacit-site-mirrors-"));
+    tempDirs.push(root);
+    mkdirSync(join(root, "site/src"), { recursive: true });
+    mkdirSync(join(root, "android/app"), { recursive: true });
+    for (const file of ["package.json", "android/app/build.gradle.kts"]) {
+      copyFileSync(join(repoRoot, file), join(root, file));
+    }
+    const original = readReleaseVersions(repoRoot);
+    const mac = "https://mirror.example.com/Tacit.dmg?x=$&y=2";
+    const android = "https://mirror.example.com/Tacit.apk";
+    const feed = {
+      mac: { version: original.mac.version, url: original.mac.url, mirrors: [mac, "https://example.com/unused.dmg"] },
+      android: { version: original.android.version, mirrors: [android] },
+      windows: { version: original.windows.version },
+    };
+    const feedPath = join(root, "site/src/latest.json");
+    writeFileSync(feedPath, JSON.stringify(feed));
+    for (const [locale, label] of [["en", "Download from ModelScope (China)"], ["zh", "国内下载"]] as const) {
+      const template = readFileSync(join(siteDir, "src", locale, "download.html"), "utf8");
+      const html = applyDownloadTokens(template, readReleaseVersions(root), locale);
+      expect(html).toContain(`<a class="link" href="${mac.replace("&", "&amp;")}">${label}</a>`);
+      expect(html).toContain(`<a class="link" href="${android}">${label}</a>`);
+      expect(html).not.toContain("unused.dmg");
+    }
+    writeFileSync(feedPath, JSON.stringify({
+      ...feed, mac: { ...feed.mac, mirrors: [] }, android: { ...feed.android, version: "0.0.1" },
+    }));
+    const html = applyDownloadTokens("{{MAC_MIRROR_LINK}}{{ANDROID_MIRROR_LINK}}", readReleaseVersions(root), "zh");
+    expect(html).toBe("");
   });
 
   test("两端版本号独立变更时 applyReleaseTokens 正确生成各自链接与摘要", () => {

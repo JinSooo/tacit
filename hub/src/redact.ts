@@ -86,8 +86,10 @@ export function redactString(input: string): { text: string; count: number } {
       return classes >= 2 || /^\d+$/.test(value) ? label + quote + replace("密码") + quote : whole;
     });
   // 登录地址后直接粘贴“用户名 密码”，包括 OCR 把 https: 拆成多行的情况；连续网址是访问列表。
-  text = text.replace(/(https?\\?[ \t\r\n]*:[ \t\r\n]*\/\/[^\s]+[ \t\r\n]+)((?!https?:\/\/)[^\s㐀-鿿]{1,64})([ \t\r\n]+)((?!https?:\/\/)[A-Za-z0-9_+/.=~%!@#$^&*?:-]{8,128})/gi,
+  text = text.replace(/([(<"']?https?\\?[ \t\r\n]*:[ \t\r\n]*\/\/[^\s]+[ \t\r\n]+)((?!https?:\/\/)[^\s㐀-鿿]{1,64})([ \t\r\n]+)((?!https?:\/\/)[A-Za-z0-9_+/.=~%!@#$^&*?:-]{8,128})/gi,
     (whole, url: string, user: string, space: string, value: string) => {
+      // Markdown、代码中的成对包裹地址和列表标记都跳过这条启发式。
+      if (/^(?:\([\s\S]+\)|<[\s\S]+>|"[\s\S]+"|'[\s\S]+')[ \t\r\n]+$/.test(url) || /^(?:[-*+•]|[0-9]{1,9}[.)])$/.test(user)) return whole;
       const classes = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter(r => r.test(value)).length;
       return classes >= 3 ? url + user + space + replace("密码") : whole;
     });

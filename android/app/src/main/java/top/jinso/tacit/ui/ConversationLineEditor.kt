@@ -1,0 +1,134 @@
+package top.jinso.tacit.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import top.jinso.tacit.R
+import top.jinso.tacit.core.TranscriptLineCorrection
+import top.jinso.tacit.core.TranscriptLineConflict
+import top.jinso.tacit.core.EditableTranscriptLine
+import top.jinso.tacit.core.localizeTranscriptLines
+import top.jinso.tacit.ui.components.Caption
+import top.jinso.tacit.ui.components.TextAction
+
+internal data class ConversationLineDraft(
+    val root: String, val version: TranscriptLineCorrection, val input: String, val conflict: Boolean = false,
+    val awaiting: TranscriptLineConflict? = null,
+)
+
+@Composable
+internal fun ConversationOriginalLine(
+    text: AnnotatedString,
+    modifier: Modifier = Modifier,
+    matches: List<IntRange> = emptyList(),
+    private: Boolean = false,
+    before: String? = null,
+    rejected: Boolean = false,
+    canCopy: () -> Boolean = { true },
+    onEdit: (() -> Unit)? = null,
+    onName: (() -> Unit)? = null,
+) {
+    val strings = uiStrings()
+    val context = LocalContext.current
+    val active = LocalContentActive.current
+    var menu by remember { mutableStateOf(false) }
+    var original by remember(before) { mutableStateOf(false) }
+    val menuLabel = strings.text(R.string.conversation_line_actions)
+    DisableSelection {
+        Box(modifier.fillMaxWidth()) {
+            val hold = if (active) Modifier
+                .pointerInput(Unit) { detectTapGestures(onLongPress = { menu = true }) }
+                .semantics { onLongClick(menuLabel) { menu = true; true } }
+                else Modifier
+            Row(hold.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TranscriptWords(text, Modifier.weight(1f), matches)
+                if (rejected && onEdit != null) {
+                    Caption(strings.text(R.string.conversation_line_conflict_action), Modifier.clickable(enabled = active, onClick = onEdit))
+                } else if (before != null) {
+                    Caption(strings.text(R.string.conversation_line_corrected), Modifier.clickable(enabled = active) { original = true })
+                }
+            }
+            DropdownMenu(menu && active, onDismissRequest = { menu = false }) {
+                if (onEdit != null) {
+                    DropdownMenuItem(text = { Text(strings.text(R.string.conversation_edit_line)) }, onClick = {
+                        menu = false
+                        onEdit()
+                    })
+                }
+                if (onName != null) {
+                    DropdownMenuItem(text = { Text(strings.text(R.string.conversation_name_participant)) }, onClick = {
+                        menu = false
+                        onName()
+                    })
+                }
+                DropdownMenuItem(text = { Text(strings.text(R.string.conversation_copy_line)) }, onClick = {
+                    menu = false
+                    if (canCopy()) copyRecordText(context, text.text, private)
+                })
+            }
+        }
+    }
+    // The dialog sits in its own window but inherits the transcript's text selection; a long press on its text would crash.
+    if (active && original && before != null) DisableSelection {
+        AlertDialog(onDismissRequest = { original = false },
+            title = { Text(strings.text(R.string.conversation_line_before)) },
+            text = { Text(before) },
+            confirmButton = { TextAction(strings.text(R.string.close), { original = false }) })
+    }
+}
+
+@Composable
+internal fun ConversationInlineEditor(
+    draft: ConversationLineDraft, line: EditableTranscriptLine, busy: Boolean, error: Boolean,
+    onChange: (String) -> Unit, onSave: () -> Unit, onCancel: () -> Unit,
+) {
+    val strings = uiStrings()
+    val format = uiFormat()
+    val focus = remember { FocusRequester() }
+    val valid = draft.awaiting == null && line.copy(text = draft.version.originalText).replacingText(draft.input) != null
+    DisableSelection {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (line.prefix.isNotBlank()) Caption(localizeTranscriptLines(line.prefix, format.lang, strings))
+            if (draft.conflict) {
+                Caption(strings.text(R.string.conversation_line_current))
+                TranscriptWords(when {
+                    draft.awaiting == null -> draft.version.originalText
+                    draft.awaiting.currentText != null -> draft.awaiting.currentText
+                    draft.awaiting.revisionId != null -> strings.text(R.string.conversation_line_syncing)
+                    else -> strings.text(R.string.conversation_removed)
+                })
+            }
+            OutlinedTextField(draft.input, onChange, Modifier.fillMaxWidth().focusRequester(focus),
+                label = { Text(strings.text(R.string.conversation_edit_line)) },
+                minLines = 1, maxLines = 5, enabled = !busy,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (valid && !busy) onSave() }))
+            if (error) Caption(strings.text(R.string.operation_failed), color = tacitColors.attention)
+            Row(Modifier.align(Alignment.End)) {
+                TextAction(strings.text(R.string.cancel), onCancel, enabled = !busy)
+                TextAction(strings.text(R.string.save), onSave, enabled = !busy && valid, color = tacitColors.accent)
+            }
+        }
+    }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+}

@@ -1,0 +1,364 @@
+{
+  "valid": [
+    {
+      "operation": "audio.recording.state",
+      "trace_key": "00000000000000000000000000000001",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "succeeded",
+      "attrs": {
+        "recording_state": "started"
+      }
+    },
+    {
+      "operation": "audio.recording.state",
+      "trace_key": "00000000000000000000000000000002",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "succeeded",
+      "attrs": {
+        "recording_state": "system_muted"
+      }
+    },
+    {
+      "operation": "audio.recording.state",
+      "trace_key": "00000000000000000000000000000003",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "succeeded",
+      "attrs": {
+        "recording_state": "resumed"
+      }
+    },
+    {
+      "operation": "audio.recording.state",
+      "trace_key": "00000000000000000000000000000004",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "succeeded",
+      "attrs": {
+        "recording_state": "stopped"
+      }
+    },
+    {
+      "operation": "audio.recording.read_failure",
+      "trace_key": "00000000000000000000000000000005",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "failed",
+      "attrs": {
+        "error_code": "read_failed"
+      }
+    },
+    {
+      "operation": "audio.recording.read_failure",
+      "trace_key": "00000000000000000000000000000006",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "failed",
+      "attrs": {
+        "error_code": "device_lost"
+      }
+    },
+    {
+      "operation": "audio.recording.read_failure",
+      "trace_key": "00000000000000000000000000000007",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "failed",
+      "attrs": {
+        "error_code": "permission"
+      }
+    },
+    {
+      "operation": "audio.recording.read_failure",
+      "trace_key": "00000000000000000000000000000008",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "failed",
+      "attrs": {
+        "error_code": "unknown"
+      }
+    },
+    {
+      "operation": "sync.result",
+      "trace_key": "00000000000000000000000000000009",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "succeeded",
+      "attrs": {
+        "sync_result": "succeeded"
+      }
+    },
+    {
+      "operation": "sync.result",
+      "trace_key": "0000000000000000000000000000000a",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "unknown",
+      "attrs": {
+        "sync_result": "waiting"
+      }
+    },
+    {
+      "operation": "sync.result",
+      "trace_key": "0000000000000000000000000000000b",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "cancelled",
+      "attrs": {
+        "sync_result": "skipped"
+      }
+    },
+    {
+      "operation": "sync.result",
+      "trace_key": "0000000000000000000000000000000c",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "cancelled",
+      "attrs": {
+        "sync_result": "revoked"
+      }
+    },
+    {
+      "operation": "sync.result",
+      "trace_key": "0000000000000000000000000000000d",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "failed",
+      "attrs": {
+        "sync_result": "failed"
+      }
+    },
+    {
+      "operation": "ui.button",
+      "trace_key": "0000000000000000000000000000000e",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "succeeded",
+      "attrs": {
+        "button_id": "retry"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "operation": "ui.button",
+      "trace_key": "0000000000000000000000000000000e",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "succeeded",
+      "attrs": {
+        "button_id": "open example secret"
+      }
+    },
+    {
+      "operation": "ui.button",
+      "trace_key": "0000000000000000000000000000000e",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "succeeded",
+      "attrs": {
+        "button_id": "retry",
+        "search": "fixture-only query"
+      }
+    },
+    {
+      "operation": "ui.button",
+      "trace_key": "0000000000000000000000000000000e",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "succeeded",
+      "attrs": {
+        "button_id": "retry",
+        "status": "queued"
+      }
+    },
+    {
+      "operation": "ui.button",
+      "trace_key": "0000000000000000000000000000000e",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "succeeded",
+      "attrs": {
+        "button_id": "retry"
+      },
+      "title": "fixture-only text"
+    },
+    {
+      "operation": "ui.button",
+      "trace_key": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "succeeded",
+      "attrs": {
+        "button_id": "retry"
+      }
+    },
+    {
+      "operation": "ui.button",
+      "trace_key": "0000000000000000000000000000000e",
+      "seq": 2,
+      "phase": "result",
+      "outcome": "succeeded",
+      "attrs": {
+        "button_id": "retry"
+      }
+    },
+    {
+      "operation": "ui.button",
+      "trace_key": "0000000000000000000000000000000e",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "succeeded",
+      "attrs": {
+        "button_id": null
+      }
+    },
+    {
+      "operation": "ui.button",
+      "trace_key": "0000000000000000000000000000000e",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "succeeded",
+      "attrs": {}
+    },
+    {
+      "operation": "audio.recording.state",
+      "trace_key": "00000000000000000000000000000001",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "succeeded",
+      "attrs": {
+        "recording_state": "enabled"
+      }
+    },
+    {
+      "operation": "audio.recording.read_failure",
+      "trace_key": "00000000000000000000000000000005",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "failed",
+      "attrs": {
+        "error_code": "recording-read-error: /Users/fictional"
+      }
+    },
+    {
+      "operation": "audio.recording.read_failure",
+      "trace_key": "00000000000000000000000000000005",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "succeeded",
+      "attrs": {
+        "error_code": "read_failed"
+      }
+    },
+    {
+      "operation": "sync.result",
+      "trace_key": "0000000000000000000000000000000a",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "succeeded",
+      "attrs": {
+        "sync_result": "waiting"
+      }
+    },
+    {
+      "operation": "sync.result",
+      "trace_key": "0000000000000000000000000000000b",
+      "seq": 1,
+      "phase": "result",
+      "outcome": "cancelled",
+      "attrs": {
+        "sync_result": "succeeded",
+        "account": "fictional"
+      }
+    },
+    {
+      "operation": "sync.result",
+      "trace_key": "0000000000000000000000000000000b",
+      "seq": 1,
+      "phase": "error",
+      "outcome": "cancelled",
+      "attrs": {
+        "sync_result": "skipped"
+      }
+    }
+  ],
+  "recording_sequence": [
+    {
+      "input": [
+        "stopped",
+        "started",
+        "started",
+        "resumed",
+        "system_muted",
+        "system_muted",
+        "resumed",
+        "resumed",
+        "stopped",
+        "stopped",
+        "started",
+        "read_failed",
+        "stopped"
+      ],
+      "accepted": [
+        "started",
+        "system_muted",
+        "resumed",
+        "stopped",
+        "started",
+        "read_failed",
+        "stopped"
+      ]
+    }
+  ],
+  "time_cases": [
+    {
+      "name": "just inside seven days",
+      "offset_ms": -604799999,
+      "stored": true
+    },
+    {
+      "name": "exactly seven days",
+      "offset_ms": -604800000,
+      "stored": false
+    },
+    {
+      "name": "late arrival past cutoff",
+      "offset_ms": -604801000,
+      "stored": false
+    },
+    {
+      "name": "early arrival within clock tolerance",
+      "offset_ms": 60000,
+      "stored": true
+    }
+  ],
+  "replay": {
+    "retries": 2,
+    "stored": 1,
+    "new_device_keeps_original_time": true
+  },
+  "mixed_batches": {
+    "old_capabilities": {},
+    "new_capabilities": {
+      "recent_events": 1
+    },
+    "unsupported_capabilities": {
+      "recent_events": 2
+    },
+    "queued": [
+      "ui.button",
+      "capture.state",
+      "ui.button"
+    ],
+    "old_hub": [
+      "capture.state"
+    ],
+    "new_hub": [
+      "ui.button",
+      "ui.button"
+    ]
+  }
+}

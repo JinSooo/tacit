@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit
 class AudioMaintenanceWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         runCatching { (applicationContext as TacitApp).vault.withOperationJournal { } }
+        runCatching { (applicationContext as TacitApp).vault.pruneRecentOperations() }
         try {
             AudioController(applicationContext).prune().get()
             Result.success()

@@ -1,11 +1,15 @@
+import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { AGENT_SESSION_SOURCES } from "../../packages/record/agent-tools.ts";
-import { MAC_BROWSER_SOURCE, MAC_SCREEN_SOURCE, WINDOWS_AUDIO_SOURCE, WINDOWS_BROWSER_SOURCE, WINDOWS_SCREEN_SOURCE, WINDOWS_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
+import { ANDROID_WECHAT_SOURCE, MAC_BROWSER_SOURCE, MAC_SCREEN_SOURCE, WINDOWS_AUDIO_SOURCE, WINDOWS_BROWSER_SOURCE, WINDOWS_SCREEN_SOURCE, WINDOWS_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
 import type { HubDB } from "./db.ts";
 
 export { AGENT_SESSION_SOURCES };
+export { WECHAT_SOURCES, isWeChatSource } from "../../packages/record/desktop-sources.ts";
 
 export function requiresSourceRef(source: string): boolean {
-  return BROWSER_SOURCES.has(source) || AGENT_SESSION_SOURCES.has(source);
+  return BROWSER_SOURCES.has(source) || AGENT_SESSION_SOURCES.has(source) || source === ANDROID_WECHAT_SOURCE;
 }
 
 const BROWSER_SOURCES = new Set<string>([MAC_BROWSER_SOURCE, WINDOWS_BROWSER_SOURCE]);
@@ -19,8 +23,6 @@ export function deviceAllowsSource(platform: string, source: string): boolean {
 }
 
 export const AUDIO_SOURCES = new Set(["mac.audio", "android.audio", WINDOWS_AUDIO_SOURCE]);
-/** 读微信窗口得到的消息；两端同一套形状（contracts 1.1），`context.app` 都是 com.tencent.xinWeChat。 */
-export const WECHAT_SOURCES = new Set(["mac.wechat", WINDOWS_WECHAT_SOURCE]);
 export const SKELETON_SOURCES = new Set([...SCREEN_SOURCES, ...BROWSER_SOURCES, "mac.app", "android.usage"]);
 
 // 模块内固定来源集合共用同一份 SQL 和 TypeScript 口径。
@@ -63,4 +65,45 @@ export function audioEquivalentDevices(hub: HubDB, device: string): string[] {
 export function audioDeviceGroup(hub: HubDB): (device: string | undefined) => string | undefined {
   const localMacs = new Set(localMacDeviceIds(hub));
   return device => (device && localMacs.has(device) ? "mac" : device);
+}
+
+export const localAudioCaptureSchema = `
+CREATE TABLE IF NOT EXISTS local_audio_capture(
+  record_id TEXT PRIMARY KEY NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+  installation BLOB NOT NULL
+) WITHOUT ROWID;
+`;
+
+// The local token is installation-specific and stays out of portable History backups.
+// A copied History database cannot use the original installation's capture receipts.
+export function localAudioInstallation(hub: HubDB): Buffer | null {
+  if (hub.frozen || hub.db.name === ":memory:") return null;
+  try {
+    const token = readFileSync(join(dirname(hub.db.name), "token"), "utf8").trim();
+    return token ? createHmac("sha256", token).update("tacit.local-audio-capture.v1").digest() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Only call from a verified same-host Mac ingest path. Existing rows and duplicates gain no provenance. */
+export function ingestLocalMacAudio<T>(hub: HubDB, device: string, ingest: () => T): T {
+  const installation = localAudioInstallation(hub);
+  if (!installation) return ingest();
+  return hub.db.transaction(() => {
+    const before = hub.db.prepare<[], { seq: number }>("SELECT COALESCE(MAX(seq),0) AS seq FROM record_ingest_seq").get()!.seq;
+    const result = ingest();
+    hub.db.prepare(`INSERT INTO local_audio_capture(record_id,installation)
+      SELECT r.id,? FROM record_ingest_seq i JOIN records r ON r.id=i.record_id
+      WHERE i.seq>? AND r.device=? AND r.source='mac.audio' AND r.corrects IS NULL
+        AND json_extract(r.capture,'$.method')='asr'`).run(installation, before, device);
+    return result;
+  }).immediate();
+}
+
+export function isLocalMacAudio(hub: HubDB, roots: readonly string[]): boolean {
+  const installation = roots.length && localAudioInstallation(hub);
+  return !!installation && !hub.db.prepare(`SELECT 1 FROM json_each(?) root
+    LEFT JOIN local_audio_capture capture ON capture.record_id=root.value AND capture.installation=?
+    WHERE capture.record_id IS NULL LIMIT 1`).get(JSON.stringify(roots), installation);
 }

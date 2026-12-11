@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { conversationStep, type LLM } from "../src/distill/run.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import type { LLMRequest } from "../src/llm/index.ts";
-import { fixture, setup } from "./helpers.ts";
+import { fixture, setup, ingestMacCapture } from "./helpers.ts";
 
 const base = Date.parse("2026-11-11T09:00:00+09:00");
 const stamp = (ms: number) => new Date(ms + 9 * 3600_000).toISOString().slice(0, 19) + "+09:00";
@@ -33,7 +33,7 @@ for (const [minutes, chars, run, baselineCalls, baselineChars] of [
           t_start: stamp(base + s * 1000), t_end: stamp(base + (s + 30) * 1000),
           title: "对话", body: lines.join("\n"), capture: { method: "asr" }, context: { app: null } }));
       }
-      ctx.db.ingest(records);
+      ingestMacCapture(ctx.db, records);
       let calls = 0, input = 0;
       const seen = new Set<string>();
       const llm: LLM = { async complete<T>(req: LLMRequest) {

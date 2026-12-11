@@ -45,14 +45,27 @@ internal fun AudioErasureStore.eraseConversationAudio(conversationId: String): D
     return DeleteConversationAudioResult.DELETED
 }
 
-internal fun AudioErasureStore.eraseRecord(recordId: String, matchRef: (String) -> Boolean = { false }) {
-    val text = transcripts().filter { it.getString("recordId") == recordId }
+internal fun AudioErasureStore.eraseRecord(recordId: String, matchRef: (String) -> Boolean = { false }) =
+    eraseRecords(setOf(recordId), matchRef)
+
+internal fun AudioErasureStore.eraseRecords(recordIds: Set<String>, matchRef: (String) -> Boolean) {
+    val text = transcripts().filter { it.getString("recordId") in recordIds }
     val owners = text.mapTo(HashSet()) { it.getString("clipId") }
-    clips().filter { clip ->
+    val clips = clips()
+    clips.filter { clip ->
         matchRef(clip.audioClipId()) ||
-            clip.getJSONArray("utterances").objects().any { it.optString("record") == recordId }
+            clip.getJSONArray("utterances").objects().any { it.optString("record") in recordIds }
     }.mapTo(owners) { it.audioClipId() }
-    eraseSpeech(owners, text, wholeOwner = { it in owners || matchRef(it) })
+    fun selected(id: String) = id in owners || matchRef(id)
+    // A clip can start with the end of an earlier, unselected utterance. Keep just that prefix.
+    val preservedPrefixes = clips.mapNotNull { clip ->
+        val id = clip.audioClipId()
+        val previous = clip.audioContinuation("previousAudio")
+        if (id in owners && previous != null && !selected(previous.clipId) && exists(previous.clipId) && exists(id)) {
+            id to previous.samples
+        } else null
+    }.toMap()
+    eraseSpeech(owners, text, wholeOwner = ::selected, preservedPrefixes = preservedPrefixes)
 }
 
 internal fun AudioErasureStore.eraseRemoteRecords(refs: Set<String>, wireRef: (String) -> String) {
@@ -88,10 +101,11 @@ private fun AudioErasureStore.eraseSpeech(
     wholeOwner: (String) -> Boolean,
     rowsInPeriod: (JSONObject, JSONObject) -> Boolean = { _, _ -> false },
     removeEmptyConversations: Boolean = false,
+    preservedPrefixes: Map<String, Int> = emptyMap(),
 ) {
     val clips = clips()
-    val drop = owners.toMutableSet()
-    val trim = clips.filter { it.audioClipId() !in drop }.mapNotNull { clip ->
+    val drop = (owners - preservedPrefixes.keys).toMutableSet()
+    val trim = clips.filter { it.audioClipId() !in owners }.mapNotNull { clip ->
         val rows = clip.getJSONArray("utterances").objects().filter { rowsInPeriod(clip, it) }
         if (rows.isEmpty()) null else clip to rows.toSet()
     }
@@ -105,13 +119,23 @@ private fun AudioErasureStore.eraseSpeech(
         }
         for (clip in clips) {
             val id = clip.audioClipId()
-            if (id !in drop) continue
+            if (id !in owners) continue
             for (row in clip.getJSONArray("utterances").objects()) {
                 row.audioContinuation()?.let { put(it.clipId, AudioContinuation(id, it.samples)) }
             }
         }
     }
-    drop += eraseContinuationPrefixes(clips, drop, tails, wholeOwner)
+    drop += eraseContinuationPrefixes(clips, owners, tails, wholeOwner)
+    for (clip in clips) {
+        val id = clip.audioClipId()
+        val prefix = preservedPrefixes[id] ?: continue
+        val samples = clip.getInt("samples")
+        require(prefix in 1..samples)
+        if (prefix < samples) silenceSamples(id, listOf(prefix until samples))
+        val retained = JSONObject(clip.toString()).put("utterances", JSONArray()).put("analyzed", true)
+        saveClip(retained)
+        clip.put("utterances", JSONArray()).put("analyzed", true)
+    }
     for ((clip, removed) in trim) {
         val id = clip.audioClipId()
         if (id in drop) continue

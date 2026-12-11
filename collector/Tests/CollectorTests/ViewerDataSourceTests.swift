@@ -678,14 +678,18 @@ private func locateBun() -> String? {
     if usingAction {
       let actions = HubAPI(base: { origin }, token: { "test-token" }, configuration: sessionConfig,
                            busyRetryDelays: [], deviceAction: adaptive.sendAction)
-      let day = try #require(TimelineDay.date("2026-11-23"))
+      let item = try HubJSON.decoder().decode(DayDiary.Item.self, from: Data(#"""
+        {"id":"segment-fixture","title":"Nursery","description":"","t_start":"2026-11-23T09:00:00Z",
+         "t_end":"2026-11-23T09:01:00Z","active_seconds":60,"sources":[],"evidence":[],"record_ids":["record-fixture"]}
+        """#.utf8))
+      let target = try #require(SegmentActionTarget(item, on: "2026-11-23", binding: .local))
       for (status, message) in [
         (403, "当前设备权限不足"), (409, "这段记录已更新，请刷新后再确认删除"), (429, "删除已达限额，请稍后重试"),
       ] {
         do {
           switch status {
           case 403: _ = try await actions.generalSettings()
-          case 409: try await actions.deleteSegment(day: day, id: "segment-fixture", recordIds: ["record-fixture"])
+          case 409: try await actions.deleteSegment(target)
           default: try await actions.deleteRecord("01JAA000000000000000000099")
           }
           Issue.record("应返回 \(status)")
@@ -1643,9 +1647,11 @@ private func locateBun() -> String? {
     let deviceRecordIDs = try #require(deviceSegment.recordIds)
     #expect(httpRecordIDs.count == 201)
     #expect(deviceRecordIDs.count == 201)
+    let httpTarget = try #require(SegmentActionTarget(httpSegment, on: TimelineDay.key(httpDay), binding: .local))
+    let deviceTarget = try #require(SegmentActionTarget(deviceSegment, on: TimelineDay.key(deviceDay), binding: .local))
     let description = "复核 201 条合成潮位记录。"
-    try await api.correctSegment(day: httpDay, id: httpSegment.id, description: description)
-    try await actions.correctSegment(day: deviceDay, id: deviceSegment.id, description: description)
+    #expect(try await api.correctSegment(httpTarget, description: description) == description)
+    #expect(try await actions.correctSegment(deviceTarget, description: description) == description)
     #expect(try await api.diary(httpDay)?.detail?.items?.first?.description == description)
     #expect(try await api.diary(deviceDay)?.detail?.items?.first?.description == description)
 
@@ -1700,8 +1706,8 @@ private func locateBun() -> String? {
       }
     }
 
-    try await api.deleteSegment(day: httpDay, id: httpSegment.id, recordIds: httpRecordIDs)
-    try await actions.deleteSegment(day: deviceDay, id: deviceSegment.id, recordIds: deviceRecordIDs)
+    try await api.deleteSegment(httpTarget)
+    try await actions.deleteSegment(deviceTarget)
     for day in [httpDay, deviceDay] {
       #expect(try await api.day(day).isEmpty)
       #expect((try await api.diary(day)?.detail?.items ?? []).isEmpty)
@@ -1901,12 +1907,16 @@ private func locateBun() -> String? {
       case ("GET", "/v1/timeline/record/original"):
         return (200, Data(#"{"date":"2026-12-03","segment_id":"shared"}"#.utf8))
       case ("PATCH", "/v1/days/2026-12-03/segments/shared"):
-        #expect(String(decoding: try readBody(request), as: UTF8.self).contains("Rechecked the first pier."))
-        return (200, Data("{}".utf8))
+        let body = try JSONDecoder().decode([String: DeviceJSON].self, from: readBody(request))
+        #expect(body["description"] == .string("Rechecked the first pier."))
+        #expect(body["t_start"] == .string("2026-12-03T23:30:00+08:00"))
+        #expect(body["record_ids"] == .array([.string("original")]))
+        return (200, Data(#"{"item":{"description":"Rechecked the first pier."}}"#.utf8))
       case ("DELETE", "/v1/days/2026-12-04/segments/shared"):
-        let body = try JSONDecoder().decode([String: [String]].self, from: readBody(request))
-        #expect(body["record_ids"] == ["other"])
-        return (200, Data("{}".utf8))
+        let body = try JSONDecoder().decode([String: DeviceJSON].self, from: readBody(request))
+        #expect(body["t_start"]?.stringValue != nil)
+        #expect(body["record_ids"] == .array([.string("other")]))
+        return (200, Data(#"{"deleted":1}"#.utf8))
       case ("POST", "/v1/days/2026-12-03/segments/shared/exclude"):
         let payload = try JSONDecoder().decode([String: DeviceJSON].self, from: readBody(request))
         #expect(payload["record_ids"] == .array([.string("original")]))
@@ -1924,7 +1934,8 @@ private func locateBun() -> String? {
     let diary = try #require(try await source.diary(dec4))
     #expect(sent.snapshot == ["GET /v1/days/2026-12-04", "GET /v1/days/2026-12-03", "GET /v1/days/2026-12-05"])
     #expect(diary.date == "2026-12-04")
-    #expect(diary.summary == "Checked the first pier. Filed the permit.")
+    // 当天概述到本地这一天结束才出现；收尾后的拼合见 LocalTimelineDayTests。
+    #expect(diary.summary == nil)
     let items = try #require(diary.detail?.items)
     #expect(items.map { $0.key(on: diary.date) } == ["2026-12-03/shared", "2026-12-04/shared"])
     #expect(items.map(\.devices) == [["phone"], ["mac"]])
@@ -1945,8 +1956,10 @@ private func locateBun() -> String? {
     #expect(history.drafts.map(\.id) == ["yesterday-draft"])
     let original = try HubJSON.decoder().decode(HistoryRecord.self, from: Data(rawRecord.utf8))
     #expect(try await source.timelineDay(for: original) == dec4)
-    try await api.correctSegment(items[0], on: dec4, description: "Rechecked the first pier.")
-    try await api.deleteSegment(items[1], on: dec4, recordIds: ["other"])
+    let originalTarget = try #require(SegmentActionTarget(items[0], on: diary.date, binding: .local))
+    let otherTarget = try #require(SegmentActionTarget(items[1], on: diary.date, binding: .local))
+    #expect(try await api.correctSegment(originalTarget, description: "Rechecked the first pier.") == "Rechecked the first pier.")
+    try await api.deleteSegment(otherTarget)
     try await api.excludeSegment(items[0], on: dec4, recordIds: ["original"], binding: .local)
     await #expect(throws: HubError.self) {
       try await api.excludeSegment(items[1], on: dec4, recordIds: ["other"], binding: .local)
@@ -1963,7 +1976,8 @@ private func locateBun() -> String? {
     shanghai.timeZone = try #require(TimeZone(identifier: "Asia/Shanghai"))
     let sameZone = HTTPViewerDataSource(api: api, calendar: shanghai, clock: { now })
     let before = sent.snapshot.count
-    #expect(try await sameZone.diary(now)?.summary == "Hub December 3 overview")
+    // 旧后台白天写的概述没有收尾标记，今天结束前同样不显示。
+    #expect(try await sameZone.diary(now)?.summary == nil)
     #expect(Array(sent.snapshot.dropFirst(before)) == ["GET /v1/days/2026-12-03", "GET /v1/days/2026-12-02", "GET /v1/days/2026-12-04"])
 
     // Search, projects and thread history all group these canonical pages.

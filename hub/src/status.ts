@@ -300,7 +300,7 @@ export function hubStatus(hub: HubDB, options: {
     },
     collector,
     llm_today: { date: today, total, by_tier: byTier, by_task: byTask, used_tokens: todayTokens, token_limit: dailyLimit },
-    agent_reads_today: (sql.prepare("SELECT at FROM agent_reads WHERE at>=?").all(localDateString(dayStart - 86_400_000)) as { at: string }[]).filter(r => Date.parse(r.at) >= dayStart).length,
+    agent_reads_today: (sql.prepare("SELECT at FROM agent_reads WHERE at>=? AND tool<>'ask'").all(localDateString(dayStart - 86_400_000)) as { at: string }[]).filter(r => Date.parse(r.at) >= dayStart).length,
     audio: {
       transcription,
       transcription_disabled,

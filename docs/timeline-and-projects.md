@@ -12,7 +12,7 @@ On Mac, the timeline opens in **Simple**. To see **Detailed**, click **All recor
 
 Simple view is a chronological reading list of your day:
 
-- **Date and Day overview**: At the top, click the date to open a month calendar (days with records have a dot underneath). Below the date is a 2–4 sentence **Day overview** covering up to four main threads across work, chats, and conversations.
+- Click the date at the top to open a month calendar. Days with records have a dot underneath. Once a day is over and Tacit has written its **Day overview**, it appears below the date. It covers up to four main topics across work, chats, and conversations in two to four sentences.
 - **Activities along the timeline**: Each row represents one continuous activity with its start and end times (Windows shows the start), title, one- or two-sentence summary, and up to three source icons representing the records actually cited. When a day spans multiple projects, the project name appears inline.
 - **Expand in place**: Click any activity to expand its original records inline. Primary records (AI sessions, chats, recordings, manual notes) appear first, and on Mac and Android a chat reads as one conversation; screen, screen text, and browser records fold into a single expandable row at the bottom.
 - **Drafts vs. polished activities**: New records appear as draft activities immediately with a **hollow dot** and no model call, showing the most informative quote from the segment. Once an activity has been quiet for 30 minutes, Tacit can polish its title and summary in place on the next eligible pass and replaces the hollow dot with a solid dot.
@@ -48,8 +48,13 @@ In the current Mac development build, past days with records can show a basic ti
   - Tacit normally checks for work every 15 minutes. On-demand updates can run earlier. Model limits can delay processing.
   - Full hourly passes update tasks, project overviews, and daily timelines.
   - Opening today’s Timeline can queue an update if there are new drafts and more than 30 minutes have passed since the last summary. A paired phone with View permission can request it too.
-  - The Day overview updates hourly by default (configurable to every 3 hours or evening only in **Settings › Advanced › Summaries** on Mac or **Settings › AI models** on Windows).
-  - At day's end, a wrap-up pass keeps the Simple timeline within 30 activities and merges adjacent segments of the same task.
+  - After the day ends, Tacit writes the Day overview and wraps up the Simple timeline, keeping it within 30 activities and merging adjacent segments of the same task.
+
+### Organize now
+
+To summarize today's drafts without waiting for each activity to go quiet for 30 minutes, open today's Timeline on a Mac with admin access and choose **… › Organize now**. On a paired Android phone with View permission, open today on the home screen and tap **Organize now** next to **N segments not organized yet**.
+
+Tacit accepts one request per device every five minutes. Model cooldowns and the daily usage limit still apply. The first time Tacit confirms the summary model works, it automatically requests one pass if today already has drafts and the library has never been summarized before.
 
 ## Projects and tasks
 
@@ -71,6 +76,8 @@ Each project page answers "where does this project stand right now?":
 
 Click any task under **In progress**—or click **Task history** inside an expanded Timeline activity (works even for tasks without a project)—to read how that task progressed across days in chronological order.
 
+On Mac, right-click a task under **In progress** and choose **Done** or **Abandon**. Click **Undo** on the same row to put it back in progress.
+
 At the bottom of a task view, open **What AI remembers** to review extracted points and fix mistakes:
 
 - **This is wrong**: Rewrite the text. Tacit saves your wording as a user correction while keeping the original supporting records.
@@ -82,6 +89,7 @@ For a decision that replaced an earlier one in the same project, open **Previous
 
 - **Work vs. personal**: A repository directory only nominates a candidate project. The model decides whether a task actually belongs to that project or is personal life (learning and notes inside a repo count toward that project; unrelated reading stays personal and does not appear in project progress).
 - **Auto-archiving**: Tasks are not automatically marked complete. A task with no new activity for 7 active usage days archives automatically.
+- On Mac, right-click a project in the sidebar or open the project page's **…** menu. Choose **Rename…** to change its name. Choose **Move into another project…** to move its tasks and records into a project you select. After you confirm, the original project disappears from the list. The move is permanent.
 - **Removing a project**: Right-click a project in the sidebar or open the `…` menu on the project page and choose **Remove project**. Original records are never deleted; tasks are unbound, the directory stops being auto-detected as a project, and AI tools no longer return it in project progress.
 
 ## Search
@@ -104,9 +112,17 @@ In a public record, choose **Select a quote**, select the version and highlight 
 
 As an administrator, open **AI read history** in the record details to see when a tool received the record in search results or requested its original text. The history covers the audit entries still available on the current background service.
 
+### Ask about your records on Mac
+
+To ask something like “What did we decide about the booklet cover?”, type the question in **Search** and click **Ask** at the right of the search field or press `⌘↩`. For a keyword search, keep using the search box as usual.
+
+Tacit looks for answers in records such as AI sessions, WeChat chats, conversations, and notes. It can use app and page titles and times to place activities, and it keeps screen and web text out of answers. Private records and records excluded from summaries stay out of answers too. Click a numbered citation to open the supporting record. If Tacit finds no answer it can support, it shows **No related records found** and lists what it searched when available.
+
+Use **Ask a follow-up** below the answer to keep going. Tacit uses up to three previous exchanges for context and clears the conversation when you leave Search. **Ask** uses the same model as conversation summaries and follows the same cooldown and daily usage limit. Records sent to the model are logged under **What AI has read**.
+
 ## Menu bar panel, system tray, and desktop widgets
 
 - **Mac menu bar left-click**: Opens a compact panel. Type in the search box at the top and press Return to search in the main window. Below it are capture status with quick pause and a note of how many times AI tools searched your records today (click it to open **What AI has read**), then **Now** (current activity), the last hour's activity bar, your five most recent activities, any pending confirmations, and a button to open the main window. The pause menu ends with **Delete recent records…**.
 - **Mac menu bar right-click**: Opens the full menu, including microphone selection and quitting Tacit.
 - **Windows notification area icon**: Click the Tacit icon in the Windows notification area to reopen the window, pause recording, or quit Tacit. Closing the main window leaves Tacit running in the background.
-- **Desktop widgets (Mac)**: Right-click the macOS desktop, choose **Edit Widgets**, and search for **Tacit**. Both medium and large widgets display the date, Day overview, today's activity bar, and recent activities. Clicking a widget opens today's Timeline. Widgets read a same-day snapshot that excludes Private records and resets at midnight.
+- **Desktop widgets (Mac)**: Right-click the macOS desktop, choose **Edit Widgets**, and search for **Tacit**. Both medium and large widgets display the date, today's activity bar, and recent activities, with a Day overview when available. Clicking a widget opens today's Timeline. Widgets read a same-day snapshot that excludes Private records and resets at midnight.

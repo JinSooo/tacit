@@ -152,6 +152,30 @@ private func outboxRecord(_ body: String = "合成待发送记录") -> Record {
   #expect(buffer.batch(limit: 2).map(\.id) == [fallback.id])
 }
 
+@Test func explicitOutboxRetryDoesNotDuplicateTheMemoryCopyAndCanRecoverImmediately() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let key = SymmetricKey(size: .bits256)
+  var available = false
+  let buffer = OutboxBuffer {
+    guard available else { throw CocoaError(.fileWriteNoPermission) }
+    return try OutboxStore(dataDirectory: root, key: key)
+  }
+  let record = outboxRecord()
+  buffer.retry(at: 1)
+  buffer.enqueue([record], at: 1)
+  buffer.retry([record], at: 2)
+  #expect(buffer.memory.count == 1)
+  #expect(buffer.persistedIDs([record.id]).isEmpty)
+
+  available = true
+  buffer.retry([record], at: 3)
+  #expect(buffer.memory.count == 0)
+  #expect(buffer.persistedIDs([record.id]) == [record.id])
+  let reopened = try OutboxStore(dataDirectory: root, key: key)
+  #expect(reopened.restore(limit: 2).records == [RecordRedaction.record(record)])
+}
+
 @Test func eligibleBatchPublishesCorruptFileQuarantineImmediately() throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }

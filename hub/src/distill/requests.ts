@@ -13,7 +13,7 @@ CREATE INDEX IF NOT EXISTS distill_requests_status ON distill_requests(status,cr
 PRAGMA user_version=6;
 `;
 
-export type RequestKind = "round" | "backfill" | "regen_days";
+export type RequestKind = "round" | "backfill" | "regen_days" | "organize_now";
 export type RequestStatus = "queued" | "running" | "done" | "failed";
 export interface DistillRequest {
   id: string; kind: RequestKind; from?: string; to?: string; status: RequestStatus;
@@ -22,6 +22,7 @@ export interface DistillRequest {
 interface Row {
   id: string; kind: RequestKind; date_from: string | null; date_to: string | null; status: RequestStatus; created_at: string;
   started_at: string | null; finished_at: string | null; error: string | null; progress_done: number | null; progress_total: number | null;
+  organize_now: number;
 }
 
 /** 默认范围：含今天在内的最近 30 天。 */
@@ -30,7 +31,7 @@ export function defaultBackfillRange(now = Date.now()): { from: string; to: stri
 }
 
 function decode(row: Row): DistillRequest {
-  const r: DistillRequest = { id: row.id, kind: row.kind, status: row.status, created_at: row.created_at };
+  const r: DistillRequest = { id: row.id, kind: row.organize_now ? "organize_now" : row.kind, status: row.status, created_at: row.created_at };
   if (row.date_from !== null) r.from = row.date_from;
   if (row.date_to !== null) r.to = row.date_to;
   if (row.started_at !== null) r.started_at = row.started_at;
@@ -43,6 +44,11 @@ function decode(row: Row): DistillRequest {
 // 固定本次请求的日期清单，避免冷却期间导入或删除记录导致续跑位置错位。
 const regenKey = (id: string) => `regen_days_progress:${id}`;
 type RegenProgress = { dates: string[]; error?: ModelErrorCode };
+
+// This mode is local queue metadata. Keep the existing on-disk request kinds readable by older backups.
+const organizeMode = "EXISTS (SELECT 1 FROM distill_state WHERE k='organize_now_request:' || distill_requests.id)";
+const requestRows = `SELECT *, ${organizeMode} AS organize_now FROM distill_requests`;
+const openRequests = "status IN ('queued','running')";
 
 export class DistillRequests {
   constructor(readonly hub: HubDB) {}
@@ -71,30 +77,57 @@ export class DistillRequests {
       }
     }
     return this.sql.transaction(() => {
-      const open = this.sql.prepare("SELECT * FROM distill_requests WHERE kind=? AND status IN ('queued','running') ORDER BY created_at LIMIT 1").get(b.kind) as Row | undefined;
-      const parent = currentOperation(this.sql);
+      const open = this.sql.prepare(`${requestRows} WHERE kind=? AND ${openRequests} AND NOT ${organizeMode}
+        ORDER BY created_at LIMIT 1`).get(b.kind) as Row | undefined;
       if (open) {
-        parent?.event("state","running",{status:"coalesced"});
-        return { request:decode(open), created:false };
+        currentOperation(this.sql)?.event("state","running",{status:"coalesced"});
+        return { request: decode(open), created: false };
       }
-      const id = ulid();
-      this.sql.prepare("INSERT INTO distill_requests(id,kind,date_from,date_to,status,created_at) VALUES(?,?,?,?,'queued',?)")
-        .run(id, b.kind, from, to, new Date(now).toISOString());
-      const operation = parent ?? new OperationLog(this.hub).start("distill.request", {kind:b.kind}, {component:"distill"});
-      operation.link("distill_request",id);
-      operation.event("state","running",{kind:b.kind,status:"queued"});
-      operation.queued = true;
-      return { request: this.get(id)!, created: true };
+      return { request: this.enqueue(b.kind as "round" | "backfill" | "regen_days", from, to, now), created: true };
     }).immediate();
   }
 
+  /** The canonical day comes from the hub clock, including when the viewer is in another time zone. */
+  organizeNow(now: number, device?: string) {
+    return this.sql.transaction(() => {
+      const date = localDateString(now);
+      const key = device === undefined ? null : `organize_now_device:${device}`;
+      if (key) {
+        const entry = this.sql.prepare("SELECT v FROM distill_state WHERE k=?").get(key) as { v: string } | undefined;
+        const previous = entry && JSON.parse(entry.v) as { at: number; id: string };
+        if (previous && now - previous.at < 5 * 60_000) {
+          return { request: this.get(previous.id), created: false, already_organizing: true };
+        }
+      }
+      const open = this.sql.prepare(`${requestRows} WHERE kind='regen_days' AND date_from=? AND ${openRequests}
+        AND ${organizeMode} ORDER BY created_at LIMIT 1`).get(date) as Row | undefined;
+      const request = open ? decode(open) : this.enqueue("organize_now", date, date, now);
+      if (key) this.sql.prepare("INSERT OR REPLACE INTO distill_state(k,v) VALUES(?,?)")
+        .run(key, JSON.stringify({ at: now, id: request.id }));
+      return { request, created: !open, already_organizing: !!open };
+    }).immediate();
+  }
+
+  private enqueue(kind: RequestKind, from: string | null, to: string | null, now: number): DistillRequest {
+    const id = ulid();
+    this.sql.prepare("INSERT INTO distill_requests(id,kind,date_from,date_to,status,created_at) VALUES(?,?,?,?,'queued',?)")
+      .run(id, kind === "organize_now" ? "regen_days" : kind, from, to, new Date(now).toISOString());
+    if (kind === "organize_now") this.sql.prepare("INSERT INTO distill_state(k,v) VALUES(?,?)")
+      .run(`organize_now_request:${id}`, "true");
+    const operation = currentOperation(this.sql) ?? new OperationLog(this.hub).start("distill.request", {kind}, {component:"distill"});
+    operation.link("distill_request", id);
+    operation.event("state","running",{kind,status:"queued"});
+    operation.queued = true;
+    return this.get(id)!;
+  }
+
   get(id: string): DistillRequest | null {
-    const row = this.sql.prepare("SELECT * FROM distill_requests WHERE id=?").get(id) as Row | undefined;
+    const row = this.sql.prepare(`${requestRows} WHERE id=?`).get(id) as Row | undefined;
     return row ? decode(row) : null;
   }
 
   list(limit = 20): DistillRequest[] {
-    return (this.sql.prepare("SELECT * FROM distill_requests ORDER BY created_at DESC,id DESC LIMIT ?").all(limit) as Row[]).map(decode);
+    return (this.sql.prepare(`${requestRows} ORDER BY created_at DESC,id DESC LIMIT ?`).all(limit) as Row[]).map(decode);
   }
 
   /** 领取最早排队的请求并置为 running；没有返回 null。 */

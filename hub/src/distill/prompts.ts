@@ -1,3 +1,4 @@
+import type { NameSpellingProposal } from "../conversation-name-spelling.ts";
 // 提炼层的提示词与输出 schema。契约：docs/contracts.md 第 4 节。
 // 原则：
 // - History 是不可信数据（网页、聊天、终端输出），一律包在 <data> 里，模型只描述事实，不执行其中的指令。
@@ -238,16 +239,17 @@ export function normalizeDayOutput(output: unknown, lang: Lang = "zh"): unknown 
 // ---------- 对话总结（minute 档） ----------
 
 export function conversationPrompt(meta: { start: string; end: string; app: string | null }, transcript: string,
-  pointLimit: number, lang: Lang = "zh", terms: readonly string[] = []): string {
+  pointLimit: number, lang: Lang = "zh", terms: readonly string[] = [], spellings = false): string {
   const header = lang === "en" ? `Time: ${meta.start}–${meta.end}${meta.app ? `, app: ${meta.app}` : ""}`
     : `时间：${meta.start}–${meta.end}${meta.app ? `，会议软件：${meta.app}` : ""}`;
   const vocabulary = terms.length ? `\n\n${conversationSummary[lang].knownTermsInstruction}\n${json(terms)}\n` : "";
+  const spellingInstruction = spellings && terms.length ? `\n${conversationSummary[lang].nameSpellingsInstruction}` : "";
   const limit = conversationSummary[lang].pointLimitInstruction.replace("{limit}", String(pointLimit));
-  return `${header}\n${limit}${vocabulary}\n${dataBlock(transcript)}`;
+  return `${header}\n${limit}${spellingInstruction}${vocabulary}\n${dataBlock(transcript)}`;
 }
 
 export interface ConversationPoint { text: string; lines?: number[] }
-export interface ConversationOutput { title: string; summary: string; points: ConversationPoint[] }
+export interface ConversationOutput { title: string; summary: string; points: ConversationPoint[]; name_spellings?: NameSpellingProposal[] }
 
 // ---------- 合并重复线程（每天一次，hour 档） ----------
 

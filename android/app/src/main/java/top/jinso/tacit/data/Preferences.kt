@@ -47,8 +47,12 @@ class Preferences(context: Context) {
         get() = prefs.getBoolean("microphonePermissionKnown", false)
         set(value) { prefs.edit().putBoolean("microphonePermissionKnown", value).apply() }
     fun setEnabled(source: String, value: Boolean) { prefs.edit().putBoolean("enabled.$source", value).commit() }
+    /** This phone's own automatic expiry of original audio; 0 keeps it forever. */
     var retentionDays: Int get() = prefs.getInt("retention", DEFAULT_AUDIO_RETENTION_DAYS)
-        set(value) { prefs.edit().putInt("retention", value.coerceIn(0, MAX_AUDIO_RETENTION_DAYS)).commit() }
+        set(value) { check(prefs.edit().putInt("retention", value.coerceIn(0, MAX_AUDIO_RETENTION_DAYS)).commit()) { "无法保存录音保留期" } }
+    /** Completed upgrade steps from computer-following audio settings (see audio/LocalAudio.kt). */
+    internal var localAudioVersion: Int get() = prefs.getInt("audio.localVersion", 0)
+        set(value) { check(prefs.edit().putInt("audio.localVersion", value).commit()) { "无法保存录音迁移状态" } }
 
     /** 旧版本的暂停、聊天应用、不记录应用和采集游标都已撤下；留着的暂停标记会让人以为录音被挡住。 */
     fun dropRemovedSettings() {
