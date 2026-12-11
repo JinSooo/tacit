@@ -1,12 +1,11 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.ui.components.PhIcons
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Pause
-import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -93,7 +92,7 @@ internal fun UntranscribedAudioSheet(
                     val clipEnd = scene.untranscribedEnd ?: scene.end
                     GroupCard {
                         Column(
-                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Row(
@@ -101,7 +100,7 @@ internal fun UntranscribedAudioSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
                                         format.timeRangeLabel(clipStart, clipEnd),
                                         style = MaterialTheme.typography.bodyLarge,
@@ -119,7 +118,7 @@ internal fun UntranscribedAudioSheet(
                                         enabled = !busy,
                                     ) {
                                         Icon(
-                                            if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                            if (isPlaying) PhIcons.Pause else PhIcons.Play,
                                             if (isPlaying) strings.text(R.string.preview_stop) else strings.text(R.string.preview_play),
                                             tint = if (isPlaying) tacitColors.accent else tacitColors.ink,
                                         )
@@ -134,7 +133,7 @@ internal fun UntranscribedAudioSheet(
                                 Box(Modifier.weight(1f)) {
                                     when {
                                         failed -> Column(
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
                                             Caption(
                                                 strings.text(R.string.untranscribed_transcribe_failed),

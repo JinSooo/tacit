@@ -6,6 +6,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.padding
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
@@ -66,24 +68,33 @@ internal fun FreeSpaceSettings(app: TacitApp, resumed: Int, notify: (String) -> 
 
     val cacheUsage = cache?.getOrNull()
     val audioPreview = recordings?.getOrNull()
+    // Only what can actually be cleared gets a row; with nothing to clear, one line says so.
+    val showCache = cache == null || cache?.isFailure == true || cacheUsage?.canClear == true
+    val showAudio = recordings == null || recordings?.isFailure == true || (audioPreview?.bytes ?: 0L) > 0L
+    if (!showCache && !showAudio) {
+        Text(strings.text(R.string.nothing_to_free), Modifier.padding(horizontal = GroupTextInset),
+            color = tacitColors.muted, style = readingTextStyle)
+        return
+    }
     GroupCard {
-        SettingsRow(strings.text(R.string.timeline_cache), status = strings.text(R.string.timeline_cache_cleanup_hint),
+        if (showCache) SettingsRow(strings.text(R.string.timeline_cache), status = strings.text(R.string.timeline_cache_cleanup_hint),
             value = cacheUsage?.bytes?.let(::size)) {
             if (cache?.isFailure == true) TextAction(strings.text(R.string.retry), {
                 app.recentOperations.record(DiagnosticButton.RETRY)
                 refresh++
-            }, enabled = !busy)
+            }, enabled = !busy, color = tacitColors.accent)
             else if (cacheUsage?.canClear == true) {
-                TextAction(strings.text(R.string.clear_cache), { reclaim { app.sync.discardTimelineCache() } }, enabled = !busy)
+                TextAction(strings.text(R.string.clear_cache), { reclaim { app.sync.discardTimelineCache() } }, enabled = !busy,
+                    color = tacitColors.accent)
             }
         }
-        GroupDivider()
-        SettingsRow(strings.text(R.string.transcribed_recordings), status = strings.text(R.string.audio_cleanup_hint),
+        if (showCache && showAudio) GroupDivider()
+        if (showAudio) SettingsRow(strings.text(R.string.transcribed_recordings), status = strings.text(R.string.audio_cleanup_hint),
             value = audioPreview?.bytes?.let(::size)) {
             if (recordings?.isFailure == true) TextAction(strings.text(R.string.retry), {
                 app.recentOperations.record(DiagnosticButton.RETRY)
                 refresh++
-            }, enabled = !busy)
+            }, enabled = !busy, color = tacitColors.accent)
             else if ((audioPreview?.bytes ?: 0L) > 0L) {
                 TextAction(strings.text(R.string.delete), { confirm = audioPreview }, enabled = !busy, color = tacitColors.attention)
             }

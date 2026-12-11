@@ -23,6 +23,7 @@
     <string name="audio_processing_failed">Couldn\'t process audio. Check your models and storage, then try again.</string>
     <string name="audio_retention">Original audio retention</string>
     <string name="free_up_space">Free up space</string>
+    <string name="nothing_to_free">Nothing to clear right now</string>
     <string name="timeline_cache">Timeline cache</string>
     <string name="timeline_cache_cleanup_hint">Downloads again the next time this phone syncs.</string>
     <string name="device_filter">Filter by device</string>
@@ -31,7 +32,7 @@
     <string name="device_phone">Phone</string>
     <string name="device_windows">Windows PC</string>
     <string name="clear_cache">Clear</string>
-    <string name="transcribed_recordings">Original audio with saved transcripts</string>
+    <string name="transcribed_recordings">Audio on this phone</string>
     <string name="audio_cleanup_hint">Deletes original audio from this device and keeps the transcripts.</string>
     <string name="confirm_audio_cleanup">Delete original audio with saved transcripts?</string>
     <string name="confirm_audio_cleanup_message">This permanently deletes up to %1$s of original audio and keeps the transcripts.</string>
@@ -57,7 +58,7 @@
     <string name="connect_scan">Scan to connect</string>
     <string name="connecting_mac">Connecting to computer…</string>
     <string name="pair_connected">Connected</string>
-    <string name="connection_hint">In Tacit on your computer, open Settings › Devices › Add device (under Devices &amp; connections on Windows), then scan the code there.</string>
+    <string name="connection_hint">In Tacit on your computer, open Settings › Devices › Add device and scan the code there.</string>
     <string name="pairing_transcript_scope">After connecting, this phone’s transcripts go to that computer, including past ones that aren’t private. Audio stays on the phone, and earlier computers keep their copies.</string>
     <string name="connection_test_passed">Connection works.</string>
     <string name="connection_unavailable">Couldn\'t read the connection status. Check the local record library.</string>
@@ -77,7 +78,6 @@
     <string name="day_heading">MMM d</string>
     <string name="day_heading_note">%1$s, %2$s</string>
     <string name="day_heading_year">MMMM d, yyyy</string>
-    <string name="year_pattern">yyyy</string>
     <string name="delete">Delete</string>
     <string name="delete_api_key">Delete API key</string>
     <string name="delete_api_key_message">If the service requires an API key, summaries pause until you add one.</string>
@@ -132,8 +132,8 @@
     <string name="invite_paste">Paste invite link</string>
     <string name="keep_existing_key">Leave blank to keep the saved key</string>
     <string name="keep_forever">Keep indefinitely</string>
+    <string name="retention_custom">Custom…</string>
     <string name="last_sync">Last sync</string>
-    <string name="connected_computer">Connected computer</string>
     <string name="later_corrections">Later corrections</string>
     <string name="local_audio_deleted">All local original audio deleted</string>
     <string name="local_recordings">Local original audio</string>
@@ -202,6 +202,7 @@
     <string name="operation_failed">Couldn\'t complete the action. Try again later.</string>
     <string name="originals_empty">No original text available</string>
     <string name="originals_unavailable">Couldn\'t load the original text</string>
+    <string name="originals_no_network">The phone is offline; the original text needs a connection</string>
     <string name="pending_upload">Pending upload</string>
     <string name="permission_missing">Access is off</string>
     <string name="permission_missing_hint">Access is off. Check app info.</string>
@@ -283,12 +284,15 @@
     <string name="ask_looking">Looking…</string>
     <string name="ask_follow_up">Ask a follow-up</string>
     <string name="ask_not_found">No related records found</string>
-    <string name="ask_searched">Searched:\n%1$s</string>
+    <string name="ask_searched">Searched: %1$s</string>
     <string name="ask_failed">This lookup didn\'t finish. Try asking again.</string>
     <string name="ask_computer_unavailable">Couldn\'t reach your computer.</string>
     <string name="ask_budget">Today\'s model usage limit is reached. You can ask again tomorrow.</string>
     <string name="ask_paused">The model service is unavailable for now. You can ask again after %1$s.</string>
     <string name="search_phone_conversations">Search conversations on this phone</string>
+    <string name="search_phone_and_timeline">Search conversations and the timeline</string>
+    <string name="search_ask_instead">Ask about all records</string>
+    <string name="clear_search">Clear</string>
     <string name="select_date">Choose date</string>
     <string name="service_address">Service address</string>
     <string name="settings">Settings</string>
@@ -414,6 +418,8 @@
     <string name="voices_unavailable">Couldn\'t read the voice list</string>
     <string name="weekday_pattern">EEEE</string>
     <string name="yesterday">Yesterday</string>
+    <string name="read_yesterday">Continue to yesterday</string>
+    <string name="read_previous_day">Continue to %1$s</string>
     <string name="yesterday_at">Yesterday at %1$s</string>
     <plurals name="audio_without_voice">
         <item quantity="one">%1$s recording not transcribed</item>
@@ -471,7 +477,6 @@
     <string name="acceleration_files_missing">Some acceleration model files are missing.</string>
     <string name="acceleration_unsupported">This phone doesn\'t support hardware acceleration.</string>
     <string name="acceleration_cleanup_failed">Couldn\'t clear the previous acceleration download.</string>
-    <string name="models_import_folder_hint">Import a folder containing the speech models.</string>
     <string name="model_folder_duplicate">More than one file or folder is named %1$s.</string>
     <string name="go_to_system_settings">Go to system settings</string>
     <string name="permission_blocked_hint">Android won\'t ask again. Turn it on in system settings.</string>
@@ -557,6 +562,14 @@
     <string name="diagnostic_recording_pause_button">Tapped to stop recording</string>
     <string name="diagnostic_recording_resume_button">Tapped to start recording</string>
     <string name="diagnostic_confirm_recent_delete">Confirmed deletion of recent recordings</string>
+    <string name="diagnostic_opened_recent_delete">Opened Delete recent recordings</string>
+    <string name="diagnostic_opened_rewrite">Opened Rewrite this activity</string>
+    <string name="diagnostic_opened_segment_delete">Opened Delete this activity</string>
+    <string name="diagnostic_opened_report">Opened a report</string>
+    <plurals name="diagnostic_repeated">
+        <item quantity="one">%1$s</item>
+        <item quantity="other">%1$s, %2$s times</item>
+    </plurals>
     <string name="diagnostic_confirm_rewrite">Saved a rewritten segment</string>
     <string name="diagnostic_confirm_segment_delete">Confirmed deletion of a segment</string>
 

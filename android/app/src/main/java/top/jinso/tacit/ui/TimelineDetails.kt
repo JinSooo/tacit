@@ -180,7 +180,7 @@ internal fun TimelineTimes(start: Instant, end: Instant?, activeSeconds: Double)
     val (from, to) = format.segmentTimes(start, end, activeSeconds)
     Column(Modifier.width(format.timeColumnWidth.dp).padding(top = 5.dp)
         .clearAndSetSemantics { contentDescription = listOfNotNull(from, to).joinToString("–") },
-        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(from, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = tacitColors.ink)
         if (to != null) Caption(to)
     }
@@ -215,7 +215,7 @@ internal fun ProjectedTimelineRow(item: TimelineItem, modifier: Modifier, visibl
 internal fun TitleLineMarks(content: @Composable RowScope.() -> Unit) {
     val line = with(LocalDensity.current) { MaterialTheme.typography.titleLarge.lineHeight.toDp() }
     Row(Modifier.padding(start = 12.dp, top = ((line - 16.dp) / 2).coerceAtLeast(0.dp)),
-        horizontalArrangement = Arrangement.spacedBy(6.dp), content = content)
+        horizontalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }
 
 @Composable
@@ -235,6 +235,9 @@ internal fun TimelineDetails(
     var fetched by remember(item.id) { mutableStateOf<List<TimelineOriginal>?>(null) }
     val originals = fetched?.filter { it.id in remoteIds }
     var offline by remember(remoteIds, invalidation) { mutableStateOf(false) }
+    // Why the originals could not be read, and how many tries failed: a known lack of network is said at once.
+    var noNetwork by remember(remoteIds, invalidation) { mutableStateOf(false) }
+    var failures by remember(remoteIds, invalidation) { mutableIntStateOf(0) }
     val retries = remember(remoteIds, invalidation) { Channel<Unit>(Channel.CONFLATED) }
     LaunchedEffect(owner, remoteIds, invalidation) {
         if (remoteIds.isEmpty()) return@LaunchedEffect
@@ -252,14 +255,25 @@ internal fun TimelineDetails(
             try {
                 while (true) {
                     offline = false
+                    noNetwork = activeNetwork.get() == null
+                    if (noNetwork) {
+                        // No network at all: waiting out every address and the mailbox would only keep a spinner up.
+                        fetched = null
+                        offline = true
+                        failures++
+                        retries.receive()
+                        continue
+                    }
                     try {
                         fetched = app.sync.timelineOriginals(remoteIds)
+                        failures = 0
                         break
                     } catch (error: CancellationException) {
                         throw error
                     } catch (_: Exception) {
                         fetched = null
                         offline = true
+                        failures++
                         retries.receive()
                     }
                 }
@@ -276,8 +290,9 @@ internal fun TimelineDetails(
     var showsBackdrop by remember(item.id) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         PageBar("", onBack)
-        LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 32.dp)) {
-            val gap = Modifier.padding(top = 20.dp)
+        LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 32.dp)) {
+            // Blocks from different sources sit well apart; lines inside one block stay close.
+            val gap = Modifier.padding(top = 32.dp)
             item(key = "head") {
                 Column {
                     val end = format.segmentTimes(item.start, item.end, item.activeSeconds).second
@@ -301,12 +316,14 @@ internal fun TimelineDetails(
                 offline -> item(key = "offline") {
                     Row(Modifier.itemMotion(this).then(gap), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(strings.text(R.string.originals_unavailable), Modifier.weight(1f), color = tacitColors.muted)
+                        Text(strings.text(if (noNetwork) R.string.originals_no_network else R.string.originals_unavailable),
+                            Modifier.weight(1f), color = tacitColors.attention, style = readingTextStyle)
                         TextAction(strings.text(R.string.retry), {
                             app.recentOperations.record(DiagnosticButton.RETRY)
                             retries.trySend(Unit)
-                        })
-                        ReportAction(reportOriginals)
+                        }, color = tacitColors.accent)
+                        // Reporting is for a failure that a retry did not fix, not for a phone that is simply offline.
+                        if (failures > 1 && !noNetwork) ReportAction(reportOriginals)
                     }
                 }
                 originals == null -> item(key = "loading") { ProgressLine(Modifier.itemMotion(this).then(gap).fillMaxWidth()) }
@@ -322,17 +339,17 @@ internal fun TimelineDetails(
                         if (messages == null || record !in messages) {
                             item(key = "original-${record.id}") { OriginalRecord(record, Modifier.itemMotion(this).then(gap)) }
                         } else if (listed.add(chat)) {
-                            // One chat reads top to bottom, like in the chat app. A private chat needs no name: its people are named on each line.
-                            val group = messages.any { m -> chatOf(m.source, m.title)?.second.let { it != chat && it != SPEAKER_ME } }
-                            if (chats.size > 1 || group) item(key = "chat-$chat") {
+                            // One chat reads top to bottom, like in the chat app.
+                            // Every chat opens with where it was said, so it never reads as the tail of the block above.
+                            item(key = "chat-$chat") {
                                 Row(Modifier.itemMotion(this).then(gap), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     SourceIcon(record.source)
                                     Caption(chat.orEmpty())
                                 }
                             }
                             messages.forEachIndexed { index, message ->
-                                val top = if (index == 0 && chats.size == 1 && !group) 20.dp else 8.dp
+                                val top = if (index == 0) 12.dp else 8.dp
                                 item(key = "original-${message.id}") { ChatLine(message, Modifier.itemMotion(this).padding(top = top)) }
                             }
                         }
@@ -377,7 +394,7 @@ internal fun OriginalRecord(record: TimelineOriginal, modifier: Modifier) {
     val turns = if (record.source in agentSessionTools) sessionTurns(record.body) else emptyList()
     var showRaw by remember(record.id) { mutableStateOf(false) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(if (turns.isEmpty() && !isConversation(record.source)) 4.dp else 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SourceIcon(record.source)
             Caption(format.clock(record.start.toEpochMilli()))
             // A session's stored title is "tool · project · first sentence", and the sentence opens the text below.

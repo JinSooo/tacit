@@ -12,6 +12,8 @@ import top.jinso.tacit.core.readableTranscriptTurns
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.sources.Sources
+import top.jinso.tacit.sync.LocalTimelineDay
+import top.jinso.tacit.sync.LocalTimelineItem
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -139,6 +141,39 @@ internal data class PhoneConversationSearch(
             }.take(AskContract.perQuery).toList()
     }
 
+}
+
+/** A computer timeline segment already cached on this phone whose title or description holds the phrase. */
+internal data class TimelineSearchHit(
+    val date: LocalDate, val segment: LocalTimelineItem, val titleMatch: IntRange?, val snippet: ConversationSnippet?,
+) {
+    /** The same key the home page gives this segment, so opening it lands on the page the home row opens. */
+    val entryKey get() = "projected-${segment.key}"
+}
+
+/**
+ * Search the computer's timeline as the home page shows it, on the phone and offline. A segment made only of this
+ * phone's own recordings is left out: the home page shows that conversation instead, and the conversation search
+ * already finds it, so one thing never appears twice.
+ */
+internal fun findTimelineSegments(
+    days: Map<LocalDate, LocalTimelineDay>, localRootIds: Set<String>, query: String,
+): List<TimelineSearchHit> {
+    val phrase = query.trim()
+    if (phrase.isEmpty()) return emptyList()
+    return days.flatMap { (date, day) ->
+        day.entries.mapNotNull { segment ->
+            val item = segment.item
+            if (item.recordIds.isNotEmpty() && (item.recordIds - localRootIds).isEmpty()) return@mapNotNull null
+            val inTitle = item.title.indexOf(phrase, ignoreCase = true).takeIf { it >= 0 }
+            val inDescription = item.description.indexOf(phrase, ignoreCase = true).takeIf { it >= 0 }
+            if (inTitle == null && inDescription == null) return@mapNotNull null
+            TimelineSearchHit(
+                date, segment, inTitle?.let { it until it + phrase.length },
+                inDescription?.let { conversationSnippet(item.description, it until it + phrase.length) },
+            )
+        }
+    }.sortedWith(compareByDescending<TimelineSearchHit> { it.segment.item.start }.thenBy { it.segment.key })
 }
 
 /** The detail page reads every version line by line; a line correction keeps the clock and speaker on each line. */
