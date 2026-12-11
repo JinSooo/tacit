@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { newestCorrection, privateLineage, publicRecord } from "../record-catalog.ts";
 import { toLocalIso } from "../../../packages/record/index.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
@@ -149,6 +150,8 @@ export function overviewFromDayItems(items: Pick<ReviewItem, "id" | "t_start" | 
 export type PolishedSegment = {
   id: string; anchor: string; start: number; end: number;
   record_ids: string[]; dependencies: string[]; model_dependencies?: string[]; pending?: true;
+  /** Which activity (app, chat or session) the rows were grouped under, hashed: a renamed chat is written again. */
+  activity?: string;
   outcome?: "polished" | "omitted";
   omission_reason?: "request_only" | "empty";
   failure?: { reason: PolishFailure; count: number };
@@ -1056,6 +1059,7 @@ function checkpoint<T extends Candidate>(candidate: T, overlapping: ReviewRecord
     id: anchor, anchor, start: candidate.start, end: candidate.end,
     record_ids: [...new Set(recordMembership(candidate, overlapping).map(r => r.id))],
     dependencies: [...new Set(overlapping.map(r => r.id))],
+    activity: createHash("sha256").update(candidate.activity.key).digest("hex").slice(0, 16),
   } };
 }
 
@@ -1104,6 +1108,8 @@ function matchCheckpoints<T extends Candidate>(candidates: Checkpoint<T>[], deta
     if (old.start === snapshot.start && old.end === snapshot.end &&
         sameIds(old.record_ids, snapshot.record_ids) &&
         (!detail?.polished_segments || sameIds(old.dependencies, snapshot.dependencies)) &&
+        // Checkpoints written before the activity was kept are taken as unchanged rather than written again.
+        (old.activity === undefined || old.activity === snapshot.activity) &&
         (merged || !oldClaims || JSON.stringify(oldClaims) === JSON.stringify(candidateClaims(candidate)))) unchanged.add(old);
   }
   const incompleteGroups = new Set(previous.filter(part => !unchanged.has(part) || part.pending).map(ownerId));

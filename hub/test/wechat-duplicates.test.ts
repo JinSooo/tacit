@@ -146,9 +146,10 @@ test("同一份导出里相同的短回复都留下，读窗口再读到时不�
     expect(hub.db.ingest([android({ body: "好的", at: "2026-12-10T10:00:00+08:00" }),
       android({ body: "好的", at: "2026-12-10T10:30:00+08:00" })])).toEqual({ accepted: 0, duplicates: 2, rejected: [] });
     expect(hub.db.ingest([weChatMessage({ body: "好的", at: "2026-12-10T10:31:00+08:00" })])).toEqual(duplicate);
+    // Each stored reply stands for one window copy: 10:31 already used one of the two, so one of these two stays.
     const reread = [weChatMessage({ body: "好的", at: "2026-12-10T09:58:00+08:00", shownTime: "09:58" }),
       weChatMessage({ body: "好的", at: "2026-12-10T10:02:00+08:00", shownTime: "10:02" })];
-    expect(hub.db.ingest(reread)).toEqual({ accepted: 0, duplicates: 2, rejected: [] });
+    expect(hub.db.ingest(reread)).toEqual({ accepted: 1, duplicates: 1, rejected: [] });
   } finally { hub.cleanup(); }
 });
 
@@ -195,7 +196,11 @@ test("转发和读窗口名字不同、个别字识别错时，按先后顺序�
   try {
     expect(hub.db.ingest(windowReads()).accepted).toBe(4);
     const batch = forwarded();
-    expect(hub.db.ingest(batch)).toEqual({ accepted: 1, duplicates: 4, rejected: [] });
+    // The misread in the middle sits between paired messages and is a copy. The last paired one differs by a
+    // character at the edge of what the window read, which a correction would too, so it stays.
+    expect(hub.db.ingest(batch)).toEqual({ accepted: 2, duplicates: 3, rejected: [] });
+    expect(hub.db.stored(batch[2]!.id)).toBeNull();
+    expect(hub.db.stored(batch[3]!.id)?.body).toBe("滴灌管换好后记得把阀门拧紧，不然会漏水");
     expect(hub.db.stored(batch[4]!.id)?.body).toBe("明天早上八点在苗圃门口集合");
   } finally { hub.cleanup(); }
 });
@@ -203,9 +208,10 @@ test("转发和读窗口名字不同、个别字识别错时，按先后顺序�
 test("先转发、后读到窗口时，识别错字的那份同样不再记", () => {
   const hub = setup();
   try {
-    expect(hub.db.ingest(forwarded().slice(0, 3)).accepted).toBe(3);
-    const reads = [...windowReads().slice(0, 3), window("11:06", "门口的指示牌我来搬", "小禾")];
-    expect(hub.db.ingest(reads)).toEqual({ accepted: 1, duplicates: 3, rejected: [] });
+    expect(hub.db.ingest(forwarded().slice(0, 4)).accepted).toBe(4);
+    const reads = [...windowReads().slice(0, 3), window("11:00", "滴灌管换好后记得把阀门拧紧，不然会漏水"),
+      window("11:06", "门口的指示牌我来搬", "小禾")];
+    expect(hub.db.ingest(reads)).toEqual({ accepted: 1, duplicates: 4, rejected: [] });
   } finally { hub.cleanup(); }
 });
 
