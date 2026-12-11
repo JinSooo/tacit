@@ -222,32 +222,32 @@ export const DOC_GROUPS: readonly DocGroupMeta[] = [
     id: "start",
     title: { en: "Getting started", zh: "入门" },
     description: {
-      en: "Install Tacit and finish first-launch setup.",
-      zh: "安装客户端，完成首次设置。",
+      en: "Install Tacit on a Mac or an Android phone and get your first records.",
+      zh: "在 Mac 或 Android 手机上装好 Tacit，拿到第一条记录。",
     },
   },
   {
     id: "guides",
     title: { en: "Using Tacit", zh: "使用指南" },
     description: {
-      en: "Read your timeline, connect devices, and choose what to record.",
-      zh: "回看时间线，连接设备，选择记录哪些内容。",
+      en: "Connect AI tools, read your timeline, and choose what to record.",
+      zh: "接上 AI 工具，回看时间线，选择记录哪些内容。",
     },
   },
   {
     id: "help",
     title: { en: "Questions & troubleshooting", zh: "疑问与排障" },
     description: {
-      en: "Direct answers to common product questions and step-by-step fixes when something goes wrong.",
-      zh: "系统解答产品常见疑问，并提供打不开、未更新、未转写等问题的排查方法。",
+      en: "Common questions, and what to check when something goes wrong.",
+      zh: "常见疑问，以及出问题时怎么查。",
     },
   },
   {
     id: "advanced",
-    title: { en: "Advanced & self-hosting", zh: "进阶与自部署" },
+    title: { en: "Other platforms & advanced", zh: "其他版本与进阶" },
     description: {
-      en: "Standalone Docker deployment, app bundle internals, release builds, and source plugin specs.",
-      zh: "Docker 独立后台部署、应用包与发版机制，以及扩展数据源规格说明。",
+      en: "Tacit for Windows, self-hosting with Docker, app bundle internals, and source plugins.",
+      zh: "Windows 版、用 Docker 自建后台、安装包结构和数据源插件。",
     },
   },
 ] as const;
@@ -256,37 +256,19 @@ export const DOCS: readonly DocMeta[] = [
   {
     slug: "trial-guide",
     group: "start",
-    navTitle: { en: "Getting started", zh: "快速上手" },
+    navTitle: { en: "Get started", zh: "快速上手" },
     summary: {
-      en: "Install on Mac, grant permissions, and connect your first AI tool.",
-      zh: "在 Mac 上安装、授权并连接第一个 AI 工具。",
+      en: "Install on a Mac, open your first record, then set up what you need next.",
+      zh: "在 Mac 上安装并打开第一条记录，再按需设置。",
     },
   },
   {
-    slug: "windows",
+    slug: "android-and-sync",
     group: "start",
-    navTitle: { en: "Tacit for Windows", zh: "Windows 版 Tacit" },
+    navTitle: { en: "Android & sync", zh: "Android 与多设备同步" },
     summary: {
-      en: "Install on Windows 10 or 11 (x64), choose sources, enable WeChat capture, connect AI tools, update, and review limitations.",
-      zh: "在 Windows 10 或 11（x64）上安装、配置数据源与微信对话、连接 AI 工具、更新及已知限制。",
-    },
-  },
-  {
-    slug: "timeline-and-projects",
-    group: "guides",
-    navTitle: { en: "Timeline & projects", zh: "时间线与项目" },
-    summary: {
-      en: "Simple vs. Detailed views, real-time drafts, Day overview, project progress, task corrections, search, and widgets.",
-      zh: "简约与详细两档视图、实时草稿与润色、当天概述、项目页、事项纠错、搜索与桌面小组件。",
-    },
-  },
-  {
-    slug: "sources-and-recording",
-    group: "guides",
-    navTitle: { en: "Sources & recording", zh: "数据源与录音" },
-    summary: {
-      en: "Supported AI session readers, local voice transcription, voice confirmation, meeting rules, WeChat, and screen skeleton.",
-      zh: "支持的 10 个 AI 会话读取器、本机录音转写、声纹确认、会议规则、微信对话与屏幕骨架。",
+      en: "Record and transcribe on the phone alone, or pair it with a Mac over Wi-Fi, Tailscale, or an encrypted mailbox.",
+      zh: "手机单独录音转写，或与 Mac 配对，经局域网、Tailscale 或加密信箱同步。",
     },
   },
   {
@@ -294,17 +276,26 @@ export const DOCS: readonly DocMeta[] = [
     group: "guides",
     navTitle: { en: "AI tools & models", zh: "AI 工具与模型" },
     summary: {
-      en: "Record AI sessions, let assistants query your history, and choose a summary model.",
-      zh: "记录 AI 会话，让助手查询原文，选择整理模型。",
+      en: "Let AI tools look up your records over MCP, and choose the model that sorts your day.",
+      zh: "让 AI 工具通过 MCP 查你的记录，选择整理每天用的模型。",
     },
   },
   {
-    slug: "android-and-sync",
+    slug: "timeline-and-projects",
     group: "guides",
-    navTitle: { en: "Android & sync", zh: "Android 与多设备同步" },
+    navTitle: { en: "Timeline & projects", zh: "时间线与项目" },
     summary: {
-      en: "Pair a phone with Mac or Windows. Sync over Wi-Fi, Tailscale, or an encrypted mailbox.",
-      zh: "手机配对 Mac 或 Windows，通过局域网、Tailscale 或加密信箱同步。",
+      en: "Read each day and its original words, search for a line you remember, and follow projects.",
+      zh: "按天回看活动和原话，搜一句记得的话，在项目页看进展和没定的事。",
+    },
+  },
+  {
+    slug: "sources-and-recording",
+    group: "guides",
+    navTitle: { en: "Sources & recording", zh: "数据源与录音" },
+    summary: {
+      en: "Which of 10 AI tools are recorded, how recordings are transcribed on the device, and what WeChat and the screen add.",
+      zh: "会记下哪 10 款 AI 工具、录音怎么在设备上转写、微信和屏幕记下什么。",
     },
   },
   {
@@ -312,26 +303,26 @@ export const DOCS: readonly DocMeta[] = [
     group: "guides",
     navTitle: { en: "Privacy & data", zh: "隐私与数据安全" },
     summary: {
-      en: "What stays local vs. what can leave your device, encryption and key backups, built-in exclusions, Private records, and deletion.",
-      zh: "什么留在本机、什么可能离开、加密与密钥备份、内置排除、私密记录与真删机制。",
+      en: "What stays on your devices and what can leave, encryption, backups, private records, and deletion.",
+      zh: "哪些留在设备上、哪些会发出去，加密、备份、私密记录和删除。",
     },
   },
   {
     slug: "faq",
     group: "help",
-    navTitle: { en: "Product FAQ", zh: "产品常见问题" },
+    navTitle: { en: "FAQ", zh: "常见问题" },
     summary: {
-      en: "Answers to common questions about positioning, cost, timeline drafts, recording privacy, MCP tools, and supported platforms.",
-      zh: "解答关于产品定位、费用、时间线草稿、录音隐私、MCP 接入与支持平台的常见疑问。",
+      en: "Cost, recording privacy, connecting AI tools, supported platforms, and more.",
+      zh: "费用、录音隐私、接入 AI 工具、支持的平台等常见疑问。",
     },
   },
   {
     slug: "troubleshooting",
     group: "help",
-    navTitle: { en: "Troubleshooting", zh: "常见问题排查" },
+    navTitle: { en: "Troubleshooting", zh: "出错了怎么办" },
     summary: {
-      en: "What to check when Tacit won’t open, a source stops recording, sync stalls, or AI tools cannot connect.",
-      zh: "应用打不开、后台起不来、来源缺失、整理未更新、录音未转写与导出诊断信息的排查办法。",
+      en: "What to check when Tacit won’t open, stops recording, doesn’t update summaries, or leaves a recording untranscribed.",
+      zh: "打不开、没在记、整理没更新、录音没转写时怎么查，以及怎么导出诊断信息。",
     },
   },
   {
@@ -340,7 +331,16 @@ export const DOCS: readonly DocMeta[] = [
     navTitle: { en: "Changelog", zh: "更新日志" },
     summary: {
       en: "What changed in each released version of Tacit for Mac and Android.",
-      zh: "查看 Tacit 已发布的 Mac 和 Android 版本有哪些变化。",
+      zh: "Tacit 已发布的 Mac 和 Android 版本各改了什么。",
+    },
+  },
+  {
+    slug: "windows",
+    group: "advanced",
+    navTitle: { en: "Tacit for Windows", zh: "Windows 版 Tacit" },
+    summary: {
+      en: "Install on Windows 10 or 11 (x64), choose sources, record WeChat, connect AI tools, and update. Development is focused on Mac and Android.",
+      zh: "在 Windows 10 或 11（x64）上安装、选择来源、记录微信、接入 AI 工具和更新。开发重心在 Mac 和 Android。",
     },
   },
   {
@@ -349,7 +349,7 @@ export const DOCS: readonly DocMeta[] = [
     navTitle: { en: "Server deployment", zh: "服务端部署" },
     summary: {
       en: "Run the encrypted background service on an always-on Linux server or Windows PC with Docker.",
-      zh: "使用 Docker 在 Linux 服务器或 Windows 电脑上独立部署 24 小时在线的后台服务。",
+      zh: "用 Docker 在 Linux 服务器或 Windows 电脑上单独部署 24 小时在线的后台服务。",
     },
   },
   {
@@ -357,7 +357,7 @@ export const DOCS: readonly DocMeta[] = [
     group: "advanced",
     navTitle: { en: "Installation & releases", zh: "安装与发布" },
     summary: {
-      en: "Inside the Mac app bundle, background runtime layout, signing, automatic updates, and release builds.",
+      en: "Inside the Mac app bundle, signing, automatic updates, uninstalling, and release builds.",
       zh: "安装包结构、自签名与首次放行、更新机制、卸载方式与发版构建流程。",
     },
   },
@@ -366,7 +366,7 @@ export const DOCS: readonly DocMeta[] = [
     group: "advanced",
     navTitle: { en: "Source plugins", zh: "数据源插件说明" },
     summary: {
-      en: "Manifest format, runtime contract, permissions preview, and packaging specification for custom sources.",
+      en: "Manifest format, runtime contract, permissions preview, and packaging for custom sources.",
       zh: "扩展数据源的清单格式、运行协议、权限预览与更新卸载规格说明。",
     },
   },
@@ -1235,6 +1235,101 @@ function renderRootRedirectPage(): string {
 `;
 }
 
+/**
+ * 任何不存在的地址都由托管方返回这一页（Cloudflare Pages 找到根目录的 404.html 后返回 404 状态，
+ * 而不是把根页面当成单页应用回退）。页面可能出现在任意深度，所以只用以 / 开头的绝对路径。
+ * 语言按地址前缀判断，其次看保存的选择和浏览器语言。
+ */
+export function renderNotFoundPage(): string {
+  const enso = readFileSync(join(src, "assets/enso.svg"), "utf8")
+    .replace(/<\?xml[^>]*>/, "")
+    .replace("<svg ", '<svg class="mark" aria-hidden="true" ');
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>找不到这一页 | Page not found | Tacit</title>
+  <meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#181716" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="/assets/favicon.ico" sizes="any">
+  <link rel="icon" href="/assets/favicon-32.png" type="image/png" sizes="32x32">
+  <script>
+    (() => {
+      let lang = null;
+      const path = location.pathname;
+      if (path.startsWith("/zh/")) lang = "zh";
+      else if (path.startsWith("/en/")) lang = "en";
+      if (!lang) {
+        try {
+          const saved = localStorage.getItem("tacit-lang");
+          if (saved === "zh" || saved === "en") lang = saved;
+        } catch {}
+      }
+      if (!lang) lang = String(navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
+      document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+      document.documentElement.dataset.lang = lang;
+      document.title = lang === "zh" ? "找不到这一页 | Tacit" : "Page not found | Tacit";
+    })();
+  </script>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --paper: #fbfaf7; --ink: #1c1b1a; --reading: #45413c; --muted: #6e6860; --line: #e7e3dc; --accent: #3b7468; --on-accent: #ffffff;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --paper: #181716; --ink: #f2efea; --reading: #ccc7c0; --muted: #a8a197; --line: #2f2c29; --accent: #7db8a9; --on-accent: #181716; }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100svh; display: grid; place-items: center; padding: 32px 16px;
+      background: var(--paper); color: var(--ink);
+      font: 16px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    main { width: min(100%, 480px); display: grid; justify-items: start; gap: 16px; }
+    main > div { display: grid; justify-items: start; gap: 12px; }
+    .mark { width: 48px; height: 48px; fill: currentColor; color: var(--ink); }
+    h1 { margin: 8px 0 0; font: 600 32px/1.25 "Songti SC", "STSong", "Source Han Serif SC", "Noto Serif SC", Georgia, serif; }
+    html[lang="en"] h1 { font-family: ui-serif, "New York", Georgia, serif; letter-spacing: -0.01em; }
+    p { margin: 0; color: var(--reading); }
+    nav { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; margin-top: 12px; }
+    a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--muted); text-decoration-thickness: 1px; text-underline-offset: 4px; }
+    a:hover { text-decoration-color: currentColor; }
+    a.primary { display: inline-flex; align-items: center; height: 44px; padding: 0 20px; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-weight: 600; text-decoration: none; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
+    [data-lang="zh"] [lang="en"], [data-lang="en"] [lang="zh-CN"] { display: none; }
+    html:not([data-lang]) [lang="en"] { display: none; }
+  </style>
+</head>
+<body>
+  <main>
+    ${enso.trim()}
+    <div lang="zh-CN">
+      <h1>找不到这一页</h1>
+      <p>链接可能写错了，或者这一页已经换了地址。</p>
+      <nav aria-label="接下来去哪儿">
+        <a class="primary" href="/zh/">回到首页</a>
+        <a href="/zh/docs/">文档</a>
+        <a href="/zh/download/">下载</a>
+      </nav>
+    </div>
+    <div lang="en">
+      <h1>Page not found</h1>
+      <p>The link may be mistyped, or this page has moved.</p>
+      <nav aria-label="Where to next">
+        <a class="primary" href="/en/">Back to home</a>
+        <a href="/en/docs/">Docs</a>
+        <a href="/en/download/">Download</a>
+      </nav>
+    </div>
+  </main>
+</body>
+</html>
+`;
+}
+
 function renderDocsShell(options: {
   locale: Locale;
   pageTitle: string;
@@ -1288,16 +1383,17 @@ function renderDocsShell(options: {
         searchLoading: "正在加载索引…",
         searchError: "无法加载搜索索引",
         searchHint: "按 / 聚焦搜索",
-        footerTagline: "把 AI 对话、聊天和录音放进一条可搜索的时间线。",
+        footerTagline: "AI 对话、聊天和录音，自动放进一条时间线。",
+        githubAria: "在 GitHub 上查看源码",
         footerAria: "页脚链接",
-        releases: "版本记录",
+        releases: "更新日志",
         license: "许可证",
       }
     : {
         homeAria: "Tacit home",
         navAria: "Page navigation",
         timeline: "Recording",
-        ai: "Session context",
+        ai: "AI tools",
         privacy: "Privacy",
         download: "Download",
         docs: "Docs",
@@ -1315,9 +1411,10 @@ function renderDocsShell(options: {
         searchLoading: "Loading index…",
         searchError: "Unable to load search index",
         searchHint: "Press / to search",
-        footerTagline: "Your AI sessions, chats and recordings on one searchable timeline.",
+        footerTagline: "Your AI sessions, chats and recordings, on one timeline.",
+        githubAria: "View the source on GitHub",
         footerAria: "Footer links",
-        releases: "Releases",
+        releases: "Changelog",
         license: "License",
       };
 
@@ -1400,12 +1497,15 @@ function renderDocsShell(options: {
     <div class="wrap nav-inner">
       <a class="brand" href="${homeHref}" aria-label="${navLabels.homeAria}"><svg class="brand-mark" aria-hidden="true"><use href="assets/sources.svg#enso"/></svg>Tacit</a>
       <nav class="nav-links" aria-label="${navLabels.navAria}">
-        <a href="${homeHref}#sources" data-nav-anchor>${navLabels.timeline}</a>
         <a href="${homeHref}#ai" data-nav-anchor>${navLabels.ai}</a>
+        <a href="${homeHref}#sources" data-nav-anchor>${navLabels.timeline}</a>
         <a href="${homeHref}#privacy" data-nav-anchor>${navLabels.privacy}</a>
         <a href="${docsIndexHref}" aria-current="page">${navLabels.docs}</a>
       </nav>
       <div class="nav-actions">
+        <a class="icon-btn nav-github" href="https://github.com/JinSooo/tacit" aria-label="${navLabels.githubAria}" title="GitHub">
+          <svg aria-hidden="true"><use href="assets/sources.svg#github"/></svg>
+        </a>
         <a class="icon-btn nav-lang" href="${altLangHref}" hreflang="${navLabels.langHreflang}" lang="${navLabels.langHreflang}" data-lang-switch="${otherLocale}" aria-label="${navLabels.langLabel}" title="${navLabels.langLabel}">
           <svg aria-hidden="true"><use href="assets/sources.svg#lang"/></svg>
         </a>
@@ -1468,7 +1568,7 @@ function renderDocsShell(options: {
         <a href="${docsIndexHref}">${navLabels.docs}</a>
         <a href="${llmsHref}">llms.txt</a>
         <a href="https://github.com/JinSooo/tacit">GitHub</a>
-        <a href="https://github.com/JinSooo/tacit/releases">${navLabels.releases}</a>
+        <a href="${docsIndexHref}changelog/">${navLabels.releases}</a>
         <a href="https://github.com/JinSooo/tacit/blob/main/LICENSE">${navLabels.license}</a>
       </nav>
     </div>
@@ -1484,11 +1584,11 @@ function renderDocsIndexPage(locale: Locale): string {
   const isZh = locale === "zh";
   const pageTitle = isZh ? "文档" : "Documentation";
   const description = isZh
-    ? "Tacit 使用文档：Mac 与 Windows 快速上手、时间线与项目、数据源与录音、AI 工具与模型、Android 同步、隐私安全、产品常见问题与部署排障。"
-    : "Tacit documentation: getting started on Mac and Windows, timeline & projects, sources & recording, AI tools & models, Android sync, privacy, product FAQ, troubleshooting, and server deployment.";
+    ? "Tacit 使用文档：Mac 与 Android 快速上手、AI 工具与模型、时间线与项目、数据源与录音、隐私安全、常见问题与排障，以及 Windows 版和自建后台。"
+    : "Tacit documentation: getting started on Mac and Android, AI tools & models, timeline & projects, sources & recording, privacy, FAQ, troubleshooting, Tacit for Windows, and self-hosting.";
   const lead = isZh
-    ? "了解 Tacit 的工作方式、常见产品疑问、多设备同步与隐私边界，或直接搜索你想找的主题。"
-    : "Learn how Tacit works, find answers to common product questions, set up AI tools and sync, or search across every guide.";
+    ? "从快速上手开始，或直接搜索你要找的内容。"
+    : "Start with Get started, or search for what you need.";
 
   const groupsHtml = DOC_GROUPS.map((group) => {
     const cards = DOCS.filter((doc) => doc.group === group.id)
@@ -1572,14 +1672,14 @@ function renderDocArticlePage(
   const contentHtml = `<article class="doc-article" aria-labelledby="doc-page-title">
           <header class="doc-article-header">
             <h1 id="doc-page-title">${escapeHtml(rendered.title)}</h1>
-            <div class="doc-article-meta">
-              <a class="doc-meta-link" href="../${meta.slug}.md">${isZh ? "查看 Markdown" : "View Markdown"}</a>
-              <a class="doc-meta-link" href="../../llms.txt">llms.txt</a>
-            </div>
           </header>
           <div class="doc-prose">
             ${rendered.html}
           </div>
+          <p class="doc-article-meta">
+            <a class="doc-meta-link" href="../${meta.slug}.md">${isZh ? "这一页的 Markdown 版" : "This page as Markdown"}</a>
+            <a class="doc-meta-link" href="../../llms.txt">llms.txt</a>
+          </p>
           ${pagerHtml}
         </article>`;
 
@@ -1714,6 +1814,7 @@ export function build(): BuildResult {
   const searchIndexes: Record<Locale, SearchIndexEntry[]> = { en: [], zh: [] };
   const llmDocs: Record<Locale, Array<{ meta: DocMeta; markdown: string }>> = { en: [], zh: [] };
   builtPages.set("index.html", renderRootRedirectPage());
+  builtPages.set("404.html", renderNotFoundPage());
 
   const homeAudits: Record<Locale, PageAudit> = {} as Record<Locale, PageAudit>;
   const downloadAudits: Record<Locale, PageAudit> = {} as Record<Locale, PageAudit>;
@@ -1819,7 +1920,10 @@ export function build(): BuildResult {
 
       let targetPage = pagePath;
       if (rawPath) {
-        let joined = posix.normalize(pageDir === "." ? rawPath : posix.join(pageDir, rawPath));
+        // 以 / 开头的绝对路径（只有 404 页用）按站点根目录解析。
+        let joined = rawPath.startsWith("/")
+          ? posix.normalize(rawPath.slice(1)) || "."
+          : posix.normalize(pageDir === "." ? rawPath : posix.join(pageDir, rawPath));
         if (joined.startsWith("../")) {
           throw new Error(`${pagePath} 的站内链接越出站点根目录：${value}`);
         }
@@ -1988,7 +2092,8 @@ if (import.meta.main) {
         }
 
         if (resolution.kind !== "file") {
-          return new Response("Not Found", { status: 404 });
+          // 和线上托管一致：不存在的地址返回 404.html，状态码 404。
+          return new Response(Bun.file(join(dist, "404.html")), { status: 404, headers: { "content-type": "text/html; charset=utf-8" } });
         }
 
         const file = Bun.file(join(dist, resolution.relPath));

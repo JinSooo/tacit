@@ -14,8 +14,6 @@ Recording and reading your own history work by themselves, including when Tacit 
 
 ![Mac AI settings with a separate Summary model row above Connect AI tools](../site/src/assets/product/mac-ai-settings-en-light.png)
 
-*This real interface with sample data shows where to connect a tool in Mac settings.*
-
 ### One-click connection
 
 Open **Settings › AI** on Mac or **Settings › AI tools** on Windows to connect or disconnect the following tools with one click:

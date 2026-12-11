@@ -1,4 +1,4 @@
-<!-- source: docs/ai-tools-and-models.md @ fcd478494f59a171fbc472ba2a2280bef0349dad -->
+<!-- source: docs/ai-tools-and-models.md @ ee66f7e04e84f20c32786ad14d0025055e4b5548 -->
 
 [English](../ai-tools-and-models.md) | 简体中文
 
@@ -14,9 +14,7 @@
 
 记录和回看历史可以独立使用，包括记录你和 AI 的会话。想让 AI 工具替你查历史或项目进展时，再连接它。Tacit 用 MCP 协议建立这个连接。
 
-![Mac 的 AI 设置页，上方是整理用的模型，下方是连接 AI 工具](../../site/src/assets/product/mac-ai-settings-en-light.png)
-
-*真实界面，示例中的 Connect AI tools 对应中文版的「连接 AI 工具」。*
+![Mac 的 AI 设置页，上方是整理用的模型，下方是连接 AI 工具](../../site/src/assets/product/mac-ai-settings-zh-light.png)
 
 ### 一键连接
 

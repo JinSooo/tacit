@@ -1,4 +1,4 @@
-<!-- source: site/README.md @ 7904006a5fc076e3677488dd1c74b3477d1ce84e -->
+<!-- source: site/README.md @ 7abe7ac8ef3249e037d41d9ba06502e8c0fb003b -->
 
 [English](README.md) | 简体中文
 
@@ -19,6 +19,7 @@ bun test site/              # 运行官网构建、路由与文档链接测试
 | 路径 | 产物文件 | 说明 |
 | --- | --- | --- |
 | `/` | `index.html` | 轻量语言分流入口，标题、简介与分享卡片先写中文再写英文（中文分享卡 `og-cover.png`）。有 JS 时按 `localStorage`（`tacit-lang`）或浏览器语言跳转（`zh` 开头进 `/zh/`，其余进 `/en/`）并保留查询参数与 `#` 片段；禁用 JS 时通过 `<meta http-equiv="refresh" content="0; url=en/">` 回落到英文首页（纯静态 HTML 无法在无 JS 下拼接原 query/hash，如需在无 JS 场景保留片段应在托管层配置重定向） |
+| 任何不存在的地址 | `404.html` | 不存在的地址都返回这一页，状态码 404。先按地址前缀选中文或英文，其次看保存的选择和浏览器语言；回首页、文档、下载的链接都用以 `/` 开头的绝对路径。本地预览也这样返回。 |
 | `/en/`、`/zh/` | `en/index.html`、`zh/index.html` | 产品首页；首屏和收尾在 Mac 与 Android 上直接下载安装包，其他设备前往下载页 |
 | `/en/download/`、`/zh/download/` | `en/download/index.html`、`zh/download/index.html` | Mac 和 Android 安装包与上手指南，「其他版本」提供现有 Windows 安装包和自建 Docker 服务端 |
 | `/en/docs/`、`/zh/docs/` | `en/docs/index.html`、`zh/docs/index.html` | 分组展示的文档首页概览，带零依赖站内关键词搜索 |
@@ -44,9 +45,9 @@ bun test site/              # 运行官网构建、路由与文档链接测试
 | 顺序 | id | 内容 |
 | --- | --- | --- |
 | 1 | `hero` | Tacit 图标和名字、一句标题、一段说明、按设备匹配的下载按钮，右侧是网页画出的“12 月 2 日”：打开时概述逐字写出，随后自动展开一段录音的原话，每一段都能点开 |
-| 2 | `sources` | 会记下哪些内容：AI 对话、微信和录音用浓墨，屏幕和网页用淡墨 |
-| 3 | `find` | 可以点的迷你 Mac 窗口：搜索框自己打出“照片”，侧栏能切到时间线和两个项目页 |
-| 4 | `ai` | AI 工具终端：通过 MCP 查项目进展、找回原话，出处可以展开 |
+| 2 | `ai` | AI 工具终端：通过 MCP 查项目进展、找回原话，出处可以展开 |
+| 3 | `sources` | 会记下哪些内容：AI 对话、微信和录音用浓墨，屏幕和网页用淡墨 |
+| 4 | `find` | 可以点的迷你 Mac 窗口：搜索框自己打出“照片”，侧栏能切到时间线和两个项目页 |
 | 5 | `devices` | 只用 Mac、只用 Android、在两端看同一条时间线，配一部网页画的 Android 首页 |
 | 6 | `privacy` | 数据放在哪里，以及三个常见问题 |
 | 7 | `download` | 细轴收进圆相，按设备匹配的下载按钮 |

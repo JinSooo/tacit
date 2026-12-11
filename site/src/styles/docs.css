@@ -51,7 +51,7 @@
 .doc-search-input {
   width: 100%;
   height: 36px;
-  padding: 0 34px 0 34px;
+  padding: 0 36px 0 36px;
   border: 1px solid var(--line);
   border-radius: var(--r-control);
   background: var(--raised);
@@ -84,7 +84,7 @@
   right: 9px;
   min-width: 20px;
   height: 20px;
-  padding: 0 5px;
+  padding: 0 4px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -95,6 +95,10 @@
   font-size: 11px;
   line-height: 1;
   pointer-events: none;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .doc-search-kbd { display: none; }
 }
 
 .doc-search-input:focus ~ .doc-search-kbd,
@@ -110,7 +114,7 @@
   width: min(460px, calc(100vw - 2 * var(--gutter)));
   max-height: min(62svh, 460px);
   overflow-y: auto;
-  padding: 6px;
+  padding: 8px;
   border: 1px solid var(--line);
   border-radius: var(--r-group);
   background: var(--raised);
@@ -132,7 +136,7 @@
 }
 
 .doc-search-status {
-  padding: 12px 10px;
+  padding: 12px 12px;
   font-size: var(--fs-caption);
   color: var(--muted);
 }
@@ -140,7 +144,7 @@
 .doc-search-item {
   display: grid;
   gap: 3px;
-  padding: 9px 10px;
+  padding: 8px 12px;
   border-radius: var(--r-control);
   transition: background-color var(--t-quick) var(--ease);
 }
@@ -229,7 +233,7 @@
 .doc-mobile-nav-body {
   display: grid;
   gap: 12px;
-  padding: 10px 10px 14px;
+  padding: 12px 12px 16px;
   border-top: 1px solid var(--line);
 }
 
@@ -250,7 +254,7 @@
 }
 
 .doc-nav-group-title {
-  padding-inline: 10px;
+  padding-inline: 12px;
   font-size: 12px;
   font-weight: 600;
   color: var(--muted);
@@ -263,7 +267,7 @@
 
 .doc-nav-link {
   display: block;
-  padding: 7px 10px;
+  padding: 8px 12px;
   border-radius: var(--r-control);
   font-size: 14px;
   line-height: 1.4;
@@ -293,7 +297,7 @@
 }
 
 .doc-toc-title {
-  margin-bottom: 10px;
+  margin-bottom: 12px;
   font-size: var(--fs-caption);
   font-weight: 600;
   color: var(--muted);
@@ -301,7 +305,7 @@
 
 .doc-toc-list {
   display: grid;
-  gap: 6px;
+  gap: 8px;
 }
 
 .doc-toc a {
@@ -364,7 +368,7 @@
 
 .doc-index-head {
   display: grid;
-  gap: 14px;
+  gap: 16px;
   max-width: var(--reading-width);
 }
 
@@ -405,7 +409,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 20px 22px;
+  padding: 20px 24px;
   border: 1px solid var(--line);
   border-radius: var(--r-float);
   background: var(--raised);
@@ -429,6 +433,7 @@
 }
 
 .doc-index-card p {
+  text-wrap: pretty;
   font-size: 15px;
   line-height: 1.6;
   color: var(--reading);
@@ -455,11 +460,7 @@
 }
 
 .doc-article-header {
-  padding-bottom: 24px;
-  margin-bottom: 28px;
-  border-bottom: 1px solid var(--line);
-  display: grid;
-  gap: 10px;
+  margin-bottom: 40px;
 }
 
 .doc-article-header h1 {
@@ -472,10 +473,11 @@
 }
 
 .doc-article-meta {
+  margin-top: 48px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 16px;
+  gap: 8px 16px;
   font-size: var(--fs-caption);
   color: var(--muted);
 }
@@ -506,10 +508,8 @@
 
 .doc-prose h2 {
   position: relative;
-  margin-top: 44px;
-  margin-bottom: 14px;
-  padding-top: 24px;
-  border-top: 1px solid var(--line);
+  margin-top: 64px;
+  margin-bottom: 16px;
   font-family: var(--serif);
   font-size: var(--fs-title);
   font-weight: 600;
@@ -520,14 +520,12 @@
 
 .doc-prose h2:first-child {
   margin-top: 0;
-  padding-top: 0;
-  border-top: 0;
 }
 
 .doc-prose h3 {
   position: relative;
   margin-top: 28px;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
   font-size: var(--fs-lead);
   font-weight: 600;
   line-height: 1.4;
@@ -536,7 +534,7 @@
 }
 
 .doc-prose h4 {
-  margin-top: 22px;
+  margin-top: 24px;
   margin-bottom: 8px;
   font-size: var(--fs-body);
   font-weight: 600;
@@ -562,7 +560,7 @@
 }
 
 .doc-prose p {
-  margin-top: 14px;
+  margin-top: 16px;
   text-wrap: pretty;
 }
 
@@ -591,8 +589,8 @@
 
 .doc-prose ul,
 .doc-prose ol {
-  margin-top: 14px;
-  padding-inline-start: 22px;
+  margin-top: 16px;
+  padding-inline-start: 24px;
   display: grid;
   gap: 8px;
 }
@@ -636,7 +634,7 @@
   max-width: 100%;
   vertical-align: baseline;
   line-height: 1.45;
-  padding: 2px 6px;
+  padding: 2px 8px;
   border-radius: 4px;
   background: var(--fill);
   color: var(--ink);
@@ -645,7 +643,7 @@
 }
 
 .doc-prose blockquote {
-  margin-top: 18px;
+  margin-top: 20px;
   padding: 12px 16px;
   border-left: 2px solid var(--faint);
   background: var(--fill);
@@ -660,14 +658,14 @@
 /* ---------- GitHub-style Alerts ---------- */
 .doc-alert {
   margin-top: 20px;
-  padding: 14px 18px;
+  padding: 16px 20px;
   border-left: 3px solid var(--accent);
   border-radius: 0 var(--r-control) var(--r-control) 0;
   background: var(--accent-soft);
 }
 
 .doc-alert-title {
-  margin: 0 0 6px !important;
+  margin: 0 0 8px !important;
   font-size: var(--fs-caption);
   font-weight: 600;
   color: var(--accent);
@@ -712,7 +710,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 6px 12px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--line);
   background: var(--fill);
   min-height: 34px;
@@ -744,7 +742,7 @@
 
 .doc-code-block pre {
   margin: 0;
-  padding: 14px 16px;
+  padding: 16px 16px;
   overflow-x: auto;
   line-height: 1.6;
   color: var(--ink);
@@ -759,7 +757,7 @@
 
 /* ---------- Responsive tables ---------- */
 .doc-table-wrap {
-  margin-top: 18px;
+  margin-top: 20px;
   overflow-x: auto;
   border: 1px solid var(--line);
   border-radius: var(--r-group);
@@ -777,7 +775,7 @@
 
 .doc-table-wrap th,
 .doc-table-wrap td {
-  padding: 10px 14px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--line);
   vertical-align: top;
 }
@@ -813,7 +811,7 @@
 .doc-pager a {
   display: grid;
   gap: 4px;
-  padding: 14px 16px;
+  padding: 16px 16px;
   border: 1px solid var(--line);
   border-radius: var(--r-group);
   background: var(--raised);

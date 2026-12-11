@@ -1,6 +1,6 @@
 English | [简体中文](zh/faq.md)
 
-# Product FAQ
+# FAQ
 
 Answers to common questions about how Tacit works, what it records, how it connects to AI tools, and how your data is handled. If something is broken or won't start, see [Troubleshooting](troubleshooting.md).
 

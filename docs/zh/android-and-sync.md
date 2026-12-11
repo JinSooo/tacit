@@ -1,4 +1,4 @@
-<!-- source: docs/android-and-sync.md @ 7820bfb803cfa6518e002cb239689b12fcfbeebf -->
+<!-- source: docs/android-and-sync.md @ 35bc6a0846c9b5889e047385dbe047c27d8a76c3 -->
 
 [English](../android-and-sync.md) | 简体中文
 
@@ -32,7 +32,7 @@
 
 <img src="../../site/src/assets/product/android-home-zh-light.png" width="280" alt="Android 首页列出当天的两场对话"> <img src="../../site/src/assets/product/android-conversation-zh-light.png" width="280" alt="在 Android 上打开的一场对话，有摘要和分说话人的转写">
 
-*首页和一场对话。真实界面，示例数据。*
+*首页和一场对话。*
 
 ### 6. 搜索记得的一句话
 
@@ -73,7 +73,7 @@ Android 通过麦克风录下对话，不读取屏幕、短信、通话记录、
 
 <img src="../../site/src/assets/product/android-paired-zh-light.png" width="280" alt="配对后的 Android 首页显示电脑上的 AI 会话、聊天和手机上的对话">
 
-*配对后，手机上能看到电脑那边同一天的时间线。真实界面，示例数据。*
+*配对后，手机上能看到电脑那边同一天的时间线。*
 
 已配对的旧手机升级时，会沿用上次实际使用的录音保留期，以及最后一次从电脑收到的“我”的声音（如果收到过）。之后这两项都在手机上管理。
 

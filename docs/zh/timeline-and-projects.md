@@ -1,4 +1,4 @@
-<!-- source: docs/timeline-and-projects.md @ e0c6c470cfd725bc379c965f299af87fd4b81810 -->
+<!-- source: docs/timeline-and-projects.md @ abd29b223e29df1d3b0097e7c5832206c1a9a643 -->
 
 [English](../timeline-and-projects.md) | 简体中文
 
@@ -26,7 +26,7 @@ Mac 上时间线打开时是 **简约**。要看 **详细**，点时间线底部
 
 ![时间线的一段活动已展开，录音文字按说话人显示](../../site/src/assets/product/mac-timeline-expanded-zh-light.png)
 
-*真实界面，示例数据中的原话就显示在活动下方。*
+*原话就显示在活动下方。*
 
 ### 详细视图
 
@@ -38,7 +38,7 @@ Mac 上时间线打开时是 **简约**。要看 **详细**，点时间线底部
 
 ![全天记录列表上方是按来源分行的时间轴，右侧打开了一条会话记录](../../site/src/assets/product/mac-day-records-zh-light.png)
 
-*真实界面，示例中的会话记录打开在全天列表右侧。*
+*全天列表里选中的记录打开在右侧。*
 
 ## 活动如何切段与更新
 
@@ -72,7 +72,7 @@ Mac 上时间线打开时是 **简约**。要看 **详细**，点时间线底部
 
 ![项目页显示正在推进的事项、一个待定问题和按日期列出的近期进展](../../site/src/assets/product/mac-project-zh-light.png)
 
-*真实界面，示例项目有一个待定问题和两段近期进展。*
+*项目页列出待定问题和近期进展。*
 
 ### 这件事的经过与纠错
 
@@ -106,7 +106,7 @@ Mac 上时间线打开时是 **简约**。要看 **详细**，点时间线底部
 
 ![搜索「照片」的结果，日期筛选设为 12 月 2 日](../../site/src/assets/product/mac-search-zh-light.png)
 
-*真实界面，示例搜索结果用高亮标出命中的词。*
+*高亮的是命中的词。*
 
 用 Android 时，可以在首页[搜索这台手机上的对话](android-and-sync.md#6-搜索记得的一句话)。
 
