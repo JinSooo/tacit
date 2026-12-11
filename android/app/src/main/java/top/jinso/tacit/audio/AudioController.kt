@@ -631,7 +631,9 @@ internal class AudioRuntime private constructor(val context: Context) {
     private val queued = AtomicBoolean(false)
     @Volatile private var firstPassActive = false
     private val relistenWorker by lazy { PhoneRelistenWorker(this) }
-    fun relistenBusy() = requested || recording || activeCaptureRun != null || firstPassActive || queued.get() || !allowed()
+    // Monitoring usually stays on all day, so relisten runs beside capture (measured: no missed blocks) and
+    // only yields to the first pass; the worker checks this before every line and closes its model when busy.
+    fun relistenBusy() = firstPassActive || queued.get() || !allowed()
     fun requestRelisten() {
         if (PHONE_RELISTEN_ENABLED && !relistenBusy()) relistenWorker.request()
     }
