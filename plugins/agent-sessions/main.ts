@@ -22,7 +22,7 @@ const TRUNCATED = "…[已截断]";
 const PENDING_LIMIT = "当前会话待保存内容超过上限，关闭后重试";
 interface SessionWarnings { unrecognized?: number; damaged?: number }
 interface Bucket { part: number; messages: Message[]; hashes?: (string | null)[]; legacyRecoveryNamespace?: string }
-interface Session { provider: string; id: string; cwd: string | null; seen: { [hour: string]: string[] }; buckets: { [hour: string]: Bucket }; mtime: number; lastActivity?: number }
+interface Session { provider: string; id: string; cwd: string | null; providerInstance?: string; seen: { [hour: string]: string[] }; buckets: { [hour: string]: Bucket }; mtime: number; lastActivity?: number }
 interface FileProgress { offset: number; mtime: number; size: number; identity: string; session: string | null; cwd?: string | null; skipped?: true; skipVersion?: number }
 export interface RecoveryWindow { start: number; end: number }
 export interface State {
@@ -85,7 +85,8 @@ async function emitBucket(options: Options, session: Session, hour: string, buck
       id: ulid(), schema: 1, device: options.device, source,
       source_ref: sourceRef,
       kind: "span", t_start: toLocalIso(start), t_end: toLocalIso(end),
-      context: { app, cwd, repo }, title: clampTitle(`${name} · ${paths.basename(repo ?? cwd ?? "未知项目")} · ${firstUser ?? "AI 回复"}`),
+      context: { app, cwd, repo, ...(session.providerInstance ? { extra: { provider: session.providerInstance } } : {}) },
+      title: clampTitle(`${name} · ${paths.basename(repo ?? cwd ?? "未知项目")} · ${firstUser ?? "AI 回复"}`),
       body, capture: { method: "file" }, sensitivity: redactions ? "redacted" : "normal",
       ...(redactions ? { redactions } : {}),
     };
@@ -252,19 +253,36 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     progress.mtime = stat.mtimeMs; progress.size = stat.size;
     state.files[file] = progress;
   }
-  for (const adapter of adapters) if ("readDatabase" in adapter) {
-    const file = adapter.database(options);
-    if (!file) continue;
-    const scan = adapter.readDatabase(file, state.databases?.[file], floor, rescan);
-    if (!scan) continue;
-    (state.databases ??= {})[file] = scan.progress;
+  for (const adapter of adapters) if ("databases" in adapter) for (const database of adapter.databases(options)) {
+    const { path: file, session: metadata, deferred } = database;
     const provider = adapter.checkpointKey;
+    const sessionKey = metadata && `${provider}:${metadata.id}`;
+    if (metadata?.subagent && sessionKey) {
+      delete state.sessions[sessionKey];
+      if (state.databases) delete state.databases[file];
+      continue;
+    }
+    const scan = deferred ? null : adapter.readDatabase(database, state.databases?.[file], floor, rescan);
+    if (!scan || scan === "format-changed") {
+      if (sessionKey) deferredSessions.add(sessionKey);
+    }
+    if (!scan) continue;
+    if (scan === "format-changed") {
+      unrecognized++;
+      unrecognizedFile = true;
+      continue;
+    }
+    (state.databases ??= {})[file] = scan.progress;
+    const existing = sessionKey && state.sessions[sessionKey];
+    if (existing && metadata?.cwd !== undefined) existing.cwd = metadata.cwd;
+    for (const sessionId of scan.discardedSessions ?? []) delete state.sessions[`${provider}:${sessionId}`];
     let databaseUnknown = 0;
-    for (const { sessionId, cwd, mtime, result } of scan.rows) {
+    for (const { sessionId, cwd, mtime, provider: providerInstance, result } of scan.rows) {
       if (!result.recognized) databaseUnknown++;
       const key = `${provider}:${sessionId}`;
       const session = state.sessions[key] ??= { provider, id: sessionId, cwd, seen: {}, buckets: {}, mtime };
       session.cwd = cwd;
+      if (providerInstance) session.providerInstance = providerInstance;
       session.mtime = Math.max(session.mtime, mtime);
       queueMessage(key, session, result.message);
     }
@@ -274,6 +292,9 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   }
   for (const file of Object.keys(state.files)) {
     if (!deferredDirectories.some(prefix => file.startsWith(prefix)) && !fs.existsSync(file)) delete state.files[file];
+  }
+  for (const file of Object.keys(state.databases ?? {})) {
+    if (!fs.existsSync(file)) delete state.databases![file];
   }
   // 同一会话可能同时出现在活动目录和归档目录，统一去重、分桶和计算最近修改时间。
   // 保留已移走文件的最近活动时间，避免把仍有待输出内容的会话误判为空。
@@ -354,7 +375,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   }
   state.replaySince = Math.max(state.replaySince, replaySince);
   const recovering = state.recovering;
-  if (recovering && (recovering.end < replaySince || !deferredDirectories.length
+  if (recovering && (recovering.end < replaySince || !deferredDirectories.length && !deferredSessions.size
     && !Object.values(state.sessions).some(session => Object.entries(session.buckets)
       .some(([hour, bucket]) => bucket.messages.length && inRecoveryWindow(Number(hour), recovering))))) {
     delete state.recovering;
