@@ -57,6 +57,7 @@ struct QuoteMarkPage: Decodable {
 struct QuoteMarkState: Decodable {
   let marked: Bool
   let canMark: Bool?
+  let bodyExpired: Bool?
 }
 
 struct QuoteMarkAction: View {
@@ -64,6 +65,7 @@ struct QuoteMarkAction: View {
   let version: String
   let range: NSRange
   let binding: HubBinding.Route
+  let onExpired: () -> Void
   @Environment(ViewerStore.self) private var store
   @State private var marked: Bool?
   @State private var canMark = false
@@ -91,6 +93,7 @@ struct QuoteMarkAction: View {
         try await Task.sleep(for: .milliseconds(150))
         let state = try await store.api.quoteMarkSelection(record, version: version, range: range, binding: binding)
         try Task.checkCancellation()
+        if state.bodyExpired == true { onExpired(); return }
         marked = state.marked
         canMark = state.canMark == true
       } catch is CancellationError {
@@ -110,6 +113,7 @@ struct QuoteMarkAction: View {
       do {
         let state = try await store.api.quoteMarkSelection(record, version: version, range: range, binding: binding, marked: !marked)
         try Task.checkCancellation()
+        if state.bodyExpired == true { onExpired(); return }
         self.marked = state.marked
       } catch is CancellationError {
       } catch {

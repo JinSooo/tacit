@@ -54,6 +54,7 @@ public struct HistoryRecord: Decodable, Identifiable, Hashable, Sendable {
   public let searchSnippet: SearchSnippet?
   public let participantMatch: ParticipantSearchMatch?
   public internal(set) var body: String?
+  public internal(set) var bodyExpired: Bool
   public let context: [String: JSONValue]?
   public let capture: Capture?
   public let sensitivity: String?
@@ -63,7 +64,7 @@ public struct HistoryRecord: Decodable, Identifiable, Hashable, Sendable {
   public let start: Date
   public let end: Date?
 
-  enum CodingKeys: String, CodingKey { case id, device, source, sourceRef, kind, tStart, tEnd, title, body, searchSnippet, participantMatch, context, capture, sensitivity, redactions, corrects, people }
+  enum CodingKeys: String, CodingKey { case id, device, source, sourceRef, kind, tStart, tEnd, title, body, bodyExpired, searchSnippet, participantMatch, context, capture, sensitivity, redactions, corrects, people }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -78,6 +79,7 @@ public struct HistoryRecord: Decodable, Identifiable, Hashable, Sendable {
     searchSnippet = try c.decodeIfPresent(SearchSnippet.self, forKey: .searchSnippet)
     participantMatch = try c.decodeIfPresent(ParticipantSearchMatch.self, forKey: .participantMatch)
     body = try c.decodeIfPresent(String.self, forKey: .body)
+    bodyExpired = try c.decodeIfPresent(Bool.self, forKey: .bodyExpired) ?? false
     context = try c.decodeIfPresent([String: JSONValue].self, forKey: .context)
     capture = try c.decodeIfPresent(Capture.self, forKey: .capture)
     sensitivity = try c.decodeIfPresent(String.self, forKey: .sensitivity)
@@ -112,6 +114,7 @@ public struct RecordDetail: Decodable, Equatable, Sendable {
   public var listed: HistoryRecord {
     var row = record
     row.body = current.body
+    row.bodyExpired = current.bodyExpired
     return row
   }
 }
