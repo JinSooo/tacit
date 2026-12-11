@@ -264,6 +264,9 @@ public extension L10n {
   static var deleteThisRecord: String { text(zh: "删除这条记录？", en: "Delete this record?") }
   static var recordDeletionExplanation: String { text(zh: "删除后不能恢复。已经交给云端 AI 的内容收不回来。", en: "Deletion is permanent. Any content already sent to cloud AI services stays there.") }
   static var thisRecordHasNoText: String { text(zh: "这条没有正文", en: "This record has no text") }
+  static var screenTextExpired: String {
+    text(zh: "屏幕文字只保留 2 天，应用、标题和时长仍在。", en: "Screen text is kept for 2 days. The app, title and duration remain.")
+  }
   static var showAll: String { text(zh: "展开全部", en: "Show all") }
   static var correctThisRecord: String { text(zh: "修正这条记录", en: "Correct this record") }
   static var recordCorrectionExplanation: String { text(zh: "原文会保留，以后显示和整理都用你改的版本。", en: "The original is saved. Your version will be shown and used in future summaries.") }

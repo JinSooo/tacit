@@ -403,7 +403,9 @@ internal fun OriginalRecord(record: TimelineOriginal, modifier: Modifier) {
             Caption(if (turns.isNotEmpty() && parts.size == 3) parts.take(2).filter { it != "未知项目" }.joinToString(if (format.lang == AppLang.ZH) "，" else ", ")
                 else recordTitle(record.title, record.source, strings).ifBlank { format.sourceName(record.source) })
         }
-        if (turns.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        if (record.bodyExpired) {
+            Caption(strings.text(R.string.screen_text_expired))
+        } else if (turns.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             turns.forEach { turn ->
                 Column {
                     TranscriptSpeaker(if (turn.speaker == "AI") format.sourceName(record.source) else turn.speaker)

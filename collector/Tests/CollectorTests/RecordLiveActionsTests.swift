@@ -217,6 +217,29 @@ private actor QuoteReplyHold {
   await #expect(throws: HubError.self) { _ = try await remote.recordAgentReads(fixture.id, cursor: nil, binding: route) }
   #expect(try await remote.recordQuote(fixture.id, version: old.id, range: oldRange, project: nil, binding: route).text == fixture.sentence)
 
+  let screenID = ULID.make()
+  let screenFields: [String: Any] = [
+    "id": screenID, "schema": 1, "device": "mac", "source": "mac.screen", "kind": "event",
+    "t_start": "2020-01-01T00:00:00Z", "title": "Synthetic window", "body": "",
+    "capture": ["method": "ax"], "sensitivity": "normal",
+    "context": ["extra": ["body_expired_at": "2020-01-03T00:00:01Z"]],
+  ]
+  try await update("POST", "v1/ingest", ["device": "mac", "records": [screenFields]])
+  #expect(try await local.record(screenID).record.bodyExpired)
+  let decoder = JSONDecoder()
+  decoder.keyDecodingStrategy = .convertFromSnakeCase
+  var staleFields = screenFields
+  staleFields["body"] = "Synthetic window text"
+  let staleScreen = try decoder.decode(HistoryRecord.self, from: JSONSerialization.data(withJSONObject: staleFields))
+  await #expect(throws: RecordQuote.Unavailable.bodyExpired) {
+    _ = try await RecordQuote.canSelect(record: staleScreen, version: staleScreen, project: nil, api: local, binding: .local)
+  }
+  await #expect(throws: RecordQuote.Unavailable.bodyExpired) {
+    try await RecordQuote.copy(record: staleScreen, version: staleScreen, range: NSRange(location: 0, length: 9),
+      project: nil, api: local, binding: .local, pasteboard: pasteboard) { true }
+  }
+  #expect(pasteboard.string(forType: .string) == "sentinel")
+
   token = fixture.agentToken
   await #expect(throws: HubError.self) {
     try await RecordQuote.copy(record: detail.record, version: old, range: oldRange, project: nil,
@@ -252,4 +275,17 @@ private actor QuoteReplyHold {
   await #expect(throws: HubError.self) { _ = try await local.quoteMark(privateLink) }
   #expect(try await local.quoteMarks(query: "", bounds: bounds, cursor: nil, binding: .local).marks.isEmpty)
   #expect(pasteboard.string(forType: .string) == "sentinel")
+}
+
+@MainActor @Test func expiredScreenWireDistinguishesMissingTextAndWithdrawnQuote() throws {
+  let decoder = JSONDecoder()
+  decoder.keyDecodingStrategy = .convertFromSnakeCase
+  let record = try decoder.decode(HistoryRecord.self, from: Data("""
+  {"id":"synthetic","source":"mac.screen","t_start":"2020-01-01T00:00:00Z","body":"","body_expired":true}
+  """.utf8))
+  let quote = try decoder.decode(RecordQuote.self, from: Data("""
+  {"record_id":"synthetic","version_id":"synthetic","text":"","source":"mac.screen","t_start":"2020-01-01T00:00:00Z","version_source":"mac.screen","version_time":"2020-01-01T00:00:00Z","body_expired":true}
+  """.utf8))
+  #expect(record.bodyExpired)
+  #expect(quote.bodyExpired == true)
 }
