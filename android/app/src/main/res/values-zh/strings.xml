@@ -551,4 +551,18 @@
     <plurals name="wechat_import_previous">
         <item quantity="other">%d 条之前存过</item>
     </plurals>
+    <string name="phone_archive">导出与导入</string>
+    <string name="phone_archive_export">导出…</string>
+    <string name="phone_archive_import">导入…</string>
+    <string name="phone_archive_private">包含私密内容</string>
+    <string name="phone_archive_note">这部手机导出的文字记录未加密，请放在安全的位置。</string>
+    <string name="phone_archive_exporting">正在导出…</string>
+    <string name="phone_archive_importing">正在导入…</string>
+    <string name="phone_archive_exported">已保存导出文件</string>
+    <string name="phone_archive_imported">已导入 %1$d 条，跳过 %2$d 条</string>
+    <string name="phone_archive_import_stopped">已停止导入，已写入的记录会保留。</string>
+    <string name="phone_archive_export_stopped">已取消导出</string>
+    <string name="phone_archive_invalid">文件已损坏，或导出格式不受支持。</string>
+    <string name="phone_archive_changed">导出期间记录有变动，请重试。</string>
+    <string name="phone_archive_cleanup_failed">无法移除未完成的导出文件，请在文件管理中删除。</string>
 </resources>

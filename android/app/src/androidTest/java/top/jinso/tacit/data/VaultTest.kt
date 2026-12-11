@@ -99,6 +99,50 @@ class VaultTest {
         }
     }
 
+    @Test fun phoneArchiveRestoresLocalRecordsThroughTheVaultAndQueuesTheirSync() {
+        val from = isolated()
+        val to = isolated()
+        val sourcePrefs = Preferences(from).apply { setEnabled(Sources.AUDIO, true) }
+        val targetPrefs = Preferences(to)
+        val time = 1_797_000_000_000L
+        val archive = File(from.noBackupFilesDir, "fixture-export.zip")
+        val device = "fixture-pairing"
+        val pairing = JSONObject().put("hub", "fixture-hub").put("device", device).put("role", "view")
+        val (root, correction) = Vault(from, sourcePrefs).useVault { vault ->
+            val root = vault.ingest(Draft(Sources.AUDIO, "Paper garden", "Fold three leaves.",
+                start = time, sourceRef = "paper-garden", method = "asr"))!!
+            val correction = vault.ingest(Draft(Sources.CORRECTION, "Change the count", "Fold four leaves.",
+                start = time + 1_000, corrects = root, method = "manual"))!!
+            val gone = vault.ingest(Draft(Sources.NOTE, "Removed", "Discarded leaf.", start = time))!!
+            vault.delete(gone)
+            vault.ingest(Draft(Sources.NOTE, "Private", "A hidden paper garden.", start = time, private = true))
+            vault.pairSyncConnection(pairing)
+            val remote = JSONObject(vault.wire(correction)!!).put("id", Ids.next()).put("device", "fixture-mac")
+                .put("body", "A correction received from a Mac.")
+            vault.applyChanges(SyncDestination("fixture-hub", device), listOf(RecordChange.Correction(remote)))
+            val snapshot = vault.phoneExportSnapshot()
+            writePhoneArchive(archive::outputStream, { archive.delete() }, sourcePrefs.device, false,
+                java.time.ZoneOffset.UTC, java.time.Instant.ofEpochMilli(time),
+                rows = { byDay -> vault.phoneExportRows(snapshot, byDay) },
+                verify = { vault.verifyPhoneExport(snapshot) })
+            root to correction
+        }
+
+        Vault(to, targetPrefs).useVault { vault ->
+            vault.pairSyncConnection(pairing)
+            fun restore() = readPhoneArchive(archive::inputStream, to.noBackupFilesDir, insert = vault::restorePhoneRecord)
+            assertEquals(PhoneImportResult(2, 0), restore())
+            assertEquals("Fold three leaves.", vault.get(root)?.body)
+            assertEquals("Fold four leaves.", vault.corrections(root).single().body)
+            assertEquals(correction, vault.corrections(root).single().id)
+            assertEquals(setOf(root, correction), vault.uploadBatch(SyncDestination("fixture-hub", device)).map { it.first }.toSet())
+            assertEquals(PhoneImportResult(0, 2), restore())
+            assertEquals(2, vault.delete(root))
+            assertEquals(PhoneImportResult(0, 2), restore())
+            assertEquals(0L, vault.count())
+        }
+    }
+
     @Test fun addsWeChatColumnsToEncryptedLegacyDatabaseWithoutRewritingRecords() {
         val context = isolated()
         val prefs = Preferences(context)

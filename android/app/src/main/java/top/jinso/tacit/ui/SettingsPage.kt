@@ -145,6 +145,7 @@ internal fun SettingsPage(
                         SettingsRoutes.SPEECH -> SpeechSettings(app, notify, resumed, offerUndo)
                         SettingsRoutes.SUMMARY -> SummarySettings(app, notify)
                         SettingsRoutes.RETENTION -> AudioStorageSettings(app, notify)
+                        SettingsRoutes.PHONE_ARCHIVE -> PhoneArchiveSettings(app, notify)
                         SettingsRoutes.FREE_SPACE -> FreeSpaceSettings(app, resumed, notify)
                         SettingsRoutes.BACKGROUND -> BackgroundChecklist(health, { open(Sources.AUDIO) }, ::requestNotifications, notify)
                         SettingsRoutes.ADVANCED -> AdvancedSettings(app, upkeep, ::open)
@@ -223,6 +224,8 @@ private fun AdvancedSettings(app: TacitApp, upkeep: Upkeep, open: (String) -> Un
     AppearanceSettings(app.prefs)
     GroupCard {
         SettingsRow(strings.text(R.string.free_up_space), onClick = { open(SettingsRoutes.FREE_SPACE) })
+        GroupDivider()
+        SettingsRow(strings.text(R.string.phone_archive), onClick = { open(SettingsRoutes.PHONE_ARCHIVE) })
         GroupDivider()
         RecentOperationsRow(app)
     }
