@@ -320,6 +320,7 @@ export class Projection {
   }
 
   private dayItem(date: string, item: ReviewItem) {
+    if (item.kind === "focus") return this.publicEvidence(item.record_ids);
     return canShareTimelineItem(item, this.inputs(date), id => this.public(id));
   }
 
@@ -330,21 +331,23 @@ export class Projection {
   }
 
   private cleanItem(item: ReviewItem | DraftItem) {
-    const { id, title, t_start, t_end, active_seconds, active_intervals, sources, apps, record_ids, project_id } = item;
+    const { id, title, t_start, t_end, active_seconds, active_intervals, sources, apps, record_ids, project_id, quiet, kind } = item;
     const thread = (item as DraftItem).thread_id;
     const fields = { id, title, t_start, t_end, active_seconds, sources,
+      ...(quiet && { quiet }), ...(kind && { kind }),
       apps: apps?.map(({ source, app, name }) => ({ source, app, ...(typeof name === "string" ? { name } : {}) })),
       record_ids, devices: this.store.recordDevices(record_ids), project_id: project_id && this.projectData(project_id) ? project_id : null,
       ...(Array.isArray(active_intervals) ? { active_intervals: active_intervals.flatMap(interval =>
         typeof interval?.start === "string" && typeof interval.end === "string" ? [{ start: interval.start, end: interval.end }] : [],
       ) } : {}),
       ...(thread && this.threadAccess(thread) !== "hidden" ? { thread_id: thread } : {}) };
-    return "excerpt" in item ? { ...fields, excerpt: item.excerpt, ...(item.late ? { late: true } : {}) } : { ...fields, description: item.description,
+    return "excerpt" in item ? { ...fields, excerpt: item.excerpt,
+      ...(kind === "focus" ? { description: item.description } : {}), ...(item.late ? { late: true } : {}) } : { ...fields, description: item.description,
       evidence: item.evidence.map(({ id, at, source, title }) => ({ id, at, source, title })) };
   }
 
   private dayData(date: string, historicalDrafts: boolean) {
-    const row = this.store.dayView(date, { now: this.clock, historicalDrafts });
+    const row = this.store.dayView(date, { now: this.clock, historicalDrafts, focus: true });
     if (!row) return null;
     const original = this.inputs(date);
     const visible = (row.detail?.items ?? []) as ReviewItem[];

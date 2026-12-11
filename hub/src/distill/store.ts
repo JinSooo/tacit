@@ -25,6 +25,7 @@ import { timelineApps } from "./timeline-apps.ts";
 import { ensureEvidenceIndex, legacyDayFilter, referencedOwners, type EvidenceOwner } from "./evidence-index.ts";
 import { eligibleDistillRoot, excludedDistillRecord } from "./segment-exclusion.ts";
 import { MAX_REVIEW_SEGMENTS } from "./prompts.ts";
+import { focusBlocks } from "./focus-blocks.ts";
 
 const withdrawnThreadTitle = "正在重新整理";
 
@@ -339,19 +340,22 @@ export class DistillStore {
     return this.draftsAfterCutoff(start, now, detail?.cutoff, reading, true);
   }
 
-  dayView(date: string, { agent = false, now = Date.now(), historicalDrafts = false } = {}): Row | null {
+  dayView(date: string, { agent = false, now = Date.now(), historicalDrafts = false, focus }: {
+    agent?: boolean; now?: number; historicalDrafts?: boolean; focus?: boolean;
+  } = {}): Row | null {
     const today = localDateString(now);
     const isToday = !agent && date === today;
+    const withFocus = !agent && (focus ?? (historicalDrafts || isToday));
     const saved = this.day(date);
     const historicalStart = historicalDrafts && !agent && date < today && !saved?.detail ? localDayStart(date) : null;
     const late = historicalStart !== null
       ? dayDrafts(this.hub, historicalStart, localDayStartAt(historicalStart, 1), { covered: new Set() }, date, MAX_REVIEW_SEGMENTS)
         .map(item => ({ ...item, late: true as const }))
       : agent || isToday ? [] : this.lateNotes(date, saved?.detail, now);
-    const row = saved ?? (isToday || late.length ? { date, detail: null } : null);
+    const row = saved ?? (isToday || late.length || withFocus && historicalStart !== null ? { date, detail: null } : null);
     if (!row) return null;
     // Never stamp a saved diary with today's system zone. Older snapshots may have no trustworthy bounds.
-    const draftStart = isToday ? localDayStart(date) : late.length ? historicalStart : null;
+    const draftStart = isToday ? localDayStart(date) : historicalStart;
     const bounds = draftStart !== null ? localDayBounds(draftStart) : !agent && row.detail?.day_start && row.detail?.day_end
       ? { day_start: row.detail.day_start, day_end: row.detail.day_end } : undefined;
     // 旧库仍可读取日期和时间条，接口只返回当前契约里的字段。
@@ -370,20 +374,30 @@ export class DistillStore {
     }
     const { legacy, anchored } = this.timelineEdits(date, Array.isArray(items) ? items : [], drafts);
     const adjusted = Array.isArray(items) ? this.applyTimelineEdits(items, legacy, anchored) : undefined;
-    const reading = !agent && adjusted ? this.readingItems(adjusted) : undefined;
+    // The final review applies the same quiet allowance. Cap live polished rows here without
+    // removing checkpoints that are still needed to avoid retrying the model during the day.
+    const quiet = new Set(adjusted?.filter(item => item.quiet)
+      .sort((a, b) => b.active_seconds - a.active_seconds || Date.parse(a.t_start) - Date.parse(b.t_start)).slice(0, MAX_REVIEW_SEGMENTS));
+    const reading = !agent && adjusted ? this.readingItems(adjusted.filter(item => !item.quiet || quiet.has(item))) : undefined;
+    const start = draftStart ?? (bounds ? Date.parse(bounds.day_start) : localDayStart(date));
+    const end = start === null ? null : Math.min(now + 1, bounds ? Date.parse(bounds.day_end) : localDayStartAt(start, 1));
+    const blocks = withFocus && start !== null && end !== null && end > start
+      ? focusBlocks(this.hub, date, start, end, [...reading ?? [], ...drafts ?? []]) : [];
+    if (!saved && !isToday && !late.length && !blocks.length) return null;
     const visible = agent ? adjusted?.map(item => {
       if (!isTimelineItem(item)) return item;
       const { apps: _apps, record_ids: _ids, project_id: _project, active_intervals: _intervals, ...existing } = item;
       return existing;
-    }) : reading;
-    const visibleIds = new Set(reading?.flatMap(item => item.record_ids ?? []) ?? []);
+    }) : blocks.length && row.detail
+      ? [...reading ?? [], ...blocks].sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start)) : reading;
+    const visibleIds = new Set([...reading ?? [], ...blocks].flatMap(item => item.record_ids ?? []));
     const hiddenIds = !agent ? adjusted?.filter(item => !reading?.some(shown => shown.id === item.id))
       .flatMap(item => item.record_ids ?? []) ?? [] : [];
     const draftRecords = new Set(unfinished?.drafts.flatMap(draft => draft.record_ids));
     const omitted = [...new Set([...(omitted_record_ids ?? []), ...hiddenIds, ...unfinished?.omitted ?? []])]
       .filter(id => !visibleIds.has(id) && !draftRecords.has(id));
     const hiddenHeading = !agent && adjusted?.some(item => !isReadableReviewItem(item) && summary === item.title);
-    const leading = reading && [...reading].sort((a, b) => b.active_seconds - a.active_seconds)[0];
+    const leading = reading?.filter(item => !item.quiet).sort((a, b) => b.active_seconds - a.active_seconds)[0];
     const changedWindow = isToday && bounds && reviewWindowChanged(row.detail, bounds);
     let heading = !agent && adjusted?.length && !visible?.length ? null : hiddenHeading ? leading?.title ?? null : summary;
     const overviewClosed = !agent && !changedWindow && row.detail?.overview_closed === true;
@@ -393,6 +407,12 @@ export class DistillStore {
     })).filter(item => item.start !== item.end) : timeline;
     drafts = drafts?.map(item => ({ ...item, excerpt: anchored.get(item)?.description ?? item.excerpt,
       devices: this.recordDevices(item.record_ids) }));
+    if (!row.detail && blocks.length) {
+      const focusDrafts = blocks.map(({ evidence: _evidence, ...item }): DraftItem => ({
+        ...item, excerpt: item.description, ...(!isToday ? { late: true } : {}),
+      }));
+      drafts = [...drafts ?? [], ...focusDrafts].sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
+    }
     const showBrief = !agent && (Array.isArray(items) || changedWindow || isToday && !!saved);
     return { ...row, ...bounds, ...(showBrief ? { brief: heading ?? null } : {}), detail: row.detail ? { summary: heading, timeline: chapters, items: visible, cutoff,
       ...(overviewClosed ? { overview_closed: true } : {}),

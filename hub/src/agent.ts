@@ -174,7 +174,7 @@ function searchRecord(record: Item, snippet?: string) {
 }
 
 function timelineSegment(date: string, item: ReviewItem | DraftItem) {
-  const draft = "excerpt" in item;
+  const draft = "excerpt" in item && item.kind !== "focus";
   const apps = [...new Set((item.apps ?? []).flatMap(app => {
     const name = app.name || app.app;
     return name ? [clip(name, 60)] : [];
@@ -182,7 +182,9 @@ function timelineSegment(date: string, item: ReviewItem | DraftItem) {
   return { id: segmentHandle(date, item.id), title: clip(item.title, 160), t_start: item.t_start, t_end: item.t_end,
     summary: clip((draft ? item.excerpt : item.description) || "", 320) || undefined,
     sources: (item.sources ?? []).slice(0, 16).map(source => clip(source, 128)),
-    ...(apps.length > 0 && { apps }), ...(draft && { draft: true }) };
+    ...(apps.length > 0 && { apps }), ...(draft && { draft: true }),
+    ...(item.quiet && { quiet: true }),
+    ...(item.kind && { kind: item.kind, description: item.description, active_seconds: item.active_seconds }) };
 }
 
 export class AgentReads {
@@ -628,7 +630,7 @@ export class AgentReads {
     return { value, ids, versions: [...versionReferences(this.hub.db, recordIds).values()], project };
   }
 
-  private timeline(params: URLSearchParams, remote: string | null): ReadResult {
+  private timeline(params: URLSearchParams, remote: string | null, focus = true): ReadResult {
     const notice = this.notice, times = range(params), limit = limitOf(params);
     const source = optionalFilter(params, "source"), device = optionalFilter(params, "device");
     const family = recordDeviceFamily(device);
@@ -650,7 +652,7 @@ export class AgentReads {
     let taken = 0, previous: TimelineCursor | null = null;
     for (const date of timelineDayDates(this.hub, times.from, upper, now)) {
       if (date === after?.[0] && after[1] === null) continue;
-      const row = this.store.dayView(date, { historicalDrafts: true, now });
+      const row = this.store.dayView(date, { historicalDrafts: true, now, focus });
       if (!row) continue;
       const items = ([...(row.detail?.items ?? []), ...(row.drafts ?? [])] as (ReviewItem | DraftItem)[])
         .filter(item => {
@@ -661,7 +663,7 @@ export class AgentReads {
         })
         .sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start) || a.id.localeCompare(b.id));
       const heading = restricted
-        ? overviewFromDayItems(items.filter((item): item is ReviewItem => "description" in item),
+        ? overviewFromDayItems(items.filter((item): item is ReviewItem => !("excerpt" in item)),
           localDayBounds(localDayStart(date)!), readGeneral(this.hub).language)
         : row.detail?.summary ?? row.brief;
       const summary = date !== after?.[0] && typeof heading === "string" && heading ? clip(heading, 1200) : undefined;
@@ -693,7 +695,7 @@ export class AgentReads {
 
   /** 问问复用 MCP search / timeline 的同一套查找；不在这里记审计，问问只把实际送给模型的记录记进审计。 */
   askRead(kind: "search" | "timeline", params: URLSearchParams): ReadResult {
-    return this.hub.db.transaction(() => kind === "search" ? this.search(params, null) : this.timeline(params, null))();
+    return this.hub.db.transaction(() => kind === "search" ? this.search(params, null) : this.timeline(params, null, false))();
   }
 
   async handle(kind: string, params: URLSearchParams): Promise<Response> {

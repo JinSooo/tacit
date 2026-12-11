@@ -83,6 +83,8 @@ export interface ReviewItem {
   apps: TimelineApp[]; record_ids: string[]; devices?: string[]; project_id: string | null;
   /** A single-conversation summary can have no whole sentence short enough for the segment. */
   conversation_summary?: true;
+  quiet?: true;
+  kind?: "focus";
 }
 type TimelineFields = "apps" | "record_ids" | "project_id";
 export type StoredReviewItem = Omit<ReviewItem, TimelineFields> & Partial<Pick<ReviewItem, TimelineFields>>;
@@ -105,7 +107,7 @@ export function applyTimelineCorrections(items: StoredReviewItem[], corrections:
   });
 }
 
-export type DraftItem = Omit<ReviewItem, "description" | "evidence"> & { excerpt: string; thread_id?: string; title_kind?: "conversation";
+export type DraftItem = Omit<ReviewItem, "description" | "evidence"> & { excerpt: string; description?: string; thread_id?: string; title_kind?: "conversation";
   /** 等那天写入整理结果，过了零点仍可显示。 */
   late?: true };
 export interface ReviewDetail extends Partial<DayBounds> {
@@ -135,12 +137,12 @@ export function reviewWindowChanged(detail: Partial<ReviewDetail> | null, bounds
 }
 
 /** A previous whole-day heading can no longer describe this window; reuse only its retained, polished rows. */
-export function overviewFromDayItems(items: Pick<ReviewItem, "id" | "t_start" | "title" | "description">[],
+export function overviewFromDayItems(items: Pick<ReviewItem, "id" | "t_start" | "title" | "description" | "quiet" | "kind">[],
   bounds: DayBounds, lang: Lang): string | null {
   const start = Date.parse(bounds.day_start), end = Date.parse(bounds.day_end);
   const sorted = items.filter(item => {
     const at = Date.parse(item.t_start);
-    return at >= start && at < end;
+    return !item.quiet && item.kind !== "focus" && at >= start && at < end;
   }).sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start) || a.id.localeCompare(b.id));
   const sentences = new Set<string>();
   for (const item of sorted) {
@@ -498,7 +500,7 @@ function presenceRecords(records: ReviewRecord[], dayStart: number, dayEnd: numb
   return result.sort((a,b) => a.start-b.start);
 }
 
-function groupRecords(rows: ReviewRecord[], gap: number, normalizeDevice?: (device: string | undefined) => string | undefined): Activity[] {
+function recordedVoices(rows: ReviewRecord[], normalizeDevice?: (device: string | undefined) => string | undefined) {
   // One raw recording can appear as several fragments. Conversation membership
   // must identify the fragment, while published references still use the raw ID.
   const recordings = new Map(rows.filter(r => AUDIO_SOURCES.has(r.source)).map(r => [`${r.id}:${r.start}`, r]));
@@ -512,6 +514,11 @@ function groupRecords(rows: ReviewRecord[], gap: number, normalizeDevice?: (devi
     const userSpoke = members.some(record => record.evidence.some(e => e.role === "user"));
     for (const record of members) { record.userSpoke = userSpoke; voices.set(record, { id: conversation.id, thread }); }
   }
+  return voices;
+}
+
+function groupRecords(rows: ReviewRecord[], gap: number, normalizeDevice?: (device: string | undefined) => string | undefined): Activity[] {
+  const voices = recordedVoices(rows, normalizeDevice);
   const projects = new Map(rows.flatMap(r => r.thread ? [[r.thread, r.projectId] as const] : []));
   const groups: Activity[] = [], open = new Map<string, Activity>();
   for (const row of rows) {
@@ -1055,6 +1062,21 @@ export function dayDrafts(hub: HubDB, start: number, end: number, window: DraftW
   });
 }
 
+/** Find displayed segments in which the user actually participated, including multi-record conversations. */
+export function participatingSpans(hub: HubDB, start: number, end: number, lang: Lang,
+  items: readonly (StoredReviewItem | DraftItem)[]): Span[] {
+  const candidates = items.filter(item => item.kind !== "focus").map(item => ({
+    span: [Date.parse(item.t_start), Date.parse(item.t_end)] as Span,
+    members: item.record_ids ?? ("evidence" in item ? item.evidence?.map(ref => ref.id) ?? [] : []),
+  }));
+  const only = [...new Set(candidates.flatMap(({ members }) => members))];
+  if (!only.length) return [];
+  const rows = loadRecords(hub, start, end, lang, new Map(), { only, covered: new Set(), includeRelated: true });
+  recordedVoices(rows, audioDeviceGroup(hub));
+  const speakers = new Set(rows.filter(record => record.userSpoke || record.evidence.some(e => e.role === "user")).map(r => r.id));
+  return unionSpans(candidates.flatMap(({ span, members }) => members.some(id => speakers.has(id)) ? [span] : []));
+}
+
 const sameIds = (a: string[], b: string[]) => a.length === b.length && a.every(id => b.includes(id));
 
 type Checkpoint<T extends Candidate = Candidate> = {
@@ -1261,7 +1283,7 @@ export function closingDrafts(hub: HubDB, date: string, detail: ReviewDetail | n
   const plan = closingReview(hub, start, end, detail, reviewAttribution(hub, date, start, end, detail, end));
   const failed = plan.pending.filter(({ snapshot }) => snapshot.failure || snapshot.waiting_for_summary);
   const readable = failed.filter(({ candidate }) => candidate.primary.some(r => draftEntries(r, candidate, true).length));
-  const limit = Math.max(0, MAX_REVIEW_SEGMENTS - detail.items.length);
+  const limit = Math.max(0, MAX_REVIEW_SEGMENTS - detail.items.filter(item => !item.quiet && item.kind !== "focus").length);
   const shown = new Set(limit ? limitCandidates(readable.map(entry => ({ ...entry.candidate, entry })), undefined, limit).map(a => a.entry) : []);
   return {
     drafts: readable.filter(entry => shown.has(entry))
@@ -1319,7 +1341,7 @@ function reviewResults(segments: ReviewSegment[], output: DayOutput, warn: (acti
   const result = segments.flatMap(a => {
     const local = conversations.get(a.id);
     const item = written.get(a.key), omission = omissions.get(a.key);
-    const reportsOmission = !local && (!item || item.content === "request_only" || item.content === "empty");
+    const reportsOmission = !local && (!item || !!omission || item.content === "request_only" || item.content === "empty");
     const reason = reportsOmission ? omission?.reason ?? item?.content : undefined;
     // The source text already proves a request-only segment, and a verified segment the model
     // skipped has nothing left to retry: asking again cannot change either answer.
@@ -1358,6 +1380,7 @@ function reviewResults(segments: ReviewSegment[], output: DayOutput, warn: (acti
       active_intervals: activeIntervals(a.spans),
       apps, record_ids: [...new Set(a.records.map(r => r.id))], project_id: a.activity.projectId,
       ...(local ? { conversation_summary: true } : {}),
+      ...(reportsOmission ? { quiet: true } : {}),
     };
     outcomes.set(a.id, { status: "polished", reported_omission: reportsOmission });
     return [{ a, segment, partIds: [a.id], summaryKeys: !reportsOmission && a.seconds > 0 ? [a.key] : [] }];
@@ -1402,7 +1425,8 @@ export function composeReview(segments: ReviewSegment[], output: DayOutput, dayE
   for (let i = 0; i + 1 < result.length;) {
     const j = nextNeighbor(result, i, r => r.a);
     const x = result[i]!, y = result[j]!;
-    if (j < 0 || x.segment.conversation_summary || y.segment.conversation_summary || !canMerge(x.a, y.a, 30 * MINUTE) ||
+    if (j < 0 || x.segment.quiet !== y.segment.quiet ||
+        x.segment.conversation_summary || y.segment.conversation_summary || !canMerge(x.a, y.a, 30 * MINUTE) ||
         unfinished.some(({ candidate }) => candidate.start >= x.a.end && candidate.end <= y.a.start)) { i++; continue; }
     const preferred = x.a.seconds >= y.a.seconds ? x.segment : y.segment;
     const other = preferred === x.segment ? y.segment : x.segment;
@@ -1421,20 +1445,24 @@ export function composeReview(segments: ReviewSegment[], output: DayOutput, dayE
     // 合并后的覆盖率可能让前一对也满足条件。
     i = Math.max(0, i - 1);
   }
+  const regular = result.filter(({ segment }) => !segment.quiet);
+  const quiet = result.filter(({ segment }) => segment.quiet).sort((x, y) => byImportance(x.a, y.a)).slice(0, MAX_REVIEW_SEGMENTS);
   const activitySeconds = new Map<string, number>();
-  for (const { a } of result) activitySeconds.set(a.activity.key, (activitySeconds.get(a.activity.key) ?? 0) + a.seconds);
+  for (const { a } of regular) activitySeconds.set(a.activity.key, (activitySeconds.get(a.activity.key) ?? 0) + a.seconds);
   const leadingActivity = [...activitySeconds.entries()].sort((a,b) => b[1]-a[1])[0]?.[0];
-  const selected = new Set(limitCandidates(result.map(r => ({ ...r.a, result: r })), leadingActivity, MAX_REVIEW_SEGMENTS).map(r => r.result));
+  const selected = new Set([...quiet,
+    ...limitCandidates(regular.map(r => ({ ...r.a, result: r })), leadingActivity, MAX_REVIEW_SEGMENTS).map(r => r.result)]);
   result = result.filter(r => selected.has(r));
   const highlight = output.highlight;
   const refs = !highlight ? [] : "activities" in highlight ? highlight.activities : [highlight.activity];
-  const main = result.some(({ summaryKeys }) => summaryKeys.some(key => refs.includes(key)));
+  const referencesQuiet = reviewed.result.some(({ a, segment }) => segment.quiet && refs.includes(a.key));
+  const main = !referencesQuiet && result.some(({ summaryKeys }) => summaryKeys.some(key => refs.includes(key)));
   const projectSeconds = new Map<string, number>();
-  for (const { a } of result) {
+  for (const { a } of result.filter(({ segment }) => !segment.quiet)) {
     const key = a.activity.projectId ?? a.activity.key;
     projectSeconds.set(key, (projectSeconds.get(key) ?? 0) + a.seconds);
   }
-  const longest = result.filter(r => r.a.seconds > 0).sort((x,y) =>
+  const longest = result.filter(r => !r.segment.quiet && r.a.seconds > 0).sort((x,y) =>
     (projectSeconds.get(y.a.activity.projectId ?? y.a.activity.key) ?? 0) -
     (projectSeconds.get(x.a.activity.projectId ?? x.a.activity.key) ?? 0) || byImportance(x.a,y.a))[0]?.segment;
   const summary = (main && highlight && summaryLine(highlight.text, lang)) || longest?.title || null;
