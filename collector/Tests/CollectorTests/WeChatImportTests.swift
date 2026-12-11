@@ -133,8 +133,8 @@ import Testing
     var form = WeChatImportForm(batch: WeChatForwardBatch(first + media), memory: .init())
     form.choice = .owner(WeChatForward.speakerKey(owner))
     let save = WeChatImportSave(form: form, name: other, device: "example-mac")
-    #expect(save.counts == .init(saved: 2, skipped: 1, previous: 0))
     let persistedIDs = fakeEnqueue(save.records)
+    #expect(save.receipt(persistedIDs: persistedIDs) == .init(saved: 2, skipped: 1, previous: 0))
     let memory = save.memory(persistedIDs: persistedIDs)
     #expect(memory.sourceRefs.count == 2)
     #expect(enqueued.count == 2)
@@ -153,7 +153,7 @@ import Testing
       return
     }
     let overlapping = WeChatImportSave(form: reused, name: reused.chatName(suggested: "未使用"), device: "example-mac")
-    #expect(overlapping.counts == .init(saved: 1, skipped: 0, previous: 2))
+    #expect(overlapping.receipt(persistedIDs: Set(overlapping.records.map(\.id))) == .init(saved: 1, skipped: 0, previous: 2))
     #expect(overlapping.records.map(\.body) == ["另一条样例"])
     #expect(overlapping.records.first?.context?.chat == other)
   }
@@ -168,6 +168,24 @@ import Testing
       Issue.record("Media-only archives should show their own message")
       return
     }
+  }
+
+  @Test func receiptCountsOnlyRecordsConfirmedByTheOutbox() throws {
+    let messages = try chat(["小松", "小桥"])
+    let form = WeChatImportForm(batch: WeChatForwardBatch(messages), memory: .init(), choice: .neither)
+    let save = WeChatImportSave(form: form, name: "样例聊天", device: "example-mac")
+    let first = try #require(save.records.first)
+    let firstRef = try #require(first.source_ref)
+    let partial: Set<String> = [first.id]
+    let all = Set(save.records.map(\.id))
+
+    #expect(save.receipt(persistedIDs: []).saved == 0)
+    #expect(save.receipt(persistedIDs: partial).saved == 1)
+    #expect(save.receipt(persistedIDs: all).saved == 2)
+    #expect(save.remainingRecords(persistedIDs: partial).map(\.id) == Array(save.records.dropFirst()).map(\.id))
+    #expect(save.memory(persistedIDs: partial).sourceRefs == [firstRef])
+    #expect(!save.memory(persistedIDs: partial).alreadySaved(batchID: form.batch.identity))
+    #expect(save.memory(persistedIDs: all).alreadySaved(batchID: form.batch.identity))
   }
 
   @Test func priorReferencesAreBoundedInInsertionOrder() {
