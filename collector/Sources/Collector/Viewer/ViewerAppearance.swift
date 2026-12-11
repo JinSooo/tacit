@@ -57,11 +57,13 @@ extension EnvironmentValues {
 struct ViewerAppearanceScope<Content: View>: View {
   @AppStorage(ViewerAppearance.preferenceKey) private var appearance = ViewerAppearance.system
   @AppStorage(ViewerTheme.preferenceKey) private var theme = ViewerTheme.jade
+  @AppStorage(ReadingTextSize.preferenceKey) private var textSize = ReadingTextSize.standard
   @ViewBuilder var content: () -> Content
 
   var body: some View {
     content()
       .environment(\.viewerAccent, theme.accent)
+      .environment(\.readingScale, textSize.scale)
       .preferredColorScheme(appearance.colorScheme)
   }
 }

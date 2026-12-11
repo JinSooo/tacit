@@ -31,6 +31,7 @@ public extension L10n {
     public static var startupIncomplete: String { L10n.text(zh: "启动配置不完整，请重新安装应用。", en: "Reinstall Tacit to complete the startup configuration.") }
     public static var appearance: String { L10n.text(zh: "外观", en: "Appearance") }
     public static var themeColor: String { L10n.text(zh: "主题色", en: "Theme color") }
+    public static var textSize: String { L10n.text(zh: "文字大小", en: "Text size") }
     public static func aboutSetting(_ topic: String) -> String { L10n.text(zh: "了解\(topic)", en: "About \(topic)") }
     public static var startupNote: String { L10n.text(zh: "关闭后，本次记录会继续。", en: "Recording continues for this session if you turn this off.") }
     public static var revertChanges: String { L10n.text(zh: "撤销修改", en: "Revert changes") }
