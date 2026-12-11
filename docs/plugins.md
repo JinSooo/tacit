@@ -2,7 +2,7 @@ English | [简体中文](zh/plugins.md)
 
 # Source plugins
 
-Mac and Windows can import text or chat exports with a local file plugin. Review the files it can read before you install it.
+Mac and Windows can import text, chat exports, or AI conversations with a local file plugin. Review the files it can read before you install it.
 
 ## Install and run a plugin
 
@@ -69,6 +69,19 @@ Each message is an event. Use your own plugin source and a stable `source_ref`, 
 Read the saved position from `--state` if the file exists. The initial run covers the past seven days by default. When `--since` is supplied, replay from that time using the same message keys. Emit a final checkpoint so the host can save it after successful ingestion. Keep message text out of the checkpoint.
 
 Try the [sample generator](../examples/chat-export-plugin/sample.mjs) and install the plugin in Tacit. Select today's fictional export and click **Run** twice. Append a message and run it again. Only the new message should be added. Search for a phrase from the export, then expand its conversation on today's Timeline. Both speakers' original messages should open from that activity.
+
+## Write an AI conversation source
+
+Give your AI this guide and a fictional export in your tool's format. You can copy this request.
+
+> Write a standalone Tacit plugin that reads the AI conversation export I select. Keep the session topic, working directory, timestamps, user messages, and final AI replies. Pick up new batches when I append to the export and use stable keys so a replay keeps one copy. Give me the installable plugin folder and a fictional export I can try in Tacit.
+
+- Use your own `plugin.ext_…` source and set `context.extra.ai_session` to the number `1`. Tacit handles these records as AI conversations for the Timeline, daily summary, project attribution, and AI queries. The plugin's manifest `name` supplies the display name.
+- Emit a `span` for each batch. Use the batch's actual `t_start` and `t_end` with timezones, put the conversation topic in `title`, and set `context.cwd` to its absolute working directory when available.
+- In `body`, keep only user input and final AI replies in order. Start each message with `[我] ` or `[AI] ` and leave a blank line between messages. Omit tool calls, internal reasoning, and system messages.
+- Provide a stable `source_ref`. Use the same session ID before `#` for every batch of that session, followed by a suffix unique to the batch, such as `moon-garden#b1`. Keep that key on replay. Use `--state` and `--since` as in the chat example.
+
+Generate a fictional export, install the example, and run it once. Open its draft on today's Timeline or search for one of the original messages. [Standalone AI conversation plugin](../examples/ai-session-plugin/README.md)
 
 ## Local CLI (optional, for debugging)
 

@@ -1,7 +1,7 @@
 import { chatApp, chatKey, recordChat } from "../chat.ts";
 import type { ChatAliases } from "../chat-aliases.ts";
 import type { RecordV1 } from "../../../packages/record/index.ts";
-import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SCREEN_SOURCES } from "../record-sources.ts";
+import { isAgentSessionRecord, AUDIO_SOURCES, SCREEN_SOURCES } from "../record-sources.ts";
 
 export interface Frame { id: string; t_start_ms: number; t_end_ms: number; key: string; record_ids: string[]; chars: number; private: number; status: "new" | "assigned" | "ignored" | "candidate" | "candidate_expired" }
 
@@ -11,7 +11,7 @@ export function frameKey(record: RecordV1, aliases?: ChatAliases): string {
   if (AUDIO_SOURCES.has(record.source)) return `audio:${record.source_ref ?? record.id}`;
   const c = record.context;
   // 仓库只是项目线索；并行会话即使工作目录相同，也不是同一件事。
-  if (AGENT_SESSION_SOURCES.has(record.source)) {
+  if (isAgentSessionRecord(record.source, record.context)) {
     const session = record.source_ref?.split("#")[0];
     return session ? `session:${record.source}:${session}` : `record:${record.id}`;
   }

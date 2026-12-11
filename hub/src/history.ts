@@ -1,9 +1,10 @@
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
 import { conversationList } from "./conversations.ts";
-import { recordDeviceFilter } from "./record-sources.ts";
+import { pluginSessionName, recordDeviceFilter } from "./record-sources.ts";
 import { unionSeconds } from "./durations.ts";
 import { recordedAppName } from "../../packages/record/recorded-app-name.ts";
+import type { RecordContext } from "../../packages/record/index.ts";
 export { unionSeconds } from "./durations.ts";
 
 /**
@@ -44,9 +45,9 @@ function mostCommon(values: (string | null)[]): string | null {
   return best;
 }
 
-function appOf(context: string | null): string | null {
+function contextOf(context: string | null): RecordContext | null {
   if (!context) return null;
-  try { const app = (JSON.parse(context) as { app?: unknown }).app; return typeof app === "string" && app ? app : null; }
+  try { return JSON.parse(context); }
   catch { return null; }
 }
 
@@ -75,9 +76,10 @@ export function historySegments(hub: HubDB, params: URLSearchParams, include = (
   const groups: Open[] = [], open = new Map<string, Open>();
   for (const r of rows) {
     const start = r.t_start_ms, parsedEnd = r.t_end ? Date.parse(r.t_end) : NaN;
-    const app0 = appOf(r.context), sep = r.title.indexOf(" · ");
-    const name = !app0 || /^unknown$/i.test(app0) ? recordedAppName(r.source, app0, r.title) ?? null
-      : sep > 0 ? r.title.slice(0,sep).trim() || null : null;
+    const context = contextOf(r.context), app0 = typeof context?.app === "string" && context.app ? context.app : null;
+    const sep = r.title.indexOf(" · ");
+    const name = pluginSessionName(r.source, context) ?? (!app0 || /^unknown$/i.test(app0) ? recordedAppName(r.source, app0, r.title) ?? null
+      : sep > 0 ? r.title.slice(0,sep).trim() || null : null);
     const item: Item = { id: r.id,source: r.source,app: app0,name,start,end: Number.isFinite(parsedEnd) ? Math.max(start,parsedEnd) : start,private: r.sensitivity === "private" };
     // 归属的线程已不存在时（例如被合并删掉）按未提炼处理，不让记录从列表里消失。
     const thread = r.thread_id ? threads.get(r.thread_id) ?? null : null;

@@ -1,4 +1,4 @@
-import { AGENT_SESSION_SOURCES, requiresSourceRef } from "../record-sources.ts";
+import { isAgentSessionRecord, requiresSourceRef } from "../record-sources.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { validateRecord, type RecordV1 } from "../../../packages/record/index.ts";
 import type { HubDB } from "../db.ts";
@@ -118,11 +118,11 @@ export function historicalSource(kind: HistoricalIdentity["kind"], source: strin
   if (kind === "agent") return source === "manual.agent" || source === correctionSource;
   if (source === "manual.agent") return device === "mac" || kind === "windows";
   if (kind === "windows") {
-    return source === "manual.note" || source === correctionSource || AGENT_SESSION_SOURCES.has(source) ||
+    return source === "manual.note" || source === correctionSource || isAgentSessionRecord(source) ||
       /^windows\.(?:screen|browser|audio|wechat)$/.test(source) ||
       /^plugin\.ext_[a-z0-9_]+(?:\.[a-z0-9_]+)*$/.test(source);
   }
-  return source === "manual.note" || source === correctionSource || AGENT_SESSION_SOURCES.has(source) ||
+  return source === "manual.note" || source === correctionSource || isAgentSessionRecord(source) ||
     /^(?:mac|plugin\.ext_[a-z0-9_]+)\.[a-z0-9_]+(?:\.[a-z0-9_]+)*$/.test(source) ||
     /^plugin\.ext_[a-z0-9_]+$/.test(source);
 }
@@ -318,7 +318,7 @@ class HistoryImport {
       if (privateIDs.has(record.id) || (record.corrects && privateIDs.has(record.corrects))) return reject("private_record");
       if (record.media != null || record.context?.url?.trim().match(/^file:/i)) return reject("media_not_allowed");
       if (localDayStart(localDateString(Date.parse(record.t_start))) === null ||
-          (requiresSourceRef(record.source) && !record.source_ref)) return reject("invalid_record");
+          (requiresSourceRef(record.source, record.context) && !record.source_ref)) return reject("invalid_record");
       const previous = mapped.get(session.id, record.id);
       const removed = tombstone.get(record.id, record.source, record.source_ref ?? null);
       if (removed) {
