@@ -74,12 +74,14 @@ final class Worker {
   let analyzer: AudioAnalyzer
   private let recorder: OperationRecorder?
   private let launch: OperationTrace?
+  private let cloud: CloudTranscription?
   init(store: AudioStore, hub: any HubTransport, device: String, remoteDelivery: Bool = false,
        decode: @escaping (Data) throws -> [Float] = AudioCodec.decode, recorder: OperationRecorder? = nil,
-       launch: OperationTrace? = nil, loadMusicTagger: @escaping () throws -> (any MusicTagging)? = { nil },
+       launch: OperationTrace? = nil, cloud: CloudTranscription? = nil,
+       loadMusicTagger: @escaping () throws -> (any MusicTagging)? = { nil },
        loadModels: @escaping () throws -> any Inference) {
     self.store = store; self.hub = hub; self.device = device; self.remoteDelivery = remoteDelivery
-    self.recorder = recorder; self.launch = launch
+    self.recorder = recorder; self.launch = launch; self.cloud = cloud
     analyzer = AudioAnalyzer(store: store, decode: decode, loadMusicTagger: loadMusicTagger, loadModels: loadModels)
   }
 
@@ -263,6 +265,8 @@ final class Worker {
     }
     let sync = try await syncAudio()
     let supportsRelisten = sync.conversation_relisten == 1
+    let transcription = cloud.map { CloudRecordingTranscription(cloud: $0, local: analyzer.localTranscription) }
+    defer { transcription?.logFailures() }
     let all = try store.conversations().sorted { AudioPolicy.date($0.t_start)! < AudioPolicy.date($1.t_start)! }
     var failures = 0
     var newlySavedMeetings: [AudioMetadata] = []
@@ -298,7 +302,7 @@ final class Worker {
         var transientIndex: AudioRelistenIndex?
         if next == .done {
           let preserve = supportsRelisten
-          let speech = try analyzer.speech(meta, cache: cache, preserveFragments: preserve)
+          let speech = try analyzer.speech(meta, cache: cache, using: transcription, preserveFragments: preserve)
           let ordered = WorkerLogic.orderedTranscript(speech)
           let fragments = preserve ? WorkerLogic.transcriptFragments(ordered).fragments : []
           let admitted = ordered.enumerated().compactMap { fragments.contains($0.offset) ? nil : $0.element }

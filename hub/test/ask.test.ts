@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { toLocalIso } from "../../packages/record/index.ts";
-import { ask, ANSWER_SCHEMA, ASK_TASK, PLAN_SCHEMA, type AskDeps } from "../src/ask.ts";
+import { ask, ANSWER_SCHEMA, ASK_TASK, PLAN_SCHEMA, checkAskAnswer, type AskDeps } from "../src/ask.ts";
 import { stopAgentAudit } from "../src/agent-audit.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { DistillStore } from "../src/distill/store.ts";
@@ -12,6 +12,7 @@ import { viewerOperation } from "../src/devices/viewer-operations.ts";
 import { createHandler } from "../src/server.ts";
 import type { LLM } from "../src/distill/run.ts";
 import type { LLMRequest } from "../src/llm/index.ts";
+import askAnswers from "../../schema/fixtures/ask-answers.json";
 import { fixture, setup } from "./helpers.ts";
 
 let ctx: ReturnType<typeof setup>;
@@ -208,3 +209,26 @@ test("涉及日期时也按时间线的活动段取证", async () => {
   expect(calls[1]!.prompt).toContain("验收清单");
   expect(result).toMatchObject({ status: "answered", evidence: [{ record_id: record.id }], queries: [{ keywords: "", from: today, to: today }] });
 });
+
+test("Android Ask contract matches the shared registration", () => {
+  const result = Bun.spawnSync(["python3", "android/scripts/generate-ask-contract.py", "--check"]);
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+});
+
+for (const sample of askAnswers) {
+  test(`shared Ask answers: ${sample.name}`, () => {
+    const evidence = sample.evidence.map(item => ({
+      ...item, id: `fixture-${item.n}`, record_id: `fixture-${item.n}`, version_id: `fixture-${item.n}`,
+      title: "Fixture", source: "android.audio", t_start: "2026-12-10T16:00:00+08:00",
+    }));
+    const queries = [{ keywords: "灯塔", from: null, to: null, source: null }];
+    const result = checkAskAnswer(sample.output.sentences, evidence, queries);
+    expect(result.queries).toEqual(queries);
+    expect<typeof sample.expected>({
+      status: result.status,
+      sentences: result.status === "answered" ? result.sentences : [],
+      evidence: result.status === "answered" ? result.evidence.map(item => item.n) : [],
+    }).toEqual(sample.expected);
+  });
+}

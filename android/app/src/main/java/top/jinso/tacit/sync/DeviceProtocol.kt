@@ -189,6 +189,9 @@ internal class DeviceMessages(
         if (op == ORGANIZE_TIMELINE_OP && status in setOf(400L, 403L, 404L)) throw OrganizeTimelineUnavailable()
         if (op == "ingest") singleIngestRefusal(status, message)?.let { return it }
         if (op == "conversation.alias.set" && status == 409L) return message.getJSONObject("body").put("conflict", true)
+        if (op == "conversation.relisten.set" && status == 409L) {
+            message.getJSONObject("body").takeIf { it.has("current_revision_id") }?.let { return it }
+        }
         if (status != 200L && !(op == ORGANIZE_TIMELINE_OP && status == 202L)) throw DeviceStatus(status.toInt(), op)
         return message.getJSONObject("body")
     }
@@ -315,10 +318,20 @@ internal fun summaryExclusion(id: String): RecordChange.SummaryExclusion {
 }
 
 internal inline fun pullChanges(send: (String, JSONObject) -> JSONObject,
-    onLanguage: (String) -> Unit = {}, onAliases: (Boolean) -> Unit = {}, apply: (List<RecordChange>) -> Unit) {
+    onLanguage: (String) -> Unit = {}, onAliases: (Boolean) -> Unit = {},
+    noinline onRelisten: ((Boolean) -> Unit)? = null, apply: (List<RecordChange>) -> Unit) {
     var cursor = 0L
+    var requestRelisten = onRelisten != null
     do {
-        val page = send("sync", JSONObject().put("cursor", cursor).put("summary_exclusions", true).put("participant_aliases", 1))
+        val body = JSONObject().put("cursor", cursor).put("summary_exclusions", true).put("participant_aliases", 1)
+        if (requestRelisten) body.put("conversation_relisten", 1)
+        val page = try { send("sync", body) } catch (error: DeviceStatus) {
+            if (error.status != 400 || !requestRelisten) throw error
+            requestRelisten = false
+            body.remove("conversation_relisten")
+            send("sync", body)
+        }
+        onRelisten?.invoke(requestRelisten && page.opt("conversation_relisten") == 1)
         val aliases = page.optInt("participant_aliases") == 1
         onAliases(aliases)
         val next = page.integer("cursor")

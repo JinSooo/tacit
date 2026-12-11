@@ -371,7 +371,7 @@ private fun ChatLine(record: TimelineOriginal, modifier: Modifier) {
 }
 
 @Composable
-private fun OriginalRecord(record: TimelineOriginal, modifier: Modifier) {
+internal fun OriginalRecord(record: TimelineOriginal, modifier: Modifier) {
     val format = uiFormat()
     val strings = uiStrings()
     val turns = if (record.source in agentSessionTools) sessionTurns(record.body) else emptyList()

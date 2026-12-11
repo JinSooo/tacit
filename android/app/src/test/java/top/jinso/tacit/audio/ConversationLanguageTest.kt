@@ -24,7 +24,6 @@ class ConversationLanguageTest {
             )
         }
         val cases = fixture.getJSONArray("cases")
-        // relisten_outcome belongs to the second pass. Phone relistening awaits real-device memory and accelerator measurements.
         for (index in 0 until cases.length()) {
             val example = cases.getJSONObject(index)
             val lines = example.getJSONArray("segments")

@@ -30,7 +30,6 @@ private final class ReaderWindow: NSWindow {
     case .pending: store.showPending()
     case .record(let id, let date):
       store.showDayRecords(date, record: id)
-    case .search(let text): store.showSearch(text)
     case .recentDeletion: store.requestRecentDeletion()
     case .agentReads: store.showSettings(.privacy, page: .audit)
     case nil:

@@ -10,6 +10,9 @@ import android.database.Cursor
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import top.jinso.tacit.audio.AudioRecordDeletion
 import top.jinso.tacit.audio.PENDING_AUDIO_SEED
+import top.jinso.tacit.audio.PHONE_RELISTEN_ENABLED
+import top.jinso.tacit.audio.RelistenBatch
+import top.jinso.tacit.audio.TranscriptionSettings
 import top.jinso.tacit.core.*
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.summary.SummaryRules
@@ -44,6 +47,7 @@ class Vault(
     private var operationTablesReady = false
     private var operationJournal: OperationJournal? = null
     private var clearedUnpairedOperations = false
+    private var exportRevision = 0L
     private val summaryTerms by lazy {
         SummaryTermsCache(
             active = { syncConnection().liveDestination()?.takeIf { summaryModel()?.optBoolean("enabled") == true } },
@@ -81,6 +85,10 @@ class Vault(
             present
         }
         if (!hasCaptureScope) db.execSQL("ALTER TABLE records ADD COLUMN capture_scope INTEGER NOT NULL DEFAULT 0")
+        if (!db.rawQuery("SELECT 1 FROM pragma_table_info('records') WHERE name='export_received'", emptyArray<String>())
+                .use { it.moveToFirst() }) {
+            db.execSQL("ALTER TABLE records ADD COLUMN export_received TEXT")
+        }
         transaction {
             db.execSQL("CREATE TABLE IF NOT EXISTS sync_connection (slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
             db.execSQL("CREATE TABLE IF NOT EXISTS sync_pairing_keys (hub TEXT PRIMARY KEY, public TEXT NOT NULL, wrapped TEXT NOT NULL)")
@@ -93,6 +101,7 @@ class Vault(
             db.execSQL("CREATE INDEX IF NOT EXISTS summary_deliveries_by_id ON summary_deliveries(id)")
             // These tables stay local. The old sent column has no destination and is ignored.
             db.execSQL("CREATE TABLE IF NOT EXISTS own_summaries(id TEXT PRIMARY KEY, record_ids TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL, points TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS summary_first_record ON own_summaries(json_extract(record_ids,'$[0]'))")
             db.execSQL("CREATE TABLE IF NOT EXISTS mac_summaries(id TEXT PRIMARY KEY, record_ids TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL, points TEXT NOT NULL)")
             for (table in listOf("own_summaries", "mac_summaries")) {
                 val hasSources = db.rawQuery("SELECT 1 FROM pragma_table_info('$table') WHERE name='point_sources'", emptyArray<String>())
@@ -100,6 +109,10 @@ class Vault(
                 if (!hasSources) db.execSQL("ALTER TABLE $table ADD COLUMN point_sources TEXT")
             }
             db.execSQL("CREATE TABLE IF NOT EXISTS summary_exclusions(id TEXT PRIMARY KEY)")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS phone_relisten(
+                root TEXT PRIMARY KEY, batch TEXT NOT NULL, lines TEXT NOT NULL, finished_hub TEXT, finished_device TEXT)""")
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS delete_phone_relisten AFTER DELETE ON records
+                BEGIN DELETE FROM phone_relisten WHERE root=OLD.id; END""")
             localActivities.create()
             conversationAliases.create()
             db.execSQL("CREATE TABLE IF NOT EXISTS pending_activity_audio(id TEXT PRIMARY KEY, ref TEXT)")
@@ -126,6 +139,7 @@ class Vault(
         db.execSQL("DROP TABLE IF EXISTS conversation_summaries")
         // The model the user filled in for "AI 总结"; its API key stays in this encrypted database.
         db.execSQL("CREATE TABLE IF NOT EXISTS summary_model(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS transcription_model(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS summary_known_terms(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
         operationDestination = syncConnection().liveDestination()
         withOperationJournal { }
@@ -175,12 +189,32 @@ class Vault(
         db.rawQuery("SELECT data FROM summary_model WHERE slot=1", emptyArray<String>()).use { if (it.moveToFirst()) JSONObject(it.getString(0)) else null }
 
     @Synchronized internal fun saveSummaryModel(data: JSONObject?) {
-        transaction {
-            if (data == null) db.delete("summary_model", null, null)
-            else db.execSQL("INSERT OR REPLACE INTO summary_model VALUES(1,?)", arrayOf(data.toString()))
-            if (data?.optBoolean("enabled") != true) summaryTerms.clear()
-        }
+        transaction { writeSummaryModel(data) }
         changes.value++
+    }
+
+    private fun writeSummaryModel(data: JSONObject?) {
+        if (data == null) db.delete("summary_model", null, null)
+        else db.execSQL("INSERT OR REPLACE INTO summary_model VALUES(1,?)", arrayOf(data.toString()))
+        if (data?.optBoolean("enabled") != true) summaryTerms.clear()
+    }
+
+    /** Both models, including their keys, are committed in the phone's existing encrypted database. */
+    @Synchronized internal fun saveCopiedModelSettings(summary: JSONObject?, transcription: TranscriptionSettings?) {
+        transaction {
+            if (summary != null) writeSummaryModel(summary)
+            if (transcription != null) saveTranscriptionSettings(transcription)
+        }
+        if (summary != null) changes.value++
+    }
+
+    @Synchronized internal fun transcriptionSettings(): TranscriptionSettings =
+        db.rawQuery("SELECT data FROM transcription_model WHERE slot=1", emptyArray<String>()).use {
+            if (it.moveToFirst()) TranscriptionSettings.fromVault(JSONObject(it.getString(0))) else TranscriptionSettings()
+        }
+
+    @Synchronized internal fun saveTranscriptionSettings(settings: TranscriptionSettings) {
+        db.execSQL("INSERT OR REPLACE INTO transcription_model VALUES(1,?)", arrayOf(settings.vaultJson().toString()))
     }
 
     private fun storedSummaryKnownTerms(): List<String> =
@@ -664,27 +698,55 @@ class Vault(
             val safe = it.copy(originalText = Secrets.redact(it.originalText).text)
             wire.put("context", JSONObject().put("extra", JSONObject().put(LINE_CORRECTION_KEY, safe.wire())))
         }
+        return insertLocalRecord(wire, localOnlyAudio, weChatImport, extra.takeIf { draft.extra.isNotEmpty() }, edit)
+    }
+
+    /** Shared local admission for capture, explicit imports and archive restore. */
+    private fun insertLocalRecord(
+        wire: JSONObject, localOnlyAudio: Boolean = false, weChatImport: Boolean = false,
+        storedExtra: JSONObject? = null, edit: TranscriptLineCorrection? = null, received: String? = null,
+    ): String? {
+        val id = wire.getString("id")
+        val source = wire.getString("source")
+        val ref = wire.optionalString("source_ref")
+        val parent = wire.optionalString("corrects")
+        // Restore checks its original ID at admission. Fresh drafts mint a new ID and already checked their key.
+        if (received != null && ref != null && hasTombstone("$source:$ref")) return null
+        val body = wire.getString("body")
+        val private = wire.getString("sensitivity") == "private"
+        val context = wire.optJSONObject("context")
         val connection = syncConnection()
-        val replay = !localOnlyAudio && !draft.private && when (draft.source) {
-            Sources.AUDIO -> draft.method == "asr" && ref != null && body.text.isNotBlank()
-            Sources.CORRECTION -> db.rawQuery("SELECT sync_replay FROM records WHERE id=?", arrayOf(requireNotNull(draft.corrects)))
+        val replay = !localOnlyAudio && !private && when (source) {
+            Sources.AUDIO -> wire.getJSONObject("capture").getString("method") == "asr" && ref != null && body.isNotBlank()
+            Sources.CORRECTION -> db.rawQuery("SELECT sync_replay FROM records WHERE id=?", arrayOf(requireNotNull(parent)))
                 .use { it.moveToFirst() && it.getInt(0) == 1 }
             else -> false
         }
+        fun epoch(value: String): Long = OffsetDateTime.parse(value).toInstant().toEpochMilli()
         val values = ContentValues().apply {
-            put("id",id); put("source",draft.source); put("ref",ref); put("title",title); put("body",body.text)
-            put("start",draft.start); put("end",draft.end); put("app",app?.text); put("sensitivity",sensitivity)
-            put("chat", chat?.text)
-            if (draft.extra.isNotEmpty()) put("extra", extra.toString())
-            put("corrects",draft.corrects); put("redactions",redactions); put("wire",wire.toString())
+            put("id", id)
+            put("source", source)
+            put("ref", ref)
+            put("title", wire.getString("title"))
+            put("body", body)
+            put("start", epoch(wire.getString("t_start")))
+            put("end", wire.optionalString("t_end")?.let(::epoch))
+            put("app", context?.optionalString("app"))
+            put("chat", context?.optionalString("chat"))
+            put("extra", storedExtra?.toString())
+            put("sensitivity", wire.getString("sensitivity"))
+            put("corrects", parent)
+            put("redactions", wire.optInt("redactions"))
+            put("wire", wire.toString())
             put("capture_scope", CHAT_AND_MICROPHONE_SCOPE)
             put("sync_replay", if (replay) 1 else 0)
             put("sync_hub", connection.liveDestination()?.hub)
+            put("export_received", received)
         }
-        fun insert() = db.insertWithOnConflict("records",null,values,SQLiteDatabase.CONFLICT_IGNORE)
-        val row = if (localOnlyAudio || draft.corrects != null) transaction {
+        fun insert() = db.insertWithOnConflict("records", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+        val row = if (localOnlyAudio || parent != null) transaction {
             if (edit != null) {
-                val root = checkNotNull(draft.corrects)
+                val root = checkNotNull(parent)
                 val record = get(root) ?: throw TranscriptLineConflict(null, null)
                 requireLocalActivityRecords(setOf(root))
                 val current = latestCorrection(root) ?: record
@@ -692,33 +754,128 @@ class Vault(
                 if (current.id != edit.expectedRevisionId || currentText != edit.originalText) {
                     throw TranscriptLineConflict(current.id, currentText)
                 }
-                require(changedTranscriptText(current.body, body.text, edit, Secrets.redact(current.body).text) != null)
+                require(changedTranscriptText(current.body, body, edit, Secrets.redact(current.body).text) != null)
             }
             insert().also {
                 if (it != -1L && localOnlyAudio) setSyncState(id, "local")
-                // Any edit, public or private, withdraws summaries written from the older text, in the same write.
-                if (it != -1L) draft.corrects?.let { parent ->
+                if (it != -1L && parent != null) {
                     val root = rootOf(parent)
                     deleteSummariesForRecord(root)
-                    if (draft.private) localActivities.removeFor(root)
+                    if (private) localActivities.removeFor(root)
                 }
             }
         } else insert()
-        if (row == -1L) return ref?.let {
-            db.rawQuery("SELECT id FROM records WHERE source=? AND ref=?", arrayOf(draft.source,it)).use { c -> if(c.moveToFirst())c.getString(0) else null }
+        if (row == -1L) {
+            // The archive reports existing IDs or natural keys as skipped, even when the IDs differ.
+            if (received != null) return null
+            return ref?.let {
+                db.rawQuery("SELECT id FROM records WHERE source=? AND ref=?", arrayOf(source, it))
+                    .use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            }
         }
         if (weChatImport) return id
-        draft.corrects?.let(onTranscriptInvalidated)
-        changes.value++
+        parent?.let(onTranscriptInvalidated)
+        if (received == null) changes.value++
         val destination = connection.liveDestination()
-        if (!localOnlyAudio && draft.source in Sources.UPLOADABLE && destination != null) {
-            if (!draft.private) withOperationJournal(destination) {
+        if (!localOnlyAudio && source in Sources.UPLOADABLE && destination != null) {
+            if (!private) withOperationJournal(destination) {
                 if (uploadableWire(id, destination, connection?.optBoolean("replayLegacy") == true) != null) uploadQueued(id)
             }
-            onSendableChange()
+            if (received == null) onSendableChange()
         }
         return id
     }
+
+    @Synchronized internal fun restorePhoneRecord(record: JSONObject): Boolean =
+        admitPhoneArchiveRecord(record, exists = { wire(it) != null }, deleted = ::isRecordDeleted) { admitted ->
+            val received = admitted.getString("t_received")
+            val wire = JSONObject(admitted.toString()).apply {
+                remove("t_received")
+                // The restored copy belongs to this phone, so the existing pairing can upload it.
+                put("device", prefs.device)
+            }
+            val storedExtra = wire.optJSONObject("context")?.optJSONObject("extra")
+            insertLocalRecord(wire, storedExtra = storedExtra, received = received) != null
+        }
+
+    @Synchronized internal fun phoneRestoreFinished() {
+        changes.value++
+        if (syncConnection().liveDestination() != null) onSendableChange()
+    }
+
+    internal data class ExportSnapshot(val lastRow: Long, val revision: Long)
+
+    @Synchronized internal fun phoneExportSnapshot(): ExportSnapshot = db.rawQuery(
+        "SELECT coalesce(max(rowid),0) FROM records", emptyArray<String>(),
+    ).use { c -> c.moveToFirst(); ExportSnapshot(c.getLong(0), exportRevision) }
+
+    @Synchronized internal fun verifyPhoneExport(snapshot: ExportSnapshot) {
+        if (snapshot.revision != exportRevision) throw PhoneArchiveChanged()
+    }
+
+    private data class ExportPosition(val row: Long, val start: Long)
+    private data class ExportItem(val position: ExportPosition, val value: PhoneExportRow)
+
+    internal fun phoneExportRows(snapshot: ExportSnapshot, byDay: Boolean): Sequence<PhoneExportRow> = sequence {
+        var after = ExportPosition(0, Long.MIN_VALUE)
+        while (true) {
+            val page = phoneExportPage(snapshot, after, byDay)
+            if (page.isEmpty()) break
+            for (item in page) yield(item.value)
+            after = page.last().position
+        }
+    }
+
+    @Synchronized private fun phoneExportPage(
+        snapshot: ExportSnapshot, after: ExportPosition, byDay: Boolean,
+    ): List<ExportItem> {
+        verifyPhoneExport(snapshot)
+        val position = if (byDay) "(r.start,r.rowid)>(?,?)" else "r.rowid>?"
+        val order = if (byDay) "r.start,r.rowid" else "r.rowid"
+        val args = if (byDay) listOf(after.start, after.row) else listOf(after.row)
+        return db.rawQuery(
+            """SELECT r.rowid,r.start,r.wire,r.export_received,r.id,r.source,r.ref,s.state,r.corrects
+                FROM records r LEFT JOIN sync_records s ON s.id=r.id
+                WHERE r.rowid<=? AND $position AND json_extract(r.wire,'$.device')=?
+                ORDER BY $order LIMIT 8""",
+            (listOf(snapshot.lastRow.toString()) + args.map(Long::toString) + prefs.device).toTypedArray(),
+        ).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    val id = c.getString(4)
+                    val source = c.getString(5)
+                    val ref = c.getString(6)
+                    val remote = c.getString(7) == "remote"
+                    val parent = c.getString(8)
+                    val deleted = isRecordDeleted(id) || ref != null && hasTombstone("$source:$ref")
+                    val record = JSONObject(c.getString(2))
+                    c.getString(3)?.let { record.put("t_received", it) }
+                    val root = if (parent == null) id else rootOf(id)
+                    val privateTree = db.rawQuery(
+                        "$RECORD_VERSIONS SELECT 1 FROM tree t CROSS JOIN records r ON r.id=t.id WHERE r.sensitivity='private' LIMIT 1",
+                        arrayOf(root),
+                    ).use { it.moveToFirst() }
+                    val summary = if (byDay && source == Sources.AUDIO && !remote && !deleted && !privateTree) {
+                        phoneExportSummary(id)
+                    } else null
+                    add(ExportItem(ExportPosition(c.getLong(0), c.getLong(1)),
+                        PhoneExportRow(record, remote, deleted, privateTree, summary)))
+                }
+            }
+        }
+    }
+
+    private fun phoneExportSummary(root: String): ExportConversationSummary? {
+        val id = db.rawQuery(
+            "SELECT id FROM own_summaries WHERE json_extract(record_ids,'$[0]')=? ORDER BY start,id LIMIT 1",
+            arrayOf(root),
+        ).use { if (it.moveToFirst()) it.getString(0) else return null }
+        val summary = currentOwnSummaries(summaryRows("own_summaries", "WHERE id=?", arrayOf(id))).singleOrNull()?.first
+            ?: return null
+        if (summary.recordIds.any { hasRestrictedSummaryInput(it, null) }) return null
+        return ExportConversationSummary(summary.title, summary.summary)
+    }
+
     @Synchronized fun list(query: String = "", source: String? = null, limit: Int = 500, from: Long? = null, until: Long? = null): List<HistoryRecord> {
         val where = mutableListOf("1=1"); val args = mutableListOf<String>()
         if(query.isNotBlank()) { where += "(instr(lower(title),lower(?))>0 OR instr(lower(body),lower(?))>0)"; args += query; args += query }
@@ -791,6 +948,62 @@ class Vault(
 
     @Synchronized internal fun isCurrentConversationRevision(root: String, revision: String): Boolean =
         get(root) != null && (latestCorrection(root)?.id ?: root) == revision
+
+    @Synchronized internal fun unsettledPhoneRelisten(roots: Collection<String>): Set<String> =
+        roots.matching("SELECT id FROM records WHERE id IN (SELECT value FROM json_each(?)) " +
+            "AND id NOT IN (SELECT root FROM phone_relisten)")
+
+    @Synchronized internal fun savePhoneRelisten(roots: Set<String>, lines: Map<String, Map<Int, String?>>): Boolean {
+        var changed = false
+        transaction {
+            for (root in roots) {
+                if (get(root)?.source != Sources.AUDIO) continue
+                val batch = RelistenBatch(root, Ids.next(), lines[root].orEmpty().takeIf {
+                    latestCorrection(root) == null
+                }.orEmpty())
+                val values = ContentValues().apply {
+                    put("root", root)
+                    put("batch", batch.id)
+                    put("lines", batch.storedLines().toString())
+                }
+                val inserted = db.insertWithOnConflict("phone_relisten", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+                changed = changed || (inserted != -1L && batch.lines.isNotEmpty())
+            }
+        }
+        if (changed && syncConnection().liveDestination() != null) runCatching(onSendableChange)
+        return changed
+    }
+
+    @Synchronized internal fun phoneRelistenLines(root: String): Map<Int, String?> {
+        if (!PHONE_RELISTEN_ENABLED || latestCorrection(root) != null) return emptyMap()
+        return db.rawQuery("SELECT lines FROM phone_relisten WHERE root=?", arrayOf(root)).use { row ->
+            if (row.moveToFirst()) RelistenBatch.readLines(row.getString(0)) else emptyMap()
+        }
+    }
+
+    @Synchronized internal fun pendingPhoneRelisten(destination: SyncDestination, limit: Int): List<Pair<RelistenBatch, String>> {
+        if (!PHONE_RELISTEN_ENABLED || !isActive(destination)) return emptyList()
+        return db.rawQuery("""SELECT r.id, p.batch, p.lines, r.body FROM phone_relisten p
+            JOIN records r ON r.id=p.root JOIN record_deliveries d ON d.id=r.id
+            WHERE d.hub=? AND d.device=? AND d.state='confirmed' AND r.sensitivity!='private' AND p.lines!='[]'
+            AND (p.finished_hub IS NULL OR p.finished_hub!=d.hub OR p.finished_device!=d.device)
+            ORDER BY p.batch""", arrayOf(destination.hub, destination.device)).use { row ->
+            buildList {
+                while (size < limit && row.moveToNext()) {
+                    val root = row.getString(0)
+                    if (latestCorrection(root) != null || privateVersionHubs(root).isNotEmpty()) continue
+                    add(RelistenBatch(root, row.getString(1), RelistenBatch.readLines(row.getString(2))) to row.getString(3))
+                }
+            }
+        }
+    }
+
+    @Synchronized internal fun finishPhoneRelistenDelivery(destination: SyncDestination, batch: RelistenBatch) {
+        if (isActive(destination)) db.execSQL(
+            "UPDATE phone_relisten SET finished_hub=?,finished_device=? WHERE root=? AND batch=?",
+            arrayOf(destination.hub, destination.device, batch.root, batch.id),
+        )
+    }
     @Synchronized internal fun canCorrectConversationLine(root: String): Boolean =
         runCatching { requireLocalActivityRecords(setOf(root)) }.isSuccess
 
@@ -909,7 +1122,7 @@ class Vault(
         arrayOf(id, hub),
     ).use { it.moveToFirst() }
 
-    @Synchronized fun delete(id: String): Int = deleteRecords(listOf(id))
+    @Synchronized fun delete(id: String): Int = deleteRecords(listOf(id)).first
 
     @Synchronized internal fun localActivityDescriptions(): List<LocalActivityDescription> = localActivities.read()
 
@@ -928,12 +1141,10 @@ class Vault(
         val legacyPairing = connection?.optBoolean("replayLegacy") == false
         val removed = transaction {
             val sources = requireLocalActivityRecords(ids)
-            val versions = ids.flatMap(::deletionTargets).toSet()
             for ((id, ref) in sources) {
                 db.execSQL("INSERT INTO pending_activity_audio VALUES(?,?)", arrayOf(id, ref))
-                deleteTree(id, destination, legacyPairing)
             }
-            versions
+            deleteTrees(sources.keys, destination, legacyPairing).second
         }
         // secure_delete is enabled. A later disk/notification failure cannot roll back this already committed batch.
         changes.value++
@@ -959,7 +1170,7 @@ class Vault(
                  AND NOT EXISTS (SELECT 1 FROM sync_records s WHERE s.id=r.id AND s.state='remote')""",
             arrayOf(JSONArray(ids).toString(), Sources.AUDIO, prefs.device),
         ).use { cursor -> buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1)) } }
-        check(records.keys == ids && ids.none(::isRecordDeleted))
+        check(records.keys == ids && deletedRecordIds(ids).isEmpty())
         return records
     }
 
@@ -970,34 +1181,46 @@ class Vault(
             buildList { while (c.moveToNext()) add(c.getString(0)) }
         }
         if (ids.isEmpty()) return emptySet()
-        val removed = ids.flatMap(::deletionTargets).toSet()
-        deleteRecords(ids)
-        return removed
+        return deleteRecords(ids).second
     }
 
-    private fun deleteRecords(ids: List<String>): Int {
+    private fun deleteRecords(ids: List<String>): Pair<Int, Set<String>> {
         val connection = syncConnection()
         val destination = connection.liveDestination()
         val legacyPairing = connection?.optBoolean("replayLegacy") == false
-        val count = transaction { ids.sumOf { deleteTree(it, destination, legacyPairing) } }
+        val result = transaction { deleteTrees(ids, destination, legacyPairing) }
         db.execSQL("VACUUM")
         changes.value++
-        if (destination != null && count != 0) onSendableChange()
-        return count
+        if (destination != null && result.first != 0) onSendableChange()
+        return result
     }
 
-    private fun deletionTargets(id: String): List<String> = db.rawQuery(
-        """WITH RECURSIVE targets(id) AS (
-             SELECT ?
-             UNION SELECT r.id FROM records r JOIN targets t ON r.corrects=t.id
-             UNION SELECT r.id FROM records r JOIN targets t
-               ON json_extract(r.wire,'$.context.extra.$LINE_CORRECTION_KEY.expected_revision_id')=t.id
-               WHERE r.source='manual.correction'
-           ) SELECT id FROM targets""", arrayOf(id),
-    ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+    private fun deleteTrees(
+        roots: Collection<String>, destination: SyncDestination?, legacyPairing: Boolean,
+    ): Pair<Int, Set<String>> {
+        val targets = deletionTargets(roots)
+        val removed = mutableSetOf<String>()
+        val count = roots.sumOf { root ->
+            // A prior root may have reached a shared descendant. Only repeat the old tombstone operation for the root.
+            val remaining = targets.getValue(root).filter { removed.add(it) || it == root }
+            deleteTree(root, destination, legacyPairing, remaining)
+        }
+        return count to removed
+    }
 
-    private fun deleteTree(id: String, destination: SyncDestination?, legacyPairing: Boolean = false): Int {
-        val ids = deletionTargets(id)
+    private fun deletionTargets(roots: Collection<String>): Map<String, List<String>> = db.rawQuery(
+        RECORD_DELETION_TARGETS, arrayOf(JSONArray(roots).toString()),
+    ).use { c ->
+        buildMap<String, MutableList<String>> {
+            while (c.moveToNext()) getOrPut(c.getString(0), ::mutableListOf).add(c.getString(1))
+        }
+    }
+
+    private fun deleteTree(
+        id: String, destination: SyncDestination?, legacyPairing: Boolean = false,
+        ids: List<String> = deletionTargets(listOf(id)).getValue(id),
+    ): Int {
+        exportRevision++
         // Deleting a correction changes the root's effective text too. Resolve it while all links still exist.
         val root = rootOf(id)
         val aliasScope = get(root)?.takeIf { it.source == Sources.AUDIO }?.let { participantScope(root) }
@@ -1057,6 +1280,7 @@ class Vault(
     }
 
     private fun deleteSummariesForRecord(id: String) {
+        exportRevision++
         deleteOwnSummariesForRecord(id)
         db.execSQL("DELETE FROM mac_summaries WHERE instr(record_ids,?)>0", arrayOf("\"$id\""))
     }
@@ -1087,6 +1311,17 @@ class Vault(
         db.rawQuery("SELECT 1 FROM tombstones WHERE hash=?", arrayOf(hash(key))).use { it.moveToFirst() }
 
     @Synchronized internal fun isRecordDeleted(id: String): Boolean = hasTombstone("id:$id")
+
+    @Synchronized internal fun deletedRecordIds(ids: Set<String>): Set<String> {
+        if (ids.isEmpty()) return emptySet()
+        val digest = MessageDigest.getInstance("SHA-256")
+        val idByHash = ids.associateBy { hash("id:$it", digest) }
+        // Bind a single parameter even when there are more IDs than SQLite allows in a placeholder list.
+        return db.rawQuery(
+            "SELECT hash FROM tombstones WHERE hash IN (SELECT value FROM json_each(?))",
+            arrayOf(JSONArray(idByHash.keys).toString()),
+        ).use { c -> buildSet { while (c.moveToNext()) add(idByHash.getValue(c.getString(0))) } }
+    }
 
     private fun tombstone(key: String) {
         db.execSQL("INSERT OR IGNORE INTO tombstones(hash) VALUES(?)", arrayOf(hash(key)))
@@ -1548,7 +1783,13 @@ class Vault(
         )"""
     }
 
-    private fun hash(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+    private fun hash(text: String, digest: MessageDigest = MessageDigest.getInstance("SHA-256")) =
+        buildString(64) {
+            for (byte in digest.digest(text.toByteArray())) {
+                append(Character.forDigit((byte.toInt() ushr 4) and 0xf, 16))
+                append(Character.forDigit(byte.toInt() and 0xf, 16))
+            }
+        }
 }
 
 /** Record mutations stored together as one incoming page. */
@@ -1691,3 +1932,16 @@ internal fun syncContentChanged(before: JSONObject?, after: JSONObject?): Boolea
     (before == null) != (after == null) || before.liveDestination() != after.liveDestination() ||
         before?.optString("device") != after?.optString("device") ||
         before?.optBoolean("removed") != after?.optBoolean("removed")
+
+/** The cross join lets recursion probe the materialized revision keys after parsing each edit once. */
+internal const val RECORD_DELETION_TARGETS = """WITH RECURSIVE
+    revisions(expected,id) AS MATERIALIZED (
+        SELECT json_extract(wire,'$.context.extra.$LINE_CORRECTION_KEY.expected_revision_id'), id
+        FROM records WHERE source='manual.correction'
+    ),
+    targets(root,id) AS (
+        SELECT value,value FROM json_each(?)
+        UNION SELECT t.root,r.id FROM targets t JOIN records r ON r.corrects=t.id
+        UNION SELECT t.root,r.id FROM targets t CROSS JOIN revisions r ON r.expected=t.id
+    )
+    SELECT root,id FROM targets"""

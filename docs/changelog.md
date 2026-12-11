@@ -11,6 +11,25 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.16.0 (2026-12-11)
+
+- Type a whole question in **Search** and click **Ask** (or press ⌘↩). The answer cites the records it came from, and **Ask a follow-up** keeps going.
+- Conversations open in an easier-to-read version. A few words in another language are listened to again and replaced or folded away, while the original transcript stays as it was. You can name a speaker within one conversation, fix a line, and hover a passage to **Play this part**.
+- When a timeline segment is a single recorded conversation, it now uses that conversation's own summary, so the timeline, menu bar and widget all say the same thing. The menu bar's **Now** shows today's latest timeline segment, and the panel no longer has a search box.
+- The day overview is written after the day ends. **… › Organize now** organizes today's drafts right away. Right-click a draft segment to rewrite or delete it, rename or merge projects, and mark items done or dropped.
+- Recordings can be transcribed by a cloud provider: in **Settings › Sources › Recording › Transcription**, choose Alibaba Cloud Model Studio, SiliconFlow or another OpenAI-compatible service. Only the speech clips are uploaded, and a clip falls back to the local model if the provider fails.
+- Model settings include presets for DeepSeek, Alibaba Cloud Model Studio, Kimi, Zhipu, Volcano Engine Ark (Doubao), MiniMax, SiliconFlow, Tencent Hunyuan, Baidu Qianfan, StepFun and OpenRouter.
+- In WeChat on your phone or Mac, select messages, choose Merge and Forward, then send them to Tacit through Other apps. Messages Tacit already read from the WeChat window are not saved twice. If a forwarded chat was filed under the wrong chat, choose **Wrong Chat…** on the record to separate it. A long message that screen text misreads a little is now saved once.
+- Connecting Claude Code or Codex also installs six ready-made commands and a skill. Results returned to AI tools are shorter and can be limited to one project.
+- **Settings › Advanced › Data › Export and import** saves every text record to a folder (one Markdown file per day plus `records.jsonl`) and can read such a folder back.
+- Appearance, theme color and a new **Text size** setting are on **Settings › General**, and the View menu can zoom. The desktop widget follows your theme color.
+- With the sidebar collapsed, the toolbar still has search, projects and the capture status.
+- When loading, organizing or transcription fails, **Report** next to the error shows exactly what would be shared before you open GitHub or copy it.
+- Large days, project pages and search open faster and no longer jump around. Records deleted while a sync stopped midway are now withdrawn.
+- A phone running Tacit 0.14.0 for Android can copy this Mac's summary model and cloud transcription settings.
+
+[Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.16.0)
+
 ### 0.15.0 (2026-12-07)
 
 - In a conversation summary, select a key point to jump to the words it came from; they are briefly highlighted. Short conversations get fewer key points and long ones up to seven.
@@ -111,6 +130,22 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.14.0 (2026-12-11)
+
+- Type a question in search and tap **Ask**. When the phone is connected to your computer, the answer comes from all the computer's records, just like on Mac. Otherwise it uses the phone's summary model and only this phone's conversations. Tap a number in the answer to open the line it came from.
+- Conversations open in an easier-to-read version. A few words in another language are listened to again on the phone and replaced or folded away, while the original transcript stays as it was. You can name a speaker within one conversation, fix a line, and long-press a segment recorded on this phone to rewrite or delete it.
+- Recordings can be transcribed by a cloud provider: in **Settings › Advanced › Speech transcription › Transcription**, choose Alibaba Cloud Model Studio, SiliconFlow or another OpenAI-compatible service. Only the speech clips are uploaded, and a clip falls back to the phone's model if the provider fails.
+- After pairing with a Mac running Tacit 0.16.0, the phone asks once whether to use the computer's summary model and cloud transcription settings, API keys included. You can also tap **Use computer settings** later. Each device keeps its own settings afterwards.
+- The phone's summary model settings include presets for DeepSeek, Alibaba Cloud Model Studio, Kimi, Zhipu, Volcano Engine Ark (Doubao), MiniMax, SiliconFlow, Tencent Hunyuan, Baidu Qianfan, StepFun and OpenRouter.
+- In WeChat, select messages, choose Merge and Forward, then Forward to other apps, and pick **Tacit** to save the chat. This needs the phone to be connected to your computer.
+- **Settings › Advanced › Export and import** saves this phone's text records to a ZIP file and can import it again.
+- When you can view the computer's timeline, **Organize now** next to today's unorganized segments organizes them right away.
+- Appearance and theme color are shown directly in **Settings › Advanced**.
+- If reading the microphone fails, for example while another app is recording, Tacit reopens it and keeps recording instead of stopping.
+- The timeline no longer keeps loading on phones with thousands of recordings, and the app starts faster. When something fails, **Report** shows what would be shared before you send it.
+
+[Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.14.0)
 
 ### 0.13.0 (2026-12-07)
 

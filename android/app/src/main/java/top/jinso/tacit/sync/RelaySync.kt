@@ -1,5 +1,6 @@
 package top.jinso.tacit.sync
 
+import top.jinso.tacit.audio.PHONE_RELISTEN_ENABLED
 import top.jinso.tacit.core.optionalString
 import org.json.JSONArray
 import org.json.JSONObject
@@ -9,6 +10,7 @@ internal const val DELIVERY_TTL = 86_400_000L
 private const val REPLY_WAIT = 20_000L
 
 private fun capabilityFlag(op: String): String? = when (op) {
+    "sync" -> "conversation_relisten".takeIf { PHONE_RELISTEN_ENABLED }
     "audio.sync" -> "device_local_audio"
     "conversations" -> "device_local_summary"
     else -> null
@@ -269,7 +271,7 @@ internal class RelayExchange(
         val box = mailbox.config.down
         if (op == "sync.ack" && cursor != null) journal.appliedPage(box, cursor)
         // Privacy edits or a disabled summary model can withdraw a previously queued summary.
-        val bodyHash = if (op == "conversations.put")
+        val bodyHash = if (op == "conversations.put" || op == "conversation.relisten.set")
             MessageDigest.getInstance("SHA-256").digest(body.toString().toByteArray(Charsets.UTF_8)).base64url() else null
         // Keep the original reply and the legacy retry separately while waiting for the latter's reply.
         val legacy = capabilityFlag(op)?.let { !body.has(it) } == true
@@ -287,12 +289,13 @@ internal class RelayExchange(
     // Projection and original reads must never enter the persistent delivery journal.
     suspend fun sendTransient(
         op: String, body: JSONObject, originals: MutableSet<String>, cancellable: Boolean = false,
+        replyWaitMillis: Long = waitMillis,
     ): JSONObject {
         val request = protocol.request(op, body)
         originals.add(request.nonce)
         try {
             if (cancellable) awaitBlockingHttp { mailbox.put(request) } else mailbox.put(request)
-            val wire = mailbox.await(request.nonce, now() + waitMillis, now) ?: throw RelayWaiting()
+            val wire = mailbox.await(request.nonce, now() + replyWaitMillis, now) ?: throw RelayWaiting()
             val message = protocol.open(wire, request.nonce)
             if (cancellable) awaitBlockingHttp { mailbox.delete(request.nonce) } else mailbox.delete(request.nonce)
             return protocol.response(op, message)

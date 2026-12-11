@@ -403,15 +403,13 @@ test("明确忽略的公开活动和仅私密活动不触发此刻待整理", as
   expect((await read("/v1/now")).now).toMatchObject({ brief: "最近 24 小时还没有整理出的活动。", feedback: null });
 });
 
-test("此刻空态兼容旧缓存，并与 Mac 占位文案一致", async () => {
+test("此刻空态兼容旧缓存，文案不变（0.16.0 前的 Mac 面板按原文认占位）", async () => {
   const clock = Date.now();
   store.setState("now", { brief: "最近 24 小时没有活跃的线程。", detail: { threads: [] }, updated_at: toLocalIso(clock) });
   for (const [lang, brief] of [["zh", emptyNowBrief], ["en", englishEmptyNowBrief]] as const) {
     expect(currentNow(ctx.db, clock, lang)).toMatchObject({ brief, feedback: null });
   }
-  const models = await Bun.file(new URL("../../collector/Sources/CollectorCore/HubModels.swift", import.meta.url)).text();
-  expect(models.match(/private static let emptyBrief = "([^"]+)"/)?.[1]).toBe(emptyNowBrief);
-  expect(models.match(/private static let englishEmptyBrief = "([^"]+)"/)?.[1]).toBe(englishEmptyNowBrief);
+  expect([emptyNowBrief, englishEmptyNowBrief]).toEqual(["最近 24 小时还没有整理出的活动。", "No activity summaries in the last 24 hours."]);
 });
 
 test("MCP 此刻超过一小时先返回跨日草稿，保留失败提示并审计实际返回的原文", async () => {

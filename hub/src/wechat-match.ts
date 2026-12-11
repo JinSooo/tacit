@@ -1,6 +1,7 @@
 import { chatAliases, linkForwardedChat, type ChatAliases } from "./chat-aliases.ts";
 import { chatApp, chatBodyKey, chatKey, isForwardImport } from "./chat.ts";
 import type { HubDB, StoredRecord } from "./db.ts";
+import { WireError } from "./devices/envelope.ts";
 import { InputError } from "./input-error.ts";
 import { publicRecord } from "./record-catalog.ts";
 import { isWeChatSource, sourceList, WECHAT_SOURCES } from "./record-sources.ts";
@@ -285,6 +286,9 @@ function linkTarget(hub: HubDB, aliases: ChatAliases, forwards: readonly Candida
   if (shown.has(exportName(app, name))) return null;
   if (hub.db.prepare("SELECT 1 FROM wechat_copies WHERE forward=0 AND app=? AND chat=?").get(app, chatKey(name))) return null;
   const named = chatAliases(hub, "public");
+  const rejected = new Set(hub.db.prepare<[string, string], { target: string }>(
+    "SELECT target FROM wechat_chat_link_rejects WHERE app=? AND chat=?").all(app, chatKey(name))
+    .map(row => chatKey(named.name(app, row.target))));
   const totals = new Map<string, { chat: string; reads: Set<string> }>();
   for (const part of stretches(byTime(forwards.filter(record => !secret(record))), at)) {
     const from = at(part[0]!) - hour, to = at(part.at(-1)!) + hour;
@@ -293,7 +297,7 @@ function linkTarget(hub: HubDB, aliases: ChatAliases, forwards: readonly Candida
       .concat(reads.filter(read => !secret(read) && at(read) >= from && at(read) <= to))) {
       if (isForwardImport(read)) continue;
       const key = chatKey(named.name(chatApp(read), read.context!.chat!));
-      if (key !== chatKey(name)) chats.set(key, [...chats.get(key) ?? [], read]);
+      if (key !== chatKey(name) && !rejected.has(key)) chats.set(key, [...chats.get(key) ?? [], read]);
     }
     const incoming = part.map(messageOf);
     for (const [key, records] of chats) {
@@ -328,8 +332,8 @@ export function windowChatNames(records: readonly unknown[]): Set<string> {
  */
 const copyRef = (record: Pick<Candidate, "id" | "source_ref">) => record.source_ref ?? `\u0000id:${record.id}`;
 
-/** Stored exports under these names (`exportName`) move, with their frames, to the chats they were linked to. */
-function relabelExports(hub: HubDB, names: ReadonlySet<string>) {
+/** Refresh the stored exports under these names (`exportName`) after a link changes. */
+function relabelExports(hub: HubDB, names: ReadonlySet<string>, unlink = false) {
   if (!names.size) return;
   const ids = hub.db.prepare<[], { id: string; source: string; context: string }>(`SELECT r.id,r.source,r.context FROM records r
     WHERE r.source IN (${wechatSources}) AND r.context IS NOT NULL AND json_extract(r.context,'$.extra.import')='forward'`).all()
@@ -337,12 +341,50 @@ function relabelExports(hub: HubDB, names: ReadonlySet<string>) {
       const context = JSON.parse(row.context) as StoredRecord["context"];
       return !!context?.chat && names.has(exportName(chatApp({ source: row.source, context }), context.chat));
     }).map(row => row.id);
-  new DistillStore(hub).relabelFrames(ids);
+  new DistillStore(hub).relabelFrames(ids, { unlink });
 }
 
 function linkExport(hub: HubDB, app: string, chat: string, target: string) {
   linkForwardedChat(hub.db, app, chat, target);
   relabelExports(hub, new Set([exportName(app, chat)]));
+}
+
+function forwardedName(hub: HubDB, id: string) {
+  const record = hub.stored(id);
+  return record?.context?.chat && isForwardImport(record) ? { app: chatApp(record), chat: record.context.chat } : null;
+}
+
+export function forwardedChatLink(hub: HubDB, id: string) {
+  if (hub.frozen) return null;
+  const name = forwardedName(hub, id);
+  if (!name) return null;
+  const link = hub.db.prepare<[string, string], { target: string }>(
+    "SELECT target FROM wechat_chat_links WHERE app=? AND chat=?").get(name.app, chatKey(name.chat));
+  return link ? { chat: name.chat, target: link.target } : null;
+}
+
+export function undoForwardedChatLink(hub: HubDB, id: string, input: unknown) {
+  if (hub.frozen) throw new WireError(409, "当前只能查看记录");
+  const { target } = (input ?? {}) as { target?: unknown };
+  if (typeof target !== "string" || !chatKey(target)) throw new InputError("缺少已确认的聊天名");
+  const sql = hub.db;
+  return sql.transaction(() => {
+    const name = forwardedName(hub, id);
+    if (!name) throw new WireError(404, "转发记录不存在");
+    const { app } = name, chat = chatKey(name.chat), rejected = chatKey(target);
+    const link = sql.prepare<[string, string], { target: string }>(
+      "SELECT target FROM wechat_chat_links WHERE app=? AND chat=?").get(app, chat);
+    if (!link && sql.prepare("SELECT 1 FROM wechat_chat_link_rejects WHERE app=? AND chat=? AND target=?").get(app, chat, rejected)) {
+      return { undone: true };
+    }
+    if (link?.target !== target) throw new WireError(409, "聊天已更新，请重新确认");
+    sql.prepare("INSERT OR IGNORE INTO wechat_chat_link_rejects(app,chat,target,created_at) VALUES(?,?,?,?)")
+      .run(app, chat, rejected, new Date().toISOString());
+    sql.prepare("DELETE FROM wechat_chat_links WHERE app=? AND chat=?").run(app, chat);
+    sql.prepare("UPDATE chat_alias_state SET changed=hex(randomblob(16)) WHERE k=1").run();
+    relabelExports(hub, new Set([exportName(app, chat)]), true);
+    return { undone: true };
+  }).immediate();
 }
 
 /** Links exports saved before links existed, and moves frames built before a link. Runs once when the Hub opens the database. */

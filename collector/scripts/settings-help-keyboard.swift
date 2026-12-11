@@ -1,6 +1,6 @@
 // Run in a logged-in macOS desktop session with Accessibility and keyboard navigation enabled.
-// Open General settings in an isolated Tacit instance, bring it to the foreground, move
-// the pointer away from help, then run:
+// Open General settings in an isolated Tacit instance, bring it to the foreground, and
+// move the pointer away from help. Run each mode with the PID and CGWindowID of that window:
 //   swift collector/scripts/settings-help-keyboard.swift PID WINDOW_ID tab|escape [SCREENSHOT_DIR]
 import AppKit
 import ApplicationServices
@@ -10,26 +10,15 @@ struct Failure: Error, CustomStringConvertible {
   init(_ description: String) { self.description = description }
 }
 
-struct Control {
-  let names: [String]
-
-  init(_ names: String...) { self.names = names }
-  func matches(_ focus: String) -> Bool { names.contains(focus) }
-}
-
 struct Topic {
-  let previous: Control
-  let help: Control
-  let next: Control
+  let help: [String]
   let notes: Set<String>
 }
 
-let login = Control("开机自启", "Start at login")
 let topics = [
-  Topic(previous: Control("梅紫", "Plum"), help: Control("了解开机自启", "About Start at login"), next: login,
+  Topic(help: ["了解开机自启", "About Start at login"],
         notes: ["关闭后，本次记录会继续。", "Recording continues for this session if you turn this off."]),
-  Topic(previous: login, help: Control("了解语言", "About Language"),
-        next: Control("跟随系统", "Follow system", "中文", "English", "显示语言", "Display language"),
+  Topic(help: ["了解语言", "About Language"],
         notes: ["切换后，新生成的整理结果也会使用所选语言。", "New summaries also use the selected language."]),
 ]
 
@@ -60,8 +49,12 @@ func label(_ element: AXUIElement) -> String {
   return ""
 }
 
-func focus() -> String {
-  element(attribute(app, kAXFocusedUIElementAttribute)).map(label) ?? ""
+func focus() -> AXUIElement? {
+  element(attribute(app, kAXFocusedUIElementAttribute))
+}
+
+func focused(_ topic: Topic) -> Bool {
+  focus().map { topic.help.contains(label($0)) } ?? false
 }
 
 func windows() -> [[String: Any]] {
@@ -92,11 +85,17 @@ func hasNote(_ topic: Topic) -> Bool {
   find(app) { attribute($0, kAXRoleAttribute) as? String == kAXStaticTextRole && topic.notes.contains(label($0)) } != nil
 }
 
-func helpCenter(_ topic: Topic) throws -> CGPoint {
+func helpButton(_ topic: Topic) throws -> AXUIElement {
   guard let button = find(app, matching: {
-    attribute($0, kAXRoleAttribute) as? String == kAXButtonRole && topic.help.matches(label($0))
-  }), let position = attribute(button, kAXPositionAttribute), let size = attribute(button, kAXSizeAttribute) else {
-    throw Failure("Could not locate the help button for \(topic.help.names)")
+    attribute($0, kAXRoleAttribute) as? String == kAXButtonRole && topic.help.contains(label($0))
+  }) else { throw Failure("Could not locate the General settings help button for \(topic.help)") }
+  return button
+}
+
+func helpCenter(_ topic: Topic) throws -> CGPoint {
+  let button = try helpButton(topic)
+  guard let position = attribute(button, kAXPositionAttribute), let size = attribute(button, kAXSizeAttribute) else {
+    throw Failure("Could not locate the help button bounds for \(topic.help)")
   }
   var point = CGPoint.zero
   var dimensions = CGSize.zero
@@ -146,51 +145,63 @@ func screenshot(_ name: String) {
 }
 
 func log(_ key: String) {
-  print("\(key): focus=\(focus().debugDescription) bubbles=\(bubbles())")
+  print("\(key): focus=\((focus().map(label) ?? "").debugDescription) bubbles=\(bubbles())")
 }
 
-// Setup can pass a preceding help control even on the affected build. Once at the
-// desired neighbor, every assertion uses exactly the stated key sequence.
-func reach(_ target: Control) throws {
-  for _ in 0..<40 {
-    if target.matches(focus()), bubbles().isEmpty { return }
-    if !bubbles().isEmpty {
-      try key(53)
-      Thread.sleep(forTimeInterval: 0.27)
-    } else {
-      try key(48)
-      Thread.sleep(forTimeInterval: 0.15)
-    }
-  }
-  throw Failure("Could not reach \(target.names) with real Tab navigation; current focus \(focus())")
-}
-
-func open(_ topic: Topic, backwards: Bool = false) throws {
+func tab(backwards: Bool = false) throws -> AXUIElement {
+  let previous = focus()
   try key(48, shift: backwards)
-  guard wait(for: { !bubbles().isEmpty }),
-        wait(for: { hasNote(topic) }) else {
-    throw Failure("Help text did not appear after \(backwards ? "Shift+Tab" : "Tab")")
+  var next: AXUIElement?
+  guard wait(for: {
+    next = focus()
+    return next.map { candidate in previous.map { !CFEqual($0, candidate) } ?? true } ?? false
+  }), let next else { throw Failure("\(backwards ? "Shift+Tab" : "Tab") did not move keyboard focus") }
+  return next
+}
+
+func checkOpen(_ topic: Topic, backwards: Bool = false) throws {
+  guard focused(topic), wait(for: { !bubbles().isEmpty && hasNote(topic) }) else {
+    throw Failure("\(topic.help) did not take focus and show its help text after \(backwards ? "Shift+Tab" : "Tab")")
   }
   log(backwards ? "Shift+Tab → help" : "Tab → help")
 }
 
-func leave(_ help: Control, for neighbor: Control, backwards: Bool) throws {
-  try key(48, shift: backwards)
-  let reached = wait(for: { neighbor.matches(focus()) && bubbles().isEmpty })
+// Discover the predecessor with real Tab navigation. The login switch is disabled in a
+// clean fixture, and the appearance and text-size rows contribute their own focus stops.
+func enter(_ topic: Topic) throws -> AXUIElement {
+  _ = try helpButton(topic)
+  for _ in 0..<60 {
+    let previous = focus()
+    _ = try tab()
+    if focused(topic), let previous {
+      try checkOpen(topic)
+      return previous
+    }
+  }
+  throw Failure("Could not reach \(topic.help) by Tab. Check macOS Keyboard navigation.")
+}
+
+@discardableResult
+func leave(_ topic: Topic, backwards: Bool = false) throws -> AXUIElement {
+  let neighbor = try tab(backwards: backwards)
+  guard !focused(topic), wait(for: { !hasNote(topic) }) else {
+    throw Failure("Leaving \(topic.help) did not close its help text")
+  }
   log(backwards ? "Shift+Tab ← help" : "Tab ← help")
-  guard reached else { throw Failure("Leaving \(help.names[0]) should focus one of \(neighbor.names)") }
+  return neighbor
 }
 
 func verifyTab(_ topic: Topic, index: Int) throws {
-  try reach(topic.previous)
-  log("Before Tab")
-  try open(topic)
+  let previous = try enter(topic)
   screenshot("tab-\(index)-forward-help")
-  try leave(topic.help, for: topic.next, backwards: false)
+  let next = try leave(topic)
+  guard !CFEqual(previous, next) else { throw Failure("Tab and Shift+Tab led to the same control") }
   screenshot("tab-\(index)-next")
-  try open(topic, backwards: true)
+  _ = try tab(backwards: true)
+  try checkOpen(topic, backwards: true)
   screenshot("tab-\(index)-reverse-help")
-  try leave(topic.help, for: topic.previous, backwards: true)
+  let returned = try leave(topic, backwards: true)
+  guard CFEqual(previous, returned) else { throw Failure("Shift+Tab did not return to the original control") }
   screenshot("tab-\(index)-previous")
 }
 
@@ -203,26 +214,30 @@ func dismissWithEscape(_ topic: Topic, screenshotName: String) throws {
   log("After up to 1.1 s")
   screenshot(screenshotName)
   guard !reopened else { throw Failure("Help reopened after one Escape") }
-  guard topic.help.matches(focus()) else { throw Failure("Escape moved focus off the help button") }
+  guard focused(topic) else { throw Failure("Escape moved focus off the help button") }
 }
 
 func verifyEscape(_ topic: Topic, index: Int) throws {
-  try reach(topic.previous)
-  try open(topic)
+  _ = try enter(topic)
   try dismissWithEscape(topic, screenshotName: "escape-\(index)-after-one")
-  try leave(topic.help, for: topic.next, backwards: false)
-  try open(topic, backwards: true)
+  try leave(topic)
+  _ = try tab(backwards: true)
+  try checkOpen(topic, backwards: true)
   screenshot("escape-\(index)-refocused")
 }
 
 func verifyEscapeWhileAnotherHelpIsHovered() throws {
   let hovered = topics[0], keyboard = topics[1]
-  try reach(keyboard.previous)
+  _ = try enter(hovered)
+  try leave(hovered, backwards: true)
   guard let originalPointer = CGEvent(source: nil)?.location else { throw Failure("Could not read pointer location") }
   defer { movePointer(to: originalPointer) }
   movePointer(to: try helpCenter(hovered))
   guard wait(for: { hasNote(hovered) }) else { throw Failure("Pointer hover did not open the first help") }
-  try open(keyboard)
+  _ = try enter(keyboard)
+  guard wait(for: { bubbles().count == 2 && hasNote(hovered) }) else {
+    throw Failure("Both keyboard and pointer help must be visible before Escape")
+  }
   screenshot("escape-hover-before")
   try dismissWithEscape(keyboard, screenshotName: "escape-hover-after-one")
 }
@@ -236,10 +251,10 @@ for (index, topic) in topics.enumerated() {
   do {
     if args[3] == "tab" { try verifyTab(topic, index: index) }
     else { try verifyEscape(topic, index: index) }
-    print("PASS \(args[3]) \(topic.help.names.joined(separator: " / "))")
+    print("PASS \(args[3]) \(topic.help.joined(separator: " / "))")
   } catch {
     failures += 1
-    print("FAIL \(args[3]) \(topic.help.names.joined(separator: " / ")): \(error)")
+    print("FAIL \(args[3]) \(topic.help.joined(separator: " / ")): \(error)")
   }
 }
 if args[3] == "escape", failures == 0 {

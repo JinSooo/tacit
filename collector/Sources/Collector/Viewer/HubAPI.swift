@@ -214,6 +214,25 @@ final class HubAPI: @unchecked Sendable {
 
   func record(_ id: String) async throws -> RecordDetail { try await get(RecordDetail.self, "/v1/records/\(id)") }
 
+  struct ForwardedChatLink: Decodable {
+    let chat: String
+    let target: String
+  }
+
+  func forwardedChatLink(_ id: String, on binding: HubBinding.Route) async throws -> ForwardedChatLink? {
+    struct Result: Decodable { let link: ForwardedChatLink? }
+    let data = try await request("/v1/records/\(id)/wechat-chat-link",
+      device: .init("wechat.chat-link.get", ["id": .string(id)]), expectedBinding: binding)
+    return try decode(Result.self, from: data).link
+  }
+
+  func undoForwardedChatLink(_ id: String, link: ForwardedChatLink, on binding: HubBinding.Route) async throws {
+    struct Receipt: Decodable { let undone: Bool }
+    let receipt = try await call(Receipt.self, "POST", "/v1/records/\(id)/wechat-chat-link", ["target": link.target],
+      device: .init("wechat.chat-link.undo", ["id": .string(id)]), expectedBinding: binding)
+    guard receipt.undone else { throw HubError(status: 0, kind: .badResponse) }
+  }
+
   /// 列表按开始日期读取；结束于次日的成员需要按编号补齐。
   func missingRecords(_ ids: [String], from available: [HistoryRecord]) async throws -> [HistoryRecord] {
     let needed = Set(ids).subtracting(available.map(\.id))
@@ -379,11 +398,6 @@ final class HubAPI: @unchecked Sendable {
   }
 
   // MARK: 提炼
-
-  func now() async throws -> NowState? {
-    struct R: Decodable { let now: NowState? }
-    return try await get(R.self, "/v1/now").now
-  }
 
   func projects() async throws -> [Project] {
     struct R: Decodable { let projects: [Project] }

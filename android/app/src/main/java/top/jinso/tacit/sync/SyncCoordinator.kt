@@ -14,6 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -23,19 +25,27 @@ import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.json.JSONArray
 import org.json.JSONObject
 import top.jinso.tacit.TacitApp
+import top.jinso.tacit.ask.AskReply
+import top.jinso.tacit.ask.AskTurn
+import top.jinso.tacit.ask.askComputer
+import top.jinso.tacit.ask.askViewer
 import top.jinso.tacit.audio.AudioRecordDeletion
 import top.jinso.tacit.audio.AudioRuntime
 import top.jinso.tacit.audio.PENDING_AUDIO_SEED
+import top.jinso.tacit.audio.PHONE_RELISTEN_ENABLED
 import top.jinso.tacit.data.Keys
 import top.jinso.tacit.data.RecordChange
 import top.jinso.tacit.data.SyncObservation
 import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.data.liveDestination
 import top.jinso.tacit.sources.Sources
+import top.jinso.tacit.summary.SummaryWorker
 import top.jinso.tacit.wechat.WeChatChatMatch
 import top.jinso.tacit.wechat.WeChatMessage
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+
+private const val ASK_CALL_WAIT_MS = 230_000L
 
 internal data class MacStatus(
     val name: String?, val manual: String, val removed: Boolean, val lastSync: Long,
@@ -43,12 +53,14 @@ internal data class MacStatus(
     val relayDisabled: Boolean = false, val relayConfigured: Boolean = false,
 )
 
+internal data class SettingsCopyPeer(val destination: SyncDestination, val syncError: String?)
+
 internal class SyncCoordinator(private val app: TacitApp) {
     private val mutex = Mutex()
     private data class PendingPair(val invite: Invitation, val keys: AsymmetricCipherKeyPair, val relay: RelayPairRequest)
     private var pendingPair: PendingPair? = null
     private val vault get() = app.vault
-    private val timelineCache = TimelineCache(EncryptedTimelineDisk(app), isDeleted = { vault.isRecordDeleted(it) })
+    private val timelineCache = TimelineCache(EncryptedTimelineDisk(app), deletedRecords = { vault.deletedRecordIds(it) })
     private val timeline = TimelineSync(timelineCache)
     private val relayBackoff = RelayRateLimit(SystemClock::elapsedRealtime)
     private val recentPublisher = RecentOperationPublisher()
@@ -92,7 +104,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
             }, data?.optBoolean("relayDisabled") == true, data?.optJSONObject("relay") != null)
     }
 
-    suspend fun pair(uri: String, address: String, onRelayWaiting: suspend () -> Unit = {}) = withContext(Dispatchers.IO) {
+    suspend fun pair(uri: String, address: String, onRelayWaiting: suspend () -> Unit = {}): SyncDestination = withContext(Dispatchers.IO) {
         mutex.withLock {
             // The old computer cache must have become the phone's own settings before any pairing changes it.
             audio.consumePendingSeed()
@@ -132,6 +144,36 @@ internal class SyncCoordinator(private val app: TacitApp) {
                 SyncWorker.schedulePeriodic(app)
                 timelineWorkerScheduled = true
                 SyncWorker.enqueue(app)
+            }
+            requireNotNull(vault.syncConnection().liveDestination())
+        }
+    }
+
+    fun settingsCopyPeers() = vault.syncChanges.map {
+        withContext(Dispatchers.IO) {
+            val data = vault.syncConnection()
+            data.settingsCopyDestination()?.let { SettingsCopyPeer(it, data?.optString("error")) }
+        }
+    }.distinctUntilChanged()
+
+    suspend fun copyableSettings(expected: SyncDestination): PhoneSettingsCopy? = withContext(Dispatchers.IO) {
+        originalReads.withLock {
+            val data = vault.syncConnection() ?: return@withLock null
+            if (data.settingsCopyDestination() != expected) return@withLock null
+            val config = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
+            val offer = readPhoneSettingsCopy(expected) { op, body ->
+                withTimelineTransport(data, config) { send -> send(op, body) }
+            }
+            offer?.takeIf { vault.syncConnection().settingsCopyDestination() == expected }
+        }
+    }
+
+    suspend fun applyCopiedSettings(offer: PhoneSettingsCopy, section: CopySetting? = null): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (vault.syncConnection().settingsCopyDestination() != offer.destination) return@withLock false
+            offer.write(section) { summary, transcription ->
+                vault.saveCopiedModelSettings(summary, transcription)
+                if (summary != null) SummaryWorker.apply(app, true)
             }
         }
     }
@@ -292,9 +334,10 @@ internal class SyncCoordinator(private val app: TacitApp) {
                 }
                 publishAfterRound = { publishOperations(data, destination, protocol, origin, null) }
                 data.put("last", origin)
-                val aliases = pullFromMac(data, destination, client::send)
+                val capabilities = pullFromMac(data, destination, client::send)
                 sendDirect(destination, client, journal)
-                if (aliases) sendParticipantAliases(destination, client::send)
+                if (capabilities.aliases) sendParticipantAliases(destination, client::send)
+                sendRelisten(destination, capabilities.relisten, client::send)
                 syncSummaries(data, destination, System.currentTimeMillis(), client::send)
             } else {
                 if (journal.disabled) timeline.clear()
@@ -314,7 +357,9 @@ internal class SyncCoordinator(private val app: TacitApp) {
                     // Deposit queued writes before making a pull that needs the Mac to be awake.
                     relay.resumeWrites()
                     sendThroughRelay(destination, protocol, journal, mailbox, relay)
-                    if (pullFromMac(data, destination, relay::send)) sendParticipantAliases(destination, relay::send, limit = 1)
+                    val capabilities = pullFromMac(data, destination, relay::send)
+                    if (capabilities.aliases) sendParticipantAliases(destination, relay::send, limit = 1)
+                    sendRelisten(destination, capabilities.relisten, relay::send, limit = 1)
                     syncSummaries(data, destination, journal.roundTime(), relay::send, relay = true)
                     journal.finishRound()
                 }
@@ -437,16 +482,20 @@ internal class SyncCoordinator(private val app: TacitApp) {
         }
     }
 
-    suspend fun timelineOriginals(ids: Set<String>): List<TimelineOriginal> = withContext(Dispatchers.IO) {
+    suspend fun timelineOriginals(
+        ids: Set<String>, pinnedVersion: String? = null, expectedViewer: SyncDestination? = null,
+    ): List<TimelineOriginal> = withContext(Dispatchers.IO) {
         originalReads.withLock {
             val data = vault.syncConnection()?.takeUnless { it.optBoolean("removed") } ?: throw DeviceRemoved()
+            if (expectedViewer != null && data.askViewer() != expectedViewer) throw DeviceRemoved()
             val lastInvalidation = timelineSnapshots.value.invalidation
             val config = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
             try {
-                val originals = withTimelineTransport(data, config) { send -> readTimelineOriginals(ids, send) }
+                val originals = withTimelineTransport(data, config) { send -> readTimelineOriginals(ids, pinnedVersion, send) }
                 val current = vault.syncConnection()
                 if (current == null || current.optBoolean("removed") || timelineOwner(current) != timelineOwner(data) ||
-                    timelineSnapshots.value.invalidation != lastInvalidation) throw RelayWaiting()
+                    timelineSnapshots.value.invalidation != lastInvalidation ||
+                    (expectedViewer != null && current.askViewer() != expectedViewer)) throw RelayWaiting()
                 originals
             } catch (error: DeviceRemoved) {
                 updateAfterOriginalFailure(data) { markRemoved(it) }
@@ -495,12 +544,46 @@ internal class SyncCoordinator(private val app: TacitApp) {
         }
     }
 
+    /** A failed route probe can fall back to the phone. Once sent, an interrupted remote Ask might still finish. */
+    suspend fun askComputerIfReachable(
+        viewer: SyncDestination, question: String, history: List<AskTurn>, language: AppLang,
+    ): AskReply? = withContext(Dispatchers.IO) {
+        val data = vault.syncConnection()?.takeIf { it.askViewer() == viewer } ?: return@withContext null
+        val config = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
+        var dispatched = false
+        try {
+            val invalidation = timelineSnapshots.value.invalidation
+            val until = SystemClock.elapsedRealtime() + ASK_CALL_WAIT_MS
+            val remaining = { (until - SystemClock.elapsedRealtime()).coerceAtLeast(0).toInt() }
+            val reply = withTimeoutOrNull(ASK_CALL_WAIT_MS) {
+                withTimelineTransport(data, config, remaining, probeAskRelay = true) { send ->
+                    if (vault.syncConnection().askViewer() != viewer) return@withTimelineTransport null
+                    dispatched = true
+                    askComputer(question, history, language, send)
+                }
+            }
+            if (!dispatched) return@withContext null
+            if (vault.syncConnection().askViewer() != viewer || timelineSnapshots.value.invalidation != invalidation) {
+                throw RelayWaiting()
+            }
+            reply ?: throw RelayWaiting()
+        } catch (error: DeviceRemoved) {
+            updateAfterOriginalFailure(data) { markRemoved(it) }
+            null
+        } catch (error: DeviceStatus) {
+            if (error.status == 403 || error.status == 404 || !dispatched) null else throw error
+        } catch (error: IOException) {
+            if (!dispatched) null else throw error
+        }
+    }
+
     private suspend fun <T> withTimelineTransport(
         data: JSONObject, config: RelayConfig?, remainingMillis: (() -> Int)? = null,
-        request: suspend (TimelineRequest) -> T,
+        probeAskRelay: Boolean = false, request: suspend (TimelineRequest) -> T,
     ): T {
-        val origin = withTimeoutOrNull(remainingMillis?.invoke()?.toLong() ?: NETWORK_BUDGET) {
-            try { findOrigin(data, remainingMillis ?: networkBudget(), cancellableProbes = remainingMillis != null) }
+        val discoveryBudget = if (probeAskRelay) networkBudget() else remainingMillis ?: networkBudget()
+        val origin = withTimeoutOrNull(if (probeAskRelay) NETWORK_BUDGET else remainingMillis?.invoke()?.toLong() ?: NETWORK_BUDGET) {
+            try { findOrigin(data, discoveryBudget, cancellableProbes = remainingMillis != null) }
             catch (error: MacUnavailable) { if (config == null) throw error else null }
         }
         if (remainingMillis != null) {
@@ -516,6 +599,14 @@ internal class SyncCoordinator(private val app: TacitApp) {
         val protocol = DeviceMessages(data.getString("hubKey"), restoreKeys(data), data.getString("device"))
         val mailbox = RelayMailbox(config ?: throw RelayWaiting(), remainingMillis, rateLimit = relayBackoff)
         val relay = RelayExchange(protocol, journal, mailbox, { _, _ -> })
+        if (probeAskRelay) {
+            // Mailbox reachability alone does not say whether the paired computer is awake.
+            val probe = relay.sendTransient("relay", JSONObject(), originalRequests, cancellable = true)
+            if (probe.optString("role") !in setOf("view", "admin")) throw DeviceStatus(403, "ask")
+            return request { op, body ->
+                relay.sendTransient(op, body, originalRequests, cancellable = true, replyWaitMillis = ASK_CALL_WAIT_MS)
+            }
+        }
         return request { op, body -> relay.sendTransient(op, body, originalRequests, cancellable = remainingMillis != null) }
     }
 
@@ -718,11 +809,15 @@ internal class SyncCoordinator(private val app: TacitApp) {
         return role
     }
 
-    private suspend fun pullFromMac(data: JSONObject, destination: SyncDestination, send: suspend (String, JSONObject) -> JSONObject): Boolean {
+    private data class AudioCapabilities(val aliases: Boolean, val relisten: Boolean)
+
+    private suspend fun pullFromMac(data: JSONObject, destination: SyncDestination, send: suspend (String, JSONObject) -> JSONObject): AudioCapabilities {
         val runtime = audio
         runtime.requireInitialized()
         var aliases = false
-        pullChanges({ op, body -> send(op, body) }, onLanguage = { app.prefs.hubLanguage = it }, onAliases = { aliases = it }) { page ->
+        var relisten = false
+        pullChanges({ op, body -> send(op, body) }, onLanguage = { app.prefs.hubLanguage = it }, onAliases = { aliases = it },
+            onRelisten = if (PHONE_RELISTEN_ENABLED) { supported -> relisten = supported } else null) { page ->
             val audioDeletes = page.filterIsInstance<RecordChange.Delete>()
                 .filter { it.source == Sources.AUDIO }
                 .map { AudioRecordDeletion(it.id, it.ref) }
@@ -733,8 +828,13 @@ internal class SyncCoordinator(private val app: TacitApp) {
         val cleanup = ExplicitCleanup.parse(sendWithCapability(send, "audio.sync", ExplicitCleanup.request(), "device_local_audio"))
         if (!cleanup.isEmpty) runtime.applyExplicitCleanup(cleanup.cutoff, cleanup.deleted.toSet())
         check(send("audio.sync.ack", cleanup.ack()).get("acknowledged") == true)
-        return aliases
+        return AudioCapabilities(aliases, relisten)
     }
+
+    private suspend fun sendRelisten(destination: SyncDestination, supported: Boolean,
+        send: suspend (String, JSONObject) -> JSONObject, limit: Int = 20,
+    ) = pushConversationRelisten(PHONE_RELISTEN_ENABLED, supported,
+        { vault.pendingPhoneRelisten(destination, limit) }, send, { vault.finishPhoneRelistenDelivery(destination, it) })
 
     private suspend fun sendParticipantAliases(destination: SyncDestination, send: suspend (String, JSONObject) -> JSONObject, limit: Int = 20) {
         for (write in vault.pendingParticipantAliases(destination, limit)) {

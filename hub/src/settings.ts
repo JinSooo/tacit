@@ -1,10 +1,11 @@
+import { copyDeviceSettings } from "./settings-copy.ts";
 import { currentOperation } from "./operation-log.ts";
 import { DEFAULT_MODELS, KEY_PROVIDERS, PROVIDERS, TIERS, isLoopback, type KeyProvider, type ModelConfig, type Tier } from "../../packages/model-settings/index.ts";
 import { OPENAI_PRESETS, recommendedModels } from "../../packages/model-settings/openai-presets.ts";
 import { logFailure } from "./diagnostics.ts";
 import { acknowledgeSecurityEvent, auditSecurity, pendingSecurityEvents, securityAudit, securityEventID } from "./security-audit.ts";
 // 设置接口：/v1/settings/{hub,models,keys/:provider,models/test,general,agents}。契约见 docs/contracts.md 第 3.1 节。
-// API key 只进钥匙串：不进响应、错误信息、日志和文件。
+// 常规设置接口不返回 API key；配对设备的一次性复制由 settings.copy 单独授权。
 import { createServer } from "node:net";
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
@@ -35,6 +36,8 @@ export interface SettingsDeps {
   llm?: { spawn?: Spawn; readKey?: ReadKey };
   /** 接入 AI 工具时的家目录、命令查找和外部命令（测试里换成临时目录和假命令）。 */
   agents?: InstallEnvironment;
+  /** 测试替换 Mac 钥匙串读取，返回保存的十六进制字符串。 */
+  readTranscriptionKey?: (account: string) => Promise<string | null>;
 }
 
 export const PROVIDER_INFO = [
@@ -106,6 +109,15 @@ export function createSettings(deps: SettingsDeps) {
   return async function handle(method: string, url: URL, ctx: { db: HubDB; port: number; readJSON: () => Promise<unknown>; lan: boolean; actor?: string; remoteActor?: boolean; deferRestart?: boolean }): Promise<Response | null> {
     const { pathname } = url;
     if (!pathname.startsWith("/v1/settings/")) return null;
+
+    if (method === "GET" && pathname === "/v1/settings/copy") {
+      if (!ctx.remoteActor) return fail(403, "当前设备权限不足");
+      const copied = await copyDeviceSettings(deps.dataDir, mode, deps.llm?.readKey, deps.readTranscriptionKey);
+      // 记下谁抄走了哪几项（含 key），不记任何设置内容。
+      const items = [copied.summary && "summary", copied.transcription && "transcription"].filter(Boolean).join(",");
+      auditSecurity(ctx.db.db, "settings.copy", { actor: ctx.actor, remoteActor: true, code: items || "none" });
+      return Response.json(copied, noStore);
+    }
 
     if (pathname === "/v1/settings/hub") {
       const locked = env.RA_PORT !== undefined;

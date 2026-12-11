@@ -228,9 +228,24 @@ public enum WeChatLayout {
 
   /// 去重用的指纹：会话、发送人、内容、所属时间分隔的本地日期和分钟。来回切换会话、上下滚动、隔天再看都算同一条。
   /// 内容先去掉空白和标点：同一条长消息两次识别常差一个句点或空格（2026-11-10 实测）。
+  /// 不把问号、正负号这类符号加回来：识字同样会读丢它们，而且换指纹会让升级后重读的旧消息再存一份、
+  /// 删过的消息绕过墓碑（2026-12-11 Claude 决定）。
   public static func fingerprint(chat: String, message m: WeChatMessage, separator: String) -> String {
     let key = [ChatNames.key(chat), m.fromMe ? "\u{1}me" : (m.sender ?? ""), normalized(m.text), separator].joined(separator: "\u{0}")
     return SHA256.hash(data: Data(key.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+  }
+
+  private static let amount = #"[+-]?\s*[$¥€£]?\s*[+-]?\s*(?:\d+(?:[.,:]\d+)*|\.\d+)\s*%?(?:\s*[$¥€£])?"#
+  private static let amounts = try! NSRegularExpression(pattern: "\(amount)(?:\\s*[-+*/×÷]\\s*\(amount))*")
+
+  /// 与转发去重的 marksOf 一样，每个数连同符号比较，分开记以免把「1 23」和「12 3」看成同一个数。
+  static func messageMarks(_ body: String) -> [String] {
+    let text = body.precomposedStringWithCompatibilityMapping.map { "−–—".contains($0) ? "-" : $0 }
+    let value = String(text)
+    let numbers = amounts.matches(in: value, range: NSRange(value.startIndex..., in: value)).compactMap { match in
+      Range(match.range, in: value).map { value[$0].filter { !$0.isWhitespace } }
+    }
+    return numbers + value.filter { "?!".contains($0) }.map(String.init)
   }
 
   /// 时间分隔写进指纹的形式：本地的 yyyy-MM-dd HH:mm。
@@ -248,7 +263,17 @@ public enum WeChatLayout {
   public static func sameText(_ a: String, _ b: String) -> Bool {
     let x = Array(normalized(a)), y = Array(normalized(b))
     if min(x.count, y.count) < 20 { return x == y }
-    let limit = max(1, max(x.count, y.count) / 20)
+    return withinEdits(x, y, limit: max(1, max(x.count, y.count) / 20))
+  }
+
+  /// 连续几次截图能把同一条长消息读错两个字，即使正文不足 40 字。
+  public static func sameRecentOCRText(_ a: String, _ b: String) -> Bool {
+    let x = Array(normalized(a)), y = Array(normalized(b))
+    guard min(x.count, y.count) >= 20, messageMarks(a) == messageMarks(b) else { return false }
+    return withinEdits(x, y, limit: max(2, max(x.count, y.count) / 20))
+  }
+
+  private static func withinEdits(_ x: [Character], _ y: [Character], limit: Int) -> Bool {
     if abs(x.count - y.count) > limit { return false }
     // 带宽限制的编辑距离。
     var prev = Array(0...y.count)

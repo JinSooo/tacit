@@ -39,7 +39,9 @@ internal class QnnClient(context: Context, private val models: File) : AutoClose
         check(request(QnnService.LOAD, Bundle().apply { putString("model", models.path) }).getBoolean("ready")) { "加速模型尚未加载" }
         ready = true
     }
-    fun transcribe(pcm: FloatArray): String {
+    fun transcribe(pcm: FloatArray): String = recognize(pcm).text
+
+    fun recognize(pcm: FloatArray): SpeechRecognition {
         check(ready && !dead)
         require(pcm.size in 1..QnnPolicy.maxSamples)
         val memory = SharedMemory.create("tacit-speech", pcm.size * 4)
@@ -48,7 +50,8 @@ internal class QnnClient(context: Context, private val models: File) : AutoClose
             try { buffer.order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer().put(pcm) }
             finally { SharedMemory.unmap(buffer) }
             check(memory.setProtect(OsConstants.PROT_READ))
-            return request(QnnService.DECODE, Bundle().apply { putParcelable("pcm", memory);putInt("count",pcm.size) }).getString("text").orEmpty()
+            val reply = request(QnnService.DECODE, Bundle().apply { putParcelable("pcm", memory);putInt("count",pcm.size) })
+            return SpeechRecognition(reply.getString("text").orEmpty(), reply.getString("language"))
         } finally { memory.close() }
     }
     @Synchronized private fun request(kind: Int, data: Bundle): Bundle {
@@ -101,13 +104,30 @@ internal class AcceleratedSpeechEngine(private val cpu: LocalSpeechEngine, priva
     override fun segments(pcm: FloatArray) = cpu.segments(pcm)
     override fun detector() = cpu.detector()
     override fun embedding(samples: FloatArray) = cpu.embedding(samples)
-    override fun transcribe(samples: FloatArray): String {
-        val active = qnnForTranscription() ?: return cpu.transcribe(samples)
-        return try { QnnPolicy.transcribe(samples) { active.transcribe(it) } }
+    override fun transcribe(samples: FloatArray): String =
+        transcribe({ SpeechRecognition(cpu.transcribe(samples)) }) { active ->
+            SpeechRecognition(QnnPolicy.transcribe(samples, active::transcribe))
+        }.text
+
+    override fun recognize(samples: FloatArray): SpeechRecognition =
+        transcribe({ cpu.recognize(samples) }) { active ->
+            val languages = mutableSetOf<String?>()
+            val text = QnnPolicy.transcribe(samples) { chunk ->
+                val result = active.recognize(chunk)
+                if (result.text.isNotBlank()) languages += result.language
+                result.text
+            }
+            SpeechRecognition(text, languages.singleOrNull())
+        }
+
+    private fun transcribe(cpuFallback: () -> SpeechRecognition,
+        decode: (QnnClient) -> SpeechRecognition): SpeechRecognition {
+        val active = qnnForTranscription() ?: return cpuFallback()
+        return try { decode(active) }
         catch (error: Exception) {
             disableQnn(active, "decode", error, QNN_INTERRUPTED)
             pauseAfterQnnInterruption(error)
-            cpu.transcribe(samples)
+            cpuFallback()
         }
     }
     private fun pauseAfterQnnInterruption(error: Exception) {

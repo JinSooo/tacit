@@ -30,6 +30,8 @@ public struct WeChatTimes {
     var text: String
     /// 规整后的内容，逐条比对时不用反复算。
     var key: String
+    var marks: [String]
+    var screenshot: Bool
     var index: Int?
     var group: Group
     var at: Date
@@ -49,7 +51,7 @@ public struct WeChatTimes {
 
   /// 返回能确定时间的消息，从上到下。`chat` 是 ChatNameResolver 给的编号。
   public mutating func date(_ view: WeChatView, chat: Int, now: Date, list: WeChatListRow? = nil,
-                            calendar: Calendar = .current) -> [WeChatDatedMessage] {
+                            screenshot: Bool, calendar: Calendar = .current) -> [WeChatDatedMessage] {
     let rows = view.messages
     let now = Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.down))
     let started = started ?? now
@@ -60,20 +62,28 @@ public struct WeChatTimes {
     var known = chats[chat] ?? []
     func who(_ m: WeChatMessage) -> String { m.fromMe ? "\u{1}me" : view.isGroup ? (m.sender ?? "") : "" }
     let keys = rows.map { WeChatLayout.normalized($0.text) }
+    let marks = rows.map { WeChatLayout.messageMarks($0.text) }
+    // 规整后完全相同的算同一条（识字常读丢标点）；只有近似时，数字和符号也得一样，且至少一边是截图。
+    func sameMessage(_ known: Known, _ row: Int) -> Bool {
+      let key = keys[row]
+      if known.key == key { return !key.isEmpty || known.text == rows[row].text }
+      return known.marks == marks[row] && (screenshot || known.screenshot)
+        && min(known.key.count, key.count) >= 20 && WeChatLayout.sameText(known.key, key)
+    }
     // 有序号时，序号和内容都没变就是同一条，不用猜。列表重新加载后序号会整体移动，“好的”也会碰巧对上：
     // 有一条内容变了，或者只对上一条短的、它又不是刚才就在屏幕上的，序号就作废。
     var numbered = rows.map { row in row.index.flatMap { n in known.firstIndex { $0.index == n } } }
     let hits = rows.indices.filter { numbered[$0] != nil }
     let lately = known.map(\.seen).max().flatMap { staying && now.timeIntervalSince($0) <= 60 ? $0 : nil }
     let sure = hits.count > 1 || hits.contains { keys[$0].count >= 7 || known[numbered[$0]!].seen == lately }
-    if !sure || hits.contains(where: { !Self.sameMessage(known[numbered[$0]!], rows[$0].text, key: keys[$0]) }) {
+    if !sure || hits.contains(where: { !sameMessage(known[numbered[$0]!], $0) }) {
       for j in known.indices { known[j].index = nil }
       numbered = rows.map { _ in nil }
     }
     let same = rows.indices.map { i in
       known.map { item in
         if rows[i].index != nil, item.index != nil { return item.index == rows[i].index }
-        return item.who == who(rows[i]) && Self.sameMessage(item, rows[i].text, key: keys[i])
+        return item.who == who(rows[i]) && sameMessage(item, i)
       }
     }
 
@@ -164,7 +174,8 @@ public struct WeChatTimes {
         let earliest = previous.map { max(wanted, $0.addingTimeInterval(1)) } ?? wanted
         // 秒数不够分时和上一条同一秒，不倒过来，也不早于自己的分隔（零点刚过时会变成昨天）。
         at = max(min(earliest, upper[i]), previous ?? .distantPast, group.listed ? .distantPast : group.separator)
-        fresh.append(Known(who: who(message), text: message.text, key: keys[i], index: message.index, group: group, at: at, seen: now))
+        fresh.append(Known(who: who(message), text: message.text, key: keys[i], marks: marks[i], screenshot: screenshot,
+                           index: message.index, group: group, at: at, seen: now))
       }
       out.append(WeChatDatedMessage(message: message, separator: group.separator, at: at))
     }
@@ -184,12 +195,6 @@ public struct WeChatTimes {
     chats[chat] = known
     if chats.count > Self.chatLimit,
        let idle = chats.min(by: { $0.value.map(\.seen).max()! < $1.value.map(\.seen).max()! })?.key { chats[idle] = nil }
-  }
-
-  /// 识字抖动沿用 sameText。只有表情没有文字时要求原样相同，否则任何两个表情都算一样。
-  private static func sameMessage(_ known: Known, _ text: String, key: String) -> Bool {
-    if known.key == key { return !key.isEmpty || known.text == text }
-    return min(known.key.count, key.count) >= 20 && WeChatLayout.sameText(known.key, key)
   }
 
   /// 没有分隔的几条接在记住的哪一组后面：取连着对得上、字数最多的一段。“收到谢谢”这类常用句在旧消息里也会碰巧相同，

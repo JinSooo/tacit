@@ -18,6 +18,7 @@ internal interface SpeechEngine {
     fun detector(): SpeechDetector? = null
     fun embedding(samples: FloatArray): FloatArray? = null
     fun transcribe(samples: FloatArray): String
+    fun recognize(samples: FloatArray): SpeechRecognition = SpeechRecognition(transcribe(samples))
     fun finishAnalysis() = Unit
     fun finishTranscription() = Unit
 }
@@ -396,7 +397,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         }
     }
 
-    private data class RecognizedUtterance(val text: String, val primaryOnly: Boolean)
+    private data class RecognizedUtterance(val text: String, val primaryOnly: Boolean, val language: String?)
 
     private fun transcribeClip(
         clip: JSONObject, utterances: List<JSONObject>, allowed: () -> Boolean,
@@ -413,7 +414,11 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                     store.joinAudio(pcm, from, from + u.getInt("length"), tail) to
                         (tail == null && u.has("nextAudio"))
                 }
-                try { RecognizedUtterance(Secrets.redact(speech.transcribe(samples)).text, primaryOnly) }
+                try {
+                    val result = if (PHONE_RELISTEN_ENABLED) speech.recognize(samples)
+                        else SpeechRecognition(speech.transcribe(samples))
+                    RecognizedUtterance(Secrets.redact(result.text).text, primaryOnly, result.language)
+                }
                 finally { samples.fill(0f) }
             }
         } finally { pcm.fill(0f) }
@@ -428,6 +433,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         if (texts != null) {
             utterances.zip(texts).forEach { (u, result) ->
                 u.put("text", result.text)
+                if (PHONE_RELISTEN_ENABLED) u.put("language", result.language ?: JSONObject.NULL)
                 if (result.primaryOnly) u.put("textFromPrimaryOnly", true)
             }
             clip.put("textPrepared", true)
@@ -444,6 +450,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         utterances.forEach { u ->
             if (record != null) u.put("record", record)
             u.remove("text")
+            if (PHONE_RELISTEN_ENABLED) u.remove("language")
             u.remove("textFromPrimaryOnly")
             u.put("done", true)
         }
