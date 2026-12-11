@@ -28,6 +28,21 @@ enum Palette {
   // 来源、项目、事实类型不再各配一种颜色：时间轴每行写了来源名，项目和事实类型有文字和图标。
 }
 
+/// 用户选的主题色。桌面小组件也编译这份文件，按主程序发布的主题名上色。
+enum ViewerTheme: String, CaseIterable {
+  case jade, blue, plum
+
+  init(preference: String?) { self = preference.flatMap(Self.init(rawValue:)) ?? .jade }
+
+  var accent: Color {
+    switch self {
+    case .jade: Palette.accent
+    case .blue: Palette.dynamic(0x42658B, 0x91B2D8)
+    case .plum: Palette.dynamic(0x80536E, 0xD0A1C0)
+    }
+  }
+}
+
 /// 字号级别见 docs/ui.md 第 3 节，一页最多用 4 级。
 enum TextSize {
   static let caption: CGFloat = 11

@@ -73,7 +73,7 @@ struct QuoteMarkAction: View {
   @State private var saveTask: Task<Void, Never>?
 
   var body: some View {
-    HStack(spacing: 8) {
+    FlowLayout(spacing: 8) {
       if canMark {
         Button(marked == true ? L10n.text(zh: "取消重点", en: "Unmark as important")
                : L10n.text(zh: "标为重点", en: "Mark as important")) { save() }
@@ -121,6 +121,7 @@ struct QuoteMarkAction: View {
 }
 
 struct QuoteMarkSearchResults: View {
+  @Environment(\.readingScale) private var readingScale
   let query: String
   let filter: TimelineSearchReading.Filter
   let binding: HubBinding.Route
@@ -135,11 +136,11 @@ struct QuoteMarkSearchResults: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       if failed {
-        Placeholder(kind: .error(L10n.text(zh: "暂时读不到重点原话。", en: "Marked quotes are unavailable.")) { retry += 1 })
+        Placeholder(kind: .error(L10n.text(zh: "暂时读不到重点原话。", en: "Marked quotes are unavailable.")) { retry += 1 }, readingScale: readingScale)
       } else if let result, active {
         if result.marks.isEmpty {
           Text(L10n.text(zh: "没有符合条件的重点原话", en: "No matching marked quotes"))
-            .font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
+            .font(.system(size: TextSize.scaled(TextSize.body, readingScale))).foregroundStyle(Palette.muted)
             .padding(.horizontal, TimelineReadingLayout.edge)
         }
         let byDay = Dictionary(grouping: result.marks) { TimelineDay.key($0.record.start) }
@@ -148,7 +149,7 @@ struct QuoteMarkSearchResults: View {
             if let day = TimelineDay.date(key) {
               VStack(alignment: .leading, spacing: 0) {
                 Text("\(Fmt.date(day)) \(ViewerFormat.weekday(day))")
-                  .font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
+                  .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
                   .padding(.horizontal, TimelineReadingLayout.edge).padding(.bottom, 8).accessibilityAddTraits(.isHeader)
                 ForEach(byDay[key] ?? []) { mark in
                   RecordRow(record: mark.record, run: nil, selected: false, expanded: false, search: true,
@@ -164,7 +165,7 @@ struct QuoteMarkSearchResults: View {
         if result.nextCursor != nil {
           Button(L10n.loadMoreResults) { pages += 1 }
             .disabled(loadedPages != pages)
-            .buttonStyle(.accentLink).font(.system(size: TextSize.meta))
+            .buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
             .padding(.horizontal, TimelineReadingLayout.edge)
         }
       } else if active {

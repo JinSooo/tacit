@@ -17,6 +17,7 @@ func threadStatus(_ status: String) -> String? {
 // MARK: AI 记住的要点
 
 struct ThreadPage: View {
+  @Environment(\.readingScale) private var readingScale
   let id: String
   let store: ViewerStore
   let location: ReadingSession.Location
@@ -28,7 +29,7 @@ struct ThreadPage: View {
     ScrollView {
       Group {
         if let d = detail.value { content(d) }
-        else if let e = detail.error { ReadingNote(text: e, tone: .problem) { Task { await load() } }.padding(.top, 24) }
+        else if let e = detail.error { ReadingNote(readingScale: readingScale, text: e, tone: .problem) { Task { await load() } }.padding(.top, 24) }
         else { DelayedProgress().frame(maxWidth: .infinity).padding(.top, 80) }
       }
       .padding(.horizontal, TimelineReadingLayout.edge)
@@ -84,14 +85,14 @@ struct ThreadPage: View {
             Button { store.section = .project(p.id) } label: { ProjectTag(name: p.name, unconfirmed: !p.confirmed.value) }.buttonStyle(.plain)
           }
           if d.status != "active", let s = threadStatus(d.status ?? "") {
-            Text(s).font(.system(size: TextSize.meta, weight: .medium)).foregroundStyle(Palette.muted)
+            Text(s).font(.system(size: TextSize.scaled(TextSize.meta, readingScale), weight: .medium)).foregroundStyle(Palette.muted)
           }
         }
-        Text(d.title ?? L10n.task).font(.system(size: TextSize.heading, weight: .semibold)).foregroundStyle(Palette.ink)
-          .lineSpacing(4).textSelection(.enabled).accessibilityAddTraits(.isHeader)
+        Text(d.title ?? L10n.task).font(.system(size: TextSize.scaled(TextSize.heading, readingScale), weight: .semibold)).foregroundStyle(Palette.ink)
+          .lineSpacing(TextSize.scaled(4, readingScale)).textSelection(.enabled).accessibilityAddTraits(.isHeader)
         if let brief = d.brief, !brief.isEmpty {
           ReviewHeadline(text: brief, size: TextSize.title)
-            .foregroundStyle(Palette.ink).lineSpacing(TextSize.serifLineSpacing(TextSize.title)).textSelection(.enabled)
+            .foregroundStyle(Palette.ink).textSelection(.enabled)
         }
       }
       .fixedSize(horizontal: false, vertical: true)
@@ -99,7 +100,7 @@ struct ThreadPage: View {
       if facts.contains(where: \.isLive) {
         FactsView(thread: id, facts: facts, loadEvidence: { try await store.dataSource.thread(id, level: "evidence").records ?? [] }) { Task { await load() } }
       } else {
-        ReadingNote(text: L10n.text(zh: "还没有记住要点", en: "Nothing remembered yet"), scale: .section)
+        ReadingNote(readingScale: readingScale, text: L10n.text(zh: "还没有记住要点", en: "Nothing remembered yet"), scale: .section)
       }
       let body = DetailBody(detail: d, progressLabel: L10n.progress, progress: d.detail?.progress)
       if !body.isEmpty { body }
@@ -108,13 +109,14 @@ struct ThreadPage: View {
         EvidenceList(loader: evidence) { Task { await loadEvidence() } }
       }
       .disclosureGroupStyle(TimelineRecordDisclosureStyle())
-      .font(.system(size: TextSize.meta, weight: .semibold))
+      .font(.system(size: TextSize.scaled(TextSize.meta, readingScale), weight: .semibold))
     }
     .frame(maxWidth: 680, alignment: .leading)
   }
 }
 
 struct DetailBody: View {
+  @Environment(\.readingScale) private var readingScale
   let detail: EntityDetail
   let progressLabel: String
   let progress: String?
@@ -136,7 +138,7 @@ struct DetailBody: View {
                                                     (L10n.commands, "terminal-window", artifacts["commands"]?.strings ?? [])].filter { !$0.2.isEmpty }
         if !groups.isEmpty {
           VStack(alignment: .leading, spacing: 8) {
-            Text(L10n.related).sectionTitle()
+            Text(L10n.related).sectionTitle(readingScale: readingScale)
             FlowLayout(spacing: 8) {
               ForEach(groups, id: \.0) { _, symbol, items in
                 ForEach(items, id: \.self) { item in ArtifactChip(symbol: symbol, text: item) }
@@ -151,7 +153,7 @@ struct DetailBody: View {
   @ViewBuilder func paragraph(_ title: String, _ text: String?) -> some View {
     if let text, !text.isEmpty {
       VStack(alignment: .leading, spacing: 8) {
-        Text(title).sectionTitle()
+        Text(title).sectionTitle(readingScale: readingScale)
         Text(text).readingText().textSelection(.enabled)
           .fixedSize(horizontal: false, vertical: true)
       }
@@ -160,6 +162,7 @@ struct DetailBody: View {
 }
 
 struct ArtifactChip: View {
+  @Environment(\.readingScale) private var readingScale
   let symbol: String
   let text: String
   var body: some View {
@@ -172,15 +175,15 @@ struct ArtifactChip: View {
       }
     } label: {
       HStack(spacing: 4) {
-        PhIcon(symbol, size: 12).foregroundStyle(Palette.muted)
+        PhIcon(symbol, size: TextSize.scaled(12, readingScale)).foregroundStyle(Palette.muted)
         // 等宽只给路径和命令，链接用正文字体。
         Text(text.hasPrefix("/") ? (text as NSString).abbreviatingWithTildeInPath : text)
-          .font(symbol == "link" ? .system(size: TextSize.meta) : .mono(TextSize.meta))
+          .font(symbol == "link" ? .system(size: TextSize.scaled(TextSize.meta, readingScale)) : .mono(TextSize.scaled(TextSize.meta, readingScale)))
           .foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.middle)
       }
       .padding(.horizontal, 8).padding(.vertical, 4)
       .background(Palette.fill, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
-      .frame(maxWidth: 360, alignment: .leading)
+      .frame(maxWidth: TextSize.scaled(360, readingScale), alignment: .leading)
     }
     .buttonStyle(.plain)
     .help(symbol == "terminal-window" ? L10n.copyCommand : L10n.openAction)
@@ -231,6 +234,7 @@ struct FactsView: View {
 
 /// 一组事实最新的在前（中枢按 created_at 升序返回），默认只列 5 条，其余点"展开全部"再看。
 struct FactGroup: View {
+  @Environment(\.readingScale) private var readingScale
   let thread: String
   let label: String
   let rows: [Fact]
@@ -247,7 +251,7 @@ struct FactGroup: View {
     let shown = expanded ? newest : Array(newest.prefix(limit))
     // 一条一段，靠留白分开，不画线。
     VStack(alignment: .leading, spacing: 6) {
-      Text(label).sectionTitle().accessibilityAddTraits(.isHeader)
+      Text(label).sectionTitle(readingScale: readingScale).accessibilityAddTraits(.isHeader)
       ForEach(shown) { f in
         FactRow(thread: thread, fact: f, evidence: evidence, loadEvidence: loadEvidence,
                 historyCheckedAt: history.flatMap { $0.ids.contains(f.id) ? $0.checkedAt : nil },
@@ -255,13 +259,14 @@ struct FactGroup: View {
       }
       if rows.count > limit {
         Button(expanded ? L10n.collapse : L10n.showFacts(rows.count)) { Motion.animate { expanded.toggle() } }
-          .buttonStyle(.accentLink).font(.system(size: TextSize.meta))
+          .buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
       }
     }
   }
 }
 
 struct FactRow: View {
+  @Environment(\.readingScale) private var readingScale
   private enum Focus: Hashable { case evidence, correct, detach, history }
 
   let thread: String
@@ -288,12 +293,12 @@ struct FactRow: View {
       Text(fact.text).readingText(Palette.ink)
         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
       if let r = fact.reason, !r.isEmpty {
-        Text(r).font(.system(size: TextSize.meta)).lineSpacing(4).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+        Text(r).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).lineSpacing(TextSize.scaled(4, readingScale)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
       }
-      HStack(spacing: 16) {
+      FlowLayout(spacing: 16, lineSpacing: 8) {
         if fact.kind == "inference" { ConfidenceDots(value: fact.confidence) }
         if fact.origin == "user" {
-          HStack(spacing: 4) { PhIcon("user", size: 12); Text(L10n.writtenByYou) }.foregroundStyle(Palette.muted)
+          HStack(spacing: 4) { PhIcon("user", size: TextSize.scaled(12, readingScale)); Text(L10n.writtenByYou) }.foregroundStyle(Palette.muted)
         }
         Button(L10n.basedOnRecordCount(fact.evidence.count)) { showEvidence = true }
           .buttonStyle(.accentLink)
@@ -312,7 +317,7 @@ struct FactRow: View {
         }
         if let detachError { Text(detachError).foregroundStyle(Palette.attention).lineLimit(2) }
       }
-      .font(.system(size: TextSize.meta))
+      .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
       if let historyCheckedAt {
         DecisionHistoryDisclosure(thread: thread, fact: fact.id, checkedAt: historyCheckedAt)
           .focused($focus, equals: .history)
@@ -364,11 +369,13 @@ struct FactRow: View {
 }
 
 struct ConfidenceDots: View {
+  @Environment(\.readingScale) private var readingScale
   let value: Double?
   var body: some View {
+    let dotSize = TextSize.scaled(5, readingScale)
     HStack(spacing: 4) {
       ForEach(0..<5) { i in
-        Circle().fill(Double(i) < (value ?? 0) * 5 - 0.001 ? Palette.muted : Palette.hairline).frame(width: 5, height: 5)
+        Circle().fill(Double(i) < (value ?? 0) * 5 - 0.001 ? Palette.muted : Palette.hairline).frame(width: dotSize, height: dotSize)
       }
       Text(value.map { L10n.modelConfidence(Int($0 * 100)) } ?? L10n.confidenceUnknown).monospacedDigit().foregroundStyle(Palette.muted)
     }
@@ -378,6 +385,7 @@ struct ConfidenceDots: View {
 
 struct EvidenceRow: View {
   let evidence: Evidence
+  var readingScale: CGFloat = 1
   let action: () -> Void
   @State private var hovering = false
   private var title: String {
@@ -387,15 +395,15 @@ struct EvidenceRow: View {
   var body: some View {
     Button(action: action) {
       HStack(spacing: 8) {
-        SourceGlyph(source: evidence.source ?? "", size: 20)
+        SourceGlyph(source: evidence.source ?? "", size: 20, readingScale: readingScale)
         VStack(alignment: .leading, spacing: 2) {
-          Text(title).font(.system(size: TextSize.body)).foregroundStyle(Palette.ink).lineLimit(1)
+          Text(title).font(.system(size: TextSize.scaled(TextSize.body, readingScale))).foregroundStyle(Palette.ink).lineLimit(1)
           if let s = evidence.start {
-            Text("\(ViewerFormat.dayTitle(s)) \(ViewerFormat.clock(s))").font(.system(size: TextSize.meta)).monospacedDigit().foregroundStyle(Palette.muted)
+            Text("\(ViewerFormat.dayTitle(s)) \(ViewerFormat.clock(s))").font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit().foregroundStyle(Palette.muted)
           }
         }
         Spacer()
-        PhIcon("arrow-up-right", size: 13).foregroundStyle(Palette.muted).opacity(hovering ? 1 : 0)
+        PhIcon("arrow-up-right", size: TextSize.scaled(13, readingScale)).foregroundStyle(Palette.muted).opacity(hovering ? 1 : 0)
       }
       .padding(.horizontal, 8).padding(.vertical, 6)
       .background(hovering ? Palette.fill : .clear, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
@@ -407,22 +415,23 @@ struct EvidenceRow: View {
 }
 
 struct EvidenceList: View {
+  @Environment(\.readingScale) private var readingScale
   let loader: Loader<[Evidence]>
   let retry: () -> Void
   @Environment(ViewerStore.self) private var store
   var body: some View {
     if let rows = loader.value {
       if rows.isEmpty {
-        ReadingNote(text: L10n.noSupportingRecordsYet, scale: .section)
+        ReadingNote(readingScale: readingScale, text: L10n.noSupportingRecordsYet, scale: .section)
       } else {
         LazyVStack(spacing: 0) {
           ForEach(rows.sorted { ($0.start ?? .distantPast) > ($1.start ?? .distantPast) }) { e in
-            EvidenceRow(evidence: e) { store.path.append(.reviewRecord(e.id)) }
+            EvidenceRow(evidence: e, readingScale: readingScale) { store.path.append(.reviewRecord(e.id)) }
           }
         }
       }
     } else if let e = loader.error {
-      ReadingNote(text: e, tone: .problem, scale: .section, retry: retry)
+      ReadingNote(readingScale: readingScale, text: e, tone: .problem, scale: .section, retry: retry)
     } else {
       DelayedProgress()
     }
