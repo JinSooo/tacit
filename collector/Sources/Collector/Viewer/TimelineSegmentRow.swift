@@ -102,14 +102,7 @@ struct TimelineSegmentRow: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(TimelineRowStyle())
-      .contextMenu {
-        if offersSegmentActions {
-          Button(L10n.rewriteSegment) { openSegmentAction(.rewrite) }
-          Button(role: .destructive) { openSegmentAction(.delete) } label: {
-            Text(L10n.deleteSegment).foregroundStyle(Palette.attention)
-          }
-        }
-      }
+      .contextMenu { SegmentContextMenuItems(item: item, day: day, offersThreadStory: offersThreadStory) }
       .hoverState($hovering)
       .accessibilityAddTraits(selected ? .isSelected : [])
       .accessibilityValue((isOrganizing ? L10n.summarizing + L10n.comma : "") + (expanded ? L10n.expanded : L10n.collapsed))
@@ -124,8 +117,7 @@ struct TimelineSegmentRow: View {
         let recordLocation = location.child("records/\(location.subpage ?? "")/\(item.key(on: TimelineDay.key(day)))/\(item.timelineRowKey)")
         let state = store.session(in: location.stack).state(recordLocation) { TimelineSegmentRecordsReading() }
         TimelineSegmentRecords(day: day, item: item, dayRecords: records,
-                               offersThreadStory: offersThreadStory, isDraft: isDraft, recordsState: state,
-                               segmentAction: offersSegmentActions ? openSegmentAction : nil)
+                               offersThreadStory: offersThreadStory, isDraft: isDraft, recordsState: state)
           .padding(.bottom, 16)
           .transition(.reveal)
       }
@@ -173,15 +165,6 @@ struct TimelineSegmentRow: View {
     }
   }
 
-  private var offersSegmentActions: Bool {
-    guard let binding = store.segmentActionBinding else { return false }
-    return SegmentActionTarget(item, on: TimelineDay.key(day), binding: binding) != nil
-  }
-
-  private func openSegmentAction(_ action: SegmentActionRequest.Action) {
-    store.openSegmentAction(action, item: item, on: day)
-  }
-
   private func marked(_ text: String) -> SwiftUI.Text {
     guard !highlight.isEmpty else { return Text(text) }
     return Text(SearchText.attributed(SearchSnippet.highlight(text, query: highlight), accent: accent))
@@ -200,7 +183,7 @@ struct TimelineSegmentRow: View {
     } else {
       marked(copy.description).readingText()
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.top, 6)
+        .padding(.top, 8)
         .contentTransition(.opacity)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -290,20 +273,8 @@ struct TimelineSegmentRecords: View {
   var offersThreadStory = false
   var isDraft = false
   @Bindable var recordsState: TimelineSegmentRecordsReading
-  var segmentAction: ((SegmentActionRequest.Action) -> Void)?
 
   @Environment(ViewerStore.self) private var store
-  @State private var deleteError: String?
-  @State private var confirmsExclusion = false
-  @State private var exclusion: Exclusion?
-  @State private var excluding = false
-
-  private struct Exclusion {
-    let day: Date
-    let item: DayDiary.Item
-    let recordIds: [String]
-    let binding: HubBinding.Route
-  }
 
   struct LoadKey: Equatable {
     let ids: [String]?
@@ -332,44 +303,12 @@ struct TimelineSegmentRecords: View {
       } else {
         DelayedProgress(label: L10n.loadingOriginalRecords).padding(.leading, contentInset)
       }
-      HStack(alignment: .top, spacing: 16) {
-        FlowLayout(spacing: 16, lineSpacing: 8) {
-          if offersThreadStory, let threadId = item.threadId {
-            Button(L10n.taskHistory) { store.path.append(.threadStory(threadId)) }.buttonStyle(.accentLink)
-          }
-          if store.canManageBackend, let members = item.recordIds, !members.isEmpty, item.start != nil {
-            Button(L10n.excludeFromSummaries) {
-              guard let binding = store.api.currentBinding else { return }
-              exclusion = Exclusion(day: day, item: item, recordIds: members, binding: binding)
-              deleteError = nil
-              confirmsExclusion = true
-            }.buttonStyle(.accentLink).disabled(excluding)
-          }
-          if let segmentAction {
-            Button(L10n.rewriteSegment) { segmentAction(.rewrite) }.buttonStyle(.accentLink)
-          }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        if let segmentAction {
-          // 和记录详情一样，放在右端、只染胭脂色文字。
-          Button(L10n.deleteSegment) { segmentAction(.delete) }
-            .buttonStyle(.plain).foregroundStyle(Palette.attention).fixedSize()
-        }
-      }
-      .padding(.leading, contentInset).padding(.trailing, TimelineReadingLayout.edge)
-      .padding(.top, 4)
-      if let deleteError {
-        Text(deleteError).padding(.leading, contentInset).foregroundStyle(Palette.attention)
-      }
+      SegmentActionRow(item: item, day: day, offersThreadStory: offersThreadStory)
+        .padding(.leading, contentInset).padding(.trailing, TimelineReadingLayout.edge)
+        .padding(.top, 4)
     }
     .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
     .task(id: loadKey) { if recordsState.loadedKey != loadKey { await load() } }
-    .confirmationDialog(L10n.excludeActivityFromSummaries, isPresented: $confirmsExclusion, titleVisibility: .visible, presenting: exclusion) { selection in
-      Button(L10n.excludeFromSummaries) { Task { await exclude(selection) } }
-      Button(L10n.cancel, role: .cancel) {}
-    } message: { _ in
-      Text(L10n.excludingActivityFromSummaries)
-    }
   }
 
   private func entryRows(_ entries: [SegmentEntry], total: Int) -> some View {
@@ -400,7 +339,7 @@ struct TimelineSegmentRecords: View {
         let turns = SpeechExcerpt.turns(scene, within: members)
         // 这场的标题和段的标题一样时只写来源，免得同一句话上下各写一遍。
         let repeats = scene.title.map { $0.trimmingCharacters(in: .whitespaces) == item.title.trimmingCharacters(in: .whitespaces) } ?? true
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
           RecordRow(record: record, run: SpeechExcerpt.run(scene, members: members), selected: false, expanded: false,
                     nested: true, titleOverride: repeats ? TimelineSourceIdentity(record: record).label : nil,
                     alignsTimeLeading: true) { store.path.append(.reviewRecord(record.id)) }
@@ -414,7 +353,7 @@ struct TimelineSegmentRecords: View {
       }
     } else if let tool = AgentTools.session(source: record.source), let body = record.body,
               case let turns = SpeechExcerpt.turns(session: body, tool: tool.label), !turns.isEmpty {
-      VStack(alignment: .leading, spacing: 6) {
+      VStack(alignment: .leading, spacing: 8) {
         // 会话的标题就是第一句话，下面已经列出来了；这一行只写工具和项目。
         RecordRow(record: record, run: nil, selected: false, expanded: false, nested: true,
                   titleOverride: RecordText.origin(record), alignsTimeLeading: true) { store.path.append(.reviewRecord(record.id)) }
@@ -470,19 +409,6 @@ struct TimelineSegmentRecords: View {
       return sorted
     }
     if !Task.isCancelled, records.error == nil { recordsState.loadedKey = key }
-  }
-
-  private func exclude(_ selection: Exclusion) async {
-    excluding = true
-    defer { excluding = false }
-    do {
-      try await store.api.excludeSegment(selection.item, on: selection.day, recordIds: selection.recordIds, binding: selection.binding)
-      store.revision += 1
-    } catch {
-      let message = (error as? HubError)?.status == 409 ? L10n.exclusionSegmentChanged :
-        UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
-      Motion.animate { deleteError = message }
-    }
   }
 }
 

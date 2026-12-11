@@ -78,7 +78,7 @@ public extension L10n {
     public static var from: String { L10n.text(zh: "从", en: "From") }
     public static var to: String { L10n.text(zh: "至", en: "to") }
     public static var backfillDirectNotice: String { L10n.text(zh: "整理远端后台的历史记录需要直连。", en: "Connect directly to the remote background service to summarize earlier history.") }
-    public static var backfillNote: String { L10n.text(zh: "把所选日期里还没整理过的记录交给 AI 模型，整理出事项、项目和每日时间线。", en: "Sends records from the selected dates that haven’t been summarized to your AI model to create tasks, projects, and timelines.") }
+    public static var backfillNote: String { L10n.text(zh: "把所选日期里还没整理过的记录交给 AI 模型整理。", en: "Sends unsummarized records from the selected dates to your AI model.") }
     public static var catchUp: String { L10n.text(zh: "补记录", en: "Catch up") }
     public static var loading: String { L10n.text(zh: "正在读取…", en: "Loading…") }
     public static var copied: String { L10n.text(zh: "已复制", en: "Copied") }
@@ -163,7 +163,6 @@ public extension L10n {
     public static var connectAITools: String { L10n.text(zh: "连接 AI 工具", en: "Connect AI tools") }
     public static var toolsNote: String { L10n.text(zh: "连接后，AI 工具可以查询历史，每次读取都记在运行记录里。", en: "Connected AI tools can query your history. Each read appears in the Run log.") }
     public static var toolPartiallyConnected: String { L10n.text(zh: "连接不完整，请重新连接。", en: "Reconnect to finish setting up this AI tool.") }
-    public static var toolConnected: String { L10n.text(zh: "已连接", en: "Connected") }
     public static var otherAgentTools: String { L10n.text(zh: "其他 AI 工具", en: "Other AI tools") }
     public static var agentInstructions: String { L10n.text(zh: "连接方法", en: "How to connect") }
     public static var otherAgentInstructionsTitle: String {
@@ -200,7 +199,7 @@ public extension L10n {
     }
     public static var setupModels: String { L10n.text(zh: "让 AI 整理你的记录", en: "Set up summaries for your records") }
     public static var openModelSettings: String { L10n.text(zh: "模型设置…", en: "Model settings…") }
-    public static var optionalAITools: String { L10n.text(zh: "连接 AI 工具（可选）", en: "Connect AI tools (optional)") }
+    public static var connectAIToolsMeanwhile: String { L10n.text(zh: "先连上 AI 工具…", en: "Connect AI tools…") }
     public static var connectEllipsis: String { L10n.text(zh: "连接…", en: "Connect…") }
     public static var firstSummaryNote: String { L10n.text(zh: "第一次整理会在 15 分钟内完成。", en: "The first summary will be ready within 15 minutes.") }
 
@@ -298,6 +297,8 @@ public extension L10n {
 
     public static var addSource: String { L10n.text(zh: "添加数据源", en: "Add source") }
     public static var addLocalPlugin: String { L10n.text(zh: "从本地目录安装插件…", en: "Install plugin from a folder…") }
+    public static var plugins: String { L10n.text(zh: "插件", en: "Plugins") }
+    public static var installFromFolder: String { L10n.text(zh: "从目录安装…", en: "Install from folder…") }
     public static var installSource: String { L10n.text(zh: "安装数据源", en: "Install source") }
     public static var updateSource: String { L10n.text(zh: "更新数据源", en: "Update source") }
     public static var pluginPermissionNote: String { L10n.text(zh: "安装后默认停用。插件只能读取下列获准范围，不能联网、修改文件或启动其他程序；记录入库前仍会过滤黑名单与密钥。", en: "Plugins start disabled and can only read approved data. Tacit still filters blocked content and secrets before saving.") }

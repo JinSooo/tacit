@@ -143,7 +143,7 @@ private struct DecisionHistoryOriginal: View {
   @State private var finished = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 3) {
+    VStack(alignment: .leading, spacing: 4) {
       Text(evidence.label).foregroundStyle(Palette.muted)
       Text(evidence.text + extra).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
       if !finished, let record = evidence.id, let offset = nextOffset ?? evidence.nextOffset {

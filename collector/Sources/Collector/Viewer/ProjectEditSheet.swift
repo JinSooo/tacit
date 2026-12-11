@@ -47,7 +47,7 @@ struct ProjectEditSheet: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
+    VStack(alignment: .leading, spacing: 12) {
       Text(edit.kind == .rename ? L10n.renameProject : L10n.mergeIntoAnotherProject)
         .font(.system(size: TextSize.title, weight: .semibold))
       switch edit.kind {
@@ -73,7 +73,7 @@ struct ProjectEditSheet: View {
           Button(L10n.back) { confirming = false; error = nil }.disabled(saving)
         }
         Spacer()
-        Button(L10n.cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
+        Button(L10n.cancel) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction).disabled(saving)
         switch edit.kind {
         case .rename:
           Button(L10n.save) { submit(trimmedName) }.keyboardShortcut(.defaultAction)

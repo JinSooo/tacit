@@ -206,7 +206,7 @@ struct DocsScreenshotFixture {
     try await Task.sleep(for: .milliseconds(650))
     let labels: [String]
     switch scene.page {
-    case .ai: labels = [L10n.Settings.summaryModelRow, L10n.Settings.toolConnected]
+    case .ai: labels = [L10n.Settings.summaryModelRow, L10n.Settings.disconnect]
     case .setup: labels = [L10n.Settings.setupChecklist, L10n.permission("辅助功能"), L10n.permission("麦克风"), L10n.Settings.setupModels]
     case .expanded:
       let item = try #require((review.diary.value ?? nil)?.detail?.items?.first { $0.id == hub.expanded.segment })

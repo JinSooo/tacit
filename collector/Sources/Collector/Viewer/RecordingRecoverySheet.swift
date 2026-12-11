@@ -147,14 +147,14 @@ struct RecordingRecoverySheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      VStack(alignment: .leading, spacing: 6) {
+      VStack(alignment: .leading, spacing: 8) {
         Text(text("没转写的录音", "Recordings not transcribed")).font(.system(size: TextSize.title, weight: .semibold))
         Text(text("没认出你的声音，或转写没成功。原声只在这台 Mac 上，到保留期会自动删除。",
                   "Your voice wasn’t recognized, or transcription didn’t succeed. The audio stays on this Mac and is deleted when its retention period ends."))
           .font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
           .fixedSize(horizontal: false, vertical: true)
       }
-      .padding(.horizontal, 24).padding(.top, 22).padding(.bottom, 12)
+      .padding(.horizontal, 24).padding(.top, 24).padding(.bottom, 12)
 
       if rows.isEmpty {
         Text(state.loaded ? text("这一天没有要处理的录音。", "Nothing left to transcribe for this day.") : L10n.loading)
@@ -234,12 +234,12 @@ struct RecordingRecoverySheet: View {
     let open = expanded == recording.id
     let chosen = recording.clips.filter { !excluded[recording.id, default: []].contains($0.id) }
     let playing = player.selection == recording.id
-    return VStack(alignment: .leading, spacing: 6) {
+    return VStack(alignment: .leading, spacing: 8) {
       HStack(alignment: .firstTextBaseline, spacing: 12) {
         Button {
           Motion.animate { expanded = open ? nil : recording.id }
         } label: {
-          HStack(alignment: .firstTextBaseline, spacing: 10) {
+          HStack(alignment: .firstTextBaseline, spacing: 8) {
             DisclosureChevron(expanded: open, sideways: true).frame(width: 12)
             Text(range(recording)).font(.system(size: TextSize.body, weight: .medium)).monospacedDigit()
               .foregroundStyle(Palette.ink)
@@ -269,7 +269,7 @@ struct RecordingRecoverySheet: View {
         .frame(width: Self.actionWidth, alignment: .trailing)
       }
     }
-    .padding(.vertical, 6)
+    .padding(.vertical, 8)
   }
 
   /// 片段行的试听按钮和整场的对齐：右边让出“转写…”那一列。
@@ -285,7 +285,7 @@ struct RecordingRecoverySheet: View {
       Spacer(minLength: 8)
       Button {
         if current { player.stop() } else { play([clip], of: recording) }
-      } label: { PhIcon(current ? "pause" : "play", fill: true, size: 10).frame(width: 24, height: 18).contentShape(Rectangle()) }
+      } label: { PhIcon(current ? "pause" : "play", fill: true, size: 12).frame(width: 24, height: 18).contentShape(Rectangle()) }
         .buttonStyle(.plain).foregroundStyle(Palette.muted)
         .disabled(working != nil)
         .help(current ? text("停止试听", "Stop") : text("试听", "Play"))

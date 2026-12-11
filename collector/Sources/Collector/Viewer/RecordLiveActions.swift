@@ -207,7 +207,7 @@ struct RecordLiveActions<Actions: View, Leading: View, Trailing: View>: View {
   }
 
   private var readHistory: some View {
-    VStack(alignment: .leading, spacing: 6) {
+    VStack(alignment: .leading, spacing: 8) {
       if readsError { Text(L10n.text(zh: "现在查不到 AI 读过没有。", en: "Can't check AI reads right now."))
         .foregroundStyle(Palette.attention) }
       if let page {

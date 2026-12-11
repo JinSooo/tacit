@@ -170,6 +170,7 @@ struct ModelSettingsView: View {
           ForEach(Self.presets, id: \.id) { Text($0.label).tag($0.id) }
         }
       }
+      .valueMenuTint()
       if together, modelPerTask {
         ForEach(Self.tiers, id: \.self) { task in
           SettingsRow { modelField([task], localOptions: localOptions) } label: {
@@ -190,7 +191,7 @@ struct ModelSettingsView: View {
           VStack(alignment: .trailing, spacing: 4) {
             TextField(L10n.Settings.address, text: Binding(get: { c.baseUrl ?? "" }, set: { url in update(scope) { $0.baseUrl = url.isEmpty ? nil : url } }),
                       prompt: Text(c.provider == "anthropic" ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1"))
-              .labelsHidden().multilineTextAlignment(.trailing)
+              .labelsHidden().textFieldStyle(.roundedBorder).frame(maxWidth: 320)
             if let note = addressNote(c.baseUrl, local: local, remote: remote) {
               Text(note).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -217,6 +218,7 @@ struct ModelSettingsView: View {
           Text(L10n.Settings.medium).tag("medium")
           Text(L10n.Settings.high).tag("high")
         }
+        .valueMenuTint()
       }
       statusRow(scope, info: info, first: together || tier == Self.tiers[0])
     } header: {
@@ -228,7 +230,7 @@ struct ModelSettingsView: View {
           // 三行模型各自写着用在哪里，不再重复。
           if !modelPerTask { Note(L10n.Settings.sharedModelNote) }
           Spacer()
-          Button(modelPerTask ? L10n.Settings.separateProviders : L10n.Settings.separateModels) { splitTiers = true }.buttonStyle(.accentLink)
+          Button(modelPerTask ? L10n.Settings.separateProviders : L10n.Settings.separateModels) { splitTiers = true }.buttonStyle(.neutral)
         }
       } else if tier == Self.tiers[0] {
         HStack(alignment: .firstTextBaseline) {
@@ -241,7 +243,7 @@ struct ModelSettingsView: View {
             tests = [:]
             splitTiers = false
             modelPerTask = false
-          }.buttonStyle(.accentLink)
+          }.buttonStyle(.neutral)
         }
       } else if let detail = L10n.Settings.tierDescription(tier, fallback: info.tierInfo[tier]?.description) { Note(detail) }
     }
@@ -259,7 +261,7 @@ struct ModelSettingsView: View {
             workspaceInputs[tier] = value
             update(scope) { $0.baseUrl = preset.address(workspaceID: value) }
           }
-        )).labelsHidden().multilineTextAlignment(.trailing)
+        )).labelsHidden().textFieldStyle(.roundedBorder).frame(maxWidth: 240)
         if workspaceMissing(config) { caption(L10n.Settings.workspaceRequired) }
       }
     }
@@ -288,10 +290,11 @@ struct ModelSettingsView: View {
 
   private func modelField(_ scope: [String], localOptions: Bool) -> some View {
     let c = tierConfig(scope[0])
-    return HStack(spacing: 6) {
+    return HStack(spacing: 8) {
       TextField(L10n.Settings.model, text: Binding(get: { c.model }, set: { name in update(scope) { $0.model = name } }),
                 prompt: Text(placeholder(c.provider)))
-        .labelsHidden().multilineTextAlignment(.trailing)
+        // 带框的输入框：没框、靠右的字看着像只读的值，不知道能改。
+        .labelsHidden().textFieldStyle(.roundedBorder)
       if let preset = openAIPreset(c) {
         Menu(L10n.Settings.chooseModel) {
           ForEach(catalogModels[preset.id] ?? preset.recommended, id: \.self) { model in
@@ -584,7 +587,7 @@ private struct ModelFailureDetail: View {
 
   var body: some View {
     DisclosureGroup(L10n.Settings.viewModelFailure) {
-      VStack(alignment: .leading, spacing: 5) {
+      VStack(alignment: .leading, spacing: 4) {
         Text(verbatim: text)
           .font(.system(size: TextSize.caption, design: .monospaced))
           .textSelection(.enabled)
@@ -620,7 +623,7 @@ private struct KeyEntrySheet: View {
       if let error { SettingsMessage(text: error) }
       HStack {
         Spacer()
-        Button(L10n.Settings.cancel, role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(L10n.Settings.cancel, role: .cancel) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
         Button(busy ? L10n.Settings.saving : L10n.Settings.save) { Task { await save() } }
           .keyboardShortcut(.defaultAction).disabled(busy || key.trimmingCharacters(in: .whitespaces).isEmpty)
       }
@@ -670,19 +673,19 @@ struct SummaryScheduleSection: View {
         } label: {
           Text(L10n.Settings.summarizeTimeline)
           Text(L10n.Settings.timelinePolishNote)
-        }.disabled(savingTiming)
+        }.disabled(savingTiming).valueMenuTint()
         Picker(L10n.Settings.dailyUsageLimit, selection: Binding(
           get: { limitText != nil },
           set: { limitText = $0 ? savedLimit ?? "" : nil }
         )) {
           Text(L10n.Settings.unlimited).tag(false)
           Text(L10n.Settings.custom).tag(true)
-        }.disabled(savingLimit)
+        }.disabled(savingLimit).valueMenuTint()
         if limitText != nil {
           SettingsRow {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
               TextField(L10n.Settings.dailyMaximum, text: Binding(get: { limitText ?? "" }, set: { limitText = $0 }),
-                        prompt: Text(L10n.Settings.limitExample)).labelsHidden().multilineTextAlignment(.trailing)
+                        prompt: Text(L10n.Settings.limitExample)).labelsHidden().textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
                 .monospacedDigit().frame(width: 120).disabled(savingLimit)
               Text(L10n.Settings.tenThousandTokens).foregroundStyle(Palette.muted)
             }

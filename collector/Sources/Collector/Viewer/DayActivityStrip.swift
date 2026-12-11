@@ -10,7 +10,7 @@ struct DayActivityStrip: View {
   var body: some View {
     if let first = intervals.first, let last = intervals.last {
       let start = first.start, end = last.end
-      HStack(spacing: 10) {
+      HStack(spacing: 8) {
         Text(ReviewTime.clock(start, on: day))
         Canvas { context, size in
           let duration = end.timeIntervalSince(start)

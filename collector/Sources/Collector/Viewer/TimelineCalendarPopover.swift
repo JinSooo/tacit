@@ -246,7 +246,7 @@ private struct CalendarMonthButton: View {
 
   var body: some View {
     Button(action: action) {
-      PhIcon(icon, size: 13)
+      PhIcon(icon, size: 12)
         .foregroundStyle(Palette.muted)
         .opacity(enabled ? 1 : 0.35)
         .frame(width: 28, height: 28)

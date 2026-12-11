@@ -70,6 +70,7 @@ struct AuditPage: View {
                 Text(entry.label).tag(entry.id)
               }
             }
+            .valueMenuTint()
           }
         }
         if pagination.reads.isEmpty && pagination.cursor == nil {

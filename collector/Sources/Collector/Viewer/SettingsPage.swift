@@ -175,7 +175,7 @@ struct SettingsLinkRow: View {
       }
       .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(SettingsRowButtonStyle())
     .accessibilityLabel([title, value, message].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: L10n.Settings.listSeparator))
   }
 }
@@ -210,6 +210,9 @@ struct SettingsForm<Content: View>: View {
     GeometryReader { geo in
       Form { content }
         .formStyle(.grouped)
+        // 计数、天数、用量、时刻都用等宽数字，刷新时不抖宽度。阅读页的时刻列各自设了，
+        // 不在整个窗口统一加：宋体大日期的“11”换成等宽数字会被撑开。
+        .monospacedDigit()
         .scrollContentBackground(.hidden)
         .contentMargins(.horizontal, max(0, (geo.size.width - 760) / 2), for: .scrollContent)
     }
@@ -235,7 +238,8 @@ struct SettingsRow<Label: View, Content: View>: View {
     HStack(alignment: alignment, spacing: 16) {
       VStack(alignment: .leading, spacing: 4) { label }
       Spacer(minLength: 12)
-      content
+      // 行尾的按钮都是普通操作：墨色字、浅灰底，不染强调色（docs/ui.md 第 2 节）。
+      content.buttonStyle(.neutral)
     }.accessibilityElement(children: .contain)
   }
 }
@@ -587,12 +591,16 @@ struct AdvancedSettingsView: View {
       Section(L10n.Settings.other) {
         SettingsLinkRow(title: L10n.Settings.backgroundService) { store.path.append(.settings(.backend)) }
         if store.controls != nil {
-          SettingsLinkRow(title: L10n.Settings.addLocalPlugin, chevron: false) {
-            store.extensions.preview = nil
-            store.extensions.error = nil
-            installExtension = true
+          // 一整行裸文字看不出能点：名字放左边，动作做成按钮放右边，和其他行一样。
+          SettingsRow(L10n.Settings.plugins) {
+            Button(L10n.Settings.installFromFolder) {
+              store.extensions.preview = nil
+              store.extensions.error = nil
+              installExtension = true
+            }
+            .accessibilityLabel(L10n.Settings.addLocalPlugin)
+            .disabled(!store.capture.pluginsAvailable || store.extensions.busy)
           }
-          .disabled(!store.capture.pluginsAvailable || store.extensions.busy)
         }
         SettingsLinkRow(title: L10n.Settings.runLog) { store.path.append(.runtime) }
         DiagnosticSettingsRow()
@@ -623,20 +631,20 @@ struct CatchUpSettingsView: View {
         operation(.syncAll, L10n.Settings.sync, note: L10n.Settings.syncAllNote, summary: latest("round")?.statusText)
         operation(.reimportRecent, L10n.Settings.importRecords, note: L10n.Settings.reimportNote)
         operation(.importAll, L10n.Settings.importRecords, note: L10n.Settings.importAllNote)
+        // 日期范围只管这一项，和它的按钮排在同一行，不单独成行让人以为管上面所有操作。
         SettingsRow {
-          Button(L10n.Settings.summarize) { Task { await requestBackfill() } }
-            .disabled(!store.canManageBackend || latest("backfill").map { !$0.finished } == true)
-        } label: {
-          Text(MaintenanceTask.backfill.title)
-          caption(L10n.Settings.backfillNote)
-        }
-        SettingsRow(L10n.Settings.dateRange) {
-          HStack {
+          HStack(spacing: 8) {
             DatePicker(L10n.Settings.from, selection: $backfillFrom, in: ...backfillTo, displayedComponents: .date).labelsHidden()
             Text(L10n.Settings.to).foregroundStyle(Palette.muted)
             DatePicker(L10n.Settings.to, selection: $backfillTo, in: backfillFrom...Date(), displayedComponents: .date).labelsHidden()
           }
           .disabled(!store.canManageBackend)
+          .accessibilityElement(children: .contain).accessibilityLabel(L10n.Settings.dateRange)
+          Button(L10n.Settings.summarize) { Task { await requestBackfill() } }
+            .disabled(!store.canManageBackend || latest("backfill").map { !$0.finished } == true)
+        } label: {
+          Text(MaintenanceTask.backfill.title)
+          caption(L10n.Settings.backfillNote)
         }
         if store.canManageBackend {
           if let r = latest("backfill") { SettingsMessage(text: r.statusText, warning: r.status == "failed") }

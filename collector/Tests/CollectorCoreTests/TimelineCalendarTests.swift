@@ -152,3 +152,38 @@ private func makeDate(_ year: Int, _ month: Int, _ day: Int, calendar: Calendar)
   #expect(byKey["2026-11-26"]?.hasActivity == true)
   #expect(cells.prefix(6).allSatisfy { $0.date == nil })
 }
+
+/// 空着的一天给出“最近有记录的是哪天”（2026-12-11 界面走查）：往前跨月找；翻到第一条记录之前就往后找最早那天，不越过今天。
+@Test func nearestActiveDayLooksBackAcrossMonthsThenForward() async throws {
+  let byMonth: [String: Set<String>] = [
+    "2026-10": ["2026-10-03", "2026-10-28"],
+    "2026-11": [],
+    "2026-12": ["2026-12-09", "2026-12-20"],
+  ]
+  final class Asked { var months: [String] = [] }
+  let asked = Asked()
+  let lookup: (String) async throws -> Set<String> = { month in
+    asked.months.append(month)
+    return byMonth[month] ?? []
+  }
+
+  let sameMonth = try await TimelineCalendar.nearestActiveDay(to: "2026-12-10", today: "2026-12-11", activeDays: lookup)
+  #expect(sameMonth?.day == "2026-12-09")
+  #expect(sameMonth?.direction == .earlier)
+
+  asked.months = []
+  let acrossEmptyMonth = try await TimelineCalendar.nearestActiveDay(to: "2026-12-05", today: "2026-12-11", activeDays: lookup)
+  #expect(acrossEmptyMonth?.day == "2026-10-28")
+  #expect(asked.months == ["2026-12", "2026-11", "2026-10"])
+
+  asked.months = []
+  let beforeFirst = try await TimelineCalendar.nearestActiveDay(to: "2026-10-01", today: "2026-12-11", months: 2, activeDays: lookup)
+  #expect(beforeFirst?.day == "2026-10-03")
+  #expect(beforeFirst?.direction == .later)
+  // 往回读过的月份不再读第二遍。
+  #expect(asked.months == ["2026-10", "2026-09", "2026-08"])
+
+  // 今天之后的日子不算（12-20 是未来）。
+  let nothing = try await TimelineCalendar.nearestActiveDay(to: "2026-12-15", today: "2026-12-15", months: 0, activeDays: { _ in ["2026-12-20"] })
+  #expect(nothing == nil)
+}

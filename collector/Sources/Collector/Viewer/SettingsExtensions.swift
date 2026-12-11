@@ -133,7 +133,7 @@ struct PluginFields: View {
   @Binding var invalidNumbers: Set<String>
   @State private var numberText: [String: String] = [:]
   var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
+    VStack(alignment: .leading, spacing: 12) {
       ForEach(manifest.config) { field in
         VStack(alignment: .leading, spacing: 4) {
           if field.type == "boolean" {

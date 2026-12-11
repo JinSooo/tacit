@@ -37,18 +37,26 @@ struct ProjectPage: View {
       VStack(alignment: .leading, spacing: 40) {
         projectOverview
         evidenceLinks
-        VStack(alignment: .leading, spacing: 12) {
-          sectionTitle(L10n.inProgress).padding(.horizontal, TimelineReadingLayout.edge)
-          ongoingWork
+        if nothingYet {
+          // 两块都空着时合成一句，不叠两个小标题和两句空话（2026-12-11 用户确认）。
+          ReadingNote(readingScale: readingScale, text: L10n.nothingInProjectLately)
+            .padding(.horizontal, TimelineReadingLayout.edge)
+            .transition(.opacity)
+        } else {
+          VStack(alignment: .leading, spacing: 12) {
+            sectionTitle(L10n.inProgress).padding(.horizontal, TimelineReadingLayout.edge)
+            ongoingWork
+          }
+          VStack(alignment: .leading, spacing: 12) {
+            sectionTitle(L10n.recentProgress).padding(.horizontal, TimelineReadingLayout.edge)
+            results
+          }
         }
-        // “正在推进”就是 AI 查项目进展时看到的事项，随整理变化，和下面两块一样自己重读。
-        .task(id: store.contentKey) {
-          while !Task.isCancelled { await loadContext(); await WindowVisibility.pause(.seconds(30)) }
-        }
-        VStack(alignment: .leading, spacing: 12) {
-          sectionTitle(L10n.recentProgress).padding(.horizontal, TimelineReadingLayout.edge)
-          results
-        }
+      }
+      // “正在推进”就是 AI 查项目进展时看到的事项，随整理变化，和下面两块一样自己重读。
+      // 挂在外层：两块合成一句时也要接着读，有了新事项才换回来。
+      .task(id: store.contentKey) {
+        while !Task.isCancelled { await loadContext(); await WindowVisibility.pause(.seconds(30)) }
       }
       .modifier(TimelineReadingWidth())
       .rememberReadingPosition(reading.position, ready: current && reading.contextRevision == store.revision)
@@ -103,7 +111,7 @@ struct ProjectPage: View {
     let showsName = store.section != .project(id) || !sidebarVisible
     let brief = reading.overview?.revision == store.revision ? reading.overview?.brief : nil
     if showsName || brief != nil {
-      VStack(alignment: .leading, spacing: 10) {
+      VStack(alignment: .leading, spacing: 12) {
         if showsName {
           Text(store.project(id)?.name ?? L10n.project)
             .font(.system(size: TextSize.scaled(TextSize.heading, readingScale), weight: .semibold)).foregroundStyle(Palette.ink)
@@ -187,6 +195,14 @@ struct ProjectPage: View {
       DelayedProgress(label: L10n.loadingTasksInProgress)
         .padding(.horizontal, TimelineReadingLayout.edge)
     }
+  }
+
+  /// 正在推进和最近的进展都读到了、都是空的。
+  private var nothingYet: Bool {
+    guard contextSettled, current, context.error == nil, timeline.error == nil,
+          let list = context.value, withUndoRows(list).isEmpty,
+          let page = timeline.value, page.days.isEmpty else { return false }
+    return true
   }
 
   /// 下面的“最近的进展”等上面“正在推进”就位再出，免得先出来又被整块推下去。
@@ -335,7 +351,7 @@ private struct ProjectContextRow: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       if let closedStatus {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
           Text(thread.title).font(.system(size: TextSize.title, weight: .medium)).foregroundStyle(Palette.ink)
           Spacer()
           Text(closedStatus == .done ? L10n.done : L10n.abandonedTask).foregroundStyle(Palette.muted)
@@ -343,7 +359,7 @@ private struct ProjectContextRow: View {
             .buttonStyle(.accentLink).disabled(changingStatus)
         }
         .font(.system(size: TextSize.meta))
-        .padding(.horizontal, TimelineReadingLayout.edge).padding(.vertical, 14)
+        .padding(.horizontal, TimelineReadingLayout.edge).padding(.vertical, 16)
       } else {
         openRow
       }
@@ -359,13 +375,13 @@ private struct ProjectContextRow: View {
       Button { Motion.animate { onToggle() } } label: {
         // 和时间线的段同一种行：不画分隔线，指着时整行浅底，箭头只在指着或展开时出现（不出现时仍占位）。
         HStack(alignment: .firstTextBaseline, spacing: 0) {
-          VStack(alignment: .leading, spacing: 6) {
+          VStack(alignment: .leading, spacing: 8) {
             Text(thread.title).font(.system(size: TextSize.scaled(TextSize.title, readingScale), weight: .medium)).foregroundStyle(Palette.ink)
             if let brief = thread.cardSummary {
               Text(brief).readingText()
             }
             if let open = thread.open, !open.isEmpty {
-              VStack(alignment: .leading, spacing: 6) {
+              VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(open.prefix(2).enumerated()), id: \.offset) { _, fact in
                   Label {
                     Text(fact)
@@ -387,7 +403,7 @@ private struct ProjectContextRow: View {
         }
         .multilineTextAlignment(.leading)
         .padding(.horizontal, TimelineReadingLayout.edge)
-        .padding(.vertical, 14)
+        .padding(.vertical, 16)
         .background(hovering ? Palette.fill.opacity(0.7) : .clear,
                     in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
         .contentShape(Rectangle())

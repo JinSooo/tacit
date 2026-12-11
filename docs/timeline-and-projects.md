@@ -114,7 +114,7 @@ As an administrator, open **AI read history** in the record details to see when 
 
 ### Ask about your records on Mac
 
-To ask something like “What did we decide about the booklet cover?”, type the question in **Search** and click **Ask** at the right of the search field or press `⌘↩`. For a keyword search, keep using the search box as usual.
+To ask something like “What did we decide about the booklet cover?”, type the question in **Search** and click **Ask** below the search field or press `⌘↩`. When the search finds nothing, pressing Return asks too. For a keyword search, keep using the search box as usual.
 
 Tacit looks for answers in records such as AI sessions, WeChat chats, conversations, and notes. It can use app and page titles and times to place activities, and it keeps screen and web text out of answers. Private records and records excluded from summaries stay out of answers too. Click a numbered citation to open the supporting record. If Tacit finds no answer it can support, it shows **No related records found** and lists what it searched when available.
 

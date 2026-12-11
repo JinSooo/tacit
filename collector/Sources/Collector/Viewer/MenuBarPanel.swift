@@ -321,6 +321,20 @@ struct MenuBarPanel: View {
 
   // MARK: 最近记录
 
+  /// “此刻”上面已经写着的那件事，下面的列表不再写一遍；仍列满 5 行（2026-12-11）。
+  /// 同一件事：标题相同，开始时刻落在此刻这一段之内（前后各留 1 分钟）。
+  static func recentRuns(_ rows: [HistoryRecord], latest: LatestTimelineSegment?) -> [[HistoryRecord]] {
+    let runs = RecentRuns.group(rows, limit: 6)
+    guard let latest else { return Array(runs.prefix(5)) }
+    let title = latest.title.trimmingCharacters(in: .whitespaces)
+    let span = latest.start.addingTimeInterval(-60)...(latest.end ?? latest.start).addingTimeInterval(60)
+    let shown = runs.filter { run in
+      RecentRow(run: run, index: 0, last: false) { _ in }.title.trimmingCharacters(in: .whitespaces) != title
+        || !run.contains { span.contains($0.start) }
+    }
+    return Array(shown.prefix(5))
+  }
+
   @ViewBuilder var recentList: some View {
     let snapshot = model.snapshot
     if let rows = snapshot.recent, snapshot.recentError == nil || !rows.isEmpty {
@@ -333,7 +347,7 @@ struct MenuBarPanel: View {
         Text(L10n.text(zh: "还没有记录", en: "No records yet")).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
           .frame(maxWidth: .infinity, minHeight: 60)
       } else if !rows.isEmpty {
-        let runs = RecentRuns.group(rows)
+        let runs = Self.recentRuns(rows, latest: snapshot.latestSegment)
         VStack(spacing: 0) {
           ForEach(Array(runs.enumerated()), id: \.element[0].id) { index, run in
             RecentRow(run: run, index: index, last: index == runs.count - 1) { record in
