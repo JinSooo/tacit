@@ -11,6 +11,11 @@ const sharedBundles = new Set(AGENT_TOOLS.flatMap(tool => !tool.source && tool.m
 const macTools = AGENT_SESSIONS.flatMap(tool =>
   tool.macBundle && !sharedBundles.has(tool.macBundle) ? [{ ...tool, macBundle: tool.macBundle }] : []);
 const bundles = JSON.stringify(macTools.map(tool => tool.macBundle));
+// T3 Code 托管多家 AI：Claude 和 Codex 的对话由各自的读取器记下，T3 读取器只记其余提供方。
+// 在 T3 前台时，这几种记录有任意一种就不算漏记。
+const hostedSources: Readonly<Record<string, readonly string[]>> = {
+  "t3_code.session": ["t3_code.session", "claude_code.session", "codex.session"],
+};
 
 type Issue =
   | { kind: "quiet_source"; source: string; tool: string; foreground_minutes: number }
@@ -50,7 +55,8 @@ export function sourceHealth(hub: HubDB, now: number): SourceHealth {
   for (const { macBundle, source, label } of macTools) {
     const foregroundMs = unionSpans(byApp.get(macBundle) ?? []).reduce((ms, [start, end]) => ms + end - start, 0);
     const foregroundMinutes = Math.floor(foregroundMs / minute);
-    if (foregroundMinutes >= 30 && !hasSession.get(source, from, now)) {
+    const recorded = (hostedSources[source] ?? [source]).some(candidate => hasSession.get(candidate, from, now));
+    if (foregroundMinutes >= 30 && !recorded) {
       issues.push({ kind: "quiet_source", source, tool: label, foreground_minutes: foregroundMinutes });
     }
   }

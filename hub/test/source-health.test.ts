@@ -44,6 +44,22 @@ test("和不读会话的用法共用一个应用时不提示：只在 Claude 桌
   expect(sourceHealth(ctx.db, now).issues).toEqual([]);
 });
 
+test("T3 Code 里跑 Claude 或 Codex 时，记到它们的对话就不算 T3 漏记", () => {
+  const records = [
+    screen("com.t3tools.t3code", now - 90 * minute, now - 10 * minute),
+    fixture({ source: "claude_code.session", source_ref: "fixture-t3-claude", t_start: toLocalIso(now - 30 * minute) }),
+  ];
+  expect(ctx.db.ingest(records).accepted).toBe(2);
+  expect(sourceHealth(ctx.db, now).issues).toEqual([]);
+});
+
+test("T3 Code 用满 30 分钟却一条 AI 对话都没有时提示", () => {
+  expect(ctx.db.ingest([screen("com.t3tools.t3code", now - 90 * minute, now - 10 * minute)]).accepted).toBe(1);
+  expect(sourceHealth(ctx.db, now).issues).toEqual([
+    { kind: "quiet_source", source: "t3_code.session", tool: "T3 Code", foreground_minutes: 80 },
+  ]);
+});
+
 test("最近的会话可来自任意设备，状态缓存 5 分钟后更新", () => {
   const usage = screen("com.google.antigravity", now - 45 * minute, now - 15 * minute);
   const oldSession = fixture({ source: "antigravity.session", source_ref: "fixture-old", t_start: toLocalIso(now - day - 1) });
