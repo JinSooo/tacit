@@ -455,7 +455,7 @@ export class HubDB {
           if (errors.length) { reject(403, errors); return; }
         }
         // schema 不表达来源特有的约束，按契约在入库边界补充校验。
-        if (requiresSourceRef(r.source) && !r.source_ref) {
+        if (requiresSourceRef(r.source, r.context) && !r.source_ref) {
           reject(400, ["/source_ref 重读外部存储的来源必须提供稳定键"]); return;
         }
         if (r.source === "manual.correction" && r.source_ref?.startsWith("history-private:")) {

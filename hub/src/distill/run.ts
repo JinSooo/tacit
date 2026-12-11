@@ -33,7 +33,7 @@ import { groundedQuote } from "./quotes.ts";
 import { materialBody, skeletonMaterial } from "./material.ts";
 import { conversationReview, type ConversationText } from "./conversation-review.ts";
 import { evidenceTime } from "./evidence-time.ts";
-import { AUDIO_SOURCES, localAudioInstallation, SKELETON_SOURCES, sourceList } from "../record-sources.ts";
+import { AUDIO_SOURCES, isPluginAgentSessionRecord, localAudioInstallation, SKELETON_SOURCES, sourceList } from "../record-sources.ts";
 import type { Lang } from "../../../packages/i18n/language.ts";
 import { hasCjkLeakage } from "../i18n/units.ts";
 import { readGeneral, readTimelineSettings } from "../general-settings.ts";
@@ -303,7 +303,7 @@ export function frameView(store: DistillStore, frame: Frame, opts: { maxRecords:
     return g && s ? { group: g, summary: s } : null;
   });
   const repos = new Set<string>();
-  const records: P.FrameView["records"] = ids.flatMap(id => {
+  const records = ids.flatMap<P.FrameView["records"][number]>(id => {
     const original = load(id);
     if (!original || original.source === "manual.correction") return [];
     const originalEffective = store.hub.effective(id);
@@ -328,7 +328,8 @@ export function frameView(store: DistillStore, frame: Frame, opts: { maxRecords:
           excerpt: P.excerpt(r.body, opts.excerpt(r.source)) }];
       }
     }
-    return [{ id: r.id, source: r.source, title: r.title, ...evidenceTime(r), excerpt: P.excerpt(r.body, opts.excerpt(r.source)) }];
+    return [{ id: r.id, source: r.source, title: r.title, ...evidenceTime(r), excerpt: P.excerpt(r.body, opts.excerpt(r.source)),
+      ...(isPluginAgentSessionRecord(r.source, r.context) ? { context: { extra: { ai_session: 1 } } } : {}) }];
   });
   if (hidden) records.push({ id: "", source: "note", title: `（另有 ${hidden} 条私密记录，内容未提供）`, excerpt: "" });
   if (ids.length < materialIDs.length) records.push({ id: "", source: "note", title: `（共 ${materialIDs.length} 条独立材料，只列出 ${ids.length} 条）`, excerpt: "" });

@@ -369,7 +369,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       return;
     }
     const code = join(realpathSync(dataDir), "extensions", name, "code");
-    const summary = await runPlugin({ name, dataDir, hub, transport, device, allowedSource: pluginSource(name),
+    const summary = await runPlugin({ name, dataDir, hub, transport, device, allowedSource: pluginSource(name), manifestName: plugin.manifest.name,
       sandbox: { code, manifest: plugin.manifest, values: plugin.values },
       command: [process.execPath, "--no-install", "--no-env-file", join(code, plugin.manifest.entry), ...argv.slice(idx)], cwd: code,
       env: { PATH: process.platform === "win32" ? windowsEnvValue(process.env, "PATH") : process.env.PATH,

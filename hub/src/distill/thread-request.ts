@@ -1,4 +1,5 @@
 import type { Lang } from "../../../packages/i18n/language.ts";
+import type { RecordContext } from "../../../packages/record/index.ts";
 import { threadPrompt, THREAD_SCHEMA, type FactView, type FrameView, type ProjectHint, type ThreadOutput } from "./prompts.ts";
 import { groundedQuote, knownUserTexts, withUserStatements } from "./quotes.ts";
 import { isDecision } from "./decision-evidence.ts";
@@ -7,11 +8,13 @@ export type ThreadModelOutput = Omit<ThreadOutput, "new_facts"> & {
   new_facts: (ThreadOutput["new_facts"][number] & { supports: { record_id: string; text: string }[] })[];
 };
 
+type QuoteRecord = { source: string; body: string; context?: RecordContext };
+
 /** 引用只在本次请求内有效。长存储 ID 不交给模型抄写，输出也不做模糊纠错。 */
 export function threadRequest(thread: { title: string; detail: unknown }, facts: FactView[], frames: FrameView[], project: ProjectHint = null,
-  readRecord?: (id: string) => { source: string; body: string } | null | undefined, lang: Lang = "zh") {
+  readRecord?: (id: string) => QuoteRecord | null | undefined, lang: Lang = "zh") {
   const recordRefs = new Map<string, string>(), factRefs = new Map<string, string>();
-  const excerpts = new Map<string, { source: string; body: string }[]>();
+  const excerpts = new Map<string, QuoteRecord[]>();
   const recordRef = (id: string) => {
     if (!recordRefs.has(id)) recordRefs.set(id, `r${recordRefs.size + 1}`);
     return recordRefs.get(id)!;
@@ -20,7 +23,7 @@ export function threadRequest(thread: { title: string; detail: unknown }, facts:
   const inputFrames = frames.map((f, index) => ({ ...f, id: `s${index + 1}`, records: f.private ? [] : f.records.map(r => {
     if (!r.id) return r; // 不含正文的 private/抽样计数说明，不是可引用证据。
     const id = recordRef(r.id); current.add(id);
-    excerpts.set(id, [...(excerpts.get(id) ?? []), { source: r.source, body: r.excerpt }]);
+    excerpts.set(id, [...(excerpts.get(id) ?? []), { source: r.source, body: r.excerpt, context: r.context }]);
     return withUserStatements({ ...r, id });
   }) }));
   const oldDetail = thread.detail && typeof thread.detail === "object" ? thread.detail as Record<string, unknown> : {};
@@ -77,7 +80,7 @@ export function threadRequest(thread: { title: string; detail: unknown }, facts:
               && (!readRecord || !!readRecord(recordsByRef.get(s.record_id)!)?.body.includes(s.text)))
             && f.evidence.every(ref => current.has(ref) && supports.some(s => s.record_id === ref));
           const sourceRecords = f.evidence.flatMap(ref => excerpts.get(ref) ?? []);
-          const rolesKnown = sourceRecords.length > 0 && sourceRecords.every(r => knownUserTexts(r.source, r.body) !== null);
+          const rolesKnown = sourceRecords.length > 0 && sourceRecords.every(r => knownUserTexts(r.source, r.body, r.context) !== null);
           const confirmed = f.kind !== "decision" && f.kind !== "rejected" || !rolesKnown || supports?.some(s => {
             const recordId = recordsByRef.get(s.record_id);
             const original = recordId ? readRecord?.(recordId) : undefined;

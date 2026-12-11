@@ -9,6 +9,7 @@ import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { HubDB, type IngestResult } from "./db.ts";
 import { pluginRecordPolicy } from "./plugin-policy.ts";
+import { isPluginAgentSessionRecord } from "./record-sources.ts";
 import { jsonLines } from "./jsonl.ts";
 import { openSessionCheckpoint, SessionCheckpointError } from "./session-checkpoint.ts";
 import type { OpenSecretStoreOptions } from "./secrets/index.ts";
@@ -49,7 +50,7 @@ function validateIngestResult(value: unknown, count: number): IngestResult {
 export async function runPlugin(options: {
   db?: HubDB; hub?: string; tokenFile?: string; transport?: "stdio"; stdio?: PluginStdioTransport;
   dataDir: string; name: string; command: string[]; device?: string;
-  allowedSource?: string; sandbox?: PluginSandbox; env?: NodeJS.ProcessEnv; cwd?: string;
+  allowedSource?: string; manifestName?: string; sandbox?: PluginSandbox; env?: NodeJS.ProcessEnv; cwd?: string;
   report?: (summary: PluginSummary) => void; platform?: NodeJS.Platform;
   /** Inject OS secret-store commands in tests. */
   sessionSecrets?: Pick<OpenSecretStoreOptions, "run" | "runDpapi">;
@@ -260,7 +261,15 @@ export async function runPlugin(options: {
           if (staged) {
             if (!validateRecord(message.record).ok) { summary.rejected++; continue; }
             await sessionOperation(() => staged!.record(message.record as RecordV1, message.receipt));
-          } else await queue(message.record);
+          } else {
+            const record = message.record as RecordV1;
+            // Persist the installed name so a remote Hub can display it without reading the plugin directory.
+            if (options.manifestName && isPluginAgentSessionRecord(record.source, record.context)) {
+              if (!validateRecord(record).ok) { summary.rejected++; continue; }
+              record.context = { ...record.context, extra: { ...record.context?.extra, plugin_name: options.manifestName } };
+            }
+            await queue(record);
+          }
         } else if (message.type === "checkpoint" && Object.hasOwn(message, "state")) {
           if (message.release !== undefined && (!Array.isArray(message.release) || !message.release.every((p: unknown) => typeof p === "string"))) throw new Error();
           // Sandboxed plugins cannot write buffers, so they must not use the trusted runner as a deletion proxy.

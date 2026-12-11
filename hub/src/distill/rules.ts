@@ -1,4 +1,4 @@
-import { AGENT_SESSION_SOURCES } from "../record-sources.ts";
+import { isAgentSessionRecord } from "../record-sources.ts";
 import { chatApp, chatKey, recordChat } from "../chat.ts";
 import { chatAliases } from "../chat-aliases.ts";
 import { basename } from "node:path";
@@ -11,7 +11,7 @@ import { repositoryPathKey } from "../repo-identity.ts";
 import { projectForRemote, repoContainsPath, repositoryRemote, resolveRepository } from "./repos.ts";
 
 function recordRepo(record: RecordV1) {
-  return record.context?.repo ?? (AGENT_SESSION_SOURCES.has(record.source) ? record.context?.cwd : null);
+  return record.context?.repo ?? (isAgentSessionRecord(record.source, record.context) ? record.context?.cwd : null);
 }
 
 export function ignoredRepo(path: string, repos: string[], repository = repos.length ? resolveRepository(path, []) : null) {

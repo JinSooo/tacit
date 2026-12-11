@@ -3,13 +3,36 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { AGENT_SESSION_SOURCES } from "../../packages/record/agent-tools.ts";
 import { ANDROID_WECHAT_SOURCE, MAC_BROWSER_SOURCE, MAC_SCREEN_SOURCE, WINDOWS_AUDIO_SOURCE, WINDOWS_BROWSER_SOURCE, WINDOWS_SCREEN_SOURCE, WINDOWS_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
+import type { RecordContext } from "../../packages/record/index.ts";
 import type { HubDB } from "./db.ts";
 
-export { AGENT_SESSION_SOURCES };
 export { WECHAT_SOURCES, isWeChatSource } from "../../packages/record/desktop-sources.ts";
 
-export function requiresSourceRef(source: string): boolean {
-  return BROWSER_SOURCES.has(source) || AGENT_SESSION_SOURCES.has(source) || source === ANDROID_WECHAT_SOURCE;
+const PLUGIN_SOURCE_PREFIX = "plugin.ext_";
+
+export function isPluginAgentSessionRecord(source: string, context?: RecordContext | null): boolean {
+  return source.startsWith(PLUGIN_SOURCE_PREFIX) && context?.extra?.ai_session === 1;
+}
+
+export function isAgentSessionRecord(source: string, context?: RecordContext | null): boolean {
+  return AGENT_SESSION_SOURCES.has(source) || isPluginAgentSessionRecord(source, context);
+}
+
+export function agentSessionSql(row: string): string {
+  const context = `${row}.context,'$.extra.ai_session'`;
+  // SQLite returns 1 for JSON true as well. Only JSON numbers opt in.
+  return `(${row}.source IN (${sourceList(AGENT_SESSION_SOURCES)}) OR (${row}.source GLOB '${PLUGIN_SOURCE_PREFIX}*'
+    AND json_type(${context}) IN ('integer','real') AND json_extract(${context}) IS 1))`;
+}
+
+export function pluginSessionName(source: string, context?: RecordContext | null): string | undefined {
+  if (!isPluginAgentSessionRecord(source, context)) return;
+  const name = context?.extra?.plugin_name;
+  if (typeof name === "string" && name.trim() && name.length <= 80 && !/[\x00-\x1f\x7f\u2028\u2029]/u.test(name)) return name.trim();
+}
+
+export function requiresSourceRef(source: string, context?: RecordContext | null): boolean {
+  return BROWSER_SOURCES.has(source) || isAgentSessionRecord(source, context) || source === ANDROID_WECHAT_SOURCE;
 }
 
 const BROWSER_SOURCES = new Set<string>([MAC_BROWSER_SOURCE, WINDOWS_BROWSER_SOURCE]);
@@ -18,7 +41,7 @@ export const SCREEN_SOURCES = new Set<string>([MAC_SCREEN_SOURCE, WINDOWS_SCREEN
 export function deviceAllowsSource(platform: string, source: string): boolean {
   if (platform === "android") return source.startsWith("android.");
   if (platform !== "mac" && platform !== "windows") return false;
-  if (source.startsWith("plugin.ext_") || AGENT_SESSION_SOURCES.has(source)) return true;
+  if (source.startsWith(PLUGIN_SOURCE_PREFIX) || isAgentSessionRecord(source)) return true;
   return platform === "mac" ? source.startsWith("mac.") : source === WINDOWS_SCREEN_SOURCE || source === WINDOWS_BROWSER_SOURCE || source === WINDOWS_AUDIO_SOURCE || source === WINDOWS_WECHAT_SOURCE;
 }
 
