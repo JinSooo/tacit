@@ -36,6 +36,15 @@ internal class RelayJournal(
 
     fun inFlight(op: String): Set<String> = deliveries().filter { it.op == op }.flatMap { it.ids }.toSet()
 
+    /**
+     * Records a direct upload skips: uploads still waiting in a mailbox, and every correction of them. A correction sent
+     * directly reaches the hub before its original, and the hub answers as if the original had been deleted.
+     */
+    fun directUploadHolds(correctionsOf: (Set<String>) -> Set<String>): Set<String> {
+        val relaying = inFlight("ingest")
+        return if (relaying.isEmpty()) emptySet() else relaying + correctionsOf(relaying)
+    }
+
     fun prune() {
         val cutoff = now() - DELIVERY_TTL
         val expired = deliveries().filter { entries.getJSONObject(it.nonce).getLong("at") <= cutoff }
