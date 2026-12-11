@@ -36,6 +36,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -43,7 +44,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
@@ -72,10 +78,10 @@ import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
 
 @Composable
-internal fun Modifier.timelineAxis(first: Boolean, last: Boolean, draft: Boolean, visible: Boolean): Modifier {
+internal fun Modifier.timelineAxis(first: Boolean, last: Boolean, draft: Boolean, visible: Boolean, muted: Boolean = false): Modifier {
     val axisX = (uiFormat().timeColumnWidth - 9).dp
     val line = tacitColors.faint
-    val dot = tacitColors.accent
+    val dot = if (muted) tacitColors.muted else tacitColors.accent
     val paper = tacitColors.paper
     val animate = visible && !LocalReduceMotion.current
     val end = Motion.INK_RIPPLE_DELAY_MS + Motion.INK_RIPPLE_MS
@@ -187,11 +193,13 @@ internal fun TimelineTimes(start: Instant, end: Instant?, activeSeconds: Double)
 }
 
 @Composable
-internal fun ProjectedTimelineRow(item: TimelineItem, modifier: Modifier, visible: Boolean, onClick: () -> Unit) {
+internal fun ProjectedTimelineRow(item: TimelineItem, modifier: Modifier, visible: Boolean, dim: Boolean = false, onClick: () -> Unit) {
+    // 零碎段和专注块退到背景里，仍可点开原始记录（共用样例 schema/fixtures/timeline-quiet-focus.json）。
+    val fade = if (dim) 0.6f else if (item.focus) 0.8f else 1f
     Row(modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onClick)
         .padding(top = 12.dp, bottom = 12.dp, end = 12.dp)) {
         TimelineTimes(item.start, item.end, item.activeSeconds)
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f).alpha(fade)) {
             // A draft's sentence gives way to the written title and description with a cross-fade, in place.
             DraftTextSwap(item.title, item.description, item.draft, visible) { title, description, titleLayer, descriptionLayer ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -199,15 +207,50 @@ internal fun ProjectedTimelineRow(item: TimelineItem, modifier: Modifier, visibl
                     // width, so every row wraps at the same edge (same as the Mac timeline).
                     Row {
                         Text(title, Modifier.weight(1f).pageOrigin(item.id).then(titleLayer),
-                            style = MaterialTheme.typography.titleLarge)
+                            style = MaterialTheme.typography.titleLarge,
+                            color = if (item.focus) tacitColors.muted else Color.Unspecified,
+                            fontWeight = if (item.focus) FontWeight.Normal else null)
                         if (item.sources.isNotEmpty()) TitleLineMarks {
                             item.sources.distinct().forEach { SourceIcon(it, 16.dp) }
                         }
                     }
-                    if (!description.isNullOrBlank()) Text(description, descriptionLayer, color = tacitColors.readingBody, style = readingTextStyle)
+                    if (!description.isNullOrBlank()) Text(description, descriptionLayer,
+                        color = if (item.focus) tacitColors.muted else tacitColors.readingBody, style = readingTextStyle)
                 }
             }
         }
+    }
+}
+
+/**
+ * 相邻的几段零碎内容折成的一行，和段行同一列时间、同一条轴，字用次要色；点开后几段原地接在下面、淡显，再点收起。
+ * 读屏听到的是完整的一句，不是拆开的时间和数字。
+ */
+@Composable
+internal fun TimelineFoldedRow(start: Instant, end: Instant, count: Int, open: Boolean, modifier: Modifier, onToggle: () -> Unit) {
+    val format = uiFormat()
+    val strings = uiStrings()
+    val from = format.clock(start.toEpochMilli())
+    val to = format.clock(end.toEpochMilli()).takeIf { it != from }
+    val number = countLabel(count)
+    val sentence = strings.text(R.string.minor_items_summary, from, to ?: from, number)
+    val state = strings.text(if (open) R.string.minor_items_expanded else R.string.minor_items_collapsed)
+    val action = strings.text(if (open) R.string.minor_items_collapse else R.string.minor_items_expand, number)
+    Row(modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClickLabel = action, onClick = onToggle)
+        .padding(top = 12.dp, bottom = 12.dp, end = 12.dp)
+        .clearAndSetSemantics {
+            contentDescription = sentence
+            stateDescription = state
+            role = Role.Button
+            onClick(action) { onToggle(); true }
+        }) {
+        Column(Modifier.width(format.timeColumnWidth.dp).padding(top = 5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(from, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = tacitColors.muted)
+            if (to != null) Caption(to)
+        }
+        Text(strings.text(R.string.minor_items_count, number), Modifier.weight(1f).padding(top = 3.dp),
+            color = tacitColors.muted, style = readingTextStyle)
+        ExpandChevron(open, tacitColors.muted, Modifier.padding(start = 12.dp, top = 5.dp).size(16.dp))
     }
 }
 

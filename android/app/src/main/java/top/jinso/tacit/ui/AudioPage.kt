@@ -127,6 +127,8 @@ import java.util.concurrent.CompletableFuture
     val preparation by audio.modelPreparation.collectAsState()
     val downloadModels = { startSpeechModelDownload(audio, strings, notify) }
     val recorded = reading.recorded
+    // 展开的零碎内容只留当天的，换天后收起。
+    LaunchedEffect(day) { reading.openFolds = reading.openFolds.filterTo(HashSet()) { it.startsWith("$day|") } }
     val loaded = recorded != null
     val rows = recorded?.rows.orEmpty()
     val localRoots = recorded?.localRootIds.orEmpty()
@@ -462,34 +464,43 @@ import java.util.concurrent.CompletableFuture
             }
         }
         val hasEditableActivity = entries.any { it.editableActivity(localRoots, mixedRoots) != null }
-        entries.forEachIndexed { index, entry ->
-            item(key = entry.key) {
+        val lines = timelineLines(entries, reading.openFolds, day.toString())
+        // 编辑提示放在第一段普通内容下面，不放在折叠行或专注块下。
+        val hintKey = lines.firstOrNull { it is TimelineLine.Row && !it.focus }?.key
+        lines.forEachIndexed { index, line ->
+            item(key = line.key) {
+                val entry = (line as? TimelineLine.Row)?.entry
                 val summary = (entry as? PhoneTimelineEntry.Local)?.row?.key?.let { recorded?.summaries?.get(it) }
                 // 还没整理的段（草稿、手机上还没写总结的对话）用空心点。
                 val draft = when (entry) {
                     is PhoneTimelineEntry.Local -> summary == null
                     is PhoneTimelineEntry.Shared -> entry.segment.item.draft
+                    null -> false
                 }
-                val rowInViewport by remember(listState, entry.key) {
-                    derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.key == entry.key } }
+                val rowInViewport by remember(listState, line.key) {
+                    derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.key == line.key } }
                 }
                 val visible = dayVisible && rowInViewport
-                val axis = Modifier.itemMotion(this).timelineAxis(index == 0, index == entries.lastIndex, draft, visible)
+                val axis = Modifier.itemMotion(this)
+                    .timelineAxis(index == 0, index == lines.lastIndex, draft, visible, muted = line is TimelineLine.Fold)
                 Column(axis) {
-                    when (entry) {
-                        // 和其他来源的段混排时才标手机录音图标；只有本机录音时不用强调。
-                        is PhoneTimelineEntry.Local -> RecordedConversation(
+                    when {
+                        line is TimelineLine.Fold -> TimelineFoldedRow(line.start, line.end, line.entries.size, line.open, Modifier) {
+                            reading.openFolds = if (line.key in reading.openFolds) reading.openFolds - line.key else reading.openFolds + line.key
+                        }
+                        entry is PhoneTimelineEntry.Local -> RecordedConversation(
+                            // 和其他来源的段混排时才标手机录音图标；只有本机录音时不用强调。
                             entry.row, summary, onConversation, Modifier,
                             showsSource = dayTimeline != null, visible = visible,
                             description = recorded?.activityDescriptions?.get(entry.row.key),
                             target = entry.editableActivity(localRoots, mixedRoots),
                             actions = activityActions,
                         )
-                        is PhoneTimelineEntry.Shared -> ProjectedTimelineRow(entry.segment.item, Modifier, visible) {
-                            onTimelineItem(entry, day, visibleDevice)
-                        }
+                        entry is PhoneTimelineEntry.Shared -> ProjectedTimelineRow(
+                            entry.segment.item, Modifier, visible, dim = (line as TimelineLine.Row).dim,
+                        ) { onTimelineItem(entry, day, visibleDevice) }
                     }
-                    if (index == 0 && editHints.shouldShow(EditHints.Kind.TIMELINE, hasEditableActivity)) {
+                    if (line.key == hintKey && editHints.shouldShow(EditHints.Kind.TIMELINE, hasEditableActivity)) {
                         EditHintLabel(
                             editHints, EditHints.Kind.TIMELINE, dayVisible,
                             Modifier.padding(start = format.timeColumnWidth.dp, end = 12.dp, bottom = 12.dp),
