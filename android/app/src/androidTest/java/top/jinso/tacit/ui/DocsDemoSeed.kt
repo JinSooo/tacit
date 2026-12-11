@@ -137,7 +137,8 @@ class DocsDemoSeed {
         }
         store.commit()
         scene.summary?.let {
-            check(vault.saveOwnSummary(ConversationSummary(conversationId, recordIds, start, end, it.title, it.body, it.points)))
+            check(vault.saveOwnSummary(ConversationSummary(conversationId, recordIds, start, end, it.title, it.body, it.points),
+                checkNotNull(vault.summaryInputRevisions(recordIds))))
         }
     }
 }

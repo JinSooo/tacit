@@ -8,6 +8,11 @@ export function estimateTokens(text: string) {
   return other + Math.ceil(ascii / 4);
 }
 
+/** A search or segment-evidence ID pins the immutable source version. */
+export function sourceVersionId(handle: unknown) {
+  return typeof handle === "string" ? /^v:([0-9A-HJKMNP-TV-Z]{26})$/.exec(handle)?.[1] : undefined;
+}
+
 export function fitsAgentText(text: string) {
   return Buffer.byteLength(text) <= AGENT_TEXT_LIMIT && estimateTokens(text) <= AGENT_TOKEN_BUDGET;
 }

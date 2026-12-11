@@ -1,9 +1,62 @@
+import SwiftUI
 import Foundation
 import XCTest
 @testable import Collector
 import CollectorCore
 
 final class ConversationTranscriptTests: XCTestCase {
+  @MainActor func testSharedNameSpellingDisplay() throws {
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../schema/fixtures/conversation-name-spelling.json").standardizedFileURL
+    let sample = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as? [String: Any])
+    let display = try XCTUnwrap(sample["display"] as? [String: Any])
+    let wire = try JSONSerialization.data(withJSONObject: try XCTUnwrap(display["wire"]))
+    let detail = try HubJSON.decoder().decode(ConversationDetail.self, from: wire)
+    let turn = try XCTUnwrap(detail.turns.first)
+    let annotated = ConversationSpellingText.annotated(turn)
+    let original = try XCTUnwrap(display["original_text"] as? String)
+    XCTAssertEqual(turn.unspelledText, original)
+    XCTAssertEqual(String(annotated.characters), turn.text)
+    XCTAssertEqual(annotated.runs.compactMap { $0.link?.absoluteString }, ["tacit-spelling:/6", "tacit-spelling:/13"])
+    XCTAssertEqual(annotated.runs.filter { $0.underlineStyle != nil }.count, 2)
+    XCTAssertEqual(ConversationBody.originalTranscript(detail), "[10:00:03] 我：\(original)")
+    XCTAssertFalse(ConversationTranscript(detail).playbackParts.isEmpty)
+  }
+
+  func testSharedReadableConversationSources() throws {
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../schema/fixtures/conversation-readable.json").standardizedFileURL
+    let decoded = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture))
+    for entry in try XCTUnwrap(decoded as? [[String: Any]]) {
+      let name = try XCTUnwrap(entry["name"] as? String)
+      let records = try XCTUnwrap(entry["records"] as? [[String: Any]])
+      let expected = try XCTUnwrap(entry["raw_rows"] as? [[Int]])
+      let points = expected.indices.map { "Fixture point \($0)" }
+      var wire = entry
+      wire["id"] = "fixture"
+      wire["record_ids"] = records.compactMap { $0["id"] }
+      wire["state"] = "ready"
+      wire["start"] = records.first?["t_start"]
+      wire["end"] = records.last?["t_end"]
+      wire["points"] = points
+      let detail = try HubJSON.decoder().decode(ConversationDetail.self, from: JSONSerialization.data(withJSONObject: wire))
+      let transcript = ConversationTranscript(detail)
+      XCTAssertEqual(transcript.pointRawRows, expected, name)
+      XCTAssertEqual(transcript.turnRawRows.map(\.count), detail.turns.map { $0.sources?.count ?? 0 }, name)
+      for (index, turn) in detail.turns.enumerated() {
+        for (source, row) in zip(turn.sources ?? [], transcript.turnRawRows[index]) {
+          let text = (turn.text as NSString).substring(with: NSRange(location: source.start, length: source.end - source.start))
+          XCTAssertTrue(transcript.rawLines[row].hasSuffix(text), name)
+        }
+      }
+      if name.hasPrefix("three fragments") {
+        let secondHomonym = detail.turns[2].text
+        XCTAssertEqual(transcript.pointLocations[1].first, .turn(2, NSRange(location: 0, length: secondHomonym.utf16.count)))
+        XCTAssertEqual(transcript.pointLocations[2], [.raw(3)])
+      }
+    }
+  }
+
   func testLocatesUtteranceWithinMergedTurn() throws {
     let paragraph = "Bring the model. 📐 Measure the shelf."
     let transcript = try transcript(

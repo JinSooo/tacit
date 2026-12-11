@@ -8,11 +8,17 @@ import CollectorCore
   let decoder = JSONDecoder()
   decoder.keyDecodingStrategy = .convertFromSnakeCase
   let sessionSource = try #require(AgentTools.sessionSources.first)
-  func record(_ source: String, body: String? = nil, remote: [String: String]? = nil, corrects: String? = nil) throws -> HistoryRecord {
+  func record(_ source: String, body: String? = nil, remote: [String: String]? = nil, corrects: String? = nil,
+              lineCorrection: Bool = false) throws -> HistoryRecord {
     var fields: [String: Any] = ["id": "fixture", "source": source, "t_start": "2026-02-03T09:00:00Z"]
     fields["body"] = body
     fields["search_snippet"] = remote
     fields["corrects"] = corrects
+    if lineCorrection {
+      fields["context"] = ["extra": ["conversation_line_correction": [
+        "expected_revision_id": "original", "line_index": 0, "original_text": "Put the kettle by the door.",
+      ]]]
+    }
     return try decoder.decode(HistoryRecord.self, from: JSONSerialization.data(withJSONObject: fields))
   }
 
@@ -31,6 +37,13 @@ import CollectorCore
     (try record("manual.correction", body: "[10:30:00] 站会：检查 kettle", corrects: "original"),
      "[10:30:00] 站会：检查 kettle"),
     (try record("manual.correction", body: "[我] 检查 kettle", corrects: "original"), "[我] 检查 kettle"),
+    // A one-line edit keeps the transcript's clock and speaker lines, so it reads like the recording it corrects.
+    (try record("manual.correction", body: "[09:00:00] 我：Put the purple kettle by the door.\n[09:00:08] 对方 2：Then we can count it.",
+                corrects: "original", lineCorrection: true),
+     "Put the purple kettle by the door. Then we can count it."),
+    (try record("manual.correction", remote: ["before": "…00:08] 对方 2：Put the purple ", "match": "kettle", "after": " by the door. [09:00:…"],
+                corrects: "original", lineCorrection: true),
+     "…Put the purple kettle by the door. …"),
     (try record(sessionSource, remote: ["before": "…把按钮上的 [AI] ", "match": "kettle", "after": " 换成 [助手]，然后 [我] 也换…"]),
      "…把按钮上的 [AI] kettle 换成 [助手]，然后 [我] 也换…"),
     (try record(sessionSource, remote: ["before": "…[AI] ", "match": "kettle", "after": " 是按钮上的文字"]),

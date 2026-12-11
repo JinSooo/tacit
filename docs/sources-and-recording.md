@@ -77,8 +77,9 @@ Adjacent speech segments separated by no more than 10 minutes within the same me
 
 - Opening a conversation shows its summary and key points first, followed by a cleaned transcript (filler noise removed, consecutive lines by the same speaker merged), with the raw transcript expandable below.
 - On Mac and Android, select a key point with transcript sources to jump to the supporting words and briefly highlight them. On Mac, you can drag across lines in the expanded raw transcript to copy several passages together.
-- Ten minutes after a conversation ends, if it is not marked Private and has enough spoken content, Tacit uses the Live summary model to generate a title and a summary of two to four sentences. The conversation length sets the limit for key points, from two to seven.
-- On Android, you can optionally enable on-phone conversation summaries so standalone recordings get summaries without a Mac; when paired, Tacit never summarizes the same conversation twice.
+- To check what was said on Mac, hover over a paragraph in the cleaned transcript and click the play icon labeled **Play this part**. The control appears on the Mac that made the recording while it still has the original audio within its retention period. Paragraphs with redacted text or a clip Tacit can't locate are available as text only.
+- On Mac, once a non-private conversation with enough spoken content has been over for ten minutes, Tacit can use the Live summary model to write a title and a two- to four-sentence summary. The conversation length sets the limit for key points, from two to seven.
+- Android writes summaries for its own recordings when you [set up and turn on a model on the phone](android-and-sync.md#8-summarize-a-conversation-optional). Those summaries follow the phone's app language, including when it's paired.
 
 ### Speech models
 
@@ -98,6 +99,19 @@ Transcription always runs on the device that recorded the audio. Tacit doesn't s
 - Group messages appear on your timeline when you take part in the conversation or when they belong to one of your tasks. Other group messages stay searchable.
 - When WeChat conversations is enabled, general Screen text skips WeChat to avoid duplicates; even when off, general Screen text strips WeChat's left chat list.
 - Unopened chats, conversation lists and previews, unsent drafts, and media/file preview windows are excluded. For Windows-specific notes and DPI/group-chat caveats, see [Tacit for Windows](windows.md#record-wechat-conversations).
+
+## Save WeChat chats you forward to Tacit
+
+WeChat 8.0.78 or later on your phone and WeChat for Mac can forward chat history to another app. Select the messages you want (up to 100 at a time): on your phone, long-press a message and choose Multi-Select; on Mac, right-click a message and choose Multi-Select. Then merge-forward them.
+
+- **Android**: Choose to forward to another app, then pick **Tacit** in the share list. Your phone must be connected to Tacit on your computer. If it isn't, Tacit asks you to connect first.
+- **Mac**: In the forward window, click **Other apps** and pick **Tacit** from the share menu. A small Tacit window opens. If Tacit isn't in the menu, turn on Tacit's sharing extension in System Settings.
+
+After that:
+
+- Tacit reads only the text in the file WeChat hands over. It doesn't open attachments or go online. Photos and videos are skipped; text, links, file names, and emoji are kept.
+- The first time, Tacit asks which name is yours. For a new group chat, it asks you to confirm the group's name once, or uses the first few speakers' names if you leave it blank. Each device remembers both. If Tacit has been reading that chat in the WeChat window on your Mac, both are filled in for you to confirm, on the Mac and on a phone connected to it.
+- Messages appear in your Timeline at the time they were sent. Forwarding the same batch again adds nothing, and messages you deleted don't come back. If Tacit already recorded the same message from the WeChat window, or you forwarded it from another device, Tacit keeps the copy it got first, even when the window showed a different name or misread a character. When Tacit can't tell a copy from a new message, such as a one-character difference at the start or end of what both sides saw, or the same words from two people in a group, it keeps both. If the messages match a chat Tacit read from the WeChat window, they're listed under that chat's name, even if you saved them under another name.
 
 ## Local file plugins
 

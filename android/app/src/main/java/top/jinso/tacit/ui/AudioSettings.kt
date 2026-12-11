@@ -1,5 +1,6 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.data.DiagnosticButton
 import top.jinso.tacit.R
 import android.app.Activity
 import androidx.activity.compose.LocalActivity
@@ -27,7 +28,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
@@ -110,7 +110,12 @@ internal fun accelerationDisplay(
             GroupDivider()
             SpeechPreparationStatus(
                 preparation, audio::cancelModelDownload, Modifier.padding(12.dp),
-                retry = download.takeIf { retryDownload },
+                retry = if (retryDownload) {
+                    {
+                        app.recentOperations.record(DiagnosticButton.RETRY)
+                        download()
+                    }
+                } else null,
             )
         }
         GroupDivider()
@@ -158,7 +163,7 @@ private fun SpeakerSettings(
     val format = uiFormat()
     val strings = uiStrings()
     var speakers by remember { mutableStateOf<List<AudioSpeaker>?>(null) }
-    var macVoice by remember { mutableStateOf(false) }
+    var hasLocalVoice by remember { mutableStateOf(false) }
     var loadFailed by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
@@ -166,26 +171,24 @@ private fun SpeakerSettings(
     val scope = rememberCoroutineScope()
     val owner = LocalActivity.current as? LifecycleOwner
 
-    LaunchedEffect(app, audio, owner, resumed, refresh) {
-        val vault = withContext(Dispatchers.IO) { runCatching { app.vault }.getOrNull() }
+    LaunchedEffect(audio, owner, resumed, refresh) {
         suspend fun reload() {
             loadFailed = false
             try {
                 val loaded = withContext(Dispatchers.IO) {
-                    audio.listSpeakers(includeIgnored = true).get() to audio.macVoiceKnown().get()
+                    audio.listSpeakers(includeIgnored = true).get() to audio.hasLocalVoice().get()
                 }
                 speakers = loaded.first
-                macVoice = loaded.second
+                hasLocalVoice = loaded.second
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
                 loadFailed = true
             }
         }
-        val stream = if (vault != null) merge(audio.changes, vault.changes, vault.syncChanges) else audio.changes
-        val lifecycle = owner?.lifecycle
+            val lifecycle = owner?.lifecycle
         if (lifecycle != null) {
-            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { stream.collectLatest { reload() } }
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { audio.changes.collectLatest { reload() } }
         } else {
             reload()
         }
@@ -257,12 +260,15 @@ private fun SpeakerSettings(
     when {
         loadFailed -> GroupCard {
             SettingsRow(strings.text(R.string.voices_unavailable)) {
-                TextAction(strings.text(R.string.retry), { refresh++ }, color = tacitColors.accent)
+                TextAction(strings.text(R.string.retry), {
+                    app.recentOperations.record(DiagnosticButton.RETRY)
+                    refresh++
+                }, color = tacitColors.accent)
             }
         }
         current == null -> ProgressLine()
         else -> GroupCard {
-            val overview = myVoiceOverview(current, macVoice)
+            val overview = myVoiceOverview(current, hasLocalVoice)
             val mine = overview.confirmed
             @Composable fun mineRow(speaker: AudioSpeaker, title: String, status: String) =
                 SettingsRow(title, status = status) {
@@ -278,9 +284,7 @@ private fun SpeakerSettings(
                     SettingsRow(
                         strings.text(R.string.speaker_me),
                         status = format.totalSpeechLabel(mine.sumOf { it.seconds }),
-                        // With a computer voiceprint, the per-conversation voices are an implementation detail; say what decides.
-                        value = if (macVoice) strings.text(R.string.voice_synced_from_mac)
-                            else strings.quantity(R.plurals.voice_count, mine.size, countLabel(mine.size)),
+                        value = strings.quantity(R.plurals.voice_count, mine.size, countLabel(mine.size)),
                         expanded = mineExpanded,
                         onClick = { mineExpanded = !mineExpanded },
                     )
@@ -297,10 +301,7 @@ private fun SpeakerSettings(
                         }
                     }
                 }
-                overview.syncedFromMac -> SettingsRow(
-                    strings.text(R.string.speaker_me),
-                    status = strings.text(R.string.voice_synced_from_mac),
-                )
+                overview.hasVoiceprint -> SettingsRow(strings.text(R.string.speaker_me))
                 overview.candidate != null -> {
                     val candidate = overview.candidate
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -374,7 +375,6 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun AudioStorageSettings(app: TacitApp, notify: (String) -> Unit) {
-    val format = uiFormat()
     val strings = uiStrings()
     val audio = remember(app) { AudioController(app) }
     val scope = rememberCoroutineScope()
@@ -398,24 +398,25 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
     var loadFailed by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var clear by remember { mutableStateOf(false) }
-    var retentionConfirmation by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var retentionConfirmation by remember { mutableStateOf<RetentionConfirmation?>(null) }
     var savedDays by remember { mutableIntStateOf(app.prefs.retentionDays) }
     var keepForever by rememberSaveable { mutableStateOf(savedDays == 0) }
     var days by rememberSaveable {
         mutableStateOf((savedDays.takeIf { it > 0 } ?: DEFAULT_AUDIO_RETENTION_DAYS).toString())
     }
-    var macDays by remember { mutableStateOf<Int?>(null) }
     val owner = LocalActivity.current as? LifecycleOwner
     LaunchedEffect(app, audio, busy, owner, refresh) {
         if (busy) return@LaunchedEffect
         suspend fun reload() {
             try {
-                val (retention, usage) = withContext(Dispatchers.IO) { audio.retentionSettings().get() }
-                macDays = retention
+                val (currentDays, usage) = withContext(Dispatchers.IO) { audio.retentionSettings().get() }
+                if (localRetentionDays(days, keepForever) == savedDays && currentDays != savedDays) {
+                    keepForever = currentDays == 0
+                    days = (currentDays.takeIf { it > 0 } ?: DEFAULT_AUDIO_RETENTION_DAYS).toString()
+                }
+                savedDays = currentDays
                 storage = usage
-                savedDays = app.prefs.retentionDays
                 loadFailed = false
-                if (retention != null) retentionConfirmation = null
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -423,19 +424,16 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
                 loadFailed = true
             }
         }
-        val vault = withContext(Dispatchers.IO) { runCatching { app.vault }.getOrNull() }
         val lifecycle = owner?.lifecycle
-        if (vault != null && lifecycle != null) {
-            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                merge(audio.changes, vault.syncChanges).collectLatest { reload() }
-            }
+        if (lifecycle != null) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { audio.changes.collectLatest { reload() } }
         } else reload()
     }
     fun saveRetention(change: Int, approvedDeletions: Int = 0) = work {
-        val deletions = withContext(Dispatchers.IO) { audio.saveLocalRetention(change, approvedDeletions).get() }
-        if (deletions > 0) {
-            retentionConfirmation = change to deletions
-        } else {
+        retentionConfirmation = confirmLocalRetention(change, approvedDeletions) { days, approved ->
+            withContext(Dispatchers.IO) { audio.saveLocalRetention(days, approved).get() }
+        }
+        if (retentionConfirmation == null) {
             savedDays = change
             notify(strings.text(R.string.retention_updated))
         }
@@ -446,14 +444,14 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
             SettingsRow(strings.text(R.string.local_recordings), value = strings.quantity(R.plurals.clip_count, it.clips, countLabel(it.clips)))
             GroupDivider()
         }
-        val syncedDays = macDays
         if (storage == null) {
             if (loadFailed) SettingsRow(strings.text(R.string.recordings_unavailable)) {
-                TextAction(strings.text(R.string.retry), { refresh++ }, color = tacitColors.accent)
+                TextAction(strings.text(R.string.retry), {
+                    app.recentOperations.record(DiagnosticButton.RETRY)
+                    refresh++
+                }, color = tacitColors.accent)
             }
             else ProgressLine()
-        } else if (syncedDays != null) {
-            SettingsRow(strings.text(R.string.retention_period), status = strings.text(R.string.follows_mac), value = format.retentionLabel(syncedDays))
         } else Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -495,7 +493,7 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
         }
     }
     val confirmation = retentionConfirmation
-    if (confirmation != null && storage != null && macDays == null) {
+    if (confirmation != null && storage != null) {
         val (change, clips) = confirmation
         AlertDialog(
             onDismissRequest = { retentionConfirmation = null },
@@ -524,3 +522,10 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
         dismissButton = { TextAction(strings.text(R.string.cancel), { clear = false }) },
     )
 }
+
+internal data class RetentionConfirmation(val days: Int, val clips: Int)
+
+/** Resubmit the approved count to the controller, which checks it against the current recordings before saving. */
+internal suspend fun confirmLocalRetention(
+    days: Int, approved: Int, save: suspend (Int, Int) -> Int,
+): RetentionConfirmation? = save(days, approved).takeIf { it > 0 }?.let { RetentionConfirmation(days, it) }

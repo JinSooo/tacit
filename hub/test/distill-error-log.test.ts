@@ -4,7 +4,7 @@ import { exceptionLocation } from "../src/diagnostics.ts";
 import { distillTick, type Deps, type LoopState } from "../src/distill/run.ts";
 import { DistillRequests } from "../src/distill/requests.ts";
 import { ModelError } from "../src/llm/error-category.ts";
-import { fixture, setup } from "./helpers.ts";
+import { fixture, setup, ingestMacCapture } from "./helpers.ts";
 
 const now = Date.parse("2026-11-08T12:00:00+08:00");
 const minute = 60_000;
@@ -22,7 +22,7 @@ beforeEach(() => {
 afterEach(() => ctx.cleanup());
 
 function addConversation() {
-  ctx.db.ingest([fixture({
+  ingestMacCapture(ctx.db, [fixture({
     source: "mac.audio", kind: "span", capture: { method: "asr" },
     t_start: new Date(now - 30 * minute).toISOString(), t_end: new Date(now - 20 * minute).toISOString(),
     body: `[11:30:00] 我：${"这是合成的展板试排讨论。".repeat(30)}`,

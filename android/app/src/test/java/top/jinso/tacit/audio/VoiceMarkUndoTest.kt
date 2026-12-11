@@ -16,7 +16,7 @@ class VoiceMarkUndoTest {
     @Test fun undoRestoresMacMatchingWithoutCreatingALocalMark() {
         val speaker = JSONObject().put("id", "voice").put("seconds", 20)
             .put("vector", JSONArray(listOf(1, 0)))
-        val mac = MacVoiceprint(floatArrayOf(1f, 0f), 0.5)
+        val mac = Voiceprint(floatArrayOf(1f, 0f), 0.5)
         assertTrue(isMeSpeaker(speaker, mac))
         val undo = removeVoiceMark(speaker)
         assertFalse(isMeSpeaker(speaker, mac))

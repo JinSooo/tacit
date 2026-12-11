@@ -10,7 +10,8 @@ enum FirstAgentRead {
 
   static func select(_ reads: [AuditRead], now: Date, calendar: Calendar) -> Selection {
     guard let today = calendar.dateInterval(of: .day, for: now) else { return .none }
-    let dated = reads.compactMap { read in read.date.map { (date: $0, read: read) } }
+    // 用户自己在搜索页提问不算 AI 工具来查。
+    let dated = reads.filter { $0.tool != "ask" }.compactMap { read in read.date.map { (date: $0, read: read) } }
     if dated.contains(where: { $0.date < today.start }) { return .previousDay }
     let earliest = dated.filter { today.contains($0.date) && $0.date < today.end }
       .min { ($0.date, $0.read.id) < ($1.date, $1.read.id) }

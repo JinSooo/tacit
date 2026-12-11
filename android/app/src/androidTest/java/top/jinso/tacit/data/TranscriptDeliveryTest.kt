@@ -14,6 +14,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import top.jinso.tacit.core.Draft
 import top.jinso.tacit.core.Ids
+import top.jinso.tacit.core.LINE_CORRECTION_CONFLICT
+import top.jinso.tacit.core.RejectedConversationLine
+import top.jinso.tacit.core.TranscriptLineConflict
+import top.jinso.tacit.core.TranscriptLineCorrection
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.summary.WrittenSummary
 import top.jinso.tacit.summary.writePhoneSummary
@@ -21,11 +25,151 @@ import top.jinso.tacit.sync.*
 import java.io.File
 import java.util.UUID
 
+/** Saves at the recordings' current versions, as the phone does once it has read its input. */
+private fun Vault.saveOwnSummary(s: ConversationSummary): Boolean =
+    summaryInputRevisions(s.recordIds)?.let { saveOwnSummary(s, it) } == true
+
+/** What older versions did with the computer's summaries; this version never stores them. */
+@Suppress("UNUSED_PARAMETER")
+private fun Vault.saveMacSummaries(destination: SyncDestination, from: Long, to: Long, list: JSONArray) = Unit
+
+/** Compares summaries without the versions the vault stores with them. */
+private fun List<ConversationSummary>.plain() = map { it.copy(recordRevisions = null) }
+
 @RunWith(AndroidJUnit4::class)
 class TranscriptDeliveryTest {
     private val a = SyncDestination("fixture-hub-a", "android-aebagbaf")
     private val b = SyncDestination("fixture-hub-b", "android-bebagbaf")
     private val aNew = a.copy(device = "android-cebagbaf")
+
+    @Test fun deletingAnIntermediateSentenceVersionErasesAllDependentsLocallyAndFromRemoteChanges() = isolated {
+        pair(a)
+        for (remote in listOf(false, true)) {
+            val root = transcript("deletion-$remote")
+            val first = editLine(root, root, "A sentence that only appears in the middle")
+            val second = editLine(root, first, "Second draft")
+            val third = editLine(root, second, "Final draft")
+            val latestWire = JSONObject(requireNotNull(vault.wire(third)))
+            val upload = batch(a)
+            vault.applyUploadReceipt(a, upload, receipt(upload.size))
+            assertTrue(vault.isCurrentConversationRevision(root, third))
+            assertTrue(vault.saveOwnSummary(summary(root)))
+            if (remote) vault.applyChanges(a, listOf(RecordChange.Delete(first, Sources.CORRECTION, null)))
+            else assertEquals(3, vault.delete(first))
+            assertTrue(vault.isCurrentConversationRevision(root, root))
+            assertFalse(vault.isCurrentConversationRevision(root, third))
+            assertTrue(vault.summaries().isEmpty())
+            val deleted = setOf(first, second, third)
+            assertEquals(if (remote) emptySet<String>() else deleted, vault.pendingDeletes(a).toSet())
+            vault.applyChanges(a, listOf(RecordChange.Correction(latestWire), RecordChange.Correction(
+                JSONObject(latestWire.toString()).put("id", Ids.next()),
+            )))
+            for (version in deleted) {
+                assertTrue(vault.isRecordDeleted(version))
+                assertNull(vault.wire(version))
+            }
+            assertTrue(vault.corrections(root, includeConflicted = true).isEmpty())
+            assertFalse(vault.wire(root)!!.contains("A sentence that only appears in the middle"))
+            vault.confirmDeletes(a, deleted.toList())
+        }
+    }
+
+    @Test fun aRejectedSentenceAndItsDependentEditAreNeverUploadedToAnotherComputer() = isolated {
+        pair(a)
+        val root = transcript("hub-change")
+        val draft = editLine(root, root, "The paper sculpture is outdoors.")
+        val pending = batch(a)
+        val descendant = editLine(root, draft, "The paper sculpture is by the fountain.")
+        val rejection = lineRefusal(pending.indexOf(draft), 409, LINE_CORRECTION_CONFLICT, Ids.next())
+        vault.applyUploadReceipt(a, pending, receipt(1).put("rejected", JSONArray(listOf(rejection))))
+        assertFalse(vault.isCurrentConversationRevision(root, draft))
+        vault.saveSyncConnection(null)
+        pair(b)
+        assertEquals(listOf(root), batch(b))
+        assertNotNull(vault.wire(draft))
+        assertNotNull(vault.wire(descendant))
+    }
+
+    @Test fun aMailboxConflictWithoutTextWaitsForSyncOnlyOnTheRejectingComputer() = isolated {
+        pair(a)
+        val root = transcript("offline-conflict")
+        val draft = editLine(root, root, "The paper sculpture is outdoors.")
+        val current = remoteCorrection(root)
+        val pending = batch(a)
+        val rejection = lineRefusal(pending.indexOf(draft), 409, LINE_CORRECTION_CONFLICT, current.getString("id"))
+        vault.applyUploadReceipt(a, pending, receipt(1).put("rejected", JSONArray(listOf(rejection))))
+        val waiting = vault.conflictedConversationLines(root).getValue(0).awaiting
+        assertEquals(current.getString("id"), waiting?.revisionId)
+        assertNull(waiting?.currentText)
+
+        vault.saveSyncConnection(null)
+        assertEquals(RejectedConversationLine("The paper sculpture is outdoors.", null), vault.conflictedConversationLines(root)[0])
+        val savedOffline = editLine(root, root, "The paper sculpture is outside.")
+        assertEquals(savedOffline, vault.latestCorrection(root)?.id)
+
+        val another = transcript("mailbox-sync")
+        val anotherDraft = editLine(another, another, "The folding demo is indoors.")
+        val pulled = remoteCorrection(another).put("t_start", "2099-01-01T00:00:00Z")
+        pair(a)
+        val next = batch(a)
+        val nextRejection = lineRefusal(next.indexOf(anotherDraft), 409, LINE_CORRECTION_CONFLICT, pulled.getString("id"))
+        vault.applyUploadReceipt(a, next, receipt(next.size - 1).put("rejected", JSONArray(listOf(nextRejection))))
+        vault.applyChanges(a, listOf(RecordChange.Correction(pulled)))
+        assertEquals(RejectedConversationLine("The folding demo is indoors.", null), vault.conflictedConversationLines(another)[0])
+        assertEquals(pulled.getString("body"), vault.latestCorrection(another)?.body)
+    }
+
+    @Test fun aSentenceEditReappliesRedactionToAnUntouchedLegacyLine() = isolated {
+        val root = transcript("old-redaction")
+        val original = "Fold the paper."
+        val legacy = "$original\nPassword: 12345678"
+        editDatabase {
+            execSQL("UPDATE records SET body=?,wire=json_set(wire,'$.body',?) WHERE id=?", arrayOf(legacy, legacy, root))
+        }
+        val corrected = vault.correctConversationLine(root, TranscriptLineCorrection(root, 0, original), "Fold the card.")
+        assertEquals("Fold the card.\nPassword: [已脱敏]", vault.get(corrected)?.body)
+        assertEquals(mapOf(0 to original), vault.previousConversationLines(root, requireNotNull(vault.get(corrected))))
+    }
+
+    @Test fun aSentenceSaveReportsWhenItsLineOrRootWasRemoved() = isolated {
+        val root = transcript("gone-line")
+        val oldBody = requireNotNull(vault.get(root)).body + "\nKeep the label."
+        val editBase = requireNotNull(vault.ingest(Draft(Sources.CORRECTION, "Fixture", oldBody, method = "manual", corrects = root)))
+        val edit = TranscriptLineCorrection(editBase, 1, "Keep the label.")
+        val current = requireNotNull(vault.ingest(Draft(Sources.CORRECTION, "Fixture", "One remaining sentence.",
+            start = requireNotNull(vault.get(editBase)).start + 1, method = "manual", corrects = root)))
+        val lineGone = assertThrows(TranscriptLineConflict::class.java) {
+            vault.correctConversationLine(root, edit, "Keep the tag.")
+        }
+        assertEquals(current, lineGone.revisionId)
+        assertNull(lineGone.currentText)
+        vault.delete(root)
+        val rootGone = assertThrows(TranscriptLineConflict::class.java) {
+            vault.correctConversationLine(root, edit, "Keep the tag.")
+        }
+        assertNull(rootGone.revisionId)
+        assertNull(rootGone.currentText)
+    }
+
+    @Test fun formatAndPermissionRefusalsKeepLocalSentenceTextAndConnectionReasons() = isolated {
+        pair(a)
+        for ((status, reason) in listOf(400 to "/body fixture format", 403 to "/device fixture owner")) {
+            val root = transcript("refusal-$status")
+            val corrected = editLine(root, root, "The paper sculpture is outdoors.")
+            val batch = batch(a)
+            val rejected = lineRefusal(batch.indexOf(corrected), status, reason)
+            vault.applyUploadReceipt(a, batch, receipt(batch.size - 1).put("rejected", JSONArray(listOf(rejected))))
+            assertEquals(corrected, vault.latestCorrection(root)?.id)
+            assertTrue(vault.conflictedConversationLines(root).isEmpty())
+            assertEquals(1, vault.rejectedReasons(includeReasons = true)[reason])
+            assertTrue(batch(a).isEmpty())
+        }
+    }
+
+    private fun lineRefusal(index: Int, status: Int, reason: String, revision: String? = null): JSONObject =
+        JSONObject().put("index", index).put("status", status).put("errors", JSONArray(listOf(reason))).apply {
+            if (revision != null) put("conflict", JSONObject().put("current_revision_id", revision).put("current_text", JSONObject.NULL))
+        }
 
     @Test fun exclusionWithdrawsCachedAndLocalSummariesAcrossUpgradeAndReplay() = isolated {
         pair(a)
@@ -45,11 +189,11 @@ class TranscriptDeliveryTest {
         assertTrue(uploaded.containsAll(listOf(withdrawn, otherPart, control)))
         vault.applyUploadReceipt(a, uploaded, receipt(uploaded.size))
         editDatabase { execSQL("DROP TABLE summary_exclusions") }
-        assertEquals(setOf(oldSummary, independent), vault.summaries().toSet())
+        assertEquals(setOf(oldSummary, independent), vault.summaries().plain().toSet())
 
         val change = RecordChange.SummaryExclusion(withdrawn)
         vault.applyChanges(b, listOf(change))
-        assertEquals(setOf(oldSummary, independent), vault.summaries().toSet())
+        assertEquals(setOf(oldSummary, independent), vault.summaries().plain().toSet())
         val result = WrittenSummary("Late result", "This should be discarded", emptyList())
         var calls = 0
         runBlocking {
@@ -59,12 +203,12 @@ class TranscriptDeliveryTest {
                 result
             }) { error("The model completed after the exclusion was applied") })
         }
-        assertEquals(listOf(independent), vault.summaries())
+        assertEquals(listOf(independent), vault.summaries().plain())
         assertTrue(vault.macSummaries().isEmpty())
         assertEquals(original, vault.wire(withdrawn))
         assertEquals("normal", vault.get(withdrawn)?.sensitivity)
         assertEquals("private", vault.get(private)?.sensitivity)
-        assertEquals(listOf(independent), vault.unsentSummaries(a))
+        assertEquals(listOf(independent), vault.unsentSummaries(a).plain())
 
         reopen()
         vault.applyChanges(a, listOf(change, change))
@@ -82,7 +226,7 @@ class TranscriptDeliveryTest {
         }
         assertEquals(1, calls)
         assertEquals(setOf(withdrawn), vault.summaryExclusions(oldSummary.recordIds + control))
-        assertEquals(listOf(independent), vault.summaries())
+        assertEquals(listOf(independent), vault.summaries().plain())
         assertTrue(vault.unsentSummaries(a).isEmpty())
 
         // An exclusion that happened after the pull can arrive in the upload response.
@@ -99,7 +243,7 @@ class TranscriptDeliveryTest {
             }
         }
         assertEquals(setOf(uploadRace), vault.summaryExclusions(listOf(uploadRace)))
-        assertEquals(listOf(independent), vault.summaries())
+        assertEquals(listOf(independent), vault.summaries().plain())
 
         vault.applyChanges(a, listOf(RecordChange.Delete(withdrawn, Sources.AUDIO, null), change))
         vault.saveMacSummaries(a, 0, 100, oldCache)
@@ -258,11 +402,12 @@ class TranscriptDeliveryTest {
         val rejected = transcript("rejected")
         val note = note("Old note")
         val summary = summary(first, second)
-        vault.saveOwnSummary(summary)
         vault.saveSummaryModel(JSONObject().put("enabled", true))
         pair(a)
         val correction = correct(first)
         val chained = correct(correction)
+        // An edit withdraws summaries written from older text, so this one is written from the corrected transcript.
+        vault.saveOwnSummary(summary)
         assertEquals(listOf(first, second, rejected, note, correction, chained), batch(a))
         vault.applyUploadReceipt(a, listOf(first, second, rejected, note, correction, chained), receipt(5, 2))
         val sentToA = vault.unsentSummaries(a)
@@ -315,7 +460,8 @@ class TranscriptDeliveryTest {
         assertEquals(listOf(deleted, keep, deleteAtB, neverSentToB), batch(a))
         vault.applyUploadReceipt(a, listOf(keep, deleteAtB, neverSentToB), receipt(3))
         vault.saveMacSummaries(a, 0, 100, macSummaries(neverSentToB))
-        assertEquals(1, vault.macSummaries().size)
+        // Computer summaries are no longer cached on the phone.
+        assertTrue(vault.macSummaries().isEmpty())
         assertEquals(1, vault.delete(deleted))
         assertEquals(listOf(deleted), vault.pendingDeletes(a))
         assertTrue(vault.pendingDeletes(a, setOf(deleted)).isEmpty())
@@ -685,6 +831,9 @@ class TranscriptDeliveryTest {
         fun note(body: String) = requireNotNull(vault.ingest(Draft(Sources.NOTE, "Fixture", body, method = "manual")))
         fun correct(parent: String, private: Boolean = false) = requireNotNull(vault.ingest(Draft(Sources.CORRECTION, "Fixture", "Phone correction",
             method = "manual", corrects = parent, private = private)))
+        fun editLine(root: String, revision: String, text: String): String = vault.correctConversationLine(
+            root, TranscriptLineCorrection(revision, 0, requireNotNull(vault.get(revision)).body), text,
+        )
         fun remoteCorrection(parent: String) = JSONObject(vault.wire(parent)!!).apply {
             put("id", Ids.next()).put("corrects", parent).put("source", Sources.CORRECTION)
                 .put("device", "mac-fixture").put("body", "Desktop-only correction")

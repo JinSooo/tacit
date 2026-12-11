@@ -15,6 +15,7 @@ final class WeChatCollector {
 
   private let device: String
   private let ocr: OCRReader
+  private let recentReads: WeChatRecentReads?
   private let send: ([Record]) -> Void
   private let queue = DispatchQueue(label: "tacit.wechat", qos: .utility)
   private let activityLock = NSLock()
@@ -42,8 +43,8 @@ final class WeChatCollector {
   private(set) var last: Date?
   private(set) var lastSummary = ""
 
-  init(device: String, ocr: OCRReader, send: @escaping ([Record]) -> Void) {
-    self.device = device; self.ocr = ocr; self.send = send
+  init(device: String, ocr: OCRReader, recentReads: WeChatRecentReads? = nil, send: @escaping ([Record]) -> Void) {
+    self.device = device; self.ocr = ocr; self.recentReads = recentReads; self.send = send
   }
 
   func setActive(_ value: Bool) {
@@ -178,6 +179,7 @@ final class WeChatCollector {
       }) { continue }
       recent[group, default: []].append((view.chat, m.text))
       if recent.count > 2000 { recent.removeAll() }
+      recentReads?.add(chat: view.chat, text: m.text, fromMe: m.fromMe)
       let who = m.fromMe ? "我" : (m.sender ?? "")
       var extra: [String: ContextValue] = ["sender": .string(who), "from_me": .integer(m.fromMe ? 1 : 0), "group": .integer(view.isGroup ? 1 : 0)]
       extra["shown_time"] = .string(m.shownTime)

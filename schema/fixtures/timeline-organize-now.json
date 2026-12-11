@@ -1,0 +1,8 @@
+{
+  "deduplication": [
+    { "name": "first request", "elapsed_ms": null, "same_device": true, "already_organizing": false },
+    { "name": "one millisecond before five minutes", "elapsed_ms": 299999, "same_device": true, "already_organizing": true },
+    { "name": "five minutes have elapsed", "elapsed_ms": 300000, "same_device": true, "already_organizing": false },
+    { "name": "another device after completion", "elapsed_ms": 30000, "same_device": false, "already_organizing": false }
+  ]
+}

@@ -14,7 +14,11 @@ struct ModelSettingsView: View {
   @State private var localModels: [String: [String]] = [:]
   @State private var localModelErrors: [String: String] = [:]
   @State private var localModelLoading: Set<String> = []
-  @State private var editingKey: String?
+  @State private var editingKey: KeyTarget?
+  @State private var catalogModels: [String: [String]] = [:]
+  @State private var catalogKeyPreset: String?
+  @State private var catalogRevision = 0
+  @State private var workspaceInputs: [String: String] = [:]
   @State private var removingKey: String?
   @State private var health: DistillHealth?
   @State private var healthUnavailable = false
@@ -62,6 +66,7 @@ struct ModelSettingsView: View {
             Spacer()
             Button(L10n.Settings.revertChanges) {
               draft = saved
+              workspaceInputs = [:]
               splitTiers = !Self.sameConnection(saved); modelPerTask = !Self.sameModel(saved)
             }.disabled(saving)
             Button(saving ? L10n.Settings.saving : L10n.Settings.save) { Task { await save() } }.keyboardShortcut(.defaultAction).disabled(saving || !canSaveModels)
@@ -80,8 +85,15 @@ struct ModelSettingsView: View {
         await WindowVisibility.pause(.seconds(30))
       }
     }
-    .sheet(item: Binding(get: { editingKey.map(KeyTarget.init) }, set: { editingKey = $0?.id })) { target in
-      KeyEntrySheet(provider: target.id, label: label(target.id, info: info)) { await load() }
+    .task(id: CatalogRequest(presets: catalogsToLoad, revision: catalogRevision)) { await loadCatalogs() }
+    .sheet(item: $editingKey) { target in
+      KeyEntrySheet(provider: target.id, label: target.name) {
+        if target.id == "openai-compatible" {
+          catalogKeyPreset = target.preset ?? ""
+          catalogRevision += 1
+        }
+        await load()
+      }
     }
     .confirmationDialog(L10n.Settings.deleteAPIKeyQuestion, isPresented: Binding(get: { removingKey != nil }, set: { if !$0 { removingKey = nil } })) {
       if let provider = removingKey { Button(L10n.Settings.delete, role: .destructive) { Task { await removeKey(provider); removingKey = nil } } }
@@ -95,7 +107,30 @@ struct ModelSettingsView: View {
     }
   }
 
-  struct KeyTarget: Identifiable { let id: String }
+  private struct KeyTarget: Identifiable { let id: String; let name: String; let preset: String? }
+  private struct CatalogRequest: Equatable { let presets: [String]; let revision: Int }
+
+  private var catalogsToLoad: [String] {
+    guard let info, (info.keys["openai-compatible"] ?? nil) == true else { return [] }
+    // The existing key slot is shared. Only look up a saved service, or the one whose key was just entered.
+    let savedServices = Set(saved.values.filter { $0.provider == "openai-compatible" && !Self.isLoopback($0.baseUrl) }
+      .map { openAIPreset($0)?.id ?? "" })
+    let authorized = catalogKeyPreset ?? (savedServices.count == 1 ? savedServices.first : nil)
+    return Set(draft.values.compactMap { config -> String? in
+      guard let preset = openAIPreset(config), preset.supportsModels, preset.id == authorized else { return nil }
+      return preset.id
+    }).sorted()
+  }
+
+  private func loadCatalogs() async {
+    let targets = catalogsToLoad
+    catalogModels = [:]
+    for id in targets {
+      if let models = try? await store.api.presetModels(id), !Task.isCancelled {
+        catalogModels[id] = models
+      }
+    }
+  }
 
   // MARK: 每一档
 
@@ -118,11 +153,18 @@ struct ModelSettingsView: View {
     let c = tierConfig(tier)
     let provider = info.providers.first { $0.id == c.provider }
     let local = Self.isLoopback(c.baseUrl)
+    let preset = openAIPreset(c)
     let localOptions = !remote && Self.showsLocalModelOptions && local
     Section {
       Picker(L10n.Settings.provider, selection: Binding(get: { choice(c) }, set: { id in choose(id, for: scope, info: info) })) {
         if remote && c.provider.isEmpty { Text(L10n.Settings.selectProvider).tag("") }
-        ForEach(info.availableProviders(remote: remote), id: \.id) { Text(L10n.Settings.providerName($0.id, fallback: $0.label)).tag($0.id) }
+        ForEach(info.openaiPresets) { Text($0.name).tag($0.id) }
+        let available = info.availableProviders(remote: remote)
+        ForEach(["anthropic", "openai-compatible", "claude-cli", "codex-cli"].compactMap { id in
+          available.first { $0.id == id }
+        }, id: \.id) { entry in
+          Text(entry.id == "openai-compatible" ? L10n.Settings.customOpenAIProvider : label(entry.id, info: info)).tag(entry.id)
+        }
         if !remote && Self.showsLocalModelOptions {
           Divider()
           ForEach(Self.presets, id: \.id) { Text($0.label).tag($0.id) }
@@ -138,7 +180,12 @@ struct ModelSettingsView: View {
       } else {
         SettingsRow(L10n.Settings.model) { modelField(scope, localOptions: localOptions) }
       }
-      if provider?.baseUrl == true {
+      if let preset, preset.workspacePlaceholder != nil {
+        workspaceRow(preset, scope: scope, config: c)
+        if !workspaceMissing(c), let address = c.baseUrl {
+          SettingsRow(L10n.Settings.address) { Text(verbatim: address).textSelection(.enabled) }
+        }
+      } else if provider?.baseUrl == true {
         SettingsRow(L10n.Settings.address, alignment: .firstTextBaseline) {
           VStack(alignment: .trailing, spacing: 4) {
             TextField(L10n.Settings.address, text: Binding(get: { c.baseUrl ?? "" }, set: { url in update(scope) { $0.baseUrl = url.isEmpty ? nil : url } }),
@@ -161,8 +208,8 @@ struct ModelSettingsView: View {
         }
       }
       // key 跟着用它的模型放：同一个提供商共用一个 key，分开设置时每一档都显示同一个。
-      if let provider, provider.needsKey, !local { keyRow(provider, info: info) }
-      if c.provider == "openai-compatible" {
+      if let provider, provider.needsKey, !local { keyRow(provider, info: info, preset: preset) }
+      if c.provider == "openai-compatible", preset == nil {
         Picker(L10n.Settings.thinkingEffort, selection: Binding(get: { c.reasoningEffort ?? "" }, set: { effort in update(scope) { $0.reasoningEffort = effort.isEmpty ? nil : effort } })) {
           Text(L10n.Settings.modelDefault).tag("")
           Text(L10n.Settings.off).tag("none")
@@ -190,6 +237,7 @@ struct ModelSettingsView: View {
           // 分开后能合回去：三个任务都改成这一组，没保存前可以撤销。
           Button(L10n.Settings.shareModel) {
             for t in Self.tiers { draft[t] = c }
+            workspaceInputs = [:]
             tests = [:]
             splitTiers = false
             modelPerTask = false
@@ -199,6 +247,27 @@ struct ModelSettingsView: View {
     }
     .task(id: c.baseUrl) { if localOptions, c.provider == "openai-compatible", let url = c.baseUrl { await loadLocalModels(url) } }
     .onChange(of: scope.map(tierConfig)) { for t in scope { tests[t] = nil } }
+  }
+
+  private func workspaceRow(_ preset: ModelSettingsInfo.OpenAIPreset, scope: [String], config: ModelTierConfig) -> some View {
+    let tier = scope[0]
+    return SettingsRow(L10n.Settings.workspaceID) {
+      VStack(alignment: .trailing, spacing: 4) {
+        TextField(L10n.Settings.workspaceID, text: Binding(
+          get: { workspaceInputs[tier] ?? preset.workspaceID(in: config.baseUrl ?? "") ?? "" },
+          set: { value in
+            workspaceInputs[tier] = value
+            update(scope) { $0.baseUrl = preset.address(workspaceID: value) }
+          }
+        )).labelsHidden().multilineTextAlignment(.trailing)
+        if workspaceMissing(config) { caption(L10n.Settings.workspaceRequired) }
+      }
+    }
+  }
+
+  private func workspaceMissing(_ config: ModelTierConfig) -> Bool {
+    guard let url = config.baseUrl else { return false }
+    return info?.openaiPresets.contains { $0.workspacePlaceholder.map(url.contains) == true } == true
   }
 
   private func taskName(_ tier: String, _ info: ModelSettingsInfo) -> String {
@@ -223,7 +292,13 @@ struct ModelSettingsView: View {
       TextField(L10n.Settings.model, text: Binding(get: { c.model }, set: { name in update(scope) { $0.model = name } }),
                 prompt: Text(placeholder(c.provider)))
         .labelsHidden().multilineTextAlignment(.trailing)
-      if localOptions, let models = localModels[c.baseUrl ?? ""], !models.isEmpty {
+      if let preset = openAIPreset(c) {
+        Menu(L10n.Settings.chooseModel) {
+          ForEach(catalogModels[preset.id] ?? preset.recommended, id: \.self) { model in
+            Button(model) { update(scope) { $0.model = model } }
+          }
+        }.fixedSize()
+      } else if localOptions, let models = localModels[c.baseUrl ?? ""], !models.isEmpty {
         Menu(L10n.Settings.localModels) { ForEach(models, id: \.self) { m in Button(m) { update(scope) { $0.model = m } } } }
           .fixedSize()
       }
@@ -251,8 +326,11 @@ struct ModelSettingsView: View {
       return scope.contains(target) ? reason : nil
     }()
     let testing = scope.contains { tests[$0] == .running }
-    let button = Button(testing ? L10n.Settings.testing : L10n.Settings.testConnection) { Task { await test(scope) } }
-      .disabled(testingConnection || scope.map(tierConfig).contains { $0.provider.isEmpty || $0.model.isEmpty })
+    let button = Button(testing ? L10n.Settings.testing : L10n.Settings.testConnection) {
+      store.noteDiagnosticButton(.testModel)
+      Task { await test(scope) }
+    }
+      .disabled(testingConnection || scope.map(tierConfig).contains { $0.provider.isEmpty || $0.model.isEmpty || workspaceMissing($0) })
     if let failingHere {
       SettingsMessage(text: L10n.Settings.modelFailure(failingHere, fallback: L10n.Settings.summaryFailure))
       if let summaryFailureDetail { ModelFailureDetail(text: summaryFailureDetail).id(summaryFailureDetail) }
@@ -298,7 +376,7 @@ struct ModelSettingsView: View {
 
   // MARK: API key
 
-  @ViewBuilder private func keyRow(_ p: ModelSettingsInfo.ProviderInfo, info: ModelSettingsInfo) -> some View {
+  @ViewBuilder private func keyRow(_ p: ModelSettingsInfo.ProviderInfo, info: ModelSettingsInfo, preset: ModelSettingsInfo.OpenAIPreset?) -> some View {
     let remote = store.isRemoteBackend
     SettingsRow("API key") {
       HStack(spacing: 8) {
@@ -307,7 +385,10 @@ struct ModelSettingsView: View {
         case false?: Text(L10n.Settings.notConfigured).foregroundStyle(Palette.attention)
         case nil: Text(remote ? L10n.Settings.apiKeyStatusUnavailable : L10n.Settings.keychainUnavailable).foregroundStyle(Palette.attention)
         }
-        Button((info.keys[p.id] ?? nil) == true ? L10n.Settings.replaceEllipsis : L10n.Settings.setEllipsis) { editingKey = p.id }
+        if let preset { Link(L10n.Settings.getAPIKey, destination: preset.keyUrl).buttonStyle(.accentLink) }
+        Button((info.keys[p.id] ?? nil) == true ? L10n.Settings.replaceEllipsis : L10n.Settings.setEllipsis) {
+          editingKey = KeyTarget(id: p.id, name: preset?.name ?? label(p.id, info: info), preset: preset?.id)
+        }
         if (info.keys[p.id] ?? nil) == true { Button(L10n.Settings.deleteEllipsis, role: .destructive) { removingKey = p.id } }
       }
     }
@@ -354,22 +435,33 @@ struct ModelSettingsView: View {
     }
   }
 
+  private func openAIPreset(_ config: ModelTierConfig) -> ModelSettingsInfo.OpenAIPreset? {
+    guard config.provider == "openai-compatible", let url = config.baseUrl else { return nil }
+    return info?.openaiPresets.first { $0.matches(url) }
+  }
+
   func choice(_ c: ModelTierConfig) -> String {
+    if let preset = openAIPreset(c) { return preset.id }
     if Self.showsLocalModelOptions, c.provider == "openai-compatible", let p = Self.presets.first(where: { $0.url == c.baseUrl }) { return p.id }
     return c.provider
   }
 
   /// 换提供商：换回已保存的那个就恢复原来的设置，换成新的就填上推荐的模型。
   private func choose(_ id: String, for scope: [String], info: ModelSettingsInfo) {
-    let preset = Self.presets.first { $0.id == id }
+    let preset = info.openaiPresets.first { $0.id == id }
+    let localPreset = Self.showsLocalModelOptions ? Self.presets.first { $0.id == id } : nil
     let provider = info.providers.first { $0.id == id }
     for tier in scope {
-      if let preset {
-        draft[tier] = ModelTierConfig(provider: "openai-compatible", model: "", baseUrl: preset.url)
-      } else if let kept = saved[tier], kept.provider == id {
+      workspaceInputs[tier] = nil
+      if let kept = saved[tier], choice(kept) == id {
         draft[tier] = kept
+      } else if let preset {
+        draft[tier] = ModelTierConfig(provider: "openai-compatible", model: preset.models[tier] ?? "", baseUrl: preset.baseUrl)
+      } else if let localPreset {
+        draft[tier] = ModelTierConfig(provider: "openai-compatible", model: "", baseUrl: localPreset.url)
       } else {
-        let url = tierConfig(tier).baseUrl
+        let current = tierConfig(tier)
+        let url = openAIPreset(current) == nil ? current.baseUrl : nil
         draft[tier] = ModelTierConfig(provider: id, model: provider?.models?[tier] ?? "",
                                       baseUrl: provider?.baseUrl == true && !Self.isLoopback(url) ? url : nil)
       }
@@ -428,7 +520,8 @@ struct ModelSettingsView: View {
   }
 
   private var canSaveModels: Bool {
-    !store.isRemoteBackend || draft == saved || Self.tiers.allSatisfy { tier in
+    guard !draft.values.contains(where: workspaceMissing) else { return false }
+    return !store.isRemoteBackend || draft == saved || Self.tiers.allSatisfy { tier in
       guard let config = draft[tier], !config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
       return info?.availableProviders(remote: true).contains(where: { $0.id == config.provider }) == true
     }
@@ -441,7 +534,7 @@ struct ModelSettingsView: View {
     do {
       if draft != saved {
         let i = try await store.api.saveModels(draft)
-        info = i; saved = i.tiers; draft = i.tiers
+        info = i; saved = i.tiers; draft = i.tiers; workspaceInputs = [:]
       }
     } catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
   }
@@ -549,12 +642,11 @@ private struct KeyEntrySheet: View {
   }
 }
 
-/// 高级 › 整理：时间线整理和当天概述的时机改完就存；每天用量上限沿用“保存 / 撤销”。
+/// 高级 › 整理：时间线润色的时机改完就存；每天用量上限沿用“保存 / 撤销”。
 struct SummaryScheduleSection: View {
   @Environment(ViewerStore.self) private var store
   @State private var settings: GeneralSettingsInfo?
   @State private var polish: GeneralSettingsInfo.PolishTiming?
-  @State private var overview: GeneralSettingsInfo.OverviewTiming?
   /// nil 是不限。
   @State private var limitText: String?
   @State private var savingTiming = false
@@ -567,7 +659,7 @@ struct SummaryScheduleSection: View {
     Section {
       if !store.canManageBackend {
         SettingsMessage(text: RemoteBackendSettingsModel.modelsNotice, warning: false)
-      } else if settings != nil, let polish, let overview {
+      } else if settings != nil, let polish {
         Picker(selection: Binding(get: { polish }, set: { value in
           self.polish = value
           Task { await saveTiming(["timeline_polish": value.rawValue]) }
@@ -578,14 +670,6 @@ struct SummaryScheduleSection: View {
         } label: {
           Text(L10n.Settings.summarizeTimeline)
           Text(L10n.Settings.timelinePolishNote)
-        }.disabled(savingTiming)
-        Picker(L10n.Settings.dayOverview, selection: Binding(get: { overview }, set: { value in
-          self.overview = value
-          Task { await saveTiming(["timeline_overview": value.rawValue]) }
-        })) {
-          Text(L10n.Settings.hourly).tag(GeneralSettingsInfo.OverviewTiming.hourly)
-          Text(L10n.Settings.everyThreeHours).tag(GeneralSettingsInfo.OverviewTiming.everyThreeHours)
-          Text(L10n.Settings.nightly).tag(GeneralSettingsInfo.OverviewTiming.nightly)
         }.disabled(savingTiming)
         Picker(L10n.Settings.dailyUsageLimit, selection: Binding(
           get: { limitText != nil },
@@ -650,7 +734,6 @@ struct SummaryScheduleSection: View {
     settings = latest
     if !savingTiming {
       polish = latest.timelinePolish
-      overview = latest.timelineOverview
     }
     // 正在改的上限不被刷新冲掉。
     if limitText == previousLimit { limitText = savedLimit }
@@ -677,10 +760,8 @@ struct SummaryScheduleSection: View {
       let latest = try await store.api.saveGeneral(values)
       settings = latest
       polish = latest.timelinePolish
-      overview = latest.timelineOverview
     } catch {
       polish = settings?.timelinePolish
-      overview = settings?.timelineOverview
       self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
     }
   }

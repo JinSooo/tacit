@@ -8,8 +8,10 @@ import subprocess
 import sys
 
 BASE = Path(__file__).resolve().parents[1]
-# These tests deliberately target mutually exclusive hardware. Missing model/fixture skips fail.
+# These tests deliberately target mutually exclusive hardware, or a fresh installation that a phone
+# in use never is. Missing model/fixture skips fail.
 HARDWARE_SKIPS = {
+    'sendFromTestProviderQueuesOneImportAndRepeatingDoesNotQueueAgain': 'Needs an unpaired, empty installation',
     'qnnProcessDeathFallsBackToCpuWithoutLosingSpeech': 'HTP evidence requires the exact SM8650 phone',
     'sm8650ActuallyExecutesHtpAndRecognizesTailBeyondThirtySeconds': 'HTP evidence requires the exact SM8650 phone',
     'unsupportedSocKeepsCpuSpeechWorking': 'This check is for a non-SM8650 device',

@@ -329,14 +329,6 @@ class PhoneSummariesTest {
         assertTrue("摘要有 5 句，最多 4 句" in prompts[1])
     }
 
-    @Test fun pairedSummaryLanguageTakesPrecedenceOnlyWhenKnown() {
-        assertEquals(AppLang.EN, summaryLanguage(true, "en", AppLang.ZH))
-        assertEquals(AppLang.ZH, summaryLanguage(true, "zh", AppLang.EN))
-        assertEquals(AppLang.EN, summaryLanguage(true, null, AppLang.EN))
-        assertEquals(AppLang.EN, summaryLanguage(true, "invalid", AppLang.EN))
-        assertEquals(AppLang.EN, summaryLanguage(false, "zh", AppLang.EN))
-    }
-
     @Test fun englishSummaryUsesTheEnglishPromptAndRetryWhileKeepingTheCanonicalTranscript() {
         val sent = mutableListOf<String>()
         val client = SummaryClient(SummaryModel("https://api.example.com/v1", "m", ""), AppLang.EN) { _, _, body ->

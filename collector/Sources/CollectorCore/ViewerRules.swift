@@ -158,7 +158,7 @@ public enum SegmentEntry: Identifiable, Equatable, Sendable {
 /// 微信每条消息一条记录，正文就是那句话。
 public enum ChatMessage {
   public static func chat(_ record: HistoryRecord) -> String? {
-    guard record.source == "mac.wechat" || record.source == "windows.wechat" else { return nil }
+    guard WeChatSource.contains(record.source) else { return nil }
     return record.contextText("chat")
   }
 

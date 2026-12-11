@@ -170,7 +170,7 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
   #expect(preferences.string(forKey: TimelineDensity.preferenceKey) == nil)
 
   // 关窗、锁屏后，没开着的页面只留看到哪，正文重新读。
-  search.result = .init(filter: .init(), query: "潮声", revision: 0, segments: [], labeledProjectDays: [], records: [],
+  search.result = .init(filter: .init(), query: "潮声", revision: 0, refresh: 0, segments: [], labeledProjectDays: [], records: [],
                         segmentCursor: nil, recordCursor: nil)
   store.forgetParkedContent()
   store.section = .search

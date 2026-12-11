@@ -8,6 +8,12 @@ import java.security.MessageDigest
 internal const val DELIVERY_TTL = 86_400_000L
 private const val REPLY_WAIT = 20_000L
 
+private fun capabilityFlag(op: String): String? = when (op) {
+    "audio.sync" -> "device_local_audio"
+    "conversations" -> "device_local_summary"
+    else -> null
+}
+
 /** Stored in the Keystore-protected Vault alongside the paired connection. */
 internal class RelayJournal(
     private val data: JSONObject,
@@ -71,10 +77,11 @@ internal class RelayJournal(
     }
 
     fun track(box: String, request: DeviceEnvelope.Request, op: String, ids: List<String>, cursor: Long?, bodyHash: String? = null,
-        guarded: Set<String> = emptySet()) {
+        guarded: Set<String> = emptySet(), legacy: Boolean = false) {
         entries.put(request.nonce, JSONObject().put("box", box).put("op", op).put("ids", JSONArray(ids))
             .put("guarded", guarded.takeIf { it.isNotEmpty() }?.let { JSONArray(it) })
-            .put("cursor", cursor).put("bodyHash", bodyHash).put("at", now()).put("wire", request.json.toString(Charsets.UTF_8)))
+            .put("cursor", cursor).put("legacy", legacy.takeIf { it }).put("bodyHash", bodyHash)
+            .put("at", now()).put("wire", request.json.toString(Charsets.UTF_8)))
         save()
     }
 
@@ -101,10 +108,11 @@ internal class RelayJournal(
         save()
     }
 
-    fun request(box: String, op: String, cursor: Long?, bodyHash: String? = null): String? {
+    fun request(box: String, op: String, cursor: Long?, bodyHash: String? = null, legacy: Boolean = false): String? {
         val nonce = deliveries().firstOrNull {
             val entry = entries.getJSONObject(it.nonce)
-            it.box == box && it.op == op && (if (cursor == null) entry.isNull("cursor") else entry.getLong("cursor") == cursor)
+            it.box == box && it.op == op && entry.optBoolean("legacy") == legacy &&
+                (if (cursor == null) entry.isNull("cursor") else entry.getLong("cursor") == cursor)
         }?.nonce ?: return null
         if (bodyHash != null && entries.getJSONObject(nonce).optionalString("bodyHash") != bodyHash) {
             remove(nonce)
@@ -171,7 +179,7 @@ internal class RelayExchange(
         allowMove: Boolean = true,
         timelineRequestIds: Set<String> = emptySet(),
         originalRequests: Set<String> = emptySet(),
-        operationReplyId: String? = null,
+        operationReplyIds: Set<String> = emptySet(),
         onTimelineReply: (String, JSONObject) -> Unit = { _, _ -> },
         projection: ((JSONObject) -> Boolean)? = null,
     ) {
@@ -180,7 +188,7 @@ internal class RelayExchange(
         val timelineReplies = mutableListOf<Pair<String, JSONObject>>()
         val retiredReceipts = mutableListOf<Pair<String, JSONObject?>>()
         mailbox.scan { nonce ->
-            if (nonce == operationReplyId || nonce in originalRequests) return@scan
+            if (nonce in operationReplyIds || nonce in originalRequests) return@scan
             val wire = mailbox.get(nonce)
             if (wire != null) {
                 val message = open(wire, nonce)
@@ -233,7 +241,13 @@ internal class RelayExchange(
         val status = runCatching { message.integer("status") }.getOrNull() ?: return
         if (status in 500..599 || delivery.ids.isNotEmpty()) {
             try {
-                if (delivery.ids.isNotEmpty() && status == 200L) applyReceipt(delivery, message.getJSONObject("body"))
+                val receipt = when {
+                    delivery.ids.isEmpty() -> null
+                    status == 200L -> message.getJSONObject("body")
+                    delivery.op == "ingest" && delivery.ids.size == 1 -> singleIngestRefusal(status, message)
+                    else -> null
+                }
+                if (receipt != null) applyReceipt(delivery, receipt)
             } finally {
                 journal.remove(nonce)
             }
@@ -257,9 +271,11 @@ internal class RelayExchange(
         // Privacy edits or a disabled summary model can withdraw a previously queued summary.
         val bodyHash = if (op == "conversations.put")
             MessageDigest.getInstance("SHA-256").digest(body.toString().toByteArray(Charsets.UTF_8)).base64url() else null
-        val id = journal.request(box, op, cursor, bodyHash) ?: run {
+        // Keep the original reply and the legacy retry separately while waiting for the latter's reply.
+        val legacy = capabilityFlag(op)?.let { !body.has(it) } == true
+        val id = journal.request(box, op, cursor, bodyHash, legacy) ?: run {
             if (journal.hasUnanswered(box, op)) throw RelayWaiting()
-            submit(protocol.request(op, body), op, emptyList(), cursor, bodyHash)
+            submit(protocol.request(op, body), op, emptyList(), cursor, bodyHash, legacy = legacy)
         }
         val existing = journal.reply(id)
         if (existing != null) return protocol.response(op, existing)
@@ -269,14 +285,16 @@ internal class RelayExchange(
     }
 
     // Projection and original reads must never enter the persistent delivery journal.
-    suspend fun sendTransient(op: String, body: JSONObject, originals: MutableSet<String>): JSONObject {
+    suspend fun sendTransient(
+        op: String, body: JSONObject, originals: MutableSet<String>, cancellable: Boolean = false,
+    ): JSONObject {
         val request = protocol.request(op, body)
         originals.add(request.nonce)
         try {
-            mailbox.put(request)
+            if (cancellable) awaitBlockingHttp { mailbox.put(request) } else mailbox.put(request)
             val wire = mailbox.await(request.nonce, now() + waitMillis, now) ?: throw RelayWaiting()
             val message = protocol.open(wire, request.nonce)
-            mailbox.delete(request.nonce)
+            if (cancellable) awaitBlockingHttp { mailbox.delete(request.nonce) } else mailbox.delete(request.nonce)
             return protocol.response(op, message)
         } finally {
             originals.remove(request.nonce)
@@ -307,10 +325,10 @@ internal class RelayExchange(
     }
 
     private fun submit(request: DeviceEnvelope.Request, op: String, ids: List<String>, cursor: Long?, bodyHash: String? = null,
-        guarded: Set<String> = emptySet()): String {
+        guarded: Set<String> = emptySet(), legacy: Boolean = false): String {
         if (request.json.size > mailbox.messageBytes) throw EnvelopeTooLarge()
         // Record the nonce first so a crash or an ambiguous HTTP failure cannot cause immediate duplicate uploads.
-        journal.track(mailbox.config.down, request, op, ids, cursor, bodyHash, guarded)
+        journal.track(mailbox.config.down, request, op, ids, cursor, bodyHash, guarded, legacy)
         post(request, fresh = true)
         return request.nonce
     }

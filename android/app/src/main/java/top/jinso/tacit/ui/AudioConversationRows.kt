@@ -2,7 +2,10 @@ package top.jinso.tacit.ui
 
 import top.jinso.tacit.audio.AudioConversation
 import top.jinso.tacit.core.HistoryRecord
+import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.sync.LocalTimelineDay
+import top.jinso.tacit.sync.LocalTimelineItem
+import top.jinso.tacit.sync.matchesDevice
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -72,18 +75,78 @@ internal fun audioConversationRows(
 internal fun HistoryRecord.withCorrectionPrivacy(latest: HistoryRecord?): HistoryRecord =
     if (sensitivity != "private" && latest?.sensitivity == "private") copy(sensitivity = "private") else this
 
-/** A partially represented conversation stays visible so its remaining local records can still be opened. */
-internal fun undisplayedConversations(rows: List<AudioConversationRow>, projectedIds: Set<String>) =
-    rows.filterNot { row -> row.records.isNotEmpty() && row.records.all { it.id in projectedIds } }
+/** Keep transcripts readable even after their audio index has expired. */
+internal fun phoneConversationRows(
+    scenes: List<AudioConversation>, records: Map<String, HistoryRecord>,
+): List<AudioConversationRow> {
+    val indexed = scenes.flatMap { it.recordIds }.toSet()
+    val textOnly = (records.keys - indexed).map { id ->
+        val record = records.getValue(id)
+        AudioConversation(id, record.start, record.end ?: record.start, emptyList(), listOf(id))
+    }
+    return audioConversationRows(scenes + textOnly, records)
+}
 
-internal fun localConversationDays(
-    rows: List<AudioConversationRow>, timeline: Map<LocalDate, LocalTimelineDay>, zone: ZoneId,
-): Map<LocalDate, List<AudioConversationRow>> {
-    val projectedIds = timeline.values.asSequence().flatMap { it.entries }.flatMap { it.item.recordIds }.toSet()
-    return undisplayedConversations(rows, projectedIds).groupBy {
-        Instant.ofEpochMilli(it.start).atZone(zone).toLocalDate()
+internal fun localConversationDays(rows: List<AudioConversationRow>, zone: ZoneId) =
+    rows.filter { it.records.isNotEmpty() }.groupBy { Instant.ofEpochMilli(it.start).atZone(zone).toLocalDate() }
+
+/** Keep the same preference as detail's first matching summary without scanning all summaries per row. */
+internal fun List<ConversationSummary>.indexByConversationRoot(): Map<String, IndexedValue<ConversationSummary>> =
+    buildMap {
+        forEachIndexed { index, summary ->
+            val ranked = IndexedValue(index, summary)
+            for (root in summary.recordIds) putIfAbsent(root, ranked)
+        }
+    }
+
+internal fun AudioConversationRow.phoneSummary(
+    summaries: Map<String, IndexedValue<ConversationSummary>>, excluded: Set<String>,
+): ConversationSummary? {
+    if (private || records.any { it.id in excluded }) return null
+    return records.mapNotNull { summaries[it.id] }.minByOrNull { it.index }?.value
+}
+
+internal sealed interface PhoneTimelineEntry {
+    data class Local(val row: AudioConversationRow) : PhoneTimelineEntry
+    data class Shared(
+        val segment: LocalTimelineItem, val localRows: List<AudioConversationRow>, val remoteRoots: Set<String>,
+    ) : PhoneTimelineEntry
+
+    val key: String get() = when (this) {
+        is Local -> "conversation-${row.key}"
+        is Shared -> "projected-${segment.key}"
+    }
+    val start: Instant get() = when (this) {
+        is Local -> Instant.ofEpochMilli(row.start)
+        is Shared -> segment.item.start
     }
 }
 
-internal fun matchingLocalConversations(rows: List<AudioConversationRow>, recordIds: Set<String>) =
-    rows.filter { row -> !row.private && row.records.any { it.id in recordIds } }
+internal fun phoneTimelineEntries(
+    rows: List<AudioConversationRow>, day: LocalTimelineDay?, localRootIds: Set<String>,
+): List<PhoneTimelineEntry> {
+    val publicRowsByRoot = rows.filterNot { it.private }.flatMap { row ->
+        row.records.filter { it.id in localRootIds }.map { it.id to row.key }
+    }.groupBy({ it.first }, { it.second })
+    val embedded = mutableSetOf<String>()
+    val shared = day?.entries.orEmpty().sortedByDescending { it.item.start }.mapNotNull { segment ->
+        val roots = segment.item.recordIds
+        val remote = roots - localRootIds
+        // An older segment without IDs is still readable as its own description.
+        if (roots.isNotEmpty() && remote.isEmpty()) return@mapNotNull null
+        val matched = roots.flatMap { publicRowsByRoot[it].orEmpty() }.toSet()
+        val local = rows.filter { it.key in matched && embedded.add(it.key) }
+        PhoneTimelineEntry.Shared(segment, local, remote)
+    }
+    val standalone = rows.filter { it.key !in embedded }.map(PhoneTimelineEntry::Local)
+    return (shared + standalone).sortedByDescending(PhoneTimelineEntry::start)
+}
+
+internal fun visiblePhoneTimelineEntries(
+    rows: List<AudioConversationRow>, day: LocalTimelineDay?, localRootIds: Set<String>,
+    visibleDevice: String?, phone: String,
+): List<PhoneTimelineEntry> = phoneTimelineEntries(
+    rows.takeIf { visibleDevice == null || visibleDevice == phone }.orEmpty(),
+    day?.let { it.copy(entries = it.entries.filter { segment -> segment.item.matchesDevice(visibleDevice) }) },
+    localRootIds,
+)

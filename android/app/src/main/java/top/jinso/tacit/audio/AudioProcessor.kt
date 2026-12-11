@@ -22,7 +22,7 @@ internal interface SpeechEngine {
     fun finishTranscription() = Unit
 }
 internal data class AudioPublication(val clipId: String,
-    val body: String, val start: Long, val end: Long, val offset: ZoneOffset)
+    val body: String, val start: Long, val end: Long, val offset: ZoneOffset, val conversationScene: String? = null)
 
 private val transcriptClock = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
 private val transcriptLineBreak = Regex("\\R")
@@ -48,7 +48,7 @@ internal fun audioPublication(clip: JSONObject, utterances: List<JSONObject>, zo
     }.joinToString("\n")
     if (body.isEmpty()) return null
     return AudioPublication(clip.getString("id"), body, start,
-        start + endSample * 1000L / SAMPLE_RATE, offset)
+        start + endSample * 1000L / SAMPLE_RATE, offset, clip.optString("conversation").takeIf(String::isNotEmpty))
 }
 
 internal fun microphoneClip(clip: JSONObject): Boolean =
@@ -58,7 +58,7 @@ internal data class DeferredAudioAnalysis(val clipId: String, val deadline: Long
 
 /** Two passes: find voices in ALL retained clips before authorizing ASR for any conversation. */
 internal class AudioProcessor(private val store: AudioStore, private val lock: Any,
-    private val speech: SpeechEngine, private val macVoiceprint: MacVoiceprint? = null,
+    private val speech: SpeechEngine, private val voiceprint: Voiceprint? = null,
     private val journal: (OperationJournal.() -> Unit) -> Unit = {},
     private val onClipFailure: (retryable: Boolean) -> Unit = {},
 ) {
@@ -342,7 +342,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         publish: (AudioPublication) -> String?,
     ) {
         // Without a "me" voice and without any pending user-confirmed clips nothing is eligible; skip the pass.
-        val (voice, hasConfirmed) = synchronized(lock) { ledger.meVoice(macVoiceprint) to ledger.hasPendingConfirmedClips() }
+        val (voice, hasConfirmed) = synchronized(lock) { ledger.meVoice(voiceprint) to ledger.hasPendingConfirmedClips() }
         if (voice == null && !hasConfirmed) return
         val presence = mutableMapOf<String, Boolean>()
         val byId = clips.associateBy { it.audioClipId() }
@@ -351,7 +351,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         fun eligible(clip: JSONObject): Boolean {
             val conv = clip.optString("conversation")
             if (conv.isNotEmpty() && skipConversation(conv)) return false
-            return ledger.eligible(clip, allowed(), macVoiceprint, voice, presence)
+            return ledger.eligible(clip, allowed(), voiceprint, voice, presence)
         }
         for (clip in clips) {
             if (!allowed()) return
@@ -438,7 +438,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         utterances.filter {
             it.has("nextAudio") && !it.optBoolean("textFromPrimaryOnly") && retainedTail(it) == null
         }.forEach { it.put("text", "") }
-        val publication = audioPublication(clip, utterances, ZoneId.systemDefault()) { ledger.transcriptLabel(clip, it, macVoiceprint) }
+        val publication = audioPublication(clip, utterances, ZoneId.systemDefault()) { ledger.transcriptLabel(clip, it, voiceprint) }
         val record = publication?.let(publish)
         if (record != null) ledger.persistTranscript(clip, record)
         utterances.forEach { u ->

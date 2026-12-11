@@ -123,7 +123,8 @@ test("没有新活动的用户纠错先更新详细版，再派生简略版", as
 
 test("线程累计与合并用记录并集计时，重复触达不会增加时长", () => {
   thread(); thread("other");
-  const a = frame("a", [[0,20], [40,60]]), b = frame("b", [[5,15]], "other");
+  const a = frame("a", [[0,20], [40,60]], "t", "manual.note");
+  const b = frame("b", [[5,15]], "other", "manual.note");
   ctx.db.db.transaction(() => {
     touchThread(store, "t", a); touchThread(store, "t", a); touchThread(store, "other", b);
   })();
@@ -134,6 +135,108 @@ test("线程累计与合并用记录并集计时，重复触达不会增加时�
   expect(store.thread("t")!.active_minutes).toBe(30);
   store.detachRecord(b.record_ids[0]!);
   expect(store.thread("t")!.active_minutes).toBe(20);
+});
+
+test.each([false, true])("纯骨架归属只推进最后活动，正文才重写摘要（旧检查点 %s）", async legacy => {
+  store.upsertProject({ id: "p", name: "合成温室", keys: { repos: [], hosts: [], chats: [] } });
+  thread();
+  const initial = frame("first-note", [[0, 2]], "t", "manual.note");
+  touchThread(store, "t", initial);
+  const m = model();
+  let changeBrief = false;
+  const llm: LLM = { async complete<T>(req: LLMRequest) {
+    if (req.task === "assign") {
+      return { ok: true, data: { items: Object.entries(req.refs ?? {}).filter(([key]) => key.startsWith("s"))
+        .map(([frame_id]) => ({ frame_id, thread_id: "t1", confidence: 1, ignore: false })) } as T, ms: 1 };
+    }
+    if (req.task === "thread_brief" && changeBrief) {
+      m.calls.push(req);
+      return { ok: true, data: { brief: "水箱试压通过" } as T, ms: 1 };
+    }
+    return m.llm.complete<T>(req);
+  } };
+  const deps = { db: ctx.db, llm, log: () => {} };
+  expect((await digestStep(deps, store, base + 5 * MIN)).updated).toBe(1);
+  const before = store.thread("t")!;
+  expect(before.brief).toBe("最新简略版");
+  const mark = store.getState<{ frames: string[]; brief_frames?: string[] }>("digest:t")!;
+  if (legacy) {
+    const { brief_frames: _discard, ...older } = mark;
+    store.setState("digest:t", older);
+  }
+  ctx.db.db.prepare("UPDATE projects SET needs_regen=0 WHERE id='p'").run();
+  const add = (id: string, begin: number, end: number, sources: string[]) => {
+    const records = sources.map(source => fixture({ source, kind: "span", t_start: iso(base + begin * MIN),
+      t_end: iso(base + end * MIN), title: id, body: source === "manual.note" ? "水箱试压通过。" : "合成骨架",
+      ...(source === "mac.browser" ? { source_ref: `https://example.test/${id}` } : {}) }));
+    expect(ctx.db.ingest(records).accepted).toBe(records.length);
+    const frame = { id, key: `app:${id}`, record_ids: records.map(record => record.id), t_start_ms: base + begin * MIN,
+      t_end_ms: base + end * MIN, chars: 1, private: 0, status: "new" as const };
+    store.createFrame(frame);
+    return frame;
+  };
+  const skeleton = add("skeleton-only", 15, 18, ["mac.screen", "mac.browser"]);
+  const earlier = add("skeleton-earlier", 8, 10, ["mac.screen"]);
+  const firstCalls = m.calls.length;
+  const round = (minute: number, slow: boolean) => distillRound({ ...deps, now: () => base + minute * MIN },
+    { slow, days: "none" });
+  await round(20, false);
+  expect(store.thread("t")).toEqual({ ...before, last_ms: skeleton.t_end_ms });
+  expect(store.project("p")!.needs_regen).toBe(0);
+  expect(store.frames().filter(f => f.id.startsWith("skeleton")).map(f => f.status)).toEqual(["assigned", "assigned"]);
+  // Reprocessing a touched frame does not increase the covered record count.
+  touchThread(store, "t", earlier);
+  const after = store.getState<{ frames: string[]; records: number; brief_frames?: string[] }>("digest:t")!;
+  expect(after).toMatchObject({ frames: [initial.id, earlier.id, skeleton.id], records: 4 });
+  expect(after.brief_frames).toEqual(legacy ? undefined : after.frames);
+  await round(25, true);
+  expect(m.calls.slice(firstCalls).filter(req => req.task === "thread_digest" || req.task === "thread_brief")).toEqual([]);
+  expect(store.thread("t")).toEqual({ ...before, last_ms: skeleton.t_end_ms });
+
+  const mixed = add("mixed-water-test", 27, 29, ["mac.screen", "manual.note"]);
+  changeBrief = true;
+  await round(30, true);
+  expect(store.thread("t")).toMatchObject({ brief: "水箱试压通过", needs_regen: 0, last_ms: mixed.t_end_ms });
+  expect(store.thread("t")!.updated_at).not.toBe(before.updated_at);
+  const requests = m.calls.slice(firstCalls).filter(req => req.task === "thread_digest");
+  expect(requests).toHaveLength(1);
+  expect(requests[0]!.prompt).toContain("水箱试压通过。");
+  expect(requests[0]!.prompt).not.toContain("skeleton-only");
+  expect(store.getState("digest:t")).toMatchObject({ brief_frames: [...after.frames, mixed.id], records: 6 });
+});
+
+test("有待写正文或上轮摘要失败时，骨架保留待更新；手工修正屏幕仍重写", async () => {
+  thread();
+  const original = frame("first-note", [[0, 2]], "t", "manual.note");
+  touchThread(store, "t", original);
+  const m = model();
+  const deps = { db: ctx.db, llm: m.llm, log: () => {} };
+  await digestStep(deps, store, base + 5 * MIN);
+  const fresh = frame("fresh-note", [[10, 12]], "t", "manual.note");
+  touchThread(store, "t", fresh);
+  const firstScreen = frame("while-dirty", [[13, 15]]);
+  touchThread(store, "t", firstScreen);
+  expect(store.thread("t")).toMatchObject({ needs_regen: 1, last_ms: firstScreen.t_end_ms });
+  expect(store.getState("digest:t")).toMatchObject({ frames: [original.id], brief_frames: [original.id] });
+  const failedBrief: LLM = { async complete<T>(req: LLMRequest) {
+    return req.task === "thread_brief" ? { ok: false, error: "schema_mismatch", ms: 1 } : m.llm.complete<T>(req);
+  } };
+  expect((await digestStep({ ...deps, llm: failedBrief }, store, base + 20 * MIN)).failed).toBe(1);
+  const failed = store.getState("digest:t");
+  const secondScreen = frame("after-brief-failure", [[21, 23]]);
+  touchThread(store, "t", secondScreen);
+  expect(store.getState("digest:t")).toEqual(failed);
+  expect(store.thread("t")!.needs_regen).toBe(1);
+  expect((await digestStep(deps, store, base + 25 * MIN)).updated).toBe(1);
+
+  const corrected = frame("corrected-screen", [[26, 28]]);
+  const fix = fixture({ source: "manual.correction", corrects: corrected.record_ids[0], t_start: iso(base + 29 * MIN),
+    title: "修正水箱记录", body: "这条屏幕记录记录的是水箱初验。" });
+  expect(ctx.db.ingest([fix]).accepted).toBe(1);
+  touchThread(store, "t", corrected);
+  expect(store.thread("t")!.needs_regen).toBe(1);
+  expect((await digestStep(deps, store, base + 30 * MIN)).updated).toBe(1);
+  expect(m.calls.filter(req => req.task === "thread_digest").at(-1)!.prompt).toContain(fix.body);
 });
 
 test("帧时长缓存保留跨午夜空档、忽略正文修正时间并随批量删除回滚", () => {

@@ -11,7 +11,9 @@ struct Sync: Decodable {
   let sample_requests: [SampleRequest]
   let purge_before: String?
   let delete_conversations: [String]
+  let conversation_relisten: Int?
 }
+struct AudioRequestRefused: Error { let status: Int }
 struct EmbeddingsResponse: Decodable { let speakers: [HubSpeaker] }
 protocol HubTransport { func request(_ path: String, body: Data?) async throws -> Data }
 final class Hub: HubTransport {
@@ -27,7 +29,8 @@ final class Hub: HubTransport {
     let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
     defer { session.finishTasksAndInvalidate() }
     let (data, response) = try await session.data(for: req)
-    guard let r = response as? HTTPURLResponse, (200..<300).contains(r.statusCode) else { throw WorkerError.http }
+    guard let r = response as? HTTPURLResponse else { throw WorkerError.http }
+    guard (200..<300).contains(r.statusCode) else { throw AudioRequestRefused(status: r.statusCode) }
     return data
   }
 }
@@ -56,6 +59,7 @@ final class StdioHubTransport: HubTransport {
       let reply = try decoder.decode(AudioProxyResponse.self, from: line)
       if reply.id == id, reply.error == "remote_delivery_pending" { throw WorkerError.pendingDelivery }
       if reply.id == id, reply.error == "remote_delivery_paused" { throw WorkerError.deliveryPaused }
+      if reply.id == id, !(200..<300).contains(reply.status) { throw AudioRequestRefused(status: reply.status) }
       guard reply.id == id, reply.ok, reply.status == 200, let replyBody = reply.body else {
         throw WorkerError.http
       }
@@ -192,7 +196,7 @@ final class Worker {
     try save(completed, meta)
   }
   private func syncAudio() async throws -> Sync {
-    let sync = try JSONDecoder().decode(Sync.self, from: await hub.request("/v1/audio/sync?device=\(device)", body: nil))
+    let sync = try JSONDecoder().decode(Sync.self, from: await hub.request("/v1/audio/sync?device=\(device)&conversation_relisten=1", body: nil))
     guard (0...365).contains(sync.retention_days), sync.voiceprint.map({ $0.vector.count == 512 && $0.vector.allSatisfy(\.isFinite) && WorkerLogic.unit($0.vector).count == 512 && $0.threshold.isFinite && (0...1).contains($0.threshold) }) ?? true else { throw WorkerError.response }
     return sync
   }
@@ -254,7 +258,11 @@ final class Worker {
   func run() async throws -> Int {
     let lease = try store.lockWorker()
     defer { try? lease.close() }
+    if !store.allowsRelisten {
+      do { try store.clearRelistenIndices() } catch { fputs("relisten_index_clear_failed\n", stderr) }
+    }
     let sync = try await syncAudio()
+    let supportsRelisten = sync.conversation_relisten == 1
     let all = try store.conversations().sorted { AudioPolicy.date($0.t_start)! < AudioPolicy.date($1.t_start)! }
     var failures = 0
     var newlySavedMeetings: [AudioMetadata] = []
@@ -287,19 +295,25 @@ final class Worker {
         }
         var next = analyzer.initialAdmission(meta, cache: cache, voiceprint: sync.voiceprint)
         var saved: (recordID: String, receipt: DeliveryReceipt, hasSpeech: Bool)?
+        var transientIndex: AudioRelistenIndex?
         if next == .done {
-          let speech = try analyzer.speech(meta, cache: cache)
+          let preserve = supportsRelisten
+          let speech = try analyzer.speech(meta, cache: cache, preserveFragments: preserve)
+          let ordered = WorkerLogic.orderedTranscript(speech)
+          let fragments = preserve ? WorkerLogic.transcriptFragments(ordered).fragments : []
+          let admitted = ordered.enumerated().compactMap { fragments.contains($0.offset) ? nil : $0.element }
           // Others are numbered per conversation; without a confirmed voice nobody is labelled 我 here.
           let labels = WorkerLogic.speakerLabels(cache.speakers, lines: speech, voiceprint: sync.voiceprint?.vector,
                                                  threshold: sync.voiceprint?.threshold ?? 1)
           // 归簇决定显示标签。准入还要求消回声后保留的发言本身达到本人声纹门槛。
-          if try !analyzer.passesSpeechAdmission(speech, cache: cache, meta: meta, voiceprint: sync.voiceprint) {
+          if try !analyzer.passesSpeechAdmission(admitted, cache: cache, meta: meta, voiceprint: sync.voiceprint) {
             next = .skipped
           } else {
             let displayLabels = sync.voiceprint == nil ? analyzer.unconfirmedMeetingLabels(speech, cache: cache, meta: meta) : [:]
             var record = WorkerLogic.record(meta: meta, device: device, lines: speech, labels: labels, ids: [:],
                                             retention: sync.retention_days, displayLabels: displayLabels.filter { $0.value != "我" })
             if remoteDelivery { record["id"] = meta.id }
+            if preserve, let prior = meta.relisten { record["id"] = prior.rootID }
             guard (record["body"] as! String).unicodeScalars.count <= 200000 else { throw WorkerError.recordTooLarge }
             guard try conversationExists(meta) else { continue }
             if let plan = cache.meetingRelabel {
@@ -325,6 +339,19 @@ final class Worker {
               context["extra"] = extra
               record["context"] = context
             }
+            if preserve, let root = record["id"] as? String {
+              if let index = meta.relisten ?? makeRelistenIndex(root: root, lines: ordered, fragments: fragments, labels: labels) {
+                let ready = meta.relisten != nil
+                if store.allowsRelisten {
+                  meta.relisten = index
+                  if !ready && !persistRelistenIndex(meta) { meta.relisten = nil }
+                } else { meta.relisten = nil }
+                if meta.relisten == nil { transientIndex = index }
+              }
+            } else if meta.relisten != nil {
+              meta.relisten = nil
+              persistRelistenIndex(meta)
+            }
             let response = try await post("/v1/ingest", ["device": device, "records": [record]], trace: trace)
             guard let receipt = DeliveryReceipt.decode(response, batchCount: 1), receipt.rejected.isEmpty else { throw WorkerError.response }
             if let recordID = record["id"] as? String { saved = (recordID, receipt, !speech.isEmpty) }
@@ -338,6 +365,9 @@ final class Worker {
           completed.confirmSavedTranscript(saved.recordID, receipt: saved.receipt, hasSpeech: saved.hasSpeech)
         }
         try store.updateMetadata(completed)
+        if completed.status == .done, let index = transientIndex ?? completed.relisten, !index.initiallyCollapsed.isEmpty {
+          await publishInitialRelisten(&completed, transient: transientIndex)
+        }
         if completed.status == .done, cache.meetingRelabel != nil { newlySavedMeetings.append(completed) }
         meta = completed
         if next == .waiting_me {
@@ -440,6 +470,9 @@ final class Worker {
         if (try? conversationExists(meta)) == false { continue }
         failures += 1; fputs("\(meta.id) sample_failed\n", stderr)
       }
+    }
+    if supportsRelisten && store.allowsRelisten {
+      await settleRelisten(sync, knownRecordings: Set(all.map(\.id)))
     }
     return failures
   }

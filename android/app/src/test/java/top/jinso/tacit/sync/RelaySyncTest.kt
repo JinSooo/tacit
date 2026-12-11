@@ -13,6 +13,9 @@ import top.jinso.tacit.data.CaptureState
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.OperationJournal
+import top.jinso.tacit.data.DiagnosticButton
+import top.jinso.tacit.data.RecentOperation
+import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.data.ReclaimedSpace
 import top.jinso.tacit.data.learnSummaryPointLimit
 import top.jinso.tacit.data.summaryUploadPointLimit
@@ -114,11 +117,47 @@ class RelaySyncTest {
 
         fake.down[nonce] = seal(nonce, operationReply(body))
         val exchange = RelayExchange(protocol, journal(), fake.client(), { _, _ -> fail("Diagnostic reply is not an ingest receipt") })
-        exchange.drain(operationReplyId = nonce)
+        exchange.drain(operationReplyIds = setOf(nonce))
         assertTrue(fake.deleted.isEmpty())
         disk.publisher().relay(protocol, fake.client())
         disk.update { assertNull(batch()); assertNull(mail) }
         assertEquals(listOf(nonce), fake.deleted)
+    }
+
+    @Test fun recentRelayProbePersistsAcrossRestartAndOnlyAcknowledgesItsAuthenticatedBatch() {
+        val phone = SyncDestination("fictional-hub", "fictional-pair")
+        val event = RecentOperation(now, DiagnosticButton.DEVICE_DISCONNECT)
+        val disk = RecentTestOutbox(event)
+        val operations = mutableListOf<String>()
+        lateinit var published: JSONObject
+        fake.onPut = { nonce, wire ->
+            val request = openRequest(wire)
+            val op = request.getString("op").also(operations::add)
+            if (op == OPERATION_CAPABILITIES) {
+                fake.down[nonce] = seal(nonce, JSONObject().put("status", 200)
+                    .put("body", JSONObject().put("recent_events", 1)))
+            } else {
+                assertEquals(PUBLISH_OPERATIONS, op)
+                published = request.getJSONObject("body")
+                val observation = published.getJSONArray("events").getJSONObject(0)
+                assertEquals(event.id, observation.getString("trace_key"))
+                assertEquals(event.at, observation.getLong("at_ms"))
+                assertEquals("device.disconnect", observation.getJSONObject("attrs").getString("button_id"))
+            }
+        }
+        RecentOperationPublisher { now }.relay(phone, disk, protocol, fake.client())
+        assertEquals(listOf(OPERATION_CAPABILITIES), operations)
+        val restarted = RecentOperationPublisher { now }
+        restarted.relay(phone, disk, protocol, fake.client())
+        assertEquals(listOf(OPERATION_CAPABILITIES, PUBLISH_OPERATIONS), operations)
+        val nonce = fake.puts.last()
+        restarted.relay(phone, disk, protocol, fake.client())
+        assertNotNull(disk.batch(64))
+        fake.down[nonce] = seal(nonce, operationReply(published))
+        restarted.relay(phone, disk, protocol, fake.client())
+        assertNull(disk.batch(64))
+        assertNull(disk.mail())
+        assertEquals(fake.puts, fake.deleted)
     }
 
     private fun openRequest(wire: ByteArray) = JSONObject(DeviceEnvelope.open(JSONObject(wire.toString(Charsets.UTF_8)),
@@ -498,6 +537,39 @@ class RelaySyncTest {
         assertNotEquals(fake.puts[0], fake.puts[1])
     }
 
+    @Test fun singleIngestRefusalsSettleOnceWhetherCollectedImmediatelyOrOnDrain() = runBlocking {
+        for (status in listOf(400, 403, 409)) for (delayed in listOf(false, true)) {
+            val record = "fixture-line-$status-$delayed"
+            val journal = journal()
+            val request = protocol.request("ingest", JSONObject())
+            val rejection = JSONObject().put("index", 0).put("status", status)
+                .put("errors", JSONArray(listOf("fixture rejection")))
+            if (status == 409) rejection.put("conflict", JSONObject().put("current_text", JSONObject.NULL))
+            val body = JSONObject().put("accepted", 0).put("duplicates", 0).put("rejected", JSONArray(listOf(rejection)))
+            val wire = seal(request.nonce, JSONObject().put("status", status).put("body", body))
+            fake.onPut = { nonce, _ -> if (!delayed) fake.down[nonce] = wire }
+            val sending = mutableSetOf(record)
+            var receipts = 0
+            val exchange = RelayExchange(protocol, journal, fake.client(), { delivery, reply ->
+                receipts++
+                assertEquals(listOf(record), delivery.ids)
+                assertEquals(mapOf(0 to "fixture rejection"), uploadReceipt(reply, delivery.ids.size))
+                assertEquals(rejection.toString(), reply.getJSONArray("rejected").getJSONObject(0).toString())
+                sending.removeAll(delivery.ids.toSet())
+            }, waitMillis = if (delayed) 0 else 100)
+            if (delayed) {
+                try { exchange.sendWrite("ingest", request, listOf(record)); fail("Expected a delayed reply") }
+                catch (_: RelayWaiting) {}
+                fake.down[request.nonce] = wire
+            } else exchange.sendWrite("ingest", request, listOf(record))
+            exchange.drain()
+            exchange.drain()
+            assertEquals(1, receipts)
+            assertTrue(sending.isEmpty())
+            assertTrue(journal.deliveries().isEmpty())
+        }
+    }
+
     @Test fun delayedReceiptsFinishDeleteAndReleaseFailedIngestForRetry() = runBlocking {
         val journal = journal()
         val ingest = protocol.request("ingest", JSONObject())
@@ -556,6 +628,56 @@ class RelaySyncTest {
         repeat(2) { assertThrows(RelayWaiting::class.java) { runBlocking { resumed.send(op, restricted) } } }
         assertNotEquals(stale, posted.single())
         assertNull(journal().delivery(config.down, stale))
+    }
+
+    @Test fun legacyAudioCleanupFallbackSurvivesAReplyArrivingNextRound() = runBlocking {
+        capabilityFallbackSurvivesRestart("audio.sync", "device_local_audio", ExplicitCleanup.request())
+    }
+
+    @Test fun legacySummaryPullFallbackSurvivesAReplyArrivingNextRound() = runBlocking {
+        capabilityFallbackSurvivesRestart("conversations", "device_local_summary", summaryPullBody(0, now, "fixture"))
+    }
+
+    private suspend fun capabilityFallbackSurvivesRestart(op: String, flag: String, body: JSONObject) {
+        var legacyNonce: String? = null
+        fake.onPut = { nonce, wire ->
+            val request = openRequest(wire)
+            assertEquals(op, request.getString("op"))
+            val sent = request.getJSONObject("body")
+            if (sent.has(flag)) {
+                fake.down[nonce] = seal(nonce, JSONObject().put("status", 400))
+            } else {
+                assertEquals(JSONObject(body.toString()).apply { remove(flag) }.toString(), sent.toString())
+                assertNull("Only one legacy request should be posted", legacyNonce)
+                legacyNonce = nonce
+            }
+        }
+        fun exchange(): RelayExchange {
+            var clock = 0L
+            // One poll per send, with no delay when the legacy reply has not arrived.
+            return RelayExchange(protocol, journal(), fake.client(), { _, _ -> fail() }, waitMillis = 2, now = { clock++ })
+        }
+        val error = runCatching { sendWithCapability(exchange()::send, op, body, flag) }.exceptionOrNull()
+        assertNotNull("The legacy request should reach the mailbox before waiting", legacyNonce)
+        assertTrue(error is RelayWaiting)
+        val nonce = requireNotNull(legacyNonce)
+        fake.down[nonce] = seal(nonce, JSONObject().put("status", 200).put("body", JSONObject().put("legacy", true)))
+        repeat(2) {
+            assertTrue(sendWithCapability(exchange()::send, op, body, flag).getBoolean("legacy"))
+        }
+        assertEquals(2, fake.puts.size)
+    }
+
+    @Test fun repeatingTheSameSummaryUploadReusesItsReply() = runBlocking {
+        fake.onPut = { nonce, _ ->
+            fake.down[nonce] = seal(nonce, JSONObject().put("status", 200).put("body", JSONObject().put("saved", 1)))
+        }
+        val body = JSONObject().put("summarizing", true).put("summaries", JSONArray().put("fixture summary"))
+        repeat(2) {
+            val exchange = RelayExchange(protocol, journal(), fake.client(), { _, _ -> fail() })
+            assertEquals(1, exchange.send("conversations.put", JSONObject(body.toString())).getInt("saved"))
+        }
+        assertEquals(1, fake.puts.size)
     }
 
     @Test fun authenticatedMoveReplacesConfigAndUnknownMailIsDeleted() {

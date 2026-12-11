@@ -1,5 +1,6 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.data.DiagnosticButton
 import top.jinso.tacit.R
 import android.Manifest
 import android.app.NotificationManager
@@ -22,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -71,7 +73,6 @@ internal fun SettingsPage(
     onClose: () -> Unit,
     health: CollectionHealth?,
     mac: MacStatus?,
-    macDays: Int?,
     refreshHealth: () -> Unit,
 ) {
     val strings = uiStrings()
@@ -164,7 +165,7 @@ internal fun SettingsPage(
                                 SettingsRow(strings.text(R.string.system_microphone_toggle), onClick = { openSystemPage(activity, SystemPage.PRIVACY, notify) })
                             }
                         }
-                        else -> SettingsHome(app, upkeep, mac, macDays, resumed, notify, ::open)
+                        else -> SettingsHome(app, upkeep, mac, resumed, notify, ::open)
                     }
                 }
             }
@@ -222,12 +223,14 @@ private fun AdvancedSettings(app: TacitApp, upkeep: Upkeep, open: (String) -> Un
     AppearanceSettings(app.prefs)
     GroupCard {
         SettingsRow(strings.text(R.string.free_up_space), onClick = { open(SettingsRoutes.FREE_SPACE) })
+        GroupDivider()
+        RecentOperationsRow(app)
     }
 }
 
 @Composable
 private fun SettingsHome(
-    app: TacitApp, upkeep: Upkeep, mac: MacStatus?, macDays: Int?, resumed: Int, notify: (String) -> Unit,
+    app: TacitApp, upkeep: Upkeep, mac: MacStatus?, resumed: Int, notify: (String) -> Unit,
     open: (String) -> Unit,
 ) {
     val format = uiFormat()
@@ -237,15 +240,32 @@ private fun SettingsHome(
     // On is the default and stays on across reboots; this switch is the one place to turn it off besides the notification.
     var on by remember { mutableStateOf(app.prefs.audioCaptureWanted || audio.state().recording) }
     LaunchedEffect(audio) { audio.changes.collect { on = app.prefs.audioCaptureWanted || audio.state().recording } }
+    val retention by produceState<Int?>(null, audio) {
+        audio.changes.collect {
+            try {
+                value = withContext(Dispatchers.IO) { audio.retentionSettings().get().first }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                value = null
+            }
+        }
+    }
     val start = rememberRecordingStarter(app, audio, notify) { on = app.prefs.audioCaptureWanted || audio.state().recording }
     GroupCard {
         // The whole row is the switch, so it is one large target and reads as one control.
-        SettingsRow(strings.text(R.string.recording), status = strings.text(R.string.recording_consent).takeUnless { on }, onClick = { if (on) { audio.stop(); on = false } else start() }, trailing = {
+        SettingsRow(strings.text(R.string.recording), status = strings.text(R.string.recording_consent).takeUnless { on }, onClick = {
+            if (on) {
+                app.recentOperations.record(DiagnosticButton.CAPTURE_PAUSE)
+                audio.stop()
+                on = false
+            } else start()
+        }, trailing = {
             Switch(on, null, Modifier.semantics { contentDescription = if (on) strings.text(R.string.recording_enabled) else strings.text(R.string.recording_disabled) },
                 colors = SwitchDefaults.colors(checkedTrackColor = tacitColors.accent, checkedThumbColor = tacitColors.paper))
         })
         GroupDivider()
-        RecentRecordingDeletion(audio, connected = mac?.name != null && !mac.removed, notify)
+        RecentRecordingDeletion(app, audio, connected = mac?.name != null && !mac.removed, notify)
     }
     val problems = homeProblemRoutes(upkeep.modelsReady, upkeep.summaryProblem, upkeep.health)
     if (problems.isNotEmpty()) UpkeepCard(problems, upkeep, open)
@@ -261,7 +281,7 @@ private fun SettingsHome(
             onClick = { open(SettingsRoutes.MAC) })
     }
     GroupCard {
-        SettingsRow(strings.text(R.string.audio_retention), value = format.retentionLabel(macDays ?: app.prefs.retentionDays),
+        SettingsRow(strings.text(R.string.audio_retention), value = retention?.let(format::retentionLabel),
             onClick = { open(SettingsRoutes.RETENTION) })
     }
     GroupCard {
@@ -302,7 +322,10 @@ private fun VersionLine(app: TacitApp, resumed: Int) {
                 }
                 top.jinso.tacit.data.UpdateCheck.Install.Failed -> {
                     Caption(strings.text(R.string.update_failed))
-                    TextButton(onClick = { if (activity != null) scope.launch { app.updates.startUpdate(activity) } }) {
+                    TextButton(onClick = {
+                        app.recentOperations.record(DiagnosticButton.RETRY)
+                        if (activity != null) scope.launch { app.updates.startUpdate(activity) }
+                    }) {
                         Text(strings.text(R.string.retry), style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -318,7 +341,10 @@ private fun VersionLine(app: TacitApp, resumed: Int) {
             update.manual == top.jinso.tacit.data.UpdateCheck.Manual.UP_TO_DATE -> Caption(strings.text(R.string.up_to_date))
             else -> {
                 if (update.manual == top.jinso.tacit.data.UpdateCheck.Manual.FAILED) Caption(strings.text(R.string.update_check_failed))
-                TextButton(onClick = { scope.launch { app.updates.checkNow() } }) {
+                TextButton(onClick = {
+                    app.recentOperations.record(DiagnosticButton.UPDATE_CHECK)
+                    scope.launch { app.updates.checkNow() }
+                }) {
                     Text(strings.text(R.string.check_for_updates), style = MaterialTheme.typography.bodySmall)
                 }
             }

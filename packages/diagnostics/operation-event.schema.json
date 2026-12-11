@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:tacit:operation-event",
   "title": "Tacit operation event v1",
   "type": "object",
   "additionalProperties": false,
@@ -282,11 +283,84 @@
         "retryable": {
           "type": "boolean"
         },
+        "recording_state": { "enum": ["started", "stopped", "system_muted", "resumed"] },
+        "sync_result": { "enum": ["succeeded", "waiting", "skipped", "revoked", "failed"] },
+        "button_id": { "$ref": "urn:tacit:diagnostic-button-id" },
         "origin_seq": {
           "type": "integer",
           "minimum": 3
         }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"operation": {"const": "audio.recording.state"}}},
+      "then": {
+        "properties": {
+          "phase": {"const": "result"},
+          "producer_seq": {"const": 1},
+          "outcome": {"const": "succeeded"},
+          "attrs": {
+            "type": "object",
+            "required": ["recording_state"],
+            "additionalProperties": false,
+            "properties": {"recording_state": {"enum": ["started", "stopped", "system_muted", "resumed"]}}
+          }
+        }
+      }
+    },
+    {
+      "if": {"properties": {"operation": {"const": "audio.recording.read_failure"}}},
+      "then": {
+        "properties": {
+          "phase": {"const": "result"},
+          "producer_seq": {"const": 1},
+          "outcome": {"const": "failed"},
+          "attrs": {
+            "type": "object",
+            "required": ["error_code"],
+            "additionalProperties": false,
+            "properties": {"error_code": {"enum": ["read_failed", "device_lost", "permission", "unknown"]}}
+          }
+        }
+      }
+    },
+    {
+      "if": {"properties": {"operation": {"const": "sync.result"}}},
+      "then": {
+        "properties": {
+          "phase": {"const": "result"},
+          "producer_seq": {"const": 1},
+          "attrs": {
+            "type": "object",
+            "required": ["sync_result"],
+            "additionalProperties": false,
+            "properties": {"sync_result": {"enum": ["succeeded", "waiting", "skipped", "revoked", "failed"]}}
+          }
+        }
+      }
+    },
+    {
+      "if": {"properties": {"operation": {"const": "ui.button"}}},
+      "then": {
+        "properties": {
+          "phase": {"const": "result"},
+          "producer_seq": {"const": 1},
+          "outcome": {"const": "succeeded"},
+          "attrs": {
+            "type": "object",
+            "required": ["button_id"],
+            "additionalProperties": false,
+            "properties": {"button_id": {"$ref": "urn:tacit:diagnostic-button-id"}}
+          }
+        }
+      }
+    },
+    {"if": {"properties": {"operation": {"const": "sync.result"}, "attrs": {"type": "object", "properties": {"sync_result": {"const": "succeeded"}}}}}, "then": {"properties": {"outcome": {"const": "succeeded"}}}},
+    {"if": {"properties": {"operation": {"const": "sync.result"}, "attrs": {"type": "object", "properties": {"sync_result": {"const": "waiting"}}}}}, "then": {"properties": {"outcome": {"const": "unknown"}}}},
+    {"if": {"properties": {"operation": {"const": "sync.result"}, "attrs": {"type": "object", "properties": {"sync_result": {"const": "skipped"}}}}}, "then": {"properties": {"outcome": {"const": "cancelled"}}}},
+    {"if": {"properties": {"operation": {"const": "sync.result"}, "attrs": {"type": "object", "properties": {"sync_result": {"const": "revoked"}}}}}, "then": {"properties": {"outcome": {"const": "cancelled"}}}},
+    {"if": {"properties": {"operation": {"const": "sync.result"}, "attrs": {"type": "object", "properties": {"sync_result": {"const": "failed"}}}}}, "then": {"properties": {"outcome": {"const": "failed"}}}}
+  ]
 }

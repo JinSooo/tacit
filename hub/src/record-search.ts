@@ -3,6 +3,7 @@ import { InputError } from "./input-error.ts";
 import { chatAliases } from "./chat-aliases.ts";
 import { recordDeviceFamily, recordDeviceFilter, SCREEN_SOURCES, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
 import { foldSearchText, originalSearchRange, type SearchHitRange } from "../../packages/record/search-snippet.ts";
+import { participantSearchHits } from "./conversation-participant-alias.ts";
 
 const hanRun = /[\u3400-\u9fff\uf900-\ufaff]+/g;
 
@@ -39,7 +40,7 @@ export const recordSearchIndexes = `
 
 type Position = [number, string];
 export type RecordPageKey = { rowid: number; t_start_ms: number; id: string; tier: number };
-export type RecordListOptions = { collapseScreenMatches?: boolean; prioritizeContent?: boolean; recordFilter?: string };
+export type RecordListOptions = { collapseScreenMatches?: boolean; prioritizeContent?: boolean; recordFilter?: string; recordFilterArgs?: string[]; publicAliasesOnly?: boolean };
 type Predicate = (row: string, args: unknown[]) => string;
 type MatchedKey = RecordPageKey & { screen_group: string | null };
 
@@ -268,24 +269,32 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   const filters: Predicate[] = [];
   if (source !== null) filters.push((row, args) => { args.push(source); return `${row}.source=?`; });
   const matchPredicates: Predicate[] = [];
-  if (recordFilter) matchPredicates.push(row => row === "r" ? `(${recordFilter})` :
-    `EXISTS (SELECT 1 FROM records r WHERE r.rowid=${row}.rowid AND (${recordFilter}))`);
+  if (recordFilter) matchPredicates.push((row, args) => {
+    args.push(...options.recordFilterArgs ?? []);
+    return row === "r" ? `(${recordFilter})` :
+      `EXISTS (SELECT 1 FROM records r WHERE r.rowid=${row}.rowid AND (${recordFilter}))`;
+  });
   const terms = params.get("q")?.trim().split(/\s+/).filter(Boolean) ?? [];
   const words = terms.filter(term => !isSingleHan(term));
-  const aliases = words.length ? chatAliases(hub) : null;
+  const aliases = words.length ? chatAliases(hub, options.publicAliasesOnly ? "public" : "raw") : null;
   const match = words.map(term => indexedPhrase(indexedVariants(term, aliases!))).join(" AND ");
+  const aliasHits = participantSearchHits(hub, terms, !options.publicAliasesOnly, (rowid, term) => {
+    const args: unknown[] = [];
+    const where = recordTermMatch(term, "r", args, isSingleHan(term) ? undefined : indexedVariants(term, aliases!));
+    return !!hub.db.prepare(`SELECT 1 FROM records r WHERE r.rowid=? AND ${where}`).get(rowid, ...args);
+  });
   for (const term of terms.filter(isSingleHan)) matchPredicates.push((row, args) => recordTermMatch(term, row, args));
 
   const keys: RecordPageKey[] = [];
   const sourceTier = source === null ? null : Number(SKELETON_SOURCES.has(source));
   const tiers = !prioritizeContent ? [0] : sourceTier === null ? [0, 1] : [sourceTier];
-  if (tiers.at(-1)! < cursor.tier) return { keys, hasMore: false };
+  if (tiers.at(-1)! < cursor.tier) return { keys, hasMore: false, aliasHits };
 
   // The initial posting probe is global and bounded. Small complete lists
   // can drive the query directly, even when the time order differs from rowid.
   const postings = match ? ftsPostings(hub).all(match, ftsProbeSize + 1) : [];
-  if (match && postings.length === 0) return { keys, hasMore: false };
-  const small = postings.length > 0 && postings.length <= ftsProbeSize;
+  if (match && postings.length === 0 && !aliasHits.size) return { keys, hasMore: false, aliasHits };
+  const small = !!match && postings.length <= ftsProbeSize;
   // This core block was assigned before Unicode 6.1. The broader legacy
   // single-character syntax also accepts symbols and unassigned code points.
   const han = terms.length === 1 && /^[\u4e00-\u9fa5]$/.test(terms[0]!) ? terms[0] : undefined;
@@ -360,7 +369,18 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
         ${seek} ${condition([...predicates, representative])} ${ordered} LIMIT ?`,
     ).all(JSON.stringify(rowids), ...seekArgs, ...matchArgs, ...representativeArgs, remaining);
 
-    if (small) return fromSmallPostings(postings);
+    const aliasArgs: unknown[] = [];
+    const aliasWhere = recordFilter ? matchPredicates[0]!("r", aliasArgs) : "";
+    // Alias candidates use the same time, source, device and access filters as FTS.
+    const named = aliasHits.size && layer === 0 ? hub.db.prepare<unknown[], RecordPageKey>(
+      `SELECT ${columns} FROM json_each(?) f CROSS JOIN records r ON r.rowid=f.value
+        ${seek} ${condition([aliasWhere])} ${ordered} LIMIT ?`,
+    ).all(JSON.stringify([...aliasHits.keys()]), ...seekArgs, ...aliasArgs, remaining) : [];
+    const mergeNamed = (matches: RecordPageKey[]) => named.length ? [...new Map(
+      [...matches, ...named].map(key => [key.rowid, key])).values()]
+      .sort((a, b) => b.t_start_ms - a.t_start_ms || (a.id < b.id ? 1 : -1)).slice(0, remaining) : matches;
+
+    if (small) return mergeNamed(fromSmallPostings(postings));
     if (!match) {
       const fromTime = (boundary?: Position) => hub.db.prepare<unknown[], RecordPageKey>(
         `SELECT ${columns} FROM ${table} ${seek}
@@ -374,7 +394,7 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
           );
           const boundary = timeBoundary.get(...seekArgs, orderedProbeSize - 1);
           const probe = fromTime(boundary && position(boundary));
-          if (!boundary || probe.length === remaining) return probe;
+          if (!boundary || probe.length === remaining) return mergeNamed(probe);
           if (!triedHanIndex) {
             // A complete Han candidate list is shared across tiers and
             // devices. Use the date window to decide when to build it.
@@ -389,9 +409,9 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
             }
           }
         }
-        if (hanPostings) return hanPostings.length ? fromSmallPostings(hanPostings) : [];
+        if (hanPostings) return mergeNamed(hanPostings.length ? fromSmallPostings(hanPostings) : []);
       }
-      return fromTime();
+      return mergeNamed(fromTime());
     }
 
     // Walk disjoint slices in event order. A sparse intersection (time,
@@ -451,7 +471,7 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
       upper = position(boundary);
       probeSize = Math.min(orderedProbeLimit, probeSize * 2);
     }
-    return matches;
+    return mergeNamed(matches);
   }
 
   for (const layer of tiers) {
@@ -473,7 +493,7 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
     }
     keys.push(...top);
   }
-  return { keys: keys.slice(0, limit), hasMore: keys.length > limit };
+  return { keys: keys.slice(0, limit), hasMore: keys.length > limit, aliasHits };
 }
 
 export const approximateRecordLimits = {
@@ -579,7 +599,10 @@ export function selectApproximateRecordMatches(hub: HubDB, params: URLSearchPara
   if (device !== null) { scope.push(recordDeviceFilter(device)); scopeArgs.push(device); }
   if (dates.from !== undefined) { scope.push("r.t_start_ms>=?"); scopeArgs.push(dates.from); }
   if (dates.to !== undefined) { scope.push("r.t_start_ms<=?"); scopeArgs.push(dates.to); }
-  if (options.recordFilter) scope.push(`(${options.recordFilter})`);
+  if (options.recordFilter) {
+    scope.push(`(${options.recordFilter})`);
+    scopeArgs.push(...options.recordFilterArgs ?? []);
+  }
 
   // Pick an ordered prefilter. The complete scope, including visibility, is applied
   // during primary-key lookups so a sparse filter cannot scan the whole time index.
@@ -600,7 +623,7 @@ export function selectApproximateRecordMatches(hub: HubDB, params: URLSearchPara
   `).pluck().all(...sampleArgs, cap.recentRows + 1);
   const completeScope = recent.length <= cap.recentRows;
   const ids = new Set(recent.slice(0, cap.recentRows));
-  const aliasIndex = terms.some(term => !isSingleHan(term)) ? chatAliases(hub) : null;
+  const aliasIndex = terms.some(term => !isSingleHan(term)) ? chatAliases(hub, options.publicAliasesOnly ? "public" : "raw") : null;
   const variants = terms.map(term => isSingleHan(term) ? undefined : indexedVariants(term, aliasIndex!));
 
   // Probe one token per term spelling. Reading a single posting list can stop

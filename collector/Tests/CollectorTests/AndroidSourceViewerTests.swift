@@ -48,6 +48,19 @@ import Testing
   #expect(SegmentText.windows(block) == "温室值班群")
 }
 
+@MainActor @Test(ChineseUITrait()) func importedWeChatUsesDesktopWeChatPresentation() {
+  let phone = TimelineSourceIdentity(source: "android.wechat", app: "com.tencent.mm")
+  let desktop = TimelineSourceIdentity(source: "mac.wechat", app: "com.tencent.xinWeChat")
+  #expect(SourceInfo.name(phone.source) == "微信")
+  #expect(phone.label == "微信")
+  #expect(SourceInfo.order.contains(phone.source))
+  #expect(phone.kind == .chat)
+  #expect(phone.symbol == desktop.symbol)
+  #expect(phone.nativeBundles == desktop.nativeBundles)
+  #expect(phone.groupKey == desktop.groupKey)
+  #expect(Lane.of(phone.source) == Lane.of(desktop.source))
+}
+
 struct ChineseUITrait: TestTrait, TestScoping {
   func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
     try await AppLanguage.$scopedLanguage.withValue(.zh, operation: function)

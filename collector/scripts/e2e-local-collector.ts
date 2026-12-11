@@ -86,7 +86,8 @@ try {
     AbortSignal.timeout(5_000), undefined, { env: { ...env, RA_PORT: port }, secrets: fileAgentSecrets(data) }) as {
       records: { id: string }[];
     };
-  assert.ok(result.records.some(row => records.some(stored => stored.id === row.id)));
+  // Search hits carry a version handle ("v:<record version>").
+  assert.ok(result.records.some(row => records.some(stored => stored.id === row.id.replace(/^v:/, ""))));
   const audit = await get("/v1/audit");
   assert.equal(audit.status, 200);
   assert.ok((await audit.text()).includes(second.agent.device_id));

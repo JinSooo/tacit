@@ -1,14 +1,31 @@
 import AppKit
 import SwiftUI
+import CollectorCore
 
 /// The original stays in one text storage so selection and line wrapping survive a source jump.
 struct ConversationOriginalText: View, Animatable {
+  struct Line: Equatable {
+    let row: Int
+    let range: NSRange
+    let before: String?
+    let editable: Bool
+    var nameable = false
+  }
+  struct Editor {
+    let row: Int
+    let height: CGFloat
+    let view: AnyView
+  }
   @Environment(\.readingScale) private var readingScale
   let text: String
   let highlights: [NSRange]
   let accent: Color
   let reference: ConversationOriginalTextView.Reference
   var intensity: Double
+  var lines: [Line] = []
+  var editor: Editor?
+  var edit: (Int) -> Void = { _ in }
+  var name: (Int) -> Void = { _ in }
 
   var animatableData: Double {
     get { intensity }
@@ -18,7 +35,8 @@ struct ConversationOriginalText: View, Animatable {
   var body: some View {
     OriginalTextRepresentable(text: text, highlights: intensity > 0 ? highlights : [], reference: reference,
                               highlightColor: NSColor(accent).withAlphaComponent(0.13 * intensity),
-                              fontSize: TextSize.scaled(TextSize.reading, readingScale))
+                              fontSize: TextSize.scaled(TextSize.reading, readingScale),
+                              lines: lines, editor: editor, edit: edit, name: name)
   }
 
   /// Citations count literal LF boundaries, even when the stored line is blank or ends with CR.
@@ -47,22 +65,58 @@ private struct OriginalTextRepresentable: NSViewRepresentable {
   let reference: ConversationOriginalTextView.Reference
   let highlightColor: NSColor
   let fontSize: CGFloat
+  let lines: [ConversationOriginalText.Line]
+  let editor: ConversationOriginalText.Editor?
+  let edit: (Int) -> Void
+  let name: (Int) -> Void
 
-  func makeNSView(context: Context) -> ConversationOriginalTextView {
-    let view = ConversationOriginalTextView()
-    reference.view = view
+  func makeNSView(context: Context) -> ConversationOriginalTextContainer {
+    let view = ConversationOriginalTextContainer()
+    reference.view = view.text
     return view
   }
 
-  func updateNSView(_ view: ConversationOriginalTextView, context: Context) {
-    view.setTranscript(text, fontSize: fontSize)
-    view.setHighlights(highlights, color: highlightColor)
+  func updateNSView(_ view: ConversationOriginalTextContainer, context: Context) {
+    view.text.configure(text, fontSize: fontSize, lines: lines, editor: editor, edit: edit, name: name)
+    view.text.setHighlights(highlights, color: highlightColor)
+    view.needsLayout = true
   }
 
-  func sizeThatFits(_ proposal: ProposedViewSize, nsView: ConversationOriginalTextView, context: Context) -> CGSize? {
+  func sizeThatFits(_ proposal: ProposedViewSize, nsView: ConversationOriginalTextContainer, context: Context) -> CGSize? {
     guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-    nsView.setTranscript(text, fontSize: fontSize)
-    return nsView.transcriptSize(width: width)
+    nsView.text.configure(text, fontSize: fontSize, lines: lines, editor: editor, edit: edit, name: name)
+    return nsView.text.transcriptSize(width: width)
+  }
+}
+
+final class ConversationOriginalTextContainer: NSView {
+  let text = ConversationOriginalTextView()
+  override var isFlipped: Bool { true }
+
+  init() {
+    super.init(frame: .zero)
+    addSubview(text)
+    // A text view handles its own hits and accessibility. Its sibling hosts the controls,
+    // while unused pixels in that layer still reach the selectable transcript.
+    addSubview(text.accessories)
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  override func layout() {
+    super.layout()
+    if text.frame != bounds { text.frame = bounds }
+    if text.accessories.frame != bounds { text.accessories.frame = bounds }
+    text.layoutAccessories()
+  }
+}
+
+final class ConversationLineAccessories: NSView {
+  override var isFlipped: Bool { true }
+
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    let hit = super.hitTest(point)
+    return hit === self ? nil : hit
   }
 }
 
@@ -77,6 +131,20 @@ final class ConversationOriginalTextView: NSTextView {
   private var currentText = ""
   private var currentFontSize = TextSize.reading
   private let storage = NSTextStorage()
+  private var lines: [ConversationOriginalText.Line] = []
+  private var byRow: [Int: ConversationOriginalText.Line] = [:]
+  private var editorRow: Int?
+  private var editorHeight: CGFloat = 0
+  private var edit: (Int) -> Void = { _ in }
+  private var name: (Int) -> Void = { _ in }
+  private var hovered: Int?
+  private var tracking: NSTrackingArea?
+  private let pencil = NSButton()
+  private var markers: [Int: NSButton] = [:]
+  private var editorView: NSHostingView<AnyView>?
+  private var beforePopover: NSPopover?
+  private var gutter: CGFloat { lines.isEmpty ? 0 : 105 }
+  let accessories = ConversationLineAccessories()
 
   init() {
     let manager = NSLayoutManager()
@@ -94,12 +162,59 @@ final class ConversationOriginalTextView: NSTextView {
     textContainer?.lineFragmentPadding = 0
     textContainer?.widthTracksTextView = false
     textContainer?.heightTracksTextView = false
+    pencil.image = NSImage(systemSymbolName: "pencil", accessibilityDescription: L10n.editConversationLine)
+    pencil.imageScaling = .scaleProportionallyDown
+    pencil.setAccessibilityLabel(L10n.editConversationLine)
+    pencil.toolTip = L10n.editConversationLine
+    pencil.isBordered = false
+    pencil.contentTintColor = NSColor(Palette.muted)
+    pencil.target = self
+    pencil.action = #selector(editLine(_:))
+    pencil.isHidden = true
+    accessories.addSubview(pencil)
   }
 
   required init?(coder: NSCoder) { nil }
 
+  func configure(_ text: String, fontSize: CGFloat = TextSize.reading, lines: [ConversationOriginalText.Line],
+                 editor: ConversationOriginalText.Editor?,
+                 edit: @escaping (Int) -> Void, name: @escaping (Int) -> Void = { _ in }) {
+    self.edit = edit
+    self.name = name
+    let newRow = editor?.row
+    let newHeight = editor?.height ?? 0
+    let needsTextLayout = !ConversationLine.exactly(currentText, text) || currentFontSize != fontSize ||
+      self.lines != lines || editorRow != newRow || editorHeight != newHeight
+    if self.lines != lines {
+      beforePopover?.close()
+      self.lines = lines
+      byRow = Dictionary(uniqueKeysWithValues: lines.map { ($0.row, $0) })
+      updateMarkers()
+    }
+    editorRow = newRow
+    editorHeight = newHeight
+    if let editor {
+      if let editorView { editorView.rootView = editor.view }
+      else {
+        let hosting = NSHostingView(rootView: editor.view)
+        hosting.sizingOptions = []
+        editorView = hosting
+        accessories.addSubview(hosting)
+        setSelectedRange(NSRange(location: selectedRange().location, length: 0))
+      }
+    } else {
+      editorView?.removeFromSuperview()
+      editorView = nil
+    }
+    if needsTextLayout {
+      setTranscript(text, fontSize: fontSize)
+      applyEditorSpacing()
+      needsLayout = true
+    }
+  }
+
   func setTranscript(_ text: String, fontSize: CGFloat = TextSize.reading) {
-    let textChanged = currentText != text
+    let textChanged = !ConversationLine.exactly(currentText, text)
     guard textChanged || currentFontSize != fontSize else { return }
     currentText = text
     currentFontSize = fontSize
@@ -121,6 +236,22 @@ final class ConversationOriginalTextView: NSTextView {
     invalidateIntrinsicContentSize()
   }
 
+  private func applyEditorSpacing() {
+    guard storage.length > 0 else { return }
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.lineSpacing = TextSize.readingLineSpacing(currentFontSize)
+    storage.beginEditing()
+    storage.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: storage.length))
+    if let editorRow, let range = byRow[editorRow]?.range, range.length > 0 {
+      let edited = paragraph.mutableCopy() as! NSMutableParagraphStyle
+      edited.paragraphSpacing = editorHeight
+      let line = (currentText as NSString).lineRange(for: range)
+      storage.addAttribute(.paragraphStyle, value: edited, range: line)
+    }
+    storage.endEditing()
+    invalidateIntrinsicContentSize()
+  }
+
   func setHighlights(_ ranges: [NSRange], color: NSColor) {
     guard let layoutManager, let textStorage, ranges != highlighted || color != highlightColor else { return }
     for range in highlighted {
@@ -135,11 +266,14 @@ final class ConversationOriginalTextView: NSTextView {
 
   override func setFrameSize(_ newSize: NSSize) {
     super.setFrameSize(newSize)
-    if newSize.width > 0 { setLayoutWidth(newSize.width) }
+    if newSize.width > 0 {
+      setLayoutWidth(newSize.width)
+      needsLayout = true
+    }
   }
 
   private func setLayoutWidth(_ width: CGFloat) {
-    let size = NSSize(width: width, height: .greatestFiniteMagnitude)
+    let size = NSSize(width: max(1, width - gutter), height: .greatestFiniteMagnitude)
     if textContainer?.containerSize != size { textContainer?.containerSize = size }
   }
 
@@ -147,8 +281,135 @@ final class ConversationOriginalTextView: NSTextView {
     setLayoutWidth(width)
     guard let layoutManager, let textContainer else { return .zero }
     layoutManager.ensureLayout(for: textContainer)
-    let bottom = max(layoutManager.usedRect(for: textContainer).maxY, layoutManager.extraLineFragmentUsedRect.maxY)
+    let fieldBottom = editorRow.flatMap { lineFragment(for: $0)?.maxY }.map { $0 + editorHeight } ?? 0
+    let bottom = max(layoutManager.usedRect(for: textContainer).maxY, layoutManager.extraLineFragmentUsedRect.maxY, fieldBottom)
     return CGSize(width: width, height: ceil(bottom))
+  }
+
+  private func lineFragment(for row: Int, last: Bool = true) -> NSRect? {
+    guard let line = byRow[row], line.range.length > 0, NSMaxRange(line.range) <= storage.length,
+          let layoutManager else { return nil }
+    layoutManager.ensureLayout(forCharacterRange: line.range)
+    let glyphs = layoutManager.glyphRange(forCharacterRange: line.range, actualCharacterRange: nil)
+    guard glyphs.length > 0 else { return nil }
+    let glyph = last ? NSMaxRange(glyphs) - 1 : glyphs.location
+    let rect = layoutManager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+    return rect.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+  }
+
+  private func updateMarkers() {
+    for marker in markers.values { marker.removeFromSuperview() }
+    markers = [:]
+    for line in lines where line.before != nil {
+      let marker = NSButton(title: L10n.conversationLineCorrected, target: self, action: #selector(showOriginal(_:)))
+      marker.font = .systemFont(ofSize: TextSize.meta)
+      marker.contentTintColor = NSColor(Palette.muted)
+      marker.isBordered = false
+      marker.alignment = .right
+      marker.clipsToBounds = true
+      marker.tag = line.row
+      marker.toolTip = L10n.conversationLineBefore
+      markers[line.row] = marker
+      accessories.addSubview(marker)
+    }
+  }
+
+  func layoutAccessories() {
+    for (row, marker) in markers {
+      if let rect = lineFragment(for: row) {
+        marker.frame = NSRect(x: bounds.width - 80, y: rect.midY - 10, width: 54, height: 20)
+        marker.isHidden = editorRow == row
+      }
+    }
+    if let editorRow, let position = lineFragment(for: editorRow)?.maxY {
+      editorView?.frame = NSRect(x: 0, y: position, width: max(1, bounds.width - gutter), height: editorHeight)
+    }
+    positionPencil()
+  }
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let tracking { removeTrackingArea(tracking) }
+    let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self)
+    tracking = area
+    addTrackingArea(area)
+  }
+
+  override func mouseEntered(with event: NSEvent) { updateHover(with: event) }
+  override func mouseMoved(with event: NSEvent) { updateHover(with: event) }
+  override func mouseExited(with event: NSEvent) {
+    hovered = nil
+    positionPencil()
+  }
+
+  private func line(at point: NSPoint) -> ConversationOriginalText.Line? {
+    guard bounds.contains(point) else { return nil }
+    let offset = characterIndexForInsertion(at: NSPoint(x: min(point.x, max(0, bounds.width - gutter - 1)), y: point.y))
+    // At the trailing edge NSTextView can return the index just after the line.
+    return lines.first { line in
+      line.range.contains(offset) || NSMaxRange(line.range) == offset
+    }.flatMap { line in
+      guard let first = lineFragment(for: line.row, last: false), let last = lineFragment(for: line.row),
+            first.minY <= point.y, point.y <= last.maxY else { return nil }
+      return line
+    }
+  }
+
+  private func updateHover(with event: NSEvent) {
+    let point = convert(event.locationInWindow, from: nil)
+    hovered = pencil.frame.contains(point) && !pencil.isHidden ? hovered : line(at: point)?.row
+    positionPencil()
+  }
+
+  private func positionPencil() {
+    let row = hovered ?? (window?.firstResponder === pencil ? pencil.tag : nil)
+    guard let row, byRow[row]?.editable == true, editorRow == nil, let rect = lineFragment(for: row) else {
+      pencil.isHidden = true
+      return
+    }
+    pencil.frame = NSRect(x: bounds.width - 22, y: rect.midY - 10, width: 20, height: 20)
+    pencil.tag = row
+    pencil.isHidden = false
+  }
+
+  override func menu(for event: NSEvent) -> NSMenu? {
+    let menu = super.menu(for: event) ?? NSMenu()
+    guard editorRow == nil, let line = line(at: convert(event.locationInWindow, from: nil)),
+          line.editable || line.nameable else { return menu }
+    if !menu.items.isEmpty { menu.addItem(.separator()) }
+    if line.editable { addAction(L10n.editConversationLine, selector: #selector(editLine(_:))) }
+    if line.nameable { addAction(L10n.nameConversationParticipant, selector: #selector(nameParticipant(_:))) }
+    return menu
+
+    func addAction(_ title: String, selector: Selector) {
+      let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
+      item.target = self
+      item.tag = line.row
+      menu.addItem(item)
+    }
+  }
+
+  @objc private func editLine(_ sender: NSControl) { edit(sender.tag) }
+  @objc private func nameParticipant(_ sender: NSMenuItem) { name(sender.tag) }
+
+  @objc private func showOriginal(_ marker: NSButton) {
+    guard let text = byRow[marker.tag]?.before else { return }
+    beforePopover?.close()
+    let popover = NSPopover()
+    popover.behavior = .transient
+    popover.contentViewController = NSHostingController(rootView:
+      VStack(alignment: .leading, spacing: 6) {
+        Text(L10n.conversationLineBefore).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
+        ScrollView {
+          Text(text).font(.system(size: TextSize.body)).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(height: text.count < 50 ? 24 : 100)
+      }
+      .padding(12)
+      .frame(width: 280, alignment: .leading))
+    beforePopover = popover
+    popover.show(relativeTo: marker.bounds, of: marker, preferredEdge: .minX)
   }
 
   func sourceRect(for range: NSRange) -> NSRect? {

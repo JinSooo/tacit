@@ -1,0 +1,462 @@
+{
+  "description": "合成数据。wire 是解开且验证身份后的操作体或回执。cases 中的字符串为本文件的样例名或事件名；seedA 指 wire.pairSeed.initial_voiceprint，seedB 是其首两维互换、阈值 0.73 的合成向量。",
+  "wire": {
+    "pairSeed": {
+      "device_id": "android-aaaaaaaa",
+      "hub_id": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "Fixture phone",
+      "hub_name": "Fixture hub",
+      "role": "view",
+      "initial_voiceprint": {
+        "vector": [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        "threshold": 0.56
+      }
+    },
+    "pairNull": {
+      "device_id": "android-aaaaaaaa",
+      "hub_id": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "Fixture phone",
+      "hub_name": "Fixture hub",
+      "role": "view",
+      "initial_voiceprint": null
+    },
+    "pairLegacy": {
+      "device_id": "android-aaaaaaaa",
+      "hub_id": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "name": "Fixture phone",
+      "hub_name": "Fixture hub",
+      "role": "view"
+    },
+    "newSync": {
+      "op": "audio.sync",
+      "body": {
+        "device_local_audio": true
+      },
+      "reply": {
+        "purge_before": "2030-06-10T00:00:00Z",
+        "delete_conversations": [
+          "fixture-ref-b"
+        ]
+      }
+    },
+    "oldSync": {
+      "op": "audio.sync",
+      "body": {},
+      "reply": {
+        "purge_before": "2030-06-10T00:00:00Z",
+        "delete_conversations": [
+          "fixture-ref-b"
+        ],
+        "retention_days": 1,
+        "voiceprint": null,
+        "sample_requests": []
+      }
+    },
+    "noCleanup": {
+      "purge_before": null,
+      "delete_conversations": []
+    },
+    "ack": {
+      "op": "audio.sync.ack",
+      "body": {
+        "purged_at": "2030-06-10T00:00:00Z",
+        "deleted": [
+          "fixture-ref-b"
+        ]
+      },
+      "reply": {
+        "acknowledged": true
+      }
+    }
+  },
+  "compatibility": [
+    {
+      "phone": "new",
+      "hub": "new",
+      "request": "newSync",
+      "reply": "newSync",
+      "pair": "pairSeed",
+      "apply": "explicitOnly",
+      "consumeSyncVoice": false
+    },
+    {
+      "phone": "new",
+      "hub": "old",
+      "request": "newSync",
+      "reply": "oldSync",
+      "pair": "pairLegacy",
+      "apply": "explicitOnly",
+      "consumeSyncVoice": false
+    },
+    {
+      "phone": "old",
+      "hub": "new",
+      "request": "oldSync",
+      "reply": "oldSync",
+      "pair": "pairSeed",
+      "apply": "legacy",
+      "consumeSyncVoice": true
+    },
+    {
+      "phone": "old",
+      "hub": "old",
+      "request": "oldSync",
+      "reply": "oldSync",
+      "pair": "pairLegacy",
+      "apply": "legacy",
+      "consumeSyncVoice": true
+    }
+  ],
+  "cases": [
+    {
+      "id": "first-pair-recover",
+      "initial": {
+        "localVoice": null,
+        "hubVoice": "seedA"
+      },
+      "events": [
+        "authenticated Android pair; reply lost",
+        "hub changes to seedB",
+        "recover same request via relay",
+        "receive same receipt again"
+      ],
+      "expect": {
+        "recovered": "pairSeed",
+        "localVoice": "seedA",
+        "imports": 1
+      }
+    },
+    {
+      "id": "legacy-no-seed",
+      "initial": {
+        "localVoice": null
+      },
+      "events": [
+        "pairLegacy",
+        "v1 audio.sync returns seedA"
+      ],
+      "expect": {
+        "localVoice": null,
+        "confirmation": "local"
+      }
+    },
+    {
+      "id": "null-no-late-seed",
+      "initial": {
+        "localVoice": null
+      },
+      "events": [
+        "pairNull",
+        "computer enrolls seedB",
+        "sync",
+        "replay pairNull"
+      ],
+      "expect": {
+        "localVoice": null,
+        "confirmation": "local"
+      }
+    },
+    {
+      "id": "keep-local",
+      "initial": {
+        "localVoice": "seedB",
+        "rejected": [
+          "speaker-x"
+        ]
+      },
+      "events": [
+        "pairSeed",
+        "disconnect",
+        "pair with different hub offering seedA"
+      ],
+      "expect": {
+        "localVoice": "seedB",
+        "rejected": [
+          "speaker-x"
+        ]
+      }
+    },
+    {
+      "id": "clear-is-final",
+      "initial": {
+        "localVoice": "seedA"
+      },
+      "events": [
+        "user clears all audio and voices",
+        "restart",
+        "repeat pairSeed",
+        "pair with different hub offering seedB",
+        "v1 audio.sync returns seedA"
+      ],
+      "expect": {
+        "localVoice": null,
+        "clips": [],
+        "confirmation": "local"
+      }
+    },
+    {
+      "id": "migrate-forever",
+      "initial": {
+        "phoneDays": 1,
+        "effectiveCacheDays": 0,
+        "cachedVoice": "seedA",
+        "localVoice": null,
+        "rejected": [
+          "speaker-x"
+        ],
+        "historicalLabels": [
+          "对方 1"
+        ],
+        "clips": [
+          "old",
+          "recent"
+        ]
+      },
+      "events": [
+        "upgrade before first maintenance",
+        "persist local values",
+        "crash before completion marker",
+        "restart and finish",
+        "read stats",
+        "sync with legacy hub retaining 1 day",
+        "removed"
+      ],
+      "expect": {
+        "phoneDays": 0,
+        "localVoice": "seedA",
+        "rejected": [
+          "speaker-x"
+        ],
+        "historicalLabels": [
+          "对方 1"
+        ],
+        "clips": [
+          "old",
+          "recent"
+        ],
+        "migrationPrunes": 0
+      }
+    },
+    {
+      "id": "migrate-positive",
+      "initial": {
+        "phoneDays": 7,
+        "effectiveCacheDays": 30,
+        "localVoice": "seedB",
+        "cachedVoice": "seedA",
+        "clipAgeDays": [
+          31,
+          20,
+          2
+        ]
+      },
+      "events": [
+        "upgrade before first query"
+      ],
+      "expect": {
+        "phoneDays": 30,
+        "localVoice": "seedB",
+        "print": "seedA",
+        "clipAgeDays": [
+          31,
+          20,
+          2
+        ],
+        "migrationPrunes": 0
+      }
+    },
+    {
+      "id": "missing-cache",
+      "initial": {
+        "phoneDays": 7,
+        "effectiveCacheDays": null,
+        "localVoice": null,
+        "cachedVoice": null,
+        "clipAgeDays": [
+          8,
+          6
+        ]
+      },
+      "events": [
+        "upgrade directly into disconnect"
+      ],
+      "expect": {
+        "phoneDays": 7,
+        "clipAgeDays": [
+          8,
+          6
+        ],
+        "localVoice": null,
+        "migrationPrunes": 0
+      }
+    },
+    {
+      "id": "explicit-cleanup-replay",
+      "initial": {
+        "phoneDays": 0,
+        "now": "2030-06-20T00:00:00Z",
+        "clips": [
+          {
+            "ref": "fixture-ref-a",
+            "start": "2030-06-09T00:00:00Z"
+          },
+          {
+            "ref": "fixture-ref-b",
+            "start": "2030-06-12T00:00:00Z"
+          },
+          {
+            "ref": "fixture-ref-c",
+            "start": "2030-06-10T00:00:00Z"
+          }
+        ],
+        "texts": [
+          "a",
+          "b",
+          "c"
+        ]
+      },
+      "events": [
+        "apply oldSync.reply; ignore retention_days",
+        "lose ACK",
+        "repeat same cleanup via newSync",
+        "ack"
+      ],
+      "expect": {
+        "remainingRefs": [
+          "fixture-ref-c"
+        ],
+        "texts": [
+          "a",
+          "b",
+          "c"
+        ],
+        "phoneDays": 0,
+        "lastAck": "ack"
+      }
+    },
+    {
+      "id": "automatic-expiry",
+      "initial": {
+        "phoneDays": 7,
+        "clipAgeDays": [
+          20,
+          2
+        ],
+        "texts": [
+          "a",
+          "b"
+        ]
+      },
+      "events": [
+        "receive noCleanup",
+        "run local maintenance"
+      ],
+      "expect": {
+        "afterSync": [
+          20,
+          2
+        ],
+        "afterMaintenance": [
+          2
+        ],
+        "texts": [
+          "a",
+          "b"
+        ],
+        "cleanupAcksWithDeletes": 0
+      }
+    },
+    {
+      "id": "unreadable-meta",
+      "initial": {
+        "phoneDays": 0,
+        "files": [
+          {
+            "id": "bad-old",
+            "mtime": "2030-06-09T00:00:00Z"
+          },
+          {
+            "id": "bad-new",
+            "mtime": "2030-06-11T00:00:00Z"
+          }
+        ]
+      },
+      "events": [
+        "delete by unknown ref",
+        "apply purge_before 2030-06-10T00:00:00Z",
+        "repeat purge"
+      ],
+      "expect": {
+        "afterRef": [
+          "bad-old",
+          "bad-new"
+        ],
+        "remaining": [
+          "bad-new"
+        ]
+      }
+    },
+    {
+      "id": "disconnect-or-removed",
+      "initial": {
+        "phoneDays": 30,
+        "localVoice": "seedB",
+        "clips": [
+          "clip-c"
+        ],
+        "texts": [
+          "00000000000000000000000003"
+        ],
+        "own": [
+          "00000000000000000000000003"
+        ],
+        "computerCache": [
+          "projection",
+          "details",
+          "known_terms",
+          "mac_summaries"
+        ],
+        "tombstones": [
+          "00000000000000000000000001"
+        ],
+        "privateRevisions": [
+          "00000000000000000000000005"
+        ],
+        "excluded": [
+          "00000000000000000000000002"
+        ],
+        "pendingOldHubDeletes": [
+          "00000000000000000000000001"
+        ]
+      },
+      "events": [
+        "disconnect or receive authenticated removal",
+        "receive delayed response from old destination"
+      ],
+      "expect": {
+        "phoneDays": 30,
+        "localVoice": "seedB",
+        "clips": [
+          "clip-c"
+        ],
+        "texts": [
+          "00000000000000000000000003"
+        ],
+        "own": [
+          "00000000000000000000000003"
+        ],
+        "computerCache": [],
+        "tombstones": [
+          "00000000000000000000000001"
+        ],
+        "privateRevisions": [
+          "00000000000000000000000005"
+        ],
+        "excluded": [
+          "00000000000000000000000002"
+        ],
+        "oldHubDeleteGuaranteed": false
+      }
+    }
+  ]
+}

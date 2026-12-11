@@ -1,5 +1,7 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.data.DiagnosticButton
+import top.jinso.tacit.data.DiagnosticCategory
 import top.jinso.tacit.R
 import android.Manifest
 import android.content.pm.PackageManager
@@ -47,6 +49,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.sync.MacStatus
+import top.jinso.tacit.sync.SyncError
 import top.jinso.tacit.sync.rejectedRecordCategories
 import top.jinso.tacit.sync.syncError
 import top.jinso.tacit.ui.components.*
@@ -64,6 +67,7 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
 
 @Composable internal fun AnimatedContentScope.MacConnectionPage(app: TacitApp) {
     val format = uiFormat()
+    val reportSync = rememberDiagnosticReport(app, DiagnosticCategory.SYNC)
     val strings = uiStrings()
     val scope = rememberCoroutineScope()
     val activity = LocalActivity.current ?: return
@@ -185,13 +189,17 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                 }
             } else if (current != null) {
                 if (current.removed) {
-                    GroupNote(strings.text(R.string.mac_removed), color = tacitColors.attention)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        GroupNote(strings.text(R.string.mac_removed), Modifier.weight(1f), color = tacitColors.attention)
+                        ReportAction(reportSync)
+                    }
                 } else {
                     GroupNote(strings.text(R.string.connection_hint))
                 }
                 GroupCard {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         PrimaryButton(strings.text(R.string.connect_scan), {
+                            app.recentOperations.record(DiagnosticButton.DEVICE_PAIR)
                             if (activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) scan()
                             else permission.launch(Manifest.permission.CAMERA)
                         }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
@@ -204,7 +212,10 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                             supportingText = if (linkInvalid) {{ Text(strings.text(R.string.invite_format_hint)) }} else null,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done,
                                 autoCorrectEnabled = false))
-                        if (linkValid) PrimaryButton(strings.text(R.string.connect), { pair(link) }, enabled = !busy,
+                        if (linkValid) PrimaryButton(strings.text(R.string.connect), {
+                            app.recentOperations.record(DiagnosticButton.DEVICE_PAIR)
+                            pair(link)
+                        }, enabled = !busy,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
                     }
                 }
@@ -240,14 +251,22 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                         Caption(strings.text(R.string.relay_computer_hint), Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
                     }
                 }
-                if (connected && current.relayDisabled) GroupNote(strings.text(R.string.relay_disabled))
+                if (connected && current.relayDisabled) Row(verticalAlignment = Alignment.CenterVertically) {
+                    GroupNote(strings.text(R.string.relay_disabled), Modifier.weight(1f))
+                    ReportAction(reportSync)
+                }
             }
 
             val problem = message ?: current?.error?.let { strings.text(it.label) to !it.waiting }
             val shownProblem = rememberLatest(problem)
             Reveal(problem != null) {
                 shownProblem?.let { (text, needsAttention) ->
-                    GroupNote(text, color = if (needsAttention) tacitColors.attention else tacitColors.muted)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        GroupNote(text, Modifier.weight(1f), color = if (needsAttention) tacitColors.attention else tacitColors.muted)
+                        if (message == null && current?.error?.let { it != SyncError.RELAY_WAITING } == true) {
+                            ReportAction(reportSync)
+                        }
+                    }
                 }
             }
             if (busy || (current == null && message == null)) {
@@ -267,6 +286,7 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                     text = { Text(strings.text(R.string.disconnect_message)) },
                     confirmButton = {
                         TextAction(strings.text(R.string.disconnect_confirm), {
+                            app.recentOperations.record(DiagnosticButton.DEVICE_DISCONNECT)
                             confirmDisconnect = false
                             action { app.sync.disconnect(); address = null; expanded = false }
                         }, enabled = !busy, color = tacitColors.attention)
@@ -285,6 +305,7 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                     text = { Text(strings.text(R.string.delete_old_connection_message)) },
                     confirmButton = {
                         TextAction(strings.text(R.string.delete), {
+                            app.recentOperations.record(DiagnosticButton.DEVICE_DISCONNECT)
                             confirmDisconnect = false
                             action { app.sync.disconnect(); address = null; expanded = false }
                         }, enabled = !busy, color = tacitColors.attention)

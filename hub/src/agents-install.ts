@@ -1,6 +1,6 @@
 import { cliText } from "../../packages/i18n/cli.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
-import { chmodSync, copyFileSync, readdirSync, lstatSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, readdirSync, lstatSync, existsSync, mkdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,15 +9,18 @@ import { spawnSync } from "node:child_process";
 import { agentBinDirectories } from "./agent-path.ts";
 import { findWindowsCommand, windowsCommand } from "./llm/windows-command.ts";
 import { decodeWindowsOutput } from "./llm/windows-output.ts";
+import { capturedCLIEnv } from "./net/system-proxy.ts";
 import { windowsEnvValue } from "./windows-env.ts";
-import { removeFile, replaceFile, unlinkFile } from "./file-operations.ts";
+import { publishPrivateFile, removeFile, replaceFile, unlinkFile } from "./file-operations.ts";
 import { redactString } from "./redact.ts";
 import { tools as mcpTools } from "./agent-cli/mcp.ts";
+import { tacitSkill, TACIT_SKILL_MARKER } from "./agent-cli/prompts.ts";
 
 export const AGENT_TOOLS = ["claude-code", "codex", "claude-desktop", "antigravity"] as const;
 /** 在 Claude Code、Codex 里登记的服务名。旧版用 record-anything，连接、断开和升级时一并清理或迁移。 */
 export const SERVER = "tacit", LEGACY_SERVER = "record-anything";
 export type AgentTool = typeof AGENT_TOOLS[number];
+type SkillTool = "claude-code" | "codex";
 
 /** 失败只带固定类别给日志和诊断（code），界面另给大白话，不显示原文。 */
 export class AgentCommandError extends Error {
@@ -65,6 +68,29 @@ const object = (value: unknown): value is Json => value !== null && typeof value
 const isWindows = (env: InstallEnvironment) => (env.platform ?? process.platform) === "win32";
 const variables = (env: InstallEnvironment) => env.variables ?? process.env;
 const userHome = (env: InstallEnvironment) => resolve(env.home ?? (isWindows(env) ? windowsEnvValue(variables(env), "USERPROFILE") : undefined) ?? homedir());
+
+function configOverride(tool: SkillTool, env: InstallEnvironment) {
+  const name = tool === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR";
+  // An explicit home is an isolated account unless the caller also supplies its environment.
+  const overrides = env.variables ?? (env.home === undefined ? process.env : {});
+  const windows = isWindows(env);
+  const read = (vars: NodeJS.ProcessEnv) => windows ? windowsEnvValue(vars, name) : vars[name];
+  const direct = read(overrides);
+  return (tool === "codex" ? direct ?? read(capturedCLIEnv(overrides, windows)) : direct) || undefined;
+}
+
+function agentPath(home: string, env: InstallEnvironment) {
+  // Windows fixtures can exercise the installer with a native temporary home on another OS.
+  return isWindows(env) && (!posix.isAbsolute(home) || process.platform === "win32") ? win32 : posix;
+}
+
+function configHome(tool: SkillTool, home: string, env: InstallEnvironment) {
+  return agentPath(home, env).resolve(home, configOverride(tool, env) ?? (tool === "codex" ? ".codex" : ".claude"));
+}
+
+export function agentSkillPath(tool: SkillTool, home: string, env: InstallEnvironment = {}) {
+  return agentPath(home, env).join(configHome(tool, home, env), "skills", "tacit", "SKILL.md");
+}
 
 function desktopConfig(home: string, env: InstallEnvironment): string | null {
   if (!isWindows(env)) return resolve(home, "Library/Application Support/Claude/claude_desktop_config.json");
@@ -205,10 +231,10 @@ function antigravityDiff(plan: ReturnType<typeof antigravityHookFile>, isHook: b
 }
 
 // 用一整个 hunk 展示原文和目标，预览本身不创建临时文件。
-function diff(file: string, before: string, after: string, existed: boolean) {
+function diff(file: string, before: string, after: string, existed: boolean, deleting = false) {
   const lines = (text: string) => text ? text.replace(/\n$/, "").split("\n") : [];
   const a = lines(before), b = lines(after);
-  return [`--- ${existed ? file : "/dev/null"}`, `+++ ${file}`, `@@ -${a.length ? 1 : 0},${a.length} +${b.length ? 1 : 0},${b.length} @@`,
+  return [`--- ${existed ? file : "/dev/null"}`, `+++ ${deleting ? "/dev/null" : file}`, `@@ -${a.length ? 1 : 0},${a.length} +${b.length ? 1 : 0},${b.length} @@`,
     ...a.map(line => `-${line}`), ...(before && !before.endsWith("\n") ? ["\\ No newline at end of file"] : []), ...b.map(line => `+${line}`)].join("\n");
 }
 /** 删掉旧版写入的会话开始钩子，其他钩子原样保留；没有时不改、不建文件。 */
@@ -239,25 +265,77 @@ export function pruneConnectionBackups(file: string): number {
   for (const item of backups.slice(1)) unlinkFile(item.path);
   return Math.max(0, backups.length - 1);
 }
-function backupConnection(file: string) {
-  const prefix = `${basename(file)}.ra-backup-`;
-  const previous = readdirSync(dirname(file)).filter(n => n.startsWith(prefix)).map(n => Number(n.slice(prefix.length).split("-")[0])).filter(Number.isFinite);
+function backupConnection(file: string, backupBase = file) {
+  const prefix = `${basename(backupBase)}.ra-backup-`;
+  const previous = readdirSync(dirname(backupBase)).filter(n => n.startsWith(prefix)).map(n => Number(n.slice(prefix.length).split("-")[0])).filter(Number.isFinite);
   const stamp = Math.max(Date.now(), ...previous.map(n => n + 1));
-  const backup = `${file}.ra-backup-${stamp}-${crypto.randomUUID()}`;
+  const backup = `${backupBase}.ra-backup-${stamp}-${crypto.randomUUID()}`;
   copyFileSync(file, backup); chmodSync(backup, 0o600);
 }
-export function saveConnectionPlan(plan: ReturnType<typeof hookFile>) {
+export function saveConnectionPlan(plan: ReturnType<typeof hookFile>, { backupBase = plan.file, deleting = false, exclusive = false } = {}) {
+  if (deleting) {
+    backupConnection(plan.file, backupBase);
+    unlinkFile(plan.file);
+    pruneConnectionBackups(backupBase);
+    return true;
+  }
   const mode = plan.existed ? statSync(plan.file).mode & 0o7777 : 0o600;
-  if (plan.existed) backupConnection(plan.file);
+  if (plan.existed) backupConnection(plan.file, backupBase);
   mkdirSync(dirname(plan.file), { recursive: true });
+  if (exclusive && !plan.existed) return publishPrivateFile(plan.file, plan.after);
   const temp = `${plan.file}.ra-tmp-${crypto.randomUUID()}`;
   try {
     writeFileSync(temp, plan.after, { mode, flag: "wx" });
     chmodSync(temp, mode);
     replaceFile(temp, plan.file);
-    pruneConnectionBackups(plan.file);
+    pruneConnectionBackups(backupBase);
   } finally { removeFile(temp, { force: true }); }
+  return true;
 }
+
+const skillDirMarker = "<!-- Tacit created the skill directory -->";
+const skillsDirMarker = "<!-- Tacit created the skills directory -->";
+
+function planSkill(file: string, installing: boolean) {
+  const skillDir = dirname(file), skillsDir = dirname(skillDir);
+  const parent = lstatSync(skillsDir, { throwIfNoEntry: false });
+  if (parent && !statSync(skillsDir, { throwIfNoEntry: false })?.isDirectory()) return { blocked: true } as const;
+  const directory = lstatSync(skillDir, { throwIfNoEntry: false });
+  if (directory && !directory.isDirectory()) return { blocked: true } as const;
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (stat && !stat.isFile()) return { blocked: true } as const;
+  const existed = !!stat, before = existed ? readFileSync(file, "utf8") : "";
+  const lines = before.split(/\r?\n/);
+  if (existed && !lines.includes(TACIT_SKILL_MARKER)) return { blocked: true } as const;
+  const ownedSkillDir = !directory || lines.includes(skillDirMarker);
+  const ownedSkillsDir = !parent || parent.isDirectory() && lines.includes(skillsDirMarker);
+  const ownership = [...(ownedSkillDir ? [skillDirMarker] : []), ...(ownedSkillsDir ? [skillsDirMarker] : [])];
+  const after = installing ? tacitSkill(ownership) : "";
+  const directories = [...(ownedSkillDir ? [skillDir] : []), ...(ownedSkillsDir ? [skillsDir] : [])];
+  return { blocked: false, file, existed, before, after, directories } as const;
+}
+
+function saveSkill(plan: Extract<ReturnType<typeof planSkill>, { blocked: false }>, installing: boolean) {
+  // Keep backups outside of the skills tree so they are not discoverable skills and the empty directories can be removed.
+  const backupBase = join(dirname(dirname(dirname(plan.file))), ".tacit-skill");
+  if (!saveConnectionPlan(plan, { backupBase, deleting: !installing, exclusive: true })) return false;
+  if (!installing) for (const directory of plan.directories) {
+    try { rmdirSync(directory); }
+    catch (error) {
+      if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    }
+  }
+  return true;
+}
+
+export function refreshAgentSkill(tool: SkillTool, home: string, env: InstallEnvironment) {
+  const plan = planSkill(agentSkillPath(tool, home, env), true);
+  if (plan.blocked || !plan.existed || plan.before === plan.after) return;
+  saveSkill(plan, true);
+  return plan.file;
+}
+
+const skillConflictNote = (lang: Lang) => cliText("同名技能已存在，已跳过。", "A skill named tacit already exists. Skipped installing the Tacit skill.", lang);
 
 // 配置可能包含其他服务的凭据，预览仅展示实际变动的行。
 function approvalDiff(plan: ReturnType<typeof codexApprovals>) {
@@ -341,12 +419,11 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
   const desktopFile = desktopConfig(home, env);
   const { bun, cli } = agentRuntime(env);
   const print = env.print ?? console.log;
-  // 只有目标不是真实家目录（测试用临时 HOME）时才覆盖环境变量：对真实用户设置 CLAUDE_CONFIG_DIR
-  // 会让 claude 把全局配置写到 ~/.claude/.claude.json，而不是平时用的 ~/.claude.json。
   const run: NonNullable<InstallEnvironment["run"]> = env.run ?? ((command, args, home) => {
     if (windows) {
       const childEnv = Object.fromEntries(Object.entries(variables(env)).filter(([key]) => !/^(codex_home|claude_config_dir|userprofile)$/i.test(key)));
-      Object.assign(childEnv, { USERPROFILE: home, CODEX_HOME: resolve(home, ".codex") });
+      Object.assign(childEnv, { USERPROFILE: home, CODEX_HOME: configHome("codex", home, env) });
+      if (configOverride("claude-code", env)) childEnv.CLAUDE_CONFIG_DIR = configHome("claude-code", home, env);
       const invocation = windowsCommand(command, args, childEnv);
       const result = spawnSync(invocation.command, invocation.args, { env: childEnv, timeout: 30000,
         windowsHide: true, windowsVerbatimArguments: invocation.windowsVerbatimArguments });
@@ -354,7 +431,10 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
       return { status: result.status, stdout: decodeWindowsOutput(result.stdout, childEnv),
         stderr: decodeWindowsOutput(result.stderr, childEnv) };
     }
-    return spawnSync(command, args, { encoding: "utf8", env: home === resolve(homedir()) ? process.env : { ...process.env, HOME: home, CODEX_HOME: resolve(home, ".codex"), CLAUDE_CONFIG_DIR: resolve(home, ".claude") }, timeout: 30000 });
+    const childEnv = { ...variables(env), HOME: home, CODEX_HOME: configHome("codex", home, env) };
+    // Claude uses ~/.claude.json when the override is absent on the real account.
+    if (configOverride("claude-code", env) || home !== resolve(homedir())) Object.assign(childEnv, { CLAUDE_CONFIG_DIR: configHome("claude-code", home, env) });
+    return spawnSync(command, args, { encoding: "utf8", env: childEnv, timeout: 30000 });
   });
   const tools: AgentTool[] = selected ? [selected] : ["claude-code", "codex"];
   if (!selected && action === "uninstall" && desktopFile && existsSync(desktopFile)) tools.push("claude-desktop");
@@ -389,7 +469,10 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
   // 连接和断开都清掉旧版的会话开始钩子：上下文改由 AI 调用 MCP 的 project 自己查（2026-11-27）。
   const plans = cliTools.map(tool => hookFile(resolve(home, tool === "codex" ? ".codex/hooks.json" : ".claude/settings.json"), lang, windows));
   const commands = cliTools.map(tool => ({ tool, command: findAgentExecutable(tool === "codex" ? "codex" : "claude", home, env) }));
-  const codexFile = resolve(home, ".codex/config.toml");
+  const installing = action === "install";
+  const skillPaths = new Set(commands.filter(({ command }) => !installing || command).map(({ tool }) => agentSkillPath(tool, home, env)));
+  const skillPlans = [...skillPaths].map(file => ({ file, plan: planSkill(file, installing) }));
+  const codexFile = join(configHome("codex", home, env), "config.toml");
   // 提前校验 TOML，避免改完 MCP 后才发现原配置损坏。
   const approvalPlan = tools.includes("codex") ? codexApprovals(codexFile, action === "install") : undefined;
   const legacyApprovals = tools.includes("codex") ? codexApprovals(codexFile, false, [], LEGACY_SERVER).preserved : [];
@@ -397,6 +480,14 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
   for (const plan of plans) {
     if (plan.before !== plan.after) print(diff(plan.file, plan.before, plan.after, plan.existed));
     else print(t(`${plan.file}：无需改动`, `${plan.file}: No changes needed`));
+  }
+  const skillConflict = skillConflictNote(lang);
+  for (const { file, plan } of skillPlans) {
+    if (plan.blocked) {
+      if (installing) print(`${file}: ${skillConflict}`);
+    } else if (plan.before !== plan.after) {
+      print(redactString(diff(file, plan.before, plan.after, plan.existed, !installing)).text);
+    }
   }
   // Desktop 配置含其他连接器及用户偏好，预览不输出原文或凭据。
   if (desktopPlan) {
@@ -455,6 +546,16 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
     if (yes) for (const plan of [...plans, ...antigravityPlans]) if (plan.before !== plan.after) saveConnectionPlan(plan);
     if (yes && desktopPlan && desktopPlan.before !== desktopPlan.after) saveConnectionPlan(desktopPlan);
     if (desktopPlan) print(t("完全退出并重新打开 Claude Desktop 后生效；连接后可让它查询历史记录。", "Quit and reopen Claude Desktop to apply the change."));
+    let skipped = false;
+    if (yes) for (const { file, plan } of skillPlans) {
+      if (plan.blocked) { skipped ||= installing; continue; }
+      // The CLI may have taken time. Check ownership again before modifying the file.
+      const current = planSkill(file, installing);
+      if (current.blocked || current.before !== current.after && !saveSkill(current, installing)) {
+        if (installing) { print(`${file}: ${skillConflict}`); skipped = true; }
+      }
+    }
+    return skipped ? skillConflict : null;
   };
   if (yes && action === "install" && (cliTools.length || antigravityPlans.length) && registerIdentity) {
     // 登记失败（中枢没在运行等）不挡接入：没有身份时 agent-cli 退回本机令牌（6.10.6 双栈），之后再接入一次即可补上。
@@ -463,7 +564,7 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
       "AI tool identity registration failed. Using the local token for this connection.",
     ))).then(apply);
   }
-  apply();
+  return apply();
 }
 
 export interface AgentState {
@@ -512,10 +613,10 @@ export function agentStatus(env: InstallEnvironment = {}): AgentState[] {
     let mcp = false;
     try {
       if (id === "claude-code") {
-        const text = read(resolve(home, ".claude.json"));
+        const text = read(join(configOverride(id, env) ? configHome(id, home, env) : home, ".claude.json"));
         mcp = !!text && object(JSON.parse(text)?.mcpServers?.[SERVER]);
       } else {
-        const text = read(resolve(home, ".codex/config.toml"));
+        const text = read(join(configHome(id, home, env), "config.toml"));
         mcp = !!text && object((Bun.TOML.parse(text) as Json).mcp_servers?.[SERVER]);
       }
     } catch {}
@@ -525,10 +626,9 @@ export function agentStatus(env: InstallEnvironment = {}): AgentState[] {
 
 /** 设置页的"连接 / 断开"：等同 `agents install|uninstall --tool <id> --yes`，返回执行后的状态。 */
 export function connectAgent(id: AgentTool, connect: boolean, env: InstallEnvironment = {}): { states: AgentState[]; note: string | null } {
-  const output: string[] = [];
-  runAgents([connect ? "install" : "uninstall", "--tool", id, "--yes"], { ...env, print: line => output.push(line) });
+  const skillNote = runAgents([connect ? "install" : "uninstall", "--tool", id, "--yes"], { ...env, print: () => {} });
   const note = id === "antigravity" ? (connect ? "重开 Antigravity 后生效，它会在首次调用 Tacit 查询时请你批准。" : "重开 Antigravity 后生效。")
     : id === "claude-desktop" ? `完全退出并重新打开 Claude Desktop 后生效。${connect ? "连接后可以问它“我昨天下午在做什么”。" : "重启后将停止提供历史记录查询。"}`
-    : null;
+    : typeof skillNote === "string" ? skillNote : null;
   return { states: agentStatus(env), note };
 }

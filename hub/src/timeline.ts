@@ -1,12 +1,15 @@
 /// <reference lib="esnext.temporal" />
-import { projectionWithdrawal } from "./devices/projection-store.ts";
+import { projectionWithdrawal, touchProjectionDay } from "./devices/projection-store.ts";
 import type { HubDB } from "./db.ts";
 import { isValidTimeZone } from "./hub-json.ts";
 import { InputError } from "./input-error.ts";
+import { WireError } from "./devices/envelope.ts";
+import { segmentMembers, segmentStart, segmentTarget, type SegmentReadOptions } from "./distill/segment-target.ts";
 import { localDateString, localDayStart, localDayStartAt, localMonthBounds } from "./local-date.ts";
-import { isReadableReviewItem, type ReviewDetail, type ReviewItem, type DraftItem } from "./distill/day-review.ts";
+import { isReadableReviewItem, reviewWindowArgs, type ReviewDetail, type ReviewItem, type DraftItem } from "./distill/day-review.ts";
 import { DistillStore, isTimelineItem, timelineCorrectionKey, type StoredReviewItem, type TimelineCorrections } from "./distill/store.ts";
 import { redactString } from "./redact.ts";
+import { hasHistoricalDraftInput } from "./devices/historical-drafts.ts";
 
 type DayRow = { date: string; detail: string };
 type TimelineDay = { date: string; items: ReviewItem[] };
@@ -117,6 +120,27 @@ function matches(item: { title?: string; description?: string }, words: string[]
   return words.every(word => target.includes(word));
 }
 
+/** Visit saved days and days with draft input. dayView remains the source of visible content. */
+export function* timelineDayDates(hub: HubDB, from: number | null, to: number | null, now: number) {
+  const { first, last } = hub.db.prepare<[], { first: number | null; last: number | null }>(`
+    SELECT (SELECT MIN(t_start_ms) FROM records) AS first, (SELECT MAX(t_start_ms) FROM records) AS last`).get()!;
+  const saved = hub.db.prepare<[string, string], { date: string }>(
+    "SELECT date FROM days WHERE date BETWEEN ? AND ? AND detail IS NOT NULL ORDER BY date DESC",
+  ).all(from === null ? "" : localDateString(from), to === null ? "9999-12-31" : localDateString(to));
+  // A recording started on an earlier day may still contribute draft segments.
+  const lookback = -reviewWindowArgs(0, 0)[0];
+  const lastDraft = last === null ? -Infinity : localDayStartAt(Math.min(now, to ?? now, last + lookback));
+  const firstDraft = first === null ? Infinity : localDayStartAt(Math.max(first, from ?? first));
+  let index = 0;
+  for (let start = lastDraft; start >= firstDraft || index < saved.length;) {
+    const draftDate = start >= firstDraft ? localDateString(start) : "";
+    const savedDate = saved[index]?.date ?? "";
+    if (savedDate >= draftDate) { index++; yield savedDate; }
+    else if (hasHistoricalDraftInput(hub.db, draftDate)) yield draftDate;
+    if (draftDate && draftDate >= savedDate) start = localDayStartAt(start, -1);
+  }
+}
+
 export function timelineDays(hub: HubDB, params: URLSearchParams, visible = (_date: string, _item: ReviewItem) => true) {
   const filters = ["project_id", "thread_id", "q"].filter(key => params.has(key));
   const project = params.get("project_id"), thread = params.get("thread_id"), q = params.get("q")?.trim();
@@ -178,14 +202,30 @@ export function timelineRecord(hub: HubDB, id: string, visible = (_date: string,
   return { date: from, segment_id: null };
 }
 
-function findSegment(store: DistillStore, date: string, id: string): ReviewItem | null {
-  const items = store.day(date)?.detail?.items;
-  if (!Array.isArray(items)) return null;
-  const item = (items as StoredReviewItem[]).find(item => item.id === id);
-  return item && isTimelineItem(item) && item.record_ids.length > 0 ? item : null;
+function confirmedSegment(store: DistillStore, date: string, id: string, input: unknown,
+  options: SegmentReadOptions, action: "correct" | "delete") {
+  const { t_start, record_ids } = (input ?? {}) as { t_start?: unknown; record_ids?: unknown };
+  const changed = () => new WireError(409, `这段记录已更新，请刷新后再确认${action === "delete" ? "删除" : "改写"}`);
+  const legacy = t_start === undefined;
+  if (legacy && action === "correct" && record_ids !== undefined) throw changed();
+  if (typeof t_start === "string" && !/T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(t_start)) {
+    throw new InputError("段开始时刻必须带时区");
+  }
+  const start = legacy ? undefined : segmentStart(t_start);
+  if (!legacy && record_ids === undefined) throw changed();
+  if (legacy && action === "delete" && record_ids === undefined) {
+    const target = segmentTarget(store, date, id, {}, options, "legacy");
+    if (target && "changed" in target) throw changed();
+  }
+  const members = action === "delete" || !legacy ? segmentMembers(record_ids) : undefined;
+  const target = segmentTarget(store, date, id, { start, members }, options, legacy ? "legacy" : "edit");
+  if (!target) return null;
+  if ("changed" in target || !legacy && target.item.record_ids.some(member => !store.hub.rootId(member))) throw changed();
+  return target.item;
 }
 
-export function correctTimelineSegment(store: DistillStore, date: string, id: string, input: unknown) {
+export function correctTimelineSegment(store: DistillStore, date: string, id: string, input: unknown,
+  options: SegmentReadOptions = { historicalDrafts: true }) {
   if (localDayStart(date) === null) throw new InputError("日期无效");
   const value = input && typeof input === "object" && "description" in input ? input.description : null;
   const description = typeof value === "string" ? value.trim() : "";
@@ -194,30 +234,28 @@ export function correctTimelineSegment(store: DistillStore, date: string, id: st
   }
   const text = redactString(description).text;
   return projectionWithdrawal(store.hub.db, () => {
-    const item = findSegment(store,date,id);
+    const item = confirmedSegment(store, date, id, input, options, "correct");
     if (!item) return null;
-    const owners = store.correctionDates(date, item);
-    const prior = owners.map(owner => store.getState<TimelineCorrections>(timelineCorrectionKey(owner)));
-    const revision = 1 + Math.max(...prior.map(edits => edits?.[id]?.revision ?? 0));
-    // Keep the single authoritative edit on the source page.
-    store.setState(timelineCorrectionKey(date), { ...prior[0], [id]: { record_ids: item.record_ids, description: text, revision } });
-    return { item: { ...item, description: text } };
+    const key = timelineCorrectionKey(date);
+    const edits = store.getState<TimelineCorrections>(key);
+    const draft = "excerpt" in item;
+    const slot = draft ? `draft:${item.id}@${Date.parse(item.t_start)}` : item.id;
+    const previous = store.timelineCorrectionRevision(date, item);
+    const revision = 1 + Math.max(previous, edits?.[slot]?.revision ?? 0);
+    store.setState(key, { ...edits, [slot]: { record_ids: item.record_ids, description: text, revision,
+      ...(draft ? { t_start: item.t_start, t_end: item.t_end } : {}) } });
+    return { item: draft ? { ...item, excerpt: text, description: text } : { ...item, description: text } };
   });
 }
 
 export function deleteTimelineSegment(store: DistillStore, date: string, id: string, input: unknown,
-                                      remove = (ids: string[]) => store.hub.deleteMany(ids)) {
+  remove = (ids: string[]) => store.hub.deleteMany(ids), options: SegmentReadOptions = { historicalDrafts: true }) {
   if (localDayStart(date) === null) throw new InputError("日期无效");
-  const expected = input && typeof input === "object" && "record_ids" in input ? input.record_ids : null;
-  if (!Array.isArray(expected) || !expected.length || expected.some(id => typeof id !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(id))) {
-    throw new InputError("缺少有效的段内记录");
-  }
-  const members = new Set(expected);
-  if (members.size !== expected.length) throw new InputError("段内记录不能重复");
-  return store.hub.db.transaction(() => {
-    const item = findSegment(store,date,id);
+  return projectionWithdrawal(store.hub.db, () => {
+    const item = confirmedSegment(store, date, id, input, options, "delete");
     if (!item) return null;
-    if (item.record_ids.length !== members.size || item.record_ids.some(id => !members.has(id))) return { changed: true };
-    return { deleted: remove(item.record_ids) };
-  }).immediate();
+    const deleted = remove(item.record_ids);
+    if (deleted) touchProjectionDay(store.hub.db, date);
+    return { deleted };
+  });
 }

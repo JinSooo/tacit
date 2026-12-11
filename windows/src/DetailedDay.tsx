@@ -12,6 +12,7 @@ import { useResource } from "./useResource";
 import { RecordInspector } from "./RecordInspector";
 import { unionRanges } from "./timeRanges";
 import { words } from "./words";
+import { isWeChatSource } from "../../packages/record/desktop-sources";
 
 interface Block {
   id: string;
@@ -37,7 +38,7 @@ function recordTitle(record: RecordSummary, lang: Lang, appShown = false) {
     const window = parts.filter(part => part && ![head, "无标题", "（无标题）"].includes(part)).join(separator);
     return window ? (appShown ? window : head + colon + window) : head;
   }
-  if (["mac.wechat", "windows.wechat"].includes(record.source) && parts.length >= 2) {
+  if (isWeChatSource(record.source) && parts.length >= 2) {
     return parts[0] + colon + parts.slice(1).join(separator);
   }
   if (record.source.endsWith(".audio")) return sourceLabel(record, lang);

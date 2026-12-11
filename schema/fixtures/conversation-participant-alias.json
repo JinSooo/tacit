@@ -1,0 +1,323 @@
+{
+  "labels": [
+    {
+      "line": "[09:12:34] 对方 12：你好。",
+      "number": "12"
+    },
+    {
+      "line": "对方2: 你好。",
+      "number": "2"
+    },
+    {
+      "line": "对方 0：你好。",
+      "number": null
+    },
+    {
+      "line": "对方：你好。",
+      "number": null
+    },
+    {
+      "line": "我：你好。",
+      "number": null
+    },
+    {
+      "line": "提到对方 1：你好。",
+      "number": null
+    },
+    {
+      "line": "对方 0001：你好。",
+      "number": "1"
+    },
+    {
+      "line": "整句没有标记。",
+      "number": null
+    }
+  ],
+  "validation": [
+    {
+      "input": "　乔小弦 ",
+      "normalized": "乔小弦"
+    },
+    {
+      "input": " ",
+      "normalized": ""
+    },
+    {
+      "input": "",
+      "normalized": ""
+    },
+    {
+      "input": "𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷",
+      "normalized": "𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷"
+    },
+    {
+      "input": "𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷𠮷",
+      "normalized": null
+    },
+    {
+      "input": "甲：乙",
+      "normalized": null
+    },
+    {
+      "input": "甲:乙",
+      "normalized": null
+    },
+    {
+      "input": "甲[乙",
+      "normalized": null
+    },
+    {
+      "input": "甲]乙",
+      "normalized": null
+    },
+    {
+      "input": "甲\n乙",
+      "normalized": null
+    },
+    {
+      "input": "\t甲",
+      "normalized": null
+    },
+    {
+      "input": "甲乙",
+      "normalized": null
+    },
+    {
+      "input": "甲 乙",
+      "normalized": null
+    },
+    {
+      "input": "甲 乙",
+      "normalized": null
+    },
+    {
+      "input": "我",
+      "normalized": null
+    },
+    {
+      "input": "对方",
+      "normalized": null
+    },
+    {
+      "input": "对方 1",
+      "normalized": null
+    },
+    {
+      "input": "Me",
+      "normalized": null
+    },
+    {
+      "input": "speaker 2",
+      "normalized": null
+    },
+    {
+      "input": "sk-FAKEonlyForFixture123",
+      "normalized": null
+    },
+    {
+      "input": "乔 小弦",
+      "normalized": "乔 小弦"
+    }
+  ],
+  "roots": [
+    {
+      "id": "phone-a",
+      "scope": "scene-a",
+      "private": false,
+      "lines": [
+        "[10:00:00] 对方 1：纸鸢档案今天核对。",
+        "[10:00:00] 对方 2：把清单放进白盒子。",
+        "我：收到。",
+        "对方：也行。"
+      ]
+    },
+    {
+      "id": "phone-b",
+      "scope": "scene-a",
+      "private": false,
+      "lines": [
+        "[10:00:00] 对方 1：下周去风车仓库。"
+      ]
+    },
+    {
+      "id": "phone-c",
+      "scope": "scene-b",
+      "private": false,
+      "lines": [
+        "[10:00:00] 对方 1：先整理木牌。"
+      ]
+    },
+    {
+      "id": "old-a",
+      "scope": null,
+      "private": false,
+      "lines": [
+        "[10:00:00] 对方 1：先画蓝色标记。"
+      ]
+    },
+    {
+      "id": "old-b",
+      "scope": null,
+      "private": false,
+      "lines": [
+        "[10:00:00] 对方 1：先画橙色标记。"
+      ]
+    },
+    {
+      "id": "phone-new",
+      "scope": "scene-a",
+      "private": false,
+      "lines": [
+        "[10:00:00] 对方 1：还有一张图纸。"
+      ]
+    },
+    {
+      "id": "private-a",
+      "scope": "scene-private",
+      "private": true,
+      "lines": [
+        "[10:00:00] 对方 1：检查纸飞机。"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "case": "same_scene_same_label_and_second_number",
+      "active": [
+        "phone-a",
+        "phone-b",
+        "phone-c"
+      ],
+      "anchor": "phone-a",
+      "line": 0,
+      "input": "乔小弦",
+      "matches": [
+        [
+          "phone-a",
+          0
+        ],
+        [
+          "phone-b",
+          0
+        ]
+      ]
+    },
+    {
+      "case": "same_name_different_participants",
+      "active": [
+        "phone-a",
+        "phone-b"
+      ],
+      "anchor": "phone-a",
+      "line": 1,
+      "input": "乔小弦",
+      "matches": [
+        [
+          "phone-a",
+          1
+        ]
+      ]
+    },
+    {
+      "case": "legacy_roots_same_second",
+      "active": [
+        "old-a",
+        "old-b"
+      ],
+      "anchor": "old-a",
+      "line": 0,
+      "input": "蒲明纸",
+      "matches": [
+        [
+          "old-a",
+          0
+        ]
+      ]
+    },
+    {
+      "case": "group_extension",
+      "active": [
+        "phone-a",
+        "phone-b",
+        "phone-new"
+      ],
+      "anchor": "phone-a",
+      "line": 0,
+      "input": "乔小弦",
+      "matches": [
+        [
+          "phone-a",
+          0
+        ],
+        [
+          "phone-b",
+          0
+        ],
+        [
+          "phone-new",
+          0
+        ]
+      ]
+    },
+    {
+      "case": "anchor_removed",
+      "active": [
+        "phone-b",
+        "phone-new"
+      ],
+      "anchor": "phone-a",
+      "line": 0,
+      "input": "乔小弦",
+      "matches": [
+        [
+          "phone-b",
+          0
+        ],
+        [
+          "phone-new",
+          0
+        ]
+      ]
+    },
+    {
+      "case": "private",
+      "active": [
+        "private-a"
+      ],
+      "anchor": "private-a",
+      "line": 0,
+      "input": "佟纸羽",
+      "matches": [
+        [
+          "private-a",
+          0
+        ]
+      ],
+      "publicMatches": []
+    },
+    {
+      "case": "rename_replaces_search_and_summary_input",
+      "active": [
+        "phone-a",
+        "phone-b"
+      ],
+      "anchor": "phone-a",
+      "line": 0,
+      "input": "乔小弦",
+      "renamed": "杭纸舟",
+      "matches": [
+        [
+          "phone-a",
+          0
+        ],
+        [
+          "phone-b",
+          0
+        ]
+      ],
+      "searchBefore": "乔小弦",
+      "searchAfter": "杭纸舟",
+      "summaryLine": "[10:00:00] 杭纸舟：纸鸢档案今天核对。"
+    }
+  ]
+}

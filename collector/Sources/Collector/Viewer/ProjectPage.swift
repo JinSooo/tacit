@@ -10,6 +10,22 @@ struct ProjectPage: View {
   @State private var pendingEvidence: (revision: Int, records: [ProjectEvidence])?
   @State private var loadingMore = false
   @State private var moreError: String?
+  @State private var closedTasks: [ClosedTask] = []
+
+  private struct ClosedTask {
+    let thread: HubThread
+    let index: Int
+    let status: HubAPI.TaskStatus
+  }
+
+  private func withUndoRows(_ threads: [HubThread]) -> [HubThread] {
+    var rows = threads
+    for task in closedTasks.sorted(by: { $0.index < $1.index }) {
+      rows.removeAll { $0.id == task.thread.id }
+      rows.insert(task.thread, at: min(task.index, rows.count))
+    }
+    return rows
+  }
 
   private var reading: ProjectReading { store.session(in: location.stack).state(location) { ProjectReading() } }
   private var context: Loader<[HubThread]> { reading.context }
@@ -45,7 +61,7 @@ struct ProjectPage: View {
       if let project = store.project(id) {
         ToolbarItem(placement: .primaryAction) {
           Menu {
-            Button(L10n.removeProject, role: .destructive) { store.projectToRemove = project }.disabled(store.removingProject)
+            ProjectMenuActions(project: project)
           } label: { PhIcon("dots-three", size: PhIcon.toolbar, label: L10n.more) }
             .menuIndicator(.hidden).help(L10n.more)
         }
@@ -135,20 +151,37 @@ struct ProjectPage: View {
       ReadingNote(readingScale: readingScale, text: error, tone: .problem) { Task { await loadContext() } }
         .padding(.horizontal, TimelineReadingLayout.edge)
     } else if reading.contextRevision == store.revision, let list = context.value {
-      if list.isEmpty {
+      let rows = withUndoRows(list)
+      if rows.isEmpty {
         ReadingNote(readingScale: readingScale, text: L10n.noTasksInProgress, scale: .section)
           .padding(.horizontal, TimelineReadingLayout.edge)
       } else {
         VStack(alignment: .leading, spacing: 0) {
-          ForEach(list) { thread in
-            ProjectContextRow(thread: thread, location: location, expanded: reading.expandedThread == thread.id) {
+          ForEach(rows) { thread in
+            let closed = closedTasks.first { $0.thread.id == thread.id }
+            ProjectContextRow(thread: thread, location: location, expanded: reading.expandedThread == thread.id,
+                              closedStatus: closed?.status) {
               reading.expandedThread = reading.expandedThread == thread.id ? nil : thread.id
+            } onStatus: { status in
+              try await store.setTaskStatus(thread.id, to: status)
+              if status == .active, let closed {
+                var restored = context.value ?? []
+                if !restored.contains(where: { $0.id == thread.id }) {
+                  restored.insert(thread, at: min(closed.index, restored.count))
+                  context.value = restored
+                }
+                closedTasks.removeAll { $0.thread.id == thread.id }
+              } else if let index = rows.firstIndex(where: { $0.id == thread.id }) {
+                closedTasks.append(.init(thread: thread, index: index, status: status))
+              }
             }
           }
         }
-        Text(L10n.newSessionsGetContextForTheseTasks)
-          .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
-          .padding(.horizontal, TimelineReadingLayout.edge)
+        if list.contains(where: { thread in !closedTasks.contains { $0.thread.id == thread.id } }) {
+          Text(L10n.newSessionsGetContextForTheseTasks)
+            .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
+            .padding(.horizontal, TimelineReadingLayout.edge)
+        }
       }
     } else {
       DelayedProgress(label: L10n.loadingTasksInProgress)
@@ -291,11 +324,37 @@ private struct ProjectContextRow: View {
   let thread: HubThread
   let location: ReadingSession.Location
   let expanded: Bool
+  let closedStatus: HubAPI.TaskStatus?
   let onToggle: () -> Void
+  let onStatus: (HubAPI.TaskStatus) async throws -> Void
   @Environment(ViewerStore.self) private var store
   @State private var hovering = false
+  @State private var changingStatus = false
+  @State private var statusError: String?
 
   var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      if let closedStatus {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+          Text(thread.title).font(.system(size: TextSize.title, weight: .medium)).foregroundStyle(Palette.ink)
+          Spacer()
+          Text(closedStatus == .done ? L10n.done : L10n.abandonedTask).foregroundStyle(Palette.muted)
+          Button(L10n.undoTaskChange) { updateStatus(.active) }
+            .buttonStyle(.accentLink).disabled(changingStatus)
+        }
+        .font(.system(size: TextSize.meta))
+        .padding(.horizontal, TimelineReadingLayout.edge).padding(.vertical, 14)
+      } else {
+        openRow
+      }
+      if let statusError {
+        ReadingNote(text: statusError, tone: .problem)
+          .padding(.horizontal, TimelineReadingLayout.edge)
+      }
+    }
+  }
+
+  private var openRow: some View {
     VStack(alignment: .leading, spacing: 0) {
       Button { Motion.animate { onToggle() } } label: {
         // 和时间线的段同一种行：不画分隔线，指着时整行浅底，箭头只在指着或展开时出现（不出现时仍占位）。
@@ -337,6 +396,10 @@ private struct ProjectContextRow: View {
       .hoverState($hovering)
       .accessibilityValue(expanded ? L10n.expanded : L10n.collapsed)
       .accessibilityHint(expanded ? L10n.collapseTaskHistory : L10n.expandTaskHistory)
+      .contextMenu {
+        Button(L10n.done) { updateStatus(.done) }.disabled(changingStatus)
+        Button(L10n.abandonTask) { updateStatus(.abandoned) }.disabled(changingStatus)
+      }
       if expanded {
         VStack(alignment: .leading, spacing: 12) {
           StoryUpdates(threadId: thread.id, location: location)
@@ -346,6 +409,18 @@ private struct ProjectContextRow: View {
         .padding(.leading, TimelineReadingLayout.edge + 16).padding(.bottom, 16)
         .transition(.reveal)
       }
+    }
+  }
+
+  private func updateStatus(_ status: HubAPI.TaskStatus) {
+    guard !changingStatus else { return }
+    changingStatus = true
+    statusError = nil
+    Task {
+      defer { changingStatus = false }
+      do { try await onStatus(status) }
+      catch is CancellationError {}
+      catch { statusError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
     }
   }
 }

@@ -1,5 +1,6 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.data.DiagnosticButton
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -12,6 +13,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -21,10 +24,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -39,9 +46,16 @@ import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.audio.TranscriptDetail
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.localizeTranscriptLines
-import top.jinso.tacit.core.readableTranscriptTurns
+import top.jinso.tacit.core.numberedParticipant
+import top.jinso.tacit.core.TranscriptLine
+import top.jinso.tacit.core.TranscriptTurn
 import top.jinso.tacit.core.speakerDisplayName
 import top.jinso.tacit.core.transcriptLine
+import top.jinso.tacit.core.TranscriptLineConflict
+import top.jinso.tacit.core.TranscriptLineCorrection
+import top.jinso.tacit.core.RejectedConversationLine
+import top.jinso.tacit.core.editableTranscriptLine
+import top.jinso.tacit.core.trimLineText
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.Vault
@@ -56,23 +70,18 @@ private data class ConversationContent(
     val summary: ConversationSummary?,
     val sourceTranscripts: Map<String, ConversationTranscript>,
     val sources: List<List<ConversationPointSource>>,
+    val editable: Set<String>,
+    val originals: Map<String, Map<Int, String>>,
+    val conflicts: Map<String, Map<Int, RejectedConversationLine>>,
     val vaultVersion: Long,
 )
 
 private data class RenderedConversation(
     val transcripts: List<ConversationTranscript>,
-    val parts: List<RenderedConversationPart>,
+    val details: Map<String, TranscriptDetail>,
+    val paragraphs: List<ConversationParagraph>,
     val audioVersion: Long,
 )
-
-private data class RenderedConversationPart(val transcript: ConversationTranscript, val detail: TranscriptDetail) {
-    val reading = readableConversationPart(transcript, detail.body)
-    val lines = detail.body.lines().map(::transcriptLine)
-}
-
-private data class ConversationTurnRow(val part: RenderedConversationPart, val turnIndex: Int?) {
-    val key get() = turnKey(part.transcript.record.id, turnIndex)
-}
 
 private data class OriginalLineRow(val transcript: ConversationTranscript, val lineIndex: Int) {
     val key get() = originalLineKey(transcript.revision.id, lineIndex)
@@ -80,19 +89,21 @@ private data class OriginalLineRow(val transcript: ConversationTranscript, val l
 }
 
 private class ConversationJump(
-    val summaryId: String,
-    val pointIndex: Int,
+    val summaryId: String?,
+    val pointIndex: Int?,
     val sources: List<ConversationPointSource>,
 )
 
 private data class ConversationHighlight(
     val content: ConversationContent,
-    val reading: List<RenderedConversationPart>,
-    val ranges: Map<String, List<IntRange?>>,
+    val sources: Set<ConversationPointSource>,
     val opacity: State<Float>,
 )
 
-private fun turnKey(recordId: String, turnIndex: Int?) = "turn:$recordId:$turnIndex"
+private fun turnKey(index: Int, paragraph: ConversationParagraph): String {
+    val first = paragraph.sentences.first().source ?: return "turn:$index"
+    return "turn:${first.revisionId}:${first.lineIndex}"
+}
 private fun originalLineKey(revisionId: String, lineIndex: Int) = "line:$revisionId:$lineIndex"
 private const val SOURCE_HIGHLIGHT_HOLD_MS = 1_500L
 
@@ -104,18 +115,20 @@ internal fun ConversationDetail(
 ) {
     val format = uiFormat()
     val strings = uiStrings()
-    val ordered = remember(records) { records.sortedBy { it.start } }
+    val ordered = remember(records) { records.sortedWith(compareBy({ it.start }, { it.id })) }
     val audio = remember(app) { AudioController(app) }
     val audioChanges by audio.changes.collectAsState()
     val changes by vault.changes.collectAsState()
     var refresh by remember { mutableIntStateOf(0) }
     // Keeps showing the last loaded version while a reload runs; a failed read offers a retry.
     val loaded by produceState<Result<ConversationContent>?>(null, ordered, changes, refresh) {
+        val version = changes
         value = try { Result.success(withContext(Dispatchers.IO) {
             val transcripts = ordered.mapNotNull { previous ->
                 ensureActive()
                 val record = vault.get(previous.id) ?: return@mapNotNull null
-                ConversationTranscript(record, vault.latestCorrection(record.id) ?: record)
+                val revision = vault.latestCorrection(record.id) ?: record
+                ConversationTranscript(record, revision, vault.participantAliases(record.id, revision.body))
             }
             val byId = transcripts.associateBy { it.record.id }
             val excluded = vault.summaryExclusions(byId.keys)
@@ -127,11 +140,16 @@ internal fun ConversationDetail(
             val others = (otherIds - otherExclusions).mapNotNull { id ->
                 ensureActive()
                 val record = vault.get(id)?.takeIf { it.source == Sources.AUDIO } ?: return@mapNotNull null
-                ConversationTranscript(record, vault.latestCorrection(id) ?: record).takeUnless { it.sensitive }
+                val revision = vault.latestCorrection(id) ?: record
+                ConversationTranscript(record, revision, vault.participantAliases(id, revision.body, allowPrivate = false))
+                    .takeUnless { it.sensitive }
             }
             val sourceTranscripts = byId + others.associateBy { it.record.id }
+            val editable = sourceTranscripts.keys.filterTo(mutableSetOf(), vault::canCorrectConversationLine)
             ConversationContent(transcripts, excluded, summary, sourceTranscripts,
-                availablePointSources(summary?.pointSources, sourceTranscripts), changes)
+                availablePointSources(summary?.pointSources, sourceTranscripts), editable,
+                sourceTranscripts.mapValues { (id, transcript) -> vault.previousConversationLines(id, transcript.revision) },
+                editable.associateWith(vault::conflictedConversationLines), version)
         }) } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -144,17 +162,14 @@ internal fun ConversationDetail(
     val rendered by produceState<RenderedConversation?>(null, transcripts, audioChanges) {
         if (transcripts == null) return@produceState
         value = withContext(Dispatchers.IO) {
-            val originals = transcripts.filter { it.record.source == Sources.AUDIO && !it.corrected }
-                .associate { it.record.id to it.revision.body }
+            val originals = transcripts.filter { it.record.source == Sources.AUDIO }
+                .associate { it.record.id to it.record.body }
             val details = if (originals.isEmpty()) emptyMap()
                 else runCatching { audio.transcriptDetails(originals).get() }.getOrDefault(emptyMap())
-            RenderedConversation(transcripts, transcripts.map { transcript ->
-                ensureActive()
-                RenderedConversationPart(transcript, details[transcript.record.id] ?: TranscriptDetail(transcript.revision.body))
-            }, audioChanges)
+            RenderedConversation(transcripts, details, readableConversation(transcripts, details), audioChanges)
         }
     }
-    val reading = rendered?.takeIf { it.transcripts == transcripts }?.parts
+    val reading = rendered?.takeIf { it.transcripts == transcripts }
     var excluding by remember { mutableStateOf<Set<String>>(emptySet()) }
     val scope = rememberCoroutineScope()
     if (excluding.isNotEmpty()) AlertDialog(
@@ -182,14 +197,14 @@ internal fun ConversationDetail(
         dismissButton = { TextAction(strings.text(R.string.cancel), { excluding = emptySet() }) },
     )
     val context = LocalContext.current
-    val details = remember(reading) { reading.orEmpty().map { it.detail } }
+    val details = remember(reading) { reading?.details?.values?.toList().orEmpty() }
     val player = rememberTranscriptPlayer(audio, details, notify)
     // Copying and sharing wait for the current revision of both the records and the audio ledger.
     val currentContent = content?.takeIf { it.vaultVersion == changes }
     val currentReading = rendered?.takeIf { currentContent != null && it.transcripts == currentContent.transcripts && it.audioVersion == audioChanges }
     val summary = content?.summary
     val title = summary?.title?.takeIf(String::isNotBlank)
-    val hasPrivate = transcripts.orEmpty().any { it.sensitive }
+    val hasPrivate = transcripts.orEmpty().any { it.sensitive || it.aliases.values.any { alias -> alias.private } }
     val dateTime = transcripts?.takeIf { it.isNotEmpty() }?.let { current ->
         format.detailTimeLabel(current.first().record.start, current.maxOf { it.record.end ?: it.record.start }, includeYear = true)
     }
@@ -197,16 +212,12 @@ internal fun ConversationDetail(
     fun exportText(): String? {
         if (currentContent == null || currentReading == null || dateTime == null ||
             vault.changes.value != currentContent.vaultVersion || audio.changes.value != currentReading.audioVersion) return null
-        val turns = currentReading.parts.flatMap { part ->
-            if (part.transcript.corrected) transcriptParagraphs(part.detail.body)
-            else readableTranscriptTurns(part.detail.body).map { it.line }
-        }
-        return conversationShareText(title, dateTime, summary?.summary, summary?.points.orEmpty(), turns) {
+        return conversationShareText(title, dateTime, summary?.summary, summary?.points.orEmpty(), currentReading.paragraphs) {
             speakerDisplayName(it, format.lang, strings)
         }
     }
     val canExport = LocalContentActive.current && currentReading != null && dateTime != null &&
-        details.any { it.body.isNotBlank() }
+        currentReading.transcripts.any { it.revision.body.isNotBlank() }
     Column(Modifier.fillMaxSize()) {
         PageBar("", onBack) {
             IconButton(enabled = canExport, onClick = {
@@ -224,9 +235,13 @@ internal fun ConversationDetail(
             when {
                 loading -> Box(Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) { ProgressLine() }
                 current == null -> Box(Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) {
-                    ReadRetryRow(strings.text(R.string.conversation_unavailable), { refresh++ })
+                    ReadRetryRow(strings.text(R.string.conversation_unavailable), {
+                        app.recentOperations.record(DiagnosticButton.RETRY)
+                        refresh++
+                    })
                 }
-                else -> ConversationReading(current, reading, player, target, onSelect) { excluding = it }
+                else -> ConversationReading(current, reading, player, target, vault, audio, onSelect, notify,
+                    current.vaultVersion == changes, scope, onRefresh = { refresh++ }) { excluding = it }
             }
         }
     }
@@ -235,14 +250,21 @@ internal fun ConversationDetail(
 @Composable
 private fun ConversationReading(
     content: ConversationContent,
-    reading: List<RenderedConversationPart>?,
+    reading: RenderedConversation?,
     player: TranscriptPlayer,
     target: ConversationSearchTarget?,
+    vault: Vault,
+    audioController: AudioController,
     onSelect: (HistoryRecord) -> Unit,
+    notify: (String) -> Unit,
+    currentVersion: Boolean,
+    saveScope: CoroutineScope,
+    onRefresh: () -> Unit,
     onExclude: (Set<String>) -> Unit,
 ) {
     val format = uiFormat()
     val strings = uiStrings()
+    val context = LocalContext.current
     val transcripts = content.transcripts
     if (transcripts.isEmpty()) {
         Box(Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) { Caption(strings.text(R.string.conversation_removed)) }
@@ -252,97 +274,156 @@ private fun ConversationReading(
     val active = LocalContentActive.current
     val reduceMotion by rememberUpdatedState(LocalReduceMotion.current)
     val listState = rememberLazyListState()
-    var expanded by rememberSaveable(conversationId) { mutableStateOf(false) }
-    var rawRevisions by remember(conversationId) { mutableStateOf(emptySet<String>()) }
+    var showRaw by rememberSaveable(conversationId) { mutableStateOf(false) }
+    var extraRoots by remember(conversationId) { mutableStateOf(emptySet<String>()) }
     var jump by remember(conversationId) { mutableStateOf<ConversationJump?>(null) }
     var highlight by remember(conversationId) { mutableStateOf<ConversationHighlight?>(null) }
+    var draft by remember(conversationId) { mutableStateOf<ConversationLineDraft?>(null) }
+    var savingLine by remember(conversationId) { mutableStateOf(false) }
+    var lineError by remember(conversationId) { mutableStateOf(false) }
+    var nameDraft by remember(conversationId) { mutableStateOf<ConversationAliasDraft?>(null) }
+    var savingName by remember(conversationId) { mutableStateOf(false) }
+    var nameError by remember(conversationId) { mutableStateOf(false) }
+    fun nameTarget(source: ConversationPointSource?): ConversationAliasDraft? {
+        if (source == null || source.recordId !in content.editable || !currentVersion || draft != null || nameDraft != null) return null
+        val transcript = content.sourceTranscripts[source.recordId] ?: return null
+        val participant = transcript.lines.getOrNull(source.lineIndex)?.let(::numberedParticipant) ?: return null
+        val alias = transcript.aliases[participant]
+        return ConversationAliasDraft(source, alias?.revision, alias?.name.orEmpty())
+    }
+    fun saveName() {
+        val editing = nameDraft ?: return
+        if (savingName) return
+        savingName = true
+        nameError = false
+        saveScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val source = editing.source
+                    val knownScene = audioController.listConversations().get().singleOrNull { source.recordId in it.recordIds }
+                    vault.setParticipantAlias(source.recordId, source.revisionId, source.lineIndex, editing.expected,
+                        editing.input, knownScene?.recordIds.orEmpty().toSet())
+                }
+                nameDraft = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                nameError = true
+            } finally { savingName = false }
+        }
+    }
+    val nameEditor: @Composable () -> Unit = {
+        nameDraft?.let { editing ->
+            ParticipantNameEditor(editing.input, savingName, nameError,
+                change = { nameDraft = editing.copy(input = it) }, save = ::saveName, cancel = { nameDraft = null })
+        }
+    }
+    LaunchedEffect(content.vaultVersion, draft?.awaiting) {
+        val pending = draft?.takeIf { it.awaiting != null } ?: return@LaunchedEffect
+        val root = content.sourceTranscripts[pending.root] ?: return@LaunchedEffect
+        val index = pending.version.lineIndex
+        if (content.conflicts[pending.root]?.get(index)?.awaiting != null) return@LaunchedEffect
+        val text = root.lines.getOrNull(index)?.let(::editableTranscriptLine)?.text ?: return@LaunchedEffect
+        if (trimLineText(text).isEmpty()) return@LaunchedEffect
+        draft = pending.copy(version = pending.version.copy(expectedRevisionId = root.revision.id, originalText = text), awaiting = null)
+    }
+    fun saveLine() {
+        val edited = draft ?: return
+        if (savingLine || edited.awaiting != null) return
+        savingLine = true
+        lineError = false
+        saveScope.launch {
+            try {
+                withContext(Dispatchers.IO) { vault.correctConversationLine(edited.root, edited.version, edited.input) }
+                draft = null
+            } catch (error: TranscriptLineConflict) {
+                val revision = error.revisionId
+                val text = error.currentText
+                if (revision != null && text != null && trimLineText(text).isNotEmpty()) {
+                    draft = edited.copy(version = edited.version.copy(expectedRevisionId = revision, originalText = text), conflict = true)
+                } else {
+                    draft = null
+                    copyRecordText(context, edited.input, content.sourceTranscripts[edited.root]?.sensitive == true)
+                    notify(strings.text(R.string.conversation_line_gone_copied))
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                lineError = true
+            } finally {
+                savingLine = false
+            }
+        }
+    }
 
-    val turns = remember(reading) {
-        reading.orEmpty().flatMap { part ->
-            if (part.transcript.corrected && part.detail.body.isNotBlank()) listOf(ConversationTurnRow(part, null))
-            else part.reading.turns.indices.map { ConversationTurnRow(part, it) }
-        }
+    val turns = reading?.paragraphs.orEmpty()
+    val spellings = remember(content.summary, currentVersion) {
+        if (currentVersion) content.summary?.nameSpellings.orEmpty().groupBy { it.source } else emptyMap()
     }
-    val rawTranscripts = remember(content.sourceTranscripts, expanded, rawRevisions) {
-        if (!expanded) emptyList() else content.sourceTranscripts.values
-            .filter { it.revision.id in rawRevisions }.sortedBy { it.record.start }
+    val originalLines = remember(content, showRaw, extraRoots) {
+        if (!showRaw) emptyList() else (transcripts + extraRoots.mapNotNull(content.sourceTranscripts::get))
+            .distinctBy { it.record.id }.sortedWith(compareBy({ it.record.start }, { it.record.id }))
+            .flatMap { transcript -> transcript.lines.indices.map { OriginalLineRow(transcript, it) } }
     }
-    val originalLines = remember(rawTranscripts) {
-        rawTranscripts.flatMap { transcript ->
-            transcript.lines.mapIndexed { index, _ -> OriginalLineRow(transcript, index) }
-        }
-    }
-    val originalCount = remember(transcripts, rawTranscripts) { (transcripts + rawTranscripts).distinct().size }
     val latestContent by rememberUpdatedState(content)
     val latestReading by rememberUpdatedState(reading)
-    val latestTurns by rememberUpdatedState(turns)
     val latestOriginalLines by rememberUpdatedState(originalLines)
-    // Search: highlight every match in the conversation, and bring the opened record's first match into view once.
+
+    // Search still highlights the whole transcript. A hit hidden by cleanup opens the exact raw line.
     var located by rememberSaveable(target) { mutableStateOf(false) }
-    val searchMatches = remember(reading, target) {
-        val query = target?.query ?: return@remember emptyMap<String, List<IntRange>>()
-        turns.mapNotNull { row ->
-            val part = row.part
-            val ranges = if (row.turnIndex == null) transcriptHighlights(transcriptParagraphs(part.detail.body), query).values.flatten()
-                else transcriptHighlights(listOf(part.reading.turns[row.turnIndex].line), query)[0].orEmpty()
-            ranges.takeIf { it.isNotEmpty() }?.let { row.key to it }
-        }.toMap()
+    val searchMatches = remember(turns, target) {
+        target?.let { transcriptHighlights(turns.map { it.line }, target.query) }.orEmpty()
     }
-    val locateKey = remember(searchMatches, target) {
-        turns.firstOrNull { it.part.transcript.record.id == target?.recordId && it.key in searchMatches }?.key
+    val searchPosition = remember(turns, target) {
+        if (target == null || target.lineIndex != null) null else turns.withIndex().firstNotNullOfOrNull { (index, paragraph) ->
+            val first = paragraph.sentences.firstNotNullOfOrNull { sentence ->
+                if (sentence.source?.recordId != target.recordId) return@firstNotNullOfOrNull null
+                transcriptHighlights(listOf(sentence.line), target.query)[0]?.firstOrNull()?.let {
+                    (it.first + sentence.range.first)..(it.last + sentence.range.first)
+                }
+            }
+            first?.let { index to it }
+        }
     }
-    LaunchedEffect(locateKey, active) {
-        if (located || !active) return@LaunchedEffect
-        val key = locateKey ?: return@LaunchedEffect
-        // Compose the row first (one header precedes the turns); the row's own text then places the phrase.
-        val index = latestTurns.indexOfFirst { it.key == key }
-        if (index >= 0) listState.scrollToItem(1 + index)
+    LaunchedEffect(reading, target, active) {
+        if (located || !active || reading == null || target == null) return@LaunchedEffect
+        if (!showRaw && searchPosition != null) {
+            listState.scrollToItem(1 + searchPosition.first)
+        } else {
+            val transcript = content.sourceTranscripts[target.recordId] ?: return@LaunchedEffect
+            val line = target.lineIndex?.takeIf { it in transcript.lines.indices } ?: transcript.lines.indexOfFirst {
+                transcriptHighlights(listOf(transcriptLine(it)), target.query).isNotEmpty()
+            }
+            if (line >= 0) {
+                jump = ConversationJump(null, null, listOf(transcript.source(line)))
+                located = true
+            }
+        }
     }
     LaunchedEffect(jump, active) {
         val request = jump ?: return@LaunchedEffect
         try {
             highlight = null
             if (!active) return@LaunchedEffect
-            // One replaceable request. Resolve against the version that is ready to display.
-            val (current, loaded) = snapshotFlow { latestReading?.let { latestContent to it } }.filterNotNull().first()
-            if (current.summary?.id != request.summaryId) return@LaunchedEffect
-            val valid = current.sources.getOrNull(request.pointIndex).orEmpty()
-            val targets = request.sources.filter { it in valid }
-            if (targets.isEmpty()) return@LaunchedEffect
-            val parts = loaded.associateBy { it.transcript.record.id }
-            val originalRevisions = mutableSetOf<String>()
-            val positions = targets.map { source ->
-                val passage = parts[source.recordId]?.reading?.passages?.get(source.lineIndex)
-                if (passage != null) turnKey(source.recordId, passage.turnIndex) to passage.range
-                else {
-                    originalRevisions += source.revisionId
-                    // A raw citation covers the entire displayed line, including its localized speaker label.
-                    originalLineKey(source.revisionId, source.lineIndex) to null
-                }
-            }
-            if (originalRevisions.isNotEmpty()) {
-                rawRevisions = originalRevisions
-                expanded = true
-            }
-            val firstKey = positions.first().first
+            val current = snapshotFlow { latestReading?.let { latestContent } }.filterNotNull().first()
+            val targets = if (request.pointIndex != null) {
+                if (current.summary?.id != request.summaryId) return@LaunchedEffect
+                val valid = current.sources.getOrNull(request.pointIndex).orEmpty()
+                request.sources.filter { it in valid }
+            } else availablePointSources(listOf(request.sources), current.sourceTranscripts).single()
+            val first = targets.firstOrNull() ?: return@LaunchedEffect
+            extraRoots = targets.map { it.recordId }.toSet()
+            player.stop()
+            showRaw = true
             val index = snapshotFlow {
-                if (latestContent != current || latestReading !== loaded || (originalRevisions.isNotEmpty() && !expanded)) -1
-                else {
-                    // One header precedes the turns, and the original-transcript link precedes its lines.
-                    val turn = latestTurns.indexOfFirst { it.key == firstKey }
-                    val line = latestOriginalLines.indexOfFirst { it.key == firstKey }
-                    val row = when {
-                        turn >= 0 -> 1 + turn
-                        line >= 0 -> 2 + latestTurns.size + line
-                        else -> null
-                    }
-                    row?.takeIf { it < listState.layoutInfo.totalItemsCount }
-                }
+                if (latestContent != current) -1
+                else latestOriginalLines.indexOfFirst { it.key == originalLineKey(first.revisionId, first.lineIndex) }
+                    .takeIf { it >= 0 && it + 1 < listState.layoutInfo.totalItemsCount }?.plus(1)
             }.filterNotNull().first()
             if (index < 0) return@LaunchedEffect
             if (reduceMotion) listState.scrollToItem(index) else listState.animateScrollToItem(index)
             val opacity = Animatable(1f)
-            highlight = ConversationHighlight(current, loaded, positions.groupBy({ it.first }, { it.second }), opacity.asState())
+            highlight = ConversationHighlight(current, targets.toSet(), opacity.asState())
             delay(SOURCE_HIGHLIGHT_HOLD_MS)
             if (!reduceMotion) opacity.animateTo(0f, Motion.exit())
         } finally {
@@ -384,51 +465,102 @@ private fun ConversationReading(
                     Spacer(Modifier.height(20.dp))
                 }
                 if (reading == null) ProgressLine()
-                else if (reading.none { it.detail.body.isNotBlank() }) {
-                    Text(strings.text(R.string.conversation_no_transcript), color = tacitColors.muted)
-                }
+                else if (transcripts.any { it.revision.body.isNotBlank() }) {
+                    DisableSelection {
+                        DetailLink(strings.text(if (showRaw) R.string.conversation_show_readable else R.string.conversation_show_original)) {
+                            if (savingName) return@DetailLink
+                            nameDraft = null
+                            jump = null
+                            highlight = null
+                            extraRoots = emptySet()
+                            showRaw = !showRaw
+                            if (showRaw) player.stop()
+                            else if (!savingLine) draft = null
+                        }
+                    }
+                    if (!showRaw && turns.isEmpty()) Caption(strings.text(R.string.conversation_no_transcript))
+                } else Caption(strings.text(R.string.conversation_no_transcript))
             }
-            itemsIndexed(turns, key = { _, row -> row.key }) { index, row ->
-                val part = row.part
-                val audio = part.detail.audio.filterValues(player::available)
-                val gap = when {
-                    index == 0 -> 0.dp
-                    turns[index - 1].part === part && audio.isEmpty() -> 20.dp
-                    else -> 24.dp
+            if (!showRaw) itemsIndexed(turns, key = ::turnKey) { index, paragraph ->
+                val audio = paragraph.sentences.mapIndexedNotNull { i, line -> line.audio?.takeIf(player::available)?.let { i to it } }.toMap()
+                val match = searchPosition?.second?.takeIf { searchPosition.first == index }
+                val locate: (() -> Unit)? = if (!located && match != null) ({ located = true }) else null
+                val allMatches = searchMatches[index].orEmpty()
+                val matches = if (match != null) listOf(match) + allMatches.filterNot { it == match } else allMatches
+                val sources = paragraph.sentences.mapNotNull { sentence ->
+                    sentence.source?.let { it to sentence.line.text }
                 }
-                Box(Modifier.padding(top = gap)) {
-                    val locate: (() -> Unit)? = if (!located && row.key == locateKey) ({ located = true }) else null
-                    if (row.turnIndex == null) ReadingBody(part.detail.body, transcript = true,
-                        searchQuery = target?.query, onLocated = locate)
-                    else {
-                        val turn = part.reading.turns[row.turnIndex]
-                        val text = sourceHighlight(turn.line.text, row.key,
-                            highlight?.takeIf { it.content == content && it.reading === reading })
-                        TranscriptTurnReading(turn, part.lines, audio, player, text,
-                            matches = searchMatches[row.key].orEmpty(), onLocated = locate)
+                val (text, marks) = remember(paragraph, spellings) { spellConversationParagraph(paragraph, spellings) }
+                val linkStyle = TextLinkStyles(style = SpanStyle(textDecoration = TextDecoration.Underline))
+                val display = buildAnnotatedString {
+                    append(text)
+                    for (mark in marks) addLink(LinkAnnotation.Clickable("original:${mark.start}", linkStyle) {
+                        notify(strings.text(R.string.conversation_spelling_original, mark.original))
+                    }, mark.start, mark.end)
+                }
+                Box(Modifier.padding(top = if (index == 0) 0.dp else 20.dp)) {
+                    val offer = sources.firstNotNullOfOrNull { nameTarget(it.first) }
+                    val open = offer?.let { edit -> { nameError = false; nameDraft = edit } }
+                    Column {
+                        val paragraphPrivate = sources.any { content.sourceTranscripts[it.first.recordId]?.sensitive == true }
+                        ParticipantNameMenu(open, paragraphPrivate, copyText = {
+                            val current = currentVersion && vault.changes.value == content.vaultVersion
+                            if (!current) onRefresh()
+                            display.text.takeIf { current }
+                        }) {
+                            TranscriptTurnReading(TranscriptTurn(paragraph.line, paragraph.sentences.indices.toList()),
+                                paragraph.sentences.map { it.line }, audio, player, text = display, matches = matches, onLocated = locate,
+                                namedSpeaker = paragraph.named,
+                                speakerAction = if (sources.size < 2) null else {
+                                    { ConversationOriginalAction(sources) { jump = ConversationJump(null, null, listOf(it)) } }
+                                })
+                        }
+                        if (sources.any { it.first == nameDraft?.source }) nameEditor()
                     }
                 }
             }
-            item("originals") {
-                DisableSelection {
-                    Spacer(Modifier.height(12.dp))
-                    DetailLink(strings.quantity(R.plurals.original_transcript_count, originalCount, countLabel(originalCount)), expanded) {
-                        expanded = !expanded
-                        if (!expanded) rawRevisions = emptySet()
-                    }
-                }
-            }
-            itemsIndexed(originalLines, key = { _, row -> row.key }) { index, row ->
+            itemsIndexed(originalLines, key = { _, row -> "raw:${row.transcript.record.id}:${row.lineIndex}" }) { index, row ->
                 val startsRecord = index > 0 && originalLines[index - 1].transcript != row.transcript
+                val root = row.transcript.record.id
+                val rowDraft = draft?.takeIf { it.root == root && it.version.lineIndex == row.lineIndex }
+                val parts = editableTranscriptLine(row.text)
                 if (row.text.isBlank()) Spacer(Modifier.height(12.dp))
+                else if (nameDraft?.source == row.transcript.source(row.lineIndex)) nameEditor()
+                else if (rowDraft != null) Box(Modifier.padding(top = if (startsRecord) 20.dp else 0.dp)) {
+                    ConversationInlineEditor(rowDraft, parts, savingLine, lineError,
+                        onChange = { draft = rowDraft.copy(input = it) }, onSave = ::saveLine, onCancel = { draft = null })
+                }
                 else {
-                    val source = highlight?.takeIf { it.content == content && it.reading === reading && row.key in it.ranges }
-                    val text = originalSourceText(row.text, format.lang, strings, source?.let { sourceHighlightStyle(it) })
-                    Text(text, Modifier.padding(top = if (startsRecord) 24.dp else 0.dp),
-                        color = tacitColors.readingBody, style = readingTextStyle)
+                    val source = highlight?.takeIf { it.content == content && row.transcript.source(row.lineIndex) in it.sources }
+                    val text = originalSourceText(row.transcript.displayLine(row.lineIndex),
+                        if (row.transcript.alias(row.lineIndex)?.name == null) format.lang else AppLang.ZH,
+                        strings, source?.let { sourceHighlightStyle(it) })
+                    val matches = target?.let {
+                        transcriptHighlights(listOf(TranscriptLine("", text.text)), it.query)[0]
+                    }.orEmpty()
+                    val rejected = content.conflicts[root]?.get(row.lineIndex)
+                    val canEdit = root in content.editable && trimLineText(parts.text).isNotEmpty() && draft == null && !savingLine && nameDraft == null
+                    val naming = nameTarget(row.transcript.source(row.lineIndex))
+                    ConversationOriginalLine(text, Modifier.padding(top = if (startsRecord) 20.dp else 0.dp), matches,
+                        private = row.transcript.sensitive || row.transcript.alias(row.lineIndex)?.private == true,
+                        before = content.originals[root]?.get(row.lineIndex), rejected = rejected != null,
+                        onName = naming?.let { edit -> { nameError = false; nameDraft = edit } },
+                        canCopy = {
+                            val current = currentVersion && vault.changes.value == content.vaultVersion &&
+                                vault.isCurrentConversationRevision(root, row.transcript.revision.id)
+                            if (!current) onRefresh()
+                            current
+                        },
+                        onEdit = if (!canEdit) null else {
+                            {
+                                lineError = false
+                                draft = ConversationLineDraft(root, TranscriptLineCorrection(row.transcript.revision.id, row.lineIndex, parts.text),
+                                    rejected?.input ?: parts.text, conflict = rejected != null, awaiting = rejected?.awaiting)
+                            }
+                        })
                 }
             }
-            if (expanded) itemsIndexed(transcripts, key = { _, transcript -> "record:${transcript.record.id}" }) { _, transcript ->
+            if (showRaw) itemsIndexed(transcripts, key = { _, transcript -> "record:${transcript.record.id}" }) { _, transcript ->
                 val record = transcript.record
                 DisableSelection {
                     EvidenceRow(format.clock(record.start, seconds = true), firstSentence(record.body).ifBlank { recordTitle(record.title, record.source, strings) },
@@ -449,12 +581,23 @@ private fun ConversationReading(
 }
 
 @Composable
-private fun sourceHighlight(text: String, key: String, highlight: ConversationHighlight?) = buildAnnotatedString {
-    append(text)
-    val ranges = highlight?.ranges?.get(key)
-    if (ranges != null) {
-        val style = sourceHighlightStyle(highlight)
-        for (range in ranges.filterNotNull()) addStyle(style, range.first, range.last + 1)
+private fun ConversationOriginalAction(
+    sources: List<Pair<ConversationPointSource, String>>,
+    onSource: (ConversationPointSource) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    DisableSelection {
+        Box {
+            TextAction(uiStrings().text(R.string.conversation_show_source), { open = true })
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                for ((source, text) in sources) {
+                    DropdownMenuItem(text = { Text(text) }, onClick = {
+                        open = false
+                        onSource(source)
+                    })
+                }
+            }
+        }
     }
 }
 

@@ -20,7 +20,7 @@ export interface GeneralSettings {
 }
 export const GENERAL_DEFAULTS: GeneralSettings = {
   inject_tokens: 800, ask_done_days: 3, archive_days: 7,
-  timeline_polish: "after_segment", timeline_overview: "hourly", daily_token_limit: null,
+  timeline_polish: "after_segment", timeline_overview: "nightly", daily_token_limit: null,
   language: parseLang(process.env.TACIT_LANGUAGE) ?? "en",
 };
 const KEY = "general_settings";
@@ -58,7 +58,7 @@ export function initializeGeneralLanguage(hub: HubDB, existing: boolean): void {
 /** 没设过或存的值不合法的字段用默认值。 */
 export function readGeneral(hub: HubDB): GeneralSettings {
   const s = stored(hub);
-  return Object.fromEntries(FIELDS.map(f => [f, invalid(f, s[f]) ? GENERAL_DEFAULTS[f] : s[f]])) as unknown as GeneralSettings;
+  return Object.fromEntries(FIELDS.map(f => [f, f === "timeline_overview" || invalid(f, s[f]) ? GENERAL_DEFAULTS[f] : s[f]])) as unknown as GeneralSettings;
 }
 
 /** 只改传入的字段；未知字段、空对象、越界或非整数都拒绝，整份不写。 */
@@ -74,7 +74,7 @@ export function updateGeneral(hub: HubDB, value: unknown): GeneralSettings {
     if (error) throw new InputError(error);
   }
   return hub.db.transaction(() => {
-    const next = { ...readGeneral(hub), ...body } as GeneralSettings;
+    const next = { ...readGeneral(hub), ...body, timeline_overview: GENERAL_DEFAULTS.timeline_overview } as GeneralSettings;
     const { language, ...otherSettings } = next;
     // Keep a fresh Hub on its default until a client explicitly sets the language.
     saveGeneral(hub, { ...stored(hub), ...otherSettings, ...(keys.includes("language") ? { language } : {}) });

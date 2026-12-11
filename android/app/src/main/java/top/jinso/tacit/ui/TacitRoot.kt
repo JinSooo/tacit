@@ -1,5 +1,6 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.data.DiagnosticButton
 import top.jinso.tacit.R
 import kotlinx.coroutines.flow.merge
 
@@ -26,6 +27,9 @@ import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.data.Vault
+import top.jinso.tacit.data.SyncDestination
+import top.jinso.tacit.data.liveDestination
+import top.jinso.tacit.sync.deviceKind
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.sync.MacStatus
 import top.jinso.tacit.sync.TimelineSnapshot
@@ -35,7 +39,10 @@ import top.jinso.tacit.ui.onboarding.*
 import java.time.LocalDate
 
 @Composable
-internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, clock: TimelineClock) =
+internal fun TacitRoot(
+    app: TacitApp, resumed: Int, timeline: TimelineSnapshot, clock: TimelineClock,
+    openConnection: Boolean = false, connectionOpened: () -> Unit = {},
+) =
     TacitTheme(app.prefs.appearance.collectAsState().value) {
     val strings = uiStrings()
     val scope = rememberCoroutineScope()
@@ -53,18 +60,41 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
     val conversation = reading.conversation
     val search = reading.search
     val searchTarget = reading.searchTarget
-    val timelineDays = remember(timeline.days, clock) { timeline.localDays(clock.now, clock.zone) }
+    val destination = mac?.destination
+    val timelineDays = remember(timeline.days, clock, destination) {
+        if (destination == null) emptyMap() else timeline.localDays(clock.now, clock.zone)
+    }
     // A null selection follows the device's today, including after a resume or midnight.
     var dayEpoch by rememberSaveable { mutableStateOf<Long?>(null) }
     val day = clock.selectedDay(dayEpoch?.let(LocalDate::ofEpochDay))
-    var selectedItem by remember { mutableStateOf<String?>(null) }
-    val timelineItem = selectedItem?.let { key ->
-        timelineDays.values.firstNotNullOfOrNull { day -> day.entries.firstOrNull { it.key == key } }
+    var selectedItem by remember { mutableStateOf<SharedTimelineSelection?>(null) }
+    val (loadFailed, retryRecordings) = rememberRecordedConversations(
+        app, vault, reading, resumed, active = !settingsOpen && detail == null && conversation.isEmpty() && search == null,
+    )
+    val recorded = reading.recorded
+    val localDays = remember(recorded?.rows, clock.zone) { localConversationDays(recorded?.rows.orEmpty(), clock.zone) }
+    val timelineItem = remember(selectedItem, destination, timelineDays, localDays, recorded?.localRootIds) {
+        if (recorded == null) return@remember null
+        selectedItem?.takeIf { it.destination == destination }?.let { selected ->
+            visiblePhoneTimelineEntries(
+                localDays[selected.day].orEmpty(), timelineDays[selected.day], recorded.localRootIds,
+                selected.device, deviceKind(app.prefs.device),
+            ).filterIsInstance<PhoneTimelineEntry.Shared>().firstOrNull { it.key == selected.key }
+        }
     }
     LaunchedEffect(timelineItem) { if (timelineItem == null) selectedItem = null }
     // Catch-ups follow what you are reading: today's timeline itself, not a page opened over it or another day.
     val todayShown = vault != null && !locked && !settingsOpen && detail == null && conversation.isEmpty() &&
         timelineItem == null && search == null && day == clock.today
+    val drafts = timelineDays[clock.today]?.entries.orEmpty().filter { it.item.draft }
+    // This cache only contains authenticated viewer projections and is cleared on permission withdrawal.
+    LaunchedEffect(mac != null, destination) {
+        if (mac != null && reading.organizeSession?.destination != destination) {
+            reading.organizeSession = destination?.let(::OrganizeNowSession)
+        }
+    }
+    val organizer = reading.organizeSession?.takeIf { it.destination == destination }
+    val organizeNow = rememberOrganizeNowAction(app, organizer, drafts, todayShown, view = timelineDays.isNotEmpty())
     DisposableEffect(todayShown) {
         app.sync.catchUp.todayShown = todayShown
         onDispose { app.sync.catchUp.todayShown = false }
@@ -88,6 +118,17 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
     fun settings(route: String?) {
         hubRoute = route
         settingsOpen = true
+    }
+    LaunchedEffect(openConnection) {
+        if (openConnection) {
+            reading.detail = null
+            reading.conversation = emptyList()
+            reading.searchTarget = null
+            reading.search = null
+            selectedItem = null
+            settings(SettingsRoutes.MAC)
+            connectionOpened()
+        }
     }
     fun back() {
         when {
@@ -126,7 +167,7 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
                 store == null -> Page(PageKind.LOADING)
                 detail != null -> Page(PageKind.RECORD, detail.id)
                 conversation.isNotEmpty() -> Page(PageKind.CONVERSATION, searchTarget?.recordId)
-                timelineItem != null -> Page(PageKind.TIMELINE, timelineItem.key)
+                timelineItem != null -> Page(PageKind.TIMELINE, timelineItem.key, destination)
                 search != null -> Page(PageKind.SEARCH)
                 !settingsOpen -> Page(PageKind.HOME)
                 else -> Page(PageKind.SETTINGS)
@@ -145,7 +186,9 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
                 val shownConversation = rememberLatest(conversation.takeIf { page.kind == PageKind.CONVERSATION && it.isNotEmpty() })
                 val shownTarget = rememberLatest(searchTarget?.takeIf { page.kind == PageKind.CONVERSATION && it.recordId == page.id })
                 val shownSearch = rememberLatest(search?.takeIf { page.kind == PageKind.SEARCH })
-                val shownItem = rememberLatest(timelineItem?.takeIf { page.kind == PageKind.TIMELINE && it.key == page.id })
+                val shownItem = rememberLatest(timelineItem?.takeIf {
+                    page.kind == PageKind.TIMELINE && it.key == page.id && page.destination == destination
+                })
                 // A page underneath keeps its place until you come back; a page you close starts from the top next time.
                 val place = "${page.kind}-${page.id}"
                 if (page.kind.depth > current.kind.depth) LaunchedEffect(place) { places.removeState(place) }
@@ -155,6 +198,7 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
                             strings.text(R.string.vault_locked), strings.text(R.string.vault_locked_hint),
                         ) {
                             TonalButton(strings.text(R.string.retry), {
+                                app.recentOperations.record(DiagnosticButton.RETRY)
                                 locked = false
                                 openAttempt++
                             }, enabled = active)
@@ -191,18 +235,25 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
                             }
                         }
                         page.kind == PageKind.TIMELINE -> if (shownItem != null) {
-                            TimelineDetails(app, shownItem.item, timeline.invalidation, ::back) { reading.conversation = it }
+                            // Once a connection or segment is withdrawn, drop its originals even during page exit.
+                            if (destination != null && destination == page.destination &&
+                                timelineDays.values.any { it.entries.any { segment -> "projected-${segment.key}" == page.id } }
+                            ) TimelineDetails(app, shownItem, timeline.invalidation, ::back) { reading.conversation = it }
                         }
                         page.kind == PageKind.HOME -> AudioPage(
                             app, reading, resumed, ::notify, ::offerUndo, ::settings, { reading.search = ConversationSearchState() },
-                            { reading.conversation = it }, timelineDays,
+                            { reading.conversation = it }, timelineDays.takeIf { recorded != null }.orEmpty(),
                             timeline.staleSync(clock.today, zone = clock.zone), clock, day,
-                            { dayEpoch = it.takeUnless { it == clock.today }?.toEpochDay() }, { selectedItem = it.key },
+                            { dayEpoch = it.takeUnless { it == clock.today }?.toEpochDay() },
+                            { entry, date, device ->
+                                destination?.let { selectedItem = SharedTimelineSelection(entry.key, date, device, it) }
+                            },
                             macRemoved = mac?.status?.removed == true, health = health,
+                            recordingsLoadFailed = loadFailed, retryRecordings = retryRecordings, organizeNow = organizeNow,
                         )
                 else -> SettingsPage(
                     app, resumed, ::notify, ::offerUndo, hubRoute, { hubRoute = it }, { settingsOpen = false; hubRoute = null },
-                    health, mac?.status, mac?.retentionDays, { healthRefresh++ },
+                    health, mac?.status, { healthRefresh++ },
                 )
             }
                     if (!active) Box(Modifier.matchParentSize().pointerInput(Unit) {
@@ -219,9 +270,13 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
 /** Depth orders the pages: going to a deeper one pushes in, going to a shallower one comes back. */
 private enum class PageKind(val depth: Int) { LOCKED(0), LOADING(0), HOME(0), SETTINGS(1), SEARCH(1), TIMELINE(1), CONVERSATION(2), RECORD(3) }
 
-private data class Page(val kind: PageKind, val id: String? = null)
+private data class Page(val kind: PageKind, val id: String? = null, val destination: SyncDestination? = null)
 
-private data class ConnectionSummary(val status: MacStatus, val retentionDays: Int?)
+private data class SharedTimelineSelection(
+    val key: String, val day: LocalDate, val device: String?, val destination: SyncDestination,
+)
+
+private data class ConnectionSummary(val status: MacStatus, val destination: SyncDestination?)
 
 @Composable
 private fun rememberConnection(app: TacitApp, vault: Vault?, resumed: Int) =
@@ -229,10 +284,8 @@ private fun rememberConnection(app: TacitApp, vault: Vault?, resumed: Int) =
         if (vault != null) merge(vault.changes, vault.syncChanges).collect {
             try {
                 val status = app.sync.status(includeReasons = false)
-                val retention = withContext(Dispatchers.IO) {
-                    vault.syncConnection()?.optJSONObject("audio")?.optString("retention_days")?.toIntOrNull()
-                }
-                value = ConnectionSummary(status, retention)
+                val destination = withContext(Dispatchers.IO) { vault.syncConnection().liveDestination() }
+                value = ConnectionSummary(status, destination)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {

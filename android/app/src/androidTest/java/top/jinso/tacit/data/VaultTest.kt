@@ -69,6 +69,61 @@ class VaultTest {
         } finally {vault.close();context.noBackupFilesDir.deleteRecursively()}
     }
 
+    @Test fun addsWeChatColumnsToEncryptedLegacyDatabaseWithoutRewritingRecords() {
+        val context = isolated()
+        val prefs = Preferences(context)
+        val file = File(context.noBackupFilesDir, "history.db")
+        val previousId = "01H00000000000000000000000"
+        val previousWire = """{"body":"旧库样本"}"""
+        System.loadLibrary("sqlcipher")
+        val key = Keys(context).databaseKey(false)
+        val database = try { SQLiteDatabase.openOrCreateDatabase(file, key, null, null) }
+            finally { key.fill(0) }
+        database.use { legacy ->
+            legacy.execSQL("""CREATE TABLE records(id TEXT PRIMARY KEY, source TEXT NOT NULL, ref TEXT,
+                title TEXT NOT NULL, body TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER, app TEXT,
+                sensitivity TEXT NOT NULL, corrects TEXT, redactions INTEGER NOT NULL, wire TEXT NOT NULL, UNIQUE(source,ref))""")
+            legacy.execSQL("""INSERT INTO records(id,source,title,body,start,sensitivity,redactions,wire)
+                VALUES(?,?,?,?,0,'normal',0,?)""", arrayOf(previousId, "manual.note", "样本标题", "旧库样本", previousWire))
+        }
+        val connection = JSONObject().put("hub", "fixture-hub").put("device", "fixture-android").put("role", "view")
+        val secret = "sk-" + "example0000000000000000000"
+        val transcript = "·样本甲\n2026年2月3日 01:02\n文字 $secret\n"
+        val zone = java.time.ZoneId.of("Asia/Shanghai")
+        fun batch(text: String) = top.jinso.tacit.wechat.WeChatBatch(top.jinso.tacit.wechat.parseWeChatTranscript(text, zone)!!)
+        val recordId = Vault(context, prefs).useVault { vault ->
+            assertEquals(previousWire, vault.wire(previousId))
+            assertEquals("旧库样本", vault.get(previousId)?.body)
+            assertNull(vault.get(previousId)?.chat)
+            assertEquals(emptyMap<String, Any>(), vault.get(previousId)?.extra)
+            assertNull(vault.weChatUploadDestination())
+            vault.pairSyncConnection(connection)
+            val destination = checkNotNull(vault.weChatUploadDestination())
+            assertEquals(WeChatImportCounts(1, 0, 0), vault.importWeChat(destination, batch(transcript),
+                top.jinso.tacit.wechat.WeChatOwnerChoice(null), "样本甲"))
+            vault.list(source = Sources.WECHAT).single().id
+        }
+        Vault(context, prefs).useVault { vault ->
+            assertEquals(previousWire, vault.wire(previousId))
+            val imported = checkNotNull(vault.get(recordId))
+            assertEquals("样本甲", imported.chat)
+            assertEquals(mapOf("sender" to "样本甲", "from_me" to 0, "group" to 0, "import" to "forward"), imported.extra)
+            assertEquals("文字 [已脱敏]", imported.body)
+            assertEquals("redacted", imported.sensitivity)
+            assertFalse(vault.wire(recordId)!!.contains(secret))
+            assertFalse(vault.weChatMemory().asksWho(listOf("样本甲")))
+            val destination = checkNotNull(vault.weChatUploadDestination())
+            assertEquals(1, vault.delete(recordId))
+            assertEquals(WeChatImportCounts(0, 0, 1), vault.importWeChat(destination, batch(transcript), null, "另一个名字"))
+            val editedBatch = batch(transcript + "\n·样本甲\n2026年2月3日 01:03\n样本补充\n")
+            assertEquals(WeChatImportCounts(1, 0, 1), vault.importWeChat(destination, editedBatch, null, "样本甲"))
+            assertEquals("样本补充", vault.list(source = Sources.WECHAT).single().body)
+        }
+    }
+
+    private inline fun <T> Vault.useVault(block: (Vault) -> T): T =
+        try { block(this) } finally { close() }
+
     @Test fun captureObservationsAndDedupSurviveRestartButStayWithTheirPairing() {
         val context = isolated()
         val prefs = Preferences(context)
@@ -212,15 +267,18 @@ class VaultTest {
             assertTrue(key.exists())
         } finally {vault.close();context.noBackupFilesDir.deleteRecursively()}
     }
-    // Regression: SQLCipher rejects null bind values, so the unpaired known-names lookup once aborted every phone
-    // summary in the round. JVM tests do not load SQLCipher; this runs the real query on the encrypted store.
+    // Regression: SQLCipher rejects null bind values, so the known-names lookup once aborted every phone summary in
+    // the round. JVM tests do not load SQLCipher; this runs the real query on the encrypted store, paired or not.
     @Test fun unpairedKnownNameTimesRunOnTheEncryptedStore() {
         val context=isolated();val prefs=Preferences(context);prefs.setEnabled(Sources.AUDIO,true);val vault=Vault(context,prefs)
         try {
-            val kept=vault.ingest(Draft(Sources.AUDIO,"synthetic","对方：样品清单已经核对",start=1_000,sourceRef="kept"))!!
-            val hidden=vault.ingest(Draft(Sources.AUDIO,"synthetic","对方：私密内容",start=2_000,sourceRef="hidden",private=true))!!
-            val excluded=vault.ingest(Draft(Sources.AUDIO,"synthetic","对方：不进总结",start=3_000,sourceRef="excluded"))!!
+            val kept=vault.ingest(Draft(Sources.AUDIO,"synthetic","对方：样品清单已经核对",start=1_000,sourceRef="kept",method="asr"))!!
+            val hidden=vault.ingest(Draft(Sources.AUDIO,"synthetic","对方：私密内容",start=2_000,sourceRef="hidden",method="asr",private=true))!!
+            val excluded=vault.ingest(Draft(Sources.AUDIO,"synthetic","对方：不进总结",start=3_000,sourceRef="excluded",method="asr"))!!
             vault.excludeFromSummaries(listOf(excluded))
+            assertEquals(mapOf(kept to 1_000L),vault.localSummaryTermTimes(setOf(kept,hidden,excluded,"missing")))
+            // A pairing no longer hides the phone's own names.
+            vault.pairSyncConnection(JSONObject().put("hub","fixture-hub").put("device","android-aaaaaaaa"))
             assertEquals(mapOf(kept to 1_000L),vault.localSummaryTermTimes(setOf(kept,hidden,excluded,"missing")))
         } finally {vault.close()}
     }

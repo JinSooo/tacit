@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name="top.jinso.tacit.wechat.WeChatFixtureSender" android:exported="true" />
+        <provider
+            android:name="top.jinso.tacit.wechat.WeChatFixtureSender$FileProvider"
+            android:authorities="top.jinso.tacit.test.wechat-file"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>

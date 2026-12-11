@@ -11,7 +11,7 @@ import type { ReviewItem } from "../src/distill/day-review.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { localDateString, localDayStartAt } from "../src/local-date.ts";
 import type { LLMRequest } from "../src/llm/index.ts";
-import { correctTimelineSegment } from "../src/timeline.ts";
+import { correctTimelineSegment, deleteTimelineSegment } from "../src/timeline.ts";
 import { toLocalIso } from "../../packages/record/identity.ts";
 import { fixture, setup } from "./helpers.ts";
 
@@ -390,24 +390,21 @@ test.each(["day", "day_polish"])("a foreign owner published while %s awaits the 
   } finally { f.cleanup(); }
 });
 
-test("a round trip between day windows lets the hourly overview regenerate for an unchanged prompt", async () => {
+test("a round trip between day windows keeps the current overview hidden until the day closes", async () => {
   const f = reviewFixture();
   try {
     process.env.TZ = shanghai;
     updateGeneral(f.ctx.db, { timeline_overview: "every_3h" });
     expect(f.ctx.db.ingest([batch("10:00", "10:15", "已经读完灯笼的检查说明并复核了标签。")]).accepted).toBe(1);
-    expect((await f.round(time("12:00"), true)).today).toMatchObject({ ok: true, calls: 2 });
-    expect(f.store.day(dec3)?.detail.summary).toBe(f.modelOverview);
-    const initialOverview = f.calls.at(-1);
+    expect((await f.round(time("12:00"), true)).today).toMatchObject({ ok: true, calls: 1 });
+    expect(f.store.dayView(dec3, { now: time("12:00") })?.detail.summary).toBeNull();
     process.env.TZ = tokyo;
-    expect(f.store.dayView(dec3, { now: time("12:10") })?.detail.summary).toBe("核对了灯笼的读数。");
-    expect(f.calls).toHaveLength(2);
+    expect(f.store.dayView(dec3, { now: time("12:10") })?.detail.summary).toBeNull();
     expect((await f.round(time("12:10"))).today).toMatchObject({ ok: true, calls: 0 });
-    expect(f.store.day(dec3)?.detail).not.toHaveProperty("overview_input");
-    expect(f.store.day(dec3)?.detail).not.toHaveProperty("overview_checked_ms");
     process.env.TZ = shanghai;
-    expect((await f.round(time("12:20"), true)).today).toMatchObject({ ok: true, calls: 1 });
-    expect(f.calls.at(-1)).toEqual(initialOverview);
+    expect((await f.round(time("12:20"), true)).today).toMatchObject({ ok: true, calls: 0 });
+    expect(f.calls.map(call => call.task)).toEqual(["day_polish"]);
+    await f.close(dec3);
     expect(f.store.day(dec3)?.detail.summary).toBe(f.modelOverview);
   } finally { f.cleanup(); }
 });
@@ -457,7 +454,7 @@ test("moving a hub keeps already polished activity fetchable on its original key
     store.upsertDay({ date, brief: "Old whole-day headline", detail: {
       ...oldBounds, summary: "Old whole-day headline", items: [item, current],
     } });
-    expect(store.dayView(date, { now: midnight + 2 * hour })?.detail.summary).toBe("The gate opens.");
+    expect(store.dayView(date, { now: midnight + 2 * hour })?.detail.summary).toBeNull();
     store.upsertDay({ date, detail: {
       ...oldBounds, items: [item], record_ids: [raw.id], cutoff: item.t_end, omitted_record_ids: [], summary: item.description,
     } });
@@ -511,4 +508,38 @@ test.skipIf(process.platform !== "darwin")("a running unpinned Mac process follo
         ? [3, 3, "Asia/Taipei", "env"] : [3, 4, "Asia/Tokyo", "unset"]);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a draft rewrite follows its absolute start through a hub zone switch and a real day rebuild", async () => {
+  const f = reviewFixture();
+  try {
+    process.env.TZ = shanghai;
+    const first = batch("23:10", "23:17", "已经复核了合成灯笼的亮度。");
+    const second = batch("23:20", "23:27", "已记录了第二组灯笼亮度。");
+    const now = time("23:40");
+    expect(f.ctx.db.ingest([first]).accepted).toBe(1);
+    const draft = f.store.dayView(dec3, { now })?.drafts[0];
+    const description = "第一组灯笼已通过复核，保留原读数。";
+    const confirmation = { t_start: new Date(draft.t_start).toISOString(), record_ids: draft.record_ids };
+    expect(correctTimelineSegment(f.store, dec3, draft.id, { ...confirmation, description }, { now })?.item)
+      .toMatchObject({ id: draft.id, excerpt: description });
+    expect(f.ctx.db.ingest([second]).accepted).toBe(1);
+    process.env.TZ = tokyo;
+    expect(f.store.dayView(dec4, { now })?.drafts[0]).toMatchObject({
+      id: draft.id, excerpt: description, record_ids: [first.id, second.id],
+    });
+    expect(f.store.day(dec4)).toBeNull();
+    expect(await f.close(dec4)).toEqual({ ok: true, calls: 1 });
+    expect(f.store.day(dec4)?.detail.items[0]).toMatchObject({ description: "核对了灯笼的读数。" });
+    const published = f.store.dayView(dec4, { now: time("23:59") + 2 * 86_400_000 })?.detail.items[0];
+    expect(published).toMatchObject({ description, record_ids: [first.id, second.id] });
+    expect(f.ctx.db.get(first.id)?.body).toBe(first.body);
+    expect(() => deleteTimelineSegment(f.store, dec4, draft.id, confirmation)).toThrow("请刷新后再确认删除");
+    expect(f.ctx.db.get(second.id)?.body).toBe(second.body);
+    const revised = "复核了合成灯笼两组读数。";
+    expect(correctTimelineSegment(f.store, dec4, published.id, {
+      t_start: published.t_start, record_ids: published.record_ids, description: revised,
+    })?.item.description).toBe(revised);
+    expect(f.store.dayView(dec4, { now: time("23:59") + 2 * 86_400_000 })?.detail.items[0].description).toBe(revised);
+  } finally { f.cleanup(); }
 });

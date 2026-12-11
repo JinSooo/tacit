@@ -46,11 +46,12 @@ struct TimelineSourceIdentity {
     }
     if let known, let kind = Kind(rawValue: known.kind) { return kind }
     if AgentTools.session(source: source) != nil { return .ai }
+    if WeChatSource.contains(source) { return .chat }
     switch source {
     case "mac.screen", "windows.screen", "mac.app", "android.usage": return .app
     case "mac.browser", "windows.browser": return .browser
     case "mac.shell": return .terminal
-    case "mac.wechat", "windows.wechat", "android.notification": return .chat
+    case "android.notification": return .chat
     default: return nil
     }
   }
@@ -80,6 +81,7 @@ struct TimelineSourceIdentity {
   private static let desktopWindows: Set<String> = ["mac.screen", "windows.screen", "mac.app"]
 
   @MainActor var appLabel: String? {
+    if source == WeChatSource.android { return SourceInfo.name(source) }
     if let name, !isIdentifier(name) { return name }
     if let known { return known.label }
     if let installedName = nativeBundles.lazy.compactMap(AppIcons.name).first { return installedName }

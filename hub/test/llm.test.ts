@@ -8,6 +8,7 @@ import { createLLM, repairToSchema, type LLMRequest, type Spawn, type UsageRow }
 import { loadConfig } from "../src/llm/config.ts";
 import { codexCLI, resetCodexProbes } from "../src/llm/codex-cli.ts";
 import { classifyModelError } from "../src/llm/error-category.ts";
+import presetRequestCases from "../../schema/fixtures/openai-preset-requests.json";
 import refusalCases from "../../schema/fixtures/model-content-refusal.json";
 import type { BackendContext } from "../src/llm/types.ts";
 import { httpComplete } from "../src/llm/http.ts";
@@ -819,4 +820,38 @@ test.each(refusalCases)("内容审核样例：$name", async ({ status, body, ref
   const result = await createLLM({ dataDir: dir, readKey: () => "synthetic-key", recordUsage: () => {} }).complete(request);
   expect(result.ok).toBe(false);
   if (!result.ok) expect(result.error.startsWith("content_refused")).toBe(refused);
+});
+
+for (const sample of presetRequestCases) {
+  test(`OpenAI 整理参数：${sample.base_url} / ${sample.model}`, async () => {
+    const dir = await directory();
+    await configure(dir, "openai-compatible", { base_url: sample.base_url, model: sample.model });
+    let calls = 0;
+    globalThis.fetch = (async (_url: unknown, options: RequestInit) => {
+      calls++;
+      const { model, messages, response_format, ...parameters } = JSON.parse(String(options.body));
+      expect(model).toBe(sample.model);
+      expect(messages[0].content).toContain(JSON.stringify(schema));
+      expect(response_format === undefined).toBe(sample.omit_response_format);
+      expect(parameters).toEqual(sample.parameters);
+      return Response.json({ choices: [{ finish_reason: "stop", message: {
+        content: '{"text":"synthetic answer"}', reasoning_content: '{"text":"synthetic thinking"}',
+      } }] });
+    }) as typeof fetch;
+    const llm = createLLM({ dataDir: dir, readKey: () => "synthetic-key", recordUsage() {} });
+    expect(await llm.complete(request)).toMatchObject({ ok: true, data: { text: "synthetic answer" } });
+    expect(calls).toBe(1);
+  });
+}
+
+test("OpenAI 连接测试继续用原有请求参数", async () => {
+  const dir = await directory();
+  await configure(dir, "openai-compatible", { base_url: "https://api.moonshot.cn/v1", model: "kimi-k3.1-pro" });
+  globalThis.fetch = (async (_url: unknown, options: RequestInit) => {
+    const body = JSON.parse(String(options.body));
+    expect(Object.keys(body)).toEqual(["model", "messages", "response_format"]);
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: '{"text":"synthetic answer"}' } }] });
+  }) as typeof fetch;
+  const llm = createLLM({ dataDir: dir, readKey: () => "synthetic-key", recordUsage() {} });
+  expect(await llm.complete({ ...request, task: "connection_test" })).toMatchObject({ ok: true });
 });

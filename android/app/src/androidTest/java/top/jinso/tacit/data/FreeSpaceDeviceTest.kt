@@ -141,7 +141,8 @@ class FreeSpaceDeviceTest {
                 unproven, workerStaged, wrongOwner, foreign, oldPending, lostAudioIndex, legacy).map { it.clipId() } + recentUnassigned
             val ownSummary = ConversationSummary("fixture-summary", listOf(record), old, old + 100,
                 "Fixture title", "Fixture summary", listOf("Fixture point"))
-            vault.saveOwnSummary(ownSummary)
+            val ownRevisions = requireNotNull(vault.summaryInputRevisions(ownSummary.recordIds))
+            vault.saveOwnSummary(ownSummary, ownRevisions)
             val beforeWire = vault.wire(record)
             val beforeHistory = File(context.noBackupFilesDir, "history.db").readBytes()
             val protectedBefore = protected.associateWith { id -> files(id).associate { it.name to it.readBytes().toList() } }
@@ -178,7 +179,8 @@ class FreeSpaceDeviceTest {
             assertEquals(ReclaimedSpace(0), store.reclaimPublishedAudio(preview, current, vault::hasLocalAudioTranscript))
             assertEquals(protectedBefore, protected.associateWith { id -> files(id).associate { it.name to it.readBytes().toList() } })
             assertEquals(beforeWire, vault.wire(record))
-            assertEquals(ownSummary, vault.ownSummaries().single())
+            // Stored summaries remember the transcript versions they were written from.
+            assertEquals(ownSummary.copy(recordRevisions = ownRevisions), vault.ownSummaries().single())
             assertTrue(vault.uploadBatch(SyncDestination("fixture-hub", "fixture-phone")).any { it.first == record })
             assertTrue(vault.list(query = "fictional museum").any { it.id == record })
             assertFalse(beforeHistory.toString(Charsets.ISO_8859_1).contains("fictional museum"))

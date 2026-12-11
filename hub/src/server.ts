@@ -5,8 +5,10 @@ import { logFailure } from "./diagnostics.ts";
 import { BusyResponses, isDatabaseBusy } from "./db-busy.ts";
 import { AudioStore } from "./audio.ts";
 import { AgentReads } from "./agent.ts";
+import { ask } from "./ask.ts";
 import { DistillStore, type Fact } from "./distill/store.ts";
 import { DistillRequests } from "./distill/requests.ts";
+import { organizeNowCooldown } from "./distill/cooldown.ts";
 import { ulid } from "../../packages/record/index.ts";
 import { timingSafeEqual } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
@@ -15,7 +17,9 @@ import { fileURLToPath } from "node:url";
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
 import { historySegments } from "./history.ts";
-import { conversationDetail } from "./conversations.ts";
+import { conversationDetail, conversationRelistenMembers } from "./conversations.ts";
+import { relistenCapability, setConversationRelisten } from "./conversation-relisten.ts";
+import { setParticipantAlias } from "./conversation-participant-alias-write.ts";
 import { resolveLang } from "./i18n/accept-language.ts";
 import { hubStatus } from "./status.ts";
 import { DEFAULT_LAN_PORT, DEFAULT_PORT, dataDirOf, hubModeOf, resolveLanPort, type HubMode } from "./hub-json.ts";
@@ -25,10 +29,14 @@ import { Projection } from "./devices/projection.ts";
 import { localOperationName, type ViewerActor } from "./devices/viewer-operations.ts";
 import { RuntimeLog, backgroundLog } from "./runtime-log.ts";
 import { currentOperation, inOperation, OperationLog } from "./operation-log.ts";
+import { recentOperationCapabilities } from "./recent-operation-events.ts";
 import { DiagnosticCases } from "./diagnostic-cases.ts";
 import { acceptsOperationContext, journalPublisher, publishOperations, takeOperationContext } from "./devices/operation-publisher.ts";
 import { activeDaysInMonth, correctTimelineSegment, deleteTimelineSegment, timelineDays, timelineRecord } from "./timeline.ts";
 import { excludeTimelineSegment } from "./distill/segment-exclusion.ts";
+import { ingestLocalMacAudio } from "./record-sources.ts";
+import { ingestStatus } from "./db.ts";
+import { hasLineCorrection } from "./conversation-line-correction.ts";
 
 const defaultWebDir = fileURLToPath(new URL("../../web/dist/", import.meta.url));
 const csp = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; frame-ancestors 'none'";
@@ -131,6 +139,7 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
       if (method === "GET" && url.pathname.startsWith("/v1/agent/")) return await new AgentReads(db).handle(url.pathname.slice("/v1/agent/".length),url.searchParams);
       if (method === "POST" && url.pathname === "/v1/agent/append") return new AgentReads(db).append(url.searchParams,await readJSON());
       if (method === "GET" && url.pathname === "/v1/status") return Response.json(statusSnapshot());
+      if (method === "GET" && url.pathname === "/v1/operations/capabilities") return Response.json(recentOperationCapabilities, {headers:{"Cache-Control":"no-store"}});
       if (method === "POST" && url.pathname === "/v1/operations/publish") {
         const input = object(await readJSON());
         const publisher = journalPublisher(input?.device,true);
@@ -167,7 +176,20 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
         return Response.json(detail ?? { error: "当时未保存正文" },{ status: detail ? 200 : 404, headers: { "Cache-Control": "no-store" } });
       }
       const audio = new AudioStore(db);
-      if (method === "GET" && url.pathname === "/v1/audio/sync") return Response.json(audio.sync(url.searchParams.get("device")));
+      if (method === "GET" && url.pathname === "/v1/audio/sync") return Response.json({
+        ...audio.sync(url.searchParams.get("device")),
+        ...(mode === "mac" && !db.frozen && url.searchParams.get("device") === "mac" &&
+          url.searchParams.get("conversation_relisten") === "1" ? relistenCapability : {}),
+      });
+      if (method === "POST" && !actor && mode === "mac" && url.pathname === "/v1/audio/conversation-relisten/members") {
+        const args = object(await readJSON());
+        return Response.json(conversationRelistenMembers(db, args?.record_id, { device: "mac", platform: "mac", privateRead: true, legacy: true }),
+          { headers: { "Cache-Control": "no-store" } });
+      }
+      if (method === "POST" && !actor && mode === "mac" && url.pathname === "/v1/audio/conversation-relisten") {
+        const result = setConversationRelisten(db, await readJSON(), { device: "mac", platform: "mac", privateRead: true, legacy: true });
+        return Response.json(result.body, { status: result.status, headers: { "Cache-Control": "no-store" } });
+      }
       if (method === "POST" && url.pathname === "/v1/audio/sync/ack") return Response.json(audio.ack(await readJSON()));
       if (method === "POST" && url.pathname === "/v1/audio/embeddings") return Response.json(audio.embeddings(await readJSON()));
       if (method === "GET" && url.pathname === "/v1/audio/settings") return Response.json(audio.settings());
@@ -187,13 +209,27 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
         try { ref = decodeURIComponent(skipped[1]!); } catch { throw new InputError("对话键无效"); }
         return Response.json(audio.skipped(ref));
       }
+      // 问问：查看及以上权限可用（设备权限在 DeviceService 里判断），后台不保存问答。
+      if (method === "POST" && url.pathname === "/v1/ask") {
+        const result = await ask(db, await readJSON(), { dataDir: settingsDataDir, mode, llm: options.settings?.llm });
+        return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+      }
       const store = new DistillStore(db);
       const respond = (value: unknown) => value === null ? Response.json({ error: "内容不存在" }, { status: 404 }) : Response.json(value);
       if (url.pathname === "/v1/distill/requests") {
         const requests = new DistillRequests(db);
         if (method === "GET") return Response.json({ requests: requests.list() });
         if (method === "POST") {
-          const { request: r, created } = requests.create(await readJSON());
+          const input = await readJSON();
+          const fields = object(input);
+          if (fields?.kind === "organize_now") {
+            if (Object.keys(fields).length !== 1) throw new InputError("organize_now 不接受日期范围");
+            const now = Date.now();
+            const { request, created, already_organizing } = requests.organizeNow(now, actor?.device ?? "local");
+            return Response.json({ request, already_organizing, cooldown: organizeNowCooldown(store, now) },
+              { status: created ? 202 : 200 });
+          }
+          const { request: r, created } = requests.create(input);
           return Response.json(r, { status: created ? 202 : 200 });
         }
       }
@@ -234,6 +270,20 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
         if (entity[1] === "threads" && level !== "brief") store.wantDigest(entity[2]!);
         return respond(store.view(entity[1] as "threads" | "projects",entity[2]!,level));
       }
+      if (method === "PATCH" && entity?.[1] === "projects") {
+        return respond(store.renameProject(entity[2]!, object(await readJSON())?.name));
+      }
+      const projectMerge = /^\/v1\/projects\/([\w-]{1,128})\/merge$/.exec(url.pathname);
+      if (method === "POST" && projectMerge) {
+        const target = object(await readJSON())?.target;
+        if (typeof target !== "string" || !/^[\w-]{1,128}$/.test(target)) throw new InputError("合并目标无效");
+        return Response.json(store.mergeProjects(projectMerge[1]!, target));
+      }
+      if (method === "PATCH" && entity?.[1] === "threads") {
+        const status = object(await readJSON())?.status;
+        if (status !== "done" && status !== "active" && status !== "abandoned") throw new InputError("事项状态无效");
+        return respond(store.setThreadStatus(entity[2]!, status));
+      }
       if (method === "DELETE" && entity?.[1] === "projects") {
         return store.removeProject(entity[2]!) ? Response.json({ removed: true }) : Response.json({ error: "项目不存在" }, { status: 404 });
       }
@@ -252,8 +302,7 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
         let id: string;
         try { id = decodeURIComponent(segment[2]!); } catch { throw new InputError("段编号无效"); }
         if (method === "PATCH") return respond(correctTimelineSegment(store,segment[1]!,id,await readJSON()));
-        const deleted = deleteTimelineSegment(store,segment[1]!,id,await readJSON());
-        return deleted?.changed ? Response.json({ error: "这段记录已更新，请刷新后再确认删除" }, { status: 409 }) : respond(deleted);
+        return respond(deleteTimelineSegment(store,segment[1]!,id,await readJSON()));
       }
       const pending = /^\/v1\/pending\/([^/]+)$/.exec(url.pathname);
       if (method === "POST" && pending) {
@@ -285,10 +334,12 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
           || typeof (body as { device?: unknown }).device !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}$/.test((body as { device: string }).device)) {
           throw new InputError("需要 device 和 records 数组");
         }
-        const request = body as { records: unknown[]; verify_audio_duplicate?: boolean };
-        const result = db.ingest(request.records, undefined, undefined, {verifyAudioDuplicate:request.verify_audio_duplicate === true});
-        currentOperation(db.db)?.finishResponse(200,result);
-        return Response.json(result);
+        const request = body as { device: string; records: unknown[]; verify_audio_duplicate?: boolean };
+        const ingest = () => db.ingest(request.records, undefined, undefined, {verifyAudioDuplicate:request.verify_audio_duplicate === true});
+        const result = mode === "mac" && !actor && request.device === "mac" ? ingestLocalMacAudio(db, "mac", ingest) : ingest();
+        const status = ingestStatus(result, request.records.length);
+        currentOperation(db.db)?.finishResponse(status,result);
+        return Response.json(result, { status });
       }
       if (method === "POST" && (url.pathname === "/v1/privacy/forget/preview" || url.pathname === "/v1/privacy/forget")) {
         const body = await readJSON() as { minutes?: unknown; to?: unknown; selection?: unknown } | null;
@@ -306,13 +357,25 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
       }
       if (method === "GET" && url.pathname === "/v1/records") return Response.json(db.list(url.searchParams));
       if (method === "GET" && url.pathname === "/v1/history/segments") return Response.json(historySegments(db,url.searchParams));
+      const alias = /^\/v1\/conversations\/([0-9A-HJKMNP-TV-Z]{26})\/participant-alias$/.exec(url.pathname);
+      if (method === "PATCH" && alias) {
+        const result = setParticipantAlias(db, await readJSON(), undefined, alias[1]!);
+        return Response.json(result.body, { status: result.status, headers: { "Cache-Control": "no-store" } });
+      }
       const conversation = /^\/v1\/conversations\/([0-9A-HJKMNP-TV-Z]{26})$/.exec(url.pathname);
       if (method === "GET" && conversation) return Response.json(conversationDetail(db, conversation[1]!, Date.now(), resolveLang(acceptLanguage, "zh")));
       if (method === "POST" && url.pathname === "/v1/records") {
         const record = await readJSON();
         if (!record || typeof record !== "object" || typeof (record as { source?: unknown }).source !== "string"
           || !(record as { source: string }).source.startsWith("manual.")) throw new InputError("手动记录的 source 必须是 manual.*");
-        const result = db.ingest([record]);
+        const result = db.ingest([record], undefined, undefined, { fromRelay: actor?.fromRelay, publicLineCorrections: actor?.fromRelay });
+        const rejection = result.rejected[0];
+        if (rejection && hasLineCorrection(record)) {
+          const status = rejection.status ?? 400;
+          currentOperation(db.db)?.finishResponse(status, result);
+          return Response.json({ ...result, error: rejection.errors[0], ...rejection.conflict },
+            { status, headers: { "Cache-Control": "no-store" } });
+        }
         currentOperation(db.db)?.finishResponse(200,result);
         return Response.json(result);
       }
@@ -426,6 +489,8 @@ function startListeners(options: StartServerOptions): RunningServer {
       }
       // 测试连接最长等 60 秒，超过 Bun 默认的 10 秒空闲超时。
       if (path === "/v1/settings/models/test") server.timeout(request, 75);
+      // 问问最多调用三次模型（改写、回答、补查后再回答）。
+      if (path === "/v1/ask") server.timeout(request, 240);
       if (path.startsWith("/v1/settings/relay") || path.startsWith("/v1/settings/devices/")) server.timeout(request, 0);
       return handler(request);
     } });

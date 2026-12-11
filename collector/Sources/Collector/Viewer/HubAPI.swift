@@ -114,7 +114,11 @@ final class HubAPI: @unchecked Sendable {
       throw CancellationError()
     }
     guard (200..<300).contains(status) else {
-      let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+      let response = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+      if path == "/v1/records", method == "POST", status == 409, response?["current_revision_id"] != nil {
+        throw try decode(ConversationLineConflict.self, from: data)
+      }
+      let msg = response?["error"] as? String
       throw HubError(serviceMessage: msg, status: status)
     }
     return data
@@ -230,6 +234,11 @@ final class HubAPI: @unchecked Sendable {
     return (r.segments, r.conversations ?? [])
   }
   func conversation(_ recordID: String) async throws -> ConversationDetail { try await get(ConversationDetail.self, "/v1/conversations/\(recordID)") }
+  func saveParticipantAlias(_ payload: [String: Any], root: String, on binding: HubBinding.Route?) async throws {
+    let body = try JSONSerialization.data(withJSONObject: payload)
+    _ = try await request("/v1/conversations/\(root)/participant-alias", method: "PATCH",
+                          body: body, device: .init("conversation.alias.set"), expectedBinding: binding)
+  }
   func deleteRecord(_ id: String) async throws {
     let device = DeviceOperation("delete", ["ids": .array([.string(id)])]) { reply in
       struct Result: Decodable { let deleted: Int }
@@ -241,10 +250,14 @@ final class HubAPI: @unchecked Sendable {
     try await send("DELETE", "/v1/records/\(id)", device: device)
   }
 
-  func saveManual(_ record: [String: Any]) async throws {
+  func saveManual(_ record: [String: Any], lineCorrection: Bool = false, on binding: HubBinding.Route? = nil) async throws {
     let body = try JSONSerialization.data(withJSONObject: record)
-    let data = try await request("/v1/records", method: "POST", body: body, device: .init("records.create"))
+    let data = try await request("/v1/records", method: "POST", body: body, device: .init("records.create") { reply in
+      if reply.status == 409 { throw try self.decode(ConversationLineConflict.self, from: reply.bodyData) }
+      return reply.bodyData
+    }, expectedBinding: binding)
     let j = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    if lineCorrection && j?["duplicates"] as? Int == 1 { return }
     if (j?["accepted"] as? Int) != 1 {
       let errors = ((j?["rejected"] as? [[String: Any]]) ?? []).flatMap { ($0["errors"] as? [String]) ?? [] }
       let detail = L10n.Settings.serviceMessage(errors.joined(separator: L10n.errorSeparator), fallback: L10n.recordSaveFailed)
@@ -258,12 +271,16 @@ final class HubAPI: @unchecked Sendable {
 
   func canonicalDiary(_ date: String) async throws -> DayDiary? { try await readDiary(date, pastDrafts: true) }
 
+  func canonicalDiary(_ date: String, on binding: HubBinding.Route) async throws -> DayDiary? {
+    try await readDiary(date, pastDrafts: true, binding: binding)
+  }
+
   /// Calendar markers read a whole month of days and only need saved results.
   func savedDiary(_ date: String) async throws -> DayDiary? { try await readDiary(date, pastDrafts: false) }
 
-  private func readDiary(_ date: String, pastDrafts: Bool) async throws -> DayDiary? {
+  private func readDiary(_ date: String, pastDrafts: Bool, binding: HubBinding.Route? = nil) async throws -> DayDiary? {
     do {
-      let diary = try Self.decodeDiary(await request("/v1/days/\(date)", query: pastDrafts ? [:] : ["drafts": "0"]))
+      let diary = try Self.decodeDiary(await request("/v1/days/\(date)", query: pastDrafts ? [:] : ["drafts": "0"], expectedBinding: binding))
       guard diary.date == date else { throw HubError(status: 0, kind: .badResponse) }
       return diary
     } catch let error as HubError where error.status == 404 {
@@ -302,30 +319,26 @@ final class HubAPI: @unchecked Sendable {
     }
   }
 
-  func correctSegment(day: Date, id: String, description: String) async throws {
-    try await correctSegment(date: TimelineDay.key(day), id: id, description: description)
+  func correctSegment(_ target: SegmentActionTarget, description: String) async throws -> String {
+    struct Receipt: Decodable {
+      struct Item: Decodable { let description: String?; let excerpt: String? }
+      let item: Item
+    }
+    var body = target.body
+    body["description"] = description
+    let receipt = try await call(Receipt.self, "PATCH", target.path, body, device: target.operation("segment.correct"),
+                                 expectedBinding: target.binding)
+    guard let description = receipt.item.excerpt ?? receipt.item.description else {
+      throw HubError(status: 0, kind: .badResponse)
+    }
+    return description
   }
 
-  func correctSegment(_ item: DayDiary.Item, on day: Date, description: String) async throws {
-    try await correctSegment(date: item.canonicalDate ?? TimelineDay.key(day), id: item.id, description: description)
-  }
-
-  private func correctSegment(date: String, id: String, description: String) async throws {
-    try await send("PATCH", "/v1/days/\(date)/segments/\(id)", ["description": description],
-                   device: .init("segment.correct", ["date": .string(date), "id": .string(id)]))
-  }
-
-  func deleteSegment(day: Date, id: String, recordIds: [String]) async throws {
-    try await deleteSegment(date: TimelineDay.key(day), id: id, recordIds: recordIds)
-  }
-
-  func deleteSegment(_ item: DayDiary.Item, on day: Date, recordIds: [String]) async throws {
-    try await deleteSegment(date: item.canonicalDate ?? TimelineDay.key(day), id: item.id, recordIds: recordIds)
-  }
-
-  private func deleteSegment(date: String, id: String, recordIds: [String]) async throws {
-    try await send("DELETE", "/v1/days/\(date)/segments/\(id)", ["record_ids": recordIds],
-                   device: .init("segment.delete", ["date": .string(date), "id": .string(id)]))
+  func deleteSegment(_ target: SegmentActionTarget) async throws {
+    struct Receipt: Decodable { let deleted: Int }
+    let receipt = try await call(Receipt.self, "DELETE", target.path, target.body, device: target.operation("segment.delete"),
+                                 expectedBinding: target.binding)
+    guard receipt.deleted > 0 else { throw HubError(status: 0, kind: .badResponse) }
   }
 
   func excludeSegment(_ item: DayDiary.Item, on day: Date, recordIds: [String], binding: HubBinding.Route) async throws {
@@ -378,6 +391,23 @@ final class HubAPI: @unchecked Sendable {
   }
 
   func removeProject(_ id: String) async throws { try await send("DELETE", "/v1/projects/\(id)", device: .init("project.remove", ["id": .string(id)])) }
+
+  func renameProject(_ id: String, name: String) async throws -> Project {
+    try await call(Project.self, "PATCH", "/v1/projects/\(id)", ["name": name],
+                   device: .init("project.rename", ["id": .string(id)]))
+  }
+
+  func mergeProject(_ id: String, into target: String) async throws -> Project {
+    try await call(Project.self, "POST", "/v1/projects/\(id)/merge", ["target": target],
+                   device: .init("project.merge", ["id": .string(id)]))
+  }
+
+  enum TaskStatus: String { case done, active, abandoned }
+
+  func setTaskStatus(_ id: String, to status: TaskStatus) async throws -> HubThread {
+    try await call(HubThread.self, "PATCH", "/v1/threads/\(id)", ["status": status.rawValue],
+                   device: .init("thread.status", ["id": .string(id)]))
+  }
 
   func threads(project: String? = nil, status: String? = nil) async throws -> [HubThread] {
     struct R: Decodable { let threads: [HubThread]; let nextCursor: String? }
@@ -522,6 +552,18 @@ final class HubAPI: @unchecked Sendable {
     return try await call(DistillRequestInfo.self, "POST", "/v1/distill/requests", body, device: .init("distill.request"), expectedBinding: expectedBinding)
   }
 
+  struct OrganizeNowResult: Decodable {
+    struct Cooldown: Decodable { let kind: String?; let until: String }
+    let request: DistillRequestInfo?
+    let alreadyOrganizing: Bool
+    let cooldown: Cooldown?
+  }
+
+  func organizeNow() async throws -> OrganizeNowResult {
+    try await call(OrganizeNowResult.self, "POST", "/v1/distill/requests",
+                   ["kind": "organize_now"], device: .init("distill.request"))
+  }
+
   func distillRequests() async throws -> [DistillRequestInfo] {
     struct R: Decodable { let requests: [DistillRequestInfo] }
     return try await get(R.self, "/v1/distill/requests", device: .init("distill.list")).requests
@@ -628,14 +670,66 @@ struct ModelSettingsInfo: Decodable {
     /// 换到它时先填上的三档模型名。旧后台和 OpenAI 兼容接口没有。
     let models: [String: String]?
   }
+  struct OpenAIPreset: Decodable, Identifiable {
+    let id: String
+    let label: String
+    let labelEn: String
+    let baseUrl: String
+    let models: [String: String]
+    let alternateModels: [String]
+    let keyUrl: URL
+    let supportsModels: Bool
+    let workspacePlaceholder: String?
+
+    var name: String { AppLanguage.current == .en ? labelEn : label }
+
+    var recommended: [String] {
+      var seen = Set<String>()
+      return (["minute", "hour", "day"].compactMap { models[$0] } + alternateModels)
+        .filter { seen.insert($0).inserted }
+    }
+
+    func address(workspaceID: String) -> String {
+      guard let workspacePlaceholder else { return baseUrl }
+      let id = workspaceID.trimmingCharacters(in: .whitespacesAndNewlines)
+      let valid = id.range(of: #"^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$"#, options: .regularExpression) != nil
+      return valid ? baseUrl.replacingOccurrences(of: workspacePlaceholder, with: id) : baseUrl
+    }
+
+    func workspaceID(in address: String) -> String? {
+      guard workspacePlaceholder != nil, let parts = addressParts(address),
+            let template = addressParts(self.address(workspaceID: "workspace")), parts.path == template.path else { return nil }
+      let suffix = String(template.host.dropFirst("workspace".count))
+      guard parts.host.hasSuffix(suffix) else { return nil }
+      let id = String(parts.host.dropLast(suffix.count))
+      return self.address(workspaceID: id) == baseUrl ? nil : id
+    }
+
+    func matches(_ address: String) -> Bool {
+      if workspacePlaceholder != nil { return address == baseUrl || workspaceID(in: address) != nil }
+      guard let actual = addressParts(address), let expected = addressParts(baseUrl) else { return false }
+      return actual == expected
+    }
+
+    private func addressParts(_ value: String) -> (host: String, path: String)? {
+      guard let url = URLComponents(string: value.trimmingCharacters(in: .whitespacesAndNewlines)),
+            url.scheme?.lowercased() == "https", let host = url.host,
+            url.port == nil || url.port == 443, url.user == nil, url.password == nil,
+            url.query == nil, url.fragment == nil else { return nil }
+      let path = url.percentEncodedPath.replacingOccurrences(of: #"/+$"#, with: "", options: .regularExpression)
+        .replacingOccurrences(of: #"/chat/completions$"#, with: "", options: .regularExpression)
+      return (host.lowercased(), path)
+    }
+  }
   struct TierInfo: Decodable { let label: String; let description: String }
   let tiers: [String: ModelTierConfig]
   let configError: String?
   let keys: [String: Bool?]
   let providers: [ProviderInfo]
+  let openaiPresets: [OpenAIPreset]
   let tierInfo: [String: TierInfo]
 
-  private enum CodingKeys: String, CodingKey { case tiers, configError, keys, providers, tierInfo }
+  private enum CodingKeys: String, CodingKey { case tiers, configError, keys, providers, openaiPresets, tierInfo }
 
   init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -643,6 +737,7 @@ struct ModelSettingsInfo: Decodable {
     configError = try values.decodeIfPresent(String.self, forKey: .configError)
     keys = try values.decode([String: Bool?].self, forKey: .keys)
     providers = try values.decode([ProviderInfo].self, forKey: .providers)
+    openaiPresets = try values.decodeIfPresent([OpenAIPreset].self, forKey: .openaiPresets) ?? []
     tierInfo = try values.decode([String: TierInfo].self, forKey: .tierInfo)
   }
 
@@ -652,12 +747,10 @@ struct ModelSettingsInfo: Decodable {
 }
 struct GeneralSettingsInfo: Decodable, Equatable {
   enum PolishTiming: String, Decodable { case afterSegment = "after_segment", hourly, nightly }
-  enum OverviewTiming: String, Decodable { case hourly, everyThreeHours = "every_3h", nightly }
 
   var askDoneDays: Int
   var archiveDays: Int
   let timelinePolish: PolishTiming
-  let timelineOverview: OverviewTiming
   let dailyTokenLimit: Int?
   let modelUsage: ModelUsageSummary
   let ranges: [String: [Int]]
@@ -755,6 +848,12 @@ extension HubAPI {
   func generalSettings() async throws -> GeneralSettingsInfo { try await get(GeneralSettingsInfo.self, "/v1/settings/general", device: .init("settings.general.get")) }
   func saveGeneral(_ values: [String: Any]) async throws -> GeneralSettingsInfo {
     try await call(GeneralSettingsInfo.self, "PUT", "/v1/settings/general", values, device: .init("settings.general.put"))
+  }
+
+  func presetModels(_ preset: String) async throws -> [String] {
+    struct R: Decodable { let models: [String] }
+    return try await call(R.self, "POST", "/v1/settings/models/catalog", ["preset": preset], timeout: 8,
+                          device: .init("settings.models.catalog")).models
   }
 
   func localModels(baseURL: String) async throws -> [String] {

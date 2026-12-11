@@ -125,7 +125,7 @@ final class AudioCoordinator: @unchecked Sendable {
     guard pipelines[.mic]?.speechActive != true else { return }
     snapshotLock.lock(); quietLevels.observe(dbfs: dbfs, duration: duration); snapshotLock.unlock()
   }
-  func update(enabled: Bool) {
+  func update(enabled: Bool, authorized: Bool? = nil) {
     guard !isShuttingDown else { return }
     queue.async { [self] in
       guard !shuttingDown else { return }
@@ -150,6 +150,12 @@ final class AudioCoordinator: @unchecked Sendable {
           adopt(route, storage: storage)
           initialized = true
         } catch { failure = "音频存储不可用，请检查磁盘空间后重启 Tacit。"; publish(); return }
+      }
+      if let store, store.allowsRelisten != (authorized ?? enabled) {
+        do {
+          try store.setRelistenAllowed(authorized ?? enabled)
+          lastMaintenance = .distantPast
+        } catch { fputs("relisten_authorization_write_failed\n", stderr) }
       }
       if startGuard.blocked {
         self.enabled = false; stop()
@@ -529,6 +535,13 @@ final class AudioCoordinator: @unchecked Sendable {
     // 转写进程异常退出后仍隔 10 分钟，免得卡在同一段对话上反复启动。
     if now.timeIntervalSince(workerCrashedAt) >= 600,
        closedScan.check(at: now, scan: { inventory.contains { $0.status == .closed || ($0.status == .waiting_me && $0.hasMeetingContext) } }) { return true }
+    if now.timeIntervalSince(lastWorker) >= 60, now.timeIntervalSince(workerCrashedAt) >= 600,
+       store?.allowsRelisten == true, current == nil,
+       inventory.contains(where: {
+         guard $0.status == .done, let index = $0.relisten else { return false }
+         return (!index.initialSent && !index.initiallyCollapsed.isEmpty) ||
+           index.lastSpeech.map { now.timeIntervalSince($0) >= AudioRelistenIndex.quietSeconds } == true
+       }) { return true }
     guard now.timeIntervalSince(lastWorker) >= 600 else { return false }
     // hub 要试听样本时也要跑一次，否则新声音要等下一段对话录完才有样本。
     if samplesRequested { return true }
@@ -1091,6 +1104,10 @@ final class AudioCoordinator: @unchecked Sendable {
     guard let store else { return false }
     let revision = inventoryRevision, keepPending = audioRoute?.remote != nil
     return performMaintenance(operation: {
+      if !store.allowsRelisten, let lease = try? store.lockWorker() {
+        defer { try? lease.close() }
+        do { try store.clearRelistenIndices() } catch { fputs("relisten_index_clear_failed\n", stderr) }
+      }
       if let retentionDays {
         _ = try store.cleanup(now: Date(), retentionDays: retentionDays, preservingPending: keepPending)
       }

@@ -1,4 +1,5 @@
 import { isLoopback } from "../../../packages/model-settings/index.ts";
+import { openAIRequestRule } from "../../../packages/model-settings/openai-presets.ts";
 import { observeRequest, parseModelOutput, stripLeadingThinking, tokens, TruncatedModelResponse } from "./process.ts";
 import { contentRefused, httpModelError, ModelError, modelErrorCategory } from "./error-category.ts";
 import type { BackendContext, ReadKey } from "./types.ts";
@@ -31,6 +32,7 @@ export async function httpComplete(ctx: BackendContext, readKey: ReadKey): Promi
       // 用户常把完整接口地址填进来（如 …/v1/chat/completions，2026-11-18 设置页 404），去掉末尾的接口路径再拼。
       const base = (ctx.config.base_url ?? (anthropic ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1"))
         .replace(/\/+$/, "").replace(anthropic ? /\/messages$/ : /\/chat\/completions$/, "");
+      const rule = anthropic || ctx.req.task === "connection_test" ? undefined : openAIRequestRule(base, ctx.config.model);
       const requestBody = anthropic ? {
           model: ctx.config.model, max_tokens: ANTHROPIC_MAX_TOKENS, system: ctx.req.system, messages: [{ role: "user", content: ctx.req.prompt }],
           tools: [{ name: "emit_result", description: "返回符合 schema 的结果", input_schema: ctx.req.schema }], tool_choice: { type: "tool", name: "emit_result" },
@@ -38,8 +40,13 @@ export async function httpComplete(ctx: BackendContext, readKey: ReadKey): Promi
           // 有的兼容服务（MiniMax 等）不读 response_format，模型看不到格式要求；schema 同时写进系统提示。
           model: ctx.config.model, messages: [{ role: "system", content: `${ctx.req.system}\n\n${SCHEMA_NOTE}\n${JSON.stringify(ctx.req.schema)}` }, { role: "user", content: ctx.req.prompt }],
           ...(ctx.config.reasoning_effort === undefined ? {} : { reasoning_effort: ctx.config.reasoning_effort }),
-          ...(noResponseFormat.has(base) ? {} : { response_format: { type: "json_schema", json_schema: { name: "result", strict: true, schema: ctx.req.schema } } }),
+          ...(noResponseFormat.has(base) || rule?.omit_response_format ? {} : { response_format: { type: "json_schema", json_schema: { name: "result", strict: true, schema: ctx.req.schema } } }),
         } as Record<string, unknown>;
+      if (rule) {
+        delete requestBody.reasoning_effort;
+        for (const field of rule.omit) delete requestBody[field];
+        Object.assign(requestBody, rule.parameters);
+      }
       const target = new URL(`${base}/${anthropic ? "messages" : "chat/completions"}`);
       const send = (body: Record<string, unknown>) => {
         observeRequest(ctx, "api", body);

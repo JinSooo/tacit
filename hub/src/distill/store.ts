@@ -16,9 +16,8 @@ import { ulid } from "../../../packages/record/index.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
 import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
-import { applyTimelineCorrections, closingDrafts, copyItemClaims, dayDrafts, incrementalReview, isReadableReviewItem, isTimelineItem, overviewFromDayItems,
-  reviewWindowChanged, timelineCorrectionKey, type DraftItem, type ReviewDetail, type ReviewItem, type StoredReviewItem, type TimelineCorrections } from "./day-review.ts";
-import { readGeneral } from "../general-settings.ts";
+import { closingDrafts, copyItemClaims, dayDrafts, incrementalReview, isReadableReviewItem, isTimelineItem,
+  reviewWindowChanged, timelineCorrectionKey, type DraftItem, type ReviewDetail, type ReviewItem, type StoredReviewItem, type TimelineCorrection, type TimelineCorrections } from "./day-review.ts";
 import { localDateString, localDayBounds, localDayStart, localDayStartAt } from "../local-date.ts";
 import type { DecisionCitation } from "./decision-evidence.ts";
 import { startMergedDecisionReview } from "./project-decisions.ts";
@@ -36,7 +35,9 @@ export interface Fact { id: string; thread_id?: string | null; project_id?: stri
 export interface Pending { id: string; kind: "project" | "merge" | "thread_done" | "voice"; payload: Record<string, unknown>; created_at: string; resolved_at?: string | null; resolution?: string | null }
 export { applyTimelineCorrections, isTimelineItem, timelineCorrectionKey, type StoredReviewItem, type TimelineCorrections } from "./day-review.ts";
 
-function sameTimelineOccurrence(item: StoredReviewItem, other: StoredReviewItem) {
+type Occurrence = Pick<StoredReviewItem, "id" | "t_start" | "record_ids">;
+
+function sameTimelineOccurrence(item: Occurrence, other: Occurrence) {
   if (item.id !== other.id || Date.parse(item.t_start) !== Date.parse(other.t_start) ||
       !item.record_ids?.length || item.record_ids.length !== other.record_ids?.length) return false;
   const members = new Set(item.record_ids);
@@ -165,8 +166,10 @@ export class DistillStore {
   }
   upsertDay(day: { date: string; brief?: string | null; detail?: unknown; needs_regen?: number; updated_at?: string | null }) { this.put("days", "date", day); }
   projects(): Project[] { return this.sql.prepare("SELECT * FROM projects ORDER BY last_ms DESC,id DESC").all().map(r => decode<Project>(r as Row)); }
-  projectSummaries() {
-    return this.sql.prepare("SELECT p.*,(SELECT count(*) FROM threads t WHERE t.project_id=p.id) AS thread_count FROM projects p ORDER BY p.last_ms DESC,p.id DESC").all().map(r => {
+  projectSummaries(id?: string) {
+    const filter = id === undefined ? "" : "WHERE p.id=?";
+    return this.sql.prepare(`SELECT p.*,(SELECT count(*) FROM threads t WHERE t.project_id=p.id) AS thread_count
+      FROM projects p ${filter} ORDER BY p.last_ms DESC,p.id DESC`).all(...(id === undefined ? [] : [id])).map(r => {
       const project = decode<Row>(r as Row); delete project.detail; return project;
     });
   }
@@ -207,44 +210,96 @@ export class DistillStore {
         ...(apps.length ? { apps, sources: [...new Set(apps.map(app => app.source))] } : {}) } as ReviewItem;
     });
   }
-  // A legacy duplicate can hold the only user edit. Resolve it by absolute occurrence
-  // and identical raw members. Additional private context stays with its original page.
-  timelineCorrections(date: string, items: StoredReviewItem[]): TimelineCorrections {
-    const resolved: TimelineCorrections = Object.create(null);
-    if (!items.length) return resolved;
+  private timelineEdits(date: string, items: StoredReviewItem[], drafts: DraftItem[] = []) {
+    const legacy: TimelineCorrections = Object.create(null);
+    const anchored = new Map<StoredReviewItem | DraftItem, TimelineCorrection>();
+    if (!items.length && !drafts.length) return { legacy, anchored };
     const rows = this.sql.prepare(`SELECT substr(c.k,length('timeline_corrections:')+1) AS date,c.v,d.detail FROM distill_state c
       LEFT JOIN days d ON d.date=substr(c.k,length('timeline_corrections:')+1)
       WHERE c.k BETWEEN 'timeline_corrections:' || date(?,'-2 days') AND 'timeline_corrections:' || date(?,'+2 days')
       ORDER BY c.k`).all(date, date) as { date: string; v: string; detail: string | null }[];
+    if (!rows.length) return { legacy, anchored };
+    // Live drafts supersede saved rows of the same ID when assigning a draft edit.
+    const draftIds = new Set(drafts.map(item => item.id));
+    const active = [...drafts, ...items.filter(item => !draftIds.has(item.id))];
+    const record = this.sql.prepare(`SELECT 1 FROM records r WHERE r.id=? AND ${publicRecord}`);
+    const visibility = new Map<string, boolean>();
+    const isPublic = (id: string) => {
+      let visible = visibility.get(id);
+      if (visible === undefined) visibility.set(id, visible = !!record.get(id));
+      return visible;
+    };
     for (const row of rows) {
       const corrections = JSON.parse(row.v) as TimelineCorrections | null;
       if (!corrections) continue;
       const source = row.date !== date && row.detail ? JSON.parse(row.detail) as Partial<ReviewDetail> : undefined;
       for (const item of items) {
         const correction = Object.hasOwn(corrections, item.id) ? corrections[item.id] : undefined;
-        if (!correction || !isTimelineItem(item) || !correction.record_ids.every(id => item.record_ids.includes(id))) continue;
-        const previous = resolved[item.id];
+        if (!correction || correction.t_start || !isTimelineItem(item) ||
+            !correction.record_ids.every(id => item.record_ids.includes(id))) continue;
+        const previous = legacy[item.id];
         if (previous && (previous.revision ?? 0) >= (correction.revision ?? 0)) continue;
         if (row.date !== date) {
           const copy = source?.items?.find(other => sameTimelineOccurrence(item, other));
-          if (!copy || !canShareTimelineItem({ ...copy, description: correction.description }, source!,
-            id => !!this.sql.prepare(`SELECT 1 FROM records r WHERE r.id=? AND ${publicRecord}`).get(id))) continue;
+          if (!copy || !canShareTimelineItem({ ...copy, description: correction.description }, source!, isPublic)) continue;
         }
-        resolved[item.id] = correction;
+        legacy[item.id] = correction;
+      }
+      for (const correction of Object.values(corrections)) {
+        if (!correction.t_start || !correction.record_ids.length) continue;
+        const at = Date.parse(correction.t_start), end = Date.parse(correction.t_end ?? "");
+        const matches = active.filter(item => {
+          const start = Date.parse(item.t_start), finish = Date.parse(item.t_end);
+          const members = Array.isArray(item.record_ids) ? item.record_ids : [];
+          return (start === at || start < at && at < finish || at <= start && start < end) &&
+            correction.record_ids.every(id => members.includes(id));
+        });
+        if (matches.length !== 1 || !correction.record_ids.every(isPublic)) continue;
+        const item = matches[0]!;
+        // A neighboring date can show the same occurrence in another zone. A
+        // different slice of the same long record after midnight is a separate occurrence.
+        if (row.date !== date && Date.parse(item.t_start) > at) continue;
+        const previous = anchored.get(item);
+        if (!previous || (correction.revision ?? 0) > (previous.revision ?? 0)) anchored.set(item, correction);
       }
     }
-    return resolved;
+    return { legacy, anchored };
   }
 
-  correctedTimelineItems(date: string, items: StoredReviewItem[]) {
-    return applyTimelineCorrections(items, this.timelineCorrections(date, items));
+  timelineCorrections(date: string, items: StoredReviewItem[]) {
+    const { legacy, anchored } = this.timelineEdits(date, items);
+    for (const item of items) {
+      const edit = anchored.get(item);
+      if (edit && (edit.revision ?? 0) > (legacy[item.id]?.revision ?? 0)) legacy[item.id] = edit;
+    }
+    return legacy;
   }
 
-  correctionDates(date: string, item: ReviewItem) {
+  correctedTimelineItems(date: string, items: StoredReviewItem[], drafts?: DraftItem[]) {
+    const { legacy, anchored } = this.timelineEdits(date, items, drafts);
+    return this.applyTimelineEdits(items, legacy, anchored);
+  }
+
+  private applyTimelineEdits(items: StoredReviewItem[], legacy: TimelineCorrections,
+    anchored: ReadonlyMap<StoredReviewItem | DraftItem, TimelineCorrection>) {
+    return items.map(item => {
+      const correction = legacy[item.id];
+      const saved = correction && isTimelineItem(item) && correction.record_ids.every(id => item.record_ids.includes(id))
+        ? correction : undefined;
+      const draft = anchored.get(item);
+      const edit = draft && (draft.revision ?? 0) > (saved?.revision ?? 0) ? draft : saved;
+      return edit ? { ...item, description: edit.description } : item;
+    });
+  }
+
+  timelineCorrectionRevision(date: string, item: StoredReviewItem | DraftItem) {
     const rows = this.sql.prepare(`SELECT d.date,d.detail FROM derived_record_refs r JOIN days d ON d.date=r.owner_id
-      WHERE r.record_id=? AND r.kind='day' AND d.date!=?`).all(item.record_ids[0], date) as { date: string; detail: string }[];
-    return [date, ...rows.filter(row => (JSON.parse(row.detail) as Partial<ReviewDetail>).items?.some(other =>
+      WHERE r.record_id=? AND r.kind='day' AND d.date!=?`).all(item.record_ids?.[0] ?? null, date) as { date: string; detail: string }[];
+    const owners = [date, ...rows.filter(row => (JSON.parse(row.detail) as Partial<ReviewDetail>).items?.some(other =>
       sameTimelineOccurrence(item, other))).map(row => row.date)];
+    const { anchored } = "excerpt" in item ? this.timelineEdits(date, [], [item]) : this.timelineEdits(date, [item]);
+    return Math.max(anchored.get(item)?.revision ?? 0, ...owners.map(owner =>
+      this.getState<TimelineCorrections>(timelineCorrectionKey(owner))?.[item.id]?.revision ?? 0));
   }
 
   /** 补写到往日、还没整理进那天的记录。 */
@@ -262,6 +317,26 @@ export class DistillStore {
       ...(detail?.items ?? []).flatMap(item => item.record_ids ?? [])]);
     const only = notes.flatMap(({ id }) => organized.has(id) ? [] : [id]);
     return only.length ? dayDrafts(this.hub, start, end, { covered: new Set(), only }, date).map(item => ({ ...item, late: true })) : [];
+  }
+
+  private draftsAfterCutoff(start: number, now: number, cutoff: string | undefined,
+    reading: StoredReviewItem[] = [], excludeIgnored = false) {
+    // Old diaries without a cutoff use the end of the last readable segment.
+    const at = Date.parse(cutoff ?? "");
+    const ends = Number.isFinite(at) ? [] : reading.map(item => Date.parse(item.t_end)).filter(Number.isFinite);
+    return dayDrafts(this.hub, start, now + 1, {
+      cutoff: Number.isFinite(at) ? at : ends.length ? Math.max(...ends) : undefined,
+      covered: new Set(reading.flatMap(item => item.record_ids ?? [])), excludeIgnored,
+    });
+  }
+
+  nowDrafts(start: number, now: number) {
+    const date = localDateString(start), detail = this.day(date)?.detail ?? null;
+    if (Array.isArray(detail?.record_ids)) {
+      return incrementalReview(this.hub, start, now, detail, undefined, true).drafts();
+    }
+    const reading = Array.isArray(detail?.items) ? this.readingItems(this.correctedTimelineItems(date, detail.items)) : [];
+    return this.draftsAfterCutoff(start, now, detail?.cutoff, reading, true);
   }
 
   dayView(date: string, { agent = false, now = Date.now(), historicalDrafts = false } = {}): Row | null {
@@ -285,7 +360,16 @@ export class DistillStore {
     const { summary, timeline, cutoff } = row.detail ?? {};
     const items = plan?.items ?? row.detail?.items;
     const omitted_record_ids = plan ? plan.omittedIds(plan.items, plan.preserved) : row.detail?.omitted_record_ids;
-    const adjusted = Array.isArray(items) ? this.correctedTimelineItems(date, items) : undefined;
+    const unfinished = agent || isToday ? null : closingDrafts(this.hub, date, row.detail ?? null);
+    const pastDrafts = [...unfinished?.drafts ?? [], ...late.filter(note => !unfinished?.drafts.some(draft => draft.id === note.id))];
+    let drafts = pastDrafts.length ? pastDrafts : undefined;
+    if (isToday) {
+      drafts = plan?.drafts() ?? this.draftsAfterCutoff(localDayStart(date)!, now, cutoff,
+        Array.isArray(items) ? this.correctedTimelineItems(date, items)
+          .filter(item => isReadableReviewItem(item) && Array.isArray(item.evidence)) : []);
+    }
+    const { legacy, anchored } = this.timelineEdits(date, Array.isArray(items) ? items : [], drafts);
+    const adjusted = Array.isArray(items) ? this.applyTimelineEdits(items, legacy, anchored) : undefined;
     const reading = !agent && adjusted ? this.readingItems(adjusted) : undefined;
     const visible = agent ? adjusted?.map(item => {
       if (!isTimelineItem(item)) return item;
@@ -295,7 +379,6 @@ export class DistillStore {
     const visibleIds = new Set(reading?.flatMap(item => item.record_ids ?? []) ?? []);
     const hiddenIds = !agent ? adjusted?.filter(item => !reading?.some(shown => shown.id === item.id))
       .flatMap(item => item.record_ids ?? []) ?? [] : [];
-    const unfinished = agent || isToday ? null : closingDrafts(this.hub, date, row.detail ?? null);
     const draftRecords = new Set(unfinished?.drafts.flatMap(draft => draft.record_ids));
     const omitted = [...new Set([...(omitted_record_ids ?? []), ...hiddenIds, ...unfinished?.omitted ?? []])]
       .filter(id => !visibleIds.has(id) && !draftRecords.has(id));
@@ -303,23 +386,16 @@ export class DistillStore {
     const leading = reading && [...reading].sort((a, b) => b.active_seconds - a.active_seconds)[0];
     const changedWindow = isToday && bounds && reviewWindowChanged(row.detail, bounds);
     let heading = !agent && adjusted?.length && !visible?.length ? null : hiddenHeading ? leading?.title ?? null : summary;
-    if (changedWindow) heading = overviewFromDayItems(reading ?? [], bounds!, readGeneral(this.hub).language);
+    const overviewClosed = !agent && !changedWindow && row.detail?.overview_closed === true;
+    if (isToday && !overviewClosed) heading = null;
     const chapters = !agent && adjusted?.every(isTimelineItem) ? reading?.map(item => ({
       start: item.t_start.slice(11, 16), end: item.t_end.slice(0, 10) > date ? "24:00" : item.t_end.slice(11, 16), text: item.title,
     })).filter(item => item.start !== item.end) : timeline;
-    const pastDrafts = [...unfinished?.drafts ?? [], ...late.filter(note => !unfinished?.drafts.some(draft => draft.id === note.id))];
-    let drafts = pastDrafts.length ? pastDrafts : undefined;
-    if (isToday) {
-      // 旧回顾没有 cutoff 时，以已展示的最晚段尾为界。
-      const at = Date.parse(cutoff);
-      const legacyEnds = Number.isFinite(at) ? [] : (reading ?? []).map(item => Date.parse(item.t_end)).filter(Number.isFinite);
-      drafts = plan?.drafts() ?? dayDrafts(this.hub, localDayStart(date)!, now + 1, {
-        cutoff: Number.isFinite(at) ? at : legacyEnds.length ? Math.max(...legacyEnds) : undefined,
-        covered: visibleIds,
-      });
-    }
-    drafts = drafts?.map(item => ({ ...item, devices: this.recordDevices(item.record_ids) }));
-    return { ...row, ...bounds, ...(!agent && (Array.isArray(items) || changedWindow) ? { brief: heading ?? null } : {}), detail: row.detail ? { summary: heading, timeline: chapters, items: visible, cutoff,
+    drafts = drafts?.map(item => ({ ...item, excerpt: anchored.get(item)?.description ?? item.excerpt,
+      devices: this.recordDevices(item.record_ids) }));
+    const showBrief = !agent && (Array.isArray(items) || changedWindow || isToday && !!saved);
+    return { ...row, ...bounds, ...(showBrief ? { brief: heading ?? null } : {}), detail: row.detail ? { summary: heading, timeline: chapters, items: visible, cutoff,
+      ...(overviewClosed ? { overview_closed: true } : {}),
       ...(!agent && (Array.isArray(omitted_record_ids) || hiddenIds.length) ? { omitted_record_ids: omitted } : {}) } : null,
       ...(drafts ? { drafts } : {}),
       ...(this.getState<boolean>(`day_failed:${date}`) ? { failed: true } : {}) };
@@ -648,21 +724,66 @@ export class DistillStore {
   }
   /** 并掉的线程的旧 id 指向现在的线程；不是并掉的原样返回。 */
   threadId(id: string): string { return this.thread(id) ? id : this.getState<string>(`thread_redirect:${id}`) ?? id; }
-  private mergeProjects(source: string, target: string) {
-    const project = this.project(source), dest = this.project(target);
-    if (!project || !dest || source === target) throw new InputError("合并目标无效");
-    const keys = { ...dest.keys };
-    for (const k of ["repos","hosts","chats"] as const) {
-      const values = [...keys[k], ...project.keys[k]];
-      keys[k] = k === "chats" ? [...new Map(values.map(value => [chatKey(value), value])).values()] : [...new Set(values)];
+  renameProject(id: string, value: unknown) {
+    const name = typeof value === "string" ? value.trim() : "";
+    if (!name || Array.from(name).length > 60 || /\p{Cc}/u.test(name)) {
+      throw new InputError("项目名须为 1–60 字，且不能包含控制字符");
     }
-    if (project.keys.remotes) keys.remotes = [...new Set([...(dest.keys.remotes ?? []), ...project.keys.remotes])];
-    this.upsertProject({ ...dest, keys, needs_regen: 1 });
-    startMergedDecisionReview(this, target);
-    this.sql.prepare("UPDATE threads SET project_id=?,needs_regen=1 WHERE project_id=?").run(dest.id,source);
-    this.sql.prepare("UPDATE threads SET project_hint=? WHERE project_hint=?").run(dest.id,source);
-    this.sql.prepare("UPDATE facts SET project_id=? WHERE project_id=?").run(dest.id,source);
-    this.sql.prepare("DELETE FROM projects WHERE id=?").run(source);
+    return projectionWithdrawal(this.sql, () => {
+      const project = this.project(id);
+      if (!project) return null;
+      const safeName = redactString(name).text;
+      this.upsertProject({ ...project, name: safeName, confirmed: 1 });
+      if (project.name !== safeName) this.setState("now", null);
+      this.sql.prepare(`UPDATE pending SET resolved_at=?,resolution='rename' WHERE kind='project'
+        AND resolved_at IS NULL AND COALESCE(json_extract(payload,'$.project_id'),json_extract(payload,'$.id'))=?`)
+        .run(new Date().toISOString(), id);
+      return this.projectSummaries(id)[0]!;
+    });
+  }
+  setThreadStatus(id: string, status: "done" | "active" | "abandoned") {
+    return projectionWithdrawal(this.sql, () => {
+      const thread = this.thread(id);
+      if (!thread) return null;
+      if (thread.status !== status) {
+        this.upsertThread({ ...thread, status });
+        if (thread.project_id) this.sql.prepare("UPDATE projects SET needs_regen=1 WHERE id=?").run(thread.project_id);
+        this.setState("now", null);
+      }
+      return this.view("threads", id, "brief");
+    });
+  }
+  mergeProjects(source: string, target: string) {
+    return projectionWithdrawal(this.sql, () => {
+      const project = this.project(source), dest = this.project(target);
+      if (!project || !dest || source === target) throw new InputError("合并目标无效");
+      const keys = { ...dest.keys };
+      for (const k of ["repos","hosts","chats"] as const) {
+        const values = [...keys[k], ...project.keys[k]];
+        keys[k] = k === "chats" ? [...new Map(values.map(value => [chatKey(value), value])).values()] : [...new Set(values)];
+      }
+      if (project.keys.remotes) keys.remotes = [...new Set([...(dest.keys.remotes ?? []), ...project.keys.remotes])];
+      this.upsertProject({ ...dest, keys, needs_regen: 1, last_ms: Math.max(dest.last_ms ?? 0, project.last_ms ?? 0) || undefined });
+      startMergedDecisionReview(this, target);
+      this.sql.prepare("UPDATE threads SET project_id=?,needs_regen=1 WHERE project_id=?").run(target,source);
+      this.sql.prepare("UPDATE threads SET project_hint=? WHERE project_hint=?").run(target,source);
+      this.sql.prepare("UPDATE facts SET project_id=? WHERE project_id=?").run(target,source);
+      this.reassignProjectActivity(source, target);
+      this.sql.prepare("DELETE FROM projects WHERE id=?").run(source);
+      this.setState("now", null);
+      return this.projectSummaries(target)[0]!;
+    });
+  }
+  private reassignProjectActivity(source: string, target: string | null) {
+    // 时间线段的文字不随项目归属变化，只更新项目标注。
+    this.sql.prepare(`UPDATE days SET detail=json_set(detail,'$.items',(
+        SELECT json_group_array(CASE WHEN json_extract(item.value,'$.project_id')=? THEN json_set(item.value,'$.project_id',?) ELSE json(item.value) END)
+        FROM json_each(days.detail,'$.items') item))
+      WHERE EXISTS (SELECT 1 FROM json_each(days.detail,'$.items') item WHERE json_extract(item.value,'$.project_id')=?)`).run(source, target, source);
+    const candidates = this.getState<{ project_id: string | null }[]>("candidates");
+    if (candidates?.some(candidate => candidate.project_id === source)) {
+      this.setState("candidates", candidates.map(candidate => candidate.project_id === source ? { ...candidate, project_id: target } : candidate));
+    }
   }
   removeProject(id: string): boolean {
     return projectionWithdrawal(this.sql, () => {
@@ -678,15 +799,7 @@ export class DistillStore {
         SELECT id FROM threads WHERE project_id=? OR project_hint=?`).all(id, id);
       this.clearDerived(new Set(threads.map(thread => thread.id)), new Set([id]), [],
         { pendingResolution: "project_removed", clearThreadDays: false });
-      // 时间线段的文字不随项目归属变化，只摘掉段上的项目标注，不让整天重新整理。
-      this.sql.prepare(`UPDATE days SET detail=json_set(detail,'$.items',(
-          SELECT json_group_array(CASE WHEN json_extract(item.value,'$.project_id')=? THEN json_set(item.value,'$.project_id',json('null')) ELSE json(item.value) END)
-          FROM json_each(days.detail,'$.items') item))
-        WHERE EXISTS (SELECT 1 FROM json_each(days.detail,'$.items') item WHERE json_extract(item.value,'$.project_id')=?)`).run(id, id);
-      const candidates = this.getState<{ project_id: string | null }[]>("candidates");
-      if (candidates?.some(candidate => candidate.project_id === id)) {
-        this.setState("candidates", candidates.map(candidate => candidate.project_id === id ? { ...candidate, project_id: null } : candidate));
-      }
+      this.reassignProjectActivity(id, null);
       this.sql.prepare("UPDATE threads SET project_id=NULL WHERE project_id=?").run(id);
       this.sql.prepare("UPDATE threads SET project_hint=NULL WHERE project_hint=?").run(id);
       this.sql.prepare("UPDATE facts SET project_id=NULL WHERE project_id=?").run(id);
@@ -713,10 +826,8 @@ export class DistillStore {
         const project = this.project(pid);
         if (!project) throw new InputError("项目不存在");
         if (action === "confirm") this.upsertProject({ ...project, confirmed: 1 });
-        else if (action === "rename") {
-          if (!name?.trim()) throw new InputError("需要项目名");
-          this.upsertProject({ ...project, name: name.trim(), confirmed: 1 });
-        } else if (action === "merge_into") {
+        else if (action === "rename") this.renameProject(pid, name);
+        else if (action === "merge_into") {
           if (!target) throw new InputError("需要合并目标");
           this.mergeProjects(pid,target);
         } else if (action === "ignore") {
@@ -726,7 +837,7 @@ export class DistillStore {
         const status = ({ done: "done", continue: "active", abandon: "abandoned" } as const)[action as "done"];
         const thread = this.thread(String(p.payload.thread_id ?? p.payload.id ?? ""));
         if (!status || !thread) throw new InputError("线程操作无效");
-        this.upsertThread({ ...thread, status });
+        this.setThreadStatus(thread.id, status);
       }
       this.sql.prepare("UPDATE pending SET resolved_at=?,resolution=? WHERE id=?").run(new Date().toISOString(),action,id);
     }).immediate();
@@ -868,10 +979,56 @@ export class DistillStore {
   private touchSpanningProjectionDrafts(record: Pick<StoredRecord, "t_start" | "t_end">, now: number) {
     const nextDay = localDayStartAt(Date.parse(record.t_start), 1);
     const end = Date.parse(record.t_end ?? "");
-    if (end > nextDay) touchUnreviewedProjectionDays(this.sql, nextDay, end - 1, now);
+    // A spanning record may also appear in a live draft on a day with a saved review.
+    if (end > nextDay) touchUnreviewedProjectionDays(this.sql, nextDay, end - 1, now, true);
   }
 
   removeRecord(id: string, time: string) { this.removeRecords([{id,time}]); }
+
+  /**
+   * Frames keep the chat key they were built under. When a chat name later turns out to be another chat's alias (a
+   * forwarded export saved under a guessed name), the frames holding these records take the current key, so day drafts
+   * group them with that chat, and the affected days are summarized again.
+   */
+  relabelFrames(recordIds: readonly string[]) {
+    if (!recordIds.length) return;
+    const aliases = chatAliases(this.hub, "distill"), days = new Set<string>();
+    const update = this.sql.prepare("UPDATE frames SET key=? WHERE id=?");
+    for (const row of this.sql.prepare<[string], { id: string; key: string; record_ids: string; t_start_ms: number; t_end_ms: number }>(`
+      SELECT DISTINCT f.id,f.key,f.record_ids,f.t_start_ms,f.t_end_ms FROM frame_records r JOIN frames f ON f.id=r.frame_id
+      WHERE r.record_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(recordIds))) {
+      const first = this.hub.stored((JSON.parse(row.record_ids) as string[])[0]!);
+      const key = first && frameKey(first, aliases);
+      if (!key || key === row.key) continue;
+      update.run(key, row.id);
+      days.add(localDateString(row.t_start_ms)).add(localDateString(row.t_end_ms));
+    }
+    // Rows already written under the old chat name are written again, checkpoints older than the activity hash too.
+    const renamed = new Set(recordIds), dates = new Set(this.sql.prepare<[string], { t_start_ms: number }>(
+      "SELECT DISTINCT t_start_ms FROM records WHERE id IN (SELECT value FROM json_each(?))").all(JSON.stringify(recordIds))
+      .map(row => localDateString(row.t_start_ms)));
+    for (const day of dates) {
+      const row = this.sql.prepare<[string], { detail: string | null }>("SELECT detail FROM days WHERE date=?").get(day);
+      const detail = row?.detail ? JSON.parse(row.detail) as ReviewDetail : null;
+      // A day written before checkpoints has nothing to mark, so it is written again from scratch, as for a deletion.
+      if (detail && !detail.polished_segments) {
+        if (detail.items?.some(item => item.record_ids?.some(id => renamed.has(id)))) {
+          this.upsertDay({ date: day, detail: null, brief: null, updated_at: null, needs_regen: 1 });
+          days.add(day);
+        }
+        continue;
+      }
+      const touched = detail?.polished_segments?.filter(segment => segment.record_ids.some(id => renamed.has(id))) ?? [];
+      if (!touched.length) continue;
+      for (const segment of touched) segment.activity = "renamed";
+      this.sql.prepare("UPDATE days SET detail=? WHERE date=?").run(JSON.stringify(detail), day);
+      days.add(day);
+    }
+    for (const day of days) {
+      this.sql.prepare("UPDATE days SET needs_regen=1 WHERE date=?").run(day);
+      touchProjectionDay(this.sql, day);
+    }
+  }
 
   private removeFrameEvidence(removed: Set<string>, rebuildKeys = false) {
     const input = JSON.stringify([...removed]);

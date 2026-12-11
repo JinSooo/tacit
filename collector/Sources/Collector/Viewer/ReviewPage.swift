@@ -56,6 +56,12 @@ private struct ReviewDayContent: View {
   @State private var staleTimer: Task<Void, Never>?
   @State private var distillStatus: TimelineDistillStatus?
   @State private var organizingEmptyDay: Date?
+  @State private var requestingOrganization = false
+  @State private var organizeNotice: OrganizeNotice?
+  private enum OrganizeNotice {
+    case info(String)
+    case failure(String)
+  }
   @State private var showingRecovery = false
   let today: Date
   let now: Date
@@ -137,6 +143,7 @@ private struct ReviewDayContent: View {
     .onChange(of: selectedDay) { old, new in
       dateEdge = new < old ? .leading : .trailing
       store.deletedRecords = nil
+      organizeNotice = nil
     }
     .onDisappear { staleTimer?.cancel() }
     .task(id: LoadKey(day: selectedDay, refresh: refresh, revision: store.revision, density: density, backendReady: localSetup == nil)) {
@@ -246,6 +253,14 @@ private struct ReviewDayContent: View {
           }
         }
       }
+      if isToday, let organizeNotice {
+        switch organizeNotice {
+        case .info(let message):
+          SettingsMessage(text: message, warning: false).transition(.notice)
+        case .failure(let message):
+          TimelineFailureLine(text: message, request: { .init(.summary) }).transition(.notice)
+        }
+      }
       if let deleted = store.deletedRecords {
         HStack(spacing: 8) {
           PhIcon("check", size: 14)
@@ -278,7 +293,10 @@ private struct ReviewDayContent: View {
         }
         if !store.pending.isEmpty { TimelinePendingLine().transition(.notice) }
         if reading.recovery.failedCount > 0 {
-          RecordingRecoveryNotice(failed: reading.recovery.failedCount) { showingRecovery = true }.transition(.notice)
+          HStack(spacing: 12) {
+            RecordingRecoveryNotice(failed: reading.recovery.failedCount) { showingRecovery = true }
+            IssueReportButton { dayIssue(.recordingRecovery) }.font(.system(size: TextSize.body))
+          }.transition(.notice)
         }
       }
     }
@@ -329,6 +347,13 @@ private struct ReviewDayContent: View {
     let lanes = self.lanes, devices = self.devices
     Section {
       Button(L10n.addTimelineNote) { store.addingNote = true }.keyboardShortcut("n")
+      if selectedDay == today, store.canManageBackend {
+        Button(L10n.text(zh: "现在整理", en: "Organize now")) {
+          store.noteDiagnosticButton(.organizeNow)
+          Task { await organizeNow() }
+        }
+          .disabled(requestingOrganization || TimelineCatchUp.isRunning(store.catchUpRequest))
+      }
     }
     if density == .compact || !reading.recovery.recordings.isEmpty {
       Section {
@@ -434,10 +459,10 @@ private struct ReviewDayContent: View {
     let selection = self.selection
     let hasContent = selection.hasContent
     if current, localSetup == nil, let error = diary.error ?? (hasContent ? nil : records.error) {
-      ReadingNote(readingScale: readingScale, text: error, tone: .problem) { Task { await load() } }
+      TimelineFailureLine(text: error, request: { .init(.timelineLoad) }, retry: { Task { await load() } })
     } else if failed && selection.reviewedItems == nil {
       // Shown above the drafts too: they are on screen precisely because organizing did not finish.
-      status(L10n.lastSummaryFailed, color: Palette.attention)
+      TimelineFailureLine(text: L10n.lastSummaryFailed, request: { dayIssue(.summary) })
     } else if selection.hasActivity {
       EmptyView()
     } else if diary.value == nil || (!hasContent && records.value == nil) {
@@ -459,13 +484,14 @@ private struct ReviewDayContent: View {
     return VStack(alignment: .leading, spacing: 4) {
       HStack(alignment: .firstTextBaseline, spacing: 16) {
         if let items = selection.reviewedItems, cutoff != nil, items.isEmpty, selection.drafts.isEmpty {
-          // 一段都还没有时截止时间没有意义：新装好时显示“内容截至 00:00”像是出了错（2026-11-25 虚拟机实测）。
-          if failed { Text(L10n.lastSummaryFailed).foregroundStyle(Palette.attention) }
+          // 空白的一天只在整理失败时显示这一行。
+          if failed { TimelineFailureLine(text: L10n.lastSummaryFailed, request: { dayIssue(.summary) }) }
         } else if selection.reviewedItems != nil, let at = cutoff {
           // 有草稿时截止时间只代表润色到哪，草稿本身已经更新到最新。
           Text(L10n.timelineCutoff(ReviewTime.clock(at, on: day), hasDrafts: growing && !selection.drafts.isEmpty, failed: failed))
             .foregroundStyle(failed ? Palette.attention : Palette.muted)
             .rollingNumber(at)
+          if failed { IssueReportButton { dayIssue(.summary) } }
         }
         if hasNote { Spacer(minLength: 0) }
         if allowsDayRecords, ReviewPage.showsDayRecordsLink(
@@ -476,6 +502,13 @@ private struct ReviewDayContent: View {
       }
       .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
     }
+  }
+
+  private func dayIssue(_ category: DiagnosticShare.Category) -> IssueReportRequest {
+    let bounds = ViewerTime.dayBounds(day)
+    let end = min(bounds.end, Date())
+    let range = end >= bounds.start ? bounds.start...end : nil
+    return .init(category, range: range)
   }
 
   private func status(_ text: String, color: Color = Palette.muted) -> some View {
@@ -508,6 +541,30 @@ private struct ReviewDayContent: View {
       && TimelineDistillStatus.covers(request, range: DistillDateRange(from: date, to: date))
   }
 
+  private func organizeNow() async {
+    guard !requestingOrganization, selectedDay == today else { return }
+    let binding = store.revision
+    requestingOrganization = true
+    organizeNotice = nil
+    defer { requestingOrganization = false }
+    do {
+      let result = try await store.api.organizeNow()
+      guard binding == store.revision, selectedDay == today else { return }
+      if let request = result.request, TimelineCatchUp.isRunning(request) {
+        store.catchUpRequest = request
+      }
+      if let cooldown = result.cooldown {
+        organizeNotice = .info(cooldown.message)
+      } else if result.alreadyOrganizing {
+        organizeNotice = .info(L10n.text(zh: "已在整理", en: "Already organizing"))
+      }
+      reading.refresh += 1
+    } catch {
+      guard binding == store.revision, selectedDay == today else { return }
+      organizeNotice = .failure(UserFacingError.message(for: error, fallback: L10n.Settings.summaryFailure))
+    }
+  }
+
   /// 打开今天的时间线时按需补整理（规则见 TimelineCatchUp）。返回 true 表示补整理刚结束，需要马上重新读取。
   private func catchUp() async -> Bool {
     guard !Task.isCancelled, !store.settingsPresented, current, diary.error == nil else { return false }
@@ -515,9 +572,24 @@ private struct ReviewDayContent: View {
       guard let list = try? await store.api.distillRequests(), !Task.isCancelled else { return false }
       let latest = list.first { $0.id == request.id }
       store.catchUpRequest = latest
+      if request.kind == "organize_now" {
+        if let cooldown = distillStatus?.distill.activeCooldown(at: Date()) {
+          organizeNotice = .info(cooldown.message)
+        } else if latest?.status == "failed" {
+          organizeNotice = .failure(latest?.error.map(ModelErrorText.plain) ?? L10n.Settings.summaryFailure)
+        } else if latest?.status == "done" {
+          organizeNotice = nil
+        }
+      }
       if TimelineCatchUp.isRunning(latest) { return false }
       store.catchUpRequest = nil
       return true
+    }
+    if !selection.drafts.isEmpty, let date = review?.catchUpDate, store.canManageBackend,
+       let list = try? await store.api.distillRequests(), !Task.isCancelled,
+       let request = list.first(where: { $0.kind == "organize_now" && $0.from == date && TimelineCatchUp.isRunning($0) }) {
+      store.catchUpRequest = request
+      return false
     }
     let now = Date()
     guard let date = review?.catchUpDate,
@@ -642,7 +714,7 @@ private struct ReviewDayContent: View {
 /// Reads the existing status and dated request list. A dirty day can sit idle indefinitely.
 struct TimelineDistillStatus: Decodable {
   struct Distill: Decodable {
-    private struct Cooldown: Decodable { let until: String }
+    private typealias Cooldown = HubAPI.OrganizeNowResult.Cooldown
     private enum CodingKeys: String, CodingKey { case configError, cooldown }
     let health: DistillHealth
     private let configError: String?
@@ -655,10 +727,15 @@ struct TimelineDistillStatus: Decodable {
       cooldown = try values.decodeIfPresent(Cooldown.self, forKey: .cooldown)
     }
 
+    func activeCooldown(at now: Date) -> HubAPI.OrganizeNowResult.Cooldown? {
+      guard let cooldown, let until = ViewerTime.parse(cooldown.until), now < until else { return nil }
+      return cooldown
+    }
+
     func canOrganize(at now: Date) -> Bool {
       guard configError == nil, health.isResponding(at: now) else { return false }
       if case .failing = health.state(at: now) { return false }
-      return cooldown.flatMap { ViewerTime.parse($0.until) }.map { $0 <= now } ?? true
+      return activeCooldown(at: now) == nil
     }
   }
 
@@ -679,6 +756,13 @@ struct TimelineDistillStatus: Decodable {
       let lane = Lane.of(record.source)
       return record.sensitivity != "private" && lane != .screen && lane != .browser
     } == true
+  }
+}
+
+private extension HubAPI.OrganizeNowResult.Cooldown {
+  var message: String {
+    if kind == "budget" { return L10n.Settings.dailyUsageLimitNote }
+    return kind.map(ModelErrorText.plain) ?? L10n.Settings.summaryFailure
   }
 }
 

@@ -218,7 +218,7 @@ private func enqueueCapture(_ records: [Record], session: RemoteDeviceSession) a
   let first = try f.session()
   let key = SymmetricKey(size: .bits256)
   let scope = OperationRecorder.scope(route: f.route, device: f.link.device_id, identity: f.link.hub_pk)
-  let diagnostics = try #require(OperationRecorder(directory: f.directory, scope: scope) { key })
+  let diagnostics = try #require(OperationRecorder(directory: f.directory, scope: scope, attemptWaitMilliseconds: 10_000) { key })
   await first.setCaptureRecorder(diagnostics)
   try await enqueueCapture([record], session: first)
   await f.firstBox.failNext(.transportError("dropped response"))
@@ -230,7 +230,7 @@ private func enqueueCapture(_ records: [Record], session: RemoteDeviceSession) a
   let context = try #require(request["body"]?.objectValue?["operation_context"]?.objectValue)
   #expect(context["operation"] == .string("sync.upload"))
   let recovered = try f.session()
-  let reopened = try #require(OperationRecorder(directory: f.directory, scope: scope) { key })
+  let reopened = try #require(OperationRecorder(directory: f.directory, scope: scope, attemptWaitMilliseconds: 10_000) { key })
   await recovered.setCaptureRecorder(reopened)
   await recovered.runPump()
   let submissions = await f.firstBox.sent
@@ -528,6 +528,39 @@ func relayRegressionReleasesRequestRejectionWithoutDroppingCapture(status: Int) 
   await again.runPump()
   #expect(await f.firstBox.sent.count == 2)
   #expect(try await again.reservedCaptureIDs() == [record.id])
+}
+
+@Test func publicSentenceCorrectionCanReceiveAConflictThroughTheMailbox() async throws {
+  let f = try RelayFixture()
+  defer { f.remove() }
+  let session = try f.session()
+  let client = try await session.clientInBackground()
+  let edit: [String: DeviceJSON] = [
+    "source": .string("manual.correction"), "sensitivity": .string("normal"),
+    "context": .object(["extra": .object(["conversation_line_correction": .object([
+      "expected_revision_id": .string("fixture-base"), "line_index": .int(0), "original_text": .string("Old line"),
+    ])])]),
+  ]
+  await #expect(throws: RemoteDeviceSession.Failure.unavailable) {
+    _ = try await client.send(op: "records.create", body: ["source": .string("manual.correction")], timeout: 1)
+  }
+  var privateEdit = edit
+  privateEdit["sensitivity"] = .string("private")
+  await #expect(throws: RemoteDeviceSession.Failure.unavailable) {
+    _ = try await client.send(op: "records.create", body: privateEdit, timeout: 1)
+  }
+  let request = Task { try await client.send(op: "records.create", body: edit, timeout: 5) }
+  defer { request.cancel() }
+  let delivery = try await f.waitForDelivery(op: "records.create")
+  await session.runPump()
+  await f.firstBox.deliver(id: delivery.nonce, wire: try f.wire(
+    ["status": .int(409), "body": .object(["current_revision_id": .string("fixture-current"), "current_text": .null])],
+    id: delivery.nonce))
+  await session.runPump()
+  let response = try await request.value
+  #expect(response.status == 409)
+  #expect(response.body["current_revision_id"] == .string("fixture-current"))
+  #expect(response.body["current_text"] == .null)
 }
 
 private extension RelayFixture {
@@ -1265,7 +1298,9 @@ private actor ModelTestTransport: DeviceTransport {
   let session = try f.session(direct: { url in
     #expect(url == origin)
     return RelayTestDirect { request in
-      if request.operation == OperationRecorder.publishOp {
+      // The background capability probe can land in this window when the machine is busy; every diagnostic
+      // request fails here, and capture must still work.
+      if let operation = request.operation, OperationRecorder.isDiagnosticTransportOp(operation) {
         return DeviceTransportResponse(statusCode: 401, body: Data())
       }
       #expect(request.operation == "ingest")
@@ -1280,4 +1315,38 @@ private actor ModelTestTransport: DeviceTransport {
   let result = try await session.sendCapture([record])
   #expect(result.ids == [record.id])
   #expect(DeliveryReceipt.decode(result.body, batchCount: 1)?.accepted == 1)
+}
+
+@Test func diagnosticCapabilityAndLegacyPublicationCanShareAMailboxAndShortEvidenceExpires() async throws {
+  let f = try RelayFixture()
+  defer { f.remove() }
+  let session = try f.session()
+  let client = try await session.clientInBackground()
+  let probe = Task { try await client.send(op: RecentDiagnosticEvent.capabilityOp, timeout: 4) }
+  defer { probe.cancel() }
+  let capability = try await f.waitForDelivery(op: RecentDiagnosticEvent.capabilityOp)
+  let legacy = Task { try await client.send(op: OperationRecorder.publishOp, body: ["events": .array([])], timeout: 4) }
+  defer { legacy.cancel() }
+  let legacyDelivery = try await f.waitForDelivery(op: OperationRecorder.publishOp)
+  await session.runPump()
+  // An old Hub can reject the probe while acknowledging the old publication.
+  await f.firstBox.deliver(id: capability.nonce, wire: try f.wire(["status": .int(400), "body": .object([:])], id: capability.nonce))
+  let receipt: [String: DeviceJSON] = ["accepted": .int(0), "gaps": .int(0)]
+  await f.firstBox.deliver(id: legacyDelivery.nonce, wire: try f.wire(["status": .int(200), "body": .object(receipt)], id: legacyDelivery.nonce))
+  await session.runPump()
+  await #expect(throws: DeviceClientError.self) { _ = try await probe.value }
+  #expect(try await legacy.value.body == receipt)
+
+  let at = f.state.now.addingTimeInterval(1 - RecentDiagnosticEvent.retention)
+  let event: DeviceJSON = .object([
+    "operation": .string("ui.button"), "trace_key": .string(OperationRecorder.id()), "at_ms": .int(Int64(at.timeIntervalSince1970 * 1000)),
+    "seq": .int(1), "phase": .string("result"), "outcome": .string("succeeded"), "attrs": .object(["button_id": .string("retry")]),
+  ])
+  let batch = Task { try await client.send(op: OperationRecorder.publishOp, body: ["events": .array([event])], timeout: 1) }
+  defer { batch.cancel() }
+  let short = try await f.waitForDelivery(op: OperationRecorder.publishOp, excluding: legacyDelivery.nonce)
+  f.state.advance(2)
+  await session.runPump()
+  #expect(try f.journal().deliveries.allSatisfy { $0.nonce != short.nonce })
+  await #expect(throws: RemoteDeviceSession.Failure.self) { _ = try await batch.value }
 }

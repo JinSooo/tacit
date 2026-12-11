@@ -1,4 +1,3 @@
-import AVFoundation
 import AudioStore
 import Observation
 import SwiftUI
@@ -116,11 +115,12 @@ struct RecordingRecoverySheet: View {
   let state: RecordingRecoveryDay
   let changed: () -> Void
   @Environment(\.dismiss) private var dismiss
+  @Environment(ViewerStore.self) private var store
   @State private var expanded: String?
   @State private var excluded: [String: Set<String>] = [:]
   @State private var confirmation: Confirmation?
   @State private var working: String?
-  @State private var player = RecoveryPlayback()
+  @State private var player = LocalAudioPlayback<String, RecoverableRecording.Clip>()
   @State private var feedback: String?
   @State private var transcribed: Set<String> = []
 
@@ -195,7 +195,7 @@ struct RecordingRecoverySheet: View {
     .onDisappear { player.stop() }
     // 正在放的那场转写好了、过期删了，或者换了一天，就停下，不让声音对不上列表。
     .onChange(of: rows.map(\.id)) { _, ids in
-      if let playing = player.recording, !ids.contains(playing) { player.stop() }
+      if let playing = player.selection, !ids.contains(playing) { player.stop() }
     }
     .task(id: day) {
       player.stop()
@@ -209,6 +209,7 @@ struct RecordingRecoverySheet: View {
     ), titleVisibility: .visible, presenting: confirmation) { confirmed in
       Button(text("转写", "Transcribe")) {
         guard working == nil, !confirmed.request.clips.isEmpty else { return }
+        store.noteDiagnosticButton(.retry)
         working = confirmed.recording.id
         Task { await retry(confirmed) }
       }
@@ -222,7 +223,7 @@ struct RecordingRecoverySheet: View {
   private func row(_ recording: RecoverableRecording) -> some View {
     let open = expanded == recording.id
     let chosen = recording.clips.filter { !excluded[recording.id, default: []].contains($0.id) }
-    let playing = player.recording == recording.id
+    let playing = player.selection == recording.id
     return VStack(alignment: .leading, spacing: 6) {
       HStack(alignment: .firstTextBaseline, spacing: 12) {
         Button {
@@ -265,7 +266,7 @@ struct RecordingRecoverySheet: View {
   private static let actionWidth: CGFloat = 76
 
   private func clipRow(_ clip: RecoverableRecording.Clip, of recording: RecoverableRecording) -> some View {
-    let current = player.recording == recording.id && player.clip == clip.id
+    let current = player.selection == recording.id && player.clip == clip.id
     return HStack(spacing: 12) {
       Toggle(isOn: include(clip, in: recording)) {
         Text(clipLabel(clip)).font(.system(size: TextSize.meta)).monospacedDigit()
@@ -291,7 +292,7 @@ struct RecordingRecoverySheet: View {
 
   private func play(_ clips: [RecoverableRecording.Clip], of recording: RecoverableRecording) {
     feedback = nil
-    player.play(clips, of: recording.id) { clip in
+    player.play(clips, selection: recording.id) { clip in
       try await fetch(clip, of: recording)
     } skipped: { skipped, total, error in
       // 一段都放不了时说原因；放了一部分时说跳过了几段，免得以为整场就这么短。
@@ -352,82 +353,6 @@ struct RecordingRecoverySheet: View {
     case RecordingRecoveryError.unconfirmedSelection: return text("后台已处理过这场录音。请到当天的原文里核对保存了哪些片段。", "The background service has already handled this recording. Check the original records for that day to see which clips were saved.")
     case AudioError.busy: return text("录音正在处理，请稍后再试。", "A recording is being processed. Try again shortly.")
     default: return text("暂时无法处理录音，请稍后再试。", "The recording couldn’t be processed. Try again shortly.")
-    }
-  }
-}
-
-/// 试听一整场：片段一段接一段放；点别的或关掉列表就停。
-@MainActor @Observable final class RecoveryPlayback: NSObject, AVAudioPlayerDelegate {
-  private(set) var recording: String?
-  private(set) var clip: String?
-  @ObservationIgnored private var player: AVAudioPlayer?
-  @ObservationIgnored private var queue: [RecoverableRecording.Clip] = []
-  @ObservationIgnored private var fetch: ((RecoverableRecording.Clip) async throws -> Data)?
-  @ObservationIgnored private var generation = UUID()
-  @ObservationIgnored private var total = 0
-  @ObservationIgnored private var skipped = 0
-  @ObservationIgnored private var lastError: Error?
-  @ObservationIgnored private var report: ((_ skipped: Int, _ total: Int, _ error: Error?) -> Void)?
-
-  /// 放不了的片段跳过、接着放下一段；放完后有跳过的才回报。
-  func play(_ clips: [RecoverableRecording.Clip], of recording: String,
-            fetch: @escaping (RecoverableRecording.Clip) async throws -> Data,
-            skipped report: @escaping (_ skipped: Int, _ total: Int, _ error: Error?) -> Void) {
-    stop()
-    self.recording = recording
-    self.fetch = fetch
-    self.report = report
-    total = clips.count
-    queue = clips
-    next()
-  }
-
-  func stop() {
-    generation = UUID()
-    player?.stop()
-    player = nil
-    queue = []
-    recording = nil
-    clip = nil
-    fetch = nil
-    report = nil
-    skipped = 0
-    lastError = nil
-  }
-
-  private func finish() {
-    let (skipped, total, error, report) = (skipped, total, lastError, report)
-    stop()
-    if skipped > 0 { report?(skipped, total, error) }
-  }
-
-  private func next() {
-    guard !queue.isEmpty, let fetch else { finish(); return }
-    let current = queue.removeFirst()
-    clip = current.id
-    let attempt = generation
-    Task {
-      do {
-        let bytes = try await fetch(current)
-        guard attempt == generation else { return }
-        let next = try AVAudioPlayer(data: bytes)
-        next.delegate = self
-        guard next.play() else { throw RecordingRecoveryError.unavailable }
-        player = next
-      } catch {
-        // 放不了的片段（已过期、正在处理）跳过，接着放下一段。
-        guard attempt == generation else { return }
-        skipped += 1
-        lastError = error
-        self.next()
-      }
-    }
-  }
-
-  nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-    Task { @MainActor in
-      guard self.player === player else { return }
-      self.next()
     }
   }
 }

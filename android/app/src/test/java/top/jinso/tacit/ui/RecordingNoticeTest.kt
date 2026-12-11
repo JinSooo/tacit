@@ -86,15 +86,15 @@ class RecordingNoticeTest {
     }
 
     @Test fun voiceWaitingRequiresReadyModelsAndRecordedSpeechWithoutConfirmationOrCandidate() {
-        val unconfirmed = myVoiceOverview(emptyList(), macVoiceKnown = false)
+        val unconfirmed = myVoiceOverview(emptyList(), hasLocalVoice = false)
         val candidate = AudioSpeaker("voice-1", false, false, 4, 45.0, sampleAvailable = true)
         assertTrue(voiceConfirmationWaiting(true, true, unconfirmed))
         assertFalse(voiceConfirmationWaiting(false, true, unconfirmed))
         assertFalse(voiceConfirmationWaiting(true, false, unconfirmed))
-        assertFalse(voiceConfirmationWaiting(true, true, myVoiceOverview(emptyList(), macVoiceKnown = true)))
-        assertFalse(voiceConfirmationWaiting(true, true, myVoiceOverview(listOf(candidate), macVoiceKnown = false)))
+        assertFalse(voiceConfirmationWaiting(true, true, myVoiceOverview(emptyList(), hasLocalVoice = true)))
+        assertFalse(voiceConfirmationWaiting(true, true, myVoiceOverview(listOf(candidate), hasLocalVoice = false)))
         assertFalse(voiceConfirmationWaiting(true, true,
-            myVoiceOverview(listOf(candidate.copy(isMe = true, sampleAvailable = false)), macVoiceKnown = false)))
+            myVoiceOverview(listOf(candidate.copy(isMe = true, sampleAvailable = false)), hasLocalVoice = false)))
     }
 
     @Test fun anActionableRecordingProblemStillTakesPriorityOverVoiceWaiting() {

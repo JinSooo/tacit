@@ -3,6 +3,7 @@ import { toLocalIso } from "../../packages/record/identity.ts";
 import { Projection } from "../src/devices/projection.ts";
 import { refreshHistoricalDraftDays, refreshHistoricalDraftsAfterZoneSwitch } from "../src/devices/historical-drafts.ts";
 import { flushProjectionDraft, projectionHead, projectionWithdrawal, scheduleProjectionDraft } from "../src/devices/projection-store.ts";
+import { correctTimelineSegment, deleteTimelineSegment } from "../src/timeline.ts";
 import { markDistillExclusions } from "../src/distill/segment-exclusion.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { localDateString, localDayStart, localDayStartAt } from "../src/local-date.ts";
@@ -61,7 +62,7 @@ test("补写到往日的记录不等今天的推送节奏，马上推给查看�
     data: { drafts: [{ id: added.id, late: true, title: "约好换土" }] } }]);
 });
 
-test.each(["删除", "转私密", "退出整理"])("已配对手机补收往日草稿，跨午夜记录补来和%s时都刷新两天", action => {
+test.each(["删除", "整段删除", "转私密", "退出整理"])("已配对手机补收往日草稿，跨午夜记录补来和%s时都刷新两天", action => {
   ctx = setup();
   registerViewer();
   const sql = ctx.db.db, now = Date.now();
@@ -94,6 +95,21 @@ test.each(["删除", "转私密", "退出整理"])("已配对手机补收往日�
 
   if (action === "删除") {
     expect(ctx.db.delete(crossing.id)).toBe(true);
+  } else if (action === "整段删除") {
+    const store = new DistillStore(ctx.db), owner = localDateString(otherDay), neighbor = localDateString(yesterday);
+    expect(store.day(owner)).toBeNull();
+    expect(store.day(neighbor)).toBeNull();
+    const draft = store.dayView(owner, { now, historicalDrafts: true })?.drafts[0];
+    expect(draft.record_ids).toEqual([crossing.id]);
+    const snapshot = { t_start: draft.t_start, record_ids: draft.record_ids };
+    expect(correctTimelineSegment(store, owner, draft.id, { ...snapshot, description: "核对午夜前的合成笔记。" }))
+      .toMatchObject({ item: { excerpt: "核对午夜前的合成笔记。" } });
+    expect(store.dayView(neighbor, { now, historicalDrafts: true })?.drafts[0].excerpt)
+      .not.toBe("核对午夜前的合成笔记。");
+    const indexed = sql.prepare<[string], { urgent_seq: number }>(
+      "SELECT urgent_seq FROM projection_changes WHERE kind='day' AND entity_id=?").get(neighbor);
+    expect(indexed!.urgent_seq).toBeGreaterThan(updated.cursor);
+    expect(deleteTimelineSegment(store, owner, draft.id, snapshot)).toEqual({ deleted: 1 });
   } else if (action === "转私密") {
     const correction = fixture({ source: "manual.correction", corrects: crossing.id, sensitivity: "private",
       t_start: toLocalIso(now), body: "仅保留私密的合成说明。" });

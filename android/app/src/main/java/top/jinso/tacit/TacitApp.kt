@@ -7,14 +7,23 @@ import android.net.Network
 import top.jinso.tacit.sync.SyncCoordinator
 import top.jinso.tacit.sync.SyncWorker
 import top.jinso.tacit.data.Preferences
+import top.jinso.tacit.data.RecentOperationRecorder
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.audio.AudioRuntime
+import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.audio.CaptureStateObserver
 
 class TacitApp : Application() {
     lateinit var prefs: Preferences; private set
     @Volatile private var opened: Vault? = null
     internal val captureState by lazy { CaptureStateObserver(this, { opened }, ::onSendableChange) }
+    internal val recentOperations by lazy {
+        RecentOperationRecorder(
+            destination = { opened?.operationDestination() },
+            write = { event, pairing, gap -> vault.writeRecentOperation(event, pairing, gap) },
+            read = { at, gap -> vault.recentOperationSnapshot(at, gap) },
+        )
+    }
     internal val sync by lazy { SyncCoordinator(this) }
     internal val updates by lazy { top.jinso.tacit.data.UpdateCheck(this, BuildConfig.VERSION_NAME) }
     val vault: Vault get() = synchronized(this) {
@@ -38,6 +47,9 @@ class TacitApp : Application() {
         prefs = Preferences(this)
         prefs.dropRemovedSettings()
         top.jinso.tacit.sources.Sources.retireRemovedCollectors(this)
+        // Before maintenance or models: the one-time move to phone-owned retention and "me". Every audio query,
+        // cleanup, sync and disconnect waits for the same barrier, so starting it here only saves time.
+        AudioController(this).ensureLocalAudioInitialized()
         top.jinso.tacit.audio.AudioMaintenanceWorker.schedule(this)
         captureState.start()
         resumeSummaryWorker()

@@ -29,7 +29,7 @@ test("多词搜索在原始记录和事项/项目中均要求全部命中，顺�
     store.upsertThread({ id: "search-thread", title: "登录", brief: "完成异常修复", status: "active", last_ms: Date.now() });
     const response = await new AgentReads(ctx.db).handle("search", new URLSearchParams({ tool: "codex", q: "修复 登录" }));
     const data = await response.json(); expect(data.threads.map((t: any) => t.id)).toEqual(["search-thread"]);
-    expect(data.records.map((r: any) => r.id)).toEqual([record.id]);
+    expect(data.records.map((r: any) => r.id)).toEqual([`v:${record.id}`]);
     expect(ctx.db.list(new URLSearchParams({ q: '登录 " OR *' })).records).toEqual([]);
   } finally { ctx.cleanup(); }
 });

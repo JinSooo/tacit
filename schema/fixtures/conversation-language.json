@@ -1,0 +1,271 @@
+{
+  "thresholds": {
+    "minMainSpeechMs": 5000,
+    "minMainSharePercent": 75,
+    "maxUnknownSharePercent": 20,
+    "maxMinoritySharePercent": 10,
+    "maxShortSegmentMs": 2000,
+    "maxConnectedGapMs": 2000
+  },
+  "cases": [
+    {
+      "name": "mandarin_with_short_japanese_and_korean",
+      "segments": [
+        {"id": "z1", "language": "zh", "durationMs": 9500, "speaker": "a", "startMs": 0},
+        {"id": "j1", "language": "ja", "durationMs": 900, "speaker": "a", "startMs": 9700},
+        {"id": "z2", "language": "zh", "durationMs": 5300, "speaker": "b", "startMs": 10700},
+        {"id": "k1", "language": "ko", "durationMs": 1300, "speaker": "b", "startMs": 16400},
+        {"id": "z3", "language": "zh", "durationMs": 6000, "speaker": "a", "startMs": 18000}
+      ],
+      "expected": {"mainLanguage": "zh", "retrySegmentIds": ["j1", "k1"], "keepSegmentIds": ["z1", "z2", "z3"]}
+    },
+    {
+      "name": "mandarin_with_one_isolated_cantonese_line",
+      "segments": [
+        {"id": "z1", "language": "zh", "durationMs": 12000, "speaker": "a", "startMs": 0},
+        {"id": "y1", "language": "yue", "durationMs": 1600, "speaker": "a", "startMs": 12100},
+        {"id": "z2", "language": "zh", "durationMs": 10000, "speaker": "a", "startMs": 13900}
+      ],
+      "expected": {"mainLanguage": "zh", "retrySegmentIds": ["y1"], "keepSegmentIds": ["z1", "z2"]}
+    },
+    {
+      "name": "mandarin_with_two_separate_cantonese_lines",
+      "segments": [
+        {"id": "z1", "language": "zh", "durationMs": 12000, "speaker": "a", "startMs": 0},
+        {"id": "y1", "language": "yue", "durationMs": 1500, "speaker": "b", "startMs": 12100},
+        {"id": "z2", "language": "zh", "durationMs": 11000, "speaker": "b", "startMs": 13900},
+        {"id": "y2", "language": "yue", "durationMs": 1800, "speaker": "b", "startMs": 25200},
+        {"id": "z3", "language": "zh", "durationMs": 10000, "speaker": "a", "startMs": 27400}
+      ],
+      "expected": {"mainLanguage": "zh", "retrySegmentIds": ["y1", "y2"], "keepSegmentIds": ["z1", "z2", "z3"]}
+    },
+    {
+      "name": "cantonese_speaker_keeps_a_sustained_run_despite_short_segments",
+      "segments": [
+        {"id": "z1", "language": "zh", "durationMs": 30000, "speaker": "a", "startMs": 0},
+        {"id": "y1", "language": "yue", "durationMs": 1200, "speaker": "b", "startMs": 30200},
+        {"id": "y2", "language": "yue", "durationMs": 1600, "speaker": "b", "startMs": 31600},
+        {"id": "y3", "language": "yue", "durationMs": 1800, "speaker": "b", "startMs": 33400},
+        {"id": "z2", "language": "zh", "durationMs": 23000, "speaker": "a", "startMs": 35400}
+      ],
+      "expected": {"mainLanguage": "zh", "retrySegmentIds": [], "keepSegmentIds": ["z1", "y1", "y2", "y3", "z2"]}
+    },
+    {
+      "name": "cantonese_speaker_keeps_their_run_across_an_interjection",
+      "segments": [
+        {"id": "z1", "language": "zh", "durationMs": 16000, "speaker": "a", "startMs": 0},
+        {"id": "y1", "language": "yue", "durationMs": 1600, "speaker": "b", "startMs": 16200},
+        {"id": "z2", "language": "zh", "durationMs": 400, "speaker": "a", "startMs": 17900},
+        {"id": "y2", "language": "yue", "durationMs": 1500, "speaker": "b", "startMs": 18400},
+        {"id": "z3", "language": "zh", "durationMs": 16000, "speaker": "a", "startMs": 20100}
+      ],
+      "expected": {"mainLanguage": "zh", "retrySegmentIds": [], "keepSegmentIds": ["z1", "y1", "z2", "y2", "z3"]}
+    },
+    {
+      "name": "single_complete_cantonese_turn_is_long_enough_to_keep",
+      "segments": [
+        {"id": "z1", "language": "zh", "durationMs": 18000, "speaker": "a", "startMs": 0},
+        {"id": "y1", "language": "yue", "durationMs": 3200, "speaker": "b", "startMs": 18100},
+        {"id": "z2", "language": "zh", "durationMs": 18000, "speaker": "a", "startMs": 21500}
+      ],
+      "expected": {"mainLanguage": "zh", "retrySegmentIds": [], "keepSegmentIds": ["z1", "y1", "z2"]}
+    },
+    {
+      "name": "all_cantonese",
+      "segments": [
+        {"id": "y1", "language": "yue", "durationMs": 4800, "speaker": "a", "startMs": 0},
+        {"id": "y2", "language": "yue", "durationMs": 5000, "speaker": "b", "startMs": 5200}
+      ],
+      "expected": {"mainLanguage": "yue", "retrySegmentIds": [], "keepSegmentIds": ["y1", "y2"]}
+    },
+    {
+      "name": "all_japanese",
+      "segments": [
+        {"id": "j1", "language": "ja", "durationMs": 3200, "speaker": "a", "startMs": 0},
+        {"id": "j2", "language": "ja", "durationMs": 4700, "speaker": "b", "startMs": 3500}
+      ],
+      "expected": {"mainLanguage": "ja", "retrySegmentIds": [], "keepSegmentIds": ["j1", "j2"]}
+    },
+    {
+      "name": "all_korean",
+      "segments": [
+        {"id": "k1", "language": "ko", "durationMs": 7800, "speaker": "a", "startMs": 0}
+      ],
+      "expected": {"mainLanguage": "ko", "retrySegmentIds": [], "keepSegmentIds": ["k1"]}
+    },
+    {
+      "name": "all_english",
+      "segments": [
+        {"id": "e1", "language": "en", "durationMs": 5800, "speaker": "a", "startMs": 0}
+      ],
+      "expected": {"mainLanguage": "en", "retrySegmentIds": [], "keepSegmentIds": ["e1"]}
+    },
+    {
+      "name": "mandarin_and_english_have_near_equal_speech",
+      "segments": [
+        {"id": "z1", "language": "zh", "durationMs": 12000, "speaker": "a", "startMs": 0},
+        {"id": "e1", "language": "en", "durationMs": 11000, "speaker": "b", "startMs": 12400}
+      ],
+      "expected": {"mainLanguage": null, "retrySegmentIds": [], "keepSegmentIds": ["z1", "e1"]}
+    },
+    {
+      "name": "substantial_english_and_short_english_are_kept",
+      "segments": [
+        {"id": "z1", "language": "zh", "durationMs": 18000, "speaker": "a", "startMs": 0},
+        {"id": "e1", "language": "en", "durationMs": 4500, "speaker": "b", "startMs": 18100},
+        {"id": "z2", "language": "zh", "durationMs": 13000, "speaker": "a", "startMs": 22800},
+        {"id": "e2", "language": "en", "durationMs": 1200, "speaker": "b", "startMs": 36100}
+      ],
+      "expected": {"mainLanguage": "zh", "retrySegmentIds": [], "keepSegmentIds": ["z1", "e1", "z2", "e2"]}
+    },
+    {
+      "name": "duration_outweighs_segment_count",
+      "segments": [
+        {"id": "e1", "language": "en", "durationMs": 9000, "speaker": "a", "startMs": 0},
+        {"id": "z1", "language": "zh", "durationMs": 800, "speaker": "b", "startMs": 9100},
+        {"id": "z2", "language": "zh", "durationMs": 500, "speaker": "c", "startMs": 9900},
+        {"id": "z3", "language": "zh", "durationMs": 600, "speaker": "b", "startMs": 10600}
+      ],
+      "expected": {"mainLanguage": "en", "retrySegmentIds": [], "keepSegmentIds": ["e1", "z1", "z2", "z3"]}
+    },
+    {
+      "name": "short_recording_with_even_shorter_foreign_label",
+      "segments": [
+        {"id": "z1", "language": "zh", "durationMs": 4999, "speaker": "a", "startMs": 0},
+        {"id": "j1", "language": "ja", "durationMs": 250, "speaker": "a", "startMs": 5100}
+      ],
+      "expected": {"mainLanguage": null, "retrySegmentIds": [], "keepSegmentIds": ["z1", "j1"]}
+    },
+    {
+      "name": "known_languages_tie",
+      "segments": [
+        {"id": "z1", "language": "zh", "durationMs": 6500, "speaker": "a", "startMs": 0},
+        {"id": "j1", "language": "ja", "durationMs": 6500, "speaker": "b", "startMs": 6800}
+      ],
+      "expected": {"mainLanguage": null, "retrySegmentIds": [], "keepSegmentIds": ["z1", "j1"]}
+    },
+    {
+      "name": "unknown_and_unsupported_share_above_limit",
+      "segments": [
+        {"id": "z1", "language": "zh", "durationMs": 9200, "speaker": "a", "startMs": 0},
+        {"id": "u1", "language": null, "durationMs": 1300, "speaker": null, "startMs": 9250},
+        {"id": "j1", "language": "ja", "durationMs": 800, "speaker": "b", "startMs": 10650},
+        {"id": "u2", "language": "fr", "durationMs": 1201, "speaker": "b", "startMs": 11500}
+      ],
+      "expected": {"mainLanguage": null, "retrySegmentIds": [], "keepSegmentIds": ["z1", "u1", "j1", "u2"]}
+    },
+    {
+      "name": "unknown_at_limit_and_short_minority_at_both_limits",
+      "segments": [
+        {"id": "z1", "language": "zh", "durationMs": 11000, "speaker": "a", "startMs": 0},
+        {"id": "u1", "language": null, "durationMs": 5000, "speaker": null, "startMs": 11100},
+        {"id": "j1", "language": "ja", "durationMs": 2000, "speaker": "b", "startMs": 16300},
+        {"id": "z2", "language": "zh", "durationMs": 7000, "speaker": "a", "startMs": 18400}
+      ],
+      "expected": {"mainLanguage": "zh", "retrySegmentIds": ["j1"], "keepSegmentIds": ["z1", "u1", "z2"]}
+    },
+    {
+      "name": "main_share_at_limit",
+      "segments": [
+        {"id": "z1", "language": "zh", "durationMs": 5000, "speaker": "a", "startMs": 0},
+        {"id": "j1", "language": "ja", "durationMs": 1000, "speaker": "b", "startMs": 5100},
+        {"id": "e1", "language": "en", "durationMs": 4000, "speaker": "c", "startMs": 6400},
+        {"id": "z2", "language": "zh", "durationMs": 10000, "speaker": "a", "startMs": 10600}
+      ],
+      "expected": {"mainLanguage": "zh", "retrySegmentIds": ["j1"], "keepSegmentIds": ["z1", "e1", "z2"]}
+    },
+    {
+      "name": "single_utterance_at_main_duration_limit",
+      "segments": [
+        {"id": "z1", "language": "zh", "durationMs": 5000, "speaker": "a", "startMs": 0}
+      ],
+      "expected": {"mainLanguage": "zh", "retrySegmentIds": [], "keepSegmentIds": ["z1"]}
+    },
+    {
+      "name": "unbracketed_cantonese_is_kept",
+      "segments": [
+        {"id": "y1", "language": "yue", "durationMs": 1200, "speaker": "b", "startMs": 0},
+        {"id": "z1", "language": "zh", "durationMs": 14000, "speaker": "a", "startMs": 1300},
+        {"id": "y2", "language": "yue", "durationMs": 1500, "speaker": "b", "startMs": 18000},
+        {"id": "z2", "language": "zh", "durationMs": 15000, "speaker": "a", "startMs": 19800}
+      ],
+      "expected": {"mainLanguage": "zh", "retrySegmentIds": [], "keepSegmentIds": ["y1", "z1", "y2", "z2"]}
+    },
+    {
+      "name": "short_cantonese_in_a_non_mandarin_conversation_is_kept",
+      "segments": [
+        {"id": "j1", "language": "ja", "durationMs": 14000, "speaker": "a", "startMs": 0},
+        {"id": "y1", "language": "yue", "durationMs": 1200, "speaker": "a", "startMs": 14100},
+        {"id": "j2", "language": "ja", "durationMs": 12000, "speaker": "a", "startMs": 15400}
+      ],
+      "expected": {"mainLanguage": "ja", "retrySegmentIds": [], "keepSegmentIds": ["j1", "y1", "j2"]}
+    },
+    {
+      "name": "unknown_speakers_in_a_connected_foreign_exchange",
+      "segments": [
+        {"id": "z1", "language": "zh", "durationMs": 20000, "speaker": "a", "startMs": 0},
+        {"id": "j1", "language": "ja", "durationMs": 700, "speaker": null, "startMs": 20100},
+        {"id": "j2", "language": "ja", "durationMs": 700, "speaker": null, "startMs": 22800},
+        {"id": "z2", "language": "zh", "durationMs": 10000, "speaker": "b", "startMs": 23700}
+      ],
+      "expected": {"mainLanguage": "zh", "retrySegmentIds": [], "keepSegmentIds": ["z1", "j1", "j2", "z2"]}
+    },
+    {
+      "name": "unknown_speakers_do_not_imply_the_same_speaker",
+      "segments": [
+        {"id": "z1", "language": "zh", "durationMs": 20000, "speaker": "a", "startMs": 0},
+        {"id": "j1", "language": "ja", "durationMs": 700, "speaker": null, "startMs": 20100},
+        {"id": "z2", "language": "zh", "durationMs": 400, "speaker": "a", "startMs": 20900},
+        {"id": "j2", "language": "ja", "durationMs": 700, "speaker": null, "startMs": 21500},
+        {"id": "z3", "language": "zh", "durationMs": 10000, "speaker": "b", "startMs": 22400}
+      ],
+      "expected": {"mainLanguage": "zh", "retrySegmentIds": ["j1", "j2"], "keepSegmentIds": ["z1", "z2", "z3"]}
+    },
+    {
+      "name": "zero_duration_is_kept_but_has_no_vote",
+      "segments": [
+        {"id": "z1", "language": "zh", "durationMs": 13000, "speaker": "a", "startMs": 0},
+        {"id": "j0", "language": "ja", "durationMs": 0, "speaker": "b", "startMs": 13100},
+        {"id": "j1", "language": "ja", "durationMs": 1100, "speaker": "b", "startMs": 13100}
+      ],
+      "expected": {"mainLanguage": "zh", "retrySegmentIds": ["j1"], "keepSegmentIds": ["z1", "j0"]}
+    },
+    {
+      "name": "no_speech",
+      "segments": [
+      ],
+      "expected": {"mainLanguage": null, "retrySegmentIds": [], "keepSegmentIds": []}
+    }
+  ],
+  "relisten_outcome": [
+    {"name":"night_market_japanese_fragment","main":"zh","original":"あお","originalLanguage":"ja","text":"把灯点亮。","language":"zh","expected":"replace"},
+    {"name":"empty","main":"zh","original":"あお","originalLanguage":"ja","text":"  ","language":null,"expected":"collapse"},
+    {"name":"only_filler","main":"zh","original":"あお","originalLanguage":"ja","text":"嗯……啊。","language":"zh","expected":"collapse"},
+    {"name":"still_japanese","main":"zh","original":"あお","originalLanguage":"ja","text":"ここです。","language":"ja","expected":"collapse"},
+    {"name":"chinese_with_technical_english","main":"zh","original":"The","originalLanguage":"en","text":"检查 LED 灯。","language":"en","expected":"replace"},
+    {"name":"cantonese","main":"zh","original":"ここ","originalLanguage":"ja","text":"拎盞燈。","language":"yue","expected":"replace"},
+    {"name":"emoji_and_punctuation","main":"zh","original":"あお","originalLanguage":"ja","text":"✨、！","language":"zh","expected":"collapse"},
+    {"name":"bare_english_word_in_chinese","main":"zh","original":"LED","originalLanguage":"en","text":"LED","language":"en","expected":"collapse"},
+    {"name":"english_main","main":"en","original":"あお","originalLanguage":"ja","text":"Light two.","language":"en","expected":"replace"}
+  ],
+  "relisten_application": [
+    {
+      "name":"night_market_replacement_and_collapse_across_blank_line",
+      "body":"[10:00:00] 我：晚市的灯塔模型放在入口。\n\n[10:00:07] 对方 1：あお\n[10:00:09] 对方 1：重复听进了一句背景声。\n[10:00:14] 我：我们先把底座固定住。",
+      "lines":[{"line_index":2,"replacement":"把灯点亮。"},{"line_index":3,"collapsed":true}],
+      "expected":[{"line_index":0,"text":"晚市的灯塔模型放在入口。"},{"line_index":2,"text":"把灯点亮。"},{"line_index":4,"text":"我们先把底座固定住。"}]
+    },
+    {
+      "name":"short_verified_replacement_and_supplementary_characters",
+      "body":"[10:00:00] 我：🧭把模型转向入口。\n[10:00:08] 对方 2：はい。",
+      "lines":[{"line_index":1,"replacement":"好。"}],
+      "expected":[{"line_index":0,"text":"🧭把模型转向入口。"},{"line_index":1,"text":"好。"}]
+    },
+    {
+      "name":"empty_results_keep_the_reading",
+      "body":"[10:00:00] 我：夜市已经开门。\n[10:00:08] 对方 1：灯塔也准备好了。",
+      "lines":[],
+      "expected":[{"line_index":0,"text":"夜市已经开门。"},{"line_index":1,"text":"灯塔也准备好了。"}]
+    }
+  ]
+}

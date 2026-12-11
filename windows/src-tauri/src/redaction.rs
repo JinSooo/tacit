@@ -613,6 +613,8 @@ mod tests {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Fixture {
+        // urlAdjacentPasswords covers the hub, macOS, and Android heuristic change.
+        // Windows still uses the previous URL-adjacent password heuristic.
         strings: Vec<Example>,
         proxy_credentials: Vec<Example>,
         ascii_boundaries: Vec<Example>,

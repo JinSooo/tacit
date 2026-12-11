@@ -44,6 +44,18 @@ public extension L10n {
   static var projects: String { text(zh: "项目", en: "Projects") }
   static var earlier: String { text(zh: "更早", en: "Earlier") }
   static var removeProject: String { text(zh: "移除项目…", en: "Remove project…") }
+  static var renameProject: String { text(zh: "改名", en: "Rename") }
+  static var mergeIntoAnotherProject: String { text(zh: "并入另一个项目", en: "Move into another project") }
+  static var mergeProject: String { text(zh: "并入", en: "Move") }
+  static var chooseProjectToMergeInto: String { text(zh: "选择要并入的项目", en: "Choose a destination project") }
+  static var keepProjectNameLength: String { text(zh: "项目名须为 1–60 字，且不能包含控制字符。", en: "Use 1–60 characters and omit control characters.") }
+  static func confirmProjectMerge(_ source: String, _ target: String) -> String {
+    text(zh: "“\(source)”的事项和记录会并入“\(target)”，“\(source)”不再单独列出。",
+         en: "Tasks and records from “\(source)” will move to “\(target)”, and “\(source)” will disappear from the project list.")
+  }
+  static var abandonTask: String { text(zh: "放弃", en: "Abandon") }
+  static var abandonedTask: String { text(zh: "已放弃", en: "Abandoned") }
+  static var undoTaskChange: String { text(zh: "撤销", en: "Undo") }
   static var pauseRecording: String { text(zh: "暂停记录", en: "Pause recording") }
   static var grantAccess: String { text(zh: "授权…", en: "Grant access…") }
   static var permissionNeeded: String { text(zh: "需要授权", en: "Permission needed") }
@@ -79,7 +91,24 @@ public extension L10n {
   static var retry: String { text(zh: "重试", en: "Retry") }
   static var loadingOriginalRecords: String { text(zh: "正在读取原始记录", en: "Loading original records…") }
   static var taskHistory: String { text(zh: "这件事的经过", en: "Task history") }
-  static var thisActivityIsWrong: String { text(zh: "这段写得不对", en: "This activity is wrong") }
+  static var rewriteSegment: String { text(zh: "改写这段…", en: "Rewrite this activity…") }
+  static var deleteSegment: String { text(zh: "删除这段…", en: "Delete this activity…") }
+  static var segmentChanged: String {
+    text(zh: "这段有变化，请核对更新后的内容再确认。", en: "This activity changed. Review the updated activity and confirm again.")
+  }
+  static var segmentChangedAndClosed: String {
+    text(zh: "这段有变化，已找不到同一段。", en: "This activity changed and could no longer be found.")
+  }
+  static var segmentGone: String { text(zh: "这段已不存在。", en: "This activity is no longer available.") }
+  static var segmentConnectionChanged: String {
+    text(zh: "连接已切换，已取消这次操作。", en: "The connection changed. This action was canceled.")
+  }
+  static var segmentAccessDenied: String {
+    text(zh: "这台设备没有权限改写或删除这段。", en: "This device doesn’t have permission to rewrite or delete this activity.")
+  }
+  static var segmentDeleteLimit: String {
+    text(zh: "已达到删除额度，这次没有删除任何记录。", en: "The deletion limit was reached. No records were deleted.")
+  }
   static var delete: String { text(zh: "删除", en: "Delete") }
   static var deleteThisActivitysRecords: String { text(zh: "删除这段记录？", en: "Delete this activity's records?") }
   static var excludeFromSummaries: String { text(zh: "退出整理", en: "Exclude from summaries") }
@@ -181,6 +210,12 @@ public extension L10n {
   static var correcting: String { text(zh: "正在修正…", en: "Correcting…") }
   static var correct: String { text(zh: "修正", en: "Correct") }
   static var correctMenu: String { text(zh: "修正…", en: "Correct…") }
+  static var nameConversationParticipant: String { text(zh: "这是谁…", en: "Who is this…") }
+  static var editConversationLine: String { text(zh: "改这句…", en: "Edit this line…") }
+  static var conversationLineCorrected: String { text(zh: "已修正", en: "Corrected") }
+  static var conversationLineBefore: String { text(zh: "改前原句", en: "Before correction") }
+  static var conversationLineCurrent: String { text(zh: "新的版本", en: "Current version") }
+  static var conversationLineGoneCopied: String { text(zh: "这句已经不在了，你输入的文字已复制", en: "This line is gone. Your text was copied.") }
   static var deleteMenu: String { text(zh: "删除…", en: "Delete…") }
   static var selectAQuote: String { text(zh: "选一句原话", en: "Select a quote") }
   static var didAIReadThis: String { text(zh: "AI 读过没有", en: "Has AI read this?") }
@@ -233,7 +268,14 @@ public extension L10n {
   static var addMoreDetailHere: String { text(zh: "想多写点可以写在这里", en: "Add more detail here") }
   static var noReadableTranscript: String { text(zh: "没有转出能读的内容", en: "No readable transcript") }
   static var conversationContent: String { text(zh: "对话内容", en: "Conversation") }
-  static var hideOriginalTranscript: String { text(zh: "收起转写原文", en: "Hide original transcript") }
+  static var playConversationPart: String { text(zh: "听这段", en: "Play this part") }
+  static var stopConversationPart: String { text(zh: "停止播放", en: "Stop playback") }
+  static var showReadableTranscript: String { text(zh: "查看可读版", en: "Show readable transcript") }
+  static var showTranscriptSource: String { text(zh: "查看原句", en: "Show original lines") }
+  static func originalSpelling(_ original: String) -> String {
+    text(zh: "原字：\(original)", en: "Original: \(original)")
+  }
+
   static var showOriginalTranscript: String { text(zh: "查看转写原文", en: "Show original transcript") }
   static func goToSupportingTranscript(_ point: String) -> String {
     text(zh: "查看“\(point)”的原文依据", en: "Go to the transcript for “\(point)”")

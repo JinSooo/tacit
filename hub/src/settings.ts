@@ -1,5 +1,6 @@
 import { currentOperation } from "./operation-log.ts";
 import { DEFAULT_MODELS, KEY_PROVIDERS, PROVIDERS, TIERS, isLoopback, type KeyProvider, type ModelConfig, type Tier } from "../../packages/model-settings/index.ts";
+import { OPENAI_PRESETS, recommendedModels } from "../../packages/model-settings/openai-presets.ts";
 import { logFailure } from "./diagnostics.ts";
 import { acknowledgeSecurityEvent, auditSecurity, pendingSecurityEvents, securityAudit, securityEventID } from "./security-audit.ts";
 // 设置接口：/v1/settings/{hub,models,keys/:provider,models/test,general,agents}。契约见 docs/contracts.md 第 3.1 节。
@@ -8,16 +9,17 @@ import { createServer } from "node:net";
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
 import { hubModeOf, resolvePort, writeHubPort, PORT_MIN, PORT_MAX, type HubMode } from "./hub-json.ts";
-import { friendlyConfigError, DEFAULT_TIERS, isCliProvider, loadConfig, saveConfig, validateTier, validateTiers } from "./llm/config.ts";
+import { friendlyConfigError, DEFAULT_TIERS, isCliProvider, loadConfig, readKey, saveConfig, validateTier, validateTiers } from "./llm/config.ts";
 import { KEY_PATTERN, systemKeychain, type Keychain } from "./llm/keychain.ts";
 import { createLLM, type ReadKey, type Spawn } from "./llm/index.ts";
 import * as codexCli from "./llm/codex-cli.ts";
 import { GENERAL_DEFAULTS, GENERAL_RANGES, readGeneral, updateGeneral } from "./general-settings.ts";
 import { readModelUsage } from "./model-usage.ts";
+import { firstModelSuccess } from "./distill/first-model-success.ts";
 import { clearModelTests, modelTestedAt, recordModelTestOk } from "./model-test-state.ts";
 import { CONTENT_REFUSALS_KEY } from "./distill/cooldown.ts";
 import { RuntimeLog, appliedCall } from "./runtime-log.ts";
-import { localModels } from "./llm/local.ts";
+import { localModels, presetModels } from "./llm/local.ts";
 import { AGENT_TOOLS, AgentCommandError, AgentConfigError, agentStatus, connectAgent, otherMcpConfig, type AgentTool, type InstallEnvironment } from "./agents-install.ts";
 
 export interface SettingsDeps {
@@ -80,6 +82,7 @@ export function createSettings(deps: SettingsDeps) {
   const mode = deps.mode ?? hubModeOf(env);
   const providers = PROVIDER_INFO.filter(p => mode !== "server" || !isCliProvider(p.id)).map(p => ({ ...p, models: DEFAULT_MODELS[p.id] }));
   const keychain = deps.keychain ?? systemKeychain;
+  const openai_presets = OPENAI_PRESETS.map(({ request_rules: _rules, ...preset }) => preset);
   let testing = false;
 
   async function keyStatus(): Promise<Record<KeyProvider, boolean | null>> {
@@ -94,7 +97,7 @@ export function createSettings(deps: SettingsDeps) {
     const last_failure_detail = remoteActor
       ? Object.fromEntries(TIERS.map(tier => [tier, null]))
       : new RuntimeLog(hub).lastFailureDetails(TIERS);
-    return { tiers, config_error, keys, providers, tier_info: TIER_INFO, last_failure_detail, tested_at: modelTestedAt(hub, config_error ? null : tiers, TIERS) };
+    return { tiers, config_error, keys, providers, openai_presets, tier_info: TIER_INFO, last_failure_detail, tested_at: modelTestedAt(hub, config_error ? null : tiers, TIERS) };
   }
   function general(hub: HubDB) {
     return { ...readGeneral(hub), defaults: GENERAL_DEFAULTS, ranges: GENERAL_RANGES, model_usage: readModelUsage(hub) };
@@ -139,6 +142,7 @@ export function createSettings(deps: SettingsDeps) {
         catch { return fail(500, "保存模型设置失败，请重试。"); }
         // 换了模型或服务后，之前被内容审核拦下的内容再试一次。
         ctx.db.db.prepare("DELETE FROM distill_state WHERE k=?").run(CONTENT_REFUSALS_KEY);
+        if (Object.values(modelTestedAt(ctx.db, tiers, TIERS)).some(Boolean)) firstModelSuccess(ctx.db, Date.now());
         return Response.json(await models(ctx.db, ctx.remoteActor), noStore);
       }
     }
@@ -150,6 +154,20 @@ export function createSettings(deps: SettingsDeps) {
       if (!isLoopback(config.base_url)) throw new InputError("模型列表只接受本机 HTTP(S) 地址");
       try { return Response.json({ models: await localModels(config.base_url!) }); }
       catch (error) { return fail(503, error instanceof Error ? error.message : "读取本机模型列表失败"); }
+    }
+
+    if (pathname === "/v1/settings/models/catalog" && method === "POST") {
+      const body = object(await ctx.readJSON());
+      const preset = OPENAI_PRESETS.find(preset => preset.id === body.preset && preset.supports_models);
+      if (!preset || Object.keys(body).some(k => k !== "preset")) throw new InputError("该服务不提供模型列表");
+      const recommended = recommendedModels(preset);
+      try {
+        const key = await (deps.llm?.readKey ?? readKey)("openai-compatible");
+        if (!KEY_PATTERN.test(key)) return Response.json({ models: recommended }, noStore);
+        return Response.json({ models: await presetModels(preset, key) }, noStore);
+      } catch {
+        return Response.json({ models: recommended }, noStore);
+      }
     }
 
     if (pathname === "/v1/settings/models/test" && method === "POST") {
@@ -174,7 +192,12 @@ export function createSettings(deps: SettingsDeps) {
           configs: async () => ({ minute: config, hour: config, day: config }),
         });
         const result = await llm.complete<{ ok: boolean }>({ tier, task: "connection_test", system: "这是连接测试。只按 schema 返回 {\"ok\": true}。", prompt: "连接测试：返回 ok=true。", schema: TEST_SCHEMA, timeoutMs: TEST_TIMEOUT_MS });
-        if (result.ok) { appliedCall(ctx.db,result.call_id); recordModelTestOk(ctx.db, tier, config); }
+        if (result.ok) {
+          appliedCall(ctx.db, result.call_id);
+          recordModelTestOk(ctx.db, tier, config);
+          const saved = await loadConfig(deps.dataDir, { mode }).catch(() => null);
+          if (modelTestedAt(ctx.db, saved, [tier])[tier]) firstModelSuccess(ctx.db, Date.now());
+        }
         const detail = result.ok || ctx.remoteActor ? null : journal.failureDetail(result.call_id);
         currentOperation(ctx.db.db)?.finishResponse(200,result);
         return Response.json({ ok: result.ok, ms: result.ms, provider: config.provider, model: config.model, error: result.ok ? null : result.error, detail }, noStore);

@@ -90,6 +90,25 @@
     <string name="delete_old_connection_message">This clears the saved computer connection. Local recordings stay on this phone.</string>
     <string name="delete_old_connection_title">Delete old connection?</string>
     <string name="delete_record_title">Delete this record?</string>
+    <string name="activity_actions">Activity actions</string>
+    <string name="activity_rewrite">Rewrite this activity…</string>
+    <string name="activity_rewrite_title">Rewrite this activity</string>
+    <string name="activity_description">Description</string>
+    <string name="activity_delete">Delete this activity…</string>
+    <string name="activity_delete_title">Delete this activity?</string>
+    <string name="activity_delete_changed">This activity has changed. Review it and confirm again.</string>
+    <string name="activity_delete_message">This permanently deletes %1$s and %2$s.</string>
+    <string name="activity_delete_text_message">This permanently deletes %1$s.</string>
+    <string name="activity_delete_audio_pending">Recording cleanup is pending</string>
+    <string name="activity_no_longer_available">This activity has changed. Select it again.</string>
+    <plurals name="activity_audio_count">
+        <item quantity="one">%1$s recording clip</item>
+        <item quantity="other">%1$s recording clips</item>
+    </plurals>
+    <plurals name="activity_text_count">
+        <item quantity="one">%1$s transcript</item>
+        <item quantity="other">%1$s transcripts</item>
+    </plurals>
     <string name="delete_retry">Couldn\'t delete. Try again.</string>
     <string name="delete_untranscribed_message">This permanently deletes the local original audio for this clip.</string>
     <string name="delete_untranscribed_title">Delete this clip’s original audio?</string>
@@ -97,7 +116,7 @@
     <string name="deleted_record_corrections">Record and corrections deleted</string>
     <string name="disconnect">Disconnect</string>
     <string name="disconnect_confirm">Disconnect</string>
-    <string name="disconnect_message">This phone keeps its own audio, transcripts, and confirmed voices; the timeline and voice data synced from your computer are removed. If only your computer recognized your voice, confirm it again on the home screen to keep transcribing.</string>
+    <string name="disconnect_message">Disconnecting removes the shared timeline and access to computer originals, while keeping this phone\'s settings, voices, recordings, transcripts, and summaries.</string>
     <string name="disconnect_title">Disconnect?</string>
     <string name="download_again">Download again</string>
     <string name="download_cancel">Cancel download</string>
@@ -107,7 +126,6 @@
     <string name="duration_short">Less than a minute</string>
     <string name="duration_total">%1$s total</string>
     <string name="earlier_recordings">Earlier recordings</string>
-    <string name="follows_mac">Follows computer settings</string>
     <string name="hide_original">Hide original</string>
     <string name="invite_link">Invite link</string>
     <string name="invite_paste">Paste invite link</string>
@@ -234,7 +252,6 @@
     <string name="removed">Removed</string>
     <string name="retention_days">Days to keep</string>
     <string name="retention_hint">Transcripts stay available when original audio expires.</string>
-    <string name="retention_period">Retention period</string>
     <string name="retention_range">Enter a number of days from 1 to %1$d</string>
     <string name="retention_shorten_confirm">Save and delete</string>
     <string name="retention_shorten_title">Shorten original audio retention?</string>
@@ -364,7 +381,6 @@
     <string name="voice_review_skipped">Check again</string>
     <string name="voice_skipped_recovery_hint">All saved samples were skipped. Restore them to confirm your voice again.</string>
     <string name="voice_skipped_restored">Skipped samples restored</string>
-    <string name="voice_synced_from_mac">Synced from your computer</string>
     <string name="voice_try_another">Tacit will ask about another sample</string>
     <string name="voice_unmarked">Removed the Me label</string>
     <string name="voice_yes">That\'s me</string>
@@ -400,10 +416,10 @@
         <item quantity="one">%1$s more recording not transcribed</item>
         <item quantity="other">%1$s more recordings not transcribed</item>
     </plurals>
-    <plurals name="original_transcript_count">
-        <item quantity="one">%1$s original transcript</item>
-        <item quantity="other">%1$s original transcripts</item>
-    </plurals>
+    <string name="conversation_spelling_original">Original: %1$s</string>
+    <string name="conversation_show_original">Show original transcript</string>
+    <string name="conversation_show_readable">Show readable transcript</string>
+    <string name="conversation_show_source">Show original lines</string>
     <plurals name="record_count">
         <item quantity="one">%1$s record</item>
         <item quantity="other">%1$s records</item>
@@ -465,4 +481,84 @@
     <string name="exclude_from_summaries_failed">Couldn\'t exclude it from summaries. Try again.</string>
     <string name="excluded_from_summaries">Excluded from summaries</string>
     <string name="recording_consent">Tell people you\'re recording before in-person conversations.</string>
+    <string name="summary_provider">Provider</string>
+    <string name="summary_custom_provider">OpenAI-compatible (custom)</string>
+    <string name="summary_workspace_id">Workspace ID</string>
+    <string name="summary_workspace_required">Enter a valid workspace ID to save the Model Studio address.</string>
+    <string name="summary_choose_model">Choose model</string>
+    <string name="summary_get_key">Get an API key</string>
+    <plurals name="organize_draft_count">
+        <item quantity="one">%1$s segment not organized yet</item>
+        <item quantity="other">%1$s segments not organized yet</item>
+    </plurals>
+    <string name="organize_now">Organize now</string>
+    <string name="organizing_now">Organizing…</string>
+    <string name="organize_daily_limit">Today’s model usage limit has been reached.</string>
+    <string name="organize_cooldown">The model service is temporarily unavailable.</string>
+    <string name="organize_request_failed">Couldn’t ask your computer to organize right now.</string>
+    <string name="organize_computer_unavailable">Couldn’t reach your computer.</string>
+    <string name="conversation_line_actions">Line actions</string>
+    <string name="conversation_name_participant">Who is this…</string>
+    <string name="conversation_edit_line">Edit this line…</string>
+    <string name="conversation_copy_line">Copy this line</string>
+    <string name="conversation_line_corrected">Corrected</string>
+    <string name="conversation_line_before">Before correction</string>
+    <string name="conversation_line_current">Current version</string>
+    <string name="conversation_line_syncing">Waiting for the updated line…</string>
+    <string name="conversation_line_gone_copied">This line is gone. Your text was copied.</string>
+    <string name="conversation_line_conflict_action">Review change</string>
+    <string name="recording_read_interrupted">@string/recording_interrupted</string>
+    <string name="diagnostic_report">Report</string>
+    <string name="diagnostic_history">Recent operations</string>
+    <string name="diagnostic_history_range">%1$s to %2$s</string>
+    <string name="diagnostic_history_gap">Some recent operations are unavailable.</string>
+    <string name="diagnostic_history_empty">No operations in the past seven days</string>
+    <string name="diagnostic_copy">Copy report</string>
+    <string name="diagnostic_github">Open on GitHub</string>
+    <string name="diagnostic_public_notice">Issues on GitHub are public. You can review and submit the issue there.</string>
+    <string name="diagnostic_browser_unavailable">Could not open GitHub. You can copy the report.</string>
+    <string name="diagnostic_recording_started">Recording started</string>
+    <string name="diagnostic_recording_stopped">Recording stopped</string>
+    <string name="diagnostic_recording_resumed">Recording resumed</string>
+    <string name="diagnostic_recording_read_failed">Microphone read failed</string>
+    <string name="diagnostic_recording_device_lost">Microphone disconnected</string>
+    <string name="diagnostic_recording_read_unknown">Unknown microphone read error</string>
+    <string name="diagnostic_sync_succeeded">Sync succeeded</string>
+    <string name="diagnostic_sync_skipped">Sync skipped</string>
+    <string name="diagnostic_sync_failed">Sync failed</string>
+    <string name="diagnostic_recording_pause_button">Tapped to stop recording</string>
+    <string name="diagnostic_recording_resume_button">Tapped to start recording</string>
+    <string name="diagnostic_confirm_recent_delete">Confirmed deletion of recent recordings</string>
+    <string name="diagnostic_confirm_rewrite">Saved a rewritten segment</string>
+    <string name="diagnostic_confirm_segment_delete">Confirmed deletion of a segment</string>
+
+    <string name="wechat_import_connect_hint">Connect a computer to save WeChat chat history in Tacit.</string>
+    <string name="wechat_import_connect">Connect</string>
+    <string name="wechat_import_not_chat">This isn’t WeChat chat history.</string>
+    <string name="wechat_import_only_media">This batch only contains photos or videos. There’s no text to save.</string>
+    <string name="wechat_import_who">Which name is yours?</string>
+    <string name="wechat_import_nobody">None of these</string>
+    <string name="wechat_import_chat_name">Chat name</string>
+    <string name="wechat_import_name_separator">", "</string>
+    <plurals name="wechat_import_more_names">
+        <item quantity="one">%1$s and others (%2$d person)</item>
+        <item quantity="other">%1$s and others (%2$d people)</item>
+    </plurals>
+    <string name="wechat_import_save">Save</string>
+    <plurals name="wechat_import_header">
+        <item quantity="one">WeChat chat history · %1$d message · %2$s</item>
+        <item quantity="other">WeChat chat history · %1$d messages · %2$s</item>
+    </plurals>
+    <plurals name="wechat_import_saved">
+        <item quantity="one">Saved %d message</item>
+        <item quantity="other">Saved %d messages</item>
+    </plurals>
+    <plurals name="wechat_import_skipped">
+        <item quantity="one">Skipped %d photo or video</item>
+        <item quantity="other">Skipped %d photos and videos</item>
+    </plurals>
+    <plurals name="wechat_import_previous">
+        <item quantity="one">%d message already saved</item>
+        <item quantity="other">%d messages already saved</item>
+    </plurals>
 </resources>
