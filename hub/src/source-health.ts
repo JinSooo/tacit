@@ -1,4 +1,4 @@
-import { AGENT_SESSIONS } from "../../packages/record/agent-tools.ts";
+import { AGENT_SESSIONS, AGENT_TOOLS } from "../../packages/record/agent-tools.ts";
 import { MAC_SCREEN_SOURCE, MAC_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
 import type { HubDB } from "./db.ts";
 import { unionSpans } from "./durations.ts";
@@ -6,7 +6,10 @@ import { unionSpans } from "./durations.ts";
 const minute = 60_000;
 const day = 24 * 60 * minute;
 const cacheMs = 5 * minute;
-const macTools = AGENT_SESSIONS.flatMap(tool => tool.macBundle ? [{ ...tool, macBundle: tool.macBundle }] : []);
+// 同一个应用里还有不读会话的用法时（Claude 桌面应用既能跑 Claude Code，也能直接聊天），前台时长说明不了漏记，不提示。
+const sharedBundles = new Set(AGENT_TOOLS.flatMap(tool => !tool.source && tool.macBundle ? [tool.macBundle] : []));
+const macTools = AGENT_SESSIONS.flatMap(tool =>
+  tool.macBundle && !sharedBundles.has(tool.macBundle) ? [{ ...tool, macBundle: tool.macBundle }] : []);
 const bundles = JSON.stringify(macTools.map(tool => tool.macBundle));
 
 type Issue =

@@ -38,6 +38,12 @@ test("AI 会话没记到时，前台满 30 分钟才提示；没用过和只有 
   expect(sourceHealth(ctx.db, now)).toEqual({ issues: [quietAntigravity], wechat: { ax: 0, ocr: 0 } });
 });
 
+test("和不读会话的用法共用一个应用时不提示：只在 Claude 桌面应用里聊天不算漏记", () => {
+  const records = [screen("com.anthropic.claudefordesktop", now - 90 * minute, now - 10 * minute)];
+  expect(ctx.db.ingest(records).accepted).toBe(1);
+  expect(sourceHealth(ctx.db, now).issues).toEqual([]);
+});
+
 test("最近的会话可来自任意设备，状态缓存 5 分钟后更新", () => {
   const usage = screen("com.google.antigravity", now - 45 * minute, now - 15 * minute);
   const oldSession = fixture({ source: "antigravity.session", source_ref: "fixture-old", t_start: toLocalIso(now - day - 1) });
