@@ -92,6 +92,12 @@
     <string name="delete_record_title">Delete this record?</string>
     <string name="activity_actions">Activity actions</string>
     <string name="timeline_edit_hint">Long-press an activity to rewrite or delete it.</string>
+    <string name="minor_items_count">%1$s minor items</string>
+    <string name="minor_items_summary">%1$s–%2$s · %3$s minor items</string>
+    <string name="minor_items_expand">Expand %1$s minor items</string>
+    <string name="minor_items_collapse">Collapse %1$s minor items</string>
+    <string name="minor_items_expanded">Expanded</string>
+    <string name="minor_items_collapsed">Collapsed</string>
     <string name="activity_rewrite">Rewrite this activity…</string>
     <string name="activity_rewrite_title">Rewrite this activity</string>
     <string name="activity_description">Description</string>
