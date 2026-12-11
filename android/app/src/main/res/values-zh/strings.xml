@@ -516,4 +516,29 @@
     <string name="diagnostic_confirm_recent_delete">确认删除最近录音</string>
     <string name="diagnostic_confirm_rewrite">点击保存改写</string>
     <string name="diagnostic_confirm_segment_delete">确认删除片段</string>
+
+    <string name="wechat_import_connect_hint">要先连接电脑，微信聊天记录才能存进 Tacit</string>
+    <string name="wechat_import_connect">去连接</string>
+    <string name="wechat_import_not_chat">这不是微信聊天记录</string>
+    <string name="wechat_import_only_media">这批只有图片或视频，没有可存的文字</string>
+    <string name="wechat_import_who">哪位是你？</string>
+    <string name="wechat_import_nobody">都不是</string>
+    <string name="wechat_import_chat_name">聊天名称</string>
+    <string name="wechat_import_name_separator">、</string>
+    <plurals name="wechat_import_more_names">
+        <item quantity="other">%1$s等 %2$d 人</item>
+    </plurals>
+    <string name="wechat_import_save">存入</string>
+    <plurals name="wechat_import_header">
+        <item quantity="other">微信聊天记录 · %1$d 条 · %2$s</item>
+    </plurals>
+    <plurals name="wechat_import_saved">
+        <item quantity="other">已存入 %d 条</item>
+    </plurals>
+    <plurals name="wechat_import_skipped">
+        <item quantity="other">跳过 %d 条图片和视频</item>
+    </plurals>
+    <plurals name="wechat_import_previous">
+        <item quantity="other">%d 条之前存过</item>
+    </plurals>
 </resources>

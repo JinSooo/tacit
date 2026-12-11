@@ -33,14 +33,14 @@ import top.jinso.tacit.ui.tacitColors
 import java.util.concurrent.ConcurrentHashMap
 
 /** 来源对应的手机应用：装了就用它自己的图标，和 Mac 上用真实应用图标一样。包名需同时列在清单的 queries 里。 */
-private val sourceApps = mapOf("mac.wechat" to "com.tencent.mm", "windows.wechat" to "com.tencent.mm")
+private val sourceApps = mapOf("mac.wechat" to "com.tencent.mm", "windows.wechat" to "com.tencent.mm", Sources.WECHAT to "com.tencent.mm")
 
 /** 没有对应应用时画和 Mac 同一套 Phosphor 符号；手机录音是手机外形，Mac 录音是麦克风。 */
 @DrawableRes
 internal fun sourceGlyph(source: String): Int = when (source) {
     Sources.AUDIO -> R.drawable.ph_device_mobile_speaker
     "mac.audio", "windows.audio" -> R.drawable.ph_microphone
-    "mac.wechat", "windows.wechat" -> R.drawable.ph_chats_circle
+    "mac.wechat", "windows.wechat", Sources.WECHAT -> R.drawable.ph_chats_circle
     "mac.browser", "windows.browser" -> R.drawable.ph_globe
     "mac.shell" -> R.drawable.ph_terminal_window
     "mac.screen", "windows.screen", "mac.app" -> R.drawable.ph_app_window

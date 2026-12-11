@@ -1,7 +1,8 @@
 import { newestCorrection, privateLineage, publicRecord } from "../record-catalog.ts";
 import { toLocalIso } from "../../../packages/record/index.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
-import { chatKey, recordChat } from "../chat.ts";
+import { ANDROID_WECHAT_SOURCE } from "../../../packages/record/desktop-sources.ts";
+import { chatApp, chatBodyKey, chatKey, recordChat } from "../chat.ts";
 import { chatAliases } from "../chat-aliases.ts";
 import { groupConversations } from "../conversations.ts";
 import { readGeneral } from "../general-settings.ts";
@@ -12,7 +13,7 @@ import { localDateString, localDayStartAt, type DayBounds } from "../local-date.
 import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
 import { dayDisplayName, readDayEvidence, sampleDayEvidence, sessionOpening, showTitleReferences, type DayReference, type UnnumberedEvidence } from "./day-evidence.ts";
-import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SKELETON_SOURCES, WECHAT_SOURCES, audioDeviceGroup, sourceList } from "../record-sources.ts";
+import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, SKELETON_SOURCES, WECHAT_SOURCES, audioDeviceGroup, isWeChatSource, sourceList } from "../record-sources.ts";
 import { excludedSession, requestOnly } from "./session-purpose.ts";
 import { frameKey } from "./frames.ts";
 import { daySchema, fitSummary, MAX_DAY_SUMMARY_CHARS, MAX_REVIEW_CANDIDATES, MAX_REVIEW_SEGMENTS, summarySentences, type DayOutput } from "./prompts.ts";
@@ -347,11 +348,15 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
   for (const row of rows) {
     let context = row.context ? JSON.parse(row.context) as Parameters<typeof frameKey>[0]["context"] : undefined;
     let copyKey: string | undefined, readChat: string | undefined;
-    if (WECHAT_SOURCES.has(row.source) && context?.chat) {
-      const read = readChat = context.chat, chat = aliases.name(context.app ?? row.source, read), extra = context.extra;
+    if (isWeChatSource(row.source) && context?.chat) {
+      const app = chatApp({ source: row.source, context });
+      const read = readChat = context.chat, chat = aliases.name(app, read), extra = context.extra;
       const sender = extra?.group === 0 && extra.sender === read ? chat : extra?.sender;
       if (chat !== read) context = { ...context, chat, ...(extra ? { extra: { ...extra, sender } } : {}) };
-      copyKey = [context.app ?? row.source, chatKey(chat), extra?.from_me, (row.body ?? "").replace(/[^\p{L}\p{N}]/gu, ""), extra?.shown_time ?? ""].join("\u0000");
+      // 转发记录没有读窗口的时间分隔，跨来源已在入库去重。保留批次里独立编号的消息。
+      if (row.source !== ANDROID_WECHAT_SOURCE) {
+        copyKey = [app, chatKey(chat), extra?.from_me, chatBodyKey(row.body ?? ""), extra?.shown_time ?? ""].join("\u0000");
+      }
     }
     const original = { ...row, context };
     const isSession = AGENT_SESSION_SOURCES.has(row.source);

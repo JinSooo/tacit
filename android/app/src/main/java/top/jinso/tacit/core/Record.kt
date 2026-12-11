@@ -10,6 +10,9 @@ data class Draft(
     val method: String = "api", val private: Boolean = false,
     val corrects: String? = null,
     val conversationScene: String? = null,
+    val chat: String? = null,
+    /** Small source-specific JSON scalars. String values go through the same redaction as the body. */
+    val extra: Map<String, Any> = emptyMap(),
 )
 data class HistoryRecord(
     val id: String, val source: String, val title: String, val body: String,
@@ -17,6 +20,8 @@ data class HistoryRecord(
     val corrects: String?, val redactions: Int,
     /** Display only: the list shows this record with its latest correction's text. */
     val corrected: Boolean = false,
+    val chat: String? = null,
+    val extra: Map<String, Any> = emptyMap(),
 )
 object Ids {
     private val random = SecureRandom()

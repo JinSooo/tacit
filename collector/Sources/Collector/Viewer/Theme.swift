@@ -12,23 +12,24 @@ enum Radius {
 enum SourceInfo {
   private static let names: [String: String] = [
     "mac.audio": "对话", "windows.audio": "对话", "mac.screen": "屏幕", "windows.screen": "屏幕", "mac.app": "应用", "mac.clipboard": "剪贴板",
-    "mac.file": "文件", "mac.calendar": "日历", "mac.wechat": "微信", "windows.wechat": "微信", "mac.shell": "终端", "mac.git": "Git",
+    "mac.file": "文件", "mac.calendar": "日历", "mac.shell": "终端", "mac.git": "Git",
     "mac.browser": "浏览器", "windows.browser": "浏览器", "android.audio": "手机录音",
     "android.notification": "手机聊天", "android.usage": "手机应用", "manual.note": "补写",
     "manual.correction": "修正", "manual.agent": "AI 补写",
   ]
   private static let englishNames = [
     "mac.audio": "Conversation", "windows.audio": "Conversation", "mac.screen": "Screen", "windows.screen": "Screen", "mac.app": "App", "mac.clipboard": "Clipboard",
-    "mac.file": "File", "mac.calendar": "Calendar", "mac.wechat": "WeChat", "windows.wechat": "WeChat", "mac.shell": "Terminal", "mac.git": "Git",
+    "mac.file": "File", "mac.calendar": "Calendar", "mac.shell": "Terminal", "mac.git": "Git",
     "mac.browser": "Browser", "windows.browser": "Browser", "android.audio": "Phone recording", "android.notification": "Phone chats",
     "android.usage": "Phone apps", "manual.note": "Note", "manual.correction": "Correction", "manual.agent": "AI note",
   ]
   static let order = ["mac.screen", "windows.screen", "mac.browser", "windows.browser"] + AgentTools.sessionSources + [
                       "mac.shell", "mac.git",
-                      "mac.audio", "windows.audio", "android.audio", "mac.calendar", "mac.wechat", "windows.wechat", "android.notification",
-                      "android.usage", "mac.clipboard", "mac.file", "manual.note", "manual.agent"]
+                      "mac.audio", "windows.audio", "android.audio", "mac.calendar"] + WeChatSource.sources + [
+                      "android.notification", "android.usage", "mac.clipboard", "mac.file", "manual.note", "manual.agent"]
   static func name(_ source: String, catalog: [DataSourceStatus] = []) -> String {
     if let tool = AgentTools.session(source: source) { return tool.label }
+    if WeChatSource.contains(source) { return L10n.text(zh: "微信", en: "WeChat") }
     if let name = names[source] { return L10n.text(zh: name, en: englishNames[source] ?? name) }
     if let id = DataSourceCatalog.extensionID(for: source) {
       if let title = catalog.first(where: { $0.id == id })?.title.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -54,6 +55,7 @@ enum SourceInfo {
   /// Phosphor 图标名（见 PhosphorGlyphs）。
   static func symbol(_ s: String) -> String {
     if let tool = AgentTools.session(source: s) { return tool.symbol }
+    if WeChatSource.contains(s) { return "chats-circle" }
     switch s {
     case "mac.screen", "windows.screen", "mac.app": return "app-window"
     case "mac.browser", "windows.browser": return "globe"
@@ -62,7 +64,6 @@ enum SourceInfo {
     case "mac.clipboard": return "clipboard-text"
     case "mac.file": return "file-arrow-down"
     case "mac.calendar": return "calendar-blank"
-    case "mac.wechat", "windows.wechat": return "chats-circle"
     case "mac.audio", "windows.audio": return "microphone"
     case "android.audio": return "device-mobile-speaker"
     case "android.notification": return "chat-circle-dots"

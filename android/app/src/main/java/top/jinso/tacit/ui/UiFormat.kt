@@ -80,7 +80,7 @@ internal class UiFormat(
         "mac.clipboard" -> R.string.source_clipboard
         "mac.file" -> R.string.source_file
         "mac.calendar" -> R.string.source_calendar
-        "mac.wechat", "windows.wechat" -> R.string.source_wechat
+        "mac.wechat", "windows.wechat", Sources.WECHAT -> R.string.source_wechat
         "mac.shell" -> R.string.source_terminal
         "mac.git" -> R.string.source_git
         "mac.browser", "windows.browser" -> R.string.source_browser

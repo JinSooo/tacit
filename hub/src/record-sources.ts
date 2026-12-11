@@ -2,13 +2,14 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { AGENT_SESSION_SOURCES } from "../../packages/record/agent-tools.ts";
-import { MAC_BROWSER_SOURCE, MAC_SCREEN_SOURCE, WINDOWS_AUDIO_SOURCE, WINDOWS_BROWSER_SOURCE, WINDOWS_SCREEN_SOURCE, WINDOWS_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
+import { ANDROID_WECHAT_SOURCE, MAC_BROWSER_SOURCE, MAC_SCREEN_SOURCE, WINDOWS_AUDIO_SOURCE, WINDOWS_BROWSER_SOURCE, WINDOWS_SCREEN_SOURCE, WINDOWS_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
 import type { HubDB } from "./db.ts";
 
 export { AGENT_SESSION_SOURCES };
+export { WECHAT_SOURCES, isWeChatSource } from "../../packages/record/desktop-sources.ts";
 
 export function requiresSourceRef(source: string): boolean {
-  return BROWSER_SOURCES.has(source) || AGENT_SESSION_SOURCES.has(source);
+  return BROWSER_SOURCES.has(source) || AGENT_SESSION_SOURCES.has(source) || source === ANDROID_WECHAT_SOURCE;
 }
 
 const BROWSER_SOURCES = new Set<string>([MAC_BROWSER_SOURCE, WINDOWS_BROWSER_SOURCE]);
@@ -22,8 +23,6 @@ export function deviceAllowsSource(platform: string, source: string): boolean {
 }
 
 export const AUDIO_SOURCES = new Set(["mac.audio", "android.audio", WINDOWS_AUDIO_SOURCE]);
-/** 读微信窗口得到的消息；两端同一套形状（contracts 1.1），`context.app` 都是 com.tencent.xinWeChat。 */
-export const WECHAT_SOURCES = new Set(["mac.wechat", WINDOWS_WECHAT_SOURCE]);
 export const SKELETON_SOURCES = new Set([...SCREEN_SOURCES, ...BROWSER_SOURCES, "mac.app", "android.usage"]);
 
 // 模块内固定来源集合共用同一份 SQL 和 TypeScript 口径。

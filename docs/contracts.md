@@ -46,6 +46,17 @@ Mac 的微信读窗口来源使用 `mac.wechat`。文字取自微信提供给读
 - 读窗口和导入插件的同一条消息暂不跨来源去重（时间精度不同），后续按会话、发送人、内容、时间就近匹配。
 - Windows（2026-11-29）：读窗口的来源是 `windows.wechat`，形状和上面完全相同，`context.app` 也写 `com.tencent.xinWeChat`（不写程序名），这样两台电脑读到的同一个聊天在中枢是一个聊天；中枢的聊天名合并、时间线分段和重复消息折叠对两个来源一视同仁。
 
+#### 微信导入去重
+
+`/v1/ingest` 和配对设备上传共用同一套判重。新消息与库里已有的另一种微信来源比较，其中一方必须是 `android.wechat`，另一方为 `mac.wechat` 或 `windows.wechat`。以下条件同时满足时，只保留先入库的记录，后来的一条按 `duplicates` 确认送达。
+
+- 两边按各自的微信应用标识归并聊天名别名，再去掉所有空白，结果相同。
+- 两边都标为 `from_me = 1`，或都标为 `from_me = 0` 且发送人名字去掉所有空白后相同。
+- 正文按入库时的脱敏规则处理，再去掉 Unicode 字母和数字以外的字符（`/[^\p{L}\p{N}]/gu`），结果相同且非空。
+- 消息开始时间相差不超过 60 分钟。
+
+同来源同 `source_ref` 的记录和删除墓碑继续挡住同一批重导。墓碑没有正文，无法跨来源比较。删掉一条导入消息后，电脑读窗口再次读到同一条时会重新记一条。
+
 ### 1.2 通用聊天导入约定（第三方插件）
 
 从聊天导出文件导入消息的第三方插件（`source = "plugin.ext_…"`，`capture.method = "file"`）沿用以下最小字段，即可进入时间线分段、当日整理、决策依据与搜索：
@@ -55,6 +66,17 @@ Mac 的微信读窗口来源使用 `mac.wechat`。文字取自微信提供给读
 - `context.extra.from_me` = 整数 `1`（自己发出）或 `0`（对方发出）；中枢按 `context.chat` 与 `from_me IN (0, 1)` 识别聊天主体证据并区分本人发言权重。
 - `context.extra.sender` = 发送人称呼；可选 `context.extra.group` = `0` / `1`。
 - `title` = 一行标题（如 `会话名 · 发送人`，不超过 200 字）；`body` = 该条消息原话正文。普通消息的 `sensitivity` 填 `normal`，私密消息填 `private`，沿用记录的隐私规则。
+
+### 1.3 Android 微信转发导入记录
+
+微信「转发到其他应用」提供的 ZIP 只读取聊天文字。每条消息以 `source = "android.wechat"`、`kind = "event"` 和 `capture = {"method":"file"}` 存入。导入标记是 `context.extra.import = "forward"`。
+
+- `t_start` 是按手机当前时区解析的消息分钟，秒和毫秒为 0，无 `t_end`。
+- `title = "微信 · <chat> · <who>"`，压成一行，按 Mac 的 `Text.clamp` 规则截到 200 字符。`who` 为本人时写「我」，否则写发言人原名。
+- `body` 是去掉首尾空白（含全角空格）的消息正文，保留中间换行。纯图片、纯视频跳过。文字、链接、文件名和表情保留。
+- `context = {"app":"com.tencent.mm","chat":"<chat>","extra":{"sender":"<who>","from_me":0|1,"group":0|1,"import":"forward"}}`。除本人外至少有两位发言人，或聊天名与唯一的另一位发言人不同，`group` 为 1，否则为 0。
+- `source_ref = "wxf:"` 加 SHA-256 十六进制小写前 24 位。哈希输入是 `[chatKey(chat), from_me ? "\u0001me" : sender, minute, body, occurrence].join("\u0000")` 的 UTF-8 字节。`chatKey` 删除全部空白，与 `hub/src/chat.ts` 一致。`minute` 是手机时区的 `yyyy-MM-dd HH:mm`。`occurrence` 是本批相同发言人、分钟、正文按文件顺序从 0 起算的十进制序号。
+- 本机加密库在写入前拦截密钥并填写 `sensitivity`、`redactions`。写入后由现有上传队列同步。解析、跳过规则和稳定键共用样例见 `schema/fixtures/wechat-forward.json`。
 
 ## 2. 插件协议
 

@@ -39,7 +39,10 @@ import top.jinso.tacit.ui.onboarding.*
 import java.time.LocalDate
 
 @Composable
-internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, clock: TimelineClock) =
+internal fun TacitRoot(
+    app: TacitApp, resumed: Int, timeline: TimelineSnapshot, clock: TimelineClock,
+    openConnection: Boolean = false, connectionOpened: () -> Unit = {},
+) =
     TacitTheme(app.prefs.appearance.collectAsState().value) {
     val strings = uiStrings()
     val scope = rememberCoroutineScope()
@@ -115,6 +118,17 @@ internal fun TacitRoot(app: TacitApp, resumed: Int, timeline: TimelineSnapshot, 
     fun settings(route: String?) {
         hubRoute = route
         settingsOpen = true
+    }
+    LaunchedEffect(openConnection) {
+        if (openConnection) {
+            reading.detail = null
+            reading.conversation = emptyList()
+            reading.searchTarget = null
+            reading.search = null
+            selectedItem = null
+            settings(SettingsRoutes.MAC)
+            connectionOpened()
+        }
     }
     fun back() {
         when {

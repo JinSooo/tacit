@@ -100,6 +100,16 @@ Transcription always runs on the device that recorded the audio. Tacit doesn't s
 - When WeChat conversations is enabled, general Screen text skips WeChat to avoid duplicates; even when off, general Screen text strips WeChat's left chat list.
 - Unopened chats, conversation lists and previews, unsent drafts, and media/file preview windows are excluded. For Windows-specific notes and DPI/group-chat caveats, see [Tacit for Windows](windows.md#record-wechat-conversations).
 
+## Save WeChat chats from your phone (Android)
+
+In WeChat 8.0.78 or later on your phone, long-press a message and select the messages you want (up to 100 at a time). Merge-forward them, choose to forward to another app, and pick **Tacit**.
+
+- Your phone must be connected to Tacit on your computer. If it isn't, Tacit asks you to connect first.
+- Tacit reads only the text in the file WeChat hands over. It doesn't open attachments or go online. Photos and videos are skipped; text, links, file names, and emoji are kept.
+- The first time, Tacit asks which name is yours. For a new group chat, it asks for the group's name once, or uses the first few speakers' names if you leave it blank. It remembers both.
+- Messages appear in your Timeline at the time they were sent. Sharing the same batch again adds nothing, and messages you deleted don't come back. If your computer already recorded the same message from the WeChat window, Tacit keeps one copy.
+- WeChat for Mac has the same forwarding option, but Tacit doesn't accept it yet.
+
 ## Local file plugins
 
 Choose a plugin folder under **Settings › Advanced › Install plugin from a folder…** on Mac, or **Settings › Sources › Add data source** on Windows. Review the files it can read, confirm the install, then turn it on. On Windows, choose inputs on local drives and use the API supported by the two official examples. [Installation and examples](plugins.md)
