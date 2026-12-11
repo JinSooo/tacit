@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { DistillStore } from "../src/distill/store.ts";
 import * as P from "../src/distill/prompts.ts";
-import { assignStep, classifyStep, digestStep, touchThread, projectStep, dayStep, LIMITS, distillRound, type LLM } from "../src/distill/run.ts";
+import { assignStep, classifyStep, conversationStep, digestStep, touchThread, projectStep, dayStep, LIMITS, distillRound, type LLM } from "../src/distill/run.ts";
+import { conversationsIn, saveSummary } from "../src/conversations.ts";
 import { createLLM, type LLMRequest } from "../src/llm/index.ts";
-import { fixture, setup, removeProjectionSchema, ingestMacCapture } from "./helpers.ts";
+import { fixture, setup, removeProjectionSchema, ingestMacCapture, weChatMessage } from "./helpers.ts";
 import { AgentReads } from "../src/agent.ts";
 import { HubDB } from "../src/db.ts";
 import { localDateString, localDayStartAt } from "../src/local-date.ts";
@@ -43,7 +44,8 @@ function choicesIn(prompt: string): P.ThreadView[] {
 }
 
 interface Call { kind: string; req: LLMRequest }
-function fakeLLM(behave: Partial<{ assign: (frames: ReturnType<typeof framesIn>, prompt: string) => P.AssignOutput["items"]; failAssign: boolean; done: boolean; strictReferences: boolean; classification: P.Classification; dedup: (ids: string[]) => P.DedupOutput["groups"] }> = {}) {
+function fakeLLM(behave: Partial<{ assign: (frames: ReturnType<typeof framesIn>, prompt: string) => P.AssignOutput["items"]; failAssign: boolean; done: boolean; strictReferences: boolean; classification: P.Classification; dedup: (ids: string[]) => P.DedupOutput["groups"];
+  conversation: P.ConversationOutput; conversationError: "timeout" }> = {}) {
   const calls: Call[] = [];
   const llm: LLM = {
     async complete<T>(req: LLMRequest) {
@@ -77,7 +79,9 @@ function fakeLLM(behave: Partial<{ assign: (frames: ReturnType<typeof framesIn>,
       }
       if (kind === "dedup") return ok({ groups: behave.dedup ? behave.dedup((JSON.parse(req.prompt.slice(req.prompt.indexOf("\n") + 1)) as { id: string }[]).map(t => t.id)) : [] });
       if (kind === "classify") return ok({ domain: "work", in_project: false });
-      if (kind === "conversation") return ok({ title: "合成对话", summary: "合成总结", points: [] });
+      if (kind === "conversation") return behave.conversationError
+        ? { ok: false as const, error: behave.conversationError, ms: 1 }
+        : ok(behave.conversation ?? { title: "合成对话", summary: "合成总结", points: [] });
       if (kind === "brief") return ok({ brief: "合成简略" });
       if (kind === "project") return ok({ goal: "合成项目目标", status: "合成项目进展", people: [], resolutions: [] });
       if (kind === "day_brief") return ok({ summary: "合成项目展板有了进展。已核对版式。" });
@@ -97,6 +101,166 @@ function fakeLLM(behave: Partial<{ assign: (frames: ReturnType<typeof framesIn>,
 }
 
 const round = (llm: LLM, nowMs: number, slow = true) => distillRound({ db: ctx.db, llm, now: () => nowMs }, { slow, days: "all", enabledDefault: base - 60 * MIN });
+
+const conversationDate = localDateString(base);
+const conversationEnd = base + 5 * MIN;
+const conversationReady = conversationEnd + 31 * MIN;
+const summaryTitle = "确认合成苗圃方案";
+const firstSentence = `确定给${"Greenhouse".repeat(17)}试种花苗。`;
+const secondSentence = "苗圃改用蓝色标签标记新育出的植株，".repeat(12) + "最后按苗床编号登记。";
+const conversationText = { title: summaryTitle, summary: firstSentence + secondSentence, points: [] };
+
+function timelineAudio() {
+  const audio = fixture({ source: "mac.audio", source_ref: "timeline-audio", kind: "span", title: "合成原始录音",
+    t_start: "2026-11-08T10:00:00+08:00", t_end: "2026-11-08T10:05:00+08:00", capture: { method: "asr" },
+    body: `[10:01:00] 我：${"合成苗圃按编号记录花苗的生长情况。".repeat(20)}` });
+  expect(ingestMacCapture(ctx.db, [audio]).accepted).toBe(1);
+  return audio;
+}
+
+const conversationCalls = (model: ReturnType<typeof fakeLLM>) => model.calls.filter(call => call.kind === "conversation");
+const timelineCalls = (model: ReturnType<typeof fakeLLM>) => model.calls.filter(call => call.kind === "day" || call.kind === "day_polish");
+
+test("Mac 单场录音和屏幕骨架共用总结，按中文字数只保留放得下的整句，夜里概述读这段", async () => {
+  const audio = timelineAudio();
+  expect(ctx.db.ingest([fixture({ t_start: iso(base + MIN), t_end: iso(base + 2 * MIN), kind: "span" })]).accepted).toBe(1);
+  const model = fakeLLM({ conversation: conversationText });
+  await round(model.llm, conversationReady, false);
+  expect(conversationCalls(model)).toHaveLength(1);
+  expect(store.day(conversationDate)?.detail).toMatchObject({
+    items: [{ title: summaryTitle, description: firstSentence }],
+    polished_segments: [{ conversation_summary: { id: audio.id, version: expect.any(String) }, outcome: "polished" }],
+  });
+  expect(timelineCalls(model)).toHaveLength(0);
+  const result = await dayStep({ db: ctx.db, llm: model.llm }, store, conversationDate, localDayStartAt(base, 1));
+  expect(result).toEqual({ calls: 1, ok: true });
+  const overviews = model.calls.filter(call => call.kind === "day_brief");
+  expect(overviews).toHaveLength(1);
+  expect(overviews[0]?.req.prompt).toContain(summaryTitle);
+  expect(overviews[0]?.req.prompt).toContain(firstSentence);
+  expect(overviews[0]?.req.prompt).not.toContain(secondSentence);
+  expect(timelineCalls(model)).toHaveLength(0);
+});
+
+test("一场对话混进微信消息时仍由模型润色", async () => {
+  timelineAudio();
+  const message = weChatMessage({ at: "2026-11-08T10:01:00+08:00", shownTime: "2026-11-08 10:01" });
+  message.context!.extra!.group = 0;
+  expect(ctx.db.ingest([message]).accepted).toBe(1);
+  const model = fakeLLM({ conversation: conversationText });
+  await round(model.llm, conversationReady, false);
+  expect(conversationCalls(model)).toHaveLength(1);
+  expect(timelineCalls(model)).toHaveLength(1);
+  expect(timelineCalls(model)[0]?.req.prompt).toContain("带来两袋种子");
+  expect(store.day(conversationDate)?.detail?.items).toMatchObject([{ title: "合成事项" }]);
+});
+
+test("单场总结版本更新后原段使用新文字，不再调用模型；删除记录立即撤下段文字", async () => {
+  const audio = timelineAudio();
+  const model = fakeLLM({ conversation: conversationText });
+  await round(model.llm, conversationReady, false);
+  const before = store.day(conversationDate)?.detail?.polished_segments?.[0];
+  updateGeneral(ctx.db, { timeline_polish: "nightly" });
+  const group = conversationsIn(ctx.db, base, conversationEnd)[0]!;
+  expect(saveSummary(ctx.db, group, { title: "改用绿色标签", summary: "改用绿色标签登记苗床。", points: [] })).toBe(true);
+  await round(model.llm, conversationReady + MIN, false);
+  expect(store.day(conversationDate)?.detail).toMatchObject({
+    items: [{ id: before?.id, title: "改用绿色标签", description: "改用绿色标签登记苗床。" }],
+    polished_segments: [{ conversation_summary: { id: audio.id, version: expect.any(String) } }],
+  });
+  expect(store.day(conversationDate)?.detail?.polished_segments?.[0]?.conversation_summary?.version)
+    .not.toBe(before?.conversation_summary?.version);
+  expect(timelineCalls(model)).toHaveLength(0);
+  expect(ctx.db.delete(audio.id)).toBe(true);
+  expect(JSON.stringify(store.dayView(conversationDate, { now: conversationReady + MIN }))).not.toContain("改用绿色标签");
+});
+
+test("够长但单场总结尚未写出时保留草稿，写出后直接用总结", async () => {
+  const audio = timelineAudio();
+  const model = fakeLLM({ conversation: conversationText });
+  const next = localDayStartAt(base, 1);
+  await dayStep({ db: ctx.db, llm: model.llm }, store, conversationDate, next);
+  expect(model.calls).toHaveLength(0);
+  expect(store.dayView(conversationDate, { now: next })?.drafts).toMatchObject([{ id: audio.id, late: true }]);
+  await conversationStep({ db: ctx.db, llm: model.llm }, next + MIN);
+  await dayStep({ db: ctx.db, llm: model.llm }, store, conversationDate, next + MIN);
+  expect(store.day(conversationDate)?.detail?.items).toMatchObject([{ id: audio.id, title: summaryTitle }]);
+  expect(conversationCalls(model)).toHaveLength(1);
+  expect(timelineCalls(model)).toHaveLength(0);
+});
+
+test("单场总结任务失败时立即用模型润色该段", async () => {
+  timelineAudio();
+  const model = fakeLLM({ conversationError: "timeout" });
+  await round(model.llm, conversationReady, false);
+  expect(conversationCalls(model)).toHaveLength(1);
+  expect(timelineCalls(model)).toHaveLength(1);
+  expect(store.day(conversationDate)?.detail?.items).toMatchObject([{ title: "合成事项" }]);
+});
+
+test("等足单场总结的 1、6、24 小时退避总时长后才用模型润色该段", async () => {
+  timelineAudio();
+  const model = fakeLLM();
+  const deadline = conversationEnd + (1 + 6 + 24) * 60 * MIN;
+  await dayStep({ db: ctx.db, llm: model.llm }, store, conversationDate, deadline - 1);
+  expect(timelineCalls(model)).toHaveLength(0);
+  await dayStep({ db: ctx.db, llm: model.llm }, store, conversationDate, deadline);
+  expect(timelineCalls(model)).toHaveLength(1);
+  expect(store.day(conversationDate)?.detail?.items).toMatchObject([{ title: "合成事项" }]);
+});
+
+test("太短的录音照常用模型润色，转私密的单场总结撤下后不会出现在时间线", async () => {
+  const privateAudio = timelineAudio();
+  const group = conversationsIn(ctx.db, base, conversationEnd)[0]!;
+  expect(saveSummary(ctx.db, group, conversationText)).toBe(true);
+  const model = fakeLLM();
+  await round(model.llm, conversationReady, false);
+  expect(store.dayView(conversationDate, { now: conversationReady })?.detail?.items)
+    .toMatchObject([{ id: privateAudio.id, title: summaryTitle }]);
+  const correction = fixture({ source: "manual.correction", corrects: privateAudio.id, t_start: iso(base),
+    title: "私密合成录音", body: privateAudio.body, sensitivity: "private", capture: { method: "manual" } });
+  expect(ctx.db.ingest([correction]).accepted).toBe(1);
+  expect(JSON.stringify(store.dayView(conversationDate, { now: conversationReady }))).not.toContain(summaryTitle);
+  const short = { ...fixture({ source: "mac.audio", kind: "span", source_ref: "short-audio", capture: { method: "asr" } }),
+    t_start: "2026-11-08T10:20:00+08:00", t_end: "2026-11-08T10:21:00+08:00", body: "[10:20:30] 我：合成苗圃已经换好标签。" };
+  expect(ingestMacCapture(ctx.db, [short]).accepted).toBe(1);
+  await round(model.llm, conversationReady + 30 * MIN, false);
+  expect(conversationCalls(model)).toHaveLength(0);
+  expect(timelineCalls(model)).toHaveLength(1);
+  expect(timelineCalls(model)[0]?.req.prompt).not.toContain(summaryTitle);
+  expect(store.day(conversationDate)?.detail?.items).toMatchObject([{ title: "合成事项", record_ids: [short.id] }]);
+});
+
+test("跨午夜的单场总结换版后同步两天，删除任一天的原文都撤下借用整场总结的段", async () => {
+  const midnight = localDayStartAt(base, 1);
+  const audio = (ref: string, start: number, end: number, clocks: string[]) => fixture({
+    source: "mac.audio", kind: "span", source_ref: ref, t_start: toLocalIso(midnight + start * MIN),
+    t_end: toLocalIso(midnight + end * MIN), capture: { method: "asr" },
+    body: clocks.map(clock => `[${clock}] 我：${"合成苗圃登记已完成。".repeat(25)}`).join("\n"),
+  });
+  const before = audio("evening-nursery", -6, 4, ["23:56:00", "00:02:00"]);
+  const after = audio("morning-nursery", 5, 9, ["00:07:00"]);
+  expect(ingestMacCapture(ctx.db, [before, after]).accepted).toBe(2);
+  const group = conversationsIn(ctx.db, midnight - 6 * MIN, midnight + 9 * MIN)[0]!;
+  expect(group.record_ids).toEqual([before.id, after.id]);
+  expect(saveSummary(ctx.db, group, conversationText)).toBe(true);
+  const model = fakeLLM(), nextDate = localDateString(midnight), now = midnight + 45 * MIN;
+  await dayStep({ db: ctx.db, llm: model.llm }, store, conversationDate, now);
+  await round(model.llm, now, false);
+  expect(store.day(conversationDate)?.detail?.items).toMatchObject([{ title: summaryTitle }]);
+  expect(store.day(nextDate)?.detail?.items).toMatchObject([{ title: summaryTitle }]);
+  expect(saveSummary(ctx.db, group, { title: "合成登记方案已更新", summary: "苗床改成按每周登记。", points: [] })).toBe(true);
+  model.calls.length = 0;
+  await dayStep({ db: ctx.db, llm: model.llm }, store, conversationDate, now + MIN);
+  await round(model.llm, now + MIN, false);
+  expect(model.calls).toHaveLength(0);
+  expect(store.day(conversationDate)?.detail?.items).toMatchObject([{ title: "合成登记方案已更新" }]);
+  expect(store.day(nextDate)?.detail?.items).toMatchObject([{ title: "合成登记方案已更新" }]);
+  expect(ctx.db.delete(after.id)).toBe(true);
+  for (const date of [conversationDate, nextDate]) {
+    expect(JSON.stringify(store.dayView(date, { now: now + MIN }))).not.toContain("合成登记方案已更新");
+  }
+});
 
 function duringCall(llm: LLM, task: string, write: () => void): LLM {
   let written = false;

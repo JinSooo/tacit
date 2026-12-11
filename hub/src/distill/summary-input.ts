@@ -52,8 +52,12 @@ export function daySummaryInput(store: DistillStore, date: string, start: number
     LEFT JOIN projects p ON p.id=t.project_id
     WHERE ${reviewWindowFilter} AND ${publicRecord} AND ${eligibleDistillRoot}
     ORDER BY r.t_start_ms,r.id`).all(...reviewWindowArgs(start, end));
+  const [first] = reviewWindowArgs(start, end);
+  const conversations = sql.prepare(`SELECT s.id,s.created_at,s.record_ids,s.title,s.summary
+    FROM records r JOIN conversation_summaries s ON s.id=r.id
+    WHERE r.t_start_ms>=? AND r.t_start_ms<? ORDER BY r.t_start_ms,r.id`).all(first, end);
   return JSON.stringify([
-    records, [...ownership], day, store.getState(timelineCorrectionKey(date)), store.timelineCorrections(date, day?.detail?.items ?? []),
+    records, conversations, [...ownership], day, store.getState(timelineCorrectionKey(date)), store.timelineCorrections(date, day?.detail?.items ?? []),
     readGeneral(store.hub).language, localMacDeviceIds(store.hub),
   ]);
 }

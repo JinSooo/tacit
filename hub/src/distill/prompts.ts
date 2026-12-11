@@ -152,6 +152,10 @@ export function summarySentences(text: string, lang: Lang = "zh"): number {
 export function fitSummary(text: string, limitOrLang: number | Lang = "zh", maxSentences = MAX_DAY_SUMMARY_SENTENCES): string | null {
   const lang = typeof limitOrLang === "number" ? "zh" : limitOrLang;
   const limit = typeof limitOrLang === "number" ? limitOrLang : summaryLimit(lang);
+  return fitSentences(text, lang, limit, maxSentences);
+}
+
+export function fitSentences(text: string, lang: Lang, limit: number, maxSentences: number): string | null {
   const ends = [...text.matchAll(lang === "en" ? EN_SENTENCE_END : SENTENCE_END)];
   if (summaryLength(text, lang) <= limit && ends.length <= maxSentences) return text;
   let best: string | null = null;
