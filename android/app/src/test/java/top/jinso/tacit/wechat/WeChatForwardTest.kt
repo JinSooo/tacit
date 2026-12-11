@@ -57,13 +57,14 @@ class WeChatForwardTest {
             append("·甲\n2026年2月3日 01:02\n　你好　\n\n")
             append("·乙\n2026年2月3日 01:02\n[图片] 样图.jpg\n\n")
             append("·甲\n2026年2月3日 01:02\n你好\n\n")
-            append("·乙\n2026年2月3日 01:03\n[破涕为笑]")
+            append("·乙\n2026年2月3日 01:03\n[破涕为笑]\n\n")
+            append("·丙\n2026年2月3日 01:04\n收到了")
         }
         val batch = WeChatBatch(parseWeChatTranscript(transcript, zone)!!)
         val records = batch.records("小组", setOf("乙"))
-        assertEquals(listOf("甲", "乙"), batch.speakers)
+        assertEquals(listOf("甲", "乙", "丙"), batch.speakers)
         assertEquals(1, batch.skipped)
-        assertEquals(3, records.size)
+        assertEquals(4, records.size)
         val first = records.first().draft
         assertEquals("android.wechat", first.source)
         assertEquals("微信 · 小组 · 甲", first.title)
@@ -81,12 +82,18 @@ class WeChatForwardTest {
         assertEquals("微信 · 小组 · 我", mine.title)
         assertEquals(mapOf("sender" to "我", "from_me" to 1, "group" to 1, "import" to "forward"), mine.extra)
         assertEquals("[破涕为笑]", mine.body)
-        assertEquals(0, batch.records("甲", setOf("乙")).first().draft.extra["group"])
         assertEquals(1, batch.records("甲", emptySet()).first().draft.extra["group"])
         assertEquals(0, batch.records("小组", setOf("甲", "乙")).first().draft.extra["group"])
         assertEquals("微信 · 甲 · 乙", weChatTitleForStorage("微信 ·  甲　· 乙"))
         val title = weChatTitleForStorage("微信 · " + "甲".repeat(192) + "👨‍👩‍👧‍👦" + "乙".repeat(10))
         assertEquals("微信 · " + "甲".repeat(192) + "…", title)
+    }
+
+    @Test fun directChatWithADifferentContactLabelStaysDirect() {
+        val batch = WeChatBatch(parseWeChatTranscript("·甲\n2026年2月3日 01:02\n样品已签收", zone)!!)
+        val record = batch.records("甲的备注", emptySet()).single().draft
+        assertEquals("甲的备注", record.chat)
+        assertEquals(0, record.extra["group"])
     }
 
     @Test fun asksWhoOnlyWithoutKnownOwnerAndUnknownNamesRemain() {

@@ -285,14 +285,16 @@ internal class RelayExchange(
     }
 
     // Projection and original reads must never enter the persistent delivery journal.
-    suspend fun sendTransient(op: String, body: JSONObject, originals: MutableSet<String>): JSONObject {
+    suspend fun sendTransient(
+        op: String, body: JSONObject, originals: MutableSet<String>, cancellable: Boolean = false,
+    ): JSONObject {
         val request = protocol.request(op, body)
         originals.add(request.nonce)
         try {
-            mailbox.put(request)
+            if (cancellable) awaitBlockingHttp { mailbox.put(request) } else mailbox.put(request)
             val wire = mailbox.await(request.nonce, now() + waitMillis, now) ?: throw RelayWaiting()
             val message = protocol.open(wire, request.nonce)
-            mailbox.delete(request.nonce)
+            if (cancellable) awaitBlockingHttp { mailbox.delete(request.nonce) } else mailbox.delete(request.nonce)
             return protocol.response(op, message)
         } finally {
             originals.remove(request.nonce)

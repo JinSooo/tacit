@@ -24,14 +24,22 @@ internal class MacDiscovery(private val context: Context) {
     suspend fun find(
         hubId: String, last: String?, invited: List<String>, manual: String?,
         remainingMillis: () -> Int = { Int.MAX_VALUE },
+        cancellableProbes: Boolean = false,
     ): String {
         val checked = mutableSetOf<String>()
         var exhausted = false
-        fun valid(origin: String): Boolean {
+        suspend fun probe(origin: String, timeout: Int): Boolean {
+            if (!cancellableProbes) return matchesHub(origin, hubId, timeout)
+            return awaitBlockingHttp {
+                val remaining = minOf(timeout, remainingMillis())
+                remaining > 0 && matchesHub(origin, hubId, remaining)
+            }
+        }
+        suspend fun valid(origin: String): Boolean {
             val remaining = remainingMillis()
             // A probe shorter than usual proves nothing about the address (2026-11-24 review).
             if (remaining < PROBE_MILLIS) { exhausted = true; if (remaining <= 0) return false }
-            return checked.add(origin) && matchesHub(origin, hubId, minOf(PROBE_MILLIS, remaining))
+            return checked.add(origin) && probe(origin, minOf(PROBE_MILLIS, remaining))
         }
         // Order stays as in contracts 6.3 (last → invitation → Bonjour → hand-entered), but the known addresses are
         // probed at once: one by one, a few unreachable VPN or container addresses ate the whole budget (2026-11-24).
@@ -40,7 +48,7 @@ internal class MacDiscovery(private val context: Context) {
         val probe = minOf(PROBE_MILLIS, remainingMillis())
         if (probe > 0) {
             checked += known
-            firstReachable(known, probe) { origin, timeout -> matchesHub(origin, hubId, timeout) }?.let { return it }
+            firstReachable(known, probe, ::probe)?.let { return it }
         }
         if (remainingMillis() < BONJOUR_MILLIS) exhausted = true
         discover(hubId, minOf(BONJOUR_MILLIS.toInt(), remainingMillis()).toLong(), ::valid)?.let { return it }
@@ -70,7 +78,7 @@ internal class MacDiscovery(private val context: Context) {
         throw MacUnavailable(manual == null && (cellularOnly || differentSubnet), incomplete = exhausted)
     }
 
-    private suspend fun discover(hubId: String, timeout: Long, valid: (String) -> Boolean): String? {
+    private suspend fun discover(hubId: String, timeout: Long, valid: suspend (String) -> Boolean): String? {
         if (timeout <= 0) return null
         val services = Channel<NsdServiceInfo>(Channel.UNLIMITED)
         val listener = object : NsdManager.DiscoveryListener {
@@ -87,7 +95,7 @@ internal class MacDiscovery(private val context: Context) {
                 for (found in services) {
                     val resolved = withTimeoutOrNull(1_500) { resolve(found) } ?: continue
                     if (resolved.attributes["hub"]?.toString(Charsets.UTF_8) != hubId) continue
-                    val origin = origins(resolved).firstOrNull(valid)
+                    val origin = origins(resolved).firstOrNull { valid(it) }
                     if (origin != null) return@withTimeoutOrNull origin
                 }
                 null
@@ -124,7 +132,7 @@ internal const val PROBE_MILLIS = 2_000
 internal const val BONJOUR_MILLIS = 5_000L
 
 /** Probes every candidate at once and returns the first one, in the given order of preference, that answers. */
-internal suspend fun firstReachable(candidates: List<String>, timeout: Int, probe: (String, Int) -> Boolean): String? =
+internal suspend fun firstReachable(candidates: List<String>, timeout: Int, probe: suspend (String, Int) -> Boolean): String? =
     coroutineScope {
         val results = candidates.map { origin -> async(Dispatchers.IO) { probe(origin, timeout) } }.awaitAll()
         candidates.zip(results).firstOrNull { it.second }?.first
