@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { HubDB, StoredRecord } from "../db.ts";
 import { parseTranscript } from "../conversations.ts";
-import { AGENT_SESSION_SOURCES, AUDIO_SOURCES } from "../record-sources.ts";
+import { isAgentSessionRecord, AUDIO_SOURCES } from "../record-sources.ts";
 import { redactString } from "../redact.ts";
 import { materialBody } from "./material.ts";
 import { excerpt } from "./prompts.ts";
@@ -29,6 +29,7 @@ function previousPart(record: StoredRecord, evidence: StoredRecord[]) {
   const number = Number(part[2]) - 1;
   const ref = number === 1 ? part[1] : part[1] + "#" + number;
   return evidence.find(r => r.source_ref === ref && r.source === record.source && r.device === record.device
+    && isAgentSessionRecord(r.source, r.context)
     && Date.parse(r.t_end ?? r.t_start) <= Date.parse(record.t_start));
 }
 
@@ -45,7 +46,7 @@ function proposalText(text: string) {
 
 function userTurns(record: StoredRecord, evidence: StoredRecord[]): DecisionExcerpt[] {
   const start = Date.parse(record.t_start), end = Date.parse(record.t_end ?? record.t_start);
-  if (AGENT_SESSION_SOURCES.has(record.source)) {
+  if (isAgentSessionRecord(record.source, record.context)) {
     // Parse before cleaning: a stripped machine turn must never join two unrelated messages.
     const turns = sessionDialogue(record.body);
     return turns.flatMap((turn, i) => {
