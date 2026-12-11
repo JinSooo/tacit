@@ -44,9 +44,9 @@ internal class RelayStatus(val status: Int) : IOException() {
 internal class RelayWaiting : IOException()
 internal class RelayPairTimedOut : IOException()
 
-// The network operation is bounded by the HTTP timeouts. Cancel or timeout can release the UI and
-// pairing mutex immediately, even if HttpURLConnection is still unwinding a blocked read.
-private suspend fun <T> relayPairingIo(block: () -> T): T = suspendCancellableCoroutine { continuation ->
+// Cancel or timeout releases the caller immediately, even if HttpURLConnection is still waiting
+// for a socket timeout. Use this only for HTTP calls that have their own timeouts.
+internal suspend fun <T> awaitBlockingHttp(block: () -> T): T = suspendCancellableCoroutine { continuation ->
     Dispatchers.IO.dispatch(continuation.context, Runnable {
         if (continuation.isActive) {
             try { continuation.resume(block()) }
@@ -109,7 +109,7 @@ internal class RelayMailbox(
         while (true) {
             val remaining = until - now()
             if (remaining <= 0) return null
-            relayPairingIo { get(id, remaining.coerceAtMost(5_000).toInt()) }?.let { return it }
+            awaitBlockingHttp { get(id, remaining.coerceAtMost(5_000).toInt()) }?.let { return it }
             delay(minOf(interval, (until - now()).coerceAtLeast(0)))
             interval = (interval * 2).coerceAtMost(2_000)
         }
@@ -210,7 +210,7 @@ internal class RelayPairRequest(private val invite: Invitation, keys: Asymmetric
     ) {
         if (!invite.expiresAt.isAfter(java.time.Instant.now())) throw InviteExpired()
         if (!submitted) {
-            relayPairingIo { mailbox.put(request) }
+            awaitBlockingHttp { mailbox.put(request) }
             submitted = true
         }
         onRelayWaiting()
@@ -223,7 +223,7 @@ internal class RelayPairRequest(private val invite: Invitation, keys: Asymmetric
         val body = protocol.response("pair", message)
         currentCoroutineContext().ensureActive()
         persist(pairedDevice(invite, body))
-        try { relayPairingIo { mailbox.delete(request.nonce) } }
+        try { awaitBlockingHttp { mailbox.delete(request.nonce) } }
         catch (_: IOException) { /* Temporary mail expires with the invitation. */ }
     }
 }
