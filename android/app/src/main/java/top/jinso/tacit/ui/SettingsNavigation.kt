@@ -13,7 +13,6 @@ internal object SettingsRoutes {
     const val RETENTION = "settings.retention"
     const val FREE_SPACE = "settings.free-space"
     const val BACKGROUND = "settings.background"
-    const val APPEARANCE = "settings.appearance"
     const val ADVANCED = "settings.advanced"
 
     fun title(route: String?, strings: UiStrings, connectedComputer: String? = null): String? = when (route) {
@@ -23,7 +22,6 @@ internal object SettingsRoutes {
         RETENTION -> strings.text(R.string.audio_retention)
         FREE_SPACE -> strings.text(R.string.free_up_space)
         BACKGROUND -> strings.text(R.string.background_operation)
-        APPEARANCE -> strings.text(R.string.appearance)
         ADVANCED -> strings.text(R.string.advanced)
         else -> null
     }
