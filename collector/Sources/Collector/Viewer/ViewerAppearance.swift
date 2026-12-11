@@ -38,10 +38,18 @@ private struct ViewerAccentKey: EnvironmentKey {
   static let defaultValue = Palette.accent
 }
 
+private struct ViewerAccentContainerKey: EnvironmentKey {
+  static let defaultValue = ViewerTheme.jade.container
+}
+
 extension EnvironmentValues {
   var viewerAccent: Color {
     get { self[ViewerAccentKey.self] }
     set { self[ViewerAccentKey.self] = newValue }
+  }
+  var viewerAccentContainer: Color {
+    get { self[ViewerAccentContainerKey.self] }
+    set { self[ViewerAccentContainerKey.self] = newValue }
   }
 }
 
@@ -54,6 +62,7 @@ struct ViewerAppearanceScope<Content: View>: View {
   var body: some View {
     content()
       .environment(\.viewerAccent, theme.accent)
+      .environment(\.viewerAccentContainer, theme.container)
       .environment(\.readingScale, textSize.scale)
       .preferredColorScheme(appearance.colorScheme)
   }

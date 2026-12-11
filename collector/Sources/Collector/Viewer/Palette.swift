@@ -41,6 +41,15 @@ enum ViewerTheme: String, CaseIterable {
     case .plum: Palette.dynamic(0x80536E, 0xD0A1C0)
     }
   }
+
+  /// 主题色的淡底（Tacit 录的来源标记），和 Android 的 accentContainer 同值。
+  var container: Color {
+    switch self {
+    case .jade: Palette.dynamic(0xE5EFEB, 0x274F46)
+    case .blue: Palette.dynamic(0xE4ECF4, 0x304662)
+    case .plum: Palette.dynamic(0xF3E7EF, 0x543A4B)
+    }
+  }
 }
 
 /// 字号级别见 docs/ui.md 第 3 节，一页最多用 4 级。
