@@ -109,7 +109,7 @@ internal fun TranscriptReading(
     searchQuery: String? = null, onLocated: (() -> Unit)? = null,
 ) {
     val audio = detail.audio.filterValues(player::available)
-    val turns = remember(detail.body) { readableTranscriptTurns(detail.body) }
+    val turns = remember(detail.body, detail.relisten) { readableTranscriptTurns(detail.body, detail.relisten) }
     val highlights = remember(turns, searchQuery) {
         searchQuery?.let { query -> transcriptHighlights(turns.map { it.line }, query) }.orEmpty()
     }

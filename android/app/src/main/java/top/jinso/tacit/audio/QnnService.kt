@@ -44,7 +44,11 @@ class QnnService : Service() {
                         val buffer = memory.mapReadOnly()
                         try {
                             val pcm = FloatArray(count); buffer.order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer().get(pcm)
-                            try { result.putString("text", decode(pcm)) } finally { pcm.fill(0f) }
+                            try {
+                                val recognized = decode(pcm)
+                                result.putString("text", recognized.text)
+                                result.putString("language", recognized.language)
+                            } finally { pcm.fill(0f) }
                         } finally { SharedMemory.unmap(buffer); memory.close() }
                     }
                     else -> error("Invalid request")
@@ -55,12 +59,13 @@ class QnnService : Service() {
             true
         })
     }
-    private fun decode(pcm: FloatArray): String {
+    private fun decode(pcm: FloatArray): SpeechRecognition {
         val asr = checkNotNull(recognizer)
         val stream = asr.createStream()
         return try {
             stream.acceptWaveform(pcm, 16000); asr.decode(stream)
-            asr.getResult(stream).text.replace(Regex("<\\|[^|]*\\|>"), "").trim()
+            val result = asr.getResult(stream)
+            senseVoiceRecognition(result.text, result.lang)
         } finally { stream.release() }
     }
     override fun onBind(intent: Intent): IBinder = messenger.binder

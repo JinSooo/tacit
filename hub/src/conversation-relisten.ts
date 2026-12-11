@@ -33,12 +33,18 @@ const id = (value: unknown): value is string => typeof value === "string" && /^[
 const oneLine = (value: unknown): value is string => typeof value === "string" &&
   value.length <= 400_000 && !/[\r\n\u0085\u2028\u2029\0]/u.test(value);
 
+export function ownsRelistenAudio(hub: HubDB, root: NonNullable<ReturnType<HubDB["stored"]>>, actor: Actor) {
+  if (root.capture.method !== "asr" || root.corrects) return false;
+  if (actor.platform === "android") return root.source === "android.audio" && root.device === actor.device;
+  return actor.platform === "mac" && root.source === "mac.audio" &&
+    audioIdentity(hub, root.device) === audioIdentity(hub, actor.device) &&
+    (!actor.legacy || isLocalMacAudio(hub, [root.id]));
+}
+
 export function relistenRoot(hub: HubDB, recordID: string, actor: Actor) {
   const root = hub.stored(recordID);
   if (!root) return;
-  if (actor.platform !== "mac" || root.source !== "mac.audio" || root.capture.method !== "asr" ||
-      root.corrects || audioIdentity(hub, root.device) !== audioIdentity(hub, actor.device) ||
-      actor.legacy && !isLocalMacAudio(hub, [root.id])) {
+  if (!ownsRelistenAudio(hub, root, actor)) {
     throw new WireError(403, "当前设备权限不足");
   }
   const version = hub.effective(root.id);

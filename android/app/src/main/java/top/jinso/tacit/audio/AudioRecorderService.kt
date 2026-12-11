@@ -170,6 +170,7 @@ class AudioRecorderService : Service() {
                 runtime.recording = false
                 stopSelf()
             }
+            runtime.requestRelisten()
         }
     }
 

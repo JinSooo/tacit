@@ -6,12 +6,30 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import top.jinso.tacit.audio.TranscriptDetail
+import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.TestStrings
 
 class ConversationReadingTest {
+    @Test fun relisteningChangesReadableParagraphsAndKeepsOriginalCoordinates() {
+        val body = "[10:00:01] 我：先把纸灯挂在门口。\n[10:00:03] 对方 1：あお\n[10:00:04] 我：LED"
+        val original = HistoryRecord("clip", "android.audio", "对话记录", body, 0, 4_000, null, "normal", null, 0)
+        val detail = TranscriptDetail(body, relisten = mapOf(1 to "挂在窗边吧。", 2 to null))
+        val source = ConversationTranscript(original, original)
+        val paragraphs = readableConversation(listOf(source), mapOf(original.id to detail))
+        assertEquals(listOf("先把纸灯挂在门口。", "挂在窗边吧。"), paragraphs.map { it.line.text })
+        assertEquals(source.source(1), paragraphs.last().sentences.single().source)
+        assertEquals("[10:00:03] 对方 1：あお", source.lines[1])
+
+        val correction = original.copy(id = "edit", body = body.replace("あお", "靠门挂。"), corrects = original.id)
+        val corrected = readableConversation(listOf(ConversationTranscript(original, correction)), mapOf(original.id to detail))
+        assertTrue(corrected.any { it.line.text == "靠门挂。" })
+        assertFalse(corrected.any { it.line.text == "挂在窗边吧。" })
+    }
+
     @Test fun aCorrectedTranscriptReadsThroughTheSamePathAsTheOriginal() {
         // A line correction keeps "[clock] speaker：" on each line; shown as-is it became one paragraph of raw lines.
         val original = "[10:00:01] 我：先把纸灯挂在门口。\n[10:00:03] 对方 1：门口风大，挂在窗边吧。"

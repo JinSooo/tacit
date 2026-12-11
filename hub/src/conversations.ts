@@ -12,7 +12,7 @@ import { speechUnits } from "./i18n/units.ts";
 import conversationSummary from "./distill/prompts/conversation-summary.json";
 import { anyExcludedRoots, distillExclusionPrefix } from "./distill/segment-exclusion.ts";
 import type { AudioMatchRoot, AudioMatchScene, AudioMatchSource } from "./audio-match.ts";
-import { conversationRelistenReading, relistenRecordID, relistenRoot } from "./conversation-relisten.ts";
+import { conversationRelistenReading, ownsRelistenAudio, relistenRecordID, relistenRoot } from "./conversation-relisten.ts";
 import { WireError } from "./devices/envelope.ts";
 import { localDateString } from "./local-date.ts";
 import { referencedOwners } from "./distill/evidence-index.ts";
@@ -543,7 +543,8 @@ function groupLines(db: HubDB, g: ConversationGroup, showTemporarySelf = false, 
     const aliases = new Map(participantAliases(db, id, version.body, g.private && showTemporarySelf)
       .map(a => [a.participant, a.name]));
     const raw = version.body.split("\n");
-    const relisten = applyRelisten && r.source === "mac.audio" ? conversationRelistenReading(db, r.id, version) : undefined;
+    const relisten = applyRelisten && (r.source === "mac.audio" || r.source === "android.audio")
+      ? conversationRelistenReading(db, r.id, version) : undefined;
     const results = relisten && new Map(relisten.lines.map(line => [line.line_index, line]));
     const lines = timedTranscriptRows(version.body, r.t_start, r.source).flatMap(({ line_index, ...line }) => {
       const result = results?.get(line_index);
@@ -834,7 +835,7 @@ function groupForRecord(db: HubDB, recordId: string) {
 }
 
 export function conversationRelistenMembers(db: HubDB, input: unknown, actor: Parameters<typeof relistenRoot>[2]) {
-  if (actor.platform !== "mac") throw new WireError(403, "当前设备权限不足");
+  if (actor.platform !== "mac" && actor.platform !== "android") throw new WireError(403, "当前设备权限不足");
   const id = relistenRecordID(input);
   return db.db.transaction(() => {
     const record = relistenRoot(db, id, actor);
@@ -844,7 +845,7 @@ export function conversationRelistenMembers(db: HubDB, input: unknown, actor: Pa
     const members = group.record_ids.flatMap(rootID => {
       const root = db.stored(rootID);
       const version = root && db.effective(rootID);
-      if (!root || !version) return [];
+      if (!root || !version || actor.platform === "android" && !ownsRelistenAudio(db, root, actor)) return [];
       const duration = root.context?.extra?.speech_seconds;
       return [{ record_id: rootID, revision_id: version.id, t_start: root.t_start, t_end: root.t_end ?? root.t_start,
         duration_ms: typeof duration === "number" && Number.isFinite(duration) ? Math.max(0, Math.round(duration * 1000)) : null }];
