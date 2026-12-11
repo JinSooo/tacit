@@ -1003,6 +1003,19 @@ export class DistillStore {
       update.run(key, row.id);
       days.add(localDateString(row.t_start_ms)).add(localDateString(row.t_end_ms));
     }
+    // Rows already written under the old chat name are written again, checkpoints older than the activity hash too.
+    const renamed = new Set(recordIds), dates = new Set(this.sql.prepare<[string], { t_start_ms: number }>(
+      "SELECT DISTINCT t_start_ms FROM records WHERE id IN (SELECT value FROM json_each(?))").all(JSON.stringify(recordIds))
+      .map(row => localDateString(row.t_start_ms)));
+    for (const day of dates) {
+      const row = this.sql.prepare<[string], { detail: string | null }>("SELECT detail FROM days WHERE date=?").get(day);
+      const detail = row?.detail ? JSON.parse(row.detail) as { polished_segments?: { record_ids?: string[]; activity?: string }[] } : null;
+      const touched = detail?.polished_segments?.filter(segment => segment.record_ids?.some(id => renamed.has(id))) ?? [];
+      if (!touched.length) continue;
+      for (const segment of touched) segment.activity = "renamed";
+      this.sql.prepare("UPDATE days SET detail=? WHERE date=?").run(JSON.stringify(detail), day);
+      days.add(day);
+    }
     for (const day of days) {
       this.sql.prepare("UPDATE days SET needs_regen=1 WHERE date=?").run(day);
       touchProjectionDay(this.sql, day);

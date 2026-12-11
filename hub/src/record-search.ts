@@ -276,7 +276,7 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   });
   const terms = params.get("q")?.trim().split(/\s+/).filter(Boolean) ?? [];
   const words = terms.filter(term => !isSingleHan(term));
-  const aliases = words.length ? chatAliases(hub) : null;
+  const aliases = words.length ? chatAliases(hub, options.publicAliasesOnly ? "public" : "raw") : null;
   const match = words.map(term => indexedPhrase(indexedVariants(term, aliases!))).join(" AND ");
   const aliasHits = participantSearchHits(hub, terms, !options.publicAliasesOnly, (rowid, term) => {
     const args: unknown[] = [];
@@ -623,7 +623,7 @@ export function selectApproximateRecordMatches(hub: HubDB, params: URLSearchPara
   `).pluck().all(...sampleArgs, cap.recentRows + 1);
   const completeScope = recent.length <= cap.recentRows;
   const ids = new Set(recent.slice(0, cap.recentRows));
-  const aliasIndex = terms.some(term => !isSingleHan(term)) ? chatAliases(hub) : null;
+  const aliasIndex = terms.some(term => !isSingleHan(term)) ? chatAliases(hub, options.publicAliasesOnly ? "public" : "raw") : null;
   const variants = terms.map(term => isSingleHan(term) ? undefined : indexedVariants(term, aliasIndex!));
 
   // Probe one token per term spelling. Reading a single posting list can stop
