@@ -23,6 +23,10 @@ import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.json.JSONArray
 import org.json.JSONObject
 import top.jinso.tacit.TacitApp
+import top.jinso.tacit.ask.AskReply
+import top.jinso.tacit.ask.AskTurn
+import top.jinso.tacit.ask.askComputer
+import top.jinso.tacit.ask.askViewer
 import top.jinso.tacit.audio.AudioRecordDeletion
 import top.jinso.tacit.audio.AudioRuntime
 import top.jinso.tacit.audio.PENDING_AUDIO_SEED
@@ -36,6 +40,8 @@ import top.jinso.tacit.wechat.WeChatChatMatch
 import top.jinso.tacit.wechat.WeChatMessage
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+
+private const val ASK_CALL_WAIT_MS = 230_000L
 
 internal data class MacStatus(
     val name: String?, val manual: String, val removed: Boolean, val lastSync: Long,
@@ -437,16 +443,20 @@ internal class SyncCoordinator(private val app: TacitApp) {
         }
     }
 
-    suspend fun timelineOriginals(ids: Set<String>): List<TimelineOriginal> = withContext(Dispatchers.IO) {
+    suspend fun timelineOriginals(
+        ids: Set<String>, pinnedVersion: String? = null, expectedViewer: SyncDestination? = null,
+    ): List<TimelineOriginal> = withContext(Dispatchers.IO) {
         originalReads.withLock {
             val data = vault.syncConnection()?.takeUnless { it.optBoolean("removed") } ?: throw DeviceRemoved()
+            if (expectedViewer != null && data.askViewer() != expectedViewer) throw DeviceRemoved()
             val lastInvalidation = timelineSnapshots.value.invalidation
             val config = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
             try {
-                val originals = withTimelineTransport(data, config) { send -> readTimelineOriginals(ids, send) }
+                val originals = withTimelineTransport(data, config) { send -> readTimelineOriginals(ids, pinnedVersion, send) }
                 val current = vault.syncConnection()
                 if (current == null || current.optBoolean("removed") || timelineOwner(current) != timelineOwner(data) ||
-                    timelineSnapshots.value.invalidation != lastInvalidation) throw RelayWaiting()
+                    timelineSnapshots.value.invalidation != lastInvalidation ||
+                    (expectedViewer != null && current.askViewer() != expectedViewer)) throw RelayWaiting()
                 originals
             } catch (error: DeviceRemoved) {
                 updateAfterOriginalFailure(data) { markRemoved(it) }
@@ -495,12 +505,46 @@ internal class SyncCoordinator(private val app: TacitApp) {
         }
     }
 
+    /** A failed route probe can fall back to the phone. Once sent, an interrupted remote Ask might still finish. */
+    suspend fun askComputerIfReachable(
+        viewer: SyncDestination, question: String, history: List<AskTurn>, language: AppLang,
+    ): AskReply? = withContext(Dispatchers.IO) {
+        val data = vault.syncConnection()?.takeIf { it.askViewer() == viewer } ?: return@withContext null
+        val config = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
+        var dispatched = false
+        try {
+            val invalidation = timelineSnapshots.value.invalidation
+            val until = SystemClock.elapsedRealtime() + ASK_CALL_WAIT_MS
+            val remaining = { (until - SystemClock.elapsedRealtime()).coerceAtLeast(0).toInt() }
+            val reply = withTimeoutOrNull(ASK_CALL_WAIT_MS) {
+                withTimelineTransport(data, config, remaining, probeAskRelay = true) { send ->
+                    if (vault.syncConnection().askViewer() != viewer) return@withTimelineTransport null
+                    dispatched = true
+                    askComputer(question, history, language, send)
+                }
+            }
+            if (!dispatched) return@withContext null
+            if (vault.syncConnection().askViewer() != viewer || timelineSnapshots.value.invalidation != invalidation) {
+                throw RelayWaiting()
+            }
+            reply ?: throw RelayWaiting()
+        } catch (error: DeviceRemoved) {
+            updateAfterOriginalFailure(data) { markRemoved(it) }
+            null
+        } catch (error: DeviceStatus) {
+            if (error.status == 403 || error.status == 404 || !dispatched) null else throw error
+        } catch (error: IOException) {
+            if (!dispatched) null else throw error
+        }
+    }
+
     private suspend fun <T> withTimelineTransport(
         data: JSONObject, config: RelayConfig?, remainingMillis: (() -> Int)? = null,
-        request: suspend (TimelineRequest) -> T,
+        probeAskRelay: Boolean = false, request: suspend (TimelineRequest) -> T,
     ): T {
-        val origin = withTimeoutOrNull(remainingMillis?.invoke()?.toLong() ?: NETWORK_BUDGET) {
-            try { findOrigin(data, remainingMillis ?: networkBudget(), cancellableProbes = remainingMillis != null) }
+        val discoveryBudget = if (probeAskRelay) networkBudget() else remainingMillis ?: networkBudget()
+        val origin = withTimeoutOrNull(if (probeAskRelay) NETWORK_BUDGET else remainingMillis?.invoke()?.toLong() ?: NETWORK_BUDGET) {
+            try { findOrigin(data, discoveryBudget, cancellableProbes = remainingMillis != null) }
             catch (error: MacUnavailable) { if (config == null) throw error else null }
         }
         if (remainingMillis != null) {
@@ -516,6 +560,14 @@ internal class SyncCoordinator(private val app: TacitApp) {
         val protocol = DeviceMessages(data.getString("hubKey"), restoreKeys(data), data.getString("device"))
         val mailbox = RelayMailbox(config ?: throw RelayWaiting(), remainingMillis, rateLimit = relayBackoff)
         val relay = RelayExchange(protocol, journal, mailbox, { _, _ -> })
+        if (probeAskRelay) {
+            // Mailbox reachability alone does not say whether the paired computer is awake.
+            val probe = relay.sendTransient("relay", JSONObject(), originalRequests, cancellable = true)
+            if (probe.optString("role") !in setOf("view", "admin")) throw DeviceStatus(403, "ask")
+            return request { op, body ->
+                relay.sendTransient(op, body, originalRequests, cancellable = true, replyWaitMillis = ASK_CALL_WAIT_MS)
+            }
+        }
         return request { op, body -> relay.sendTransient(op, body, originalRequests, cancellable = remainingMillis != null) }
     }
 

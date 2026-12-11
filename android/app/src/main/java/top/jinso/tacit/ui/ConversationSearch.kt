@@ -1,12 +1,17 @@
 package top.jinso.tacit.ui
 
 import kotlinx.coroutines.ensureActive
+import top.jinso.tacit.ask.AskContract
+import top.jinso.tacit.ask.AskEvidence
+import top.jinso.tacit.ask.AskQuery
+import top.jinso.tacit.ask.clipAskText
 import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.core.readableTranscriptTurns
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.Vault
+import top.jinso.tacit.sources.Sources
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -67,6 +72,7 @@ internal data class PhoneConversationSearch(
     val summaries: List<ConversationSummary>,
     val excluded: Set<String>,
     val names: Map<String, List<ParticipantNameHit>> = emptyMap(),
+    val versions: Map<String, String> = emptyMap(),
 ) {
     fun find(query: String, zone: ZoneId, checkActive: () -> Unit = {}): List<ConversationSearchDay> {
         val phrase = query.trim()
@@ -103,6 +109,36 @@ internal data class PhoneConversationSearch(
         return found.groupBy { Instant.ofEpochMilli(it.conversation.start).atZone(zone).toLocalDate() }
             .map { (date, hits) -> ConversationSearchDay(date, hits) }
     }
+
+    /** Use the same phone-only transcript index as search, excluding private and withdrawn rows before matching. */
+    fun askEvidence(query: AskQuery, zone: ZoneId, checkActive: () -> Unit = {}): List<AskEvidence> {
+        if (query.source != null && query.source != Sources.AUDIO) return emptyList()
+        val words = query.keywords.split(' ').filter(String::isNotEmpty)
+        return rows.asSequence().filterNot(AudioConversationRow::private)
+            .flatMap { row -> row.records.asSequence() }
+            .filter { it.source == Sources.AUDIO && it.sensitivity != "private" && it.id !in excluded }
+            .sortedWith(compareByDescending<HistoryRecord> { it.start }.thenBy { it.id })
+            .mapNotNull { record ->
+                checkActive()
+                val start = Instant.ofEpochMilli(record.start)
+                val day = start.atZone(zone).toLocalDate().toString()
+                if (query.from?.let { day < it } == true || query.to?.let { day > it } == true) return@mapNotNull null
+                val paragraphs = turns[record.id].orEmpty()
+                val quote = AskContract.oneLine(paragraphs.joinToString(" ") { line ->
+                    if (line.speaker.isBlank()) line.text else "${line.speaker}：${line.text}"
+                })
+                if (quote.isEmpty() || words.any { !quote.contains(it, ignoreCase = true) }) return@mapNotNull null
+                val first = words.minOfOrNull { quote.indexOf(it, ignoreCase = true) } ?: 0
+                val firstPoint = quote.codePointCount(0, first)
+                val from = quote.offsetByCodePoints(0, (firstPoint - 80).coerceAtLeast(0))
+                val excerpt = clipAskText(quote.substring(from), AskContract.quoteChars)
+                val lead = if (from > 0) "…" else ""
+                val tail = if (from + excerpt.length < quote.length) "…" else ""
+                AskEvidence(0, record.id, versions.getValue(record.id), record.source, start,
+                    clipAskText(AskContract.oneLine(record.title), 120), "$lead$excerpt$tail")
+            }.take(AskContract.perQuery).toList()
+    }
+
 }
 
 /** The detail page reads every version line by line; a line correction keeps the clock and speaker on each line. */
@@ -134,7 +170,8 @@ internal suspend fun loadPhoneConversationSearch(vault: Vault, audio: AudioContr
         }
     }
     return PhoneConversationSearch(phoneConversationRows(scenes, records).filter { it.records.isNotEmpty() },
-        turns, vault.summaries(), vault.summaryExclusions(records.keys), names)
+        turns, vault.summaries(), vault.summaryExclusions(records.keys), names,
+        locals.associate { (root, correction) -> root.id to (correction?.id ?: root.id) })
 }
 
 /** Letters and digits of scripts that put spaces between words, so CJK text can still be cut anywhere. */
