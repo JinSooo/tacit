@@ -34,6 +34,10 @@ internal data class TimelineItem(
     val end: Instant? = null, val activeSeconds: Double = 0.0,
     /** 那天过完才补写的草稿，等下次整理写进那天，不随那天结束失效。 */
     val late: Boolean = false,
+    /** 模型说这段没有具体行动、结果或决定；缺省按普通段（共用样例 schema/fixtures/timeline-quiet-focus.json）。 */
+    val quiet: Boolean = false,
+    /** 规则生成的专注块（kind = "focus"），没经过模型。 */
+    val focus: Boolean = false,
 )
 
 /** "android", "mac" or "win". The phone's own id differs from the one its computer gave it, so ids can't be compared. */
@@ -80,13 +84,14 @@ internal data class ProjectionCursor(val epoch: Long = 0, val seq: Long = 0) {
 private const val TIMELINE_DAYS = 30
 internal fun JSONArray.objects() = (0 until length()).map(::getJSONObject)
 
-private fun List<JSONObject>.items(draft: Boolean = false): List<TimelineItem> = map { item ->
+internal fun List<JSONObject>.items(draft: Boolean = false): List<TimelineItem> = map { item ->
     TimelineItem(
         item.getString("id"), OffsetDateTime.parse(item.getString("t_start")).toInstant(),
         item.getString("title"), (item.optionalString("description") ?: item.optionalString("excerpt")).orEmpty(),
         item.optJSONArray("sources")?.strings().orEmpty(), item.optJSONArray("devices")?.strings().orEmpty().toSet(),
         item.optJSONArray("record_ids")?.strings().orEmpty().toSet(), draft,
         item.offsetTime("t_end")?.toInstant(), item.optDouble("active_seconds", 0.0), item.optBoolean("late"),
+        item.optBoolean("quiet"), item.optString("kind") == "focus",
     )
 }
 

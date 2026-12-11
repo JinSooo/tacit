@@ -1,0 +1,59 @@
+{
+  "description": "Timeline display rows for quiet segments (model reported no concrete action, result or decision; code could not verify an omission) and focus blocks (rule-built, no model). Shared by hub, Mac and Android tests. Windows is frozen and intentionally does not implement this group.",
+  "rules": {
+    "order": "Rows follow segment t_start ascending; ties keep input order.",
+    "quiet_fold": "Two or more quiet segments that are adjacent in display order fold into one row. A focus row or a normal segment between them breaks the run.",
+    "quiet_single": "A lone quiet segment shows as a normal row, dimmed.",
+    "focus": "A focus segment (kind = focus) shows as its own light row and never folds.",
+    "folded_copy_zh": "{start}–{end} · {count} 段零碎内容",
+    "folded_copy_en": "{start}–{end} · {count} minor items",
+    "focus_description_zh": "在前台约 {minutes} 分钟",
+    "focus_description_en": "In front for about {minutes} min",
+    "expand": "Tapping or clicking a folded row expands its segments in place, dimmed; collapsing restores the single row."
+  },
+  "cases": [
+    {
+      "name": "quiet run folds, single quiet dims, focus stays separate",
+      "segments": [
+        { "id": "s1", "t_start": "2026-11-03T09:06:00+08:00", "t_end": "2026-11-03T09:12:00+08:00", "title": "问候和寒暄", "description": "只有几句问候，没有具体事情。", "quiet": true },
+        { "id": "s2", "t_start": "2026-11-03T09:14:00+08:00", "t_end": "2026-11-03T09:21:00+08:00", "title": "约饭的闲聊", "description": "聊了午饭去哪，没有定下来。", "quiet": true },
+        { "id": "s3", "t_start": "2026-11-03T09:25:00+08:00", "t_end": "2026-11-03T09:33:00+08:00", "title": "天气闲聊", "description": "只聊了天气。", "quiet": true },
+        { "id": "s4", "t_start": "2026-11-03T10:00:00+08:00", "t_end": "2026-11-03T10:40:00+08:00", "title": "修好导出按钮", "description": "导出按钮在空列表时不再报错，测试通过。" },
+        { "id": "f1", "t_start": "2026-11-03T13:00:00+08:00", "t_end": "2026-11-03T14:07:00+08:00", "title": "Notion · 灯塔周报", "description": "在前台约 67 分钟", "kind": "focus" },
+        { "id": "s5", "t_start": "2026-11-03T14:10:00+08:00", "t_end": "2026-11-03T14:15:00+08:00", "title": "群里转发的链接", "description": "只有一条转发，没有讨论。", "quiet": true },
+        { "id": "s6", "t_start": "2026-11-03T15:00:00+08:00", "t_end": "2026-11-03T15:30:00+08:00", "title": "定下发布日期", "description": "你决定周四发布 1.2 版。" }
+      ],
+      "rows": [
+        { "type": "folded", "ids": ["s1", "s2", "s3"], "start": "09:06", "end": "09:33", "count": 3 },
+        { "type": "segment", "id": "s4" },
+        { "type": "focus", "id": "f1" },
+        { "type": "segment", "id": "s5", "dim": true },
+        { "type": "segment", "id": "s6" }
+      ]
+    },
+    {
+      "name": "focus between quiet segments breaks the run",
+      "segments": [
+        { "id": "q1", "t_start": "2026-11-04T08:00:00+08:00", "t_end": "2026-11-04T08:05:00+08:00", "title": "早安", "description": "只有问候。", "quiet": true },
+        { "id": "f2", "t_start": "2026-11-04T08:10:00+08:00", "t_end": "2026-11-04T08:40:00+08:00", "title": "Safari · 图解注意力机制", "description": "在前台约 30 分钟", "kind": "focus" },
+        { "id": "q2", "t_start": "2026-11-04T08:45:00+08:00", "t_end": "2026-11-04T08:50:00+08:00", "title": "表情回应", "description": "只有表情。", "quiet": true }
+      ],
+      "rows": [
+        { "type": "segment", "id": "q1", "dim": true },
+        { "type": "focus", "id": "f2" },
+        { "type": "segment", "id": "q2", "dim": true }
+      ]
+    },
+    {
+      "name": "no quiet and no focus keeps every row as is",
+      "segments": [
+        { "id": "a1", "t_start": "2026-11-05T10:00:00+08:00", "t_end": "2026-11-05T10:30:00+08:00", "title": "排查登录超时", "description": "定位到令牌刷新没有重试。" },
+        { "id": "a2", "t_start": "2026-11-05T11:00:00+08:00", "t_end": "2026-11-05T11:20:00+08:00", "title": "确认预算", "description": "你同意把预算上调到两万。" }
+      ],
+      "rows": [
+        { "type": "segment", "id": "a1" },
+        { "type": "segment", "id": "a2" }
+      ]
+    }
+  ]
+}
