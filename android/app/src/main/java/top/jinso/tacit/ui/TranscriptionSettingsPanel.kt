@@ -35,6 +35,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.R
 import top.jinso.tacit.TacitApp
+import top.jinso.tacit.sync.CopySetting
 import top.jinso.tacit.audio.CloudTranscriptionClient
 import top.jinso.tacit.audio.CloudTranscriptionError
 import top.jinso.tacit.audio.CloudTranscriptionResult
@@ -74,6 +75,11 @@ internal fun TranscriptionSettingsPanel(app: TacitApp, notify: (String) -> Unit)
         },
         onTest = { value -> runInterruptible(Dispatchers.IO) { client.test(checkNotNull(value.target())) } },
         notify = notify,
+        copyRow = { enabled, act ->
+            ComputerSettingsCopyRow(app, CopySetting.TRANSCRIPTION, enabled, act, notify) {
+                saved = withContext(Dispatchers.IO) { app.vault.transcriptionSettings() }
+            }
+        },
     )
 }
 
@@ -84,6 +90,7 @@ private fun TranscriptionForm(
     onSave: suspend (TranscriptionSettings) -> Unit,
     onTest: suspend (TranscriptionSettings) -> CloudTranscriptionResult,
     notify: (String) -> Unit,
+    copyRow: @Composable (Boolean, (suspend () -> Unit) -> Unit) -> Unit = { _, _ -> },
 ) {
     val strings = uiStrings()
     val english = uiFormat().lang == AppLang.EN
@@ -134,6 +141,7 @@ private fun TranscriptionForm(
         ) { index ->
             if (saved.cloud != (index == 1)) act { onSave(saved.copy(cloud = index == 1)) }
         }
+        copyRow(!busy) { act(block = it) }
         if (saved.cloud) {
             GroupDivider()
             TranscriptionChoice(

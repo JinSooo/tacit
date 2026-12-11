@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { startRelay } from "../../relay/src/bun.ts";
 import { defaultLimits, hello, RelayError } from "../../relay/src/core.ts";
 import { toLocalIso, ulid } from "../../packages/record/index.ts";
+import { saveConfig } from "../src/llm/config.ts";
+import type { SettingsDeps } from "../src/settings.ts";
 import { HubDB } from "../src/db.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { excludedDistillRoot } from "../src/distill/segment-exclusion.ts";
@@ -23,7 +25,7 @@ import { fixture, seedVoiceprint, setup, removeProjectionSchema } from "./helper
 const path = "/v1/settings/relay";
 const id = () => randomBytes(16).toString("base64url");
 
-async function hubFixture(restart?: () => void, ports?: { local: number; lan: number }) {
+async function hubFixture(restart?: () => void, ports?: { local: number; lan: number }, settings?: Partial<SettingsDeps>) {
   const ctx = setup();
   const probe = Bun.serve({ hostname: "0.0.0.0", port: ports?.lan ?? 0, fetch: () => new Response() });
   const lanPort = probe.port!;
@@ -33,7 +35,7 @@ async function hubFixture(restart?: () => void, ports?: { local: number; lan: nu
   let key: string | null = null;
   const credentials = new Map<string, string>();
   const options = {
-    db: ctx.db, token: ctx.config.token, agentToken: "fixture-agent-token", port: ports?.local ?? 0, settings: { dataDir: ctx.dir, restart, probePort: async () => {} },
+    db: ctx.db, token: ctx.config.token, agentToken: "fixture-agent-token", port: ports?.local ?? 0, settings: { dataDir: ctx.dir, restart, probePort: async () => {}, ...settings },
     deviceDeps: {
       name: "测试中枢", addresses: () => ["192.0.2.2"], now: () => now,
       keys: { read: () => key, write: (value: string) => { key = value; } },
@@ -164,6 +166,35 @@ async function deviceConfig(phone: DeviceClient) {
   expect(response.status).toBe(200);
   return response.body.relay!;
 }
+
+test("settings.copy through the mailbox keeps both settings and keys out of persisted replies", async () => {
+  const key = "synthetic-relay-settings-key";
+  const hub = await hubFixture(undefined, undefined, { llm: { readKey: () => key } }), relay = relayFixture();
+  try {
+    const model = { provider: "openai-compatible", model: "synthetic-relay-model" };
+    await saveConfig(hub.dir, { minute: model, hour: model, day: model });
+    const viewer = await hub.pair(true), collector = await hub.pair();
+    await configure(hub, relay.url);
+    const box = await deviceConfig(viewer), collectBox = await deviceConfig(collector);
+    const nonce = await submit(box, viewer, "settings.copy", {}, hub.time());
+    const wire = await replyWire(box, nonce);
+    expect(JSON.stringify(wire)).not.toContain(key);
+    expect(await viewer.open(wire, nonce)).toEqual({ status: 200, body: {
+      summary: { base_url: "https://api.openai.com/v1", model: model.model, reasoning_effort: null, key }, transcription: null,
+    } });
+    const denied = await submit(collectBox, collector, "settings.copy", {}, hub.time());
+    expect((await reply(collector, collectBox, denied)).status).toBe(403);
+    expect(JSON.stringify(hub.db.db.prepare("SELECT result FROM relay_receipts").all())).not.toContain(key);
+    expect(JSON.stringify(hub.db.db.prepare("SELECT result FROM relay_receipts").all())).not.toContain(model.model);
+    const operations = hub.db.db.prepare("SELECT status, attrs_json FROM operation_runs WHERE operation='settings.copy'").all();
+    expect(operations).toContainEqual({ status: "succeeded", attrs_json: expect.any(String) });
+    expect(JSON.stringify(operations)).not.toContain(key);
+    expect(JSON.stringify(operations)).not.toContain(model.model);
+  } finally {
+    await hub.dispose();
+    await relay.stop();
+  }
+});
 
 test("sentence conflicts sent through the mailbox contain only the current version ID", async () => {
   const hub = await hubFixture(), relay = relayFixture();

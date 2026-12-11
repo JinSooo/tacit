@@ -49,6 +49,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.sync.MacStatus
+import top.jinso.tacit.sync.PairSettingsCopy
 import top.jinso.tacit.sync.SyncError
 import top.jinso.tacit.sync.rejectedRecordCategories
 import top.jinso.tacit.sync.syncError
@@ -81,6 +82,8 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
     var actionJob by remember { mutableStateOf<Job?>(null) }
     var waitingForPairStatus by remember { mutableStateOf(false) }
     var pairingMoment by remember { mutableStateOf<PairingMoment?>(null) }
+    var settingsOffer by remember { mutableStateOf<PairSettingsCopy?>(null) }
+    var settingsOfferJob by remember { mutableStateOf<Job?>(null) }
     val pageVisible = rememberMomentPageVisible() && transition.targetState == EnterExitState.Visible
     val canAnimate = pageVisible && !LocalReduceMotion.current
     val animatePairing by rememberUpdatedState(canAnimate)
@@ -96,6 +99,10 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                 val next = app.sync.status(expanded)
                 val previous = status
                 val computer = next.name
+                if (previous?.connected == true && !next.connected) {
+                    settingsOfferJob?.cancel()
+                    settingsOffer = null
+                }
                 if (waitingForPairStatus && next.connected && computer != null) {
                     waitingForPairStatus = false
                     if (animatePairing && previous != null && !previous.connected) {
@@ -132,9 +139,11 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
         }
     }
     fun pair(value: String) = action(pairing = true) {
+        settingsOfferJob?.cancel()
+        settingsOffer = null
         invite = value
         waitingForPairStatus = status?.connected == false
-        try {
+        val destination = try {
             app.sync.pair(value, displayAddress) { withContext(Dispatchers.Main) { relayWaiting = true } }
         } catch (error: Exception) {
             waitingForPairStatus = false
@@ -142,6 +151,9 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
         }
         invite = ""
         address = null
+        settingsOfferJob = scope.launch {
+            app.sync.copyableSettings(destination)?.let { settingsOffer = PairSettingsCopy(it) }
+        }
     }
 
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
@@ -317,6 +329,19 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
     }
 
     val moment = pairingMoment
+    val offer = settingsOffer
+    if (offer?.pending == true && status?.connected == true && moment == null && !waitingForPairStatus && !busy && pageVisible) {
+        fun decide(use: Boolean) {
+            settingsOffer = null
+            val settings = offer.decide(use) ?: return
+            action {
+                if (!app.sync.applyCopiedSettings(settings)) {
+                    message = strings.text(R.string.save_failed) to true
+                }
+            }
+        }
+        PairingCopySettingsDialog(onDismiss = { decide(false) }, onAccept = { decide(true) })
+    }
     val elapsed = remember(moment) { Animatable(0f) }
     LaunchedEffect(moment, canAnimate, status?.connected) {
         if (moment == null) return@LaunchedEffect

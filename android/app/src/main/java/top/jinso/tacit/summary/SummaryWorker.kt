@@ -380,6 +380,7 @@ internal class SummaryWorker(context: Context, params: WorkerParameters) : Corou
 
 internal fun summaryModelJson(enabled: Boolean, model: SummaryModel): JSONObject =
     JSONObject().put("enabled", enabled).put("base", model.base.trim()).put("model", model.model.trim()).put("key", model.key.trim())
+        .put("reasoning_effort", model.reasoningEffort)
 
 
 internal fun savedSummaryModel(previous: JSONObject?, draft: SummaryModel, turnOn: Boolean): JSONObject {
@@ -391,7 +392,7 @@ internal fun savedSummaryModel(previous: JSONObject?, draft: SummaryModel, turnO
 }
 
 internal fun JSONObject.summaryModelConfig(): SummaryModel =
-    SummaryModel(optString("base"), optString("model"), optString("key"))
+    SummaryModel(optString("base"), optString("model"), optString("key"), opt("reasoning_effort") as? String)
 
 private fun JSONObject.usesSummaryModel(model: SummaryModel): Boolean =
     optBoolean("enabled") && summaryModelConfig() == model

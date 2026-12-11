@@ -67,6 +67,7 @@ With the default **View** permission, your paired phone can read timeline entrie
 1. On a Mac with admin access, open **Settings › Devices › Add device** (on a Windows PC, **Settings › Devices & connections › Devices › Add device**). Choose **Phone**. The single-use invite lasts 10 minutes.
 2. On Android, open **Settings › Connect to a computer**. Scan the code or paste the invite link.
 3. The connection page now shows the host name and last sync. With the default **View** permission, the phone also shows the host’s timeline alongside its own recordings.
+4. If the computer uses an OpenAI-compatible model for conversation summaries or cloud transcription, the phone asks once whether to use the computer's settings. Choosing **Use** copies them, API keys included, over the encrypted connection. Later you can do the same from **Use the computer's settings** on the conversation summary or speech transcription page. After copying, each device keeps its own settings.
 
 <img src="../site/src/assets/product/android-paired-en-light.png" width="280" alt="The Android home screen shows AI sessions and chats from the computer alongside a phone conversation">
 

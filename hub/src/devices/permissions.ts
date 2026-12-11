@@ -25,7 +25,7 @@ const statusOps = new Set(["status.get", "diagnostics.get"]);
 /** A view device may ask the hub to catch up or organize today's timeline, as the Mac window does; other distill requests stay admin-only. */
 export const projectionRequests = new Set(["timeline.catch-up", "timeline.organize-now"]);
 /** 问问只读非私密原文、不写记录，查看及以上权限可用。 */
-const askOps = new Set(["ask"]);
+const viewOps = new Set(["ask", "settings.copy"]);
 export const historyImportOps = new Set([
   "history.import.begin", "history.import.batch", "history.import.status", "history.import.finish",
   "history.import.changes", "history.import.verify",
@@ -52,7 +52,7 @@ export function operationAccess(role: DeviceRole, op: string): "allow" | "deny" 
   if (collectOps.has(op)) return role === "agent" ? "deny" : "allow";
   if (projectionOps.has(op)) return role === "collect" ? "deny" : "allow";
   if (op === "records.agent-reads") return role === "admin" ? "allow" : "deny";
-  if (projectionReads.has(op) || projectionRequests.has(op) || askOps.has(op) || op.startsWith("timeline.") || statusOps.has(op)) return projectionRoles(role) ? "allow" : "deny";
+  if (projectionReads.has(op) || projectionRequests.has(op) || viewOps.has(op) || op.startsWith("timeline.") || statusOps.has(op)) return projectionRoles(role) ? "allow" : "deny";
   // AI queries include private originals by design, so a view device must not reach them (2026-11-24 review:
   // phones now default to view, and agent.* let them bypass include_private=false).
   if (agentOps.has(op)) return role === "agent" || role === "admin" ? "allow" : "deny";
@@ -64,5 +64,5 @@ export function operationAccess(role: DeviceRole, op: string): "allow" | "deny" 
 
 /** Request op names are untrusted. Only known protocol names may reach the audit log. */
 export function auditOp(op: string) {
-  return [collectOps, projectionOps, projectionReads, projectionRequests, askOps, agentOps, statusOps, adminOps].some(group => group.has(op)) ? op : "unknown_op";
+  return [collectOps, projectionOps, projectionReads, projectionRequests, viewOps, agentOps, statusOps, adminOps].some(group => group.has(op)) ? op : "unknown_op";
 }

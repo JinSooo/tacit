@@ -13,6 +13,8 @@ import { assignStep, conversationStep, sliceStep, type LLM } from "../src/distil
 import { excludedDistillRoot, markDistillExclusions } from "../src/distill/segment-exclusion.ts";
 import { projectionWithdrawal } from "../src/devices/projection-store.ts";
 import { identityFromRaw, openRequest, readEnvelope, suite, utf8 } from "../src/devices/envelope.ts";
+import type { SettingsDeps } from "../src/settings.ts";
+import { saveConfig } from "../src/llm/config.ts";
 import { OperationLog } from "../src/operation-log.ts";
 import { startServer } from "../src/server.ts";
 import { toLocalIso, ulid, validateRecord } from "../../packages/record/index.ts";
@@ -35,7 +37,7 @@ import { deviceAccount, ensureAgentIdentity, fileAgentSecrets } from "../src/age
 
 const minute = 60_000;
 
-async function runningHub(beforeModelKeySet?: () => Promise<void>, ports?: { local: number; lan: number }) {
+async function runningHub(beforeModelKeySet?: () => Promise<void>, ports?: { local: number; lan: number }, extraSettings?: Partial<SettingsDeps>) {
   const modelKeys = new Map<string, string>();
   const ctx = setup();
   const probe = Bun.serve({ hostname: "0.0.0.0", port: ports?.lan ?? 0, fetch: () => new Response() });
@@ -44,11 +46,11 @@ async function runningHub(beforeModelKeySet?: () => Promise<void>, ports?: { loc
   writeFileSync(join(ctx.dir, "hub.json"), JSON.stringify({ lan_port: lanPort }));
   let now = Date.now(), key: string | null = null, writes = 0;
   const options = {
-    db: ctx.db, token: ctx.config.token, agentToken: ctx.config.agentToken, port: ports?.local ?? 0, settings: { dataDir: ctx.dir, env: {}, keychain: {
+    db: ctx.db, token: ctx.config.token, agentToken: ctx.config.agentToken, port: ports?.local ?? 0, localStatusPort: 0, settings: { dataDir: ctx.dir, env: {}, keychain: {
       async has(provider: string) { return modelKeys.has(provider); },
       async set(provider: string, key: string) { await beforeModelKeySet?.(); modelKeys.set(provider, key); },
       async remove(provider: string) { return modelKeys.delete(provider); },
-    }, probePort: async () => {}, llm: { readKey: (provider: string) => modelKeys.get(provider) ?? "" } },
+    }, probePort: async () => {}, llm: { readKey: (provider: string) => modelKeys.get(provider) ?? "" }, ...extraSettings },
     deviceDeps: {
       now: () => now, addresses: () => ["192.0.2.2"], name: "测试中枢",
       keys: { read: () => key, write: (value: string) => { key = value; writes++; } },
@@ -84,6 +86,82 @@ async function runningHub(beforeModelKeySet?: () => Promise<void>, ports?: { loc
     async dispose() { await server.stop(true); ctx.cleanup(); },
   };
 }
+
+test("settings.copy reads only the conversation model and ready Mac transcription for paired viewers and admins", async () => {
+  const summaryKey = "synthetic-copy-summary-key", voiceKey = "synthetic-copy-transcription-key";
+  const accounts: string[] = [];
+  const hub = await runningHub(undefined, undefined, { mode: "mac", readTranscriptionKey: async account => {
+    accounts.push(account);
+    return Buffer.from(voiceKey).toString("hex");
+  } });
+  try {
+    const summary = { provider: "openai-compatible", base_url: "https://model-copy.example/v1", model: "synthetic-minute", reasoning_effort: "low" };
+    const other = { provider: "openai-compatible", model: "synthetic-other-tier" };
+    await saveConfig(hub.dir, { minute: summary, hour: other, day: other });
+    expect((await hub.admin("/v1/settings/keys/openai-compatible", "PUT", { key: summaryKey })).status).toBe(200);
+    const file = join(hub.dir, "transcription-settings.json");
+    writeFileSync(file, JSON.stringify({ mode: "cloud", preset: "dashscope", workspaceID: "synthetic-workspace", baseURL: "", model: "" }));
+    const view = await hub.pair("view", "android"), admin = await hub.pair("admin"), collect = await hub.pair("collect");
+    const local = await localClients(hub);
+    const keys = await suite.kem.generateKeyPair();
+    const agent_pk = Buffer.from(await suite.kem.serializePublicKey(keys.publicKey)).toString("base64url");
+    const enrollment = await admin.send<{ device_id: string }>("agent.enroll", { agent_pk });
+    expect(enrollment.status).toBe(200);
+    const enrolledAgent = new DeviceClient(admin.hub, keys, hub.lan);
+    enrolledAgent.device = enrollment.body.device_id;
+    for (const client of [view, admin]) {
+      expect(await client.send("settings.copy", {})).toEqual({ status: 200, body: {
+        summary: { base_url: summary.base_url, model: summary.model, reasoning_effort: "low", key: summaryKey },
+        transcription: { preset: "dashscope", workspace_id: "synthetic-workspace", base_url: "", model: "", key: voiceKey },
+      } });
+    }
+    expect(accounts).toEqual(["transcription:dashscope", "transcription:dashscope"]);
+    expect((await collect.send("settings.copy", {})).status).toBe(403);
+    expect((await local.agent.send("settings.copy", {})).status).toBe(403);
+    expect((await enrolledAgent.send("settings.copy", {})).status).toBe(403);
+    expect((await local.admin.send("settings.copy", {})).status).toBe(403);
+    expect((await fetch(hub.origin + "/v1/settings/copy")).status).toBe(401);
+    expect((await hub.admin("/v1/settings/copy")).status).toBe(403);
+    expect(accounts).toHaveLength(2);
+    const events = hub.db.db.prepare("SELECT * FROM operation_events WHERE operation='settings.copy'").all();
+    expect(events.filter(row => (row as { outcome: string }).outcome === "succeeded")).toHaveLength(2);
+    for (const forbidden of [summaryKey, voiceKey, summary.base_url, summary.model, "dashscope", "synthetic-workspace", "reasoning_effort"]) {
+      expect(JSON.stringify(events)).not.toContain(forbidden);
+    }
+    const audits = hub.db.db.prepare("SELECT * FROM security_audit WHERE action='settings.copy'").all() as { detail_code: string; ok: number }[];
+    expect(audits.map(row => [row.detail_code, row.ok])).toEqual([["summary,transcription", 1], ["summary,transcription", 1]]);
+    for (const forbidden of [summaryKey, voiceKey, summary.base_url, "synthetic-workspace"]) expect(JSON.stringify(audits)).not.toContain(forbidden);
+    for (const provider of ["claude-cli", "codex-cli", "anthropic"]) {
+      await saveConfig(hub.dir, { minute: { provider, model: "synthetic-other" }, hour: other, day: other });
+      expect((await view.send("settings.copy", {})).body).toMatchObject({ summary: null });
+    }
+    for (const [mode, workspaceID] of [["local", "synthetic-workspace"], ["cloud", ""], ["cloud", "bad/workspace"]]) {
+      writeFileSync(file, JSON.stringify({ mode, preset: "dashscope", workspaceID, baseURL: "", model: "" }));
+      expect((await view.send("settings.copy", {})).body).toEqual({ summary: null, transcription: null });
+    }
+    expect(accounts).toHaveLength(5);
+  } finally { await hub.dispose(); }
+});
+
+test("settings.copy never reads Mac transcription on a standalone server", async () => {
+  let calls = 0;
+  const hub = await runningHub(undefined, undefined, { mode: "server",
+    readTranscriptionKey: async () => { calls++; return Buffer.from("synthetic-key").toString("hex"); } });
+  try {
+    const tier = { provider: "openai-compatible", model: "synthetic-server-model" };
+    await saveConfig(hub.dir, { minute: tier, hour: tier, day: tier }, { mode: "server" });
+    expect((await hub.admin("/v1/settings/keys/openai-compatible", "PUT", { key: "synthetic-server-key" })).status).toBe(200);
+    writeFileSync(join(hub.dir, "transcription-settings.json"), JSON.stringify({
+      mode: "cloud", preset: "siliconflow", workspaceID: "", baseURL: "", model: "",
+    }));
+    const view = await hub.pair("view", "android");
+    expect(await view.send("settings.copy", {})).toEqual({ status: 200, body: {
+      summary: { base_url: "https://api.openai.com/v1", model: tier.model, reasoning_effort: null, key: "synthetic-server-key" },
+      transcription: null,
+    } });
+    expect(calls).toBe(0);
+  } finally { await hub.dispose(); }
+});
 
 test("只有管理设备能查看和撤销转发聊天名归并", async () => {
   const hub = await runningHub();

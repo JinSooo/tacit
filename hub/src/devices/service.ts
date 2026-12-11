@@ -65,7 +65,8 @@ type Identity = Awaited<ReturnType<typeof identityFromRaw>>;
 type Invitation = { code: Buffer; expires: number; relay: RelayConfig | null; role: PairingRole };
 type EventSocket = { local?: boolean; lastSeq?: number; device?: string; revision?: number; authenticating?: boolean; timer?: ReturnType<typeof setTimeout> };
 type Result = { status: number; body: object };
-const uncachedReads = new Set(["runtime.call", "audio.sample.get", "operations.trace", "operations.list", "diagnostic.case.get"]);
+// Replies for these operations never enter the persistent relay receipts.
+const uncachedReads = new Set(["settings.copy", "runtime.call", "audio.sample.get", "operations.trace", "operations.list", "diagnostic.case.get"]);
 const historyWithdrawalReads = new Set(["history.import.changes", "history.import.verify", relistenMembersOp]);
 const ok = (body: object): Result => ({ status: 200, body });
 const fail = (status: number, error: string): Result => ({ status, body: { error } });
@@ -1060,7 +1061,7 @@ export class DeviceService {
         changes: [], cursor: 0, more: false, server_time: new Date(this.clock()).toISOString() });
     }
     const permission = operationAccess(role, op);
-    if (permission === "deny") return this.denied(device, op);
+    if (permission === "deny" || (op === "settings.copy" && local_only)) return this.denied(device, op);
     if (permission === "unknown") return fail(400, "设备操作无效");
     if (op === "operations.capabilities") return Object.keys(body).length ? fail(400, "设备操作无效") : ok(recentOperationCapabilities);
     if (op === "operations.publish") {

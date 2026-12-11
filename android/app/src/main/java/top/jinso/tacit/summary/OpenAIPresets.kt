@@ -86,6 +86,7 @@ internal fun sameSummaryOrigin(first: String, second: String): Boolean {
 internal fun applySummaryModelRule(body: JSONObject, model: SummaryModel) {
     val host = uri(model.base)?.host?.lowercase() ?: return
     val rule = openAIPresets.firstNotNullOfOrNull { it.requestRule(host, model.model) } ?: return
+    body.remove("reasoning_effort")
     val omit = rule.getJSONArray("omit")
     for (index in 0 until omit.length()) body.remove(omit.getString(index))
     if (rule.getBoolean("omit_response_format")) body.remove("response_format")

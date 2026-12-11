@@ -183,12 +183,23 @@ class Vault(
         db.rawQuery("SELECT data FROM summary_model WHERE slot=1", emptyArray<String>()).use { if (it.moveToFirst()) JSONObject(it.getString(0)) else null }
 
     @Synchronized internal fun saveSummaryModel(data: JSONObject?) {
-        transaction {
-            if (data == null) db.delete("summary_model", null, null)
-            else db.execSQL("INSERT OR REPLACE INTO summary_model VALUES(1,?)", arrayOf(data.toString()))
-            if (data?.optBoolean("enabled") != true) summaryTerms.clear()
-        }
+        transaction { writeSummaryModel(data) }
         changes.value++
+    }
+
+    private fun writeSummaryModel(data: JSONObject?) {
+        if (data == null) db.delete("summary_model", null, null)
+        else db.execSQL("INSERT OR REPLACE INTO summary_model VALUES(1,?)", arrayOf(data.toString()))
+        if (data?.optBoolean("enabled") != true) summaryTerms.clear()
+    }
+
+    /** Both models, including their keys, are committed in the phone's existing encrypted database. */
+    @Synchronized internal fun saveCopiedModelSettings(summary: JSONObject?, transcription: TranscriptionSettings?) {
+        transaction {
+            if (summary != null) writeSummaryModel(summary)
+            if (transcription != null) saveTranscriptionSettings(transcription)
+        }
+        if (summary != null) changes.value++
     }
 
     @Synchronized internal fun transcriptionSettings(): TranscriptionSettings =

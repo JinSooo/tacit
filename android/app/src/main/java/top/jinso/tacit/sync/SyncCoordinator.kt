@@ -14,6 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -36,6 +38,7 @@ import top.jinso.tacit.data.SyncObservation
 import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.data.liveDestination
 import top.jinso.tacit.sources.Sources
+import top.jinso.tacit.summary.SummaryWorker
 import top.jinso.tacit.wechat.WeChatChatMatch
 import top.jinso.tacit.wechat.WeChatMessage
 import java.io.IOException
@@ -48,6 +51,8 @@ internal data class MacStatus(
     val pending: Int, val rejected: Map<String, Int>, val error: SyncError?,
     val relayDisabled: Boolean = false, val relayConfigured: Boolean = false,
 )
+
+internal data class SettingsCopyPeer(val destination: SyncDestination, val syncError: String?)
 
 internal class SyncCoordinator(private val app: TacitApp) {
     private val mutex = Mutex()
@@ -98,7 +103,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
             }, data?.optBoolean("relayDisabled") == true, data?.optJSONObject("relay") != null)
     }
 
-    suspend fun pair(uri: String, address: String, onRelayWaiting: suspend () -> Unit = {}) = withContext(Dispatchers.IO) {
+    suspend fun pair(uri: String, address: String, onRelayWaiting: suspend () -> Unit = {}): SyncDestination = withContext(Dispatchers.IO) {
         mutex.withLock {
             // The old computer cache must have become the phone's own settings before any pairing changes it.
             audio.consumePendingSeed()
@@ -138,6 +143,36 @@ internal class SyncCoordinator(private val app: TacitApp) {
                 SyncWorker.schedulePeriodic(app)
                 timelineWorkerScheduled = true
                 SyncWorker.enqueue(app)
+            }
+            requireNotNull(vault.syncConnection().liveDestination())
+        }
+    }
+
+    fun settingsCopyPeers() = vault.syncChanges.map {
+        withContext(Dispatchers.IO) {
+            val data = vault.syncConnection()
+            data.settingsCopyDestination()?.let { SettingsCopyPeer(it, data?.optString("error")) }
+        }
+    }.distinctUntilChanged()
+
+    suspend fun copyableSettings(expected: SyncDestination): PhoneSettingsCopy? = withContext(Dispatchers.IO) {
+        originalReads.withLock {
+            val data = vault.syncConnection() ?: return@withLock null
+            if (data.settingsCopyDestination() != expected) return@withLock null
+            val config = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
+            val offer = readPhoneSettingsCopy(expected) { op, body ->
+                withTimelineTransport(data, config) { send -> send(op, body) }
+            }
+            offer?.takeIf { vault.syncConnection().settingsCopyDestination() == expected }
+        }
+    }
+
+    suspend fun applyCopiedSettings(offer: PhoneSettingsCopy, section: CopySetting? = null): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (vault.syncConnection().settingsCopyDestination() != offer.destination) return@withLock false
+            offer.write(section) { summary, transcription ->
+                vault.saveCopiedModelSettings(summary, transcription)
+                if (summary != null) SummaryWorker.apply(app, true)
             }
         }
     }

@@ -1220,6 +1220,7 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 | `runtime.call` | GET `/v1/runtime/calls/:id` | `{ id }` | 一条模型调用及当前仍保留的输入和输出 |
 | `runtime.background` | GET `/v1/runtime/background` | `{ source? }`（`hub` 默认、`distill`、`collector`） | `{ source, events, skipped, modified_at? }` |
 | `audit.list` | GET `/v1/audit` | `{ limit?, cursor?, tool? }` | `{ reads, next_cursor }`，沿用 Agent 读取审计 |
+| `settings.copy` | GET `/v1/settings/copy`（仅配对查看或管理设备，可直连或经信箱） | `{}` | `{ summary, transcription }`，各项可为 `null`。总结取单场总结所用的 `minute` 档，仅 OpenAI 兼容且有可用 key 时返回 `{ base_url, model, reasoning_effort, key }`。云端转写仅同机 Mac 后台可返回已配置的 `{ preset, workspace_id, base_url, model, key }`。密钥只随加密回执发送，成功读取记入最近操作，日志和回执缓存不保存设置或密钥。 |
 | `settings.hub.get` | GET `/v1/settings/hub` | — | `{ port, listen, lan, locked }` |
 | `settings.hub.put`（Mac 暂用 HTTP） | PUT `/v1/settings/hub` | `{ port }` | `{ port, restarting }` |
 | `settings.models.get` | GET `/v1/settings/models` | — | `{ tiers, config_error, keys, providers, tier_info }` |

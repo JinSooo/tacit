@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import top.jinso.tacit.TacitApp
+import top.jinso.tacit.sync.CopySetting
 import top.jinso.tacit.summary.OpenAIPreset
 import top.jinso.tacit.summary.hasWorkspacePlaceholder
 import top.jinso.tacit.summary.openAIPreset
@@ -90,7 +91,10 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
     val workspaceMissing = hasWorkspacePlaceholder(base)
     val canSubmit = !busy && !workspaceMissing && base.isNotBlank() && model.isNotBlank()
     val savedKeyForDraft = savedModel?.takeIf { sameSummaryOrigin(it.base, base) }?.key.orEmpty()
-    fun current() = SummaryModel(base.trim(), model.trim(), key.trim().ifBlank { savedKeyForDraft })
+    fun current() = SummaryModel(
+        base.trim(), model.trim(), key.trim().ifBlank { savedKeyForDraft },
+        savedModel?.takeIf { sameSummaryOrigin(it.base, base) && it.model == model.trim() }?.reasoningEffort,
+    )
 
     val lookupKey = current().key
     var models by remember(preset?.id, lookupKey) { mutableStateOf(preset?.recommended().orEmpty()) }
@@ -184,6 +188,16 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
                 enabled = !busy,
                 colors = SwitchDefaults.colors(checkedTrackColor = tacitColors.accent, checkedThumbColor = tacitColors.paper))
         })
+        ComputerSettingsCopyRow(app, CopySetting.SUMMARY, !busy, { act(block = it) }, notify) {
+            val state = withContext(Dispatchers.IO) { app.vault.summaryModel() }
+            val copied = state?.summaryModelConfig()
+            saved = state
+            base = copied?.base.orEmpty()
+            workspace = openAIPreset(base)?.workspaceFor(base).orEmpty()
+            model = copied?.model.orEmpty()
+            key = ""
+            setup = false
+        }
     }
     GroupNote(strings.text(R.string.ai_summary_hint))
     Reveal(enabled || setup) { GroupCard {
