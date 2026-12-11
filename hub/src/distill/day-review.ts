@@ -5,6 +5,7 @@ import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
 import { chatApp, chatBodyKey, chatKey, isForwardImport, recordChat } from "../chat.ts";
 import { chatAliases } from "../chat-aliases.ts";
 import { groupConversations } from "../conversations.ts";
+import { shareTimelineConversation } from "../audio-match.ts";
 import { readGeneral } from "../general-settings.ts";
 import type { Lang } from "../../../packages/i18n/language.ts";
 import { hasCjkLeakage, speechUnits, summaryLength } from "../i18n/units.ts";
@@ -72,7 +73,7 @@ type Kind = "thread" | "speech" | "chat" | "session" | "misc";
 type Span = [number, number];
 type Activity = {
   key: string; kind: Kind; projectId: string | null;
-  start: number; end: number; records: ReviewRecord[]; audioClaims?: Span[];
+  start: number; end: number; records: ReviewRecord[]; audioClaims?: Span[]; combinedAudio?: true;
 };
 type Piece = { activity: Activity; start: number; end: number };
 /** peers：同一时间各自成段的其他活动的记录，不算进这一段。 */
@@ -502,32 +503,54 @@ function presenceRecords(records: ReviewRecord[], dayStart: number, dayEnd: numb
   return result.sort((a,b) => a.start-b.start);
 }
 
-function recordedVoices(rows: ReviewRecord[], normalizeDevice?: (device: string | undefined) => string | undefined) {
+function recordedVoices(rows: ReviewRecord[], normalizeDevice: ((device: string | undefined) => string | undefined) | undefined,
+  combineDevices = false) {
   // One raw recording can appear as several fragments. Conversation membership
   // must identify the fragment, while published references still use the raw ID.
   const recordings = new Map(rows.filter(r => AUDIO_SOURCES.has(r.source)).map(r => [`${r.id}:${r.start}`, r]));
   const audio = groupConversations([...recordings].map(([id, r]) =>
     ({ id, source: r.source, device: r.device, start_ms: r.start, end_ms: r.end, app: r.app, private: false })), normalizeDevice);
-  const voices = new Map<ReviewRecord, { id: string; thread: string | null }>();
-  for (const conversation of audio) {
+  const scenes = audio.map(conversation => {
     const members = conversation.record_ids.map(id => recordings.get(id)!);
+    const device = normalizeDevice?.(conversation.device) ?? conversation.device ?? "";
+    return { conversation, members, scene: { id: conversation.id, device, roots: combineDevices ? members.map(record => ({
+      rootId: record.id, versionId: record.id, startMs: record.start, endMs: record.end,
+      turns: record.corrected ? [] : record.evidence.map((entry, lineIndex) => ({
+        atMs: entry.audioTimed ? Date.parse(entry.at) : null, text: entry.text, speaker: entry.speaker ?? "", lineIndex,
+      })),
+    })) : [] } };
+  });
+  const bundles: (typeof scenes)[] = [];
+  for (const entry of scenes) {
+    // A third device must independently match every recording in the bundle.
+    // This prevents one recording from linking two conversations that diverged.
+    const bundle = combineDevices ? bundles.find(group => group.every(other =>
+      other.conversation.end_ms > entry.conversation.start_ms && shareTimelineConversation(other.scene, entry.scene))) : undefined;
+    if (bundle) bundle.push(entry);
+    else bundles.push([entry]);
+  }
+  const voices = new Map<ReviewRecord, { id: string; thread: string | null; combined?: true }>();
+  for (const bundle of bundles) {
+    const members = bundle.flatMap(entry => entry.members);
     const threads = new Set(members.flatMap(record => record.thread ?? []));
     const thread = threads.size === 1 ? [...threads][0]! : null;
     const userSpoke = members.some(record => record.evidence.some(e => e.role === "user"));
-    for (const record of members) { record.userSpoke = userSpoke; voices.set(record, { id: conversation.id, thread }); }
+    const voice = { id: bundle[0]!.conversation.id, thread, ...(bundle.length > 1 ? { combined: true as const } : {}) };
+    for (const record of members) { record.userSpoke = userSpoke; voices.set(record, voice); }
   }
   return voices;
 }
 
 function groupRecords(rows: ReviewRecord[], gap: number, normalizeDevice?: (device: string | undefined) => string | undefined): Activity[] {
-  const voices = recordedVoices(rows, normalizeDevice);
+  const voices = recordedVoices(rows, normalizeDevice, true);
   const projects = new Map(rows.flatMap(r => r.thread ? [[r.thread, r.projectId] as const] : []));
   const groups: Activity[] = [], open = new Map<string, Activity>();
   for (const row of rows) {
     const voice = voices.get(row), thread = voice ? voice.thread : row.thread;
     const kind = thread ? "thread" : voice ? "speech" : row.isSession ? "session"
       : isMessage(row) ? "chat" : "misc";
-    const key = row.key.startsWith("autonomous:") ? row.key : thread ? `thread:${thread}` : voice ? `speech:${voice.id}`
+    const key = row.key.startsWith("autonomous:") ? row.key : voice?.combined ? `speech:${voice.id}`
+      : thread ? `thread:${thread}` : voice ? `speech:${voice.id}`
       : kind === "chat" ? chatOf(row)
       : kind === "session" ? (row.session ? `session:${row.session}` : `record:${row.id}`) : row.key;
     let group = open.get(key);
@@ -535,7 +558,8 @@ function groupRecords(rows: ReviewRecord[], gap: number, normalizeDevice?: (devi
     if (!group || crossesOwnedAudio(group.audioClaims, group.start, end) || crossesOwnedAudio(row.audioClaims, group.start, end) ||
       (row.start > group.end && !briefPause(kind, group, row) &&
         (row.start > group.end + gap || !hasCoverage([...group.records, row], group.start, row.end)))) {
-      group = { key, kind, projectId: thread ? projects.get(thread) ?? null : null, start: row.start, end: row.end, records: [] };
+      group = { key, kind, projectId: thread ? projects.get(thread) ?? null : null, start: row.start, end: row.end, records: [],
+        ...(voice?.combined ? { combinedAudio: true } : {}) };
       open.set(key, group); groups.push(group);
     }
     group.records.push(row);
@@ -1029,7 +1053,7 @@ function draftItem(a: Candidate, id: string, recordIds: string[], allowAssistant
   });
   const primary = speaking[0]!.record;
   const entries = speaking.flatMap(s => s.entries);
-  const apps = timelineApps(speaking.map(({ record }) => record));
+  const apps = timelineApps(a.activity.combinedAudio ? a.primary : speaking.map(({ record }) => record));
   const threads = new Set(speaking.flatMap(({ record }) => record.thread ?? []));
   const conversation = AUDIO_SOURCES.has(primary.source);
   const threadTitle = threads.size === 1 ? speaking.find(({ record }) => record.threadTitle)?.record.threadTitle : undefined;
@@ -1088,7 +1112,7 @@ type Checkpoint<T extends Candidate = Candidate> = {
 function checkpoint<T extends Candidate>(candidate: T, overlapping: ReviewRecord[], reviewConversation?: ConversationReview): Checkpoint<T> {
   const anchor = segmentId(candidate);
   const members = recordMembership(candidate, overlapping);
-  return { candidate, conversation: reviewConversation?.(members), snapshot: {
+  return { candidate, conversation: reviewConversation?.(members, candidate.activity.combinedAudio ? candidate.primary : undefined), snapshot: {
     id: anchor, anchor, start: candidate.start, end: candidate.end,
     record_ids: [...new Set(members.map(r => r.id))],
     dependencies: [...new Set(overlapping.map(r => r.id))],
@@ -1179,7 +1203,8 @@ function matchCheckpoints<T extends Candidate>(candidates: Checkpoint<T>[], deta
   return { preserved, carried, pending, items };
 }
 
-function refreshRetainedConversations(hub: HubDB, retained: ReviewItem[], carried: PolishedSegment[], review?: ConversationReview) {
+function refreshRetainedConversations(hub: HubDB, retained: ReviewItem[], carried: PolishedSegment[],
+  detail: ReviewDetail | null, review?: ConversationReview) {
   const refreshed: string[] = [];
   if (!review || !carried.some(segment => segment.conversation_summary)) return { retained, refreshed };
   const byItem = new Map(carried.filter(segment => segment.conversation_summary).map(segment => [segment.item_id ?? segment.id, segment]));
@@ -1190,7 +1215,10 @@ function refreshRetainedConversations(hub: HubDB, retained: ReviewItem[], carrie
   return { refreshed, retained: retained.map(item => {
     const checkpoint = byItem.get(item.id);
     if (!checkpoint) return item;
-    const current = review(records.all(JSON.stringify(item.record_ids)).map(r => ({ ...r, corrected: !!r.corrected })));
+    const members = records.all(JSON.stringify(item.record_ids)).map(r => ({ ...r, corrected: !!r.corrected }));
+    const claims = detail?.item_claims?.[itemClaimKey(item)];
+    const primary = claims ? members.filter(r => claims[r.id]) : [];
+    const current = review(members, primary.length && primary.every(r => AUDIO_SOURCES.has(r.source)) ? primary : undefined);
     if (!current || current === "waiting" || current.version === checkpoint.conversation_summary?.version) return item;
     refreshed.push(item.id);
     checkpoint.conversation_summary = { id: current.id, version: current.version };
@@ -1225,7 +1253,7 @@ export function incrementalReview(hub: HubDB, start: number, now: number, detail
   const legacyOmitted = new Set(detail?.polished_segments ? [] : detail?.omitted_record_ids);
   const matched = matchCheckpoints(candidates, detail, retained, legacyOmitted, false, !!reviewConversation);
   const { pending } = matched;
-  const kept = refreshRetainedConversations(hub, retained, matched.carried, reviewConversation);
+  const kept = refreshRetainedConversations(hub, retained, matched.carried, detail, reviewConversation);
   const items = [...matched.items, ...kept.retained];
   const preserved = [...matched.preserved.map(entry => entry.snapshot), ...matched.carried];
   const covered = new Set(candidates.flatMap(({ snapshot }) => snapshot.record_ids));
@@ -1272,7 +1300,7 @@ export function closingReview(hub: HubDB, start: number, end: number, detail: Re
   for (const { candidate, snapshot } of candidates) snapshot.dependencies = candidate.dependencies;
   const match = matchCheckpoints(candidates, detail, retained, undefined, retryExhausted, !!reviewConversation);
   const ready = match.pending.filter(canRetryPolish);
-  const kept = refreshRetainedConversations(hub, retained, match.carried, reviewConversation);
+  const kept = refreshRetainedConversations(hub, retained, match.carried, detail, reviewConversation);
   return { ...match, ...kept, ready, omittedRecordIds, dependencyRecordIds,
     segments: ready.map(({ candidate, snapshot }) => ({ ...candidate, id: snapshot.id })) };
 }
@@ -1306,7 +1334,7 @@ export function reviewMaterial(segments: ReviewSegment[], ready: readonly { snap
   return segments.filter(a => a.evidence.length).map(a => {
     const continues = previous.get(a.activity.key);
     previous.set(a.activity.key, a.key);
-    const evidence = a.evidence.map(({ reference: _reference, isSession: _isSession, position, ...entry }) =>
+    const evidence = a.evidence.map(({ reference: _reference, isSession: _isSession, audioTimed: _audioTimed, position, ...entry }) =>
       ({ ...entry, key: `${a.key}:${entry.key}`, ...(position === "within_batch" ? { at: undefined } : {}) }));
     return {
       key: a.key, kind: a.kind, start: toLocalIso(a.start).slice(11, 16), continues,
@@ -1372,7 +1400,8 @@ function reviewResults(segments: ReviewSegment[], output: DayOutput, warn: (acti
     if (!local && !references.some(entry => !entry.secondary)) return fail("invalid_refs", references.length ? "secondary_only" : "unmatched");
     const citedRecords = local ? a.records.filter(r => local.recordIds.includes(r.id)).map(({ id, source, title, at }) => ({ id, source, title, at }))
       : references.map(entry => entry.reference);
-    const evidence = [...new Map(citedRecords.map(ref => [ref.id, ref])).values()]
+    const audioSources = a.activity.combinedAudio ? a.primary.map(({ id, source, title, at }) => ({ id, source, title, at })) : [];
+    const evidence = [...new Map([...citedRecords, ...audioSources].map(ref => [ref.id, ref])).values()]
       .sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
     const cited = new Set(evidence.map(r => r.id));
     const apps = timelineApps(a.records.filter(r => cited.has(r.id)));
