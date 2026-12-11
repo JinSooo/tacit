@@ -91,6 +91,7 @@
     <string name="delete_old_connection_title">Delete old connection?</string>
     <string name="delete_record_title">Delete this record?</string>
     <string name="activity_actions">Activity actions</string>
+    <string name="timeline_edit_hint">Long-press an activity to rewrite or delete it.</string>
     <string name="activity_rewrite">Rewrite this activity…</string>
     <string name="activity_rewrite_title">Rewrite this activity</string>
     <string name="activity_description">Description</string>
@@ -512,6 +513,7 @@
     <string name="conversation_copy_line">Copy this line</string>
     <string name="conversation_line_corrected">Corrected</string>
     <string name="conversation_line_before">Before correction</string>
+    <string name="conversation_edit_hint">Tap a line to fix a word or name a speaker.</string>
     <string name="conversation_line_current">Current version</string>
     <string name="conversation_line_syncing">Waiting for the updated line…</string>
     <string name="conversation_line_gone_copied">This line is gone. Your text was copied.</string>

@@ -91,6 +91,7 @@
     <string name="delete_old_connection_title">删除旧连接？</string>
     <string name="delete_record_title">删除这条记录？</string>
     <string name="activity_actions">这段的操作</string>
+    <string name="timeline_edit_hint">长按一段可以改写或删除</string>
     <string name="activity_rewrite">改写这段…</string>
     <string name="activity_rewrite_title">改写这段</string>
     <string name="activity_description">描述</string>
@@ -496,6 +497,7 @@
     <string name="conversation_copy_line">复制这句</string>
     <string name="conversation_line_corrected">已修正</string>
     <string name="conversation_line_before">改前原句</string>
+    <string name="conversation_edit_hint">点一句可以改错字、给人起名</string>
     <string name="conversation_line_current">新的版本</string>
     <string name="conversation_line_syncing">等待同步这句的新版本…</string>
     <string name="conversation_line_gone_copied">这句已经不在了，你输入的文字已复制</string>

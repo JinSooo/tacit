@@ -58,6 +58,7 @@ import top.jinso.tacit.core.editableTranscriptLine
 import top.jinso.tacit.core.trimLineText
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.data.ConversationSummary
+import top.jinso.tacit.data.EditHints
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.UiStrings
@@ -241,7 +242,7 @@ internal fun ConversationDetail(
                     })
                 }
                 else -> ConversationReading(current, reading, player, target, vault, audio, onSelect, notify,
-                    current.vaultVersion == changes, scope, onRefresh = { refresh++ }) { excluding = it }
+                    current.vaultVersion == changes, app.prefs.editHints, scope, onRefresh = { refresh++ }) { excluding = it }
             }
         }
     }
@@ -258,6 +259,7 @@ private fun ConversationReading(
     onSelect: (HistoryRecord) -> Unit,
     notify: (String) -> Unit,
     currentVersion: Boolean,
+    editHints: EditHints,
     saveScope: CoroutineScope,
     onRefresh: () -> Unit,
     onExclude: (Set<String>) -> Unit,
@@ -272,6 +274,7 @@ private fun ConversationReading(
     }
     val conversationId = transcripts.first().record.id
     val active = LocalContentActive.current
+    val pageVisible = rememberMomentPageVisible()
     val reduceMotion by rememberUpdatedState(LocalReduceMotion.current)
     val listState = rememberLazyListState()
     var showRaw by rememberSaveable(conversationId) { mutableStateOf(false) }
@@ -304,6 +307,7 @@ private fun ConversationReading(
                     vault.setParticipantAlias(source.recordId, source.revisionId, source.lineIndex, editing.expected,
                         editing.input, knownScene?.recordIds.orEmpty().toSet())
                 }
+                editHints.recordAction(EditHints.Kind.CONVERSATION, completed = true)
                 nameDraft = null
             } catch (e: CancellationException) {
                 throw e
@@ -335,6 +339,7 @@ private fun ConversationReading(
         saveScope.launch {
             try {
                 withContext(Dispatchers.IO) { vault.correctConversationLine(edited.root, edited.version, edited.input) }
+                editHints.recordAction(EditHints.Kind.CONVERSATION, completed = true)
                 draft = null
             } catch (error: TranscriptLineConflict) {
                 val revision = error.revisionId
@@ -357,6 +362,12 @@ private fun ConversationReading(
     }
 
     val turns = reading?.paragraphs.orEmpty()
+    val hasEditableLine = remember(content) {
+        transcripts.any { transcript ->
+            transcript.record.id in content.editable &&
+                transcript.lines.any { trimLineText(editableTranscriptLine(it).text).isNotEmpty() }
+        }
+    }
     val spellings = remember(content.summary, currentVersion) {
         if (currentVersion) content.summary?.nameSpellings.orEmpty().groupBy { it.source } else emptyMap()
     }
@@ -479,6 +490,12 @@ private fun ConversationReading(
                         }
                     }
                     if (!showRaw && turns.isEmpty()) Caption(strings.text(R.string.conversation_no_transcript))
+                    if (!showRaw && editHints.shouldShow(
+                            EditHints.Kind.CONVERSATION, currentVersion && turns.isNotEmpty() && hasEditableLine,
+                        )
+                    ) DisableSelection {
+                        EditHintLabel(editHints, EditHints.Kind.CONVERSATION, pageVisible, Modifier.padding(bottom = 12.dp))
+                    }
                 } else Caption(strings.text(R.string.conversation_no_transcript))
             }
             if (!showRaw) itemsIndexed(turns, key = ::turnKey) { index, paragraph ->

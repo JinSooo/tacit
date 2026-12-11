@@ -174,6 +174,7 @@ struct SegmentActionSheet: View {
       } else {
         try await store.api.deleteSegment(confirmed)
       }
+      store.editHints.recordCompletion(.timeline)
       guard current else { return }
       store.closeSegmentAction()
       if isRewrite { store.refreshContentSoon() }

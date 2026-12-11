@@ -207,6 +207,9 @@ private struct ReviewDayContent: View {
         LazyVStack(spacing: 0) {
           let rows = compactRows
           let showsProjects = TimelineProjectLabels.showsNames(in: rows.map(\.item))
+          let hasEditableActivity = store.segmentActionBinding.map { binding in
+            rows.contains { SegmentActionTarget($0.item, on: TimelineDay.key(day), binding: binding) != nil }
+          } ?? false
           // 草稿和整理好的段放在同一个列表里、按开始时刻统一倒序：草稿整理好后编号不变，这一行原位换成正式的样子。
           ForEach(rows, id: \.key) { row in
             let item = row.item
@@ -214,6 +217,8 @@ private struct ReviewDayContent: View {
                                projectName: showsProjects ? store.project(item.projectId)?.name : nil,
                                offersThreadStory: true, isDraft: row.isDraft,
                                isOrganizing: row.isDraft && row.key == self.selection.drafts.last.map(segmentKey) && catchUpIsOrganizing,
+                               showsEditHint: row.key == rows.first?.key &&
+                                 store.editHints.shouldShow(.timeline, hasContent: hasEditableActivity),
                                expanded: reading.expanded == row.key) {
               reading.expanded = reading.expanded == row.key ? nil : row.key
             }

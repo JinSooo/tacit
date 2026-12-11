@@ -37,6 +37,7 @@ struct TimelineSegmentRow: View {
   var highlight = ""
   /// 键盘选中了这一行。
   var selected = false
+  var showsEditHint = false
   let expanded: Bool
   let onToggle: () -> Void
   @Environment(ViewerStore.self) private var store
@@ -113,6 +114,12 @@ struct TimelineSegmentRow: View {
       .accessibilityAddTraits(selected ? .isSelected : [])
       .accessibilityValue((isOrganizing ? L10n.summarizing + L10n.comma : "") + (expanded ? L10n.expanded : L10n.collapsed))
       .accessibilityHint(expanded ? L10n.collapseOriginalRecords : L10n.expandOriginalRecords)
+      if showsEditHint {
+        EditHintLabel(kind: .timeline)
+          .padding(.leading, TimelineReadingLayout.contentInset(readingScale))
+          .padding(.trailing, TimelineReadingLayout.edge)
+          .padding(.bottom, 12)
+      }
       if expanded {
         let recordLocation = location.child("records/\(location.subpage ?? "")/\(item.key(on: TimelineDay.key(day)))/\(item.timelineRowKey)")
         let state = store.session(in: location.stack).state(recordLocation) { TimelineSegmentRecordsReading() }

@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.R
 import top.jinso.tacit.TacitApp
+import top.jinso.tacit.data.EditHints
 import top.jinso.tacit.ui.components.TextAction
 import java.time.LocalDate
 import java.util.concurrent.CompletableFuture
@@ -99,6 +100,7 @@ internal fun localActivityDialogs(
                         app.recentOperations.record(DiagnosticButton.SEGMENT_REWRITE_CONFIRM)
                         val input = description
                         submit({ actions.rewrite(current.target, input) }) { saved ->
+                            app.prefs.editHints.recordAction(EditHints.Kind.TIMELINE, completed = saved)
                             if (saved) {
                                 dialog = null
                                 notify(strings.text(R.string.saved))
@@ -132,6 +134,9 @@ internal fun localActivityDialogs(
                     TextAction(strings.text(R.string.delete), {
                         app.recentOperations.record(DiagnosticButton.SEGMENT_DELETE_CONFIRM)
                         submit({ actions.delete(preview) }) { result ->
+                            app.prefs.editHints.recordAction(
+                                EditHints.Kind.TIMELINE, completed = result == LocalActivityDeletion.Done,
+                            )
                             when (result) {
                                 LocalActivityDeletion.Gone -> gone()
                                 is LocalActivityDeletion.Changed -> dialog = LocalActivityDialog.Delete(result.preview, changed = true)
@@ -159,6 +164,7 @@ internal fun localActivityDialogs(
                 TextAction(strings.text(R.string.retry), {
                     app.recentOperations.record(DiagnosticButton.RETRY)
                     submit(actions::retryAudioDeletion) {
+                        app.prefs.editHints.recordAction(EditHints.Kind.TIMELINE, completed = true)
                         dialog = null
                         notify(strings.text(R.string.deleted))
                     }
