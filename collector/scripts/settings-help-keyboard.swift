@@ -24,9 +24,9 @@ struct Topic {
   let notes: Set<String>
 }
 
-let login = Control("登录时启动", "Start at login")
+let login = Control("开机自启", "Start at login")
 let topics = [
-  Topic(previous: Control("梅紫", "Plum"), help: Control("了解登录时启动", "About Start at login"), next: login,
+  Topic(previous: Control("梅紫", "Plum"), help: Control("了解开机自启", "About Start at login"), next: login,
         notes: ["关闭后，本次记录会继续。", "Recording continues for this session if you turn this off."]),
   Topic(previous: login, help: Control("了解语言", "About Language"),
         next: Control("跟随系统", "Follow system", "中文", "English", "显示语言", "Display language"),
