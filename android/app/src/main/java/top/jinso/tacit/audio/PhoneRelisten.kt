@@ -6,7 +6,7 @@ import top.jinso.tacit.core.Secrets
 import top.jinso.tacit.core.editableTranscriptLine
 
 // Enable only after measuring low-memory and hardware-accelerated phones.
-internal const val PHONE_RELISTEN_ENABLED = false
+internal const val PHONE_RELISTEN_ENABLED = true
 // Leave 512 MiB of system headroom for the second SenseVoice session and other processes.
 internal const val RELISTEN_MIN_AVAILABLE_BYTES = 512L * 1024 * 1024
 internal fun relistenMemoryAvailable(lowMemory: Boolean, bytes: Long) =

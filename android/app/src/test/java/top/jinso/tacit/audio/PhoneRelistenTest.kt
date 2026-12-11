@@ -47,9 +47,9 @@ class PhoneRelistenTest {
         }))
     }
 
-    @Test fun lowMemorySkipsAndRecordingDefersBeforeLoading() {
-        fun attempt(memory: Boolean, recording: Boolean) =
-            runRelisten(true, lines, { memory }, { recording }, { error("audio should not be read") }, { error("model should not be loaded") })
+    @Test fun lowMemorySkipsAndFirstPassDefersBeforeLoading() {
+        fun attempt(memory: Boolean, busy: Boolean) =
+            runRelisten(true, lines, { memory }, { busy }, { error("audio should not be read") }, { error("model should not be loaded") })
         assertEquals(emptyMap<String, Map<Int, String?>>(), attempt(false, false))
         assertNull(attempt(true, true))
         assertFalse(relistenMemoryAvailable(true, Long.MAX_VALUE))
@@ -57,11 +57,11 @@ class PhoneRelistenTest {
         assertTrue(relistenMemoryAvailable(false, RELISTEN_MIN_AVAILABLE_BYTES))
     }
 
-    @Test fun recordingThatStartsDuringDecodeClosesTheModelWithoutPublishing() {
-        var recording = false
+    @Test fun firstPassThatStartsDuringDecodeClosesTheModelWithoutPublishing() {
+        var firstPass = false
         var closed = false
-        assertNull(runRelisten(true, lines, { true }, { recording }, { FloatArray(1) }, {
-            decoder({ recording = true; SpeechRecognition("核对温室的温度。", "zh") }, { closed = true })
+        assertNull(runRelisten(true, lines, { true }, { firstPass }, { FloatArray(1) }, {
+            decoder({ firstPass = true; SpeechRecognition("核对温室的温度。", "zh") }, { closed = true })
         }))
         assertTrue(closed)
     }
