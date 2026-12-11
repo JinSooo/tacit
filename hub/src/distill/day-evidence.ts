@@ -16,9 +16,10 @@ export interface DayEvidence extends DayEvidenceInput {
   reference: DayReference;
   position?: "first" | "last" | "within_batch";
   isSession?: true;
+  audioTimed?: true;
 }
 export type UnnumberedEvidence = Omit<DayEvidence, "key">;
-type Spoken = Pick<UnnumberedEvidence, "at" | "role" | "text" | "position" | "chat" | "speaker">;
+type Spoken = Pick<UnnumberedEvidence, "at" | "role" | "text" | "position" | "chat" | "speaker" | "audioTimed">;
 type DayRecord = Pick<RecordV1, "source" | "title" | "t_start" | "t_end" | "context">;
 
 /** 不把过长的标签截成另一个名字。正文和引用预算沿用原来的规则。 */
@@ -93,6 +94,7 @@ function spoken(record: Pick<RecordV1, "source" | "body" | "context">, original:
   if (original.source === "manual.note") return [redactString(original.title).text, body].map(text => ({ role: "user" as const, text, at }));
   if (AUDIO_SOURCES.has(original.source)) return parseTranscript(body, at, original.source).map(line => ({
     role: line.label === "我" ? "user" : "other", text: line.text, at: toLocalIso(line.at_ms),
+    ...(line.clock ? { audioTimed: true as const } : {}),
     speaker: (original.source === "android.audio" ? line.label === "我"
       : /^(?:我|对方\s*\d*|说话人\s*[A-Z0-9]+|未知说话人|其他人)$/iu.test(line.label))
       ? undefined : dayDisplayName(line.label),

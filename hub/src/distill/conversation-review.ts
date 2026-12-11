@@ -14,7 +14,7 @@ const SUMMARY_WAIT_MS = conversationSummary.rules.failureBackoffHours.reduce((to
 
 export type ConversationText = { id: string; version: string; title: string; description: string; recordIds: string[] };
 type ReviewRecord = { id: string; source: string; corrected?: boolean };
-export type ConversationReview = (records: ReviewRecord[]) => ConversationText | "waiting" | undefined;
+export type ConversationReview = (records: ReviewRecord[], combinedAudio?: ReviewRecord[]) => ConversationText | "waiting" | undefined;
 type SummaryFailed = (group: ConversationGroup, turns: ReturnType<typeof groupSummaryLines>) => boolean;
 
 export function conversationReview(hub: HubDB, start: number, end: number, now: number, lang: Lang, failed: SummaryFailed): ConversationReview {
@@ -22,6 +22,7 @@ export function conversationReview(hub: HubDB, start: number, end: number, now: 
   let namer: ReturnType<typeof speakerNamer> | undefined;
   let phones: Set<string> | undefined;
   const decisions = new Map<string, ReturnType<ConversationReview>>();
+  const lineCounts = new Map<string, number>();
   const decide = (group: ConversationGroup, source: string): ReturnType<ConversationReview> => {
     const saved = storedSummarySnapshot(hub, group);
     if (saved) {
@@ -38,22 +39,48 @@ export function conversationReview(hub: HubDB, start: number, end: number, now: 
     const turns = groupSummaryLines(hub, group, namer());
     if (summaryState(group, turns, null) === "waiting" && !failed(group, turns)) return "waiting";
   };
-  return records => {
-    const material = records.filter(r => !skeletonMaterial(r.source, r.corrected ? "manual.correction" : undefined));
-    const first = material[0];
-    if (!first || !material.every(r => AUDIO_SOURCES.has(r.source))) return;
+  const groupOf = (id: string) => {
     groups ??= new Map(conversationsIn(hub, start, end).flatMap(group => group.record_ids.map(id => [id, group])));
-    let group = groups.get(first.id);
+    let group = groups.get(id);
     if (!group) {
       // A saved segment can keep its original day after a change of time zone.
       const record = hub.db.prepare<[string], { t_start_ms: number; device: string }>(
-        "SELECT t_start_ms,device FROM records WHERE id=?").get(first.id);
+        "SELECT t_start_ms,device FROM records WHERE id=?").get(id);
       if (!record) return;
-      group = conversationsIn(hub, record.t_start_ms, record.t_start_ms, record.device).find(group => group.record_ids.includes(first.id));
-      if (group) for (const id of group.record_ids) groups.set(id, group);
+      group = conversationsIn(hub, record.t_start_ms, record.t_start_ms, record.device).find(group => group.record_ids.includes(id));
+      if (group) for (const member of group.record_ids) groups.set(member, group);
     }
-    if (!group || !material.every(r => groups!.get(r.id) === group)) return;
-    if (!decisions.has(group.id)) decisions.set(group.id, decide(group, first.source));
+    return group;
+  };
+  const decision = (group: ConversationGroup, source: string) => {
+    if (!decisions.has(group.id)) decisions.set(group.id, decide(group, source));
     return decisions.get(group.id);
+  };
+  const lineCount = (group: ConversationGroup) => {
+    if (!lineCounts.has(group.id)) {
+      namer ??= speakerNamer(hub);
+      lineCounts.set(group.id, groupSummaryLines(hub, group, namer()).length);
+    }
+    return lineCounts.get(group.id)!;
+  };
+  return (records, combinedAudio) => {
+    const material = records.filter(r => !skeletonMaterial(r.source, r.corrected ? "manual.correction" : undefined));
+    if (combinedAudio) {
+      const options = new Map<ConversationGroup, ConversationText>();
+      for (const record of combinedAudio) {
+        const group = groupOf(record.id);
+        const text = group && decision(group, record.source);
+        if (group && text && text !== "waiting") options.set(group, text);
+      }
+      // With one ready summary, use it immediately. With two or more, prefer
+      // the one with the most usable utterances; ties keep the first recording.
+      if (options.size <= 1) return options.values().next().value;
+      return [...options].sort(([a], [b]) => lineCount(b) - lineCount(a) || a.start_ms - b.start_ms || a.id.localeCompare(b.id))[0]![1];
+    }
+    const first = material[0];
+    if (!first || !material.every(r => AUDIO_SOURCES.has(r.source))) return;
+    const group = groupOf(first.id);
+    if (!group || !material.every(r => groups!.get(r.id) === group)) return;
+    return decision(group, first.source);
   };
 }

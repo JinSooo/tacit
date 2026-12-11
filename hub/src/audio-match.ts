@@ -487,3 +487,83 @@ export function matchAudioScenes(scenes: readonly AudioMatchScene[]): AudioMatch
     return candidate;
   });
 }
+
+const timelineMatch = {
+  // Most of the shorter recording must coincide in real time.
+  minTimeOverlap: 0.5,
+  // Allow ASR variation because the timeline keeps both originals. Three
+  // distinct ordered matches on the same clock are required.
+  minSimilarity: 0.6,
+  minAnchors: 3,
+  // The matches must spread across the overlap. A shared opening alone can
+  // occur when the phone is carried away during the conversation. Text
+  // coverage is not required: the device nearer the speaker often hears far
+  // more, so each side covering half rejected every real pair in a 15-day
+  // sample, while unrelated recordings put on one clock produced no matches.
+  minAnchorSpread: 0.4,
+} as const;
+
+/** Compare timeline fragments without applying the criteria for folding a saved recording. */
+export function shareTimelineConversation(left: Omit<AudioMatchScene, "source">, right: Omit<AudioMatchScene, "source">): boolean {
+  if (left.device === right.device) return false;
+  const intervals = [union(left.roots), union(right.roots)] as const;
+  const overlap = intersection(...intervals, 0).filter(({ startMs, endMs }) => startMs < endMs);
+  const shorter = Math.min(...intervals.map(duration));
+  if (duration(overlap) <= shorter * timelineMatch.minTimeOverlap) return false;
+
+  const withinOverlap = (roots: readonly AudioMatchRoot[]) => roots.map(root => ({
+    ...root,
+    turns: root.turns.filter(({ atMs }) => atMs === null
+      ? overlap.some(({ startMs, endMs }) => startMs < root.endMs && endMs > root.startMs)
+      : overlap.some(({ startMs, endMs }) => startMs <= atMs && atMs <= endMs)),
+  }));
+  const untimed = (scene: typeof left) => scene.roots.some(root => root.turns.some(turn => turn.atMs === null));
+  // The anchor engine uses Mac/Android as side names. Its ordered legacy path
+  // expects the only side with untimed paragraphs on the right.
+  if (untimed(left) && untimed(right)) return false;
+  const [timed, other] = untimed(left) ? [right, left] : [left, right];
+  const m = prepare({ ...timed, source: "mac.audio", roots: withinOverlap(timed.roots) });
+  const a = prepare({ ...other, source: "android.audio", roots: withinOverlap(other.roots) });
+  if (!m?.units.length || !a?.units.length) return false;
+
+  const weights = new Map<string, number>();
+  const weight: Weight = key => {
+    let value = weights.get(key);
+    if (value === undefined) weights.set(key, value = featureWeight(key, m.features, a.features));
+    return value;
+  };
+  // Drafts are rebuilt on read. Compare individual utterances within one
+  // clock window, avoiding the folding check's search over multi-line chunks.
+  const here = chunks(m.units, true);
+  const there = chunks(a.units, true).map(chunk => ({
+    ...chunk, at: a.legacy ? chunk.at : a.units[chunk.start]!.at, grams: total(chunk.features, weight),
+  }));
+  const tolerance = a.legacy ? rules.legacyMaxStartDifferenceMs : rules.windowMs;
+  const candidates: Anchor[] = [];
+  for (const chunk of here) {
+    const at = a.legacy ? chunk.at : m.units[chunk.start]!.at;
+    const grams = total(chunk.features, weight);
+    const protectedTokens = chunk.words.protectedTokens.join(" ");
+    let first = 0, end = there.length;
+    while (first < end) {
+      const middle = Math.floor((first + end) / 2);
+      if (there[middle]!.at < at - tolerance) first = middle + 1;
+      else end = middle;
+    }
+    for (let i = first; i < there.length && there[i]!.at <= at + tolerance; i++) {
+      const opposite = there[i]!;
+      if (protectedTokens !== opposite.words.protectedTokens.join(" ")) continue;
+      const shared = sharedFeatures(chunk.features, opposite.features);
+      const common = total(shared, weight);
+      const similarity = common / Math.min(grams, opposite.grams);
+      if (similarity >= timelineMatch.minSimilarity) {
+        candidates.push({ mac: chunk, android: opposite, weight: common, similarity, shared });
+      }
+    }
+  }
+  const anchors = anchorChain(candidates, a.units.length);
+  if (anchors.length < timelineMatch.minAnchors) return false;
+  const times = anchors.map(anchor => m.units[anchor.mac.start]!.at);
+  const extent = Math.max(...overlap.map(({ endMs }) => endMs)) - Math.min(...overlap.map(({ startMs }) => startMs));
+  return Math.max(...times) - Math.min(...times) >= extent * timelineMatch.minAnchorSpread;
+}
