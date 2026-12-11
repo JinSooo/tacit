@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { AgentReads } from "../src/agent.ts";
 import { HubDB } from "../src/db.ts";
+import { Projection } from "../src/devices/projection.ts";
 import { dayDrafts } from "../src/distill/day-review.ts";
-import { versionReferences } from "../src/record-catalog.ts";
+import { recordTextHash, versionReferences } from "../src/record-catalog.ts";
 import { expireScreenTextBatch } from "../src/screen-text-retention.ts";
 import { createHandler } from "../src/server.ts";
 import { fixture, setup, weChatMessage } from "./helpers.ts";
@@ -117,7 +118,9 @@ test("pinned reads, old cursors and old quote selections report expired text", a
     const hit = (await handle("search", { q: record.title, source: record.source })).records[0];
     expect(hit).toMatchObject({ id: `v:${record.id}`, body: "", body_expired: true });
     expect((await handle("search", { q: "Sample stock count", source: record.source })).records).toEqual([]);
-    for (const params of [get, { ...get, cursor: before.next_cursor },
+    const stale = await reader.handle("get", new URLSearchParams({ ...get, tool: "codex", cursor: before.next_cursor }));
+    expect(stale.status).toBe(409);
+    for (const params of [get,
       { id: hit.id, level: "evidence", citation_ref: "p2" }]) {
       const result = await handle("get", params);
       expect(result).toMatchObject({ item: { record_id: record.id, version_id: record.id, content_hash: before.item.content_hash,
@@ -129,3 +132,86 @@ test("pinned reads, old cursors and old quote selections report expired text", a
     expect(await request("/v1/quote-marks")).toEqual({ marks: [], next_cursor: null });
   } finally { cleanup(); }
 });
+
+test("legacy screen timestamps SQLite cannot parse still expire", () => {
+  const { db, cleanup } = setup();
+  try {
+    const rows = ["2020-01-01t09:00:00z", "2020-01-01T09:00:00+0800"].map(at =>
+      fixture({ kind: "span", t_start: at, t_end: at, body: "Synthetic older text" }));
+    expect(db.ingest(rows).accepted).toBe(2);
+    expect(expireScreenTextBatch(db, now)).toBe(2);
+    for (const row of rows) expect(db.stored(row.id)?.body_expired).toBe(true);
+  } finally { cleanup(); }
+});
+
+test("startup yields before cleanup and releases the writer between batches", async () => {
+  const ctx = setup();
+  try {
+    const rows = Array.from({ length: 21 }, () => fixture({ t_start: "2020-01-01T00:00:00Z" }));
+    expect(ctx.db.ingest(rows).accepted).toBe(21);
+    const other = new HubDB(ctx.file, ctx.config.dbKey);
+    const remaining = () => ctx.db.db.prepare("SELECT count(*) n FROM records WHERE source='mac.screen' AND body<>''").get() as { n: number };
+    const stop = ctx.db.startScreenTextRetention();
+    try {
+      expect(remaining().n).toBe(21);
+      for (let i = 0; i < 80 && remaining().n === 21; ++i) await Bun.sleep(20);
+      expect(remaining().n).toBe(1);
+      expect(other.ingest([fixture({ source: "manual.note" })]).accepted).toBe(1);
+      await Bun.sleep(100);
+      expect(remaining().n).toBe(1);
+    } finally { stop(); other.close(); }
+  } finally { ctx.cleanup(); }
+});
+
+test("device pagination retries the whole read if an earlier page expires", () => {
+  const { db, cleanup } = setup();
+  try {
+    const a = fixture({ t_start: ago(49), body: "Synthetic material ".repeat(600) });
+    const b = fixture({ source: "manual.note", body: "Synthetic note ".repeat(600) });
+    expect(db.ingest([a,b]).accepted).toBe(2);
+    const reader = new Projection(db, now), input = { ids: [a.id, b.id] };
+    const partial = reader.read("records.get", input, 4900) as { next_cursor: string };
+    const completeFirst = reader.read("records.get", input, 17000) as { records: { body: string }[]; next_cursor: string };
+    expect(partial.next_cursor).toBeTruthy();
+    expect(completeFirst.next_cursor).toBeTruthy();
+    expect(completeFirst.records[0]?.body).toBe(a.body);
+    expect(expireScreenTextBatch(db, now)).toBe(1);
+    for (const cursor of [partial.next_cursor, completeFirst.next_cursor]) {
+      expect(() => reader.read("records.get", { ...input, cursor }, 4900)).toThrow("记录已修正或删除");
+    }
+    expect(reader.read("records.get", input, 4900)).toMatchObject({ records: [expect.objectContaining({ id: a.id, body: "", body_expired: true }), expect.anything()] });
+  } finally { cleanup(); }
+});
+
+test("ingest retires overdue offline uploads before writing a search index entry", () => {
+  const ctx = setup();
+  try {
+    const hub = new HubDB(ctx.file, ctx.config.dbKey);
+    try {
+      const record = fixture({ t_start: "2020-01-01T00:00:00Z", body: "Fictional winter greenhouse" });
+      expect(hub.ingest([record]).accepted).toBe(1);
+      expect(hub.stored(record.id)).toMatchObject({ body: "", body_expired: true });
+      expect(versionReferences(hub.db, [record.id]).get(record.id)?.content_hash).toBe(recordTextHash(record.title, record.body).toString("hex"));
+      expect(hub.list(new URLSearchParams({ q: "greenhouse" })).records).toEqual([]);
+      hub.checkRecordSearchIndex();
+    } finally { hub.close(); }
+  } finally { ctx.cleanup(); }
+});
+
+test("a busy startup batch retries soon after the competing writer releases", async () => {
+  const ctx = setup();
+  try {
+    const record = fixture({ t_start: "2020-01-01T00:00:00Z" });
+    expect(ctx.db.ingest([record]).accepted).toBe(1);
+    const other = new HubDB(ctx.file, ctx.config.dbKey);
+    other.db.exec("BEGIN IMMEDIATE");
+    const stop = ctx.db.startScreenTextRetention();
+    try {
+      await Bun.sleep(100);
+      expect(ctx.db.stored(record.id)?.body).toBe(record.body);
+      other.db.exec("COMMIT");
+      for (let i = 0; i < 60 && !ctx.db.stored(record.id)?.body_expired; i++) await Bun.sleep(100);
+      expect(ctx.db.stored(record.id)).toMatchObject({ body: "", body_expired: true });
+    } finally { stop(); other.close(); }
+  } finally { ctx.cleanup(); }
+}, 8_000);

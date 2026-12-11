@@ -149,3 +149,16 @@ test("only locators persist across encrypted Hub reopen", () => {
     expect(new QuoteMarks(ctx.db).get(mark!.id)).toEqual(mark);
   } finally { ctx.cleanup(); }
 });
+
+test("paired administrators cannot mark expired screen selections", async () => {
+  const hub = await recordDetailFixture();
+  try {
+    const admin = await hub.pair("admin");
+    const record = fixture({ body: "", context: { extra: { body_expired_at: "2026-12-12T00:00:00Z" } } });
+    const response = await hub.call("/v1/ingest", undefined, "POST", { device: record.device, records: [record] });
+    expect((await response.json()).accepted).toBe(1);
+    const selection = await admin.send("quote-marks.selection",
+      { record_id: record.id, version_id: record.id, start: 0, end: 6 });
+    expect(selection).toMatchObject({ status: 200, body: { marked: false, can_mark: false, body_expired: true } });
+  } finally { await hub.stop(); }
+});

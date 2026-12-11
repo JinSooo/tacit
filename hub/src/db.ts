@@ -17,10 +17,10 @@ import { WireError } from "./devices/envelope.ts";
 import { localDateString, localDayStart } from "./local-date.ts";
 import { ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 import { redactRecord, redactString } from "./redact.ts";
-import { AUDIO_SOURCES, deviceAllowsSource, isWeChatSource, localAudioCaptureSchema, requiresSourceRef } from "./record-sources.ts";
+import { AUDIO_SOURCES, deviceAllowsSource, isWeChatSource, localAudioCaptureSchema, requiresSourceRef, SCREEN_SOURCES } from "./record-sources.ts";
 import { bigram, recordListCursor, recordSearchIndexes, selectRecordPage, type RecordListOptions } from "./record-search.ts";
 import { checkRecordFts, insertRecordFts, rebuildRecordFts, recordFtsSchema, startRecordFtsMaintenance } from "./record-fts.ts";
-import { screenTextExpired, screenTextRetentionIndex, startScreenTextRetention } from "./screen-text-retention.ts";
+import { screenTextExpired, screenTextRetentionIndex, screenTextRetentionMs, startScreenTextRetention } from "./screen-text-retention.ts";
 import { ensureChatAliasState } from "./chat-aliases.ts";
 import { learnForwardedChatLinks, weChatCopies, windowChatNames } from "./wechat-match.ts";
 import { isForwardImport } from "./chat.ts";
@@ -167,7 +167,12 @@ export class HubDB {
   private indexStoredStmt?: DatabaseTypes.Statement;
   private recordByIdStmt?: DatabaseTypes.Statement<[string], Row>;
   private correctionsByTargetStmt?: DatabaseTypes.Statement<[string, string], Row>;
-  constructor(file: string, key: string, { frozen = false, ...options }: { fileMustExist?: boolean; frozen?: boolean } = {}) {
+  private screenEndStmt?: DatabaseTypes.Statement<[string, number], { ms: number }>;
+  private readonly screenTextClock: () => number;
+  constructor(file: string, key: string, { frozen = false, screenTextClock = Date.now, ...options }: {
+    fileMustExist?: boolean; frozen?: boolean; screenTextClock?: () => number;
+  } = {}) {
+    this.screenTextClock = screenTextClock;
     if (!key) throw new Error("数据库密钥不能为空");
     if (!frozen && basename(file).toLowerCase() === "history.db") {
       const dir = dirname(file);
@@ -376,12 +381,14 @@ export class HubDB {
 
   ingest(records: unknown[], device?: string, platform = "android", options: {
     crossDeviceCorrections?: boolean; verifyAudioDuplicate?: boolean; publicLineCorrections?: boolean; fromRelay?: boolean;
+    importedScreenDigest?: Buffer;
   } = {}): IngestResult {
     return this.db.transaction(() => {
       const result: IngestResult = { accepted: 0, duplicates: 0, rejected: [] };
       const exists = this.db.prepare(`SELECT 1 FROM records WHERE id=? OR (source=? AND source_ref=?)
         UNION ALL SELECT 1 FROM tombstones WHERE id=? OR (source=? AND source_ref=?) LIMIT 1`);
       const deletedTarget = this.db.prepare("SELECT 1 FROM tombstones WHERE id=?");
+      const screenNow = this.screenTextClock();
       const matchingAudio = options.verifyAudioDuplicate && this.db.prepare(`SELECT 1 FROM records
         WHERE id=? AND device=? AND source=? AND source_ref=? AND t_start=? AND t_end IS ? AND body=? AND sensitivity=?`);
       if (matchingAudio) result.verified_duplicates = 0;
@@ -401,7 +408,23 @@ export class HubDB {
       // take part. Any other record first stores the run before it, so it can refer to or collide with those messages.
       const weChat: StoredRecord[] = [], weChatKeys = new Set<string>(), shownChats = windowChatNames(records);
       const admit = (record: StoredRecord, carriedExclusion: boolean) => {
-        this.insertStoredRecord(record);
+        let digest: Buffer | null | undefined;
+        if (SCREEN_SOURCES.has(record.source)) {
+          if (screenTextExpired(record)) {
+            digest = options.importedScreenDigest ?? null;
+          } else if (record.body !== "") {
+            const startMs = Date.parse(record.t_start);
+            const endMs = record.t_end ? (this.screenEndStmt ??= this.db.prepare<[string, number], { ms: number }>(
+              "SELECT COALESCE(round(unixepoch(?,'subsec')*1000),?) AS ms",
+            )).get(record.t_end, startMs)!.ms : startMs;
+            if (endMs < screenNow - screenTextRetentionMs) {
+              digest = recordTextHash(record.title, record.body);
+              record = { ...record, body: "", context: { ...record.context,
+                extra: { ...record.context?.extra, body_expired_at: new Date(screenNow).toISOString() } } };
+            }
+          }
+        }
+        this.insertStoredRecord(record, digest);
         registerParticipantRoot(this, record, android);
         if (carriedExclusion && record.source === "android.audio") excluded.add(record.id);
         if (record.source === "manual.correction" && record.corrects) {
@@ -578,7 +601,7 @@ export class HubDB {
     }).immediate();
   }
 
-  private insertStoredRecord(record: StoredRecord) {
+  private insertStoredRecord(record: StoredRecord, digest: Buffer | null = recordTextHash(record.title, record.body)) {
     const insert = this.insertStoredStmt ??= this.db.prepare(`INSERT INTO records (${fields.map(f => `"${f}"`).join(",")},t_start_ms)
       VALUES (${[...fields, "t_start_ms"].map(() => "?").join(",")})`);
     const values = fields.map(field => {
@@ -586,7 +609,10 @@ export class HubDB {
       return value === undefined ? null : jsonFields.has(field) ? JSON.stringify(value) : value;
     });
     const { lastInsertRowid } = insert.run(...values, Date.parse(record.t_start));
-    this.recordHashStmt?.run(recordTextHash(record.title, record.body), record.id);
+    if (!this.recordHashStmt && this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='record_ingest_seq'").get()) {
+      this.recordHashStmt = this.db.prepare("UPDATE record_ingest_seq SET text_hash=? WHERE record_id=?");
+    }
+    this.recordHashStmt?.run(digest, record.id);
     (this.indexStoredStmt ??= this.db.prepare(insertRecordFts))
       .run(lastInsertRowid, bigram(record.title), bigram(record.body));
     this.recordFtsMaintenance?.markActivity(true);

@@ -120,7 +120,7 @@ async function whileInterrupted(
   expect(child.exitCode).not.toBe(0);
 }
 
-async function readThroughService(target: ReturnType<typeof machine>, expected: string, timezone: string) {
+async function readThroughService(target: ReturnType<typeof machine>, expected: string, timezone: string, expiredID?: string) {
   const child = Bun.spawn([process.execPath, cli, "serve"], { env: target.env, stdout: "pipe", stderr: "pipe" });
   const reader = new Response(child.stdout).body!.getReader();
   try {
@@ -139,6 +139,15 @@ async function readThroughService(target: ReturnType<typeof machine>, expected: 
     const response = await request("/v1/records?limit=20");
     expect(response.status).toBe(200);
     expect(await response.text()).toContain(expected);
+    if (expiredID) {
+      let expired = false;
+      for (let attempt = 0; attempt < 100 && !expired; attempt++) {
+        const record = await (await request("/v1/records/" + expiredID)).json();
+        expired = record.body_expired === true && record.body === "";
+        if (!expired) await Bun.sleep(20);
+      }
+      expect(expired).toBe(true);
+    }
     const status = await request("/v1/status");
     expect(status.status).toBe(200);
     expect(await status.text()).toContain(timezone);
@@ -158,14 +167,14 @@ test.skipIf(bindDenied)("a new incremental point verifies and restores screen te
     writeFileSync(join(source.directory, "hub.json"), '{"timezone":"Asia/Kolkata"}\n');
     const record = fixture({ title: "Orchard notebook", body: "Synthetic orchard notes",
       t_start: new Date(Date.now() - 49 * 3_600_000).toISOString() });
-    const db = new HubDB(source.file, sourceKey);
+    const db = new HubDB(source.file, sourceKey, { screenTextClock: () => 0 });
     let references;
     try {
       expect(db.ingest([record]).accepted).toBe(1);
       references = versionReferences(db.db, [record.id]);
     } finally { db.close(); }
     expect(source.run("save", ["--output", parent]).error).toBeUndefined();
-    await readThroughService(source, record.title, "Asia/Kolkata");
+    await readThroughService(source, record.title, "Asia/Kolkata", record.id);
 
     const saved = source.run("save");
     expect(saved.error).toBeUndefined();
