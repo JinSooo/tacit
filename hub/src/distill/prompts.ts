@@ -129,10 +129,6 @@ export function keepGroundedFacts<T extends { evidence: string[] }>(facts: T[], 
 
 // ---------- 4. 项目详细版（hour 档，输入是线程的简略版，不含原始记录） ----------
 
-export function projectPrompt(name: string, threads: ThreadView[], facts: FactView[]): string {
-  return `项目：${name}\n\n<data>\n${json({ threads, facts })}\n</data>`;
-}
-
 export interface ProjectOutput { goal: string; status: string; people: string[] }
 
 // ---------- 5. 每日回顾 ----------
@@ -140,7 +136,8 @@ export interface ProjectOutput { goal: string; status: string; people: string[] 
 // Keep the Chinese boundaries unchanged. The English form skips common abbreviations
 // and recognizes sentence-ending dots after numbers and before closing quotes.
 const SENTENCE_END = /(?:[。！？!?]+|(?<![\d.])\.(?=\s|$))[”’」』）)"']*/gu;
-const EN_SENTENCE_END = /(?:[。！？!?]+|(?<!\.)(?<!\b(?:e\.g|i\.e|Mr|Mrs|Ms|Dr|vs|etc))\.(?=[”’)"']*(?:\s|$)))[”’)"']*/giu;
+// Keep these never-ending abbreviations in step with sentenceAbbreviations in prompts/conversation-summary.json.
+const EN_SENTENCE_END = /(?:[。！？!?]+|(?<!\.)(?<!\b(?:e\.g|i\.e|Mr|Mrs|Ms|Dr|Prof|vs|etc|a\.m|p\.m|U\.S))\.(?=[”’)"']*(?:\s|$)))[”’)"']*/giu;
 const MAX_DAY_SUMMARY_SENTENCES = 4;
 const summaryLimit = (lang: Lang) => lang === "en" ? en.DAY_SUMMARY_WORDS : MAX_DAY_SUMMARY_CHARS;
 

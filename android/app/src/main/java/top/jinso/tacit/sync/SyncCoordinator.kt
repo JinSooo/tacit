@@ -851,8 +851,9 @@ internal class SyncCoordinator(private val app: TacitApp) {
             confirmDeletes(destination, ids, client.send("delete", deleteBody(ids)))
         }
         val deferred = mutableSetOf<String>()
+        val held = journal.directUploadHolds(vault::correctionsOf)
         while (true) {
-            val batch = vault.uploadBatch(destination, journal.inFlight("ingest") + deferred)
+            val batch = vault.uploadBatch(destination, held + deferred)
             if (batch.isEmpty()) break
             val ids = batch.map { it.first }
             val body = JSONObject().put("records", JSONArray(batch.map { it.second }))

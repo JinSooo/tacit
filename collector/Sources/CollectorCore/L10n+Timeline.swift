@@ -66,8 +66,6 @@ public extension L10n {
   static var allSourcesAreOff: String { text(zh: "所有数据源都已关闭", en: "All sources are off") }
   static var refresh: String { text(zh: "刷新", en: "Refresh") }
   static var jumpToDate: String { text(zh: "跳到日期", en: "Jump to date") }
-  static var datePickerAccessibility: String { text(zh: "", en: "Choose date") }
-  static var chooseDate: String { text(zh: "选择日期", en: "Choose date") }
   static var previousDay: String { text(zh: "前一天", en: "Previous day") }
   static var today: String { text(zh: "今天", en: "Today") }
   static var nextDay: String { text(zh: "后一天", en: "Next day") }
@@ -359,7 +357,6 @@ public extension L10n {
   static var recordNotFound: String { text(zh: "记录不存在", en: "Record not found") }
   static var unreadableDeviceConnection: String { text(zh: "连不上后台服务：设备连接信息读不出来", en: "Can't read the device connection details") }
   static var deviceConnectionUnavailable: String { text(zh: "连不上后台服务：设备连接不可用", en: "Device connection unavailable") }
-  static var databaseBusyTryAgainShortly: String { text(zh: "数据库忙，稍后再试", en: "Database busy. Try again shortly.") }
   static var devicePermissionDenied: String { text(zh: "当前设备权限不足", en: "This device lacks permission") }
   static var responseTooLarge: String { text(zh: "响应过大，请缩小查询范围", en: "Response too large. Narrow the search.") }
   static var unreadableResponse: String {

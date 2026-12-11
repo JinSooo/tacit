@@ -1683,6 +1683,12 @@ class Vault(
             buildList { while (c.moveToNext()) add(c.getString(0)) }
         }
 
+    /** Corrections at any depth of these records, including sentence edits that name one as their base revision. */
+    @Synchronized internal fun correctionsOf(ids: Set<String>): Set<String> =
+        if (ids.isEmpty()) emptySet() else db.rawQuery(RECORD_DELETION_TARGETS, arrayOf(JSONArray(ids.toList()).toString())).use { c ->
+            buildSet { while (c.moveToNext()) c.getString(1).takeIf { it !in ids }?.let(::add) }
+        }
+
     @Synchronized internal fun confirmDeletes(destination: SyncDestination, ids: List<String>) {
         if (!isActive(destination)) return
         transaction { ids.forEach { db.delete("sync_deletes", "id=?", arrayOf(it)) } }

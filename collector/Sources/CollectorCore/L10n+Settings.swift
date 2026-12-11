@@ -202,7 +202,6 @@ public extension L10n {
     public static var openModelSettings: String { L10n.text(zh: "模型设置…", en: "Model settings…") }
     public static var optionalAITools: String { L10n.text(zh: "连接 AI 工具（可选）", en: "Connect AI tools (optional)") }
     public static var connectEllipsis: String { L10n.text(zh: "连接…", en: "Connect…") }
-    public static var toolSearchNote: String { L10n.text(zh: "连接后，可以让 AI 查询你最近在做什么。", en: "Connected AI tools can look up what you've been working on.") }
     public static var firstSummaryNote: String { L10n.text(zh: "第一次整理会在 15 分钟内完成。", en: "The first summary will be ready within 15 minutes.") }
 
     // MARK: - Diagnostics
@@ -583,7 +582,6 @@ public extension L10n {
     public static var localBackendUnverified: String { L10n.text(zh: "无法验证本机后台的身份或写入状态。", en: "Couldn't verify the local background service or its ability to save records.") }
     public static var backendSwitchNeedsRecovery: String { L10n.text(zh: "后台切换仍需恢复，已保留进度。", en: "Progress was saved. Resume the background service switch to finish.") }
     public static var localRecordCountUnavailable: String { L10n.text(zh: "无法读取本机记录数量。", en: "Couldn't count the local records.") }
-    public static var localBackendRequired: String { L10n.text(zh: "需要连接这台 Mac 的后台", en: "Connect to this Mac's background service") }
     public static var installFolderMissing: String { L10n.text(zh: "找不到安装目录，请重新安装应用。", en: "Reinstall Tacit to restore the installation folder.") }
     public static var switchingBackend: String { L10n.text(zh: "正在切换后台", en: "Switching background services") }
     public static var repoMissing: String { L10n.text(zh: "未配置仓库", en: "Installation folder not configured") }

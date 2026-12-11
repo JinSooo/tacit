@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import { toLocalIso } from "../../packages/record/index.ts";
-import { buildChatAliases, chatAliases } from "../src/chat-aliases.ts";
+import { WECHAT_DESKTOP_APP } from "../../packages/record/desktop-sources.ts";
+import { buildChatAliases, chatAliasRowIndex, chatAliases, publicChatRecord } from "../src/chat-aliases.ts";
+import { publicRecord } from "../src/record-catalog.ts";
 import { reviewPlan } from "../src/distill/day-review.ts";
 import { frameKey } from "../src/distill/frames.ts";
 import { updateGeneral } from "../src/general-settings.ts";
-import { fixture, setup } from "./helpers.ts";
+import { fixture, setup, weChatMessage } from "./helpers.ts";
 
 // 2026-11-26 真实数据的合成版：同一个单聊被识字读成“C合成文科”“C合戊文科”，同一条消息在两个名字下各存了一遍。
 const base = Date.parse("2026-11-16T10:00:00"), min = 60_000;
@@ -113,5 +115,36 @@ test("replacing the newest chat record between searches cannot keep a withdrawn 
     ctx.db.delete(alias.id);
     ctx.db.ingest([message(4, "另一聊天", "今天几点散会")]);
     expect(chatAliases(ctx.db).name("com.tencent.xinWeChat", "C合戊文科")).toBe("C合戊文科");
+  } finally { ctx.cleanup(); }
+});
+
+test("重建群名对照只读微信消息的精简目录，不逐条读记录正文页", () => {
+  const ctx = setup();
+  try {
+    const plan = ctx.db.db.prepare(`EXPLAIN QUERY PLAN SELECT rowid,id,body FROM records r INDEXED BY ${chatAliasRowIndex}
+      WHERE source IN ('mac.wechat','windows.wechat','android.wechat') AND json_type(context,'$.chat')='text' AND rowid>0`).all() as { detail: string }[];
+    expect(plan.map(row => row.detail).join("\n")).toContain(chatAliasRowIndex);
+    ctx.db.ingest([weChatMessage({ chat: "合成苗圃群" })]);
+    expect(chatAliases(ctx.db).windowChat(WECHAT_DESKTOP_APP, "合成苗圃群")).toBe(true);
+  } finally { ctx.cleanup(); }
+});
+
+test("聊天消息的快速公开判断与完整判断逐条一致", () => {
+  const ctx = setup();
+  try {
+    const messages = Array.from({ length: 8 }, (_, i) => weChatMessage({ chat: `合成群${i % 3}`, body: `虚构消息 ${i}`,
+      at: `2026-12-10T10:0${i}:00+08:00`, shownTime: `2026-12-10 10:0${i}` }));
+    messages[1] = { ...messages[1]!, sensitivity: "private" };
+    ctx.db.ingest(messages);
+    // 修正把公开消息改成私密、把私密消息改成公开、以及只改正文。
+    ctx.db.ingest([
+      fixture({ source: "manual.correction", corrects: messages[2]!.id, sensitivity: "private", body: "虚构修正" }),
+      fixture({ source: "manual.correction", corrects: messages[1]!.id, body: "虚构修正" }),
+      fixture({ source: "manual.correction", corrects: messages[3]!.id, body: "虚构修正" }),
+    ]);
+    const compare = (expression: string) => ctx.db.db.prepare(`SELECT id, (${expression}) public FROM records r
+      WHERE source IN ('mac.wechat','windows.wechat','android.wechat') ORDER BY id`).all();
+    expect(compare(publicChatRecord)).toEqual(compare(publicRecord));
+    expect((compare(publicRecord) as { public: number }[]).map(row => row.public)).toContain(0);
   } finally { ctx.cleanup(); }
 });
