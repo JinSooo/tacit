@@ -1,5 +1,11 @@
 package top.jinso.tacit.ui
 
+import androidx.compose.ui.platform.LocalHapticFeedback
+
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+
+import top.jinso.tacit.ui.components.TacitMenu
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -54,10 +60,11 @@ internal fun ConversationOriginalLine(
     var menu by remember { mutableStateOf(false) }
     var original by remember(before) { mutableStateOf(false) }
     val menuLabel = strings.text(R.string.conversation_line_actions)
+    val haptic = LocalHapticFeedback.current
     DisableSelection {
         Box(modifier.fillMaxWidth()) {
             val hold = if (active) Modifier
-                .pointerInput(Unit) { detectTapGestures(onLongPress = { menu = true }) }
+                .pointerInput(Unit) { detectTapGestures(onLongPress = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }) }
                 .semantics { onLongClick(menuLabel) { menu = true; true } }
                 else Modifier
             Row(hold.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -68,7 +75,7 @@ internal fun ConversationOriginalLine(
                     Caption(strings.text(R.string.conversation_line_corrected), Modifier.clickable(enabled = active) { original = true })
                 }
             }
-            DropdownMenu(menu && active, onDismissRequest = { menu = false }) {
+            TacitMenu(menu && active, onDismissRequest = { menu = false }) {
                 if (onEdit != null) {
                     DropdownMenuItem(text = { Text(strings.text(R.string.conversation_edit_line)) }, onClick = {
                         menu = false

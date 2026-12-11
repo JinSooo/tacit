@@ -1,5 +1,7 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.ui.components.PhIcons
+
 import androidx.activity.compose.LocalActivity
 import android.database.ContentObserver
 import android.os.Handler
@@ -11,8 +13,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -258,7 +258,7 @@ internal fun ExpandChevron(expanded: Boolean, tint: Color, modifier: Modifier = 
     val turn by animateFloatAsState(
         if (expanded) 180f else 0f, if (reduce) snap() else Motion.quick(), label = "chevron",
     )
-    Icon(Icons.Outlined.ExpandMore, null, modifier.graphicsLayer { rotationZ = turn }, tint = tint)
+    Icon(PhIcons.Down, null, modifier.graphicsLayer { rotationZ = turn }, tint = tint)
 }
 
 /**

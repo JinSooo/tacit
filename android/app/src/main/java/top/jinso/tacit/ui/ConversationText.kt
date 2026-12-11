@@ -9,9 +9,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -225,17 +222,17 @@ internal fun ConversationDetail(
                 val text = exportText() ?: return@IconButton
                 copyRecordText(context, text, hasPrivate)
                 notify(strings.text(R.string.copied))
-            }) { Icon(Icons.Outlined.ContentCopy, strings.text(R.string.copy)) }
+            }) { Icon(PhIcons.Copy, strings.text(R.string.copy)) }
             IconButton(enabled = canExport, onClick = {
                 exportText()?.let { if (!shareRecordText(context, it)) notify(strings.text(R.string.operation_failed)) }
-            }) { Icon(Icons.Outlined.Share, strings.text(R.string.share)) }
+            }) { Icon(PhIcons.Share, strings.text(R.string.share)) }
         }
         // Loading → the conversation as a cross-fade; the loading line itself only shows after a noticeable wait.
         LoadCrossfade(loaded == null) { loading ->
             val current = content.takeUnless { loading }
             when {
-                loading -> Box(Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) { ProgressLine() }
-                current == null -> Box(Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) {
+                loading -> Box(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) { ProgressLine() }
+                current == null -> Box(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
                     ReadRetryRow(strings.text(R.string.conversation_unavailable), {
                         app.recentOperations.record(DiagnosticButton.RETRY)
                         refresh++
@@ -269,7 +266,7 @@ private fun ConversationReading(
     val context = LocalContext.current
     val transcripts = content.transcripts
     if (transcripts.isEmpty()) {
-        Box(Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) { Caption(strings.text(R.string.conversation_removed)) }
+        Box(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) { Caption(strings.text(R.string.conversation_removed)) }
         return
     }
     val conversationId = transcripts.first().record.id
@@ -450,7 +447,7 @@ private fun ConversationReading(
     SelectionContainer {
         LazyColumn(
             Modifier.fillMaxSize(), state = listState,
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
         ) {
             item("summary") {
                 DisableSelection {
@@ -606,7 +603,7 @@ private fun ConversationOriginalAction(
     DisableSelection {
         Box {
             TextAction(uiStrings().text(R.string.conversation_show_source), { open = true })
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            TacitMenu(expanded = open, onDismissRequest = { open = false }) {
                 for ((source, text) in sources) {
                     DropdownMenuItem(text = { Text(text) }, onClick = {
                         open = false

@@ -1,5 +1,7 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.ui.components.PhIcons
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
@@ -8,9 +10,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -160,7 +159,7 @@ internal fun TimelineDatePickerSheet(
                 )
                 IconButton(onClick = { visibleMonth = visibleMonth.minusMonths(1) }) {
                     Icon(
-                        Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                        PhIcons.Previous,
                         strings.text(R.string.previous_month),
                         tint = tacitColors.muted,
                     )
@@ -170,7 +169,7 @@ internal fun TimelineDatePickerSheet(
                     enabled = nextEnabled,
                 ) {
                     Icon(
-                        Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        PhIcons.Next,
                         strings.text(R.string.next_month),
                         tint = nextTint,
                     )
@@ -204,7 +203,7 @@ internal fun TimelineDatePickerSheet(
                 val cells = remember(month, selected, today, availableDays, lang) {
                     monthGrid(month, selected, today, availableDays, calendarFirstDayOfWeek(lang))
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     cells.chunked(7).forEach { week ->
                         Row(Modifier.fillMaxWidth()) {
                             week.forEach { cell ->

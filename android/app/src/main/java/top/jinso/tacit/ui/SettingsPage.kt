@@ -149,6 +149,7 @@ internal fun SettingsPage(
                         SettingsRoutes.FREE_SPACE -> FreeSpaceSettings(app, resumed, notify)
                         SettingsRoutes.BACKGROUND -> BackgroundChecklist(health, { open(Sources.AUDIO) }, ::requestNotifications, notify)
                         SettingsRoutes.ADVANCED -> AdvancedSettings(app, upkeep, ::open)
+                        SettingsRoutes.RECENT_OPERATIONS -> RecentOperationsPage(app)
                         Sources.AUDIO -> {
                             val granted = health?.microphoneGranted
                             GroupCard {
@@ -227,7 +228,7 @@ private fun AdvancedSettings(app: TacitApp, upkeep: Upkeep, open: (String) -> Un
         GroupDivider()
         SettingsRow(strings.text(R.string.phone_archive), onClick = { open(SettingsRoutes.PHONE_ARCHIVE) })
         GroupDivider()
-        RecentOperationsRow(app)
+        RecentOperationsRow { open(SettingsRoutes.RECENT_OPERATIONS) }
     }
 }
 
@@ -269,7 +270,11 @@ private fun SettingsHome(
         })
         GroupDivider()
         RecentRecordingDeletion(app, audio, connected = mac?.name != null && !mac.removed, notify)
+        GroupDivider()
+        SettingsRow(strings.text(R.string.audio_retention), value = retention?.let(format::retentionLabel),
+            onClick = { open(SettingsRoutes.RETENTION) })
     }
+    // What needs a hand gets its own card between the two groups, so the rows around it never change places.
     val problems = homeProblemRoutes(upkeep.modelsReady, upkeep.summaryProblem, upkeep.health)
     if (problems.isNotEmpty()) UpkeepCard(problems, upkeep, open)
     GroupCard {
@@ -279,15 +284,10 @@ private fun SettingsHome(
             mac.name == null -> strings.text(R.string.not_connected)
             else -> mac.name
         }
-        val connectionLabel = if (mac?.name != null && !mac.removed) R.string.connected_computer else R.string.connect_mac
-        SettingsRow(strings.text(connectionLabel), value = macValue, problem = mac?.removed == true,
+        // The row keeps its name; the computer's name beside it already says it is connected.
+        SettingsRow(strings.text(R.string.connect_mac), value = macValue, problem = mac?.removed == true,
             onClick = { open(SettingsRoutes.MAC) })
-    }
-    GroupCard {
-        SettingsRow(strings.text(R.string.audio_retention), value = retention?.let(format::retentionLabel),
-            onClick = { open(SettingsRoutes.RETENTION) })
-    }
-    GroupCard {
+        GroupDivider()
         SettingsRow(strings.text(R.string.advanced), onClick = { open(SettingsRoutes.ADVANCED) })
     }
     VersionLine(app, resumed)

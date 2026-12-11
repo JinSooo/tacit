@@ -28,8 +28,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,10 +53,19 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.activity.compose.LocalActivity
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -76,8 +83,6 @@ import top.jinso.tacit.audio.*
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.sources.Sources
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import top.jinso.tacit.ui.components.*
 import top.jinso.tacit.ui.onboarding.CollectionHealth
 import top.jinso.tacit.ui.onboarding.SystemPage
@@ -209,63 +214,72 @@ import java.util.concurrent.CompletableFuture
     var showDatePicker by rememberSaveable { mutableStateOf(false) }
     var selectedDevice by rememberSaveable { mutableStateOf<String?>(null) }
 
+    var listScrolled by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         // The date bar stays put while the day below changes, so the arrows never move under a finger.
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 20.dp, bottom = 4.dp)) {
-            // Four icons beside a full date only fit on wide screens. Phones stack the day arrows under search and
-            // settings, next to the weekday line; very large text gives the arrows a row of their own.
-            val fontScale = LocalDensity.current.fontScale
-            val inlineDayNav = maxWidth >= (256 + 144 * fontScale).dp
-            val separateDayNav = maxWidth < (176 + 144 * fontScale).dp
-            val dayNavigation: @Composable RowScope.() -> Unit = {
-                val earlierTint by animateColorAsState(if (earlier != null) tacitColors.muted else tacitColors.faint, Motion.quick(), label = "earlier")
-                val laterTint by animateColorAsState(if (later != null) tacitColors.muted else tacitColors.faint, Motion.quick(), label = "later")
+        // Row one: the date (tap for the month) with search and settings. Row two: which day it is, and the day
+        // arrows on the same line, so the arrows sit beside the words they change instead of hanging below them.
+        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp)) {
+            // On top of row two: in the shared band a thumb landing a little low on search or settings still opens it.
+            Row(Modifier.fillMaxWidth().zIndex(1f), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.weight(1f).heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
+                        .clickable(role = Role.Button, onClickLabel = strings.text(R.string.select_date)) {
+                            showDatePicker = true
+                        },
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Crossfade(day, animationSpec = Motion.quick(), label = "day-title") { DayTitle(it, today) }
+                }
+                IconButton(onClick = onOpenSearch) {
+                    Icon(PhIcons.Search, strings.text(R.string.search), tint = tacitColors.muted)
+                }
+                IconButton(onClick = { onOpenSettings(null) }) {
+                    Icon(PhIcons.Settings, strings.text(R.string.settings), tint = tacitColors.muted)
+                }
+            }
+            // Pulled up 8dp so the day note reads with the date above it rather than the list below; the 8dp shared
+            // band lies outside both rows' icons, and the freed 8dp stays under the bar.
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).offset(y = (-8).dp), verticalAlignment = Alignment.CenterVertically) {
+                Crossfade(day, Modifier.weight(1f), animationSpec = Motion.quick(), label = "day-note") {
+                    Caption(dayNote(it, today))
+                }
                 // Left of the arrows: between them it would slide under a finger that taps "previous day" twice.
                 if (day != today) TextButton(onClick = { onDay(today) }) { Text(strings.text(R.string.today)) }
-                IconButton(onClick = { earlier?.let(onDay) }, enabled = earlier != null) {
-                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, strings.text(R.string.previous_day), tint = earlierTint)
-                }
-                IconButton(onClick = { later?.let(onDay) }, enabled = later != null) {
-                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, strings.text(R.string.next_day), tint = laterTint)
-                }
-            }
-            Column {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                    Box(
-                        Modifier.weight(1f).heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
-                            .clickable(role = Role.Button, onClickLabel = strings.text(R.string.select_date)) {
-                                showDatePicker = true
-                            }.padding(top = 8.dp, end = 4.dp, bottom = 4.dp),
-                    ) {
-                        Crossfade(day, animationSpec = Motion.quick(), label = "day-title") {
-                            DayHeading(it, today)
-                        }
+                // With nowhere to go (the first day) the arrows would only be grey placeholders.
+                if (earlier != null || later != null) {
+                    val earlierTint by animateColorAsState(if (earlier != null) tacitColors.muted else tacitColors.faint, Motion.quick(), label = "earlier")
+                    val laterTint by animateColorAsState(if (later != null) tacitColors.muted else tacitColors.faint, Motion.quick(), label = "later")
+                    IconButton(onClick = { earlier?.let(onDay) }, enabled = earlier != null) {
+                        Icon(PhIcons.Previous, strings.text(R.string.previous_day), tint = earlierTint)
                     }
-                    val pageActions: @Composable RowScope.() -> Unit = {
-                        IconButton(onClick = onOpenSearch) {
-                            Icon(Icons.Outlined.Search, strings.text(R.string.search), tint = tacitColors.muted)
-                        }
-                        IconButton(onClick = { onOpenSettings(null) }) {
-                            Icon(Icons.Outlined.Settings, strings.text(R.string.settings), tint = tacitColors.muted)
-                        }
-                    }
-                    if (inlineDayNav) dayNavigation()
-                    if (inlineDayNav || separateDayNav) pageActions()
-                    else Column(horizontalAlignment = Alignment.End) {
-                        Row(content = pageActions)
-                        Row(verticalAlignment = Alignment.CenterVertically, content = dayNavigation)
+                    IconButton(onClick = { later?.let(onDay) }, enabled = later != null) {
+                        Icon(PhIcons.Next, strings.text(R.string.next_day), tint = laterTint)
                     }
                 }
-                if (separateDayNav) Row(
-                    Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, content = dayNavigation,
-                )
             }
         }
+        // Text scrolling up under the date bar fades into the paper instead of being cut mid-line.
+        val fadeAlpha by animateFloatAsState(if (listScrolled) 1f else 0f, Motion.quick(), label = "bar-fade")
+        val paper = tacitColors.paper
+        Box(Modifier.weight(1f).fillMaxWidth().drawWithContent {
+            drawContent()
+            // About one reading line, so a line cut at the edge fades out whole instead of showing half its glyphs.
+            val fade = 24.dp.toPx()
+            if (fadeAlpha > 0f) drawRect(
+                Brush.verticalGradient(listOf(paper, paper.copy(alpha = 0f)), startY = 0f, endY = fade),
+                size = Size(size.width, fade), alpha = fadeAlpha,
+            )
+        }) {
         AnimatedContent(day, transitionSpec = {
             dayTransform(later = targetState > initialState, shiftIn, shiftOut, reduceMotion)
         }, label = "day") { day ->
             val dayVisible = pageVisible && transition.targetState == EnterExitState.Visible
             val listState = rememberLazyListState()
+            val entering = transition.targetState == EnterExitState.Visible
+            LaunchedEffect(listState, entering) {
+                if (entering) snapshotFlow { listState.canScrollBackward }.collect { listScrolled = it }
+            }
             val dayTimeline = timeline[day]
             val scenes = local[day].orEmpty()
             val projected = dayTimeline?.entries.orEmpty()
@@ -294,25 +308,11 @@ import java.util.concurrent.CompletableFuture
         if (visibleDevice != null && devices.size > 1) item(key = "device") {
             TextButton({ selectedDevice = null }, Modifier.itemMotion(this).offset(x = (-12).dp)) {
                 Text(format.deviceName(visibleDevice))
-                Icon(Icons.Outlined.Close, strings.text(R.string.all_devices), Modifier.padding(start = 6.dp).size(16.dp))
+                Icon(PhIcons.Close, strings.text(R.string.all_devices), Modifier.padding(start = 8.dp).size(16.dp))
             }
         }
-        if (day == today && organizeNow != null) {
-            item(key = "organize-now") {
-                OrganizeNowLine(organizeNow, Modifier.itemMotion(this).padding(top = 8.dp, end = 12.dp, bottom = 12.dp))
-            }
-        } else if (visibleDevice == null && overview != null) {
-            item(key = "overview") {
-                val modifier = when {
-                    overviewWrite != null && overviewWrite.previous == null -> Modifier
-                    reduceMotion -> Modifier.animateItem(fadeInSpec = Motion.quick(), placementSpec = null, fadeOutSpec = Motion.quick())
-                    else -> Modifier.itemMotion(this)
-                }
-                OverviewText(overview, overviewWrite?.takeIf { overviewInViewport && !it.finished },
-                    modifier.padding(top = 8.dp, end = 12.dp, bottom = 12.dp))
-            }
-        }
-        val notice = recordingNotice(
+        // Recording problems are about now, so they lead today's page and stay out of the way of past days.
+        val notice = if (day != today) null else recordingNotice(
             state, app.prefs.audioCaptureWanted,
             activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
             health?.recordingNotificationsBlocked == true, macRemoved, strings,
@@ -373,7 +373,7 @@ import java.util.concurrent.CompletableFuture
         }
         // 页首只出一行：录音问题优先，没有问题时才提示新版本。
         val available = update.available
-        if (notice == null && available != null) item(key = "update") {
+        if (day == today && notice == null && available != null) item(key = "update") {
             Box(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) {
                 UpdateLine(
                     update = available,
@@ -386,6 +386,21 @@ import java.util.concurrent.CompletableFuture
                     },
                     skip = app.updates::skip,
                 )
+            }
+        }
+        if (day == today && organizeNow != null) {
+            item(key = "organize-now") {
+                OrganizeNowLine(organizeNow, Modifier.itemMotion(this).padding(end = 12.dp))
+            }
+        } else if (visibleDevice == null && overview != null) {
+            item(key = "overview") {
+                val modifier = when {
+                    overviewWrite != null && overviewWrite.previous == null -> Modifier
+                    reduceMotion -> Modifier.animateItem(fadeInSpec = Motion.quick(), placementSpec = null, fadeOutSpec = Motion.quick())
+                    else -> Modifier.itemMotion(this)
+                }
+                OverviewText(overview, overviewWrite?.takeIf { overviewInViewport && !it.finished },
+                    modifier.padding(top = 8.dp, end = 12.dp, bottom = 12.dp))
             }
         }
         if (candidate != null) item(key = "voice-${candidate.id}") {
@@ -431,9 +446,13 @@ import java.util.concurrent.CompletableFuture
                         Modifier.itemMotion(this).padding(top = 8.dp, end = 12.dp),
                     )
         } else if (loaded && day !in availableDays) item(key = "empty") {
-                    Text(strings.text(R.string.timeline_empty), Modifier.itemMotion(this).padding(top = 48.dp, end = 12.dp),
-                style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.Normal, color = tacitColors.muted)
+            // A whole empty page gets one serif line, centred a little above the middle of what is left.
+            Box(Modifier.itemMotion(this).fillParentMaxWidth().fillParentMaxHeight(0.6f).padding(end = 12.dp),
+                contentAlignment = Alignment.Center) {
+                Text(strings.text(R.string.timeline_empty), style = MaterialTheme.typography.titleLarge,
+                    fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, color = tacitColors.muted,
+                    textAlign = TextAlign.Center)
+            }
         }
         val hasEditableActivity = entries.any { it.editableActivity(localRoots, mixedRoots) != null }
         entries.forEachIndexed { index, entry ->
@@ -495,7 +514,7 @@ import java.util.concurrent.CompletableFuture
                     strings.quantity(caption, untranscribed.size, countLabel(untranscribed.size)),
                     Modifier.weight(1f),
                 )
-                Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = tacitColors.muted)
+                Icon(PhIcons.Next, null, Modifier.size(16.dp), tint = tacitColors.muted)
             }
         }
         if (devices.size > 1 && visibleDevice == null) item(key = "device-filter") {
@@ -508,7 +527,16 @@ import java.util.concurrent.CompletableFuture
                 Caption(strings.text(R.string.timeline_synced, synced), Modifier.padding(top = 12.dp, end = 12.dp))
             }
         }
+        // Reading to the end of a day goes on to the one before, where the thumb already is.
+        val before = availableDays.filter { it < day }.maxOrNull()
+        if (loaded && before != null) item(key = "read-earlier") {
+            Box(Modifier.itemMotion(this).padding(top = 16.dp, start = (format.timeColumnWidth - 12).dp)) {
+                TextAction(readEarlierLabel(before, today), { onDay(before) },
+                    color = tacitColors.accent)
+            }
+        }
     }
+        }
         }
     }
     val untranscribedForDay = untranscribedByDay[day].orEmpty()
@@ -627,8 +655,12 @@ private fun DeviceFilter(devices: List<String>, onChange: (String) -> Unit, modi
     val format = uiFormat()
     var expanded by rememberSaveable { mutableStateOf(false) }
     Box(modifier) {
-        TextAction(uiStrings().text(R.string.device_filter), { expanded = true }, weight = FontWeight.Normal)
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        // A chevron says this opens a choice; without it the line read as a footnote.
+        TextButton({ expanded = true }, colors = ButtonDefaults.textButtonColors(contentColor = tacitColors.muted)) {
+            Text(uiStrings().text(R.string.device_filter))
+            Icon(PhIcons.Down, null, Modifier.padding(start = 4.dp).size(16.dp))
+        }
+        TacitMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             devices.forEach { device ->
                 DropdownMenuItem(text = { Text(format.deviceName(device)) }, onClick = { onChange(device); expanded = false })
             }
@@ -728,7 +760,9 @@ private fun NoticeAction(
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                 Text(text, color = tacitColors.ink)
-                if (hint != null) Caption(hint)
+                // 窄栏里折成两行时让两行差不多长，大字号下不剩一个孤字。
+                if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading),
+                    color = tacitColors.muted)
             }
             report?.invoke()
             PrimaryButton(action, onClick, enabled)
@@ -778,31 +812,54 @@ private fun UpdateLine(
 private fun NoticeText(text: String) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(16.dp), tint = tacitColors.attention)
+        Icon(PhIcons.Problem, null, Modifier.size(16.dp), tint = tacitColors.attention)
         Text(text, color = tacitColors.muted)
     }
 }
 
-/** Serif date as the day's anchor, with the weekday (and an earlier year) under it, so the line above never wraps. */
+/** Serif date as the day's anchor. In Chinese the digits carry it and 月/日 step down to the title size, as on the Mac. */
 @Composable
-private fun DayHeading(day: LocalDate, today: LocalDate) {
+private fun DayTitle(day: LocalDate, today: LocalDate) {
+    val strings = uiStrings()
+    val zh = uiFormat().lang == AppLang.ZH
+    val locale = if (zh) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
+    val pattern = if (day.year != today.year) R.string.day_heading_year else R.string.day_heading
+    val date = day.format(DateTimeFormatter.ofPattern(strings.text(pattern), locale))
+    val unit = MaterialTheme.typography.titleLarge.fontSize
+    val text = if (!zh) AnnotatedString(date) else buildAnnotatedString {
+        date.replace(" ", "").forEach { c ->
+            if (c.isDigit()) append(c) else withStyle(SpanStyle(fontSize = unit)) { append(c) }
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(text, style = MaterialTheme.typography.headlineMedium, fontFamily = FontFamily.Serif,
+            maxLines = 1)
+        Icon(PhIcons.Down, null, Modifier.size(20.dp), tint = tacitColors.muted)
+    }
+}
+
+/** "Today, Friday" under the date; earlier years are already in the date itself. */
+@Composable
+private fun dayNote(day: LocalDate, today: LocalDate): String {
     val strings = uiStrings()
     val locale = if (uiFormat().lang == AppLang.ZH) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
-    fun date(pattern: Int) = day.format(DateTimeFormatter.ofPattern(strings.text(pattern), locale))
-    val weekday = date(R.string.weekday_pattern)
-    val which = when {
-        day == today -> strings.text(R.string.today)
-        day == today.minusDays(1) -> strings.text(R.string.yesterday)
-        day.year != today.year -> date(R.string.year_pattern)
+    val weekday = day.format(DateTimeFormatter.ofPattern(strings.text(R.string.weekday_pattern), locale))
+    val which = when (day) {
+        today -> strings.text(R.string.today)
+        today.minusDays(1) -> strings.text(R.string.yesterday)
         else -> null
     }
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(date(R.string.day_heading), style = MaterialTheme.typography.headlineMedium, fontFamily = FontFamily.Serif)
-            Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(20.dp), tint = tacitColors.muted)
-        }
-        Caption(which?.let { strings.text(R.string.day_heading_note, it, weekday) } ?: weekday)
-    }
+    return which?.let { strings.text(R.string.day_heading_note, it, weekday) } ?: weekday
+}
+
+/** The label of the "go on to the day before" line at the end of a day. */
+@Composable
+private fun readEarlierLabel(day: LocalDate, today: LocalDate): String {
+    val strings = uiStrings()
+    if (day == today.minusDays(1)) return strings.text(R.string.read_yesterday)
+    val locale = if (uiFormat().lang == AppLang.ZH) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
+    val pattern = if (day.year != today.year) R.string.day_heading_year else R.string.day_heading
+    return strings.text(R.string.read_previous_day, day.format(DateTimeFormatter.ofPattern(strings.text(pattern), locale)))
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -834,7 +891,7 @@ private fun VoiceConfirmation(
                 FilledIconButton(onClick = play, enabled = enabled,
                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = tacitColors.fill, contentColor = tacitColors.ink)) {
                     Crossfade(playing, animationSpec = Motion.quick(), label = "play") {
-                        if (it) Icon(Icons.Outlined.Stop, strings.text(R.string.preview_stop)) else Icon(Icons.Outlined.PlayArrow, strings.text(R.string.preview_play))
+                        if (it) Icon(PhIcons.Stop, strings.text(R.string.preview_stop)) else Icon(PhIcons.Play, strings.text(R.string.preview_play))
                     }
                 }
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
@@ -995,7 +1052,7 @@ private fun RecordedConversation(
                 }
             }
         }
-        if (target != null) DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+        if (target != null) TacitMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(strings.text(R.string.activity_rewrite)) }, onClick = {
                 menu = false
                 actions.rewrite(target, description ?: summary?.summary ?: draftExcerpt)

@@ -1,14 +1,13 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.ui.components.PhIcons
+
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -201,7 +200,7 @@ private fun TranscriptAudioLine(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         TranscriptWords(text, Modifier.weight(1f), matches, onLocated)
-        Icon(if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, label, Modifier.size(20.dp),
+        Icon(if (playing) PhIcons.Stop else PhIcons.Play, label, Modifier.size(20.dp),
             tint = if (playing) tacitColors.accent else tacitColors.muted)
     }
 }

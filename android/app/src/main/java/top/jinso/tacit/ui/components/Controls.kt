@@ -10,9 +10,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -81,10 +78,10 @@ internal fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 /** 卡片里每一行文字离卡片边的距离。卡片外的组标题和组下说明也缩进这么多，和行文字对齐（Mac 设置同样）。 */
 internal val GroupTextInset = 12.dp
 
-/** 卡片上方的组标题。 */
+/** 卡片上方的组标题。上面多留 8dp，和上一组的卡片说明拉开，读起来不会接成一段。 */
 @Composable
 internal fun GroupLabel(text: String, modifier: Modifier = Modifier) =
-    SectionLabel(text, modifier.padding(horizontal = GroupTextInset))
+    SectionLabel(text, modifier.padding(start = GroupTextInset, end = GroupTextInset, top = 8.dp))
 
 /** 卡片外的一句说明（组下说明、连接状态），和卡片里的行文字对齐。 */
 @Composable
@@ -129,7 +126,7 @@ internal fun SettingsRow(
         if (trailing != null) trailing()
         else if (onClick != null) {
             if (expanded != null) ExpandChevron(expanded, tacitColors.muted)
-            else Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = tacitColors.muted)
+            else Icon(PhIcons.Next, null, Modifier.size(16.dp), tint = tacitColors.muted)
         }
     }
 }
@@ -139,9 +136,9 @@ internal fun NoticeRow(text: String, onClick: () -> Unit) {
     Surface(color = tacitColors.fill, shape = MaterialTheme.shapes.medium, onClick = onClick) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(16.dp), tint = tacitColors.attention)
+            Icon(PhIcons.Problem, null, Modifier.size(16.dp), tint = tacitColors.attention)
             Text(text, Modifier.weight(1f), color = tacitColors.ink)
-            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = tacitColors.muted)
+            Icon(PhIcons.Next, null, Modifier.size(16.dp), tint = tacitColors.muted)
         }
     }
 }
@@ -151,8 +148,8 @@ internal enum class Mark { OK, PROBLEM, UNKNOWN }
 @Composable
 internal fun StatusMark(mark: Mark) = Crossfade(mark, animationSpec = Motion.quick(), label = "status-mark") { mark ->
     when (mark) {
-        Mark.OK -> Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = tacitColors.accent)
-        Mark.PROBLEM -> Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(18.dp), tint = tacitColors.attention)
+        Mark.OK -> Icon(PhIcons.Check, null, Modifier.size(18.dp), tint = tacitColors.accent)
+        Mark.PROBLEM -> Icon(PhIcons.Problem, null, Modifier.size(18.dp), tint = tacitColors.attention)
         Mark.UNKNOWN -> {
             val color = tacitColors.faint
             Canvas(Modifier.size(18.dp)) {
@@ -182,7 +179,7 @@ internal fun TonalButton(
         contentColor = if (enabled) tacitColors.ink else tacitColors.muted.copy(alpha = .6f),
     ) {
         Box(
-            Modifier.heightIn(min = 36.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+            Modifier.heightIn(min = 36.dp).padding(horizontal = 12.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(label, style = MaterialTheme.typography.labelLarge)
@@ -221,7 +218,7 @@ internal fun PageBar(title: String, onBack: () -> Unit, close: Boolean = false, 
         },
         navigationIcon = {
             IconButton(onClick = onBack) {
-                Icon(if (close) Icons.Outlined.Close else Icons.AutoMirrored.Outlined.ArrowBack, if (close) strings.text(R.string.close) else strings.text(R.string.back))
+                Icon(if (close) PhIcons.Close else PhIcons.Back, if (close) strings.text(R.string.close) else strings.text(R.string.back))
             }
         },
         actions = actions,
@@ -232,7 +229,7 @@ internal fun PageBar(title: String, onBack: () -> Unit, close: Boolean = false, 
 @Composable
 internal fun PrivacyLock() {
     val strings = uiStrings()
-    Icon(Icons.Outlined.Lock, strings.text(R.string.private_record), Modifier.size(16.dp), tint = tacitColors.muted)
+    Icon(PhIcons.Lock, strings.text(R.string.private_record), Modifier.size(16.dp), tint = tacitColors.muted)
 }
 
 /** Thin accent progress line; the Material default is a heavy ink bar on this palette. */
@@ -243,3 +240,16 @@ internal fun ProgressLine(modifier: Modifier = Modifier) {
         LinearProgressIndicator(Modifier.fillMaxWidth(), color = tacitColors.accent, trackColor = tacitColors.fill)
     }
 }
+
+/**
+ * A floating menu: raised paper, the floating radius and a hairline edge. In dark mode a shadow barely shows
+ * against the page, so without the line the menu would melt into what is under it.
+ */
+@Composable
+internal fun TacitMenu(
+    expanded: Boolean, onDismissRequest: () -> Unit, modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) = DropdownMenu(
+    expanded, onDismissRequest, modifier, shape = MaterialTheme.shapes.large, containerColor = tacitColors.raised,
+    border = androidx.compose.foundation.BorderStroke(1.dp, tacitColors.line), content = content,
+)
