@@ -196,10 +196,11 @@ test("转发和读窗口名字不同、个别字识别错时，按先后顺序�
   try {
     expect(hub.db.ingest(windowReads()).accepted).toBe(4);
     const batch = forwarded();
-    // The misread in the middle sits between paired messages and is a copy. The last paired one differs by a
-    // character at the edge of what the window read, which a correction would too, so it stays.
-    expect(hub.db.ingest(batch)).toEqual({ accepted: 2, duplicates: 3, rejected: [] });
-    expect(hub.db.stored(batch[2]!.id)).toBeNull();
+    // The two misreads come last in what the window read. Corrections sent after the originals would look the same
+    // there, so both stay; the identical pairs before them are copies.
+    expect(hub.db.ingest(batch)).toEqual({ accepted: 3, duplicates: 2, rejected: [] });
+    expect(hub.db.stored(batch[1]!.id)).toBeNull();
+    expect(hub.db.stored(batch[2]!.id)?.body).toBe("我把排班表发群里了，大家看下");
     expect(hub.db.stored(batch[3]!.id)?.body).toBe("滴灌管换好后记得把阀门拧紧，不然会漏水");
     expect(hub.db.stored(batch[4]!.id)?.body).toBe("明天早上八点在苗圃门口集合");
   } finally { hub.cleanup(); }

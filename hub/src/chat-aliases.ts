@@ -158,9 +158,9 @@ export function buildChatAliases(rows: Iterable<Row>): ChatAliases {
 
 const chatRecord = (prefix = "", sources: Iterable<string> = WECHAT_SOURCES) =>
   `${prefix}source IN (${sourceList(sources)}) AND json_type(${prefix}context,'$.chat')='text'`;
-type AliasStamp = { changed: string; reset: string };
+type AliasStamp = { changed: string; reset: string; privacy?: string };
 type IndexedChat = Row & { rowid: number; id: string };
-type CachedAliases = AliasStamp & { last: number; id: string; index: AliasIndex; aliases: ChatAliases };
+type CachedAliases = AliasStamp & { last: number; id: string; index: AliasIndex; aliases: ChatAliases; hidden: Set<string> | null; hiddenLast: number };
 type AliasScope = "raw" | "distill" | "public";
 const caches: Record<AliasScope, WeakMap<HubDB, CachedAliases>> = { raw: new WeakMap(), distill: new WeakMap(), public: new WeakMap() };
 const scopeFilter: Record<AliasScope, string> = { raw: "", distill: ` AND ${eligibleDistillRoot}`, public: ` AND ${publicRecord}` };
@@ -180,8 +180,9 @@ export function ensureChatAliasState(sql: HubDB["db"]) {
       created_at TEXT NOT NULL, PRIMARY KEY(app,chat));
     CREATE TABLE IF NOT EXISTS wechat_chat_link_runs(name TEXT PRIMARY KEY, at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS wechat_copies(source TEXT NOT NULL, source_ref TEXT NOT NULL, record_id TEXT NOT NULL,
-      forward INTEGER NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(source,source_ref));
+      forward INTEGER NOT NULL, app TEXT, chat TEXT, created_at TEXT NOT NULL, PRIMARY KEY(source,source_ref));
     CREATE INDEX IF NOT EXISTS wechat_copies_record ON wechat_copies(record_id,source,forward);
+    CREATE INDEX IF NOT EXISTS wechat_copies_window ON wechat_copies(app,chat) WHERE forward=0;
     CREATE INDEX IF NOT EXISTS records_chat_alias_source ON records(source) WHERE ${chatRecord("", [MAC_WECHAT_SOURCE, WINDOWS_WECHAT_SOURCE])};
     CREATE TRIGGER IF NOT EXISTS chat_alias_insert AFTER INSERT ON records WHEN ${chatRecord("new.")} BEGIN
       UPDATE chat_alias_state SET changed=hex(randomblob(16)) WHERE k=1;
@@ -198,17 +199,25 @@ export function ensureChatAliasState(sql: HubDB["db"]) {
 
 /**
  * An unchanged stamp avoids counting historical chats. A delete invalidates aliases even when SQLite reuses the rowid.
- * The public scope leaves out private records, and links into a chat that has any.
+ * The public scope leaves out private records. The public and distill scopes leave out links from or into a chat that
+ * has any, so a private chat's name does not show up as another chat's spelling.
  */
 export function chatAliases(hub: HubDB, scope: AliasScope = "raw"): ChatAliases {
   const sql = hub.db;
   const cache = caches[scope];
   const hasState = !!sql.prepare("SELECT 1 FROM sqlite_master WHERE name='chat_alias_state' AND type='table'").get();
   const marker = hasState && sql.prepare<[], AliasStamp>("SELECT changed,reset FROM chat_alias_state WHERE k=1");
+  // A correction can make a record private without touching its row, so these scopes also watch corrections.
+  const guarded = scope !== "raw";
+  const privacy = () => guarded ? sql.prepare<[], { v: string }>(
+    "SELECT COUNT(*)||':'||IFNULL(MAX(rowid),0) v FROM records WHERE source='manual.correction'").get()!.v : undefined;
   const stamp = marker ? marker.get() : undefined;
+  if (stamp) stamp.privacy = privacy();
   const cached = cache.get(hub);
-  if (stamp && cached && cached.changed === stamp.changed && cached.reset === stamp.reset) return cached.aliases;
-  const incremental = stamp && cached && stamp.reset === cached.reset &&
+  if (stamp && cached && cached.changed === stamp.changed && cached.reset === stamp.reset && cached.privacy === stamp.privacy) {
+    return cached.aliases;
+  }
+  const incremental = stamp && cached && stamp.reset === cached.reset && stamp.privacy === cached.privacy &&
     (!cached.id || sql.prepare("SELECT 1 FROM records WHERE id=? AND rowid=?").get(cached.id, cached.last));
   const index = incremental ? cached!.index : new AliasIndex();
   let last = incremental ? cached!.last : 0, id = incremental ? cached!.id : "";
@@ -223,17 +232,26 @@ export function chatAliases(hub: HubDB, scope: AliasScope = "raw"): ChatAliases 
     if (row.rowid > last) { last = row.rowid; id = row.id; }
   }
   const linked = !!sql.prepare("SELECT 1 FROM sqlite_master WHERE name='wechat_chat_links' AND type='table'").get();
-  const hidden = scope === "public" ? new Set(sql.prepare<[], { app: string | null; chat: string }>(`SELECT DISTINCT
-    json_extract(context,'$.app') app,json_extract(context,'$.chat') chat FROM records r WHERE ${chatRecord()} AND NOT ${publicRecord}`)
-    .all().map(row => node(row.app ?? MAC_WECHAT_SOURCE, row.chat))) : null;
-  const links = linked ? sql.prepare<[], { app: string; chat: string; target: string }>("SELECT app,chat,target FROM wechat_chat_links")
-    .all().map(link => ({ from: node(link.app, link.chat), to: node(link.app, link.target), target: link.target }))
-    .filter(link => !hidden?.has(link.to)) : [];
+  const allLinks = linked ? sql.prepare<[], { app: string; chat: string; target: string }>("SELECT app,chat,target FROM wechat_chat_links")
+    .all().map(link => ({ from: node(link.app, link.chat), to: node(link.app, link.target), target: link.target })) : [];
+  // Chats with a private record, needed only once there are links. Between resets only new rows can add one.
+  let hidden: Set<string> | null = null, hiddenLast = 0;
+  if (guarded && allLinks.length) {
+    const reuse = incremental && cached!.hidden ? cached! : null;
+    hiddenLast = sql.prepare<[], { v: number }>("SELECT IFNULL(MAX(rowid),0) v FROM records").get()!.v;
+    hidden = new Set(reuse?.hidden);
+    for (const row of sql.prepare<[number, number], { app: string | null; chat: string }>(`SELECT DISTINCT
+      json_extract(context,'$.app') app,json_extract(context,'$.chat') chat FROM records r
+      WHERE rowid>? AND rowid<=? AND ${chatRecord()} AND NOT ${publicRecord}`).all(reuse?.hiddenLast ?? 0, hiddenLast)) {
+      hidden.add(node(row.app ?? MAC_WECHAT_SOURCE, row.chat));
+    }
+  }
+  const links = allLinks.filter(link => !hidden?.has(link.from) && !hidden?.has(link.to));
   const aliases = index.aliases(links);
   // Can also run inside a live SQLite iterator, where beginning a nested transaction is disallowed.
   const after = marker ? marker.get() : undefined;
-  if (stamp && after?.changed === stamp.changed && after.reset === stamp.reset) {
-    cache.set(hub, { ...stamp, last, id, index, aliases });
+  if (stamp && after?.changed === stamp.changed && after.reset === stamp.reset && privacy() === stamp.privacy) {
+    cache.set(hub, { ...stamp, last, id, index, aliases, hidden, hiddenLast });
   }
   return aliases;
 }

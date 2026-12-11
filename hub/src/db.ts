@@ -384,8 +384,9 @@ export class HubDB {
       // 补写到往日的那些天：当天的草稿有自己的下推节奏，往日的要单独推。
       const lateDays = new Set<string>(), today = localDateString(Date.now());
       const importDays = new Set<string>();
-      // A WeChat message is compared with the other path as part of its whole batch: order and the other messages
-      // tell a misread copy from a different message. Only messages that passed every check below take part.
+      // A WeChat message is compared with the other path as part of its run of WeChat messages in the batch: order and
+      // the other messages tell a misread copy from a different message. Only messages that passed every check below
+      // take part. Any other record first stores the run before it, so it can refer to or collide with those messages.
       const weChat: StoredRecord[] = [], weChatKeys = new Set<string>();
       const admit = (record: StoredRecord, carriedExclusion: boolean) => {
         this.insertStoredRecord(record);
@@ -408,7 +409,18 @@ export class HubDB {
         }
         result.accepted++;
       };
+      const storeWeChat = () => {
+        if (!weChat.length) return;
+        const copies = weChatCopies(this, weChat);
+        for (const record of weChat) {
+          if (copies.has(record.id)) result.duplicates++;
+          else admit(record, false);
+        }
+        weChat.length = 0;
+        weChatKeys.clear();
+      };
       records.forEach((raw, i) => {
+        if (!raw || typeof raw !== "object" || !isWeChatSource((raw as RecordV1).source)) storeWeChat();
         const lineEdit = hasLineCorrection(raw);
         const reject = (status: 400 | 403, errors: string[]) =>
           result.rejected.push({ index: i, errors, ...(lineEdit ? { status } : {}) });
@@ -530,11 +542,7 @@ export class HubDB {
         }
         admit(record, carriedExclusion);
       });
-      const copies = weChatCopies(this, weChat);
-      for (const record of weChat) {
-        if (copies.has(record.id)) result.duplicates++;
-        else admit(record, false);
-      }
+      storeWeChat();
       if (importDays.size) {
         // The message can predate the normal organizer's starting point.
         const enqueue = this.db.prepare("INSERT OR IGNORE INTO history_import_days VALUES(?)");
