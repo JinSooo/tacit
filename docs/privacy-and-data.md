@@ -13,6 +13,7 @@ Tacit is designed to keep your personal history under your own control while bei
 | --- | --- | --- |
 | **Database (`history.db`)** | Yes | Encrypted locally with SQLCipher. |
 | **Screenshots** | Memory only | Used transiently in memory for Screen text extraction and never written to disk. |
+| **Screen text** | Yes | Searchable for 48 hours after the activity ends, then cleared from the active database and search index while the app, title, URL, duration, and capture method remain. |
 | **Original audio** | Yes (by default) | Encrypted locally on the recording device; retained for 7 days by default (configurable to custom days or **Don't auto-delete**). |
 | **Summary model requests** | Depends on model | Sent to the provider you configure in **Settings › AI › Summary model** on Mac or **Settings › AI models** on Windows (Anthropic, OpenAI-compatible API, the model service used by your signed-in Claude Code / Codex account, or a self-hosted OpenAI-compatible endpoint). |
 | **Android conversation search and sharing** | Search stays on the phone | **Search** uses transcripts saved on this phone. **Share** hands the conversation text to the Android app you choose. **Copy** puts the same text on the clipboard. |
