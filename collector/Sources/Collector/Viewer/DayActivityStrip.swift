@@ -2,6 +2,7 @@ import SwiftUI
 import CollectorCore
 
 struct DayActivityStrip: View {
+  @Environment(\.readingScale) private var readingScale
   @Environment(\.viewerAccent) private var accent
   let intervals: [DateInterval]
   let day: Date
@@ -35,7 +36,7 @@ struct DayActivityStrip: View {
         .frame(height: 14)
         Text(ReviewTime.clock(end, on: day))
       }
-      .font(.system(size: TextSize.meta).monospacedDigit())
+      .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)).monospacedDigit())
       .foregroundStyle(Palette.muted)
       .padding(.vertical, 4)
       .accessibilityElement(children: .ignore)

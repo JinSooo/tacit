@@ -77,6 +77,7 @@ struct SettingsPage: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Palette.paper)
     .navigationTitle(store.settingsGroup.title)
+    .environment(\.readingScale, 1)
     .task(id: store.remoteBackend?.context.binding.route) {
       guard let model = store.remoteBackend, model.isRemote else { return }
       while !Task.isCancelled {
@@ -97,6 +98,7 @@ struct SettingsSubpageView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .background(Palette.paper)
       .navigationTitle(page.title)
+      .environment(\.readingScale, 1)
   }
 
   @ViewBuilder private var content: some View {
