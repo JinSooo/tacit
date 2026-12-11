@@ -92,6 +92,12 @@
     <string name="delete_record_title">删除这条记录？</string>
     <string name="activity_actions">这段的操作</string>
     <string name="timeline_edit_hint">长按一段可以改写或删除</string>
+    <string name="minor_items_count">%1$s 段零碎内容</string>
+    <string name="minor_items_summary">%1$s–%2$s · %3$s 段零碎内容</string>
+    <string name="minor_items_expand">展开 %1$s 段零碎内容</string>
+    <string name="minor_items_collapse">收起 %1$s 段零碎内容</string>
+    <string name="minor_items_expanded">已展开</string>
+    <string name="minor_items_collapsed">已收起</string>
     <string name="activity_rewrite">改写这段…</string>
     <string name="activity_rewrite_title">改写这段</string>
     <string name="activity_description">描述</string>
