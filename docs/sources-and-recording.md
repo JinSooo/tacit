@@ -100,15 +100,18 @@ Transcription always runs on the device that recorded the audio. Tacit doesn't s
 - When WeChat conversations is enabled, general Screen text skips WeChat to avoid duplicates; even when off, general Screen text strips WeChat's left chat list.
 - Unopened chats, conversation lists and previews, unsent drafts, and media/file preview windows are excluded. For Windows-specific notes and DPI/group-chat caveats, see [Tacit for Windows](windows.md#record-wechat-conversations).
 
-## Save WeChat chats from your phone (Android)
+## Save WeChat chats you forward to Tacit
 
-In WeChat 8.0.78 or later on your phone, long-press a message and select the messages you want (up to 100 at a time). Merge-forward them, choose to forward to another app, and pick **Tacit**.
+WeChat 8.0.78 or later on your phone and WeChat for Mac can forward chat history to another app. Select the messages you want (up to 100 at a time): on your phone, long-press a message and choose Multi-Select; on Mac, right-click a message and choose Multi-Select. Then merge-forward them.
 
-- Your phone must be connected to Tacit on your computer. If it isn't, Tacit asks you to connect first.
+- **Android**: Choose to forward to another app, then pick **Tacit** in the share list. Your phone must be connected to Tacit on your computer. If it isn't, Tacit asks you to connect first.
+- **Mac**: In the forward window, click **Other apps** and pick **Tacit** from the share menu. A small Tacit window opens. If Tacit isn't in the menu, turn on Tacit's sharing extension in System Settings.
+
+After that:
+
 - Tacit reads only the text in the file WeChat hands over. It doesn't open attachments or go online. Photos and videos are skipped; text, links, file names, and emoji are kept.
-- The first time, Tacit asks which name is yours. For a new group chat, it asks for the group's name once, or uses the first few speakers' names if you leave it blank. It remembers both.
-- Messages appear in your Timeline at the time they were sent. Sharing the same batch again adds nothing, and messages you deleted don't come back. If your computer already recorded the same message from the WeChat window, Tacit keeps one copy.
-- WeChat for Mac has the same forwarding option, but Tacit doesn't accept it yet.
+- The first time, Tacit asks which name is yours. For a new group chat, it asks you to confirm the group's name once, or uses the first few speakers' names if you leave it blank. Each device remembers both. If Tacit has been reading that chat in the WeChat window on your Mac, both are filled in for you to confirm, on the Mac and on a phone connected to it.
+- Messages appear in your Timeline at the time they were sent. Forwarding the same batch again adds nothing, and messages you deleted don't come back. If Tacit already recorded the same message from the WeChat window, or you forwarded it from another device, Tacit keeps the copy it got first, even when the window showed a different name or misread a character. If the messages match a chat Tacit read from the WeChat window, they're listed under that chat's name, even if you saved them under another name.
 
 ## Local file plugins
 

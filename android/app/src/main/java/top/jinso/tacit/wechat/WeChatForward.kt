@@ -2,14 +2,14 @@ package top.jinso.tacit.wechat
 
 import top.jinso.tacit.core.Draft
 import top.jinso.tacit.sources.Sources
+import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.time.DateTimeException
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
-import java.time.format.DateTimeParseException
-import java.time.format.ResolverStyle
 import java.util.Locale
 
 internal data class WeChatMessage(
@@ -18,33 +18,66 @@ internal data class WeChatMessage(
 
 internal const val WECHAT_APP = "com.tencent.mm"
 
-private val messageHeader = Regex("""(?m)^·([^\n]+)\n([0-9]{4}年[0-9]{1,2}月[0-9]{1,2}日 [0-9]{2}:[0-9]{2})\n""")
-private val exportedTime = DateTimeFormatter.ofPattern("uuuu年M月d日 HH:mm", Locale.ROOT)
-    .withResolverStyle(ResolverStyle.STRICT)
+/** The Hub's guess at which chat a forwarded export came from; [speakers] maps export names to "is the user". */
+internal data class WeChatChatMatch(val chat: String?, val speakers: Map<String, Boolean>) {
+    companion object {
+        fun decode(json: JSONObject): WeChatChatMatch {
+            val chat = if (json.isNull("chat")) null else json.optString("chat").trim().takeIf(String::isNotEmpty)
+            val speakers = json.optJSONObject("speakers")
+            val known = speakers?.keys()?.asSequence()?.mapNotNull { name ->
+                when (speakers.optString(name)) {
+                    "me" -> name to true
+                    "other" -> name to false
+                    else -> null
+                }
+            }?.toMap().orEmpty()
+            return WeChatChatMatch(chat, known)
+        }
+    }
+}
+
+// Chinese WeChat writes "·name" over "2026年2月3日 01:02"; the English interface writes "2026-12-1 10:21",
+// or "2026/12/11 10:21" in Android WeChat 8.0.80. The Mac app also carries padded variants, so spacing and
+// zero padding are accepted; field values stay strict.
+private val messageHeader = Regex(
+    """(?m)^·([^\n]+)\n[ \t]*(?:([0-9]{4})年([0-9]{1,2})月([0-9]{1,2})日|([0-9]{4})[-/]([0-9]{1,2})[-/]([0-9]{1,2}))""" +
+        """[ \t]+([0-9]{1,2}):([0-9]{2})[ \t]*\n""",
+)
 private val identityMinute = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm", Locale.ROOT)
+
+/** Kotlin whitespace plus NEL; the Mac port trims exactly this set around senders and bodies. */
+private fun Char.isExportSpace() = isWhitespace() || this == '\u0085'
 
 internal fun parseWeChatTranscript(raw: String, zone: ZoneId): List<WeChatMessage>? {
     val text = raw.removePrefix("\uFEFF").replace("\r\n", "\n")
-    var header = messageHeader.find(text)?.takeIf { it.range.first == 0 }
+    // Blank lines may precede the first message; any other text before it means this is not an export.
+    val start = text.indexOfFirst { !it.isExportSpace() }
+    if (start < 0) return null
+    var header = messageHeader.find(text, start)?.takeIf { it.range.first == start }
     if (header == null) return null
     val messages = mutableListOf<WeChatMessage>()
     while (header != null) {
-        val sender = header.groupValues[1]
-        if (sender.isBlank()) return null
+        val (name, year, month, day, numericYear, numericMonth, numericDay, hour, minuteOfHour) = header.destructured
+        val sender = name.trim { it.isExportSpace() }
+        if (sender.isEmpty()) return null
         val minute = try {
-            LocalDateTime.parse(header.groupValues[2], exportedTime)
-        } catch (_: DateTimeParseException) {
+            LocalDateTime.of(
+                year.ifEmpty { numericYear }.toInt(), month.ifEmpty { numericMonth }.toInt(), day.ifEmpty { numericDay }.toInt(),
+                hour.toInt(), minuteOfHour.toInt(),
+            )
+        } catch (_: DateTimeException) {
             return null
         }
         val offset = header.range.last + 1
         header = header.next()
-        val body = text.substring(offset, header?.range?.first ?: text.length).trim { it.isWhitespace() || it == '\u0085' }
+        val body = text.substring(offset, header?.range?.first ?: text.length).trim { it.isExportSpace() }
         messages += WeChatMessage(sender, minute.atZone(zone), body, minute)
     }
     return messages
 }
 
-private val mediaPlaceholder = Regex("""\[(?:图片|视频)] +\S.*""")
+// "[Photo]" is what older English-interface exports wrote; current ones write "[Image]".
+private val mediaPlaceholder = Regex("""\[(?:图片|视频|Image|Photo|Video)] +\S.*""")
 
 internal fun skipWeChatMedia(body: String): Boolean {
     val lines = body.lineSequence().map(String::trim).filter(String::isNotEmpty)

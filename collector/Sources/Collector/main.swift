@@ -325,8 +325,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var widgetPublisher: WidgetSnapshotPublisher?
   private var readyForTimelineURL = false
   private var pendingTimelineDay: Date?
+  /// What the WeChat window reader recorded lately, so a chat forwarded from this Mac can be recognized.
+  private let weChatRecentReads = WeChatRecentReads()
+  @MainActor private lazy var weChatImport = WeChatImportWindow(
+    dataDirectory: config.dataDir, device: config.device, recentReads: { [weChatRecentReads] in weChatRecentReads.snapshot() }
+  ) { [unowned self] records, onQueued in
+    self.hub.enqueue(records, onQueued: onQueued)
+  }
+  @MainActor private var weChatInbox: WeChatInboxWatcher?
   lazy var segmenter = Segmenter(device: config.device)
-  lazy var wechat = WeChatCollector(device: config.device, ocr: ocr, send: { [weak self] in self?.hub.enqueue($0) })
+  lazy var wechat = WeChatCollector(device: config.device, ocr: ocr, recentReads: weChatRecentReads,
+                                    send: { [weak self] in self?.hub.enqueue($0) })
   let ax = AXReader()
   let ocr = OCRReader()
   let captureQueue = DispatchQueue(label: "tacit.capture", qos: .utility)
@@ -518,13 +527,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     readyForTimelineURL = true
     MainActor.assumeIsolated { viewer.store.update.start() }
+    // WeChat's "Other apps" is the macOS share menu; Tacit's share extension leaves the chat in this inbox.
+    if let inbox = WeChatInbox.directory, let plugins = Bundle.main.builtInPlugInsURL,
+       case let appex = plugins.appendingPathComponent("TacitShare.appex"), FileManager.default.fileExists(atPath: appex.path) {
+      MainActor.assumeIsolated {
+        let watcher = WeChatInboxWatcher(directory: inbox) { [unowned self] in self.weChatImport.receive($0) }
+        if !watcher.start() { DiagnosticLog.shared.record(.weChatForwardUnavailable(.inbox)) }
+        weChatInbox = watcher
+      }
+      ShareExtensionSetup.run(appex: appex) { DiagnosticLog.shared.record(.weChatForwardUnavailable(.shareExtension)) }
+    }
     if let day = pendingTimelineDay {
       pendingTimelineDay = nil
       MainActor.assumeIsolated { viewer.show(.timelineDay(day)) }
-    } else if awaitingHistoryChoice || LaunchWindowPolicy.opensWindow(source: launchSource, loginAt: LoginSession.consoleLoginDate(),
+    } else if !weChatImport.hasPending,
+              awaitingHistoryChoice || LaunchWindowPolicy.opensWindow(source: launchSource, loginAt: LoginSession.consoleLoginDate(),
                                                                      firstPreparedAt: firstPreparedAt) {
       viewer.show()
     }
+    weChatImport.start()
     ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] _ in self?.updateAudio() }
     ws.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in self?.tick() }
     for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
@@ -599,10 +620,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   func applicationDidBecomeActive(_ notification: Notification) { observeCaptureState() }
 
   func application(_ application: NSApplication, open urls: [URL]) {
-    guard let day = urls.lazy.compactMap({ WidgetSnapshot.timelineDate(from: $0) }).first,
-          day <= Date() else { return }
-    if readyForTimelineURL { MainActor.assumeIsolated { viewer.show(.timelineDay(day)) } }
-    else { pendingTimelineDay = day }
+    let opened = WeChatImportOpenURLs(urls)
+    if let day = opened.timelineDay {
+      if readyForTimelineURL { MainActor.assumeIsolated { viewer.show(.timelineDay(day)) } }
+      else { pendingTimelineDay = day }
+    }
+    if !opened.archives.isEmpty {
+      MainActor.assumeIsolated { weChatImport.receive(opened.archives) }
+    }
   }
 
   func applicationWillTerminate(_ n: Notification) {

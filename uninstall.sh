@@ -38,11 +38,14 @@ done
 # 重新安装时按全新安装重新准备。
 rm -f "$DATA/app-setup.json" "$LEGACY_DATA/app-setup.json"
 rm -rf "$DATA/widget" "$LEGACY_DATA/widget"
+# 共享扩展放进来、还没导入的微信聊天是明文副本，不随数据保留。
+rm -rf "$DATA/wechat-inbox"
 for app in "/Applications/Tacit.app" "$HOME/Applications/Tacit.app" \
            "/Applications/Record Anything.app" "$HOME/Applications/Record Anything.app"; do
   if tacit_owns_bundle "$app"; then
-    widget="$app/Contents/PlugIns/TacitWidget.appex"
-    if [ -d "$widget" ]; then pluginkit -r "$widget" 2>/dev/null || true; fi
+    for plugin in "$app/Contents/PlugIns/TacitWidget.appex" "$app/Contents/PlugIns/TacitShare.appex"; do
+      if [ -d "$plugin" ]; then pluginkit -r "$plugin" 2>/dev/null || true; fi
+    done
     rm -rf "$app"
   fi
 done

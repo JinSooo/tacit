@@ -16,13 +16,13 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { WireError } from "./devices/envelope.ts";
 import { localDateString, localDayStart } from "./local-date.ts";
 import { ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
-import { ANDROID_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
 import { redactRecord, redactString } from "./redact.ts";
-import { AUDIO_SOURCES, deviceAllowsSource, localAudioCaptureSchema, requiresSourceRef } from "./record-sources.ts";
+import { AUDIO_SOURCES, deviceAllowsSource, isWeChatSource, localAudioCaptureSchema, requiresSourceRef } from "./record-sources.ts";
 import { bigram, recordListCursor, recordSearchIndexes, selectRecordPage, type RecordListOptions } from "./record-search.ts";
 import { checkRecordFts, insertRecordFts, rebuildRecordFts, recordFtsSchema, startRecordFtsMaintenance } from "./record-fts.ts";
 import { ensureChatAliasState } from "./chat-aliases.ts";
-import { duplicateWeChatMessage } from "./wechat-duplicates.ts";
+import { learnForwardedChatLinks, weChatCopies } from "./wechat-match.ts";
+import { isForwardImport } from "./chat.ts";
 import { ensureSummarySearch } from "./summary-search.ts";
 import { ensureQuoteMarks, withdrawPrivateQuoteMarks } from "./quote-marks.ts";
 import { correctionFamily, ensureRecordCatalog, newestCorrection, privateLineage, publicRecord, recordRoot, recordTextHash } from "./record-catalog.ts";
@@ -280,6 +280,10 @@ export class HubDB {
         ensureRecordCatalog(this.db);
         ensureQuoteMarks(this.db);
         ensureChatAliasState(this.db);
+        if (!this.db.prepare("SELECT 1 FROM wechat_chat_link_runs WHERE name='forwarded-chat-links'").get()) {
+          learnForwardedChatLinks(this);
+          this.db.prepare("INSERT INTO wechat_chat_link_runs VALUES('forwarded-chat-links',?)").run(new Date().toISOString());
+        }
         ensureSummarySearch(this.db);
         ensureAgentAuditSchema(this);
         this.withdrawLegacyNestedCorrections();
@@ -380,6 +384,15 @@ export class HubDB {
       // 补写到往日的那些天：当天的草稿有自己的下推节奏，往日的要单独推。
       const lateDays = new Set<string>(), today = localDateString(Date.now());
       const importDays = new Set<string>();
+      // A WeChat message is compared with the other path as part of its whole batch: order and the other messages
+      // tell a misread copy from a different message. Records that will be refused below are left out.
+      const copies = weChatCopies(this, records.flatMap(raw => {
+        if (!raw || typeof raw !== "object" || !isWeChatSource((raw as RecordV1).source) || !validateRecord(raw).ok) return [];
+        const r = raw as RecordV1;
+        if (device !== undefined && r.device !== device) return [];
+        if (exists.get(r.id, r.source, r.source_ref ?? null, r.id, r.source, r.source_ref ?? null)) return [];
+        return [redactRecord(r)];
+      }));
       records.forEach((raw, i) => {
         const lineEdit = hasLineCorrection(raw);
         const reject = (status: 400 | 403, errors: string[]) =>
@@ -492,7 +505,7 @@ export class HubDB {
         } else {
           record = { ...redactRecord(r), t_received: now };
         }
-        if (duplicateWeChatMessage(this, record)) {
+        if (copies.has(record.id)) {
           result.duplicates++;
           return;
         }
@@ -510,7 +523,7 @@ export class HubDB {
           const date = localDateString(Date.parse(record.t_start));
           if (date < today) lateDays.add(date);
         }
-        if (record.source === ANDROID_WECHAT_SOURCE && record.sensitivity !== "private") {
+        if (isForwardImport(record) && record.sensitivity !== "private") {
           const date = localDateString(Date.parse(record.t_start));
           if (localDayStart(date) !== null) importDays.add(date);
         }

@@ -11,11 +11,17 @@ import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
  * Mac 直接从微信读到的名字是准的：两个都直接读到过就是两个聊天，合并时也优先用它。
  */
 export class ChatAliases {
-  constructor(private readonly canonical: ReadonlyMap<string, string>, private readonly groups: readonly string[][]) {}
+  constructor(private readonly canonical: ReadonlyMap<string, string>, private readonly groups: readonly string[][],
+    private readonly windowed: ReadonlySet<string> = new Set()) {}
 
   /** 这个聊天名该显示、分组时用的写法；没有别的写法时原样返回。 */
   name(app: string, chat: string): string {
     return this.canonical.get(node(app, chat)) ?? chat;
+  }
+
+  /** 微信窗口里出现过这个名字；只在转发导入里出现的名字是导入时猜的。 */
+  windowChat(app: string, chat: string): boolean {
+    return this.windowed.has(node(app, chat));
   }
 
   /** 搜索词落在某个聊天名里时，换成同一聊天其他写法里对应的那几个字。 */
@@ -58,13 +64,14 @@ export function nearChatNames(a: string, b: string): boolean {
   return prev[y.length]! <= limit;
 }
 
-type Row = { app: string | null; chat: string; me: number | null; shown: string | null; selected?: number; exact?: number; body: string };
+type Row = { app: string | null; chat: string; me: number | null; shown: string | null; selected?: number; exact?: number; forward?: number | null; body: string };
 
 /** 记录按新增逐条加进来；聚类每次从内存里的计数重算，不再读库。 */
 class AliasIndex {
   private readonly spellings = new Map<string, Map<string, number>>();
   private readonly selectedCounts = new Map<string, number>();
   private readonly exact = new Set<string>();
+  private readonly windowed = new Set<string>();
   private readonly messages = new Map<string, Set<string>>();
 
   add(row: Row) {
@@ -74,6 +81,7 @@ class AliasIndex {
     this.spellings.set(id, counts);
     if (row.selected) this.selectedCounts.set(id, (this.selectedCounts.get(id) ?? 0) + 1);
     if (row.exact) this.exact.add(id);
+    if (!row.forward) this.windowed.add(id);
     // 没有时间分隔的消息不能当作“同一条”的证据：不同聊天里的同一句话太容易撞上。
     const text = chatBodyKey(row.body);
     if (!text || !row.shown) return;
@@ -83,8 +91,9 @@ class AliasIndex {
     this.messages.set(content, owners);
   }
 
-  aliases(): ChatAliases {
-    const { spellings, messages } = this;
+  aliases(links: readonly { from: string; to: string; target: string }[] = []): ChatAliases {
+    // Links may name a chat whose window reads are still arriving in the same batch; copies keep the index unchanged.
+    const spellings = new Map(this.spellings), windowed = new Set(this.windowed), { messages } = this;
     const shared = new Map<string, { count: number; strong: boolean }>();
     for (const [content, owners] of messages) {
       if (owners.size < 2 || owners.size > 6) continue;
@@ -110,6 +119,14 @@ class AliasIndex {
       parent.set(rb, ra);
       if (exact.has(rb)) exact.add(ra);
     }
+    // 转发导入的名字是猜的，内容对上了窗口里的某个聊天就并进去（hub/src/wechat-match.ts 记下的对应）。
+    for (const { from, to, target } of links) {
+      // Either side may have no stored record yet: the first export under a name, or a window read in the same batch.
+      if (!spellings.has(from)) spellings.set(from, new Map());
+      if (!spellings.has(to)) { spellings.set(to, new Map([[target, 0]])); windowed.add(to); }
+      const ra = find(to), rb = find(from);
+      if (ra !== rb) parent.set(rb, ra);
+    }
     const clusters = new Map<string, string[]>();
     for (const id of spellings.keys()) {
       const root = find(id);
@@ -120,11 +137,13 @@ class AliasIndex {
     const canonical = new Map<string, string>(), groups: string[][] = [];
     for (const ids of clusters.values()) {
       if (ids.length < 2) continue;
-      const main = display(ids.find(id => this.exact.has(id)) ?? [...ids].sort((a, b) => (this.selectedCounts.get(b) ?? 0) - (this.selectedCounts.get(a) ?? 0) || total(b) - total(a) || a.localeCompare(b))[0]!);
+      const main = display(ids.find(id => this.exact.has(id)) ?? [...ids].sort((a, b) =>
+        Number(windowed.has(b)) - Number(windowed.has(a)) ||
+        (this.selectedCounts.get(b) ?? 0) - (this.selectedCounts.get(a) ?? 0) || total(b) - total(a) || a.localeCompare(b))[0]!);
       for (const id of ids) canonical.set(id, main);
       groups.push(ids.flatMap(id => [...spellings.get(id)!.keys()]));
     }
-    return new ChatAliases(canonical, groups);
+    return new ChatAliases(canonical, groups, windowed);
   }
 }
 
@@ -152,6 +171,9 @@ export function ensureChatAliasState(sql: HubDB["db"]) {
   sql.exec(`
     CREATE TABLE IF NOT EXISTS chat_alias_state(k INTEGER PRIMARY KEY, changed TEXT NOT NULL, reset TEXT NOT NULL);
     INSERT OR IGNORE INTO chat_alias_state VALUES(1,'','');
+    CREATE TABLE IF NOT EXISTS wechat_chat_links(app TEXT NOT NULL, chat TEXT NOT NULL, target TEXT NOT NULL,
+      created_at TEXT NOT NULL, PRIMARY KEY(app,chat));
+    CREATE TABLE IF NOT EXISTS wechat_chat_link_runs(name TEXT PRIMARY KEY, at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS records_chat_alias_source ON records(source) WHERE ${chatRecord("", [MAC_WECHAT_SOURCE, WINDOWS_WECHAT_SOURCE])};
     CREATE TRIGGER IF NOT EXISTS chat_alias_insert AFTER INSERT ON records WHEN ${chatRecord("new.")} BEGIN
       UPDATE chat_alias_state SET changed=hex(randomblob(16)) WHERE k=1;
@@ -182,17 +204,28 @@ export function chatAliases(hub: HubDB, scope: "raw" | "distill" = "raw"): ChatA
   cache.delete(hub);
   const rows = sql.prepare<[number], IndexedChat>(`SELECT rowid,id,json_extract(context,'$.app') app,
     json_extract(context,'$.chat') chat,json_extract(context,'$.extra.from_me') me,json_extract(context,'$.extra.shown_time') shown,
-    json_extract(context,'$.extra.chat_name_source')='selected_row' selected,json_extract(capture,'$.method')='ax' exact,body
+    json_extract(context,'$.extra.chat_name_source')='selected_row' selected,json_extract(capture,'$.method')='ax' exact,
+    json_extract(context,'$.extra.import')='forward' forward,body
     FROM records r WHERE ${chatRecord()} AND rowid>?${scope === "distill" ? ` AND ${eligibleDistillRoot}` : ""}`).iterate(last);
   for (const row of rows) {
     index.add(row);
     if (row.rowid > last) { last = row.rowid; id = row.id; }
   }
-  const aliases = index.aliases();
+  const linked = !!sql.prepare("SELECT 1 FROM sqlite_master WHERE name='wechat_chat_links' AND type='table'").get();
+  const links = linked ? sql.prepare<[], { app: string; chat: string; target: string }>("SELECT app,chat,target FROM wechat_chat_links")
+    .all().map(link => ({ from: node(link.app, link.chat), to: node(link.app, link.target), target: link.target })) : [];
+  const aliases = index.aliases(links);
   // Can also run inside a live SQLite iterator, where beginning a nested transaction is disallowed.
   const after = marker ? marker.get() : undefined;
   if (stamp && after?.changed === stamp.changed && after.reset === stamp.reset) {
     cache.set(hub, { ...stamp, last, id, index, aliases });
   }
   return aliases;
+}
+
+/** Remembers that a name a forwarded export was saved under is the window chat its messages matched. */
+export function linkForwardedChat(sql: HubDB["db"], app: string, chat: string, target: string) {
+  sql.prepare("INSERT OR REPLACE INTO wechat_chat_links(app,chat,target,created_at) VALUES(?,?,?,?)")
+    .run(aliasApp(app), chatKey(chat), target, new Date().toISOString());
+  sql.prepare("UPDATE chat_alias_state SET changed=hex(randomblob(16)) WHERE k=1").run();
 }

@@ -170,6 +170,8 @@ public struct BackgroundLogEvent {
     case "status_write_failed": return L10n.text(zh: "无法保存运行状态", en: "Couldn't save the runtime status")
     case "audio_worker_launch_failed": return L10n.text(zh: "无法启动转写", en: "Couldn't start transcription")
     case "audio_worker_exit": return L10n.text(zh: "转写已停止", en: "Transcription stopped")
+    case "wechat_forward_unavailable":
+      return L10n.text(zh: "收不到从微信转发的聊天", en: "Chats forwarded from WeChat can't be received")
     default: break
     }
     if let location = fields["location"]?.text {

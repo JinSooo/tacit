@@ -26,6 +26,8 @@
             android:exported="true" android:theme="@style/Theme.Tacit.Share" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
+                <!-- WeChat 8.0.80 shares its single export ZIP as a multiple-item share. -->
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/zip" />
                 <data android:mimeType="application/x-zip-compressed" />

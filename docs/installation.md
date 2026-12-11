@@ -14,6 +14,7 @@ Start with the [README](../README.en.md) if you're new to Tacit. This guide cove
 | `Contents/MacOS/ra-audio-worker` | On-device transcription process |
 | `Contents/Helpers/Tacit` | Background runtime (Bun). The build uses an official signed Bun distribution, renames it, and re-signs it with Tacit's certificate while keeping its entitlements. macOS therefore names Tacit in background item alerts. |
 | `Contents/PlugIns/TacitWidget.appex` | Medium and large desktop widgets, signed with the app's certificate |
+| `Contents/PlugIns/TacitShare.appex` | Share-menu entry that receives chats forwarded from WeChat, signed with the app's certificate |
 | `Contents/Resources/runtime/` | A snapshot of the Background service, summary jobs, built-in Sources, and Web view |
 | `Contents/Resources/uninstall.sh` | Uninstaller |
 

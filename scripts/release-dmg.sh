@@ -33,13 +33,16 @@ uvx --from dmgbuild==2.0.0 dmgbuild -s scripts/dmg-settings.py -D app=collector/
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$MNT" "$DMG"
 codesign --verify --deep --strict "$MNT/Tacit.app"
 [ -x "$MNT/Tacit.app/Contents/PlugIns/TacitWidget.appex/Contents/MacOS/TacitWidget" ]
+[ -x "$MNT/Tacit.app/Contents/PlugIns/TacitShare.appex/Contents/MacOS/TacitShare" ]
 "$MNT/Tacit.app/Contents/Helpers/Tacit" --version >/dev/null
 [ -f "$MNT/Tacit.app/Contents/Resources/runtime/hub/src/cli.ts" ] && [ -f "$MNT/Tacit.app/Contents/Resources/uninstall.sh" ]
 # 构建号是 14 位构建时间、小组件和应用一致：Sparkle 拿它判断是不是降级，提交号当构建号时 0.13.0 装不上 0.14.0。
 BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$MNT/Tacit.app/Contents/Info.plist")"
 printf '%s\n' "$BUILD" | grep -Eqx '[0-9]{14}' || { echo "CFBundleVersion 应是 14 位构建时间，实际是 $BUILD" >&2; exit 1; }
-[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$MNT/Tacit.app/Contents/PlugIns/TacitWidget.appex/Contents/Info.plist")" = "$BUILD" ] \
-  || { echo "小组件的 CFBundleVersion 和应用不一致" >&2; exit 1; }
+for plugin in TacitWidget TacitShare; do
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$MNT/Tacit.app/Contents/PlugIns/$plugin.appex/Contents/Info.plist")" = "$BUILD" ] \
+    || { echo "$plugin.appex 的 CFBundleVersion 和应用不一致" >&2; exit 1; }
+done
 # 应用内更新：框架在，应用里的公钥和本机的签名钥匙是一对。
 [ -x "$MNT/Tacit.app/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate" ]
 [ "$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$MNT/Tacit.app/Contents/Info.plist")" = "$(bun scripts/sparkle-public-key.ts "$UPDATE_KEY")" ] \

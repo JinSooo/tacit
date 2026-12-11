@@ -124,7 +124,7 @@ private fun ShareForm(
     val suggested = suggestedName(form, strings)
     if (form.asksName) {
         OutlinedTextField(
-            value = form.enteredName ?: suggested,
+            value = form.enteredName ?: form.hubChat ?: suggested,
             onValueChange = onRename,
             label = { Text(strings.text(R.string.wechat_import_chat_name)) },
             modifier = Modifier.fillMaxWidth(),
@@ -135,7 +135,7 @@ private fun ShareForm(
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
         TextButton(onCancel) { Text(strings.text(R.string.cancel)) }
         Button(
-            onClick = { onSave(form.matched?.name ?: form.enteredName?.trim().orEmpty().ifEmpty { suggested }) },
+            onClick = { onSave(form.matched?.name ?: form.enteredName?.trim().orEmpty().ifEmpty { form.hubChat ?: suggested }) },
             enabled = !form.asksWho || form.choice != null,
         ) { Text(strings.text(R.string.wechat_import_save)) }
     }

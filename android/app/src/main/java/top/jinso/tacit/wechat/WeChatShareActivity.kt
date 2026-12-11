@@ -74,8 +74,16 @@ class WeChatShareActivity : ComponentActivity() {
 private val shareTypes = setOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
 
 private fun Intent.weChatUri(context: Context): Uri? {
-    if (action != Intent.ACTION_SEND || type !in shareTypes) return null
-    val uri = runCatching { IntentCompat.getParcelableExtra(this, Intent.EXTRA_STREAM, Uri::class.java) }.getOrNull()
+    if (type !in shareTypes) return null
+    val uri = runCatching {
+        when (action) {
+            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(this, Intent.EXTRA_STREAM, Uri::class.java)
+            // One export arrives as a one-item list; several files are not one chat export.
+            Intent.ACTION_SEND_MULTIPLE ->
+                IntentCompat.getParcelableArrayListExtra(this, Intent.EXTRA_STREAM, Uri::class.java)?.singleOrNull()
+            else -> null
+        }
+    }.getOrNull()
     if (uri?.scheme != "content") return null
     val authority = uri.authority?.substringAfterLast('@') ?: return null
     if (authority == "${context.packageName}.fileprovider" ||
@@ -97,11 +105,25 @@ internal sealed interface WeChatShareState {
         val memory: WeChatMemory,
         val choice: WeChatOwnerChoice? = null,
         val enteredName: String? = null,
+        /** The chat the Hub recognized from messages it already holds; a starting value, still editable. */
+        val hubChat: String? = null,
     ) : WeChatShareState {
         val asksWho = memory.asksWho(batch.speakers)
         val otherSpeakers = batch.others(memory.withOwnerChoice(batch.speakers, choice).knownOwners(batch.speakers))
         val matched = if (!asksWho || choice != null) memory.matchingChat(otherSpeakers) else null
         val asksName get() = (!asksWho || choice != null) && matched == null
+
+        /** Answers "who are you" only when the Hub's matches leave a single answer. */
+        fun withHubMatch(match: WeChatChatMatch): Form {
+            val owners = batch.speakers.filter { match.speakers[it] == true }
+            val answer = when {
+                choice != null || !asksWho -> choice
+                owners.size == 1 -> WeChatOwnerChoice(owners.single())
+                owners.isEmpty() && batch.speakers.all { match.speakers[it] == false } -> WeChatOwnerChoice(null)
+                else -> null
+            }
+            return copy(choice = answer, hubChat = match.chat ?: hubChat)
+        }
     }
 }
 
@@ -146,7 +168,9 @@ internal class WeChatShareModel(application: Application) : AndroidViewModel(app
             if (vault.weChatUploadDestination() != pairing) return@readWeChatShare WeChatShareState.Connect
             if (batch.skipped == messages.size) return@readWeChatShare WeChatShareState.OnlyMedia
             vault.previousWeChatImport(batch)?.let { return@readWeChatShare WeChatShareState.Saved(it) }
-            WeChatShareState.Form(pairing, batch, vault.weChatMemory())
+            val form = WeChatShareState.Form(pairing, batch, vault.weChatMemory())
+            if (form.matched != null) return@readWeChatShare form
+            app.sync.matchWeChatChat(messages.filterNot { skipWeChatMedia(it.body) })?.let(form::withHubMatch) ?: form
         } ?: WeChatShareState.Connect
     }
 

@@ -28,6 +28,24 @@ class WeChatShareTest {
     private val vault = (target.applicationContext as TacitApp).vault
     private val strings = AppLocale.strings(target)
 
+    @Test fun systemShareSheetListsTacitForTheSharesWeChatSends() {
+        // WeChat 8.0.80 sends its one export as SEND_MULTIPLE (Xiaomi, 2026-12-11); older builds used SEND.
+        val sends = listOf(
+            Intent.ACTION_SEND_MULTIPLE to "application/zip",
+            Intent.ACTION_SEND to "application/zip",
+            Intent.ACTION_SEND to "application/octet-stream",
+        )
+        for ((action, type) in sends) {
+            @Suppress("DEPRECATION")
+            val targets = target.packageManager.queryIntentActivities(
+                Intent(action).setType(type), android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+            assertTrue("$action $type", targets.any {
+                it.activityInfo.packageName == target.packageName &&
+                    it.activityInfo.name == WeChatShareActivity::class.java.name
+            })
+        }
+    }
+
     @Test fun sendFromTestProviderQueuesOneImportAndRepeatingDoesNotQueueAgain() {
         // It pairs, imports and then unpairs and deletes, so it only runs on an unpaired, empty installation.
         assumeTrue(FRESH_INSTALL_ONLY, vault.syncConnection() == null && vault.count() == 0L)
@@ -37,9 +55,9 @@ class WeChatShareTest {
         val body = "这里是一条虚构文字 $nonce"
         val transcript = "·$owner\n2026年2月3日 01:02\n$body\n\n·$counterpart\n2026年2月3日 01:03\n[视频] 样片.mp4\n"
         val authority = instrumentation.context.packageName
-        fun share() {
+        fun share(multiple: Boolean = false) {
             target.startActivity(Intent().setClassName(authority, WeChatFixtureSender::class.java.name)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("fixture", transcript))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("fixture", transcript).putExtra("multiple", multiple))
         }
         val connection = JSONObject().put("hub", "fixture-hub").put("device", "fixture-android").put("role", "collect")
         try {
@@ -81,7 +99,8 @@ class WeChatShareTest {
             assertEquals("forward", extra.getString("import"))
 
             waitUntil("success card closes") { findText(saved) == null }
-            share()
+            // WeChat 8.0.80 sends the same export as a one-item SEND_MULTIPLE.
+            share(multiple = true)
             waitForText(strings.quantity(R.plurals.wechat_import_previous, 1, 1))
             assertEquals(listOf(id), vault.list(source = Sources.WECHAT).map { it.id })
             assertEquals(listOf(id), vault.uploadBatch(destination).map { it.first })

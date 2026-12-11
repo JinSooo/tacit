@@ -23,19 +23,19 @@ export function fixture(overrides: Partial<RecordV1> = {}): RecordV1 {
 export function weChatMessage({
   source = MAC_WECHAT_SOURCE, device = "mac", at = "2026-12-10T10:00:00+08:00",
   chat = "合成苗圃群", sender = "示例甲", fromMe = false, body = "带来两袋种子",
-  occurrence = 0, method = "ocr", shownTime = "2026-12-10 10:00",
+  occurrence = 0, method = "ocr", shownTime = "2026-12-10 10:00", imported = source === ANDROID_WECHAT_SOURCE,
 }: {
   source?: string; device?: string; at?: string; chat?: string; sender?: string; fromMe?: boolean; body?: string;
-  occurrence?: number; method?: "ocr" | "ax"; shownTime?: string;
+  occurrence?: number; method?: "ocr" | "ax"; shownTime?: string; imported?: boolean;
 } = {}): RecordV1 {
-  const imported = source === ANDROID_WECHAT_SOURCE, who = fromMe ? "我" : sender;
+  const who = fromMe ? "我" : sender;
   const sourceRef = imported ? "wxf:" + createHash("sha256").update([
     chatKey(chat), fromMe ? "\u0001me" : sender, at.slice(0, 16).replace("T", " "), body, occurrence,
   ].join("\u0000")).digest("hex").slice(0, 24) : `fp:${ulid()}`;
   return fixture({
     source, device, source_ref: sourceRef, t_start: at, title: `微信 · ${chat} · ${who}`, body,
     context: {
-      app: imported ? WECHAT_ANDROID_APP : WECHAT_DESKTOP_APP, chat,
+      app: source === ANDROID_WECHAT_SOURCE ? WECHAT_ANDROID_APP : WECHAT_DESKTOP_APP, chat,
       extra: { sender: who, from_me: fromMe ? 1 : 0, group: 1,
         ...(imported ? { import: "forward" } : { shown_time: shownTime }) },
     },
