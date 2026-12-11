@@ -419,7 +419,7 @@ for (const sample of actions.correction_read) {
     try {
       const store = new DistillStore(ctx.db);
       const date = "2026-12-09";
-      const items = sample.items.map(row => ({ ...segment(row.id, row.record_ids), ...row }));
+      const items = sample.items.map(({ kind: _fixtureKind, ...row }) => ({ ...segment(row.id, row.record_ids), ...row }));
       const records = [...new Set(items.flatMap(row => row.record_ids))].map(id =>
         fixture({ id, source: "manual.note", t_start: items[0]!.t_start, body: "检查了虚构苗圃的标签。" }));
       expect(ctx.db.ingest(records).accepted).toBe(records.length);

@@ -1455,7 +1455,7 @@ function dayOverviewInput(store: DistillStore, date: string, items: ReviewDetail
   const projects = new Map<string, string | null>();
   // 带上开始时刻并按时间排：同一件事后来解决了，模型才能分清哪句是最新状态。
   const activities = store.correctedTimelineItems(date, items).filter(item =>
-    item.active_seconds > 0 && localDateString(Date.parse(item.t_start)) === date)
+    !item.quiet && item.kind !== "focus" && item.active_seconds > 0 && localDateString(Date.parse(item.t_start)) === date)
     .sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start))
     .map(({ t_start, title, description, project_id }) => {
       if (project_id && !projects.has(project_id)) projects.set(project_id, store.project(project_id)?.name ?? null);
