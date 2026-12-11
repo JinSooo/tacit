@@ -412,6 +412,7 @@ test("two encrypted Hubs keep exclusions through real export, import and frozen 
     local.db.db.exec(`
       DROP TRIGGER history_import_excluded; DROP TRIGGER history_import_mapped_exclusion;
       DROP TRIGGER chat_alias_insert; DROP TRIGGER chat_alias_update; DROP TRIGGER chat_alias_delete;
+      DROP TRIGGER chat_alias_correction_delete;
       DROP TABLE chat_alias_state; DROP TRIGGER pending_frame_record_delete; DROP TABLE pending_frame_records;
     `);
     local.db.close();

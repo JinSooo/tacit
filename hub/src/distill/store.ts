@@ -1009,8 +1009,16 @@ export class DistillStore {
       .map(row => localDateString(row.t_start_ms)));
     for (const day of dates) {
       const row = this.sql.prepare<[string], { detail: string | null }>("SELECT detail FROM days WHERE date=?").get(day);
-      const detail = row?.detail ? JSON.parse(row.detail) as { polished_segments?: { record_ids?: string[]; activity?: string }[] } : null;
-      const touched = detail?.polished_segments?.filter(segment => segment.record_ids?.some(id => renamed.has(id))) ?? [];
+      const detail = row?.detail ? JSON.parse(row.detail) as ReviewDetail : null;
+      // A day written before checkpoints has nothing to mark, so it is written again from scratch, as for a deletion.
+      if (detail && !detail.polished_segments) {
+        if (detail.items?.some(item => item.record_ids?.some(id => renamed.has(id)))) {
+          this.upsertDay({ date: day, detail: null, brief: null, updated_at: null, needs_regen: 1 });
+          days.add(day);
+        }
+        continue;
+      }
+      const touched = detail?.polished_segments?.filter(segment => segment.record_ids.some(id => renamed.has(id))) ?? [];
       if (!touched.length) continue;
       for (const segment of touched) segment.activity = "renamed";
       this.sql.prepare("UPDATE days SET detail=? WHERE date=?").run(JSON.stringify(detail), day);

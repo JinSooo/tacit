@@ -21,7 +21,7 @@ import { AUDIO_SOURCES, deviceAllowsSource, isWeChatSource, localAudioCaptureSch
 import { bigram, recordListCursor, recordSearchIndexes, selectRecordPage, type RecordListOptions } from "./record-search.ts";
 import { checkRecordFts, insertRecordFts, rebuildRecordFts, recordFtsSchema, startRecordFtsMaintenance } from "./record-fts.ts";
 import { ensureChatAliasState } from "./chat-aliases.ts";
-import { learnForwardedChatLinks, weChatCopies } from "./wechat-match.ts";
+import { learnForwardedChatLinks, weChatCopies, windowChatNames } from "./wechat-match.ts";
 import { isForwardImport } from "./chat.ts";
 import { ensureSummarySearch } from "./summary-search.ts";
 import { ensureQuoteMarks, withdrawPrivateQuoteMarks } from "./quote-marks.ts";
@@ -387,7 +387,7 @@ export class HubDB {
       // A WeChat message is compared with the other path as part of its run of WeChat messages in the batch: order and
       // the other messages tell a misread copy from a different message. Only messages that passed every check below
       // take part. Any other record first stores the run before it, so it can refer to or collide with those messages.
-      const weChat: StoredRecord[] = [], weChatKeys = new Set<string>();
+      const weChat: StoredRecord[] = [], weChatKeys = new Set<string>(), shownChats = windowChatNames(records);
       const admit = (record: StoredRecord, carriedExclusion: boolean) => {
         this.insertStoredRecord(record);
         registerParticipantRoot(this, record, android);
@@ -411,7 +411,7 @@ export class HubDB {
       };
       const storeWeChat = () => {
         if (!weChat.length) return;
-        const copies = weChatCopies(this, weChat);
+        const copies = weChatCopies(this, weChat, shownChats);
         for (const record of weChat) {
           if (copies.has(record.id)) result.duplicates++;
           else admit(record, false);

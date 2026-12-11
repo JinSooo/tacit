@@ -4,6 +4,7 @@ import { ulid } from "../../packages/record/index.ts";
 import { chatAliases } from "../src/chat-aliases.ts";
 import { closingReview, type PolishedSegment } from "../src/distill/day-review.ts";
 import { DistillStore } from "../src/distill/store.ts";
+import { HubDB } from "../src/db.ts";
 import { localDateString, localDayStartAt } from "../src/local-date.ts";
 import { publicRecord } from "../src/record-catalog.ts";
 import { chatMessage, matchWeChatChat, sameText } from "../src/wechat-match.ts";
@@ -560,5 +561,154 @@ test("私密转发名不当公开聊天的别名；只看公开记录的搜索�
       .records.map(record => record.context?.chat);
     expect(view("合成机密君")).toEqual(["合成机密君"]);
     expect(view("合成机密群")).toEqual([]);
+  } finally { hub.cleanup(); }
+});
+
+// Third review the same day: removed or skipped messages still made their neighbours look adjacent, a gap on the
+// stored side went unchecked, a note in the upload let a link through, and two caches missed a reused rowid.
+
+test("上一版建的副本表升级后照常打开，旧记录保留", () => {
+  const hub = setup();
+  try {
+    hub.db.db.exec(`DROP TABLE wechat_copies; CREATE TABLE wechat_copies(source TEXT NOT NULL, source_ref TEXT NOT NULL,
+      record_id TEXT NOT NULL, forward INTEGER NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(source,source_ref));
+      INSERT INTO wechat_copies VALUES('mac.wechat','fp:old','01J0000000000000000000000A',0,'2026-12-11T00:00:00Z');`);
+    hub.db.close();
+    hub.db = new HubDB(hub.file, hub.config.dbKey);
+    expect(hub.db.db.prepare("SELECT source_ref,app,chat FROM wechat_copies").all())
+      .toEqual([{ source_ref: "fp:old", app: null, chat: null }]);
+  } finally { hub.cleanup(); }
+});
+
+test("数字分开写、正负号写在货币符号前、货币符号写在后面，也按原样比", () => {
+  for (const [stored, incoming] of [["座位 1 23", "座位 12 3"], ["余额 -$100", "余额 +$100"], ["价格 100€", "价格 100£"]]) {
+    const hub = setup();
+    try {
+      expect(hub.db.ingest([weChatMessage({ fromMe: true, method: "ax", at: at("10:00"), body: stored! })]).accepted).toBe(1);
+      expect(hub.db.ingest([macForward({ fromMe: true, at: at("10:00"), body: incoming! })])).toEqual(counts(1, 0));
+      expect(hub.db.ingest([android({ fromMe: true, at: at("10:00"), body: stored!.replace(" ", "  ") })])).toEqual(counts(0, 1));
+    } finally { hub.cleanup(); }
+  }
+});
+
+test("窗口那边隔了一个多小时的两句，不给中间那句差一个字的作证", () => {
+  const hub = setup();
+  try {
+    expect(hub.db.ingest([
+      weChatMessage({ at: at("09:00"), body: "排练前先到仓库领道具" }),
+      weChatMessage({ at: at("10:30"), body: "彩排走东门进场地" }),
+      weChatMessage({ at: at("10:31"), body: "结束后把椅子搬回仓库" }),
+    ]).accepted).toBe(3);
+    const corrected = macForward({ at: at("09:50"), body: "排练前先到仓库领道具" });
+    const west = macForward({ at: at("10:30"), body: "彩排走西门进场地" });
+    expect(hub.db.ingest([corrected, west, macForward({ at: at("10:31"), body: "结束后把椅子搬回仓库" })])).toEqual(counts(1, 2));
+    expect(hub.db.stored(west.id)?.body).toBe("彩排走西门进场地");
+  } finally { hub.cleanup(); }
+});
+
+test("已被别的转发抵掉的那条仍隔开前后，中间差一个字的那句照存", () => {
+  const hub = setup();
+  try {
+    expect(hub.db.ingest([
+      weChatMessage({ at: at("10:00"), body: "排练前先到仓库领道具" }),
+      weChatMessage({ at: at("10:01"), body: "另一批货下午送到" }),
+      weChatMessage({ at: at("10:02"), body: "彩排走东门进场地" }),
+      weChatMessage({ at: at("10:03"), body: "结束后把椅子搬回仓库" }),
+    ]).accepted).toBe(4);
+    expect(hub.db.ingest([macForward({ at: at("10:01"), body: "另一批货下午送到" })])).toEqual(counts(0, 1));
+    const west = macForward({ at: at("10:02"), body: "彩排走西门进场地" });
+    expect(hub.db.ingest([macForward({ at: at("10:00"), body: "排练前先到仓库领道具" }), west,
+      macForward({ at: at("10:03"), body: "结束后把椅子搬回仓库" })])).toEqual(counts(1, 2));
+    expect(hub.db.stored(west.id)?.body).toBe("彩排走西门进场地");
+  } finally { hub.cleanup(); }
+});
+
+test("同一次上传里夹着别的记录，排在后面的窗口群名也挡住并名", () => {
+  const hub = setup();
+  try {
+    expect(hub.db.ingest(lines.map((body, i) => weChatMessage({ chat: "合成北棚", at: at(`10:0${i}`), body }))).accepted).toBe(3);
+    expect(hub.db.ingest([...lines.map((body, i) => macForward({ chat: "合成南棚", at: at(`10:0${i}`), body })),
+      fixture({ source: "manual.note" }), weChatMessage({ chat: "合成南棚", at: at("10:05"), body: "南棚另有一个入口" })]))
+      .toEqual(counts(5, 0));
+    expect(links(hub)).toEqual([]);
+  } finally { hub.cleanup(); }
+});
+
+test("没有稳定键的副本回执不会挡住带同样字样 source_ref 的新消息", () => {
+  const hub = setup();
+  try {
+    expect(hub.db.ingest([macForward({ at: at("10:00"), body: "带来两袋种子" })]).accepted).toBe(1);
+    const keyless = weChatMessage({ at: at("10:00"), body: "带来两袋种子" });
+    delete keyless.source_ref;
+    expect(hub.db.ingest([keyless])).toEqual(counts(0, 1));
+    const fresh = weChatMessage({ at: at("11:30"), body: "另一句完全不同的话" });
+    fresh.source_ref = `id:${keyless.id}`;
+    expect(hub.db.ingest([fresh])).toEqual(counts(1, 0));
+  } finally { hub.cleanup(); }
+});
+
+test("删掉末尾一条普通记录后新存的私密消息占了它的行号，并名照样撤下", () => {
+  const hub = setup();
+  try {
+    expect(hub.db.ingest(lines.map((body, i) => weChatMessage({ chat: "公开日常群", sender: "示例乙", at: at(`10:0${i}`), body })))
+      .accepted).toBe(3);
+    expect(hub.db.ingest(lines.map((body, i) => android({ chat: "合成私密备忘名", sender: "Grove", at: at(`10:0${i}`), body }))))
+      .toEqual(counts(0, 3));
+    const note = fixture({ source: "manual.note" });
+    expect(hub.db.ingest([note]).accepted).toBe(1);
+    expect(chatAliases(hub.db, "public").variants("公开日常群")).toContain("合成私密备忘名");
+    const rowid = (id: string) => hub.db.db.prepare<[string], { rowid: number }>("SELECT rowid FROM records WHERE id=?").get(id)!.rowid;
+    const noteRow = rowid(note.id);
+    expect(hub.db.deleteMany([note.id])).toBe(1);
+    const hidden = { ...android({ chat: "合成私密备忘名", sender: "Grove", at: at("10:10"), body: "仅私密内容" }), sensitivity: "private" as const };
+    expect(hub.db.ingest([hidden]).accepted).toBe(1);
+    expect(rowid(hidden.id)).toBe(noteRow);
+    expect(chatAliases(hub.db, "public").variants("公开日常群")).not.toContain("合成私密备忘名");
+  } finally { hub.cleanup(); }
+});
+
+test("删掉一条私密修正、再给另一条记一条，修正数和行号都没变也重算公开别名", () => {
+  const hub = setup();
+  try {
+    expect(hub.db.ingest(lines.map((body, i) => weChatMessage({ chat: "公开日常群", sender: "示例乙", at: at(`10:0${i}`), body })))
+      .accepted).toBe(3);
+    expect(hub.db.ingest(lines.map((body, i) => android({ chat: "合成转发名", sender: "Grove", at: at(`10:0${i}`), body }))))
+      .toEqual(counts(0, 3));
+    const elsewhere = weChatMessage({ chat: "合成别的群", at: at("12:00"), body: "别的群里的一句" });
+    const inside = android({ chat: "合成转发名", sender: "Grove", at: at("12:00"), body: "转发里后来的一句" });
+    expect(hub.db.ingest([elsewhere, inside]).accepted).toBe(2);
+    const first = privately(elsewhere);
+    expect(hub.db.ingest([first]).accepted).toBe(1);
+    expect(chatAliases(hub.db, "public").variants("公开日常群")).toContain("合成转发名");
+    const stamp = () => hub.db.db.prepare<[], { v: string }>(
+      "SELECT COUNT(*)||':'||MAX(rowid) v FROM records WHERE source='manual.correction'").get()!.v;
+    const before = stamp();
+    expect(hub.db.deleteMany([first.id])).toBe(1);
+    expect(hub.db.ingest([privately(inside)]).accepted).toBe(1);
+    expect(stamp()).toBe(before);
+    expect(chatAliases(hub.db, "public").variants("公开日常群")).not.toContain("合成转发名");
+  } finally { hub.cleanup(); }
+});
+
+test("没有检查点的旧版当天回顾含被并名的转发时，整份清掉重写", () => {
+  const hub = setup();
+  try {
+    const exported = lines.map((body, i) => macForward({ chat: "合成导出名", fromMe: true, at: at(`12:0${i}`), body }));
+    expect(hub.db.ingest(exported).accepted).toBe(3);
+    const day = Date.parse(exported[0]!.t_start), start = localDayStartAt(day), end = localDayStartAt(day, 1);
+    const items = closingReview(hub.db, start, end, null).ready.map(({ snapshot }) => ({
+      id: snapshot.id, t_start: new Date(snapshot.start).toISOString(), t_end: new Date(snapshot.end).toISOString(),
+      title: "合成导出名", description: "合成导出名里的安排", record_ids: snapshot.record_ids, evidence: [], active_seconds: 60,
+      sources: [], apps: [], project_id: null,
+    }));
+    const detail = { summary: null, timeline: [], items, cutoff: new Date(end).toISOString(),
+      record_ids: exported.map(record => record.id), omitted_record_ids: [] };
+    hub.db.db.prepare("INSERT OR REPLACE INTO days(date,detail,needs_regen) VALUES(?,?,0)").run(localDateString(day), JSON.stringify(detail));
+    expect(hub.db.ingest(lines.map((body, i) => weChatMessage({ chat: "合成窗口名", fromMe: true, at: at(`12:0${i}`), body }))))
+      .toEqual(counts(0, 3));
+    expect(links(hub)).toHaveLength(1);
+    const stored = new DistillStore(hub.db).day(localDateString(day))!;
+    expect(stored.needs_regen).toBe(1);
+    expect(stored.detail).toBeNull();
   } finally { hub.cleanup(); }
 });
