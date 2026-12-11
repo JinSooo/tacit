@@ -87,6 +87,7 @@ private func summary(in directory: URL, reachable: Bool = false, status: Data? =
        "records":{"by_source":[{"source":"mac.audio","count":11,"last_received":"\(diagnosticTime)"},
                               {"source":"custom.SecretProject","count":5,"last_received":null}],
                   "by_device":[{"device":"ExampleDevice","count":16}]},
+       "source_health":{"issues":[{"kind":"quiet_source","tool":"private-tool-name","foreground_minutes":120}],"wechat":{"ax":0,"ocr":20}},
        "distill":{"heartbeat_at":"\(diagnosticTime)","last_round_at":"\(diagnosticTime)",
                   "last_error":{"error":"provider said fake_secret_ABC123"},
                   "cooldown":{"until":"2026-11-19T14:10:00+09:00","kind":"rate_limited:429"}},
@@ -94,12 +95,13 @@ private func summary(in directory: URL, reachable: Bool = false, status: Data? =
       """.utf8)
     let text = summary(in: directory, reachable: true, status: status)
     for expected in ["后台服务可达", "运行时长  60 秒", "记录库大小  4096 字节", "mac.audio  11 条，最近入库 \(diagnosticTime)",
-                     "其他来源 1  5 条，最近入库 未提供", "整理最近响应  \(diagnosticTime)", "最近一轮整理  \(diagnosticTime)",
+                     "其他来源 1  5 条，最近入库 未提供", "最近 24 小时数据源  问题 1 项，微信直接读取 0 条，截图认字 20 条",
+                     "整理最近响应  \(diagnosticTime)", "最近一轮整理  \(diagnosticTime)",
                      "最近模型错误  未知错误", "暂停重试至 2026-11-19T14:10:00+09:00（请求太频繁（rate_limited:429））",
                      "今天模型调用  33 次", "今天模型调用失败  2 次"] {
       #expect(text.contains(expected))
     }
-    for privateValue in ["example-person", "SecretProject", "ExampleDevice", "fake_secret_ABC123", "private-model-name"] {
+    for privateValue in ["example-person", "SecretProject", "ExampleDevice", "fake_secret_ABC123", "private-model-name", "private-tool-name"] {
       #expect(!text.contains(privateValue))
     }
     let cliFailure = Data(#"{"distill":{"last_error":{"error":"cli_not_logged_in:401","detail":"synthetic stderr line"}}}"#.utf8)

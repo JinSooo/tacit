@@ -81,6 +81,12 @@ public enum DiagnosticSummary {
         add(name, L10n.count(count.intValue, one: "%@ record, last received \(last)", other: "%@ records, last received \(last)", zh: "\(count) 条，最近入库 \(last)"))
       }
 
+      if let health = status["source_health"] as? Fields, let issues = health["issues"] as? [Fields],
+         let wechat = health["wechat"] as? Fields, let ax = number(wechat["ax"]), let ocr = number(wechat["ocr"]) {
+        add(L10n.text(zh: "最近 24 小时数据源", en: "Sources in the past 24 hours"),
+            L10n.Settings.sourceHealthCounts(issues: issues.count, ax: ax.intValue, ocr: ocr.intValue))
+      }
+
       let distill = status["distill"] as? Fields
       add(L10n.text(zh: "整理最近响应", en: "Last response from summarizer"), timestamp(distill?["heartbeat_at"]))
       add(L10n.text(zh: "最近一轮整理", en: "Last summary round"), timestamp(distill?["last_round_at"]))

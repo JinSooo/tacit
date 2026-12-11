@@ -147,6 +147,22 @@ final class HubAPI: @unchecked Sendable {
     return (true, try? await request("/v1/status", timeout: 3, device: .init("status.get")))
   }
 
+  struct SourceHealthStatus: Decodable, Sendable {
+    struct Issue: Decodable, Sendable {
+      let kind: String
+      let tool: String?
+      let foregroundMinutes: Int?
+    }
+    struct Health: Decodable, Sendable { let issues: [Issue] }
+    let sourceHealth: Health?
+  }
+
+  func sourceHealth() async throws -> SourceHealthStatus.Health? {
+    let route = try hubRoute()
+    let data = try await request("/v1/status", timeout: 3, device: .init("status.get"), expectedBinding: route)
+    return try decode(SourceHealthStatus.self, from: data).sourceHealth
+  }
+
   /// 中枢网页的状态页地址，和 `bun hub/src/cli.ts open` 一样把 token 放在 hash 里（不会发给服务器）。
   /// section 为 "usage" 时，状态页读完后跳到“今天的模型用量”。
   func statusPageURL(section: String? = nil) -> URL? {
