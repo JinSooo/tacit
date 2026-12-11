@@ -229,6 +229,9 @@
     <string name="recording_notification_starting">Tacit 正在启动录音</string>
     <string name="recording_notification_title">Tacit 正在录音</string>
     <string name="recording_notifications">录音通知</string>
+    <string name="recording_resume_channel">录音提醒</string>
+    <string name="recording_resume_title">录音停了</string>
+    <string name="recording_resume_body">点一下接着录</string>
     <string name="recording_notifications_off">录音通知未开启</string>
     <string name="recording_off">录音没有开启</string>
     <string name="recording_restart_hint">手机重启或录音被系统停止后，需要打开 Tacit 才能继续录音。</string>

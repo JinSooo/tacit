@@ -231,6 +231,9 @@
     <string name="recording_notification_starting">Tacit is starting recording</string>
     <string name="recording_notification_title">Tacit is recording</string>
     <string name="recording_notifications">Recording notification</string>
+    <string name="recording_resume_channel">Recording reminders</string>
+    <string name="recording_resume_title">Recording stopped</string>
+    <string name="recording_resume_body">Tap to keep recording</string>
     <string name="recording_notifications_off">Recording notification is off</string>
     <string name="recording_off">Not recording</string>
     <string name="recording_restart_hint">If the phone restarts or the system stops recording, open Tacit again to resume recording.</string>
