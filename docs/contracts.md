@@ -519,6 +519,16 @@ Android 另有一个可选的音乐识别模型（ced-tiny，AudioSet 527 类）
 - Mac、Windows 的手动补转使用 Whisper large-v3-turbo Q5_0。确认所选片段后，`cli.ts recovery-models` 从 ModelScope 或 Hugging Face 的固定版本取得权重，逐次校验 `models/whisper/ggml-large-v3-turbo-q5_0.bin`（574,041,195 字节，SHA-256 `394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2`）。随应用提供的 whisper.cpp v1.8.3 推理库在补转进程中复用模型，逐个读取所选片段的单声道 16 kHz 内存样本。下载或推理失败可在原录音保留期内重试。第 5.6 节的自动转写使用 SenseVoice。
 - app 需要：Info.plist 的 `NSMicrophoneUsageDescription`、`NSAudioCaptureUsageDescription`；hardened runtime 的 `com.apple.security.device.audio-input` entitlement；加载自带 dylib 需要的库校验设置（同证书签名，不行再加 `disable-library-validation`）。
 
+### 5.2a 云端转写（2026-12-11）
+
+规则见 `docs/rules/distill.md`“云端转写”。服务商登记在 `packages/model-settings/transcription-presets.json`，由 `bun packages/model-settings/generate-transcription-presets.ts` 生成 Mac 的 `CollectorCore/TranscriptionPresets.generated.swift` 和 Android 的 `audio/TranscriptionPresets.generated.kt`，测试核对生成文件与登记一致。各端用 `schema/fixtures/transcription-requests.json` 的同一组请求和失败样例测试自己的实现。
+
+- 只替换“把一段人声转成文字”这一步：切段、认“我”、分说话人、去回声和音乐都在本机照旧，发出去的只有要转写的那段人声，16 kHz 单声道 16 位 PCM 的 WAV（44 字节头）。
+- `openai-transcriptions`：`POST {base_url}/audio/transcriptions`，multipart 的 `file`（`audio.wav`，`audio/wav`）和 `model`，取返回的 `text`。`chat-input-audio`（百炼 `qwen3-asr-flash`）：`POST {base_url}/chat/completions`，JSON `{"model","stream":false,"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"data:audio/wav;base64,…"}}]}],"asr_options":{"enable_itn":false}}`，取 `choices[0].message.content`。地址末尾的 `/` 去掉再拼。结果去掉 `<|…|>` 标签和首尾空白；空结果按“这段没有话”处理，不退回本机。
+- 片段超过预设的 `max_seconds` 或 `max_bytes`、没有网络、超时（30 秒）、返回 401/403（key 无效或欠费）、429、5xx 或不是预期的 JSON，这一段都改用本机模型；本机模型没下载就按原来的规则排队重试。失败只记错误类别（`key`、`busy`、`server`、`response`、`network`）和次数，不记录音频和返回正文。
+- key 存在 Mac 钥匙串或手机加密库，不写进设置文件、日志、命令行参数和环境变量，界面只显示“已设置”。百炼地址里的 `{WorkspaceId}` 由用户填。
+- 中枢不参与：音频不经中枢，记录格式不变（`capture.method` 仍是 `asr`），只带文字和质量指标。
+
 ### 5.3 本机音频存储（采集端和转写进程共用）
 
 ```
