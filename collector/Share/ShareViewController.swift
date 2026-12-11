@@ -10,10 +10,10 @@ final class ShareViewController: NSViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     let zip = UTType.zip.identifier
-    let attachment = (extensionContext?.inputItems as? [NSExtensionItem] ?? [])
+    let attachments = (extensionContext?.inputItems as? [NSExtensionItem] ?? [])
       .flatMap { $0.attachments ?? [] }
-      .first { $0.hasItemConformingToTypeIdentifier(zip) }
-    guard let attachment, let inbox = WeChatInbox.directory else { return fail() }
+    guard attachments.count == 1, let attachment = attachments.first,
+          attachment.hasItemConformingToTypeIdentifier(zip), let inbox = WeChatInbox.directory else { return fail() }
     attachment.loadFileRepresentation(forTypeIdentifier: zip) { url, _ in
       // The provider deletes its copy when this handler returns.
       let stored = url.flatMap { try? WeChatInbox.store($0, in: inbox) }

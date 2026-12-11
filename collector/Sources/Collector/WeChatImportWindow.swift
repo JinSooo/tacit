@@ -7,37 +7,44 @@ import SwiftUI
 @MainActor final class WeChatImportWindow: NSObject, NSWindowDelegate, ObservableObject {
   enum State {
     case loading, notChat, onlyMedia, form(WeChatImportForm), saving, saved(WeChatImportCounts)
+    case incomplete(WeChatImportSave, persistedIDs: Set<String>)
   }
 
   @Published private(set) var state: State = .loading
   private var window: NSPanel?
   private var ready = false
   private var pending: [[WeChatForwardMessage]?] = []
+  private var reading = 0
+  private let archiveReader = WeChatImportArchiveReader()
   private var memory: WeChatImportMemory?
   private let memoryFile: WeChatImportMemoryFile
   private let device: String
   private let recentReads: () -> [WeChatRecentReads.Entry]
-  private let enqueue: ([Record], @escaping (Set<String>) -> Void) -> Void
+  private let enqueue: ([Record], _ retrying: Bool, @escaping (Set<String>) -> Void) -> Void
 
   init(dataDirectory: URL, device: String, recentReads: @escaping () -> [WeChatRecentReads.Entry] = { [] },
        memoryKey: @escaping () throws -> SymmetricKey = AudioStore.loadKey,
-       enqueue: @escaping ([Record], @escaping (Set<String>) -> Void) -> Void) {
+       enqueue: @escaping ([Record], _ retrying: Bool, @escaping (Set<String>) -> Void) -> Void) {
     self.memoryFile = WeChatImportMemoryFile(directory: dataDirectory, key: memoryKey)
     self.device = device
     self.recentReads = recentReads
     self.enqueue = enqueue
   }
 
-  var hasPending: Bool { !pending.isEmpty }
+  var hasPending: Bool { reading > 0 || !pending.isEmpty }
 
   func receive(_ urls: [URL]) {
-    // WeChat owns these temporary URLs. Retain the parsed messages before returning to AppKit.
-    pending.append(contentsOf: urls.map { WeChatForwardArchive.read($0) })
     if let window, ready {
       window.makeKeyAndOrderFront(nil)
       NSApp.activate()
     }
-    presentNext()
+    reading += urls.count
+    archiveReader.read(urls) { [weak self] messages in
+      guard let self else { return }
+      self.reading -= 1
+      self.pending.append(messages)
+      self.presentNext()
+    }
   }
 
   func start() {
@@ -108,16 +115,34 @@ import SwiftUI
   }
 
   private func persist(_ form: WeChatImportForm) {
+    persist(WeChatImportSave(form: form, name: form.chatName(suggested: Self.suggestedName(form)), device: device))
+  }
+
+  func retry() {
+    guard case .incomplete(let save, let persistedIDs) = state else { return }
+    persist(save, persistedIDs: persistedIDs, retrying: true)
+  }
+
+  private func persist(_ save: WeChatImportSave, persistedIDs: Set<String> = [], retrying: Bool = false) {
     state = .saving
     resize()
-    let save = WeChatImportSave(form: form, name: form.chatName(suggested: Self.suggestedName(form)), device: device)
-    enqueue(save.records) { [weak self] persistedIDs in
+    enqueue(save.remainingRecords(persistedIDs: persistedIDs), retrying) { [weak self] confirmedIDs in
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
-        let updated = save.memory(persistedIDs: persistedIDs)
+        let confirmed = persistedIDs.union(confirmedIDs)
+        let updated = save.memory(persistedIDs: confirmed)
         self.memory = updated
         try? self.memoryFile.save(updated)
-        self.showReceipt(save.counts)
+        let counts = save.receipt(persistedIDs: confirmed)
+        if counts.saved == save.records.count {
+          self.showReceipt(counts)
+        } else if self.window == nil {
+          self.state = .loading
+          self.presentNext()
+        } else {
+          self.state = .incomplete(save, persistedIDs: confirmed)
+          self.resize()
+        }
       }
     }
   }
@@ -138,6 +163,7 @@ import SwiftUI
   func windowWillClose(_ notification: Notification) {
     guard notification.object as? NSWindow === window else { return }
     window = nil
+    if case .incomplete = state { state = .loading }
     DispatchQueue.main.async { [weak self] in self?.presentNext() }
   }
 
@@ -194,6 +220,8 @@ private struct WeChatImportCard: View {
         formCard(form)
       case .saved(let counts):
         receipt(counts)
+      case .incomplete(let save, let persistedIDs):
+        retryCard(remaining: save.remainingRecords(persistedIDs: persistedIDs).count)
       }
     }
     .padding(24)
@@ -306,6 +334,21 @@ private struct WeChatImportCard: View {
       }
     }
     .accessibilityElement(children: .combine)
+  }
+
+  private func retryCard(remaining: Int) -> some View {
+    let count = Fmt.count(remaining)
+    return VStack(alignment: .leading, spacing: 12) {
+      Text(L10n.text(zh: "有 \(count) 条消息没能存入。",
+                     en: "Couldn’t save \(count) \(remaining == 1 ? "message" : "messages")."))
+        .foregroundStyle(Palette.attention)
+      HStack {
+        Spacer()
+        Button(L10n.text(zh: "重试", en: "Retry"), action: model.retry)
+          .buttonStyle(.borderedProminent)
+          .keyboardShortcut(.defaultAction)
+      }
+    }
   }
 
   private func timeRange(_ batch: WeChatForwardBatch) -> String {

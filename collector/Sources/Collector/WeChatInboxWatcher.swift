@@ -35,7 +35,7 @@ import CollectorCore
   private func collect() {
     let archives = WeChatInbox.pending(in: directory)
     guard !archives.isEmpty else { return }
-    // The import window reads each archive before returning, so the plain-text copies go right away.
+    // The import window retains each open file before returning, so the plain-text copies go right away.
     receive(archives)
     for archive in archives { try? FileManager.default.removeItem(at: archive) }
   }

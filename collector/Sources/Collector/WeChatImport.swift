@@ -3,6 +3,26 @@ import CollectorCore
 import CryptoKit
 import Foundation
 
+@MainActor final class WeChatImportArchiveReader {
+  private let queue = DispatchQueue(label: "tacit.wechat-import", qos: .userInitiated)
+  private let parse: @Sendable (WeChatForwardArchive.Input) -> [WeChatForwardMessage]?
+
+  init(parse: @escaping @Sendable (WeChatForwardArchive.Input) -> [WeChatForwardMessage]? = { $0.read() }) {
+    self.parse = parse
+  }
+
+  func read(_ urls: [URL], receive: @escaping @MainActor ([WeChatForwardMessage]?) -> Void) {
+    for url in urls {
+      // Retain the open file before the caller can unlink its temporary copy.
+      let input = WeChatForwardArchive.Input(url)
+      queue.async { [parse] in
+        let messages = input.flatMap(parse)
+        DispatchQueue.main.async { receive(messages) }
+      }
+    }
+  }
+}
+
 struct WeChatImportOpenURLs {
   let timelineDay: Date?
   let archives: [URL]
@@ -163,7 +183,7 @@ enum WeChatImportDecision {
 
 struct WeChatImportSave {
   let records: [Record]
-  let counts: WeChatImportCounts
+  private let previous: Int
   private let form: WeChatImportForm
   private let name: String
 
@@ -177,7 +197,7 @@ struct WeChatImportSave {
       guard let ref = record.source_ref else { return false }
       return seen.insert(ref).inserted
     }
-    counts = .init(saved: records.count, skipped: form.batch.skipped, previous: draft.count - records.count)
+    previous = draft.count - records.count
   }
 
   func memory(persistedIDs: Set<String>, now: Date = .now) -> WeChatImportMemory {
@@ -187,5 +207,14 @@ struct WeChatImportSave {
     memory.remember(refs: persisted.compactMap(\.source_ref),
                     batchID: persisted.count == records.count ? form.batch.identity : nil)
     return memory
+  }
+
+  func receipt(persistedIDs: Set<String>) -> WeChatImportCounts {
+    .init(saved: records.count - remainingRecords(persistedIDs: persistedIDs).count,
+          skipped: form.batch.skipped, previous: previous)
+  }
+
+  func remainingRecords(persistedIDs: Set<String>) -> [Record] {
+    records.filter { !persistedIDs.contains($0.id) }
   }
 }
