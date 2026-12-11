@@ -52,6 +52,7 @@ import CollectorCore
 
 /// 列表里的一段活动：事项名作标题，下面是在做什么和涉及的应用。
 struct SegmentRow: View {
+  @Environment(\.readingScale) private var readingScale
   @Environment(\.viewerAccent) private var accent
   let block: SegmentBlock
   /// 段里对话的总结标题，没提炼的段用它说明在聊什么。
@@ -67,30 +68,30 @@ struct SegmentRow: View {
 
   var body: some View {
     Button(action: action) {
-      HStack(alignment: .top, spacing: 12) {
+      HStack(alignment: .top, spacing: HistoryLayout.rowGap) {
         Text(SegmentText.time(segment))
-          .font(.system(size: TextSize.meta)).monospacedDigit()
+          .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit()
           .foregroundStyle(Palette.muted)
-          .frame(width: RecordRow.timeWidth, alignment: .trailing)
+          .frame(width: RecordRow.timeWidth(readingScale), alignment: .trailing)
           .lineLimit(1)
           .padding(.top, 2)
         Group {
-          if let lead = segment.apps.first { SourceGlyph(source: lead.source, app: lead.app, size: 22) }
-          else if let record = block.records.first { SourceGlyph(record: record) }
+          if let lead = segment.apps.first { SourceGlyph(source: lead.source, app: lead.app, size: 22, readingScale: readingScale) }
+          else if let record = block.records.first { SourceGlyph(record: record, readingScale: readingScale) }
         }
-        .frame(width: 26)
+        .frame(width: HistoryLayout.markerWidth(readingScale))
         VStack(alignment: .leading, spacing: 4) {
           ViewThatFits(in: .horizontal) {
             titleLine(wraps: false).fixedSize()
             titleLine(wraps: segment.thread != nil)
           }
           if segment.thread == nil, let w = conversation ?? SegmentText.windows(block) {
-            Text(w).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).lineLimit(1)
+            Text(w).font(.system(size: TextSize.scaled(TextSize.body, readingScale))).foregroundStyle(Palette.muted).lineLimit(1)
           }
           if segment.apps.count > 1 { apps }
           else if segment.thread != nil, let app = segment.apps.first {
             // 只有一个应用时，图标在行首，时长在行尾。
-            Text(SegmentText.appName(app, in: block)).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
+            Text(SegmentText.appName(app, in: block)).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -112,7 +113,7 @@ struct SegmentRow: View {
                 }
             }
           }
-          .font(.system(size: TextSize.meta))
+          .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
           .foregroundStyle(Palette.muted)
           .fixedSize()
           .padding(.top, 2)
@@ -121,7 +122,9 @@ struct SegmentRow: View {
       .padding(.vertical, 8)
       .padding(.horizontal, 8)
       .background(alignment: .leading) {
-        Rectangle().fill(Palette.hairline).frame(width: 1).padding(.leading, 8 + RecordRow.timeWidth + 12 + 12.5)
+        let markerCenter = (HistoryLayout.markerWidth(readingScale) - 1) / 2
+        Rectangle().fill(Palette.hairline).frame(width: 1)
+          .padding(.leading, TimelineReadingLayout.edge + RecordRow.timeWidth(readingScale) + HistoryLayout.rowGap + markerCenter)
       }
       .background {
         RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
@@ -137,7 +140,7 @@ struct SegmentRow: View {
   private func recordCount(_ count: Int) -> some View {
     HStack(spacing: 4) {
       Text(L10n.shortRecordCount(count, grouped: true)).monospacedDigit()
-      DisclosureChevron(expanded: expanded, size: 10, sideways: true)
+      DisclosureChevron(expanded: expanded, size: TextSize.scaled(10, readingScale), sideways: true)
     }
     .fixedSize()
   }
@@ -145,7 +148,7 @@ struct SegmentRow: View {
   private func titleLine(wraps: Bool) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
       Text(SegmentText.title(block))
-        .font(.system(size: TextSize.body, weight: .semibold))
+        .font(.system(size: TextSize.scaled(TextSize.body, readingScale), weight: .semibold))
         .foregroundStyle(Palette.ink)
         .lineLimit(wraps ? 2 : 1)
         .fixedSize(horizontal: false, vertical: true)
@@ -153,7 +156,7 @@ struct SegmentRow: View {
       if let name = segment.thread?.projectName { ProjectTag(name: name) }
       if includesOmissions { TimelineOmissionLabel() }
       if segment.privateCount > 0 {
-        PhIcon("lock", size: 12, label: L10n.includesPrivateRecords)
+        PhIcon("lock", size: TextSize.scaled(12, readingScale), label: L10n.includesPrivateRecords)
           .foregroundStyle(Palette.muted).help(L10n.includesPrivateRecords)
       }
     }
@@ -164,8 +167,15 @@ struct SegmentRow: View {
   var apps: some View {
     ViewThatFits(in: .horizontal) {
       ForEach(Array(stride(from: min(4, segment.apps.count), through: 1, by: -1)), id: \.self) { n in chips(n) }
+      if let first = segment.apps.first {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+          SourceGlyph(source: first.source, app: first.app, size: 12, readingScale: readingScale)
+          Text(SegmentText.appName(first, in: block)).fixedSize(horizontal: false, vertical: true)
+          if first.seconds >= 60 { Text(Fmt.duration(first.seconds)).monospacedDigit().fixedSize() }
+        }
+      }
     }
-    .font(.system(size: TextSize.meta))
+    .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
     .foregroundStyle(Palette.muted)
   }
 
@@ -173,7 +183,7 @@ struct SegmentRow: View {
     HStack(spacing: 12) {
       ForEach(segment.apps.prefix(n), id: \.self) { a in
         HStack(spacing: 4) {
-          SourceGlyph(source: a.source, app: a.app, size: 12)
+          SourceGlyph(source: a.source, app: a.app, size: 12, readingScale: readingScale)
           Text(SegmentText.appName(a, in: block))
           if a.seconds >= 60 { Text(Fmt.duration(a.seconds)).monospacedDigit() }
         }
@@ -186,6 +196,7 @@ struct SegmentRow: View {
 
 /// 右侧检查器：这段在时间线里写成了什么、用了哪些应用。原始记录只在左侧列表里展开看，这里不再列一遍。
 struct SegmentInspector: View {
+  @Environment(\.readingScale) private var readingScale
   let block: SegmentBlock
   /// 时间线里用到这段记录的条目。
   var items: [DayDiary.Item] = []
@@ -212,7 +223,7 @@ struct SegmentInspector: View {
   private func summary(_ item: DayDiary.Item) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       if item.title != SegmentText.title(block) {
-        Text(item.title).font(.system(size: TextSize.reading, weight: .medium)).foregroundStyle(Palette.ink)
+        Text(item.title).font(.system(size: TextSize.scaled(TextSize.reading, readingScale), weight: .medium)).foregroundStyle(Palette.ink)
           .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
       }
       if !item.description.isEmpty { text(item.description) }
@@ -228,9 +239,9 @@ struct SegmentInspector: View {
   var header: some View {
     VStack(alignment: .leading, spacing: 12) {
       HStack(spacing: 10) {
-        HStack(spacing: -8) {
+        HStack(spacing: -TextSize.scaled(8, readingScale)) {
           ForEach(Array(segment.apps.prefix(3).enumerated()), id: \.offset) { i, a in
-            SourceGlyph(source: a.source, app: a.app, size: 30).zIndex(Double(3 - i))
+            SourceGlyph(source: a.source, app: a.app, size: 30, readingScale: readingScale).zIndex(Double(3 - i))
           }
         }
         VStack(alignment: .leading, spacing: 2) {
@@ -241,14 +252,14 @@ struct SegmentInspector: View {
               } else { ProjectTag(name: p) }
             }
             if let s = threadStatus(segment.thread?.status ?? ""), segment.thread?.status != "active" {
-              Text(s).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
+              Text(s).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
             }
           }
-          Text(timeLine).font(.system(size: TextSize.meta)).monospacedDigit().foregroundStyle(Palette.muted)
+          Text(timeLine).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit().foregroundStyle(Palette.muted)
         }
       }
-      Text(SegmentText.title(block)).font(.system(size: TextSize.title, weight: .semibold)).foregroundStyle(Palette.ink)
-        .lineSpacing(4).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+      Text(SegmentText.title(block)).font(.system(size: TextSize.scaled(TextSize.title, readingScale), weight: .semibold)).foregroundStyle(Palette.ink)
+        .lineSpacing(TextSize.scaled(4, readingScale)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
     }
   }
 
@@ -261,15 +272,15 @@ struct SegmentInspector: View {
 
   var appList: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text(L10n.app).sectionTitle()
+      Text(L10n.app).sectionTitle(readingScale: readingScale)
       VStack(alignment: .leading, spacing: 8) {
         ForEach(segment.apps, id: \.self) { a in
           HStack(spacing: 8) {
-            SourceGlyph(source: a.source, app: a.app, size: 16)
-            Text(SegmentText.appName(a, in: block)).font(.system(size: TextSize.reading)).foregroundStyle(Palette.readingBody)
+            SourceGlyph(source: a.source, app: a.app, size: 16, readingScale: readingScale)
+            Text(SegmentText.appName(a, in: block)).font(.system(size: TextSize.scaled(TextSize.reading, readingScale))).foregroundStyle(Palette.readingBody)
             Spacer()
             Text(a.seconds >= 60 ? Fmt.duration(a.seconds) : L10n.recordCount(a.records, grouped: false))
-              .font(.system(size: TextSize.meta)).monospacedDigit().foregroundStyle(Palette.muted)
+              .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit().foregroundStyle(Palette.muted)
           }
         }
       }
@@ -279,6 +290,7 @@ struct SegmentInspector: View {
 
 /// 详细档展开的一段聊天。整天的列表不带正文，展开时再读。
 struct SegmentChat: View {
+  @Environment(\.readingScale) private var readingScale
   let records: [HistoryRecord]
   let selected: String?
   /// 等着滚到的那一句，读好了才有这一行。
@@ -291,14 +303,18 @@ struct SegmentChat: View {
   var body: some View {
     let entries = SegmentEntry.list(messages ?? [])
     VStack(alignment: .leading, spacing: 0) {
-      if messages == nil { DelayedProgress(label: L10n.loadingOriginalRecords).padding(.leading, RecordRow.timeWidth + 58) }
+      if messages == nil {
+        DelayedProgress(label: L10n.loadingOriginalRecords)
+          .padding(.leading, TimelineReadingLayout.edge + RecordRow.timeWidth(readingScale) + HistoryLayout.rowGutter(readingScale))
+      }
       ForEach(entries) { entry in
         switch entry {
         case .record(let record):
           RecordRow(record: record, run: nil, selected: record.id == selected, expanded: false, nested: true) { open(record) }
         case .chat(let name, let messages):
           ChatExcerpt(name: entries.count > 1 ? name : nil, messages: messages, selected: selected,
-                      timeWidth: RecordRow.timeWidth, gutter: 50, textSize: TextSize.body, open: open)
+                      timeWidth: RecordRow.timeWidth(readingScale), gutter: HistoryLayout.rowGutter(readingScale),
+                      timeAlignment: .trailing, textSize: TextSize.body, open: open)
         }
       }
     }
@@ -316,6 +332,7 @@ struct SegmentChat: View {
 
 /// 连续几段零碎活动折成的一行：列出涉及的应用，点开再逐段显示。
 struct MinorSegmentsRow: View {
+  @Environment(\.readingScale) private var readingScale
   let blocks: [SegmentBlock]
   let expanded: Bool
   var includesOmissions = false
@@ -342,30 +359,32 @@ struct MinorSegmentsRow: View {
 
   var body: some View {
     Button(action: action) {
-      HStack(alignment: .center, spacing: 12) {
+      HStack(alignment: .center, spacing: HistoryLayout.rowGap) {
         Text(span)
-          .font(.system(size: TextSize.meta)).monospacedDigit()
+          .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit()
           .foregroundStyle(Palette.muted)
-          .frame(width: RecordRow.timeWidth, alignment: .trailing)
+          .frame(width: RecordRow.timeWidth(readingScale), alignment: .trailing)
           .lineLimit(1)
-        // 最多叠 3 个 14pt 图标，总宽正好 26pt，和其他行的图标列对齐。
-        HStack(spacing: -8) {
+        // 最多叠 3 个图标，放大后仍和其他行的图标列对齐。
+        let iconSize = TextSize.scaled(14, readingScale)
+        let overlap = (3 * iconSize - HistoryLayout.markerWidth(readingScale)) / 2
+        HStack(spacing: -overlap) {
           ForEach(Array(apps.prefix(3).enumerated()), id: \.offset) { _, a in
-            SourceGlyph(source: a.source, app: a.app, size: 14)
+            SourceGlyph(source: a.source, app: a.app, size: 14, readingScale: readingScale)
           }
         }
-        .frame(width: 26, alignment: .leading)
+        .frame(width: HistoryLayout.markerWidth(readingScale), alignment: .leading)
         Text(apps.prefix(4).map(SegmentText.appName).joined(separator: L10n.listSeparator) + (apps.count > 4 ? L10n.andOthers : ""))
-          .font(.system(size: TextSize.body))
+          .font(.system(size: TextSize.scaled(TextSize.body, readingScale)))
           .foregroundStyle(Palette.muted)
           .lineLimit(1)
         Spacer(minLength: 8)
         if includesOmissions { TimelineOmissionLabel() }
         HStack(spacing: 4) {
           Text(L10n.shortActivityCount(blocks.count)).monospacedDigit()
-          DisclosureChevron(expanded: expanded, size: 10, sideways: true)
+          DisclosureChevron(expanded: expanded, size: TextSize.scaled(10, readingScale), sideways: true)
         }
-        .font(.system(size: TextSize.meta))
+        .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
         .foregroundStyle(Palette.muted)
         .fixedSize()
       }
@@ -384,9 +403,10 @@ struct MinorSegmentsRow: View {
 }
 
 struct TimelineOmissionLabel: View {
+  @Environment(\.readingScale) private var readingScale
   var body: some View {
     Text(L10n.notOnTimeline)
-      .font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted).fixedSize()
+      .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted).fixedSize()
       .help(L10n.notOnTimelineHelp)
   }
 }

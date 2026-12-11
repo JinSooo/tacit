@@ -80,8 +80,9 @@ extension PhIcon {
 }
 
 struct PrivateRecordIcon: View {
+  @Environment(\.readingScale) private var readingScale
   var body: some View {
-    PhIcon("lock", size: 12, label: L10n.privateRecordStatus)
+    PhIcon("lock", size: TextSize.scaled(12, readingScale), label: L10n.privateRecordStatus)
       .foregroundStyle(Palette.muted).help(L10n.privateRecordHelp)
   }
 }

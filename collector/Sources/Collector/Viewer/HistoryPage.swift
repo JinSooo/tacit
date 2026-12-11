@@ -4,6 +4,7 @@ import CollectorCore
 
 /// 时间线的详细视图：按事项或应用聚合活动，展开后显示原始记录。
 struct HistoryPage<Header: View>: View {
+  @Environment(\.readingScale) private var readingScale
   @Environment(\.viewerAccent) private var accent
   private typealias LoadKey = HistoryPageReading.LoadKey
 
@@ -210,9 +211,9 @@ struct HistoryPage<Header: View>: View {
         } else if loadedKey == nil || dayRecords == nil {
           Placeholder(kind: .loading).frame(height: 240)
         } else if records.isEmpty {
-          Placeholder(kind: .empty("moon-stars", L10n.noRecordsForThisDay)).frame(height: 240)
+          Placeholder(kind: .empty("moon-stars", L10n.noRecordsForThisDay), readingScale: readingScale).frame(height: 240)
         } else if blocks.isEmpty {
-          Placeholder(kind: .empty("funnel-simple", L10n.noRecordsMatchTheFilters)).frame(height: 200)
+          Placeholder(kind: .empty("funnel-simple", L10n.noRecordsMatchTheFilters), readingScale: readingScale).frame(height: 200)
         } else {
           // 修饰符加在 ForEach 上会分发给每一行，留白用独立的占位视图。
           Color.clear.frame(height: 8)
@@ -394,6 +395,7 @@ struct HistoryPage<Header: View>: View {
 }
 
 struct HistoryDayStats: View {
+  @Environment(\.readingScale) private var readingScale
   let count: Int
   let activeSeconds: TimeInterval
   let start: Date?
@@ -402,7 +404,7 @@ struct HistoryDayStats: View {
     let startLabel = start.map { L10n.startTime(ViewerFormat.clock($0)) }
     let stats = [L10n.activityCount(count), L10n.activeTime(Fmt.duration(activeSeconds))] + (startLabel.map { [$0] } ?? [])
     Text(stats.joined(separator: L10n.comma))
-      .font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
+      .font(.system(size: TextSize.scaled(TextSize.body, readingScale))).foregroundStyle(Palette.muted)
       .rollingNumber(stats)
       .multilineTextAlignment(.trailing)
       .help(L10n.activeTimeHelp)
@@ -411,20 +413,22 @@ struct HistoryDayStats: View {
 
 /// 整点：时间列里加粗的墨色时刻，上面多留一段空，不画横线。
 struct HourMark: View {
+  @Environment(\.readingScale) private var readingScale
   let hour: Int
   let day: Date
   var body: some View {
     Text(AppLanguage.current == .zh ? String(format: "%02d:00", hour) : L10n.hourLabel(hour, on: day))
-      .font(.system(size: TextSize.meta, weight: .semibold)).monospacedDigit().foregroundStyle(Palette.ink)
-      .frame(width: RecordRow.timeWidth, alignment: .trailing)
+      .font(.system(size: TextSize.scaled(TextSize.meta, readingScale), weight: .semibold)).monospacedDigit().foregroundStyle(Palette.ink)
+      .frame(width: RecordRow.timeWidth(readingScale), alignment: .trailing)
       .padding(.horizontal, 8).padding(.vertical, 4)
       .accessibilityAddTraits(.isHeader)
   }
 }
 
 struct RecordRow: View {
+  @Environment(\.readingScale) private var readingScale
   @Environment(\.viewerAccent) private var accent
-  static var timeWidth: CGFloat { AppLanguage.current == .zh ? 86 : 128 }
+  static func timeWidth(_ scale: CGFloat) -> CGFloat { TextSize.scaled(AppLanguage.current == .zh ? 86 : 128, scale) }
   let record: HistoryRecord
   let run: RecordRun?
   let selected: Bool
@@ -440,10 +444,10 @@ struct RecordRow: View {
 
   private var compactTime: Bool { search || alignsTimeLeading }
   /// 时刻、时长、条数都是 12pt：中文 11pt 笔画挤在一起。
-  private var metaSize: CGFloat { TextSize.meta }
-  private var timeWidth: CGFloat { compactTime ? TimelineReadingLayout.timeWidth : Self.timeWidth }
-  private var gap: CGFloat { compactTime ? TimelineReadingLayout.gap : 12 }
-  private var markerWidth: CGFloat { compactTime ? TimelineReadingLayout.markerWidth : 26 }
+  private var metaSize: CGFloat { TextSize.scaled(TextSize.meta, readingScale) }
+  private var timeWidth: CGFloat { compactTime ? TimelineReadingLayout.timeWidth(readingScale) : Self.timeWidth(readingScale) }
+  private var gap: CGFloat { compactTime ? TimelineReadingLayout.gap : HistoryLayout.rowGap }
+  private var markerWidth: CGFloat { compactTime ? TimelineReadingLayout.markerWidth(readingScale) : HistoryLayout.markerWidth(readingScale) }
   private var title: String {
     titleOverride ?? run?.conversation.map { ConversationText.title($0, source: record.source) }
       ?? RecordText.title(record, appShown: !nested && !search)
@@ -462,21 +466,21 @@ struct RecordRow: View {
     HStack(alignment: .center, spacing: gap) {
       timeColumn
       Group {
-        if nested { Circle().fill(Palette.faint).frame(width: 5, height: 5) }
-        else { SourceGlyph(record: record) }
+        if nested { Circle().fill(Palette.faint).frame(width: TextSize.scaled(5, readingScale), height: TextSize.scaled(5, readingScale)) }
+        else { SourceGlyph(record: record, readingScale: readingScale) }
       }
       .frame(width: markerWidth)
       VStack(alignment: .leading, spacing: 2) {
         HStack(spacing: 8) {
           // 简约档展开的原始记录也是要读的话，和段的描述同一字号；详细档是密集的清单，仍用正文小字。
           Text(title)
-            .font(.system(size: alignsTimeLeading ? TextSize.reading : TextSize.body, weight: nested ? .regular : .medium))
+            .font(.system(size: TextSize.scaled(alignsTimeLeading ? TextSize.reading : TextSize.body, readingScale), weight: nested ? .regular : .medium))
             .foregroundStyle(nested ? Palette.muted : Palette.ink)
             .lineLimit(1)
           badges
         }
         if !nested, let sub = subtitle {
-          Text(sub).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted).lineLimit(1)
+          Text(sub).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted).lineLimit(1)
         }
       }
       Spacer(minLength: 8)
@@ -486,7 +490,7 @@ struct RecordRow: View {
           .help(L10n.groupedRecords(run.records.count))
       }
       if let d = durationText {
-        Text(d).font(.system(size: metaSize)).monospacedDigit().foregroundStyle(Palette.muted).frame(minWidth: 52, alignment: .trailing)
+        Text(d).font(.system(size: metaSize)).monospacedDigit().foregroundStyle(Palette.muted).frame(minWidth: TextSize.scaled(52, readingScale), alignment: .trailing)
       }
     }
     .padding(.vertical, nested ? 4 : 8)
@@ -509,7 +513,7 @@ struct RecordRow: View {
       let end = (run?.end ?? record.end).map { ViewerFormat.clock($0) }
       TimelineTimeColumn(times: .init(start: start, end: end == start || (nested && !record.isSpan) ? nil : end), nested: nested)
     } else {
-      Text(timeText).font(.system(size: TextSize.meta).monospacedDigit()).foregroundStyle(Palette.muted)
+      Text(timeText).font(.system(size: TextSize.scaled(TextSize.meta, readingScale)).monospacedDigit()).foregroundStyle(Palette.muted)
         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
         .frame(width: timeWidth, alignment: .trailing)
     }
@@ -518,7 +522,7 @@ struct RecordRow: View {
   private var searchResult: some View {
     HStack(alignment: .top, spacing: gap) {
       timeColumn.padding(.top, 2)
-      SourceGlyph(record: record)
+      SourceGlyph(record: record, readingScale: readingScale)
         .frame(width: markerWidth)
         .accessibilityLabel(TimelineSourceIdentity(record: record).label)
       VStack(alignment: .leading, spacing: 4) {
@@ -530,17 +534,17 @@ struct RecordRow: View {
         }
         HStack(spacing: 8) {
           Text(snippet == nil ? title : RecordText.origin(record) ?? title).lineLimit(1)
-            .font(.system(size: snippet == nil ? TextSize.reading : TextSize.meta, weight: .medium))
+            .font(.system(size: TextSize.scaled(snippet == nil ? TextSize.reading : TextSize.meta, readingScale), weight: .medium))
             .foregroundStyle(snippet == nil ? Palette.ink : Palette.muted)
           Spacer(minLength: 0)
           badges
           if let durationText {
-            Text(durationText).font(.system(size: TextSize.meta).monospacedDigit())
+            Text(durationText).font(.system(size: TextSize.scaled(TextSize.meta, readingScale)).monospacedDigit())
               .foregroundStyle(Palette.muted).fixedSize()
           }
         }
         if snippet == nil, let subtitle {
-          Text(subtitle).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted).lineLimit(1)
+          Text(subtitle).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted).lineLimit(1)
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -561,7 +565,7 @@ struct RecordRow: View {
     if record.sensitivity == "private" { PrivateRecordIcon() }
   }
   func badge(_ text: String) -> some View {
-    Text(text).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted).fixedSize()
+    Text(text).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted).fixedSize()
   }
 
   var timeText: String {
@@ -604,5 +608,9 @@ enum ViewerCalendar {
 
 /// 详细档通栏的左右边距：页首、泳道和活动行共用，留出与窗口边缘的呼吸空间。
 enum HistoryLayout {
+  static let rowGap: CGFloat = 12
+  static func markerWidth(_ scale: CGFloat) -> CGFloat { TextSize.scaled(26, scale) }
+  static func rowGutter(_ scale: CGFloat) -> CGFloat { rowGap + markerWidth(scale) + rowGap }
+
   static let inset: CGFloat = 44
 }

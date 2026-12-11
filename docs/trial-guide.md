@@ -45,7 +45,7 @@ Closing the main window leaves Tacit recording in the menu bar. Open Tacit from 
 
 ## Appearance
 
-On Mac, open **Settings › General › Appearance** (on Windows, **Settings › General**) to choose System, Light, or Dark and an accent color. On a phone, open **Settings › Advanced › Appearance**. Each device remembers its own choices.
+On Mac and Windows, open **Settings › General** to choose Follow system, Light, or Dark and a theme color. On a phone, open **Settings › Advanced**. Each device remembers its own choices.
 
 ## Before you start recording
 

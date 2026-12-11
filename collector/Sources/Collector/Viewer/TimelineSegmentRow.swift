@@ -14,15 +14,16 @@ enum TimelineReadingLayout {
   /// 当天概述常有三四行，一行约 36 个字才好读（项目页的一句话概况不限，免得断出只剩几个字的尾行）。
   static let headlineWidth: CGFloat = 660
   static let edge: CGFloat = 8
-  static var timeWidth: CGFloat { AppLanguage.current == .zh ? 46 : 68 }
-  static let markerWidth: CGFloat = 22
   static let gap: CGFloat = 8
-  static let gutter = gap + markerWidth + gap
-  static func axis(timeWidth: CGFloat) -> CGFloat { edge + timeWidth + gap + (markerWidth - 1) / 2 }
-  static func contentInset(timeWidth: CGFloat) -> CGFloat { edge + timeWidth + gutter }
+  static func timeWidth(_ scale: CGFloat) -> CGFloat { TextSize.scaled(AppLanguage.current == .zh ? 46 : 68, scale) }
+  static func markerWidth(_ scale: CGFloat) -> CGFloat { TextSize.scaled(22, scale) }
+  static func gutter(_ scale: CGFloat) -> CGFloat { gap + markerWidth(scale) + gap }
+  static func axis(_ scale: CGFloat) -> CGFloat { edge + timeWidth(scale) + gap + (markerWidth(scale) - 1) / 2 }
+  static func contentInset(_ scale: CGFloat) -> CGFloat { edge + timeWidth(scale) + gutter(scale) }
 }
 
 struct TimelineSegmentRow: View {
+  @Environment(\.readingScale) private var readingScale
   @Environment(\.viewerAccent) private var accent
   let day: Date
   let item: DayDiary.Item
@@ -70,7 +71,7 @@ struct TimelineSegmentRow: View {
       Button { Motion.animate { onToggle() } } label: {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
           TimelineTimeColumn(times: ReviewTime.times(item, on: day))
-            .padding(.trailing, TimelineReadingLayout.gutter)
+            .padding(.trailing, TimelineReadingLayout.gutter(readingScale))
           VStack(alignment: .leading, spacing: 0) {
             // 出处只占标题那一行的右端；描述在下面占满整栏，每段都在同一条右边线换行。
             HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -124,7 +125,7 @@ struct TimelineSegmentRow: View {
     }
     .background(alignment: .leading) {
       Rectangle().fill(Palette.hairline).frame(width: 1)
-        .offset(x: TimelineReadingLayout.axis(timeWidth: TimelineReadingLayout.timeWidth))
+        .offset(x: TimelineReadingLayout.axis(readingScale))
         .accessibilityHidden(true).allowsHitTesting(false)
     }
     .overlay(alignment: .topLeading) {
@@ -132,8 +133,10 @@ struct TimelineSegmentRow: View {
         .background {
           if polish != nil { Color.clear.onInkWindowHide { polish = nil } }
         }
-        .offset(x: TimelineReadingLayout.axis(timeWidth: TimelineReadingLayout.timeWidth) - (InkDot.diameter - 1) / 2,
-                y: Self.rowPadding + 9.5 - InkDot.diameter / 2)
+        // Enlarge the resting marker while leaving the ink animation at its original size.
+        .scaleEffect(polish == nil ? readingScale : 1)
+        .offset(x: TimelineReadingLayout.axis(readingScale) - (InkDot.diameter - 1) / 2,
+                y: Self.rowPadding + TextSize.scaled(9.5, readingScale) - InkDot.diameter / 2)
         .animation(Motion.quick, value: expanded)
     }
     .onInkVisibilityChange { visible in
@@ -178,7 +181,7 @@ struct TimelineSegmentRow: View {
   }
 
   private func title(_ copy: Copy) -> some View {
-    marked(copy.title).font(.system(size: TextSize.title, weight: copy.isDraft ? .regular : .medium))
+    marked(copy.title).font(.system(size: TextSize.scaled(TextSize.title, readingScale), weight: copy.isDraft ? .regular : .medium))
       .foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
       .contentTransition(.interpolate)
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -202,19 +205,20 @@ struct TimelineSegmentRow: View {
         ProgressView().controlSize(.mini).accessibilityHidden(true).transition(.opacity)
       }
       if let projectName {
-        Text(projectName).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted).lineLimit(1)
+        Text(projectName).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted).lineLimit(1)
           .help(projectName)
       }
       TimelineSourceIcons(item: item, size: 16).fixedSize()
     }
     // 图标的中线对准标题第一行的字心。
-    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 }
+    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + TextSize.scaled(6, readingScale) }
   }
 }
 
 /// 时间列：第一行开始时刻，下面一行结束时刻，数字左对齐。段和原始记录共用。
 /// 段的开始时刻用墨色，沿左边找时间时先看到它；结束时刻和展开后的原始记录用淡色。
 struct TimelineTimeColumn: View {
+  @Environment(\.readingScale) private var readingScale
   let times: ReviewTime.Times
   var nested = false
 
@@ -223,15 +227,16 @@ struct TimelineTimeColumn: View {
       Text(times.start).fontWeight(nested ? .regular : .medium).foregroundStyle(nested ? Palette.muted : Palette.ink)
       if let end = times.end { Text(end).foregroundStyle(Palette.muted) }
     }
-    .font(.system(size: TextSize.meta)).monospacedDigit()
+    .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit()
     .fixedSize(horizontal: true, vertical: false)
-    .frame(width: TimelineReadingLayout.timeWidth, alignment: .leading)
+    .frame(width: TimelineReadingLayout.timeWidth(readingScale), alignment: .leading)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(times.end.map { L10n.activityPeriod(from: times.start, to: $0) } ?? times.start)
   }
 }
 
 struct TimelineSourceIcons: View {
+  @Environment(\.readingScale) private var readingScale
   let item: DayDiary.Item
   var size: CGFloat = 16
 
@@ -254,7 +259,7 @@ struct TimelineSourceIcons: View {
     HStack(spacing: size == 20 ? 8 : 6) {
       ForEach(Array(icons.prefix(3)), id: \.self) { app in
         let text = label(for: app)
-        SourceGlyph(source: app.source, app: app.app, size: size, showsTile: true)
+        SourceGlyph(source: app.source, app: app.app, size: size, showsTile: true, readingScale: readingScale)
           .help(text).accessibilityLabel(text)
       }
     }
@@ -271,6 +276,7 @@ struct TimelineRowStyle: ButtonStyle {
 }
 
 struct TimelineSegmentRecords: View {
+  @Environment(\.readingScale) private var readingScale
   let day: Date
   let item: DayDiary.Item
   let dayRecords: [HistoryRecord]?
@@ -300,7 +306,7 @@ struct TimelineSegmentRecords: View {
 
   private var records: Loader<[HistoryRecord]> { recordsState.records }
   private var loadKey: LoadKey { LoadKey(ids: item.recordIds, draft: isDraft, revision: store.revision) }
-  private var contentInset: CGFloat { TimelineReadingLayout.contentInset(timeWidth: TimelineReadingLayout.timeWidth) }
+  private var contentInset: CGFloat { TimelineReadingLayout.contentInset(readingScale) }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -349,7 +355,7 @@ struct TimelineSegmentRecords: View {
         Text(deleteError).padding(.leading, contentInset).foregroundStyle(Palette.attention)
       }
     }
-    .font(.system(size: TextSize.meta))
+    .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
     .task(id: loadKey) { if recordsState.loadedKey != loadKey { await load() } }
     .confirmationDialog(L10n.excludeActivityFromSummaries, isPresented: $confirmsExclusion, titleVisibility: .visible, presenting: exclusion) { selection in
       Button(L10n.excludeFromSummaries) { Task { await exclude(selection) } }
@@ -367,7 +373,7 @@ struct TimelineSegmentRecords: View {
       case .chat(let name, let messages):
         // 一对一聊天里名字就是对方，行首已经写了。
         ChatExcerpt(name: chats > 1 || messages.contains(where: ChatMessage.isGroup) ? name : nil, messages: messages,
-                    timeWidth: TimelineReadingLayout.timeWidth) { record in
+                    timeWidth: TimelineReadingLayout.timeWidth(readingScale), gutter: TimelineReadingLayout.gutter(readingScale)) { record in
           store.path.append(.reviewRecord(record.id))
         }
       }
@@ -475,6 +481,7 @@ struct TimelineSegmentRecords: View {
 
 /// 一段聊天：每行是谁说了什么，点开看那条记录。
 struct ChatExcerpt: View {
+  @Environment(\.readingScale) private var readingScale
   /// 正在单独看的那一句：显示全文，能选中文字，标出命中的几个字。
   struct Focus { let text: String; let hit: NSRange? }
   let name: String?
@@ -482,7 +489,8 @@ struct ChatExcerpt: View {
   var selected: String? = nil
   var focus: Focus? = nil
   let timeWidth: CGFloat
-  var gutter = TimelineReadingLayout.gutter
+  let gutter: CGFloat
+  var timeAlignment: Alignment = .leading
   /// 时间线里是阅读正文；详细档是密集的清单，和那里的标题一样用 13。
   var textSize = TextSize.reading
   let open: (HistoryRecord) -> Void
@@ -492,7 +500,7 @@ struct ChatExcerpt: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       if let name {
-        Text(name).font(.system(size: TextSize.meta, weight: .medium)).foregroundStyle(Palette.muted)
+        Text(name).font(.system(size: TextSize.scaled(TextSize.meta, readingScale), weight: .medium)).foregroundStyle(Palette.muted)
           .padding(.leading, contentInset).padding(.bottom, 4)
           .accessibilityAddTraits(.isHeader)
       }
@@ -501,12 +509,13 @@ struct ChatExcerpt: View {
         let time = ViewerFormat.clock(message.start)
         let repeated = index > 0 && ViewerFormat.clock(messages[index - 1].start) == time
         ChatLine(message: message, time: repeated ? nil : time, selected: message.id == selected,
-                 focus: message.id == selected ? focus : nil, timeWidth: timeWidth, gutter: gutter, textSize: textSize) { open(message) }
+                 focus: message.id == selected ? focus : nil, timeWidth: timeWidth, gutter: gutter,
+                 timeAlignment: timeAlignment, textSize: textSize) { open(message) }
           .id(message.id)
       }
       if messages.count > Self.limit {
         Button(showAll ? L10n.collapse : L10n.text(zh: "展开全部 \(messages.count) 条", en: "Show all \(messages.count) messages")) { showAll.toggle() }
-          .buttonStyle(.accentLink)
+          .buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
           .padding(.leading, contentInset).padding(.vertical, 4)
       }
     }
@@ -520,6 +529,7 @@ struct ChatExcerpt: View {
 }
 
 private struct ChatLine: View {
+  @Environment(\.readingScale) private var readingScale
   @Environment(\.viewerAccent) private var accent
   let message: HistoryRecord
   let time: String?
@@ -527,6 +537,7 @@ private struct ChatLine: View {
   let focus: ChatExcerpt.Focus?
   let timeWidth: CGFloat
   let gutter: CGFloat
+  let timeAlignment: Alignment
   let textSize: CGFloat
   let action: () -> Void
   @State private var hovering = false
@@ -540,13 +551,14 @@ private struct ChatLine: View {
   }
 
   private var line: some View {
-    HStack(alignment: .firstTextBaseline, spacing: gutter) {
-      Text(time ?? "").font(.system(size: TextSize.meta).monospacedDigit()).foregroundStyle(Palette.muted)
+    let size = TextSize.scaled(textSize, readingScale)
+    return HStack(alignment: .firstTextBaseline, spacing: gutter) {
+      Text(time ?? "").font(.system(size: TextSize.scaled(TextSize.meta, readingScale)).monospacedDigit()).foregroundStyle(Palette.muted)
         .textSelection(.disabled)
-        .fixedSize().frame(width: timeWidth, alignment: timeWidth == RecordRow.timeWidth ? .trailing : .leading)
+        .fixedSize().frame(width: timeWidth, alignment: timeAlignment)
       (Text(speaker.map { $0 + "　" } ?? "").foregroundStyle(speaker == L10n.speaker("我") ? accent : Palette.muted) + words)
-        .font(.system(size: textSize))
-        .lineSpacing(textSize == TextSize.reading ? TextSize.readingLineSpacing() : TextSize.lineSpacing(textSize))
+        .font(.system(size: size))
+        .lineSpacing(textSize == TextSize.reading ? TextSize.readingLineSpacing(size) : TextSize.lineSpacing(size))
         .lineLimit(focus == nil ? 8 : nil)
         .multilineTextAlignment(.leading)
         .fixedSize(horizontal: false, vertical: true)
@@ -573,6 +585,7 @@ private struct ChatLine: View {
 }
 
 struct TimelineRecordDisclosureStyle: DisclosureGroupStyle {
+  @Environment(\.readingScale) private var readingScale
   var contentInset: CGFloat = 0
   func makeBody(configuration: Configuration) -> some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -580,7 +593,7 @@ struct TimelineRecordDisclosureStyle: DisclosureGroupStyle {
         Motion.animate { configuration.isExpanded.toggle() }
       } label: {
         HStack(spacing: 8) {
-          DisclosureChevron(expanded: configuration.isExpanded, sideways: true)
+          DisclosureChevron(expanded: configuration.isExpanded, size: TextSize.scaled(11, readingScale), sideways: true)
           configuration.label
         }
         .foregroundStyle(Palette.muted)
@@ -597,6 +610,7 @@ struct TimelineRecordDisclosureStyle: DisclosureGroupStyle {
 
 /// 展开一段时列出的人说的话：谁说的单独一行小字，同一方接着说的不重复写名字；只列开头几段，读完整段去记录页。
 struct SpeechExcerpt: View {
+  @Environment(\.readingScale) private var readingScale
   struct Turn: Hashable {
     let speaker: String?
     let text: String
@@ -623,7 +637,7 @@ struct SpeechExcerpt: View {
         }
       }
       if turns.count > Self.limit {
-        Button(more, action: open).buttonStyle(.accentLink).font(.system(size: TextSize.meta))
+        Button(more, action: open).buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
       }
     }
   }

@@ -18,6 +18,7 @@ import CollectorCore
   private var snapshotRevision = 0
   private var cleaningCache = false
   private var language = AppLanguage.current
+  private var theme: ViewerTheme?
 
   init(
     dataSource: any ViewerDataSource,
@@ -103,6 +104,22 @@ import CollectorCore
       logger.error("Unable to publish widget language: \((error as NSError).code, privacy: .public)")
     }
     refresh()
+  }
+
+  /// 偏好里任何一项变了都会调到这里，只在主题色真的变了时才写文件、重绘小组件。
+  func themeChanged(to theme: ViewerTheme) {
+    guard theme != self.theme else { return }
+    do {
+      if WidgetSnapshot.readTheme(for: file) != theme.rawValue {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try PrivateFile.write(Data(theme.rawValue.utf8), to: WidgetSnapshot.themeURL(for: file))
+        reloadTimelines()
+      }
+      self.theme = theme
+    } catch {
+      logger.error("Unable to publish widget theme: \((error as NSError).code, privacy: .public)")
+    }
   }
 
   func refresh(invalidate: Bool = false) {

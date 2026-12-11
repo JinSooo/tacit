@@ -27,6 +27,7 @@ struct IssueReportButton: View {
 
 struct TimelineFailureLine: View {
   @Environment(ViewerStore.self) private var store
+  @Environment(\.readingScale) private var readingScale
   let text: String
   let request: () -> IssueReportRequest
   var retry: (() -> Void)?
@@ -44,7 +45,7 @@ struct TimelineFailureLine: View {
       }
       IssueReportButton(request: request)
     }
-    .font(.system(size: TextSize.body))
+    .font(.system(size: TextSize.scaled(TextSize.body, readingScale)))
   }
 }
 

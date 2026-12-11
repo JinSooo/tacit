@@ -16,6 +16,7 @@ struct ConversationOriginalText: View, Animatable {
     let height: CGFloat
     let view: AnyView
   }
+  @Environment(\.readingScale) private var readingScale
   let text: String
   let highlights: [NSRange]
   let accent: Color
@@ -34,6 +35,7 @@ struct ConversationOriginalText: View, Animatable {
   var body: some View {
     OriginalTextRepresentable(text: text, highlights: intensity > 0 ? highlights : [], reference: reference,
                               highlightColor: NSColor(accent).withAlphaComponent(0.13 * intensity),
+                              fontSize: TextSize.scaled(TextSize.reading, readingScale),
                               lines: lines, editor: editor, edit: edit, name: name)
   }
 
@@ -62,6 +64,7 @@ private struct OriginalTextRepresentable: NSViewRepresentable {
   let highlights: [NSRange]
   let reference: ConversationOriginalTextView.Reference
   let highlightColor: NSColor
+  let fontSize: CGFloat
   let lines: [ConversationOriginalText.Line]
   let editor: ConversationOriginalText.Editor?
   let edit: (Int) -> Void
@@ -74,14 +77,14 @@ private struct OriginalTextRepresentable: NSViewRepresentable {
   }
 
   func updateNSView(_ view: ConversationOriginalTextContainer, context: Context) {
-    view.text.configure(text, lines: lines, editor: editor, edit: edit, name: name)
+    view.text.configure(text, fontSize: fontSize, lines: lines, editor: editor, edit: edit, name: name)
     view.text.setHighlights(highlights, color: highlightColor)
     view.needsLayout = true
   }
 
   func sizeThatFits(_ proposal: ProposedViewSize, nsView: ConversationOriginalTextContainer, context: Context) -> CGSize? {
     guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-    nsView.text.configure(text, lines: lines, editor: editor, edit: edit, name: name)
+    nsView.text.configure(text, fontSize: fontSize, lines: lines, editor: editor, edit: edit, name: name)
     return nsView.text.transcriptSize(width: width)
   }
 }
@@ -126,6 +129,7 @@ final class ConversationOriginalTextView: NSTextView {
   private var highlightColor: NSColor?
   /// Compare against the Swift string we set: reading `string` bridges the whole storage on every animation frame.
   private var currentText = ""
+  private var currentFontSize = TextSize.reading
   private let storage = NSTextStorage()
   private var lines: [ConversationOriginalText.Line] = []
   private var byRow: [Int: ConversationOriginalText.Line] = [:]
@@ -172,14 +176,15 @@ final class ConversationOriginalTextView: NSTextView {
 
   required init?(coder: NSCoder) { nil }
 
-  func configure(_ text: String, lines: [ConversationOriginalText.Line], editor: ConversationOriginalText.Editor?,
+  func configure(_ text: String, fontSize: CGFloat = TextSize.reading, lines: [ConversationOriginalText.Line],
+                 editor: ConversationOriginalText.Editor?,
                  edit: @escaping (Int) -> Void, name: @escaping (Int) -> Void = { _ in }) {
     self.edit = edit
     self.name = name
     let newRow = editor?.row
     let newHeight = editor?.height ?? 0
-    let needsTextLayout = !ConversationLine.exactly(currentText, text) || self.lines != lines ||
-      editorRow != newRow || editorHeight != newHeight
+    let needsTextLayout = !ConversationLine.exactly(currentText, text) || currentFontSize != fontSize ||
+      self.lines != lines || editorRow != newRow || editorHeight != newHeight
     if self.lines != lines {
       beforePopover?.close()
       self.lines = lines
@@ -202,31 +207,39 @@ final class ConversationOriginalTextView: NSTextView {
       editorView = nil
     }
     if needsTextLayout {
-      setTranscript(text)
+      setTranscript(text, fontSize: fontSize)
       applyEditorSpacing()
       needsLayout = true
     }
   }
 
-  func setTranscript(_ text: String) {
-    guard !ConversationLine.exactly(currentText, text) else { return }
+  func setTranscript(_ text: String, fontSize: CGFloat = TextSize.reading) {
+    let textChanged = !ConversationLine.exactly(currentText, text)
+    guard textChanged || currentFontSize != fontSize else { return }
     currentText = text
-    highlighted = []
-    highlightColor = nil
+    currentFontSize = fontSize
     let paragraph = NSMutableParagraphStyle()
-    paragraph.lineSpacing = TextSize.readingLineSpacing()
-    textStorage?.setAttributedString(NSAttributedString(string: text, attributes: [
-      .font: NSFont.systemFont(ofSize: TextSize.reading),
+    paragraph.lineSpacing = TextSize.readingLineSpacing(fontSize)
+    let attributes: [NSAttributedString.Key: Any] = [
+      .font: NSFont.systemFont(ofSize: fontSize),
       .foregroundColor: NSColor(Palette.readingBody),
       .paragraphStyle: paragraph,
-    ]))
+    ]
+    if textChanged {
+      highlighted = []
+      highlightColor = nil
+      storage.setAttributedString(NSAttributedString(string: text, attributes: attributes))
+    } else {
+      // Relayout in place when only the font changes, preserving the selected range.
+      storage.setAttributes(attributes, range: NSRange(location: 0, length: storage.length))
+    }
     invalidateIntrinsicContentSize()
   }
 
   private func applyEditorSpacing() {
     guard storage.length > 0 else { return }
     let paragraph = NSMutableParagraphStyle()
-    paragraph.lineSpacing = TextSize.readingLineSpacing()
+    paragraph.lineSpacing = TextSize.readingLineSpacing(currentFontSize)
     storage.beginEditing()
     storage.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: storage.length))
     if let editorRow, let range = byRow[editorRow]?.range, range.length > 0 {

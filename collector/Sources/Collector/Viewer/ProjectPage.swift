@@ -2,6 +2,7 @@ import SwiftUI
 import CollectorCore
 
 struct ProjectPage: View {
+  @Environment(\.readingScale) private var readingScale
   let id: String
   var location = ReadingSession.Location()
   @Environment(ViewerStore.self) private var store
@@ -105,13 +106,13 @@ struct ProjectPage: View {
       VStack(alignment: .leading, spacing: 10) {
         if showsName {
           Text(store.project(id)?.name ?? L10n.project)
-            .font(.system(size: TextSize.heading, weight: .semibold)).foregroundStyle(Palette.ink)
+            .font(.system(size: TextSize.scaled(TextSize.heading, readingScale), weight: .semibold)).foregroundStyle(Palette.ink)
             .accessibilityAddTraits(.isHeader)
         }
         if let brief {
           // 与时间线当天概述同一样式：页首一句话是这一页的视觉锚点。
           ReviewHeadline(text: brief, size: TextSize.title)
-            .foregroundStyle(Palette.ink).lineSpacing(TextSize.serifLineSpacing(TextSize.title))
+            .foregroundStyle(Palette.ink)
             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         }
       }
@@ -120,7 +121,7 @@ struct ProjectPage: View {
   }
 
   private func sectionTitle(_ title: String) -> some View {
-    Text(title).sectionTitle()
+    Text(title).sectionTitle(readingScale: readingScale)
       .accessibilityAddTraits(.isHeader)
   }
 
@@ -138,7 +139,7 @@ struct ProjectPage: View {
             Text([time, source].compactMap { $0 }.joined(separator: L10n.comma))
               .multilineTextAlignment(.leading)
           }
-          .buttonStyle(.accentLink).font(.system(size: TextSize.meta))
+          .buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
         }
       }
       .padding(.horizontal, TimelineReadingLayout.edge)
@@ -147,12 +148,12 @@ struct ProjectPage: View {
 
   @ViewBuilder private var ongoingWork: some View {
     if reading.contextRevision == store.revision, let error = context.error {
-      ReadingNote(text: error, tone: .problem) { Task { await loadContext() } }
+      ReadingNote(readingScale: readingScale, text: error, tone: .problem) { Task { await loadContext() } }
         .padding(.horizontal, TimelineReadingLayout.edge)
     } else if reading.contextRevision == store.revision, let list = context.value {
       let rows = withUndoRows(list)
       if rows.isEmpty {
-        ReadingNote(text: L10n.noTasksInProgress, scale: .section)
+        ReadingNote(readingScale: readingScale, text: L10n.noTasksInProgress, scale: .section)
           .padding(.horizontal, TimelineReadingLayout.edge)
       } else {
         VStack(alignment: .leading, spacing: 0) {
@@ -178,7 +179,7 @@ struct ProjectPage: View {
         }
         if list.contains(where: { thread in !closedTasks.contains { $0.thread.id == thread.id } }) {
           Text(L10n.newSessionsGetContextForTheseTasks)
-            .font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
+            .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
             .padding(.horizontal, TimelineReadingLayout.edge)
         }
       }
@@ -196,11 +197,11 @@ struct ProjectPage: View {
       DelayedProgress(label: L10n.loadingProjectProgress)
         .padding(.horizontal, TimelineReadingLayout.edge)
     } else if current, let error = timeline.error {
-      ReadingNote(text: error, tone: .problem) { Task { await load() } }
+      ReadingNote(readingScale: readingScale, text: error, tone: .problem) { Task { await load() } }
         .padding(.horizontal, TimelineReadingLayout.edge)
     } else if current, let page = timeline.value {
       if page.days.isEmpty {
-        ReadingNote(text: L10n.noRecentProjectActivity, scale: .section)
+        ReadingNote(readingScale: readingScale, text: L10n.noRecentProjectActivity, scale: .section)
           .padding(.horizontal, TimelineReadingLayout.edge)
       } else {
         LazyVStack(alignment: .leading, spacing: 28) {
@@ -224,11 +225,11 @@ struct ProjectPage: View {
         }
         if let next = page.nextCursor {
           Button(L10n.loadEarlierDays) { Task { await loadMore(before: next) } }.buttonStyle(.accentLink)
-            .font(.system(size: TextSize.meta)).disabled(loadingMore)
+            .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).disabled(loadingMore)
             .padding(.horizontal, TimelineReadingLayout.edge)
         }
         if let moreError {
-          Text(moreError).font(.system(size: TextSize.meta)).foregroundStyle(Palette.attention)
+          Text(moreError).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.attention)
             .padding(.horizontal, TimelineReadingLayout.edge)
             .transition(.notice)
         }
@@ -318,6 +319,7 @@ struct ProjectPage: View {
 }
 
 private struct ProjectContextRow: View {
+  @Environment(\.readingScale) private var readingScale
   @Environment(\.viewerAccent) private var accent
   let thread: HubThread
   let location: ReadingSession.Location
@@ -358,7 +360,7 @@ private struct ProjectContextRow: View {
         // 和时间线的段同一种行：不画分隔线，指着时整行浅底，箭头只在指着或展开时出现（不出现时仍占位）。
         HStack(alignment: .firstTextBaseline, spacing: 0) {
           VStack(alignment: .leading, spacing: 6) {
-            Text(thread.title).font(.system(size: TextSize.title, weight: .medium)).foregroundStyle(Palette.ink)
+            Text(thread.title).font(.system(size: TextSize.scaled(TextSize.title, readingScale), weight: .medium)).foregroundStyle(Palette.ink)
             if let brief = thread.cardSummary {
               Text(brief).readingText()
             }
@@ -368,11 +370,11 @@ private struct ProjectContextRow: View {
                   Label {
                     Text(fact)
                   } icon: {
-                    PhIcon("circle-dashed", size: 12).accessibilityHidden(true)
+                    PhIcon("circle-dashed", size: TextSize.scaled(12, readingScale)).accessibilityHidden(true)
                   }
                 }
               }
-              .font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted).padding(.top, 2)
+              .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted).padding(.top, 2)
             }
           }
           .fixedSize(horizontal: false, vertical: true)
@@ -402,7 +404,7 @@ private struct ProjectContextRow: View {
         VStack(alignment: .leading, spacing: 12) {
           StoryUpdates(threadId: thread.id, location: location)
           Button(L10n.whatAIRemembers) { store.path.append(.thread(thread.id)) }
-            .buttonStyle(.accentLink).font(.system(size: TextSize.meta))
+            .buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
         }
         .padding(.leading, TimelineReadingLayout.edge + 16).padding(.bottom, 16)
         .transition(.reveal)

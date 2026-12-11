@@ -44,6 +44,7 @@ struct TimelineReadingWidth: ViewModifier {
 }
 
 private struct ReviewDayContent: View {
+  @Environment(\.readingScale) private var readingScale
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
   let reading: ReviewDayReading
@@ -402,7 +403,7 @@ private struct ReviewDayContent: View {
       // 换天时只有日期数字朝翻页方向滚过去。
       dateStamp.foregroundStyle(Palette.ink)
         .contentTransition(Motion.reduced ? .opacity : .numericText(countsDown: dateEdge == .leading))
-      Text(ViewerFormat.weekday(selectedDay)).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
+      Text(ViewerFormat.weekday(selectedDay)).font(.system(size: TextSize.scaled(TextSize.body, readingScale))).foregroundStyle(Palette.muted)
         .contentTransition(.opacity)
     }
     .padding(.leading, -8)
@@ -426,12 +427,12 @@ private struct ReviewDayContent: View {
 
   private var dateStamp: SwiftUI.Text {
     guard density == .compact else {
-      return Text(ViewerFormat.date(selectedDay, now: today)).font(.serif(TextSize.display))
+      return Text(ViewerFormat.date(selectedDay, now: today)).font(.serif(TextSize.scaled(TextSize.display, readingScale)))
     }
-    let numerals = Font.system(size: 46, design: .serif)
+    let numerals = Font.system(size: TextSize.scaled(46, readingScale), design: .serif)
     if AppLanguage.current == .zh {
       let parts = Calendar.current.dateComponents([.year, .month, .day], from: selectedDay)
-      let units = Font.serif(20)
+      let units = Font.serif(TextSize.scaled(20, readingScale))
       let month = Text(String(parts.month ?? 0)).font(numerals)
       let day = Text(String(parts.day ?? 0)).font(numerals)
       let monthUnit = Text("月").font(units), dayUnit = Text("日").font(units)
@@ -443,7 +444,7 @@ private struct ReviewDayContent: View {
       return monthAndDay
     }
     return Text(ReviewDateStamp.englishDate(selectedDay, today: today))
-      .font(.system(size: 38, design: .serif))
+      .font(.system(size: TextSize.scaled(38, readingScale), design: .serif))
   }
 
   @ViewBuilder private func headline(filteredDevice: String? = nil) -> some View {
@@ -499,7 +500,7 @@ private struct ReviewDayContent: View {
           Button(L10n.allRecordsForThisDay) { store.showDayRecords(day) }.buttonStyle(.accentLink)
         }
       }
-      .font(.system(size: TextSize.meta))
+      .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
     }
   }
 
@@ -512,7 +513,8 @@ private struct ReviewDayContent: View {
 
   private func status(_ text: String, color: Color = Palette.muted) -> some View {
     // 和当天概述同一个位置、同一种宋体，只是淡一些：这一天还没有可读的内容时，页面自己说一句。
-    Text(text).font(.serif(TextSize.title)).lineSpacing(TextSize.serifLineSpacing(TextSize.title)).foregroundStyle(color)
+    let size = TextSize.scaled(TextSize.title, readingScale)
+    return Text(text).font(.serif(size)).lineSpacing(TextSize.serifLineSpacing(size)).foregroundStyle(color)
       .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
   }
 
@@ -765,11 +767,13 @@ private extension HubAPI.OrganizeNowResult.Cooldown {
 }
 
 struct ReviewHeadline: View {
+  @Environment(\.readingScale) private var readingScale
   let text: String
   let size: CGFloat
 
   var body: some View {
-    Text(text).font(.serif(size))
+    let scaledSize = TextSize.scaled(size, readingScale)
+    Text(text).font(.serif(scaledSize)).lineSpacing(TextSize.serifLineSpacing(scaledSize))
   }
 }
 

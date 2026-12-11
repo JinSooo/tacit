@@ -935,12 +935,21 @@ private func locateBun() -> String? {
     #expect(english.segments == snapDay1.segments)
     #expect(reloadCount.get() > reloadsBeforeLanguageChange)
 
+    // The widget used to stay jade whatever theme the app had; the chosen theme is now published next to the snapshot.
+    let reloadsBeforeThemeChange = reloadCount.get()
+    publisher.themeChanged(to: .plum)
+    #expect(ViewerTheme(preference: WidgetSnapshot.readTheme(for: widgetFile)) == .plum)
+    #expect(reloadCount.get() == reloadsBeforeThemeChange + 1)
+    publisher.themeChanged(to: .plum)
+    #expect(reloadCount.get() == reloadsBeforeThemeChange + 1)
+
     // 跨到 Day 2（尚无 Day 2 数据）：旧快照必须被立即删除。
     let reloadsBefore = reloadCount.get()
     nowBox.set(day2)
     await publisher.refreshNow()
     #expect(!FileManager.default.fileExists(atPath: widgetFile.path))
     #expect(WidgetSnapshot.readLanguage(for: widgetFile) == .en)
+    #expect(WidgetSnapshot.readTheme(for: widgetFile) == ViewerTheme.plum.rawValue)
     #expect(reloadCount.get() > reloadsBefore)
   }
 

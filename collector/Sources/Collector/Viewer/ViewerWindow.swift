@@ -159,6 +159,16 @@ private final class ReaderWindow: NSWindow {
       .separator(),
       item(L10n.text(zh: "查找…", en: "Find…"), #selector(find), "f", target: self),
     ])
+    // ⌘= 和 ⌘+ 在美式键盘上是同一个键，隐藏的一项让不按 Shift 也能放大。
+    let zoomInAlias = item(L10n.text(zh: "放大", en: "Zoom In"), #selector(textSize(_:)), "=", target: self, tag: 1)
+    zoomInAlias.isHidden = true
+    zoomInAlias.allowsKeyEquivalentWhenHidden = true
+    submenu(L10n.text(zh: "显示", en: "View"), [
+      item(L10n.text(zh: "实际大小", en: "Actual Size"), #selector(textSize(_:)), "0", target: self, tag: 0),
+      item(L10n.text(zh: "放大", en: "Zoom In"), #selector(textSize(_:)), "+", target: self, tag: 1),
+      zoomInAlias,
+      item(L10n.text(zh: "缩小", en: "Zoom Out"), #selector(textSize(_:)), "-", target: self, tag: -1),
+    ])
     submenu(L10n.text(zh: "前往", en: "Go"), [
       item(L10n.text(zh: "时间线", en: "Timeline"), #selector(go(_:)), "1", target: self, tag: 0),
       item(L10n.text(zh: "搜索", en: "Search"), #selector(go(_:)), "2", target: self, tag: 1),
@@ -182,6 +192,16 @@ private final class ReaderWindow: NSWindow {
     }
   }
   @objc func closeWindow() { window?.performClose(nil) }
+  /// 显示菜单的文字大小：0 回到标准，1 大一档，-1 小一档。写进和设置页同一个偏好，设置里那一行跟着变。
+  @objc func textSize(_ sender: NSMenuItem) {
+    let current = ReadingTextSize(preference: store.preferences.string(forKey: ReadingTextSize.preferenceKey))
+    let next: ReadingTextSize? = switch sender.tag {
+    case 1: current.larger
+    case -1: current.smaller
+    default: .standard
+    }
+    if let next, next != current { store.preferences.set(next.rawValue, forKey: ReadingTextSize.preferenceKey) }
+  }
   @objc func addNote() { store.addingNote = true }
   @objc func find() {
     store.section = .search
@@ -222,6 +242,13 @@ private final class ReaderWindow: NSWindow {
     // 弹窗开着时不能在它下面换页、换天。
     case #selector(addNote): return !store.settingsPresented && window?.attachedSheet == nil
     case #selector(find), #selector(go(_:)): return window?.attachedSheet == nil
+    case #selector(textSize(_:)):
+      let current = ReadingTextSize(preference: store.preferences.string(forKey: ReadingTextSize.preferenceKey))
+      return switch item.tag {
+      case 1: current.larger != nil
+      case -1: current.smaller != nil
+      default: current != .standard
+      }
     case #selector(turnDay(_:)):
       return store.section == .review && store.path.isEmpty && window?.attachedSheet == nil && (item.tag < 0 || store.reviewDay != nil)
     default: return true

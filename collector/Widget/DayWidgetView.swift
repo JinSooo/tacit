@@ -5,6 +5,8 @@ struct DayWidgetView: View {
   let family: WidgetFamily
   let date: Date
   let snapshot: WidgetSnapshot
+  /// 主程序选的主题色；文档示意图用默认的铜绿。
+  var accent = Palette.accent
 
   private var large: Bool { family == .systemLarge }
   private var language: AppLanguage { snapshot.resolvedLanguage }
@@ -82,7 +84,7 @@ struct DayWidgetView: View {
           // 两端各让出一点，首尾相接的活动也看得出分界。
           let inset = min(1, width / 4)
           let rect = CGRect(x: x + inset, y: 0, width: width - 2 * inset, height: size.height)
-          context.fill(Capsule().path(in: rect), with: .color(Palette.accent))
+          context.fill(Capsule().path(in: rect), with: .color(accent))
         }
       }
       .frame(height: 6)
@@ -139,7 +141,7 @@ struct DayWidgetView: View {
         }
         if index == 0 {
           let ring = CGRect(x: x - 3.5, y: y - 3.5, width: 7, height: 7)
-          context.stroke(Path(ellipseIn: ring), with: .color(Palette.accent), lineWidth: 1.5)
+          context.stroke(Path(ellipseIn: ring), with: .color(accent), lineWidth: 1.5)
           let core = CGRect(x: x - 1, y: y - 1, width: 2, height: 2)
           context.fill(Path(ellipseIn: core), with: .color(Palette.dynamic(0xB8B0A5, 0xF2EFEA)))
         } else {

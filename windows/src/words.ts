@@ -252,7 +252,7 @@ export const settingsWords = (lang: Lang) => {
     loading: l("正在加载…", "Loading…"),
     language: l("语言", "Language"),
     systemLanguage: l("跟随系统", "Follow system"),
-    autoStart: l("登录时启动", "Start at sign-in"),
+    autoStart: l("开机自启", "Start at sign-in"),
     version: l("版本", "Version"),
     checkUpdate: l("检查更新", "Check for updates"),
     updateTo: (version: string) => l(`更新到 ${version}`, `Update to ${version}`),
