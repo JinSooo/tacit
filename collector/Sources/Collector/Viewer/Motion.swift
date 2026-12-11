@@ -89,11 +89,6 @@ extension View {
       .contentTransition(Motion.reduced ? .opacity : .numericText())
       .animation(Motion.quick, value: value)
   }
-
-  /// 内容整体换了一版（例如“复制”→“已复制”、加载 → 内容）：交叉淡入淡出。
-  func crossfade<V: Equatable>(on value: V, _ curve: Animation? = Motion.standard) -> some View {
-    animation(curve, value: value)
-  }
 }
 
 /// 展开箭头：全项目只用这一个，朝下的箭头转 180° 表示收起，不换图。
