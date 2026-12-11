@@ -261,7 +261,7 @@ struct GeneralSettingsView: View {
   @Environment(ViewerStore.self) private var store
 
   var body: some View {
-    // 三组：让它一直在跑、数据有备份；看起来什么样；版本（docs/rules/settings-ui.md）。
+    // 三组：让它一直在跑、数据有备份；看起来什么样（语言、外观、主题色、文字大小）；版本（docs/rules/settings-ui.md）。
     SettingsForm {
       Section {
         if !store.isRemoteBackend, let app = store.controls as? AppDelegate {
@@ -288,6 +288,7 @@ struct GeneralSettingsView: View {
         }
         AppearanceSettingsRow()
         ThemeColorSettingsRow()
+        TextSizeSettingsRow()
       }
       Section {
         SettingsVersionRow(notice: store.update)
