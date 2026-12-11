@@ -36,6 +36,7 @@ const adminOps = new Set([
   "devices.role.update", "devices.remove", "devices.pairing.create", "devices.pairing.cancel", "devices.list",
   "privacy.forget.preview", "privacy.forget",
   "records.create", "segment.correct", "segment.delete", "segment.exclude", "project.remove", "distill.request", "audit.list",
+  "wechat.chat-link.get", "wechat.chat-link.undo",
   "project.rename", "project.merge", "thread.status",
   "pending.list", "pending.resolve", "facts.create", "facts.detach",
   "distill.list", "audio.purge", "speakers.list", "audio.sample.get",

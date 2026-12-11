@@ -16,6 +16,8 @@ import { resolve, extname, sep, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
+import { forwardedChatLink, undoForwardedChatLink } from "./wechat-match.ts";
+import { devicePermissionDenied } from "./devices/permissions.ts";
 import { historySegments } from "./history.ts";
 import { conversationDetail, conversationRelistenMembers } from "./conversations.ts";
 import { relistenCapability, setConversationRelisten } from "./conversation-relisten.ts";
@@ -407,6 +409,13 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
           cursor: params.get("cursor") ?? undefined, limit: params.has("limit") ? Number(params.get("limit")) : undefined,
         });
         return Response.json(value, { headers: { "cache-control": "no-store" } });
+      }
+      const forwardedLink = /^\/v1\/records\/([0-9A-HJKMNP-TV-Z]{26})\/wechat-chat-link$/.exec(url.pathname);
+      if (forwardedLink && (method === "GET" || method === "POST")) {
+        if (actor?.fromRelay) throw new WireError(403, devicePermissionDenied);
+        const id = forwardedLink[1]!;
+        const result = method === "GET" ? { link: forwardedChatLink(db, id) } : undoForwardedChatLink(db, id, await readJSON());
+        return Response.json(result, { headers: { "Cache-Control": "no-store" } });
       }
       const match = /^\/v1\/records\/([0-9A-HJKMNP-TV-Z]{26})$/.exec(url.pathname);
       if (match && method === "GET") {

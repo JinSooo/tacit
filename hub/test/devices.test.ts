@@ -85,6 +85,26 @@ async function runningHub(beforeModelKeySet?: () => Promise<void>, ports?: { loc
   };
 }
 
+test("只有管理设备能查看和撤销转发聊天名归并", async () => {
+  const hub = await runningHub();
+  try {
+    const target = "合成梨园窗口", chat = "合成导出小名";
+    const messages = ["梨苗已经送到果园大门", "请把水桶放在东边的木架", "检查完木梯记得关上仓库门"];
+    const at = (i: number) => `2026-12-10T10:0${i}:00+08:00`;
+    const exported = weChatMessage({ chat, at: at(3), imported: true, body: "蓝色手套放在工具箱" });
+    expect(hub.db.ingest(messages.map((body, i) => weChatMessage({ chat: target, at: at(i), body }))).accepted).toBe(3);
+    expect(hub.db.ingest([...messages.map((body, i) => weChatMessage({ chat, at: at(i), body, imported: true })), exported]))
+      .toEqual({ accepted: 1, duplicates: 3, rejected: [] });
+    const viewer = await hub.pair("view"), admin = await hub.pair("admin");
+    const id = exported.id;
+    expect((await viewer.send("wechat.chat-link.get", { id })).status).toBe(403);
+    expect((await viewer.send("wechat.chat-link.undo", { id, target })).status).toBe(403);
+    expect(await admin.send("wechat.chat-link.get", { id })).toEqual({ status: 200, body: { link: { chat, target } } });
+    expect(await admin.send("wechat.chat-link.undo", { id, target })).toEqual({ status: 200, body: { undone: true } });
+    expect(await admin.send("wechat.chat-link.get", { id })).toEqual({ status: 200, body: { link: null } });
+  } finally { await hub.dispose(); }
+});
+
 test("LAN 仅在邀请或设备存在时监听，hello 返回身份，本机管理接口保持隔离", async () => {
   const hub = await runningHub();
   try {
