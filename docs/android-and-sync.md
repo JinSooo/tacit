@@ -30,7 +30,7 @@ After the conversation ends, wait for Tacit to transcribe it on the phone. For a
 
 <img src="../site/src/assets/product/android-home-en-light.png" width="280" alt="The Android home screen lists two conversations for the day"> <img src="../site/src/assets/product/android-conversation-en-light.png" width="280" alt="A conversation opened on Android with its summary and transcript by speaker">
 
-*The home screen and one conversation. Real interface, sample data.*
+*The home screen and one conversation.*
 
 ### 6. Find a line you remember
 
@@ -71,7 +71,7 @@ With the default **View** permission, your paired phone can read timeline entrie
 
 <img src="../site/src/assets/product/android-paired-en-light.png" width="280" alt="The Android home screen shows AI sessions and chats from the computer alongside a phone conversation">
 
-*A paired phone shows the computer's timeline for the same day. Real interface, sample data.*
+*A paired phone shows the computer's timeline for the same day.*
 
 When an already paired phone upgrades, it keeps the last retention period it used and the computer's most recently synced **Me** voice, if it received one. From then on, manage both on the phone.
 

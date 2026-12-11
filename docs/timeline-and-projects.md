@@ -24,7 +24,7 @@ Click the activity to read the records behind it. When a recording or AI session
 
 ![A Timeline activity expanded to show a recording with speaker names](../site/src/assets/product/mac-timeline-expanded-en-light.png)
 
-*The original words appear just below the activity in this real interface with sample data.*
+*The original words appear just below the activity.*
 
 ### Detailed view
 
@@ -36,7 +36,7 @@ Detailed view shows the full day’s records. On Mac, choose **All records for t
 
 ![Full-day record list with source lanes above it and a selected conversation on the right](../site/src/assets/product/mac-day-records-en-light.png)
 
-*In this real interface with sample data, the full-day view shows the selected record beside the list.*
+*The full-day view shows the selected record beside the list.*
 
 ## How activities are grouped and updated
 
@@ -70,7 +70,7 @@ Each project page answers "where does this project stand right now?":
 
 ![A project page with an open question in In progress and a dated list under Recent progress](../site/src/assets/product/mac-project-en-light.png)
 
-*In this real interface with sample data, the project page shows one open question and two recent activities.*
+*The project page shows open questions and recent activities.*
 
 ### Task history and corrections
 
@@ -104,7 +104,7 @@ Open **Search** in the sidebar to find past activities, tasks, projects, and raw
 
 ![Search results for “photo” with the date filter set to December 2](../site/src/assets/product/mac-search-en-light.png)
 
-*The highlighted word shows what matched in this real interface with sample data.*
+*The highlighted word shows what matched.*
 
 On Android, [search conversations saved on this phone](android-and-sync.md#6-find-a-line-you-remember) from the home screen.
 

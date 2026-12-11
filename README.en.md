@@ -1,4 +1,4 @@
-<!-- source: README.md @ 2e0ed5895bf99a716b911f8b1e7731c194866815 -->
+<!-- source: README.md @ 5ce3e53048928bc93ea4f36cfd83daee05aa8100 -->
 
 <p align="center">
   <picture>
@@ -27,21 +27,6 @@
   </picture>
 </p>
 
-## What Tacit records
-
-Open it once and it keeps recording. Each day the model you choose sorts it out: an overview of the day, related records grouped together, and the original words kept with each part.
-
-- **AI sessions**: what you say and the AI’s final replies across your local AI tools.
-- **WeChat**: the chat open on your Mac. Off until you turn it on.
-- **Recordings**: conversations recorded on your Mac or phone, transcribed on the device.
-- **Screen and web**: searchable, but only used to mark time when Tacit sorts your day.
-
-[Sources and recording](docs/sources-and-recording.md)
-
-## Read the original words
-
-Open an activity to read the AI session, chat, or conversation it came from. Search for a phrase you remember, view every record for a day, or open a project to see its progress and what’s still open. Summaries can miss details, so the original is always one click away. [Timeline, search, and projects](docs/timeline-and-projects.md)
-
 ## Let AI tools look up your records
 
 Recording and reading back work without AI. Tacit provides a local MCP server: use **Settings › AI** on Mac for one-click setup with common tools, or copy the config for any MCP client. Then ask in your own words:
@@ -53,6 +38,21 @@ Recording and reading back work without AI. Tacit provides a local MCP server: u
 > Save the decisions from this conversation.
 
 AI tools read your records and add one only when you ask. They can’t change or delete existing records, and every lookup appears under **Settings › Privacy › What AI has read**. [Connect AI tools](docs/ai-tools-and-models.md)
+
+## What Tacit records
+
+Open it once and it keeps recording. Each day the model you choose sorts it out: an overview of the day, related records grouped together, and the original words kept with each part.
+
+- **AI sessions**: what you say and the AI’s final replies in Claude Code, Codex and 8 more local AI tools.
+- **WeChat**: the chat open on your Mac. Off until you turn it on.
+- **Recordings**: conversations recorded on your Mac or phone, transcribed on the device.
+- **Screen and web**: searchable, but only used to mark time when Tacit sorts your day.
+
+[Sources and recording](docs/sources-and-recording.md)
+
+## Read the original words
+
+Open an activity to read the AI session, chat, or conversation it came from. Search for a phrase you remember, view every record for a day, or open a project to see its progress and what’s still open. Summaries can miss details, so the original is always one click away. [Timeline, search, and projects](docs/timeline-and-projects.md)
 
 ## Start with one device
 
@@ -73,10 +73,17 @@ Tacit collects no telemetry. Update checks carry no device information, but the 
 
 ## Download and install
 
-- [Download page](https://tacit.jinso.top/en/download/) for Apple silicon Macs on macOS 14 or later and arm64 phones on Android 9 or later. If macOS blocks the first launch, look for **Open Anyway** under **System Settings › Privacy & Security**. [Mac setup and first launch](docs/trial-guide.md)
-- [Mac upgrade instructions](docs/installation.md#mac) and [Android updates](android/README.md).
+On a Mac with Apple silicon and macOS 14 or later:
+
+1. Download the DMG from the [download page](https://tacit.jinso.top/en/download/) and drag Tacit to Applications.
+2. Open Tacit. It is signed with its own certificate, so macOS may block the first launch. Click **Open Anyway** under **System Settings › Privacy & Security**.
+3. Click **Start recording** and grant Accessibility and Microphone access from the setup checklist.
+
+See [Get started](docs/trial-guide.md) for the full steps. On an arm64 phone with Android 9 or later, install the APK from the same download page. The phone records and transcribes without a computer. See [Android & sync](docs/android-and-sync.md).
+
+- Updating: [Mac upgrade instructions](docs/installation.md#mac) and [Android updates](android/README.md).
 - Current development focuses on Mac and Android. The [existing Windows version](https://tacit.jinso.top/en/download/#download-windows) and a [self-hosted server with Docker](docs/server-deployment.md) remain available.
-- [FAQ](docs/faq.md) and [troubleshooting](docs/troubleshooting.md).
+- Need help? See the [FAQ](docs/faq.md) and [troubleshooting](docs/troubleshooting.md).
 
 ## Development
 
@@ -90,7 +97,15 @@ Tacit collects no telemetry. Update checks carry no device information, but the 
 | [`windows/`](windows/) | The existing Windows app in Tauri |
 | `packages/`, `plugins/`, `schema/` | Shared record types, built-in sources, and cross-platform fixtures |
 
-[Install from source](docs/installation.md#install-from-source). Run the shared checks with `bun run verify`. Repository rules are in [AGENTS.md](AGENTS.md).
+To install from source on your Mac, you need [Bun](https://bun.sh) and the Xcode command-line tools:
+
+```sh
+git clone https://github.com/JinSooo/tacit.git
+cd tacit
+./install.sh
+```
+
+Run `./install.sh` again to upgrade. See [Install from source](docs/installation.md#install-from-source) for details. Run the shared checks with `bun run verify`. Repository rules are in [AGENTS.md](AGENTS.md).
 
 ## License
 

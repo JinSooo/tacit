@@ -5,7 +5,7 @@ body:has(> main.download-page) .footer .wrap,
 
 .download-page { padding-block: clamp(56px, 8vw, 112px) clamp(72px, 9vw, 128px); }
 
-.download-header { display: grid; gap: 18px; margin-block-end: clamp(40px, 6vw, 72px); }
+.download-header { display: grid; gap: 20px; margin-block-end: clamp(40px, 6vw, 72px); }
 .download-header .lead { max-width: 36em; font-size: 18px; line-height: 1.8; }
 
 .download-platforms {
@@ -18,23 +18,23 @@ body:has(> main.download-page) .footer .wrap,
   display: grid;
   align-content: start;
   justify-items: start;
-  gap: 14px;
+  gap: 16px;
   padding-block: 32px 8px;
   border-top: 1px solid var(--line);
 }
 .download-card > .heading { font-size: clamp(30px, 3vw, 40px); }
 .download-card .prose { max-width: 34em; font-size: 16px; line-height: 1.75; }
-.download-card .btn { min-height: 52px; height: auto; margin-block: 6px 4px; padding: 8px 26px 8px 22px; font-size: 16px; white-space: normal; overflow-wrap: anywhere; }
+.download-card .btn { min-height: 52px; height: auto; margin-block: 8px 4px; padding: 8px 28px 8px 24px; font-size: 16px; white-space: normal; overflow-wrap: anywhere; }
 .download-card .btn svg { width: 17px; height: 17px; margin-top: -2px; }
 .download-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
 
-.download-links { display: flex; flex-wrap: wrap; gap: 6px 24px; margin-top: 4px; font-size: 15px; }
+.download-links { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 4px; font-size: 15px; }
 
 /* Other versions stay quieter: smaller names, outlined button. */
 .download-secondary { margin-block-start: clamp(72px, 9vw, 120px); }
 .download-secondary > .heading { font-size: clamp(24px, 2.4vw, 30px); margin-block-end: 20px; }
 .download-secondary .download-card { padding-block-start: 24px; }
-.download-secondary .download-card .btn { min-height: 44px; font-size: 15px; padding: 6px 20px; }
+.download-secondary .download-card .btn { min-height: 44px; font-size: 15px; padding: 8px 20px; }
 
 .download-resources { display: grid; gap: 12px; margin-block-start: 40px; }
 

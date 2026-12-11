@@ -1,10 +1,10 @@
-<!-- source: docs/faq.md @ 676affd8fe34f004adbc6a9c89b1d78b9c241489 -->
+<!-- source: docs/faq.md @ 7e49c161cdab74deb42480aa2d8791d5b94fa989 -->
 
 [English](../faq.md) | 简体中文
 
-# 产品常见问题
+# 常见问题
 
-这里解答关于 Tacit 工作方式、记录范围、AI 工具接入、多设备同步与数据安全的常见疑问。如果遇到应用打不开、后台起不来或录音未转写等故障，见[常见问题排查](troubleshooting.md)。
+这里解答关于 Tacit 工作方式、记录范围、AI 工具接入、多设备同步与数据安全的常见疑问。如果遇到应用打不开、后台起不来或录音未转写等故障，见[出错了怎么办](troubleshooting.md)。
 
 ## 产品定位与费用
 

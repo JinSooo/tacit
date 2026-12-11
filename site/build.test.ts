@@ -74,7 +74,19 @@ describe("site/build.ts 多页官网与文档站构建", () => {
       readFileSync(join(siteDir, "src/latest.json"), "utf8"),
     );
     expect(result.docCount).toBe(13);
-    expect(result.pages.length).toBe(1 + 2 * (1 + 1 + 1 + DOCS.length));
+    // 根跳转页、404 页，加上中英文的首页、下载页、文档首页和每篇文档。
+    expect(result.pages.length).toBe(2 + 2 * (1 + 1 + 1 + DOCS.length));
+  });
+
+  test("不存在的地址有 404 页：按地址前缀选语言，链接都用绝对路径", () => {
+    // 回归：线上曾经没有 404.html，Cloudflare Pages 把错链当单页应用回退，返回 200 并悄悄跳回首页。
+    const html = readFileSync(join(distDir, "404.html"), "utf8");
+    expect(html).toContain('<meta name="robots" content="noindex">');
+    expect(html).toContain('path.startsWith("/zh/")');
+    for (const href of ["/zh/", "/zh/docs/", "/zh/download/", "/en/", "/en/docs/", "/en/download/", "/assets/favicon.ico"]) {
+      expect(html).toContain(`href="${href}"`);
+    }
+    expect(html).not.toMatch(/(?:href|src)="(?!\/|https?:)/);
   });
 
   test("根路径 index.html 的 JS 语言分流保留 query/hash，静态无 JS 回落指向 en/", () => {
@@ -182,8 +194,8 @@ describe("site/build.ts 多页官网与文档站构建", () => {
   test("publishes product screenshots from repository-relative guide images", () => {
     for (const locale of ["en", "zh"] as const) {
       const screenshots = {
-        "trial-guide": ["mac-setup-en-light"],
-        "ai-tools-and-models": ["mac-ai-settings-en-light"],
+        "trial-guide": [`mac-setup-${locale}-light`],
+        "ai-tools-and-models": [`mac-ai-settings-${locale}-light`],
         "timeline-and-projects": ["mac-timeline-expanded", "mac-day-records", "mac-project", "mac-search"]
           .map((name) => `${name}-${locale}-light`),
       };
