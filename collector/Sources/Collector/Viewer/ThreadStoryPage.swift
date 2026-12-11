@@ -60,7 +60,7 @@ struct TimelineDayHeading: View {
 
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
-      Text(Fmt.date(day)).font(.serif(TextSize.title)).foregroundStyle(Palette.ink)
+      Text(Fmt.date(day)).font(.serif(TextSize.scaled(TextSize.title, readingScale))).foregroundStyle(Palette.ink)
       Text(ViewerFormat.weekday(day)).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
     }
     .accessibilityElement(children: .combine)
