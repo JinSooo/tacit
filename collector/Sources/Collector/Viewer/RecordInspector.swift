@@ -241,7 +241,7 @@ struct RecordInspector: View {
         if conversation == nil || matched == cur.id {
           let hit = matched == cur.id ? range : nil
           if reading.chat.isEmpty {
-            RecordBodyText(text: cur.body ?? "", source: r.source, searchRange: hit)
+            RecordBodyText(text: cur.body ?? "", source: r.source, bodyExpired: cur.bodyExpired, searchRange: hit)
           } else {
             ChatExcerpt(name: nil, messages: reading.chat, selected: r.id, focus: .init(text: cur.body ?? "", hit: hit),
                         timeWidth: TimelineReadingLayout.timeWidth(readingScale), gutter: 12, open: show)
@@ -251,14 +251,14 @@ struct RecordInspector: View {
         if showOriginal, cur.id != r.id && !sentenceEdit {
           VStack(alignment: .leading, spacing: 8) {
             Text(L10n.original).sectionTitle(readingScale: readingScale)
-            RecordBodyText(text: r.body ?? "", source: r.source, searchRange: matched == r.id ? range : nil)
+            RecordBodyText(text: r.body ?? "", source: r.source, bodyExpired: r.bodyExpired, searchRange: matched == r.id ? range : nil)
           }
           .transition(.reveal)
         }
         if let version, let range, version.id != cur.id, version.id != r.id {
           VStack(alignment: .leading, spacing: 8) {
             Text(L10n.correctedAt(version.start)).sectionTitle(readingScale: readingScale)
-            RecordBodyText(text: version.body ?? "", source: r.source, searchRange: range)
+            RecordBodyText(text: version.body ?? "", source: r.source, bodyExpired: version.bodyExpired, searchRange: range)
           }
         }
         contextGrid(r)
@@ -571,12 +571,15 @@ private struct RecordBodyText: View {
   @Environment(\.viewerAccent) private var accent
   let text: String
   let source: String
+  let bodyExpired: Bool
   var searchRange: NSRange? = nil
   @State private var showAll = false
   private let previewLimit = 40
 
   var body: some View {
-    if let tool = AgentTools.session(source: source), let turns = turns(around: searchRange) {
+    if bodyExpired {
+      ReadingNote(readingScale: readingScale, text: L10n.screenTextExpired)
+    } else if let tool = AgentTools.session(source: source), let turns = turns(around: searchRange) {
       session(turns, tool: tool.label)
     } else if let searchRange {
       searchText(text, searchRange)

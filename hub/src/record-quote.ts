@@ -1,7 +1,9 @@
+import type { RecordV1 } from "../../packages/record/index.ts";
 import type { HubDB } from "./db.ts";
 import { WireError } from "./devices/envelope.ts";
 import { InputError } from "./input-error.ts";
 import { publicRecord } from "./record-catalog.ts";
+import { screenTextExpired } from "./screen-text-retention.ts";
 
 export const quoteID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
@@ -35,8 +37,8 @@ export function readRecordQuote(hub: HubDB, id: unknown, fields: Record<string, 
   const { start, end } = quoteRange(fields.start, fields.end);
   const sql = hub.db;
   return sql.transaction(() => {
-    const read = sql.prepare<[string], { body: string; source: string; t_start: string; title: string }>(
-      `SELECT body,source,t_start,title FROM records r WHERE id=? AND ${publicRecord}`);
+    const read = sql.prepare<[string], { body: string; source: string; t_start: string; title: string; context: string | null }>(
+      `SELECT body,source,t_start,title,context FROM records r WHERE id=? AND ${publicRecord}`);
     const record = read.get(recordID);
     const version = recordID === versionID ? record : read.get(versionID);
     const rootID = record && hub.rootId(recordID);
@@ -44,8 +46,12 @@ export function readRecordQuote(hub: HubDB, id: unknown, fields: Record<string, 
     const root = recordID === rootID ? record : read.get(rootID);
     if (!root) throw new WireError(404, "记录不存在");
     requireProject?.(rootID);
+    const expired = version.body === "" && screenTextExpired({ ...version,
+      context: version.context ? JSON.parse(version.context) as RecordV1["context"] : undefined,
+    });
     return {
-      quote: { record_id: rootID, version_id: versionID, text: quoteText(version.body, start, end),
+      quote: { record_id: rootID, version_id: versionID, text: expired ? "" : quoteText(version.body, start, end),
+        ...(expired ? { body_expired: true as const } : {}),
         source: root.source, t_start: root.t_start, version_source: version.source, version_time: version.t_start },
       title: version.title || root.title, start, end,
     };

@@ -158,6 +158,8 @@ async function serve(args: string[] = []): Promise<void> {
       port: config.port, lanPort: config.lanPort, mode: config.mode, localStatusPort,
       settings: { dataDir: config.dataDir, mode: config.mode, restart },
     });
+    const stopScreenTextRetention = database.startScreenTextRetention();
+    stopLogs = () => { stopScreenTextRetention(); stopScheduledBackup(); stopRetention(); };
     try { removeFile(startupFile(config.dataDir), { force: true }); }
     catch { console.error(JSON.stringify({ code: "startup_marker_remove_failed" })); }
     if (config.mode === "server") {

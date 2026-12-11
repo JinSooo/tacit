@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { versionReferences } from "../src/record-catalog.ts";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { toLocalIso, validateRecord } from "../../packages/record/index.ts";
 import { ANDROID_WECHAT_SOURCE, MAC_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
@@ -13,6 +14,7 @@ import type { ReviewItem } from "../src/distill/day-review.ts";
 import { localDateString } from "../src/local-date.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { updateGeneral } from "../src/general-settings.ts";
+import { expireScreenTextBatch } from "../src/screen-text-retention.ts";
 import { emptyDayOutput, fixture, setup, weChatMessage } from "./helpers.ts";
 
 const snapshot_id = "a".repeat(64), hub_id = "fixture", now = Date.parse("2026-11-24T00:00:00Z");
@@ -97,6 +99,22 @@ test("批次回执可重放，墓碑与冲突不覆盖，等价原记录映射�
     expect(send("status", { session_id }).body).toMatchObject({
       confirmed_batches: 1, confirmed_records: 7, next_batch_number: 2, finished_at: null,
     });
+  } finally { ctx.cleanup(); }
+});
+
+test("history replay matches expired screen records without bringing the original text back", () => {
+  const ctx = setup();
+  try {
+    const original = fixture({ body: "Synthetic seed shelf", source_ref: "seed-shelf" });
+    const { batch } = importFixture(ctx.db);
+    expect(batch(1, [original]).body).toMatchObject({ counts: { added: 1 } });
+    expect(expireScreenTextBatch(ctx.db, now)).toBe(1);
+    const expired = { ...original, body: "", content_hash: versionReferences(ctx.db.db, [original.id]).get(original.id)!.content_hash,
+      context: { extra: { body_expired_at: new Date(now - 1000).toISOString() } } };
+    expect(batch(2, [original]).body).toMatchObject({ counts: { exists: 1 } });
+    expect(batch(3, [expired]).body).toMatchObject({ counts: { exists: 1 } });
+    expect(batch(4, [{ ...original, body: "Different synthetic text" }]).body).toMatchObject({ counts: { conflict: 1 } });
+    expect(ctx.db.stored(original.id)).toMatchObject({ body: "", body_expired: true });
   } finally { ctx.cleanup(); }
 });
 
@@ -545,4 +563,28 @@ test("withdrawal cursor survives v19 upgrade and new exclusions behind the curre
       expect(changes(first.cursor)).toEqual(tail);
     } finally { upgraded.close(); }
   } finally { ctx.cleanup(); }
+});
+
+test("expired screens with different original hashes never share a destination or corrections", () => {
+  const ctx = setup(), source = setup();
+  try {
+    const a = fixture({ source_ref: "shared-window", body: "Original synthetic text A" });
+    const b = { ...a, id: fixture().id, body: "Original synthetic text B" };
+    const correction = fixture({ source: "manual.correction", corrects: a.id });
+    expect(source.db.ingest([a, correction]).accepted).toBe(2);
+    expect(ctx.db.ingest([b]).accepted).toBe(1);
+    expect(expireScreenTextBatch(source.db, now)).toBe(1);
+    expect(expireScreenTextBatch(ctx.db, now)).toBe(1);
+    const originalHash = versionReferences(source.db.db, [a.id]).get(a.id)?.content_hash;
+    source.db.close();
+    const exported = exportHistory(source.file, source.config.dbKey).records;
+    const { batch } = importFixture(ctx.db);
+    expect(batch(1, exported).body).toMatchObject({ counts: { conflict: 1, rejected: 1 } });
+    expect(ctx.db.get(b.id)?.corrections).toEqual([]);
+    const empty = setup();
+    try {
+      expect(importFixture(empty.db).batch(1, exported).body).toMatchObject({ counts: { added: 2 } });
+      expect(versionReferences(empty.db.db, [a.id]).get(a.id)?.content_hash).toBe(originalHash);
+    } finally { empty.cleanup(); }
+  } finally { ctx.cleanup(); source.cleanup(); }
 });

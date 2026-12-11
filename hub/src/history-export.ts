@@ -9,6 +9,7 @@ import { deviceID } from "./devices/envelope.ts";
 import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
 import { openSecretStore } from "./secrets/index.ts";
 import { readWindowsDevice } from "./windows-device.ts";
+import { portableScreenDigest } from "./screen-text-retention.ts";
 
 type Cursor = [snapshot: string, phase: 0 | 1, rowid: number];
 
@@ -145,10 +146,14 @@ export function exportHistory(file: string, key: string, after?: string, limit =
     db.pragma("temp_store=MEMORY");
     const result = db.transaction(() => {
       const { scope, args, totals } = exportScope(db, dirname(file));
-      const rows = db.prepare<[number, string, number, number, number, number], Parameters<typeof decode>[0] & { export_rowid: number; phase: 0 | 1; excluded: number }>(exportable + `
-        SELECT r.*,e.export_rowid,e.phase,(e.phase=0 AND NOT (${eligibleDistillRoot})) excluded FROM (
+      const catalog = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='record_ingest_seq' AND type='table'").get();
+      const rows = db.prepare<[number, string, number, number, number, number], Parameters<typeof decode>[0] &
+        { export_rowid: number; phase: 0 | 1; excluded: number; digest: Buffer | null }>(exportable + `
+        SELECT r.*,e.export_rowid,e.phase,(e.phase=0 AND NOT (${eligibleDistillRoot})) excluded,
+          ${catalog ? "c.text_hash" : "NULL"} AS digest FROM (
           SELECT * FROM eligible WHERE phase>? OR (phase=? AND export_rowid>?) ORDER BY phase,export_rowid LIMIT ?
-        ) e JOIN records r ON r.rowid=e.export_rowid ORDER BY e.phase,e.export_rowid`
+        ) e JOIN records r ON r.rowid=e.export_rowid
+        ${catalog ? "LEFT JOIN record_ingest_seq c ON c.record_id=r.id" : ""} ORDER BY e.phase,e.export_rowid`
       ).all(...args, cursor[1], cursor[1], cursor[2], limit + 1);
       const more = rows.length > limit;
       if (more) rows.pop();
@@ -157,7 +162,8 @@ export function exportHistory(file: string, key: string, after?: string, limit =
       const records = rows.map(row => {
         const { media: _, ...record } = decode(row, true, false);
         if (record.context?.url?.trim().match(/^file:/i)) delete record.context.url;
-        return { ...record, distill_excluded: !!row.excluded };
+        const content_hash = portableScreenDigest(record, row.digest);
+        return { ...record, distill_excluded: !!row.excluded, ...(content_hash ? { content_hash } : {}) };
       });
       return { snapshot_id: snapshot, identities: scope, records, next_cursor, ...totals };
     })();

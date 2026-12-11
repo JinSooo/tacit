@@ -387,7 +387,7 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
       if (url.pathname === "/v1/quote-marks/selection") {
         const marks = new QuoteMarks(db);
         if (method === "GET") {
-          return Response.json({ ...marks.selection(quoteMarkQuery(url.searchParams)), can_mark: true }, { headers: { "cache-control": "no-store" } });
+          return Response.json({ can_mark: true, ...marks.selection(quoteMarkQuery(url.searchParams)) }, { headers: { "cache-control": "no-store" } });
         }
         if (method === "PUT") {
           const body = await readJSON();

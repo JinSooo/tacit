@@ -1079,7 +1079,7 @@ export class DeviceService {
           !["records.get", "records.list", "records.sources", "history.segments", "conversations.detail", "timeline.locate", "days.active"].includes(op))) {
         throw new InputError("include_private 无效");
       }
-      if (op === "quote-marks.selection") return ok({ ...new QuoteMarks(this.hub).selection(body), can_mark: role === "admin" });
+      if (op === "quote-marks.selection") return ok({ can_mark: role === "admin", ...new QuoteMarks(this.hub).selection(body) });
       return ok(projection.read(op, body, max, includePrivate));
     }
     const isDesktop = access.platform === "mac" || access.platform === "windows";

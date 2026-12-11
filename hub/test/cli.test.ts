@@ -51,7 +51,8 @@ test.skipIf(process.platform === "win32")("CLI setup reports the reason on its l
 test("CLI run-plugin 真实子进程返回汇总、保存 state，错误命令非零退出", () => {
   const ctx = setup();
   try {
-    const record = fixture();
+    // This child uses the real retention clock. Keep the upload inside its text window.
+    const record = fixture({ t_start: new Date().toISOString() });
     const plugin = join(ctx.dir, "cli-fake.ts");
     writeFileSync(plugin, `console.log(JSON.stringify({type:'record',record:${JSON.stringify(record)}}));
 console.log(JSON.stringify({type:'checkpoint',state:{offset:1}}));`);

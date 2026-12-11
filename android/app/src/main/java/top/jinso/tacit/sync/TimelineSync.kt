@@ -125,9 +125,12 @@ internal data class TimelineOriginal(
     val previousLines: Map<Int, String> = emptyMap(),
     // A present line index with a null value is collapsed.
     val relisten: Map<Int, String?> = emptyMap(),
+    val bodyExpired: Boolean = false,
 )
 
-private data class TimelineOriginalVersion(val body: StringBuilder, val edit: TranscriptLineCorrection?, val parent: String?) {
+private data class TimelineOriginalVersion(
+    val body: StringBuilder, val edit: TranscriptLineCorrection?, val parent: String?, val bodyExpired: Boolean,
+) {
     val relisten = mutableMapOf<Int, String?>()
 
     fun append(page: JSONObject, readRelisten: Boolean) {
@@ -175,7 +178,8 @@ internal suspend fun readTimelineOriginals(
                             }
                             val key = if (corrections == null) Instant.MIN to id else start(version) to version.getString("id")
                             versions.getOrPut(id, ::mutableMapOf).getOrPut(key) {
-                                TimelineOriginalVersion(StringBuilder(), TranscriptLineCorrection.read(version), version.optionalString("corrects"))
+                                TimelineOriginalVersion(StringBuilder(), TranscriptLineCorrection.read(version),
+                                    version.optionalString("corrects"), version.optBoolean("body_expired"))
                             }.append(version, records[id]?.source == "mac.audio")
                         }
                     }
@@ -201,7 +205,8 @@ internal suspend fun readTimelineOriginals(
                         version = prior
                     }
                 }
-                record.copy(body = current.value.body.toString(), previousLines = previous, relisten = current.value.relisten.toMap())
+                record.copy(body = current.value.body.toString(), previousLines = previous,
+                    relisten = current.value.relisten.toMap(), bodyExpired = current.value.bodyExpired)
             }
         } catch (error: DeviceStatus) {
             if (error.status != 409 || retries++ >= 2) throw error

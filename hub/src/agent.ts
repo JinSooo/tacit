@@ -138,6 +138,7 @@ function compactRecord(record: Item, ref: VersionReference, extra: Item = {}): I
     id: record.id, record_id: ref.record_id, version_id: ref.version_id, content_hash: ref.content_hash,
     title: record.title, source: record.source, source_name: pluginSessionName(record.source, record.context), device: record.device, source_ref: record.source_ref,
     t_start: record.t_start, t_end: record.t_end, sensitivity: ref.private ? "private" : record.sensitivity,
+    ...(record.body_expired ? { body_expired: true, body: "", capture: { method: record.capture.method } } : {}),
     ...(ref.private ? { private: true } : {}), ...extra,
   };
   const context = compactContext(record.context);
@@ -171,6 +172,7 @@ function searchRecord(record: Item, snippet?: string) {
   return { id: versionHandle(record.id), title: clip(record.title, 120), source: clip(record.source, 128),
     source_name: pluginSessionName(record.source, record.context),
     t_start: record.t_start, t_end: record.t_end ?? undefined, snippet,
+    ...(record.body_expired ? { body_expired: true, body: "" } : {}),
     ...(Object.keys(context).length && { context }) };
 }
 
@@ -443,12 +445,12 @@ export class AgentReads {
     } else {
       // Include the MCP page label while sizing the body and its continuation cursor.
       const pageRef = params.get("citation_ref");
-      if (pageRef && /^p[1-9]\d{0,15}$/.test(pageRef)) value.citation_ref = pageRef;
+      if (!r.body_expired && pageRef && /^p[1-9]\d{0,15}$/.test(pageRef)) value.citation_ref = pageRef;
       let offset = 0;
       if (params.has("cursor")) {
         const c = decode(params.get("cursor")!);
         if (!Array.isArray(c) || c.length !== 3 || c[0] !== id || typeof c[1] !== "string" || !Number.isSafeInteger(c[2]) || c[2] < 0) throw new InputError("cursor 无效");
-        if (c[1] !== r.id) return { value: { error: "记录已修正，请从第一页重新读取" }, ids: [id], status: 409 };
+        if (c[1] !== r.id || r.body_expired) return { value: { error: "记录已修正，请从第一页重新读取" }, ids: [id], status: 409 };
         offset = c[2];
       }
       const points = Array.from(r.body);
@@ -500,7 +502,8 @@ export class AgentReads {
       if (!record) continue;
       if (evidence.length === 20) { value.next_cursor = encode([handle, previous]); break; }
       evidence.push({ id: versionHandle(record.id), t_start: member.t_start, source: clip(member.source, 128),
-        source_name: pluginSessionName(member.source, record.context), snippet: excerpt(record.title, record.body) });
+        source_name: pluginSessionName(member.source, record.context), snippet: excerpt(record.title, record.body),
+        ...(record.body_expired ? { body_expired: true } : {}) });
       const next = [member.t_start_ms, member.id] satisfies Position;
       if (!fitsResponse({ ...value, next_cursor: encode([handle, next]) })) {
         evidence.pop();
