@@ -385,14 +385,29 @@ export class HubDB {
       const lateDays = new Set<string>(), today = localDateString(Date.now());
       const importDays = new Set<string>();
       // A WeChat message is compared with the other path as part of its whole batch: order and the other messages
-      // tell a misread copy from a different message. Records that will be refused below are left out.
-      const copies = weChatCopies(this, records.flatMap(raw => {
-        if (!raw || typeof raw !== "object" || !isWeChatSource((raw as RecordV1).source) || !validateRecord(raw).ok) return [];
-        const r = raw as RecordV1;
-        if (device !== undefined && r.device !== device) return [];
-        if (exists.get(r.id, r.source, r.source_ref ?? null, r.id, r.source, r.source_ref ?? null)) return [];
-        return [redactRecord(r)];
-      }));
+      // tell a misread copy from a different message. Only messages that passed every check below take part.
+      const weChat: StoredRecord[] = [], weChatKeys = new Set<string>();
+      const admit = (record: StoredRecord, carriedExclusion: boolean) => {
+        this.insertStoredRecord(record);
+        registerParticipantRoot(this, record, android);
+        if (carriedExclusion && record.source === "android.audio") excluded.add(record.id);
+        if (record.source === "manual.correction" && record.corrects) {
+          const root = this.rootId(record.id);
+          correction.run(record.id, record.t_received, record.corrects, root);
+          if (root) this.withdrawChangedConversationRelisten(root, record.id);
+          projectionWithdrawal(this.db, () => new DistillStore(this).correctRecord(record.id));
+        }
+        if (AUDIO_SOURCES.has(record.source)) transcripts++;
+        if (record.source === "manual.note") {
+          const date = localDateString(Date.parse(record.t_start));
+          if (date < today) lateDays.add(date);
+        }
+        if (isForwardImport(record) && record.sensitivity !== "private") {
+          const date = localDateString(Date.parse(record.t_start));
+          if (localDayStart(date) !== null) importDays.add(date);
+        }
+        result.accepted++;
+      };
       records.forEach((raw, i) => {
         const lineEdit = hasLineCorrection(raw);
         const reject = (status: 400 | 403, errors: string[]) =>
@@ -505,30 +520,21 @@ export class HubDB {
         } else {
           record = { ...redactRecord(r), t_received: now };
         }
-        if (copies.has(record.id)) {
-          result.duplicates++;
+        if (isWeChatSource(record.source)) {
+          // Stored after the batch is compared; a repeat inside the batch is a duplicate as it would be once stored.
+          const keys = [record.id, ...record.source_ref ? [`${record.source}\u0000${record.source_ref}`] : []];
+          if (keys.some(key => weChatKeys.has(key))) { result.duplicates++; return; }
+          for (const key of keys) weChatKeys.add(key);
+          weChat.push(record);
           return;
         }
-        this.insertStoredRecord(record);
-        registerParticipantRoot(this, record, android);
-        if (carriedExclusion && record.source === "android.audio") excluded.add(record.id);
-        if (record.source === "manual.correction" && record.corrects) {
-          const root = this.rootId(record.id);
-          correction.run(record.id, record.t_received, record.corrects, root);
-          if (root) this.withdrawChangedConversationRelisten(root, record.id);
-          projectionWithdrawal(this.db, () => new DistillStore(this).correctRecord(record.id));
-        }
-        if (AUDIO_SOURCES.has(record.source)) transcripts++;
-        if (record.source === "manual.note") {
-          const date = localDateString(Date.parse(record.t_start));
-          if (date < today) lateDays.add(date);
-        }
-        if (isForwardImport(record) && record.sensitivity !== "private") {
-          const date = localDateString(Date.parse(record.t_start));
-          if (localDayStart(date) !== null) importDays.add(date);
-        }
-        result.accepted++;
+        admit(record, carriedExclusion);
       });
+      const copies = weChatCopies(this, weChat);
+      for (const record of weChat) {
+        if (copies.has(record.id)) result.duplicates++;
+        else admit(record, false);
+      }
       if (importDays.size) {
         // The message can predate the normal organizer's starting point.
         const enqueue = this.db.prepare("INSERT OR IGNORE INTO history_import_days VALUES(?)");

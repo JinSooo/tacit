@@ -3,6 +3,7 @@ import { ANDROID_WECHAT_SOURCE, MAC_WECHAT_SOURCE, WECHAT_ANDROID_APP, WECHAT_DE
 import type { HubDB } from "./db.ts";
 import { WECHAT_SOURCES, sourceList } from "./record-sources.ts";
 import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
+import { publicRecord } from "./record-catalog.ts";
 
 /**
  * 微信对话靠截图识字读聊天名，同一个聊天常被读错一两个字（“童小禾”读成“重小禾”），旧记录里就有好几种写法。
@@ -122,8 +123,10 @@ class AliasIndex {
     // 转发导入的名字是猜的，内容对上了窗口里的某个聊天就并进去（hub/src/wechat-match.ts 记下的对应）。
     for (const { from, to, target } of links) {
       // Either side may have no stored record yet: the first export under a name, or a window read in the same batch.
-      if (!spellings.has(from)) spellings.set(from, new Map());
-      if (!spellings.has(to)) { spellings.set(to, new Map([[target, 0]])); windowed.add(to); }
+      // The export name stays searchable, and the target is a window chat even when all its reads were copies.
+      if (!spellings.has(from)) spellings.set(from, new Map([[from.slice(from.indexOf("\u0000") + 1), 0]]));
+      if (!spellings.has(to)) spellings.set(to, new Map([[target, 0]]));
+      windowed.add(to);
       const ra = find(to), rb = find(from);
       if (ra !== rb) parent.set(rb, ra);
     }
@@ -158,7 +161,9 @@ const chatRecord = (prefix = "", sources: Iterable<string> = WECHAT_SOURCES) =>
 type AliasStamp = { changed: string; reset: string };
 type IndexedChat = Row & { rowid: number; id: string };
 type CachedAliases = AliasStamp & { last: number; id: string; index: AliasIndex; aliases: ChatAliases };
-const caches = { raw: new WeakMap<HubDB, CachedAliases>(), distill: new WeakMap<HubDB, CachedAliases>() };
+type AliasScope = "raw" | "distill" | "public";
+const caches: Record<AliasScope, WeakMap<HubDB, CachedAliases>> = { raw: new WeakMap(), distill: new WeakMap(), public: new WeakMap() };
+const scopeFilter: Record<AliasScope, string> = { raw: "", distill: ` AND ${eligibleDistillRoot}`, public: ` AND ${publicRecord}` };
 
 export function ensureChatAliasState(sql: HubDB["db"]) {
   const trigger = sql.prepare<[], { sql: string }>(
@@ -174,6 +179,9 @@ export function ensureChatAliasState(sql: HubDB["db"]) {
     CREATE TABLE IF NOT EXISTS wechat_chat_links(app TEXT NOT NULL, chat TEXT NOT NULL, target TEXT NOT NULL,
       created_at TEXT NOT NULL, PRIMARY KEY(app,chat));
     CREATE TABLE IF NOT EXISTS wechat_chat_link_runs(name TEXT PRIMARY KEY, at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS wechat_copies(source TEXT NOT NULL, source_ref TEXT NOT NULL, record_id TEXT NOT NULL,
+      forward INTEGER NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(source,source_ref));
+    CREATE INDEX IF NOT EXISTS wechat_copies_record ON wechat_copies(record_id,source,forward);
     CREATE INDEX IF NOT EXISTS records_chat_alias_source ON records(source) WHERE ${chatRecord("", [MAC_WECHAT_SOURCE, WINDOWS_WECHAT_SOURCE])};
     CREATE TRIGGER IF NOT EXISTS chat_alias_insert AFTER INSERT ON records WHEN ${chatRecord("new.")} BEGIN
       UPDATE chat_alias_state SET changed=hex(randomblob(16)) WHERE k=1;
@@ -188,8 +196,11 @@ export function ensureChatAliasState(sql: HubDB["db"]) {
   `);
 }
 
-/** An unchanged stamp avoids counting historical chats. A delete invalidates aliases even when SQLite reuses the rowid. */
-export function chatAliases(hub: HubDB, scope: "raw" | "distill" = "raw"): ChatAliases {
+/**
+ * An unchanged stamp avoids counting historical chats. A delete invalidates aliases even when SQLite reuses the rowid.
+ * The public scope leaves out private records, and links into a chat that has any.
+ */
+export function chatAliases(hub: HubDB, scope: AliasScope = "raw"): ChatAliases {
   const sql = hub.db;
   const cache = caches[scope];
   const hasState = !!sql.prepare("SELECT 1 FROM sqlite_master WHERE name='chat_alias_state' AND type='table'").get();
@@ -206,14 +217,18 @@ export function chatAliases(hub: HubDB, scope: "raw" | "distill" = "raw"): ChatA
     json_extract(context,'$.chat') chat,json_extract(context,'$.extra.from_me') me,json_extract(context,'$.extra.shown_time') shown,
     json_extract(context,'$.extra.chat_name_source')='selected_row' selected,json_extract(capture,'$.method')='ax' exact,
     json_extract(context,'$.extra.import')='forward' forward,body
-    FROM records r WHERE ${chatRecord()} AND rowid>?${scope === "distill" ? ` AND ${eligibleDistillRoot}` : ""}`).iterate(last);
+    FROM records r WHERE ${chatRecord()} AND rowid>?${scopeFilter[scope]}`).iterate(last);
   for (const row of rows) {
     index.add(row);
     if (row.rowid > last) { last = row.rowid; id = row.id; }
   }
   const linked = !!sql.prepare("SELECT 1 FROM sqlite_master WHERE name='wechat_chat_links' AND type='table'").get();
+  const hidden = scope === "public" ? new Set(sql.prepare<[], { app: string | null; chat: string }>(`SELECT DISTINCT
+    json_extract(context,'$.app') app,json_extract(context,'$.chat') chat FROM records r WHERE ${chatRecord()} AND NOT ${publicRecord}`)
+    .all().map(row => node(row.app ?? MAC_WECHAT_SOURCE, row.chat))) : null;
   const links = linked ? sql.prepare<[], { app: string; chat: string; target: string }>("SELECT app,chat,target FROM wechat_chat_links")
-    .all().map(link => ({ from: node(link.app, link.chat), to: node(link.app, link.target), target: link.target })) : [];
+    .all().map(link => ({ from: node(link.app, link.chat), to: node(link.app, link.target), target: link.target }))
+    .filter(link => !hidden?.has(link.to)) : [];
   const aliases = index.aliases(links);
   // Can also run inside a live SQLite iterator, where beginning a nested transaction is disallowed.
   const after = marker ? marker.get() : undefined;
