@@ -1032,7 +1032,7 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
       if op == "segment.delete", let ids = body["record_ids"]?.arrayValue?.compactMap(\.stringValue) {
         session.sync.rawCache.evict(recordIDs: ids)
       }
-      if op == "segment.correct" || op == "segment.delete" {
+      if op == "segment.correct" || op == "segment.delete" || (op == "wechat.chat-link.undo" && reply.status == 200) {
         _ = try? await session.sync.pullToLatest()
       }
       if op == "segment.exclude", let invalidation = reply.body["invalidation"],

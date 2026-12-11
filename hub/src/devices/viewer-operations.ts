@@ -23,12 +23,15 @@ const safeID = (value: string) => /^[\w-]{1,128}$/.test(value);
 const traceID = (value: string) => tracePattern.test(value);
 const caseID = (value: string) => casePattern.test(value);
 const segmentID = (value: string) => /^[\w:.-]{1,200}$/.test(value) && value !== "." && value !== "..";
+const recordID = (value: string) => /^[0-9A-HJKMNP-TV-Z]{26}$/.test(value);
 const day = (value: string) => localDayStart(value) !== null;
 const provider = (value: string) => KEY_PROVIDERS.some(key => key === value);
 const device = (value: string) => deviceID.test(value);
 const pagination = { limit: "number", cursor: "string" } as const;
 const routes: ReadonlyMap<string, Route> = new Map<string, Route>([
   ["records.create", { method: "POST", path: "/v1/records", record: true }],
+  ["wechat.chat-link.get", { method: "GET", path: "/v1/records/:id/wechat-chat-link", params: { id: recordID } }],
+  ["wechat.chat-link.undo", { method: "POST", path: "/v1/records/:id/wechat-chat-link", params: { id: recordID }, body: ["target"] }],
   ["delete", { method: "DELETE", path: "/v1/records", body: ["ids", "device"], native: true }],
   ["privacy.forget.preview", { method: "POST", path: "/v1/privacy/forget/preview", body: ["minutes"], native: true }],
   ["privacy.forget", { method: "POST", path: "/v1/privacy/forget", body: ["minutes", "to", "selection"], native: true }],

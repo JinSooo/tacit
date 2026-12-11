@@ -990,24 +990,37 @@ export class DistillStore {
    * forwarded export saved under a guessed name), the frames holding these records take the current key, so day drafts
    * group them with that chat, and the affected days are summarized again.
    */
-  relabelFrames(recordIds: readonly string[]) {
+  relabelFrames(recordIds: readonly string[], { unlink = false } = {}) {
     if (!recordIds.length) return;
-    const aliases = chatAliases(this.hub, "distill"), days = new Set<string>();
+    const aliases = chatAliases(this.hub, "distill"), days = new Set<string>(), split = new Set<string>();
     const update = this.sql.prepare("UPDATE frames SET key=? WHERE id=?");
-    for (const row of this.sql.prepare<[string], { id: string; key: string; record_ids: string; t_start_ms: number; t_end_ms: number }>(`
-      SELECT DISTINCT f.id,f.key,f.record_ids,f.t_start_ms,f.t_end_ms FROM frame_records r JOIN frames f ON f.id=r.frame_id
+    for (const row of this.sql.prepare<[string], Row>(`
+      SELECT DISTINCT f.* FROM frame_records r JOIN frames f ON f.id=r.frame_id
       WHERE r.record_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(recordIds))) {
-      const first = this.hub.stored((JSON.parse(row.record_ids) as string[])[0]!);
+      const frame = decode<Frame>(row);
+      const first = this.hub.stored(frame.record_ids[0]!);
       const key = first && frameKey(first, aliases);
-      if (!key || key === row.key) continue;
-      update.run(key, row.id);
-      days.add(localDateString(row.t_start_ms)).add(localDateString(row.t_end_ms));
+      if (!key) continue;
+      if (unlink && this.splitUnlinkedFrame(frame, key, aliases)) split.add(frame.id);
+      else if (key !== frame.key) update.run(key, frame.id);
+      else continue;
+      days.add(localDateString(frame.t_start_ms)).add(localDateString(frame.t_end_ms));
+    }
+    const candidates = split.size ? this.getState<{ frame_ids: string[] }[]>("candidates") : undefined;
+    if (candidates) {
+      const reset = this.sql.prepare("UPDATE frames SET status='new' WHERE id=? AND status='candidate'");
+      this.setState("candidates", candidates.filter(candidate => {
+        if (!candidate.frame_ids.some(id => split.has(id))) return true;
+        for (const id of candidate.frame_ids) reset.run(id);
+        return false;
+      }));
     }
     // Rows already written under the old chat name are written again, checkpoints older than the activity hash too.
     const renamed = new Set(recordIds), dates = new Set(this.sql.prepare<[string], { t_start_ms: number }>(
       "SELECT DISTINCT t_start_ms FROM records WHERE id IN (SELECT value FROM json_each(?))").all(JSON.stringify(recordIds))
       .map(row => localDateString(row.t_start_ms)));
     for (const day of dates) {
+      if (unlink) days.add(day);
       const row = this.sql.prepare<[string], { detail: string | null }>("SELECT detail FROM days WHERE date=?").get(day);
       const detail = row?.detail ? JSON.parse(row.detail) as ReviewDetail : null;
       // A day written before checkpoints has nothing to mark, so it is written again from scratch, as for a deletion.
@@ -1028,6 +1041,31 @@ export class DistillStore {
       this.sql.prepare("UPDATE days SET needs_regen=1 WHERE date=?").run(day);
       touchProjectionDay(this.sql, day);
     }
+  }
+
+  private splitUnlinkedFrame(frame: Frame, key: string, aliases: ReturnType<typeof chatAliases>) {
+    const records = frame.record_ids.map(id => this.hub.stored(id)!);
+    if (records.every(record => frameKey(record, aliases) === key)) return false;
+    const parts = sliceFrames(records, 0, Number.MAX_SAFE_INTEGER, aliases).frames;
+    const kept = parts.find(part => part.key === frame.key) ?? parts[0]!;
+    this.put("frames", "id", { ...kept, id: frame.id, status: frame.status });
+    this.sql.prepare("DELETE FROM frame_records WHERE frame_id=? AND record_id NOT IN (SELECT value FROM json_each(?))")
+      .run(frame.id, JSON.stringify(kept.record_ids));
+    const assign = this.sql.prepare(`INSERT INTO assignments(frame_id,thread_id,method,confidence)
+      SELECT ?,thread_id,method,confidence FROM assignments WHERE frame_id=?`);
+    const reject = this.sql.prepare(`INSERT INTO frame_rejections(frame_id,thread_id,at)
+      SELECT ?,thread_id,at FROM frame_rejections WHERE frame_id=?`);
+    for (const part of parts) {
+      if (part === kept) continue;
+      const id = ulid();
+      this.createFrame({ ...part, id, status: frame.status === "candidate" ? "new" : frame.status });
+      // Unlinking changes the chat grouping; the existing activity attribution and corrections still apply.
+      assign.run(id, frame.id);
+      reject.run(id, frame.id);
+    }
+    const assignment = this.sql.prepare<[string], { thread_id: string }>("SELECT thread_id FROM assignments WHERE frame_id=?").get(frame.id);
+    if (assignment) this.refreshThreadFrameStats(assignment.thread_id);
+    return true;
   }
 
   private removeFrameEvidence(removed: Set<string>, rebuildKeys = false) {

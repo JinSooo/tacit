@@ -229,13 +229,19 @@ export function touchThread(store: DistillStore, threadId: string, frame: Frame)
 
 // ---------------- 片段给模型看的样子 ----------------
 
-/** 比较用规整键，给模型的名称仍取组内最新记录的原文。 */
+/** Resolve the name at read time too: a saved frame may still have the old alias in its key. */
 function displayFrameKey(store: DistillStore, f: Frame, materialIDs: string[]): string {
   if (!f.key.startsWith("chat:")) return f.key;
   const aliases = chatAliases(store.hub, "distill");
-  const names = materialIDs.map(id => store.hub.stored(id)).filter(r => r !== null).filter(r => !!recordChat(r))
-    .sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start) || b.id.localeCompare(a.id))
-    .flatMap(r => [`chat:${chatApp(r)}:${aliases.name(chatApp(r), recordChat(r)!)}`, `chat:${chatApp(r)}:${recordChat(r)}`]);
+  const named = materialIDs.map(id => store.hub.stored(id)).filter(r => r !== null).filter(r => !!recordChat(r))
+    .sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start) || b.id.localeCompare(a.id));
+  const publicChats = named.filter(r => {
+    if (r.sensitivity === "private") return false;
+    const version = store.hub.effective(r.id);
+    return version && version.sensitivity !== "private";
+  });
+  const names = (publicChats.length ? publicChats : named).map(r =>
+    `chat:${chatApp(r)}:${aliases.name(chatApp(r), recordChat(r)!)}`);
   return names.find(key => chatKey(key) === chatKey(f.key)) ?? names[0] ?? f.key;
 }
 
