@@ -41,6 +41,7 @@ public struct WeChatView: Equatable, Sendable {
   public var isGroup: Bool
   public var messages: [WeChatMessage]
   public var sidebarName = false
+  public internal(set) var axName = false
 }
 
 /// 微信 4.x 主窗口的版面（2026-11-10 用真实截图实测，深色模式，窗口宽 1053 和 1728 两种）：
@@ -48,7 +49,7 @@ public struct WeChatView: Equatable, Sendable {
 /// - 聊天区标题在 x≈304、y≈20，群聊标题末尾带"（人数）"；
 /// - 别人的昵称在标题左边缘右侧约 53pt，正文约 66pt；昵称下面紧跟正文，引用框在昵称那一列但下面不跟正文；
 /// - 自己发的消息右对齐，右边缘距窗口右边约 84pt；时间分隔在聊天区居中；
-/// - 聊天里发的截图，图里的小字只有 6–9pt 高，正常文字 13–20pt；
+/// - 聊天里的图片不参与解析；正常文字多为 13–20pt；
 /// - 输入框里的草稿从标题左边缘附近开始。
 /// 这些都是相对标题左边缘和窗口右边缘的固定距离，不随窗口宽度缩放。浅色模式和窄窗口没有实测。
 public enum WeChatLayout {
@@ -103,20 +104,15 @@ public enum WeChatLayout {
   }
 
   /// 从时间列右侧的空白取选中行底色，只核对同一行的名称，不读下一行的预览。
-  private static func selectedGroupName(_ lines: [OCRLine], title: String, width: Double,
-                                        height: Double, image: CGImage?) -> String? {
-    guard let image, let right = sidebarRight(lines, width: width), width > 0, height > 0,
-          let pixel = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-          let rgb = pixel.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
-    let sx = Double(image.width) / width, sy = Double(image.height) / height
-    let times = lines.filter { $0.y > titleMaxY && abs($0.maxX - right) <= 4 && looksLikeTime($0.text) }
+  private static func selectedName(_ lines: [OCRLine], title: String, left: Double, width: Double,
+                                   background: WeChatOCRBackground) -> String? {
+    let right = sidebarRight(lines, width: width)
+    let times = lines.filter { line in
+      line.y > titleMaxY && line.maxX < left - 10 && looksLikeTime(line.text) &&
+        (right.map { abs(line.maxX - $0) <= 4 } ?? true)
+    }
     let selected = times.filter { time in
-      let box = CGRect(x: (right + 2) * sx, y: (time.y + time.height / 2 - 1) * sy, width: 3 * sx, height: 2 * sy)
-      guard let sample = image.cropping(to: box) else { return false }
-      pixel.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-      return Int(rgb[1]) > Int(rgb[0]) + 55 && Int(rgb[1]) > Int(rgb[2]) + 30
+      background.isSelectedRow(x: (right ?? time.maxX) + 3, y: time.y + time.height / 2)
     }
     guard selected.count == 1, let time = selected.first else { return nil }
     let names = lines.filter {
@@ -129,8 +125,12 @@ public enum WeChatLayout {
 
   /// 把一屏聊天拆成消息。认不出聊天区标题时返回 nil（不是聊天界面，例如通讯录、朋友圈）。
   /// 第一个时间分隔之上的消息（或整屏都没有分隔时的全部消息）时间留空，由 WeChatTimes 判断。
-  public static func parse(_ frame: [OCRLine], width: Double, height: Double, image: CGImage? = nil) -> WeChatView? {
-    let lines = OCRLine.redactingPrivateKeys(in: frame)
+  public static func parse(_ frame: [OCRLine], width: Double, height: Double, image: CGImage? = nil,
+                           axChat: (name: String, isGroup: Bool)? = nil) -> WeChatView? {
+    var lines = OCRLine.redactingPrivateKeys(in: frame)
+    let background = image.flatMap { WeChatOCRBackground(image: $0, width: width, height: height) }
+    if image != nil && background == nil { return nil }
+    if let background { lines.removeAll(where: background.isImageText) }
     guard let title = title(lines, width: width) else { return nil }
     let left = title.minX
     var chat = title.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -138,13 +138,24 @@ public enum WeChatLayout {
     if let r = chat.range(of: #"\s*[（(]\d+[）)]$"#, options: .regularExpression) { chat.removeSubrange(r); isGroup = true }
     chat = ChatNames.normalize(chat)
     guard ChatNames.isValid(chat) else { return nil }
-    // 只有一个字的标题多半是图标被认成了字（“品”“凹”“区”）。会话列表里也有同名的一行才算聊天。
-    if ChatNames.key(chat).count == 1 {
+    var listed = false, axName = false
+    if let background {
+      if let selected = selectedName(lines, title: chat, left: left, width: width, background: background) {
+        chat = selected
+        listed = true
+      } else if let axChat, ChatNames.isValid(axChat.name),
+                ChatNameResolver.near(ChatNames.key(chat), ChatNames.key(axChat.name)) {
+        chat = axChat.name
+        isGroup = axChat.isGroup
+        axName = true
+      } else {
+        return nil
+      }
+    } else if ChatNames.key(chat).count == 1 {
       guard let right = sidebarRight(lines, width: width),
             lines.contains(where: { $0.maxX <= right + 4 && $0.y > titleMaxY && ChatNames.key($0.text) == ChatNames.key(chat) })
       else { return nil }
     }
-    let listed = isGroup ? selectedGroupName(lines, title: chat, width: width, height: height, image: image) : nil
     let chatCenter = (left - 15 + width) / 2
     let sendRow = lines.filter { $0.minX > width - 100 && $0.maxX > width - ownRightMargin.lowerBound && $0.y > height * 0.7 }.map(\.y).min()
     var body = lines
@@ -181,7 +192,7 @@ public enum WeChatLayout {
       if abs(l.midX - chatCenter) < 30, looksLikeTime(l.text) { return .time }
       if ownRightMargin.contains(width - l.maxX), l.minX > chatCenter - 40 { return .mine }
       if textOffset.contains(dx) { return .other }
-      if nicknameOffset.contains(dx) {
+      if isGroup, nicknameOffset.contains(dx) {
         // 昵称下面紧跟正文；否则是挂在上一条消息下面的引用框。
         if i + 1 < body.count, textOffset.contains(body[i + 1].minX - left), body[i + 1].y - l.y < 45 { return .nickname }
         return .unknown
@@ -223,7 +234,7 @@ public enum WeChatLayout {
     flush()
     // 群聊里别人发的、没认出昵称的消息不记：发送人不清楚，容易张冠李戴。
     messages = messages.filter { $0.fromMe || $0.sender != nil }
-    return WeChatView(chat: listed ?? chat, isGroup: isGroup, messages: messages, sidebarName: listed != nil)
+    return WeChatView(chat: chat, isGroup: isGroup, messages: messages, sidebarName: listed, axName: axName)
   }
 
   /// 去重用的指纹：会话、发送人、内容、所属时间分隔的本地日期和分钟。来回切换会话、上下滚动、隔天再看都算同一条。

@@ -159,7 +159,8 @@ func weChatLongOCRPunctuationNoiseStaysOneMessage(_ suffix: String) throws {
     OCRLine("Send", minX: 951, maxX: 983, y: 690, height: 14),
   ]
   let full = WeChatShortBubbleOCR.supplement(firstPass, image: image, size: size)
-  let view = try #require(WeChatLayout.parse(full, width: size.width, height: size.height))
+  let view = try #require(WeChatLayout.parse(full, width: size.width, height: size.height,
+                                            image: image, axChat: ("示例同事", false)))
   #expect(view.messages.map(\.text) == ["收妥"])
   #expect(view.messages.first?.fromMe == true)
   #expect(view.messages.first?.shownTime == "14:22")
