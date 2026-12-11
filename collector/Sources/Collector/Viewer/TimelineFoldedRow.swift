@@ -43,11 +43,11 @@ struct TimelineFoldedRow: View {
     }
     .buttonStyle(TimelineRowStyle())
     .hoverState($hovering)
-    .accessibilityElement(children: .ignore)
+    // 不另包一层辅助功能元素：那样会丢掉按钮的“按下”动作，旁白展不开这一行。
     .accessibilityLabel(L10n.minorItems(start: startText, end: endText, count: count))
     .accessibilityValue(open ? L10n.expanded : L10n.collapsed)
     .accessibilityHint(open ? L10n.collapseMinorItems(count) : L10n.expandMinorItems(count))
-    .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    .accessibilityAddTraits(selected ? .isSelected : [])
     .background(alignment: .leading) {
       Rectangle().fill(Palette.hairline).frame(width: 1)
         .offset(x: TimelineReadingLayout.axis(readingScale))
