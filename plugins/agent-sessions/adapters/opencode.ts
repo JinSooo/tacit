@@ -53,15 +53,14 @@ function parse(row: MessageRow, parts: () => Iterable<PartRow>): Parsed | null {
 
 export const opencode: DatabaseSessionAdapter = {
   id: "opencode",
-  database({ opencodeDir }) {
+  *databases({ opencodeDir }) {
     const override = opencodeDir ?? process.env.RA_OPENCODE_DIR;
     const dataHome = process.env.XDG_DATA_HOME || path.join(process.env.OPENCODE_TEST_HOME || os.homedir(), ".local", "share");
     const root = override ?? process.env.OPENCODE_DATA_DIR ?? path.join(dataHome, "opencode");
     const filename = (override === undefined && process.env.OPENCODE_DB) || "opencode.db";
-    if (filename === ":memory:") return null;
-    return path.isAbsolute(filename) ? filename : path.resolve(root, filename);
+    if (filename !== ":memory:") yield { path: path.isAbsolute(filename) ? filename : path.resolve(root, filename) };
   },
-  readDatabase(file, previous, floor, rescan) {
+  readDatabase({ path: file }, previous, floor, rescan) {
     try {
       const stat = fs.statSync(file, { throwIfNoEntry: false });
       if (!stat?.isFile()) return null;

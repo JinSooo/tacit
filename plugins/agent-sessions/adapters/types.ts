@@ -58,6 +58,11 @@ export interface DatabaseProgress {
   identity: string;
   updated: number;
   boundary: string[];
+  revision?: string;
+}
+
+export interface SessionDatabase extends Pick<SessionFile, "path" | "session"> {
+  deferred?: boolean;
 }
 
 export interface DatabaseScan {
@@ -69,8 +74,8 @@ export interface DatabaseScan {
 export interface DatabaseSessionAdapter {
   id: string;
   checkpointKey?: string;
-  database(directories: SessionDirectories): string | null;
-  readDatabase(file: string, previous: DatabaseProgress | undefined, floor: number, rescan: boolean):
+  databases(directories: SessionDirectories): Iterable<SessionDatabase>;
+  readDatabase(file: SessionDatabase, previous: DatabaseProgress | undefined, floor: number, rescan: boolean):
     DatabaseScan | "format-changed" | null;
 }
 
