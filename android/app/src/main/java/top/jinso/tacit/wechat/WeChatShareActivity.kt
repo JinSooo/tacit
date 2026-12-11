@@ -170,7 +170,7 @@ internal class WeChatShareModel(application: Application) : AndroidViewModel(app
             vault.previousWeChatImport(batch)?.let { return@readWeChatShare WeChatShareState.Saved(it) }
             val form = WeChatShareState.Form(pairing, batch, vault.weChatMemory())
             if (form.matched != null) return@readWeChatShare form
-            app.sync.matchWeChatChat(messages)?.let(form::withHubMatch) ?: form
+            app.sync.matchWeChatChat(messages, pairing)?.let(form::withHubMatch) ?: form
         } ?: WeChatShareState.Connect
     }
 

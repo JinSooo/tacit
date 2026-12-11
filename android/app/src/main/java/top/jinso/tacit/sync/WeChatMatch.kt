@@ -7,6 +7,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import top.jinso.tacit.core.optionalString
+import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.data.liveDestination
 import top.jinso.tacit.wechat.WeChatChatMatch
 import top.jinso.tacit.wechat.WeChatMessage
@@ -21,13 +22,14 @@ internal suspend fun matchForwardedWeChat(
     reads: Mutex,
     connection: () -> JSONObject?,
     messages: List<WeChatMessage>,
+    destination: SyncDestination,
     send: suspend (JSONObject, JSONObject) -> JSONObject,
 ): WeChatChatMatch? {
     val reply = try {
         withTimeoutOrNull(WECHAT_MATCH_BUDGET) {
             reads.withLock {
-                val data = connection()
-                if (data?.liveDestination() == null) return@withLock null
+                val data = connection() ?: return@withLock null
+                if (data.liveDestination() != destination) return@withLock null
                 val role = data.optionalString("role")
                 if (role != "view" && role != "admin") return@withLock null
                 val latest = messages.filterNot { skipWeChatMedia(it.body) }
