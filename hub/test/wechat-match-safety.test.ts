@@ -3,10 +3,12 @@ import { ANDROID_WECHAT_SOURCE, WECHAT_DESKTOP_APP } from "../../packages/record
 import { ulid } from "../../packages/record/index.ts";
 import { chatAliases } from "../src/chat-aliases.ts";
 import { closingReview, type PolishedSegment } from "../src/distill/day-review.ts";
+import { frameView } from "../src/distill/run.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { HubDB } from "../src/db.ts";
 import { localDateString, localDayStartAt } from "../src/local-date.ts";
 import { publicRecord } from "../src/record-catalog.ts";
+import { createHandler } from "../src/server.ts";
 import { chatMessage, matchWeChatChat, sameText } from "../src/wechat-match.ts";
 import { fixture, setup, weChatMessage } from "./helpers.ts";
 
@@ -136,6 +138,86 @@ test("库里不知道是谁发的、或没有聊天名的旧记录不参与比�
 });
 
 const lines = ["苗圃东侧的苗床今天全部换好土了", "西边的豆架下午由小禾负责搭起来", "育苗盘明天一早统一搬进二号棚"];
+
+test("撤销转发归并后片段分开，同批转发和开库补认都尊重否决", async () => {
+  const hub = setup();
+  try {
+    const saved = "合成转发 小名", target = "合成苗圃窗口";
+    const time = Date.parse(at("10:00")), date = localDateString(time);
+    const window = lines.map((body, i) => weChatMessage({ chat: target, at: at(`10:0${i}`), body }));
+    const exported = android({ chat: saved, at: at("10:03"), body: "浇水壶放回工具箱了" });
+    expect(hub.db.ingest(window)).toEqual(counts(3, 0));
+    const forwarded = (day = "10", occurrence = 0) => lines.map((body, i) => android({ chat: saved, at: at(`10:0${i}`, day), body, occurrence }));
+    expect(hub.db.ingest([...forwarded(), exported])).toEqual(counts(1, 3));
+    expect(chatAliases(hub.db).name(WECHAT_DESKTOP_APP, saved)).toBe(target);
+
+    const store = new DistillStore(hub.db);
+    store.persistFrames(time - 1, time + 60 * 60_000, time + 60 * 60_000);
+    const key = (name: string) => `chat:${WECHAT_DESKTOP_APP}:${name.replaceAll(" ", "")}`;
+    expect(store.frames()).toMatchObject([{ key: key(target), record_ids: [...window.map(row => row.id), exported.id] }]);
+    store.upsertDay({ date, needs_regen: 0 });
+
+    const host = "127.0.0.1:20368";
+    const handle = createHandler({ db: hub.db, token: hub.config.token, port: 20368, settings: { dataDir: hub.dir, env: {} } });
+    const request = (id: string, body?: object) => handle(new Request(`http://${host}/v1/records/${id}/wechat-chat-link`, {
+      method: body ? "POST" : "GET", headers: { host, authorization: `Bearer ${hub.config.token}`, "content-type": "application/json" },
+      body: body && JSON.stringify(body),
+    }));
+    const link = await request(exported.id);
+    expect(link.status).toBe(200);
+    expect(await link.json()).toEqual({ link: { chat: saved, target } });
+    expect(await (await request(window[0]!.id)).json()).toEqual({ link: null });
+    expect((await request(exported.id, { target: "合成确认过期" })).status).toBe(409);
+    expect((await request(exported.id, { target })).status).toBe(200);
+    expect((await request(exported.id, { target })).status).toBe(200);
+    expect(await (await request(exported.id)).json()).toEqual({ link: null });
+    expect(links(hub)).toEqual([]);
+    expect(chatAliases(hub.db).name(WECHAT_DESKTOP_APP, saved)).toBe(saved);
+    expect(store.frames()).toMatchObject([
+      { key: key(target), record_ids: window.map(row => row.id) },
+      { key: key(saved), record_ids: [exported.id] },
+    ]);
+    expect(store.day(date)?.needs_regen).toBe(1);
+    expect(hub.db.stored(exported.id)).toMatchObject({ body: exported.body, context: exported.context });
+
+    expect(hub.db.ingest(forwarded("10", 1))).toEqual(counts(3, 0));
+    expect(links(hub)).toEqual([]);
+    // Exercise the actual upgrade pass, using the stored matches from the new upload.
+    hub.db.db.exec("DELETE FROM wechat_chat_link_runs WHERE name='forwarded-chat-links'");
+    hub.db.close();
+    hub.db = new HubDB(hub.file, hub.config.dbKey);
+    expect(links(hub)).toEqual([]);
+    expect(chatAliases(hub.db).name(WECHAT_DESKTOP_APP, saved)).toBe(saved);
+
+    const another = "合成温室窗口";
+    expect(hub.db.ingest(lines.map((body, i) => weChatMessage({ chat: another, at: at(`10:0${i}`, "11"),
+      shownTime: "2026-12-11 10:00", body })))).toEqual(counts(3, 0));
+    expect(hub.db.ingest(forwarded("11"))).toEqual(counts(0, 3));
+    expect(links(hub)).toEqual([{ app: WECHAT_DESKTOP_APP, chat: "合成转发小名", target: another }]);
+  } finally { hub.cleanup(); }
+});
+
+test("整理别名用公开写法给混合组命名，仍合并全私密组的写法", () => {
+  const hub = setup();
+  try {
+    const names = ["合成苗圃君", "合成苗圃群", "合成温室君", "合成温室群"];
+    const records = names.map((chat, i) => ({
+      ...weChatMessage({ chat, method: i % 2 ? "ax" : "ocr", body: lines[Math.floor(i / 2)]! }),
+      sensitivity: i === 0 ? "normal" as const : "private" as const,
+    }));
+    expect(hub.db.ingest(records).accepted).toBe(4);
+    const namesIn = (scope: "distill" | "raw") => names.map(name => chatAliases(hub.db, scope).name(WECHAT_DESKTOP_APP, name));
+    expect(namesIn("raw")).toEqual([names[1], names[1], names[3], names[3]]);
+    expect(namesIn("distill")).toEqual([names[0], names[0], names[3], names[3]]);
+    const legacy = { id: ulid(), key: `chat:${WECHAT_DESKTOP_APP}:${names[1]}`, record_ids: records.slice(0, 2).map(record => record.id),
+      t_start_ms: Date.parse(at("10:00")), t_end_ms: Date.parse(at("10:01")), chars: 30, private: 1, status: "new" as const };
+    const display = () => frameView(new DistillStore(hub.db), legacy, { maxRecords: 10, excerpt: () => 100 }).key;
+    expect(display()).toBe(`chat:${WECHAT_DESKTOP_APP}:${names[0]}`);
+    expect(hub.db.ingest([privately(records[0]!)]).accepted).toBe(1);
+    expect(namesIn("distill")).toEqual(namesIn("raw"));
+    expect(display()).toBe(legacy.key);
+  } finally { hub.cleanup(); }
+});
 
 test("同一批里窗口读到过的名字不被并走，两个聊天都对得上时不猜", () => {
   const hub = setup();

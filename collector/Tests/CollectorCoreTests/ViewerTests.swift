@@ -178,25 +178,48 @@ private func record(_ id: String, _ source: String, _ title: String, _ start: St
   }
 }
 
-@Test func reviewDisplaysStaleAndFailedStatesWithoutAPlaceholderSummary() throws {
-  let pending = try decode(NowState.self, #"{"brief":"有新活动待整理。","updated_at":null}"#)
-  #expect(pending.activitySummary == nil)
-  #expect(pending.activityNotice == .pending("有新活动待整理。"))
-  let failed = try decode(NowState.self, #"{"brief":"已有摘要","feedback":"最近一次整理失败，请检查 AI 模型。"}"#)
-  #expect(failed.activitySummary == "已有摘要")
-  #expect(failed.activityNotice == .failed("最近一次整理失败，请检查 AI 模型。"))
-}
+/// 用户报告（2026-12-11）：面板“此刻”是某件事 16 小时前的一句话，窗口里今天已经有更新的段。
+@Test func menuBarCurrentActivityIsTodaysLatestTimelineSegment() throws {
+  var calendar = Calendar(identifier: .gregorian)
+  calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+  let now = try #require(ViewerTime.parse("2026-01-15T10:00:00+09:00"))
+  let diary = try HubJSON.decoder().decode(DayDiary.self, from: Data("""
+    {"date":"2026-01-15","day_start":"2026-01-15T00:00:00+09:00","day_end":"2026-01-16T00:00:00+09:00",
+     "detail":{"summary":"写到夜里才出现的概述","items":[
+       {"id":"early","title":"核对标签","description":"给育苗盘贴好编号。",
+        "t_start":"2026-01-15T08:00:00+09:00","t_end":"2026-01-15T08:30:00+09:00","active_seconds":1800,
+        "sources":["mac.app"],"record_ids":["a"],"evidence":[]},
+       {"id":"reviewed","title":"安排浇水","description":"把周末的浇水交给邻居。",
+        "t_start":"2026-01-15T09:07:00+09:00","t_end":"2026-01-15T09:09:00+09:00","active_seconds":120,
+        "sources":["mac.wechat"],"record_ids":["b"],"evidence":[]}]},
+     "drafts":[{"id":"talk","title":"一场对话","excerpt":"下午三点去取花盆。",
+       "t_start":"2026-01-15T09:37:00+09:00","t_end":"2026-01-15T09:51:00+09:00","active_seconds":840,
+       "sources":["mac.audio"],"apps":[],"record_ids":["c"]}]}
+    """.utf8))
 
-@Test(arguments: [
-  "最近 24 小时还没有整理出的活动。", "No activity summaries in the last 24 hours.",
-  "最近 24 小时没有活跃的线程。", "No active tasks in the last 24 hours.",
-  "New activity is waiting to be summarized.",
-])
-func menuBarSummaryHidesBackgroundPlaceholders(_ brief: String) throws {
-  let empty = try decode(NowState.self, "{\"brief\":\"\(brief)\"}")
-  #expect(empty.activitySummary == nil)
-  let actual = try decode(NowState.self, #"{"brief":"确认了潮位观测时间。"}"#)
-  #expect(actual.activitySummary == "确认了潮位观测时间。")
+  let latest = try #require(LatestTimelineSegment(diary: diary, now: now, calendar: calendar, lang: .zh))
+  #expect(latest.title == "一场对话")
+  #expect(latest.description == "下午三点去取花盆。")
+  #expect(latest.isDraft)
+  #expect(latest.start == ViewerTime.parse("2026-01-15T09:37:00+09:00"))
+  #expect(latest.end == ViewerTime.parse("2026-01-15T09:51:00+09:00"))
+  #expect(LatestTimelineSegment(diary: diary, now: now, calendar: calendar, lang: .en)?.title == "Conversation")
+  // 跨天后不拿昨天的段当此刻。
+  #expect(LatestTimelineSegment(diary: diary, now: now.addingTimeInterval(86_400), calendar: calendar) == nil)
+
+  // 草稿整理好以后同一段原位换成整理后的文字；没有在场时长的段只写开始时刻。
+  let polished = try HubJSON.decoder().decode(DayDiary.self, from: Data("""
+    {"date":"2026-01-15","detail":{"items":[
+       {"id":"talk","title":"约好取花盆","description":"和店里约好下午三点去取。",
+        "t_start":"2026-01-15T09:37:00+09:00","t_end":"2026-01-15T09:51:00+09:00","active_seconds":0,
+        "sources":["mac.audio"],"record_ids":["c"],"evidence":[]}]},
+     "drafts":[{"id":"talk","title":"一场对话","excerpt":"下午三点去取花盆。",
+       "t_start":"2026-01-15T09:37:00+09:00","t_end":"2026-01-15T09:51:00+09:00","active_seconds":840,
+       "sources":["mac.audio"],"apps":[],"record_ids":["c"]}]}
+    """.utf8))
+  let settled = try #require(LatestTimelineSegment(diary: polished, now: now, calendar: calendar))
+  #expect(settled == LatestTimelineSegment(title: "约好取花盆", description: "和店里约好下午三点去取。",
+                                           start: latest.start, end: nil, isDraft: false))
 }
 
 @Test(arguments: AppLanguage.allCases)

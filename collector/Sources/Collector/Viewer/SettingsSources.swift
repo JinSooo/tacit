@@ -192,7 +192,7 @@ struct SourceDetail: View {
   }
 }
 
-/// 录音：麦克风、原声保留（链到隐私页同一份设置）、删除全部原声。
+/// 录音：麦克风、转写、原声保留（链到隐私页同一份设置）、删除全部原声。
 private struct AudioSourceSettings: View {
   @Environment(ViewerStore.self) private var store
   @State private var error: String?
@@ -217,6 +217,14 @@ private struct AudioSourceSettings: View {
       }
       ForEach(Array(c.audio.dropFirst(2).enumerated()), id: \.offset) { _, line in
         SettingsMessage(text: L10n.Settings.recordingStatus(line), warning: !L10n.Settings.isDownloadingSpeechModel(line))
+      }
+    }
+    if let app = store.controls as? AppDelegate {
+      Section {
+        SettingsLinkRow(title: TranscriptionSettingsView.title,
+                        value: TranscriptionSettingsView.label(CloudTranscriptionSettings.load(in: app.config.dataDir).mode)) {
+          store.path.append(.settings(.transcription))
+        }
       }
     }
     Section {

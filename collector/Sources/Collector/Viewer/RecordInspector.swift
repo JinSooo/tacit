@@ -38,11 +38,14 @@ struct RecordInspector: View {
   private var shown: String { reading.message ?? id }
   @State private var correcting = false
   @State private var confirmDelete = false
+  @State private var confirmUnlink = false
+  @State private var chatLink: ChatLinkSelection?
+  @State private var pendingUnlink: ChatLinkSelection?
   @State private var busy = false
   @State private var copied = false
   @State private var copyReset: Task<Void, Never>?
   @State private var userScrolling = false
-  @State private var deleteError: String?
+  @State private var actionError: String?
   /// 展开了“记录时的情况”的那条记录；换一条记录时自然又是收起的。
   @State private var contextOpen: String?
   @State private var conversationShowsOriginal = false
@@ -410,27 +413,87 @@ struct RecordInspector: View {
   }
 
   func actions(_ d: RecordDetail, quoting version: String) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
+    let lookup = chatLinkLookup(d.record)
+    return VStack(alignment: .leading, spacing: 8) {
       if let binding = reading.loadedBinding, store.canReadLiveProjectEvidence {
         RecordLiveActions(detail: d, preferredVersion: version, project: pendingProject, binding: binding, initialRange: verifiedMark?.range,
                           hasOwnItems: pendingProject == nil) {
           copyButton(d)
-        } leading: { correctItem } trailing: { deleteItem }
+        } leading: { correctItem } trailing: { unlinkItem(lookup); deleteItem }
           .id([d.record.id, version, String(binding.generation), String(reload), String(store.revision)])
       } else {
-        RecordActionRow(showsMenu: pendingProject == nil) { copyButton(d) } menu: { correctItem; deleteItem }
+        RecordActionRow(showsMenu: pendingProject == nil) { copyButton(d) } menu: { correctItem; unlinkItem(lookup); deleteItem }
       }
-      if let deleteError {
-        Text(deleteError).font(.system(size: TextSize.meta)).foregroundStyle(Palette.attention).textSelection(.enabled)
+      if let actionError {
+        Text(actionError).font(.system(size: TextSize.meta)).foregroundStyle(Palette.attention).textSelection(.enabled)
           .transition(.notice)
       }
     }
-    .animation(Motion.standard, value: deleteError)
+    .animation(Motion.standard, value: actionError)
+    .task(id: lookup) { await loadChatLink(lookup) }
     .confirmationDialog(L10n.deleteThisRecord, isPresented: $confirmDelete) {
       Button(L10n.delete, role: .destructive) { Task { await delete(d) } }
       Button(L10n.cancel, role: .cancel) {}
     } message: {
       Text(L10n.recordDeletionExplanation)
+    }
+    .alert(L10n.text(zh: "不是这个聊天？", en: "Wrong chat?"), isPresented: $confirmUnlink, presenting: pendingUnlink) { selection in
+      Button(L10n.text(zh: "分开", en: "Separate")) { Task { await unlink(selection) } }
+      Button(L10n.cancel, role: .cancel) {}
+    } message: { selection in
+      let link = selection.link
+      Text(L10n.text(zh: "转发存下的“\(link.chat)”不再算作“\(link.target)”，记录不删。",
+                    en: "Forwards saved as “\(link.chat)” will be separated from “\(link.target)”. All records are kept."))
+    }
+  }
+
+  private struct ChatLinkLookup: Hashable {
+    let id: String
+    let binding: HubBinding.Route
+    let content: ViewerStore.ContentKey
+  }
+
+  private struct ChatLinkSelection {
+    let lookup: ChatLinkLookup
+    let link: HubAPI.ForwardedChatLink
+  }
+
+  private func chatLinkLookup(_ record: HistoryRecord) -> ChatLinkLookup? {
+    guard pendingProject == nil, store.canManageBackend, let binding = reading.loadedBinding,
+          binding == store.api.currentBinding, WeChatSource.contains(record.source),
+          case .object(let extra)? = record.context?["extra"], extra["import"]?.text == "forward" else { return nil }
+    return ChatLinkLookup(id: record.id, binding: binding, content: store.contentKey)
+  }
+
+  private func loadChatLink(_ lookup: ChatLinkLookup?) async {
+    chatLink = nil
+    guard let lookup, let link = try? await store.api.forwardedChatLink(lookup.id, on: lookup.binding), !Task.isCancelled else { return }
+    chatLink = ChatLinkSelection(lookup: lookup, link: link)
+  }
+
+  @ViewBuilder private func unlinkItem(_ lookup: ChatLinkLookup?) -> some View {
+    if let chatLink, chatLink.lookup == lookup {
+      Button(L10n.text(zh: "不是这个聊天…", en: "Wrong Chat…")) {
+        pendingUnlink = chatLink
+        confirmUnlink = true
+      }.disabled(busy)
+    }
+  }
+
+  private func unlink(_ selection: ChatLinkSelection) async {
+    let lookup = selection.lookup
+    guard !busy, let detail, let current = chatLinkLookup(detail.record),
+          current.id == lookup.id, current.binding == lookup.binding else { return }
+    pendingUnlink = nil
+    busy = true; actionError = nil; defer { busy = false }
+    do {
+      try await store.api.undoForwardedChatLink(lookup.id, link: selection.link, on: lookup.binding)
+      chatLink = nil
+      reload += 1
+      store.refreshContentSoon()
+    } catch is CancellationError {} catch {
+      actionError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
+      if (error as? HubError)?.status == 409 { await loadChatLink(current) }
     }
   }
 
@@ -465,12 +528,12 @@ struct RecordInspector: View {
   }
 
   func delete(_ d: RecordDetail) async {
-    busy = true; deleteError = nil; defer { busy = false }
+    busy = true; actionError = nil; defer { busy = false }
     do {
       try await store.api.deleteRecord(d.record.id)
       onDelete([d.record.id] + d.corrections.map(\.id))
       store.revision += 1
-    } catch { deleteError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
+    } catch { actionError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
   }
 }
 
@@ -845,6 +908,9 @@ struct ConversationBody: View {
         }
       }
       .padding(.top, hasSummary ? 32 : 0)
+      if !showRaw, store.editHints.shouldShow(.conversation, hasContent: !c.turns.isEmpty && hasEditableLine) {
+        EditHintLabel(kind: .conversation).padding(.top, 8)
+      }
       if showRaw, let original = localizedOriginal {
         originalReading(original)
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -922,6 +988,11 @@ struct ConversationBody: View {
     }
   }
 
+  private var hasEditableLine: Bool {
+    guard store.canManageBackend, let transcript, transcript.detail == detail else { return false }
+    return transcript.rawRows.contains { !ConversationLine.trimmed(ConversationLine($0.text).text).isEmpty }
+  }
+
   private func originalReading(_ original: String) -> ConversationOriginalText {
     let rows = transcript?.detail == detail ? transcript?.rawRows ?? [] : []
     let ranges = ConversationOriginalText.ranges(in: original, for: Set(rows.indices).union(rawHighlightRows))
@@ -963,6 +1034,7 @@ struct ConversationBody: View {
     defer { edit.busy = false }
     do {
       try await store.api.saveParticipantAlias(payload, root: edit.root, on: edit.binding)
+      store.editHints.recordCompletion(.conversation)
       nameEdit = nil
       onLineSaved()
     } catch let error as HubError where error.status == 409 {
@@ -991,6 +1063,7 @@ struct ConversationBody: View {
       guard edit.binding == store.api.currentBinding else { return }
       try await store.api.saveManual(edit.record(device: store.device, current: current.current),
                                      lineCorrection: true, on: edit.binding)
+      store.editHints.recordCompletion(.conversation)
       lineEdit = nil
       onLineSaved()
     } catch let conflict as ConversationLineConflict {

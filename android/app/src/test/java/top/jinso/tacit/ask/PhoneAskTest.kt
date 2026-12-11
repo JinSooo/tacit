@@ -1,0 +1,146 @@
+package top.jinso.tacit.ask
+
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import top.jinso.tacit.core.HistoryRecord
+import top.jinso.tacit.core.TranscriptLine
+import top.jinso.tacit.data.SyncDestination
+import top.jinso.tacit.i18n.AppLang
+import top.jinso.tacit.sources.Sources
+import top.jinso.tacit.ui.AudioConversationRow
+import top.jinso.tacit.ui.PhoneConversationSearch
+import top.jinso.tacit.ui.configuredAskModel
+import java.time.Instant
+import java.time.ZoneId
+
+class PhoneAskTest {
+    private val zone = ZoneId.of("Asia/Taipei")
+    private val start = Instant.parse("2026-12-05T16:00:00Z")
+    private val viewer = SyncDestination("paper-hub", "paper-phone")
+    private val computer = AskScope.Computer(viewer)
+
+    @Test fun onlyPublicPhoneConversationsEnterTheModelPrompt() = runBlocking {
+        val public = record("public", "样纸 选了灰蓝色。")
+        val secret = record("private", "样纸 私密决定。", sensitivity = "private")
+        val corrected = record("corrected", "样纸 原先对外。", sensitivity = "private")
+        val excluded = record("excluded", "样纸 已退出整理。")
+        val remote = record("remote", "样纸 其他设备的对话。", source = "mac.audio")
+        val withdrawn = record("withdrawn", "样纸 最近被设成私密。")
+        val all = listOf(public, secret, corrected, excluded, remote, withdrawn)
+        val data = searchIndex(all, excluded = setOf(excluded.id))
+        val prompts = mutableListOf<String>()
+        val result = askPhone("样纸选了什么？", emptyList(), AppLang.ZH, start.atZone(zone), model = { _, prompt, _ ->
+            prompts += prompt
+            if (prompts.size == 1) JSONObject("""{"queries":[{"keywords":"样纸","from":"2026-12-06","to":null,"source":null}],"date_range":null}""")
+            else JSONObject("""{"status":"answer","sentences":[{"text":"选了灰蓝色。","cites":[1,2]}],"queries":[]}""")
+        }, search = { query -> data.askEvidence(query, zone).filterNot { it.recordId == withdrawn.id } }, stillReadable = { true })
+
+        assertEquals(listOf(public.id), result.evidence.map(AskEvidence::recordId))
+        assertEquals(listOf(AskSentence("选了灰蓝色。", listOf(1))), result.answer.sentences)
+        val evidence = prompts.last()
+        assertTrue(evidence.contains("[1] 2026-12-06 00:00"))
+        assertTrue(evidence.contains(public.body))
+        assertFalse(evidence.contains("[2]"))
+        all.drop(1).forEach { assertFalse(it.id, evidence.contains(it.body)) }
+        assertEquals(listOf(public.id, withdrawn.id), data.askEvidence(AskQuery("", "2026-12-06", "2026-12-06", null), zone)
+            .map(AskEvidence::recordId))
+    }
+
+    @Test fun oneExtraLookupAndNoAnswerWithoutCitations() = runBlocking {
+        val public = record("public", "样纸 选了灰蓝色。")
+        val data = searchIndex(listOf(public))
+        val lookup = mutableListOf<String>()
+        val prompts = mutableListOf<String>()
+        val result = askPhone("What was selected?", emptyList(), AppLang.EN, start.atZone(zone), model = { system, prompt, _ ->
+            prompts += prompt
+            when (prompts.size) {
+                1 -> {
+                    assertTrue(system.contains("Rewrite the user's question"))
+                    JSONObject("""{"queries":[{"keywords":"cover","from":null,"to":null,"source":null}],"date_range":null}""")
+                }
+                2 -> JSONObject("""{"status":"need_more","sentences":[],"queries":[{"keywords":"样纸","from":null,"to":null,"source":null}]}""")
+                3 -> {
+                    assertTrue(prompt.contains("This is the last round"))
+                    assertTrue(prompt.contains(public.body))
+                    JSONObject("""{"status":"need_more","sentences":[{"text":"Green","cites":[99]}],"queries":[{"keywords":"unused","from":null,"to":null,"source":null}]}""")
+                }
+                else -> error("A fourth call is outside Ask's budget")
+            }
+        }, search = { query ->
+            lookup += query.keywords
+            data.askEvidence(query, zone)
+        }, stillReadable = { true })
+
+        assertEquals(3, prompts.size)
+        assertEquals(listOf("cover", "样纸"), lookup)
+        assertEquals(lookup, result.queries.map(AskQuery::keywords))
+        assertEquals("not_found", result.answer.status)
+    }
+
+    @Test fun evidenceWithdrawnDuringModelCallCannotBeDisplayed() = runBlocking {
+        val public = record("public", "样纸 选了灰蓝色。")
+        var readable = true
+        var calls = 0
+        val rejected = try {
+            askPhone("样纸选了什么？", emptyList(), AppLang.ZH, start.atZone(zone), model = { _, _, _ ->
+                if (++calls == 1) {
+                    JSONObject("""{"queries":[{"keywords":"样纸","from":null,"to":null,"source":null}],"date_range":null}""")
+                } else {
+                    readable = false
+                    JSONObject("""{"status":"answer","sentences":[{"text":"选了灰蓝色。","cites":[1]}],"queries":[]}""")
+                }
+            }, search = { query -> searchIndex(listOf(public)).askEvidence(query, zone) }, stillReadable = { readable })
+            false
+        } catch (_: AskEvidenceChanged) {
+            true
+        }
+        assertEquals(2, calls)
+        assertTrue(rejected)
+    }
+
+    @Test fun askIsHiddenWithoutViewerOrConfiguredPhoneModel() {
+        val connection = JSONObject().put("hub", viewer.hub).put("device", viewer.device)
+        val noModel: JSONObject? = null
+        val configured = JSONObject().put("enabled", false).put("base", "https://phone.example/v1").put("model", "paper-model")
+        assertFalse(showAskButton(null, noModel.configuredAskModel() != null))
+        assertFalse(showAskButton(connection.put("role", "collect").askViewer(), false))
+        assertFalse(showAskButton(connection.put("role", "view").put("removed", true).askViewer(), false))
+        assertTrue(showAskButton(connection.put("removed", false).askViewer(), false))
+        assertTrue(showAskButton(null, configured.configuredAskModel() != null))
+    }
+
+    @Test fun computerUsesAskWithLastThreeTurnsAndLeavingClearsHistory() = runBlocking {
+        val session = AskSession()
+        val answer = AskReply(CheckedAskAnswer(listOf(AskSentence("蓝色。", listOf(1))), listOf(1)))
+        repeat(5) { session.remember(computer, "纸样 ${it + 1}", answer) }
+        assertTrue(session.phoneHistory().isEmpty())
+        assertTrue(session.history(AskScope.Computer(viewer.copy(device = "new-phone"))).isEmpty())
+        val before = session.history(computer)
+        suspend fun send(history: List<AskTurn>, expected: List<String>) {
+            askComputer("包装用什么颜色？", history, AppLang.ZH) { op, body ->
+                assertEquals("ask", op)
+                assertEquals(setOf("question", "language", "history"), body.keys().asSequence().toSet())
+                assertEquals("zh", body.getString("language"))
+                assertEquals("包装用什么颜色？", body.getString("question"))
+                assertEquals(expected, body.getJSONArray("history").askObjects().map { it.getString("question") })
+                JSONObject().put("status", "not_found").put("queries", JSONArray())
+            }
+        }
+        send(before, listOf("纸样 3", "纸样 4", "纸样 5"))
+        session.clear()
+        send(session.history(computer), emptyList())
+    }
+
+    private fun record(id: String, body: String, sensitivity: String = "normal", source: String = Sources.AUDIO) =
+        HistoryRecord(id, source, "纸样展", body, start.toEpochMilli(), null, null, sensitivity, null, 0)
+
+    private fun searchIndex(records: List<HistoryRecord>, excluded: Set<String> = emptySet()) =
+        PhoneConversationSearch(
+            records.map { AudioConversationRow(it.id, it.start, listOf(it), it.sensitivity == "private") },
+            records.associate { it.id to listOf(TranscriptLine("我", it.body)) },
+            emptyList(), excluded, versions = records.associate { it.id to it.id },
+        )
+}

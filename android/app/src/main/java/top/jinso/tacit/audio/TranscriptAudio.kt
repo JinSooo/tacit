@@ -22,6 +22,7 @@ internal data class TranscriptDetail(
     val audio: Map<Int, RetainedUtterance> = emptyMap(),
     val participants: Map<Int, TranscriptParticipant> = emptyMap(),
     val spokenAt: Map<Int, Long> = emptyMap(),
+    val relisten: Map<Int, String?> = emptyMap(),
 )
 
 internal fun retainedTranscriptAudio(

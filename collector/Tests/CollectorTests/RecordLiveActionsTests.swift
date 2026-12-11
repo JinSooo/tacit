@@ -23,6 +23,32 @@ private actor QuoteReplyHold {
   func finish() { release?.resume(); release = nil }
 }
 
+@Test func forwardedChatLinkUsesTheConfirmedRecordTargetAndBinding() async throws {
+  let id = "01M80JKPMFC0HCJGB4WNR30G2K"
+  let binding = HubBinding(generation: 2, target: .local, phase: .local).route
+  let api = HubAPI(base: { URL(string: "http://unused.test")! }, token: { nil }, deviceAction: { op, body, _, route in
+    #expect(route == binding)
+    let reply: [String: DeviceJSON]
+    switch op {
+    case "wechat.chat-link.get":
+      #expect(body == ["id": .string(id)])
+      reply = ["link": .object(["chat": .string("合成导出名"), "target": .string("合成 窗口名")])]
+    case "wechat.chat-link.undo":
+      #expect(body == ["id": .string(id), "target": .string("合成 窗口名")])
+      reply = ["undone": .bool(true)]
+    default:
+      Issue.record("Unexpected device operation \(op)")
+      throw CancellationError()
+    }
+    return DeviceResponsePayload(status: 200, body: reply, bodyData: try JSONEncoder().encode(reply))
+  }, hubRoute: { binding })
+  let link = try #require(await api.forwardedChatLink(id, on: binding))
+  #expect(link.chat == "合成导出名")
+  #expect(link.target == "合成 窗口名")
+  await #expect(throws: CancellationError.self) { try await api.undoForwardedChatLink(id, link: link, on: .local) }
+  try await api.undoForwardedChatLink(id, link: link, on: binding)
+}
+
 @MainActor @Test func nativeRecordQuoteAndAgentReadsOverHTTP() async throws {
   guard ProcessInfo.processInfo.environment["TACIT_RECORD_DETAIL_PROCESS_TEST"] == "1" else { return }
   _ = NSApplication.shared

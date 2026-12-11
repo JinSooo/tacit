@@ -66,7 +66,7 @@ Shared timeline and project summaries follow the app language set by the compute
 
 ### Does recording send my audio to the cloud?
 
-No. Each device transcribes its own audio using on-device speech models, and original audio stays on the device where it was recorded. When you pair Android with a computer, the phone syncs transcripts and eligible summaries and keeps its voice data on the phone.
+Not by default. Each device transcribes its own audio using on-device speech models, and original audio stays on the device where it was recorded. If you switch transcription to [a cloud provider](sources-and-recording.md#speech-models), only the speech clips that need transcribing are sent to that provider; the computer's background service never receives audio. When you pair Android with a computer, the phone syncs transcripts and eligible summaries and keeps its voice data on the phone.
 
 ### Will Tacit transcribe music, videos, or nearby conversations?
 

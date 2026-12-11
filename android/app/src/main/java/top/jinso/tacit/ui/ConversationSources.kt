@@ -101,8 +101,12 @@ internal fun readableConversation(
         val metadataMatches = if (fragment.corrected) {
             record.body.split('\n').map(::header) == fragment.lines.map(::header)
         } else sourceMatches
-        for ((index, line) in lines.withIndex()) {
-            if (!line.isReadableSpeech()) continue
+        val relisten = detail?.relisten.orEmpty().takeIf { !fragment.corrected && sourceMatches }.orEmpty()
+        for ((index, original) in lines.withIndex()) {
+            val line = if (index in relisten) original.copy(text = relisten[index] ?: continue) else {
+                if (!original.isReadableSpeech()) continue
+                original
+            }
             val alias = fragment.alias(index)?.name?.takeIf { sourceMatches }
             val displaySpeaker = alias ?: line.speaker
             val identity = detail?.participants?.get(index)?.takeIf { metadataMatches }

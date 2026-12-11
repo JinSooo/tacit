@@ -198,8 +198,6 @@ enum ViewerEntry {
   case timeline, settings, pending
   case timelineDay(Date)
   case record(String, Date)
-  /// 菜单栏面板的搜索框：在主窗口里搜这句话。
-  case search(String)
   /// 面板暂停菜单里的“删除最近的记录…”：在主窗口弹侧栏同一个确认框。
   case recentDeletion
   /// 面板状态行的“AI 今天查了 N 次”：打开隐私页的“AI 读过什么”。
@@ -237,6 +235,7 @@ struct HistoryRecordFocus: Equatable {
   let api: HubAPI
   let dataSource: any ViewerDataSource
   let preferences: UserDefaults
+  let editHints: EditHints
   /// 本机补写、修正记录时用的设备名（与采集端一致）。
   let device: String
   weak var controls: CaptureControlling?
@@ -484,6 +483,7 @@ struct HistoryRecordFocus: Equatable {
        loginStartup: LoginStartup? = nil, preferences: UserDefaults = .standard,
        agentNeedsDirectConnection: @escaping () -> Bool = { false }) {
     self.preferences = preferences
+    self.editHints = EditHints(preferences: preferences)
     self.settingsGroup = SettingsGroup(preference: preferences.string(forKey: SettingsGroup.preferenceKey))
     // 升级前点过“详细”的人存着这个键；不再读它，顺手删掉。
     preferences.removeObject(forKey: TimelineDensity.preferenceKey)

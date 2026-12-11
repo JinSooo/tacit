@@ -41,6 +41,7 @@ internal class PhoneSummarizer(private val app: TacitApp) {
 
     suspend fun run(now: Long = System.currentTimeMillis()): Int = lock.withLock {
         val state = vault.summaryModel()?.takeIf { it.optBoolean("enabled") } ?: return@withLock 0
+        if (state.optLong("pausedUntil") > now) return@withLock 0
         val model = state.summaryModelConfig()
         val lang = AppLocale.language(app)
         backoff.prepare(model, lang, now)
@@ -51,7 +52,6 @@ internal class PhoneSummarizer(private val app: TacitApp) {
             if (backoff.isEmpty()) vault.clearSummaryFailure(model, requireEnabled = true, onlyRetryable = true)
             return@withLock 0
         }
-        if (state.optLong("pausedUntil") > now) return@withLock 0
         val client = try {
             SummaryClient(model, lang)
         } catch (e: SummaryFailure) {
@@ -380,6 +380,7 @@ internal class SummaryWorker(context: Context, params: WorkerParameters) : Corou
 
 internal fun summaryModelJson(enabled: Boolean, model: SummaryModel): JSONObject =
     JSONObject().put("enabled", enabled).put("base", model.base.trim()).put("model", model.model.trim()).put("key", model.key.trim())
+        .put("reasoning_effort", model.reasoningEffort)
 
 
 internal fun savedSummaryModel(previous: JSONObject?, draft: SummaryModel, turnOn: Boolean): JSONObject {
@@ -391,7 +392,7 @@ internal fun savedSummaryModel(previous: JSONObject?, draft: SummaryModel, turnO
 }
 
 internal fun JSONObject.summaryModelConfig(): SummaryModel =
-    SummaryModel(optString("base"), optString("model"), optString("key"))
+    SummaryModel(optString("base"), optString("model"), optString("key"), opt("reasoning_effort") as? String)
 
 private fun JSONObject.usesSummaryModel(model: SummaryModel): Boolean =
     optBoolean("enabled") && summaryModelConfig() == model

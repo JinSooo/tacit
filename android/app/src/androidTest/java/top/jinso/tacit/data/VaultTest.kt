@@ -12,6 +12,7 @@ import top.jinso.tacit.audio.AudioProcessor
 import top.jinso.tacit.audio.EncryptedAudioStore
 import top.jinso.tacit.audio.SAMPLE_RATE
 import top.jinso.tacit.audio.SpeechEngine
+import top.jinso.tacit.audio.TranscriptionSettings
 import top.jinso.tacit.audio.VoiceSegment
 import top.jinso.tacit.core.Ids
 import top.jinso.tacit.sync.applyUploadReceipt
@@ -67,6 +68,79 @@ class VaultTest {
             assertNull(vault.ingest(draft))
             vault.close();vault=Vault(context,prefs);assertEquals(0L,vault.count());assertNull(vault.ingest(draft))
         } finally {vault.close();context.noBackupFilesDir.deleteRecursively()}
+    }
+
+    @Test fun cloudTranscriptionKeyStaysInVaultAndCanBeCleared() {
+        val context = isolated()
+        val prefs = Preferences(context)
+        val plain = context.getSharedPreferences(Preferences.FILE, Context.MODE_PRIVATE)
+        val settings = TranscriptionSettings(cloud = true, provider = "dashscope",
+            workspace = "ws-synthetic-42", key = "sk-synthetic-vault-only")
+        Vault(context, prefs).useVault { vault ->
+            assertFalse(vault.transcriptionSettings().cloud)
+            val before = plain.all.toMap()
+            vault.saveTranscriptionSettings(settings)
+            assertEquals(before, plain.all)
+            assertFalse(vault.recentOperationSnapshot(System.currentTimeMillis(), null).toString().contains(settings.key))
+        }
+        Vault(context, prefs).useVault { vault ->
+            assertEquals(settings, vault.transcriptionSettings())
+            val files = context.noBackupFilesDir.listFiles().orEmpty().filter { it.name.startsWith("history.db") }
+            assertTrue(files.any { it.name == "history.db" })
+            assertFalse(files.any { it.readBytes().toString(Charsets.ISO_8859_1).contains(settings.key) })
+            vault.saveTranscriptionSettings(settings.copy(key = "sk-synthetic-replacement"))
+            assertEquals("sk-synthetic-replacement", vault.transcriptionSettings().key)
+            vault.saveTranscriptionSettings(settings.copy(key = ""))
+        }
+        Vault(context, prefs).useVault { vault ->
+            assertTrue(vault.transcriptionSettings().cloud)
+            assertTrue(vault.transcriptionSettings().key.isEmpty())
+            assertNull(vault.transcriptionSettings().target())
+        }
+    }
+
+    @Test fun phoneArchiveRestoresLocalRecordsThroughTheVaultAndQueuesTheirSync() {
+        val from = isolated()
+        val to = isolated()
+        val sourcePrefs = Preferences(from).apply { setEnabled(Sources.AUDIO, true) }
+        val targetPrefs = Preferences(to)
+        val time = 1_797_000_000_000L
+        val archive = File(from.noBackupFilesDir, "fixture-export.zip")
+        val device = "fixture-pairing"
+        val pairing = JSONObject().put("hub", "fixture-hub").put("device", device).put("role", "view")
+        val (root, correction) = Vault(from, sourcePrefs).useVault { vault ->
+            val root = vault.ingest(Draft(Sources.AUDIO, "Paper garden", "Fold three leaves.",
+                start = time, sourceRef = "paper-garden", method = "asr"))!!
+            val correction = vault.ingest(Draft(Sources.CORRECTION, "Change the count", "Fold four leaves.",
+                start = time + 1_000, corrects = root, method = "manual"))!!
+            val gone = vault.ingest(Draft(Sources.NOTE, "Removed", "Discarded leaf.", start = time))!!
+            vault.delete(gone)
+            vault.ingest(Draft(Sources.NOTE, "Private", "A hidden paper garden.", start = time, private = true))
+            vault.pairSyncConnection(pairing)
+            val remote = JSONObject(vault.wire(correction)!!).put("id", Ids.next()).put("device", "fixture-mac")
+                .put("body", "A correction received from a Mac.")
+            vault.applyChanges(SyncDestination("fixture-hub", device), listOf(RecordChange.Correction(remote)))
+            val snapshot = vault.phoneExportSnapshot()
+            writePhoneArchive(archive::outputStream, { archive.delete() }, sourcePrefs.device, false,
+                java.time.ZoneOffset.UTC, java.time.Instant.ofEpochMilli(time),
+                rows = { byDay -> vault.phoneExportRows(snapshot, byDay) },
+                verify = { vault.verifyPhoneExport(snapshot) })
+            root to correction
+        }
+
+        Vault(to, targetPrefs).useVault { vault ->
+            vault.pairSyncConnection(pairing)
+            fun restore() = readPhoneArchive(archive::inputStream, to.noBackupFilesDir, insert = vault::restorePhoneRecord)
+            assertEquals(PhoneImportResult(2, 0), restore())
+            assertEquals("Fold three leaves.", vault.get(root)?.body)
+            assertEquals("Fold four leaves.", vault.corrections(root).single().body)
+            assertEquals(correction, vault.corrections(root).single().id)
+            assertEquals(setOf(root, correction), vault.uploadBatch(SyncDestination("fixture-hub", device)).map { it.first }.toSet())
+            assertEquals(PhoneImportResult(0, 2), restore())
+            assertEquals(2, vault.delete(root))
+            assertEquals(PhoneImportResult(0, 2), restore())
+            assertEquals(0L, vault.count())
+        }
     }
 
     @Test fun addsWeChatColumnsToEncryptedLegacyDatabaseWithoutRewritingRecords() {

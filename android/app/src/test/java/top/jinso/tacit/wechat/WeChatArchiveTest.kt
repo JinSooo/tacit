@@ -3,8 +3,10 @@ package top.jinso.tacit.wechat
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
 import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream
 import org.apache.commons.compress.utils.SeekableInMemoryByteChannel
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import top.jinso.tacit.i18n.fixture
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -39,6 +41,24 @@ class WeChatArchiveTest {
         assertEquals(listOf("样本文字", "另一条"), read(zip(Charsets.UTF_8, false, *candidates))?.map { it.body })
         assertEquals("样本文字", read(zip(Charsets.UTF_8, false, *candidates, "sub/$transcript" to text))?.single()?.body)
         assertNull(read(zip(Charsets.UTF_8, false, *candidates, transcript to "invalid")))
+    }
+
+    @Test fun eachCanonicalNameBeatsAnAttachmentWithMoreMessages() {
+        val longer = text + "\n·乙\n2026年2月3日 01:03\n虚构附件\n"
+        val names = JSONObject(fixture("schema/fixtures/wechat-forward.json").readText()).getJSONArray("archive_transcript_names")
+        val selected = (0 until names.length()).map { index ->
+            val name = names.getString(index)
+            val archive = zip(Charsets.UTF_8, true, "attachment.txt" to longer, "export/$name" to text)
+            read(archive)?.map { it.body }
+        }
+        println("Canonical archive selections: ${selected.count { it == listOf("样本文字") }}/3")
+        assertEquals(List(3) { listOf("样本文字") }, selected)
+    }
+
+    @Test fun exactTranscriptAtZipRootBeatsNestedExactTranscript() {
+        val nested = text.replace("样本文字", "虚构附件")
+        val archive = zip(Charsets.UTF_8, true, "attachment/$transcript" to nested, transcript to text)
+        assertEquals("样本文字", read(archive)?.single()?.body)
     }
 
     @Test fun readsTextWithoutInflatingEarlierAttachments() {

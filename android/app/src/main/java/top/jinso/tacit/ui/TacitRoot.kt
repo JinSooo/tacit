@@ -25,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
+import top.jinso.tacit.ask.AskEvidence
 import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.data.SyncDestination
@@ -60,7 +61,11 @@ internal fun TacitRoot(
     val conversation = reading.conversation
     val search = reading.search
     val searchTarget = reading.searchTarget
+    var askOriginal by remember { mutableStateOf<AskOriginalSelection?>(null) }
     val destination = mac?.destination
+    LaunchedEffect(mac != null, destination) {
+        if (mac != null && askOriginal?.destination != destination) askOriginal = null
+    }
     val timelineDays = remember(timeline.days, clock, destination) {
         if (destination == null) emptyMap() else timeline.localDays(clock.now, clock.zone)
     }
@@ -125,6 +130,7 @@ internal fun TacitRoot(
             reading.conversation = emptyList()
             reading.searchTarget = null
             reading.search = null
+            askOriginal = null
             selectedItem = null
             settings(SettingsRoutes.MAC)
             connectionOpened()
@@ -137,6 +143,7 @@ internal fun TacitRoot(
                 reading.conversation = emptyList()
                 reading.searchTarget = null
             }
+            askOriginal != null -> askOriginal = null
             timelineItem != null -> selectedItem = null
             search != null -> reading.search = null
         }
@@ -151,7 +158,7 @@ internal fun TacitRoot(
             locked = true
         }
     }
-    val open = detail != null || conversation.isNotEmpty() || timelineItem != null || search != null
+    val open = detail != null || conversation.isNotEmpty() || timelineItem != null || askOriginal != null || search != null
     BackHandler(open) { back() }
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -167,6 +174,7 @@ internal fun TacitRoot(
                 store == null -> Page(PageKind.LOADING)
                 detail != null -> Page(PageKind.RECORD, detail.id)
                 conversation.isNotEmpty() -> Page(PageKind.CONVERSATION, searchTarget?.recordId)
+                askOriginal != null -> Page(PageKind.ASK_ORIGINAL, askOriginal?.evidence?.versionId, askOriginal?.destination)
                 timelineItem != null -> Page(PageKind.TIMELINE, timelineItem.key, destination)
                 search != null -> Page(PageKind.SEARCH)
                 !settingsOpen -> Page(PageKind.HOME)
@@ -185,6 +193,9 @@ internal fun TacitRoot(
                 val shownDetail = rememberLatest(detail?.takeIf { page.kind == PageKind.RECORD && it.id == page.id })
                 val shownConversation = rememberLatest(conversation.takeIf { page.kind == PageKind.CONVERSATION && it.isNotEmpty() })
                 val shownTarget = rememberLatest(searchTarget?.takeIf { page.kind == PageKind.CONVERSATION && it.recordId == page.id })
+                val shownAskOriginal = rememberLatest(askOriginal?.takeIf {
+                    page.kind == PageKind.ASK_ORIGINAL && page.destination == it.destination && page.id == it.evidence.versionId
+                })
                 val shownSearch = rememberLatest(search?.takeIf { page.kind == PageKind.SEARCH })
                 val shownItem = rememberLatest(timelineItem?.takeIf {
                     page.kind == PageKind.TIMELINE && it.key == page.id && page.destination == destination
@@ -229,10 +240,18 @@ internal fun TacitRoot(
                             ConversationDetail(shownConversation, app, store, ::back, ::notify, shownTarget) { reading.detail = it }
                 }
                         page.kind == PageKind.SEARCH -> if (shownSearch != null) {
-                            ConversationSearchPage(shownSearch, store, app, clock, ::back) { hit ->
-                                reading.searchTarget = hit.target
-                                reading.conversation = hit.conversation.records
-                            }
+                            ConversationSearchPage(shownSearch, store, app, clock, timeline.invalidation, ::back,
+                                onHit = { records, target ->
+                                    reading.searchTarget = target
+                                    reading.conversation = records
+                                },
+                                onRemoteCitation = { viewer, evidence ->
+                                    askOriginal = AskOriginalSelection(viewer, evidence)
+                                },
+                            )
+                        }
+                        page.kind == PageKind.ASK_ORIGINAL -> if (shownAskOriginal != null && destination == shownAskOriginal.destination) {
+                            AskOriginalDetail(app, shownAskOriginal, timeline.invalidation, ::back)
                         }
                         page.kind == PageKind.TIMELINE -> if (shownItem != null) {
                             // Once a connection or segment is withdrawn, drop its originals even during page exit.
@@ -268,7 +287,7 @@ internal fun TacitRoot(
 }
 
 /** Depth orders the pages: going to a deeper one pushes in, going to a shallower one comes back. */
-private enum class PageKind(val depth: Int) { LOCKED(0), LOADING(0), HOME(0), SETTINGS(1), SEARCH(1), TIMELINE(1), CONVERSATION(2), RECORD(3) }
+private enum class PageKind(val depth: Int) { LOCKED(0), LOADING(0), HOME(0), SETTINGS(1), SEARCH(1), TIMELINE(1), ASK_ORIGINAL(2), CONVERSATION(2), RECORD(3) }
 
 private data class Page(val kind: PageKind, val id: String? = null, val destination: SyncDestination? = null)
 

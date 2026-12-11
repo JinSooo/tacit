@@ -29,14 +29,28 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.R
 import top.jinso.tacit.TacitApp
+import top.jinso.tacit.ask.AskEvidence
+import top.jinso.tacit.ask.AskReply
+import top.jinso.tacit.ask.AskScope
+import top.jinso.tacit.ask.AskSession
+import top.jinso.tacit.ask.askViewer
+import top.jinso.tacit.ask.showAskButton
+import top.jinso.tacit.ask.validAskQuestion
 import top.jinso.tacit.audio.AudioController
+import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.data.Vault
+import top.jinso.tacit.data.SyncDestination
+import top.jinso.tacit.summary.SummaryFailure
 import top.jinso.tacit.ui.components.Caption
 import top.jinso.tacit.ui.components.PrivacyLock
 import top.jinso.tacit.ui.components.ReadRetryRow
@@ -59,7 +73,9 @@ internal data class ConversationSearchResult(
 @Composable
 internal fun ConversationSearchPage(
     state: ConversationSearchState, vault: Vault, app: TacitApp, clock: TimelineClock,
-    onBack: () -> Unit, onHit: (ConversationSearchHit) -> Unit,
+    invalidation: Long, onBack: () -> Unit,
+    onHit: (List<HistoryRecord>, ConversationSearchTarget) -> Unit,
+    onRemoteCitation: (SyncDestination, AskEvidence) -> Unit,
 ) {
     val strings = uiStrings()
     val format = uiFormat()
@@ -70,12 +86,53 @@ internal fun ConversationSearchPage(
     val revision = ConversationSearchRevision(vaultVersion, audioVersion)
     val zone = clock.zone
     val phrase = state.query.trim()
+    val network = rememberAskNetwork(app, active)
+    val syncVersion by vault.syncChanges.collectAsState()
+    val configured by produceState(Pair<SyncDestination?, Boolean>(null, false), vault, revision.vault, syncVersion) {
+        value = withContext(Dispatchers.IO) { vault.syncConnection().askViewer() to (vault.summaryModel().configuredAskModel() != null) }
+    }
+    val pairedViewer = configured.first?.takeIf { network != null }
+    var computerUnavailable by remember(pairedViewer, network, syncVersion) { mutableStateOf(false) }
+    val viewer = pairedViewer?.takeUnless { computerUnavailable }
+    val canAsk = showAskButton(viewer, configured.second)
+    val scope = rememberCoroutineScope()
+    val askSession = remember { AskSession() }
+    var askJob by remember { mutableStateOf<Job?>(null) }
+    var askReply by remember { mutableStateOf<AskReply?>(null) }
+    var askError by remember { mutableStateOf<String?>(null) }
+    var answerScope by remember { mutableStateOf<AskScope?>(null) }
+    var followUp by remember { mutableStateOf(false) }
+    fun clearAsk() {
+        askJob?.cancel()
+        askJob = null
+        askReply = null
+        askError = null
+        answerScope = null
+        followUp = false
+        askSession.clear()
+    }
+    DisposableEffect(active) {
+        if (!active) clearAsk()
+        onDispose { clearAsk() }
+    }
+    LaunchedEffect(configured.first, invalidation) {
+        val answeredBy = answerScope as? AskScope.Computer
+        if (answeredBy != null) clearAsk()
+        else askSession.clearComputerHistory()
+    }
+    LaunchedEffect(vaultVersion) {
+        val evidence = askReply?.evidence
+        if (answerScope == AskScope.Phone && !evidence.isNullOrEmpty() &&
+            !withContext(Dispatchers.IO) { vault.hasAskVersions(evidence) } && askReply?.evidence == evidence) {
+            clearAsk()
+        }
+    }
     // Results stay on screen while new recordings arrive; a quieter refresh replaces them in place.
     val visible = state.result?.takeIf { it.phrase == phrase && it.zone == zone }
     var index by remember(vault, audio, revision) { mutableStateOf<PhoneConversationSearch?>(null) }
     var retry by remember { mutableIntStateOf(0) }
-    LaunchedEffect(active, phrase, revision, zone, retry) {
-        if (!active || phrase.isEmpty() || visible?.revision == revision) return@LaunchedEffect
+    LaunchedEffect(active, phrase, revision, zone, retry, askJob != null, askReply != null, askError != null) {
+        if (!active || phrase.isEmpty() || visible?.revision == revision || askJob != null || askReply != null || askError != null) return@LaunchedEffect
         delay(if (visible?.days == null) 240 else 2_000)
         val hits = try {
             val data = index ?: withContext(Dispatchers.IO) { loadPhoneConversationSearch(vault, audio) }.also { index = it }
@@ -100,32 +157,110 @@ internal fun ConversationSearchPage(
             keyboard?.show()
         }
     }
-    Column(Modifier.fillMaxSize().imePadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 4.dp, end = 20.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = { keyboard?.hide(); onBack() }) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, strings.text(R.string.back))
-            }
-            OutlinedTextField(
-                value = state.query,
-                onValueChange = {
-                    if (state.query.trim() != it.trim()) {
-                        state.result = null
-                        state.list.requestScrollToItem(0)
+    fun modelError(reply: AskReply): String {
+        val until = reply.until?.let { format.dateAndClock(it.toEpochMilli()) }
+        val error = reply.error?.substringBefore(':')
+        return when (error) {
+            "budget" -> strings.text(R.string.ask_budget)
+            "content_refused" -> strings.text(R.string.model_error_refused)
+            "auth", "invalid_key" -> strings.text(R.string.model_error_auth)
+            "config", "not_configured" -> strings.text(R.string.model_error_config)
+            "network", "quota", "rate_limited" ->
+                if (until != null) strings.text(R.string.ask_paused, until) else strings.text(R.string.ask_failed)
+            else -> strings.text(R.string.ask_failed)
+        }
+    }
+    fun submitAsk() {
+        if (!active || !canAsk || askJob != null || !validAskQuestion(phrase)) return
+        keyboard?.hide()
+        if (!followUp) askSession.clear()
+        followUp = false
+        askReply = null
+        askError = null
+        val computer = viewer?.let(AskScope::Computer)
+        val computerHistory = computer?.let(askSession::history).orEmpty()
+        val phoneHistory = askSession.phoneHistory()
+        val task = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val remote = computer?.let { app.sync.askComputerIfReachable(it.destination, phrase, computerHistory, format.lang) }
+                val route = if (remote != null) checkNotNull(computer) else AskScope.Phone
+                val reply = remote ?: run {
+                    if (computer != null) computerUnavailable = true
+                    val history = withContext(Dispatchers.IO) { phoneHistory.filter { vault.hasAskVersions(it.evidence) }.map { it.turn } }
+                    askPhoneConversations(vault, audio, phrase, history, format.lang, clock.now.atZone(zone))
+                }
+                when {
+                    reply == null -> askError = strings.text(R.string.ask_computer_unavailable)
+                    reply.error != null -> askError = modelError(reply)
+                    else -> {
+                        answerScope = route
+                        askReply = reply
+                        askSession.remember(route, phrase, reply)
                     }
-                    state.query = it
-                },
-                modifier = Modifier.weight(1f).focusRequester(focus)
-                    .semantics { contentDescription = strings.text(R.string.search_phone_conversations) },
-                placeholder = {
-                    Text(strings.text(R.string.search_phone_conversations), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
-            )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: SummaryFailure) {
+                askError = error.error.reason(strings)
+            } catch (_: Exception) {
+                askError = strings.text(R.string.ask_failed)
+            } finally {
+                if (askJob == currentCoroutineContext()[Job]) askJob = null
+            }
+        }
+        askJob = task
+        task.start()
+    }
+    fun openCitation(evidence: AskEvidence) {
+        if (!active) return
+        when (val source = answerScope) {
+            is AskScope.Computer -> onRemoteCitation(source.destination, evidence)
+            AskScope.Phone -> scope.launch {
+                val answer = askReply
+                try {
+                    val row = withContext(Dispatchers.IO) {
+                        val data = loadPhoneConversationSearch(vault, audio)
+                        if (!vault.hasAskVersions(listOf(evidence))) null
+                        else data.rows.find { !it.private && it.records.any { record -> record.id == evidence.recordId } }
+                    }
+                    if (askReply !== answer) return@launch
+                    if (row != null && answerScope == AskScope.Phone) {
+                        onHit(row.records, ConversationSearchTarget(evidence.recordId, ""))
+                    } else {
+                        clearAsk()
+                        askError = strings.text(R.string.originals_empty)
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    if (askReply === answer) askError = strings.text(R.string.originals_unavailable)
+                }
+            }
+            null -> Unit
+        }
+    }
+    Column(Modifier.fillMaxSize().imePadding()) {
+        ConversationSearchInput(state.query, onChange = {
+            if (state.query.trim() != it.trim()) {
+                if (!followUp) clearAsk()
+                state.result = null
+                state.list.requestScrollToItem(0)
+            }
+            state.query = it
+        }, modifier = Modifier.focusRequester(focus), canAsk = canAsk,
+            canSubmit = askJob == null && validAskQuestion(phrase), onAsk = ::submitAsk,
+            onBack = { keyboard?.hide(); onBack() }, onSearch = { keyboard?.hide() },
+        )
+        if (askJob != null || askReply != null || askError != null) {
+            AskPanel(askJob != null, askReply, askError, canAsk, onCancel = ::clearAsk, onFollowUp = {
+                askReply = null
+                askError = null
+                followUp = true
+                state.query = ""
+                focus.requestFocus()
+                keyboard?.show()
+            }, onCite = ::openCitation)
+            return@Column
         }
         if (visible == null) return@Column
         val days = visible.days
@@ -159,12 +294,43 @@ internal fun ConversationSearchPage(
                         // The conversation page reads the current text itself, so a tap never waits for a refresh.
                         if (active && state.query.trim() == phrase) {
                             keyboard?.hide()
-                            onHit(hit)
+                            onHit(hit.conversation.records, hit.target)
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun ConversationSearchInput(
+    query: String, onChange: (String) -> Unit, modifier: Modifier = Modifier,
+    canAsk: Boolean, canSubmit: Boolean, onAsk: () -> Unit, onBack: () -> Unit, onSearch: () -> Unit,
+) {
+    val strings = uiStrings()
+    Row(
+        Modifier.fillMaxWidth().padding(start = 4.dp, end = 20.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Outlined.ArrowBack, strings.text(R.string.back), tint = tacitColors.ink)
+        }
+        OutlinedTextField(
+            value = query,
+            onValueChange = onChange,
+            modifier = Modifier.weight(1f).then(modifier)
+                .semantics { contentDescription = strings.text(R.string.search_phone_conversations) },
+            placeholder = {
+                Text(strings.text(R.string.search_phone_conversations), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            },
+            singleLine = true,
+            trailingIcon = if (canAsk) {
+                { TextButton(onAsk, enabled = canSubmit, shape = MaterialTheme.shapes.small) { Text(strings.text(R.string.ask)) } }
+            } else null,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+        )
     }
 }
 

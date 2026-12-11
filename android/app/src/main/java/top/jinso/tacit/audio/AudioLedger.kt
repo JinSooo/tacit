@@ -498,6 +498,10 @@ internal class AudioLedger(private val store: AudioStore) {
             .put("length", u.getInt("length")).put("speaker", u.getString("speaker"))
             .put("label", label(clip, u.getString("speaker"))).apply {
                 if (u.has("text")) put("text", u.getString("text"))
+                if (PHONE_RELISTEN_ENABLED && u.has("language")) {
+                    put("language", u.get("language"))
+                    if (u.optBoolean("textFromPrimaryOnly")) put("relistenPrimaryOnly", true)
+                }
                 u.optJSONObject("nextAudio")?.let { put("nextAudio", it) }
             } }
         val transcripts = store.index.optJSONArray("transcripts")

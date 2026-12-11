@@ -1,8 +1,12 @@
 import { MAC_SCREEN_SOURCE } from "../../../packages/record/desktop-sources.ts";
-import { AGENT_SESSION_SOURCES } from "../record-sources.ts";
+import { AGENT_SESSION_SOURCES, SKELETON_SOURCES } from "../record-sources.ts";
 import type { RecordV1 } from "../../../packages/record/index.ts";
 import { spokenByUser } from "../../../packages/record/session-text.ts";
 import { redactString } from "../redact.ts";
+
+export function skeletonMaterial(source: string, effectiveSource?: string) {
+  return SKELETON_SOURCES.has(source) && (effectiveSource !== "manual.correction" || source === "android.usage");
+}
 
 /** 只清理明确的采集包装，不修改原始记录；引用仍须回原文逐字验证。 */
 export function materialBody(record: Pick<RecordV1, "source" | "body" | "context">): string {

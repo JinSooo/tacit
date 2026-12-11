@@ -1,0 +1,186 @@
+{
+  "_comment": "Shared cloud transcription requests. Every client that implements cloud transcription runs these (AGENTS.md: one rule, shared fixtures). Audio is 16 kHz mono 16-bit PCM WAV with a 44-byte header.",
+  "audio": {
+    "sample_rate": 16000,
+    "pcm16": [
+      0,
+      1200,
+      -1200,
+      32767,
+      -32768,
+      512,
+      -512,
+      0
+    ],
+    "wav_base64": "UklGRjQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YRAAAAAAALAEUPv/fwCAAAIA/gAA"
+  },
+  "requests": [
+    {
+      "name": "dashscope workspace",
+      "preset": "dashscope",
+      "base_url": "https://ws-synthetic-42.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/",
+      "model": "qwen3-asr-flash",
+      "expect": {
+        "method": "POST",
+        "url": "https://ws-synthetic-42.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions",
+        "authorization": "Bearer sk-synthetic",
+        "content_type": "application/json",
+        "json": {
+          "model": "qwen3-asr-flash",
+          "stream": false,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "input_audio",
+                  "input_audio": {
+                    "data": "data:audio/wav;base64,UklGRjQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YRAAAAAAALAEUPv/fwCAAAIA/gAA"
+                  }
+                }
+              ]
+            }
+          ],
+          "asr_options": {
+            "enable_itn": false
+          }
+        }
+      },
+      "response": {
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {
+              "role": "assistant",
+              "content": " 明天三点在码头见。\n",
+              "annotations": [
+                {
+                  "type": "audio_info",
+                  "language": "zh"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "text": "明天三点在码头见。"
+    },
+    {
+      "name": "siliconflow",
+      "preset": "siliconflow",
+      "base_url": "https://api.siliconflow.cn/v1",
+      "model": "FunAudioLLM/SenseVoiceSmall",
+      "expect": {
+        "method": "POST",
+        "url": "https://api.siliconflow.cn/v1/audio/transcriptions",
+        "authorization": "Bearer sk-synthetic",
+        "multipart": {
+          "model": "FunAudioLLM/SenseVoiceSmall",
+          "file": {
+            "filename": "audio.wav",
+            "content_type": "audio/wav"
+          }
+        }
+      },
+      "response": {
+        "text": "明天三点在码头见。"
+      },
+      "text": "明天三点在码头见。"
+    },
+    {
+      "name": "openai-compatible with tags",
+      "preset": "openai-compatible",
+      "base_url": "http://127.0.0.1:18080/v1",
+      "model": "whisper-synthetic",
+      "expect": {
+        "method": "POST",
+        "url": "http://127.0.0.1:18080/v1/audio/transcriptions",
+        "authorization": "Bearer sk-synthetic",
+        "multipart": {
+          "model": "whisper-synthetic",
+          "file": {
+            "filename": "audio.wav",
+            "content_type": "audio/wav"
+          }
+        }
+      },
+      "response": {
+        "text": "<|zh|><|NEUTRAL|><|Speech|><|woitn|>明天三点在码头见。"
+      },
+      "text": "明天三点在码头见。"
+    },
+    {
+      "name": "empty result",
+      "preset": "siliconflow",
+      "base_url": "https://api.siliconflow.cn/v1",
+      "model": "FunAudioLLM/SenseVoiceSmall",
+      "expect": {
+        "method": "POST",
+        "url": "https://api.siliconflow.cn/v1/audio/transcriptions",
+        "authorization": "Bearer sk-synthetic",
+        "multipart": {
+          "model": "FunAudioLLM/SenseVoiceSmall",
+          "file": {
+            "filename": "audio.wav",
+            "content_type": "audio/wav"
+          }
+        }
+      },
+      "response": {
+        "text": "  "
+      },
+      "text": ""
+    }
+  ],
+  "failures": [
+    {
+      "name": "bad key",
+      "status": 401,
+      "body": {
+        "error": {
+          "message": "Invalid API key",
+          "code": "invalid_api_key"
+        }
+      },
+      "kind": "key"
+    },
+    {
+      "name": "no credit",
+      "status": 403,
+      "body": {
+        "error": {
+          "message": "Access denied, please make sure your account is in good standing.",
+          "code": "Arrearage"
+        }
+      },
+      "kind": "key"
+    },
+    {
+      "name": "rate limited",
+      "status": 429,
+      "body": {
+        "error": {
+          "message": "Requests rate limit exceeded"
+        }
+      },
+      "kind": "busy"
+    },
+    {
+      "name": "server error",
+      "status": 500,
+      "body": {
+        "error": {
+          "message": "internal"
+        }
+      },
+      "kind": "server"
+    },
+    {
+      "name": "not json",
+      "status": 200,
+      "raw": "<html>gateway</html>",
+      "kind": "response"
+    }
+  ]
+}

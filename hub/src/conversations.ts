@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { currentNameSpellings, spellReadableTurn, type NameSpelling, type ReadingSpelling, type SpellingLine } from "./conversation-name-spelling.ts";
 import { newestCorrection, privateLineage } from "./record-catalog.ts";
 import type { HubDB } from "./db.ts";
@@ -11,8 +12,10 @@ import { speechUnits } from "./i18n/units.ts";
 import conversationSummary from "./distill/prompts/conversation-summary.json";
 import { anyExcludedRoots, distillExclusionPrefix } from "./distill/segment-exclusion.ts";
 import type { AudioMatchRoot, AudioMatchScene, AudioMatchSource } from "./audio-match.ts";
-import { conversationRelistenReading, relistenRecordID, relistenRoot } from "./conversation-relisten.ts";
+import { conversationRelistenReading, ownsRelistenAudio, relistenRecordID, relistenRoot } from "./conversation-relisten.ts";
 import { WireError } from "./devices/envelope.ts";
+import { localDateString } from "./local-date.ts";
+import { referencedOwners } from "./distill/evidence-index.ts";
 
 /**
  * 一场对话常被静音切成几条记录，按规则合成一组；
@@ -540,7 +543,8 @@ function groupLines(db: HubDB, g: ConversationGroup, showTemporarySelf = false, 
     const aliases = new Map(participantAliases(db, id, version.body, g.private && showTemporarySelf)
       .map(a => [a.participant, a.name]));
     const raw = version.body.split("\n");
-    const relisten = applyRelisten && r.source === "mac.audio" ? conversationRelistenReading(db, r.id, version) : undefined;
+    const relisten = applyRelisten && (r.source === "mac.audio" || r.source === "android.audio")
+      ? conversationRelistenReading(db, r.id, version) : undefined;
     const results = relisten && new Map(relisten.lines.map(line => [line.line_index, line]));
     const lines = timedTranscriptRows(version.body, r.t_start, r.source).flatMap(({ line_index, ...line }) => {
       const result = results?.get(line_index);
@@ -588,7 +592,7 @@ export function groupSummaryLines(db: HubDB, g: ConversationGroup, namer: Return
 export interface PointSource { record_id: string; revision_id: string; line_index: number }
 export interface Summary { title: string; summary: string; points: string[]; point_sources?: PointSource[][]; name_spellings?: NameSpelling[] }
 export type RootRevisions = Record<string, string>;
-interface SummaryRow { record_ids: string; title: string; summary: string; points: string; point_sources: string | null; record_revisions: string | null; name_spellings: string | null }
+interface SummaryRow { record_ids: string; title: string; summary: string; points: string; point_sources: string | null; record_revisions: string | null; name_spellings: string | null; created_at: string }
 
 // Keep the released Hub's six-column INSERT valid. The trigger also clears references when
 // that Hub overwrites a summary, so old references cannot be attached to its new point text.
@@ -738,12 +742,12 @@ function currentPointSources(db: HubDB, g: ConversationGroup, points: number, so
 }
 
 /** 记录组成和存的时候一样才算数；对话后来又接上了新的一段，总结要重写。 */
-export function storedSummary(db: HubDB, g: ConversationGroup): Summary | null {
+export function storedSummarySnapshot(db: HubDB, g: ConversationGroup): { summary: Summary; version: string } | null {
   if (g.private || anyExcludedRoots(db, g.record_ids)) return null;
   // Frozen snapshots bypass schema updates and may predate version metadata.
   const versioned = !db.frozen || !!db.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_versions'").get();
   const hasSpellings = !db.frozen || !!db.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_name_spellings'").get();
-  const row = db.db.prepare<[string], SummaryRow>(`SELECT s.record_ids,s.title,s.summary,s.points,p.point_sources,
+  const row = db.db.prepare<[string], SummaryRow>(`SELECT s.record_ids,s.title,s.summary,s.points,s.created_at,p.point_sources,
     ${versioned ? "v.record_revisions" : "NULL AS record_revisions"},
     ${hasSpellings ? "n.name_spellings" : "NULL AS name_spellings"}
     FROM conversation_summaries s LEFT JOIN conversation_point_sources p ON p.summary_id=s.id
@@ -755,8 +759,14 @@ export function storedSummary(db: HubDB, g: ConversationGroup): Summary | null {
   const points = JSON.parse(row.points) as string[];
   const sources = row.point_sources === null ? undefined : currentPointSources(db, g, points.length, JSON.parse(row.point_sources));
   const spellings = row.name_spellings === null ? [] : summaryNameSpellings(db, current, JSON.parse(row.name_spellings));
-  return { title: row.title, summary: row.summary, points, ...(sources === undefined ? {} : { point_sources: sources }),
+  const summary = { title: row.title, summary: row.summary, points, ...(sources === undefined ? {} : { point_sources: sources }),
     ...(spellings.length ? { name_spellings: spellings } : {}) };
+  const version = createHash("sha256").update(JSON.stringify([row.record_ids, row.record_revisions, row.created_at, summary])).digest("hex");
+  return { summary, version };
+}
+
+export function storedSummary(db: HubDB, g: ConversationGroup): Summary | null {
+  return storedSummarySnapshot(db, g)?.summary ?? null;
 }
 function writeSummary(db: HubDB, g: ConversationGroup, s: Summary, revisions: RootRevisions, author: string | null, at = new Date().toISOString(), proposedSpellings: unknown = s.name_spellings) {
   const spellings = summaryNameSpellings(db, revisions, proposedSpellings);
@@ -771,6 +781,10 @@ function writeSummary(db: HubDB, g: ConversationGroup, s: Summary, revisions: Ro
     .run(g.id, JSON.stringify(spellings));
   db.db.prepare("INSERT INTO conversation_versions(summary_id,record_revisions,author) VALUES(?,?,?)")
     .run(g.id, JSON.stringify(revisions), author);
+  // A phone may deliver a summary after its day has already been closed.
+  db.db.prepare(`UPDATE days SET needs_regen=1 WHERE needs_regen=0 AND
+    (date BETWEEN ? AND ? OR date IN (${referencedOwners}))`)
+    .run(localDateString(g.start_ms), localDateString(g.end_ms), JSON.stringify(g.record_ids), "day");
   return true;
 }
 
@@ -821,7 +835,7 @@ function groupForRecord(db: HubDB, recordId: string) {
 }
 
 export function conversationRelistenMembers(db: HubDB, input: unknown, actor: Parameters<typeof relistenRoot>[2]) {
-  if (actor.platform !== "mac") throw new WireError(403, "当前设备权限不足");
+  if (actor.platform !== "mac" && actor.platform !== "android") throw new WireError(403, "当前设备权限不足");
   const id = relistenRecordID(input);
   return db.db.transaction(() => {
     const record = relistenRoot(db, id, actor);
@@ -831,7 +845,7 @@ export function conversationRelistenMembers(db: HubDB, input: unknown, actor: Pa
     const members = group.record_ids.flatMap(rootID => {
       const root = db.stored(rootID);
       const version = root && db.effective(rootID);
-      if (!root || !version) return [];
+      if (!root || !version || actor.platform === "android" && !ownsRelistenAudio(db, root, actor)) return [];
       const duration = root.context?.extra?.speech_seconds;
       return [{ record_id: rootID, revision_id: version.id, t_start: root.t_start, t_end: root.t_end ?? root.t_start,
         duration_ms: typeof duration === "number" && Number.isFinite(duration) ? Math.max(0, Math.round(duration * 1000)) : null }];

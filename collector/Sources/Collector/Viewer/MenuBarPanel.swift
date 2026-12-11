@@ -5,18 +5,18 @@ import CollectorCore
 /// 菜单栏面板跨次打开复用最近一次的数据：再次点开时直接按真实内容排版，不先用估算占位撑开再抖动回弹。
 @MainActor final class MenuBarPanelModel: ObservableObject {
   struct Snapshot {
-    /// nil 表示从未读过；.some(nil) 表示已读过但当前没有“此刻”状态。
-    var now: NowState?? = nil
-    var nowError: String? = nil
+    /// nil 表示从未读过；.some(nil) 表示已读过但今天还没有能显示的段。
+    var latest: LatestTimelineSegment?? = nil
+    /// 今天最近一次整理失败，和主窗口时间线页尾同一句。
+    var latestFailed = false
+    var latestError: String? = nil
     var hour: [HistoryRecord]? = nil
     var recent: [HistoryRecord]? = nil
     var recentError: String? = nil
     var recentReadAt: Date? = nil
 
-    var nowSummary: String? { now.flatMap { $0?.activitySummary } }
-    var nowNotice: NowState.Notice? { now.flatMap { $0?.activityNotice } }
-    var nowUpdatedAt: Date? { now.flatMap { $0?.updatedAt }.flatMap(ViewerTime.parse) }
-    var showsNowPlaceholder: Bool { now != nil && nowSummary == nil && nowNotice == nil && nowError == nil }
+    var latestSegment: LatestTimelineSegment? { latest.flatMap { $0 } }
+    var showsLatestPlaceholder: Bool { latest != nil && latestSegment == nil && !latestFailed && latestError == nil }
     var staleRecentReadAt: Date? { recentError != nil ? recentReadAt : nil }
 
     func hourSpans(within range: ClosedRange<Date>) -> [DateInterval] {
@@ -28,14 +28,15 @@ import CollectorCore
       }
     }
 
-    mutating func apply(now n: Result<NowState?, Error>, hour h: Result<[HistoryRecord], Error>,
-                        recent r: Result<[HistoryRecord], Error>, readAt: Date) {
-      switch n {
-      case .success(let value):
-        now = .some(value)
-        nowError = nil
+    mutating func apply(today t: Result<DayDiary?, Error>, hour h: Result<[HistoryRecord], Error>,
+                        recent r: Result<[HistoryRecord], Error>, readAt: Date, calendar: Calendar = .current) {
+      switch t {
+      case .success(let diary):
+        latest = .some(LatestTimelineSegment(diary: diary, now: readAt, calendar: calendar))
+        latestFailed = diary?.failed?.value == true
+        latestError = nil
       case .failure(let error) where !(error is CancellationError):
-        nowError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
+        latestError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
       case .failure:
         break
       }
@@ -89,8 +90,9 @@ import CollectorCore
     let from = iso.string(from: date.addingTimeInterval(-MenuBarPanel.lookback))
     let since = date.addingTimeInterval(-MenuBarPanel.window)
 
-    async let nowResult: Result<NowState?, Error> = {
-      do { return .success(try await data.now()) } catch { return .failure(error) }
+    // 和主窗口、小组件读同一份今天的时间线，取最新的一段（docs/rules/settings-ui.md，2026-12-11）。
+    async let todayResult: Result<DayDiary?, Error> = {
+      do { return .success(try await data.diary(date)) } catch { return .failure(error) }
     }()
     async let hourResult: Result<[HistoryRecord], Error> = {
       do {
@@ -109,17 +111,17 @@ import CollectorCore
     // 状态行的“AI 今天查了 N 次”和暂停菜单里的“删除最近的记录…”要的状态；主窗口关着时没人替面板刷新。
     async let counts: Void = store.refreshStatusCounts()
     async let admin: Void = store.adminCheck.refresh(using: store.api)
-    let (n, h, r, _, _, _) = await (nowResult, hourResult, recentResult, shared, counts, admin)
+    let (t, h, r, _, _, _) = await (todayResult, hourResult, recentResult, shared, counts, admin)
     guard !Task.isCancelled, generation == cacheGeneration else { return }
 
     // 三项结果合成一次状态更新提交，避免先后回来把窗口高度连环撑高/缩矮多次。
     var next = snapshot
-    next.apply(now: n, hour: h, recent: r, readAt: .now)
+    next.apply(today: t, hour: h, recent: r, readAt: date)
     snapshot = next
   }
 }
 
-/// 菜单栏左键弹出的面板：搜索框、采集状态和暂停、此刻在做什么、近 1 小时的活动条、最近 5 条记录、待确认和打开主窗口。
+/// 菜单栏左键弹出的面板：采集状态和暂停、此刻（今天时间线最新的一段）、近 1 小时的活动条、最近 5 条记录、待确认和打开主窗口。
 /// 右键仍是原来的完整菜单。只读同机中枢的接口，不额外调用模型。
 struct MenuBarPanel: View {
   static let width: CGFloat = 360
@@ -133,8 +135,6 @@ struct MenuBarPanel: View {
   let open: (ViewerEntry) -> Void
   /// 内容高度变化时通知面板窗口跟着调整。
   let onSize: (CGSize) -> Void
-  @State private var query = ""
-  @FocusState private var searching: Bool
 
   var body: some View {
     panel
@@ -143,9 +143,8 @@ struct MenuBarPanel: View {
   var panel: some View {
     // 几块之间不画线，靠留白分开：状态、此刻和近 1 小时、最近几段、底部按钮。
     VStack(alignment: .leading, spacing: 0) {
-      // 搜索框的左右边和下面的圆点、暂停按钮、摘要同在 16 的边线上，顶边也留 16。
-      searchField.padding(.horizontal, 16).padding(.top, 16)
-      status.padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 4)
+      // 圆点、暂停按钮和下面的文字同在 16 的边线上，顶边也留 16。找东西开主窗口（⌘F），面板不放搜索框。
+      status.padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 4)
       VStack(alignment: .leading, spacing: 16) {
         nowText
         hourStrip
@@ -175,26 +174,6 @@ struct MenuBarPanel: View {
         store.refreshCapture()
       }
     }
-  }
-
-  // MARK: 搜索
-
-  /// 找一句话不用先开窗口：打开面板光标就在这里，回车在主窗口的搜索页列出结果；没字时回车不做事。
-  var searchField: some View {
-    HStack(spacing: 8) {
-      PhIcon("magnifying-glass", size: 14).foregroundStyle(Palette.muted).accessibilityHidden(true)
-      TextField(L10n.searchTimelineAndRecords, text: $query)
-        .textFieldStyle(.plain).font(.system(size: TextSize.body))
-        .focused($searching)
-        .onSubmit {
-          let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-          guard !text.isEmpty else { return }
-          open(.search(text))
-        }
-    }
-    .padding(.horizontal, 10).frame(height: 32)
-    .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
-    .onAppear { searching = true }
   }
 
   // MARK: 状态
@@ -273,32 +252,35 @@ struct MenuBarPanel: View {
 
   @ViewBuilder var nowText: some View {
     let snapshot = model.snapshot
+    let latest = snapshot.latestSegment
     Button { open(.timeline) } label: {
       VStack(alignment: .leading, spacing: 4) {
-        if let error = snapshot.nowError {
-          if snapshot.nowSummary != nil || snapshot.nowNotice != nil {
+        if let error = snapshot.latestError {
+          if latest != nil {
             panelNote(L10n.text(zh: "未能更新此刻", en: "Couldn't refresh current activity")).help(error)
           } else {
             panelNote(L10n.text(zh: "读不到此刻在做什么。", en: "Couldn't load current activity."), prominent: true).help(error)
           }
         }
-        switch snapshot.nowNotice {
-        case .pending(let message), .failed(let message):
-          panelNote(message, prominent: snapshot.nowSummary == nil)
-        case nil:
-          EmptyView()
+        if snapshot.latestFailed {
+          panelNote(L10n.lastSummaryFailed, prominent: latest == nil)
         }
-        if let brief = snapshot.nowSummary {
-          Text(brief)
+        if let latest {
+          Text(latest.title)
             .font(.serif(TextSize.title)).lineSpacing(TextSize.serifLineSpacing(TextSize.title)).foregroundStyle(.primary)
-            .lineLimit(4).multilineTextAlignment(.leading)
+            .lineLimit(2).multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
-          if let at = snapshot.nowUpdatedAt {
-            panelNote(Fmt.updated(at))
+          if !latest.description.isEmpty {
+            Text(latest.description)
+              .font(.system(size: TextSize.body)).foregroundStyle(.secondary)
+              .lineLimit(3).multilineTextAlignment(.leading)
+              .fixedSize(horizontal: false, vertical: true)
           }
-        } else if snapshot.showsNowPlaceholder {
+          panelNote(latest.end.map { L10n.activityPeriod(from: ViewerFormat.clock(latest.start), to: ViewerFormat.clock($0)) }
+            ?? ViewerFormat.clock(latest.start))
+        } else if snapshot.showsLatestPlaceholder {
           panelNote(L10n.text(zh: "记录一会儿之后，这里会写出你此刻在做什么。", en: "Your current activity will appear here after Tacit has recorded for a while."), prominent: true)
-        } else if snapshot.now == nil && snapshot.nowError == nil {
+        } else if snapshot.latest == nil && snapshot.latestError == nil {
           RoundedRectangle(cornerRadius: Radius.control).fill(.quaternary).frame(height: 40)
         }
       }
@@ -347,7 +329,7 @@ struct MenuBarPanel: View {
         panelNote(L10n.text(zh: "未能更新最近记录，\(time)", en: "Couldn't refresh recent records, \(time)"))
           .help(error).padding(.horizontal, 16)
       }
-      if rows.isEmpty && !snapshot.showsNowPlaceholder {
+      if rows.isEmpty && !snapshot.showsLatestPlaceholder {
         Text(L10n.text(zh: "还没有记录", en: "No records yet")).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
           .frame(maxWidth: .infinity, minHeight: 60)
       } else if !rows.isEmpty {

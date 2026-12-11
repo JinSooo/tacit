@@ -66,6 +66,12 @@ Mac 的微信读窗口来源使用 `mac.wechat`。文字取自微信提供给读
 
 转发聊天名归并（2026-12-11）：导出文件不写聊天名，转发导入存下时的 `context.chat` 只是猜测。转发组判重之前，中枢把每段转发前后 60 分钟内的非私密读窗口微信记录（含同一批里全部读窗口记录）按归并别名后的聊天分组，逐组和这段转发做上面的对齐；私密转发不参与。各段里覆盖率（对上的读窗口消息占它们首尾之间该聊天读窗口消息的比例）至少一半的对数按聊天累加，合计至少 3 对的聊天里，对上对数最多且不和第二名并列的胜出，写入 `wechat_chat_links(app, chat, target)`：`app` 为归并用的微信应用标识，`chat` 为去掉空白后的转发聊天名，`target` 为胜出聊天归并后的显示名。聊天名别名随即把两者归成一组，显示名优先用读窗口出现过的写法，这组转发再按归并后的聊天判重。读窗口组判重之前，对前后 60 分钟内已入库的转发按同样条件补认，这一组本身也算读窗口记录。读窗口出现过的名字（含同一次上传里任何位置的读窗口记录，即使排在别的记录后面或没通过检查）、已归并过的名字不再归并。归并目标总按读窗口聊天处理，显示名用它；转发存的名字留作搜索别名。打开数据库时对已有转发补认一次，并把已有归并涉及的整理片段补改一次，做过的记在 `wechat_chat_link_runs`（`forwarded-chat-links`）。归并后，含这些转发的整理片段按归并后的聊天重算片段键，涉及的日期标记重新整理；已润色片段的检查点记着所属活动（哈希），改名后这段重新润色；没有检查点的旧版当天回顾含这些转发时整份清掉重写，和删除原文时一样。当天草稿和时间线把聊天按所属应用（`chatApp`，手机微信算作电脑微信）加归并后的聊天名分段，不按来源，所以手机转发和电脑读窗口的同一聊天在同一段。归并只改聊天名分组，不改、不删记录。
 
+撤销转发聊天名归并（2026-12-11 Claude 决定）。本机管理接口 `GET /v1/records/:id/wechat-chat-link` 返回 `{ link: { chat, target } | null }`，其中 `chat` 是这条已入库转发记录原来存下的名字。当前有归并才返回两个名字。确认后 `POST` 同一路径，发送 `{ target }`，成功返回 `{ undone: true }`。配对设备直连使用 `wechat.chat-link.get { id }` 和 `wechat.chat-link.undo { id, target }`，限管理级，查看级及信箱请求返回 403。后台在同一事务核对记录和目标，目标已换时返回 409，同一次撤销重试仍成功。
+
+撤销在 `wechat_chat_link_rejects(app, chat, target, created_at)` 按应用和两个去空白后的名字记录否决，删除 `wechat_chat_links` 对应行并更新 `chat_alias_state`。上传和开库补认跳过被否决的目标，其他目标继续按原条件匹配。原记录保留。后台按撤销后的聊天重算受影响片段的键，已混在同一片段的记录重新分开，涉及的日期重新整理。
+
+整理用聊天别名保留两类记录提供的截图识字证据。一组有公开记录时，显示名只能选公开记录里出现过的写法。全是私密记录的组沿用原有显示名规则。整理读取旧片段时也用当前别名核对显示名。
+
 同来源同 `source_ref` 的记录和删除墓碑继续挡住同一批重导。墓碑没有正文，无法跨来源比较：删掉一条导入消息后，之前没被判成它副本的读窗口消息再读到时会记下，已经在 `wechat_copies` 里记为副本的仍按重复确认。
 
 ### 1.2 通用聊天导入约定（第三方插件）
@@ -89,7 +95,7 @@ Mac 的微信读窗口来源使用 `mac.wechat`。文字取自微信提供给读
 | 解析时区 | 手机当前时区 | Mac 当前时区 |
 | 拦截密钥 | 写入本机加密库前 | 进入待发送队列前 |
 
-ZIP 里取 `聊天记录.txt`、`Chat History.txt` 或 `聊天記錄.txt`，都没有时取拆出消息最多的 `.txt`。时间行接受中文界面的 `2026年12月1日 10:21`，以及英文界面的 `2026-12-1 10:21` 和 `2026/12/11 10:21`（手机微信 8.0.80），可带补零和多余空格；纯媒体的占位有 `[图片]`、`[视频]`、`[Image]`、`[Photo]`、`[Video]`。
+ZIP 里取 `聊天记录.txt`、`Chat History.txt` 或 `聊天記錄.txt`，优先读根目录里的同名文件，再找子目录。都没有时取拆出消息最多的 `.txt`。时间行接受中文界面的 `2026年12月1日 10:21`，以及英文界面的 `2026-12-1 10:21` 和 `2026/12/11 10:21`（手机微信 8.0.80），可带补零和多余空格；纯媒体的占位有 `[图片]`、`[视频]`、`[Image]`、`[Photo]`、`[Video]`。
 
 - `t_start` 是按设备当前时区解析的消息分钟，秒和毫秒为 0，无 `t_end`。
 - `title = "微信 · <chat> · <who>"`，压成一行，按 Mac 的 `Text.clamp` 规则截到 200 字符。`who` 为本人时写「我」，否则写发言人原名。
@@ -519,6 +525,16 @@ Android 另有一个可选的音乐识别模型（ced-tiny，AudioSet 527 类）
 - Mac、Windows 的手动补转使用 Whisper large-v3-turbo Q5_0。确认所选片段后，`cli.ts recovery-models` 从 ModelScope 或 Hugging Face 的固定版本取得权重，逐次校验 `models/whisper/ggml-large-v3-turbo-q5_0.bin`（574,041,195 字节，SHA-256 `394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2`）。随应用提供的 whisper.cpp v1.8.3 推理库在补转进程中复用模型，逐个读取所选片段的单声道 16 kHz 内存样本。下载或推理失败可在原录音保留期内重试。第 5.6 节的自动转写使用 SenseVoice。
 - app 需要：Info.plist 的 `NSMicrophoneUsageDescription`、`NSAudioCaptureUsageDescription`；hardened runtime 的 `com.apple.security.device.audio-input` entitlement；加载自带 dylib 需要的库校验设置（同证书签名，不行再加 `disable-library-validation`）。
 
+### 5.2a 云端转写（2026-12-11）
+
+规则见 `docs/rules/distill.md`“云端转写”。服务商登记在 `packages/model-settings/transcription-presets.json`，由 `bun packages/model-settings/generate-transcription-presets.ts` 生成 Mac 的 `CollectorCore/TranscriptionPresets.generated.swift` 和 Android 的 `audio/TranscriptionPresets.generated.kt`，测试核对生成文件与登记一致。各端用 `schema/fixtures/transcription-requests.json` 的同一组请求和失败样例测试自己的实现。
+
+- 只替换“把一段人声转成文字”这一步：切段、认“我”、分说话人、去回声和音乐都在本机照旧，发出去的只有要转写的那段人声，16 kHz 单声道 16 位 PCM 的 WAV（44 字节头）。
+- `openai-transcriptions`：`POST {base_url}/audio/transcriptions`，multipart 的 `file`（`audio.wav`，`audio/wav`）和 `model`，取返回的 `text`。`chat-input-audio`（百炼 `qwen3-asr-flash`）：`POST {base_url}/chat/completions`，JSON `{"model","stream":false,"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"data:audio/wav;base64,…"}}]}],"asr_options":{"enable_itn":false}}`，取 `choices[0].message.content`。地址末尾的 `/` 去掉再拼。结果去掉 `<|…|>` 标签和首尾空白；空结果按“这段没有话”处理，不退回本机。
+- 片段超过预设的 `max_seconds` 或 `max_bytes`、没有网络、超时（30 秒）、返回 401/403（key 无效或欠费）、429、5xx 或不是预期的 JSON，这一段都改用本机模型；本机模型没下载就按原来的规则排队重试。失败只记错误类别（`key`、`busy`、`server`、`response`、`network`）和次数，不记录音频和返回正文。
+- key 存在 Mac 钥匙串或手机加密库，不写进设置文件、日志、命令行参数和环境变量，界面只显示“已设置”。百炼地址里的 `{WorkspaceId}` 由用户填。
+- 中枢不参与：音频不经中枢，记录格式不变（`capture.method` 仍是 `asr`），只带文字和质量指标。
+
 ### 5.3 本机音频存储（采集端和转写进程共用）
 
 ```
@@ -815,10 +831,10 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 
 同后台重配、换后台和迟到回执均按当前认证身份、后台公钥、设备和原文归属隔离。旧配对证明只沿用原撤回权限；不能用来上传或接收另一身份的总结。
 
-**Mac 录音重听（设备协议 v1）**。Mac 在 `audio.sync` 请求中带 `conversation_relisten: 1`，后台以同名同值字段声明能力。旧请求和旧后台返回旧形状。录制 Mac 调 `conversation.relisten.members { record_id }` 得到 `{ id, members, revision_id, eligible, body }`，沿用整场详情的分组。成员含根 ID、有效正文版本 ID、录音起止和可选有效发言时长。只有可结算的请求根带正文。本机兼容路径为 `GET /v1/audio/sync?device=mac&conversation_relisten=1` 及 `POST /v1/audio/conversation-relisten/members`。
+**录音重听（设备协议 v1）**。Mac 在 `audio.sync` 请求中带 `conversation_relisten: 1`，Android 在 `sync` 请求中带同一字段。后台以同名同值字段声明能力。旧请求和旧后台返回旧形状，手机未收到回显时只保留本机结果。录制设备调 `conversation.relisten.members { record_id }` 得到 `{ id, members, revision_id, eligible, body }`，沿用整场详情的分组，Android 只收到所属设备的原始转写成员。成员含根 ID、有效正文版本 ID、录音起止和可选有效发言时长。只有可结算的请求根带正文。Mac 本机兼容路径为 `GET /v1/audio/sync?device=mac&conversation_relisten=1` 及 `POST /v1/audio/conversation-relisten/members`。
 
 - `conversation.relisten.set`（本机兼容路径 `POST /v1/audio/conversation-relisten`）请求为 `{ record_id, revision_id, batch_id, lines: [{ line_index, original_text, replacement? | collapsed:true }] }`。ID 为 ULID，行号按 LF 切开从零起，计入空行。`original_text` 是去钟点和说话人前缀的原句。同一行只能指定一种动作，每个版本整份结果原子替换，空数组清掉之前的结果。重复的批次 ID 仍确认成功，不恢复已替换的旧版本。成功回 `{ duplicate: boolean }`。
-- 只接受录制设备写自己的 `mac.audio` 原始转写。格式错返回 400，越权 403，当前版本或原句不符返回 409 和 `current_revision_id`（根已删除时为 null）。已有人工修正时跳过。私密录音沿用原有可见性，信箱不经手私密原文。直连与信箱使用同一套动作，信箱只转发加密信封。后台以可选小表保存结果和无正文批次回执，History 正文不写回。
+- 录制设备只可写自己的原始转写。Mac 沿用 `mac.audio` 的录音归属检查。Android 允许采集权限的设备写 `android.audio`，要求记录设备 ID 与请求中通过认证的设备 ID 一致。格式错返回 400，越权 403，当前版本或原句不符返回 409 和 `current_revision_id`（根已删除时为 null）。已有人工修正时跳过。私密录音沿用原有可见性，信箱不经手私密原文。直连与信箱使用同一套动作，信箱只转发加密信封。后台以可选小表保存结果和无正文批次回执，History 正文保留首轮转写。
 
 ### 6.6 下发变更
 
@@ -957,7 +973,7 @@ Android 可选发送 `sync.participant_aliases: 1`（即 `op:"sync"` 的请求�
 | `project` | 项目 ID | `id`、`name`、`confirmed`、`keys: { repos, hosts, chats, remotes? }`、`brief`、`detail`、`salience`、`last_ms`、`thread_count`、`needs_regen`、`updated_at`、`facts`（有效非私密） | 侧栏项目列表、项目页一句话概况 |
 | `thread` | 事项 ID | `id`、`project_id`、`status`、`domain`、`title`、`brief`、`detail`、`first_ms`、`last_ms`、`active_minutes`、`sessions`、`needs_regen`、`updated_at`、`facts`（有效非私密） | 项目页与“这件事的经过”、事实纠错入口 |
 | `project_context` | 项目 ID | `project_id`、`name`、`keys`、`ignored_repos`、`text`、`tokens_est`、`thread_ids`、`threads`（含最新 2 条有效未决，同 4.5 `GET /v1/projects/:id/context`）、`computed_at`、`needs_regen` | 项目页“正在推进的事” |
-| `now` | 固定 `"current"` | `brief`、`detail`、`updated_at`、`feedback`（同 `/v1/now`） | 菜单栏面板“此刻” |
+| `now` | 固定 `"current"` | `brief`、`detail`、`updated_at`、`feedback`（同 `/v1/now`） | 0.16.0 前的 Mac 菜单栏面板“此刻”；新版面板改读当天的 `day`，取最新一段 |
 
 **私密内容不推（硬边界）**：
 
@@ -1167,7 +1183,7 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 #### 6.10.4 查看窗口和设置页走设备协议
 
 - **读路径（已实施）**：通过 `ViewerDataSource`（`HTTPViewerDataSource` / `CachedViewerDataSource` / `AdaptiveViewerDataSource`）统一封装；应用启动或 `local-bootstrap` 写出 `collector-link.json` 后即启动 `ProjectionSync`（窗口或菜单栏面板前台 30 秒、后台 5 分钟轮询，同时订阅 `/v1/device/events`）：
-  - **已切到本地 `viewer-cache.db`**：时间线简约档与当天概述（`day`）、侧栏项目列表与项目页一句话概况（`project`）、项目页“正在推进”（`project_context`）、项目页“最近的进展”与事项经过（`day` 本地筛选，跨出 90 天窗口按需走 `timeline.query`）、事项标题与详细版（`thread`）、菜单栏“此刻”（`now`）、桌面小组件快照（`day`，只含当天、不含私密、跨天即删）。
+  - **已切到本地 `viewer-cache.db`**：时间线简约档与当天概述（`day`）、侧栏项目列表与项目页一句话概况（`project`）、项目页“正在推进”（`project_context`）、项目页“最近的进展”与事项经过（`day` 本地筛选，跨出 90 天窗口按需走 `timeline.query`）、事项标题与详细版（`thread`）、菜单栏“此刻”（当天 `day` 的最新一段，2026-12-11 起）、桌面小组件快照（`day`，只含当天、不含私密、跨天即删）。
   - **已切到设备协议按需读（仅留内存 LRU，锁屏/关窗调 `clearMemory()`）**：段落原文与单条记录详情（`records.get`）、详细档全天记录、菜单栏近 1 小时活动条/最近记录与原文搜索（`records.list`）、详细档活动段（`history.segments`）、时间线搜索与超 90 天历史（`timeline.query`）、录音整场详情（`conversations.detail`）、记录定位（`timeline.locate`）。本机 `admin` 按需读取私密记录时带 `include_private: true`。
   - **投影失效与回退**：无连接文件或冷启动设备通道不可用时退回 HTTP。收到 401（设备被移除）或 403（角色降级）时清除 `viewer-cache.db` 与小组件快照，401 同时移除 `collector-link.json`，再退回 HTTP。事项详细页“依据”标签（`level=evidence`，下推 `thread` 不含完整 `frame_records` 列表）及超过 30 天已清理的归档事项详情仍按需走 HTTP。
 - **写路径与管理操作**：下表除端口修改外均已接入 Mac 的 `HubAPI`，有 `collector-link.json` 时复用设备直连会话，缺少文件时退回原 HTTP。明确收到 401 时执行与投影相同的清理，再用 HTTP 重试。403 显示“当前设备权限不足”，409 和 429 显示中枢的原文。超时或未确认结果的请求不会改用 HTTP 重发。设备请求以 `body` 为参数对象，没有参数时传 `{}`。`?` 表示可选。回复为加密的 `{ status, body }`，除注明的设备专用权限、限额和音频编码外，状态码与响应字段沿用对应 HTTP 接口。单条记录删除使用 `delete`，设备回复 `deleted: 0` 时在 Mac 端保留旧单条接口的 404「记录不存在」。
@@ -1204,6 +1220,7 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 | `runtime.call` | GET `/v1/runtime/calls/:id` | `{ id }` | 一条模型调用及当前仍保留的输入和输出 |
 | `runtime.background` | GET `/v1/runtime/background` | `{ source? }`（`hub` 默认、`distill`、`collector`） | `{ source, events, skipped, modified_at? }` |
 | `audit.list` | GET `/v1/audit` | `{ limit?, cursor?, tool? }` | `{ reads, next_cursor }`，沿用 Agent 读取审计 |
+| `settings.copy` | GET `/v1/settings/copy`（仅配对查看或管理设备，可直连或经信箱） | `{}` | `{ summary, transcription }`，各项可为 `null`。总结取单场总结所用的 `minute` 档，仅 OpenAI 兼容且有可用 key 时返回 `{ base_url, model, reasoning_effort, key }`。云端转写仅同机 Mac 后台可返回已配置的 `{ preset, workspace_id, base_url, model, key }`。密钥只随加密回执发送，成功读取记入最近操作，日志和回执缓存不保存设置或密钥。 |
 | `settings.hub.get` | GET `/v1/settings/hub` | — | `{ port, listen, lan, locked }` |
 | `settings.hub.put`（Mac 暂用 HTTP） | PUT `/v1/settings/hub` | `{ port }` | `{ port, restarting }` |
 | `settings.models.get` | GET `/v1/settings/models` | — | `{ tiers, config_error, keys, providers, tier_info }` |

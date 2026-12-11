@@ -43,7 +43,7 @@ enum SettingsGroup: String, CaseIterable, Identifiable {
 
 /// 设置里点进去的下一级页面。
 enum SettingsSubpage: String, Hashable {
-  case models, screenSources, backup, privacyRules, audioRetention, catchUp, spaceCleanup, fullBackup, backend, audit
+  case models, screenSources, backup, privacyRules, audioRetention, transcription, catchUp, spaceCleanup, fullBackup, backend, audit
 
   var title: String {
     switch self {
@@ -52,6 +52,7 @@ enum SettingsSubpage: String, Hashable {
     case .backup: return L10n.Settings.automaticBackup
     case .privacyRules: return L10n.Settings.passwordsAndPrivateContent
     case .audioRetention: return L10n.Settings.keepOriginalAudio
+    case .transcription: return TranscriptionSettingsView.title
     case .catchUp: return L10n.Settings.catchUp
     case .spaceCleanup: return L10n.Settings.freeUpSpace
     case .fullBackup: return L10n.Settings.fullBackupAndVerification
@@ -113,6 +114,10 @@ struct SettingsSubpageView: View {
     case .backup: BackupSettingsView()
     case .privacyRules: PrivacyRulesView()
     case .audioRetention: SettingsForm { AudioRetentionSettings() }.tint(accent)
+    case .transcription:
+      if let app = store.controls as? AppDelegate {
+        TranscriptionSettingsView(directory: app.config.dataDir)
+      }
     case .catchUp: CatchUpSettingsView()
     case .spaceCleanup:
       SettingsForm {

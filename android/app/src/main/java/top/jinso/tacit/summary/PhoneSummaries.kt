@@ -247,14 +247,19 @@ internal data class SummaryPoint(val text: String, val lines: List<Int> = emptyL
 internal data class WrittenSummary(val title: String, val summary: String, val points: List<SummaryPoint>,
     val nameSpellings: List<NameSpellingProposal> = emptyList())
 
+private fun modelJsonBody(content: String): String? {
+    val text = content.replace(Regex("^\\s*<think>[\\s\\S]*?</think>\\s*"), "")
+    val start = text.indexOf('{')
+    val end = text.lastIndexOf('}')
+    return if (start >= 0 && end > start) text.substring(start, end + 1) else null
+}
+
 /** The schema used in the prompt also supplies the parser's field and length limits. */
 internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH, allowed: Set<Int> = emptySet(),
     pointLimit: Int = Int.MAX_VALUE, spellings: Boolean = false): Pair<WrittenSummary?, String?> {
     fun why(zh: String, en: String) = null to if (lang == AppLang.ZH) zh else en
-    val text = content.replace(Regex("^\\s*<think>[\\s\\S]*?</think>\\s*"), "")
-    val start = text.indexOf('{'); val end = text.lastIndexOf('}')
-    if (start < 0 || end <= start) return why("没有 JSON 对象", "No JSON object")
-    val json = try { JSONObject(text.substring(start, end + 1)) } catch (_: Exception) {
+    val objectText = modelJsonBody(content) ?: return why("没有 JSON 对象", "No JSON object")
+    val json = try { JSONObject(objectText) } catch (_: Exception) {
         return why("JSON 无法解析", "Invalid JSON")
     }
     val proposals = if (spellings) nameSpellingProposals(json.optJSONArray("name_spellings"), allowed) else emptyList()
@@ -293,7 +298,11 @@ internal fun parseSummary(content: String, lang: AppLang = AppLang.ZH, allowed: 
 }
 
 /** What the user filled in on the "AI 总结" page. */
-internal data class SummaryModel(val base: String, val model: String, val key: String)
+internal data class SummaryModel(
+    val base: String, val model: String, val key: String, val reasoningEffort: String? = null,
+) {
+    override fun toString() = "SummaryModel"
+}
 
 // Matches the wording in CollectorCore/RuntimeModels.swift (the phone has no thinking setting).
 internal enum class SummaryError(val label: Int, val needsUser: Boolean = false) {
@@ -405,11 +414,22 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
         onSuccess()
     }
 
-    private fun chat(system: String, user: String, hasTerms: Boolean = false, summarizing: Boolean = false): String {
+    private fun completeAskJson(system: String, prompt: String): JSONObject {
+        val objectText = modelJsonBody(chat(system, prompt, hideErrorDetails = true, summarizing = true))
+            ?: throw SummaryFailure(SummaryError.FORMAT, format = SummaryFormatProblem.JSON)
+        return runCatching { JSONObject(objectText) }.getOrElse {
+            throw SummaryFailure(SummaryError.FORMAT, format = SummaryFormatProblem.JSON)
+        }
+    }
+
+    private fun chat(system: String, user: String, hideErrorDetails: Boolean = false, summarizing: Boolean = false): String {
         val body = JSONObject().put("model", model.model).put("messages", JSONArray()
             .put(JSONObject().put("role", "system").put("content", system))
             .put(JSONObject().put("role", "user").put("content", user)))
-        if (summarizing) applySummaryModelRule(body, model)
+        if (summarizing) {
+            model.reasoningEffort?.let { body.put("reasoning_effort", it) }
+            applySummaryModelRule(body, model)
+        }
         val headers = buildMap {
             put("Content-Type", "application/json")
             if (model.key.isNotBlank()) put("Authorization", "Bearer ${model.key.trim()}")
@@ -425,7 +445,7 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
         // MiniMax reports some errors with HTTP 200.
         val code = reply?.optJSONObject("base_resp")?.optInt("status_code", 0) ?: 0
         if (status != 200 || code != 0) {
-            runCatching { android.util.Log.w("TacitSummary", summaryFailureLog(status, reply, hasTerms)) }
+            runCatching { android.util.Log.w("TacitSummary", summaryFailureLog(status, reply, hideErrorDetails)) }
         }
         if (refusedForContent(reply)) throw SummaryFailure(SummaryError.REFUSED)
         when {
@@ -496,29 +516,34 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
             return address.isLoopbackAddress || address.isSiteLocalAddress || address.isLinkLocalAddress
         }
 
-        suspend fun testConnection(model: SummaryModel, lang: AppLang) {
-            val timeout = 45_000
-            withTimeoutOrNull(timeout.toLong()) {
-                suspendCancellableCoroutine<Unit> { continuation ->
-                    Dispatchers.IO.dispatch(continuation.context, Runnable {
-                        if (!continuation.isActive) return@Runnable
-                        try {
-                            SummaryClient(model, lang) { url, headers, body ->
-                                post(url, headers, body, timeout) { connection ->
-                                    continuation.invokeOnCancellation {
-                                        Dispatchers.IO.dispatch(continuation.context, Runnable { connection.disconnect() })
-                                    }
-                                    if (!continuation.isActive) throw kotlinx.coroutines.CancellationException()
+        suspend fun testConnection(model: SummaryModel, lang: AppLang) =
+            cancellableRequest(model, lang, 45_000) { test() }
+
+        suspend fun askJson(model: SummaryModel, lang: AppLang, system: String, prompt: String, timeout: Int) =
+            cancellableRequest(model, lang, timeout) { completeAskJson(system, prompt) }
+
+        private suspend fun <T : Any> cancellableRequest(
+            model: SummaryModel, lang: AppLang, timeout: Int, complete: SummaryClient.() -> T,
+        ): T = withTimeoutOrNull(timeout.toLong()) {
+            suspendCancellableCoroutine { continuation ->
+                Dispatchers.IO.dispatch(continuation.context, Runnable {
+                    if (!continuation.isActive) return@Runnable
+                    try {
+                        val client = SummaryClient(model, lang) { url, headers, body ->
+                            post(url, headers, body, timeout) { connection ->
+                                continuation.invokeOnCancellation {
+                                    Dispatchers.IO.dispatch(continuation.context, Runnable { connection.disconnect() })
                                 }
-                            }.test()
-                            continuation.resume(Unit)
-                        } catch (error: Exception) {
-                            continuation.resumeWithException(error)
+                                if (!continuation.isActive) throw kotlinx.coroutines.CancellationException()
+                            }
                         }
-                    })
-                }
-            } ?: throw SummaryFailure(SummaryError.TIMEOUT)
-        }
+                        continuation.resume(client.complete())
+                    } catch (error: Exception) {
+                        continuation.resumeWithException(error)
+                    }
+                })
+            }
+        } ?: throw SummaryFailure(SummaryError.TIMEOUT)
 
         private fun post(url: String, headers: Map<String, String>, body: String): Pair<Int, String> =
             post(url, headers, body, 120_000) {}

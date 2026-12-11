@@ -112,7 +112,7 @@ internal class SpeechModels(private val context: Context) {
 internal data class VoiceSegment(val start: Int, val samples: FloatArray, val vector: FloatArray)
 private const val VOICEPRINT_CHUNK = 3 * SAMPLE_RATE
 private const val TAGGING_WINDOW = 3 * SAMPLE_RATE
-internal class LocalSpeechEngine(private val dir: File) : AutoCloseable, SpeechEngine {
+internal class LocalSpeechEngine(private val dir: File, private val language: String = "auto") : AutoCloseable, SpeechEngine {
     private var vad: Vad? = null
     private var speaker: SpeakerEmbeddingExtractor? = null
     private var recognizer: OfflineRecognizer? = null
@@ -147,7 +147,7 @@ internal class LocalSpeechEngine(private val dir: File) : AutoCloseable, SpeechE
         .also { speaker = it }
     private fun recognizer() = recognizer ?: loadSession { OfflineRecognizer(config = OfflineRecognizerConfig(
         modelConfig = OfflineModelConfig(senseVoice = OfflineSenseVoiceModelConfig(
-            model = File(dir, "sense-voice/model.int8.onnx").path, language = "auto"),
+            model = File(dir, "sense-voice/model.int8.onnx").path, language = language),
             tokens = File(dir, "sense-voice/tokens.txt").path, numThreads = 2, debug = false, provider = "cpu"))) }
         .also { recognizer = it }
     // Loading sessions validates model graph/schema; this never decodes user audio.
@@ -208,11 +208,14 @@ internal class LocalSpeechEngine(private val dir: File) : AutoCloseable, SpeechE
     override fun segments(pcm: FloatArray): List<VoiceSegment> = spans(pcm).mapNotNull { (start, samples) ->
         embedding(samples)?.let { VoiceSegment(start, samples, it) } ?: run { samples.fill(0f); null }
     }
-    override fun transcribe(samples: FloatArray): String {
+    override fun transcribe(samples: FloatArray): String = recognize(samples).text
+
+    override fun recognize(samples: FloatArray): SpeechRecognition {
         val asr = recognizer(); val stream = asr.createStream()
         return try {
             stream.acceptWaveform(samples, SAMPLE_RATE); asr.decode(stream)
-            asr.getResult(stream).text.replace(Regex("<\\|[^|]*\\|>"), "").trim()
+            val result = asr.getResult(stream)
+            senseVoiceRecognition(result.text, result.lang)
         } finally { stream.release() }
     }
     override fun finishTranscription() {
@@ -231,4 +234,20 @@ internal class LocalSpeechEngine(private val dir: File) : AutoCloseable, SpeechE
     internal val transcriberLoaded get() = recognizer != null
     internal val voiceprintLoaded get() = speaker != null
     override fun close() { finishAnalysis(); finishTranscription() }
+
+    companion object {
+        fun openRelistener(dir: File, language: String): RelistenDecoder {
+            val engine = LocalSpeechEngine(dir, language)
+            try {
+                engine.recognizer()
+            } catch (error: Exception) {
+                engine.close()
+                throw error
+            }
+            return object : RelistenDecoder {
+                override fun decode(samples: FloatArray) = engine.recognize(samples)
+                override fun close() = engine.close()
+            }
+        }
+    }
 }

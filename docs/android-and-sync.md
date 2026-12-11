@@ -36,6 +36,8 @@ After the conversation ends, wait for Tacit to transcribe it on the phone. For a
 
 Tap **Search** in the top bar and enter a word or phrase from the conversation. Results are grouped by day. Tap a result to jump to the matching line. Search covers conversation text saved on this phone, including when the phone is paired with a computer.
 
+To ask a question such as “Which cover did we pick for the booklet?”, type it and tap **Ask** at the right of the search field. When the phone is connected to a computer, Tacit answers from all your records there, as on Mac. Otherwise it answers from this phone's conversations with the model set in [conversation summaries](#8-summarize-a-conversation-optional). Tap a number in the answer to open the line it came from. Private conversations are not used. Without a computer or a phone model, **Ask** doesn't appear.
+
 ### 7. Share or copy the conversation
 
 Open the conversation and tap **Share** at the top. Choose an app in the Android share sheet to send readable text. Tap **Copy** instead if you want to paste the same text yourself. It includes the date and time, the title, summary and key points when available, and the transcript with speaker labels.
@@ -65,6 +67,7 @@ With the default **View** permission, your paired phone can read timeline entrie
 1. On a Mac with admin access, open **Settings › Devices › Add device** (on a Windows PC, **Settings › Devices & connections › Devices › Add device**). Choose **Phone**. The single-use invite lasts 10 minutes.
 2. On Android, open **Settings › Connect to a computer**. Scan the code or paste the invite link.
 3. The connection page now shows the host name and last sync. With the default **View** permission, the phone also shows the host’s timeline alongside its own recordings.
+4. If the computer uses an OpenAI-compatible model for conversation summaries or cloud transcription, the phone asks once whether to use the computer's settings. Choosing **Use** copies them, API keys included, over the encrypted connection. Later you can do the same from **Use computer settings** on the conversation summary or speech transcription page. After copying, each device keeps its own settings.
 
 <img src="../site/src/assets/product/android-paired-en-light.png" width="280" alt="The Android home screen shows AI sessions and chats from the computer alongside a phone conversation">
 

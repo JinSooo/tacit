@@ -150,7 +150,9 @@ private data class TimelineOriginalVersion(val body: StringBuilder, val edit: Tr
  * Results belong to the requesting detail page. This reader has no storage or relay journal.
  * A corrected record shows its latest correction, as on the computer.
  */
-internal suspend fun readTimelineOriginals(ids: Set<String>, send: TimelineRequest): List<TimelineOriginal> {
+internal suspend fun readTimelineOriginals(
+    ids: Set<String>, pinnedVersion: String? = null, send: TimelineRequest,
+): List<TimelineOriginal> {
     fun start(record: JSONObject) = OffsetDateTime.parse(record.getString("t_start")).toInstant()
     var retries = 0
     while (true) {
@@ -182,9 +184,10 @@ internal suspend fun readTimelineOriginals(ids: Set<String>, send: TimelineReque
                     cursor = next
                 } while (cursor != null)
             }
-            return records.values.map { record ->
+            return records.values.mapNotNull { record ->
                 val available = versions.getValue(record.id)
-                val current = available.maxWith(compareBy({ it.key.first }, { it.key.second }))
+                val current = if (pinnedVersion == null) available.maxWith(compareBy({ it.key.first }, { it.key.second }))
+                    else available.entries.firstOrNull { it.key.second == pinnedVersion } ?: return@mapNotNull null
                 val byId = available.entries.associate { it.key.second to it.value }
                 val previous = buildMap {
                     val seen = mutableSetOf<String>()
