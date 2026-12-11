@@ -5,6 +5,7 @@ extension AgentTools {
     Tool(id: "claude-code", source: "claude_code.session", label: "Claude Code", bundle: "com.anthropic.claudefordesktop", symbol: "asterisk", alias: "claude", substitute: nil),
     Tool(id: "codex", source: "codex.session", label: "Codex", bundle: "com.openai.codex", symbol: "open-ai-logo", alias: nil, substitute: "com.openai.chat"),
     Tool(id: "antigravity", source: "antigravity.session", label: "Antigravity", bundle: "com.google.antigravity", symbol: "terminal-window", alias: nil, substitute: nil),
+    Tool(id: "t3-code", source: "t3_code.session", label: "T3 Code", bundle: "com.t3tools.t3code", symbol: "terminal-window", alias: nil, substitute: nil),
     Tool(id: "opencode", source: "opencode.session", label: "OpenCode", bundle: "ai.opencode.desktop", symbol: "terminal-window", alias: nil, substitute: nil),
     Tool(id: "codebuddy", source: "codebuddy.session", label: "CodeBuddy", bundle: nil, symbol: "terminal-window", alias: nil, substitute: nil),
     Tool(id: "workbuddy", source: "workbuddy.session", label: "WorkBuddy", bundle: nil, symbol: "terminal-window", alias: nil, substitute: nil),

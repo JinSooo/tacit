@@ -10,6 +10,7 @@ stdout 按契约输出 record，最后输出 checkpoint。state 文件只读，�
 | --- | --- | --- | --- |
 | Claude Code | `~/.claude/projects/` | `RA_CLAUDE_DIR`（默认 `~/.claude`） | `claude_code.session` |
 | Codex | `~/.codex/sessions/`、`~/.codex/archived_sessions/` | `RA_CODEX_DIR`（默认 `~/.codex`） | `codex.session` |
+| T3 Code（Mac） | `~/.t3/userdata/statev2.sqlite` | — | `t3_code.session` |
 | Antigravity 桌面、CLI、IDE | `~/.gemini/antigravity/`、`~/.gemini/antigravity-cli/`、`~/.gemini/antigravity-ide/` | `RA_ANTIGRAVITY_DIR`（默认 `~/.gemini`） | `antigravity.session` |
 | Factory Droid | `~/.factory/sessions/<项目>/<会话 ID>.jsonl`（也读平铺及 `btw/` 会话） | `RA_FACTORY_DIR`，其次 `FACTORY_HOME_OVERRIDE/.factory` | `droid.session` |
 | GitHub Copilot CLI | `~/.copilot/session-state/<会话 ID>/events.jsonl`，从同目录的 `workspace.yaml` 取 `cwd`，缺失时用 `git_root` | `RA_COPILOT_DIR`，其次 `COPILOT_HOME` | `copilot_cli.session` |
@@ -26,6 +27,8 @@ Gemini CLI 按上游源码实现、未真机验证。工作目录优先取 `~/.g
 Qwen Code 按上游源码实现、未真机验证。工作目录取逐条记录中的 `cwd`。当 `QWEN_RUNTIME_DIR` 未设置时，运行时目录优先取设置中的 `runtimeOutputDir`，然后使用 `QWEN_HOME` 或默认目录。
 
 OpenCode 按上游源码实现、未真机验证。只读查询 SQLite 的 `session`、`message` 和 `part` 表，工作目录来自 `session.directory`。按消息与内容块的更新时间推进游标；遇到未完成的消息时，游标留在它之前，回复完成后才收录。数据库锁住时保留游标，下一轮重试。频道版数据库可通过 `OPENCODE_DB` 指定，旧版 `storage/` 下的 JSON 不采集。
+
+T3 Code 只读同步顶层会话，跳过已删除、已由 Claude Code 或 Codex 读取的会话及子任务。工作目录来自线程或项目，提供方实例记录在 `context.extra.provider`。每轮运行完成后只采最后一条非流式回复。数据库忙时保留游标，下一轮重试。
 
 Kimi 只接查询，不读会话：逐条时刻未核实。待核对的新版主会话日志位于 `~/.kimi-code/sessions/<分桶>/<会话 ID>/agents/main/wire.jsonl`。旧版会话目录为 `~/.kimi/sessions/<工作目录哈希>/<会话 ID>/`。
 
