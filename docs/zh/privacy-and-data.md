@@ -1,4 +1,4 @@
-<!-- source: docs/privacy-and-data.md @ 3e9300b77c0dfaa586edc71426f6a66d408bee29 -->
+<!-- source: docs/privacy-and-data.md @ b30c889d5c2ec37ae4293e556ec4bde1980ac5f8 -->
 
 [English](../privacy-and-data.md) | 简体中文
 
@@ -22,6 +22,10 @@ Tacit 把数据控制权留在你自己的设备上，同时如实说明哪些�
 | **AI 工具查询（MCP）** | 取决于所用工具 | `project`、`search`、`timeline`、`get` 返回的记录会进入该 AI 工具的对话上下文。 |
 | **中转信箱（可选）** | 传输中端到端加密 | 只经手 HPKE 端到端加密信封，取完即删。信箱能看到传输时间和大小，看不到明文；可自部署或关闭。 |
 | **每日检查更新** | 仅元信息 | Mac、Windows 和 Android 每天读一次 `https://tacit.jinso.top/latest.json`，不带 Cookie 或设备标识（Windows 点更新时还会读取 `windows-update.json` 校验签名并安装），托管方能看到请求 IP。 |
+
+已发往中转信箱且尚未取走的原文读取回执可能仍有旧屏幕正文，只有配对设备能解密，信箱默认最多保留 30 天。
+
+早期保存的事项引用和保留 7 天的加密模型调用快照可能仍含屏幕原话，当前整理只使用屏幕标题。
 
 ## 加密存储与密钥备份
 
