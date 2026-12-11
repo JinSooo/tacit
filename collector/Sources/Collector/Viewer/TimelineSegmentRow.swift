@@ -32,6 +32,8 @@ struct TimelineSegmentRow: View {
   var offersThreadStory = false
   var isDraft = false
   var isOrganizing = false
+  /// 零碎内容：照常显示，淡一点（共用样例 schema/fixtures/timeline-quiet-focus.json）。
+  var dim = false
   var location = ReadingSession.Location()
   /// 搜索时在标题和描述里标出查询词。
   var highlight = ""
@@ -46,6 +48,8 @@ struct TimelineSegmentRow: View {
   @State private var polish: Polish?
 
   private static let rowPadding: CGFloat = 16
+  /// 淡显的零碎段和规则生成的专注块都退到背景里，仍可点开原始记录。
+  private var fade: Double { dim ? 0.6 : item.isFocus ? 0.8 : 1 }
 
   private struct Copy: Equatable {
     let day: Date
@@ -87,6 +91,7 @@ struct TimelineSegmentRow: View {
           }
           .fixedSize(horizontal: false, vertical: true)
           .frame(maxWidth: .infinity, alignment: .leading)
+          .opacity(fade)
           // 箭头只在指着、选中或展开时出现；不出现时仍占位，右端的图标不跟着挪。
           DisclosureChevron(expanded: expanded)
             .foregroundStyle(expanded ? accent : Palette.muted)
@@ -102,7 +107,8 @@ struct TimelineSegmentRow: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(TimelineRowStyle())
-      .contextMenu { SegmentContextMenuItems(item: item, day: day, offersThreadStory: offersThreadStory) }
+      // 专注块是规则生成的，没有可改写的描述，也不是用户的记录，右键不放改写和删除。
+      .contextMenu { if !item.isFocus { SegmentContextMenuItems(item: item, day: day, offersThreadStory: offersThreadStory) } }
       .hoverState($hovering)
       .accessibilityAddTraits(selected ? .isSelected : [])
       .accessibilityValue((isOrganizing ? L10n.summarizing + L10n.comma : "") + (expanded ? L10n.expanded : L10n.collapsed))
@@ -171,8 +177,8 @@ struct TimelineSegmentRow: View {
   }
 
   private func title(_ copy: Copy) -> some View {
-    marked(copy.title).font(.system(size: TextSize.scaled(TextSize.title, readingScale), weight: copy.isDraft ? .regular : .medium))
-      .foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
+    marked(copy.title).font(.system(size: TextSize.scaled(TextSize.title, readingScale), weight: copy.isDraft || item.isFocus ? .regular : .medium))
+      .foregroundStyle(item.isFocus ? Palette.muted : Palette.ink).fixedSize(horizontal: false, vertical: true)
       .contentTransition(.interpolate)
       .frame(maxWidth: .infinity, alignment: .leading)
   }

@@ -343,7 +343,14 @@ public struct DayDiary: Decodable, Equatable, Sendable {
     public let devices: [String]?
     public let projectId: String?
     public let threadId: String?
+    /// 模型说这段没有具体行动、结果或决定（共用样例 schema/fixtures/timeline-quiet-focus.json）。缺省按普通段。
+    public let quiet: Bool?
+    /// "focus"：规则生成的专注块，没经过模型；缺省是普通段。
+    public let kind: String?
     public private(set) var canonicalDate: String?
+
+    public var isQuiet: Bool { quiet == true }
+    public var isFocus: Bool { kind == "focus" }
 
     public func inCanonicalDay(_ date: String) -> Self {
       var item = self
@@ -383,6 +390,8 @@ public struct DayDiary: Decodable, Equatable, Sendable {
     public let threadId: String?
     /// Added after its day ended; stays a draft until that day is organized again.
     public let late: Bool?
+    public let quiet: Bool?
+    public let kind: String?
     public private(set) var canonicalDate: String?
 
     public private(set) var expiresAt: Date?
@@ -397,7 +406,8 @@ public struct DayDiary: Decodable, Equatable, Sendable {
     public var item: Item {
       Item(id: id, title: title, description: excerpt, tStart: tStart, tEnd: tEnd,
            activeSeconds: activeSeconds, activeIntervals: activeIntervals, sources: sources, evidence: [], apps: apps,
-           recordIds: recordIds, devices: devices, projectId: projectId, threadId: threadId, canonicalDate: canonicalDate)
+           recordIds: recordIds, devices: devices, projectId: projectId, threadId: threadId, quiet: quiet, kind: kind,
+           canonicalDate: canonicalDate)
     }
   }
   public struct Body: Decodable, Equatable, Sendable {

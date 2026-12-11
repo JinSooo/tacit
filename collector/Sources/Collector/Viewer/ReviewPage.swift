@@ -103,12 +103,45 @@ private struct ReviewDayContent: View {
   private var compactItems: [DayDiary.Item] { selection.reviewedItems ?? [] }
   /// 只有一台设备的日子没有筛选图标，之前选的也不生效。
   private var compactDevice: String? { compactDevices.count > 1 ? compactDevices.first { $0 == reading.detailed.device } : nil }
-  private var compactRows: [(key: String, item: DayDiary.Item, isDraft: Bool)] {
-    let drafts = selection.drafts.map { (key: segmentKey($0), item: $0, isDraft: true) }
-    let polished = compactItems.map { (key: segmentKey($0), item: $0, isDraft: false) }
+  fileprivate struct CompactRow {
+    let key: String
+    let item: DayDiary.Item
+    let isDraft: Bool
+  }
+  /// 列表里实际铺的一行：零碎内容折叠时是一条折叠行，点开后它的几段淡显地接在下面。
+  fileprivate enum Entry: Identifiable {
+    case segment(CompactRow, dim: Bool)
+    case fold(key: String, rows: [CompactRow], open: Bool)
+    var id: String {
+      switch self {
+      case .segment(let row, _): row.key
+      case .fold(let key, _, _): key
+      }
+    }
+  }
+  private var compactRows: [CompactRow] {
+    let drafts = selection.drafts.map { CompactRow(key: segmentKey($0), item: $0, isDraft: true) }
+    let polished = compactItems.map { CompactRow(key: segmentKey($0), item: $0, isDraft: false) }
     return (drafts + polished)
       .filter { TimelineDeviceFilter.matches($0.item, selection: compactDevice) }
       .sorted { ($0.item.start ?? day, $0.key) > ($1.item.start ?? day, $1.key) }
+  }
+  /// 新的在上面。折叠只看相邻，所以从早到晚折完再整个倒过来。
+  private func entries(for rows: [CompactRow]) -> [Entry] {
+    TimelineFold.rows(rows.reversed(), item: \.item).reversed().flatMap { row -> [Entry] in
+      switch row {
+      case .segment(let row, let dim): return [.segment(row, dim: dim)]
+      case .focus(let row): return [.segment(row, dim: false)]
+      case .folded(let ascending):
+        let rows = Array(ascending.reversed())
+        let key = "fold:\(ascending[0].key)"
+        let open = reading.openFolds.contains(key)
+        return [.fold(key: key, rows: rows, open: open)] + (open ? rows.map { .segment($0, dim: true) } : [])
+      }
+    }
+  }
+  private func toggleFold(_ key: String) {
+    if reading.openFolds.remove(key) == nil { reading.openFolds.insert(key) }
   }
   /// 这天还在长出新内容。往日补写的草稿只是等下次整理，不算。
   private var growing: Bool { review?.catchUpDate != nil }
@@ -217,19 +250,32 @@ private struct ReviewDayContent: View {
               rows.contains { SegmentActionTarget($0.item, on: TimelineDay.key(day), binding: binding) != nil }
             } ?? false
             // 草稿和整理好的段放在同一个列表里、按开始时刻统一倒序：草稿整理好后编号不变，这一行原位换成正式的样子。
-            ForEach(rows, id: \.key) { row in
-              let item = row.item
-              TimelineSegmentRow(day: day, item: item, records: records.value,
-                                 projectName: showsProjects ? store.project(item.projectId)?.name : nil,
-                                 offersThreadStory: true, isDraft: row.isDraft,
-                                 isOrganizing: row.isDraft && row.key == self.selection.drafts.last.map(segmentKey) && catchUpIsOrganizing,
-                                 selected: picked == row.key,
-                                 showsEditHint: row.key == rows.first?.key &&
-                                   store.editHints.shouldShow(.timeline, hasContent: hasEditableActivity),
-                                 expanded: reading.expanded == row.key) {
-                reading.expanded = reading.expanded == row.key ? nil : row.key
+            let entries = entries(for: rows)
+            let hintKey = entries.compactMap { entry -> String? in
+              if case .segment(let row, _) = entry, !row.item.isFocus { return row.key } else { return nil }
+            }.first
+            ForEach(entries) { entry in
+              switch entry {
+              case .fold(let key, let folded, let open):
+                let span = TimelineFold.span(of: folded.map(\.item))
+                TimelineFoldedRow(day: day, start: span?.start ?? day, end: span?.end ?? day, count: folded.count,
+                                  open: open, selected: picked == key) { toggleFold(key) }
+                  .transition(.opacity)
+              case .segment(let row, let dim):
+                let item = row.item
+                TimelineSegmentRow(day: day, item: item, records: records.value,
+                                   projectName: showsProjects ? store.project(item.projectId)?.name : nil,
+                                   offersThreadStory: true, isDraft: row.isDraft,
+                                   isOrganizing: row.isDraft && row.key == self.selection.drafts.last.map(segmentKey) && catchUpIsOrganizing,
+                                   dim: dim,
+                                   selected: picked == row.key,
+                                   showsEditHint: row.key == hintKey &&
+                                     store.editHints.shouldShow(.timeline, hasContent: hasEditableActivity),
+                                   expanded: reading.expanded == row.key) {
+                  reading.expanded = reading.expanded == row.key ? nil : row.key
+                }
+                .transition(.opacity)
               }
-              .transition(.opacity)
             }
           }
           .id(day)
@@ -257,7 +303,7 @@ private struct ReviewDayContent: View {
 
   private func navigate(_ press: KeyPress) -> KeyPress.Result {
     guard press.modifiers.isDisjoint(with: [.command, .option, .control]) else { return .ignored }
-    let keys = compactRows.map(\.key)
+    let keys = entries(for: compactRows).map(\.id)
     let at = picked.flatMap(keys.firstIndex)
     switch press.key {
     case .downArrow:
@@ -270,9 +316,11 @@ private struct ReviewDayContent: View {
       picked = keys[max(at - 1, 0)]
     case .return, .space:
       guard let picked, keys.contains(picked) else { return .ignored }
-      Motion.animate { reading.expanded = reading.expanded == picked ? nil : picked }
+      if picked.hasPrefix("fold:") { Motion.animate { toggleFold(picked) } }
+      else { Motion.animate { reading.expanded = reading.expanded == picked ? nil : picked } }
     case .escape:
-      if let picked, reading.expanded == picked { Motion.animate { reading.expanded = nil } }
+      if let picked, reading.openFolds.contains(picked) { Motion.animate { toggleFold(picked) } }
+      else if let picked, reading.expanded == picked { Motion.animate { reading.expanded = nil } }
       else if picked != nil { picked = nil }
       else if reading.expanded != nil { Motion.animate { reading.expanded = nil } }
       else { return .ignored }
@@ -293,9 +341,12 @@ private struct ReviewDayContent: View {
             .transition(.dayChange)
             .opacity(stale ? 0.45 : 1)
           if density == .compact {
-            let intervals = TimelineActivity.confirmedIntervals(for: compactRows.map(\.item), on: day)
-            if !intervals.isEmpty {
-              DayActivityStrip(intervals: intervals, day: day)
+            let items = compactRows.map(\.item)
+            // 零碎内容和专注块在活动条上画成淡色，不和整理出结果的时段抢眼。
+            let intervals = TimelineActivity.confirmedIntervals(for: items.filter { !$0.isQuiet && !$0.isFocus }, on: day)
+            let lightIntervals = TimelineActivity.confirmedIntervals(for: items.filter { $0.isQuiet || $0.isFocus }, on: day)
+            if !intervals.isEmpty || !lightIntervals.isEmpty {
+              DayActivityStrip(intervals: intervals, lightIntervals: lightIntervals, day: day)
                 .id(day)
                 .transition(.dayChange)
                 .opacity(stale ? 0.45 : 1)
@@ -726,6 +777,7 @@ private struct ReviewDayContent: View {
         reading.day = target
         reading.activityIntervals = intervals
         reading.expanded = nil
+        reading.openFolds = []
         reading.compactPosition = ReadingPosition()
         reading.detailed = HistoryPageReading(device: reading.detailed.device)
         diary.value = diaryError == nil ? .some(nextDiary) : nil
