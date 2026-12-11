@@ -1,4 +1,4 @@
-<!-- source: docs/trial-guide.md @ d057ad5fec4213c891ac1fa71addd6abea214168 -->
+<!-- source: docs/trial-guide.md @ fd3ecae7e0109578c34b7a79e5976da8002a37a9 -->
 
 [English](../trial-guide.md) | 简体中文
 
@@ -47,7 +47,7 @@ Tacit 会记下 AI 会话、录到的对话和你在用的应用。原始记录�
 
 ## 外观
 
-在 Mac 和 Windows 上打开 **设置 › 通用**，可选择跟随系统、浅色或深色，并更换主题色。手机的入口是 **设置 › 高级 › 外观**。每台设备单独记住自己的选择。
+在 Mac 和 Windows 上打开 **设置 › 通用**，可选择跟随系统、浅色或深色，并更换主题色。手机的入口是 **设置 › 高级**。每台设备单独记住自己的选择。
 
 ## 先知道这几件事
 
