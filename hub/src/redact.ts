@@ -32,6 +32,9 @@ export function entropy(value: string): number {
   return [...counts.values()].reduce((sum, n) => sum - n / value.length * Math.log2(n / value.length), 0);
 }
 
+/** 一个普通英文单词，可带连字符和句末句点：Bearer 和 Token 后面跟着它时是叙述，不是凭据。 */
+const plainEnglishWord = /^[A-Z]?[a-z]+(?:-[a-z]+)*\.?$/;
+
 export function redactString(input: string): { text: string; count: number } {
   let count = 0;
   const replace = (type: string) => { count++; return `[已脱敏:${type}]`; };
@@ -50,10 +53,16 @@ export function redactString(input: string): { text: string; count: number } {
     ["GitLab", /(?<![A-Za-z0-9_])glpat-[A-Za-z0-9_-]{20,}/g],
     ["HuggingFace", /(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{30,}(?![A-Za-z0-9_])/g],
     ["JWT", /(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_])/g],
-    // curl -H "Authorization: Bearer …" 这类命令行里最常见；只要求长度，不要求熵，Bearer 后面的值几乎总是凭据。
-    ["Bearer", /(?<=(?<![A-Za-z0-9_])(?:Bearer|Token)\s+)[A-Za-z0-9._~+\/-]{16,}=*/gi],
   ];
-  for (const [type, pattern] of patterns) text = text.replace(pattern, () => replace(type));
+  // 一个密钥紧贴着另一个时（定长的 Google 密钥后面直接接别的密钥），前一个遮掉后后一个才露出边界；重复到不再变化。
+  for (let previous = ""; previous !== text;) {
+    previous = text;
+    for (const [type, pattern] of patterns) text = text.replace(pattern, () => replace(type));
+  }
+  // curl -H "Authorization: Bearer …" 这类命令行里最常见；只要求长度，不要求熵，Bearer 后面的值几乎总是凭据。
+  // 只有一个普通英文单词（the token responsibilities）不算，见 schema/fixtures/redaction.json。
+  text = text.replace(/(?<=(?<![A-Za-z0-9_])(?:Bearer|Token)\s+)[A-Za-z0-9._~+\/-]{16,}=*/gi,
+    value => plainEnglishWord.test(value) ? value : replace("Bearer"));
   // 没有 Authorization 前缀的 "Basic <值>"：只有值确实是 base64 且解出“用户:密码”时才算凭据，
   // 否则 "basic authentication" 这类普通英文会被误遮（2026-11-27 第 2 轮审查）。
   text = text.replace(/(?<=(?<![A-Za-z0-9_])Basic[ \t]+)[A-Za-z0-9+/]{12,}={0,2}(?![A-Za-z0-9+/=])/g, value => {

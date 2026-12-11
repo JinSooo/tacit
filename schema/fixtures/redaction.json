@@ -76,6 +76,26 @@
       "count": 1
     },
     {
+      "input": "AIzaBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBghp_AAAAAAAAAAAAAAAAAAAA",
+      "text": "[已脱敏:Google][已脱敏:GitHub]",
+      "count": 2
+    },
+    {
+      "input": "the token responsibilities",
+      "text": "the token responsibilities",
+      "count": 0
+    },
+    {
+      "input": "Bearer well-established.",
+      "text": "Bearer well-established.",
+      "count": 0
+    },
+    {
+      "input": "Authorization: Bearer abcdefghijklmnopQ",
+      "text": "Authorization: Bearer [已脱敏:Bearer]",
+      "count": 1
+    },
+    {
       "input": "password=aB3cD4eF5gH6iJ7kL8mN9pQ0",
       "text": "password=[已脱敏:赋值密钥]",
       "count": 1

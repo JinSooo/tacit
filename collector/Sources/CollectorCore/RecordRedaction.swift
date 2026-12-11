@@ -99,16 +99,26 @@ public enum RecordRedaction {
     var (text, count) = replace(input, pattern: #"(?i)((?<!(?-i:[A-Za-z0-9_]))(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+)[A-Za-z0-9+/]+=*"#) { m, s in
       s.substring(with: m.range(at: 1)) + "[已脱敏:Basic]"
     }
-    for (type, pattern) in patterns {
-      let r = replace(text, pattern: pattern) { _, _ in "[已脱敏:\(type)]" }
-      text = r.0; count += r.1
+    // 一个密钥紧贴着另一个时，前一个遮掉后后一个才露出边界；重复到不再变化。
+    var changed = true
+    while changed {
+      changed = false
+      for (type, pattern) in patterns {
+        let r = replace(text, pattern: pattern) { _, _ in "[已脱敏:\(type)]" }
+        text = r.0; count += r.1
+        if r.1 > 0 { changed = true }
+      }
     }
     let mapKey = replace(text, pattern: #"(?i)([?&](?:amp;)?tk=)[a-f0-9]{32}(?![a-f0-9])"#) { m, s in
       s.substring(with: m.range(at: 1)) + "[已脱敏:地图密钥]"
     }
     text = mapKey.0; count += mapKey.1
     let bearer = replace(text, pattern: #"(?i)((?<!(?-i:[A-Za-z0-9_]))(?:Bearer|Token)\s+)[A-Za-z0-9._~+/\-]{16,}=*"#) { m, s in
-      s.substring(with: m.range(at: 1)) + "[已脱敏:Bearer]"
+      // 只有一个普通英文单词（the token responsibilities）是叙述，不是凭据。
+      let prefix = m.range(at: 1)
+      let value = s.substring(with: NSRange(location: NSMaxRange(prefix), length: NSMaxRange(m.range) - NSMaxRange(prefix)))
+      if value.range(of: #"^[A-Z]?[a-z]+(?:-[a-z]+)*\.?$"#, options: .regularExpression) != nil { return nil }
+      return s.substring(with: prefix) + "[已脱敏:Bearer]"
     }
     text = bearer.0; count += bearer.1
     let basic = replace(text, pattern: #"((?<![A-Za-z0-9_])Basic[ \t]+)([A-Za-z0-9+/]{12,}={0,2})(?![A-Za-z0-9+/=])"#) { m, s in

@@ -151,6 +151,22 @@ fn patterns() -> &'static Patterns {
     })
 }
 
+/// One English word, with optional hyphenated parts and a sentence-ending period.
+fn is_plain_english_word(value: &str) -> bool {
+    let value = value.strip_suffix('.').unwrap_or(value);
+    let mut first = true;
+    value.split('-').all(|part| {
+        let mut chars = part.chars();
+        let ok = match chars.next() {
+            Some(c) if first && c.is_ascii_uppercase() => chars.all(|c| c.is_ascii_lowercase()) && part.len() > 1,
+            Some(c) => c.is_ascii_lowercase() && chars.all(|c| c.is_ascii_lowercase()),
+            None => false,
+        };
+        first = false;
+        ok
+    })
+}
+
 fn replace_with<F>(
     input: &str,
     regex: &Regex,
@@ -338,12 +354,20 @@ fn redact_with_screen_bytes(
     });
     count += c;
 
-    for (label, regex) in &p.simple {
-        let (next, c) = replace_with(&text, regex, screen_bytes, |_, _, _| {
-            Some(format!("[已脱敏:{label}]"))
-        });
-        text = next;
-        count += c;
+    // 一个密钥紧贴着另一个时，前一个遮掉后后一个才露出边界；重复到不再变化。
+    loop {
+        let mut changed = false;
+        for (label, regex) in &p.simple {
+            let (next, c) = replace_with(&text, regex, screen_bytes, |_, _, _| {
+                Some(format!("[已脱敏:{label}]"))
+            });
+            text = next;
+            count += c;
+            changed |= c > 0;
+        }
+        if !changed {
+            break;
+        }
     }
 
     let (next, c) = replace_with(&text, &p.map_key, screen_bytes, |caps, _, _| {
@@ -353,7 +377,13 @@ fn redact_with_screen_bytes(
     count += c;
 
     let (next, c) = replace_with(&text, &p.bearer, screen_bytes, |caps, _, _| {
-        Some(format!("{}[已脱敏:Bearer]", caps.get(1)?.as_str()))
+        // 只有一个普通英文单词（the token responsibilities）是叙述，不是凭据。
+        let prefix = caps.get(1)?;
+        let whole = caps.get(0)?;
+        if is_plain_english_word(&whole.as_str()[prefix.end() - whole.start()..]) {
+            return None;
+        }
+        Some(format!("{}[已脱敏:Bearer]", prefix.as_str()))
     });
     text = next;
     count += c;
