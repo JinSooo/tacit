@@ -10,6 +10,7 @@ import { flushAgentAudit } from "../agent-audit.ts";
 import { conversationDetail } from "../conversations.ts";
 import { conversationRelistenReading, relistenReadRevision, type RelistenLine } from "../conversation-relisten.ts";
 import { recordListCursor, type HubDB, type StoredRecord } from "../db.ts";
+import { SCREEN_SOURCES, sourceList } from "../record-sources.ts";
 import { InputError } from "../input-error.ts";
 import type { DraftItem, ReviewDetail, ReviewItem } from "../distill/day-review.ts";
 import { decisionHistory, readDecisionHistory } from "../distill/decision-history.ts";
@@ -500,9 +501,9 @@ export class Projection {
       case "project.evidence.get": {
         const id = recordID(body.record_id);
         this.requireProjectEvidence(body.project_id, id);
-        return this.recordsGet({ ids: [id], include_corrections: true, cursor: body.cursor }, max, false, true);
+        return this.sql.transaction(() => this.recordsGet({ ids: [id], include_corrections: true, cursor: body.cursor }, max, false, true))();
       }
-      case "records.get": return this.recordsGet(body, max, includePrivate);
+      case "records.get": return this.sql.transaction(() => this.recordsGet(body, max, includePrivate))();
       case "records.sources": result = this.recordSources(body.from, body.to, includePrivate); break;
       case "quote-marks.get": return new QuoteMarks(this.hub).get(body.id);
       case "quote-marks.list": result = new QuoteMarks(this.hub).list(body); break;
@@ -620,7 +621,14 @@ export class Projection {
     const scope = includePrivate ? [true] : publicCorrectionsOnly ? ["project.evidence"] : [];
     const key = createHash("sha256").update(JSON.stringify([ids, corrections, ...scope])).digest("base64url");
     const contentRevision = this.store.getState<number>("content_revision") ?? 0;
-    const revision = publicCorrectionsOnly ? contentRevision : `${contentRevision}/${this.store.getState<number>(relistenReadRevision) ?? 0}`;
+    const baseline = publicCorrectionsOnly ? contentRevision : `${contentRevision}/${this.store.getState<number>(relistenReadRevision) ?? 0}`;
+    const expired = this.sql.prepare<[string], { id: string }>(`
+      SELECT r.id FROM json_each(?) ids CROSS JOIN records r ON r.id=ids.value
+      WHERE r.source IN (${sourceList(SCREEN_SOURCES)}) AND r.body=''
+        AND json_type(r.context,'$.extra.body_expired_at')='text' ORDER BY r.id
+    `).all(JSON.stringify(ids));
+    // Include every requested root so even a fully read earlier page cannot survive expiration.
+    const revision = expired.length ? `${baseline}/${createHash("sha256").update(JSON.stringify(expired)).digest("base64url")}` : baseline;
     let index = 0, part = 0, offset = 0;
     const cursor = (i: number, p: number, at: number) => encode([key, revision, i, p, at]);
     if (body.cursor !== undefined) {
@@ -649,7 +657,6 @@ export class Projection {
         const meta = visible ? { id: version, device, source, kind, t_start, t_end, title, source_ref, context, people, capture,
           sensitivity, redactions, corrects, t_received, schema: entry.schema, body_expired: entry.body_expired }
           : { id: version, redacted_private: true };
-        if (visible && entry.body_expired) offset = 0;
         const points = visible ? Array.from(entry.body) : [];
         const edits = visible && relisten?.revision_id === version && relisten.lines.length
           ? positionedRelistenLines(points, relisten.lines, offset) : [];

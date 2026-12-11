@@ -6,8 +6,7 @@ import { distillExclusionPrefix, eligibleDistillVersion, markDistillExclusions }
 import { DistillStore } from "../distill/store.ts";
 import { localDateString, localDayStart, localDayStartAt } from "../local-date.ts";
 import { redactString } from "../redact.ts";
-import { recordTextHash } from "../record-catalog.ts";
-import { screenTextExpired } from "../screen-text-retention.ts";
+import { importedScreenDigest, screenDigestMatches, screenTextExpired } from "../screen-text-retention.ts";
 import { deviceID, object } from "./envelope.ts";
 import { auditSecurity } from "../security-audit.ts";
 import { projectionWithdrawal } from "./projection-store.ts";
@@ -163,6 +162,14 @@ function comparable(record: RecordV1) {
     corrects: corrects ?? null, redactions: redactions ?? 0 }));
 }
 
+function screenMetadata(record: RecordV1): RecordV1 {
+  if (!screenTextExpired(record)) return { ...record, body: "" };
+  const { extra, ...context } = record.context!;
+  const { body_expired_at: _, ...retained } = extra!;
+  if (Object.keys(retained).length) return { ...record, context: { ...context, extra: retained } };
+  return { ...record, context: Object.keys(context).length ? context : undefined };
+}
+
 const ok = (body: object) => ({ status: 200, body });
 const fail = (status: number, code: string) => ({ status, body: { error: code } });
 
@@ -309,7 +316,7 @@ class HistoryImport {
     const deleted = this.sql.prepare("INSERT OR IGNORE INTO history_import_changes(session_id,id,kind) VALUES(?,?,'deleted')");
     const excluded = new Set<string>();
     const items = records.map((raw): Item => {
-      const { distill_excluded, ...recordFields } = object(raw)!;
+      const { distill_excluded, content_hash, ...recordFields } = object(raw)!;
       const input: unknown = recordFields;
       const inputId = recordFields.id;
       const id = typeof inputId === "string" && idPattern.test(inputId) ? inputId : null;
@@ -317,6 +324,8 @@ class HistoryImport {
       const conflict = (): Item => ({ id, status: "conflict", code: "record_conflict" });
       if (!validateRecord(input).ok) return reject("invalid_record");
       let record = input as RecordV1;
+      const importedDigest = importedScreenDigest(record, content_hash);
+      if (importedDigest === null) return reject("invalid_record");
       if (!scope.get(record.device)?.includes(record.source)) return reject("out_of_scope");
       if (destinationIdentity(this.sql, record.device)) return reject("device_collision");
       if (privateIDs.has(record.id) || (record.corrects && privateIDs.has(record.corrects))) return reject("private_record");
@@ -351,19 +360,15 @@ class HistoryImport {
       if (found) {
         const { corrections: _, t_received: __, body_expired: expired, ...stored } = this.hub.get(found)!;
         if (this.isPrivate(found)) return conflict();
-        let replay = record;
-        if (expired && (screenTextExpired(record) || record.body !== "" &&
-            digest.get(found)?.text_hash?.equals(recordTextHash(record.title, record.body)))) {
-          // The original digest can identify a replay without restoring its text.
-          replay = { ...record, body: "", context: { ...record.context,
-            extra: { ...record.context?.extra, body_expired_at: stored.context?.extra?.body_expired_at } } };
-        }
-        if (comparable(stored) !== comparable(replay)) return conflict();
+        if (expired || screenTextExpired(record)) {
+          if (!screenDigestMatches(stored, digest.get(found)?.text_hash, record, importedDigest) ||
+              comparable(screenMetadata(stored)) !== comparable(screenMetadata(record))) return conflict();
+        } else if (comparable(stored) !== comparable(record)) return conflict();
         map.run(session.id, record.id, found);
         if (distill_excluded) excluded.add(found);
         return { id, status: "exists", remote_id: found };
       }
-      const result = this.hub.ingest([record]);
+      const result = this.hub.ingest([record], undefined, undefined, { importedScreenDigest: importedDigest });
       // A WeChat copy from another source can match without being the same record for migration.
       if (result.duplicates) return conflict();
       if (result.accepted !== 1) throw new Error("history_import_insert_invariant");
