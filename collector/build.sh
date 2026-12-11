@@ -104,7 +104,7 @@ cat > "$SHARE/Contents/Info.plist" <<PLIST
     <key>NSExtensionPrincipalClass</key><string>ShareViewController</string>
     <key>NSExtensionAttributes</key><dict>
       <key>NSExtensionActivationRule</key>
-      <string>SUBQUERY(extensionItems, \$item, SUBQUERY(\$item.attachments, \$file, ANY \$file.registeredTypeIdentifiers UTI-CONFORMS-TO "public.zip-archive").@count == 1).@count == 1</string>
+      <string>SUBQUERY(extensionItems, \$item, \$item.attachments.@count > 0).@count == 1 AND SUBQUERY(extensionItems, \$item, \$item.attachments.@count == 1 AND SUBQUERY(\$item.attachments, \$file, ANY \$file.registeredTypeIdentifiers UTI-CONFORMS-TO "public.zip-archive").@count == 1).@count == 1</string>
     </dict>
   </dict>
 </dict></plist>
