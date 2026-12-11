@@ -209,7 +209,7 @@ internal class EncryptedTimelineDisk(context: Context) : TimelineDisk {
 /** Local deletes can withdraw cached text while the sync coordinator is waiting for the network. */
 internal class TimelineCache(
     private val disk: TimelineDisk,
-    private val isDeleted: (String) -> Boolean = { false },
+    private val deletedRecords: (Set<String>) -> Set<String> = { emptySet() },
     private val zone: () -> ZoneId = ZoneId::systemDefault,
     private val today: () -> LocalDate = { LocalDate.now(zone()) },
 ) {
@@ -244,7 +244,7 @@ internal class TimelineCache(
                 val date = LocalDate.parse(it)
                 date to CachedDay(date, stored.getJSONObject(it))
             }
-            withdrawRecords(days.values.flatMap { it.references }.filter(isDeleted).toSet())
+            withdrawRecords(deletedRecords(days.values.flatMapTo(mutableSetOf()) { it.references }))
             prune()
             publish(invalidate = true)
         } catch (_: Exception) {
@@ -299,7 +299,7 @@ internal class TimelineCache(
                     } else {
                         val incoming = CachedDay(day, change.getJSONObject("data"))
                         if (incoming.retained(day, oldest)) {
-                            next[day] = incoming.withdraw(incoming.references.filter(isDeleted).toSet())
+                            next[day] = incoming.withdraw(deletedRecords(incoming.references))
                         } else next.remove(day)
                     }
                 }

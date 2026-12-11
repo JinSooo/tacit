@@ -19,7 +19,7 @@ internal object WeChatArchive {
     private const val TEXT_LIMIT = 16 * 1024 * 1024
     // A pipe cannot seek past compressed attachments. Keep the fallback bounded and in memory.
     private const val PIPE_LIMIT = 64 * 1024 * 1024
-    private const val TRANSCRIPT = "聊天记录.txt"
+    private val transcriptNames = setOf("聊天记录.txt", "Chat History.txt", "聊天記錄.txt")
     private val signature = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
     private val gbk = Charset.forName("GBK")
 
@@ -40,9 +40,12 @@ internal object WeChatArchive {
         ZipFile.builder().setSeekableByteChannel(channel).setCharset(Charsets.ISO_8859_1)
             .setUseUnicodeExtraFields(false).get().use { zip ->
                 val candidates = zip.entries.asSequence().filterNot { it.isDirectory }
-                    .map { it to entryName(it).substringAfterLast('/').substringAfterLast('\\') }
+                    .map { it to entryName(it) }
                     .filter { (_, name) -> name.endsWith(".txt", ignoreCase = true) }.toList()
-                val exact = candidates.firstOrNull { (_, name) -> name == TRANSCRIPT }
+                val exact = candidates.firstOrNull { (_, name) -> name in transcriptNames }
+                    ?: candidates.firstOrNull { (_, name) ->
+                        name.substringAfterLast('/').substringAfterLast('\\') in transcriptNames
+                    }
                 if (exact != null) return readEntry(zip, exact.first, zone)
                 return candidates.asSequence().mapNotNull { (entry, _) ->
                     // An oversized fallback candidate is unreadable; it cannot displace a valid transcript.

@@ -1,4 +1,9 @@
 {
+  "archive_transcript_names": [
+    "聊天记录.txt",
+    "Chat History.txt",
+    "聊天記錄.txt"
+  ],
   "parse": [
     {
       "id": "bom-crlf-multiline",

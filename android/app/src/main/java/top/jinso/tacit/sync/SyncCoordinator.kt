@@ -48,7 +48,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
     private data class PendingPair(val invite: Invitation, val keys: AsymmetricCipherKeyPair, val relay: RelayPairRequest)
     private var pendingPair: PendingPair? = null
     private val vault get() = app.vault
-    private val timelineCache = TimelineCache(EncryptedTimelineDisk(app), isDeleted = { vault.isRecordDeleted(it) })
+    private val timelineCache = TimelineCache(EncryptedTimelineDisk(app), deletedRecords = { vault.deletedRecordIds(it) })
     private val timeline = TimelineSync(timelineCache)
     private val relayBackoff = RelayRateLimit(SystemClock::elapsedRealtime)
     private val recentPublisher = RecentOperationPublisher()

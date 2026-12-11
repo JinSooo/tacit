@@ -124,7 +124,7 @@ class DeviceLocalAudioTest {
         val reopened = openStore()
         assertTrue(reopened.clips().isEmpty())
         assertTrue(reopened.speakers().isEmpty())
-        val queries = AudioQueries(reopened, AudioLedger(reopened), { 7 }, { emptySet() })
+        val queries = AudioQueries(reopened, AudioLedger(reopened), { 7 })
 
         val usage = queries.storageUsage()
         assertEquals(0, usage.clips)
@@ -249,7 +249,7 @@ class DeviceLocalAudioTest {
 
         // Reading statistics, a legacy sync that still says 1 day, and removal: nothing deletes audio.
         val store = openStore()
-        AudioQueries(store, AudioLedger(store), { settings.retentionDays }, { emptySet() }).storageUsage()
+        AudioQueries(store, AudioLedger(store), { settings.retentionDays }).storageUsage()
         ExplicitCleanup.parse(JSONObject(wire.getJSONObject("noCleanup").toString()).put("retention_days", 1)).let { cleanup ->
             assertTrue(cleanup.isEmpty)
             store.applyExplicitCleanup(null, cleanup.deleted.toSet()) { it }

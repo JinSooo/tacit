@@ -185,7 +185,7 @@ class UntranscribedConversationTest {
         val secondClip = store.addClip(now - 60_000L, FloatArray(SAMPLE_RATE * 5) { 0.8f })
         val speech = FakeSpeech()
         val ledger = AudioLedger(store)
-        val queries = AudioQueries(store, ledger, { 7 }, { emptySet() })
+        val queries = AudioQueries(store, ledger, { 7 })
         val published = mutableListOf<AudioPublication>()
 
         AudioProcessor(store, Any(), speech).drain({ true }) { published += it; "rec:${it.clipId}" }
@@ -203,7 +203,7 @@ class UntranscribedConversationTest {
         ledger.confirmConversation(target.id, target.untranscribedClipIds.toSet())
         store.reload()
         val reloadedLedger = AudioLedger(store)
-        val reloadedQueries = AudioQueries(store, reloadedLedger, { 7 }, { emptySet() })
+        val reloadedQueries = AudioQueries(store, reloadedLedger, { 7 })
 
         assertTrue(reloadedLedger.isConversationConfirmed(target.id))
         assertFalse(reloadedLedger.isConversationConfirmed(untouched.id))
