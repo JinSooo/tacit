@@ -194,3 +194,43 @@ public enum TimelineCalendar {
     return result
   }
 }
+
+extension TimelineCalendar {
+  public enum NearestDirection: Equatable, Sendable { case earlier, later }
+
+  /// 空着的一天下一步去哪：先往前找最近有记录的那天；往前 `months` 个月都没有（翻到了第一条记录之前），
+  /// 再往后找到今天为止最早的那天。日期取自日历弹窗同一份按月数据，每个月只读一次（2026-12-11）。
+  public static func nearestActiveDay(
+    to day: String, today: String, months: Int = 12,
+    activeDays: (String) async throws -> Set<String>
+  ) async throws -> (day: String, direction: NearestDirection)? {
+    guard let start = Month(dayKey: day), let last = Month(dayKey: today) else { return nil }
+    var read: [String: Set<String>] = [:]
+    func dates(_ month: Month) async throws -> Set<String> {
+      if let known = read[month.key] { return known }
+      let found = try await activeDays(month.key)
+      read[month.key] = found
+      return found
+    }
+    var month = start
+    for _ in 0...max(0, months) {
+      if let hit = try await dates(month).filter({ $0 < day }).max() { return (hit, .earlier) }
+      month = month.shifted(byMonths: -1)
+    }
+    month = start
+    for _ in 0...max(0, months) where month <= last {
+      if let hit = try await dates(month).filter({ $0 > day && $0 <= today }).min() { return (hit, .later) }
+      month = month.shifted(byMonths: 1)
+    }
+    return nil
+  }
+}
+
+extension TimelineCalendar.Month {
+  /// 从 `2026-12-09` 这样的日期取出它所在的月。
+  init?(dayKey: String) {
+    let parts = dayKey.split(separator: "-")
+    guard parts.count >= 2, let year = Int(parts[0]), let month = Int(parts[1]), (1...12).contains(month) else { return nil }
+    self.init(year: year, month: month)
+  }
+}

@@ -398,7 +398,7 @@ final class ConversationOriginalTextView: NSTextView {
     let popover = NSPopover()
     popover.behavior = .transient
     popover.contentViewController = NSHostingController(rootView:
-      VStack(alignment: .leading, spacing: 6) {
+      VStack(alignment: .leading, spacing: 8) {
         Text(L10n.conversationLineBefore).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
         ScrollView {
           Text(text).font(.system(size: TextSize.body)).textSelection(.enabled)

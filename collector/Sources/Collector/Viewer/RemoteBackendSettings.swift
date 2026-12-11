@@ -427,7 +427,7 @@ struct RemoteBackendConfirmation: View {
   private func buttons(_ title: String, busyTitle: String = L10n.Settings.deleting, destructive: Bool = false) -> some View {
     HStack(spacing: 8) {
       Spacer()
-      Button(L10n.Settings.cancel, action: cancel).keyboardShortcut(.cancelAction)
+      Button(L10n.Settings.cancel, action: cancel).buttonStyle(.neutral).keyboardShortcut(.cancelAction)
       if destructive {
         Button(action: confirm) {
           Text(busy ? busyTitle : title).foregroundStyle(busy ? Palette.muted : Palette.attention)

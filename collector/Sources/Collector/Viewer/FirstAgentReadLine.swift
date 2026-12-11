@@ -22,7 +22,12 @@ enum FirstAgentRead {
     guard read.ok.value else { return L10n.firstReadFailed(lang: lang) }
     if read.kind == "append" { return L10n.firstReadAppend(lang: lang) }
     let count = read.resultIds.count
-    guard count > 0 else { return L10n.firstReadFoundNothing(lang: lang) }
+    guard count > 0 else {
+      if read.kind == "search", case .string(let query) = read.args["q"], !query.isEmpty {
+        return L10n.firstReadFoundNothing(query: snippet(query), lang: lang)
+      }
+      return L10n.firstReadFoundNothing(lang: lang)
+    }
     if read.kind == "project" || (read.kind == "context" && read.args["event"] == nil) {
       return L10n.firstReadProject(lang: lang)
     }
@@ -31,10 +36,13 @@ enum FirstAgentRead {
       return L10n.firstReadOriginal(lang: lang)
     }
     if read.kind == "search", case .string(let query) = read.args["q"], !query.isEmpty {
-      let snippet = query.count > 16 ? String(query.prefix(16)) + "…" : query
-      return L10n.firstReadResults(count, query: snippet, lang: lang)
+      return L10n.firstReadResults(count, query: snippet(query), lang: lang)
     }
     return L10n.firstReadResults(count, lang: lang)
+  }
+
+  private static func snippet(_ query: String) -> String {
+    query.count > 16 ? String(query.prefix(16)) + "…" : query
   }
 }
 
@@ -43,6 +51,8 @@ struct FirstAgentReadLine<Header: View>: View {
   @Environment(ViewerStore.self) private var store
   let day: Date
   let showingToday: Bool
+  /// 页首那一行此刻让给准备清单或待确认：先不出，让开了再出。
+  var yields = false
   @ViewBuilder let header: () -> Header
 
   @State private var anchorInViewport = false
@@ -59,12 +69,13 @@ struct FirstAgentReadLine<Header: View>: View {
     let onToday: Bool
     let windowVisible: Bool
     let anchorInViewport: Bool
+    let yields: Bool
   }
 
   var body: some View {
     let onToday = showingToday && store.showsTimelineForMoments
     let trigger = Trigger(read: store.firstAgentRead, onToday: onToday,
-                          windowVisible: store.momentWindowVisible, anchorInViewport: anchorInViewport)
+                          windowVisible: store.momentWindowVisible, anchorInViewport: anchorInViewport, yields: yields)
     let countsAsSeen = onToday && trigger.windowVisible && rowInViewport && presentation != nil
     VStack(alignment: .leading, spacing: 16) {
       VStack(alignment: .leading, spacing: 16, content: header)
@@ -72,7 +83,7 @@ struct FirstAgentReadLine<Header: View>: View {
           Color.clear.frame(height: 1).allowsHitTesting(false)
             .onMomentViewportChange { anchorInViewport = $0; update(currentTrigger(anchor: $0)) }
         }
-      if onToday, let presentation {
+      if onToday, !yields, let presentation {
         line(presentation)
           .transition(.notice)
           .onMomentViewportChange { rowInViewport = $0 }
@@ -84,6 +95,7 @@ struct FirstAgentReadLine<Header: View>: View {
     // While a window is first displayed SwiftUI can skip the onChange above; these callbacks still arrive.
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)
       .receive(on: DispatchQueue.main)) { _ in update(currentTrigger(windowVisible: WindowVisibility.visible)) }
+    .onChange(of: yields) { _, hidden in if hidden { rowInViewport = false } }
     .onChange(of: rowInViewport) { old, visible in
       if old && !visible { presentation?.writesInk = false }
     }
@@ -102,7 +114,7 @@ struct FirstAgentReadLine<Header: View>: View {
 
   private func currentTrigger(anchor: Bool? = nil, windowVisible: Bool? = nil) -> Trigger {
     Trigger(read: store.firstAgentRead, onToday: showingToday && store.showsTimelineForMoments,
-            windowVisible: windowVisible ?? store.momentWindowVisible, anchorInViewport: anchor ?? anchorInViewport)
+            windowVisible: windowVisible ?? store.momentWindowVisible, anchorInViewport: anchor ?? anchorInViewport, yields: yields)
   }
 
   private func update(_ next: Trigger) {
@@ -111,7 +123,7 @@ struct FirstAgentReadLine<Header: View>: View {
       presentation = nil
     }
     if !next.windowVisible { presentation?.writesInk = false }
-    guard next.onToday, next.windowVisible, WindowVisibility.visible, next.anchorInViewport, presentation == nil else { return }
+    guard next.onToday, !next.yields, next.windowVisible, WindowVisibility.visible, next.anchorInViewport, presentation == nil else { return }
     if let shown = store.presentedFirstAgentRead {
       // Shown before this page was rebuilt: put it back as it was, without writing the mark again.
       if let date = shown.date, Calendar.current.isDate(date, inSameDayAs: day) {

@@ -40,7 +40,7 @@ struct CaptureHistoryView: View {
   var body: some View {
     DisclosureGroup(L10n.text(zh: "采集状态", en: "Capture state"), isExpanded: $expanded) {
       ScrollView {
-        LazyVStack(alignment: .leading, spacing: 6) {
+        LazyVStack(alignment: .leading, spacing: 8) {
           Text(L10n.text(zh: "开始前最后一次观测", en: "Last observed before the range")).bold()
           if history.before.isEmpty { Text(L10n.text(zh: "没有更早的状态记录。", en: "No earlier state was observed.")) }
           rows(history.before)

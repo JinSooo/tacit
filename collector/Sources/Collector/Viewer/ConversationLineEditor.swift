@@ -85,7 +85,7 @@ struct ConversationInlineLineEditor: View {
   @FocusState private var focused: Bool
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 5) {
+    VStack(alignment: .leading, spacing: 4) {
       if let conflict = edit.conflict {
         Text(L10n.conversationLineCurrent).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
         ScrollView {
@@ -104,14 +104,14 @@ struct ConversationInlineLineEditor: View {
       if let error = edit.error {
         Text(error).font(.system(size: TextSize.meta)).foregroundStyle(Palette.attention).lineLimit(1)
       }
-      HStack(spacing: 10) {
+      HStack(spacing: 8) {
         Spacer()
-        Button(L10n.cancel, action: cancel).keyboardShortcut(.cancelAction).disabled(edit.busy)
+        Button(L10n.cancel, action: cancel).buttonStyle(.neutral).keyboardShortcut(.cancelAction).disabled(edit.busy)
         Button(edit.needsRefresh ? L10n.retry : L10n.save, action: save)
           .buttonStyle(.accent).disabled(!edit.canSave)
       }
     }
-    .padding(.vertical, 6)
+    .padding(.vertical, 8)
     .task { focused = true }
     .onKeyPress(.escape) {
       guard !edit.busy else { return .ignored }

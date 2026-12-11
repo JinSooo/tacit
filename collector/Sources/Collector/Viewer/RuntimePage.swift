@@ -57,12 +57,19 @@ private struct ModelCallsPage: View {
         RuntimeHeader(note: L10n.callRetentionExplanation) { EmptyView() }
         if let error { Text(error).foregroundStyle(Palette.attention).textSelection(.enabled) }
         if calls.isEmpty && !busy && error == nil { Placeholder(kind:.empty("clock", L10n.noModelCallsYet)).frame(height:240) }
-        LazyVStack(spacing:0) {
-          ForEach(calls) { call in
-            if call.id != calls.first?.id { Divider().padding(.horizontal,16) }
-            ModelCallRow(call:call,expanded:selected == call.id) { selected = selected == call.id ? nil : call.id }
+        // 按天分组，和“AI 读过什么”一样：小标题写哪天，行里只写几点（2026-12-11）。
+        let days = Dictionary(grouping: calls) { Calendar.current.startOfDay(for: $0.date ?? .distantPast) }.sorted { $0.key > $1.key }
+        ForEach(days, id: \.key) { day, rows in
+          VStack(alignment: .leading, spacing: 8) {
+            Text(ViewerFormat.dayTitle(day)).sectionTitle().accessibilityAddTraits(.isHeader)
+            LazyVStack(spacing:0) {
+              ForEach(rows) { call in
+                if call.id != rows.first?.id { Divider().padding(.horizontal,16) }
+                ModelCallRow(call:call,expanded:selected == call.id) { selected = selected == call.id ? nil : call.id }
+              }
+            }.settingsGroup()
           }
-        }.settingsGroup()
+        }
         if busy { ProgressView().frame(maxWidth:.infinity) }
         else if cursor != nil { Button(L10n.loadMore) { Task { await load(reset:false) } }.frame(maxWidth:.infinity) }
       }
@@ -98,17 +105,17 @@ private struct ModelCallRow: View {
         HStack(spacing:16) {
           VStack(alignment:.leading,spacing:4) {
             Text(call.title).font(.system(size:TextSize.body,weight:.medium)).foregroundStyle(Palette.ink)
-            Text([call.model ?? L10n.modelUnknown, call.elapsed].joined(separator: L10n.comma))
-              .font(.system(size:TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted).fixedSize(horizontal:false,vertical:true)
-            if !call.isRoutine {
-              Text(call.status).font(.system(size:TextSize.caption)).foregroundStyle(call.error == nil ? Palette.muted : Palette.attention)
-            }
+            // 不是例行结果时，状态接在同一行后面；出错只把那两个字染成胭脂色。
+            (Text([call.model ?? L10n.modelUnknown, call.elapsed].joined(separator: L10n.comma)).foregroundStyle(Palette.muted)
+              + (call.isRoutine ? Text("") : Text(L10n.comma).foregroundStyle(Palette.muted)
+                 + Text(call.status).foregroundStyle(call.error == nil ? Palette.muted : Palette.attention)))
+              .font(.system(size:TextSize.caption)).monospacedDigit().fixedSize(horizontal:false,vertical:true)
           }
           Spacer(minLength:8)
-          Text(call.date.map { ViewerFormat.dayTitle($0) + " " + ViewerFormat.clock($0) } ?? call.at)
+          Text(call.date.map { ViewerFormat.clock($0) } ?? call.at)
             .font(.system(size:TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
           DisclosureChevron(expanded: expanded, size: 12, sideways: true).foregroundStyle(Palette.muted)
-        }.padding(.horizontal,16).padding(.vertical,10).frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+        }.padding(.horizontal,16).padding(.vertical,12).frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityLabel([call.title, call.status].joined(separator: L10n.comma)).accessibilityValue(expanded ? L10n.expanded : L10n.closed)
       if expanded {
         VStack(alignment:.leading,spacing:12) {

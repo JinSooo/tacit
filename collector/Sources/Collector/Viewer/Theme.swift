@@ -134,8 +134,10 @@ struct SourceGlyph: View {
         .frame(width: glyphSize + 2 * bleed, height: glyphSize + 2 * bleed).padding(-bleed)
     } else if showsTile || size >= 20 || identity.kind != nil {
       // 没有应用图标时画来源符号：底色只用暖灰，和真实应用图标一样大。
-      RoundedRectangle(cornerRadius: min(Radius.control, glyphSize * 0.3), style: .continuous)
-        .fill(Palette.fill)
+      // 加一圈发丝细边：夹在彩色应用图标中间时，浅灰小方块不发虚（2026-12-11）。
+      let tile = RoundedRectangle(cornerRadius: min(Radius.control, glyphSize * 0.3), style: .continuous)
+      tile.fill(Palette.fill)
+        .overlay(tile.strokeBorder(Palette.hairline, lineWidth: 0.5))
         .overlay(PhIcon(symbol ?? identity.symbol, size: (glyphSize * 0.76).rounded()).foregroundStyle(Palette.ink))
         .frame(width: glyphSize, height: glyphSize)
     } else {
@@ -254,6 +256,89 @@ extension ButtonStyle where Self == AccentLinkStyle {
   static var accentLink: AccentLinkStyle { AccentLinkStyle() }
 }
 
+/// 普通操作按钮：墨色字、浅灰底，悬停、按下逐级加深；破坏性的只把字染成胭脂色。
+/// 设置页的按钮都是它（SettingsRow 里自动套上），铜绿留给开关、选中这类状态和弹窗里的确认（docs/ui.md 第 2 节）。
+struct NeutralButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View { Styled(configuration: configuration) }
+
+  private struct Styled: View {
+    let configuration: ButtonStyleConfiguration
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    var body: some View {
+      let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+      configuration.label
+        .font(.system(size: TextSize.body))
+        .foregroundStyle(configuration.role == .destructive ? Palette.attention : Palette.ink)
+        .lineLimit(1).fixedSize()
+        .padding(.horizontal, 12).frame(minHeight: 24)
+        .background(Palette.ink.opacity(configuration.isPressed ? 0.14 : hovering ? 0.1 : 0.06), in: shape)
+        .pressFeedback(configuration.isPressed)
+        .opacity(enabled ? 1 : 0.5)
+        .contentShape(shape)
+        .hoverState($hovering, enabled: enabled)
+    }
+  }
+}
+extension ButtonStyle where Self == NeutralButtonStyle {
+  static var neutral: NeutralButtonStyle { NeutralButtonStyle() }
+}
+
+/// 次要的文字操作（改写、撤下、纠错这类改内容的）：暖灰字，悬停变墨色，按下变淡。
+/// 跳到别处的链接用 accentLink；同一行里只让跳转带强调色，免得改内容的操作抢了原文的注意。
+struct QuietActionStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View { Styled(configuration: configuration) }
+
+  private struct Styled: View {
+    let configuration: ButtonStyleConfiguration
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    var body: some View {
+      configuration.label
+        .foregroundStyle(hovering ? Palette.ink : Palette.muted)
+        .opacity(!enabled ? 0.5 : configuration.isPressed ? 0.7 : 1)
+        .pressFeedback(configuration.isPressed)
+        .contentShape(Rectangle())
+        .hoverState($hovering, enabled: enabled)
+    }
+  }
+}
+extension ButtonStyle where Self == QuietActionStyle {
+  static var quiet: QuietActionStyle { QuietActionStyle() }
+}
+
+/// 设置里整行可点的一行：悬停垫一层浅底，按下再深一点，和阅读页的行一样有回应。
+struct SettingsRowButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.modifier(SettingsRowHighlight(pressed: configuration.isPressed))
+  }
+}
+
+/// 设置行的悬停底色。底色向四周多铺一圈，不挪动行里的内容；开关和箭头分开点的行也整行亮起。
+struct SettingsRowHighlight: ViewModifier {
+  var pressed = false
+  @Environment(\.isEnabled) private var enabled
+  @State private var hovering = false
+
+  func body(content: Content) -> some View {
+    content
+      .background {
+        RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+          .fill(Palette.ink.opacity(pressed ? 0.08 : hovering ? 0.05 : 0))
+          .padding(.horizontal, -8).padding(.vertical, -4)
+      }
+      .pressFeedback(pressed)
+      .hoverState($hovering, enabled: enabled)
+  }
+}
+
+extension View {
+  /// 弹出菜单显示的是当前的值，不是要按的操作：值用墨色，不染强调色。
+  func valueMenuTint() -> some View { tint(Palette.ink) }
+}
+
 /// 加载中 / 出错 / 空，三种状态统一的占位：一句话，不放大图标（docs/ui.md 第 5 节）。
 /// 阅读栏里的用 ReadingNote 靠左排；这个用在没有阅读栏的地方（详细档的列表区、右侧详情），居中。
 struct Placeholder: View {
@@ -294,7 +379,7 @@ struct ReadingNote: View {
 
   var body: some View {
     let size = TextSize.scaled(serif ? TextSize.title : TextSize.reading, readingScale)
-    VStack(alignment: alignment, spacing: 10) {
+    VStack(alignment: alignment, spacing: 8) {
       Text(text)
         .font(serif ? .serif(size) : .system(size: size))
         .lineSpacing(serif ? TextSize.serifLineSpacing(size) : TextSize.readingLineSpacing(size))
