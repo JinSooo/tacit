@@ -136,7 +136,7 @@ package struct WeChatForwardBatch {
     }
     var occurrences: [OccurrenceKey: Int] = [:]
     let others = otherSpeakers(ownerKeys: ownerKeys)
-    let group = others.count > 1 || (others.count == 1 && !chat.utf8.elementsEqual(others[0].utf8))
+    let group = others.count > 1
     return textMessages.map { message in
       let key = OccurrenceKey(sender: Data(message.sender.utf8), minute: message.localMinute, body: Data(message.body.utf8))
       let occurrence = occurrences[key, default: 0]

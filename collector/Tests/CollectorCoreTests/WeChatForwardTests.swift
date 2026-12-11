@@ -72,6 +72,17 @@ import Testing
     #expect(parsed.map { clock.string(from: $0.time) } == ["2026-03-08T10:18:00Z", "2026-11-01T08:15:00Z"])
   }
 
+  @Test func oneOtherSpeakerStaysDirectWhenTheChatUsesADifferentName() throws {
+    let body = "·小桥\n2026-12-1 10:21\n样品已经签收\n"
+    let batch = WeChatForwardBatch(try #require(WeChatForward.parse(body)))
+    let records = batch.records(chat: "样品联系人", ownerKeys: [], device: "example-mac", app: "com.tencent.xinWeChat")
+    let message = try #require(records.first)
+    #expect(message.context?.chat == "样品联系人")
+    #expect(message.context?.extra?["sender"] == .string("小桥"))
+    #expect(message.context?.extra?["from_me"] == .integer(0))
+    #expect(message.context?.extra?["group"] == .integer(0))
+  }
+
   @Test func savedRecordMatchesMacContractAndKeepsItsRefThroughRedaction() throws {
     let zone = try #require(TimeZone(identifier: "Asia/Shanghai"))
     let body = """
