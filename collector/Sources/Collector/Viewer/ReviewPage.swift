@@ -293,9 +293,8 @@ private struct ReviewDayContent: View {
         }
         if !store.pending.isEmpty { TimelinePendingLine().transition(.notice) }
         if reading.recovery.failedCount > 0 {
-          HStack(spacing: 12) {
-            RecordingRecoveryNotice(failed: reading.recovery.failedCount) { showingRecovery = true }
-            IssueReportButton { dayIssue(.recordingRecovery) }.font(.system(size: TextSize.body))
+          RecordingRecoveryNotice(report: { dayIssue(.recordingRecovery) }, failed: reading.recovery.failedCount) {
+            showingRecovery = true
           }.transition(.notice)
         }
       }
