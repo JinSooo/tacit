@@ -134,8 +134,7 @@ internal data class WeChatBatch(val messages: List<WeChatMessage>) {
     fun records(chat: String, owners: Set<String>): List<WeChatRecord> {
         data class OccurrenceKey(val sender: String, val minute: String, val body: String)
         val occurrences = mutableMapOf<OccurrenceKey, Int>()
-        val others = others(owners)
-        val group = others.size > 1 || (others.size == 1 && chat != others.single())
+        val group = others(owners).size > 1
         return textMessages.map { message ->
             val minute = identityMinute.format(message.localMinute)
             val key = OccurrenceKey(message.sender, minute, message.body)

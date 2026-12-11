@@ -15,6 +15,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.Proxy
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.security.MessageDigest
 import java.time.Instant
@@ -90,21 +91,30 @@ internal fun macOrigin(input: String): String {
 internal data class DeviceHttpReply(
     val status: Int, val body: ByteArray = byteArrayOf(), val retryAfter: String? = null,
 )
-internal fun deviceHttp(origin: String, payload: ByteArray?, timeout: Int = if (payload == null) 2_500 else 20_000): DeviceHttpReply {
+internal fun deviceHttp(
+    origin: String, payload: ByteArray?, timeout: Int = if (payload == null) 2_500 else 20_000,
+    deadline: (() -> Int)? = null,
+): DeviceHttpReply {
+    fun remaining(): Int? = deadline?.invoke()?.also { if (it <= 0) throw SocketTimeoutException() }
     val path = if (payload == null) "/v1/device/hello" else "/v1/device"
     val connection = URI(macOrigin(origin) + path).toURL().openConnection(Proxy.NO_PROXY) as HttpURLConnection
     try {
         connection.instanceFollowRedirects = false
         connection.useCaches = false
-        connection.connectTimeout = minOf(2_500, timeout)
-        connection.readTimeout = timeout
+        val remaining = remaining()
+        connection.connectTimeout = remaining ?: minOf(2_500, timeout)
+        connection.readTimeout = remaining ?: timeout
         if (payload != null) {
             connection.requestMethod = "POST"
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json")
             connection.setFixedLengthStreamingMode(payload.size)
-            connection.outputStream.use { it.write(payload) }
+            connection.outputStream.use {
+                remaining()
+                it.write(payload)
+            }
         }
+        remaining()
         val status = connection.responseCode
         if (status != 200) return DeviceHttpReply(status)
         val limit = if (payload == null) 4096 else 24 * 1024 * 1024
@@ -112,6 +122,7 @@ internal fun deviceHttp(origin: String, payload: ByteArray?, timeout: Int = if (
             val output = java.io.ByteArrayOutputStream()
             val buffer = ByteArray(8192)
             while (true) {
+                remaining()
                 val count = stream.read(buffer)
                 if (count < 0) break
                 if (output.size() + count > limit) throw EnvelopeTooLarge()
@@ -138,6 +149,9 @@ internal class DeviceClient(
 ) {
     private var removed = false
     private val protocol = DeviceMessages(hub, keys, device)
+    fun timelineSender(cancellable: Boolean): TimelineRequest =
+        if (cancellable) { op, body -> awaitBlockingHttp { send(op, body) } } else ::send
+
     fun send(op: String, body: JSONObject = JSONObject()): JSONObject {
         if (removed) throw DeviceRemoved()
         var request = protocol.request(op, body)

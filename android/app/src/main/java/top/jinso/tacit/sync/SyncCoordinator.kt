@@ -488,39 +488,35 @@ internal class SyncCoordinator(private val app: TacitApp) {
     }
 
     /** Best effort: the share screen only uses the answer to fill in a chat name it would otherwise ask for. */
-    suspend fun matchWeChatChat(messages: List<WeChatMessage>): WeChatChatMatch? = withContext(Dispatchers.IO) {
-        val request = JSONObject().put("messages", JSONArray(messages.map {
-            JSONObject().put("sender", it.sender).put("t", it.time.toInstant().toEpochMilli()).put("body", it.body)
-        }))
-        val reply = try {
-            withTimeoutOrNull(WECHAT_MATCH_BUDGET) {
-                originalReads.withLock {
-                    val data = vault.syncConnection()
-                    if (data?.liveDestination() == null) return@withLock null
-                    val config = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
-                    withTimelineTransport(data, config) { send -> send(WECHAT_CHAT_MATCH_OP, request) }
-                }
-            }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            null
+    suspend fun matchWeChatChat(messages: List<WeChatMessage>, destination: SyncDestination): WeChatChatMatch? = withContext(Dispatchers.IO) {
+        matchForwardedWeChat(originalReads, vault::syncConnection, messages, destination) { data, request, remainingMillis ->
+            val config = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
+            withTimelineTransport(data, config, remainingMillis) { send -> send(WECHAT_CHAT_MATCH_OP, request) }
         }
-        reply?.let(WeChatChatMatch::decode)
     }
 
     private suspend fun <T> withTimelineTransport(
-        data: JSONObject, config: RelayConfig?, request: suspend (TimelineRequest) -> T,
+        data: JSONObject, config: RelayConfig?, remainingMillis: (() -> Int)? = null,
+        request: suspend (TimelineRequest) -> T,
     ): T {
-        val origin = withTimeoutOrNull(NETWORK_BUDGET) {
-            try { findOrigin(data, networkBudget()) }
+        val origin = withTimeoutOrNull(remainingMillis?.invoke()?.toLong() ?: NETWORK_BUDGET) {
+            try { findOrigin(data, remainingMillis ?: networkBudget(), cancellableProbes = remainingMillis != null) }
             catch (error: MacUnavailable) { if (config == null) throw error else null }
         }
-        if (origin != null) return request(deviceClient(data, origin)::send)
+        if (remainingMillis != null) {
+            currentCoroutineContext().ensureActive()
+            if (remainingMillis() <= 0) throw RelayWaiting()
+        }
+        if (origin != null) {
+            val client = if (remainingMillis == null) deviceClient(data, origin)
+            else deviceClient(data) { payload -> deviceHttp(origin, payload, deadline = remainingMillis) }
+            return request(client.timelineSender(cancellable = remainingMillis != null))
+        }
         val journal = RelayJournal(data, {})
         val protocol = DeviceMessages(data.getString("hubKey"), restoreKeys(data), data.getString("device"))
-        val relay = RelayExchange(protocol, journal, RelayMailbox(config ?: throw RelayWaiting(), rateLimit = relayBackoff), { _, _ -> })
-        return request { op, body -> relay.sendTransient(op, body, originalRequests) }
+        val mailbox = RelayMailbox(config ?: throw RelayWaiting(), remainingMillis, rateLimit = relayBackoff)
+        val relay = RelayExchange(protocol, journal, mailbox, { _, _ -> })
+        return request { op, body -> relay.sendTransient(op, body, originalRequests, cancellable = remainingMillis != null) }
     }
 
     private suspend fun updateAfterOriginalFailure(previous: JSONObject, update: (JSONObject) -> Unit) {
@@ -588,14 +584,17 @@ internal class SyncCoordinator(private val app: TacitApp) {
     }
 
     private fun deviceClient(data: JSONObject, origin: String, budget: (() -> Int)? = null) =
-        DeviceClient(data.getString("hubKey"), restoreKeys(data), { request ->
+        deviceClient(data) { request ->
             if (budget == null) deviceHttp(origin, request)
             else {
                 val timeout = budget()
                 if (timeout <= 0) throw RelayWaiting()
                 deviceHttp(origin, request, timeout)
             }
-        }, data.getString("device"))
+        }
+
+    private fun deviceClient(data: JSONObject, post: (ByteArray) -> DeviceHttpReply) =
+        DeviceClient(data.getString("hubKey"), restoreKeys(data), post, data.getString("device"))
 
     private fun operationReplyIds(data: JSONObject, config: RelayConfig): Set<String> {
         val destination = data.liveDestination() ?: return emptySet()
@@ -659,6 +658,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
 
     private suspend fun findOrigin(
         data: JSONObject, budget: (() -> Int)? = null, forceProbe: Boolean = false,
+        cancellableProbes: Boolean = false,
     ): String {
         val connectivity = app.getSystemService(ConnectivityManager::class.java)
         val active = connectivity.activeNetwork
@@ -667,7 +667,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
         val canRelay = !data.isNull("relay") && !data.optBoolean("relayDisabled")
         return directDiscovery.find(route, canRelay, forceProbe) {
             MacDiscovery(app).find(data.getString("hub"), data.optionalString("last"),
-                data.getJSONArray("addresses").strings(), route.manual, budget ?: { Int.MAX_VALUE })
+                data.getJSONArray("addresses").strings(), route.manual, budget ?: { Int.MAX_VALUE }, cancellableProbes)
         }
     }
 
@@ -853,7 +853,6 @@ internal class SyncCoordinator(private val app: TacitApp) {
         // Enough for one full pass: known addresses in parallel (2 s), then Bonjour (5 s).
         const val NETWORK_BUDGET = 7_500L
         /** The share screen waits this long for a chat name before asking for one. */
-        const val WECHAT_MATCH_BUDGET = 5_000L
         /** The Mac accepts at most 32 days per request. */
         const val SUMMARY_WINDOW = 31 * 86_400_000L
     }
