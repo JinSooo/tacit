@@ -35,4 +35,29 @@ import Testing
     #expect(ExtensionElection(pluginkitOutput: "+    \(id).other(1.0)\n", bundleID: id) == .missing)
     #expect(ExtensionElection(pluginkitOutput: "(no matches)\n", bundleID: id) == .missing)
   }
+
+  @Test func shareActivationRuleAcceptsExactlyOneZIPAttachment() throws {
+    let buildScript = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../build.sh").standardizedFileURL
+    let script = try String(contentsOf: buildScript, encoding: .utf8)
+    let rule = try #require(script.split(separator: "\n").first { $0.contains("SUBQUERY(extensionItems") })
+      .trimmingCharacters(in: .whitespaces)
+      .replacingOccurrences(of: "<string>", with: "")
+      .replacingOccurrences(of: "</string>", with: "")
+      .replacingOccurrences(of: "\\$", with: "$")
+    let predicate = NSPredicate(format: rule)
+    let zip = ["registeredTypeIdentifiers": ["public.file-url", "public.zip-archive"]]
+    let pdf = ["registeredTypeIdentifiers": ["com.adobe.pdf"]]
+    let oneZIP = ["attachments": [zip]]
+    let onePDF = ["attachments": [pdf]]
+
+    #expect(predicate.evaluate(with: ["extensionItems": [oneZIP]]))
+    #expect(predicate.evaluate(with: ["extensionItems": [[:], oneZIP, ["attachments": []]]]))
+    #expect(!predicate.evaluate(with: ["extensionItems": [onePDF]]))
+    #expect(!predicate.evaluate(with: ["extensionItems": []]))
+    #expect(!predicate.evaluate(with: ["extensionItems": [["attachments": [zip, zip]]]]))
+    #expect(!predicate.evaluate(with: ["extensionItems": [["attachments": [zip, pdf]]]]))
+    #expect(!predicate.evaluate(with: ["extensionItems": [oneZIP, onePDF]]))
+    #expect(!predicate.evaluate(with: ["extensionItems": [oneZIP, oneZIP]]))
+  }
 }
