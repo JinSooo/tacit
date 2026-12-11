@@ -1,6 +1,7 @@
 import CollectorCore
 import CryptoKit
 import Foundation
+import os
 import Testing
 @testable import Collector
 
@@ -10,6 +11,62 @@ import Testing
       "·\(sender)\n2026年12月1日 10:\(String(format: "%02d", index))\n\(body)\n"
     }.joined(separator: "\n")
     return try #require(WeChatForward.parse(text))
+  }
+
+  @MainActor @Test(.timeLimit(.minutes(1))) func archivesParseOffMainAndDeliverEachResultInOrder() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    func archive(_ name: String, body: String) throws -> URL {
+      let transcript = directory.appendingPathComponent("Chat History.txt")
+      try Data("·小桥\n2026-12-1 10:21\n\(body)\n".utf8).write(to: transcript)
+      let archive = directory.appendingPathComponent(name + ".zip")
+      let zip = Process()
+      zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+      zip.arguments = ["-q", "-j", archive.path, transcript.path]
+      try zip.run()
+      zip.waitUntilExit()
+      try #require(zip.terminationStatus == 0)
+      return archive
+    }
+    let first = try archive("first", body: "第一条样例")
+    let second = try archive("second", body: "第二条样例")
+    let missing = directory.appendingPathComponent("missing.zip")
+    let firstDelivered = DispatchSemaphore(value: 0)
+    let parsedOnMain = OSAllocatedUnfairLock(initialState: [Bool]())
+    let receivedFirstBeforeSecondFinished = OSAllocatedUnfairLock(initialState: false)
+    let reader = WeChatImportArchiveReader { input in
+      let index = parsedOnMain.withLock { threads in
+        threads.append(Thread.isMainThread)
+        return threads.count
+      }
+      if index == 2 {
+        let received = firstDelivered.wait(timeout: .now() + .seconds(3)) == .success
+        receivedFirstBeforeSecondFinished.withLock { $0 = received }
+      }
+      return input.read()
+    }
+
+    var delivered: [String?] = []
+    var deliveredOnMain: [Bool] = []
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+      let receive: @MainActor ([WeChatForwardMessage]?) -> Void = { messages in
+        delivered.append(messages?.first?.body)
+        deliveredOnMain.append(Thread.isMainThread)
+        if delivered.count == 1 { firstDelivered.signal() }
+        if delivered.count == 3 { done.resume() }
+      }
+      reader.read([first, second], receive: receive)
+      reader.read([missing], receive: receive)
+      // The inbox watcher unlinks a share as soon as it hands off the file.
+      try? FileManager.default.removeItem(at: second)
+      #expect(!FileManager.default.fileExists(atPath: second.path))
+    }
+
+    #expect(parsedOnMain.withLock { $0 } == [false, false])
+    #expect(receivedFirstBeforeSecondFinished.withLock { $0 })
+    #expect(deliveredOnMain == [true, true, true])
+    #expect(delivered == ["第一条样例", "第二条样例", nil])
   }
 
   @Test func mixedOpenEventsRouteTimelineAndLocalZIPsIndependently() throws {
