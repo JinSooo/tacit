@@ -86,12 +86,13 @@ function parseMessage(row: Message): Parsed {
 
 export const t3Code: DatabaseSessionAdapter = {
   id: "t3-code",
-  database({ t3Dir }) {
+  *databases({ t3Dir }) {
     const root = t3Dir ?? process.env.RA_T3_DIR;
-    if (process.platform !== "darwin" && !root) return null;
-    return path.join(root ?? path.join(os.homedir(), ".t3", "userdata"), "statev2.sqlite");
+    if (process.platform === "darwin" || root) {
+      yield { path: path.join(root ?? path.join(os.homedir(), ".t3", "userdata"), "statev2.sqlite") };
+    }
   },
-  readDatabase(file, previous, floor, rescan) {
+  readDatabase({ path: file }, previous, floor, rescan) {
     try {
       const stat = fs.statSync(file, { throwIfNoEntry: false });
       if (!stat?.isFile()) return null;

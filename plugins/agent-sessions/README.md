@@ -11,7 +11,7 @@ stdout 按契约输出 record，最后输出 checkpoint。state 文件只读，�
 | Claude Code | `~/.claude/projects/` | `RA_CLAUDE_DIR`（默认 `~/.claude`） | `claude_code.session` |
 | Codex | `~/.codex/sessions/`、`~/.codex/archived_sessions/` | `RA_CODEX_DIR`（默认 `~/.codex`） | `codex.session` |
 | T3 Code（Mac） | `~/.t3/userdata/statev2.sqlite` | — | `t3_code.session` |
-| Antigravity 桌面、CLI、IDE | `~/.gemini/antigravity/`、`~/.gemini/antigravity-cli/`、`~/.gemini/antigravity-ide/` | `RA_ANTIGRAVITY_DIR`（默认 `~/.gemini`） | `antigravity.session` |
+| Antigravity 桌面、CLI、IDE | `~/.gemini/antigravity-cli/conversations/<会话 ID>.db`，以及 `~/.gemini/antigravity{,-cli,-ide}/brain/` 下的转录 | `RA_ANTIGRAVITY_DIR`（默认 `~/.gemini`） | `antigravity.session` |
 | Factory Droid | `~/.factory/sessions/<项目>/<会话 ID>.jsonl`（也读平铺及 `btw/` 会话） | `RA_FACTORY_DIR`，其次 `FACTORY_HOME_OVERRIDE/.factory` | `droid.session` |
 | GitHub Copilot CLI | `~/.copilot/session-state/<会话 ID>/events.jsonl`，从同目录的 `workspace.yaml` 取 `cwd`，缺失时用 `git_root` | `RA_COPILOT_DIR`，其次 `COPILOT_HOME` | `copilot_cli.session` |
 | CodeBuddy Code | `~/.codebuddy/projects/<项目>/<会话 ID>.jsonl` | `RA_CODEBUDDY_DIR`，其次 `CODEBUDDY_CONFIG_DIR` | `codebuddy.session` |
@@ -20,7 +20,7 @@ stdout 按契约输出 record，最后输出 checkpoint。state 文件只读，�
 | Qwen Code | `~/.qwen/projects/<项目>/chats/<会话 ID>.jsonl` | `RA_QWEN_DIR`、`QWEN_RUNTIME_DIR`、`QWEN_HOME` | `qwen_code.session` |
 | OpenCode（v1.2.0 起） | `~/.local/share/opencode/opencode.db` | `RA_OPENCODE_DIR`、`OPENCODE_DB`、`OPENCODE_DATA_DIR`、`XDG_DATA_HOME` | `opencode.session` |
 
-Claude Code 和 Codex 读取 JSONL 及 Zstandard 压缩归档。Antigravity 在每个数据目录下读取 `brain/<会话 ID>/.system_generated/logs/transcript_full.jsonl`，缺少完整转录时读取同目录的 `transcript.jsonl`。工作目录和子会话关系来自同一数据目录下的 `conversation_summaries.db`。索引缺失时仍采集转录，工作目录留空。索引存在但读取失败时，暂停该目录的采集和待发送内容，下一轮重试。采集范围限于表中列出的三个 Antigravity 数据目录及这两种转录文件。
+Claude Code 和 Codex 读取 JSONL 及 Zstandard 压缩归档。Antigravity CLI 只读打开 SQLite，会话库或 WAL 有变化时读取用户输入和每轮最后一条可见回复。有同一会话 ID 的 SQLite 和 JSONL 时优先读 SQLite。其余 Antigravity 会话读取 `brain/<会话 ID>/.system_generated/logs/transcript_full.jsonl`，缺少完整转录时读取同目录的 `transcript.jsonl`。工作目录和子会话关系来自该数据目录下的 `conversation_summaries.db`（CLI 也检查 `conversations/`）。索引缺失时仍采集，工作目录留空。索引存在但读取失败时，暂停该目录的采集和待发送内容，下一轮重试。
 
 Gemini CLI 按上游源码实现、未真机验证。工作目录优先取 `~/.gemini/projects.json`，再取项目的 `.project_root` 或会话首行的 `directories[0]`。未覆盖根目录时同时扫描普通目录和 Seatbelt 沙盒的 `~/.cache/.gemini/tmp/`，同一路径只扫一次。只采 `chats/` 下的主会话，元数据更新、补丁和回退事件按非消息跳过。
 
@@ -52,4 +52,4 @@ CodeBuddy Code 读取器按上游打包代码实现，未真机验证。JSONL �
 
 WorkBuddy 读取器按上游打包的 CodeBuddy 运行时实现，未真机验证。桌面版实际数据目录及写入 JSONL 的会话覆盖范围待确认。
 
-`bun test plugins/agent-sessions`、`bun test`、`bunx tsc --noEmit -p .`。所有 fixture 均为合成数据，覆盖过滤、关闭时机、拆桶、迟到追加、字节增量、UTF-8 半行、巨型工具输出、字段乱序、压缩流、文件替换、八天清理及恢复、v1 迁移、CLI 协议和逐条 schema 校验。Antigravity 用例还覆盖子会话过滤、索引不可读、追加和旧游标续用。真机验证仅保留统计。
+`bun test plugins/agent-sessions`、`bun test`、`bunx tsc --noEmit -p .`。所有 fixture 均为合成数据，覆盖过滤、关闭时机、拆桶、迟到追加、字节增量、UTF-8 半行、巨型工具输出、字段乱序、压缩流、文件替换、八天清理及恢复、v1 迁移、CLI 协议和逐条 schema 校验。T3 Code 和 Antigravity SQLite 用例覆盖只采最终回复、数据库锁、续读和格式变化。真机验证仅保留统计。
