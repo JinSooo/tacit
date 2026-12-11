@@ -32,13 +32,14 @@ function sameMembers(item: TimelineSegment, members: ReadonlySet<string>) {
 /** Recut at most one requested day, inside the caller's write transaction. */
 export function segmentTarget(store: DistillStore, date: string, id: string, selection: Selection,
   options: SegmentReadOptions, mode: "legacy" | "edit" | "exclude"): Target {
+  if (id.startsWith("focus:")) return null;
   if (mode === "legacy") {
     const items: ReviewItem[] | undefined = store.day(date)?.detail?.items;
     const saved = Array.isArray(items) ? items.find(item => item.id === id) : undefined;
     if (saved && Array.isArray(saved.record_ids) && saved.record_ids.length) return !selection.members || sameMembers(saved, selection.members) ? { item: saved } : { changed: true };
   }
 
-  const row = store.dayView(date, options);
+  const row = store.dayView(date, { ...options, focus: false });
   const drafts = (row?.drafts ?? []) as DraftItem[];
   const visible = (item: TimelineSegment) => !options.visible || options.visible(item);
   if (mode === "legacy") return drafts.some(item => item.id === id && visible(item)) ? { changed: true } : null;
