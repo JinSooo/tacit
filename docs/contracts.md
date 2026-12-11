@@ -108,6 +108,8 @@ ZIP 里取 `聊天记录.txt`、`Chat History.txt` 或 `聊天記錄.txt`，优�
 
 第三方数据源的清单、安装、更新和卸载规范见 [plugins.md](plugins.md)。内置插件保留原来的来源名；扩展插件使用 `ext-…` id 和 `plugin.ext_…` source 命名空间。Mac 和 Windows 设置页通过 **添加数据源** 从清单生成配置表单（`access.readFiles` / `access.readDirectories` 对应原生文件/文件夹选择器），安装和更新确认后均停用，由用户开启。
 
+`source` 以 `plugin.ext_` 开头且 `context.extra.ai_session` 为数字 `1` 的记录按 AI 会话处理，写入时须提供稳定的 `source_ref`，来源名由运行器从插件清单的 `name` 写入 `context.extra.plugin_name`。
+
 插件是一个可执行程序（内置插件放在 `plugins/<名字>/`，第三方本地插件放在任意本地目录）。Windows 的第三方插件在 QuickJS WebAssembly 中使用受限文件读取接口，Mac 的第三方插件在系统只读沙箱中运行。插件**一次性运行**：读增量、输出、退出。由采集端（或开发期的 `hub run-plugin` / `hub plugin-run`）定时调用。
 
 ```
