@@ -93,7 +93,9 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         try { SecretKeySpec(raw, "AES") } finally { raw.fill(0) }
     }
     private val indexFile = File(dir, "index.enc")
-    private var loaded: JSONObject? = null
+    private val indexLoadLock = Any()
+    @Volatile private var loaded: JSONObject? = null
+    private var preparedIndex: Pair<JSONObject, Long>? = null
     private val unreadableClipIds = mutableSetOf<String>()
     /**
      * In memory the index keeps every clip under "clips" and every voice under "speakers". On disk only
@@ -101,14 +103,32 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
      * `<id>.speaker.enc`, so a save costs the same no matter how long recording has run.
      */
     override val index: JSONObject get() = loaded ?: run {
-        val started = System.nanoTime()
-        load().also { loaded = it }.also {
-            val voices = it.getJSONArray("speakers").length()
-            val loadMs = (System.nanoTime() - started) / 1_000_000
-            val dropped = dropUnusedSpeakers()
-            loadStats = "voices=$voices loadMs=$loadMs dropped=$dropped"
+        val (head, loadMs) = synchronized(indexLoadLock) {
+            val prepared = preparedIndex ?: readIndex()
+            loaded = prepared.first
+            preparedIndex = null
+            prepared
+        }
+        val voices = head.getJSONArray("speakers").length()
+        val dropped = dropUnusedSpeakers()
+        loadStats = "voices=$voices loadMs=$loadMs dropped=$dropped"
+        head
+    }
+
+    /** Read and decrypt the cold files before taking the runtime lock. The first locked user adopts the index. */
+    fun preloadIndex() {
+        if (loaded != null) return
+        synchronized(indexLoadLock) {
+            if (loaded == null && preparedIndex == null) preparedIndex = readIndex()
         }
     }
+
+    private fun readIndex(): Pair<JSONObject, Long> {
+        val started = System.nanoTime()
+        val head = load()
+        return head to (System.nanoTime() - started) / 1_000_000
+    }
+
     /** Debug numbers for the last index load: voices read, time spent decrypting, voices then deleted. */
     @Volatile var loadStats: String? = null
         private set
@@ -245,15 +265,15 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
 
     fun publishedAudioPreview(protection: AudioCleanupProtection,
-        hasLocalRecord: (String, String) -> Boolean): PublishedAudioPreview {
+        hasLocalRecord: (String, String) -> Boolean): PublishedAudioPreview = synchronized(indexLoadLock) {
         val sizes = publishedClipIds(protection, hasLocalRecord).associateWith { id ->
             (atomicCopyPaths(file(id)) + atomicCopyPaths(itemFile(id, META))).sumOf { it.storedBytes() }
         }.filterValues { it > 0 }
-        return PublishedAudioPreview(sizes.keys, sizes.values.sum())
+        PublishedAudioPreview(sizes.keys, sizes.values.sum())
     }
 
     fun reclaimPublishedAudio(preview: PublishedAudioPreview, protection: AudioCleanupProtection,
-        hasLocalRecord: (String, String) -> Boolean): ReclaimedSpace {
+        hasLocalRecord: (String, String) -> Boolean): ReclaimedSpace = synchronized(indexLoadLock) {
         var bytes = 0L
         var incomplete = false
         val removed = HashSet<String>()
@@ -270,11 +290,11 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             bytes += metadata.bytes
             incomplete = incomplete || metadata.incomplete
         }
-        loaded?.let { index ->
+        (loaded ?: preparedIndex?.first)?.let { index ->
             if (removed.isNotEmpty()) index.put("clips", JSONArray(index.getJSONArray("clips").objects()
                 .filterNot { it.getString("id") in removed }))
         }
-        return ReclaimedSpace(bytes, incomplete)
+        ReclaimedSpace(bytes, incomplete)
     }
 
     private fun readCleanupJson(file: File): JSONObject? {
@@ -449,10 +469,10 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
     /** Writes an encrypted file exactly as the store does; only for migration tests that need a layout-1 index. */
     @androidx.annotation.VisibleForTesting
-    internal fun writeLegacyIndex(plain: ByteArray) { loaded = null; write(indexFile, plain) }
+    internal fun writeLegacyIndex(plain: ByteArray) { loaded = null; preparedIndex = null; write(indexFile, plain) }
     /** Writes the legacy Keystore-encrypted layout; only for tests that need version 1 files on disk. */
     @androidx.annotation.VisibleForTesting
-    internal fun writeVersion1(name: String, plain: ByteArray) { loaded = null; atomicWrite(File(dir, name), sealWith(keystoreKey, 1, name, plain)) }
+    internal fun writeVersion1(name: String, plain: ByteArray) { loaded = null; preparedIndex = null; atomicWrite(File(dir, name), sealWith(keystoreKey, 1, name, plain)) }
     @androidx.annotation.VisibleForTesting
     internal fun versionOf(name: String) = version(File(dir, name))
     private fun write(file: File, plain: ByteArray) = atomicWrite(file, sealWith(dataKey, 2, file.name, plain))

@@ -909,7 +909,7 @@ class Vault(
         arrayOf(id, hub),
     ).use { it.moveToFirst() }
 
-    @Synchronized fun delete(id: String): Int = deleteRecords(listOf(id))
+    @Synchronized fun delete(id: String): Int = deleteRecords(listOf(id)).first
 
     @Synchronized internal fun localActivityDescriptions(): List<LocalActivityDescription> = localActivities.read()
 
@@ -928,12 +928,10 @@ class Vault(
         val legacyPairing = connection?.optBoolean("replayLegacy") == false
         val removed = transaction {
             val sources = requireLocalActivityRecords(ids)
-            val versions = ids.flatMap(::deletionTargets).toSet()
             for ((id, ref) in sources) {
                 db.execSQL("INSERT INTO pending_activity_audio VALUES(?,?)", arrayOf(id, ref))
-                deleteTree(id, destination, legacyPairing)
             }
-            versions
+            deleteTrees(sources.keys, destination, legacyPairing).second
         }
         // secure_delete is enabled. A later disk/notification failure cannot roll back this already committed batch.
         changes.value++
@@ -959,7 +957,7 @@ class Vault(
                  AND NOT EXISTS (SELECT 1 FROM sync_records s WHERE s.id=r.id AND s.state='remote')""",
             arrayOf(JSONArray(ids).toString(), Sources.AUDIO, prefs.device),
         ).use { cursor -> buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1)) } }
-        check(records.keys == ids && ids.none(::isRecordDeleted))
+        check(records.keys == ids && deletedRecordIds(ids).isEmpty())
         return records
     }
 
@@ -970,34 +968,45 @@ class Vault(
             buildList { while (c.moveToNext()) add(c.getString(0)) }
         }
         if (ids.isEmpty()) return emptySet()
-        val removed = ids.flatMap(::deletionTargets).toSet()
-        deleteRecords(ids)
-        return removed
+        return deleteRecords(ids).second
     }
 
-    private fun deleteRecords(ids: List<String>): Int {
+    private fun deleteRecords(ids: List<String>): Pair<Int, Set<String>> {
         val connection = syncConnection()
         val destination = connection.liveDestination()
         val legacyPairing = connection?.optBoolean("replayLegacy") == false
-        val count = transaction { ids.sumOf { deleteTree(it, destination, legacyPairing) } }
+        val result = transaction { deleteTrees(ids, destination, legacyPairing) }
         db.execSQL("VACUUM")
         changes.value++
-        if (destination != null && count != 0) onSendableChange()
-        return count
+        if (destination != null && result.first != 0) onSendableChange()
+        return result
     }
 
-    private fun deletionTargets(id: String): List<String> = db.rawQuery(
-        """WITH RECURSIVE targets(id) AS (
-             SELECT ?
-             UNION SELECT r.id FROM records r JOIN targets t ON r.corrects=t.id
-             UNION SELECT r.id FROM records r JOIN targets t
-               ON json_extract(r.wire,'$.context.extra.$LINE_CORRECTION_KEY.expected_revision_id')=t.id
-               WHERE r.source='manual.correction'
-           ) SELECT id FROM targets""", arrayOf(id),
-    ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+    private fun deleteTrees(
+        roots: Collection<String>, destination: SyncDestination?, legacyPairing: Boolean,
+    ): Pair<Int, Set<String>> {
+        val targets = deletionTargets(roots)
+        val removed = mutableSetOf<String>()
+        val count = roots.sumOf { root ->
+            // A prior root may have reached a shared descendant. Only repeat the old tombstone operation for the root.
+            val remaining = targets.getValue(root).filter { removed.add(it) || it == root }
+            deleteTree(root, destination, legacyPairing, remaining)
+        }
+        return count to removed
+    }
 
-    private fun deleteTree(id: String, destination: SyncDestination?, legacyPairing: Boolean = false): Int {
-        val ids = deletionTargets(id)
+    private fun deletionTargets(roots: Collection<String>): Map<String, List<String>> = db.rawQuery(
+        RECORD_DELETION_TARGETS, arrayOf(JSONArray(roots).toString()),
+    ).use { c ->
+        buildMap<String, MutableList<String>> {
+            while (c.moveToNext()) getOrPut(c.getString(0), ::mutableListOf).add(c.getString(1))
+        }
+    }
+
+    private fun deleteTree(
+        id: String, destination: SyncDestination?, legacyPairing: Boolean = false,
+        ids: List<String> = deletionTargets(listOf(id)).getValue(id),
+    ): Int {
         // Deleting a correction changes the root's effective text too. Resolve it while all links still exist.
         val root = rootOf(id)
         val aliasScope = get(root)?.takeIf { it.source == Sources.AUDIO }?.let { participantScope(root) }
@@ -1087,6 +1096,17 @@ class Vault(
         db.rawQuery("SELECT 1 FROM tombstones WHERE hash=?", arrayOf(hash(key))).use { it.moveToFirst() }
 
     @Synchronized internal fun isRecordDeleted(id: String): Boolean = hasTombstone("id:$id")
+
+    @Synchronized internal fun deletedRecordIds(ids: Set<String>): Set<String> {
+        if (ids.isEmpty()) return emptySet()
+        val digest = MessageDigest.getInstance("SHA-256")
+        val idByHash = ids.associateBy { hash("id:$it", digest) }
+        // Bind a single parameter even when there are more IDs than SQLite allows in a placeholder list.
+        return db.rawQuery(
+            "SELECT hash FROM tombstones WHERE hash IN (SELECT value FROM json_each(?))",
+            arrayOf(JSONArray(idByHash.keys).toString()),
+        ).use { c -> buildSet { while (c.moveToNext()) add(idByHash.getValue(c.getString(0))) } }
+    }
 
     private fun tombstone(key: String) {
         db.execSQL("INSERT OR IGNORE INTO tombstones(hash) VALUES(?)", arrayOf(hash(key)))
@@ -1548,7 +1568,13 @@ class Vault(
         )"""
     }
 
-    private fun hash(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+    private fun hash(text: String, digest: MessageDigest = MessageDigest.getInstance("SHA-256")) =
+        buildString(64) {
+            for (byte in digest.digest(text.toByteArray())) {
+                append(Character.forDigit((byte.toInt() ushr 4) and 0xf, 16))
+                append(Character.forDigit(byte.toInt() and 0xf, 16))
+            }
+        }
 }
 
 /** Record mutations stored together as one incoming page. */
@@ -1691,3 +1717,16 @@ internal fun syncContentChanged(before: JSONObject?, after: JSONObject?): Boolea
     (before == null) != (after == null) || before.liveDestination() != after.liveDestination() ||
         before?.optString("device") != after?.optString("device") ||
         before?.optBoolean("removed") != after?.optBoolean("removed")
+
+/** The cross join lets recursion probe the materialized revision keys after parsing each edit once. */
+internal const val RECORD_DELETION_TARGETS = """WITH RECURSIVE
+    revisions(expected,id) AS MATERIALIZED (
+        SELECT json_extract(wire,'$.context.extra.$LINE_CORRECTION_KEY.expected_revision_id'), id
+        FROM records WHERE source='manual.correction'
+    ),
+    targets(root,id) AS (
+        SELECT value,value FROM json_each(?)
+        UNION SELECT t.root,r.id FROM targets t JOIN records r ON r.corrects=t.id
+        UNION SELECT t.root,r.id FROM targets t CROSS JOIN revisions r ON r.expected=t.id
+    )
+    SELECT root,id FROM targets"""

@@ -143,7 +143,8 @@ class AudioController internal constructor(
         synchronized(runtime.lock) { runtime.queries.macVoiceKnown() }
     }
     fun listSpeakers(includeIgnored: Boolean = false): CompletableFuture<List<AudioSpeaker>> = runtime.read {
-        synchronized(runtime.lock) { runtime.queries.listSpeakers(includeIgnored) }
+        runtime.store.preloadIndex()
+        runtime.queries.listSpeakers(includeIgnored, runtime.lock)
     }
     internal fun namedSpeakerEvidence(): CompletableFuture<Map<String, Set<String>>> = runtime.read {
         synchronized(runtime.lock) {
@@ -200,6 +201,7 @@ class AudioController internal constructor(
     fun importModels(tree: Uri): CompletableFuture<Unit> = runtime.importModels { runtime.models.import(tree) }
     fun installStagedModels(): CompletableFuture<Unit> = runtime.importModels { runtime.models.installStaged() }
     fun prune(): CompletableFuture<Unit> = runtime.change {
+        runtime.store.preloadIndex()
         synchronized(runtime.lock) {
             runtime.pruneAudioLocked(runtime.retentionDays())
         }
@@ -308,7 +310,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     private val barrier = LocalAudioBarrier(lock, ::initializeLocked)
     val store = EncryptedAudioStore(context, playback::stopClip) { barrier.done }
     val ledger = AudioLedger(store)
-    val queries = AudioQueries(store, ledger, ::retentionDays, ::sampledSpeakers, ::voiceprint)
+    val queries = AudioQueries(store, ledger, ::retentionDays, ::voiceprint)
     @Volatile private var activityAudioPending = false
 
     /** Only this phone's setting decides automatic expiry; a computer's value never does. */
@@ -668,6 +670,7 @@ internal class AudioRuntime private constructor(val context: Context) {
                 val destination = runCatching { app.vault.operationDestination() }.getOrNull()
                 val scope = destination?.let(::operationScope)
                 // A discard (generation bump) or pause queued after capture still wins.
+                store.preloadIndex()
                 val clip = synchronized(lock) {
                     if (token == generation && allowed() && !isForgotten(start, start + copy.size * 1000L / SAMPLE_RATE)) {
                         store.add(copy, start, scope, captureRun, captureElapsed)
@@ -751,6 +754,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     fun drain(): AudioDrainOutcome {
         val token = generation
         requireInitialized()
+        store.preloadIndex()
         val (policy, voiceprint) = synchronized(lock) {
             store.prune(retentionDays())
             reconcileManualStatusesLocked()
@@ -788,15 +792,6 @@ internal class AudioRuntime private constructor(val context: Context) {
         }
         reportProcessingProblem(token, R.string.audio_processing_failed, failed = hadFailure)
         return AudioDrainOutcome(deferred, retry)
-    }
-    /** Voices that still have audio to play, in one pass instead of searching every clip once per voice. */
-    fun sampledSpeakers(): Set<String> {
-        val found = HashSet<String>()
-        for (clip in store.clips()) {
-            val voices = clip.getJSONArray("utterances").objects().map { it.getString("speaker") }
-            if (voices.any { it !in found } && store.exists(clip.getString("id"))) found += voices
-        }
-        return found
     }
     fun sample(id: String): SpeakerSample? = pickSpeakerSample(store.clips(), id, store::exists)
     fun conversationSample(conversationId: String): Triple<String, Int, Int>? =

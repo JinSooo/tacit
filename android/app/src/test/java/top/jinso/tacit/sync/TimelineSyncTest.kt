@@ -219,7 +219,7 @@ class TimelineSyncTest {
         val data = original.getJSONObject("data")
         val organized = data.getJSONObject("detail").getJSONArray("items").getJSONObject(0)
         data.put("drafts", JSONArray(listOf(JSONObject(organized.toString()).put("id", "draft"))))
-        val localCache = TimelineCache(disk, isDeleted = { false }) { today }.apply {
+        val localCache = TimelineCache(disk, deletedRecords = { emptySet() }) { today }.apply {
             bind("test-hub:test-phone")
             apply(1, 1, JSONArray(listOf(original)))
         }
@@ -457,6 +457,32 @@ class TimelineSyncTest {
             .localDays(Instant.parse("2026-11-24T15:00:00Z"), tokyo).getValue(today).overview)
     }
 
+    @Test fun bindingChecksAllCachedRecordIdsInOneBatch() {
+        val ids = (1..2_000).map { "recording-$it" }.toSet()
+        val other = item("other", "${today}T10:00:00+08:00", "another fixture")
+            .put("record_ids", JSONArray(listOf("unrelated")))
+        val recording = item("audio", "${today}T10:01:00+08:00", "fictional recording")
+            .put("record_ids", JSONArray(ids))
+        cache.apply(1, 2, JSONArray(listOf(day(today, 2, "+08:00", "example", listOf(other, recording), listOf(recording)))))
+
+        var queries = 0
+        val requested = mutableSetOf<String>()
+        val restored = TimelineCache(disk, deletedRecords = { batch ->
+            queries++
+            requested += batch
+            batch intersect setOf("recording-731")
+        }, zone = { taipei }) { today }.apply { bind("test-hub:test-phone") }
+
+        val restoredDay = restored.snapshots.value.days.getValue(today)
+        assertEquals(ids + "unrelated", requested)
+        assertEquals(listOf("other"), restoredDay.items.map { it.id })
+        assertTrue(restoredDay.drafts.isEmpty())
+        assertNull(restoredDay.overview)
+        assertEquals(ProjectionCursor(1, 2), restored.cursor)
+        println("Cached record IDs: ${requested.size}, deletion queries: $queries")
+        assertEquals(1, queries)
+    }
+
     // 回归（2026-11-24 审查第 2 条）
     @Test fun withdrawingLocalDeleteKeepsOtherSegmentsAndCannotBeUndoneByAnOldReply() {
         val unrelated = today.minusDays(1)
@@ -470,7 +496,7 @@ class TimelineSyncTest {
         otherDay.getJSONObject("data").getJSONObject("detail").getJSONArray("items").getJSONObject(0)
             .put("record_ids", JSONArray(listOf("other-day-record")))
         val gone = mutableSetOf<String>()
-        val localCache = TimelineCache(disk, isDeleted = { it in gone }) { today }.apply {
+        val localCache = TimelineCache(disk, deletedRecords = { it intersect gone }) { today }.apply {
             bind("test-hub:test-phone")
             apply(1, 2, JSONArray(listOf(original, otherDay)))
         }
@@ -483,7 +509,7 @@ class TimelineSyncTest {
         assertEquals("安排展览", localCache.snapshots.value.days[unrelated]?.overview)
         assertEquals(ProjectionCursor(1, 2), localCache.cursor)
         assertEquals(1, localCache.snapshots.value.invalidation)
-        val restarted = TimelineCache(disk, isDeleted = { it in gone }) { today }.apply {
+        val restarted = TimelineCache(disk, deletedRecords = { it intersect gone }) { today }.apply {
             bind("test-hub:test-phone")
             apply(1, 3, JSONArray(listOf(original.put("seq", 3))))
         }

@@ -147,6 +147,17 @@ import Testing
   private let plain = "·小松\n2026-12-1 10:21\n样例正文\n"
   private let zone = TimeZone(secondsFromGMT: 0)!
 
+  @Test func sharedTranscriptNamesBeatLongerAttachments() throws {
+    struct Fixtures: Decodable { let archive_transcript_names: [String] }
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../schema/fixtures/wechat-forward.json").standardizedFileURL
+    let names = try JSONDecoder().decode(Fixtures.self, from: Data(contentsOf: url)).archive_transcript_names
+    for name in names {
+      let entries = [ZipEntry("attachment.txt", text: plain + plain), ZipEntry("export/" + name, text: plain)]
+      #expect(try read(zip(entries))?.map(\.body) == ["样例正文"], Comment(rawValue: name))
+    }
+  }
+
   @Test func storedRootBeatsAttachmentTextAndDeflatedAttachments() throws {
     let name = "Images, videos, and files in chat history/"
     let entries = [
