@@ -13,6 +13,7 @@ import type { ReviewItem } from "../src/distill/day-review.ts";
 import { localDateString } from "../src/local-date.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { updateGeneral } from "../src/general-settings.ts";
+import { expireScreenTextBatch } from "../src/screen-text-retention.ts";
 import { emptyDayOutput, fixture, setup, weChatMessage } from "./helpers.ts";
 
 const snapshot_id = "a".repeat(64), hub_id = "fixture", now = Date.parse("2026-11-24T00:00:00Z");
@@ -97,6 +98,21 @@ test("批次回执可重放，墓碑与冲突不覆盖，等价原记录映射�
     expect(send("status", { session_id }).body).toMatchObject({
       confirmed_batches: 1, confirmed_records: 7, next_batch_number: 2, finished_at: null,
     });
+  } finally { ctx.cleanup(); }
+});
+
+test("history replay matches expired screen records without bringing the original text back", () => {
+  const ctx = setup();
+  try {
+    const original = fixture({ body: "Synthetic seed shelf", source_ref: "seed-shelf" });
+    const { batch } = importFixture(ctx.db);
+    expect(batch(1, [original]).body).toMatchObject({ counts: { added: 1 } });
+    expect(expireScreenTextBatch(ctx.db, now)).toBe(1);
+    const expired = { ...original, body: "", context: { extra: { body_expired_at: new Date(now - 1000).toISOString() } } };
+    expect(batch(2, [original]).body).toMatchObject({ counts: { exists: 1 } });
+    expect(batch(3, [expired]).body).toMatchObject({ counts: { exists: 1 } });
+    expect(batch(4, [{ ...original, body: "Different synthetic text" }]).body).toMatchObject({ counts: { conflict: 1 } });
+    expect(ctx.db.stored(original.id)).toMatchObject({ body: "", body_expired: true });
   } finally { ctx.cleanup(); }
 });
 

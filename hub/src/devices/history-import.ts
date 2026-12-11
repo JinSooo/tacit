@@ -6,6 +6,8 @@ import { distillExclusionPrefix, eligibleDistillVersion, markDistillExclusions }
 import { DistillStore } from "../distill/store.ts";
 import { localDateString, localDayStart, localDayStartAt } from "../local-date.ts";
 import { redactString } from "../redact.ts";
+import { recordTextHash } from "../record-catalog.ts";
+import { screenTextExpired } from "../screen-text-retention.ts";
 import { deviceID, object } from "./envelope.ts";
 import { auditSecurity } from "../security-audit.ts";
 import { projectionWithdrawal } from "./projection-store.ts";
@@ -297,6 +299,8 @@ class HistoryImport {
     const scope = new Map((JSON.parse(session.identities) as HistoricalIdentity[]).map(i => [i.device, i.sources]));
     const byId = this.sql.prepare("SELECT id FROM records WHERE id=?");
     const byKey = this.sql.prepare("SELECT id FROM records WHERE source=? AND source_ref=?");
+    const digest = this.sql.prepare<[string], { text_hash: Buffer | null }>(
+      "SELECT text_hash FROM record_ingest_seq WHERE record_id=?");
     const mapped = this.sql.prepare<[string, string], { remote_id: string }>(
       "SELECT remote_id FROM history_import_ids WHERE session_id=? AND source_id=?");
     const map = this.sql.prepare("INSERT OR IGNORE INTO history_import_ids VALUES(?,?,?)");
@@ -345,8 +349,16 @@ class HistoryImport {
         return byId.get(previous.remote_id) ? conflict() : { id, status: "deleted" };
       }
       if (found) {
-        const { corrections: _, t_received: __, ...stored } = this.hub.get(found)!;
-        if (this.isPrivate(found) || comparable(stored) !== comparable(record)) return conflict();
+        const { corrections: _, t_received: __, body_expired: expired, ...stored } = this.hub.get(found)!;
+        if (this.isPrivate(found)) return conflict();
+        let replay = record;
+        if (expired && (screenTextExpired(record) || record.body !== "" &&
+            digest.get(found)?.text_hash?.equals(recordTextHash(record.title, record.body)))) {
+          // The original digest can identify a replay without restoring its text.
+          replay = { ...record, body: "", context: { ...record.context,
+            extra: { ...record.context?.extra, body_expired_at: stored.context?.extra?.body_expired_at } } };
+        }
+        if (comparable(stored) !== comparable(replay)) return conflict();
         map.run(session.id, record.id, found);
         if (distill_excluded) excluded.add(found);
         return { id, status: "exists", remote_id: found };

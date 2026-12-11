@@ -20,6 +20,7 @@ import { redactRecord, redactString } from "./redact.ts";
 import { AUDIO_SOURCES, deviceAllowsSource, isWeChatSource, localAudioCaptureSchema, requiresSourceRef } from "./record-sources.ts";
 import { bigram, recordListCursor, recordSearchIndexes, selectRecordPage, type RecordListOptions } from "./record-search.ts";
 import { checkRecordFts, insertRecordFts, rebuildRecordFts, recordFtsSchema, startRecordFtsMaintenance } from "./record-fts.ts";
+import { screenTextExpired, screenTextRetentionIndex, startScreenTextRetention } from "./screen-text-retention.ts";
 import { ensureChatAliasState } from "./chat-aliases.ts";
 import { learnForwardedChatLinks, weChatCopies, windowChatNames } from "./wechat-match.ts";
 import { isForwardImport } from "./chat.ts";
@@ -44,7 +45,7 @@ import { participantAliasChange, participantAliasSchema, participantScope, prune
 import { conversationRelistenSchema } from "./conversation-relisten.ts";
 import type { ParticipantSearchHit } from "./conversation-participant-alias.ts";
 
-export type StoredRecord = RecordV1 & { t_received: string };
+export type StoredRecord = RecordV1 & { t_received: string; body_expired?: true };
 export interface IngestResult {
   accepted: number; duplicates: number; verified_duplicates?: number; summary_exclusions?: true;
   rejected: { index: number; errors: string[]; status?: number; conflict?: LineConflict }[];
@@ -144,6 +145,12 @@ export function decode(row: Row, body = true, received = true): RecordV1 {
     result[field] = jsonFields.has(field) && typeof value === "string" ? JSON.parse(value) : value;
   }
   return result as unknown as StoredRecord;
+}
+
+function readStoredRecord(row: Row, body = true): StoredRecord {
+  const record = decode(row, body);
+  if (screenTextExpired(record)) record.body_expired = true;
+  return record;
 }
 
 export class HubDB {
@@ -272,6 +279,7 @@ export class HubDB {
         ensureTimelineCorrectionProjections(this.db);
         ensureDraftCorrectionProjections(this.db);
         this.db.exec(recordSearchIndexes);
+        this.db.exec(screenTextRetentionIndex);
         this.db.exec(`CREATE INDEX IF NOT EXISTS records_span_end ON records(julianday(t_end),t_start_ms,id)
           WHERE t_end IS NOT NULL AND source != 'manual.correction'`);
         // JSON-only migration. Keep the schema version so older readers can still open the database.
@@ -362,6 +370,9 @@ export class HubDB {
 
   checkRecordSearchIndex(): void { checkRecordFts(this); }
   rebuildRecordSearchIndex(): void { rebuildRecordFts(this); this.recordFtsMaintenance?.markActivity(true); }
+  startScreenTextRetention(): () => void {
+    return startScreenTextRetention(this, () => this.recordFtsMaintenance?.markActivity(true));
+  }
 
   ingest(records: unknown[], device?: string, platform = "android", options: {
     crossDeviceCorrections?: boolean; verifyAudioDuplicate?: boolean; publicLineCorrections?: boolean; fromRelay?: boolean;
@@ -614,7 +625,7 @@ export class HubDB {
         SELECT r.rowid,${columns} FROM json_each(?) page CROSS JOIN records r ON r.rowid=page.value ORDER BY page.key
       `).all(JSON.stringify(keys.map(key => key.rowid))).map(row => {
         const hit = aliasHits.get(Number(row.rowid));
-        return { ...decode(row, body), ...(hit ? { participant_match: hit } : {}) };
+        return { ...readStoredRecord(row, body), ...(hit ? { participant_match: hit } : {}) };
       }) : [];
       const last = keys.at(-1);
       return {
@@ -626,7 +637,7 @@ export class HubDB {
 
   stored(id: string): StoredRecord | null {
     const row = (this.recordByIdStmt ??= this.db.prepare<[string], Row>("SELECT rowid,* FROM records WHERE id=?")).get(id);
-    return row ? decode(row) : null;
+    return row ? readStoredRecord(row) : null;
   }
 
   get(id: string): (StoredRecord & { corrections: StoredRecord[] }) | null {
@@ -635,7 +646,7 @@ export class HubDB {
     const corrections = (this.correctionsByTargetStmt ??= this.db.prepare<[string, string], Row>(`
       ${correctionFamily("?")}
       SELECT r.rowid,r.* FROM family f CROSS JOIN records r ON r.id=f.id WHERE r.id<>?
-      ORDER BY f.t_start_ms,f.id`)).all(id,id).map(r => decode(r));
+      ORDER BY f.t_start_ms,f.id`)).all(id,id).map(r => readStoredRecord(r));
     return { ...record, corrections };
   }
 
@@ -656,7 +667,7 @@ export class HubDB {
       FROM records r JOIN records root ON root.id=(${recordRoot("r")})
       JOIN records v ON v.id=COALESCE(${newestCorrection("root.id")},root.id)
       WHERE r.id=?`)).get(id);
-    return row ? decode({ ...row, context: row.root_context, people: row.people ?? row.root_people, media: row.media ?? row.root_media,
+    return row ? readStoredRecord({ ...row, context: row.root_context, people: row.people ?? row.root_people, media: row.media ?? row.root_media,
       sensitivity: row.inherited_private ? "private" : row.sensitivity }) : null;
   }
 

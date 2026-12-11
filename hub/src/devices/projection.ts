@@ -646,8 +646,10 @@ export class Projection {
         const entry = versions[part]!;
         const visible = includePrivate || this.public(entry.id);
         const { id: version, device, source, kind, t_start, t_end, title, source_ref, context, people, capture, sensitivity, redactions, corrects, t_received } = entry;
-        const meta = visible ? { id: version, device, source, kind, t_start, t_end, title, source_ref, context, people, capture, sensitivity, redactions, corrects, t_received, schema: entry.schema }
+        const meta = visible ? { id: version, device, source, kind, t_start, t_end, title, source_ref, context, people, capture,
+          sensitivity, redactions, corrects, t_received, schema: entry.schema, body_expired: entry.body_expired }
           : { id: version, redacted_private: true };
+        if (visible && entry.body_expired) offset = 0;
         const points = visible ? Array.from(entry.body) : [];
         const edits = visible && relisten?.revision_id === version && relisten.lines.length
           ? positionedRelistenLines(points, relisten.lines, offset) : [];

@@ -138,9 +138,10 @@ async function serve(args: string[] = []): Promise<void> {
     // 中枢单线程，同步等锁会阻塞所有请求，因此迁移完成后只短暂等锁。
     database.db.pragma("busy_timeout=300");
     failure = "unknown";
+    const stopScreenTextRetention = database.startScreenTextRetention();
     const stopScheduledBackup = startScheduledBackup(config.dataDir, configuredTZ);
     const stopRetention = startLogRetention(config.dataDir);
-    stopLogs = () => { stopScheduledBackup(); stopRetention(); };
+    stopLogs = () => { stopScreenTextRetention(); stopScheduledBackup(); stopRetention(); };
     const cleanup = () => { stopTimezone?.(); stopLogs?.(); database.close(); };
     let stopping = false;
     const stop = async () => {
