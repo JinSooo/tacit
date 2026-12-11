@@ -131,6 +131,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Android
 
+### 0.14.1 (2026-12-11)
+
+- If recording was on when your phone restarts or Tacit updates, a **Recording stopped** notification appears. Tap it to keep recording. Android doesn't let apps turn the microphone back on by themselves.
+
+[Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.14.1)
+
 ### 0.14.0 (2026-12-11)
 
 - Type a question in search and tap **Ask**. When the phone is connected to your computer, the answer comes from all the computer's records, just like on Mac. Otherwise it uses the phone's summary model and only this phone's conversations. Tap a number in the answer to open the line it came from.

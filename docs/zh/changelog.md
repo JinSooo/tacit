@@ -1,4 +1,4 @@
-<!-- source: docs/changelog.md @ 1d8a1c35a6eb7c6d7e88b04385598ff68e3ea2ba -->
+<!-- source: docs/changelog.md @ c9ec0d448e61738d483dcb6555e24085bb50bbce -->
 
 [English](../changelog.md) | 简体中文
 
@@ -132,6 +132,12 @@
 [GitHub 发布详情](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.14.1 (2026-12-11)
+
+- 手机重启或 Tacit 更新后，如果之前开着录音，通知栏会出现 **录音停了**，点一下就接着录。安卓不允许应用自己重新打开麦克风。
+
+[GitHub 发布详情](https://github.com/JinSooo/tacit/releases/tag/android-v0.14.1)
 
 ### 0.14.0 (2026-12-11)
 
