@@ -26,11 +26,12 @@ public extension L10n {
     public static var agentDirectNotice: String { L10n.text(zh: "连接 AI 工具需要直连远端后台。", en: "Connect directly to the remote background service to manage AI tools.") }
     public static var openBackendSettings: String { L10n.text(zh: "前往后台服务", en: "Open Background service") }
     public static var developmentBuild: String { L10n.text(zh: "开发版", en: "Development build") }
-    public static var startAtLogin: String { L10n.text(zh: "登录时启动", en: "Start at login") }
+    public static var startAtLogin: String { L10n.text(zh: "开机自启", en: "Start at login") }
     public static var mixedStartup: String { L10n.text(zh: "部分启动项的设置不一致，重新打开这个开关可统一。", en: "Turn this on again to apply the same setting to all startup items.") }
     public static var startupIncomplete: String { L10n.text(zh: "启动配置不完整，请重新安装应用。", en: "Reinstall Tacit to complete the startup configuration.") }
     public static var appearance: String { L10n.text(zh: "外观", en: "Appearance") }
     public static var themeColor: String { L10n.text(zh: "主题色", en: "Theme color") }
+    public static var textSize: String { L10n.text(zh: "文字大小", en: "Text size") }
     public static func aboutSetting(_ topic: String) -> String { L10n.text(zh: "了解\(topic)", en: "About \(topic)") }
     public static var startupNote: String { L10n.text(zh: "关闭后，本次记录会继续。", en: "Recording continues for this session if you turn this off.") }
     public static var revertChanges: String { L10n.text(zh: "撤销修改", en: "Revert changes") }
@@ -528,7 +529,7 @@ public extension L10n {
     public static var temporaryAppLocation: String { L10n.text(zh: "macOS 正把 Tacit 放在临时位置运行", en: "macOS is running Tacit from a temporary location") }
     public static var moveAppAndBack: String { L10n.text(zh: "在访达里把 Tacit 从“应用程序”拖到桌面，再拖回“应用程序”，然后重新打开。", en: "In Finder, move Tacit from Applications to the desktop and back, then open it again.") }
     public static var moveAppToApplications: String { L10n.text(zh: "请先把 Tacit 拖到“应用程序”文件夹", en: "Move Tacit to the Applications folder") }
-    public static var launchFromApplications: String { L10n.text(zh: "从“应用程序”文件夹打开后，Tacit 才能在后台持续记录，并在登录时自动启动。", en: "Open Tacit from Applications to record in the background and start automatically at login.") }
+    public static var launchFromApplications: String { L10n.text(zh: "从“应用程序”文件夹打开后，Tacit 才能在后台持续记录，并开机自启。", en: "Open Tacit from Applications to record in the background and start automatically at login.") }
     public static var openApplications: String { L10n.text(zh: "打开“应用程序”文件夹", en: "Open Applications folder") }
     public static var quit: String { L10n.text(zh: "退出", en: "Quit") }
     public static var backendSwitchBusy: String { L10n.text(zh: "后台切换已经在进行。", en: "A background service switch is already in progress.") }

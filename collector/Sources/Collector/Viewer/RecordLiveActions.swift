@@ -182,7 +182,7 @@ struct RecordLiveActions<Actions: View, Leading: View, Trailing: View>: View {
           .id(version.id)
           .frame(height: 170)
           .card(Radius.control)
-        HStack(spacing: 8) {
+        FlowLayout(spacing: 8) {
           if markable(selection, in: version) {
             QuoteMarkAction(record: detail.record.id, version: version.id, range: selection, binding: binding)
               .id([version.id, String(selection.location), String(selection.length)])
@@ -321,6 +321,7 @@ struct RecordLiveActions<Actions: View, Leading: View, Trailing: View>: View {
 
 /// “…”里打开的一块：标题写它是什么，右边“收起”。
 private struct RecordActionPanel<Content: View>: View {
+  @Environment(\.readingScale) private var readingScale
   let title: String
   let close: () -> Void
   @ViewBuilder let content: Content
@@ -328,11 +329,11 @@ private struct RecordActionPanel<Content: View>: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(alignment: .firstTextBaseline) {
-        Text(title).sectionTitle()
+        Text(title).sectionTitle(readingScale: readingScale)
         Spacer(minLength: 12)
-        Button(L10n.collapse, action: close).buttonStyle(.accentLink).font(.system(size: TextSize.meta))
+        Button(L10n.collapse, action: close).buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
       }
-      content
+      content.font(.system(size: TextSize.scaled(TextSize.body, readingScale)))
     }
     .transition(.reveal)
   }
@@ -340,6 +341,7 @@ private struct RecordActionPanel<Content: View>: View {
 
 /// The native selection is confined to one stored body, including its original line breaks.
 struct RecordQuoteField: NSViewRepresentable {
+  @Environment(\.readingScale) private var readingScale
   let text: String
   let label: String
   @Binding var selection: NSRange
@@ -374,7 +376,7 @@ struct RecordQuoteField: NSViewRepresentable {
     editor.autoresizingMask = [.width]
     editor.textContainer?.widthTracksTextView = true
     editor.textContainerInset = NSSize(width: 8, height: 8)
-    editor.font = .systemFont(ofSize: TextSize.body)
+    editor.font = .systemFont(ofSize: TextSize.scaled(TextSize.body, readingScale))
     editor.delegate = context.coordinator
     scroll.documentView = editor
     return scroll
@@ -385,6 +387,8 @@ struct RecordQuoteField: NSViewRepresentable {
     context.coordinator.field = self
     editor.onCopy = copy
     editor.setAccessibilityLabel(label)
+    let size = TextSize.scaled(TextSize.body, readingScale)
+    if editor.font?.pointSize != size { editor.font = .systemFont(ofSize: size) }
     if !editor.string.utf8.elementsEqual(text.utf8) {
       let initial = selection
       editor.string = text

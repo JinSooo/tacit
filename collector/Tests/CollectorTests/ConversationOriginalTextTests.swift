@@ -40,3 +40,28 @@ import Testing
   #expect(view.transcriptSize(width: 320) == size)
   #expect(view.sourceRect(for: secondRange) == secondRect)
 }
+
+@MainActor
+@Test func resizingAnOpenTranscriptPreservesTheSelectedOriginal() throws {
+  let text = "First check the sample.\n" + String(repeating: "再核对尺寸。 ", count: 12)
+  let view = ConversationOriginalTextView()
+  view.setTranscript(text)
+  let width: CGFloat = 280
+  let standard = view.transcriptSize(width: width)
+  view.setFrameSize(standard)
+  let range = try #require(ConversationOriginalText.ranges(in: text, for: [1])[1])
+  view.setSelectedRange(range)
+  view.setHighlights([range], color: .systemTeal)
+
+  view.setTranscript(text, fontSize: ReadingTextSize.largest.readingSize)
+  let enlarged = view.transcriptSize(width: width)
+  view.setFrameSize(enlarged)
+
+  #expect(enlarged.width == standard.width)
+  #expect(enlarged.height > standard.height)
+  #expect(view.selectedRange() == range)
+  #expect(view.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: range.location,
+                                                  effectiveRange: nil) != nil)
+  let source = try #require(view.sourceRect(for: range))
+  #expect(source.maxY <= enlarged.height)
+}
