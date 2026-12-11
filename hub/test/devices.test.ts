@@ -9,7 +9,8 @@ import { DistillStore, type Fact } from "../src/distill/store.ts";
 import { DistillRequests } from "../src/distill/requests.ts";
 import { projectDecisions } from "../src/distill/project-decisions.ts";
 import type { DraftItem, ReviewItem } from "../src/distill/day-review.ts";
-import { assignStep, conversationStep, sliceStep, type LLM } from "../src/distill/run.ts";
+import { assignStep, conversationStep, dayStep, distillRound, sliceStep, type LLM } from "../src/distill/run.ts";
+import { conversationReview } from "../src/distill/conversation-review.ts";
 import { excludedDistillRoot, markDistillExclusions } from "../src/distill/segment-exclusion.ts";
 import { projectionWithdrawal } from "../src/devices/projection-store.ts";
 import { identityFromRaw, openRequest, readEnvelope, suite, utf8 } from "../src/devices/envelope.ts";
@@ -1293,6 +1294,59 @@ test("only an opted-in paired Android receives changed vocabulary with its summa
     expect((await read(phone, "0".repeat(64))).body).toMatchObject({ known_terms: [] });
     expect((await put(false)).status).toBe(200);
     expect((await read(phone, "0".repeat(64))).body).not.toHaveProperty("known_terms");
+  } finally { await hub.dispose(); }
+});
+
+test("手机通过设备通道上传的单场总结直接进入时间线，并唤醒已收尾日期以更新版本", async () => {
+  const hub = await runningHub();
+  try {
+    expect((await hub.admin("/v1/settings/general", "PUT", { language: "zh" })).status).toBe(200);
+    const phone = await hub.pair();
+    const audio = fixture({ device: phone.device!, source: "android.audio", kind: "span",
+      source_ref: "audio:synthetic-greenhouse", t_start: "2026-11-08T10:00:00+08:00", t_end: "2026-11-08T10:06:00+08:00",
+      title: "对话记录", body: `[10:00:00] 我：${"花盆已经移到温室东侧，浇水改为每周一次。".repeat(16)}`, capture: { method: "asr" } });
+    expect((await phone.send("ingest", { records: [audio] })).body).toMatchObject({ accepted: 1 });
+    const put = (title: string, summary: string) =>
+      phone.send("conversations.put", { summarizing: true, summaries: [{ id: audio.id, record_ids: [audio.id], title, summary, points: [] }] });
+    expect((await put("温室换盆", "花盆已移到温室东侧。")).body).toMatchObject({ saved: [audio.id], stale: [] });
+    const at = Date.parse(audio.t_start), date = localDateString(at), midnight = localDayStartAt(at, 1);
+    const store = new DistillStore(hub.db), calls: (string | undefined)[] = [];
+    const llm: LLM = { async complete<T>(request: Parameters<LLM["complete"]>[0]) {
+      calls.push(request.task);
+      if (request.task !== "day_brief") return { ok: false as const, error: "bad_request", ms: 1 };
+      return { ok: true as const, data: { summary: "核对了温室的苗床。已经换好花盆。" } as T, ms: 1 };
+    } };
+    await distillRound({ db: hub.db, llm, now: () => at + 40 * minute, checkModelConfig: () => "no synthetic model" },
+      { days: "all", enabledDefault: at });
+    expect(store.dayView(date, { now: at + 40 * minute })?.detail?.items)
+      .toMatchObject([{ id: audio.id, title: "温室换盆", description: "花盆已移到温室东侧。" }]);
+    expect(calls).toEqual([]);
+    await dayStep({ db: hub.db, llm }, store, date, midnight);
+    expect(store.day(date)?.detail?.items).toMatchObject([{ id: audio.id, title: "温室换盆", description: "花盆已移到温室东侧。" }]);
+    expect(calls).toEqual(["day_brief"]);
+    expect(store.day(date)?.needs_regen).toBe(0);
+    expect((await put("温室浇水时间", "下周起每周浇水一次。")).body).toMatchObject({ saved: [audio.id], stale: [] });
+    expect(store.day(date)?.needs_regen).toBe(1);
+    await dayStep({ db: hub.db, llm }, store, date, midnight + minute);
+    expect(store.day(date)?.detail?.items).toMatchObject([{ id: audio.id, title: "温室浇水时间", description: "下周起每周浇水一次。" }]);
+    expect(calls).toEqual(["day_brief"]);
+  } finally { await hub.dispose(); }
+});
+
+test("手机没开对话总结时，后台不等它的单场总结，到点照常整理这段录音", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair();
+    const audio = fixture({ device: phone.device!, source: "android.audio", kind: "span",
+      source_ref: "audio:synthetic-seedlings", t_start: "2026-11-08T10:00:00+08:00", t_end: "2026-11-08T10:06:00+08:00",
+      title: "对话记录", body: `[10:00:00] 我：${"育苗盘搬到北侧窗台，每天早上通风半小时。".repeat(16)}`, capture: { method: "asr" } });
+    expect((await phone.send("ingest", { records: [audio] })).body).toMatchObject({ accepted: 1 });
+    const at = Date.parse(audio.t_end!) + 40 * minute;
+    const decide = () => conversationReview(hub.db, at - 86_400_000, at, at, "zh", () => false)([{ id: audio.id, source: "android.audio" }]);
+    expect((await phone.send("conversations.put", { summarizing: true, summaries: [] })).status).toBe(200);
+    expect(decide()).toBe("waiting");
+    expect((await phone.send("conversations.put", { summarizing: false, summaries: [] })).status).toBe(200);
+    expect(decide()).toBeUndefined();
   } finally { await hub.dispose(); }
 });
 
