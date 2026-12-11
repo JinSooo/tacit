@@ -49,6 +49,24 @@ class TimelineSyncTest {
         assertEquals(Instant.parse("2026-11-24T10:17:00Z"), rows.single().start)
     }
 
+    @Test fun askCitationReadsThePinnedVersionAndNeverSubstitutesAnotherVersion() = runBlocking {
+        val root = JSONObject().put("id", "paper").put("source", "mac.wechat")
+            .put("t_start", "2026-11-24T18:17:00+08:00").put("body", "选灰色样纸")
+        val version = JSONObject().put("id", "blue-paper").put("t_start", "2026-11-24T18:45:00+08:00")
+            .put("body", "选灰蓝色样纸")
+        val private = JSONObject().put("id", "private-paper").put("redacted_private", true)
+        val corrected = JSONObject().put("id", "paper").put("corrections", JSONArray(listOf(version, private)))
+        val sender: TimelineRequest = { op, body ->
+            assertEquals("records.get", op)
+            assertEquals("paper", body.getJSONArray("ids").getString(0))
+            JSONObject().put("records", JSONArray(listOf(root, corrected)))
+        }
+        assertEquals("选灰色样纸", readTimelineOriginals(setOf("paper"), pinnedVersion = "paper", send = sender).single().body)
+        assertEquals("选灰蓝色样纸", readTimelineOriginals(setOf("paper"), pinnedVersion = "blue-paper", send = sender).single().body)
+        assertTrue(readTimelineOriginals(setOf("paper"), pinnedVersion = "private-paper", send = sender).isEmpty())
+        assertTrue(readTimelineOriginals(setOf("paper"), pinnedVersion = "removed-paper", send = sender).isEmpty())
+    }
+
     @Test fun remoteMacOriginalAppliesSharedRelistenLinesToItsVersionAcrossPages() = runBlocking {
         val examples = JSONObject(File("../../schema/fixtures/conversation-language.json").readText())
             .getJSONArray("relisten_application").objects()

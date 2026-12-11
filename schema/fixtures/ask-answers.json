@@ -1,0 +1,30 @@
+[
+  {
+    "name": "keeps only distinct valid citations and their evidence",
+    "evidence": [{"n": 1, "quote": "灯塔封面选了灰蓝色。"}, {"n": 2, "quote": "灯塔封面用哑光纸印刷。"}, {"n": 3, "quote": "灯塔插图还在修改。"}],
+    "output": {"status": "answer", "sentences": [
+      {"text": " 灯塔封面选了灰蓝色，\n用哑光纸印刷。 ", "cites": [2, 99, 1, 2]},
+      {"text": "封面已经付印。", "cites": [0]},
+      {"text": "没有写出处。", "cites": []},
+      {"text": " \t", "cites": [3]}
+    ], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "灯塔封面选了灰蓝色， 用哑光纸印刷。", "cites": [2, 1]}], "evidence": [1, 2]}
+  },
+  {
+    "name": "reports no match when every sentence is removed",
+    "evidence": [{"n": 1, "quote": "灯塔封面选了灰蓝色。"}],
+    "output": {"status": "answer", "sentences": [
+      {"text": "选了绿色封面。", "cites": [6]},
+      {"text": " ", "cites": [1]}
+    ], "queries": []},
+    "expected": {"status": "not_found", "sentences": [], "evidence": []}
+  },
+  {
+    "name": "uses at most three valid citations in model order",
+    "evidence": [{"n": 1, "quote": "封面是灰蓝色。"}, {"n": 2, "quote": "扉页是灰蓝色。"}, {"n": 3, "quote": "书脊是灰蓝色。"}, {"n": 4, "quote": "包装也是灰蓝色。"}],
+    "output": {"status": "answer", "sentences": [
+      {"text": "成品用了灰蓝色。", "cites": [4, 3, 2, 1]}
+    ], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "成品用了灰蓝色。", "cites": [4, 3, 2]}], "evidence": [2, 3, 4]}
+  }
+]

@@ -36,6 +36,8 @@ After the conversation ends, wait for Tacit to transcribe it on the phone. For a
 
 Tap **Search** in the top bar and enter a word or phrase from the conversation. Results are grouped by day. Tap a result to jump to the matching line. Search covers conversation text saved on this phone, including when the phone is paired with a computer.
 
+To ask a question such as “Which cover did we pick for the booklet?”, type it and tap **Ask** at the right of the search field. When the phone is connected to a computer, Tacit answers from all your records there, as on Mac. Otherwise it answers from this phone's conversations with the model set in [conversation summaries](#8-summarize-a-conversation-optional). Tap a number in the answer to open the line it came from. Private conversations are not used. Without a computer or a phone model, **Ask** doesn't appear.
+
 ### 7. Share or copy the conversation
 
 Open the conversation and tap **Share** at the top. Choose an app in the Android share sheet to send readable text. Tap **Copy** instead if you want to paste the same text yourself. It includes the date and time, the title, summary and key points when available, and the transcript with speaker labels.
