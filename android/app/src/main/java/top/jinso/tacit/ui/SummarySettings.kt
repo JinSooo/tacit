@@ -303,7 +303,7 @@ private fun SummaryChoices(label: String, enabled: Boolean, choices: List<String
     var expanded by remember { mutableStateOf(false) }
     Box {
         TextAction(label, { expanded = true }, enabled = enabled)
-        DropdownMenu(expanded, onDismissRequest = { expanded = false }, modifier = Modifier.heightIn(max = 320.dp)) {
+        TacitMenu(expanded, onDismissRequest = { expanded = false }, modifier = Modifier.heightIn(max = 320.dp)) {
             choices.forEachIndexed { index, choice ->
                 DropdownMenuItem(text = { Text(choice) }, onClick = {
                     expanded = false

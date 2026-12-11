@@ -42,6 +42,12 @@ import top.jinso.tacit.ui.components.Caption
 import top.jinso.tacit.ui.components.ProgressLine
 import top.jinso.tacit.ui.components.SettingsRow
 import top.jinso.tacit.ui.components.TextAction
+import top.jinso.tacit.ui.components.GroupCard
+import top.jinso.tacit.ui.components.GroupDivider
+import top.jinso.tacit.ui.components.GroupNote
+import top.jinso.tacit.ui.components.GroupTextInset
+import top.jinso.tacit.data.RecentOperation
+import androidx.compose.foundation.layout.padding
 
 @Composable
 internal fun rememberDiagnosticReport(app: TacitApp, category: DiagnosticCategory): () -> Unit {
@@ -70,59 +76,70 @@ internal fun rememberDiagnosticReport(app: TacitApp, category: DiagnosticCategor
 internal fun ReportAction(open: () -> Unit) =
     TextAction(uiStrings().text(R.string.diagnostic_report), open)
 
+/** Neighbouring events of the same kind read as one line with a count; the newest time is the one shown. */
+internal data class RecentOperationGroup(val latest: RecentOperation, val count: Int)
+
+internal fun groupRecentOperations(events: List<RecentOperation>): List<RecentOperationGroup> {
+    val groups = mutableListOf<RecentOperationGroup>()
+    for (event in events) {
+        val last = groups.lastOrNull()
+        if (last != null && last.latest.observation == event.observation) {
+            val newer = if (event.at > last.latest.at) event else last.latest
+            groups[groups.lastIndex] = RecentOperationGroup(newer, last.count + 1)
+        } else groups += RecentOperationGroup(event, 1)
+    }
+    return groups
+}
+
 @Composable
-internal fun RecentOperationsRow(app: TacitApp) {
+internal fun RecentOperationsRow(open: () -> Unit) =
+    SettingsRow(uiStrings().text(R.string.diagnostic_history), onClick = open)
+
+/** 近期操作 as an ordinary settings page: what happened, newest first, with a report beside what went wrong. */
+@Composable
+internal fun RecentOperationsPage(app: TacitApp) {
     val strings = uiStrings()
     val format = uiFormat()
-    val scope = rememberCoroutineScope()
-    var open by remember { mutableStateOf(false) }
-    var snapshot by remember { mutableStateOf<RecentOperationsSnapshot?>(null) }
     var report by remember { mutableStateOf<DiagnosticShare?>(null) }
-    SettingsRow(strings.text(R.string.diagnostic_history), onClick = {
-        open = true
-        snapshot = null
-        scope.launch { snapshot = app.recentOperations.preview() }
-    })
-    val shown = snapshot
-    if (open && report == null) AlertDialog(
-        onDismissRequest = { open = false },
-        title = { Text(strings.text(R.string.diagnostic_history)) },
-        text = {
-            if (shown == null) ProgressLine()
-            else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Caption(strings.text(R.string.diagnostic_history_range, format.dateAndClock(shown.from),
-                    format.dateAndClock(shown.now)))
-                if (shown.incomplete) Caption(strings.text(R.string.diagnostic_history_gap), color = tacitColors.attention)
-                if (shown.events.isEmpty() && !shown.incomplete) Text(strings.text(R.string.diagnostic_history_empty))
-                LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(shown.events, key = { it.id }) { event ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                val message = strings.text(observationLabel(event.observation))
-                                Text(message)
-                                Caption(strings.text(R.string.date_and_time,
-                                    format.calendarDate(event.at, year = false), format.clock(event.at, seconds = true)))
-                            }
-                            val category = when (event.observation) {
-                                is MicrophoneFailure -> DiagnosticCategory.RECORDING_READ
-                                SyncObservation.FAILED, SyncObservation.REVOKED -> DiagnosticCategory.SYNC
-                                else -> null
-                            }
-                            if (category != null) TextAction(strings.text(R.string.diagnostic_report), {
-                                app.recentOperations.record(DiagnosticButton.REPORT_OPEN)
-                                val recovered = category == DiagnosticCategory.RECORDING_READ && shown.events.any {
-                                    it.at > event.at && it.observation == RecordingObservation.STARTED
-                                }
-                                val recovery = if (recovered) DiagnosticRecovery.RECOVERED else DiagnosticRecovery.UNKNOWN
-                                report = share(category, shown, recovery, format.lang == AppLang.ZH, at = event.at)
-                            })
-                        }
-                    }
-                }
+    val shown by produceState<RecentOperationsSnapshot?>(null, app) { value = app.recentOperations.preview() }
+    val snapshot = shown
+    if (snapshot == null) {
+        ProgressLine()
+        return
+    }
+    GroupNote(strings.text(R.string.diagnostic_history_range, format.dateAndClock(snapshot.from), format.dateAndClock(snapshot.now)))
+    if (snapshot.incomplete) GroupNote(strings.text(R.string.diagnostic_history_gap), color = tacitColors.attention)
+    val groups = remember(snapshot) { groupRecentOperations(snapshot.events) }
+    if (groups.isEmpty()) {
+        if (!snapshot.incomplete) Text(strings.text(R.string.diagnostic_history_empty), Modifier.padding(horizontal = GroupTextInset),
+            color = tacitColors.muted, style = readingTextStyle)
+    } else GroupCard {
+        groups.forEachIndexed { index, group ->
+            if (index > 0) GroupDivider()
+            val event = group.latest
+            val label = strings.text(observationLabel(event.observation))
+            val time = strings.text(R.string.date_and_time, format.calendarDate(event.at, year = false), format.clock(event.at, seconds = true))
+            val category = when (event.observation) {
+                is MicrophoneFailure -> DiagnosticCategory.RECORDING_READ
+                SyncObservation.FAILED, SyncObservation.REVOKED -> DiagnosticCategory.SYNC
+                else -> null
             }
-        },
-        confirmButton = { TextAction(strings.text(R.string.close), { open = false }) },
-    )
+            SettingsRow(
+                if (group.count > 1) strings.quantity(R.plurals.diagnostic_repeated, group.count, label, countLabel(group.count)) else label,
+                status = time,
+                trailing = if (category != null) {{
+                    TextAction(strings.text(R.string.diagnostic_report), {
+                        app.recentOperations.record(DiagnosticButton.REPORT_OPEN)
+                        val recovered = category == DiagnosticCategory.RECORDING_READ && snapshot.events.any {
+                            it.at > event.at && it.observation == RecordingObservation.STARTED
+                        }
+                        val recovery = if (recovered) DiagnosticRecovery.RECOVERED else DiagnosticRecovery.UNKNOWN
+                        report = share(category, snapshot, recovery, format.lang == AppLang.ZH, at = event.at)
+                    }, color = tacitColors.accent)
+                }} else null,
+            )
+        }
+    }
     report?.let { ReportPreview(app, it) { report = null } }
 }
 
@@ -174,7 +191,7 @@ private fun ReportPreview(app: TacitApp, share: DiagnosticShare, dismiss: () -> 
 internal fun diagnosticIssueUri(encodedQuery: String): Uri = Uri.Builder()
     .scheme("https").authority(DIAGNOSTIC_ISSUE_HOST).path(DIAGNOSTIC_ISSUE_PATH).encodedQuery(encodedQuery).build()
 
-private fun observationLabel(value: RecentObservation): Int = when (value) {
+internal fun observationLabel(value: RecentObservation): Int = when (value) {
     RecordingObservation.STARTED -> R.string.diagnostic_recording_started
     RecordingObservation.STOPPED -> R.string.diagnostic_recording_stopped
     RecordingObservation.SYSTEM_MUTED -> R.string.recording_notification_mic_busy
@@ -191,18 +208,19 @@ private fun observationLabel(value: RecentObservation): Int = when (value) {
     DiagnosticButton.CAPTURE_PAUSE -> R.string.diagnostic_recording_pause_button
     DiagnosticButton.CAPTURE_RESUME -> R.string.diagnostic_recording_resume_button
     DiagnosticButton.SUMMARY_RUN -> R.string.organize_now
-    DiagnosticButton.RECENT_DELETE_OPEN -> R.string.delete_recent_recordings
+    // Opening a dialog is not doing what it offers: say it was opened, or the list reads as if audio was deleted.
+    DiagnosticButton.RECENT_DELETE_OPEN -> R.string.diagnostic_opened_recent_delete
     DiagnosticButton.RECENT_DELETE_CONFIRM -> R.string.diagnostic_confirm_recent_delete
-    DiagnosticButton.SEGMENT_REWRITE_OPEN -> R.string.activity_rewrite
+    DiagnosticButton.SEGMENT_REWRITE_OPEN -> R.string.diagnostic_opened_rewrite
     DiagnosticButton.SEGMENT_REWRITE_CONFIRM -> R.string.diagnostic_confirm_rewrite
-    DiagnosticButton.SEGMENT_DELETE_OPEN -> R.string.activity_delete
+    DiagnosticButton.SEGMENT_DELETE_OPEN -> R.string.diagnostic_opened_segment_delete
     DiagnosticButton.SEGMENT_DELETE_CONFIRM -> R.string.diagnostic_confirm_segment_delete
     DiagnosticButton.RETRY -> R.string.retry
     DiagnosticButton.DEVICE_PAIR -> R.string.connect
     DiagnosticButton.DEVICE_DISCONNECT -> R.string.disconnect
     DiagnosticButton.MODEL_TEST -> R.string.test_connection
     DiagnosticButton.UPDATE_CHECK -> R.string.check_for_updates
-    DiagnosticButton.REPORT_OPEN -> R.string.diagnostic_report
+    DiagnosticButton.REPORT_OPEN -> R.string.diagnostic_opened_report
     DiagnosticButton.REPORT_GITHUB -> R.string.diagnostic_github
     DiagnosticButton.REPORT_COPY -> R.string.diagnostic_copy
 }

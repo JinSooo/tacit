@@ -1,5 +1,7 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.ui.components.TacitMenu
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -234,7 +236,7 @@ private fun TranscriptionChoice(title: String, choices: List<String>, selected: 
         SettingsRow(title, value = choices[selected], onClick = if (enabled) {{ expanded = true }} else null,
             expanded = expanded)
         Box(Modifier.align(Alignment.BottomEnd)) {
-            DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            TacitMenu(expanded, onDismissRequest = { expanded = false }) {
                 choices.forEachIndexed { index, choice ->
                     DropdownMenuItem(text = { Text(choice) }, onClick = {
                         expanded = false

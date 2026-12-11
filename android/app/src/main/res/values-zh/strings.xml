@@ -23,6 +23,7 @@
     <string name="audio_processing_failed">本地音频处理失败，请检查模型和存储空间后重试</string>
     <string name="audio_retention">原始音频保留</string>
     <string name="free_up_space">清理空间</string>
+    <string name="nothing_to_free">现在没有可以清理的</string>
     <string name="timeline_cache">时间线缓存</string>
     <string name="timeline_cache_cleanup_hint">下次和电脑同步时会重新下载。</string>
     <string name="device_filter">按设备筛选</string>
@@ -31,7 +32,7 @@
     <string name="device_phone">手机</string>
     <string name="device_windows">Windows 电脑</string>
     <string name="clear_cache">清除</string>
-    <string name="transcribed_recordings">已保存转写的本机原始音频</string>
+    <string name="transcribed_recordings">本机原始音频</string>
     <string name="audio_cleanup_hint">删除这台设备上的原始音频，保留转写文字。</string>
     <string name="confirm_audio_cleanup">删除已保存转写的原始音频？</string>
     <string name="confirm_audio_cleanup_message">最多可释放 %1$s，转写文字会保留，删除的原始音频无法恢复。</string>
@@ -57,7 +58,7 @@
     <string name="connect_scan">扫码连接</string>
     <string name="connecting_mac">正在连接电脑…</string>
     <string name="pair_connected">连上了</string>
-    <string name="connection_hint">在电脑的 Tacit 里打开「设置 › 设备 › 添加设备」（Windows 在「设备与连接」里），扫那里的二维码。</string>
+    <string name="connection_hint">在电脑的 Tacit 里打开「设置 › 设备 › 添加设备」，扫那里的二维码。</string>
     <string name="pairing_transcript_scope">连接后，手机上的转写会发到这台电脑，包括以前的非私密转写。录音留在手机，之前连过的电脑保留已收到的转写。</string>
     <string name="connection_test_passed">连接正常。</string>
     <string name="connection_unavailable">无法读取连接状态，请检查本机记录库</string>
@@ -77,7 +78,6 @@
     <string name="day_heading">M 月 d 日</string>
     <string name="day_heading_note">%1$s，%2$s</string>
     <string name="day_heading_year">yyyy 年 M 月 d 日</string>
-    <string name="year_pattern">yyyy 年</string>
     <string name="delete">删除</string>
     <string name="delete_api_key">删除 API key</string>
     <string name="delete_api_key_message">如果服务需要 API key，重新填写前将无法写总结。</string>
@@ -130,8 +130,8 @@
     <string name="invite_paste">粘贴邀请链接</string>
     <string name="keep_existing_key">留空保持不变</string>
     <string name="keep_forever">不自动清除</string>
+    <string name="retention_custom">自定义…</string>
     <string name="last_sync">上次同步</string>
-    <string name="connected_computer">已连接电脑</string>
     <string name="later_corrections">后续修正</string>
     <string name="local_audio_deleted">已删除本机全部原始音频</string>
     <string name="local_recordings">本机原始音频</string>
@@ -200,6 +200,7 @@
     <string name="operation_failed">操作未完成，请稍后重试</string>
     <string name="originals_empty">没有可读取的原文</string>
     <string name="originals_unavailable">暂时无法读取原文</string>
+    <string name="originals_no_network">手机没有联网，原文要联网读取</string>
     <string name="pending_upload">待发送</string>
     <string name="permission_missing">未授权</string>
     <string name="permission_missing_hint">未授权，可打开应用信息检查</string>
@@ -280,12 +281,15 @@
     <string name="ask_looking">正在查…</string>
     <string name="ask_follow_up">接着问</string>
     <string name="ask_not_found">没找到相关记录</string>
-    <string name="ask_searched">查过：\n%1$s</string>
+    <string name="ask_searched">查过：%1$s</string>
     <string name="ask_failed">这次没查完，可以再问一次。</string>
     <string name="ask_computer_unavailable">暂时连不上电脑。</string>
     <string name="ask_budget">今天的模型用量已到上限，明天可以再问。</string>
     <string name="ask_paused">模型服务暂时用不了，%1$s 之后可以再问。</string>
     <string name="search_phone_conversations">搜索这台手机上的对话</string>
+    <string name="search_phone_and_timeline">搜索对话和时间线</string>
+    <string name="search_ask_instead">问问全部记录</string>
+    <string name="clear_search">清空</string>
     <string name="select_date">选择日期</string>
     <string name="service_address">服务地址</string>
     <string name="settings">设置</string>
@@ -411,6 +415,8 @@
     <string name="voices_unavailable">暂时无法读取声音列表</string>
     <string name="weekday_pattern">EEEE</string>
     <string name="yesterday">昨天</string>
+    <string name="read_yesterday">接着看昨天</string>
+    <string name="read_previous_day">接着看 %1$s</string>
     <string name="yesterday_at">昨天 %1$s</string>
     <plurals name="audio_without_voice">
         <item quantity="other">%1$s 段录音未转写</item>
@@ -456,7 +462,6 @@
     <string name="acceleration_files_missing">加速模型缺少文件。</string>
     <string name="acceleration_unsupported">这台手机不支持本机加速。</string>
     <string name="acceleration_cleanup_failed">无法清理上次未完成的加速模型。</string>
-    <string name="models_import_folder_hint">导入包含语音模型的文件夹。</string>
     <string name="model_folder_duplicate">文件夹里有多个同名项：%1$s。</string>
     <string name="go_to_system_settings">去系统设置</string>
     <string name="permission_blocked_hint">系统不会再弹出授权框，需要到系统设置里打开。</string>
@@ -541,6 +546,13 @@
     <string name="diagnostic_recording_pause_button">点击停止录音</string>
     <string name="diagnostic_recording_resume_button">点击开启录音</string>
     <string name="diagnostic_confirm_recent_delete">确认删除最近录音</string>
+    <string name="diagnostic_opened_recent_delete">打开了删除最近录音</string>
+    <string name="diagnostic_opened_rewrite">打开了改写这段</string>
+    <string name="diagnostic_opened_segment_delete">打开了删除这段</string>
+    <string name="diagnostic_opened_report">打开了报告</string>
+    <plurals name="diagnostic_repeated">
+        <item quantity="other">%1$s，共 %2$s 次</item>
+    </plurals>
     <string name="diagnostic_confirm_rewrite">点击保存改写</string>
     <string name="diagnostic_confirm_segment_delete">确认删除片段</string>
 

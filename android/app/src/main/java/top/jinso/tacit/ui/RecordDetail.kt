@@ -22,8 +22,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -126,7 +124,7 @@ internal fun RecordDetail(
     if (removed) {
         Column(Modifier.fillMaxSize()) {
             PageBar("", onBack)
-            Caption(strings.text(R.string.record_no_content), Modifier.padding(horizontal = 24.dp, vertical = 12.dp))
+            Caption(strings.text(R.string.record_no_content), Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
         }
     } else Column(Modifier.fillMaxSize()) {
         PageBar("", onBack) {
@@ -134,10 +132,10 @@ internal fun RecordDetail(
             IconButton(enabled = copy.isNotBlank(), onClick = {
                 copyRecordText(context, copy, record.sensitivity == "private" || latest?.sensitivity == "private")
                 notify(strings.text(R.string.copied))
-            }) { Icon(Icons.Outlined.ContentCopy, strings.text(R.string.copy)) }
+            }) { Icon(PhIcons.Copy, strings.text(R.string.copy)) }
         }
         Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 12.dp),
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
         ) {
             DetailInfo(record.source, record.start, record.end, record.sensitivity == "private", includeYear = true)
             DetailTitle(recordTitle(record.title, record.source, strings))
@@ -189,7 +187,7 @@ internal fun recordReadingText(original: String, correction: String?, rendered: 
 
 @Composable
 internal fun EmptyState(title: String, message: String, action: (@Composable () -> Unit)? = null) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 40.dp),
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 40.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif)
         Text(message, color = tacitColors.muted)
@@ -280,8 +278,9 @@ internal fun DetailLink(label: String, expanded: Boolean? = null, action: () -> 
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = action),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Caption(label)
-        if (expanded != null) ExpandChevron(expanded, tacitColors.muted)
+        // Every one of these opens, switches or expands something, so it reads as a link rather than a note.
+        Text(label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = tacitColors.accent)
+        if (expanded != null) ExpandChevron(expanded, tacitColors.accent)
     }
 }
 

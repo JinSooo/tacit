@@ -175,7 +175,8 @@ internal fun TacitRoot(
                 detail != null -> Page(PageKind.RECORD, detail.id)
                 conversation.isNotEmpty() -> Page(PageKind.CONVERSATION, searchTarget?.recordId)
                 askOriginal != null -> Page(PageKind.ASK_ORIGINAL, askOriginal?.evidence?.versionId, askOriginal?.destination)
-                timelineItem != null -> Page(PageKind.TIMELINE, timelineItem.key, destination)
+                // Opened from search it is one level deeper, so it pushes in over the results and comes back to them.
+                timelineItem != null -> Page(if (search != null) PageKind.SEARCH_TIMELINE else PageKind.TIMELINE, timelineItem.key, destination)
                 search != null -> Page(PageKind.SEARCH)
                 !settingsOpen -> Page(PageKind.HOME)
                 else -> Page(PageKind.SETTINGS)
@@ -198,7 +199,7 @@ internal fun TacitRoot(
                 })
                 val shownSearch = rememberLatest(search?.takeIf { page.kind == PageKind.SEARCH })
                 val shownItem = rememberLatest(timelineItem?.takeIf {
-                    page.kind == PageKind.TIMELINE && it.key == page.id && page.destination == destination
+                    page.kind.timeline && it.key == page.id && page.destination == destination
                 })
                 // A page underneath keeps its place until you come back; a page you close starts from the top next time.
                 val place = "${page.kind}-${page.id}"
@@ -248,12 +249,17 @@ internal fun TacitRoot(
                                 onRemoteCitation = { viewer, evidence ->
                                     askOriginal = AskOriginalSelection(viewer, evidence)
                                 },
+                                timelineDays = timelineDays.takeIf { recorded != null }.orEmpty(),
+                                localRootIds = recorded?.localRootIds.orEmpty(),
+                                onTimelineHit = { key, date ->
+                                    destination?.let { selectedItem = SharedTimelineSelection(key, date, null, it) }
+                                },
                             )
                         }
                         page.kind == PageKind.ASK_ORIGINAL -> if (shownAskOriginal != null && destination == shownAskOriginal.destination) {
                             AskOriginalDetail(app, shownAskOriginal, timeline.invalidation, ::back)
                         }
-                        page.kind == PageKind.TIMELINE -> if (shownItem != null) {
+                        page.kind.timeline -> if (shownItem != null) {
                             // Once a connection or segment is withdrawn, drop its originals even during page exit.
                             if (destination != null && destination == page.destination &&
                                 timelineDays.values.any { it.entries.any { segment -> "projected-${segment.key}" == page.id } }
@@ -287,7 +293,11 @@ internal fun TacitRoot(
 }
 
 /** Depth orders the pages: going to a deeper one pushes in, going to a shallower one comes back. */
-private enum class PageKind(val depth: Int) { LOCKED(0), LOADING(0), HOME(0), SETTINGS(1), SEARCH(1), TIMELINE(1), ASK_ORIGINAL(2), CONVERSATION(2), RECORD(3) }
+private enum class PageKind(val depth: Int) {
+    LOCKED(0), LOADING(0), HOME(0), SETTINGS(1), SEARCH(1), TIMELINE(1), SEARCH_TIMELINE(2), ASK_ORIGINAL(2), CONVERSATION(2), RECORD(3);
+
+    val timeline get() = this == TIMELINE || this == SEARCH_TIMELINE
+}
 
 private data class Page(val kind: PageKind, val id: String? = null, val destination: SyncDestination? = null)
 

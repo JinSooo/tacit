@@ -8,10 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FileDownload
-import androidx.compose.material.icons.outlined.FileUpload
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -176,22 +174,18 @@ private fun PhoneArchiveControls(
         return
     }
     GroupCard {
-        SettingsRow(strings.text(R.string.phone_archive_export), onClick = export) {
-            Icon(Icons.Outlined.FileUpload, contentDescription = null, Modifier.size(18.dp), tint = tacitColors.accent)
+        // The choice comes before the action it changes, and the two actions look alike: neither is greyed out.
+        SettingsRow(strings.text(R.string.phone_archive_private), onClick = { changePrivate(!includePrivate) }) {
+            Switch(includePrivate, null, colors = SwitchDefaults.colors(checkedTrackColor = tacitColors.accent,
+                checkedThumbColor = tacitColors.paper))
         }
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .toggleable(includePrivate, role = Role.Checkbox, onValueChange = changePrivate)
-                .padding(horizontal = GroupTextInset),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Checkbox(checked = includePrivate, onCheckedChange = null)
-            Text(strings.text(R.string.phone_archive_private))
+        GroupDivider()
+        SettingsRow(strings.text(R.string.phone_archive_export), onClick = export) {
+            Icon(PhIcons.Export, contentDescription = null, Modifier.size(18.dp), tint = tacitColors.muted)
         }
         GroupDivider()
         SettingsRow(strings.text(R.string.phone_archive_import), onClick = import) {
-            Icon(Icons.Outlined.FileDownload, contentDescription = null, Modifier.size(18.dp), tint = tacitColors.muted)
+            Icon(PhIcons.Import, contentDescription = null, Modifier.size(18.dp), tint = tacitColors.muted)
         }
     }
     GroupNote(strings.text(R.string.phone_archive_note))

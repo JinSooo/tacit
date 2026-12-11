@@ -1,5 +1,9 @@
 package top.jinso.tacit.ui
 
+import androidx.compose.ui.platform.LocalHapticFeedback
+
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+
 import top.jinso.tacit.data.DiagnosticButton
 import top.jinso.tacit.data.DiagnosticCategory
 import top.jinso.tacit.R
@@ -173,6 +177,7 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
     var tailscaleOpen by rememberSaveable { mutableStateOf(false) }
     var mailboxOpen by rememberSaveable { mutableStateOf(false) }
     var confirmDisconnect by rememberSaveable { mutableStateOf(false) }
+    var methodsOpen by rememberSaveable { mutableStateOf(false) }
     val form: @Composable (MacStatus?, Modifier) -> Unit = { current, modifier ->
         Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             val connected = current?.connected == true
@@ -208,16 +213,20 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                 } else {
                     GroupNote(strings.text(R.string.connection_hint))
                 }
-                GroupCard {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        PrimaryButton(strings.text(R.string.connect_scan), {
-                            app.recentOperations.record(DiagnosticButton.DEVICE_PAIR)
-                            if (activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) scan()
-                            else permission.launch(Manifest.permission.CAMERA)
-                        }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
+                // The two ways in sit straight on the page, not boxed; whichever one is ready is the green button.
+                Column(Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         val link = invite.trim()
                         val linkValid = link.startsWith("tacit://pair?d=") && link.length > "tacit://pair?d=".length
                         val linkInvalid = link.isNotEmpty() && !linkValid
+                        val startScan = {
+                            app.recentOperations.record(DiagnosticButton.DEVICE_PAIR)
+                            if (activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) scan()
+                            else permission.launch(Manifest.permission.CAMERA)
+                        }
+                        if (linkValid) TonalButton(strings.text(R.string.connect_scan), startScan, enabled = !busy,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
+                        else PrimaryButton(strings.text(R.string.connect_scan), startScan, enabled = !busy,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
                         OutlinedTextField(invite, { invite = it.take(16_400) }, Modifier.fillMaxWidth(),
                             enabled = !busy, label = { Text(strings.text(R.string.invite_link)) }, placeholder = { Text(strings.text(R.string.invite_paste)) },
                             singleLine = true, isError = linkInvalid,
@@ -229,12 +238,16 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                             pair(link)
                         }, enabled = !busy,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
-                    }
                 }
                 GroupNote(strings.text(R.string.pairing_transcript_scope))
             }
 
-            if (current != null) {
+            // Before pairing the connection options are rarely needed, so they wait behind one line until asked for.
+            val showMethods = current != null && (connected || methodsOpen || current.manual.isNotBlank())
+            if (current != null && !showMethods) Box(Modifier.padding(horizontal = 4.dp)) {
+                DetailLink(strings.text(R.string.sync_methods), expanded = false) { methodsOpen = true }
+            }
+            if (current != null && showMethods) {
                 GroupLabel(strings.text(R.string.sync_methods))
                 GroupCard {
                     SettingsRow(strings.text(R.string.mac_address), value = current.manual.ifBlank { strings.text(R.string.automatic) },
@@ -343,9 +356,12 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
         PairingCopySettingsDialog(onDismiss = { decide(false) }, onAccept = { decide(true) })
     }
     val elapsed = remember(moment) { Animatable(0f) }
+    val haptic = LocalHapticFeedback.current
     LaunchedEffect(moment, canAnimate, status?.connected) {
         if (moment == null) return@LaunchedEffect
         if (canAnimate && status?.connected == true) {
+            // One firm tick as "连上了" is written: the end of a task done on two devices at once.
+            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
             val end = Motion.PAIR_CONNECTED_DELAY_MS + Motion.PAIR_CONNECTED_MS
             elapsed.animateTo(end.toFloat(), tween(end, easing = LinearEasing))
         }
@@ -376,7 +392,7 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     EnsoMark(60.dp, animated = true, color = tacitColors.ink,
                         delayMillis = Motion.PAIR_ENSO_DELAY_MS, durationMillis = Motion.PAIR_ENSO_MS)
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(16.dp))
                     Text(strings.text(R.string.pair_connected), Modifier.pairText(elapsed, Motion.PAIR_TITLE_DELAY_MS),
                         color = tacitColors.ink, style = MaterialTheme.typography.titleMedium,
                         fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold)
