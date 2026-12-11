@@ -87,7 +87,7 @@ On Mac, Tacit downloads the basic local speech models for voice activity detecti
 
 On Android, [download the speech models from the home screen](android-and-sync.md#3-download-the-speech-models). The download is about 280 MB.
 
-Transcription always runs on the device that recorded the audio. Tacit doesn't send audio to a cloud transcription service.
+By default, transcription runs on the device that recorded the audio. To use a cloud service instead, open **Settings › Sources › Recording › Transcription** on Mac or **Settings › Advanced › Speech transcription › Transcription** on Android, choose **Cloud**, then pick Alibaba Cloud Model Studio, SiliconFlow, or an OpenAI-compatible service and enter its API key. Click **Test connection** to check it. Only the speech clips that need transcribing are uploaded to that provider; recognizing your voice and telling speakers apart still happen on the device, and the computer's background service never receives audio. If the provider can't be reached or returns an error, that clip is transcribed with the local model.
 
 ## WeChat conversations (Mac & Windows, optional)
 

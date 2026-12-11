@@ -128,6 +128,9 @@ package final class AudioAnalyzer {
   private func inference() throws -> any Inference {
     if let models { return models }; let m = try loadModels(); models = m; return m
   }
+  package func localTranscription(_ samples: [Float]) throws -> Recognition {
+    try inference().transcribe(samples)
+  }
   package func audio(_ segment: AudioSegment, _ meta: AudioMetadata) throws -> [Float] {
     let decoded = try decode(store.readSegment(segment.file, meta: meta))
     return WorkerLogic.trimPadding(decoded)
@@ -348,7 +351,7 @@ package final class AudioAnalyzer {
       if let selected, selected[segment.file] == nil { continue }
       let (samples, frames) = try clipAudio(clip, meta, selected: selected?[segment.file])
       guard !samples.isEmpty else { continue }
-      let recognition = try (transcriber ?? inference()).transcribe(samples)
+      let recognition = try transcriber?.transcribe(samples) ?? localTranscription(samples)
       if !recognition.text.isEmpty {
         var line = TranscriptLine(segment: segment, local: WorkerLogic.majority(windowsByClip[i] ?? []),
           text: recognition.text, confidence: recognition.confidence, language: recognition.language, clipSeconds: Double(samples.count) / 16000)

@@ -73,8 +73,9 @@ public enum SecurityCLI {
   /// 只接受固定字符集，命令行里不会出现需要转义的内容。
   public static func addGenericPasswordCommand(service: String, account: String, hexValue: String, replace: Bool = false) throws -> Data {
     let name = #/^[A-Za-z0-9._:-]{1,128}$/#
+    let hexLimit = account.hasPrefix("transcription:") ? 2048 : account.hasPrefix("relay-device-") ? 400 : 256
     guard service.wholeMatch(of: name) != nil, account.wholeMatch(of: name) != nil,
-          !hexValue.isEmpty, hexValue.count <= (account.hasPrefix("relay-device-") ? 400 : 256), hexValue.allSatisfy(\.isHexDigit) else {
+          !hexValue.isEmpty, hexValue.count <= hexLimit, hexValue.allSatisfy(\.isHexDigit) else {
       throw Failure(status: -2)
     }
     let update = replace ? " -U" : ""
