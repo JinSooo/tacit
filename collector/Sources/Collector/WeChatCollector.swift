@@ -10,6 +10,7 @@ final class WeChatCollector {
   static let source = "mac.wechat"
   /// 截图识字至少隔这么久。
   private static let ocrInterval: TimeInterval = 8
+  private static let ocrRepeatWindow: TimeInterval = 30
   /// 微信不在最前面时，至少隔这么久才再读一次。
   private static let backgroundInterval: TimeInterval = 15
 
@@ -25,8 +26,14 @@ final class WeChatCollector {
   // 以下只在 queue 上读写。
   private var seen: [String] = []
   private var seenSet: Set<String> = []
-  /// 最近记下的消息，按（会话、发送人、时间分隔）分组。识字的指纹没对上时，比内容是否只差一两个字。
-  private var recent: [String: [(chat: String, text: String)]] = [:]
+  private struct RecentMessage {
+    let chat: String
+    let fingerprint: String
+    let text: String
+    var lastSeen: Date
+  }
+  /// 最近记下的消息，按（会话、发送人、时间分隔）分组。
+  private var recent: [String: [RecentMessage]] = [:]
   /// 同一个聊天名的几种读法合成一个（见 ChatNameResolver）。
   private var names = ChatNameResolver()
   private var times = WeChatTimes()
@@ -166,18 +173,40 @@ final class WeChatCollector {
     }
     var out: [Record] = []
     let selected = read.sidebarName && chat == read.chat
-    for dated in times.date(view, chat: cluster, now: now, list: list) {
-      let m = dated.message, separator = WeChatLayout.minute(dated.separator)
+    let screenshot = method == "ocr"
+    let rows = times.date(view, chat: cluster, now: now, list: list, screenshot: screenshot).map { dated in
+      let separator = WeChatLayout.minute(dated.separator)
+      let local = WeChatLayout.fingerprint(chat: "#\(cluster)", message: dated.message, separator: separator)
+      return (dated: dated, separator: separator, local: local)
+    }
+    // 同屏还有原句时，它身边的近似句是另一条；每条旧消息也最多解释这一屏的一个气泡。
+    var used = Set(rows.map(\.local))
+    for (dated, separator, local) in rows {
+      let m = dated.message
       // 已写过相同名字就跳过。首次核对出不同名字时允许写一条，中枢才能把旧写法关联起来。
-      let local = WeChatLayout.fingerprint(chat: "#\(cluster)", message: m, separator: separator)
       let fp = WeChatLayout.fingerprint(chat: view.chat, message: m, separator: separator)
-      guard !seenSet.contains(fp), selected || !seenSet.contains(local) else { continue }
-      remember(local); remember(fp)
       let group = ["#\(cluster)", m.fromMe ? "\u{1}me" : (m.sender ?? ""), separator].joined(separator: "\u{0}")
-      if method == "ocr", recent[group, default: []].contains(where: { previous in
-        (!selected || previous.chat == view.chat) && WeChatLayout.sameText(previous.text, m.text)
-      }) { continue }
-      recent[group, default: []].append((view.chat, m.text))
+      if seenSet.contains(fp) || (!selected && seenSet.contains(local)) {
+        if let i = recent[group]?.lastIndex(where: { $0.fingerprint == local }) { recent[group]?[i].lastSeen = now }
+        continue
+      }
+      if screenshot, let candidates = recent[group] {
+        let matches = candidates.indices.filter { i in
+          let previous = candidates[i]
+          return !used.contains(previous.fingerprint) && (!selected || previous.chat == view.chat)
+            && (0...Self.ocrRepeatWindow).contains(now.timeIntervalSince(previous.lastSeen))
+            && WeChatLayout.sameRecentOCRText(previous.text, m.text)
+        }
+        if matches.count == 1, let i = matches.first {
+          recent[group]?[i].lastSeen = now
+          used.insert(candidates[i].fingerprint)
+          continue
+        }
+      }
+      remember(local); remember(fp)
+      let message = RecentMessage(chat: view.chat, fingerprint: local, text: m.text, lastSeen: now)
+      if let i = recent[group]?.firstIndex(where: { $0.fingerprint == local }) { recent[group]?[i] = message }
+      else { recent[group, default: []].append(message) }
       if recent.count > 2000 { recent.removeAll() }
       recentReads?.add(chat: view.chat, text: m.text, fromMe: m.fromMe)
       let who = m.fromMe ? "我" : (m.sender ?? "")
@@ -187,7 +216,7 @@ final class WeChatCollector {
       var record = Record(device: device, source: Self.source, kind: "event", start: dated.at,
                           context: RecordContext(app: Self.bundleID, chat: view.chat, extra: extra),
                           title: Text.clamp("微信 · \(view.chat) · \(who)", 200), body: m.text,
-                          capture: Capture(method: method, confidence: method == "ocr" ? 0.7 : nil), sourceRef: "fp:" + fp)
+                          capture: Capture(method: method, confidence: screenshot ? 0.7 : nil), sourceRef: "fp:" + fp)
       let count = RecordRedaction.screenMarkerCount(m.text)
       if count > 0 { record.redactions = count; record.sensitivity = "redacted" }
       out.append(record)

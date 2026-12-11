@@ -88,23 +88,33 @@ extension RecoverableRecording {
 
 /// 时间线顶部：只有转写失败时才出现，点开是同一个列表。
 struct RecordingRecoveryNotice: View {
+  let report: () -> IssueReportRequest
   let failed: Int
   let open: () -> Void
 
   var body: some View {
-    Button(action: open) {
-      HStack(spacing: 8) {
-        PhIcon("microphone", size: 14)
-        Text(L10n.count(failed, one: "%@ recording couldn’t be transcribed", other: "%@ recordings couldn’t be transcribed",
-                        zh: "\(failed) 段录音没能转写"))
-          .rollingNumber(failed)
-        Spacer()
-        DisclosureChevron(expanded: false, sideways: true)
+    HStack(spacing: 12) {
+      Button(action: open) {
+        HStack(spacing: 8) {
+          PhIcon("microphone", size: 14)
+          Text(L10n.count(failed, one: "%@ recording couldn’t be transcribed", other: "%@ recordings couldn’t be transcribed",
+                          zh: "\(failed) 段录音没能转写"))
+            .rollingNumber(failed)
+          Spacer(minLength: 0)
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
       }
-      .padding(.vertical, 4)
-      .contentShape(Rectangle())
+      .buttonStyle(.accentLink)
+      IssueReportButton(request: report)
+      Button(action: open) {
+        DisclosureChevron(expanded: false, sideways: true)
+          .padding(.vertical, 4)
+      }
+      .buttonStyle(.accentLink)
+      .focusable(false)
+      .accessibilityHidden(true)
     }
-    .buttonStyle(.accentLink)
     .font(.system(size: TextSize.body))
   }
 }
