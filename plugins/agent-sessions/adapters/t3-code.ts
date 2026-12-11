@@ -37,6 +37,10 @@ export const t3ThreadsQuery = `
     ) ELSE p.workspace_root END AS cwd,
     (t.deleted_at IS NOT NULL OR t.thread_id GLOB 'thread:delegated-task*'
       OR coalesce(nullif(t.provider_instance_id, ''), t.default_provider) IN ('claudeAgent', 'codex')
+      -- 实例名可以自定义（第二个 Claude 账号等），再按提供方类型判断一次；
+      -- provider 是这张表一开始就有的列，driver 是后加的，老版本没有。
+      OR EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_threads pt
+        WHERE pt.thread_id = t.thread_id AND pt.provider IN ('claudeAgent', 'codex'))
       OR CASE WHEN json_valid(t.payload_json) THEN
         json_extract(t.payload_json, '$.lineage.parentThreadId') IS NOT NULL
         OR json_extract(t.payload_json, '$.parentThreadId') IS NOT NULL

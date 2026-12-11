@@ -21,6 +21,9 @@ function fixture(wal = false) {
     CREATE INDEX messages_thread_created ON orchestration_v2_projection_messages(thread_id, created_at, message_id);
     CREATE INDEX messages_run ON orchestration_v2_projection_messages(run_id);
     CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, completed_at TEXT, status TEXT);
+    CREATE TABLE orchestration_v2_projection_provider_threads (
+      provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, provider TEXT NOT NULL
+    );
     INSERT INTO projection_projects VALUES ('project', '/synthetic/project');
   `);
   const thread = (id: string, provider: string, payload = {}, deleted: string | null = null, project = "project") =>
@@ -43,11 +46,13 @@ test("T3 只读其他提供方的主会话及每次运行的最终回复", async
     f.thread("no-project", "other", {}, null, "missing");
     f.thread("claude", "claudeAgent");
     f.thread("codex", "codex");
+    f.thread("claude-second-account", "work-claude");
+    f.db.run("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('p1', 'claude-second-account', 'claudeAgent')");
     f.thread("thread:delegated-task-test", "MiniMax");
     f.thread("child-payload", "MiniMax", { lineage: { parentThreadId: "main" } });
     f.thread("child-delegated", "MiniMax", { delegatedFrom: { threadId: "main" } });
     f.thread("deleted", "MiniMax", {}, at(12));
-    for (const id of ["claude", "codex", "thread:delegated-task-test", "child-payload", "child-delegated", "deleted"]) {
+    for (const id of ["claude", "codex", "claude-second-account", "thread:delegated-task-test", "child-payload", "child-delegated", "deleted"]) {
       f.message(id, 1, "user", "不应出现的合成输入");
     }
     f.db.run("INSERT INTO orchestration_v2_projection_runs VALUES ('completed', ?, 'completed'), ('active', NULL, 'running')", [at(9)]);
