@@ -10,8 +10,12 @@ import top.jinso.tacit.core.optionalString
 import top.jinso.tacit.data.liveDestination
 import top.jinso.tacit.wechat.WeChatChatMatch
 import top.jinso.tacit.wechat.WeChatMessage
+import top.jinso.tacit.wechat.skipWeChatMedia
 
 private const val WECHAT_MATCH_BUDGET = 5_000L
+private const val MAX_MATCH_MESSAGES = 200
+private const val MAX_MATCH_SENDER = 512
+private const val MAX_MATCH_BODY = 20_000
 
 internal suspend fun matchForwardedWeChat(
     reads: Mutex,
@@ -19,9 +23,6 @@ internal suspend fun matchForwardedWeChat(
     messages: List<WeChatMessage>,
     send: suspend (JSONObject, JSONObject) -> JSONObject,
 ): WeChatChatMatch? {
-    val request = JSONObject().put("messages", JSONArray(messages.map {
-        JSONObject().put("sender", it.sender).put("t", it.time.toInstant().toEpochMilli()).put("body", it.body)
-    }))
     val reply = try {
         withTimeoutOrNull(WECHAT_MATCH_BUDGET) {
             reads.withLock {
@@ -29,7 +30,25 @@ internal suspend fun matchForwardedWeChat(
                 if (data?.liveDestination() == null) return@withLock null
                 val role = data.optionalString("role")
                 if (role != "view" && role != "admin") return@withLock null
-                send(data, request)
+                val latest = messages.filterNot { skipWeChatMedia(it.body) }
+                    .sortedBy { it.time.toInstant() }.takeLast(MAX_MATCH_MESSAGES)
+                if (latest.isEmpty()) return@withLock null
+                val originalNames = mutableMapOf<String, MutableSet<String>>()
+                val batch = JSONArray()
+                for (message in latest) {
+                    val sender = message.sender.truncateUtf16(MAX_MATCH_SENDER)
+                    originalNames.getOrPut(sender) { mutableSetOf() }.add(message.sender)
+                    batch.put(JSONObject().put("sender", sender).put("t", message.time.toInstant().toEpochMilli())
+                        .put("body", message.body.truncateUtf16(MAX_MATCH_BODY)))
+                }
+                val match = WeChatChatMatch.decode(send(data, JSONObject().put("messages", batch)))
+                // The form uses full export names. A truncated name shared by two speakers identifies neither.
+                match.copy(speakers = buildMap {
+                    for ((sender, fromMe) in match.speakers) {
+                        val original = originalNames[sender]?.singleOrNull() ?: continue
+                        put(original, fromMe)
+                    }
+                })
             }
         }
     } catch (error: CancellationException) {
@@ -37,5 +56,11 @@ internal suspend fun matchForwardedWeChat(
     } catch (_: Exception) {
         null
     }
-    return reply?.let(WeChatChatMatch::decode)
+    return reply
+}
+
+private fun String.truncateUtf16(max: Int): String {
+    if (length <= max) return this
+    val end = if (Character.isSurrogatePair(this[max - 1], this[max])) max - 1 else max
+    return substring(0, end)
 }
