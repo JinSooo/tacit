@@ -862,6 +862,8 @@ internal class AudioRuntime private constructor(val context: Context) {
         fun invalidateTranscript(recordId: String) {
             instance?.playback?.stopTranscript { it.recordId == recordId }
         }
+        /** Whether capture is wanted or running in this process, without creating the runtime. */
+        fun capturing(): Boolean = instance?.let { it.requested || it.recording } == true
         fun get(context: Context): AudioRuntime = instance ?: synchronized(this) {
             instance ?: AudioRuntime(context.applicationContext).also { instance = it }
         }

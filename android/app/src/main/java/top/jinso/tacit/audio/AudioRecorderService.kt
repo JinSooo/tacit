@@ -236,7 +236,7 @@ class AudioRecorderService : Service() {
                 }
                 runtime.recording = true
             }
-            mainExecutor.execute { updateNotification() }
+            mainExecutor.execute { updateNotification(); clearRecordingResume(this) }
             runtime.schedule()
             lastRevision = silence.revision
             // The registered callback reports silencing as it happens. Polling the configuration is a
