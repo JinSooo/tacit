@@ -74,6 +74,15 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
     return AppLanguage(rawValue: raw)
   }
 
+  /// 主程序选的主题色名（见 ViewerTheme）。没有快照时小组件也要按它上色，所以和语言一样单独存。
+  public static func themeURL(for file: URL) -> URL {
+    file.deletingLastPathComponent().appendingPathComponent("theme")
+  }
+
+  public static func readTheme(for file: URL) -> String? {
+    try? String(contentsOf: themeURL(for: file), encoding: .utf8)
+  }
+
   public static func iconDirectory(for file: URL) -> URL {
     file.deletingLastPathComponent().appendingPathComponent("icons", isDirectory: true)
   }

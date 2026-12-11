@@ -5,13 +5,19 @@ private var widgetLanguage: AppLanguage {
   WidgetSnapshot.fileURL.flatMap(WidgetSnapshot.readLanguage(for:)) ?? .system()
 }
 
+private var widgetTheme: ViewerTheme {
+  ViewerTheme(preference: WidgetSnapshot.fileURL.flatMap(WidgetSnapshot.readTheme(for:)))
+}
+
 private struct DayEntry: TimelineEntry {
   let date: Date
   let snapshot: WidgetSnapshot
+  let theme: ViewerTheme
 
-  init(date: Date, snapshot: WidgetSnapshot? = nil) {
+  init(date: Date, snapshot: WidgetSnapshot? = nil, theme: ViewerTheme = widgetTheme) {
     self.date = date
     self.snapshot = snapshot ?? WidgetSnapshot(day: TimelineDay.key(date), language: widgetLanguage)
+    self.theme = theme
   }
 }
 
@@ -56,8 +62,8 @@ private struct DayProvider: TimelineProvider {
       }
     }
     let entries = [entry] + updateTimes.sorted().map { date in
-      DayEntry(date: date, snapshot: entry.snapshot.removingExpiredDrafts(at: date))
-    } + [DayEntry(date: midnight)]
+      DayEntry(date: date, snapshot: entry.snapshot.removingExpiredDrafts(at: date), theme: entry.theme)
+    } + [DayEntry(date: midnight, theme: entry.theme)]
     completion(Timeline(entries: entries, policy: .after(midnight)))
   }
 
@@ -71,7 +77,7 @@ private struct DayWidgetEntryView: View {
   let entry: DayEntry
 
   var body: some View {
-    DayWidgetView(family: family, date: entry.date, snapshot: entry.snapshot)
+    DayWidgetView(family: family, date: entry.date, snapshot: entry.snapshot, accent: entry.theme.accent)
   }
 }
 

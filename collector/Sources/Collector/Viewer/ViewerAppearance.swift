@@ -22,17 +22,8 @@ enum ViewerAppearance: String, CaseIterable {
   }
 }
 
-enum ViewerTheme: String, CaseIterable {
+extension ViewerTheme {
   static let preferenceKey = "viewer.theme"
-  case jade, blue, plum
-
-  var accent: Color {
-    switch self {
-    case .jade: Palette.accent
-    case .blue: Palette.dynamic(0x42658B, 0x91B2D8)
-    case .plum: Palette.dynamic(0x80536E, 0xD0A1C0)
-    }
-  }
 
   var title: String {
     switch self {
