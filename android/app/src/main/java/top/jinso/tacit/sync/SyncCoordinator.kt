@@ -488,8 +488,8 @@ internal class SyncCoordinator(private val app: TacitApp) {
     }
 
     /** Best effort: the share screen only uses the answer to fill in a chat name it would otherwise ask for. */
-    suspend fun matchWeChatChat(messages: List<WeChatMessage>): WeChatChatMatch? = withContext(Dispatchers.IO) {
-        matchForwardedWeChat(originalReads, vault::syncConnection, messages) { data, request ->
+    suspend fun matchWeChatChat(messages: List<WeChatMessage>, destination: SyncDestination): WeChatChatMatch? = withContext(Dispatchers.IO) {
+        matchForwardedWeChat(originalReads, vault::syncConnection, messages, destination) { data, request ->
             val config = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
             withTimelineTransport(data, config) { send -> send(WECHAT_CHAT_MATCH_OP, request) }
         }
