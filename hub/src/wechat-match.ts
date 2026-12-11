@@ -43,16 +43,18 @@ export type ChatMessage = {
  */
 type Link = { strong: boolean; exact: boolean; renamed: boolean; unsure: boolean; length: number; score: number };
 
-const amount = String.raw`[$¥€£]?[+-]?(?:\d+(?:[.,:]\d+)*|\.\d+)%?`;
-const amounts = new RegExp(`${amount}(?:[-+*/×÷]${amount})*`, "gu");
+const amount = String.raw`[+-]?\s*[$¥€£]?\s*[+-]?\s*(?:\d+(?:[.,:]\d+)*|\.\d+)\s*%?(?:\s*[$¥€£])?`;
+const amounts = new RegExp(`${amount}(?:\s*[-+*/×÷]\s*${amount})*`, "gu");
 
 /**
- * Numbers with their sign, currency, decimal point, percentage and arithmetic, then whether the message asks or
- * exclaims. Emoji are left out: a window read may show them differently from the export.
+ * Numbers with their sign, currency on either side, decimal point, percentage and arithmetic, each kept apart from
+ * the next so "1 23" and "12 3" differ; then whether the message asks or exclaims. Emoji are left out: a window read
+ * may show them differently from the export.
  */
 function marksOf(body: string): string {
-  const text = body.normalize("NFKC").replace(/[−–—]/gu, "-").replace(/\s+/gu, "");
-  return [...text.match(amounts) ?? [], text.includes("?") ? "?" : "", text.includes("!") ? "!" : ""].join(" ");
+  const text = body.normalize("NFKC").replace(/[−–—]/gu, "-");
+  return [...(text.match(amounts) ?? []).map(found => found.replace(/\s+/gu, "")),
+    text.includes("?") ? "?" : "", text.includes("!") ? "!" : ""].join(" ");
 }
 
 export function chatMessage(at: number, me: 0 | 1 | null, sender: string | null, body: string, screen = false): ChatMessage {
@@ -104,7 +106,7 @@ type Step = { i: number; j: number; link: Link };
 
 /**
  * Pairs two reads of one chat, keeping both in order, so a corrected message sent after the original is not taken
- * for it. A pair is "beside" another when the two are next to each other in both reads, within the hour; a run is
+ * for it. A pair is "beside" another when the two are next to each other in both reads, within the hour in each; a run is
  * pairs beside each other, so a message only one side has breaks it. Only pairs that hold up are returned:
  * - a pair under two different names needs neither name to appear as is on the other side and one name for each
  *   person; otherwise it is dropped and breaks the run. It stands on its own with a second identical message under
@@ -163,7 +165,8 @@ function supported(incoming: readonly ChatMessage[], stored: readonly ChatMessag
     return !storedNames.has(a) && !incomingNames.has(b) && to.get(a)!.size === 1 && from.get(b)!.size === 1 &&
       (step.link.exact || !!uses.get(pair(step)));
   };
-  const within = (a: Step, b: Step) => Math.abs(incoming[a.i]!.at - incoming[b.i]!.at) <= hour;
+  const within = (a: Step, b: Step) => Math.abs(incoming[a.i]!.at - incoming[b.i]!.at) <= hour &&
+    Math.abs(stored[a.j]!.at - stored[b.j]!.at) <= hour;
   const beside = (a: Step, b: Step) => b.i - a.i === 1 && b.j - a.j === 1 && within(a, b);
   const solid = (step: Step) => step.link.exact && !step.link.unsure && named(step);
   const nextTo = (k: number) => [steps[k - 1], steps[k + 1]].some(other => !!other && solid(other) && within(other, steps[k]!) &&
@@ -183,7 +186,8 @@ function supported(incoming: readonly ChatMessage[], stored: readonly ChatMessag
   }
   const kept = steps.filter((_, k) => keep.has(k));
   const pairs: [number, number][] = [];
-  for (const stretch of split(kept, (a, b) => incoming[b.i]!.at - incoming[a.i]!.at > stretchGap)) {
+  for (const stretch of split(kept, (a, b) => incoming[b.i]!.at - incoming[a.i]!.at > stretchGap ||
+    stored[b.j]!.at - stored[a.j]!.at > stretchGap)) {
     let strong = 0, exact = 0, weight = 0;
     for (const { link } of stretch) {
       if (link.strong) strong++;
@@ -269,14 +273,16 @@ function coverage(pairs: readonly [number, number][]): number {
  * read of that chat over each matched stretch, that chat is where the export belongs; each window message counts once,
  * however many stretches it matched. A name the window itself showed (stored, in this batch, or only as a copy), or one
  * already linked, is left alone. Private messages take no part, and the target is named from public records only: a
- * link changes the name shown for every message saved under it. `reads` are window reads of this batch not stored yet.
+ * link changes the name shown for every message saved under it. `reads` are window reads of this batch not stored yet;
+ * `shown` names (`exportName`) every chat a window read in the whole upload showed, including ones stored after this.
  */
-function linkTarget(hub: HubDB, aliases: ChatAliases, forwards: readonly Candidate[], reads: readonly Candidate[]): string | null {
+function linkTarget(hub: HubDB, aliases: ChatAliases, forwards: readonly Candidate[], reads: readonly Candidate[],
+  shown: ReadonlySet<string>): string | null {
   const first = forwards[0];
   if (!first?.context?.chat) return null;
   const app = chatApp(first), name = first.context.chat;
   if (aliases.windowChat(app, name) || chatKey(aliases.name(app, name)) !== chatKey(name)) return null;
-  if (reads.some(read => chatApp(read) === app && chatKey(read.context!.chat!) === chatKey(name))) return null;
+  if (shown.has(exportName(app, name))) return null;
   if (hub.db.prepare("SELECT 1 FROM wechat_copies WHERE forward=0 AND app=? AND chat=?").get(app, chatKey(name))) return null;
   const named = chatAliases(hub, "public");
   const totals = new Map<string, { chat: string; reads: Set<string> }>();
@@ -304,8 +310,23 @@ function linkTarget(hub: HubDB, aliases: ChatAliases, forwards: readonly Candida
 }
 
 const exportName = (app: string, chat: string) => [app, chatKey(chat)].join("\u0000");
-/** How `wechat_copies` names a copy: its stable key, or its id when the source sent none. */
-const copyRef = (record: Pick<Candidate, "id" | "source_ref">) => record.source_ref ?? `id:${record.id}`;
+/** Every chat a WeChat window read in this upload shows, valid or not, so no export is linked to it meanwhile. */
+export function windowChatNames(records: readonly unknown[]): Set<string> {
+  const names = new Set<string>();
+  for (const raw of records) {
+    const record = raw as Partial<Candidate> | null;
+    if (!record || typeof record !== "object" || typeof record.source !== "string" || !isWeChatSource(record.source)) continue;
+    const chat = record.context?.chat;
+    if (typeof chat === "string" && chat && !isForwardImport(record as Candidate)) names.add(exportName(chatApp(record as Candidate), chat));
+  }
+  return names;
+}
+
+/**
+ * How `wechat_copies` names a copy: its stable key, or, when the source sent none, its id behind a NUL no device
+ * writes, so it cannot meet a real source_ref.
+ */
+const copyRef = (record: Pick<Candidate, "id" | "source_ref">) => record.source_ref ?? `\u0000id:${record.id}`;
 
 /** Stored exports under these names (`exportName`) move, with their frames, to the chats they were linked to. */
 function relabelExports(hub: HubDB, names: ReadonlySet<string>) {
@@ -336,7 +357,7 @@ export function learnForwardedChatLinks(hub: HubDB) {
     exports.set(key, [...exports.get(key) ?? [], record]);
   }
   for (const records of exports.values()) {
-    const found = linkTarget(hub, chatAliases(hub), records, []);
+    const found = linkTarget(hub, chatAliases(hub), records, [], new Set());
     if (found) linkForwardedChat(hub.db, chatApp(records[0]!), records[0]!.context!.chat!, found);
   }
   const linked = hub.db.prepare<[], { app: string; chat: string }>("SELECT app,chat FROM wechat_chat_links").all();
@@ -354,15 +375,16 @@ export function learnForwardedChatLinks(hub: HubDB) {
  * deleted the message it matched; a stored or earlier message stands for at most one copy from each path, so it cannot
  * absorb a later reply that happens to read the same; and a chat name the window showed stays a window chat.
  */
-export function weChatCopies(hub: HubDB, batch: readonly Candidate[]): Set<string> {
-  const copies = new Set<string>();
+export function weChatCopies(hub: HubDB, batch: readonly Candidate[], shown: ReadonlySet<string> = new Set()): Set<string> {
+  const copies = new Set<string>(), known = new Set<string>();
   const registered = hub.db.prepare<[string, string], { n: number }>("SELECT 1 n FROM wechat_copies WHERE source=? AND source_ref=?");
+  // A copy sent again keeps its place, blank, so the messages around it do not look adjacent.
   const usable = batch.filter(record => {
     if (!isWeChatSource(record.source)) return false;
-    if (registered.get(record.source, copyRef(record))) { copies.add(record.id); return false; }
+    if (registered.get(record.source, copyRef(record))) { copies.add(record.id); known.add(record.id); }
     return !!record.context?.chat && meFlag(record) !== null && !!chatBodyKey(record.body) && Number.isFinite(at(record));
   });
-  if (!usable.length) return copies;
+  if (usable.every(record => known.has(record.id))) return copies;
   // Window reads arrive every few seconds and rarely have a forward nearby; build aliases only when one does.
   let aliases: ChatAliases | undefined;
   const chatOf = (record: Candidate) => chatKey((aliases ??= chatAliases(hub)).name(chatApp(record), record.context!.chat!));
@@ -373,7 +395,7 @@ export function weChatCopies(hub: HubDB, batch: readonly Candidate[]): Set<strin
     const group = groups.get(key);
     if (group) group.push(record); else groups.set(key, [record]);
   }
-  const reads = usable.filter(record => !isForwardImport(record));
+  const reads = usable.filter(record => !isForwardImport(record) && !known.has(record.id));
   const claimed = hub.db.prepare<[string, string, number], { n: number }>(
     "SELECT 1 n FROM wechat_copies WHERE record_id=? AND source=? AND forward=?");
   const claim = hub.db.prepare<[string, string, string, number, string | null, string | null, string]>(
@@ -386,7 +408,8 @@ export function weChatCopies(hub: HubDB, batch: readonly Candidate[]): Set<strin
     const other = (record: Candidate) => secret(record) === secret(first) &&
       (forward ? !(isForwardImport(record) && record.source === first.source) : isForwardImport(record));
     if (forward) {
-      const found = linkTarget(hub, aliases ??= chatAliases(hub), group, reads);
+      const fresh = group.filter(record => !known.has(record.id));
+      const found = fresh.length ? linkTarget(hub, aliases ??= chatAliases(hub), fresh, reads, shown) : null;
       if (found) { linkExport(hub, chatApp(first), first.context!.chat!, found); aliases = undefined; }
     }
     for (const part of stretches(byTime(group), at)) {
@@ -400,21 +423,24 @@ export function weChatCopies(hub: HubDB, batch: readonly Candidate[]): Set<strin
           exports.set(key, [...exports.get(key) ?? [], record]);
         }
         for (const records of exports.values()) {
-          const found = linkTarget(hub, aliases ??= chatAliases(hub), records, reads);
+          const found = linkTarget(hub, aliases ??= chatAliases(hub), records, reads, shown);
           if (found) { linkExport(hub, chatApp(records[0]!), records[0]!.context!.chat!, found); aliases = undefined; }
         }
       }
-      const free = (record: Candidate) => other(record) && !claimed.get(record.id, first.source, path);
-      const nearby = stored.filter(free).concat(kept.filter(record => free(record) && at(record) >= from && at(record) <= to));
+      const nearby = stored.filter(other).concat(kept.filter(record => other(record) && at(record) >= from && at(record) <= to));
       const paired = new Set<number>();
-      if (nearby.length) {
+      if (nearby.length && part.some(record => !known.has(record.id))) {
         const chat = chatOf(first), sameChat = nearby.filter(record => chatOf(record) === chat);
         const against = forward ? [sameChat.filter(isForwardImport), sameChat.filter(record => !isForwardImport(record))] : [sameChat];
+        // A message already paired (in the first round, or a stored one another copy from this path took) keeps its
+        // place, blank, so its neighbours do not look adjacent.
+        const blank = (message: ChatMessage): ChatMessage => ({ ...message, key: "" });
         for (const others of against) {
-          // A message paired in the first round stays in place, blank, so its neighbours do not look adjacent.
-          const incoming = part.map((record, i) => paired.has(i) ? { ...messageOf(record), key: "" } : messageOf(record));
+          const incoming = part.map((record, i) => paired.has(i) || known.has(record.id) ? blank(messageOf(record)) : messageOf(record));
           const ordered = byTime(others);
-          for (const [i, j] of alignChat(incoming, ordered.map(messageOf))) {
+          const storedMessages = ordered.map(record =>
+            claimed.get(record.id, first.source, path) ? blank(messageOf(record)) : messageOf(record));
+          for (const [i, j] of alignChat(incoming, storedMessages)) {
             const copy = part[i]!;
             paired.add(i);
             copies.add(copy.id);
@@ -423,7 +449,7 @@ export function weChatCopies(hub: HubDB, batch: readonly Candidate[]): Set<strin
           }
         }
       }
-      kept.push(...part.filter((_, i) => !paired.has(i)));
+      kept.push(...part.filter((record, i) => !paired.has(i) && !known.has(record.id)));
     }
   }
   return copies;

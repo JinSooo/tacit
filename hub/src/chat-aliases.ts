@@ -181,8 +181,6 @@ export function ensureChatAliasState(sql: HubDB["db"]) {
     CREATE TABLE IF NOT EXISTS wechat_chat_link_runs(name TEXT PRIMARY KEY, at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS wechat_copies(source TEXT NOT NULL, source_ref TEXT NOT NULL, record_id TEXT NOT NULL,
       forward INTEGER NOT NULL, app TEXT, chat TEXT, created_at TEXT NOT NULL, PRIMARY KEY(source,source_ref));
-    CREATE INDEX IF NOT EXISTS wechat_copies_record ON wechat_copies(record_id,source,forward);
-    CREATE INDEX IF NOT EXISTS wechat_copies_window ON wechat_copies(app,chat) WHERE forward=0;
     CREATE INDEX IF NOT EXISTS records_chat_alias_source ON records(source) WHERE ${chatRecord("", [MAC_WECHAT_SOURCE, WINDOWS_WECHAT_SOURCE])};
     CREATE TRIGGER IF NOT EXISTS chat_alias_insert AFTER INSERT ON records WHEN ${chatRecord("new.")} BEGIN
       UPDATE chat_alias_state SET changed=hex(randomblob(16)) WHERE k=1;
@@ -194,6 +192,18 @@ export function ensureChatAliasState(sql: HubDB["db"]) {
       WHEN (${chatRecord("old.")}) OR (${chatRecord("new.")}) BEGIN
       UPDATE chat_alias_state SET reset=hex(randomblob(16)) WHERE k=1;
     END;
+    -- A replacement correction can reuse the deleted one's rowid, which the privacy stamp would not notice.
+    CREATE TRIGGER IF NOT EXISTS chat_alias_correction_delete AFTER DELETE ON records
+      WHEN OLD.source='manual.correction' BEGIN
+      UPDATE chat_alias_state SET reset=hex(randomblob(16)) WHERE k=1;
+    END;
+  `);
+  // Copies saved before the window's chat name was kept.
+  const columns = new Set(sql.prepare<[], { name: string }>("PRAGMA table_info(wechat_copies)").all().map(column => column.name));
+  for (const column of ["app", "chat"]) if (!columns.has(column)) sql.exec(`ALTER TABLE wechat_copies ADD COLUMN ${column} TEXT`);
+  sql.exec(`
+    CREATE INDEX IF NOT EXISTS wechat_copies_record ON wechat_copies(record_id,source,forward);
+    CREATE INDEX IF NOT EXISTS wechat_copies_window ON wechat_copies(app,chat) WHERE forward=0;
   `);
 }
 
@@ -234,15 +244,17 @@ export function chatAliases(hub: HubDB, scope: AliasScope = "raw"): ChatAliases 
   const linked = !!sql.prepare("SELECT 1 FROM sqlite_master WHERE name='wechat_chat_links' AND type='table'").get();
   const allLinks = linked ? sql.prepare<[], { app: string; chat: string; target: string }>("SELECT app,chat,target FROM wechat_chat_links")
     .all().map(link => ({ from: node(link.app, link.chat), to: node(link.app, link.target), target: link.target })) : [];
-  // Chats with a private record, needed only once there are links. Between resets only new rows can add one.
+  // Chats with a private record, needed only once there are links. Between resets only new chat rows can add one, and
+  // they land above the newest chat row seen: deleting a chat row resets, deleting any other row cannot lower it.
   let hidden: Set<string> | null = null, hiddenLast = 0;
   if (guarded && allLinks.length) {
-    const reuse = incremental && cached!.hidden ? cached! : null;
-    hiddenLast = sql.prepare<[], { v: number }>("SELECT IFNULL(MAX(rowid),0) v FROM records").get()!.v;
+    const reuse = incremental && cached!.hidden ? cached! : null, after = reuse?.hiddenLast ?? 0;
+    hiddenLast = sql.prepare<[number], { v: number | null }>(`SELECT MAX(rowid) v FROM records r WHERE rowid>? AND ${chatRecord()}`)
+      .get(after)!.v ?? after;
     hidden = new Set(reuse?.hidden);
     for (const row of sql.prepare<[number, number], { app: string | null; chat: string }>(`SELECT DISTINCT
       json_extract(context,'$.app') app,json_extract(context,'$.chat') chat FROM records r
-      WHERE rowid>? AND rowid<=? AND ${chatRecord()} AND NOT ${publicRecord}`).all(reuse?.hiddenLast ?? 0, hiddenLast)) {
+      WHERE rowid>? AND rowid<=? AND ${chatRecord()} AND NOT ${publicRecord}`).all(after, hiddenLast)) {
       hidden.add(node(row.app ?? MAC_WECHAT_SOURCE, row.chat));
     }
   }
