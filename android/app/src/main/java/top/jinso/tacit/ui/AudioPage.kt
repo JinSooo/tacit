@@ -436,6 +436,8 @@ import java.util.concurrent.CompletableFuture
                 )
             }
         }
+                val closing = dayEnd(loaded, recordingsLoadFailed, day in availableDays,
+                    availableDays.filter { it < day }.maxOrNull())
                 if ((!loaded && !recordingsLoadFailed) || busy) item(key = "progress") { ProgressLine(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) }
                 if (recordingsLoadFailed) item(key = "failed") {
                     ReadRetryRow(
@@ -445,13 +447,18 @@ import java.util.concurrent.CompletableFuture
                         },
                         Modifier.itemMotion(this).padding(top = 8.dp, end = 12.dp),
                     )
-        } else if (loaded && day !in availableDays) item(key = "empty") {
-            // A whole empty page gets one serif line, centred a little above the middle of what is left.
-            Box(Modifier.itemMotion(this).fillParentMaxWidth().fillParentMaxHeight(0.6f).padding(end = 12.dp),
-                contentAlignment = Alignment.Center) {
+        } else if (closing.emptyLine) item(key = "empty") {
+            // A whole empty page gets one serif line, centred a little above the middle of what is left; the way to
+            // the day before sits right under it, so the two read as one thing.
+            Column(Modifier.itemMotion(this).fillParentMaxWidth().fillParentMaxHeight(0.6f).padding(end = 12.dp),
+                verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(strings.text(R.string.timeline_empty), style = MaterialTheme.typography.titleLarge,
                     fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, color = tacitColors.muted,
                     textAlign = TextAlign.Center)
+                closing.earlierUnderEmptyLine?.let { earlier ->
+                    Spacer(Modifier.height(12.dp))
+                    TextAction(readEarlierLabel(earlier, today), { onDay(earlier) }, color = tacitColors.accent)
+                }
             }
         }
         val hasEditableActivity = entries.any { it.editableActivity(localRoots, mixedRoots) != null }
@@ -528,11 +535,12 @@ import java.util.concurrent.CompletableFuture
             }
         }
         // Reading to the end of a day goes on to the one before, where the thumb already is.
-        val before = availableDays.filter { it < day }.maxOrNull()
-        if (loaded && before != null) item(key = "read-earlier") {
-            Box(Modifier.itemMotion(this).padding(top = 16.dp, start = (format.timeColumnWidth - 12).dp)) {
-                TextAction(readEarlierLabel(before, today), { onDay(before) },
-                    color = tacitColors.accent)
+        closing.earlierAtEnd?.let { before ->
+            item(key = "read-earlier") {
+                Box(Modifier.itemMotion(this).padding(top = 16.dp, start = (format.timeColumnWidth - 12).dp)) {
+                    TextAction(readEarlierLabel(before, today), { onDay(before) },
+                        color = tacitColors.accent)
+                }
             }
         }
     }
@@ -1063,4 +1071,16 @@ private fun RecordedConversation(
             })
         }
     }
+}
+
+/**
+ * What closes a day: an empty page gets its one line, and the way to the day before sits under that line;
+ * a day with content ends with the way to the day before as its last row.
+ */
+internal data class DayEnd(val emptyLine: Boolean, val earlierUnderEmptyLine: LocalDate?, val earlierAtEnd: LocalDate?)
+
+internal fun dayEnd(loaded: Boolean, loadFailed: Boolean, hasRecords: Boolean, before: LocalDate?): DayEnd {
+    val empty = loaded && !loadFailed && !hasRecords
+    val earlier = before.takeIf { loaded }
+    return DayEnd(empty, earlier.takeIf { empty }, earlier.takeUnless { empty })
 }
