@@ -112,12 +112,11 @@ struct SourceGlyph: View {
   let source: String
   var app: String? = nil
   var size: CGFloat = 22
-  var showsTile = false
   var symbol: String? = nil
   var readingScale: CGFloat = 1
 
-  init(source: String, app: String? = nil, size: CGFloat = 22, showsTile: Bool = false, symbol: String? = nil, readingScale: CGFloat = 1) {
-    self.source = source; self.app = app; self.size = size; self.showsTile = showsTile; self.symbol = symbol
+  init(source: String, app: String? = nil, size: CGFloat = 22, symbol: String? = nil, readingScale: CGFloat = 1) {
+    self.source = source; self.app = app; self.size = size; self.symbol = symbol
     self.readingScale = readingScale
   }
 
@@ -132,16 +131,9 @@ struct SourceGlyph: View {
       let bleed = TextSize.scaled(2, readingScale)
       Image(nsImage: image).resizable().interpolation(.high)
         .frame(width: glyphSize + 2 * bleed, height: glyphSize + 2 * bleed).padding(-bleed)
-    } else if showsTile || size >= 20 || identity.kind != nil {
-      // 没有应用图标时画来源符号：底色只用暖灰，和真实应用图标一样大。
-      // 加一圈发丝细边：夹在彩色应用图标中间时，浅灰小方块不发虚（2026-12-11）。
-      let tile = RoundedRectangle(cornerRadius: min(Radius.control, glyphSize * 0.3), style: .continuous)
-      tile.fill(Palette.fill)
-        .overlay(tile.strokeBorder(Palette.hairline, lineWidth: 0.5))
-        .overlay(PhIcon(symbol ?? identity.symbol, size: (glyphSize * 0.76).rounded()).foregroundStyle(Palette.ink))
-        .frame(width: glyphSize, height: glyphSize)
     } else {
-      PhIcon(symbol ?? identity.symbol, size: glyphSize).foregroundStyle(Palette.muted)
+      // 没有应用图标时画来源标记，和真实应用图标露出来的方块一样大（SourceMark.swift）。
+      SourceMark(glyph: SourceMarks.glyph(source: source, symbol: symbol ?? identity.symbol), size: glyphSize)
     }
   }
 }
