@@ -957,7 +957,7 @@ Android 可选发送 `sync.participant_aliases: 1`（即 `op:"sync"` 的请求�
 | `project` | 项目 ID | `id`、`name`、`confirmed`、`keys: { repos, hosts, chats, remotes? }`、`brief`、`detail`、`salience`、`last_ms`、`thread_count`、`needs_regen`、`updated_at`、`facts`（有效非私密） | 侧栏项目列表、项目页一句话概况 |
 | `thread` | 事项 ID | `id`、`project_id`、`status`、`domain`、`title`、`brief`、`detail`、`first_ms`、`last_ms`、`active_minutes`、`sessions`、`needs_regen`、`updated_at`、`facts`（有效非私密） | 项目页与“这件事的经过”、事实纠错入口 |
 | `project_context` | 项目 ID | `project_id`、`name`、`keys`、`ignored_repos`、`text`、`tokens_est`、`thread_ids`、`threads`（含最新 2 条有效未决，同 4.5 `GET /v1/projects/:id/context`）、`computed_at`、`needs_regen` | 项目页“正在推进的事” |
-| `now` | 固定 `"current"` | `brief`、`detail`、`updated_at`、`feedback`（同 `/v1/now`） | 菜单栏面板“此刻” |
+| `now` | 固定 `"current"` | `brief`、`detail`、`updated_at`、`feedback`（同 `/v1/now`） | 0.16.0 前的 Mac 菜单栏面板“此刻”；新版面板改读当天的 `day`，取最新一段 |
 
 **私密内容不推（硬边界）**：
 
@@ -1167,7 +1167,7 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 #### 6.10.4 查看窗口和设置页走设备协议
 
 - **读路径（已实施）**：通过 `ViewerDataSource`（`HTTPViewerDataSource` / `CachedViewerDataSource` / `AdaptiveViewerDataSource`）统一封装；应用启动或 `local-bootstrap` 写出 `collector-link.json` 后即启动 `ProjectionSync`（窗口或菜单栏面板前台 30 秒、后台 5 分钟轮询，同时订阅 `/v1/device/events`）：
-  - **已切到本地 `viewer-cache.db`**：时间线简约档与当天概述（`day`）、侧栏项目列表与项目页一句话概况（`project`）、项目页“正在推进”（`project_context`）、项目页“最近的进展”与事项经过（`day` 本地筛选，跨出 90 天窗口按需走 `timeline.query`）、事项标题与详细版（`thread`）、菜单栏“此刻”（`now`）、桌面小组件快照（`day`，只含当天、不含私密、跨天即删）。
+  - **已切到本地 `viewer-cache.db`**：时间线简约档与当天概述（`day`）、侧栏项目列表与项目页一句话概况（`project`）、项目页“正在推进”（`project_context`）、项目页“最近的进展”与事项经过（`day` 本地筛选，跨出 90 天窗口按需走 `timeline.query`）、事项标题与详细版（`thread`）、菜单栏“此刻”（当天 `day` 的最新一段，2026-12-11 起）、桌面小组件快照（`day`，只含当天、不含私密、跨天即删）。
   - **已切到设备协议按需读（仅留内存 LRU，锁屏/关窗调 `clearMemory()`）**：段落原文与单条记录详情（`records.get`）、详细档全天记录、菜单栏近 1 小时活动条/最近记录与原文搜索（`records.list`）、详细档活动段（`history.segments`）、时间线搜索与超 90 天历史（`timeline.query`）、录音整场详情（`conversations.detail`）、记录定位（`timeline.locate`）。本机 `admin` 按需读取私密记录时带 `include_private: true`。
   - **投影失效与回退**：无连接文件或冷启动设备通道不可用时退回 HTTP。收到 401（设备被移除）或 403（角色降级）时清除 `viewer-cache.db` 与小组件快照，401 同时移除 `collector-link.json`，再退回 HTTP。事项详细页“依据”标签（`level=evidence`，下推 `thread` 不含完整 `frame_records` 列表）及超过 30 天已清理的归档事项详情仍按需走 HTTP。
 - **写路径与管理操作**：下表除端口修改外均已接入 Mac 的 `HubAPI`，有 `collector-link.json` 时复用设备直连会话，缺少文件时退回原 HTTP。明确收到 401 时执行与投影相同的清理，再用 HTTP 重试。403 显示“当前设备权限不足”，409 和 429 显示中枢的原文。超时或未确认结果的请求不会改用 HTTP 重发。设备请求以 `body` 为参数对象，没有参数时传 `{}`。`?` 表示可选。回复为加密的 `{ status, body }`，除注明的设备专用权限、限额和音频编码外，状态码与响应字段沿用对应 HTTP 接口。单条记录删除使用 `delete`，设备回复 `deleted: 0` 时在 Mac 端保留旧单条接口的 404「记录不存在」。

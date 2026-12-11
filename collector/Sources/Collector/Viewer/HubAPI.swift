@@ -380,11 +380,6 @@ final class HubAPI: @unchecked Sendable {
 
   // MARK: 提炼
 
-  func now() async throws -> NowState? {
-    struct R: Decodable { let now: NowState? }
-    return try await get(R.self, "/v1/now").now
-  }
-
   func projects() async throws -> [Project] {
     struct R: Decodable { let projects: [Project] }
     return try await get(R.self, "/v1/projects").projects
