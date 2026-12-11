@@ -82,6 +82,7 @@ export class QuoteMarks {
     const sql = this.hub.db;
     const work = sql.transaction(() => {
       const { quote, start, end } = readRecordQuote(this.hub, fields.record_id, fields);
+      if (quote.body_expired) return { marked: false, can_mark: false, body_expired: true as const };
       const key = [quote.record_id, quote.version_id, start, end] as const;
       if (marked === true) {
         sql.prepare("INSERT INTO quote_marks VALUES (?,?,?,?,?) ON CONFLICT(record_id,version_id,start,end) DO NOTHING")

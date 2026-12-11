@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HubDB, openHistoryReadOnly, verifyDbKey } from "../src/db.ts";
 import { acquireHistoryAccess, recoverHistoryRestore, restoreDirectory } from "../src/history-access.ts";
+import { versionReferences } from "../src/record-catalog.ts";
 import { fixture, networkDenied } from "./helpers.ts";
 
 const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
@@ -147,6 +148,43 @@ async function readThroughService(target: ReturnType<typeof machine>, expected: 
     await child.exited;
   }
 }
+
+test.skipIf(bindDenied)("a new incremental point verifies and restores screen text expired by service startup", async () => {
+  const temp = temporary();
+  try {
+    const source = machine(temp.base, "source", sourceKey);
+    const parent = join(temp.base, "portable-drive");
+    mkdirSync(parent);
+    writeFileSync(join(source.directory, "hub.json"), '{"timezone":"Asia/Kolkata"}\n');
+    const record = fixture({ title: "Orchard notebook", body: "Synthetic orchard notes",
+      t_start: new Date(Date.now() - 49 * 3_600_000).toISOString() });
+    const db = new HubDB(source.file, sourceKey);
+    let references;
+    try {
+      expect(db.ingest([record]).accepted).toBe(1);
+      references = versionReferences(db.db, [record.id]);
+    } finally { db.close(); }
+    expect(source.run("save", ["--output", parent]).error).toBeUndefined();
+    await readThroughService(source, record.title, "Asia/Kolkata");
+
+    const saved = source.run("save");
+    expect(saved.error).toBeUndefined();
+    expect(saved.last.records).toBe(1);
+    expect(saved.last.written_bytes).toBeGreaterThan(0);
+    const points = source.run("points", ["--bundle", parent]);
+    expect(points).toHaveLength(2);
+    const verify = source.run("verify", source.restore(parent, points[0].id), source.root);
+    expect(verify).toMatchObject({ key_verified: true, database: { records: 1 } });
+    const restored = machine(temp.base, "restored", targetKey);
+    restored.run("restore-local", restored.restore(parent, points[0].id), source.root);
+    const copy = new HubDB(restored.file, targetKey);
+    try {
+      expect(copy.stored(record.id)).toMatchObject({ body: "", body_expired: true, title: record.title });
+      expect(versionReferences(copy.db, [record.id])).toEqual(references);
+      copy.checkRecordSearchIndex();
+    } finally { copy.close(); }
+  } finally { temp.close(); }
+}, 90_000);
 
 test.skipIf(bindDenied)("incremental desktop changeover reuses encrypted blocks and starts serving the chosen versions", async () => {
   const temp = temporary();
