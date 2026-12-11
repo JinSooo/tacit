@@ -135,14 +135,16 @@ export function participantAliasChange(hub: HubDB, revision: string, owners: Rea
   return null;
 }
 
+export const participantSearchFrom = "conversation_participant_aliases a CROSS JOIN conversation_alias_roots ar ON ar.scope=a.scope " +
+  "CROSS JOIN records r ON r.id=ar.record_id";
 export type ParticipantSearchHit = { revision_id: string; line_index: number; text: string };
 export function participantSearchHits(hub: HubDB, terms: string[], allowPrivate: boolean,
   recordMatches: (rowid: number, term: string) => boolean) {
   const hits = new Map<number, ParticipantSearchHit>();
   if (!terms.length || !hasParticipantAliases(hub)) return hits;
+  // Start from the few named participants. Left to itself SQLite walks every recording's alias root on each search.
   const rows = hub.db.prepare<[], AliasRow & { rowid: number; id: string }>(
-    "SELECT a.*,r.rowid,r.id FROM conversation_participant_aliases a JOIN conversation_alias_roots ar ON ar.scope=a.scope " +
-    "JOIN records r ON r.id=ar.record_id WHERE a.name IS NOT NULL ORDER BY a.participant").iterate();
+    `SELECT a.*,r.rowid,r.id FROM ${participantSearchFrom} WHERE a.name IS NOT NULL ORDER BY a.participant`).iterate();
   const scopePrivacy = new Map<string, boolean>();
   const folded = terms.map(foldSearchText);
   for (const row of rows) {
