@@ -17,6 +17,11 @@ class Preferences(context: Context) {
     private val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
     internal companion object { const val FILE = "settings" }
 
+    internal val editHints = EditHints(
+        read = { prefs.getInt(it, 0) },
+        write = { key, value -> prefs.edit().putInt(key, value).apply() },
+    )
+
     private val appearanceState = MutableStateFlow(Appearance(
         DisplayMode.entries.find { it.name.equals(prefs.getString("appearance.mode", null), true) } ?: DisplayMode.SYSTEM,
         ThemeAccent.entries.find { it.name.equals(prefs.getString("appearance.accent", null), true) } ?: ThemeAccent.JADE,

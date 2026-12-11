@@ -91,6 +91,7 @@ public extension L10n {
   static var retry: String { text(zh: "重试", en: "Retry") }
   static var loadingOriginalRecords: String { text(zh: "正在读取原始记录", en: "Loading original records…") }
   static var taskHistory: String { text(zh: "这件事的经过", en: "Task history") }
+  static var timelineEditHint: String { text(zh: "右键一段可以改写或删除", en: "Right-click an activity to rewrite or delete it.") }
   static var rewriteSegment: String { text(zh: "改写这段…", en: "Rewrite this activity…") }
   static var deleteSegment: String { text(zh: "删除这段…", en: "Delete this activity…") }
   static var segmentChanged: String {
@@ -214,6 +215,7 @@ public extension L10n {
   static var editConversationLine: String { text(zh: "改这句…", en: "Edit this line…") }
   static var conversationLineCorrected: String { text(zh: "已修正", en: "Corrected") }
   static var conversationLineBefore: String { text(zh: "改前原句", en: "Before correction") }
+  static var conversationEditHint: String { text(zh: "点一句可以改错字、给人起名", en: "Tap a line to fix a word or name a speaker.") }
   static var conversationLineCurrent: String { text(zh: "新的版本", en: "Current version") }
   static var conversationLineGoneCopied: String { text(zh: "这句已经不在了，你输入的文字已复制", en: "This line is gone. Your text was copied.") }
   static var deleteMenu: String { text(zh: "删除…", en: "Delete…") }

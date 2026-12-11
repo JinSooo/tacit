@@ -908,6 +908,9 @@ struct ConversationBody: View {
         }
       }
       .padding(.top, hasSummary ? 32 : 0)
+      if !showRaw, store.editHints.shouldShow(.conversation, hasContent: !c.turns.isEmpty && hasEditableLine) {
+        EditHintLabel(kind: .conversation).padding(.top, 8)
+      }
       if showRaw, let original = localizedOriginal {
         originalReading(original)
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -985,6 +988,11 @@ struct ConversationBody: View {
     }
   }
 
+  private var hasEditableLine: Bool {
+    guard store.canManageBackend, let transcript, transcript.detail == detail else { return false }
+    return transcript.rawRows.contains { !ConversationLine.trimmed(ConversationLine($0.text).text).isEmpty }
+  }
+
   private func originalReading(_ original: String) -> ConversationOriginalText {
     let rows = transcript?.detail == detail ? transcript?.rawRows ?? [] : []
     let ranges = ConversationOriginalText.ranges(in: original, for: Set(rows.indices).union(rawHighlightRows))
@@ -1026,6 +1034,7 @@ struct ConversationBody: View {
     defer { edit.busy = false }
     do {
       try await store.api.saveParticipantAlias(payload, root: edit.root, on: edit.binding)
+      store.editHints.recordCompletion(.conversation)
       nameEdit = nil
       onLineSaved()
     } catch let error as HubError where error.status == 409 {
@@ -1054,6 +1063,7 @@ struct ConversationBody: View {
       guard edit.binding == store.api.currentBinding else { return }
       try await store.api.saveManual(edit.record(device: store.device, current: current.current),
                                      lineCorrection: true, on: edit.binding)
+      store.editHints.recordCompletion(.conversation)
       lineEdit = nil
       onLineSaved()
     } catch let conflict as ConversationLineConflict {

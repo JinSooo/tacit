@@ -235,6 +235,7 @@ struct HistoryRecordFocus: Equatable {
   let api: HubAPI
   let dataSource: any ViewerDataSource
   let preferences: UserDefaults
+  let editHints: EditHints
   /// 本机补写、修正记录时用的设备名（与采集端一致）。
   let device: String
   weak var controls: CaptureControlling?
@@ -482,6 +483,7 @@ struct HistoryRecordFocus: Equatable {
        loginStartup: LoginStartup? = nil, preferences: UserDefaults = .standard,
        agentNeedsDirectConnection: @escaping () -> Bool = { false }) {
     self.preferences = preferences
+    self.editHints = EditHints(preferences: preferences)
     self.settingsGroup = SettingsGroup(preference: preferences.string(forKey: SettingsGroup.preferenceKey))
     // 升级前点过“详细”的人存着这个键；不再读它，顺手删掉。
     preferences.removeObject(forKey: TimelineDensity.preferenceKey)

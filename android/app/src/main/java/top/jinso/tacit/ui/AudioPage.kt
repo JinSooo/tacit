@@ -71,6 +71,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
+import top.jinso.tacit.data.EditHints
 import top.jinso.tacit.audio.*
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.data.ConversationSummary
@@ -125,6 +126,7 @@ import java.util.concurrent.CompletableFuture
     val rows = recorded?.rows.orEmpty()
     val localRoots = recorded?.localRootIds.orEmpty()
     val mixedRoots = remember(timeline, localRoots) { mixedActivityRoots(timeline.values, localRoots) }
+    val editHints = app.prefs.editHints
     val activityActions = localActivityDialogs(app, day, notify) { deleted ->
         reading.recorded = reading.recorded?.withoutActivityRecords(deleted)
     }
@@ -433,6 +435,7 @@ import java.util.concurrent.CompletableFuture
                 style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Serif,
                 fontWeight = FontWeight.Normal, color = tacitColors.muted)
         }
+        val hasEditableActivity = entries.any { it.editableActivity(localRoots, mixedRoots) != null }
         entries.forEachIndexed { index, entry ->
             item(key = entry.key) {
                 val summary = (entry as? PhoneTimelineEntry.Local)?.row?.key?.let { recorded?.summaries?.get(it) }
@@ -446,17 +449,25 @@ import java.util.concurrent.CompletableFuture
                 }
                 val visible = dayVisible && rowInViewport
                 val axis = Modifier.itemMotion(this).timelineAxis(index == 0, index == entries.lastIndex, draft, visible)
-                when (entry) {
-                    // 和其他来源的段混排时才标手机录音图标；只有本机录音时不用强调。
-                    is PhoneTimelineEntry.Local -> RecordedConversation(
-                        entry.row, summary, onConversation, axis,
-                        showsSource = dayTimeline != null, visible = visible,
-                        description = recorded?.activityDescriptions?.get(entry.row.key),
-                        target = entry.editableActivity(localRoots, mixedRoots),
-                        actions = activityActions,
-                    )
-                    is PhoneTimelineEntry.Shared -> ProjectedTimelineRow(entry.segment.item, axis, visible) {
-                        onTimelineItem(entry, day, visibleDevice)
+                Column(axis) {
+                    when (entry) {
+                        // 和其他来源的段混排时才标手机录音图标；只有本机录音时不用强调。
+                        is PhoneTimelineEntry.Local -> RecordedConversation(
+                            entry.row, summary, onConversation, Modifier,
+                            showsSource = dayTimeline != null, visible = visible,
+                            description = recorded?.activityDescriptions?.get(entry.row.key),
+                            target = entry.editableActivity(localRoots, mixedRoots),
+                            actions = activityActions,
+                        )
+                        is PhoneTimelineEntry.Shared -> ProjectedTimelineRow(entry.segment.item, Modifier, visible) {
+                            onTimelineItem(entry, day, visibleDevice)
+                        }
+                    }
+                    if (index == 0 && editHints.shouldShow(EditHints.Kind.TIMELINE, hasEditableActivity)) {
+                        EditHintLabel(
+                            editHints, EditHints.Kind.TIMELINE, dayVisible,
+                            Modifier.padding(start = format.timeColumnWidth.dp, end = 12.dp, bottom = 12.dp),
+                        )
                     }
                 }
             }
