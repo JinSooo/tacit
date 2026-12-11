@@ -216,11 +216,69 @@ class Vault(
 
     /** Summaries this phone wrote that still match their recordings; see [ownSummaryCurrent]. */
     @Synchronized internal fun ownSummaries(): List<ConversationSummary> =
-        summaryRows("own_summaries", "").filter(::ownSummaryValid)
+        currentOwnSummaries(summaryRows("own_summaries", "")).map { it.first }
 
-    private fun ownSummaryValid(s: ConversationSummary): Boolean =
-        summaryInputRevisions(s.recordIds)?.let { ownSummaryCurrent(s.recordRevisions, it) } == true &&
-            s.aliasRevisions == summaryAliasRevisions(s.recordIds)
+    /** Each of these summaries that still matches its recordings, with the [summaryInputRevisions] it matched. */
+    private fun currentOwnSummaries(rows: List<ConversationSummary>): List<Pair<ConversationSummary, Map<String, String>>> {
+        if (rows.isEmpty()) return emptyList()
+        // Every read checks every summarized recording, so they are checked together. Checking them one by one kept
+        // the home screen waiting about half a minute on a phone with 4,000 recordings (2026-12-11).
+        val roots = rows.flatMapTo(LinkedHashSet()) { it.recordIds }
+        val revisions = localSummaryRevisions(roots)
+        val excluded = summaryExclusions(roots)
+        val aliases = summaryAliasRevisions(aliasCandidates(revisions.keys))
+        return rows.mapNotNull { s -> currentRevisions(s, revisions, excluded, aliases)?.let { s to it } }
+    }
+
+    /** [summaryInputRevisions] for one summary that still matches them and its names, from the values for all. */
+    private fun currentRevisions(
+        s: ConversationSummary, revisions: Map<String, String>, excluded: Set<String>, aliases: Map<String, List<String>>,
+    ): Map<String, String>? {
+        val ids = s.recordIds
+        if (ids.isEmpty() || ids.toSet().size != ids.size || ids.any(excluded::contains)) return null
+        val current = ids.associateWith { revisions[it] ?: return null }
+        val names = ids.mapNotNull { id -> aliases[id]?.let { id to it } }.toMap()
+        return current.takeIf { ownSummaryCurrent(s.recordRevisions, it) && s.aliasRevisions == names }
+    }
+
+    /** [localSummaryRevision] for many roots in a fixed number of queries; roots that may not be summarized are absent. */
+    private fun localSummaryRevisions(roots: Collection<String>): Map<String, String> {
+        val tombstones = roots.associateBy { hash("id:$it") }
+        val deleted = tombstones.keys.matching("SELECT t.hash FROM json_each(?) i CROSS JOIN tombstones t ON t.hash=i.value")
+        val recorded = tombstones.filterKeys { it !in deleted }.values.matching(
+            """SELECT r.id FROM json_each(?) i CROSS JOIN records r ON r.id=i.value
+               WHERE r.source=? AND r.corrects IS NULL AND json_extract(r.wire,'$.device')=?
+                 AND json_extract(r.wire,'$.capture.method')='asr'""",
+            Sources.AUDIO, prefs.device,
+        )
+        val local = recorded - recorded.matching(
+            "SELECT s.id FROM json_each(?) i CROSS JOIN sync_records s ON s.id=i.value WHERE s.state='remote'")
+        val shareable = local - local.matching(
+            """WITH RECURSIVE tree(root,id) AS (
+                 SELECT value,value FROM json_each(?)
+                 UNION SELECT t.root,r.id FROM tree t CROSS JOIN records r ON r.corrects=t.id
+               ) SELECT DISTINCT t.root FROM tree t CROSS JOIN records r ON r.id=t.id WHERE r.sensitivity='private'""")
+        val edited = shareable.matching("SELECT DISTINCT r.corrects FROM json_each(?) i CROSS JOIN records r ON r.corrects=i.value")
+        return shareable.associateWith { root -> if (root in edited) latestCorrection(root)?.id ?: root else root }
+    }
+
+    /** The members of these ids that [sql] returns; its first argument is the ids as a JSON array. */
+    private fun Collection<String>.matching(sql: String, vararg args: String): Set<String> =
+        if (isEmpty()) emptySet() else db.rawQuery(sql, arrayOf(JSONArray(this).toString(), *args)).use { c ->
+            buildSet { while (c.moveToNext()) add(c.getString(0)) }
+        }
+
+    /** Roots whose scope has a participant alias. [summaryAliasRevisions] has no entry for any other root. */
+    private fun aliasCandidates(roots: Collection<String>): List<String> {
+        if (roots.isEmpty()) return emptyList()
+        val scopes = conversationAliases.scopes()
+        if (scopes.isEmpty()) return emptyList()
+        val wires = db.rawQuery("SELECT r.id,r.wire FROM json_each(?) i CROSS JOIN records r ON r.id=i.value",
+            arrayOf(JSONArray(roots).toString())).use { c ->
+            buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) }
+        }
+        return roots.filter { participantScope(it, wires[it]) in scopes }
+    }
 
     /**
      * The final text version of each root when these recordings may be summarized on this phone: all recorded by
@@ -240,7 +298,9 @@ class Vault(
             arrayOf(root, Sources.AUDIO, prefs.device),
         ).use { it.moveToFirst() }
         if (!recorded || syncState(root) == "remote") return null
-        val private = db.rawQuery("$RECORD_VERSIONS SELECT 1 FROM tree JOIN records r USING(id) WHERE r.sensitivity='private' LIMIT 1",
+        // CROSS JOIN keeps SQLite from scanning every record and probing the version tree for each one.
+        val private = db.rawQuery(
+            "$RECORD_VERSIONS SELECT 1 FROM tree t CROSS JOIN records r ON r.id=t.id WHERE r.sensitivity='private' LIMIT 1",
             arrayOf(root)).use { it.moveToFirst() }
         if (private) return null
         return latestCorrection(root)?.id ?: root
@@ -304,23 +364,21 @@ class Vault(
      */
     @Synchronized internal fun unsentSummaries(destination: SyncDestination): List<ConversationSummary> {
         if (!isActive(destination) || summaryModel()?.optBoolean("enabled") != true) return emptyList()
-        return summaryRows("own_summaries", "WHERE id NOT IN (SELECT id FROM summary_deliveries WHERE hub=?)", arrayOf(destination.hub))
-            .asSequence().mapNotNull { s ->
-                val current = summaryInputRevisions(s.recordIds) ?: return@mapNotNull null
-                if (!ownSummaryCurrent(s.recordRevisions, current) || summaryAliasRevisions(s.recordIds) != s.aliasRevisions) return@mapNotNull null
-                val ready = summaryDeliverable(current, confirmed = { deliveryState(destination, it) == "confirmed" },
-                    fromTarget = { remoteCorrectionFrom(destination.hub, it) }) &&
-                    s.recordIds.none { hasRestrictedSummaryInput(it, destination.hub) } &&
-                    s.aliasRevisions.keys.all { root ->
-                        val version = latestCorrection(root) ?: get(root) ?: return@all false
-                        val scope = participantScope(root)
-                        participantAliases(root, version.body, allowPrivate = false).values.all {
-                            conversationAliases.confirmed(destination.hub, scope, it)
-                        }
+        val unsent = summaryRows("own_summaries", "WHERE id NOT IN (SELECT id FROM summary_deliveries WHERE hub=?)", arrayOf(destination.hub))
+        return currentOwnSummaries(unsent).asSequence().mapNotNull { (s, current) ->
+            val ready = summaryDeliverable(current, confirmed = { deliveryState(destination, it) == "confirmed" },
+                fromTarget = { remoteCorrectionFrom(destination.hub, it) }) &&
+                s.recordIds.none { hasRestrictedSummaryInput(it, destination.hub) } &&
+                s.aliasRevisions.keys.all { root ->
+                    val version = latestCorrection(root) ?: get(root) ?: return@all false
+                    val scope = participantScope(root)
+                    participantAliases(root, version.body, allowPrivate = false).values.all {
+                        conversationAliases.confirmed(destination.hub, scope, it)
                     }
-                // An older summary without versions was proven unrevised above and goes out as before.
-                s.takeIf { ready }
-            }.take(50).toList()
+                }
+            // An older summary without versions was proven unrevised above and goes out as before.
+            s.takeIf { ready }
+        }.take(50).toList()
     }
 
     private fun remoteCorrectionFrom(hub: String, id: String): Boolean = db.rawQuery(
@@ -441,8 +499,10 @@ class Vault(
         return checkNotNull(ingestDraft(draft, ZoneOffset.UTC, false, edit))
     }
 
-    private fun participantScope(root: String): String {
-        val scene = wire(root)?.let(::JSONObject)?.optJSONObject("context")?.optJSONObject("extra")
+    private fun participantScope(root: String): String = participantScope(root, wire(root))
+
+    private fun participantScope(root: String, wire: String?): String {
+        val scene = wire?.let(::JSONObject)?.optJSONObject("context")?.optJSONObject("extra")
             ?.optString("conversation_scene_id")?.takeIf(conversationSceneId::matches)
         return conversationAliases.scope(root, scene)
     }
@@ -839,7 +899,7 @@ class Vault(
     }
 
     private fun privateVersionHubs(root: String): Set<String?> = db.rawQuery(
-        "$RECORD_VERSIONS SELECT DISTINCT sync_hub FROM records JOIN tree USING(id) WHERE sensitivity='private'",
+        "$RECORD_VERSIONS SELECT DISTINCT r.sync_hub FROM tree t CROSS JOIN records r ON r.id=t.id WHERE r.sensitivity='private'",
         arrayOf(root),
     ).use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
 

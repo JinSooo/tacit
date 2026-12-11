@@ -132,6 +132,35 @@ class LocalSummaryVaultTest {
         assertNotNull(vault.summaryInputRevisions(listOf(a)))
     }
 
+    @Test fun checkingSummariesStaysQuickWithThousandsOfRecordings() = isolated {
+        // 2026-12-11: checking each recording on its own, with a scan of every record per check, kept a phone with
+        // about 4,000 recordings among its other records on the loading screen for minutes.
+        val wire = JSONObject(requireNotNull(vault.wire(transcript("scale-template"))))
+        val count = 2_000
+        editDatabase {
+            beginTransaction()
+            try {
+                for (i in 0 until 30_000) execSQL(
+                    "INSERT INTO records(id,source,ref,title,body,start,sensitivity,redactions,wire) VALUES(?,?,?,'Fixture','样本消息',?,'normal',0,'{}')",
+                    arrayOf("other-$i", Sources.NOTE, "note:$i", i.toLong()))
+                for (i in 0 until count) {
+                    val id = "scale-%05d".format(i)
+                    execSQL("INSERT INTO records(id,source,ref,title,body,start,sensitivity,redactions,wire) VALUES(?,?,?,?,?,?,'normal',0,?)",
+                        arrayOf(id, Sources.AUDIO, "audio:$id", "Fixture", "对方：第 $i 段", i.toLong(), wire.put("id", id).toString()))
+                    execSQL("INSERT INTO own_summaries(id,record_ids,start,end,title,summary,points) VALUES(?,?,0,1,'纸船','用白纸。','[]')",
+                        arrayOf("summary-$id", JSONArray(listOf(id)).toString()))
+                }
+                setTransactionSuccessful()
+            } finally { endTransaction() }
+        }
+        val started = android.os.SystemClock.elapsedRealtime()
+        val shown = vault.summaries()
+        val elapsed = android.os.SystemClock.elapsedRealtime() - started
+        android.util.Log.i("LocalSummaryVaultTest", "Checking $count summaries took $elapsed ms")
+        assertEquals(count, shown.count { it.id.startsWith("summary-scale-") })
+        assertTrue("Checking $count summaries took $elapsed ms", elapsed < 1_500)
+    }
+
     @Test fun deletingAnEditCannotReviveAnUnversionedSummaryOrLeaveItsDelivery() = isolated {
         pair(hub)
         vault.saveSummaryModel(JSONObject().put("enabled", true))

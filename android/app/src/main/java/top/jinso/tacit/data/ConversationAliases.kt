@@ -52,6 +52,9 @@ internal class ConversationAliases(private val db: SQLiteDatabase) {
             arrayOf(scope.removePrefix("scene:"))).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
     }
 
+    fun scopes(): Set<String> = db.rawQuery("SELECT DISTINCT scope FROM conversation_participant_aliases", emptyArray<String>())
+        .use { c -> buildSet { while (c.moveToNext()) add(c.getString(0)) } }
+
     fun forScope(scope: String): Map<String, ParticipantAlias> = db.rawQuery(
         "SELECT participant,name,revision,private_scope FROM conversation_participant_aliases WHERE scope=? ORDER BY participant",
         arrayOf(scope),
