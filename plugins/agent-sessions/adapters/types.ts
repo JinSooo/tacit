@@ -13,6 +13,7 @@ export interface SessionDirectories {
   geminiDir?: string;
   qwenDir?: string;
   opencodeDir?: string;
+  t3Dir?: string;
 }
 
 export interface SessionFile {
@@ -59,14 +60,18 @@ export interface DatabaseProgress {
   boundary: string[];
 }
 
+export interface DatabaseScan {
+  progress: DatabaseProgress;
+  rows: { sessionId: string; cwd: string | null; mtime: number; provider?: string; result: Parsed }[];
+  discardedSessions?: string[];
+}
+
 export interface DatabaseSessionAdapter {
   id: string;
   checkpointKey?: string;
   database(directories: SessionDirectories): string | null;
-  readDatabase(file: string, previous: DatabaseProgress | undefined, floor: number, rescan: boolean): {
-    progress: DatabaseProgress;
-    rows: { sessionId: string; cwd: string | null; mtime: number; result: Parsed }[];
-  } | null;
+  readDatabase(file: string, previous: DatabaseProgress | undefined, floor: number, rescan: boolean):
+    DatabaseScan | "format-changed" | null;
 }
 
 export function* directoriesIn(root: string): Generator<string> {

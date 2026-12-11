@@ -4,6 +4,7 @@
     <string name="source_claude_code">Claude Code</string>
     <string name="source_codex">Codex</string>
     <string name="source_antigravity">Antigravity</string>
+    <string name="source_t3_code">T3 Code</string>
     <string name="source_opencode">OpenCode</string>
     <string name="source_codebuddy">CodeBuddy</string>
     <string name="source_workbuddy">WorkBuddy</string>

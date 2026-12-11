@@ -15,6 +15,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
   { id: "claude-code", executables: ["claude"], source: "claude_code.session", label: "Claude Code", macBundle: "com.anthropic.claudefordesktop", androidPackage: "com.anthropic.claude", symbol: "asterisk", macAlias: "claude" },
   { id: "codex", executables: ["codex"], source: "codex.session", label: "Codex", macBundle: "com.openai.codex", androidPackage: "com.openai.chatgpt", symbol: "open-ai-logo", macSubstitute: "com.openai.chat" },
   { id: "antigravity", executables: ["agy"], source: "antigravity.session", label: "Antigravity", macBundle: "com.google.antigravity" },
+  { id: "t3-code", source: "t3_code.session", label: "T3 Code", macBundle: "com.t3tools.t3code" },
   { id: "opencode", source: "opencode.session", label: "OpenCode", macBundle: "ai.opencode.desktop" },
   { id: "codebuddy", source: "codebuddy.session", label: "CodeBuddy" },
   { id: "workbuddy", source: "workbuddy.session", label: "WorkBuddy" },
