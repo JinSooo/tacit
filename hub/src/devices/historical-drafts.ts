@@ -3,15 +3,17 @@ import { reviewWindowArgs, reviewWindowFilter } from "../distill/day-review.ts";
 import { eligibleDistillRoot } from "../distill/segment-exclusion.ts";
 import { localDateString, localDayStart, localDayStartAt } from "../local-date.ts";
 import { publicRecord } from "../record-catalog.ts";
+import { SKELETON_SOURCES, sourceList } from "../record-sources.ts";
 import { historicalDraftWindowStart, touchProjectionDay, touchUnreviewedProjectionDays } from "./projection-store.ts";
 
 type SQL = HubDB["db"];
 
-const historicalDraftCheckpoint = "projection_historical_drafts_ingest";
+const historicalDraftCheckpoint = "projection_historical_drafts_and_focus_ingest";
 // Past this many arrivals, probing each day is cheaper than scanning them all.
 const arrivalScanLimit = 20_000;
 const visibleDraftInput = `${reviewWindowFilter} AND ${publicRecord} AND ${eligibleDistillRoot}`;
 const draftInputExists = `SELECT 1 FROM records r WHERE ${visibleDraftInput} LIMIT 1`;
+const focusInput = `r.source IN (${sourceList(SKELETON_SOURCES)}) AND r.t_end IS NOT NULL AND julianday(r.t_end)>julianday(r.t_start)`;
 
 export function hasHistoricalDraftInput(sql: SQL, date: string) {
   const start = localDayStart(date);
@@ -48,20 +50,25 @@ export function refreshHistoricalDraftDays(sql: SQL, now: number, seedOnly = fal
     const windows = new Map<string, ReturnType<typeof reviewWindowArgs>>();
     for (let start = first; start < today; start = localDayStartAt(start, 1)) {
       const date = localDateString(start);
-      if (!saved.has(date)) windows.set(date, reviewWindowArgs(start, localDayStartAt(start, 1)));
+      windows.set(date, reviewWindowArgs(start, localDayStartAt(start, 1)));
     }
     if (!previous || high - Number(previous.v) > arrivalScanLimit) {
       const hasRecord = sql.prepare(draftInputExists);
-      for (const [date, args] of windows) if (hasRecord.get(...args)) touchProjectionDay(sql, date);
+      const hasFocus = sql.prepare(`SELECT 1 FROM records r WHERE ${visibleDraftInput} AND ${focusInput} LIMIT 1`);
+      for (const [date, args] of windows) {
+        if ((saved.has(date) ? hasFocus : hasRecord).get(...args)) touchProjectionDay(sql, date);
+      }
+      if (!previous && hasFocus.get(...reviewWindowArgs(today, now + 1))) touchProjectionDay(sql, localDateString(today));
     } else if (windows.size) {
-      const arrivals = sql.prepare<unknown[], { t_start_ms: number; t_end: string | null }>(`
-        SELECT r.t_start_ms,r.t_end FROM record_ingest_seq s CROSS JOIN records r ON r.id=s.record_id
+      const arrivals = sql.prepare<unknown[], { t_start_ms: number; t_end: string | null; focus: number }>(`
+        SELECT r.t_start_ms,r.t_end,(${focusInput}) AS focus FROM record_ingest_seq s CROSS JOIN records r ON r.id=s.record_id
         WHERE s.seq>? AND ${visibleDraftInput}`).iterate(Number(previous.v), ...reviewWindowArgs(first, today));
       const changed: string[] = [];
       for (const row of arrivals) {
         const end = Date.parse(row.t_end ?? "");
         for (const [date, [earliest, next, start]] of windows) {
-          if (row.t_start_ms < earliest || row.t_start_ms >= next || (row.t_start_ms < start && !(end > start))) continue;
+          if (saved.has(date) && !row.focus ||
+              row.t_start_ms < earliest || row.t_start_ms >= next || (row.t_start_ms < start && !(end > start))) continue;
           changed.push(date);
           windows.delete(date);
         }
