@@ -1,4 +1,5 @@
 import { readRecordQuote } from "../record-quote.ts";
+import { matchWeChatChat } from "../wechat-match.ts";
 import { QuoteMarks } from "../quote-marks.ts";
 import { publicRecord } from "../record-catalog.ts";
 import { createHash } from "node:crypto";
@@ -508,6 +509,7 @@ export class Projection {
       case "records.quote": return this.recordQuote(body.record_id, body);
       case "records.agent-reads": return this.recordAgentReads(body.record_id, body);
       case "records.list": return this.recordsList(body, max, includePrivate);
+      case "wechat.forward.match": result = matchWeChatChat(this.hub, body, includePrivate); break;
       case "history.segments": {
         const history = historySegments(this.hub, parameters(body, ["from", "to", "device"]), includePrivate ? undefined : id => this.public(id));
         if (includePrivate) { result = history; break; }

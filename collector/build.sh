@@ -38,6 +38,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleURLName</key><string>top.jinso.tacit.timeline</string>
     <key>CFBundleURLSchemes</key><array><string>tacit</string></array>
   </dict></array>
+  <key>CFBundleDocumentTypes</key>
+  <array><dict>
+    <key>LSItemContentTypes</key><array><string>public.zip-archive</string></array>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <key>CFBundleTypeName</key><string>WeChat Chat History</string>
+  </dict></array>
   <key>SUFeedURL</key><string>https://tacit.jinso.top/appcast.xml</string>
   <key>SUPublicEDKey</key><string>X2wKFKmRNwkcbKwSQhlgR+uqVHBnpNiiX6pgo0DbQLE=</string>
   <key>SUEnableAutomaticChecks</key><false/>
@@ -76,6 +83,36 @@ xcrun --sdk macosx swiftc -target arm64-apple-macosx14.0 -O -application-extensi
   Sources/CollectorCore/WidgetSnapshot.swift Sources/CollectorCore/AppLanguage.swift Sources/CollectorCore/L10n.swift \
   Sources/Collector/Viewer/Palette.swift Widget/DayWidgetView.swift Widget/TacitWidget.swift \
   -o "$WIDGET/Contents/MacOS/TacitWidget"
+# 微信“转发到其他应用”在 Mac 上是系统共享菜单。这个共享扩展只在分享单个 zip 时出现，把它放进收件夹后立即返回，
+# 由 Tacit 接着导入（WeChatInboxWatcher）。
+SHARE="$APP/Contents/PlugIns/TacitShare.appex"
+mkdir -p "$SHARE/Contents/MacOS"
+cat > "$SHARE/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>top.jinso.tacit.share</string>
+  <key>CFBundleName</key><string>TacitShare</string>
+  <key>CFBundleDisplayName</key><string>Tacit</string>
+  <key>CFBundleExecutable</key><string>TacitShare</string>
+  <key>CFBundlePackageType</key><string>XPC!</string>
+  <key>CFBundleShortVersionString</key><string>$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")</string>
+  <key>CFBundleVersion</key><string>$BUILD</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSExtension</key><dict>
+    <key>NSExtensionPointIdentifier</key><string>com.apple.share-services</string>
+    <key>NSExtensionPrincipalClass</key><string>ShareViewController</string>
+    <key>NSExtensionAttributes</key><dict>
+      <key>NSExtensionActivationRule</key>
+      <string>SUBQUERY(extensionItems, \$item, SUBQUERY(\$item.attachments, \$file, ANY \$file.registeredTypeIdentifiers UTI-CONFORMS-TO "public.zip-archive").@count == 1).@count == 1</string>
+    </dict>
+  </dict>
+</dict></plist>
+PLIST
+xcrun --sdk macosx swiftc -target arm64-apple-macosx14.0 -O -application-extension -parse-as-library \
+  -module-name TacitShare -Xlinker -e -Xlinker _NSExtensionMain \
+  Sources/CollectorCore/WeChatInbox.swift Share/ShareViewController.swift \
+  -o "$SHARE/Contents/MacOS/TacitShare"
 mkdir -p "$APP/Contents/Frameworks"
 LIB="vendor/sherpa-onnx-v2.0.1-osx-arm64-shared-no-tts-lib/lib"
 for lib in "$LIB"/*.dylib; do cp -L "$lib" "$APP/Contents/Frameworks/"; done
@@ -150,6 +187,7 @@ if [ -f "$APP/Contents/MacOS/ra-audio-worker" ]; then
   codesign --force --keychain "$KC" -s "Tacit Dev" -o runtime --entitlements build/audio.entitlements "$APP/Contents/MacOS/ra-audio-worker"
 fi
 codesign --force --keychain "$KC" -s "Tacit Dev" -o runtime --entitlements Widget/Widget.entitlements "$WIDGET"
+codesign --force --keychain "$KC" -s "Tacit Dev" -o runtime --entitlements Share/Share.entitlements "$SHARE"
 codesign --force --keychain "$KC" -s "Tacit Dev" -o runtime --entitlements build/app.entitlements "$APP"
 codesign -d -r- "$APP" 2>&1 | grep designated
 codesign --verify --deep --strict "$APP"

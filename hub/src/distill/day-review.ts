@@ -1,8 +1,7 @@
 import { newestCorrection, privateLineage, publicRecord } from "../record-catalog.ts";
 import { toLocalIso } from "../../../packages/record/index.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
-import { ANDROID_WECHAT_SOURCE } from "../../../packages/record/desktop-sources.ts";
-import { chatApp, chatBodyKey, chatKey, recordChat } from "../chat.ts";
+import { chatApp, chatBodyKey, chatKey, isForwardImport, recordChat } from "../chat.ts";
 import { chatAliases } from "../chat-aliases.ts";
 import { groupConversations } from "../conversations.ts";
 import { readGeneral } from "../general-settings.ts";
@@ -354,7 +353,7 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
       const sender = extra?.group === 0 && extra.sender === read ? chat : extra?.sender;
       if (chat !== read) context = { ...context, chat, ...(extra ? { extra: { ...extra, sender } } : {}) };
       // 转发记录没有读窗口的时间分隔，跨来源已在入库去重。保留批次里独立编号的消息。
-      if (row.source !== ANDROID_WECHAT_SOURCE) {
+      if (!isForwardImport({ source: row.source, context })) {
         copyKey = [app, chatKey(chat), extra?.from_me, chatBodyKey(row.body ?? ""), extra?.shown_time ?? ""].join("\u0000");
       }
     }
@@ -400,7 +399,8 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
         ...(claims && AUDIO_SOURCES.has(row.source) ? { audioClaims: claims } : {}),
         app: context?.app ? redactString(context.app).text : null, chat: redactString(recordChat(original) ?? "").text || null,
         name: recordedAppName(row.source, context?.app, title),
-        chatApp: row.source, device: row.device, ...(context?.extra?.group === 1 ? { group: true } : {}),
+        // One chat is one activity whichever device saved it: a phone export joins the Mac window's chat, as frames do.
+        chatApp: chatApp({ source: row.source, context }), device: row.device, ...(context?.extra?.group === 1 ? { group: true } : {}),
       };
       // 只合并因聊天名读法不同而重复存下的；同一写法下的两条一样的话照旧各算一条。
       const first = copyKey === undefined ? undefined : firstCopy.get(copyKey);

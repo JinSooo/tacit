@@ -985,6 +985,30 @@ export class DistillStore {
 
   removeRecord(id: string, time: string) { this.removeRecords([{id,time}]); }
 
+  /**
+   * Frames keep the chat key they were built under. When a chat name later turns out to be another chat's alias (a
+   * forwarded export saved under a guessed name), the frames holding these records take the current key, so day drafts
+   * group them with that chat, and the affected days are summarized again.
+   */
+  relabelFrames(recordIds: readonly string[]) {
+    if (!recordIds.length) return;
+    const aliases = chatAliases(this.hub, "distill"), days = new Set<string>();
+    const update = this.sql.prepare("UPDATE frames SET key=? WHERE id=?");
+    for (const row of this.sql.prepare<[string], { id: string; key: string; record_ids: string; t_start_ms: number; t_end_ms: number }>(`
+      SELECT DISTINCT f.id,f.key,f.record_ids,f.t_start_ms,f.t_end_ms FROM frame_records r JOIN frames f ON f.id=r.frame_id
+      WHERE r.record_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(recordIds))) {
+      const first = this.hub.stored((JSON.parse(row.record_ids) as string[])[0]!);
+      const key = first && frameKey(first, aliases);
+      if (!key || key === row.key) continue;
+      update.run(key, row.id);
+      days.add(localDateString(row.t_start_ms)).add(localDateString(row.t_end_ms));
+    }
+    for (const day of days) {
+      this.sql.prepare("UPDATE days SET needs_regen=1 WHERE date=?").run(day);
+      touchProjectionDay(this.sql, day);
+    }
+  }
+
   private removeFrameEvidence(removed: Set<string>, rebuildKeys = false) {
     const input = JSON.stringify([...removed]);
     const changedFrames = new Set<string>();

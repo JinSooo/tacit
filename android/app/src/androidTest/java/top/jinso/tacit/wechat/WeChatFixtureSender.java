@@ -16,6 +16,8 @@ import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -41,11 +43,16 @@ public final class WeChatFixtureSender extends Activity {
             throw new IllegalStateException("Could not prepare the synthetic ZIP", error);
         }
 
-        Intent share = new Intent(Intent.ACTION_SEND)
+        boolean multiple = getIntent().getBooleanExtra("multiple", false);
+        Intent share = new Intent(multiple ? Intent.ACTION_SEND_MULTIPLE : Intent.ACTION_SEND)
             .setClassName("top.jinso.tacit", "top.jinso.tacit.wechat.WeChatShareActivity")
-            .setType(MIME)
-            .putExtra(Intent.EXTRA_STREAM, URI)
+            .setType(multiple ? "application/zip" : MIME)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (multiple) {
+            share.putParcelableArrayListExtra(Intent.EXTRA_STREAM, new ArrayList<>(Collections.singletonList(URI)));
+        } else {
+            share.putExtra(Intent.EXTRA_STREAM, URI);
+        }
         share.setClipData(ClipData.newRawUri("fixture", URI));
         startActivity(share);
         finish();

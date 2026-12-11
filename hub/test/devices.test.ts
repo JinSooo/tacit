@@ -2830,3 +2830,21 @@ test("remote draft writes verify full membership and share the existing atomic d
     expect((await admin.send("segment.delete", current)).status).toBe(404);
   } finally { await hub.dispose(); }
 });
+
+test("手机问微信转发来自哪个群：查看设备拿到群名，只采集的设备被拒", async () => {
+  const h = await runningHub();
+  try {
+    const chat = "合成苗圃群";
+    const reads = ["温室三号棚的滴灌管今天换好了", "滴灌管换好后记得把阀门拧紧，不然会漏水"].map((body, i) =>
+      weChatMessage({ chat, sender: "苗圃老周", at: `2026-12-10T10:0${i}:00+08:00`, body }));
+    expect(h.db.ingest(reads).accepted).toBe(2);
+    const messages = reads.map(record => ({ sender: "Grove Zhou", t: Date.parse(record.t_start), body: record.body }));
+    const viewer = await h.pair("view", "android");
+    expect(await viewer.send("wechat.forward.match", { messages })).toEqual({
+      status: 200, body: { chat, speakers: { "Grove Zhou": "other" } },
+    });
+    expect((await viewer.send("wechat.forward.match", { messages: [] })).status).toBe(400);
+    const collector = await h.pair("collect", "android");
+    expect((await collector.send("wechat.forward.match", { messages })).status).toBe(403);
+  } finally { await h.dispose(); }
+});

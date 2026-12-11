@@ -148,4 +148,30 @@ class WeChatForwardTest {
         assertEquals(listOf("乙"), chatNameSpeakers(speakers, setOf("乙")))
         assertEquals(listOf("甲"), chatNameSpeakers(listOf("甲"), emptySet()))
     }
+
+    // 2026-12-11: the phone asked for the chat name on every first import; the Hub now names it from window reads.
+    @Test fun hubMatchFillsTheChatAndOnlyAnUnambiguousOwner() {
+        val messages = parseWeChatTranscript(
+            "·Grove Zhou\n2026/12/10 10:56\n温室三号棚的滴灌管今天换好了\n\n·Sample Me\n2026/12/10 11:00\n排班表发群里了\n\n" +
+                "·Hehe\n2026/12/10 11:01\n收到\n", ZoneId.of("Asia/Shanghai"),
+        )!!
+        val form = WeChatShareState.Form(SyncDestination("fixture-hub", "fixture-phone"), WeChatBatch(messages), WeChatMemory())
+        assertTrue(form.asksWho)
+        val match = WeChatChatMatch.decode(JSONObject(
+            """{"chat":"合成苗圃群","speakers":{"Grove Zhou":"other","Sample Me":"me","Hehe":"other","Elsewhere":"maybe"}}""",
+        ))
+        assertEquals(mapOf("Grove Zhou" to false, "Sample Me" to true, "Hehe" to false), match.speakers)
+        val filled = form.withHubMatch(match)
+        assertEquals(WeChatOwnerChoice("Sample Me"), filled.choice)
+        assertEquals("合成苗圃群", filled.hubChat)
+        assertTrue(filled.asksName)
+
+        val nobody = form.withHubMatch(WeChatChatMatch("合成苗圃群", messages.associate { it.sender to false }))
+        assertEquals(WeChatOwnerChoice(null), nobody.choice)
+        val unplaced = form.withHubMatch(WeChatChatMatch.decode(JSONObject("""{"chat":null,"speakers":{"Grove Zhou":"other"}}""")))
+        assertNull(unplaced.choice)
+        assertNull(unplaced.hubChat)
+        val answered = form.copy(choice = WeChatOwnerChoice("Hehe")).withHubMatch(match)
+        assertEquals(WeChatOwnerChoice("Hehe"), answered.choice)
+    }
 }

@@ -1,4 +1,4 @@
-<!-- source: docs/installation.md @ d5b23362fbfda120f53097c099c4c9d73055a5d9 -->
+<!-- source: docs/installation.md @ 9010e281ba9b1a6c4fb227aa0fa76c4335afa5e5 -->
 
 [English](../installation.md) | 简体中文
 
@@ -16,6 +16,7 @@
 | `Contents/MacOS/ra-audio-worker` | 本机转写进程 |
 | `Contents/Helpers/Tacit` | 后台运行时（Bun），来源须为 Bun 官方签名版本，拷入后改名并用本应用证书重签，沿用原有权限；系统“后台运行”提示因此显示 Tacit |
 | `Contents/PlugIns/TacitWidget.appex` | 中号和大号桌面小组件，与主应用使用同一张证书签名 |
+| `Contents/PlugIns/TacitShare.appex` | 共享菜单里的入口，接收从微信转发的聊天，与主应用使用同一张证书签名 |
 | `Contents/Resources/runtime/` | 后台服务、整理、内置数据源和网页的固定快照 |
 | `Contents/Resources/uninstall.sh` | 卸载脚本 |
 

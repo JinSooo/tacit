@@ -35,6 +35,7 @@ internal class DeviceRemoved : Exception()
 internal class DeviceStatus(val status: Int, val operation: String) : IOException()
 internal class OrganizeTimelineUnavailable : Exception()
 internal const val ORGANIZE_TIMELINE_OP = "timeline.organize-now"
+internal const val WECHAT_CHAT_MATCH_OP = "wechat.forward.match"
 internal class EnvelopeTooLarge : Exception()
 
 internal data class Invitation(

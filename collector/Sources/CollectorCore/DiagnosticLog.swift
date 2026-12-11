@@ -40,9 +40,16 @@ public final class DiagnosticLog: @unchecked Sendable {
     case setupFinished(exitCode: Int32)
     /// 设置页读设备或信箱失败；reason 是固定类别（如 device_link、timed_out），不含错误原文。
     case settingsReadFailed(SettingsSection, reason: String)
+    /// Chats forwarded from WeChat can't reach this Mac: the inbox can't be watched or the share extension can't be
+    /// switched on.
+    case weChatForwardUnavailable(WeChatForwardPart)
+
+    public enum WeChatForwardPart: String { case inbox, shareExtension = "share_extension" }
 
     fileprivate var fields: (component: String, code: String, values: [String: Any], limited: Bool) {
       switch self {
+      case let .weChatForwardUnavailable(part):
+        return ("collector", "wechat_forward_unavailable", ["part": part.rawValue], false)
       case let .started(build, source):
         return ("collector", "started", ["version": build.version, "build": build.build, "launched_by": source.rawValue], false)
       case let .uncaughtException(name):

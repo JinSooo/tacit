@@ -82,6 +82,87 @@
       "zone": "Asia/Shanghai",
       "text": "由其他应用生成\n·甲\n2026年2月28日 10:00\n内容\n",
       "error": "not_chat"
+    },
+    {
+      "id": "leading-blank-lines",
+      "zone": "Asia/Shanghai",
+      "text": "\n \n·甲\n2026年2月3日 01:02\n内容\n",
+      "messages": [
+        {
+          "sender": "甲",
+          "body": "内容",
+          "instant": "2026-02-02T17:02:00Z"
+        }
+      ]
+    },
+    {
+      "id": "padded-header",
+      "zone": "Asia/Shanghai",
+      "text": "· 甲 \n2026年02月03日  1:02\n第一条\n\n·　乙\n 2026年2月3日 01:03 \n第二条\n",
+      "messages": [
+        {
+          "sender": "甲",
+          "body": "第一条",
+          "instant": "2026-02-02T17:02:00Z"
+        },
+        {
+          "sender": "乙",
+          "body": "第二条",
+          "instant": "2026-02-02T17:03:00Z"
+        }
+      ]
+    },
+    {
+      "id": "blank-sender",
+      "zone": "Asia/Shanghai",
+      "text": "·　\n2026年2月3日 01:02\n内容\n",
+      "error": "not_chat"
+    },
+    {
+      "id": "dash-date",
+      "zone": "Asia/Shanghai",
+      "text": "·甲\n2026-12-1 10:21\n[Image] Weixin image_20261201.jpg\n\n·乙\n2026-01-05 9:03\n内容\n",
+      "messages": [
+        {
+          "sender": "甲",
+          "body": "[Image] Weixin image_20261201.jpg",
+          "instant": "2026-12-01T02:21:00Z"
+        },
+        {
+          "sender": "乙",
+          "body": "内容",
+          "instant": "2026-01-05T01:03:00Z"
+        }
+      ]
+    },
+    {
+      "id": "dash-date-strict",
+      "zone": "Asia/Shanghai",
+      "text": "·甲\n2026-2-28 10:00\n内容\n\n·乙\n2026-2-30 10:01\n内容\n",
+      "error": "not_chat"
+    },
+    {
+      "id": "slash-date",
+      "zone": "Asia/Shanghai",
+      "text": "·Sample Fox\n2026/12/11 10:21\n[Photo] Sample Image_202612111021_1.jpg\n\n·乙\n2026/1/5 9:03\n内容\n",
+      "messages": [
+        {
+          "sender": "Sample Fox",
+          "body": "[Photo] Sample Image_202612111021_1.jpg",
+          "instant": "2026-12-11T02:21:00Z"
+        },
+        {
+          "sender": "乙",
+          "body": "内容",
+          "instant": "2026-01-05T01:03:00Z"
+        }
+      ]
+    },
+    {
+      "id": "slash-date-strict",
+      "zone": "Asia/Shanghai",
+      "text": "·甲\n2026/2/28 10:00\n内容\n\n·乙\n2026/2/30 10:01\n内容\n",
+      "error": "not_chat"
     }
   ],
   "skip": [
@@ -135,6 +216,26 @@
     },
     {
       "body": "",
+      "skip": false
+    },
+    {
+      "body": "[Image] Weixin image_20261201.jpg",
+      "skip": true
+    },
+    {
+      "body": "[Photo] 样图.jpg",
+      "skip": true
+    },
+    {
+      "body": "[Video] Weixin video_20261201.mp4",
+      "skip": true
+    },
+    {
+      "body": "[File] 报告.docx",
+      "skip": false
+    },
+    {
+      "body": "[Emm]",
       "skip": false
     }
   ],

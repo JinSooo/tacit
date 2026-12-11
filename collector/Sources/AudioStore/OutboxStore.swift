@@ -336,6 +336,11 @@ public final class OutboxBuffer {
     updateMetrics()
   }
 
+  public func persistedIDs(_ ids: [String]) -> Set<String> {
+    guard let store else { return [] }
+    return Set(ids.filter(store.contains))
+  }
+
   /// true 表示已保存，或同 ID/超限策略已决定不保留内存副本。
   private func save(_ record: Record, to store: OutboxStore) throws -> Bool {
     do { _ = try store.append(record); return true }
