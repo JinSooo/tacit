@@ -489,14 +489,18 @@ export function matchAudioScenes(scenes: readonly AudioMatchScene[]): AudioMatch
 }
 
 const timelineMatch = {
-  // Most of the shorter recording must coincide in real time. A shared opening
-  // alone can occur when the phone is carried away during the conversation.
+  // Most of the shorter recording must coincide in real time.
   minTimeOverlap: 0.5,
   // Allow ASR variation because the timeline keeps both originals. Three
-  // distinct ordered matches must still cover half of each overlapping transcript.
+  // distinct ordered matches on the same clock are required.
   minSimilarity: 0.6,
   minAnchors: 3,
-  minSharedTextCoverage: 0.5,
+  // The matches must spread across the overlap. A shared opening alone can
+  // occur when the phone is carried away during the conversation. Text
+  // coverage is not required: the device nearer the speaker often hears far
+  // more, so each side covering half rejected every real pair in a 15-day
+  // sample, while unrelated recordings put on one clock produced no matches.
+  minAnchorSpread: 0.4,
 } as const;
 
 /** Compare timeline fragments without applying the criteria for folding a saved recording. */
@@ -558,7 +562,8 @@ export function shareTimelineConversation(left: Omit<AudioMatchScene, "source">,
     }
   }
   const anchors = anchorChain(candidates, a.units.length);
-  return anchors.length >= timelineMatch.minAnchors &&
-    measureText(m, m.roots, anchors, "mac", weight).coverage >= timelineMatch.minSharedTextCoverage &&
-    measureText(a, a.roots, anchors, "android", weight).coverage >= timelineMatch.minSharedTextCoverage;
+  if (anchors.length < timelineMatch.minAnchors) return false;
+  const times = anchors.map(anchor => m.units[anchor.mac.start]!.at);
+  const extent = Math.max(...overlap.map(({ endMs }) => endMs)) - Math.min(...overlap.map(({ startMs }) => startMs));
+  return Math.max(...times) - Math.min(...times) >= extent * timelineMatch.minAnchorSpread;
 }
