@@ -61,20 +61,19 @@ public enum TimelineDeviceFilter {
 public enum SourceApplication {
   public static func bundle(app: String?, source: String) -> String? {
     if let app, !app.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      if source == WeChatSource.android && app == WeChatSource.androidApp { return WeChatSource.desktopBundle }
       if let tool = AgentTools.named(app) { return tool.bundle }
       return aliases[app.lowercased()] ?? app
     }
-    switch source {
-    case "mac.wechat", "windows.wechat": return "com.tencent.xinWeChat"
-    default: return AgentTools.session(source: source)?.bundle
-    }
+    if WeChatSource.contains(source) { return WeChatSource.desktopBundle }
+    return AgentTools.session(source: source)?.bundle
   }
 
   /// 没装这个应用时，借用同一家已装应用的图标（Codex 没有独立应用时用 ChatGPT）。
   public static let substitutes = AgentTools.substitutes
 
   private static let aliases = [
-    "wechat": "com.tencent.xinWeChat", "微信": "com.tencent.xinWeChat",
+    "wechat": WeChatSource.desktopBundle, "微信": WeChatSource.desktopBundle,
     "zoom": "us.zoom.xos", "腾讯会议": "com.tencent.meeting", "voov meeting": "com.tencent.meeting",
     "microsoft teams": "com.microsoft.teams2", "钉钉": "com.alibaba.DingTalkMac",
     "slack": "com.tinyspeck.slackmacgap", "discord": "com.hnc.Discord",

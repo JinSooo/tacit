@@ -22,6 +22,16 @@
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop" android:windowSoftInputMode="adjustResize">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity>
+        <activity android:name=".wechat.WeChatShareActivity"
+            android:exported="true" android:theme="@style/Theme.Tacit.Share" android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+        </activity>
         <activity android:name=".ui.InviteScannerActivity" android:exported="false"
             android:clearTaskOnLaunch="true" android:screenOrientation="sensorLandscape"
             android:stateNotNeeded="true" android:theme="@style/zxing_CaptureTheme"

@@ -188,7 +188,9 @@ internal fun singleIngestRefusal(status: Long, message: JSONObject): JSONObject?
  * [initialVoiceprint] is the one-time "me" seed of an authenticated Android pairing receipt. A missing field (older
  * hub), null and an unusable value all mean no seed, and all end the phone's one chance (§6.4).
  */
-internal data class PairedDevice(val id: String, val relay: RelayConfig?, val initialVoiceprint: Voiceprint? = null)
+internal data class PairedDevice(
+    val id: String, val relay: RelayConfig?, val initialVoiceprint: Voiceprint? = null, val role: String? = null,
+)
 
 internal fun pairDevice(
     invite: Invitation,
@@ -209,7 +211,7 @@ internal fun pairedDevice(invite: Invitation, response: JSONObject): PairedDevic
     require(response.getString("hub_id") == invite.hubId)
     val id = response.getString("device_id").also { require(deviceIdPattern.matches(it)) }
     val seed = (response.opt("initial_voiceprint") as? JSONObject)?.let { runCatching { it.voiceprint() }.getOrNull() }
-    return PairedDevice(id, response.optJSONObject("relay")?.let(RelayConfig::parse), seed)
+    return PairedDevice(id, response.optJSONObject("relay")?.let(RelayConfig::parse), seed, response.optionalString("role"))
 }
 
 internal fun sendingCopy(wire: String, deviceId: String): JSONObject = JSONObject(wire).put("device", deviceId)

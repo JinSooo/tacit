@@ -1,0 +1,197 @@
+{
+  "parse": [
+    {
+      "id": "bom-crlf-multiline",
+      "zone": "Asia/Shanghai",
+      "text": "﻿·乙\r\n2026年2月3日 01:02\r\n　第一行\r\n\r\n段落二　\r\n\r\n·甲\r\n2026年2月3日 01:03\r\n\u0085 [破涕为笑]　\r\n",
+      "messages": [
+        {
+          "sender": "乙",
+          "body": "第一行\n\n段落二",
+          "instant": "2026-02-02T17:02:00Z"
+        },
+        {
+          "sender": "甲",
+          "body": "[破涕为笑]",
+          "instant": "2026-02-02T17:03:00Z"
+        }
+      ]
+    },
+    {
+      "id": "placeholders",
+      "zone": "America/Los_Angeles",
+      "text": "·松鼠\n2026年10月24日 00:14\n[图片] 样图.jpg\n\n·松鼠\n2026年10月24日 00:15\n[视频] 样片.mp4\n\n·松鼠\n2026年10月24日 00:16\n[文件] 报告.pdf\n\n·松鼠\n2026年10月24日 00:17\n[链接] 示例 https://example.org/\n\n·松鼠\n2026年10月24日 00:18\n[视频号] 展示 https://example.org/video\n\n·松鼠\n2026年10月24日 00:19\n[破涕为笑]\n\n·松鼠\n2026年10月24日 00:20\n[未知] 保留",
+      "messages": [
+        {
+          "sender": "松鼠",
+          "body": "[图片] 样图.jpg",
+          "instant": "2026-10-24T07:14:00Z"
+        },
+        {
+          "sender": "松鼠",
+          "body": "[视频] 样片.mp4",
+          "instant": "2026-10-24T07:15:00Z"
+        },
+        {
+          "sender": "松鼠",
+          "body": "[文件] 报告.pdf",
+          "instant": "2026-10-24T07:16:00Z"
+        },
+        {
+          "sender": "松鼠",
+          "body": "[链接] 示例 https://example.org/",
+          "instant": "2026-10-24T07:17:00Z"
+        },
+        {
+          "sender": "松鼠",
+          "body": "[视频号] 展示 https://example.org/video",
+          "instant": "2026-10-24T07:18:00Z"
+        },
+        {
+          "sender": "松鼠",
+          "body": "[破涕为笑]",
+          "instant": "2026-10-24T07:19:00Z"
+        },
+        {
+          "sender": "松鼠",
+          "body": "[未知] 保留",
+          "instant": "2026-10-24T07:20:00Z"
+        }
+      ]
+    },
+    {
+      "id": "image-without-timestamp",
+      "zone": "Asia/Shanghai",
+      "text": "·[图片] 样图.jpg\n",
+      "error": "not_chat"
+    },
+    {
+      "id": "strict-date",
+      "zone": "Asia/Shanghai",
+      "text": "·甲\n2026年2月28日 10:00\n甲\n\n·乙\n2026年2月30日 10:01\n乙\n",
+      "error": "not_chat"
+    },
+    {
+      "id": "strict-time",
+      "zone": "Asia/Shanghai",
+      "text": "·甲\n2026年2月28日 24:00\n内容\n",
+      "error": "not_chat"
+    },
+    {
+      "id": "header-must-start-file",
+      "zone": "Asia/Shanghai",
+      "text": "由其他应用生成\n·甲\n2026年2月28日 10:00\n内容\n",
+      "error": "not_chat"
+    }
+  ],
+  "skip": [
+    {
+      "body": "[图片] 样图.jpg",
+      "skip": true
+    },
+    {
+      "body": "[视频] 样片.mp4",
+      "skip": true
+    },
+    {
+      "body": "[图片] 第一张.jpg\n\n[视频] 第二段.mp4",
+      "skip": true
+    },
+    {
+      "body": "准备好了吗\n[视频] 样片.mp4",
+      "skip": false
+    },
+    {
+      "body": "[图片] 样图.jpg\n[破涕为笑]",
+      "skip": false
+    },
+    {
+      "body": "[图片]",
+      "skip": false
+    },
+    {
+      "body": "[视频]无空格",
+      "skip": false
+    },
+    {
+      "body": "[文件] 报告.pdf",
+      "skip": false
+    },
+    {
+      "body": "[链接] 示例 https://example.org/",
+      "skip": false
+    },
+    {
+      "body": "[视频号] 展示 https://example.org/video",
+      "skip": false
+    },
+    {
+      "body": "[破涕为笑]",
+      "skip": false
+    },
+    {
+      "body": "[未知] 保留",
+      "skip": false
+    },
+    {
+      "body": "",
+      "skip": false
+    }
+  ],
+  "source_ref": [
+    {
+      "chat": "小组",
+      "sender": "甲",
+      "from_me": 0,
+      "minute": "2026-02-03 01:02",
+      "body": "你好",
+      "occurrence": 0,
+      "expected": "wxf:b86691899fd865c1cd1de179"
+    },
+    {
+      "chat": "﻿小\t组 　",
+      "sender": "甲",
+      "from_me": 0,
+      "minute": "2026-02-03 01:02",
+      "body": "你好",
+      "occurrence": 0,
+      "expected": "wxf:b86691899fd865c1cd1de179"
+    },
+    {
+      "chat": "小组",
+      "sender": "甲",
+      "from_me": 0,
+      "minute": "2026-02-03 01:02",
+      "body": "你好",
+      "occurrence": 1,
+      "expected": "wxf:7399048d34325225cddcd7f5"
+    },
+    {
+      "chat": "小组",
+      "sender": "甲",
+      "from_me": 1,
+      "minute": "2026-02-03 01:02",
+      "body": "段落一\n段落二",
+      "occurrence": 0,
+      "expected": "wxf:e0779feee7d77775a5ef959d"
+    },
+    {
+      "chat": "小组",
+      "sender": "乙",
+      "from_me": 1,
+      "minute": "2026-02-03 01:02",
+      "body": "段落一\n段落二",
+      "occurrence": 0,
+      "expected": "wxf:e0779feee7d77775a5ef959d"
+    },
+    {
+      "chat": "小组",
+      "sender": "甲",
+      "from_me": 0,
+      "minute": "2026-02-03 01:02",
+      "body": "你好",
+      "occurrence": 0,
+      "expected": "wxf:f5785b58313ff5e65a4f64dc"
+    }
+  ]
+}

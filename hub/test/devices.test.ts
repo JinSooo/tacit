@@ -16,6 +16,7 @@ import { identityFromRaw, openRequest, readEnvelope, suite, utf8 } from "../src/
 import { OperationLog } from "../src/operation-log.ts";
 import { startServer } from "../src/server.ts";
 import { toLocalIso, ulid, validateRecord } from "../../packages/record/index.ts";
+import { ANDROID_WECHAT_SOURCE, WINDOWS_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
 import vectors from "../../schema/fixtures/device-envelope.json";
 import localAudio from "../../schema/fixtures/device-local-audio.json";
 import recentDiagnostics from "../../schema/fixtures/diagnostic-recent-events.json";
@@ -26,7 +27,7 @@ import { localDateString, localDayStartAt } from "../src/local-date.ts";
 import { auditSecurity, pruneSecurityAudit } from "../src/security-audit.ts";
 import { decodePairing, DeviceClient, type ResponseEnvelope } from "../src/devices/client.ts";
 import { deviceFixture } from "./generate-device-fixture.ts";
-import { fixture, reviewEvidence, seedVoiceprint, setup, removeDeviceRoleSchema, removeProjectionSchema } from "./helpers.ts";
+import { fixture, reviewEvidence, seedVoiceprint, setup, removeDeviceRoleSchema, removeProjectionSchema, weChatMessage } from "./helpers.ts";
 
 import { readHub } from "../src/agent-cli/client.ts";
 import { gitOrigin } from "../src/agent-cli/context-cache.ts";
@@ -134,6 +135,38 @@ test("device ingest accounts for sentence schema and ownership errors in single 
     expect(await phone.send("ingest", { records: [ordinary] })).toMatchObject({ status: 200, body: { accepted: 0 } });
     expect(await phone.send("ingest", { records: [malformed, edit, ordinary] })).toMatchObject({
       status: 200, body: { accepted: 0, rejected: [{ status: 400 }, { status: 403 }, { index: 2 }] },
+    });
+  } finally { await hub.dispose(); }
+});
+
+test("phone collect and HTTP ingest keep the first copy of a WeChat import or window read", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair("collect", "android");
+    const imported = (body: string) => weChatMessage({ source: ANDROID_WECHAT_SOURCE, device: phone.device!, body });
+    const sendPhone = (record: ReturnType<typeof weChatMessage>) => phone.send("ingest", { records: [record] });
+    const sendHTTP = async (record: ReturnType<typeof weChatMessage>) => {
+      const res = await hub.admin("/v1/ingest", "POST", { device: record.device, records: [record] });
+      return { status: res.status, body: await res.json() };
+    };
+    const accepted = { status: 200, body: { accepted: 1, duplicates: 0, rejected: [] } };
+    const duplicate = { status: 200, body: { accepted: 0, duplicates: 1, rejected: [] } };
+    const phoneFirst = imported("纸模型，\n已经完成。");
+    const desktopSecond = weChatMessage({ body: "纸模型已经完成" });
+    const desktopFirst = weChatMessage({ source: WINDOWS_WECHAT_SOURCE, device: "win-demo", body: "种子已到" });
+    const phoneSecond = imported("种子已到");
+    expect(await sendPhone(phoneFirst)).toMatchObject(accepted);
+    expect(await sendHTTP(desktopSecond)).toEqual(duplicate);
+    expect(await sendHTTP(desktopFirst)).toEqual(accepted);
+    expect(await sendPhone(phoneSecond)).toMatchObject(duplicate);
+    expect(hub.db.stored(phoneFirst.id)?.body).toBe(phoneFirst.body);
+    expect(hub.db.stored(desktopFirst.id)?.source).toBe(WINDOWS_WECHAT_SOURCE);
+    expect(hub.db.stored(desktopSecond.id)).toBeFalsy();
+    expect(hub.db.stored(phoneSecond.id)).toBeFalsy();
+
+    const forbidden = weChatMessage({ device: phone.device! });
+    expect(await sendPhone(forbidden)).toMatchObject({
+      status: 200, body: { accepted: 0, duplicates: 0, rejected: [{ index: 0, errors: ["/source 不支持此设备来源"] }] },
     });
   } finally { await hub.dispose(); }
 });

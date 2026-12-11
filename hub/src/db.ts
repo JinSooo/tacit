@@ -14,13 +14,15 @@ import { conversationNameSpellingsSchema, conversationPointSourcesSchema, conver
 import { DistillStore } from "./distill/store.ts";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { WireError } from "./devices/envelope.ts";
-import { localDateString } from "./local-date.ts";
+import { localDateString, localDayStart } from "./local-date.ts";
 import { ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
+import { ANDROID_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
 import { redactRecord, redactString } from "./redact.ts";
 import { AUDIO_SOURCES, deviceAllowsSource, localAudioCaptureSchema, requiresSourceRef } from "./record-sources.ts";
 import { bigram, recordListCursor, recordSearchIndexes, selectRecordPage, type RecordListOptions } from "./record-search.ts";
 import { checkRecordFts, insertRecordFts, rebuildRecordFts, recordFtsSchema, startRecordFtsMaintenance } from "./record-fts.ts";
 import { ensureChatAliasState } from "./chat-aliases.ts";
+import { duplicateWeChatMessage } from "./wechat-duplicates.ts";
 import { ensureSummarySearch } from "./summary-search.ts";
 import { ensureQuoteMarks, withdrawPrivateQuoteMarks } from "./quote-marks.ts";
 import { correctionFamily, ensureRecordCatalog, newestCorrection, privateLineage, publicRecord, recordRoot, recordTextHash } from "./record-catalog.ts";
@@ -377,6 +379,7 @@ export class HubDB {
       let transcripts = 0;
       // 补写到往日的那些天：当天的草稿有自己的下推节奏，往日的要单独推。
       const lateDays = new Set<string>(), today = localDateString(Date.now());
+      const importDays = new Set<string>();
       records.forEach((raw, i) => {
         const lineEdit = hasLineCorrection(raw);
         const reject = (status: 400 | 403, errors: string[]) =>
@@ -489,6 +492,10 @@ export class HubDB {
         } else {
           record = { ...redactRecord(r), t_received: now };
         }
+        if (duplicateWeChatMessage(this, record)) {
+          result.duplicates++;
+          return;
+        }
         this.insertStoredRecord(record);
         registerParticipantRoot(this, record, android);
         if (carriedExclusion && record.source === "android.audio") excluded.add(record.id);
@@ -503,8 +510,17 @@ export class HubDB {
           const date = localDateString(Date.parse(record.t_start));
           if (date < today) lateDays.add(date);
         }
+        if (record.source === ANDROID_WECHAT_SOURCE && record.sensitivity !== "private") {
+          const date = localDateString(Date.parse(record.t_start));
+          if (localDayStart(date) !== null) importDays.add(date);
+        }
         result.accepted++;
       });
+      if (importDays.size) {
+        // The message can predate the normal organizer's starting point.
+        const enqueue = this.db.prepare("INSERT OR IGNORE INTO history_import_days VALUES(?)");
+        for (const date of importDays) enqueue.run(date);
+      }
       if (excluded.size) projectionWithdrawal(this.db, () => markDistillExclusions(new DistillStore(this), excluded, Date.now()));
       const operation = currentOperation(this.db);
       if (transcripts && operation) {

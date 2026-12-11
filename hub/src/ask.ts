@@ -4,7 +4,6 @@
 // 后台不保存问答；送给模型的原始记录记进读取审计，读者是“问问”。
 import { ulid, toLocalIso } from "../../packages/record/index.ts";
 import { AGENT_SESSION_SOURCES } from "../../packages/record/agent-tools.ts";
-import { WINDOWS_AUDIO_SOURCE, WINDOWS_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
 import { parseLang } from "../../packages/i18n/language.ts";
 import type { HubDB } from "./db.ts";
@@ -16,7 +15,7 @@ import { localDateString, localDayStart } from "./local-date.ts";
 import { readGeneral } from "./general-settings.ts";
 import { redactString } from "./redact.ts";
 import { InputError } from "./input-error.ts";
-import { SKELETON_SOURCES } from "./record-sources.ts";
+import { AUDIO_SOURCES, SKELETON_SOURCES, WECHAT_SOURCES } from "./record-sources.ts";
 import { DistillStore } from "./distill/store.ts";
 import { activeCooldown, ModelCooldown, withModelCooldown } from "./distill/cooldown.ts";
 import { excludedDistillRecord } from "./distill/segment-exclusion.ts";
@@ -36,8 +35,8 @@ const MAX_EVIDENCE = 24, QUOTE_CHARS = 280;
 const PLAN_TIMEOUT_MS = 45_000, ANSWER_TIMEOUT_MS = 75_000;
 
 /** 模型可以按来源缩小范围；只认这些主体来源（屏幕和网页只当时间骨架，不单独按来源查）。 */
-export const ASK_SOURCES = [...new Set([...AGENT_SESSION_SOURCES, "mac.audio", "android.audio", WINDOWS_AUDIO_SOURCE,
-  "mac.wechat", WINDOWS_WECHAT_SOURCE, "manual.note", "manual.agent"])].sort();
+export const ASK_SOURCES = [...new Set([...AGENT_SESSION_SOURCES, ...AUDIO_SOURCES, ...WECHAT_SOURCES,
+  "manual.note", "manual.agent"])].sort();
 
 export type AskTurn = { question: string; answer: string };
 export type AskInput = { question: string; history: AskTurn[]; language: Lang };

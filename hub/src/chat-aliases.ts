@@ -1,4 +1,5 @@
-import { chatKey } from "./chat.ts";
+import { chatBodyKey, chatKey } from "./chat.ts";
+import { ANDROID_WECHAT_SOURCE, MAC_WECHAT_SOURCE, WECHAT_ANDROID_APP, WECHAT_DESKTOP_APP, WINDOWS_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
 import type { HubDB } from "./db.ts";
 import { WECHAT_SOURCES, sourceList } from "./record-sources.ts";
 import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
@@ -38,8 +39,8 @@ export class ChatAliases {
   }
 }
 
-const node = (app: string, chat: string) => `${app}\u0000${chatKey(chat)}`;
-const normalized = (text: string) => text.replace(/[^\p{L}\p{N}]/gu, "");
+const aliasApp = (app: string) => app === WECHAT_ANDROID_APP ? WECHAT_DESKTOP_APP : app;
+const node = (app: string, chat: string) => `${aliasApp(app)}\u0000${chatKey(chat)}`;
 
 /** 两个名字（已去空白）只差一个字；6 个字以上允许差两个。单字名、只差数字的（“项目1群”“项目2群”）不算。 */
 export function nearChatNames(a: string, b: string): boolean {
@@ -67,14 +68,14 @@ class AliasIndex {
   private readonly messages = new Map<string, Set<string>>();
 
   add(row: Row) {
-    const app = row.app ?? "mac.wechat", id = node(app, row.chat);
+    const app = aliasApp(row.app ?? MAC_WECHAT_SOURCE), id = node(app, row.chat);
     const counts = this.spellings.get(id) ?? new Map<string, number>();
     counts.set(row.chat, (counts.get(row.chat) ?? 0) + 1);
     this.spellings.set(id, counts);
     if (row.selected) this.selectedCounts.set(id, (this.selectedCounts.get(id) ?? 0) + 1);
     if (row.exact) this.exact.add(id);
     // 没有时间分隔的消息不能当作“同一条”的证据：不同聊天里的同一句话太容易撞上。
-    const text = normalized(row.body);
+    const text = chatBodyKey(row.body);
     if (!text || !row.shown) return;
     const content = [app, row.me ?? "", text, row.shown ?? ""].join("\u0000");
     const owners = this.messages.get(content) ?? new Set<string>();
@@ -133,17 +134,25 @@ export function buildChatAliases(rows: Iterable<Row>): ChatAliases {
   return index.aliases();
 }
 
-const chatRecord = (prefix = "") => `${prefix}source IN (${sourceList(WECHAT_SOURCES)}) AND json_type(${prefix}context,'$.chat')='text'`;
+const chatRecord = (prefix = "", sources: Iterable<string> = WECHAT_SOURCES) =>
+  `${prefix}source IN (${sourceList(sources)}) AND json_type(${prefix}context,'$.chat')='text'`;
 type AliasStamp = { changed: string; reset: string };
 type IndexedChat = Row & { rowid: number; id: string };
 type CachedAliases = AliasStamp & { last: number; id: string; index: AliasIndex; aliases: ChatAliases };
 const caches = { raw: new WeakMap<HubDB, CachedAliases>(), distill: new WeakMap<HubDB, CachedAliases>() };
 
 export function ensureChatAliasState(sql: HubDB["db"]) {
+  const trigger = sql.prepare<[], { sql: string }>(
+    "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_alias_insert'",
+  ).get();
+  // The old definitions never invalidate the cache for changes to imported chats.
+  if (trigger && !trigger.sql.includes(`'${ANDROID_WECHAT_SOURCE}'`)) {
+    sql.exec("DROP TRIGGER chat_alias_insert; DROP TRIGGER IF EXISTS chat_alias_delete; DROP TRIGGER IF EXISTS chat_alias_update");
+  }
   sql.exec(`
     CREATE TABLE IF NOT EXISTS chat_alias_state(k INTEGER PRIMARY KEY, changed TEXT NOT NULL, reset TEXT NOT NULL);
     INSERT OR IGNORE INTO chat_alias_state VALUES(1,'','');
-    CREATE INDEX IF NOT EXISTS records_chat_alias_source ON records(source) WHERE ${chatRecord()};
+    CREATE INDEX IF NOT EXISTS records_chat_alias_source ON records(source) WHERE ${chatRecord("", [MAC_WECHAT_SOURCE, WINDOWS_WECHAT_SOURCE])};
     CREATE TRIGGER IF NOT EXISTS chat_alias_insert AFTER INSERT ON records WHEN ${chatRecord("new.")} BEGIN
       UPDATE chat_alias_state SET changed=hex(randomblob(16)) WHERE k=1;
     END;

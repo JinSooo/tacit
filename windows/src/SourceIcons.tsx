@@ -6,6 +6,7 @@ import {
 } from "@phosphor-icons/react";
 import { AGENT_SESSIONS, AGENT_SESSION_NAMES } from "../../packages/record/agent-tools";
 import { recordedAppName } from "../../packages/record/recorded-app-name";
+import { ANDROID_WECHAT_SOURCE, WECHAT_ANDROID_APP, WECHAT_DESKTOP_APP } from "../../packages/record/desktop-sources";
 import catalog from "../../packages/record/timeline-apps.json";
 import { api, native } from "./api";
 import type { RecordSummary, SourceApp, TimelineItem } from "./backendTypes";
@@ -89,13 +90,16 @@ export function recordDisplayTitle(record: Pick<RecordSummary, "source" | "conte
 
 export function sourcePresentation({ source, app, name }: SourceApp, lang: Lang) {
   const raw = readableName(app);
-  const alias = raw?.toLowerCase();
+  const recordedAlias = raw?.toLowerCase();
+  const weChatAlias = WECHAT_DESKTOP_APP.toLowerCase();
+  const alias = source === ANDROID_WECHAT_SOURCE && (!recordedAlias || recordedAlias === WECHAT_ANDROID_APP)
+    ? weChatAlias : recordedAlias;
   const fallback = sourceInfo(source, lang);
   if (fallback.kind === "audio" || fallback.kind === "phoneAudio") {
     return { ...fallback, key: source, executables: [] };
   }
   const browser = alias && source.endsWith(".browser") ? browserAliases.get(alias) : undefined;
-  const entry = appsByAlias.get(browser ?? alias ?? (fallback.kind === "chat" ? "com.tencent.xinwechat" : ""));
+  const entry = appsByAlias.get(browser ?? alias ?? (fallback.kind === "chat" ? weChatAlias : ""));
   const recordedExe = alias?.endsWith(".exe") ? alias : undefined;
   const recordedName = readableName(name);
   const displayName = recordedName?.toLowerCase() === alias ? undefined : recordedName;
@@ -127,7 +131,7 @@ export function searchSourceName(source: string, lang: Lang) {
   if (["mac", "windows"].includes(platform) && Object.hasOwn(names, kind)) {
     return (platform === "mac" ? "Mac" : "Windows") + " · " + names[kind];
   }
-  if (["android.audio", "android.usage", "android.notification", "manual.note", "manual.agent", "manual.correction"].includes(source)) return sourceInfo(source, lang).label;
+  if ([ANDROID_WECHAT_SOURCE, "android.audio", "android.usage", "android.notification", "manual.note", "manual.agent", "manual.correction"].includes(source)) return sourceInfo(source, lang).label;
   return source;
 }
 

@@ -6,7 +6,7 @@ import {
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import fixture from "../../schema/fixtures/timeline-app-icons.json";
-import { recordDisplayTitle, recordSourceApp, SourceIcon, sourceLabel, sourcePresentation, timelineSourceApps } from "./SourceIcons";
+import { recordDisplayTitle, recordSourceApp, searchSourceName, SourceIcon, sourceLabel, sourcePresentation, timelineSourceApps } from "./SourceIcons";
 
 test("app and source names that match Object.prototype members are plain text", () => {
   expect(sourceLabel({ source: "windows.screen", app: "constructor" }, "en")).toBe("constructor");
@@ -20,6 +20,14 @@ test("known executables and agent sources keep their names", () => {
   expect(sourceLabel({ source: "windows.wechat", app: "Weixin.exe" }, "en")).toBe("WeChat");
   expect(sourceLabel({ source: "mac.wechat", app: "com.tencent.xinWeChat" }, "en")).toBe("WeChat");
   expect(sourceLabel({ source: "codex.session" }, "zh")).toBe("Codex");
+});
+
+test("imported WeChat uses the same Windows icon identity as captured WeChat", () => {
+  const desktop = { source: "windows.wechat", app: "com.tencent.xinWeChat" };
+  const phone = { source: "android.wechat", app: "com.tencent.mm" };
+  expect(searchSourceName(phone.source, "zh")).toBe("微信");
+  expect(sourcePresentation(phone, "zh")).toEqual(sourcePresentation(desktop, "zh"));
+  expect(timelineSourceApps({ apps: [desktop, phone], sources: [] }, "zh")).toHaveLength(1);
 });
 
 for (const fixtureCase of fixture.cases) {

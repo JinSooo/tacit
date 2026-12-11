@@ -532,4 +532,34 @@
     <string name="diagnostic_confirm_recent_delete">Confirmed deletion of recent recordings</string>
     <string name="diagnostic_confirm_rewrite">Saved a rewritten segment</string>
     <string name="diagnostic_confirm_segment_delete">Confirmed deletion of a segment</string>
+
+    <string name="wechat_import_connect_hint">Connect a computer to save WeChat chat history in Tacit.</string>
+    <string name="wechat_import_connect">Connect</string>
+    <string name="wechat_import_not_chat">This isn’t WeChat chat history.</string>
+    <string name="wechat_import_only_media">This batch only contains photos or videos. There’s no text to save.</string>
+    <string name="wechat_import_who">Which name is yours?</string>
+    <string name="wechat_import_nobody">None of these</string>
+    <string name="wechat_import_chat_name">Chat name</string>
+    <string name="wechat_import_name_separator">", "</string>
+    <plurals name="wechat_import_more_names">
+        <item quantity="one">%1$s and others (%2$d person)</item>
+        <item quantity="other">%1$s and others (%2$d people)</item>
+    </plurals>
+    <string name="wechat_import_save">Save</string>
+    <plurals name="wechat_import_header">
+        <item quantity="one">WeChat chat history · %1$d message · %2$s</item>
+        <item quantity="other">WeChat chat history · %1$d messages · %2$s</item>
+    </plurals>
+    <plurals name="wechat_import_saved">
+        <item quantity="one">Saved %d message</item>
+        <item quantity="other">Saved %d messages</item>
+    </plurals>
+    <plurals name="wechat_import_skipped">
+        <item quantity="one">Skipped %d photo or video</item>
+        <item quantity="other">Skipped %d photos and videos</item>
+    </plurals>
+    <plurals name="wechat_import_previous">
+        <item quantity="one">%d message already saved</item>
+        <item quantity="other">%d messages already saved</item>
+    </plurals>
 </resources>

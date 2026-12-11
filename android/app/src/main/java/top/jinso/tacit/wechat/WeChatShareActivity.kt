@@ -1,0 +1,197 @@
+package top.jinso.tacit.wechat
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.core.content.IntentCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
+import top.jinso.tacit.MainActivity
+import top.jinso.tacit.TacitApp
+import top.jinso.tacit.data.SyncDestination
+import top.jinso.tacit.data.WeChatImportCounts
+import top.jinso.tacit.i18n.AppLocale
+import top.jinso.tacit.ui.TacitTheme
+import java.io.IOException
+import java.time.ZoneId
+
+class WeChatShareActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: Context) = super.attachBaseContext(AppLocale.wrapLegacy(newBase))
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val app = application as TacitApp
+        val import = ViewModelProvider(this)[WeChatShareModel::class.java]
+        import.load(intent.weChatUri(this))
+        setContent {
+            val state by import.state.collectAsState()
+            val appearance by app.prefs.appearance.collectAsState()
+            TacitTheme(appearance) {
+                WeChatShareCard(
+                    state, AppLocale.strings(this),
+                    onChoose = import::choose,
+                    onRename = import::rename,
+                    onSave = { import.save(it) },
+                    onCancel = ::finish,
+                    onConnect = {
+                        startActivity(Intent(this, MainActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            .putExtra(MainActivity.OPEN_CONNECTION, true))
+                        finish()
+                    },
+                )
+            }
+            LaunchedEffect(state) {
+                if (state is WeChatShareState.Saved) {
+                    delay(1_200)
+                    finish()
+                }
+            }
+        }
+    }
+}
+
+private val shareTypes = setOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
+
+private fun Intent.weChatUri(context: Context): Uri? {
+    if (action != Intent.ACTION_SEND || type !in shareTypes) return null
+    val uri = runCatching { IntentCompat.getParcelableExtra(this, Intent.EXTRA_STREAM, Uri::class.java) }.getOrNull()
+    if (uri?.scheme != "content") return null
+    val authority = uri.authority?.substringAfterLast('@') ?: return null
+    if (authority == "${context.packageName}.fileprovider" ||
+        context.packageManager.resolveContentProvider(authority, 0)?.packageName == context.packageName) return null
+    return uri
+}
+
+internal sealed interface WeChatShareState {
+    data object Loading : WeChatShareState
+    data object Connect : WeChatShareState
+    data object NotChat : WeChatShareState
+    data object OnlyMedia : WeChatShareState
+    data object Saving : WeChatShareState
+    data object Failed : WeChatShareState
+    data class Saved(val result: WeChatImportCounts) : WeChatShareState
+    data class Form(
+        val destination: SyncDestination,
+        val batch: WeChatBatch,
+        val memory: WeChatMemory,
+        val choice: WeChatOwnerChoice? = null,
+        val enteredName: String? = null,
+    ) : WeChatShareState {
+        val asksWho = memory.asksWho(batch.speakers)
+        val otherSpeakers = batch.others(memory.withOwnerChoice(batch.speakers, choice).knownOwners(batch.speakers))
+        val matched = if (!asksWho || choice != null) memory.matchingChat(otherSpeakers) else null
+        val asksName get() = (!asksWho || choice != null) && matched == null
+    }
+}
+
+internal class WeChatShareModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as TacitApp
+    private val _state = MutableStateFlow<WeChatShareState>(WeChatShareState.Loading)
+    val state = _state.asStateFlow()
+    private var loaded = false
+
+    fun load(uri: Uri?) {
+        if (loaded) return
+        loaded = true
+        viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) { loadShare(uri) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                WeChatShareState.Failed
+            }
+            if (result is WeChatShareState.Form && result.matched != null && !result.asksWho) {
+                persist(result, result.matched.name)
+            } else _state.value = result
+        }
+    }
+
+    private suspend fun loadShare(uri: Uri?): WeChatShareState {
+        val vault = app.vault
+        val destination = vault.weChatUploadDestination()
+        return readWeChatShare(destination) { pairing ->
+            if (uri == null) return@readWeChatShare WeChatShareState.NotChat
+            val messages = try {
+                runInterruptible { readArchive(uri, ZoneId.systemDefault()) }
+            } catch (_: IOException) {
+                null
+            } catch (_: SecurityException) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
+            } ?: return@readWeChatShare WeChatShareState.NotChat
+            val batch = WeChatBatch(messages)
+            if (vault.weChatUploadDestination() != pairing) return@readWeChatShare WeChatShareState.Connect
+            if (batch.skipped == messages.size) return@readWeChatShare WeChatShareState.OnlyMedia
+            vault.previousWeChatImport(batch)?.let { return@readWeChatShare WeChatShareState.Saved(it) }
+            WeChatShareState.Form(pairing, batch, vault.weChatMemory())
+        } ?: WeChatShareState.Connect
+    }
+
+    private fun readArchive(uri: Uri, zone: ZoneId): List<WeChatMessage>? {
+        val file = app.contentResolver.openFileDescriptor(uri, "r") ?: return null
+        return ParcelFileDescriptor.AutoCloseInputStream(file).use { input ->
+            val seekable = try {
+                Os.lseek(file.fileDescriptor, 0, OsConstants.SEEK_SET)
+                true
+            } catch (error: ErrnoException) {
+                if (error.errno != OsConstants.ESPIPE) throw IOException(error)
+                false
+            }
+            if (seekable) WeChatArchive.read(input.channel, zone) else WeChatArchive.readPipe(input, zone)
+        }
+    }
+
+    fun choose(owner: WeChatOwnerChoice) {
+        val form = _state.value as? WeChatShareState.Form ?: return
+        _state.value = form.copy(choice = owner)
+    }
+
+    fun rename(name: String) {
+        val form = _state.value as? WeChatShareState.Form ?: return
+        _state.value = form.copy(enteredName = name)
+    }
+
+    fun save(chatName: String) {
+        val form = _state.value as? WeChatShareState.Form ?: return
+        persist(form, chatName)
+    }
+
+    private fun persist(form: WeChatShareState.Form, chatName: String) {
+        _state.value = WeChatShareState.Saving
+        viewModelScope.launch {
+            _state.value = try {
+                val result = withContext(Dispatchers.IO) {
+                    app.vault.importWeChat(form.destination, form.batch, form.choice, chatName)
+                }
+                result?.let(WeChatShareState::Saved) ?: WeChatShareState.Connect
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                WeChatShareState.Failed
+            }
+        }
+    }
+}

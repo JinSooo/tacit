@@ -17,12 +17,12 @@ public enum DiagnosticSummary {
   private static let setupFile = "setup-status.json"
   private static let eventLogs = ["hub.log", "distill.log", "collector.log"]
   private static let namedLogs = Set(eventLogs + ["setup.log"])
-  private static let namedSources: Set<String> = [
-    "mac.screen", "mac.app", "mac.clipboard", "mac.file", "mac.calendar", "mac.wechat",
+  private static let namedSources = Set([
+    "mac.screen", "mac.app", "mac.clipboard", "mac.file", "mac.calendar",
     "mac.shell", "mac.git", "mac.browser", "mac.audio", "claude_desktop.session",
-    "windows.screen", "windows.browser", "windows.audio", "windows.wechat",
+    "windows.screen", "windows.browser", "windows.audio",
     "manual.note", "manual.correction", "manual.agent",
-  ]
+  ]).union(WeChatSource.sources)
 
   /// 本次准备得到的原因优先，避免把上一次后台的错误当作本次失败。
   public static func startupMessage(in dataDir: URL) -> String? {

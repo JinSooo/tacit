@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { toLocalIso, validateRecord } from "../../packages/record/index.ts";
+import { ANDROID_WECHAT_SOURCE, MAC_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
 import { AgentReads } from "../src/agent.ts";
 import { HubDB, openHistoryReadOnly } from "../src/db.ts";
 import { historyImport, type HistoryChange } from "../src/devices/history-import.ts";
@@ -12,16 +13,16 @@ import type { ReviewItem } from "../src/distill/day-review.ts";
 import { localDateString } from "../src/local-date.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { updateGeneral } from "../src/general-settings.ts";
-import { emptyDayOutput, fixture, setup } from "./helpers.ts";
+import { emptyDayOutput, fixture, setup, weChatMessage } from "./helpers.ts";
 
 const snapshot_id = "a".repeat(64), hub_id = "fixture", now = Date.parse("2026-11-24T00:00:00Z");
 const identities = [{ device: "mac", kind: "mac", sources: ["mac.screen", "mac.audio", "manual.note", "manual.correction"] }];
 const begin = { hub_id, snapshot_id, identities };
 
-function importFixture(db: HubDB) {
+function importFixture(db: HubDB, scope = identities) {
   const send = (op: string, body: object, actor = "fixture-admin", at = now) =>
     historyImport(db, actor, hub_id, at, "history.import." + op, body as Record<string, unknown>);
-  const started = send("begin", begin);
+  const started = send("begin", { ...begin, identities: scope });
   expect(started.status).toBe(200);
   const session_id = (started.body as { session_id: string }).session_id;
   const batch = (batch_number: number, records: object[]) => send("batch", { session_id, batch_number,
@@ -130,6 +131,31 @@ test("同批私密链不入库，已导入 ID 在真删与私密修正后可按�
     });
     expect(send("changes", { session_id, after: second.cursor }).body).toEqual({ changes: [], cursor: second.cursor, more: false });
     expect(send("changes", { session_id, after: second.cursor + 1 }).status).toBe(409);
+  } finally { ctx.cleanup(); }
+});
+
+test("旧 Hub 搬迁报告跨来源微信冲突，其余同批记录照常搬迁", () => {
+  const ctx = setup();
+  try {
+    const phone = weChatMessage({ source: ANDROID_WECHAT_SOURCE, device: "android-demo" });
+    const desktop = weChatMessage();
+    const unrelated = weChatMessage({ body: "合成苗圃开始播种" });
+    expect(ctx.db.ingest([phone]).accepted).toBe(1);
+    const { batch } = importFixture(ctx.db, [{ device: "mac", kind: "mac", sources: [MAC_WECHAT_SOURCE] }]);
+    const receipt = batch(1, [desktop, unrelated]);
+    expect(receipt).toMatchObject({
+      status: 200,
+      body: {
+        counts: { added: 1, exists: 0, deleted: 0, conflict: 1, rejected: 0 },
+        items: [
+          { id: desktop.id, status: "conflict", code: "record_conflict" },
+          { id: unrelated.id, status: "added", remote_id: unrelated.id },
+        ],
+      },
+    });
+    expect(batch(1, [desktop, unrelated])).toEqual(receipt);
+    expect(ctx.db.get(phone.id)?.body).toBe(phone.body);
+    expect(ctx.db.get(desktop.id)).toBeNull();
   } finally { ctx.cleanup(); }
 });
 

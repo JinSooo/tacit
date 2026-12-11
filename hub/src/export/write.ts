@@ -11,7 +11,7 @@ import { canShareTimelineItem, DistillStore, type StoredReviewItem } from "../di
 import { readGeneral } from "../general-settings.ts";
 import { localDateString, localDayBounds, localDayStart, localDayStartAt } from "../local-date.ts";
 import { publicRecord, recordRoot } from "../record-catalog.ts";
-import { AUDIO_SOURCES, SKELETON_SOURCES, WECHAT_SOURCES } from "../record-sources.ts";
+import { AUDIO_SOURCES, isWeChatSource, SKELETON_SOURCES } from "../record-sources.ts";
 import { redactRecord, redactString } from "../redact.ts";
 import { exportError, manifestFile, readmeFile, recordsFile, type ExportManifest } from "./format.ts";
 
@@ -67,7 +67,7 @@ function sourceLabel(source: string, lang: string) {
   const agent = AGENT_SESSION_NAMES[source];
   if (agent) return agent;
   if (AUDIO_SOURCES.has(source)) return zh ? "录音" : "Recording";
-  if (WECHAT_SOURCES.has(source)) return zh ? "微信" : "WeChat";
+  if (isWeChatSource(source)) return zh ? "微信" : "WeChat";
   switch (source) {
     case "manual.note": return zh ? "补写" : "Note";
     case "manual.correction": return zh ? "修正" : "Correction";

@@ -119,7 +119,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
                     .put("name", invite.macName).put("hubKey", invite.publicKey).put("private", wrapped)
                     .put("public", public)
                     .put("addresses", JSONArray(invite.addresses)).put("last", origin).put("manual", manual)
-                    .put("relay", paired.relay?.json())
+                    .put("relay", paired.relay?.json()).put("role", paired.role)
                     // Kept with this pairing until the phone has used it, so a crash cannot lose or repeat it.
                     .put(PENDING_AUDIO_SEED, pendingSeed(paired.initialVoiceprint)), replaceContinuityKey = previousKey == null)
                 // A failure here leaves the receipt for offline startup or the next pairing action or sync.
@@ -686,6 +686,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
             throw error
         }
         val role = reply.optionalString("role")
+        if (role != null) data.put("role", role)
         journal.config(if (reply.isNull("relay")) null else RelayConfig.parse(reply.getJSONObject("relay")))
         val active = journal.active
         if (active == null) timeline.role(role)

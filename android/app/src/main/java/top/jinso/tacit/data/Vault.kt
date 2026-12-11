@@ -14,6 +14,10 @@ import top.jinso.tacit.core.*
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.summary.SummaryRules
 import top.jinso.tacit.summary.decodeSummaryKnownTerms
+import top.jinso.tacit.wechat.WeChatBatch
+import top.jinso.tacit.wechat.WeChatMemory
+import top.jinso.tacit.wechat.WeChatOwnerChoice
+import top.jinso.tacit.wechat.weChatTitleForStorage
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 import java.security.MessageDigest
@@ -109,6 +113,10 @@ class Vault(
             val hasSpellings = db.rawQuery("SELECT 1 FROM pragma_table_info('own_summaries') WHERE name='name_spellings'", emptyArray<String>())
                 .use { it.moveToFirst() }
             if (!hasSpellings) db.execSQL("ALTER TABLE own_summaries ADD COLUMN name_spellings TEXT")
+            migrateWeChatStorage(hasColumn = { column ->
+                db.rawQuery("SELECT 1 FROM pragma_table_info('records') WHERE name=?", arrayOf(column))
+                    .use { it.moveToFirst() }
+            }, execute = db::execSQL)
             migrateDeliveryScope()
             // The phone only shows and counts summaries it wrote itself; the old computer cache is never read again.
             db.delete("mac_summaries", null, null)
@@ -379,6 +387,49 @@ class Vault(
     @Synchronized internal fun ingest(draft: Draft, offset: ZoneOffset, localOnlyAudio: Boolean = false): String? =
         ingestDraft(draft, offset, localOnlyAudio)
 
+    @Synchronized internal fun weChatUploadDestination(): SyncDestination? = weChatPairing(syncConnection())
+
+    @Synchronized internal fun weChatMemory(): WeChatMemory =
+        db.rawQuery("SELECT data FROM wechat_import_memory WHERE slot=1", emptyArray<String>()).use {
+            if (it.moveToFirst()) WeChatMemory.decode(it.getString(0)) else WeChatMemory()
+        }
+
+    @Synchronized internal fun previousWeChatImport(batch: WeChatBatch): WeChatImportCounts? =
+        db.rawQuery("SELECT 1 FROM wechat_import_batches WHERE ref=?", arrayOf(batch.identity)).use {
+            if (it.moveToFirst()) WeChatImportCounts(0, batch.skipped, batch.messages.size - batch.skipped) else null
+        }
+
+    @Synchronized internal fun importWeChat(
+        destination: SyncDestination, batch: WeChatBatch, ownerChoice: WeChatOwnerChoice?, chatName: String,
+    ): WeChatImportCounts? {
+        if (weChatUploadDestination() != destination) return null
+        previousWeChatImport(batch)?.let { return it }
+        val memory = weChatMemory().withOwnerChoice(batch.speakers, ownerChoice)
+        val owners = memory.knownOwners(batch.speakers)
+        val speakers = batch.others(owners)
+        val matched = memory.matchingChat(speakers)
+        val records = batch.records(chatName, owners)
+        val inserted = transaction {
+            val ids = records.mapNotNull { (draft, time) ->
+                val reference = requireNotNull(draft.sourceRef)
+                val exists = db.rawQuery("SELECT 1 FROM records WHERE source=? AND ref=?", arrayOf(draft.source, reference))
+                    .use { it.moveToFirst() }
+                if (exists || hasTombstone(draft.source + ":" + reference)) null
+                else checkNotNull(ingestDraft(draft, time.offset, localOnlyAudio = false, weChatImport = true))
+            }
+            val updated = memory.rememberChat(matched?.takeIf { it.name == chatName }, speakers, chatName, System.currentTimeMillis())
+            db.execSQL("INSERT OR REPLACE INTO wechat_import_memory VALUES(1,?)", arrayOf(updated.json().toString()))
+            db.execSQL("INSERT INTO wechat_import_batches VALUES(?)", arrayOf(batch.identity))
+            ids
+        }
+        if (inserted.isNotEmpty()) {
+            changes.value++
+            withOperationJournal(destination) { inserted.forEach(::uploadQueued) }
+            onSendableChange()
+        }
+        return WeChatImportCounts(inserted.size, batch.skipped, records.size - inserted.size)
+    }
+
     @Synchronized internal fun correctConversationLine(root: String, edit: TranscriptLineCorrection, input: String): String {
         val record = get(root) ?: throw TranscriptLineConflict(null, null)
         requireLocalActivityRecords(setOf(root))
@@ -490,39 +541,61 @@ class Vault(
         roots.forEach { (root, _) -> deleteSummariesForRecord(root.id) }
     }
 
-    private fun ingestDraft(draft: Draft, offset: ZoneOffset, localOnlyAudio: Boolean, edit: TranscriptLineCorrection? = null): String? {
-        // 手机只采集录音；补写和修正是用户或 Mac 写的。其他来源只剩旧版本留下的记录，不再接收新的。
-        val manual = draft.source in setOf(Sources.NOTE, Sources.CORRECTION)
+    private fun ingestDraft(
+        draft: Draft, offset: ZoneOffset, localOnlyAudio: Boolean,
+        edit: TranscriptLineCorrection? = null, weChatImport: Boolean = false,
+    ): String? {
+        // Background capture remains microphone-only. User-initiated WeChat imports enter as an atomic batch.
+        val manual = draft.source in setOf(Sources.NOTE, Sources.CORRECTION) || weChatImport
+        require(weChatImport == (draft.source == Sources.WECHAT))
         require(!localOnlyAudio || draft.source == Sources.AUDIO)
         if (!manual && (draft.source != Sources.AUDIO || (!localOnlyAudio && !prefs.enabled(draft.source)))) return null
         require(draft.source.matches(Regex("[a-z0-9_]+(\\.[a-z0-9_]+)+")))
-        require(draft.body.length <= 200000 && draft.title.isNotBlank())
+        val bodyLength = if (weChatImport) draft.body.codePointCount(0, draft.body.length) else draft.body.length
+        require(bodyLength <= 200000 && draft.title.isNotBlank())
         require(draft.end == null || draft.end >= draft.start)
         require(draft.method in setOf("ax","ocr","asr","db","file","hook","api","manual"))
         require((draft.source == Sources.CORRECTION) == (draft.corrects != null))
         if (draft.corrects != null) require(get(draft.corrects) != null) { "原记录已删除" }
-        val ref = draft.sourceRef?.let { hash(prefs.device + ":" + draft.source + ":" + it) }
-        if (ref != null && db.rawQuery("SELECT 1 FROM tombstones WHERE hash=?", arrayOf(hash(draft.source + ":" + ref))).use { it.moveToFirst() }) return null
+        val ref = draft.sourceRef?.let { if (weChatImport) it else hash(prefs.device + ":" + draft.source + ":" + it) }
+        if (ref != null && hasTombstone(draft.source + ":" + ref)) return null
         val filteredTitle = Secrets.redact(draft.title)
-        val titlePoints = filteredTitle.text.replace(Regex("\\s+"), " ").codePoints().limit(200).toArray()
-        val title = filteredTitle.copy(text=String(titlePoints,0,titlePoints.size))
+        val title = if (weChatImport) weChatTitleForStorage(filteredTitle.text) else {
+            val points = filteredTitle.text.replace(Regex("\\s+"), " ").codePoints().limit(200).toArray()
+            String(points, 0, points.size)
+        }
         val body = Secrets.redact(draft.body)
         val app = draft.app?.let { Secrets.redact(it) }
-        val redactions = title.count + body.count + (app?.count ?: 0)
+        val chat = draft.chat?.let(Secrets::redact)
+        var extraRedactions = 0
+        val extra = JSONObject()
+        for ((key, value) in draft.extra) {
+            require(value is String || value is Int || value is Long || value is Double || value is Boolean)
+            if (value is String) {
+                val safe = Secrets.redact(value)
+                extraRedactions += safe.count
+                extra.put(key, safe.text)
+            } else extra.put(key, value)
+        }
+        val redactions = filteredTitle.count + body.count + (app?.count ?: 0) + (chat?.count ?: 0) + extraRedactions
         val sensitivity = if (draft.private) "private" else if (redactions > 0) "redacted" else "normal"
         val id = Ids.next()
         fun time(value: Long): String = if (offset == ZoneOffset.UTC) iso(value)
             else Instant.ofEpochMilli(value).atOffset(offset).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
         val wire = JSONObject().put("schema", 1).put("id", id).put("device", prefs.device).put("source", draft.source)
-            .put("title", title.text).put("body", body.text).put("kind", if (draft.end == null) "event" else "span")
+            .put("title", title).put("body", body.text).put("kind", if (draft.end == null) "event" else "span")
             .put("t_start", time(draft.start)).put("sensitivity", sensitivity).put("redactions", redactions)
             .put("capture", JSONObject().put("method", draft.method))
         draft.end?.let { wire.put("t_end", time(it)) }
-        app?.let { wire.put("context", JSONObject().put("app", it.text)) }
+        val draftContext = JSONObject()
+        app?.let { draftContext.put("app", it.text) }
+        chat?.let { draftContext.put("chat", it.text) }
+        if (extra.length() > 0) draftContext.put("extra", extra)
+        if (draftContext.length() > 0) wire.put("context", draftContext)
         if (draft.source == Sources.AUDIO && draft.method == "asr") {
             draft.conversationScene?.takeIf(conversationSceneId::matches)?.let { scene ->
                 val context = wire.optJSONObject("context") ?: JSONObject()
-                wire.put("context", context.put("extra", JSONObject().put("conversation_scene_id", scene)))
+                wire.put("context", context.put("extra", extra.put("conversation_scene_id", scene)))
             }
         }
         ref?.let { wire.put("source_ref", it) }
@@ -539,8 +612,10 @@ class Vault(
             else -> false
         }
         val values = ContentValues().apply {
-            put("id",id); put("source",draft.source); put("ref",ref); put("title",title.text); put("body",body.text)
+            put("id",id); put("source",draft.source); put("ref",ref); put("title",title); put("body",body.text)
             put("start",draft.start); put("end",draft.end); put("app",app?.text); put("sensitivity",sensitivity)
+            put("chat", chat?.text)
+            if (draft.extra.isNotEmpty()) put("extra", extra.toString())
             put("corrects",draft.corrects); put("redactions",redactions); put("wire",wire.toString())
             put("capture_scope", CHAT_AND_MICROPHONE_SCOPE)
             put("sync_replay", if (replay) 1 else 0)
@@ -572,6 +647,7 @@ class Vault(
         if (row == -1L) return ref?.let {
             db.rawQuery("SELECT id FROM records WHERE source=? AND ref=?", arrayOf(draft.source,it)).use { c -> if(c.moveToFirst())c.getString(0) else null }
         }
+        if (weChatImport) return id
         draft.corrects?.let(onTranscriptInvalidated)
         changes.value++
         val destination = connection.liveDestination()
@@ -589,11 +665,11 @@ class Vault(
         if(source != null) { where += "source=?"; args += source }
         if(from != null) { where += "start>=?"; args += from.toString() }
         if(until != null) { where += "start<?"; args += until.toString() }
-        return db.rawQuery("SELECT id,source,title,body,start,end,app,sensitivity,corrects,redactions FROM records WHERE ${where.joinToString(" AND ")} ORDER BY start DESC,id DESC LIMIT ${limit.coerceAtLeast(1)}",args.toTypedArray()).use { cursor ->
+        return db.rawQuery("SELECT id,source,title,body,start,end,app,sensitivity,corrects,redactions,chat,extra FROM records WHERE ${where.joinToString(" AND ")} ORDER BY start DESC,id DESC LIMIT ${limit.coerceAtLeast(1)}",args.toTypedArray()).use { cursor ->
             buildList { while(cursor.moveToNext()) add(cursor.historyRecord()) }
         }
     }
-    @Synchronized fun get(id: String): HistoryRecord? = db.rawQuery("SELECT id,source,title,body,start,end,app,sensitivity,corrects,redactions FROM records WHERE id=?", arrayOf(id)).use { c ->
+    @Synchronized fun get(id: String): HistoryRecord? = db.rawQuery("SELECT id,source,title,body,start,end,app,sensitivity,corrects,redactions,chat,extra FROM records WHERE id=?", arrayOf(id)).use { c ->
         if(!c.moveToFirst()) null else c.historyRecord()
     }
 
@@ -608,7 +684,7 @@ class Vault(
                    AND NOT EXISTS (SELECT 1 FROM sync_records s WHERE s.id=records.id AND s.state='remote')
                  UNION ALL SELECT v.root,r.id FROM versions v JOIN records r ON r.corrects=v.id
                )
-               SELECT r.id,r.source,r.title,r.body,r.start,r.end,r.app,r.sensitivity,r.corrects,r.redactions,v.root
+               SELECT r.id,r.source,r.title,r.body,r.start,r.end,r.app,r.sensitivity,r.corrects,r.redactions,v.root,r.chat,r.extra
                FROM versions v JOIN records r ON r.id=v.id
                WHERE NOT EXISTS (SELECT 1 FROM record_deliveries d WHERE d.id=r.id AND d.state='rejected' AND d.reason LIKE ?)
                ORDER BY r.start DESC,r.id DESC""",
@@ -623,10 +699,15 @@ class Vault(
         return originals.map { it to latest[it.id] }
     }
 
-    private fun Cursor.historyRecord() = HistoryRecord(
-        getString(0), getString(1), getString(2), getString(3), getLong(4),
-        if (isNull(5)) null else getLong(5), getString(6), getString(7), getString(8), getInt(9),
-    )
+    private fun Cursor.historyRecord(): HistoryRecord {
+        val extra = getString(getColumnIndexOrThrow("extra"))?.let(::JSONObject)
+        return HistoryRecord(
+            getString(0), getString(1), getString(2), getString(3), getLong(4),
+            if (isNull(5)) null else getLong(5), getString(6), getString(7), getString(8), getInt(9),
+            chat = getString(getColumnIndexOrThrow("chat")),
+            extra = extra?.let { json -> json.keys().asSequence().associateWith(json::get) }.orEmpty(),
+        )
+    }
     @Synchronized fun sources(): List<String> = db.rawQuery("SELECT DISTINCT source FROM records ORDER BY source", emptyArray<String>()).use { c ->
         buildList { while(c.moveToNext()) add(c.getString(0)) }
     }
@@ -1419,6 +1500,8 @@ internal sealed interface RecordChange {
 }
 
 internal const val RECORD_TOO_LARGE = "record_too_large"
+
+internal data class WeChatImportCounts(val saved: Int, val skipped: Int, val previouslySaved: Int)
 
 /** Delivery history belongs to the hub. Only its currently paired device may send or apply replies. */
 internal data class SyncDestination(val hub: String, val device: String)

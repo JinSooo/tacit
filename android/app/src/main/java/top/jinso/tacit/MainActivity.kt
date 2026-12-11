@@ -2,6 +2,7 @@ package top.jinso.tacit
 
 import android.os.Bundle
 import android.content.Context
+import android.content.Intent
 import top.jinso.tacit.i18n.AppLocale
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -22,13 +23,21 @@ class MainActivity : ComponentActivity() {
     override fun attachBaseContext(newBase: Context) = super.attachBaseContext(AppLocale.wrapLegacy(newBase))
 
     private val resumed = mutableStateOf(0)
+    private val openConnection = mutableStateOf(false)
+
+    internal companion object {
+        const val OPEN_CONNECTION = "top.jinso.tacit.OPEN_CONNECTION"
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); enableEdgeToEdge()
+        if (savedInstanceState == null) openConnection.value = intent.getBooleanExtra(OPEN_CONNECTION, false)
         val app = application as TacitApp
         setContent {
             val timeline by app.sync.timelineSnapshots.collectAsState()
             val clock = rememberTimelineClock(resumed.value, timeline.days)
-            ProvideUiLocalization(clock.zone) { TacitRoot(app, resumed.value, timeline, clock) }
+            ProvideUiLocalization(clock.zone) {
+                TacitRoot(app, resumed.value, timeline, clock, openConnection.value) { openConnection.value = false }
+            }
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -45,6 +54,11 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(OPEN_CONNECTION, false)) openConnection.value = true
+    }
+
     override fun onResume() {
         super.onResume()
         (application as TacitApp).captureState.sample(this)
