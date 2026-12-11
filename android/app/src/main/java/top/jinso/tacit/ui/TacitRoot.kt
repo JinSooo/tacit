@@ -8,6 +8,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -39,6 +41,7 @@ import top.jinso.tacit.ui.components.*
 import top.jinso.tacit.ui.onboarding.*
 import java.time.LocalDate
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun TacitRoot(
     app: TacitApp, resumed: Int, timeline: TimelineSnapshot, clock: TimelineClock,
@@ -183,11 +186,11 @@ internal fun TacitRoot(
                 }
             val reduceMotion = LocalReduceMotion.current
             val places = rememberSaveableStateHolder()
-            AnimatedContent(
+            SharedTransitionLayout { CompositionLocalProvider(LocalPageTransitions provides this) { AnimatedContent(
                 current,
                 transitionSpec = { pageTransform(initialState.kind.depth, targetState.kind.depth, reduceMotion) },
                 label = "page",
-            ) { page ->
+            ) { page -> CompositionLocalProvider(LocalPageVisibility provides this) {
                 // A page animating out is only a picture of where you were: it no longer takes back presses or taps.
                 val active = transition.targetState == EnterExitState.Visible
                 // A page animating out keeps the data it was showing after the state has moved on.
@@ -287,7 +290,7 @@ internal fun TacitRoot(
                         }
                     })
                 } } }
-            }
+            } } } }
         }
     }
 }

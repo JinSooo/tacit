@@ -1,0 +1,25 @@
+{
+  "about": "What the timeline draws when a record has no installed app icon (docs/rules/reading-ui.md). family: recording = made by Tacit (theme tile), written = typed in by you or an AI tool (paper slip), stand-in = an app that is not installed here (warm gray tile). glyph: wave, phone-wave, pen, fix and squares-four are drawn by Tacit; anything else is a Phosphor name drawn one weight heavier. Mac and Android both check this list.",
+  "cases": [
+    { "source": "mac.audio", "family": "recording", "glyph": "wave" },
+    { "source": "windows.audio", "family": "recording", "glyph": "wave" },
+    { "source": "android.audio", "family": "recording", "glyph": "phone-wave" },
+    { "source": "manual.note", "family": "written", "glyph": "pen" },
+    { "source": "manual.agent", "family": "written", "glyph": "pen" },
+    { "source": "manual.correction", "family": "written", "glyph": "fix" },
+    { "source": "mac.wechat", "family": "stand-in", "glyph": "chats-circle" },
+    { "source": "windows.wechat", "family": "stand-in", "glyph": "chats-circle" },
+    { "source": "android.wechat", "family": "stand-in", "glyph": "chats-circle" },
+    { "source": "mac.browser", "family": "stand-in", "glyph": "globe" },
+    { "source": "windows.browser", "family": "stand-in", "glyph": "globe" },
+    { "source": "mac.shell", "family": "stand-in", "glyph": "terminal-window" },
+    { "source": "mac.screen", "family": "stand-in", "glyph": "app-window" },
+    { "source": "windows.screen", "family": "stand-in", "glyph": "app-window" },
+    { "source": "android.notification", "family": "stand-in", "glyph": "chat-circle-dots" },
+    { "source": "android.usage", "family": "stand-in", "glyph": "device-mobile" },
+    { "source": "claude_code.session", "family": "stand-in", "glyph": "asterisk" },
+    { "source": "codex.session", "family": "stand-in", "glyph": "open-ai-logo" },
+    { "source": "gemini_cli.session", "family": "stand-in", "glyph": "terminal-window" },
+    { "source": "someone.new", "family": "stand-in", "glyph": "squares-four" }
+  ]
+}

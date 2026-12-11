@@ -36,10 +36,10 @@ class UiFormatTest {
 
     @Test fun windowsRecordsUseTheSameRecognizableSymbolsAndNamesAsMacRecords() {
         val english = UiFormat(TestStrings(AppLang.EN), AppLang.EN, use24Hour = true)
-        for ((kind, icon) in mapOf("wechat" to R.drawable.ph_chats_circle, "audio" to R.drawable.ph_microphone,
-            "browser" to R.drawable.ph_globe, "screen" to R.drawable.ph_app_window)) {
-            assertEquals(icon, top.jinso.tacit.ui.components.sourceGlyph("windows.$kind"))
-            assertEquals(icon, top.jinso.tacit.ui.components.sourceGlyph("mac.$kind"))
+        for ((kind, icon) in mapOf("wechat" to R.drawable.src_chats_circle, "audio" to R.drawable.src_wave,
+            "browser" to R.drawable.src_globe, "screen" to R.drawable.src_app_window)) {
+            assertEquals(icon, top.jinso.tacit.ui.components.sourceMark("windows.$kind").glyph)
+            assertEquals(icon, top.jinso.tacit.ui.components.sourceMark("mac.$kind").glyph)
             for (format in listOf(chinese, english)) {
                 assertEquals(format.sourceName("mac.$kind"), format.sourceName("windows.$kind"))
             }

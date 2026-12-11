@@ -48,6 +48,12 @@ internal object Motion {
     const val PAGE_PUSH_MS = 320
     const val PAGE_RETURN_MS = 260
     const val PAGE_LEAVE_MS = 200
+    // A timeline title moving to the page it opens; ends within the shorter page return.
+    const val ORIGIN_MS = 260
+    // Copy turns into a check drawn in the accent, then back to copy.
+    const val COPY_CHECK_MS = 200
+    const val COPY_CHECK_DELAY_MS = 50
+    const val COPY_REVERT_MS = 1500L
 
     const val ENSO_MS = 1100
     const val SMALL_ENSO_MS = 900

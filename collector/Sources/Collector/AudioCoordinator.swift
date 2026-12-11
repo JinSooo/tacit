@@ -428,6 +428,7 @@ final class AudioCoordinator: @unchecked Sendable {
                         otherSpeechStart: self.pipelines[.sys]?.activeSpeechStart)
         }, level: { [weak self] dbfs, start, end in
           self?.health.observe(dbfs: dbfs, start: start, end: end, enabled: true); self?.healthLastFrame = end
+          LiveAudioLevel.shared.push(dbfs: dbfs, speaking: self?.pipelines[.mic]?.speechActive == true)
           self?.recordQuietLevel(dbfs, duration: end.timeIntervalSince(start))
         })
         sessionStarted = Date()

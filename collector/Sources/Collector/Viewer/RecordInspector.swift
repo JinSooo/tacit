@@ -522,7 +522,7 @@ struct RecordInspector: View {
       }
     } label: {
       Label { Text(copied ? L10n.copied : L10n.copy) } icon: {
-        PhIcon(copied ? "check" : "copy", size: TextSize.body).id(copied).transition(.opacity)
+        CopyCheckIcon(copied: copied, size: TextSize.body)
       }
     }
   }
@@ -1415,5 +1415,34 @@ private struct ConversationPointButton: View {
     .buttonStyle(TimelineRowStyle())
     .hoverState($hovering)
     .accessibilityLabel(L10n.goToSupportingTranscript(point))
+  }
+}
+
+/// 复制按钮的图标：点了以后两张纸淡出，对勾用主题色一笔描出来（docs/ui.md 第 4 节「复制」），1.5 秒后由调用方换回。
+/// 减少动态效果时直接换。
+private struct CopyCheckIcon: View {
+  let copied: Bool
+  let size: CGFloat
+  @Environment(\.viewerAccent) private var accent
+
+  var body: some View {
+    ZStack {
+      PhIcon("copy", size: size).opacity(copied ? 0 : 1).scaleEffect(copied && !Motion.reduced ? 0.8 : 1)
+        .animation(Motion.quick, value: copied)
+      CheckStroke().trim(from: 0, to: copied ? 1 : 0)
+        .stroke(accent, style: StrokeStyle(lineWidth: size * 2 / 24, lineCap: .round, lineJoin: .round))
+        .frame(width: size, height: size)
+        .animation(Motion.reduced ? nil : copied ? .timingCurve(0.2, 0.7, 0.2, 1, duration: 0.2).delay(0.05) : Motion.quick, value: copied)
+    }
+    .frame(width: size, height: size)
+  }
+
+  private struct CheckStroke: Shape {
+    func path(in rect: CGRect) -> Path {
+      let u = rect.width / 24
+      return Path { p in
+        p.move(to: CGPoint(x: 5 * u, y: 12.5 * u)); p.addLine(to: CGPoint(x: 9.5 * u, y: 17 * u)); p.addLine(to: CGPoint(x: 19 * u, y: 7.5 * u))
+      }
+    }
   }
 }

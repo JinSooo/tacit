@@ -50,7 +50,7 @@ internal data class AgentSessionTool(
 )
 
 internal val agentSessionTools = mapOf(
-${AGENT_SESSIONS.map(({ source, androidPackage, symbol }) => `    ${kotlinValue(source)} to AgentSessionTool(R.string.${stringName(source)}, ${kotlinValue(androidPackage)}, R.drawable.ph_${(symbol ?? "terminal-window").replaceAll("-", "_")}),`).join("\n")}
+${AGENT_SESSIONS.map(({ source, androidPackage, symbol }) => `    ${kotlinValue(source)} to AgentSessionTool(R.string.${stringName(source)}, ${kotlinValue(androidPackage)}, R.drawable.src_${(symbol ?? "terminal-window").replaceAll("-", "_")}),`).join("\n")}
 )
 `,
   [`${android}/res/values/agent_tools.xml`]: androidStrings,

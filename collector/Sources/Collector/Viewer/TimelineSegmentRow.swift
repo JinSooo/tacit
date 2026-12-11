@@ -249,7 +249,7 @@ struct TimelineSourceIcons: View {
     HStack(spacing: size == 20 ? 8 : 6) {
       ForEach(Array(icons.prefix(3)), id: \.self) { app in
         let text = label(for: app)
-        SourceGlyph(source: app.source, app: app.app, size: size, showsTile: true, readingScale: readingScale)
+        SourceGlyph(source: app.source, app: app.app, size: size, readingScale: readingScale)
           .help(text).accessibilityLabel(text)
       }
     }
