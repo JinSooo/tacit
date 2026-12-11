@@ -94,6 +94,7 @@ internal fun accelerationDisplay(
             }
         }
     }
+    TranscriptionSettingsPanel(app, notify)
     GroupCard {
         val retryDownload = modelsReady == false && preparation.phase == SpeechPreparationPhase.ERROR
         SettingsRow(
