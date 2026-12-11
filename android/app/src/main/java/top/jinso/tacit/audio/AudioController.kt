@@ -93,7 +93,7 @@ class AudioController internal constructor(
         }
     }
     /** Completes once the one-time upgrade to phone-owned retention and "me" is durable; failures are not success. */
-    internal fun ensureLocalAudioInitialized(): CompletableFuture<Unit> = runtime.read { }
+    internal fun ensureLocalAudioInitialized(): CompletableFuture<Unit> = runtime.read { runtime.requestRelisten() }
     internal fun hasLocalVoice(): CompletableFuture<Boolean> = runtime.read {
         synchronized(runtime.lock) { runtime.queries.hasLocalVoice() }
     }
@@ -136,7 +136,11 @@ class AudioController internal constructor(
     internal fun transcriptDetails(records: Map<String, String>, includeAudio: Boolean = true) = runtime.read {
         synchronized(runtime.lock) {
             runtime.ledger.renderDetails(records, runtime.voiceprint(), runtime.retentionDays(),
-                hasPlayableRecord = runtime.app.vault::hasPlayableAudioTranscript, includeAudio = includeAudio)
+                hasPlayableRecord = runtime.app.vault::hasPlayableAudioTranscript, includeAudio = includeAudio).let { details ->
+                if (!PHONE_RELISTEN_ENABLED || !includeAudio) details else details.mapValues { (root, detail) ->
+                    detail.copy(relisten = runtime.app.vault.phoneRelistenLines(root))
+                }
+            }
         }
     }
     fun macVoiceKnown(): CompletableFuture<Boolean> = runtime.read {
@@ -625,6 +629,12 @@ internal class AudioRuntime private constructor(val context: Context) {
     }, worker)
 
     private val queued = AtomicBoolean(false)
+    @Volatile private var firstPassActive = false
+    private val relistenWorker by lazy { PhoneRelistenWorker(this) }
+    fun relistenBusy() = requested || recording || activeCaptureRun != null || firstPassActive || queued.get() || !allowed()
+    fun requestRelisten() {
+        if (PHONE_RELISTEN_ENABLED && !relistenBusy()) relistenWorker.request()
+    }
     private val pendingDeletes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val pendingWrites = PendingAudioWrites()
     @Volatile private var forgotten: LongRange? = null
@@ -747,12 +757,22 @@ internal class AudioRuntime private constructor(val context: Context) {
                         tailHandler.postDelayed(retryTail, maxOf(0, it.deadline - SystemClock.elapsedRealtime()))
                     }
                 }
+                requestRelisten()
             }
         }
     }
     data class AudioDrainOutcome(val deferred: DeferredAudioAnalysis? = null, val retry: Boolean = false)
 
     fun drain(): AudioDrainOutcome {
+        if (!PHONE_RELISTEN_ENABLED) return drainFirstPass()
+        firstPassActive = true
+        return try { drainFirstPass() } finally {
+            firstPassActive = false
+            requestRelisten()
+        }
+    }
+
+    private fun drainFirstPass(): AudioDrainOutcome {
         val token = generation
         requireInitialized()
         store.preloadIndex()

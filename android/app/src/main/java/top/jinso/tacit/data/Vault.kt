@@ -10,6 +10,8 @@ import android.database.Cursor
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import top.jinso.tacit.audio.AudioRecordDeletion
 import top.jinso.tacit.audio.PENDING_AUDIO_SEED
+import top.jinso.tacit.audio.PHONE_RELISTEN_ENABLED
+import top.jinso.tacit.audio.RelistenBatch
 import top.jinso.tacit.audio.TranscriptionSettings
 import top.jinso.tacit.core.*
 import top.jinso.tacit.sources.Sources
@@ -107,6 +109,10 @@ class Vault(
                 if (!hasSources) db.execSQL("ALTER TABLE $table ADD COLUMN point_sources TEXT")
             }
             db.execSQL("CREATE TABLE IF NOT EXISTS summary_exclusions(id TEXT PRIMARY KEY)")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS phone_relisten(
+                root TEXT PRIMARY KEY, batch TEXT NOT NULL, lines TEXT NOT NULL, finished_hub TEXT, finished_device TEXT)""")
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS delete_phone_relisten AFTER DELETE ON records
+                BEGIN DELETE FROM phone_relisten WHERE root=OLD.id; END""")
             localActivities.create()
             conversationAliases.create()
             db.execSQL("CREATE TABLE IF NOT EXISTS pending_activity_audio(id TEXT PRIMARY KEY, ref TEXT)")
@@ -942,6 +948,62 @@ class Vault(
 
     @Synchronized internal fun isCurrentConversationRevision(root: String, revision: String): Boolean =
         get(root) != null && (latestCorrection(root)?.id ?: root) == revision
+
+    @Synchronized internal fun unsettledPhoneRelisten(roots: Collection<String>): Set<String> =
+        roots.matching("SELECT id FROM records WHERE id IN (SELECT value FROM json_each(?)) " +
+            "AND id NOT IN (SELECT root FROM phone_relisten)")
+
+    @Synchronized internal fun savePhoneRelisten(roots: Set<String>, lines: Map<String, Map<Int, String?>>): Boolean {
+        var changed = false
+        transaction {
+            for (root in roots) {
+                if (get(root)?.source != Sources.AUDIO) continue
+                val batch = RelistenBatch(root, Ids.next(), lines[root].orEmpty().takeIf {
+                    latestCorrection(root) == null
+                }.orEmpty())
+                val values = ContentValues().apply {
+                    put("root", root)
+                    put("batch", batch.id)
+                    put("lines", batch.storedLines().toString())
+                }
+                val inserted = db.insertWithOnConflict("phone_relisten", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+                changed = changed || (inserted != -1L && batch.lines.isNotEmpty())
+            }
+        }
+        if (changed && syncConnection().liveDestination() != null) runCatching(onSendableChange)
+        return changed
+    }
+
+    @Synchronized internal fun phoneRelistenLines(root: String): Map<Int, String?> {
+        if (!PHONE_RELISTEN_ENABLED || latestCorrection(root) != null) return emptyMap()
+        return db.rawQuery("SELECT lines FROM phone_relisten WHERE root=?", arrayOf(root)).use { row ->
+            if (row.moveToFirst()) RelistenBatch.readLines(row.getString(0)) else emptyMap()
+        }
+    }
+
+    @Synchronized internal fun pendingPhoneRelisten(destination: SyncDestination, limit: Int): List<Pair<RelistenBatch, String>> {
+        if (!PHONE_RELISTEN_ENABLED || !isActive(destination)) return emptyList()
+        return db.rawQuery("""SELECT r.id, p.batch, p.lines, r.body FROM phone_relisten p
+            JOIN records r ON r.id=p.root JOIN record_deliveries d ON d.id=r.id
+            WHERE d.hub=? AND d.device=? AND d.state='confirmed' AND r.sensitivity!='private' AND p.lines!='[]'
+            AND (p.finished_hub IS NULL OR p.finished_hub!=d.hub OR p.finished_device!=d.device)
+            ORDER BY p.batch""", arrayOf(destination.hub, destination.device)).use { row ->
+            buildList {
+                while (size < limit && row.moveToNext()) {
+                    val root = row.getString(0)
+                    if (latestCorrection(root) != null || privateVersionHubs(root).isNotEmpty()) continue
+                    add(RelistenBatch(root, row.getString(1), RelistenBatch.readLines(row.getString(2))) to row.getString(3))
+                }
+            }
+        }
+    }
+
+    @Synchronized internal fun finishPhoneRelistenDelivery(destination: SyncDestination, batch: RelistenBatch) {
+        if (isActive(destination)) db.execSQL(
+            "UPDATE phone_relisten SET finished_hub=?,finished_device=? WHERE root=? AND batch=?",
+            arrayOf(destination.hub, destination.device, batch.root, batch.id),
+        )
+    }
     @Synchronized internal fun canCorrectConversationLine(root: String): Boolean =
         runCatching { requireLocalActivityRecords(setOf(root)) }.isSuccess
 

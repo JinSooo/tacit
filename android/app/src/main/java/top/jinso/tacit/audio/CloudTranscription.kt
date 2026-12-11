@@ -278,9 +278,14 @@ internal class CloudSpeechEngine(
 ) : SpeechEngine by local {
     private val counts = mutableMapOf<CloudTranscriptionError, Int>()
 
-    override fun transcribe(samples: FloatArray): String {
+    override fun transcribe(samples: FloatArray): String =
+        transcribe(samples) { SpeechRecognition(local.transcribe(samples)) }.text
+
+    override fun recognize(samples: FloatArray): SpeechRecognition = transcribe(samples) { local.recognize(samples) }
+
+    private fun transcribe(samples: FloatArray, fallback: () -> SpeechRecognition): SpeechRecognition {
         when (val result = target()?.let { client.transcribe(it, samples) }) {
-            is CloudTranscriptionResult.Text -> return result.text
+            is CloudTranscriptionResult.Text -> return SpeechRecognition(result.text)
             is CloudTranscriptionResult.Failed -> {
                 val count = counts.getOrDefault(result.kind, 0) + 1
                 counts[result.kind] = count
@@ -288,6 +293,6 @@ internal class CloudSpeechEngine(
             }
             null -> Unit
         }
-        return local.transcribe(samples)
+        return fallback()
     }
 }

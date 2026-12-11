@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run Android tests with install -r; never uninstall or clear the user's application."""
+import argparse
 import os
 from pathlib import Path
 import re
@@ -69,6 +70,11 @@ def adb_path():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--class', dest='test_class', help='Fully qualified test class, optionally followed by #method')
+    args = parser.parse_args()
+    if args.test_class and not re.fullmatch(r'[A-Za-z0-9_.]+(?:#[A-Za-z0-9_]+)?', args.test_class):
+        parser.error('Expected one fully qualified class or class#method')
     adb = adb_path()
     listing = subprocess.check_output([adb, 'devices'], text=True)
     available = [line.split()[0] for line in listing.splitlines()[1:] if len(line.split()) >= 2 and line.split()[1] == 'device']
@@ -83,8 +89,9 @@ def main():
     command = [adb, '-s', serial]
     for relative in ['app/build/outputs/apk/debug/app-debug.apk', 'app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk']:
         subprocess.run(command + ['install', '-r', str(BASE / relative)], check=True)
-    run = subprocess.run(command + ['shell', 'am', 'instrument', '-w', '-r',
-                                    'top.jinso.tacit.test/androidx.test.runner.AndroidJUnitRunner'],
+    selector = ['-e', 'class', args.test_class] if args.test_class else []
+    run = subprocess.run(command + ['shell', 'am', 'instrument', '-w', '-r'] + selector +
+                         ['top.jinso.tacit.test/androidx.test.runner.AndroidJUnitRunner'],
                          text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     print(run.stdout)
     passed, skipped, errors = results(run.stdout)

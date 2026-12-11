@@ -1,0 +1,149 @@
+package top.jinso.tacit.audio
+
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import top.jinso.tacit.core.Ids
+import top.jinso.tacit.core.readableTranscript
+import top.jinso.tacit.sync.pushConversationRelisten
+import top.jinso.tacit.sync.DeviceStatus
+import top.jinso.tacit.sync.pullChanges
+import java.io.File
+import java.io.IOException
+
+class PhoneRelistenTest {
+    private val root = Ids.next()
+    private val body = "[10:00:00] 我：温室的记录表放在桌上。\n[10:00:10] 对方 1：あお\n[10:00:11] 我：明早再浇水。"
+    private val lines = listOf(
+        line(0, "zh", 10_000, 0),
+        line(1, "ja", 1_000, 10_000),
+        line(2, "zh", 4_000, 11_000),
+    )
+
+    private fun line(index: Int, language: String, duration: Long, start: Long) =
+        RelistenCandidate(root, index, ConversationLanguage.Segment(index.toString(), language, duration, null, start))
+
+    @Test fun relistensOnlyTheMinorityLineAndPreservesTheOriginal() {
+        val calls = mutableListOf<String>()
+        val result = runRelisten(true, lines, { true }, { false }, {
+            calls += "read ${it.lineIndex}"
+            FloatArray(4)
+        }, { language ->
+            calls += "open $language"
+            decoder({ calls += "decode"; SpeechRecognition("核对温室的温度。", "zh") }, { calls += "close" })
+        })
+        assertEquals(listOf("read 1", "open zh", "decode", "close"), calls)
+        assertTrue(readableTranscript(body, result!!.getValue(root)).contains("核对温室的温度。"))
+        assertTrue(readableTranscript(body).contains("あお"))
+    }
+
+    @Test fun missingAudioAndRecognitionErrorsLeaveTheFirstPass() {
+        assertEquals(emptyMap<String, Map<Int, String?>>(), runRelisten(true, lines, { true }, { false }, { null }, {
+            error("missing audio must not load the model")
+        }))
+        assertEquals(emptyMap<String, Map<Int, String?>>(), runRelisten(true, lines, { true }, { false }, { FloatArray(1) }, {
+            decoder({ throw IOException("fictional decoder failure") })
+        }))
+    }
+
+    @Test fun lowMemorySkipsAndRecordingDefersBeforeLoading() {
+        fun attempt(memory: Boolean, recording: Boolean) =
+            runRelisten(true, lines, { memory }, { recording }, { error("audio should not be read") }, { error("model should not be loaded") })
+        assertEquals(emptyMap<String, Map<Int, String?>>(), attempt(false, false))
+        assertNull(attempt(true, true))
+        assertFalse(relistenMemoryAvailable(true, Long.MAX_VALUE))
+        assertFalse(relistenMemoryAvailable(false, RELISTEN_MIN_AVAILABLE_BYTES - 1))
+        assertTrue(relistenMemoryAvailable(false, RELISTEN_MIN_AVAILABLE_BYTES))
+    }
+
+    @Test fun recordingThatStartsDuringDecodeClosesTheModelWithoutPublishing() {
+        var recording = false
+        var closed = false
+        assertNull(runRelisten(true, lines, { true }, { recording }, { FloatArray(1) }, {
+            decoder({ recording = true; SpeechRecognition("核对温室的温度。", "zh") }, { closed = true })
+        }))
+        assertTrue(closed)
+    }
+
+    @Test fun relistenOutcomesMatchSharedFixtures() {
+        val fixture = JSONObject(File("../../schema/fixtures/conversation-language.json").readText())
+            .getJSONArray("relisten_outcome")
+        for (index in 0 until fixture.length()) {
+            val example = fixture.getJSONObject(index)
+            val text = example.getString("text")
+            val result = relistenReplacement(
+                SpeechRecognition(text, (example.opt("language") as? String)), example.getString("main")
+            )
+            assertEquals(example.getString("name"),
+                if (example.getString("expected") == "replace") text.trim() else null, result)
+        }
+    }
+
+    @Test fun usesNativeLanguageOrTheTagAndCollapsesAnUnclearRetry() {
+        assertEquals(SpeechRecognition("LED", "en"), senseVoiceRecognition("<|en|>LED", null))
+        assertEquals(SpeechRecognition("嗯……", "zh"), senseVoiceRecognition("嗯……", "<|zh|>"))
+        val result = runRelisten(true, lines, { true }, { false }, { FloatArray(1) }, {
+            decoder({ SpeechRecognition("嗯……", "zh") })
+        })
+        assertEquals(mapOf(root to mapOf(1 to null)), result)
+        assertFalse(readableTranscript(body, result!!.getValue(root)).contains("あお"))
+        assertTrue(readableTranscript(body).contains("あお"))
+    }
+
+    @Test fun disabledOrUnsupportedDoesNotLoadOrUpload() = runBlocking {
+        assertNull(runRelisten(false, lines, { error("memory") }, { error("capture") }, { error("audio") }, { error("model") }))
+        for ((enabled, supported) in listOf(false to true, true to false)) {
+            pushConversationRelisten(enabled, supported, { error("read outbox") }, { _, _ -> error("upload") }, { error("ack") })
+        }
+    }
+
+    @Test fun pullsCapabilityOnlyWhenEnabledAndFallsBackForAnOlderHub() {
+        for ((enabled, echoed, rejectsFlag) in listOf(
+            Triple(false, true, false), Triple(true, true, false), Triple(true, false, false), Triple(true, false, true),
+        )) {
+            val requests = mutableListOf<Boolean>()
+            var supported: Boolean? = null
+            pullChanges({ op, body ->
+                assertEquals("sync", op)
+                val requested = body.opt("conversation_relisten") == 1
+                requests += requested
+                if (requested && rejectsFlag) throw DeviceStatus(400, op)
+                JSONObject("""{"cursor":0,"more":false,"changes":[]}""").apply {
+                    if (echoed) put("conversation_relisten", 1)
+                }
+            }, onRelisten = if (enabled) { value -> supported = value } else null) {
+                error("empty page should not apply changes")
+            }
+            assertEquals(if (rejectsFlag) listOf(true, false) else listOf(enabled), requests)
+            assertEquals(if (enabled) echoed else null, supported)
+        }
+    }
+
+    @Test fun sendsContractPayloadAndReusesBatchOnRetry() = runBlocking {
+        val batch = RelistenBatch(root, Ids.next(), mapOf(1 to "核对温室的温度。", 2 to null))
+        val seen = mutableListOf<String>()
+        repeat(2) { attempt ->
+            pushConversationRelisten(true, true, { listOf(batch to body) }, { op, json ->
+                assertEquals("conversation.relisten.set", op)
+                assertEquals(root, json.getString("record_id"))
+                assertEquals(root, json.getString("revision_id"))
+                assertEquals(batch.id, json.getString("batch_id"))
+                val lines = json.getJSONArray("lines")
+                assertEquals(2, lines.length())
+                assertEquals(1, lines.getJSONObject(0).getInt("line_index"))
+                assertEquals("あお", lines.getJSONObject(0).getString("original_text"))
+                assertEquals("核对温室的温度。", lines.getJSONObject(0).getString("replacement"))
+                assertEquals(true, lines.getJSONObject(1).get("collapsed"))
+                seen += json.toString()
+                JSONObject().put("duplicate", attempt != 0)
+            }, { assertEquals(batch, it) })
+        }
+        assertEquals(seen[0], seen[1])
+    }
+
+    private fun decoder(decode: () -> SpeechRecognition, close: () -> Unit = {}) = object : RelistenDecoder {
+        override fun decode(samples: FloatArray) = decode()
+        override fun close() = close()
+    }
+}

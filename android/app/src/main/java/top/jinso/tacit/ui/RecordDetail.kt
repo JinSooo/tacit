@@ -117,7 +117,9 @@ internal fun RecordDetail(
         }
         loaded to rememberTranscriptPlayer(audio, listOf(loaded), notify)
     } else null
-    val body = recordReadingText(record.body, latest?.body, transcript?.first?.body, isAudio,
+    val relistened = transcript?.first?.takeIf { it.relisten.isNotEmpty() }
+    val body = if (relistened != null) readableTranscript(relistened.body, relistened.relisten)
+        else recordReadingText(record.body, latest?.body, transcript?.first?.body, isAudio,
         if (hasSpeakerMarkers(record.source)) { text -> localizeTranscriptLines(text, format.lang, strings) } else null)
     val context = LocalContext.current
     val removed = versions != null && versions?.first == null

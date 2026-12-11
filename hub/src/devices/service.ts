@@ -1163,7 +1163,7 @@ export class DeviceService {
         return ok(result);
       }
       case relistenSetOp:
-        if (access.platform !== "mac") return this.denied(device, op);
+        if (access.platform !== "mac" && access.platform !== "android") return this.denied(device, op);
         return setConversationRelisten(this.hub, body, {
           device, platform: access.platform, privateRead: role === "admin" && !fromRelay,
         });
@@ -1179,7 +1179,8 @@ export class DeviceService {
         }
         const aliases = access.platform === "android" && body.participant_aliases === 1;
         return ok({ ...this.hub.deviceChanges(device, cursor, includeExclusions, aliases), language: readGeneral(this.hub).language,
-          ...(aliases ? { participant_aliases: 1 } : {}) });
+          ...(aliases ? { participant_aliases: 1 } : {}),
+          ...(access.platform === "android" && !this.hub.frozen && body.conversation_relisten === 1 ? relistenCapability : {}) });
       }
       case "sync.ack":
         acknowledgeDeviceChanges(this.sql, device, cursorOf(body.cursor),

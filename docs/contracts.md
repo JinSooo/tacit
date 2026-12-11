@@ -831,10 +831,10 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 
 同后台重配、换后台和迟到回执均按当前认证身份、后台公钥、设备和原文归属隔离。旧配对证明只沿用原撤回权限；不能用来上传或接收另一身份的总结。
 
-**Mac 录音重听（设备协议 v1）**。Mac 在 `audio.sync` 请求中带 `conversation_relisten: 1`，后台以同名同值字段声明能力。旧请求和旧后台返回旧形状。录制 Mac 调 `conversation.relisten.members { record_id }` 得到 `{ id, members, revision_id, eligible, body }`，沿用整场详情的分组。成员含根 ID、有效正文版本 ID、录音起止和可选有效发言时长。只有可结算的请求根带正文。本机兼容路径为 `GET /v1/audio/sync?device=mac&conversation_relisten=1` 及 `POST /v1/audio/conversation-relisten/members`。
+**录音重听（设备协议 v1）**。Mac 在 `audio.sync` 请求中带 `conversation_relisten: 1`，Android 在 `sync` 请求中带同一字段。后台以同名同值字段声明能力。旧请求和旧后台返回旧形状，手机未收到回显时只保留本机结果。录制设备调 `conversation.relisten.members { record_id }` 得到 `{ id, members, revision_id, eligible, body }`，沿用整场详情的分组，Android 只收到所属设备的原始转写成员。成员含根 ID、有效正文版本 ID、录音起止和可选有效发言时长。只有可结算的请求根带正文。Mac 本机兼容路径为 `GET /v1/audio/sync?device=mac&conversation_relisten=1` 及 `POST /v1/audio/conversation-relisten/members`。
 
 - `conversation.relisten.set`（本机兼容路径 `POST /v1/audio/conversation-relisten`）请求为 `{ record_id, revision_id, batch_id, lines: [{ line_index, original_text, replacement? | collapsed:true }] }`。ID 为 ULID，行号按 LF 切开从零起，计入空行。`original_text` 是去钟点和说话人前缀的原句。同一行只能指定一种动作，每个版本整份结果原子替换，空数组清掉之前的结果。重复的批次 ID 仍确认成功，不恢复已替换的旧版本。成功回 `{ duplicate: boolean }`。
-- 只接受录制设备写自己的 `mac.audio` 原始转写。格式错返回 400，越权 403，当前版本或原句不符返回 409 和 `current_revision_id`（根已删除时为 null）。已有人工修正时跳过。私密录音沿用原有可见性，信箱不经手私密原文。直连与信箱使用同一套动作，信箱只转发加密信封。后台以可选小表保存结果和无正文批次回执，History 正文不写回。
+- 录制设备只可写自己的原始转写。Mac 沿用 `mac.audio` 的录音归属检查。Android 允许采集权限的设备写 `android.audio`，要求记录设备 ID 与请求中通过认证的设备 ID 一致。格式错返回 400，越权 403，当前版本或原句不符返回 409 和 `current_revision_id`（根已删除时为 null）。已有人工修正时跳过。私密录音沿用原有可见性，信箱不经手私密原文。直连与信箱使用同一套动作，信箱只转发加密信封。后台以可选小表保存结果和无正文批次回执，History 正文保留首轮转写。
 
 ### 6.6 下发变更
 

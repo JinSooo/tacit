@@ -32,6 +32,7 @@ import top.jinso.tacit.ask.askViewer
 import top.jinso.tacit.audio.AudioRecordDeletion
 import top.jinso.tacit.audio.AudioRuntime
 import top.jinso.tacit.audio.PENDING_AUDIO_SEED
+import top.jinso.tacit.audio.PHONE_RELISTEN_ENABLED
 import top.jinso.tacit.data.Keys
 import top.jinso.tacit.data.RecordChange
 import top.jinso.tacit.data.SyncObservation
@@ -333,9 +334,10 @@ internal class SyncCoordinator(private val app: TacitApp) {
                 }
                 publishAfterRound = { publishOperations(data, destination, protocol, origin, null) }
                 data.put("last", origin)
-                val aliases = pullFromMac(data, destination, client::send)
+                val capabilities = pullFromMac(data, destination, client::send)
                 sendDirect(destination, client, journal)
-                if (aliases) sendParticipantAliases(destination, client::send)
+                if (capabilities.aliases) sendParticipantAliases(destination, client::send)
+                sendRelisten(destination, capabilities.relisten, client::send)
                 syncSummaries(data, destination, System.currentTimeMillis(), client::send)
             } else {
                 if (journal.disabled) timeline.clear()
@@ -355,7 +357,9 @@ internal class SyncCoordinator(private val app: TacitApp) {
                     // Deposit queued writes before making a pull that needs the Mac to be awake.
                     relay.resumeWrites()
                     sendThroughRelay(destination, protocol, journal, mailbox, relay)
-                    if (pullFromMac(data, destination, relay::send)) sendParticipantAliases(destination, relay::send, limit = 1)
+                    val capabilities = pullFromMac(data, destination, relay::send)
+                    if (capabilities.aliases) sendParticipantAliases(destination, relay::send, limit = 1)
+                    sendRelisten(destination, capabilities.relisten, relay::send, limit = 1)
                     syncSummaries(data, destination, journal.roundTime(), relay::send, relay = true)
                     journal.finishRound()
                 }
@@ -805,11 +809,15 @@ internal class SyncCoordinator(private val app: TacitApp) {
         return role
     }
 
-    private suspend fun pullFromMac(data: JSONObject, destination: SyncDestination, send: suspend (String, JSONObject) -> JSONObject): Boolean {
+    private data class AudioCapabilities(val aliases: Boolean, val relisten: Boolean)
+
+    private suspend fun pullFromMac(data: JSONObject, destination: SyncDestination, send: suspend (String, JSONObject) -> JSONObject): AudioCapabilities {
         val runtime = audio
         runtime.requireInitialized()
         var aliases = false
-        pullChanges({ op, body -> send(op, body) }, onLanguage = { app.prefs.hubLanguage = it }, onAliases = { aliases = it }) { page ->
+        var relisten = false
+        pullChanges({ op, body -> send(op, body) }, onLanguage = { app.prefs.hubLanguage = it }, onAliases = { aliases = it },
+            onRelisten = if (PHONE_RELISTEN_ENABLED) { supported -> relisten = supported } else null) { page ->
             val audioDeletes = page.filterIsInstance<RecordChange.Delete>()
                 .filter { it.source == Sources.AUDIO }
                 .map { AudioRecordDeletion(it.id, it.ref) }
@@ -820,8 +828,13 @@ internal class SyncCoordinator(private val app: TacitApp) {
         val cleanup = ExplicitCleanup.parse(sendWithCapability(send, "audio.sync", ExplicitCleanup.request(), "device_local_audio"))
         if (!cleanup.isEmpty) runtime.applyExplicitCleanup(cleanup.cutoff, cleanup.deleted.toSet())
         check(send("audio.sync.ack", cleanup.ack()).get("acknowledged") == true)
-        return aliases
+        return AudioCapabilities(aliases, relisten)
     }
+
+    private suspend fun sendRelisten(destination: SyncDestination, supported: Boolean,
+        send: suspend (String, JSONObject) -> JSONObject, limit: Int = 20,
+    ) = pushConversationRelisten(PHONE_RELISTEN_ENABLED, supported,
+        { vault.pendingPhoneRelisten(destination, limit) }, send, { vault.finishPhoneRelistenDelivery(destination, it) })
 
     private suspend fun sendParticipantAliases(destination: SyncDestination, send: suspend (String, JSONObject) -> JSONObject, limit: Int = 20) {
         for (write in vault.pendingParticipantAliases(destination, limit)) {
