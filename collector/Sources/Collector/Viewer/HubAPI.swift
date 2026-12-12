@@ -157,9 +157,9 @@ final class HubAPI: @unchecked Sendable {
     let sourceHealth: Health?
   }
 
-  func sourceHealth() async throws -> SourceHealthStatus.Health? {
+  func sourceHealth(localDevice: String) async throws -> SourceHealthStatus.Health? {
     let route = try hubRoute()
-    let data = try await request("/v1/status", timeout: 3, device: .init("status.get"), expectedBinding: route)
+    let data = try await request("/v1/status", query: ["source_device": localDevice], timeout: 3, device: .init("status.get"), expectedBinding: route)
     return try decode(SourceHealthStatus.self, from: data).sourceHealth
   }
 
