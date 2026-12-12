@@ -160,6 +160,9 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         val clips = items(META) { unreadableClipIds += it }.filter { clip ->
             exists(clip.getString("id")).also { if (!it) removeMeta(clip.getString("id")) }
         }.sortedBy { it.getLong("start") }
+        // Restore in memory only. The next ordinary metadata save will persist the new interval.
+        val now = System.currentTimeMillis()
+        clips.forEach { it.recoverAudioTiming(now) }
         // Orphans only come from a crash between writes, so one scan per load (plus sweep()) is enough.
         removeUnindexedPcm(clips.map { it.getString("id") }.toSet())
         val speakers = items(SPEAKER).sortedWith(compareBy({ it.optLong("order") }, { it.getString("id") }))
