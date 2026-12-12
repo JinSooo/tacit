@@ -139,6 +139,11 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
                              hasBody: boolean, loopbackEndpoint?: string, actor?: ViewerActor,
                              acceptLanguage?: string | null): Promise<Response> => {
     try {
+      const cut = !actor && method === "POST" && /^\/v1\/audio\/cut\/(preview|status|commit|cancel)$/.exec(url.pathname);
+      if (cut && options.devices?.segmentDelete) {
+        const reply = options.devices.segmentDelete.execute("local", "audio.cut." + cut[1], object(await readJSON()) ?? {}, false);
+        return Response.json(reply.body, { status: reply.status, headers: {"Cache-Control":"no-store"} });
+      }
       if (method === "GET" && url.pathname.startsWith("/v1/agent/")) return await new AgentReads(db).handle(url.pathname.slice("/v1/agent/".length),url.searchParams);
       if (method === "POST" && url.pathname === "/v1/agent/append") return new AgentReads(db).append(url.searchParams,await readJSON());
       if (method === "GET" && url.pathname === "/v1/status") return Response.json(statusSnapshot(url.searchParams.get("source_device") ?? undefined));

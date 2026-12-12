@@ -1461,7 +1461,7 @@ Mac 和 Windows 均可在「设置 › 后台服务」粘贴服务器或另一�
 
 ### 6.13 单段删除的后台存储（隔离验证，未开放）
 
-`SegmentCut` 只由测试直接调用，无 HTTP 路由和设备操作。按库隔离，一库一个后台身份，独立的计划密钥和指纹密钥由适配层提供。新增表通过 `segment-cut-schema.ts` 幂等创建，不回填旧数据，不改 `user_version=19`。冻结库导入不执行迁移。**已有删除账本的库不能交给不认识它的旧程序写入**。
+`SegmentCut` 由隔离测试直接调用或通过下述测试适配器调用。按库隔离，一库一个后台身份，独立的计划密钥和指纹密钥由适配层提供。新增表通过 `segment-cut-schema.ts` 幂等创建，不回填旧数据，不改 `user_version=19`。冻结库导入不执行迁移。**已有删除账本的库不能交给不认识它的旧程序写入**。
 
 | 表 | 持久内容 |
 | --- | --- |
@@ -1475,4 +1475,20 @@ Mac 和 Windows 均可在「设置 › 后台服务」粘贴服务器或另一�
 
 - 内部错误为 400 `invalid_request` / `invalid_selection`，403 `forbidden`，404 `not_found`，409 `changed` / `expired` / `busy` / `not_prepared` / `stale_generation` / `unmapped_correction` / `whole_preview_required` / `needs_review` / `replacement_failed` / `outer_transaction`，429 `quota`。身份认证、失败审计、设备协议和展示由接入层处理。
 - 上传与补转沿用逐项结果。旧 ID 或已删来源键计重复，`reject_replay` 和 `needs_review` 记为逐项拒收（409），不计入已验证重复。两者均不保存来件，后者须由来源端保留待核对。指纹使用 [设计第 4 节](segment-delete-design.md#4-同时换掉两个编号的重放) 的规范化、强弱阈值和长期保留规则。第一笔提交才请求创建指纹密钥，轮换后仍须能核验所有旧版本。
-- 有标记的库缺少校验能力或迁入没有可信身份时，音频不入库。文件导入沿用拒收总数，历史迁入逐项返回固定类别。已关联旧根的冻结库会话返回 409 `needs_review`，不能通过旧协议确认切回。备份发布前的最新水位核对、真实身份连续性证明和设备清理尚待同步任务接入。
+- 有标记的库缺少校验能力或迁入没有可信身份时，音频不入库。文件导入沿用拒收总数，历史迁入逐项返回固定类别。已关联旧根的冻结库会话返回 409 `needs_review`，不能通过旧协议确认切回。测试环境的恢复核对与专用投递见下节。
+
+### 6.14 单段删除的设备操作（仅隔离测试）
+
+仅构造设备服务时显式传入 `segmentDeleteTestOnly` 才注册，需提供可信场清单、独立计划密钥和指纹密钥提供者。默认和未知操作同响应。产品不注册、不声明能力、不触发请求。测试适配器采用设备信封的直连和信箱身份，AI 身份一律禁止。本机管理令牌可 POST `/v1/audio/cut/{preview,commit,status,cancel}`。所有请求正文均带数字 `v:1`。操作号与根编号用 ULID，区间为相对场起点的整数微秒，左闭右开。
+
+| 操作 | 其余请求字段 | 结果和约束 |
+| --- | --- | --- |
+| `audio.cut.preview` | `request={op,scope,date,segment,start,members,first,last,selection?}`，首尾各为 `{root,revision,line}`，行从零起，选区为二元数组 | 返回 `op,state,expires,planMac,cut,deleted_count,copies,targets,ready`。过期时刻为 Unix 毫秒。共享范围 `shared` 限本机或非 Android 管理员。Android `own` 限有独立归属证明的自有完整场。私密场只允许本机或直连管理端预览和提交 |
+| `audio.cut.commit` | 原 `request`、`planMac` 和确认的 `cut` | 等所有目标已准备或原声已核实过期。返回 `op,state,seq,deleted_count,expires,fragments,delivery`。全库操作序号与各目标序号独立。丢回复用相同身份、原请求和新信封重试。远程沿用全库真删配额 |
+| `audio.cut.status`、`audio.cut.cancel` | `op` | 发起者重新鉴权后返回收据字段和 `ready`。只有 preview 可转 cancelled。取消不会撤销已提交的替换 |
+| `audio.cut.pull` | `capability="audio_cut_v1",role,after,pending?,target?` | 返回 `head,more,entry`，一页最多一项，按目标和角色连续处理。录制端可用 pending 查询本机持久锁的 `decision={op,state,prepare}`。仅已证实连续性的 Android 录制端可指定旧身份领取其清理。查看端仅取 reset，备份角色限管理端，私密录制任务禁止走信箱 |
+| `audio.cut.progress` | 同样的 capability、role、可选 target 和 `op,phase` | `prepared` 须带 `ticket` 及本端完整 `proofs=[{root,generation,manifest,proof}]`。提交后带该页的 `seq,receipt`，按 pending → blocked → switched → cleaned 推进。重复确认返回当前阶段。报告故障须保持当前未完成阶段，`error_code` 只接受 storage、key_unavailable、needs_review、busy |
+
+`cut_prepare` 留存分配给录制端的无正文任务和准备证明，`cut_private` 记不可走信箱的操作号。设备 pull 领取准备任务，无单独的 prepare 操作。投递凭据绑定后台、目标、角色、序号和不可变映射。普通同步确认不能推进专用序号。除 6.13 的错误，失效身份返回 401，能力缺失、非法游标、跨页、跳阶段分别返回 409 `upgrade_required`、`invalid_cursor`、`gap`、`invalid_phase`。适配器 409 带 `repreview:true`，录制端仍须先查原操作决定，不能据冲突自行解锁。
+
+`restoreSegmentSnapshot` 仅供隔离恢复测试。在同身份、可信在线账本、独立最新水位与校验密钥齐备时，于临时目录重建整库、增量或可写冻结库。核对历史映射与水位、替换旧版本并复扫，末次核对后原子发布。水位、身份、密钥或版本不符则不发布。正式备份、恢复和导出入口维持原行为。外部已复制的包不在可撤回范围内。

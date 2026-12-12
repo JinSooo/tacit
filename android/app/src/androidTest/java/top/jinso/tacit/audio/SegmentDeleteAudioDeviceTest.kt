@@ -166,8 +166,8 @@ class SegmentDeleteAudioDeviceTest {
 
         fun blocked() {
             assertThrows(IllegalStateException::class.java) { store.pcm(blocks.first().id) }
-            assertThrows(IllegalStateException::class.java) { store.prune(1, Long.MAX_VALUE) }
-            assertThrows(IllegalStateException::class.java) { store.sweep() }
+            assertFalse(store.exists(blocks.first().id))
+            assertTrue(vault.list("薄荷蜜罐").isEmpty())
             assertThrows(IllegalStateException::class.java) { vault.get(roots.first().id) }
             assertThrows(IllegalStateException::class.java) { vault.uploadableWire(roots.last().id) }
             assertThrows(IllegalStateException::class.java) { vault.phoneExportSnapshot() }
@@ -213,6 +213,31 @@ class SegmentDeleteAudioDeviceTest {
 
     private fun lab(test: Lab.() -> Unit) = isolated { context -> Lab(context).use { it.test() } }
 
+    @Test fun SegmentDeleteSync_captureWhilePrepared() = lab {
+        val earlier = store.add(shortArrayOf(42), 90000)
+        val prepared = engine().prepare(plan)
+        reopen()
+        val next = store.add(shortArrayOf(33, 55), 200000)
+        val id = checkNotNull(vault.ingest(Draft(Sources.AUDIO, "合成", "新场", 200000, 200001,
+            sourceRef = "audio:$next", method = "asr")))
+        store.index.getJSONArray("transcripts").put(JSONObject().put("recordId", id).put("clipId", next))
+        store.save()
+        fun verifyOther() {
+            assertEquals("新场", vault.get(id)?.body)
+            assertArrayEquals(floatArrayOf(42 / 32768f), store.pcm(earlier), 0f)
+            assertArrayEquals(floatArrayOf(33 / 32768f, 55 / 32768f), store.pcm(next), 0f)
+            assertTrue(store.transcripts().any { it.getString("recordId") == id })
+        }
+        reopen()
+        assertTrue(vault.list("薄荷蜜罐").isEmpty())
+        assertThrows(IllegalStateException::class.java) { store.pcm(blocks.first().id) }
+        verifyOther()
+        engine().decide(prepared, SegmentDecision.Commit(1))
+        reopen()
+        verifyOther()
+        assertEquals(5, store.transcripts().size)
+    }
+
     @Test fun A03_prepareAndAbort() {
         val names = recovery.getJSONArray("abortAt")
         repeat(names.length()) { index -> lab {
@@ -220,6 +245,9 @@ class SegmentDeleteAudioDeviceTest {
             val crash = engine { if (it == stop) throw Interruption() }
             if (stop == "beforeHubCommit") {
                 val prepared = crash.prepare(plan)
+                store.prune(1, Long.MAX_VALUE)
+                store.sweep()
+                assertTrue(store.transcripts().isEmpty())
                 assertEquals(prepared, engine().prepare(plan))
                 assertTrue(stopped.containsAll(blocks.map { it.id }))
                 blocked()
@@ -287,6 +315,44 @@ class SegmentDeleteAudioDeviceTest {
                 cleaned()
             }
         }
+    }
+
+    @Test fun SegmentDeleteSync_interruptReceiptRebinding() {
+        // At the hub commit the local plan still has provisional IDs. Once the final IDs arrive,
+        // even interruptions before the journal transaction must resume from the same receipt.
+        val points = mutableListOf<String>()
+        fun exercise(stop: Int?) = lab {
+            val staged = plan.copy(roots = roots.map { root ->
+                root.copy(fragments = root.fragments.map { it.copy(id = Ids.next(), ref = Ids.next()) })
+            })
+            val prepared = engine().prepare(staged)
+            val ids = roots.associate { root -> root.id to root.fragments.map { it.id to it.ref } }
+            var occurrence = 0
+            val crash = engine { name ->
+                if (name.endsWith("Sync") || name.endsWith("Rename")) {
+                    if (stop == null) points += name
+                    else if (occurrence++ == stop) throw Interruption()
+                }
+            }
+            if (stop == null) crash.installReceipt(prepared, 1, ids)
+            else {
+                assertThrows(Interruption::class.java) { crash.installReceipt(prepared, 1, ids) }
+                reopen()
+                blocked()
+                val pending = checkNotNull(engine().pending())
+                if (pending.seq == 0L) engine().installReceipt(pending, 1, ids)
+                else engine().recover { error("Do not replace committed IDs again") }
+            }
+            val done = engine().unacknowledged().single()
+            assertEquals(1L, done.seq)
+            engine().acknowledge(done)
+            reopen()
+            cleaned()
+            for (part in staged.roots.flatMap { it.fragments }) assertNull(vault.get(part.id))
+        }
+        exercise(null)
+        assertTrue(points.containsAll(listOf("beforeFileSync", "afterFileSync", "beforeRename", "afterRename")))
+        for (stop in points.indices) exercise(stop)
     }
 
     @Test fun A03_diskFullAndUnavailableKey() {

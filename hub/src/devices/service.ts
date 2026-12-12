@@ -1,3 +1,4 @@
+import { SegmentDeleteSync, type SegmentDeleteOptions } from "./segment-delete-sync.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { hostname, networkInterfaces } from "node:os";
@@ -98,6 +99,8 @@ function cursorOf(value: unknown): number {
 }
 
 export interface DeviceDeps {
+  /** Isolated synthetic recordings only. No production caller or environment flag. */
+  segmentDeleteTestOnly?: SegmentDeleteOptions;
   keys?: DeviceKeyStorage;
   relayKeys?: RelayKeyStorage;
   now?: () => number;
@@ -125,6 +128,7 @@ export class DeviceService {
   private viewerHandler?: (route: ViewerOperation, actor: ViewerActor) => Promise<Response>;
   readonly relay: RelayService;
   private readonly audio: AudioStore;
+  readonly segmentDelete?: SegmentDeleteSync;
   private readonly clock: () => number;
   private readonly keys: DeviceKeyStorage;
   /** When each device last asked to catch up today; in memory, so a restart only allows one early repeat. */
@@ -134,6 +138,7 @@ export class DeviceService {
     this.audio = new AudioStore(hub);
     this.clock = deps.now ?? Date.now;
     this.keys = deps.keys ?? deviceKeychain;
+    if (deps.segmentDeleteTestOnly) this.segmentDelete = new SegmentDeleteSync(hub, deps.segmentDeleteTestOnly, this.clock);
     this.relay = new RelayService(hub, deps.relayKeys ?? relayKeychain, this.clock,
       (request, context) => this.receive(request, context),
       async (publicKey, id, payload) => {
@@ -652,7 +657,7 @@ export class DeviceService {
     };
     // 邮件取信和设置已经在同一队列里，直连配对也在此队列里分配信箱。
     const reading = device !== null && typeof input?.op === "string" &&
-      (input.op === "projection.pull" || input.op === "diagnostic.case.create" ||
+      (this.segmentDelete?.supports(input.op) && input.op !== "audio.cut.commit" || input.op === "projection.pull" || input.op === "diagnostic.case.create" ||
         historyWithdrawalReads.has(input.op) || uncachedReads.has(input.op) || projectionReads.has(input.op) ||
         input.op === "conversations");
     const before = reading ? projectionHead(this.sql) : null;
@@ -757,6 +762,18 @@ export class DeviceService {
         return await this.pair(body, pairKey!, hubID, nonce, context, claim, remember, identity.keys);
       }
       if (context?.mailbox.state === "pair_reply") return null;
+      // H owns the outermost immediate transaction. Claim the transport nonce separately.
+      // Never persist a plan or decision in relay receipts. A redelivery rechecks the
+      // role and reads the durable op; a fresh nonce also recovers a lost commit reply.
+      if (device && this.segmentDelete?.supports(op)) {
+        const claimed = this.sql.transaction(() => {
+          if (!retryRead && !claim()) return false;
+          if (!retryRead) saveReceipt("null");
+          return true;
+        }).immediate();
+        if (!claimed) return replay();
+        return limitReply(this.segmentDelete.execute(device, op, body, !!context));
+      }
       const memoryOnly = uncachedReads.has(op);
       const result = this.sql.transaction(() => {
         if (!retryRead && !claim()) return replay();

@@ -52,6 +52,17 @@ internal class SegmentDeleteJournal(private val db: SQLiteDatabase) {
         db.execSQL("UPDATE segment_cut_ops SET files=? WHERE op=?", arrayOf(json.toString(), op))
     }
 
+    fun assign(plan: SegmentDeletePlan, entries: List<SegmentFile>, seq: Long) {
+        db.beginTransaction()
+        try {
+            check(status(plan.opId)?.phase == SegmentPhase.PREPARED && seq > 0)
+            db.execSQL("UPDATE segment_cut_ops SET plan=? WHERE op=?", arrayOf(plan.encode(), plan.opId))
+            manifest(plan.opId, entries)
+            advance(plan.opId, SegmentPhase.COMMITTED, seq)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
     fun advance(op: String, phase: SegmentPhase, seq: Long? = null) {
         val discard = if (phase == SegmentPhase.CLEANED || phase == SegmentPhase.ABORTED) ",plan=NULL,files=NULL" else ""
         db.execSQL("UPDATE segment_cut_ops SET phase=?,seq=coalesce(?,seq)$discard WHERE op=?", arrayOf<Any?>(phase.name, seq, op))

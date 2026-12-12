@@ -6,8 +6,17 @@ import java.lang.ref.WeakReference
 
 /** All audio stores in this process share the fence, including readers opened before preparation. */
 internal class SegmentGate private constructor(dir: File) {
-    @Volatile var blocked = File(dir, "segment-pending").exists() || File(dir, "segment-ready").exists()
+    @Volatile var unknown = File(dir, "segment-pending").exists() || File(dir, "segment-ready").exists()
+    @Volatile var ids = emptySet<String>()
+        private set
     @Volatile var epoch = 0L
+        private set
+
+    fun fence(next: Set<String>) {
+        ids = next
+        epoch++
+        unknown = false
+    }
 
     companion object {
         private val gates = mutableMapOf<File, WeakReference<SegmentGate>>()
@@ -44,13 +53,14 @@ internal class SegmentDeleteAudio(
         if (prior == null) {
             check(!files.stage.exists())
             journal.begin(plan)
+            store.segmentFence(plan.blocks.map { it.id }, true)
             probe("staging")
         } else {
             check(journal.plan(plan.opId) == plan)
             check(prior.phase in setOf(SegmentPhase.STAGING, SegmentPhase.VERIFIED, SegmentPhase.PREPARED))
         }
         val ids = plan.blocks.map { it.id }
-        store.segmentFence(ids, true)
+        if (prior != null) store.segmentFence(ids, true)
         if (!files.stage.exists()) check(files.stage.mkdir())
         files.sync(files.dir)
         if (prior?.phase != SegmentPhase.PREPARED) {
@@ -58,6 +68,7 @@ internal class SegmentDeleteAudio(
             journal.manifest(plan.opId, entries)
             advance(plan, SegmentPhase.VERIFIED)
         }
+        refreshHead(plan)
         verifyPrepared(plan)
         advance(plan, SegmentPhase.PREPARED)
         checkNotNull(journal.status())
@@ -74,6 +85,19 @@ internal class SegmentDeleteAudio(
         }
         entries += files.stageIndex(plan)
         return entries
+    }
+
+    // Ordinary capture may have appended unrelated transcripts since preparation.
+    // Rebuild only while all original target metadata is intact, before publishing any file.
+    private fun refreshHead(plan: SegmentDeletePlan) {
+        val entries = journal.files(plan.opId)
+        val head = entries.single { it.kind == "head" }
+        if (files.original(head.name).cutDigest() == head.old) return
+        check(File(files.stage, head.name).matches(head.replacement))
+        for (entry in entries.filter { it.kind == "meta" })
+            check(files.original(entry.name).cutDigest() == entry.old)
+        vault.validateSegment(plan, files.json(files.original(head.name)))
+        journal.manifest(plan.opId, entries.filter { it.kind == "pcm" } + files.stageIndex(plan))
     }
 
     private fun verifyPrepared(plan: SegmentDeletePlan) {
@@ -93,6 +117,29 @@ internal class SegmentDeleteAudio(
         journal.advance(plan.opId, phase, seq)
         if (phase == SegmentPhase.ABORTED || phase == SegmentPhase.CLEANED) store.segmentFence(emptyList(), false)
         probe(phase.name.lowercase())
+    }
+
+    // H assigns public IDs only inside its commit. Rebind the retained LF groups, never
+    // their content or intervals. All staged metadata can be recreated before publication.
+    internal fun installReceipt(expected: SegmentProgress, seq: Long,
+                                assigned: Map<String, List<Pair<String,String>>>): SegmentProgress = exclusive {
+        check(expected.phase == SegmentPhase.PREPARED && journal.status(expected.opId) == expected)
+        val plan = journal.plan(expected.opId)
+        check(assigned.keys == plan.roots.map { it.id }.toSet())
+        val final = plan.copy(roots = plan.roots.map { root ->
+            val refs = assigned.getValue(root.id)
+            check(refs.size == root.fragments.size)
+            root.copy(fragments = root.fragments.mapIndexed { i, f ->
+                f.copy(id = refs[i].first, ref = refs[i].second)
+            })
+        })
+        val entries = journal.files(plan.opId)
+        for (entry in entries.filter { it.kind == "meta" })
+            check(files.original(entry.name).cutDigest() == entry.old)
+        vault.validateSegment(final, files.json(files.original("index.enc")))
+        journal.assign(final, entries.filter { it.kind == "pcm" } + files.stageIndex(final), seq)
+        finish(final)
+        checkNotNull(journal.status(plan.opId))
     }
 
     /** Supply only a decision bound to this exact progress identity, never a local expiry. */
@@ -139,7 +186,10 @@ internal class SegmentDeleteAudio(
     private fun finish(plan: SegmentDeletePlan) {
         store.segmentFence(plan.blocks.map { it.id }, true)
         val op = plan.opId
-        if (journal.status(op)?.phase == SegmentPhase.COMMITTED) advance(plan, SegmentPhase.BLOCKED)
+        if (journal.status(op)?.phase == SegmentPhase.COMMITTED) {
+            refreshHead(plan)
+            advance(plan, SegmentPhase.BLOCKED)
+        }
         if (journal.status(op)?.phase == SegmentPhase.BLOCKED) {
             publish(plan)
             probe("manifestSwapped")
