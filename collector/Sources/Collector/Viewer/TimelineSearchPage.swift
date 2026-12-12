@@ -532,15 +532,18 @@ struct TimelineSearchPage: View {
       store.path.append(.markedQuote(record: item.recordId, link: .init(id: id, binding: binding)))
       return
     }
+    let scope = askScope
     resultAction?.cancel()
     resultAction = Task {
       do {
-        guard let record = try await store.dataSource.recordsByIDs([item.versionId]).first else {
+        let detail = try await store.dataSource.record(item.recordId)
+        try Task.checkCancellation()
+        guard scope == askScope, asking.scope == scope else { return }
+        guard let focus = item.focus(in: detail) else {
           openError = L10n.recordNotFound
           return
         }
-        try Task.checkCancellation()
-        await showRecord(record, search: RecordSearchFocus(version: record.id, query: ""))
+        await showRecord(detail.record, search: focus)
       } catch is CancellationError {
       } catch {
         openError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
