@@ -240,14 +240,18 @@ internal fun ConversationSearchPage(
             AskScope.Phone -> scope.launch {
                 val answer = askReply
                 try {
-                    val row = withContext(Dispatchers.IO) {
+                    val hit = withContext(Dispatchers.IO) {
                         val data = loadPhoneConversationSearch(vault, audio)
-                        if (!vault.hasAskVersions(listOf(evidence))) null
-                        else data.rows.find { !it.private && it.records.any { record -> record.id == evidence.recordId } }
+                        val row = data.rows.find { !it.private && it.records.any { record -> record.id == evidence.recordId } }
+                            ?: return@withContext null
+                        val version = vault.latestCorrection(evidence.recordId) ?: vault.get(evidence.recordId)
+                            ?: return@withContext null
+                        val target = evidence.phoneTarget(version) ?: return@withContext null
+                        if (vault.hasAskVersions(listOf(evidence))) row.records to target else null
                     }
                     if (askReply !== answer) return@launch
-                    if (row != null && answerScope == AskScope.Phone) {
-                        onHit(row.records, ConversationSearchTarget(evidence.recordId, ""))
+                    if (hit != null && answerScope == AskScope.Phone) {
+                        onHit(hit.first, hit.second)
                     } else {
                         clearAsk()
                         askError = strings.text(R.string.originals_empty)

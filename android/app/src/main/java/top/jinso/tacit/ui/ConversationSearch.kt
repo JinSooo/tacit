@@ -9,6 +9,7 @@ import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.core.readableTranscriptTurns
+import top.jinso.tacit.core.transcriptLine
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.sources.Sources
@@ -19,7 +20,43 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.coroutines.coroutineContext
 
-internal data class ConversationSearchTarget(val recordId: String, val query: String, val lineIndex: Int? = null)
+internal data class ConversationSearchTarget(
+    val recordId: String, val query: String, val lineIndex: Int? = null, val pinnedVersion: String? = null,
+)
+
+private fun List<TranscriptLine>.askText() = AskContract.oneLine(joinToString(" ") { line ->
+    if (line.speaker.isBlank()) line.text else "${line.speaker}：${line.text}"
+})
+
+/** Recover the raw line from the same flattened turn text as the evidence.
+ * Empty filler and joined consecutive statements make a paragraph index unsafe. */
+internal fun AskEvidence.phoneTarget(version: HistoryRecord): ConversationSearchTarget? {
+    if (version.id != versionId || version.sensitivity == "private") return null
+    val target = ConversationSearchTarget(recordId, "", pinnedVersion = versionId)
+    if (quote.isBlank()) return target
+    if (participantLine != null) return target.copy(lineIndex = participantLine)
+    val offset = localOffset ?: return target
+    val turns = readableTranscriptTurns(version.body)
+    val text = turns.map { it.line }.askText()
+    val excerpt = quote.removePrefix("…").removeSuffix("…")
+    val start = text.indexOf(excerpt)
+    if (excerpt.isBlank() || start < 0 || text.lastIndexOf(excerpt) != start ||
+        offset !in start until (start + excerpt.length)) return target
+    val raw = version.body.split('\n')
+    var cursor = 0
+    for (turn in turns) {
+        if (turn.line.speaker.isNotBlank()) cursor += AskContract.oneLine(turn.line.speaker).length + 1
+        for (index in turn.sourceLines) {
+            val line = AskContract.oneLine(transcriptLine(raw[index]).text)
+            val at = text.indexOf(line, cursor)
+            if (at < 0) return target
+            cursor = at + line.length
+            if (offset < cursor) return target.copy(lineIndex = index)
+        }
+        cursor++ // Space between turns.
+    }
+    return target
+}
 
 internal data class TranscriptMatch(val paragraph: Int, val range: IntRange)
 
@@ -131,9 +168,7 @@ internal data class PhoneConversationSearch(
                 val crossing = fromMillis != null && record.start < fromMillis
                 if (crossing && (statisticKind != "duration" || (record.end ?: record.start) <= fromMillis)) return@mapNotNull null
                 val paragraphs = turns[record.id].orEmpty()
-                val quote = AskContract.oneLine(paragraphs.joinToString(" ") { line ->
-                    if (line.speaker.isBlank()) line.text else "${line.speaker}：${line.text}"
-                })
+                val quote = paragraphs.askText()
                 if (quote.isEmpty()) return@mapNotNull null
                 val missing = words.filterNot { quote.contains(it, ignoreCase = true) }
                 if (missing.isNotEmpty()) {
@@ -146,7 +181,7 @@ internal data class PhoneConversationSearch(
                     return@mapNotNull AskEvidence(0, record.id, versions.getValue(record.id), record.source, start,
                         if (crossing) "" else clipAskText(AskContract.oneLine(record.title), 120),
                         if (crossing) "" else clipAskText(AskContract.oneLine(named.display), AskContract.quoteChars),
-                        record.end, participantRevision = named.publicRevision)
+                        record.end, participantRevision = named.publicRevision, participantLine = named.line)
                 }
                 // A crossing contributes time locally, never pre-window text to a citation or model.
                 if (crossing) return@mapNotNull AskEvidence(0, record.id, versions.getValue(record.id),
@@ -160,7 +195,7 @@ internal data class PhoneConversationSearch(
                 val lead = if (from > 0) "…" else ""
                 val tail = if (from + excerpt.length < quote.length) "…" else ""
                 AskEvidence(0, record.id, versions.getValue(record.id), record.source, start,
-                    clipAskText(AskContract.oneLine(record.title), 120), "$lead$excerpt$tail", record.end)
+                    clipAskText(AskContract.oneLine(record.title), 120), "$lead$excerpt$tail", record.end, localOffset = first)
             }.filter(readable)
             // Bound work for duplicate matches and retain a look-ahead for partial answers.
             .take(if (statisticKind != null) Int.MAX_VALUE else AskContract.perQuery * AskContract.maxLookupPages + 1).asIterable()

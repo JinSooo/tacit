@@ -440,11 +440,11 @@ private fun ChatLine(record: TimelineOriginal, modifier: Modifier) {
 }
 
 @Composable
-internal fun OriginalRecord(record: TimelineOriginal, modifier: Modifier) {
+internal fun OriginalRecord(record: TimelineOriginal, modifier: Modifier, citation: IntRange? = null) {
     val format = uiFormat()
     val strings = uiStrings()
-    val turns = if (record.source in agentSessionTools) sessionTurns(record.body) else emptyList()
-    var showRaw by remember(record.id) { mutableStateOf(false) }
+    val turns = remember(record) { if (record.source in agentSessionTools) sessionTurns(record.body) else emptyList() }
+    var showRaw by remember(record.id, citation) { mutableStateOf(citation != null) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(if (turns.isEmpty() && !isConversation(record.source)) 4.dp else 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SourceIcon(record.source)
@@ -454,8 +454,29 @@ internal fun OriginalRecord(record: TimelineOriginal, modifier: Modifier) {
             Caption(if (turns.isNotEmpty() && parts.size == 3) parts.take(2).filter { it != "未知项目" }.joinToString(if (format.lang == AppLang.ZH) "，" else ", ")
                 else recordTitle(record.title, record.source, strings).ifBlank { format.sourceName(record.source) })
         }
+        if (!record.bodyExpired && isConversation(record.source)) {
+            DetailLink(strings.text(if (showRaw) R.string.conversation_show_readable else R.string.conversation_show_original)) {
+                showRaw = !showRaw
+            }
+        }
         if (record.bodyExpired) {
             Caption(strings.text(R.string.screen_text_expired))
+        } else if (showRaw && citation != null) {
+            // Localized speaker names can change offsets. Preserve the identified lines in that case.
+            val (text, highlight) = remember(record, citation, format.lang) {
+                val raw = record.body
+                val localized = if (isConversation(record.source) || turns.isNotEmpty())
+                    localizeTranscriptLines(raw, format.lang, strings) else raw
+                if (raw == localized) raw to citation else {
+                    val start = raw.lastIndexOf('\n', citation.first - 1) + 1
+                    val end = raw.indexOf('\n', citation.last + 1).takeIf { it >= 0 } ?: raw.length
+                    val prefix = localizeTranscriptLines(raw.substring(0, start), format.lang, strings)
+                    val lines = localizeTranscriptLines(raw.substring(start, end), format.lang, strings)
+                    localized to (prefix.length until prefix.length + lines.length)
+                }
+            }
+            var located by remember(record.id, citation) { mutableStateOf(false) }
+            TranscriptWords(text, matches = listOf(highlight), onLocated = if (!located) ({ located = true }) else null)
         } else if (turns.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             turns.forEach { turn ->
                 Column {
@@ -464,9 +485,6 @@ internal fun OriginalRecord(record: TimelineOriginal, modifier: Modifier) {
                 }
             }
         } else if (isConversation(record.source)) {
-            DetailLink(strings.text(if (showRaw) R.string.conversation_show_readable else R.string.conversation_show_original)) {
-                showRaw = !showRaw
-            }
             if (showRaw) {
                 record.body.split('\n').forEachIndexed { index, line ->
                     if (line.isBlank()) Spacer(Modifier.height(12.dp))

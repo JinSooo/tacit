@@ -38,6 +38,15 @@ internal object AskContract {
     fun guard(name: String) = Regex(rules.getJSONObject("guards").getString(name), RegexOption.IGNORE_CASE)
 
     fun oneLine(text: String) = whitespace.replace(text, " ").trim(' ')
+
+    /** Keep original UTF-16 offsets, including folded whitespace. Reject overlapping repeats too. */
+    fun citationRange(body: String, quote: String): IntRange? {
+        val text = oneLine(quote.removePrefix("…").removeSuffix("…"))
+        if (text.isEmpty()) return null
+        val pattern = Regex(text.split(' ').joinToString(whitespace.pattern) { Regex.escape(it) })
+        val first = pattern.find(body)?.range ?: return null
+        return first.takeIf { pattern.find(body, first.first + 1) == null }
+    }
     fun prompts(lang: AppLang) = contract.getJSONObject("prompts").getJSONObject(lang.code)
 }
 
@@ -62,6 +71,8 @@ internal data class AskEvidence(
     val n: Int, val recordId: String, val versionId: String, val source: String, val start: Instant,
     val title: String, val quote: String, val endMillis: Long? = null,
     val participantRevision: String? = null, val statisticInputs: List<AskInputVersion>? = null,
+    // Coordinates for the phone reader only. Neither field goes into a prompt or onto the wire.
+    val localOffset: Int? = null, val participantLine: Int? = null,
 ) {
     fun inputVersion() = AskInputVersion(recordId, versionId, participantRevision)
 }

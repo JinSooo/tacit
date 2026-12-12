@@ -1,20 +1,46 @@
 package top.jinso.tacit.ui
 
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import top.jinso.tacit.ask.AskContract
+import top.jinso.tacit.ask.AskQuery
 import top.jinso.tacit.audio.AudioConversation
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.core.readableTranscriptTurns
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.sources.Sources
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
 class ConversationSearchTest {
     private val zone = ZoneId.of("Asia/Taipei")
+
+    @Test fun `paired citations locate the unique original excerpt without guessing a repeated position`() {
+        val cases = JSONArray(File("../../schema/fixtures/citation-focus.json").readText())
+        for (index in 0 until cases.length()) {
+            val sample = cases.getJSONObject(index)
+            val body = sample.getString("body")
+            val range = AskContract.citationRange(body, sample.getString("quote"))
+            assertEquals(if (sample.isNull("match")) null else sample.getString("match"), range?.let { body.substring(it) })
+        }
+    }
+
+    @Test fun `phone citation follows the source sentence through filler removal and paragraph joining`() {
+        val clip = record("clip", "2026-12-05T16:10:00Z",
+            "[10:00:00] 我：嗯。\n[10:00:01] 我：先准备。\n[10:00:05] 我：定稿改用墨绿。")
+        val index = search(listOf(scene("scene", clip)), listOf(clip)).copy(versions = mapOf(clip.id to clip.id))
+        val evidence = index.askEvidence(AskQuery("墨绿", null, null, null), zone).single()
+        assertEquals(ConversationSearchTarget(clip.id, "", 2, clip.id), evidence.phoneTarget(clip))
+        assertNull(evidence.phoneTarget(clip.copy(id = "new")))
+        assertNull(evidence.phoneTarget(clip.copy(sensitivity = "private")))
+        assertNull(evidence.copy(quote = "…已撤回…").phoneTarget(clip)?.lineIndex)
+    }
 
     @Test fun `search groups by local date and shows the first Chinese match with a count per conversation`() {
         val older = record("older", "2026-12-05T15:50:00Z", "我：把纸风车放在窗边。")
