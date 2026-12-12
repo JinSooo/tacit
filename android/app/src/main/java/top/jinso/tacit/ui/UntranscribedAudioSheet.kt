@@ -26,6 +26,7 @@ import top.jinso.tacit.ui.components.TonalButton
 @Composable
 internal fun UntranscribedAudioSheet(
     scenes: List<AudioConversationRow>,
+    voice: MyVoiceOverview,
     modelsReady: Boolean,
     busy: Boolean,
     playingKey: String?,
@@ -125,6 +126,9 @@ internal fun UntranscribedAudioSheet(
                                     }
                                 }
                             }
+                            if (canConfirm && !scene.transcribePending && !scene.userConfirmed) {
+                                Caption(strings.text(untranscribedReason(modelsReady, voice)))
+                            }
                             Row(
                                 Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -216,4 +220,12 @@ internal fun UntranscribedAudioSheet(
             },
         )
     }
+}
+
+// State can change between recording and viewing. Describe the current gate, never guess a past failure.
+internal fun untranscribedReason(modelsReady: Boolean, voice: MyVoiceOverview) = when {
+    !modelsReady -> R.string.untranscribed_waiting_models
+    voice.confirmed.isNotEmpty() || voice.hasVoiceprint -> R.string.untranscribed_presence
+    voice.candidate != null -> R.string.untranscribed_confirm
+    else -> R.string.untranscribed_voice_sample
 }

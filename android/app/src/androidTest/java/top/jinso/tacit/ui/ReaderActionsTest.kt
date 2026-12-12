@@ -121,4 +121,23 @@ class ReaderActionsTest {
         assertEquals(1, saved)
         assertEquals(1, cancelled)
     }
+
+    @Test fun shareSendsOnlyTheVisibleChoiceAfterConfirmation() {
+        val preview = ConversationPreview("Brief.", true, listOf("Longer original.", "Final line."))
+        var shared: String? = null
+        lateinit var all: String
+        lateinit var confirm: String
+        render {
+            all = uiStrings().text(R.string.share_readable_all)
+            confirm = uiStrings().text(R.string.share)
+            ConversationShareDialog(preview, false, { error("dismissed") }) { shared = it }
+        }
+        compose.onNodeWithText("Brief.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(all).performScrollTo().performClick()
+        assertNull(shared)
+        compose.onNodeWithText("Brief.").assertDoesNotExist()
+        compose.onNodeWithText(preview.text(true)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(confirm).performScrollTo().performClick()
+        assertEquals(preview.text(true), shared)
+    }
 }
