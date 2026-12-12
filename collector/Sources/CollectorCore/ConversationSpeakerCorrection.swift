@@ -88,9 +88,11 @@ public struct ConversationSpeaker: Equatable, Sendable {
     return (candidates, restore)
   }
 
-  /// Menu titles. A name shared by two of these people also shows who is who.
+  /// Menu titles. A name shared by two different people also shows who is who; the same person offered both as a
+  /// choice and as the way back is one person.
   public static func titles(_ choices: [Choice], display: (String) -> String) -> [String] {
-    let shared = Dictionary(grouping: choices.compactMap(\.name), by: { $0 }).filter { $0.value.count > 1 }
+    let people = Dictionary(grouping: choices.filter { $0.name != nil }, by: { $0.name! }).mapValues { Set($0.map(\.speaker)) }
+    let shared = people.filter { $0.value.count > 1 }
     return choices.map { choice in
       guard let name = choice.name else { return display(choice.speaker) }
       return shared[name] == nil ? name : "\(name) · \(display(choice.speaker))"
