@@ -80,6 +80,9 @@ private fun checkCitations(raw: JSONArray, evidenceNumbers: List<Int>): CheckedA
 }
 
 private val speechMarker = AskContract.guard("speechMarker")
+private val calendar = AskContract.guard("calendar")
+private val quantityQuestion = AskContract.guard("quantityQuestion")
+private val quantity = AskContract.guard("quantity")
 private val counts = AskContract.guard("count")
 private val whole = AskContract.guard("whole")
 private val change = AskContract.guard("change")
@@ -105,17 +108,19 @@ internal fun checkAskAnswer(
     val lines = checkCitations(raw, known.keys.toList()).sentences
     val p = AskContract.prompts(language)
     val sample = known.keys.take(AskContract.maxCitations)
-    val total = counts.containsMatchIn(question) || lines.any { counts.containsMatchIn(it.text) }
-    val extremes = whole.containsMatchIn(question) || lines.any { whole.containsMatchIn(it.text) }
+    val wording = (listOf(question) + lines.map(AskSentence::text)).map { it.replace(calendar, " ") }
+    val aggregate = wording.any(counts::containsMatchIn)
+    val total = aggregate || wording.any(quantityQuestion::containsMatchIn)
+    val extremes = wording.any(whole::containsMatchIn)
     val keywords = queries.flatMap { it.keywords.split(' ') }.filter(String::isNotEmpty)
     val quoted = mutableSetOf<Int>()
     val sentences = mutableListOf<AskSentence>()
-    if (sample.isNotEmpty() && total && (partial || lines.isEmpty() || lines.any { line ->
-        line.cites.none { n ->
-            val quote = known.getValue(n).quote
-            counts.containsMatchIn(quote) && states(quote, line.text)
-        }
-    })) {
+    fun statedAmount(line: AskSentence) = line.cites.any { n ->
+        val quote = known.getValue(n).quote
+        ((!aggregate && evidence.size == 1) || counts.containsMatchIn(quote)) && states(quote, line.text) &&
+            quantity.containsMatchIn(line.text.replace(speechMarker, "").replace(calendar, " "))
+    }
+    if (sample.isNotEmpty() && total && (partial || lines.isEmpty() || !lines.all(::statedAmount))) {
         val count = evidence.distinctBy(AskEvidence::recordId).size
         sentences += AskSentence(p.getString("recordCount").replace("{count}", count.toString()), sample)
     } else if (sample.isNotEmpty() && partial && extremes) {
