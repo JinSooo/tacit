@@ -1,0 +1,260 @@
+#if SEGMENT_DELETE_PREVIEW
+import CollectorCore
+import Foundation
+import SwiftUI
+
+/// Wire shapes of docs/contracts.md 6.14 that the window reads.
+struct CutPreviewReply: Decodable {
+  struct Copy: Decodable { let target, role: String }
+  struct Target: Decodable {
+    struct Line: Decodable { let line: Int; let span: [Int64] }
+    let root, revision, owner, audio: String
+    let removed: [Line]
+  }
+  let op, state, planMac: String
+  let cut: [Int64]
+  let copies: [Copy]
+  let targets: [Target]
+  let ready: Bool?
+}
+
+struct CutStatusReply: Decodable {
+  struct Delivery: Decodable { let target, role, phase: String; let error_code: String? }
+  let op, state: String
+  let delivery: [Delivery]?
+  let ready: Bool?
+
+  var deliveries: [CutDelivery] {
+    (delivery ?? []).map { CutDelivery(device: CutDevice(target: $0.target, role: $0.role), phase: $0.phase, error: $0.error_code) }
+  }
+}
+
+/// The timeline segment that holds a conversation: the backend checks the whole segment.
+struct CutScope: Equatable {
+  let date, segment, start: String
+  let members: [String]
+}
+
+extension CutSnapshot {
+  /// Builds the preview from the signed reply. Lines this window cannot show stay out
+  /// of `lines`, which keeps the confirmation disabled.
+  init(_ reply: CutPreviewReply, request: CutRequest, rows: [ConversationTranscript.RawLine]) {
+    let recordings = reply.targets.map { target -> Recording in
+      let removed = Dictionary(target.removed.map { ($0.line, $0.span) }, uniquingKeysWith: { first, _ in first })
+      let lines = rows.filter { row in
+        row.record.id == target.root && (row.record.revisionId ?? row.record.id) == target.revision &&
+          !ConversationLine.trimmed(ConversationLine(row.text).text).isEmpty
+      }.map { row -> Line in
+        let span = removed[row.index].flatMap { $0.count == 2 && $0[0] < $0[1] ? $0[0]..<$0[1] : nil } ?? 0..<0
+        let speaker = ConversationSpeaker(row.text).map { L10n.speaker($0.label) } ?? ""
+        return Line(id: CutPoint(root: target.root, revision: target.revision, line: row.index), speaker: speaker,
+                    text: ConversationLine(row.text).text, span: span)
+      }
+      let points = Set(target.removed.map { CutPoint(root: target.root, revision: target.revision, line: $0.line) })
+      return Recording(device: CutDevice(target: target.owner, role: "recorder"), lines: lines, removed: points,
+                       expired: target.audio == "expired")
+    }
+    self.init(commit: CutCommit(request: request, planMac: reply.planMac, cut: reply.cut), recordings: recordings,
+              copies: reply.copies.map { CutDevice(target: $0.target, role: $0.role) }, review: [],
+              ready: reply.ready == true)
+  }
+}
+
+/// Selection → preview → confirm → per-device status for one conversation window.
+@MainActor final class SegmentCutFlow: ObservableObject, Identifiable {
+  let id = UUID()
+  @Published private(set) var host: CutHost?
+  @Published private(set) var failure: String?
+  private let api: HubAPI
+  private let binding: HubBinding.Route
+  private let rows: [ConversationTranscript.RawLine]
+  private let points: (first: CutPoint, last: CutPoint)
+  private var scope: CutScope?
+  private var watch: Task<Void, Never>?
+  private let locate: (HubAPI, HubBinding.Route, String) async throws -> CutScope
+
+  init(api: HubAPI, binding: HubBinding.Route, rows: [ConversationTranscript.RawLine], first: CutPoint, last: CutPoint,
+       locate: @escaping (HubAPI, HubBinding.Route, String) async throws -> CutScope = SegmentCutFlow.scope) {
+    self.api = api; self.binding = binding; self.rows = rows; points = (first, last); self.locate = locate
+  }
+
+  deinit { watch?.cancel() }
+
+  /// The rows a selection touches, by LF line of the original text.
+  static func points(_ selection: NSRange, rows: [ConversationTranscript.RawLine],
+                     ranges: [Int: NSRange]) -> (first: CutPoint, last: CutPoint)? {
+    let hit = rows.indices.filter { index in
+      guard let range = ranges[index], !ConversationLine.trimmed(ConversationLine(rows[index].text).text).isEmpty else { return false }
+      return NSIntersectionRange(selection, range).length > 0 || (selection.length == 0 && NSLocationInRange(selection.location, range))
+    }
+    guard let first = hit.first, let last = hit.last, selection.length > 0 else { return nil }
+    func point(_ row: ConversationTranscript.RawLine) -> CutPoint {
+      CutPoint(root: row.record.id, revision: row.record.revisionId ?? row.record.id, line: row.index)
+    }
+    return (point(rows[first]), point(rows[last]))
+  }
+
+  static func scope(api: HubAPI, binding: HubBinding.Route, record: String) async throws -> CutScope {
+    let location = try await api.timelineLocation(record: record)
+    let diary = try await api.canonicalDiary(location.date, on: binding)
+    let items = (diary?.drafts ?? []).map(\.item) + (diary?.detail?.items ?? [])
+    guard let segment = location.segmentId, let item = items.first(where: { $0.id == segment }),
+          let target = SegmentActionTarget(item, on: location.date, binding: binding) else { throw HubError(status: 404) }
+    return CutScope(date: target.date, segment: item.id, start: item.tStart, members: target.recordIDs)
+  }
+
+  func start() async {
+    do {
+      let scope = try await locate(api, binding, points.first.root)
+      self.scope = scope
+      let snapshot = try await preview(scope)
+      host = CutHost(snapshot) { [weak self] action in self?.perform(action) }
+      watchReady()
+    } catch {
+      failure = CutText.unavailable
+    }
+  }
+
+  private func preview(_ scope: CutScope) async throws -> CutSnapshot {
+    let request = CutRequest(op: ULID.make(), scope: "shared", date: scope.date, segment: scope.segment, start: scope.start,
+                             members: scope.members, first: points.first, last: points.last)
+    struct Body: Encodable { let v = 1; let request: CutRequest }
+    let data = try await api.segmentCut("preview", JSONEncoder().encode(Body(request: request)), expectedBinding: binding)
+    return CutSnapshot(try JSONDecoder().decode(CutPreviewReply.self, from: data), request: request, rows: rows)
+  }
+
+  private func status(_ op: String, cancel: Bool = false) async throws -> CutStatusReply {
+    struct Body: Encodable { let v = 1; let op: String }
+    let data = try await api.segmentCut(cancel ? "cancel" : "status", JSONEncoder().encode(Body(op: op)), expectedBinding: binding)
+    return try JSONDecoder().decode(CutStatusReply.self, from: data)
+  }
+
+  func perform(_ action: CutHost.Action) {
+    // Strong: a cancel sent while the sheet closes must still reach the backend.
+    Task { await self.run(action) }
+  }
+
+  private func run(_ action: CutHost.Action) async {
+    guard let host else { return }
+    switch action {
+    case .commit(let commit):
+      do {
+        let data = try await api.segmentCut("commit", JSONEncoder().encode(commit), timeout: 30, expectedBinding: binding)
+        let reply = try JSONDecoder().decode(CutStatusReply.self, from: data)
+        host.status(op: reply.op, state: reply.state, delivery: reply.deliveries)
+        watchDelivery(reply.op)
+      } catch let error as HubError where error.status != 0 && error.reason != .timedOut {
+        host.reject(op: commit.request.op, code: error.status)
+      } catch {
+        // No reply: ask about the same operation, never resend blindly.
+        host.timeout()
+      }
+    case .status(let op):
+      if let reply = try? await status(op) {
+        host.status(op: op, state: reply.state, ready: reply.ready == true, delivery: reply.deliveries)
+        if reply.state == "committed" { watchDelivery(op) }
+      } else {
+        try? await Task.sleep(for: .seconds(2))
+        host.timeout()
+      }
+    case .cancel(let op):
+      if let reply = try? await status(op, cancel: true) {
+        host.status(op: op, state: reply.state, delivery: reply.deliveries)
+      } else {
+        host.timeout()
+      }
+    case .reread:
+      guard let scope, let fresh = try? await preview(scope) else {
+        failure = CutText.unavailable
+        return
+      }
+      host.reload(fresh)
+      watchReady()
+    }
+  }
+
+  /// Recorders prepare in the background. Confirmation waits for `ready`.
+  private func watchReady() {
+    watch?.cancel()
+    watch = Task { [weak self] in
+      for _ in 0..<300 {
+        guard let self, let host = self.host, host.phase == .preview, let snapshot = host.snapshot, !snapshot.ready else { return }
+        let op = snapshot.commit.request.op
+        if let reply = try? await self.status(op) {
+          host.status(op: op, state: reply.state, ready: reply.ready == true)
+        }
+        try? await Task.sleep(for: .seconds(1))
+      }
+    }
+  }
+
+  /// Each device's state after the receipt, until every one is cleaned or the window closes.
+  private func watchDelivery(_ op: String) {
+    watch?.cancel()
+    watch = Task { [weak self] in
+      for _ in 0..<120 {
+        try? await Task.sleep(for: .seconds(2))
+        guard let self, let host = self.host, case .receipt(let items) = host.phase,
+              items.contains(where: { $0.phase != "cleaned" }) else { return }
+        guard let reply = try? await self.status(op) else { continue }
+        host.status(op: op, state: reply.state, delivery: reply.deliveries)
+      }
+    }
+  }
+
+  func close() {
+    watch?.cancel()
+    if let host, host.phase == .preview { host.cancel() }
+  }
+}
+
+/// Registers what a view shows while it shows it, so a committed cut can take it away.
+private struct SegmentCutHoldModifier: ViewModifier {
+  let kind: SegmentCutWithdrawal.Kind
+  let roots: Set<String>
+  let withdraw: @MainActor () -> Void
+  @State private var hold: SegmentCutWithdrawal.Hold?
+
+  func body(content: Content) -> some View {
+    content
+      .task(id: roots) {
+        hold?.cancel()
+        hold = roots.isEmpty ? nil : SegmentCutWithdrawal.shared.hold(kind, roots: roots, withdraw: withdraw)
+      }
+      .onDisappear {
+        hold?.cancel()
+        hold = nil
+      }
+  }
+}
+
+extension View {
+  func segmentCutHold(_ kind: SegmentCutWithdrawal.Kind, roots: Set<String>,
+                      withdraw: @escaping @MainActor () -> Void) -> some View {
+    modifier(SegmentCutHoldModifier(kind: kind, roots: roots, withdraw: withdraw))
+  }
+}
+
+struct SegmentCutSheet: View {
+  @ObservedObject var flow: SegmentCutFlow
+  let dismiss: () -> Void
+
+  var body: some View {
+    VStack(alignment: .trailing, spacing: 0) {
+      if let host = flow.host {
+        CutSheet(host: host)
+      } else if let failure = flow.failure {
+        Text(failure).padding(24).frame(width: 500, alignment: .leading)
+      } else {
+        DelayedProgress().padding(24).frame(width: 500)
+      }
+      if !(flow.host.map { $0.phase == .preview || $0.phase == .confirming || $0.phase == .cancelling } ?? false) {
+        Button(L10n.text(zh: "关闭", en: "Close")) { dismiss() }
+          .keyboardShortcut(.cancelAction).padding([.horizontal, .bottom], 24)
+      }
+    }
+    .background(Palette.paper)
+    .task { if flow.host == nil && flow.failure == nil { await flow.start() } }
+  }
+}
+#endif

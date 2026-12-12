@@ -2,6 +2,8 @@
 # 构建发布用的 Mac 安装包 dist/Tacit-<版本>.dmg。只在干净工作区、打了 mac-v<版本> tag 的提交上运行，
 # 用本机固定的 “Tacit Dev” 证书签名：换证书会让已安装用户升级后丢失系统权限，所以缺证书时直接失败，不新建。
 set -eu
+# 单段删除的入口只属于测试构建（docs/contracts.md 6.15），正式安装包不能带上。
+[ -z "${TACIT_SEGMENT_DELETE_PREVIEW+x}" ] || { echo "TACIT_SEGMENT_DELETE_PREVIEW 只用于测试构建，发布安装包前先取消它" >&2; exit 1; }
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO"
 VERSION="$(bun -e 'console.log(require("./package.json").version)')"

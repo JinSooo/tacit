@@ -7,6 +7,59 @@ import Testing
 private let rootURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
   .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
+/// Runs in both builds. A release build has no route to segment deletion at all.
+@Suite @MainActor struct SegmentDeleteEntryTests {
+  /// Every mention of the feature in app, worker and proxy sources sits inside the compile condition.
+  @Test func releaseBuildCompilesNoCutRoute() throws {
+    let tokens = ["audio.cut.", "CutSheet(", "CutHost(", "SegmentCutSync", "SegmentCutFlow", "SegmentCutWithdrawal",
+                  "永久删除这", "删除这一段", "TACIT_SEGMENT_DELETE_PREVIEW", "registerSegmentCut", "segmentCutHold"]
+    var checked = 0
+    for folder in ["collector/Sources/Collector", "collector/Sources/AudioWorker", "collector/Sources/CollectorCore",
+                   "collector/Sources/AudioStore"] {
+      let files = try #require(FileManager.default.enumerator(at: rootURL.appendingPathComponent(folder), includingPropertiesForKeys: nil))
+      for case let file as URL in files where file.pathExtension == "swift" {
+        var depth: [Bool] = []
+        for (number, line) in try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n").enumerated() {
+          let code = line.trimmingCharacters(in: .whitespaces)
+          if code.hasPrefix("#if ") { depth.append(code == "#if SEGMENT_DELETE_PREVIEW"); continue }
+          if code.hasPrefix("#else") || code.hasPrefix("#elseif") { _ = depth.popLast(); depth.append(false); continue }
+          if code.hasPrefix("#endif") { _ = depth.popLast(); continue }
+          guard tokens.contains(where: line.contains) else { continue }
+          checked += 1
+          #expect(depth.contains(true), "\(file.lastPathComponent):\(number + 1) is compiled into release builds")
+        }
+      }
+    }
+    #expect(checked > 20)
+  }
+
+  @Test func originalMenuKeepsLineActionsWithoutACutAction() throws {
+    let text = "我：蓝色纸船\n对方 1：薄荷蜜罐\n我：纸鹤"
+    let ranges = ConversationOriginalText.ranges(in: text, for: [0, 1, 2])
+    let view = ConversationOriginalTextView()
+    let hit = try #require(ranges[1])
+    view.configure(text, lines: [.init(row: 1, range: hit, before: nil, editable: true, nameable: true,
+      speakers: [.init(label: "我", title: "我")])], editor: nil, edit: { _ in })
+    view.setFrameSize(view.transcriptSize(width: 400))
+    let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = view
+    view.setSelectedRange(NSRange(location: hit.location + 1, length: 2))
+    let menu = try #require(view.menu(for: try rightClick(view, window, hit)))
+    let titles = menu.items.map(\.title)
+    let index = try #require(titles.firstIndex(of: L10n.editConversationLine))
+    #expect(Array(titles[index...]) == [L10n.editConversationLine, L10n.changeConversationSpeaker, L10n.nameConversationParticipant])
+    #expect(!titles.contains { $0.contains("删除这") || $0.contains("Delete this part") })
+  }
+}
+
+@MainActor func rightClick(_ view: ConversationOriginalTextView, _ window: NSWindow, _ range: NSRange) throws -> NSEvent {
+  let rect = try #require(view.sourceRect(for: range))
+  return try #require(NSEvent.mouseEvent(with: .rightMouseDown,
+    location: view.convert(NSPoint(x: rect.minX + 2, y: rect.midY), to: nil), modifierFlags: [],
+    timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+}
+
+#if SEGMENT_DELETE_PREVIEW
 private func fixtureID(_ alias: String) -> String {
   String(repeating: "0", count: 25) + alias.uppercased()
 }
@@ -69,34 +122,6 @@ private struct Example: Decodable {
     }
   }
 
-  @Test func originalSelectionAndProductionMenu() throws {
-    let source = try Example.read().preview().recordings[0]
-    let text = source.lines.map(\.text).joined(separator: "\n")
-    let ranges = ConversationOriginalText.ranges(in: text, for: Set(source.lines.indices))
-    let view = ConversationOriginalTextView()
-    let hit = try #require(ranges[1])
-    view.configure(text, lines: [.init(row: 1, range: hit, before: nil, editable: true, nameable: true,
-      speakers: [.init(label: "我", title: "我")])], editor: nil, edit: { _ in })
-    view.setFrameSize(view.transcriptSize(width: 400))
-    let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
-    window.contentView = view
-    view.setSelectedRange(NSRange(location: hit.location + 1, length: 2))
-    let selected = source.selection(view.selectedRange(), ranges: ranges)
-    #expect(selected?.first == source.lines[1].id)
-    #expect(selected?.last == source.lines[1].id)
-    #expect(source.selection(NSRange(location: 0, length: 0), ranges: ranges) == nil)
-    #expect(source.selection(NSRange(location: 0, length: hit.location + 1), ranges: ranges)?.first == source.lines[0].id)
-    let rect = try #require(view.sourceRect(for: hit))
-    let event = try #require(NSEvent.mouseEvent(with: .rightMouseDown,
-      location: view.convert(NSPoint(x: rect.minX + 2, y: rect.midY), to: nil), modifierFlags: [],
-      timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-    let menu = try #require(view.menu(for: event))
-    let titles = menu.items.map(\.title)
-    let index = try #require(titles.firstIndex(of: L10n.editConversationLine))
-    #expect(Array(titles[index...]) == [L10n.editConversationLine, L10n.changeConversationSpeaker, L10n.nameConversationParticipant])
-    #expect(!titles.contains { $0.contains("删除这") || $0.contains("Delete segment") })
-  }
-
   @Test func expansionAndReceipt() throws {
     let plan = try Example.read().preview()
     var sent: [CutHost.Action] = []
@@ -148,12 +173,12 @@ private struct Example: Decodable {
       CutDelivery(device: devices[2], phase: "pending", error: "upgrade_required"),
       CutDelivery(device: devices[3], phase: "blocked", error: "storage")])
     guard case .receipt(let items) = host.phase else { Issue.record("no receipt"); return }
-    #expect(items.map(\.label) == ["已清理","等待连接","需要升级","清理失败","待核对"])
+    #expect(items.map(\.label) == [CutText.cleaned, CutText.waiting, CutText.upgrade, CutText.failed, CutText.review])
     #expect(host.snapshot == nil)
     try render(host, "success")
     host.status(op: firstOp, state: "committed", delivery: [CutDelivery(device: devices[1], phase: "cleaned")])
     guard case .receipt(let updated) = host.phase else { Issue.record("lost receipt"); return }
-    #expect(updated.map(\.label) == ["已清理","已清理","需要升级","清理失败","待核对"])
+    #expect(updated.map(\.label) == [CutText.cleaned, CutText.cleaned, CutText.upgrade, CutText.failed, CutText.review])
   }
 
   @Test func conflictInvalidatesDisplayedCommit() throws {
@@ -177,17 +202,6 @@ private struct Example: Decodable {
     #expect(host.snapshot == nil)
   }
 
-  @Test func productionHasNoCutRoute() throws {
-    let app = rootURL.appendingPathComponent("collector/Sources/Collector")
-    let files = try #require(FileManager.default.enumerator(at: app, includingPropertiesForKeys: nil))
-    for case let file as URL in files where file.pathExtension == "swift" {
-      let source = try String(contentsOf: file, encoding: .utf8)
-      for token in ["audio.cut.", "CutSheet(", "CutHost(", "永久删除这", "删除这段原文"] {
-        #expect(!source.contains(token), "\(file.lastPathComponent) exposes \(token)")
-      }
-    }
-  }
-
   @Test func waitingAndCancel() throws {
     var plan = try Example.read().preview()
     plan.ready = false
@@ -205,3 +219,108 @@ private struct Example: Decodable {
     #expect(sent == [.cancel(firstOp), .status(firstOp)])
   }
 }
+
+/// The real window: selection → preview → confirm → per-device status, against a scripted backend.
+@Suite @MainActor struct SegmentCutWindowTests {
+  private static let rootA = fixtureID("m"), revisionA = fixtureID("c"), recordB = fixtureID("b")
+
+  private func detail() throws -> ConversationDetail {
+    let wire: [String: Any] = [
+      "id": "fixture", "record_ids": [Self.rootA], "state": "short", "start": "2027-01-15T08:00:00Z",
+      "end": "2027-01-15T08:00:06Z", "points": [], "turns": [],
+      "records": [["id": Self.rootA, "revision_id": Self.revisionA, "t_start": "2027-01-15T08:00:00Z",
+                   "body": "[08:00:00] 我：蓝色纸船\n\n[08:00:02] 对方 1：薄荷蜜罐\n[08:00:04] 我：纸鹤"]],
+    ]
+    return try HubJSON.decoder().decode(ConversationDetail.self, from: JSONSerialization.data(withJSONObject: wire))
+  }
+
+  @Test func menuOffersDeleteOnlyForASelectionAndLast() throws {
+    let rows = ConversationTranscript(try detail()).rawRows
+    let text = rows.map(\.text).joined(separator: "\n")
+    let ranges = ConversationOriginalText.ranges(in: text, for: Set(rows.indices))
+    let view = ConversationOriginalTextView()
+    let hit = try #require(ranges[2])
+    view.configure(text, lines: [.init(row: 2, range: hit, before: nil, editable: true)], editor: nil, edit: { _ in })
+    var asked: [NSRange] = []
+    view.cutSelection = { asked.append($0) }
+    view.setFrameSize(view.transcriptSize(width: 400))
+    let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = view
+    view.setSelectedRange(NSRange(location: hit.location, length: 0))
+    #expect(!(try #require(view.menu(for: rightClick(view, window, hit)))).items.contains { $0.title == CutText.menu })
+    let selection = NSRange(location: try #require(ranges[0]).location + 2, length: hit.location - 1)
+    view.setSelectedRange(selection)
+    let menu = try #require(view.menu(for: rightClick(view, window, hit)))
+    #expect(menu.items.last?.title == CutText.menu)
+    #expect(menu.items.dropLast().last?.isSeparatorItem == true)
+    let item = try #require(menu.items.last)
+    _ = (item.target as? NSObject)?.perform(item.action, with: item)
+    #expect(asked == [selection])
+    // The selection crosses a blank line: first and last spoken lines, by LF line of this revision.
+    let points = try #require(SegmentCutFlow.points(selection, rows: rows, ranges: ranges))
+    #expect(points.first == CutPoint(root: Self.rootA, revision: Self.revisionA, line: 0))
+    #expect(points.last == CutPoint(root: Self.rootA, revision: Self.revisionA, line: 2))
+    #expect(SegmentCutFlow.points(NSRange(location: hit.location, length: 0), rows: rows, ranges: ranges) == nil)
+  }
+
+  @Test func previewConfirmTimeoutAndReceipts() async throws {
+    let rows = ConversationTranscript(try detail()).rawRows
+    var calls: [(String, [String: DeviceJSON])] = []
+    var commitTimesOut = true
+    func payload(_ object: [String: Any]) throws -> DeviceResponsePayload {
+      let data = try JSONSerialization.data(withJSONObject: object)
+      return DeviceResponsePayload(status: 200, body: try JSONDecoder().decode([String: DeviceJSON].self, from: data), bodyData: data)
+    }
+    let api = HubAPI(base: { URL(string: "http://unused.test")! }, token: { nil }, busyRetryDelays: [], deviceAction: { op, body, _, _ in
+      calls.append((op, body))
+      switch op {
+      case "audio.cut.preview":
+        let request = try #require(body["request"]?.objectValue)
+        return try payload(["op": request["op"]!.stringValue!, "state": "preview", "planMac": String(repeating: "a", count: 64),
+          "cut": [2_000_000, 4_000_000], "deleted_count": 3, "ready": false, "expires": 1,
+          "copies": [["target": "书房备份", "role": "backup"], ["target": "旧手机", "role": "unverified"], ["target": "平板", "role": "viewer"]],
+          "targets": [["root": Self.rootA, "revision": Self.revisionA, "owner": "mac-abcdefgh", "manifest": "m", "generation": 0,
+                       "audio": "mapped", "samples": [], "removed": [["line": 2, "span": [2_000_000, 4_000_000]]]]]])
+      case "audio.cut.commit":
+        if commitTimesOut { commitTimesOut = false; throw HubError(networkCode: .timedOut) }
+        throw HubError(status: 500)
+      case "audio.cut.status":
+        let op = try #require(body["op"]?.stringValue)
+        let committed = calls.contains { $0.0 == "audio.cut.commit" }
+        return try payload(["op": op, "state": committed ? "committed" : "preview", "ready": true, "seq": 1,
+          "delivery": [["target": "mac-abcdefgh", "role": "recorder", "seq": 1, "phase": "cleaned"],
+                       ["target": "平板", "role": "viewer", "seq": 1, "phase": "pending"]]])
+      default: throw HubError(status: 400)
+      }
+    }, hubRoute: { .local })
+    let first = CutPoint(root: Self.rootA, revision: Self.revisionA, line: 2)
+    let flow = SegmentCutFlow(api: api, binding: .local, rows: rows, first: first, last: first) { _, _, _ in
+      CutScope(date: "2027-01-15", segment: "s1", start: "2027-01-15T08:00:00Z", members: [Self.rootA])
+    }
+    await flow.start()
+    let host = try #require(flow.host)
+    var snapshot = try #require(host.snapshot)
+    #expect(snapshot.removed.map(\.text) == ["薄荷蜜罐"])
+    #expect(snapshot.count == 1)
+    #expect(snapshot.unverified == ["旧手机"])
+    #expect(snapshot.copies.filter { $0.role == "backup" }.map(\.target) == ["书房备份"])
+    #expect(!snapshot.canConfirm)
+    let request = try #require(calls.first?.1["request"]?.objectValue)
+    #expect(Set(request.keys) == ["op", "scope", "date", "segment", "start", "members", "first", "last"])
+    // Recorders are still preparing: the button waits for "ready".
+    for _ in 0..<40 where host.snapshot?.ready != true { try await Task.sleep(for: .milliseconds(50)) }
+    snapshot = try #require(host.snapshot)
+    #expect(snapshot.canConfirm)
+    host.confirm(snapshot.commit)
+    host.confirm(snapshot.commit)
+    for _ in 0..<60 { if case .receipt = host.phase { break }; try await Task.sleep(for: .milliseconds(50)) }
+    // The commit timed out once: the window asked about the same operation instead of resending.
+    #expect(calls.filter { $0.0 == "audio.cut.commit" }.count == 1)
+    guard case .receipt(let items) = host.phase else { Issue.record("no receipt"); return }
+    #expect(items.first { $0.device.target == "mac-abcdefgh" }?.label == CutText.cleaned)
+    #expect(items.first { $0.device.target == "平板" }?.label == CutText.waiting)
+    #expect(items.first { $0.device.target == "旧手机" }?.label == CutText.review)
+    flow.close()
+  }
+}
+#endif

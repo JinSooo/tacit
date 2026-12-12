@@ -135,10 +135,16 @@ public struct AudioProxyResponse: Codable, Equatable, Sendable {
 
 public enum AudioProxy {
   /// 音频子进程只代理音频和入库操作。
-  public static let allowedOps: Set<String> = [
-    "audio.sync", "audio.embeddings", "audio.skipped", "audio.samples", "audio.lines", "ingest",
-    "conversation.relisten.members", "conversation.relisten.set",
-  ]
+  public static let allowedOps: Set<String> = {
+    var ops: Set<String> = [
+      "audio.sync", "audio.embeddings", "audio.skipped", "audio.samples", "audio.lines", "ingest",
+      "conversation.relisten.members", "conversation.relisten.set",
+    ]
+    #if SEGMENT_DELETE_PREVIEW
+    ops.insert("audio.cut.register")
+    #endif
+    return ops
+  }()
 
   public static func jsonEncoder() -> JSONEncoder {
     let encoder = JSONEncoder()
@@ -175,6 +181,10 @@ public enum AudioProxy {
       var obj = try decodeBody()
       obj.removeValue(forKey: "device")
       return ("ingest", obj)
+    #if SEGMENT_DELETE_PREVIEW
+    case "/v1/audio/cut/register":
+      return ("audio.cut.register", try decodeBody())
+    #endif
     default:
       let prefix = "/v1/audio/conversations/"
       let suffix = "/skipped"
@@ -214,6 +224,16 @@ public enum AudioProxy {
       request["operation_context"] = OperationContext.audioAttempt(body["operation_context"])
       return request
     }
+    #if SEGMENT_DELETE_PREVIEW
+    // 6.15 lists every field; identity comes from the envelope, never from the body.
+    if op == "audio.cut.register" {
+      let fields: Set<String> = ["v", "capability", "origin", "root", "generation", "manifest", "start", "span", "lines", "tracks"]
+      guard Set(body.keys) == fields, body["v"] == .int(1), body["capability"] == .string("audio_cut_v1") else {
+        throw StdioChannelError.invalidRequest
+      }
+      return body
+    }
+    #endif
     var cleaned = body
     cleaned.removeValue(forKey: "device")
     cleaned["operation_context"] = OperationContext.audioAttempt(body["operation_context"])
