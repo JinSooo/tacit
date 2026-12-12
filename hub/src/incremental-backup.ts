@@ -375,7 +375,7 @@ function reconstruct(path: string, point: StoredPoint, file: string): void {
   } finally { closeSync(fd); }
 }
 
-function materializePoint(path: string, id: string | undefined, scratch: string, secret: string, keyFormat: KeyFormat): { key: string; metadata: Metadata } {
+export function materializePoint(path: string, id: string | undefined, scratch: string, secret: string, keyFormat: KeyFormat): { key: string; metadata: Metadata } {
   const target = join(scratch, "history.db");
   if (id === undefined) {
     const manifest = readManifest(path);
