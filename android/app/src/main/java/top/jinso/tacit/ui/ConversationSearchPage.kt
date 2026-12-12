@@ -68,6 +68,13 @@ import top.jinso.tacit.ui.components.SourceIcon
 import top.jinso.tacit.ui.components.TextAction
 import java.time.LocalDate
 
+// A request can fall back to the phone or finish after a network change. Describe the route that actually answered.
+internal fun askScopeText(viewer: SyncDestination?, answeredBy: AskScope? = null): Int = when (answeredBy) {
+    is AskScope.Computer -> R.string.ask_computer_scope
+    AskScope.Phone -> R.string.ask_phone_scope
+    null -> if (viewer != null) R.string.search_ask_computer else R.string.search_ask_phone
+}
+
 internal class ConversationSearchState {
     val list = LazyListState()
     var query by mutableStateOf("")
@@ -270,7 +277,7 @@ internal fun ConversationSearchPage(
             ),
         )
         if (askJob != null || askReply != null || askError != null) {
-            AskPanel(askJob != null, askReply, askError, canAsk, onCancel = ::clearAsk, onFollowUp = {
+            AskPanel(askJob != null, askReply, askError, canAsk, askScopeText(viewer, answerScope), onCancel = ::clearAsk, onFollowUp = {
                 askReply = null
                 askError = null
                 followUp = true
@@ -297,9 +304,8 @@ internal fun ConversationSearchPage(
                     strings.text(R.string.search_no_results),
                     style = MaterialTheme.typography.titleLarge, color = tacitColors.muted, fontFamily = FontFamily.Serif,
                 )
-                // Not on this phone is not the end: asking reads everything the computer keeps.
                 if (canAsk) Box(Modifier.offset(x = (-12).dp)) {
-                    TextAction(strings.text(R.string.search_ask_instead), ::submitAsk,
+                    TextAction(strings.text(askScopeText(viewer)), ::submitAsk,
                         enabled = askJob == null && validAskQuestion(phrase), color = tacitColors.accent)
                 }
             }

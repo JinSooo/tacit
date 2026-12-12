@@ -32,7 +32,7 @@ import top.jinso.tacit.ui.components.ProgressLine
 
 @Composable
 internal fun AskPanel(
-    pending: Boolean, answer: AskReply?, error: String?, followUp: Boolean,
+    pending: Boolean, answer: AskReply?, error: String?, followUp: Boolean, scopeLabel: Int,
     onCancel: () -> Unit, onFollowUp: () -> Unit, onCite: (AskEvidence) -> Unit,
 ) {
     val strings = uiStrings()
@@ -51,6 +51,10 @@ internal fun AskPanel(
                 Text(error, color = tacitColors.attention, style = readingTextStyle)
             }
             answer != null -> {
+                item {
+                    Text(strings.text(scopeLabel), Modifier.padding(bottom = 8.dp), color = tacitColors.muted,
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 val byNumber = answer.evidence.associateBy(AskEvidence::n)
                 val sentences = answer.answer.sentences
                 if (sentences.isEmpty()) {
