@@ -6,7 +6,8 @@ import { setParticipantAlias } from "../src/conversation-participant-alias-write
 import { dayStep, distillRound, type LLM } from "../src/distill/run.ts";
 import type { LLMRequest } from "../src/llm/types.ts";
 import { DistillStore } from "../src/distill/store.ts";
-import { fixture, setup } from "./helpers.ts";
+import { chatAliases } from "../src/chat-aliases.ts";
+import { fixture, setup, weChatMessage } from "./helpers.ts";
 
 let ctx: ReturnType<typeof setup>, reads: AgentReads, store: DistillStore;
 beforeEach(() => { ctx = setup(); reads = new AgentReads(ctx.db); store = reads.store; });
@@ -277,3 +278,17 @@ for (const hours of [1, 25]) {
     expect(ctx.db.effective(original.id)?.body).toBe(edit.body);
   });
 }
+
+test("a private-only chat alias cannot move public excerpts in AI search or Ask", () => {
+  const q = "合成松塔群", variant = "合成松搭群";
+  const note = fixture({ source: "manual.note", title: q, body: "Public opening. " + "Sample. ".repeat(30) + variant });
+  expect(ctx.db.ingest([note]).accepted).toBe(1);
+  const search = () => read("search", { q }).body;
+  const baseline = search();
+  expect(JSON.stringify(baseline)).toContain("Title match: " + q);
+  const privateChats = [q, variant].map(chat => ({ ...weChatMessage({ chat }), sensitivity: "private" as const }));
+  expect(ctx.db.ingest(privateChats).accepted).toBe(2);
+  expect(chatAliases(ctx.db).variants(q)).toContain(variant);
+  expect(search()).toEqual(baseline);
+  expect(reads.askRead("search", new URLSearchParams({ q })).value).toEqual(baseline);
+});
