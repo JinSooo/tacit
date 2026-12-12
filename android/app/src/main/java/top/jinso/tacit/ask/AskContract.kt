@@ -23,6 +23,7 @@ internal object AskContract {
     val maxSentenceLength = sentenceFields.getJSONObject("text").getInt("maxLength")
     val maxCitations = sentenceFields.getJSONObject("cites").getInt("maxItems")
     val perQuery = rules.getInt("perQuery")
+    val maxLookupPages = rules.getInt("maxLookupPages")
     val maxEvidence = rules.getInt("maxEvidence")
     val quoteChars = rules.getInt("quoteChars")
     val maxQuestion = rules.getInt("maxQuestion")
@@ -31,6 +32,7 @@ internal object AskContract {
     val planTimeout = rules.getInt("planTimeoutMs")
     val answerTimeout = rules.getInt("answerTimeoutMs")
     private val whitespace = Regex(rules.getString("lineWhitespace"))
+    fun guard(name: String) = Regex(rules.getJSONObject("guards").getString(name), RegexOption.IGNORE_CASE)
 
     fun oneLine(text: String) = whitespace.replace(text, " ").trim(' ')
     fun prompts(lang: AppLang) = contract.getJSONObject("prompts").getJSONObject(lang.code)
@@ -61,7 +63,7 @@ internal data class CheckedAskAnswer(val sentences: List<AskSentence>, val cited
 }
 
 /** Only this answer's evidence numbers count. Keep their first occurrence in each sentence. */
-internal fun checkAskAnswer(raw: JSONArray, evidenceNumbers: List<Int>): CheckedAskAnswer {
+private fun checkCitations(raw: JSONArray, evidenceNumbers: List<Int>): CheckedAskAnswer {
     val known = evidenceNumbers.toSet()
     val sentences = raw.askObjects().mapNotNull { sentence ->
         val numbers = sentence.optJSONArray("cites")
@@ -75,6 +77,74 @@ internal fun checkAskAnswer(raw: JSONArray, evidenceNumbers: List<Int>): Checked
     }
     val cited = sentences.flatMap(AskSentence::cites).toSet()
     return CheckedAskAnswer(sentences, evidenceNumbers.filter { it in cited })
+}
+
+private val speechMarker = AskContract.guard("speechMarker")
+private val counts = AskContract.guard("count")
+private val whole = AskContract.guard("whole")
+private val change = AskContract.guard("change")
+private val negative = AskContract.guard("negative")
+private val sensitive = AskContract.guard("sensitive")
+private val intro = AskContract.guard("intro")
+private val trailing = AskContract.guard("trailing")
+
+private fun states(quote: String, claim: String): Boolean {
+    val source = quote.replace(trailing, "")
+    val text = claim.replace(trailing, "")
+    if (text.isEmpty() || !source.endsWith(text)) return false
+    if (source == text) return true
+    val prefix = source.dropLast(text.length)
+    return intro.containsMatchIn(prefix) && !negative.containsMatchIn(prefix)
+}
+
+/** Applies only to local model output. The computer already checked against its full set of passages. */
+internal fun checkAskAnswer(
+    raw: JSONArray, evidence: List<AskEvidence>, queries: List<AskQuery>, question: String, language: AppLang, partial: Boolean,
+): CheckedAskAnswer {
+    val known = evidence.associateBy(AskEvidence::n)
+    val lines = checkCitations(raw, known.keys.toList()).sentences
+    val p = AskContract.prompts(language)
+    val sample = known.keys.take(AskContract.maxCitations)
+    val total = counts.containsMatchIn(question) || lines.any { counts.containsMatchIn(it.text) }
+    val extremes = whole.containsMatchIn(question) || lines.any { whole.containsMatchIn(it.text) }
+    val keywords = queries.flatMap { it.keywords.split(' ') }.filter(String::isNotEmpty)
+    val quoted = mutableSetOf<Int>()
+    val sentences = mutableListOf<AskSentence>()
+    if (sample.isNotEmpty() && total && (partial || lines.isEmpty() || lines.any { line ->
+        line.cites.none { n ->
+            val quote = known.getValue(n).quote
+            counts.containsMatchIn(quote) && states(quote, line.text)
+        }
+    })) {
+        val count = evidence.distinctBy(AskEvidence::recordId).size
+        sentences += AskSentence(p.getString("recordCount").replace("{count}", count.toString()), sample)
+    } else if (sample.isNotEmpty() && partial && extremes) {
+        sentences += AskSentence(p.getString("incomplete"), sample)
+    } else for (line in lines) {
+        val refs = line.cites.map(known::getValue)
+        val newer = evidence.filter { item ->
+            change.containsMatchIn(item.quote) && item.n !in line.cites && refs.any { old ->
+                item.versionId == old.versionId || (item.start > old.start && keywords.any { word ->
+                    old.quote.contains(word, ignoreCase = true) && item.quote.contains(word, ignoreCase = true)
+                })
+            }
+        }.maxByOrNull(AskEvidence::start)
+        val risky = sensitive.containsMatchIn(question) || (listOf(line.text) + refs.map { it.quote.replace(speechMarker, "") }).any {
+            sensitive.containsMatchIn(it) || negative.containsMatchIn(it) || change.containsMatchIn(it)
+        }
+        if (newer == null && (!risky || (refs.size == 1 && states(refs.single().quote, line.text)))) {
+            sentences += line
+            continue
+        }
+        for (item in listOfNotNull(newer) + refs) {
+            if (!quoted.add(item.n)) continue
+            val text = if (item.quote.isNotEmpty()) p.getString("quoted").replace("{quote}", item.quote) else p.getString("uncertain")
+            sentences += AskSentence(text, listOf(item.n))
+        }
+    }
+    val bounded = sentences.take(AskContract.maxSentences)
+    val cited = bounded.flatMap(AskSentence::cites).toSet()
+    return CheckedAskAnswer(bounded, known.keys.filter { it in cited })
 }
 
 internal data class AskReply(
@@ -97,7 +167,7 @@ internal data class AskReply(
                     it.getString("source"), Instant.parse(it.getString("t_start")),
                     it.getString("title"), it.getString("quote"))
             }
-            val answer = checkAskAnswer(json.getJSONArray("sentences"), evidence.map(AskEvidence::n))
+            val answer = checkCitations(json.getJSONArray("sentences"), evidence.map(AskEvidence::n))
             return AskReply(answer, evidence.filter { it.n in answer.cited }, queries)
         }
     }

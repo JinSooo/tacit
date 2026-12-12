@@ -130,7 +130,7 @@ function planPrompt(input: AskInput, now: number) {
   return `${todayLine(now, input.language)}\n\n${historyBlock(input)}${p.question}${input.question}`;
 }
 
-function answerPrompt(input: AskInput, now: number, evidence: AskEvidence[], queries: AskQuery[], final: boolean) {
+function answerPrompt(input: AskInput, now: number, evidence: AskEvidence[], queries: AskQuery[], final: boolean, partial: boolean) {
   const p = PROMPTS[input.language];
   const lines = evidence.map(item => [
     `[${item.n}] ${item.t_start.slice(0, 16).replace("T", " ")} · ${item.source} · ${item.title}`,
@@ -141,6 +141,7 @@ function answerPrompt(input: AskInput, now: number, evidence: AskEvidence[], que
     todayLine(now, input.language), "",
     historyBlock(input) + `${p.question}${input.question}`, "",
     p.queried, JSON.stringify(queries), "",
+    p.verify, ...(partial ? [p.partial] : []),
     p.evidence, lines.length ? lines.join("\n\n") : p.noEvidence, "",
     final ? p.finalRound : p.moreAllowed,
   ].join("\n");
@@ -159,7 +160,7 @@ const oneLine = (value: string) => value.replace(whitespace, " ").trim();
 function quoteAround(body: string, snippet: string | undefined) {
   const flat = oneLine(body);
   const core = snippet ? oneLine(snippet).replace(/^…|…$/g, "") : "";
-  const at = core ? flat.indexOf(core.slice(0, 40)) : -1;
+  const at = core ? flat.indexOf(core) : -1;
   const points = Array.from(flat);
   if (points.length <= QUOTE_CHARS) return flat;
   if (at < 0) return clip(flat, QUOTE_CHARS);
@@ -190,23 +191,50 @@ function normalizeQueries(raw: AskQuery[]): AskQuery[] {
 
 class EvidenceSet {
   readonly items: AskEvidence[] = [];
-  private readonly versions = new Set<string>();
+  partial = false;
   private readonly reads: AgentReads;
   private readonly store: DistillStore;
   constructor(private readonly hub: HubDB) { this.reads = new AgentReads(hub); this.store = new DistillStore(hub); }
 
+  /** Different passages in the same version can contain different decisions. */
+  private append(item: Omit<AskEvidence, "n">): boolean {
+    if (this.items.some(old => old.version_id === item.version_id && old.quote === item.quote)) return false;
+    this.items.push({ ...item, n: this.items.length + 1 });
+    if (item.quote.startsWith("…") || item.quote.endsWith("…")) this.partial = true;
+    return true;
+  }
+
+  /** Keep all first-round evidence unless new passages actually need the space. */
+  finishRound(more: AskQuery[] = []) {
+    const previous = this.items.length;
+    const groups = more.map(query => {
+      const start = this.items.length;
+      this.search(query);
+      return this.items.slice(start);
+    });
+    if (this.items.length <= MAX_EVIDENCE) return;
+    this.partial = true;
+    const added = this.items.length - previous;
+    const keep = Math.min(previous, MAX_EVIDENCE - Math.min(added, PER_QUERY));
+    // Interleave follow-ups so the first full query cannot crowd out the other three.
+    this.items.length = Math.min(keep, MAX_EVIDENCE);
+    for (let i = 0; i < PER_QUERY; i++) for (const group of groups) {
+      if (this.items.length === MAX_EVIDENCE) return;
+      const item = group[i];
+      if (item) this.items.push({ ...item, n: this.items.length + 1 });
+    }
+  }
+
   /** 私密、已退出整理的不进证据；屏幕和网页只给标题（正文不进整理）。 */
   private add(versionId: string, snippet: string | undefined, activity?: string) {
-    if (this.items.length >= MAX_EVIDENCE || this.versions.has(versionId)) return;
     const ref = versionReferences(this.hub.db, [versionId]).get(versionId);
     if (!ref || ref.private) return;
     const record = this.hub.stored(versionId);
     if (!record || record.sensitivity === "private" || excludedDistillRecord(this.hub, ref.record_id)) return;
     const skeleton = SKELETON_SOURCES.has(record.source);
     const quote = skeleton ? "" : quoteAround(record.body ?? "", snippet);
-    this.versions.add(versionId);
-    this.items.push({
-      n: this.items.length + 1, id: `v:${versionId}`, record_id: ref.record_id, version_id: versionId,
+    this.append({
+      id: `v:${versionId}`, record_id: ref.record_id, version_id: versionId,
       title: clip(oneLine(record.title ?? ""), 120), source: record.source, t_start: record.t_start,
       quote, ...(activity ? { activity: clip(oneLine(activity), 120) } : {}),
     });
@@ -218,14 +246,24 @@ class EvidenceSet {
     if (query.from) params.set("from", query.from);
     if (query.to) params.set("to", query.to);
     if (query.source) params.set("source", query.source);
-    let value: Record<string, any>;
-    try { value = this.reads.askRead("search", params).value; }
-    catch (error) { if (error instanceof InputError) return; throw error; }
-    const hits = [...(value.records ?? []), ...(value.approximate_records ?? [])] as { id: string; snippet?: string }[];
-    for (const hit of hits.slice(0, PER_QUERY)) {
-      const version = /^v:([0-9A-HJKMNP-TV-Z]{26})$/.exec(hit.id)?.[1];
-      if (version) this.add(version, hit.snippet);
+    const before = this.items.length;
+    // Private, withdrawn, duplicate and summary results do not spend the evidence budget.
+    for (let page = 0; page < contract.rules.maxLookupPages; page++) {
+      let value: Record<string, any>;
+      try { value = this.reads.askRead("search", params).value; }
+      catch (error) { if (error instanceof InputError) { this.partial = true; return; } throw error; }
+      if (value.approximate_records?.length) this.partial = true;
+      const hits = [...(value.records ?? []), ...(value.approximate_records ?? [])] as { id: string; snippet?: string }[];
+      for (const hit of hits) {
+        if (this.items.length - before >= PER_QUERY) { this.partial = true; return; }
+        const version = /^v:([0-9A-HJKMNP-TV-Z]{26})$/.exec(hit.id)?.[1];
+        if (version) this.add(version, hit.snippet);
+      }
+      if (!value.next_cursor) return;
+      if (this.items.length - before >= PER_QUERY) break;
+      params.set("cursor", value.next_cursor);
     }
+    this.partial = true;
   }
 
   /** 涉及日期时按时间线的活动段取证：每段挑一条主体原文（没有主体原文时取骨架标题）。 */
@@ -234,6 +272,7 @@ class EvidenceSet {
     let value: Record<string, any>;
     try { value = this.reads.askRead("timeline", params).value; }
     catch (error) { if (error instanceof InputError) return; throw error; }
+    if (value.next_cursor || value.days?.length) this.partial = true; // One representative per activity is a sample.
     for (const dayItem of (value.days ?? []).slice(0, MAX_TIMELINE_DAYS) as { date: string; segments: { id: string; title: string }[] }[]) {
       const view = this.store.dayView(dayItem.date, { historicalDrafts: true });
       const items = [...(view?.detail?.items ?? []), ...(view?.drafts ?? [])] as { id: string; record_ids?: string[] }[];
@@ -248,16 +287,65 @@ class EvidenceSet {
   }
 }
 
-/** Keep each sentence only when it cites a number in this answer's evidence. */
+const guard = (name: keyof typeof contract.rules.guards) => new RegExp(contract.rules.guards[name], "iu");
+const speechMarker = new RegExp(contract.rules.guards.speechMarker, "giu");
+const counts = guard("count"), whole = guard("whole"), change = guard("change"), negative = guard("negative");
+const sensitive = guard("sensitive"), intro = guard("intro"), trailing = guard("trailing");
+
+function states(quote: string, claim: string) {
+  const source = quote.replace(trailing, ""), text = claim.replace(trailing, "");
+  if (!text || !source.endsWith(text)) return false;
+  if (source === text) return true;
+  const prefix = source.slice(0, -text.length);
+  return intro.test(prefix) && !negative.test(prefix);
+}
+
+/** Bound risky claims to the actual wording. This is a conservative guard, not semantic verification. */
 export function checkAskAnswer(
   raw: AnswerOutput["sentences"], evidence: AskEvidence[], queries: AskQuery[],
+  input: Pick<AskInput, "question" | "language"> = { question: "", language: "zh" }, partial = false,
 ): Exclude<AskResult, { status: "error" }> {
-  const known = new Set(evidence.map(item => item.n));
-  const sentences = (raw ?? []).flatMap(sentence => {
+  const known = new Map(evidence.map(item => [item.n, item]));
+  const lines = (raw ?? []).flatMap(sentence => {
     const cites = [...new Set((sentence.cites ?? []).filter(n => known.has(n)))].slice(0, MAX_CITATIONS);
-    const textValue = oneLine(sentence.text ?? "");
-    return cites.length && textValue ? [{ text: textValue, cites }] : [];
+    const text = oneLine(sentence.text ?? "");
+    return cites.length && text ? [{ text, cites }] : [];
   });
+  const p = PROMPTS[input.language];
+  const sample = evidence.slice(0, MAX_CITATIONS).map(item => item.n);
+  const total = counts.test(input.question) || lines.some(line => counts.test(line.text));
+  const extremes = whole.test(input.question) || lines.some(line => whole.test(line.text));
+  const sentences: AnswerOutput["sentences"] = [];
+  const quoted = new Set<number>();
+  const keywords = queries.flatMap(query => query.keywords.toLowerCase().split(" ")).filter(Boolean);
+  // A count of records neither counts real-world events nor proves completeness.
+  if (sample.length && total && (partial || !lines.length || lines.some(line =>
+    !line.cites.some(n => counts.test(known.get(n)!.quote) && states(known.get(n)!.quote, line.text))))) {
+    const count = new Set(evidence.map(item => item.record_id)).size;
+    sentences.push({ text: p.recordCount.replace("{count}", String(count)), cites: sample });
+  } else if (sample.length && partial && extremes) {
+    sentences.push({ text: p.incomplete, cites: sample });
+  } else for (const line of lines) {
+    const refs = line.cites.map(n => known.get(n)!);
+    const newer = evidence.filter(item => change.test(item.quote) && !line.cites.includes(item.n) &&
+      refs.some(old => item.version_id === old.version_id || (Date.parse(item.t_start) > Date.parse(old.t_start) &&
+        keywords.some(word => old.quote.toLowerCase().includes(word) && item.quote.toLowerCase().includes(word)))))
+      .sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start))[0];
+    const risky = sensitive.test(input.question) || [line.text, ...refs.map(item => item.quote.replace(speechMarker, ""))]
+      .some(text => sensitive.test(text) || negative.test(text) || change.test(text));
+    if (!newer && (!risky || (refs.length === 1 && states(refs[0]!.quote, line.text)))) {
+      sentences.push(line);
+      continue;
+    }
+    // Quote possible amendments alongside the original rather than inferring which one wins.
+    for (const item of newer ? [newer, ...refs] : refs) {
+      if (quoted.has(item.n)) continue;
+      quoted.add(item.n);
+      const text = item.quote ? p.quoted.replace("{quote}", () => item.quote) : p.uncertain;
+      sentences.push({ text, cites: [item.n] });
+    }
+  }
+  sentences.splice(ANSWER_SCHEMA.properties.sentences.maxItems);
   if (!sentences.length) return { status: "not_found", queries };
   const cited = new Set(sentences.flatMap(sentence => sentence.cites));
   return { status: "answered", sentences, evidence: evidence.filter(item => cited.has(item.n)), queries };
@@ -312,7 +400,7 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
   let pending: AskEvidence[] = [], delivered = false;
   const llm = withModelCooldown({ complete: req => {
     delivered = pending.length > 0;
-    for (const item of pending) if (!sent.includes(item)) sent.push(item);
+    for (const item of pending) if (!sent.some(old => old.version_id === item.version_id)) sent.push(item);
     pending = [];
     return base.complete(req);
   } }, store, now);
@@ -349,11 +437,12 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
     for (const query of queries) evidence.search(query);
     if (range) evidence.timeline(range);
 
+    evidence.finishRound();
     let final = false, answer: Call<AnswerOutput>;
     for (;;) {
       if (!evidence.items.length && final) return { status: "not_found", queries };
       pending = [...evidence.items];
-      answer = await call<AnswerOutput>(p.answerSystem.join("\n"), answerPrompt(input, now(), evidence.items, queries, final), ANSWER_SCHEMA, ANSWER_TIMEOUT_MS);
+      answer = await call<AnswerOutput>(p.answerSystem.join("\n"), answerPrompt(input, now(), evidence.items, queries, final, evidence.partial), ANSWER_SCHEMA, ANSWER_TIMEOUT_MS);
       if (!answer.ok) return { status: "error", error: answer.error, queries };
       // 最多补查一轮，然后必须作答。
       if (answer.data.status !== "need_more" || final) break;
@@ -361,10 +450,10 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
       final = true;
       if (!more.length) break;
       queries.push(...more);
-      for (const query of more) evidence.search(query);
+      evidence.finishRound(more);
     }
 
-    const checked = checkAskAnswer(answer.data.sentences, evidence.items, queries);
+    const checked = checkAskAnswer(answer.data.sentences, evidence.items, queries, input, evidence.partial);
     if (checked.status !== "answered") return checked;
     for (const id of used) {
       try { appliedCall(hub, id); } catch { /* 记录在等待期间变了：回答照样给，运行记录里不标“已采用”。 */ }

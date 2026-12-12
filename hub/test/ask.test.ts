@@ -12,6 +12,7 @@ import { viewerOperation } from "../src/devices/viewer-operations.ts";
 import { createHandler } from "../src/server.ts";
 import type { LLM } from "../src/distill/run.ts";
 import type { LLMRequest } from "../src/llm/index.ts";
+import askLookups from "../../schema/fixtures/ask-lookups.json";
 import askAnswers from "../../schema/fixtures/ask-answers.json";
 import { fixture, setup } from "./helpers.ts";
 
@@ -218,12 +219,13 @@ test("Android Ask contract matches the shared registration", () => {
 
 for (const sample of askAnswers) {
   test(`shared Ask answers: ${sample.name}`, () => {
-    const evidence = sample.evidence.map(item => ({
-      ...item, id: `fixture-${item.n}`, record_id: `fixture-${item.n}`, version_id: `fixture-${item.n}`,
-      title: "Fixture", source: "android.audio", t_start: "2026-12-10T16:00:00+08:00",
+    const evidence = sample.evidence.map((item: { n: number; quote: string; root?: string; at?: string }) => ({
+      ...item, id: `fixture-${item.n}`, record_id: item.root ?? `fixture-${item.n}`, version_id: `fixture-${item.n}`,
+      title: "Fixture", source: "android.audio", t_start: item.at ?? "2026-12-10T16:00:00+08:00",
     }));
     const queries = [{ keywords: "灯塔", from: null, to: null, source: null }];
-    const result = checkAskAnswer(sample.output.sentences, evidence, queries);
+    const result = checkAskAnswer(sample.output.sentences, evidence, queries,
+      { question: sample.question ?? "", language: sample.language === "en" ? "en" : "zh" }, sample.partial);
     expect(result.queries).toEqual(queries);
     expect<typeof sample.expected>({
       status: result.status,
@@ -232,3 +234,39 @@ for (const sample of askAnswers) {
     }).toEqual(sample.expected);
   });
 }
+
+for (const sample of askLookups) {
+  test('shared Ask lookup: ' + sample.name, async () => {
+    let i = 0;
+    for (const group of sample.groups) for (let j = 0; j < group.count; j++) {
+      note(group.text.replace("【长段】", "说明".repeat(350)) + j, {
+        t_start: toLocalIso(Date.parse(at) - 1000 * i++), sensitivity: "private" in group && group.private ? "private" : "normal",
+      });
+    }
+    const query = (keywords: string) => ({ keywords, from: null, to: null, source: null });
+    const { calls, deps } = fakeModel([
+      ...(sample.more.length ? [answer([], "need_more", sample.more.map(query))] : []),
+      answer([{ text: "黛青色", cites: [sample.count] }]),
+    ], { queries: sample.queries.map(query), date_range: null });
+    const result = await ask(ctx.db, { question: "折页用什么颜色？" }, deps);
+    expect(calls).toHaveLength(sample.more.length ? 3 : 2);
+    const prompt = calls.at(-1)!.prompt;
+    expect(prompt).not.toContain("私密内容");
+    for (const term of sample.expected) expect(prompt).toContain(term);
+    expect(prompt.match(/^\[\d+\] /gm)).toHaveLength(sample.count);
+    expect(result).toMatchObject({ status: "answered", evidence: [{ n: sample.count, quote: expect.stringContaining("黛青色") }] });
+    if (sample.count === 2) {
+      const row = ctx.db.db.prepare("SELECT args FROM agent_reads WHERE kind='ask'").get() as { args: string };
+      expect(JSON.parse(row.args).record_result_count).toBe(1);
+    }
+  });
+}
+
+test("问问还有下一页时只核对样本记录数，不把样本数说成寄件总数", async () => {
+  for (let i = 0; i < 7; i++) note("灯塔寄出校样。", { t_start: toLocalIso(Date.parse(at) - i * 86_400_000) });
+  const { calls, deps } = fakeModel([answer([{ text: "一共寄了 6 份。", cites: [1] }])]);
+  const result = await ask(ctx.db, { question: "灯塔一共寄了多少份校样？" }, deps);
+  expect(calls[1]!.prompt).toContain("本次只核对了部分原文");
+  expect(result).toMatchObject({ status: "answered",
+    sentences: [{ text: "本次核对了 6 条不同的原始记录，不能据此确定实际总数。", cites: [1, 2, 3] }] });
+});

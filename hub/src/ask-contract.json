@@ -4,11 +4,22 @@
     "maxAnswer": 4000,
     "maxHistory": 3,
     "perQuery": 6,
+    "maxLookupPages": 4,
     "maxEvidence": 24,
     "quoteChars": 280,
     "planTimeoutMs": 45000,
     "answerTimeoutMs": 75000,
-    "lineWhitespace": "[\\u0009-\\u000d\\u0020\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+"
+    "lineWhitespace": "[\\u0009-\\u000d\\u0020\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+",
+    "guards": {
+      "count": "总共|一共|合计|总计|总数|总量|累计|总额|统计|共(?:有|计|[0-9一二三四五六七八九十])|(?:多少|几)(?:次|笔|个|份|条|场|件|封|天|家|人|小时|分钟)|\\b(?:total|altogether|how many|how often|count|sum of)\\b",
+      "whole": "最早|最晚|最久|最长|最短|最多|最少|第一(?:次|条|场)|最后(?:一次|一条|一场)|全部|所有|\\b(?:earliest|latest|longest|shortest|first|last|every|all)\\b",
+      "change": "改(?:成|为|到|口|用|期)|取消|撤回|推迟|延期|更正|作废|换成|暂停|不再|决定不用|已完成|已交付|\\b(?:rescheduled|cancelled|canceled|instead|postponed|changed to|replaced|completed|delivered)\\b",
+      "negative": "不|没|未|暂缓|别|禁止|无需|莫|无效|拒绝|否决|放弃|如果|假如|拟定|建议|考虑|计划|待定|[?？]|n['’]t\\b|\\b(?:no|not|never|without|if|unless|might|could|proposed|plan|planned|pending)\\b",
+      "sensitive": "[0-9０-９]|[〇零一二三四五六七八九十百千万亿两]{1,16}(?:元|块|份|个|条|次|点|月|日|号|万|亿|人|张|天|年|小时|分钟)|周[一二三四五六日天末]|星期|[昨今明后前]天|[上下本]周|负责|承诺|答应|由谁|交给|安排给|我来|谁来|谁说|谁做|谁的|归谁|确认过|已(?:经|做|发|交|完)|\\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|yesterday|today|tomorrow|who|responsible|assigned|promised|agreed|will|paid|sent|done|finished|completed)\\b",
+      "intro": "(?:决定把|确认把|确认了|已确认|明确说|决定|确认|confirmed|decided) *$",
+      "trailing": "[。！.!]+$",
+      "speechMarker": "(?:\\[\\d\\d:\\d\\d(?::\\d\\d)?\\] *)?(?:对方 *\\d+|我|Speaker *\\d+|Me) *[：:]"
+    }
   },
   "querySchema": {
     "type": "object",
@@ -166,7 +177,13 @@
       "queried": "已经查过的查询：",
       "finalRound": "这是最后一轮：status 必须填 answer，queries 填 []。",
       "moreAllowed": "如果证据不够，可以 status 填 need_more 再查一次。",
-      "activity": "所在活动"
+      "activity": "所在活动",
+      "verify": "核对否定、日期、数量、单位和说话人。区分计划、改口与已执行。不能确认时保留原话。记录条数不能用来推算实际发生次数。",
+      "partial": "本次只核对了部分原文。还有结果未读或片段被截短，不能断言总数、全部或先后之最。",
+      "recordCount": "本次核对了 {count} 条不同的原始记录，不能据此确定实际总数。",
+      "incomplete": "只核对了部分原文，无法确认完整结果。",
+      "quoted": "原话是“{quote}”",
+      "uncertain": "现有原文不足以确认这个说法。"
     },
     "en": {
       "planSystem": [
@@ -203,7 +220,13 @@
       "queried": "Queries already run:",
       "finalRound": "This is the last round: status must be answer and queries must be [].",
       "moreAllowed": "If the evidence is not enough, you may set status to need_more for one more lookup.",
-      "activity": "Activity"
+      "activity": "Activity",
+      "verify": "Check negation, dates, quantities, units and speakers. Distinguish plans, changes and completed actions. Use the original wording when uncertain. Record counts cannot establish how often something happened.",
+      "partial": "Only some original text was checked. Some results are unread or excerpts are truncated. Do not infer totals, completeness or extremes.",
+      "recordCount": "The records checked ({count}) cannot establish the actual total.",
+      "incomplete": "Only part of the original text was checked. The complete result is unknown.",
+      "quoted": "The record says “{quote}”",
+      "uncertain": "The original text does not establish this claim."
     }
   }
 }
