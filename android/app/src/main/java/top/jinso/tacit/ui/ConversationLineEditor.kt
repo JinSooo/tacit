@@ -38,6 +38,7 @@ import top.jinso.tacit.core.TranscriptLineCorrection
 import top.jinso.tacit.core.TranscriptLineConflict
 import top.jinso.tacit.core.EditableTranscriptLine
 import top.jinso.tacit.core.localizeTranscriptLines
+import top.jinso.tacit.core.SpeakerChoice
 import top.jinso.tacit.ui.components.Caption
 import top.jinso.tacit.ui.components.TextAction
 
@@ -53,16 +54,18 @@ internal fun ConversationOriginalLine(
     matches: List<IntRange> = emptyList(),
     private: Boolean = false,
     before: String? = null,
+    speakerBefore: String? = null,
     rejected: Boolean = false,
     canCopy: () -> Boolean = { true },
     onEdit: (() -> Unit)? = null,
     onName: (() -> Unit)? = null,
+    onSpeaker: (() -> Unit)? = null,
 ) {
     val strings = uiStrings()
     val context = LocalContext.current
     val active = LocalContentActive.current
     var menu by remember { mutableStateOf(false) }
-    var original by remember(before) { mutableStateOf(false) }
+    var original by remember(before, speakerBefore) { mutableStateOf(false) }
     val menuLabel = strings.text(R.string.conversation_line_actions)
     val haptic = LocalHapticFeedback.current
     DisableSelection {
@@ -75,7 +78,7 @@ internal fun ConversationOriginalLine(
                 TranscriptWords(text, Modifier.weight(1f), matches)
                 if (rejected && onEdit != null) {
                     Caption(strings.text(R.string.conversation_line_conflict_action), Modifier.clickable(enabled = active, onClick = onEdit))
-                } else if (before != null) {
+                } else if (before != null || speakerBefore != null) {
                     Caption(strings.text(R.string.conversation_line_corrected), Modifier.clickable(enabled = active) { original = true })
                 }
             }
@@ -84,6 +87,12 @@ internal fun ConversationOriginalLine(
                     DropdownMenuItem(text = { Text(strings.text(R.string.conversation_edit_line)) }, onClick = {
                         menu = false
                         onEdit()
+                    })
+                }
+                if (onSpeaker != null) {
+                    DropdownMenuItem(text = { Text(strings.text(R.string.conversation_change_speaker)) }, onClick = {
+                        menu = false
+                        onSpeaker()
                     })
                 }
                 if (onName != null) {
@@ -100,10 +109,19 @@ internal fun ConversationOriginalLine(
         }
     }
     // The dialog sits in its own window but inherits the transcript's text selection; a long press on its text would crash.
-    if (active && original && before != null) DisableSelection {
+    if (active && original && (before != null || speakerBefore != null)) DisableSelection {
         TacitDialog(onDismissRequest = { original = false },
-            title = { Text(strings.text(R.string.conversation_line_before)) },
-            text = { Text(before) },
+            title = { Text(strings.text(if (before != null) R.string.conversation_line_before else R.string.conversation_speaker_before)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (before != null && speakerBefore != null) {
+                        Caption(strings.text(R.string.conversation_speaker_before))
+                        Text(speakerBefore)
+                        Caption(strings.text(R.string.conversation_line_before))
+                    } else if (speakerBefore != null) Text(speakerBefore)
+                    if (before != null) Text(before)
+                }
+            },
             confirmButton = { TextAction(strings.text(R.string.close), { original = false }) })
     }
 }
@@ -158,4 +176,36 @@ internal fun ConversationInlineEditor(
             if (error) Caption(strings.text(R.string.operation_failed), color = tacitColors.attention)
         }
     }
+}
+
+/** A line whose speaker is being chosen. The edit carries the version and line it was read from. */
+internal data class SpeakerPick(
+    val root: String, val edit: TranscriptLineCorrection, val choices: List<SpeakerChoice>, val restore: SpeakerChoice?,
+)
+
+@Composable
+internal fun SpeakerPicker(pick: SpeakerPick, busy: Boolean, title: (SpeakerChoice) -> String,
+                           onPick: (String) -> Unit, onDismiss: () -> Unit) {
+    val strings = uiStrings()
+    DisableSelection {
+        TacitDialog(onDismissRequest = { if (!busy) onDismiss() },
+            title = { Text(strings.text(R.string.conversation_change_speaker)) },
+            text = {
+                Column {
+                    for (choice in pick.choices) SpeakerPickerRow(title(choice), busy) { onPick(choice.speaker) }
+                    pick.restore?.let { restore ->
+                        SpeakerPickerRow(strings.text(R.string.conversation_restore_speaker, title(restore)), busy) {
+                            onPick(restore.speaker)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextAction(strings.text(R.string.cancel), onDismiss, enabled = !busy) })
+    }
+}
+
+@Composable
+private fun SpeakerPickerRow(text: String, busy: Boolean, onClick: () -> Unit) {
+    Text(text, Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = !busy, onClick = onClick)
+        .wrapContentHeight(Alignment.CenterVertically), color = tacitColors.readingBody)
 }

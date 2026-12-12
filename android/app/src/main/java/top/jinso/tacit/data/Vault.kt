@@ -537,6 +537,19 @@ class Vault(
         return checkNotNull(ingestDraft(draft, ZoneOffset.UTC, false, edit))
     }
 
+    /** Changes only who said one line. Voices, the self speaker and transcription never read it. */
+    @Synchronized internal fun correctConversationSpeaker(root: String, edit: TranscriptLineCorrection, speaker: String): String {
+        require(edit.originalSpeaker != null)
+        val record = get(root) ?: throw TranscriptLineConflict(null, null)
+        requireLocalActivityRecords(setOf(root))
+        val current = latestCorrection(root) ?: record
+        val body = replaceTranscriptSpeaker(current.id, current.body, edit, speaker)
+        val draft = Draft(Sources.CORRECTION, current.title, body,
+            start = maxOf(System.currentTimeMillis(), current.start + 1), method = "manual",
+            private = record.sensitivity == "private" || current.sensitivity == "private", corrects = root)
+        return checkNotNull(ingestDraft(draft, ZoneOffset.UTC, false, edit))
+    }
+
     private fun participantScope(root: String): String = participantScope(root, wire(root))
 
     private fun participantScope(root: String, wire: String?): String {
@@ -700,7 +713,7 @@ class Vault(
         draft.corrects?.let { wire.put("corrects", it) }
         edit?.let {
             val safe = it.copy(originalText = Secrets.redact(it.originalText).text)
-            wire.put("context", JSONObject().put("extra", JSONObject().put(LINE_CORRECTION_KEY, safe.wire())))
+            wire.put("context", JSONObject().put("extra", JSONObject().put(it.key, safe.wire())))
         }
         return insertLocalRecord(wire, localOnlyAudio, weChatImport, extra.takeIf { draft.extra.isNotEmpty() }, edit)
     }
@@ -754,11 +767,14 @@ class Vault(
                 val record = get(root) ?: throw TranscriptLineConflict(null, null)
                 requireLocalActivityRecords(setOf(root))
                 val current = latestCorrection(root) ?: record
-                val currentText = current.body.split('\n').getOrNull(edit.lineIndex)?.let(::editableTranscriptLine)?.text
-                if (current.id != edit.expectedRevisionId || currentText != edit.originalText) {
+                val currentLine = current.body.split('\n').getOrNull(edit.lineIndex)
+                val currentText = currentLine?.let(::editableTranscriptLine)?.text
+                val currentSpeaker = currentLine?.let(::transcriptSpeaker)?.label
+                if (current.id != edit.expectedRevisionId || currentText != edit.originalText ||
+                    edit.originalSpeaker != null && currentSpeaker != null && currentSpeaker != edit.originalSpeaker) {
                     throw TranscriptLineConflict(current.id, currentText)
                 }
-                require(changedTranscriptText(current.body, body, edit, Secrets.redact(current.body).text) != null)
+                require(changedTranscriptLine(current.body, body, edit, Secrets.redact(current.body).text) != null)
             }
             insert().also {
                 if (it != -1L && localOnlyAudio) setSyncState(id, "local")
@@ -1013,7 +1029,16 @@ class Vault(
     @Synchronized internal fun canCorrectConversationLine(root: String): Boolean =
         runCatching { requireLocalActivityRecords(setOf(root)) }.isSuccess
 
-    @Synchronized internal fun previousConversationLines(root: String, current: HistoryRecord): Map<Int, String> = buildMap {
+    @Synchronized internal fun previousConversationLines(root: String, current: HistoryRecord): Map<Int, String> =
+        previousConversationEdits(root, current).texts
+
+    /**
+     * Walk back over consecutive, checked sentence edits. Text keeps the line before its latest edit; speaker keeps
+     * the earliest one, listed only while the current label differs from it.
+     */
+    @Synchronized internal fun previousConversationEdits(root: String, current: HistoryRecord): PreviousTranscriptEdits {
+        val texts = mutableMapOf<Int, String>()
+        val speakers = mutableMapOf<Int, String>()
         var version = current
         val seen = mutableSetOf<String>()
         while (version.corrects == root && seen.add(version.id)) {
@@ -1021,9 +1046,11 @@ class Vault(
             val previous = this@Vault.get(edit.expectedRevisionId)?.takeIf { rootOf(it.id) == root } ?: break
             if (previous.sensitivity == "private" && current.sensitivity != "private" ||
                 storedLineReplacement(previous.body, version.body, edit) == null) break
-            if (edit.lineIndex !in this) put(edit.lineIndex, edit.originalText)
+            if (edit.originalSpeaker != null) speakers[edit.lineIndex] = canonicalSpeaker(edit.originalSpeaker)
+            else if (edit.lineIndex !in texts) texts[edit.lineIndex] = edit.originalText
             version = previous
         }
+        return PreviousTranscriptEdits(texts, currentSpeakerChanges(current.body, speakers))
     }
 
     @Synchronized internal fun conflictedConversationLines(root: String): Map<Int, RejectedConversationLine> = buildMap {
@@ -1032,7 +1059,8 @@ class Vault(
         val seen = mutableSetOf<Int>()
         for (version in corrections(root, includeConflicted = true).sortedWith(compareByDescending<HistoryRecord> { it.start }.thenByDescending { it.id })) {
             if (syncState(version.id) == "remote") continue
-            val edit = lineCorrection(version.id) ?: continue
+            // A speaker change that lost to a newer version is simply chosen again; it leaves no draft.
+            val edit = lineCorrection(version.id)?.takeIf { it.originalSpeaker == null } ?: continue
             if (!seen.add(edit.lineIndex)) continue
             lineRejection(version.id) ?: continue
             val previous = this@Vault.get(edit.expectedRevisionId) ?: continue
@@ -1048,8 +1076,8 @@ class Vault(
     }
 
     private fun storedLineReplacement(before: String, after: String, edit: TranscriptLineCorrection): String? =
-        changedTranscriptText(before, after, edit)
-            ?: changedTranscriptText(before, after, edit, Secrets.redact(before).text)
+        changedTranscriptLine(before, after, edit)
+            ?: changedTranscriptLine(before, after, edit, Secrets.redact(before).text)
 
     private fun lineCorrection(id: String) = wire(id)?.let { TranscriptLineCorrection.read(JSONObject(it)) }
 
@@ -1755,8 +1783,9 @@ class Vault(
         val parent = record.getString("corrects")
         if (wire(id) != null || hasTombstone("id:" + id) || hasTombstone("id:" + parent)) return
         check(record.getString("source") == Sources.CORRECTION)
-        val expected = record.optJSONObject("context")?.optJSONObject("extra")
-            ?.optJSONObject(LINE_CORRECTION_KEY)?.optionalString("expected_revision_id")
+        val extra = record.optJSONObject("context")?.optJSONObject("extra")
+        val expected = (extra?.optJSONObject(LINE_CORRECTION_KEY) ?: extra?.optJSONObject(SPEAKER_CORRECTION_KEY))
+            ?.optionalString("expected_revision_id")
         if (expected != null && hasTombstone("id:" + expected)) {
             deleteTree(id, null)
             return
@@ -1948,7 +1977,8 @@ internal fun syncContentChanged(before: JSONObject?, after: JSONObject?): Boolea
 /** The cross join lets recursion probe the materialized revision keys after parsing each edit once. */
 internal const val RECORD_DELETION_TARGETS = """WITH RECURSIVE
     revisions(expected,id) AS MATERIALIZED (
-        SELECT json_extract(wire,'$.context.extra.$LINE_CORRECTION_KEY.expected_revision_id'), id
+        SELECT coalesce(json_extract(wire,'$.context.extra.$LINE_CORRECTION_KEY.expected_revision_id'),
+            json_extract(wire,'$.context.extra.$SPEAKER_CORRECTION_KEY.expected_revision_id')), id
         FROM records WHERE source='manual.correction'
     ),
     targets(root,id) AS (

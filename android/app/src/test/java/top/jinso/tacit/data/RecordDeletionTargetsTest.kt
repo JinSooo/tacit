@@ -3,6 +3,7 @@ package top.jinso.tacit.data
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import top.jinso.tacit.core.LINE_CORRECTION_KEY
+import top.jinso.tacit.core.SPEAKER_CORRECTION_KEY
 
 class RecordDeletionTargetsTest {
     @Test fun collectsTransitiveCorrectionsWithOnePassOverManualRevisionLinks() {
@@ -30,24 +31,27 @@ class RecordDeletionTargetsTest {
             db.execute("UPDATE records SET wire=? WHERE id='edit-0'", (wire('descendant'),))
             db.execute("INSERT INTO records VALUES ('revision-only', 'manual.correction', NULL, ?, NULL)", (wire('line-1'),))
             db.execute("INSERT INTO records VALUES ('unrelated-revision', 'manual.correction', NULL, ?, NULL)", (wire('unrelated-1'),))
-            revision_by_wire = {}
-            for (value,) in db.execute("SELECT wire FROM records WHERE source='manual.correction'"):
-                revision_by_wire[value] = json.loads(value).get('context', {}).get('extra', {}).get('$LINE_CORRECTION_KEY', {}).get('expected_revision_id')
+            # A speaker change depends on its expected revision the same way.
+            speaker = json.dumps({'context': {'extra': {'$SPEAKER_CORRECTION_KEY': {'expected_revision_id': 'line-2'}}}})
+            db.execute("INSERT INTO records VALUES ('speaker-only', 'manual.correction', NULL, ?, NULL)", (speaker,))
+            keys = {'$.context.extra.$LINE_CORRECTION_KEY.expected_revision_id': '$LINE_CORRECTION_KEY',
+                    '$.context.extra.$SPEAKER_CORRECTION_KEY.expected_revision_id': '$SPEAKER_CORRECTION_KEY'}
             evaluations = 0
             def counted_extract(wire, path):
                 global evaluations
                 evaluations += 1
-                assert path == '$.context.extra.$LINE_CORRECTION_KEY.expected_revision_id', path
-                return revision_by_wire[wire]
+                assert path in keys, path
+                return json.loads(wire).get('context', {}).get('extra', {}).get(keys[path], {}).get('expected_revision_id')
             db.create_function('json_extract', 2, counted_extract)
             start = time.monotonic()
             rows = db.execute(sys.stdin.read(), (json.dumps(roots + ['missing']),)).fetchall()
             elapsed_ms = (time.monotonic() - start) * 1000
             expected = {(root, target) for n, root in enumerate(roots) for target in (root, f'edit-{n}', f'line-{n}')}
-            expected |= {(roots[0], 'descendant'), (roots[1], 'revision-only'), ('missing', 'missing')}
+            expected |= {(roots[0], 'descendant'), (roots[1], 'revision-only'), (roots[2], 'speaker-only'), ('missing', 'missing')}
             assert set(rows) == expected and len(rows) == len(expected), 'deletion targets differ'
             print(f'{len(roots)} recordings, {len(rows)} targets, {evaluations} manual revision JSON evaluations, {elapsed_ms:.1f} ms')
-            assert evaluations == 4003, evaluations
+            # Once per manual revision row, plus the speaker key where there is no sentence edit key.
+            assert evaluations == 4004 + 2000, evaluations
         """.trimIndent()
         val sqlite = ProcessBuilder("python3", "-c", script).redirectErrorStream(true).start()
         sqlite.outputStream.bufferedWriter().use { it.write(RECORD_DELETION_TARGETS) }
