@@ -222,3 +222,28 @@ test("按查看设备的零点解释相对日、指定日和出处，日期筛�
   expect(prompts[0]).not.toContain("灯塔越界");
   expect(() => parseAskInput({ question: "灯塔", scope: { time_zone: "Mars/Ocean" } }, "zh")).toThrow(InputError);
 });
+
+test("只查到提议也会补查，同一天同一来源只用重点里的定稿", async () => {
+  const marks = new QuoteMarks(ctx.db);
+  const old = "灯塔选色暂拟青色。", decision = "灯塔选色最终确定用靛蓝。";
+  const rows = [
+    fixture({ source: "manual.note", t_start: dates.from, body: old }),
+    fixture({ source: "manual.note", t_start: dates.to, body: decision + "越界正文" }),
+    fixture({ source: "manual.note", t_start: dates.to, body: "灯塔选色越界未标记。" }),
+    fixture({ source: "manual.note", t_start: "2026-12-10T05:00:00Z", body: "灯塔选色越界日期。" }),
+    weChatMessage({ at: dates.to, body: "灯塔选色越界来源。" }),
+  ];
+  expect(ctx.db.ingest(rows).accepted).toBe(rows.length);
+  for (const [i, row] of rows.entries()) {
+    if (i !== 2) marks.set({ record_id: row.id, version_id: row.id, start: 0, end: i === 1 ? decision.length : row.body.length, marked: true });
+  }
+  const { result, prompts } = await run({ ...dates, source: "manual.note", marked_only: true }, [q("灯塔选色 暂拟 青色")]);
+  expect(prompts).toHaveLength(2);
+  expect(prompts[0]).not.toContain(decision);
+  expect(prompts[1]).toContain(decision);
+  expect(prompts.join("")).not.toContain("越界");
+  expect(result.queries.map(query => query.keywords)).toEqual(["灯塔选色 暂拟 青色", "灯塔选色"]);
+  expect(result).toMatchObject({ status: "answered", sentences: [
+    { text: "原话是“" + decision + "”", cites: [2] }, { text: "原话是“" + old + "”", cites: [1] },
+  ] });
+});

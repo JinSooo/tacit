@@ -287,7 +287,7 @@
     "partial": true,
     "evidence": [{"n": 1, "quote": "紫芋便当组，素菜便当这周固定搭配紫米饭。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 2, "quote": "紫芋便当组，口味栏选清淡，厨师就会把辣椒全部去掉。", "at": "2026-12-09T10:00:00+08:00"}, {"n": 3, "quote": "紫芋便当组，工作日和周末用过的餐盒都收，每天傍晚回收。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 4, "quote": "紫芋便当组，保温包试装过了，一包能放八份饭。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 5, "quote": "紫芋便当组，酸奶赠送取消，现在每份随餐送一个蜜橘。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 6, "quote": "紫芋便当组，餐盒先只收工作日的建议还没定。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 7, "quote": "紫芋便当组，有人提议在备注里画个圈表示免辣，尚未定下来。", "at": "2026-12-09T10:00:00+08:00"}],
     "output": {"status": "answer", "sentences": [{"text": "点单时口味栏选「清淡」，厨师就会把辣椒全部去掉。", "cites": [2]}, {"text": "不用在备注里画圈，画圈表示免辣还只是提议，没定下来。", "cites": [7]}], "queries": []},
-    "expected": {"status": "answered", "sentences": [{"text": "点单时口味栏选「清淡」，厨师就会把辣椒全部去掉。", "cites": [2]}, {"text": "原话是“紫芋便当组，有人提议在备注里画个圈表示免辣，尚未定下来。”", "cites": [7]}], "evidence": [2, 7]}
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“紫芋便当组，口味栏选清淡，厨师就会把辣椒全部去掉。”", "cites": [2]}, {"text": "原话是“紫芋便当组，有人提议在备注里画个圈表示免辣，尚未定下来。”", "cites": [7]}], "evidence": [2, 7]}
   },
   {
     "name": "keep the 500 to 300 amendment across records",
@@ -442,5 +442,45 @@
     "evidence": [{"n": 1, "quote": "辣椒全部去掉。"}],
     "output": {"status": "answer", "sentences": [{"text": "全部记录都要求免辣。", "cites": [1]}], "queries": []},
     "expected": {"status": "answered", "sentences": [{"text": "只核对了部分原文，无法确认完整结果。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a copied instruction does not claim complete coverage",
+    "partial": true,
+    "question": "封套怎么处理？",
+    "evidence": [{"n": 1, "quote": "入场须知，封套全部拆掉。"}],
+    "output": {"status": "answer", "sentences": [{"text": "入场时，封套全部拆掉。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "入场时，封套全部拆掉。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "do not hide a directly cited final quantity behind the number of drafts",
+    "question": "导览图最终印几份？",
+    "keywords": ["导览图"],
+    "evidence": [{"n": 1, "quote": "导览图暂拟印500份。", "at": "2026-12-09T10:00:00+08:00"}, {"n": 2, "quote": "导览图定稿印300份。"}],
+    "output": {"status": "answer", "sentences": [{"text": "导览图定稿印300份。", "cites": [2]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "导览图定稿印300份。", "cites": [2]}], "evidence": [2]}
+  },
+  {
+    "name": "a pending decision does not count as final",
+    "question": "展板摆在哪里？",
+    "keywords": ["展板"],
+    "evidence": [{"n": 1, "quote": "展板暂定放西门，还没定稿。"}],
+    "output": {"status": "answer", "sentences": [{"text": "放在西门。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“展板暂定放西门，还没定稿。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a partial result cannot assert all records even in a copied quote",
+    "question": "记录里怎么写？",
+    "partial": true,
+    "evidence": [{"n": 1, "quote": "全部记录都要求免辣。"}],
+    "output": {"status": "answer", "sentences": [{"text": "全部记录都要求免辣。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只核对了部分原文，无法确认完整结果。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a measured dimension can clarify a compound from the proposal",
+    "question": "青桐展馆，展板有多宽？",
+    "keywords": ["青桐展馆 板宽", "青桐展馆 板 宽"],
+    "evidence": [{"n": 1, "quote": "青桐展馆，板宽估计为三米，尺寸待复核。", "at": "2026-12-09T10:00:00+08:00"}, {"n": 2, "quote": "青桐展馆，展板的实测宽度是两米。"}],
+    "output": {"status": "answer", "sentences": [{"text": "板宽三米。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“青桐展馆，展板的实测宽度是两米。”", "cites": [2]}, {"text": "原话是“青桐展馆，板宽估计为三米，尺寸待复核。”", "cites": [1]}], "evidence": [1, 2]}
   }
 ]
