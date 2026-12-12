@@ -357,9 +357,7 @@ import java.util.concurrent.CompletableFuture
                         val route = notice.route
                         val readFailed = state.message == R.string.recording_read_interrupted
                         when {
-                            notice.start -> NoticeAction(notice.text,
-                                strings.text(R.string.recording_consent).takeIf { state.message == null },
-                                strings.text(R.string.turn_on), !busy, startRecording,
+                            notice.start -> RecordingStartAction(notice, state, !busy, startRecording,
                                 report = if (readFailed) { { ReportAction(reportRecording) } } else null,
                             )
                             route != null && readFailed -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -483,7 +481,7 @@ import java.util.concurrent.CompletableFuture
             Column(Modifier.itemMotion(this).fillParentMaxWidth().fillParentMaxHeight(0.6f).padding(end = 12.dp),
                 verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 val empty = if (availableDays.isEmpty() && day == today)
-                    firstRecordingHint(state, voice, notice != null) else R.string.day_without_records
+                    firstRecordingHint(state, voice, notice) else R.string.day_without_records
                 Text(strings.text(empty), style = MaterialTheme.typography.titleLarge,
                     fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, color = tacitColors.muted,
                     textAlign = TextAlign.Center)
@@ -541,28 +539,9 @@ import java.util.concurrent.CompletableFuture
         }
         val untranscribed = untranscribedByDay[day].orEmpty()
         if (untranscribed.isNotEmpty()) item(key = "untranscribed-$day") {
-            val caption = if (entries.isNotEmpty()) R.plurals.more_audio_without_voice else R.plurals.audio_without_voice
-            Row(
-                Modifier
-                    .itemMotion(this)
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(MaterialTheme.shapes.small)
-                    .clickable(role = Role.Button) {
-                        sheetMessage = null
-                        showUntranscribed = true
-                    }
-                    .padding(top = 12.dp, bottom = 12.dp, end = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.width(format.timelineInset.dp)) {
-                    Box(Modifier.width(16.dp).height(1.dp).background(tacitColors.faint))
-                }
-                Caption(
-                    strings.quantity(caption, untranscribed.size, countLabel(untranscribed.size)),
-                    Modifier.weight(1f),
-                )
-                Icon(PhIcons.Next, null, Modifier.size(16.dp), tint = tacitColors.muted)
+            UntranscribedAction(untranscribed.size, entries.isNotEmpty(), Modifier.itemMotion(this)) {
+                sheetMessage = null
+                showUntranscribed = true
             }
         }
         if (devices.size > 1 && visibleDevice == null) item(key = "device-filter") {
@@ -793,8 +772,11 @@ internal sealed interface RecordingNotice {
     data object VoiceWaiting : RecordingNotice
 }
 
-internal fun firstRecordingHint(state: AudioState, voice: MyVoiceOverview, hasNotice: Boolean) = when {
-    hasNotice || !state.recording || !state.modelsReady || state.message != null || voice.candidate != null -> R.string.timeline_empty
+internal fun firstRecordingHint(state: AudioState, voice: MyVoiceOverview, notice: RecordingNotice?) = when {
+    // Optional notifications and battery settings do not stop a recording already in progress.
+    notice != null && !(notice is RecordingNotice.Problem &&
+        (notice.openNotifications || notice.route == SettingsRoutes.BACKGROUND)) -> R.string.timeline_empty
+    !state.recording || !state.modelsReady || state.message != null || voice.candidate != null -> R.string.timeline_empty
     voice.confirmed.isNotEmpty() || voice.hasVoiceprint -> R.string.first_recording_known
     else -> R.string.first_recording_unknown
 }
@@ -834,6 +816,16 @@ internal fun recordingNotice(
         RecordingNotice.Problem(strings.text(R.string.recording_background_limited), SettingsRoutes.BACKGROUND)
     waitingForVoice -> RecordingNotice.VoiceWaiting
     else -> null
+}
+
+@Composable
+internal fun RecordingStartAction(
+    notice: RecordingNotice.Problem, state: AudioState, enabled: Boolean, onClick: () -> Unit,
+    report: (@Composable () -> Unit)? = null,
+) {
+    val strings = uiStrings()
+    NoticeAction(notice.text, strings.text(R.string.recording_consent).takeIf { state.message == null },
+        strings.text(R.string.turn_on), enabled, onClick, report)
 }
 
 @Composable
@@ -968,12 +960,10 @@ private fun readDayLabel(day: LocalDate, today: LocalDate, later: Boolean = fals
         if (uiFormat().lang == AppLang.ZH) date.replace(" ", "") else date)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VoiceConfirmation(
     speaker: AudioSpeaker, enabled: Boolean, playing: Boolean, play: () -> Unit, mark: () -> Unit, ignore: () -> Unit,
 ) {
-    val strings = uiStrings()
     val context = LocalActivity.current ?: return
     val seconds by produceState<Int?>(null, speaker.id, speaker.seconds) {
         value = withContext(Dispatchers.IO) {
@@ -987,6 +977,15 @@ private fun VoiceConfirmation(
             }.getOrNull()
         }
     }
+    VoiceConfirmationCard(seconds, enabled, playing, play, mark, ignore)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun VoiceConfirmationCard(
+    seconds: Int?, enabled: Boolean, playing: Boolean, play: () -> Unit, mark: () -> Unit, ignore: () -> Unit,
+) {
+    val strings = uiStrings()
     // While the sample plays the button stops it and the wave lights up; the controller says when it ends.
     val wave by animateColorAsState(if (playing) tacitColors.accent else tacitColors.faint, Motion.quick(), label = "wave")
     GroupCard {
@@ -1109,7 +1108,24 @@ private fun OverviewText(text: String, write: OverviewWrite?, modifier: Modifier
 }
 
 @Composable
-private fun RecordedConversation(
+internal fun UntranscribedAction(count: Int, hasText: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val caption = if (hasText) R.plurals.more_audio_without_voice else R.plurals.audio_without_voice
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(top = 12.dp, bottom = 12.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.width(uiFormat().timelineInset.dp)) {
+            Box(Modifier.width(16.dp).height(1.dp).background(tacitColors.faint))
+        }
+        Caption(uiStrings().quantity(caption, count, countLabel(count)), Modifier.weight(1f))
+        Icon(PhIcons.Next, null, Modifier.size(16.dp), tint = tacitColors.muted)
+    }
+}
+
+@Composable
+internal fun RecordedConversation(
     scene: AudioConversationRow, summary: ConversationSummary?, onConversation: (List<HistoryRecord>) -> Unit,
     modifier: Modifier, showsSource: Boolean, visible: Boolean, description: String?,
     target: LocalActivityTarget?, actions: LocalActivityMenuActions,
