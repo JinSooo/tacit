@@ -54,8 +54,12 @@ test("同场同一句只送一次，两个出处可核对，手机独有的改�
   const records = pair();
   const { prompt, evidence } = await run(records);
   for (const text of [...shared, final]) expect(prompt.split(text)).toHaveLength(2);
+  const phone = evidence.find(e => e.source === "android.audio")!;
+  expect(prompt.split("\n").find(line => line.includes(plan))).toStartWith("[1][2]");
+  expect(prompt.split("\n").find(line => line.includes(final))).toStartWith(`[${phone.n}] `);
   expect(evidence.map(e => e.version_id).sort()).toEqual(records.map(r => r.id).sort());
   expect(evidence.filter(e => e.quote.includes(final)).map(e => e.source)).toEqual(["android.audio"]);
+  expect(evidence.flatMap(e => e.shared_utterances ?? []).some(ref => ref.quote.includes(final))).toBe(false);
 });
 
 test("不同场次同时念到同一句，不能只凭相同时间和文字合并", async () => {
@@ -84,4 +88,34 @@ test.each(["mac.audio", "android.audio"])("只查 %s 时保留选中设备的原
   expect(prompt.includes(final)).toBe(source === "android.audio");
   expect(evidence.map(e => e.source)).toEqual([source]);
   expect(prompt).not.toContain(source === "mac.audio" ? "android.audio" : "mac.audio");
+});
+
+test("模型只引用一个编号时，仍能从回答核对另一台设备录到的同一句", async () => {
+  const records = [recording("mac.audio", 0, shared), recording("android.audio", 3, shared)];
+  const { evidence } = await run(records, undefined, [1]);
+  expect(evidence).toHaveLength(1);
+  const other = records.find(r => r.id !== evidence[0]!.record_id)!;
+  const ref = evidence[0]!.shared_utterances?.find(r => r.quote.includes(plan));
+  expect(ref).toMatchObject({ record_id: other.id, version_id: other.id, source: other.source, t_start: other.t_start });
+  expect(other.body.split("\n")).toContain(ref!.quote);
+});
+
+test.each([
+  ["相差一秒", "[10:05:01] 我："],
+  ["发言人角色不同", "[10:05:00] 对方 1："],
+])("同场但%s，保留两句", async (_label, marker) => {
+  const records = pair();
+  records[1]!.body = records[1]!.body.replace("[10:05:00] 我：", marker);
+  const { prompt } = await run(records);
+  expect(prompt.split(plan)).toHaveLength(3);
+  expect(prompt.split(shared[0]!)).toHaveLength(2);
+});
+
+test("长录音只标记片段里的完整同句，不带出截掉的后文", async () => {
+  const texts = [...shared, "志愿者核对入口名单。".repeat(50), "未截取的远处尾句。"];
+  const { prompt, evidence } = await run([recording("mac.audio", 0, texts), recording("android.audio", 3, texts)]);
+  expect(prompt.split(plan)).toHaveLength(2);
+  expect(prompt).not.toContain("未截取的远处尾句");
+  expect(JSON.stringify(evidence)).not.toContain("未截取的远处尾句");
+  expect(prompt.split("志愿者核对入口名单。").length).toBeGreaterThan(2);
 });
