@@ -94,7 +94,7 @@ import Testing
       #expect(timing.leading == audio.mac.leading && timing.trailing == audio.mac.trailing)
       let first = try timing.validSamples(decoded, priming: AudioCodec.measuredPriming)
       #expect(first[cut].contains { abs($0) > 0.1 })
-      let block = try CutBlock.write(first, segment: s, timing: timing, generation: 1, removing: [cut], on: r.disk)
+      let block = try CutBlock.write(first, file: s.file, track: s.track, timing: timing, generation: 1, removing: [cut], on: r.disk)
       blocks.append(block)
       #expect(block.parts.map(\.count) == [cut.lowerBound, cut.count, first.count - cut.upperBound])
       #expect(block.parts[1].fileID == nil && block.parts[1].type == .zero)
@@ -221,8 +221,9 @@ extension SegmentDeleteMacTests {
   final class Peer {
     var drains = 0, installs = Set<String>(), acks = Set<String>()
     var failAck = false
+    var replacements: [SegmentPlaybackReference] = []
     var hooks: SegmentCutBarriers {
-      SegmentCutBarriers(drain: { _ in self.drains += 1 }, install: { self.installs.insert($0.opID) },
+      SegmentCutBarriers(drain: { _ in self.drains += 1 }, install: { self.installs.insert($0.opID); return self.replacements },
                          acknowledge: {
         self.acks.insert($0.opID)
         if self.failAck { throw Failure.interrupt }
@@ -364,6 +365,7 @@ extension SegmentDeleteMacTests {
         #expect(try !r.disk.exists(r.disk.directory.appendingPathComponent(".cut-1")))
       }
       #expect(try r.disk.journal().progress == nil)
+      #expect(try !r.disk.exists(r.disk.directory.appendingPathComponent(".cut-write")))
     }
     let required = ["beforeFileSync", "afterFileSync", "beforeDirectorySync", "afterDirectorySync",
                     "beforeRename", "afterRename", "staging", "verified", "prepared", "blocked", "firstFile",
@@ -428,5 +430,29 @@ extension SegmentDeleteMacTests {
     }
     #expect(throws: SegmentCutError.blocked) { try r.reopen().readSamples("sys-0001.enc", meta: r.meta) }
     #expect(peer.acks.isEmpty)
+  }
+}
+
+extension SegmentDeleteMacTests {
+  @Test func m03PlaybackUsesOnlyInstalledFragmentReferences() throws {
+    let r = try Recording(), peer = Peer(), plan = try r.prepared()
+    let old = try #require(r.meta.saved_transcript_id)
+    let end = r.start.addingTimeInterval(6)
+    let epoch = Int64(r.start.timeIntervalSince1970 * 1e6)
+    peer.replacements = [.init(recordID: ULID.make(), sourceRef: "left", startUs: epoch, endUs: epoch + 2400000),
+                         .init(recordID: ULID.make(), sourceRef: "right", startUs: epoch + 3600000, endUs: epoch + 6000000)]
+    let proof = try r.store.prepareSegmentCut(plan, for: r.meta, barriers: peer.hooks)
+    _ = try r.store.resolveSegmentCut(proof, decision: peer.commit(proof), for: r.meta, barriers: peer.hooks)
+    let store = try r.reopen()
+    #expect(throws: SegmentCutError.blocked) {
+      try store.playbackRecording(reference: r.meta.id, recordID: old, start: r.meta.t_start, end: end)
+    }
+    let left = peer.replacements[0]
+    let (meta, generation) = try store.playbackRecording(reference: left.sourceRef, recordID: left.recordID,
+                                                         start: r.meta.t_start, end: r.start.addingTimeInterval(2.4))
+    #expect(generation == 1 && meta.id == r.meta.id)
+    #expect(throws: SegmentCutError.needsReview) {
+      try store.playbackRecording(reference: left.sourceRef, recordID: left.recordID, start: r.meta.t_start, end: end)
+    }
   }
 }

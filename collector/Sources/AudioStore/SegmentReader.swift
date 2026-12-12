@@ -54,3 +54,40 @@ extension AudioStore {
     return files
   }
 }
+
+extension AudioStore {
+  /// Ordinary records keep the direct legacy lookup. Replacement references
+  /// resolve only through a committed, authenticated manifest for this store.
+  package func playbackRecording(reference: String, recordID: String, start: String,
+                                 end: Date) throws -> (AudioMetadata, Int) {
+    guard let begin = AudioPolicy.date(start), begin < end else { throw SegmentCutError.needsReview }
+    if let dir = try? recoveryDirectory(day: String(start.prefix(10)), id: reference),
+       FileManager.default.fileExists(atPath: dir.path) {
+      let disk = CutDisk(directory: dir, key: key)
+      return try disk.locked {
+        try requireLegacy(dir)
+        let meta = try readMetadata(at: dir, readOnly: true)
+        guard meta.saved_transcript_id.map({ $0 == recordID }) ?? true,
+              AudioPolicy.date(meta.t_start) == begin, AudioPolicy.date(meta.t_end) == end else {
+          throw SegmentCutError.conflict
+        }
+        return (meta, 0)
+      }
+    }
+    let requested = SegmentPlaybackReference(recordID: recordID, sourceRef: reference,
+      startUs: Int64((begin.timeIntervalSince1970 * 1e6).rounded()), endUs: Int64((end.timeIntervalSince1970 * 1e6).rounded()))
+    var found: (AudioMetadata, Int)?
+    for dir in try cutDirectories() {
+      let disk = CutDisk(directory: dir, key: key)
+      try disk.locked {
+        let journal = try disk.journal()
+        guard !journal.blocked, journal.playback.contains(requested) else { return }
+        guard found == nil, let head = journal.active else { throw SegmentCutError.conflict }
+        _ = try disk.manifest(head)
+        found = (try readMetadata(at: dir, readOnly: true), head.generation)
+      }
+    }
+    guard let found else { throw SegmentCutError.needsReview }
+    return found
+  }
+}

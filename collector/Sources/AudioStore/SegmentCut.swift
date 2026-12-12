@@ -47,14 +47,25 @@ public enum SegmentDecision: Sendable {
   case unknown, aborted, committed(seq: Int64, manifestVersion: Data)
 }
 
+/// The authenticated commit supplies the complete surviving set for this
+/// recording. Source references are opaque and never used as paths.
+public struct SegmentPlaybackReference: Codable, Equatable, Sendable {
+  public let recordID, sourceRef: String
+  public let startUs, endUs: Int64
+  public init(recordID: String, sourceRef: String, startUs: Int64, endUs: Int64) {
+    self.recordID = recordID; self.sourceRef = sourceRef
+    self.startUs = startUs; self.endUs = endUs
+  }
+}
+
 /// Callbacks are synchronous barriers, not notifications. S must drain playback
 /// and outbound buffers, then durably install and verify the matching text
 /// generation. All callbacks must tolerate a retry after an ambiguous return.
 public struct SegmentCutBarriers {
   let drain: (String) throws -> Void
-  let install: (SegmentProgress) throws -> Void
+  let install: (SegmentProgress) throws -> [SegmentPlaybackReference]
   let acknowledge: (SegmentProgress) throws -> Void
-  public init(drain: @escaping (String) throws -> Void, install: @escaping (SegmentProgress) throws -> Void,
+  public init(drain: @escaping (String) throws -> Void, install: @escaping (SegmentProgress) throws -> [SegmentPlaybackReference],
               acknowledge: @escaping (SegmentProgress) throws -> Void) {
     self.drain = drain; self.install = install; self.acknowledge = acknowledge
   }
@@ -85,6 +96,7 @@ struct CutHead: Codable, Equatable {
 }
 
 struct CutJournal: Codable {
+  var playback: [SegmentPlaybackReference] = []
   var active: CutHead?
   var plan: SegmentCutPlan?
   var progress: SegmentProgress?
@@ -225,10 +237,13 @@ extension AudioStore {
       let samples = try input.samples(file, on: disk)
       let holes = (input.blocks[file]?.holes ?? []) + [range]
       let track: AudioTrack = file.hasPrefix("mic-") ? .mic : .sys
-      let segment = AudioSegment(file: file, track: track, start: Date(timeIntervalSince1970: 0),
-                                 end: Date(timeIntervalSince1970: 0), dbfs: 0)
-      output.blocks[file] = try CutBlock.write(samples, segment: segment, timing: timing, generation: plan.newGeneration,
-                                               removing: holes, on: disk)
+      let block = try CutBlock.write(samples, file: file, track: track, timing: timing,
+                                     generation: plan.newGeneration, removing: holes, on: disk)
+      let restored = try block.read(on: CutDisk(directory: disk.directory, key: key))
+      guard samples.count == restored.count, samples.indices.allSatisfy({
+        restored[$0].bitPattern == (range.contains($0) ? 0 : samples[$0].bitPattern)
+      }) else { throw SegmentCutError.damaged }
+      output.blocks[file] = block
     }
     let encrypted = try disk.seal(JSONEncoder().encode(output), "manifest/\(output.generation)")
     try disk.publish(encrypted, to: disk.folder(output.generation).appendingPathComponent("manifest"))
@@ -237,12 +252,6 @@ extension AudioStore {
     let verified = try reopened.manifest(head)
     guard verified.lines == output.lines, verified.timings == output.timings, verified.blocks == output.blocks else {
       throw SegmentCutError.damaged
-    }
-    for (file, range) in cuts {
-      let first = try input.samples(file, on: reopened), second = try verified.samples(file, on: reopened)
-      guard first.count == second.count, first.indices.allSatisfy({
-        second[$0].bitPattern == (range.contains($0) ? 0 : first[$0].bitPattern)
-      }) else { throw SegmentCutError.damaged }
     }
     return head
   }
@@ -266,6 +275,9 @@ extension AudioStore {
           throw SegmentCutError.conflict
         }
         try verify(candidate, disk)
+        guard try source(meta, disk, state.active).mapping.fileVersion == plan.fileVersion else {
+          throw SegmentCutError.conflict
+        }
         return current
       }
       let (mapping, input) = try source(meta, disk, state.active)
@@ -369,7 +381,16 @@ extension AudioStore {
       guard let head = state.active, head.generation == progress.newGeneration else { throw SegmentCutError.damaged }
       if progress.phase == .switched {
         try verify(head, disk)
-        try barriers.install(progress)
+        let references = try barriers.install(progress)
+        let original = try cutMetadata(disk)
+        guard Set(references.map(\.recordID)).count == references.count,
+              Set(references.map(\.sourceRef)).count == references.count,
+              references.allSatisfy({ ref in
+                AudioPolicy.validID(ref.recordID) && ref.recordID != original.saved_transcript_id &&
+                !ref.sourceRef.isEmpty && ref.sourceRef != disk.id && ref.startUs < ref.endUs &&
+                !(ref.startUs..<ref.endUs).overlaps(plan.cutUs)
+              }) else { throw SegmentCutError.conflict }
+        state.playback = references
         try disk.checkpoint("textSwapped")
         try advance(.purging)
       }
@@ -423,8 +444,11 @@ extension AudioStore {
   public func recoverSegmentCuts(decide: (SegmentProgress) throws -> SegmentDecision,
                                  barriers: SegmentCutBarriers) throws -> [SegmentProgress] {
     var results: [SegmentProgress] = []
-    for dir in try cutDirectories() {
+    for dir in try cutDirectories(includeUnpublished: true) {
       let disk = CutDisk(directory: dir, key: key)
+      try disk.locked(exclusive: true) {
+        try disk.remove(dir.appendingPathComponent(".cut-write"))
+      }
       guard let progress = try disk.journal().progress else { continue }
       let decision: SegmentDecision = try progress.seq == nil ? decide(progress) : .unknown
       results.append(try resolve(progress, decision: decision, barriers: barriers, on: disk))
@@ -432,7 +456,7 @@ extension AudioStore {
     return results
   }
 
-  func cutDirectories() throws -> [URL] {
+  func cutDirectories(includeUnpublished: Bool = false) throws -> [URL] {
     let manager = FileManager.default
     var dirs: [URL] = []
     for day in try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
@@ -442,7 +466,8 @@ extension AudioStore {
         where AudioPolicy.validID(dir.lastPathComponent) {
         try rejectLink(dir)
         let disk = CutDisk(directory: dir, key: key)
-        if try disk.exists(disk.stateURL) || disk.exists(disk.fenceURL) { dirs.append(dir) }
+        if try disk.exists(disk.stateURL) || disk.exists(disk.fenceURL) ||
+          (includeUnpublished && disk.exists(dir.appendingPathComponent(".cut-write"))) { dirs.append(dir) }
       }
     }
     return dirs

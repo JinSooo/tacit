@@ -95,16 +95,15 @@ struct ConversationAudio {
             let current = raw[record.id], !original.isEmpty,
             let originalRedactions = ConversationTranscript.redactedClocks(in: record, body: original),
             let currentRedactions = ConversationTranscript.redactedClocks(in: record, body: current),
-            let meta = try? storage.transcriptMetadata(reference: ref, start: record.tStart),
-            let generation = try? storage.audioGeneration(meta),
+            let (meta, generation) = try? storage.playbackRecording(reference: ref, recordID: record.id,
+                                                                   start: record.tStart, end: end),
             meta.status == .done, meta.removing_original_audio != true,
-            meta.saved_transcript_id.map({ $0 == record.id }) ?? true,
-            AudioPolicy.date(meta.t_start) == record.start, AudioPolicy.date(meta.t_end) == end,
             !AudioPolicy.shouldDelete(meta, now: now, retentionDays: retentionDays)
       else { return (range, nil) }
       let clips = meta.segments.flatMap { segment -> [Clip] in
         guard let start = AudioPolicy.date(segment.t_start), let end = AudioPolicy.date(segment.t_end), start < end else { return [] }
-        let captured = start..<end
+        let captured = (start..<end).clamped(to: range)
+        guard !captured.isEmpty else { return [] }
         let present = storage.containsSegment(segment, in: meta)
         let intervals: [Range<Date>]
         if segment.track == .mic {

@@ -110,7 +110,9 @@
 | 新清单 | 38,400 点原样、19,200 点零、38,400 点原样。每轨存 307,200 字节净样本，两轨 614,400 字节，另计认证和清单 |
 
 - 每个独立编码文件记录编码配置、有效输入帧数 N、经验证的前导 P、尾填充 T、解码帧数 D 和时间锚点。要求 `D=P+N+T`。新采集在编码时保存 N 和可验证的延迟信息，按系统与编解码配置用合成探针核验实际解码偏移，变更后重新验证。旧文件仅在能独立证明这些值和行定位时支持。只有 D 不能反推 P。缺可靠证据则待核对，不把实测 2,112 当常量承诺。新无损片段 P=T=0，重复裁剪不再扣延迟。
-- 现有 `WorkerLogic.trimPadding` 只去前导（`collector/Sources/CollectorCore/AudioWorkerLogic.swift:40-45`）。按格式统一读取，涵盖转写和补转 `collector/Sources/AudioWorker/Analysis/AudioAnalyzer.swift:136`、`collector/Sources/AudioWorker/Analysis/AudioAnalyzer.swift:285`，试听 `collector/Sources/Collector/AudioCoordinator.swift:853`，回听 `collector/Sources/Collector/Viewer/ConversationAudio.swift:156`。旧恢复扫描不得绕过新清单（`collector/Sources/AudioStore/RecordingRecovery.swift:39-68`）。新片段置于独立代次目录，绑定录音、轨、区间、代次和文件 ID 做认证，不能放宽旧文件名校验（`collector/Sources/AudioStore/AudioStore.swift:460-463`）。
+- Mac 的物理块是各轨独立的 VAD 人声段，可能不连续。每块有自己的两个采集锚点，不用录音首尾平摊，也不从毫秒显示时间推算。现有录音目录的随机 ULID 用作本地 origin，后台仍须验证归属。采集照旧写加密 ADTS，旁存绑定密文的加密帧数和时钟。以同一配置的合成双脉冲核对延迟，按包数记 D，准备时实解再核。缺证据的旧块照常读，不能据此裁剪。
+- `WorkerLogic.trimPadding` 只用于未裁剪录音的原有读法。转写、补转、试听和回听都经 `AudioStore.readSamples`。手动补转和试听只接受跳过或失败的录音，单段删除只接受已完成的录音，旧请求不能跨代复用。独立加密行表按原根保留 LF 行号和块内有效帧，无法证明换行对应时不生成。S 负责核对修正版和新根对应关系。原根全场回听凭据失效，新片段按 S 安装的编号、来源键和时间范围回听。
+- `SegmentCut.swift` 把同卷代次目录中的加密清单、原子发布的加密进度和活动指针配合使用。尚未发布的文件对读者不可见。每次转换只写命中块，未变的无损块可以继续引用原代次。准备和切换与 worker 共用进程锁，录音目录另有读写锁。S 启动先调用 `recoverSegmentCuts`，通过 `SegmentCutBarriers` 停止播放并撤销在途任务、安装核实文字代次和全部保留片段引用、报告清理完成。没有认证决定时，普通启动扫描跳过锁定录音。经核实的提交可在封锁下重建受损候选，无法验证时保持封锁。
 
 ## 6. 断电、同步与备份
 

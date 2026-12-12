@@ -289,11 +289,6 @@ public final class AudioStore {
     try AES.GCM.open(AES.GCM.SealedBox(combined: encrypted), using: key)
   }
 
-  /// Look up the recording by its original transcript's path without migrating metadata or scanning the day.
-  package func transcriptMetadata(reference: String, start: String) throws -> AudioMetadata {
-    try readMetadata(at: recoveryDirectory(day: String(start.prefix(10)), id: reference), readOnly: true)
-  }
-
   package func containsSegment(_ segment: AudioSegment, in meta: AudioMetadata) -> Bool {
     guard let disk = try? disk(for: meta) else { return false }
     return (try? disk.locked {
@@ -472,7 +467,6 @@ public final class AudioStore {
   }
   /// 旧 JSON 首次读取时原位加密，任何解密/JSON 校验失败均保留原文件并报错。
   public func readPrivateData(at url: URL, migrate: Bool = true) throws -> Data {
-    try validateDocument(url)
     let dir = url.deletingLastPathComponent()
     if try CutDisk(directory: dir, key: key).journal().blocked { throw SegmentCutError.blocked }
     return try documentData(at: url, migrate: migrate)

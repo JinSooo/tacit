@@ -161,7 +161,7 @@ struct CutBlock: Codable, Equatable {
     "f32le/\(file)/\(track.rawValue)/\(generation)/\(start)/\(count)/\(id)"
   }
 
-  static func write(_ samples: [Float], segment: AudioSegment, timing: CutTiming, generation: Int,
+  static func write(_ samples: [Float], file: String, track: AudioTrack, timing: CutTiming, generation: Int,
                     removing: [Range<Int>], on disk: CutDisk) throws -> Self {
     guard samples.count == timing.input, !removing.isEmpty else { throw SegmentCutError.invalidRange }
     let folder = try disk.folder(generation, create: true)
@@ -169,7 +169,7 @@ struct CutBlock: Codable, Equatable {
     func retain(_ range: Range<Int>) throws {
       guard !range.isEmpty else { return }
       let id = UUID()
-      let purpose = purpose(segment.file, segment.track, generation, range.lowerBound, range.count, id)
+      let purpose = purpose(file, track, generation, range.lowerBound, range.count, id)
       // All supported Mac targets use little-endian IEEE 754 binary32.
       let data = samples[range].withUnsafeBytes { Data($0) }
       let encrypted = try disk.seal(data, purpose)
@@ -192,7 +192,7 @@ struct CutBlock: Codable, Equatable {
       cursor = range.upperBound
     }
     try retain(cursor..<samples.count)
-    return Self(file: segment.file, track: segment.track, timing: timing, generation: generation, parts: parts)
+    return Self(file: file, track: track, timing: timing, generation: generation, parts: parts)
   }
 
   func read(on disk: CutDisk) throws -> [Float] {
