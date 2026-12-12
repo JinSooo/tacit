@@ -182,6 +182,20 @@ private fun quotedWhole(part: String, refs: List<AskEvidence>): Boolean {
     return refs.any { before in it.quote && after in it.quote }
 }
 
+/** A total word such as “合计” copied with a neighbor from the cited quote is the source's
+ *  wording, not a count of records. Every such word in the line must be copied. */
+private fun copiedCount(text: String, refs: List<AskEvidence>): Boolean {
+    val found = counts.findAll(text).toList()
+    val quotes = refs.map { it.quote.lowercase() }
+    return found.isNotEmpty() && found.all { match ->
+        val start = match.range.first
+        val end = match.range.last + 1
+        listOf(text.substring(maxOf(0, start - 2), end), text.substring(start, minOf(text.length, end + 2)))
+            .filter { it.length > match.value.length }
+            .any { context -> quotes.any { context.lowercase() in it } }
+    }
+}
+
 /** Use one available second-round slot. Keep the exact same date and source filters. */
 internal fun decisionLookup(
     question: String, language: AppLang, queries: List<AskQuery>, evidence: List<AskEvidence>, raw: JSONArray,
@@ -265,7 +279,7 @@ internal fun checkAskAnswer(
         // A copied instruction can contain “全部” without claiming complete search coverage.
         val text = line.text.replace(calendar, " ")
         val direct = refs.size == 1 && states(refs.single().quote, line.text)
-        val aggregate = counts.containsMatchIn(request) || !direct && counts.containsMatchIn(text)
+        val aggregate = counts.containsMatchIn(request) || !direct && counts.containsMatchIn(text) && !copiedCount(text, refs)
         val total = aggregate || quantityQuestion.containsMatchIn(request) || !direct && quantityQuestion.containsMatchIn(text)
         val extremes = whole.containsMatchIn(request) || text.split(clause).any { part ->
             whole.containsMatchIn(part) && (recordScope.containsMatchIn(part) || whole.containsMatchIn(all.replaceFirst(part, "")) ||

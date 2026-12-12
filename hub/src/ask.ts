@@ -395,6 +395,19 @@ function quotedWhole(part: string, refs: AskEvidence[]) {
   return refs.some(ref => ref.quote.includes(before) && ref.quote.includes(after));
 }
 
+/** A total word such as “合计” copied with a neighbor from the cited quote is the source's
+ *  wording, not a count of records. Every such word in the line must be copied. */
+function copiedCount(text: string, refs: AskEvidence[]) {
+  const found = [...text.matchAll(new RegExp(counts.source, counts.flags.replace("g", "") + "g"))];
+  const quotes = refs.map(ref => ref.quote.toLowerCase());
+  return found.length > 0 && found.every(match => {
+    const end = match.index + match[0].length;
+    return [text.slice(Math.max(0, match.index - 2), end), text.slice(match.index, end + 2)]
+      .filter(context => context.length > match[0].length)
+      .some(context => quotes.some(quote => quote.includes(context.toLowerCase())));
+  });
+}
+
 /** Spend one spare slot in the second round. Drop draft-specific words, retaining
  * the subject from the question. Never reparse already intersected timestamps. */
 function decisionLookup(input: AskInput, queries: AskQuery[], evidence: AskEvidence[], cited: number[]): AskQuery | undefined {
@@ -479,7 +492,7 @@ export function checkAskAnswer(
     // Require the whole clause, not just the word “全部”. Extremes still need coverage.
     const text = line.text.replace(calendar, " ");
     const direct = refs.length === 1 && states(refs[0].quote, line.text);
-    const aggregate = counts.test(question) || !direct && counts.test(text);
+    const aggregate = counts.test(question) || !direct && counts.test(text) && !copiedCount(text, refs);
     const total = aggregate || quantityQuestion.test(question) || !direct && quantityQuestion.test(text);
     const extremes = whole.test(question) || text.split(clause).some(part =>
       whole.test(part) && (recordScope.test(part) || whole.test(part.replace(all, "")) ||
