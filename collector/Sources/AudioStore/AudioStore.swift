@@ -160,13 +160,15 @@ public final class AudioStore {
         try rejectLink(dir)
         guard try dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { continue }
         guard readOnly else { result.append(try readMetadata(at: dir, readOnly: false)); continue }
-        result.append(try cachedMetadata(at: dir)); seen.insert(dir.standardizedFileURL.path)
+        let key = dir.standardizedFileURL.path
+        result.append(try cachedMetadata(at: dir, key: key))
+        seen.insert(key)
       }
     }
     if readOnly { cacheLock.lock(); metaCache = metaCache.filter { seen.contains($0.key) }; cacheLock.unlock() }
     return result
   }
-  /// 采集端每 30 秒盘点一次全部对话。逐个解密上千份 meta.json 是空闲时的主要 CPU 开销（2026-11-18 实测），
+  /// 采集端定期盘点全部对话。逐个解密上千份 meta.json 是空闲时的主要 CPU 开销（2026-11-18 实测），
   /// 采集端的原子写入会换 inode。变更时间也能发现保留了修改时间的原地改写。
   private struct FileStamp: Equatable {
     let device: dev_t
@@ -227,13 +229,13 @@ public final class AudioStore {
         (try? fm.contentsOfDirectory(at: day, includingPropertiesForKeys: [.isDirectoryKey]))?
           .compactMap { dir in
             guard (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
-            return try? cachedMetadata(at: dir)
+            return try? cachedMetadata(at: dir, key: dir.standardizedFileURL.path)
           } ?? []
       }
   }
 
-  private func cachedMetadata(at dir: URL) throws -> AudioMetadata {
-    let key = dir.standardizedFileURL.path, file = dir.appendingPathComponent("meta.json")
+  private func cachedMetadata(at dir: URL, key: String) throws -> AudioMetadata {
+    let file = dir.appendingPathComponent("meta.json")
     let before = try stamp(file)
     cacheLock.lock(); let hit = metaCache[key]; cacheLock.unlock()
     if let hit, hit.stamp == before { return hit.meta }
@@ -461,7 +463,9 @@ public final class AudioStore {
     guard file.range(of: "^(mic|sys)-[0-9]{4,}\\.enc$", options: .regularExpression) != nil else { throw AudioError.invalidPath }
   }
   private func rejectLink(_ url: URL) throws {
-    if (try? fm.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeSymbolicLink { throw AudioError.invalidPath }
+    // 每轮盘点都要重新检查目录，不能信任上次盘点的类型。只查链接本身，避免逐项构造完整属性字典。
+    var info = stat()
+    if lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFLNK { throw AudioError.invalidPath }
   }
   private func atomic(_ data: Data, to url: URL) throws {
     try rejectLink(url)
