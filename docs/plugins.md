@@ -72,7 +72,7 @@ Try the [sample generator](../examples/chat-export-plugin/sample.mjs) and instal
 
 ## Write an AI conversation source
 
-This section applies to the development branch. Mac 0.17.0 does not yet support marking plugin records as AI sessions.
+This section applies to Mac 0.18.0 and later. Earlier versions cannot mark plugin records as AI sessions.
 
 Give your AI this guide and a fictional export in your tool's format. You can copy this request.
 
