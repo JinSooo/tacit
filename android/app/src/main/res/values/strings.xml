@@ -547,6 +547,10 @@
     <string name="conversation_line_actions">Line actions</string>
     <string name="conversation_name_participant">Who is this…</string>
     <string name="conversation_edit_line">Edit this line…</string>
+    <string name="conversation_change_speaker">Change speaker…</string>
+    <string name="conversation_restore_speaker">Restore original speaker (%1$s)</string>
+    <string name="conversation_speaker_before">Original speaker</string>
+    <string name="conversation_speaker_changed">This line changed. Choose the speaker again.</string>
     <string name="conversation_copy_line">Copy this line</string>
     <string name="conversation_line_corrected">Corrected</string>
     <string name="conversation_line_before">Before correction</string>

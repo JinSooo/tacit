@@ -56,6 +56,9 @@ import top.jinso.tacit.core.TranscriptLineCorrection
 import top.jinso.tacit.core.RejectedConversationLine
 import top.jinso.tacit.core.editableTranscriptLine
 import top.jinso.tacit.core.trimLineText
+import top.jinso.tacit.core.SpeakerChoice
+import top.jinso.tacit.core.speakerChoices
+import top.jinso.tacit.core.transcriptSpeaker
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.EditHints
@@ -73,6 +76,7 @@ private data class ConversationContent(
     val sources: List<List<ConversationPointSource>>,
     val editable: Set<String>,
     val originals: Map<String, Map<Int, String>>,
+    val speakerOriginals: Map<String, Map<Int, String>>,
     val conflicts: Map<String, Map<Int, RejectedConversationLine>>,
     val vaultVersion: Long,
 )
@@ -148,9 +152,10 @@ internal fun ConversationDetail(
             }
             val sourceTranscripts = byId + others.associateBy { it.record.id }
             val editable = sourceTranscripts.keys.filterTo(mutableSetOf(), vault::canCorrectConversationLine)
+            val previous = sourceTranscripts.mapValues { (id, transcript) -> vault.previousConversationEdits(id, transcript.revision) }
             ConversationContent(transcripts, excluded, summary, sourceTranscripts,
                 availablePointSources(summary?.pointSources, sourceTranscripts), editable,
-                sourceTranscripts.mapValues { (id, transcript) -> vault.previousConversationLines(id, transcript.revision) },
+                previous.mapValues { it.value.texts }, previous.mapValues { it.value.speakers },
                 editable.associateWith(vault::conflictedConversationLines), version)
         }) } catch (error: CancellationException) {
             throw error
@@ -314,6 +319,29 @@ private fun ConversationReading(
     var savingLine by remember(conversationId) { mutableStateOf(false) }
     var lineError by remember(conversationId) { mutableStateOf(false) }
     var nameDraft by edits.name
+    var speakerPick by remember(conversationId) { mutableStateOf<SpeakerPick?>(null) }
+    var savingSpeaker by remember(conversationId) { mutableStateOf(false) }
+    fun speakerTitle(choice: SpeakerChoice) = choice.name ?: speakerDisplayName(choice.speaker, format.lang, strings)
+    fun saveSpeaker(speaker: String) {
+        val pick = speakerPick ?: return
+        if (savingSpeaker) return
+        savingSpeaker = true
+        saveScope.launch {
+            try {
+                withContext(Dispatchers.IO) { vault.correctConversationSpeaker(pick.root, pick.edit, speaker) }
+                editHints.recordAction(EditHints.Kind.CONVERSATION, completed = true)
+            } catch (_: TranscriptLineConflict) {
+                notify(strings.text(R.string.conversation_speaker_changed))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                notify(strings.text(R.string.operation_failed))
+            } finally {
+                savingSpeaker = false
+                speakerPick = null
+            }
+        }
+    }
     var savingName by remember(conversationId) { mutableStateOf(false) }
     var nameError by remember(conversationId) { mutableStateOf(false) }
     fun nameTarget(source: ConversationPointSource?): ConversationAliasDraft? {
@@ -388,6 +416,10 @@ private fun ConversationReading(
                 savingLine = false
             }
         }
+    }
+
+    speakerPick?.let { pick ->
+        SpeakerPicker(pick, savingSpeaker, ::speakerTitle, ::saveSpeaker, onDismiss = { speakerPick = null })
     }
 
     val turns = reading?.paragraphs.orEmpty()
@@ -647,10 +679,26 @@ private fun ConversationReading(
                     val rejected = content.conflicts[root]?.get(row.lineIndex)
                     val canEdit = root in content.editable && trimLineText(parts.text).isNotEmpty() && draft == null && !savingLine && nameDraft == null
                     val naming = nameTarget(row.transcript.source(row.lineIndex))
+                    val names = row.transcript.aliases.mapNotNull { (participant, alias) -> alias.name?.let { participant to it } }.toMap()
+                    val speakerBefore = content.speakerOriginals[root]?.get(row.lineIndex)
+                    val speaker = transcriptSpeaker(row.text)
+                    val choices = if (!canEdit || !currentVersion || speaker == null || savingSpeaker) null
+                        else speakerChoices(row.transcript.revision.body, row.lineIndex, names, speakerBefore)
+                            .takeIf { it.first.isNotEmpty() || it.second != null }
                     ConversationOriginalLine(text, Modifier.padding(top = if (startsRecord) 20.dp else 0.dp), matches,
                         private = row.transcript.sensitive || row.transcript.alias(row.lineIndex)?.private == true,
-                        before = content.originals[root]?.get(row.lineIndex), rejected = rejected != null,
+                        before = content.originals[root]?.get(row.lineIndex),
+                        speakerBefore = speakerBefore?.let { label ->
+                            names[label.drop(3)].takeIf { label.startsWith("对方 ") } ?: speakerDisplayName(label, format.lang, strings)
+                        },
+                        rejected = rejected != null,
                         onName = naming?.let { edit -> { nameError = false; nameDraft = edit } },
+                        onSpeaker = choices?.let { (candidates, restore) ->
+                            {
+                                speakerPick = SpeakerPick(root, TranscriptLineCorrection(row.transcript.revision.id, row.lineIndex,
+                                    parts.text, speaker!!.label), candidates, restore)
+                            }
+                        },
                         canCopy = {
                             val current = currentVersion && vault.changes.value == content.vaultVersion &&
                                 vault.isCurrentConversationRevision(root, row.transcript.revision.id)
