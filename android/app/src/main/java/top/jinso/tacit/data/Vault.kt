@@ -49,7 +49,7 @@ class Vault(
     // The existing audio head is a single file. Keep History behind the same barrier until that head
     // and its SQL transaction agree. Authentication and decision lookup must still work offline/restart.
     internal val segmentJournal: SegmentDeleteJournal
-    private var segmentBlocked = false
+    @Volatile private var segmentBlocked = false
     private var segmentWriter: Thread? = null
 
     @Synchronized internal fun <T> segmentWrite(action: () -> T): T {
@@ -67,6 +67,8 @@ class Vault(
         val ids = plan.roots.mapTo(mutableSetOf()) { it.id }
         requireLocalActivityRecords(ids)
         check(deletionTargets(ids).values.flatten().toSet() == ids) // Never guess how to split an edit.
+        db.rawQuery("SELECT 1 FROM sync_deletes WHERE id IN (SELECT value FROM json_each(?))",
+            arrayOf(JSONArray(ids).toString())).use { check(!it.moveToFirst()) }
         val transcripts = oldHead.getJSONArray("transcripts")
         for (root in plan.roots) {
             check(hasLocalAudioTranscript(root.clip, root.id))
@@ -76,6 +78,8 @@ class Vault(
             val published = (0 until saved.length()).mapNotNull { publishedUtteranceText(saved.getJSONObject(it)) }
             check(text.map { it.substringAfter('：', "") } == published)
             for (fragment in root.fragments) {
+                val body = fragment.lines.joinToString("\n") { text[it] }
+                check(Secrets.redact(body).text == body)
                 check(get(fragment.id) == null && !isRecordDeleted(fragment.id) &&
                     !hasTombstone("${Sources.AUDIO}:${fragment.ref}"))
                 db.rawQuery("SELECT 1 FROM records WHERE source=? AND ref=?", arrayOf(Sources.AUDIO, fragment.ref))
@@ -106,7 +110,8 @@ class Vault(
                 val row = (0 until transcripts.length()).map(transcripts::getJSONObject)
                     .single { it.getString("recordId") == fragment.id }
                 val offset = OffsetDateTime.parse(source.getString("t_start")).offset
-                fun time(name: String) = Instant.ofEpochMilli(row.getLong(name)).atOffset(offset).toString()
+                fun time(name: String) = Instant.ofEpochMilli(row.getLong(name)).atOffset(offset)
+                    .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
                 val wire = JSONObject(source, arrayOf("schema", "device", "source", "sensitivity"))
                     .put("id", fragment.id).put("source_ref", fragment.ref).put("kind", "span")
                     .put("title", "录音").put("body", body).put("t_start", time("start")).put("t_end", time("end"))

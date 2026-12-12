@@ -17,9 +17,11 @@ internal data class SegmentDeletePlan(
         val fragments = roots.flatMap { it.fragments }
         val ids = roots.map { it.id } + fragments.map { it.id }
         val opaque = Regex("[A-Za-z0-9_:-]{1,160}")
-        require((listOf(hub, opId, origin, manifestVersion) + ids + fragments.map { it.ref }).all(opaque::matches))
+        require((listOf(hub, opId, origin, manifestVersion) + fragments.map { it.ref }).all(opaque::matches))
+        val ulid = Regex("[0-9A-HJKMNP-TV-Z]{26}")
+        require(ids.all(ulid::matches))
         require(roots.isNotEmpty() && ids.distinct().size == ids.size && fragments.distinctBy { it.ref }.size == fragments.size)
-        require(fragments.all { it.lines.isNotEmpty() && it.lines.first() >= 0 && it.lines.zipWithNext().all { (a,b) -> b == a + 1 } })
+        require(fragments.all { it.lines.isNotEmpty() && it.lines.first() >= 0 && it.lines.zipWithNext().all { (a, b) -> b == a + 1 } })
         require(oldGeneration >= 0 && newGeneration > oldGeneration && cut.first >= 0 && !cut.isEmpty() && cut.last < Long.MAX_VALUE)
         require(blocks.isNotEmpty() && blocks.distinctBy { it.id }.size == blocks.size)
         require(roots.all { root -> blocks.any { it.id == root.clip } })

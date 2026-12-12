@@ -312,6 +312,8 @@ internal class AudioRuntime private constructor(val context: Context) {
     val playback = SamplePlayback()
     private val barrier = LocalAudioBarrier(lock, ::initializeLocked)
     val store = EncryptedAudioStore(context, playback::stopClip) { barrier.done }
+    // S invokes recovery before the normal barrier. No UI, background scheduling or transport is enabled here.
+    internal val segmentDelete by lazy { SegmentDeleteAudio(store, app.vault, lock) }
     val ledger = AudioLedger(store)
     val queries = AudioQueries(store, ledger, ::retentionDays, ::voiceprint)
     @Volatile private var activityAudioPending = false

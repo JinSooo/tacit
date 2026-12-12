@@ -57,6 +57,9 @@ class SegmentDeleteRangeTest {
         val uncertain = SegmentTrack(anchors, anchors.map { it.copy(frame = it.frame + 1) })
         assertThrows(SegmentDeleteInvalid::class.java) { uncertain.samples(SegmentSpan(90, 100)) }
         assertThrows(SegmentDeleteInvalid::class.java) { track.samples(SegmentSpan(1, 201)) }
+        assertThrows(SegmentDeleteInvalid::class.java) {
+            expandSegmentDelete(SegmentSpan(21, 22), listOf(SegmentLine("r", 0, SegmentSpan(20, 31), uncertain)), setOf("r"))
+        }
         val lines = listOf(SegmentLine("r", 0, SegmentSpan(20, 31), track), SegmentLine("r", 1, SegmentSpan(32, 40), track))
         assertEquals(SegmentSpan(20, 40), expandSegmentDelete(SegmentSpan(21, 22), lines, setOf("r")))
         val huge = SegmentTrack(listOf(SegmentAnchor(Long.MIN_VALUE, 0), SegmentAnchor(Long.MAX_VALUE, 4000000000)))

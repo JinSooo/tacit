@@ -38,7 +38,8 @@ internal class SegmentTrack(
             val b = anchors[next]
             val delta = (time.toBigInteger() - a.us.toBigInteger()) * (b.frame - a.frame).toBigInteger()
             val (frames, remainder) = delta.divideAndRemainder(b.us.toBigInteger() - a.us.toBigInteger())
-            return a.frame + frames.longValueExact() + if (ceil && remainder != BigInteger.ZERO) 1 else 0
+            // Strictly between monotone anchors, the quotient is in [0, b.frame - a.frame).
+            return a.frame + frames.toLong() + if (ceil && remainder != BigInteger.ZERO) 1 else 0
         }
         // Monotone pieces meet at integral samples, so their union has exactly these outer endpoints.
         fun endpoint(time: Long, ceil: Boolean): Long = map(time, ceil, lower).also {
@@ -65,11 +66,11 @@ internal fun expandSegmentDelete(
     do {
         val previous = cut
         for ((_, _, span, track) in linked) {
-            val overlap = span.intersects(cut) || track != null && track.samples(span).let { line ->
+            val sampleOverlap = track != null && track.samples(span).let { line ->
                 val selected = track.samples(cut)
                 line.first <= selected.last && selected.first <= line.last
             }
-            if (overlap) {
+            if (span.intersects(cut) || sampleOverlap) {
                 hit = true
                 cut = SegmentSpan(minOf(cut.start, span.start), maxOf(cut.until(), span.until()))
             }

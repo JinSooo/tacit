@@ -45,6 +45,7 @@ internal fun SegmentDeleteFiles.stageIndex(plan: SegmentDeletePlan): List<Segmen
         check(clip.audioClipId() == block.id && clip.getInt("samples") == block.count &&
             clip.getBoolean("analyzed") && !clip.optBoolean("pendingImport"))
         val rows = clip.getJSONArray("utterances").objects()
+        check(rows.all { it.optBoolean("done") && !it.has("text") })
         val retained = rows.toMutableList()
         val roots = plan.roots.filter { it.clip == block.id }
         val removed = rows.filter { plan.removed(block, it) }
@@ -65,7 +66,8 @@ internal fun SegmentDeleteFiles.stageIndex(plan: SegmentDeletePlan): List<Segmen
             check(deleted.isNotEmpty())
             val expected = published.indices.filterNot { it in deleted }
             check(root.fragments.flatMap { it.lines } == expected)
-            check(root.fragments.size == expected.zipWithNext().count { (a,b) -> b != a + 1 } + if (expected.isEmpty()) 0 else 1)
+            val groups = if (expected.isEmpty()) 0 else 1 + expected.zipWithNext().count { (a, b) -> b != a + 1 }
+            check(root.fragments.size == groups)
             // An unpublished row has no LF position to carry over to a fragment.
             check(originalRows.indices.all { it in published || originalRows[it] in removed })
             for (part in root.fragments) {
