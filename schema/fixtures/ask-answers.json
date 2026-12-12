@@ -75,14 +75,14 @@
     "partial": true,
     "evidence": [{"n": 1, "quote": "灯塔寄样。", "root": "same"}, {"n": 2, "quote": "后来签收。", "root": "same"}],
     "output": {"status": "answer", "sentences": [{"text": "一共两次。", "cites": [1]}], "queries": []},
-    "expected": {"status": "answered", "sentences": [{"text": "本次核对了 1 条不同的原始记录，不能据此确定实际总数。", "cites": [1, 2]}], "evidence": [1, 2]}
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“灯塔寄样。”", "cites": [1]}, {"text": "原话是“后来签收。”", "cites": [2]}, {"text": "本次核对了 1 条不同的原始记录，不能据此确定实际总数。", "cites": [1, 2]}], "evidence": [1, 2]}
   },
   {
     "name": "partial results cannot establish the first time",
     "partial": true,
     "evidence": [{"n": 1, "quote": "灯塔周五寄样。"}],
     "output": {"status": "answer", "sentences": [{"text": "最早在周五寄样。", "cites": [1]}], "queries": []},
-    "expected": {"status": "answered", "sentences": [{"text": "只核对了部分原文，无法确认完整结果。", "cites": [1]}], "evidence": [1]}
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“灯塔周五寄样。”", "cites": [1]}, {"text": "只核对了部分原文，无法确认完整结果。", "cites": [1]}], "evidence": [1]}
   },
   {
     "name": "English partial results cannot be totaled",
@@ -91,7 +91,7 @@
     "partial": true,
     "evidence": [{"n": 1, "quote": "Mailed a sample."}],
     "output": {"status": "answer", "sentences": [{"text": "Two deliveries.", "cites": [1]}], "queries": []},
-    "expected": {"status": "answered", "sentences": [{"text": "The records checked (1) cannot establish the actual total.", "cites": [1]}], "evidence": [1]}
+    "expected": {"status": "answered", "sentences": [{"text": "The record says “Mailed a sample.”", "cites": [1]}, {"text": "Only part of the original text was checked. The complete result is unknown.", "cites": [1]}], "evidence": [1]}
   },
   {
     "name": "an English negative cannot be removed",
@@ -133,7 +133,7 @@
     "question": "灯塔折页印几份？",
     "evidence": [{"n": 1, "quote": "[10:30:15] 对方 2：灯塔折页12月8日送印。"}],
     "output": {"status": "answer", "sentences": [{"text": "[10:30:15] 对方 2：灯塔折页12月8日送印。", "cites": [1]}], "queries": []},
-    "expected": {"status": "answered", "sentences": [{"text": "本次核对了 1 条不同的原始记录，不能据此确定实际总数。", "cites": [1]}], "evidence": [1]}
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“[10:30:15] 对方 2：灯塔折页12月8日送印。”", "cites": [1]}], "evidence": [1]}
   },
   {
     "name": "one sampled quantity cannot establish a total",
@@ -141,14 +141,60 @@
     "question": "灯塔折页印几份？",
     "evidence": [{"n": 1, "quote": "灯塔折页印300份。"}],
     "output": {"status": "answer", "sentences": [{"text": "灯塔折页印300份。", "cites": [1]}], "queries": []},
-    "expected": {"status": "answered", "sentences": [{"text": "本次核对了 1 条不同的原始记录，不能据此确定实际总数。", "cites": [1]}], "evidence": [1]}
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“灯塔折页印300份。”", "cites": [1]}, {"text": "只核对了部分原文，无法确认完整结果。", "cites": [1]}], "evidence": [1]}
   },
   {
     "name": "do not generalize the first of several quantities",
     "question": "灯塔折页印几份？",
     "evidence": [{"n": 1, "quote": "灯塔折页印300份。", "at": "2026-12-09T10:00:00+08:00"}, {"n": 2, "quote": "灯塔折页加印200份。"}],
     "output": {"status": "answer", "sentences": [{"text": "灯塔折页印300份。", "cites": [1]}], "queries": []},
-    "expected": {"status": "answered", "sentences": [{"text": "本次核对了 2 条不同的原始记录，不能据此确定实际总数。", "cites": [1, 2]}], "evidence": [1, 2]}
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“灯塔折页印300份。”", "cites": [1]}, {"text": "原话是“灯塔折页加印200份。”", "cites": [2]}], "evidence": [1, 2]}
+  },
+  {
+    "name": "quote a revised capacity when the answer paraphrases the increase",
+    "question": "云橙工坊现在能坐几个人？",
+    "evidence": [{"n": 1, "quote": "云橙工坊的座位从八个增至十二个。"}, {"n": 2, "quote": "云橙工坊周日休息。"}],
+    "output": {"status": "answer", "sentences": [{"text": "现在可以坐十二个人。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“云橙工坊的座位从八个增至十二个。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "quote the combined duration of two steps without counting records",
+    "question": "雾桥陶坊从上釉到出窑要几天？",
+    "evidence": [{"n": 1, "quote": "雾桥陶坊，上釉和烧制合计七天。"}],
+    "output": {"status": "answer", "sentences": [{"text": "从上釉到出窑需要七天。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“雾桥陶坊，上釉和烧制合计七天。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "quote a per-person limit instead of a reworded allowance",
+    "question": "松果剧场每人能领几份节目单？",
+    "evidence": [{"n": 1, "quote": "松果剧场的节目单每位限领两份。"}],
+    "output": {"status": "answer", "sentences": [{"text": "每个人可以领两份。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“松果剧场的节目单每位限领两份。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "quote a package size once in evidence order and cap distinct passages",
+    "question": "绒星花房每盒装几件花器？",
+    "keywords": ["绒星花房 花器"],
+    "evidence": [{"n": 1, "quote": "绒星花房，花器小盒装三件。"}, {"n": 2, "quote": "绒星花房，花器小盒装三件。"}, {"n": 3, "quote": "绒星花房，花器中盒装五件。"}, {"n": 4, "quote": "绒星花房，花器大盒装八件。"}, {"n": 5, "quote": "绒星花房，花器礼盒装九件。"}],
+    "output": {"status": "answer", "sentences": [{"text": "每盒八件。", "cites": [4, 2]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“绒星花房，花器小盒装三件。”", "cites": [1]}, {"text": "原话是“绒星花房，花器中盒装五件。”", "cites": [3]}, {"text": "原话是“绒星花房，花器大盒装八件。”", "cites": [4]}], "evidence": [1, 3, 4]}
+  },
+  {
+    "name": "a total still needs a single record count after preliminary quotes",
+    "question": "织雨集市一共要摆几个摊位？",
+    "keywords": ["织雨集市 摊位"],
+    "evidence": [{"n": 1, "quote": "织雨集市，东区暂定摆三个摊位。"}, {"n": 2, "quote": "织雨集市，西区暂定摆两个摊位。"}],
+    "output": {"status": "answer", "sentences": [{"text": "五个。", "cites": [2]}, {"text": "共有五个。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“织雨集市，东区暂定摆三个摊位。”", "cites": [1]}, {"text": "原话是“织雨集市，西区暂定摆两个摊位。”", "cites": [2]}, {"text": "本次核对了 2 条不同的原始记录，不能据此确定实际总数。", "cites": [2, 1]}], "evidence": [1, 2]}
+  },
+  {
+    "name": "partial coverage includes related passages and cites the claim first",
+    "question": "沙穗车队最早什么时候试车？",
+    "keywords": ["沙穗车队 试车"],
+    "partial": true,
+    "evidence": [{"n": 1, "quote": "沙穗车队，周一试车。"}, {"n": 2, "quote": "沙穗车队，周六检修。"}, {"n": 3, "quote": "沙穗车队，周二试车。"}],
+    "output": {"status": "answer", "sentences": [{"text": "周二最早试车。", "cites": [3]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“沙穗车队，周一试车。”", "cites": [1]}, {"text": "原话是“沙穗车队，周二试车。”", "cites": [3]}, {"text": "只核对了部分原文，无法确认完整结果。", "cites": [3, 1]}], "evidence": [1, 3]}
   },
   {
     "name": "a directly cited total still needs checking for later amendments",
@@ -190,7 +236,7 @@
     "question": "When was the last delivery?",
     "evidence": [{"n": 1, "quote": "We delivered on Friday."}],
     "output": {"status": "answer", "sentences": [{"text": "We delivered on Friday.", "cites": [1]}], "queries": []},
-    "expected": {"status": "answered", "sentences": [{"text": "Only part of the original text was checked. The complete result is unknown.", "cites": [1]}], "evidence": [1]}
+    "expected": {"status": "answered", "sentences": [{"text": "The record says “We delivered on Friday.”", "cites": [1]}, {"text": "Only part of the original text was checked. The complete result is unknown.", "cites": [1]}], "evidence": [1]}
   },
   {
     "name": "draft 1 cannot support a definite answer",
@@ -411,7 +457,7 @@
     "question": "最早什么时候寄样？",
     "evidence": [{"n": 1, "quote": "海报是蓝色。"}, {"n": 2, "quote": "票价待定。"}, {"n": 3, "quote": "盒饭已发放。"}, {"n": 4, "quote": "校样周五寄出。"}],
     "output": {"status": "answer", "sentences": [{"text": "最早是周五。", "cites": [4]}], "queries": []},
-    "expected": {"status": "answered", "sentences": [{"text": "只核对了部分原文，无法确认完整结果。", "cites": [4]}], "evidence": [4]}
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“校样周五寄出。”", "cites": [4]}, {"text": "只核对了部分原文，无法确认完整结果。", "cites": [4]}], "evidence": [4]}
   },
   {
     "name": "a count warning cites the affected line",
@@ -419,14 +465,14 @@
     "question": "寄样几次？",
     "evidence": [{"n": 1, "quote": "海报是蓝色。"}, {"n": 2, "quote": "票价待定。"}, {"n": 3, "quote": "盒饭已发放。"}, {"n": 4, "quote": "校样周五寄出。"}],
     "output": {"status": "answer", "sentences": [{"text": "一共寄出三次。", "cites": [4]}], "queries": []},
-    "expected": {"status": "answered", "sentences": [{"text": "本次核对了 4 条不同的原始记录，不能据此确定实际总数。", "cites": [4]}], "evidence": [4]}
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“校样周五寄出。”", "cites": [4]}, {"text": "本次核对了 4 条不同的原始记录，不能据此确定实际总数。", "cites": [4]}], "evidence": [4]}
   },
   {
     "name": "a partial search does not hide a separately supported instruction",
     "partial": true,
     "evidence": [{"n": 1, "quote": "海报是蓝色。"}, {"n": 2, "quote": "票价待定。"}, {"n": 3, "quote": "盒饭已发放。"}, {"n": 4, "quote": "校样周五寄出。"}],
     "output": {"status": "answer", "sentences": [{"text": "海报是蓝色。", "cites": [1]}, {"text": "最晚周五寄样。", "cites": [4]}], "queries": []},
-    "expected": {"status": "answered", "sentences": [{"text": "海报是蓝色。", "cites": [1]}, {"text": "只核对了部分原文，无法确认完整结果。", "cites": [4]}], "evidence": [1, 4]}
+    "expected": {"status": "answered", "sentences": [{"text": "海报是蓝色。", "cites": [1]}, {"text": "原话是“校样周五寄出。”", "cites": [4]}, {"text": "只核对了部分原文，无法确认完整结果。", "cites": [4]}], "evidence": [1, 4]}
   },
   {
     "name": "a local total in the quoted recipe does not count records",
@@ -441,7 +487,7 @@
     "partial": true,
     "evidence": [{"n": 1, "quote": "辣椒全部去掉。"}],
     "output": {"status": "answer", "sentences": [{"text": "全部记录都要求免辣。", "cites": [1]}], "queries": []},
-    "expected": {"status": "answered", "sentences": [{"text": "只核对了部分原文，无法确认完整结果。", "cites": [1]}], "evidence": [1]}
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“辣椒全部去掉。”", "cites": [1]}, {"text": "只核对了部分原文，无法确认完整结果。", "cites": [1]}], "evidence": [1]}
   },
   {
     "name": "a copied instruction does not claim complete coverage",
@@ -473,7 +519,7 @@
     "partial": true,
     "evidence": [{"n": 1, "quote": "全部记录都要求免辣。"}],
     "output": {"status": "answer", "sentences": [{"text": "全部记录都要求免辣。", "cites": [1]}], "queries": []},
-    "expected": {"status": "answered", "sentences": [{"text": "只核对了部分原文，无法确认完整结果。", "cites": [1]}], "evidence": [1]}
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“全部记录都要求免辣。”", "cites": [1]}, {"text": "只核对了部分原文，无法确认完整结果。", "cites": [1]}], "evidence": [1]}
   },
   {
     "name": "a measured dimension can clarify a compound from the proposal",
@@ -516,5 +562,5 @@
     "expected": {"status": "answered", "sentences": [{"text": "展板用浅灰色。", "cites": [1]}], "evidence": [1]}
   },
   {"name": "live 86: rewording around a copied “all” is not a coverage claim", "question": "紫芋便当组，我一点辣都吃不了，点单时该怎么说？", "keywords": ["紫芋便当组", "紫芋 点单"], "partial": true, "evidence": [{"n": 1, "quote": "紫芋便当组，素菜便当这周固定搭配紫米饭。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 2, "quote": "紫芋便当组，口味栏选清淡，厨师就会把辣椒全部去掉。", "at": "2026-12-09T10:00:00+08:00"}, {"n": 3, "quote": "紫芋便当组，工作日和周末用过的餐盒都收，每天傍晚回收。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 4, "quote": "紫芋便当组，保温包试装过了，一包能放八份饭。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 5, "quote": "紫芋便当组，酸奶赠送取消，现在每份随餐送一个蜜橘。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 6, "quote": "紫芋便当组，餐盒先只收工作日的建议还没定。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 7, "quote": "紫芋便当组，有人提议在备注里画个圈表示免辣，尚未定下来。", "at": "2026-12-09T10:00:00+08:00"}], "output": {"status": "answer", "sentences": [{"text": "点单时口味栏选「清淡」就行，厨师会把辣椒全部去掉。", "cites": [2]}], "queries": []}, "expected": {"status": "answered", "sentences": [{"text": "原话是“紫芋便当组，口味栏选清淡，厨师就会把辣椒全部去掉。”", "cites": [2]}], "evidence": [2]}},
-  {"name": "changing the words around a copied “all” still needs coverage", "partial": true, "question": "封套怎么处理？", "evidence": [{"n": 1, "quote": "入场须知，封套全部拆掉。"}], "output": {"status": "answer", "sentences": [{"text": "入场时，展品全部撤走。", "cites": [1]}], "queries": []}, "expected": {"status": "answered", "sentences": [{"text": "只核对了部分原文，无法确认完整结果。", "cites": [1]}], "evidence": [1]}}
+  {"name": "changing the words around a copied “all” still needs coverage", "partial": true, "question": "封套怎么处理？", "evidence": [{"n": 1, "quote": "入场须知，封套全部拆掉。"}], "output": {"status": "answer", "sentences": [{"text": "入场时，展品全部撤走。", "cites": [1]}], "queries": []}, "expected": {"status": "answered", "sentences": [{"text": "原话是“入场须知，封套全部拆掉。”", "cites": [1]}, {"text": "只核对了部分原文，无法确认完整结果。", "cites": [1]}], "evidence": [1]}}
 ]
