@@ -151,11 +151,17 @@ export function participantSearchHits(hub: HubDB, terms: string[], allowPrivate:
     if (hits.has(row.rowid) || !allowPrivate && row.private) continue;
     const name = foldSearchText(row.name!);
     const matched = folded.map(term => name.includes(term));
-    if (!matched.some(Boolean) || !terms.every((term, i) => matched[i] || recordMatches(row.rowid, term))) continue;
+    if (!matched.some(Boolean)) continue;
     if (!allowPrivate && !scopePrivacy.has(row.scope)) scopePrivacy.set(row.scope, scopeRoots(hub, row.scope).some(root => root.private));
     if (!allowPrivate && scopePrivacy.get(row.scope)) continue;
     const current = hub.effective(row.id);
     if (!current) continue;
+    // Keep the recording's source and time for pagination, but match the same version we display.
+    if (!matched.every(Boolean)) {
+      const versionRow = current.id === row.id ? row.rowid
+        : hub.db.prepare<[string], number>("SELECT rowid FROM records WHERE id=?").pluck().get(current.id);
+      if (versionRow === undefined || !terms.every((term, i) => matched[i] || recordMatches(versionRow, term))) continue;
+    }
     const lines = current.body.split("\n");
     const line_index = lines.findIndex(line => numberedParticipant(line) === row.participant);
     if (line_index >= 0) hits.set(row.rowid, {
