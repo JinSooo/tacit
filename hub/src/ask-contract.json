@@ -18,13 +18,21 @@
       "whole": "最早|最晚|最久|最长|最短|最多|最少|第一(?:次|条|场)|最后(?:一次|一条|一场)|全部|所有(?!权|者)|\\b(?:earliest|latest|longest|shortest|first|last|every|all(?! +(?:right|set|good)))\\b",
       "change": "改(?:成|为|到|口|用|期)|取消|撤回|推迟|延期|更正|作废|换成|暂停|不再|决定不用|已完成|已交付|\\b(?:rescheduled|cancelled|canceled|instead|postponed|changed to|replaced|completed|delivered)\\b",
       "negative": "不|没|未|暂缓|别|禁止|无需|莫|无效|拒绝|否决|放弃|如果|假如|拟定|建议|考虑|计划|待定|[?？]|n['’]t\\b|\\b(?:no|not|never|without|if|unless|might|could|proposed|plan|planned|pending)\\b",
-      "sensitive": "[0-9０-９]|[〇零一二三四五六七八九十百千万亿两]{1,16}(?:元|块|份|个|条|次|点|月|日|号|万|亿|人|张|天|年|小时|分钟)|周[一二三四五六日天末]|星期|[昨今明后前]天|[上下本]周|负责|承诺|答应|由谁|交给|安排给|我来|谁来|谁说|谁做|谁的|归谁|确认过|已(?:经|做|发|交|完)|\\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|yesterday|today|tomorrow|who|responsible|assigned|promised|agreed|will|paid|sent|done|finished|completed)\\b",
+      "sensitive": "[0-9０-９]|[〇零一二三四五六七八九十百千万亿两]{1,16}(?:元|块|份|个|条|次|点|月|日|号|万|亿|人|张|天|年|小时|分钟|米|厘米|毫米|公里|公斤|克)|周[一二三四五六日天末]|星期|[昨今明后前]天|[上下本]周|负责|承诺|答应|由谁|交给|安排给|我来|谁来|谁说|谁做|谁的|归谁|确认过|已(?:经|做|发|交|完)|\\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|yesterday|today|tomorrow|who|responsible|assigned|promised|agreed|will|paid|sent|done|finished|completed)\\b|确定|确认|敲定|定稿|实测|\\b(?:confirmed|approved|metres?|meters?)\\b",
       "intro": "(?:决定把|确认把|确认了|已确认|明确说|决定|确认|confirmed|decided) *$",
       "trailing": "[。！.!]+$",
       "speechMarker": "(?:\\[\\d\\d:\\d\\d(?::\\d\\d)?\\] *)?(?:对方 *\\d+|我|Speaker *\\d+|Me) *[：:]",
       "quantityQuestion": "(?:多少|几)(?:次|笔|个|份|条|场|件|封|天|家|人|小时|分钟)|\\bhow many\\b",
       "quantity": "[0-9０-９]|[〇零一二三四五六七八九十百千万亿两]{1,16}(?:次|笔|个|份|条|场|件|封|天|家|人|小时|分钟|张|套|本|册|箱|元)|\\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million)\\b",
-      "calendar": "(?:前|这|那|最近|过去|上|下)几(?:天|年|周|个月|小时|分钟)|[0-9]{2,4}[-/][0-9]{1,2}[-/][0-9]{1,2}|[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?|[0-9０-９]{1,4}(?:年|月|日|号|点)|\\b(?:last|first) +(?:(?:[0-9]+|few|two|three|four) +)?(?:hours?|days?|weeks?|weekends?|months?|quarters?|years?|nights?|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december)\\b"
+      "calendar": "(?:前|这|那|最近|过去|上|下)几(?:天|年|周|个月|小时|分钟)|[0-9]{2,4}[-/][0-9]{1,2}[-/][0-9]{1,2}|[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?|[0-9０-９]{1,4}(?:年|月|日|号|点)|\\b(?:last|first) +(?:(?:[0-9]+|few|two|three|four) +)?(?:hours?|days?|weeks?|weekends?|months?|quarters?|years?|nights?|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december)\\b",
+      "proposal": "提议|建议|设想|打算|考虑|暂(?:拟|定|按|用|估)|拟(?:定|由|用|将|于)|(?:原本?|本来)?想(?:先|放|设|让|用|改|把|给|要)|原想|本想|试算|估(?:计|算|价)|预估|初步|待(?:定|复核|确认|审批|商量|讨论|核实)|还(?:要|得|需)(?:问|商量|确认|讨论|核实)|(?:尚未|还没|没|未)(?:有)?(?:定|敲定|谈妥|确认|试|批)|等[^，。！？,!?]{0,15}(?:结果|确认|批准|回复)|若(?!干)|(?:假如|如果)[^。！？]{0,36}(?:就|再|才)(?:确认|定|改|采用|决定)|\\b(?:propos(?:al|ed)|suggested|tentative(?:ly)?|preliminary|estimat(?:e|ed)|pending|awaiting|subject to|if|unless|unconfirmed|undecided)\\b",
+      "decision": "最终(?:决定|确定|确认|改|定|用|采用|选)|(?:已经?|正式)(?:确定|确认|决定|定稿|敲定|批准)|(?<![没未待无])定稿|敲定为|实测|量过了|\\b(?:final(?:ized|ised| decision)|confirmed|approved|decided|measured)\\b",
+      "heading": "^([^，,：:。！？!?\\n]{2,32})[，,：:]",
+      "clause": "[，,。！？!?；;]+",
+      "all": "全部|所有|\\b(?:all|every)\\b",
+      "generic": "^(?:最终|最后|决定|定稿|确认|确定|安排|结果|方案|计划|记录|项目|事情|通知|时间|地点|数量|the|and|for|of|in|on|to|is|was|project|plan|final|decision)$",
+      "recordScope": "(?:全部|所有)(?:的|相关|原始)*(?:记录|原文|结果|录音|对话)|\\b(?:all|every) (?:records?|results?|recordings?|conversations?)\\b",
+      "pair": "^[\\u3400-\\u9fff]{2}$"
     }
   },
   "statistics": {
@@ -223,12 +231,14 @@
       "finalRound": "这是最后一轮：status 必须填 answer，queries 填 []。",
       "moreAllowed": "如果证据不够，可以 status 填 need_more 再查一次。",
       "activity": "所在活动",
-      "verify": "核对否定、日期、数量、单位和说话人。区分计划、改口与已执行。不能确认时保留原话。记录条数不能用来推算实际发生次数。",
+      "verify": "核对否定、日期、数量、单位和说话人。区分计划、改口与已执行。不能确认时保留原话。记录条数不能用来推算实际发生次数。同一事项以明确的定稿为准。只有提议、估算或待确认的说法时，先查定稿，仍未找到就说明并引用原话。",
       "partial": "本次只核对了部分原文。还有结果未读或片段被截短，不能断言总数、全部或先后之最。",
       "recordCount": "本次核对了 {count} 条不同的原始记录，不能据此确定实际总数。",
       "incomplete": "只核对了部分原文，无法确认完整结果。",
       "quoted": "原话是“{quote}”",
-      "uncertain": "现有原文不足以确认这个说法。"
+      "uncertain": "现有原文不足以确认这个说法。",
+      "preliminary": "只查到当时的说法，未找到定论。",
+      "decisionKeyword": "定稿"
     },
     "en": {
       "planSystem": [
@@ -267,12 +277,14 @@
       "finalRound": "This is the last round: status must be answer and queries must be [].",
       "moreAllowed": "If the evidence is not enough, you may set status to need_more for one more lookup.",
       "activity": "Activity",
-      "verify": "Check negation, dates, quantities, units and speakers. Distinguish plans, changes and completed actions. Use the original wording when uncertain. Record counts cannot establish how often something happened.",
+      "verify": "Check negation, dates, quantities, units and speakers. Distinguish plans, changes and completed actions. Use the original wording when uncertain. Record counts cannot establish how often something happened. Look for a final decision on the same matter. When only a proposal or estimate is available, say so and cite it.",
       "partial": "Only some original text was checked. Some results are unread or excerpts are truncated. Do not infer totals, completeness or extremes.",
       "recordCount": "The records checked ({count}) cannot establish the actual total.",
       "incomplete": "Only part of the original text was checked. The complete result is unknown.",
       "quoted": "The record says “{quote}”",
-      "uncertain": "The original text does not establish this claim."
+      "uncertain": "The original text does not establish this claim.",
+      "preliminary": "Only a preliminary account was found. ",
+      "decisionKeyword": "final"
     }
   }
 }
