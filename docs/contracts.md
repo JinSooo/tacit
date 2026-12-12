@@ -350,7 +350,7 @@ function complete<T>(req: LLMRequest): Promise<LLMResult<T>>;   // 每次调用�
 | GET | `/v1/timeline?project_id&before&limit` | 读取项目已整理的段，按天倒序分页 |
 | GET | `/v1/timeline?thread_id&before&limit` | 按引用原文的现有事项归属筛选已整理的段，按天倒序分页，支持无项目的事项 |
 | GET | `/v1/timeline?q&before&limit` | 段标题和修正后的描述匹配所有关键词，按天倒序分页 |
-| GET | `/v1/timeline/record/:id` | `{ date, segment_id }`，定位记录所属的段。原文有但未入段时返回原始日期和空段 ID |
+| GET | `/v1/timeline/record/:id` | `{ date, segment_id, thread_id? }`，定位记录所属的段。原文有但未入段时返回原始日期和空段 ID。仅当原文自身仍有可见、未拒绝的事项归属时才附带事项 ID，不从邻近段落推断 |
 | GET | `/v1/projects/:id/context` | `{ threads }`，按项目进展（MCP `project`）的规则和预算选出的事项简略版，每项含 `open: string[]`，与项目进展使用相同的最新两条有效未决文字及 60 码点截断，不记 Agent 审计 |
 | GET | `/v1/projects/:id/pending-evidence` | `{ records: [{ id, source, t_start }] }`，桌面项目页实时读取最近至多三条尚未进入事项简略版的公开工作记录。依据已确认项目归属及事项整理检查点，兼容未记录 `brief_frames` 的旧检查点。列表不含标题和正文；无符合条件的公开记录或无此项目时返回空列表 |
 | GET | `/v1/projects/:id/pending-evidence/:recordId` | 复核该记录仍在项目的实时待整理列表中，成功后返回与单条原文相同的结构，只含公开版本。记录已删除、转私密或已退出列表时返回 404 |
@@ -435,7 +435,8 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 
 #### 查询范围与来源状态
 
-- `POST /v1/ask` 和设备操作 `ask` 接受可选 `scope` 对象。非空筛选由带时区的闭区间 `from` 和 `to`、单一来源 `source`、`marked_only: true` 组合而成。省略整个对象沿用无筛选行为。日期必须成对，非法或未知字段拒绝。各轮查询都取交集，交集为空就不读。限定重点时证据可带 `mark_id`，只发选区。证据上限和两端处理规则见 `hub/src/ask-contract.json`。
+- `POST /v1/ask` 和设备操作 `ask` 接受可选 `scope` 对象。非空筛选由带时区的闭区间 `from` 和 `to`、单一来源 `source`、`marked_only: true` 组合而成。省略整个对象沿用无筛选行为。日期必须成对，非法或未知字段拒绝。可单独传 `time_zone`（查看设备的 IANA 时区）用于解释自然日和显示首尾时间，缺省沿用后台时区。各轮查询都取交集，交集为空就不读。限定重点时证据可带 `mark_id`，只发选区。证据上限和两端处理规则见 `hub/src/ask-contract.json`。
+- 明确提问记录条数、总时长、最早和最晚时间时，按可见根记录计算全量统计。条数和首尾按原始开始时间筛选。时长取与范围相交的区间并集，跨起点的记录只作元数据引用，缺少有效结束时间时不声称完整时长。返回的首尾出处用于核对，不能据其数量推算总条数。没有可用记录、超时或追问范围不明时不根据样本编造总数。
 - `GET /v1/status` 的 `source_health` 按设备独立计算。本机请求可传 `source_device` 只看指定设备，未指定时汇总。设备操作 `status.get` 自动限定为发起设备，其他状态字段不受影响。
 
 ### 4.6 Agent 读取接口与审计（`user_version` 3）
