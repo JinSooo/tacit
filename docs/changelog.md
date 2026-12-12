@@ -11,6 +11,15 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.18.0 (2026-12-12)
+
+- Screen text is kept for 48 hours. On upgrade, older screen text and its highlights are cleared; titles, apps, URLs and durations stay.
+- Connected AI tools can no longer read private records. You can still find and read them in Tacit.
+- Exclude apps or websites from future screen and browsing history in **Settings › Sources**. **Sources** also flags long gaps in AI conversations and WeChat falling back to screen reading.
+- The timeline folds minor items, shows long stretches in one app or site, and opens **Week in review…** from the **…** menu. Matching Mac and phone recordings of one conversation are grouped.
+- Ask keeps your filters for follow-ups, tells proposals from decisions, checks every matching record for counts and durations, and shows the related quotes when it can't verify a number.
+- Citations open the exact passage. Long conversations without a summary jump in 10-minute steps. Sharing previews just the summary or first paragraph by default.
+
 ### 0.17.0 (2026-12-11)
 
 - Ask from Search with ⌘↩ or press Return when there are no matches.
@@ -136,6 +145,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.16.0 (2026-12-12)
+
+- The first recording asks for the microphone before notifications. After **That's me**, earlier conversations are transcribed in the background, and new clips are saved while older ones are processing.
+- **Cancel** and **Save** stay above the keyboard while you edit a transcript or a name.
+- Open **Week in review** from the calendar. Ask shows what it searched, uses the phone's time zone, tells proposals from decisions and shows the related quotes when it can't verify a number.
+- Citations jump to the matching line. Long conversations without a summary jump in 10-minute steps. Sharing previews just the summary or first paragraph by default.
 
 ### 0.15.1 (2026-12-11)
 
