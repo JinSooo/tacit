@@ -25,6 +25,7 @@ import { createLLM, type LLMRequest, type ReadKey, type Spawn } from "./llm/inde
 import { classifyModelError, modelErrorCategory, type ModelErrorCategory } from "./llm/error-category.ts";
 import type { HubMode } from "./hub-json.ts";
 import contract from "./ask-contract.json";
+import { sceneQuotes } from "./ask-scenes.ts";
 import { recordStatistics } from "./ask-statistics.ts";
 import { applyAskScope, markedEvidence, parseAskScope, withdrawnAskMark, type AskScope } from "./ask-scope.ts";
 
@@ -52,6 +53,7 @@ type AnswerOutput = { status: "answer" | "need_more"; sentences: { text: string;
 export type AskEvidence = {
   n: number; id: string; record_id: string; version_id: string;
   title: string; source: string; t_start: string; quote: string; activity?: string; mark_id?: string;
+  shared_utterances?: Pick<AskEvidence, "record_id" | "version_id" | "source" | "t_start" | "quote">[];
 };
 export type AskResult =
   | { status: "answered"; sentences: { text: string; cites: number[] }[]; evidence: AskEvidence[]; queries: AskQuery[] }
@@ -134,16 +136,17 @@ function planPrompt(input: AskInput, now: number) {
   return `${todayLine(now, input.language, input.scope?.time_zone)}\n\n${historyBlock(input)}${p.question}${input.question}`;
 }
 
-function answerPrompt(input: AskInput, now: number, evidence: AskEvidence[], queries: AskQuery[], final: boolean, partial: boolean) {
+function answerPrompt(hub: HubDB, input: AskInput, now: number, evidence: AskEvidence[], queries: AskQuery[], final: boolean, partial: boolean) {
   const p = PROMPTS[input.language];
   const zone = input.scope?.time_zone;
   const display = (stamp: string) => (zone
     ? Temporal.Instant.fromEpochMilliseconds(Date.parse(stamp)).toZonedDateTimeISO(zone).toString()
     : stamp).slice(0, 16).replace("T", " ");
+  const quotes = sceneQuotes(hub, evidence, input.language, oneLine);
   const lines = evidence.map(item => [
     `[${item.n}] ${display(item.t_start)} · ${item.source} · ${item.title}`,
     ...(item.activity ? [`${p.activity}: ${item.activity}`] : []),
-    item.quote,
+    quotes.get(item) ?? item.quote,
   ].join("\n"));
   return [
     todayLine(now, input.language, input.scope?.time_zone), "",
@@ -519,7 +522,7 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
     for (;;) {
       if (!evidence.items.length && final) return { status: "not_found", queries };
       pending = [...evidence.items];
-      answer = await call<AnswerOutput>(p.answerSystem.join("\n"), answerPrompt(input, now(), evidence.items, queries, final, evidence.partial), ANSWER_SCHEMA, ANSWER_TIMEOUT_MS);
+      answer = await call<AnswerOutput>(p.answerSystem.join("\n"), answerPrompt(hub, input, now(), evidence.items, queries, final, evidence.partial), ANSWER_SCHEMA, ANSWER_TIMEOUT_MS);
       if (!answer.ok) return { status: "error", error: answer.error, queries };
       // 最多补查一轮，然后必须作答。
       if (answer.data.status !== "need_more" || final) break;
