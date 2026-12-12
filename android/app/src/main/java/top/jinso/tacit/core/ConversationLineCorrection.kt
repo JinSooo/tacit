@@ -100,15 +100,30 @@ internal data class SpeakerChoice(val speaker: String, val name: String?)
 /** This recording's speakers plus "我", named where the conversation gave a name. The current speaker is left out. */
 internal fun speakerChoices(body: String, lineIndex: Int, names: Map<String, String>, original: String?):
     Pair<List<SpeakerChoice>, SpeakerChoice?> {
-    val lines = body.split('\n')
-    val current = lines.getOrNull(lineIndex)?.let(::transcriptSpeaker)?.label?.let(::canonicalSpeaker)
-        ?: return emptyList<SpeakerChoice>() to null
-    val seen = linkedSetOf("我")
-    lines.forEach { line -> transcriptSpeaker(line)?.let { seen += canonicalSpeaker(it.label) } }
+    val line = body.split('\n').getOrNull(lineIndex) ?: return emptyList<SpeakerChoice>() to null
+    return speakerChoices(transcriptSpeakerLabels(body), line, names, original)
+}
+
+/** The speakers of one version, plus "我". Scan a version once, not once per line. */
+internal fun transcriptSpeakerLabels(body: String): Set<String> =
+    body.split('\n').mapNotNullTo(linkedSetOf("我")) { line -> transcriptSpeaker(line)?.label?.let(::canonicalSpeaker) }
+
+internal fun speakerChoices(seen: Set<String>, line: String, names: Map<String, String>, original: String?):
+    Pair<List<SpeakerChoice>, SpeakerChoice?> {
+    val current = transcriptSpeaker(line)?.label?.let(::canonicalSpeaker) ?: return emptyList<SpeakerChoice>() to null
     fun rank(label: String) = when (label) { "我" -> -1L; "对方" -> Long.MAX_VALUE; else -> label.drop(3).toLongOrNull() ?: Long.MAX_VALUE }
     fun choice(label: String) = SpeakerChoice(label, names[label.drop(3)])
     val restore = original?.let(::canonicalSpeaker)?.takeIf { it != current && canonicalSpeakerLabel.matches(it) }?.let(::choice)
     return seen.filter { it != current && canonicalSpeakerLabel.matches(it) }.sortedBy(::rank).map(::choice) to restore
+}
+
+/** Picker titles. A name shared by two of these people also shows who is who. */
+internal fun speakerChoiceTitles(choices: List<SpeakerChoice>, display: (String) -> String): List<String> {
+    val shared = choices.mapNotNull { it.name }.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+    return choices.map { choice ->
+        val name = choice.name ?: return@map display(choice.speaker)
+        if (name in shared) "$name · ${display(choice.speaker)}" else name
+    }
 }
 
 internal class TranscriptLineConflict(val revisionId: String?, val currentText: String?) : IllegalStateException()
@@ -195,4 +210,18 @@ internal fun previousTranscriptEdits(root: String, current: TranscriptVersion, v
         at = prior
     }
     return PreviousTranscriptEdits(texts, currentSpeakerChanges(current.body, speakers))
+}
+
+/**
+ * The refused version this one is built on, itself included, following each sentence edit's base revision.
+ * Everything built on a refused version leaves display and upload with it; the newest such edit becomes a draft.
+ */
+internal fun rejectedEditBase(id: String, base: (String) -> String?, rejected: (String) -> Boolean): String? {
+    val seen = mutableSetOf<String>()
+    var revision: String? = id
+    while (revision != null && seen.add(revision)) {
+        if (rejected(revision)) return revision
+        revision = base(revision)
+    }
+    return null
 }

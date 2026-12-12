@@ -39,7 +39,7 @@ class SpeakerPickerTest {
                     ConversationOriginalLine(AnnotatedString("我：红色纸鸢"), speakerBefore = "对方 1",
                         onEdit = {}, onSpeaker = { open = pick })
                     open?.let {
-                        SpeakerPicker(it, busy = false, title = { choice -> choice.name ?: choice.speaker },
+                        SpeakerPicker(it, busy = false, display = { speaker -> speaker },
                             onPick = { speaker -> picked = speaker; open = null }, onDismiss = { open = null })
                     }
                 }

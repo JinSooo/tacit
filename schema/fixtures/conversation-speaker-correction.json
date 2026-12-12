@@ -173,6 +173,35 @@
       "restore": null
     }
   ],
+  "titles": [
+    {
+      "name": "同名的两人附上编号，不同名的只写名字",
+      "choices": [
+        { "speaker": "我", "name": null },
+        { "speaker": "对方 1", "name": "小海" },
+        { "speaker": "对方 2", "name": "小海" },
+        { "speaker": "对方 3", "name": "阿林" },
+        { "speaker": "对方", "name": null }
+      ],
+      "titles": ["我", "小海 · 对方 1", "小海 · 对方 2", "阿林", "对方"]
+    },
+    {
+      "name": "恢复项也算在内",
+      "choices": [
+        { "speaker": "对方 2", "name": "小海" },
+        { "speaker": "对方 1", "name": "小海" }
+      ],
+      "titles": ["小海 · 对方 2", "小海 · 对方 1"]
+    },
+    {
+      "name": "没有重名时不附编号",
+      "choices": [
+        { "speaker": "我", "name": null },
+        { "speaker": "对方 1", "name": "小海" }
+      ],
+      "titles": ["我", "小海"]
+    }
+  ],
   "history": [
     {
       "name": "先改字再改说话人",
