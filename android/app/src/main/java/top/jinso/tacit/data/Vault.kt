@@ -1078,8 +1078,12 @@ class Vault(
             val refused = rejectedLineBase(version.id) ?: continue
             val previous = this@Vault.get(edit.expectedRevisionId) ?: continue
             val savedVersion = destination?.let { lineRejection(refused, it) }?.removePrefix(LINE_CORRECTION_CONFLICT)
+            // The computer's text in a refusal is that of the refused edit's line. For an edit of another line built on
+            // it, only the computer's version is known; its line shows as syncing until that version arrives.
+            val sameLine = refused == version.id || lineCorrection(refused)?.lineIndex == edit.lineIndex
             val conflict = savedVersion?.takeIf { it.startsWith("|") }?.let {
-                lineConflictHeads[refused] ?: TranscriptLineConflict(it.drop(1).ifEmpty { null }, null)
+                lineConflictHeads[refused]?.let { head -> if (sameLine) head else TranscriptLineConflict(head.revisionId, null) }
+                    ?: TranscriptLineConflict(it.drop(1).ifEmpty { null }, null)
             }
             val awaiting = conflict?.takeIf {
                 it.revisionId == null || this@Vault.get(it.revisionId) == null

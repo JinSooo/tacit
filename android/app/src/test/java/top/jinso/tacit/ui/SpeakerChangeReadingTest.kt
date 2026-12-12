@@ -42,4 +42,23 @@ class SpeakerChangeReadingTest {
         assertNull(edited.sentences[0].audio)
         assertNotNull(edited.sentences[1].audio)
     }
+
+    /** Review 2026-12-12 round 2 item 5: after swapping both speakers of one chunk, no line kept the chunk's scene. */
+    @Test fun swappingBothSpeakersOfAChunkStillJoinsThatPersonsTalkAcrossChunks() {
+        val first = HistoryRecord("chunk-1", "android.audio", "Fixture", "对方 1：先把橙色纸鸢挂起来", 10_000, 12_000, null, "normal", null, 0)
+        val second = HistoryRecord("chunk-2", "android.audio", "Fixture", "我：再挂左边那只蓝色的\n对方 1：右边那只也挂上去",
+            12_100, 16_000, null, "normal", null, 0)
+        val details = mapOf(
+            first.id to TranscriptDetail(first.body, participants = mapOf(0 to TranscriptParticipant(scene, 1)),
+                spokenAt = mapOf(0 to 10_000L)),
+            second.id to TranscriptDetail(second.body, participants = mapOf(1 to TranscriptParticipant(scene, 1)),
+                spokenAt = mapOf(0 to 12_100L, 1 to 14_000L)),
+        )
+        val once = second.copy(id = "chunk-2-v2", body = "对方 1：再挂左边那只蓝色的\n对方 1：右边那只也挂上去", corrects = second.id)
+        val twice = second.copy(id = "chunk-2-v3", body = "对方 1：再挂左边那只蓝色的\n我：右边那只也挂上去", corrects = second.id)
+        for ((version, speakers) in listOf(once to listOf("对方 1"), twice to listOf("对方 1", "我"))) {
+            val paragraphs = readableConversation(listOf(ConversationTranscript(first, first), ConversationTranscript(second, version)), details)
+            assertEquals(version.id, speakers, paragraphs.map { it.line.speaker })
+        }
+    }
 }

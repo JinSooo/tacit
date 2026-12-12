@@ -104,6 +104,38 @@ class SpeakerCorrectionVaultTest {
         assertFalse(text in vault.uploadBatch(hub).map { it.first })
     }
 
+    /** Review 2026-12-12 round 2 item 4: a draft of one line showed the refused edit's other line as the current text. */
+    @Test fun aDraftOfAnotherLineBuiltOnARefusedChangeWaitsForTheComputersVersion() = isolated {
+        vault.pairSyncConnection(JSONObject().put("hub", hub.hub).put("device", hub.device))
+        val root = transcript()
+        val first = vault.uploadBatch(hub).map { it.first }
+        vault.applyUploadReceipt(hub, first, JSONObject().put("accepted", first.size).put("duplicates", 0).put("rejected", JSONArray()))
+        val speaker = vault.correctConversationSpeaker(root, TranscriptLineCorrection(root, 0, "Fold the card.", "我"), "对方 2")
+        val sent = vault.uploadBatch(hub).map { it.first }
+        assertEquals(listOf(speaker), sent)
+        vault.correctConversationLine(root, TranscriptLineCorrection(speaker, 1, "Bring the blue paper."), "Bring the red paper.")
+        val computer = JSONObject(requireNotNull(vault.wire(root))).apply {
+            put("id", Ids.next()).put("corrects", root).put("source", Sources.CORRECTION).put("device", "mac-fixture")
+            put("t_start", Instant.ofEpochMilli(requireNotNull(vault.get(speaker)).start).toString())
+            put("body", "[10:10:01] 我：Fold the blue card.\n[10:10:04] 对方 1：Bring the green paper.")
+            remove("source_ref")
+            remove("context")
+        }
+        // The refusal of the line-0 change carries the computer's line 0.
+        val refusal = JSONObject().put("index", 0).put("status", 409).put("errors", JSONArray(listOf(LINE_CORRECTION_CONFLICT)))
+            .put("conflict", JSONObject().put("current_revision_id", computer.getString("id")).put("current_text", "Fold the blue card."))
+        vault.applyUploadReceipt(hub, sent, JSONObject().put("accepted", 0).put("duplicates", 0).put("rejected", JSONArray(listOf(refusal))))
+
+        val waiting = requireNotNull(vault.conflictedConversationLines(root)[1])
+        assertEquals("Bring the red paper.", waiting.input)
+        assertEquals(computer.getString("id"), waiting.awaiting?.revisionId)
+        assertNull(waiting.awaiting?.currentText)
+        vault.applyChanges(hub, listOf(RecordChange.Correction(computer)))
+        val arrived = requireNotNull(vault.conflictedConversationLines(root)[1])
+        assertEquals("Bring the red paper.", arrived.input)
+        assertNull(arrived.awaiting)
+    }
+
     /** Review 2026-12-12 item 8: the name of a speaker whose only line was changed vanished from "Restore". */
     @Test fun theOriginalSpeakerKeepsItsNameAfterTheirLastLineWasChanged() = isolated {
         val root = transcript()
