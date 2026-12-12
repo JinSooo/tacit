@@ -405,8 +405,10 @@ internal suspend fun askComputer(question: String, history: List<AskTurn>, langu
         send("ask", scoped)
     } catch (error: DeviceStatus) {
         // Mac 0.17.0 and earlier reject the unregistered scope field with 400 before reading the question.
-        // Ask again without it; such a Mac reads dates in its own time zone.
-        if (error.status != 400) throw error
+        // Ask again without it; such a Mac reads dates in its own time zone. Only a time zone may be dropped:
+        // retrying without a filter would widen what an older Mac reads.
+        val onlyTimeZone = scoped.getJSONObject("scope").keys().asSequence().toSet() == setOf("time_zone")
+        if (error.status != 400 || !onlyTimeZone) throw error
         send("ask", body)
     }
     return AskReply.read(reply)
