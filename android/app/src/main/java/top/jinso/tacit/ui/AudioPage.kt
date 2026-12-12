@@ -369,28 +369,10 @@ import java.util.concurrent.CompletableFuture
                             else -> NoticeText(notice.text)
                         }
                     }
-                    is RecordingNotice.Models -> Surface(color = tacitColors.fill, shape = MaterialTheme.shapes.medium) {
-                        val padding = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                        if (notice == RecordingNotice.Models.DOWNLOAD) {
-                            Column(padding.fillMaxWidth()) {
-                                Text(strings.text(R.string.recording_models_missing), color = tacitColors.ink)
-                                PrimaryButton(
-                                    strings.text(R.string.models_download_with_size, strings.speechModelSize()),
-                                    downloadModels,
-                                )
-                            }
-                        } else {
-                            SpeechPreparationStatus(
-                                preparation, audio::cancelModelDownload, padding,
-                                retry = if (notice == RecordingNotice.Models.RETRY) {
-                                    {
-                                        app.recentOperations.record(DiagnosticButton.RETRY)
-                                        downloadModels()
-                                    }
-                                } else null,
-                            )
-                        }
-                    }
+                    is RecordingNotice.Models -> RecordingModelNotice(
+                        notice, preparation, downloadModels, audio::cancelModelDownload,
+                        onRetry = { app.recentOperations.record(DiagnosticButton.RETRY) },
+                    )
                     RecordingNotice.VoiceWaiting -> Text(
                         strings.text(R.string.voice_waiting_for_speech),
                         Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -816,6 +798,27 @@ internal fun recordingNotice(
         RecordingNotice.Problem(strings.text(R.string.recording_background_limited), SettingsRoutes.BACKGROUND)
     waitingForVoice -> RecordingNotice.VoiceWaiting
     else -> null
+}
+
+@Composable
+internal fun RecordingModelNotice(
+    notice: RecordingNotice.Models, preparation: SpeechPreparationState,
+    download: () -> Unit, cancel: () -> Unit, onRetry: () -> Unit,
+) {
+    val strings = uiStrings()
+    Surface(color = tacitColors.fill, shape = MaterialTheme.shapes.medium) {
+        val padding = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        if (notice == RecordingNotice.Models.DOWNLOAD) {
+            Column(padding.fillMaxWidth()) {
+                Text(strings.text(R.string.recording_models_missing), color = tacitColors.ink)
+                PrimaryButton(strings.text(R.string.models_download_with_size, strings.speechModelSize()), download)
+            }
+        } else {
+            SpeechPreparationStatus(preparation, cancel, padding, retry = if (notice == RecordingNotice.Models.RETRY) {
+                { onRetry(); download() }
+            } else null)
+        }
+    }
 }
 
 @Composable
