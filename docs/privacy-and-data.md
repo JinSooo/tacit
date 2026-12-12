@@ -89,10 +89,11 @@ Before any record is written to disk or appended by an AI tool, Tacit scans for 
 
 ### Private records
 
-Records marked **Private**:
+When you mark a record **Private** (`private`), you can still search for it and read it in Tacit on an Admin device. Tacit loads the original into memory for viewing and does not sync it to View-only devices.
 
-- Are excluded from Ask evidence, summaries, the Day overview, project progress, desktop widgets, or View-level synced devices.
-- Can still be found if an AI tool explicitly runs `search` or `get`, or viewed temporarily in memory on an Admin device.
+Connected AI tools cannot read the title, excerpts, or text. Their searches and timelines skip the record. Even if a tool has an earlier version’s ID, Tacit only tells it that the record is private. To let AI tools read the record, remove the Private designation first.
+
+Tacit also excludes private records from Ask evidence, summaries, daily overviews, project progress, and desktop widgets.
 
 ## Deletion, corrections & Run log
 

@@ -546,7 +546,7 @@ test("非参数错误失败仍写审计，参数错误不写，鉴权和 Host �
   expect((await read("/v1/audit")).reads).toHaveLength(before);
 });
 
-test("search 跨种类统一分页、时间范围及私密原文读取", async () => {
+test("search 跨种类统一分页、时间范围及私密原文过滤", async () => {
   project("p","/synthetic/foo","needle 摘要"); thread("t",{ brief: "needle 摘要",last_ms: 2000 });
   const records = [fixture({ title: "needle",sensitivity: "private",t_start: new Date(3000).toISOString() }),fixture({ title: "needle",device: "other",t_start: new Date(1000).toISOString() })];
   ctx.db.ingest(records);
@@ -555,16 +555,12 @@ test("search 跨种类统一分页、时间范围及私密原文读取", async (
     const page = await read(`/v1/agent/search?tool=codex&q=needle&limit=1${cursor ? `&cursor=${cursor}` : ""}`);
     const items = [...page.threads,...page.projects,...page.records]; expect(items).toHaveLength(1);
     ids.push(items[0].id); cursor = page.next_cursor;
-    if (items[0].id === hitId(records[0]!.id)) {
-      expect(items[0]).not.toHaveProperty("body");
-      expect(items[0].private).toBe(true);
-      const detail = await read(`/v1/agent/get?tool=codex&level=detail&id=${items[0].id}`);
-      expect(detail.item.private).toBe(true);
-    }
-    expect(ids.length).toBeLessThanOrEqual(4);
+    expect(items[0]).not.toHaveProperty("body");
+    expect(ids.length).toBeLessThanOrEqual(3);
   } while (cursor);
   // 回归（2026-11-12）：线程和项目排在记录前面，不被更新的记录挤到后面几页。
-  expect(ids).toEqual(["t", "p", ...records.map(r => hitId(r.id))]);
+  expect(ids).toEqual(["t", "p", hitId(records[1]!.id)]);
+  expect(await read(`/v1/agent/get?tool=codex&level=detail&id=${hitId(records[0]!.id)}`)).toEqual({ kind: "private_record" });
   const range = await read(`/v1/agent/search?tool=codex&q=needle&from=${new Date(1500).toISOString()}&to=${new Date(2500).toISOString()}`);
   expect(range.threads.map((t: any) => t.id)).toEqual(["t"]); expect(range.records).toEqual([]); expect(range.projects).toEqual([]);
 });
@@ -596,15 +592,18 @@ test("主动查项目时提示归属边界，不能从目录猜测尚未归类�
   expect((await scoped()).records[0].id).toBe(hitId(note.id));
 });
 
-test("私密修正后，显式查到的历史版本和近似命中与 get 一样标明私密", async () => {
+test("私密修正后，严格和近似搜索都找不到历史版本", async () => {
   const record = fixture({ source: "manual.note", title: "合成指示灯", body: "lighthouse prism" });
   ctx.db.ingest([record]);
   const correction = fixture({ source: "manual.correction", corrects: record.id, body: "灯光已熄灭", sensitivity: "private" });
   expect(ctx.db.ingest([correction]).accepted).toBe(1);
   const search = (q: string) => read(`/v1/agent/search?tool=codex&q=${encodeURIComponent(q)}`);
-  const hit = { id: hitId(record.id), private: true };
-  expect((await search("lighthouse")).records[0]).toMatchObject(hit);
-  expect((await search("lighthouse prism beacon")).approximate_records[0]).toMatchObject(hit);
+  for (const q of ["lighthouse", "lighthouse prism beacon"]) {
+    const page = await search(q);
+    expect(page.records).toEqual([]);
+    expect(page).not.toHaveProperty("approximate_records");
+    expect(page.notice).toBe((await search("unrelated")).notice);
+  }
 });
 
 function savedActivity(record: RecordV1, project_id: string | null = null, description = "Synthetic activity finished.") {
@@ -749,7 +748,7 @@ test("Agent 搜索为同一屏幕上下文选代表，翻页不会重新出现�
   const records = [sustained, ...flashes, otherPage, privatePage, session];
   expect(ctx.db.ingest(records).accepted).toBe(records.length);
 
-  const expected = ["t", "p", ...[session, privatePage, otherPage, flashes.at(-1)!].map(r => hitId(r.id))];
+  const expected = ["t", "p", ...[session, otherPage, flashes.at(-1)!].map(r => hitId(r.id))];
   const ids: string[] = [];
   let cursor: string | null = null;
   do {

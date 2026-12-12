@@ -44,6 +44,7 @@ function preload(dir: string, oldHubResponse?: object) {
     if (process.env.RA_EXPECT_EVENT && url.searchParams.get('event') !== process.env.RA_EXPECT_EVENT) throw Error('事件映射错误');
     if (url.searchParams.get('id') === 'busy') return Response.json({error:'数据库忙，稍后再试'}, {status: 503});
     if (url.searchParams.get('id') === 'fail') return new Response('${token}', {status: 500});
+    if (url.searchParams.get('id') === 'private') return Response.json({kind:'private_record', error:'${token}'});
     if (url.searchParams.get('id') === 'missing') return new Response('${token}', {status: 404});
     if (url.searchParams.get('id') === 'bad-input') return Response.json({error:'cursor 无效: ${token}'}, {status: 400});
     if (url.searchParams.get('cwd') === '/slow') return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(Error('超时'))));
@@ -188,7 +189,7 @@ test("MCP 转发参数、默认 brief、错误保密、截断及失败后继续�
     const mock = preload(ctx.dir);
     const inputs = [call(1, "now"), call(2, "get", { id: "p" }), call(3, "search", { query: "合成 & 关键词", from: "2026-11-08T00:00:00Z", to: "2026-11-09T00:00:00Z", limit: 2, cursor: "a+/=" }), call(4, "timeline", { device: "mac", limit: 3, cursor: "next" }), call(5, "get", { id: "fail" }), call(6, "get", { id: "long", level: "evidence" }), call(7, "now"), call(8, "get", { id: "missing" }),
       call(9, "project", { cwd: "/synthetic" }), call(10, "project", { cwd: "/empty" }), call(11, "project", { cwd: "relative" }),
-      call(12, "get", { id: "bad-input", cursor: "broken" })];
+      call(12, "get", { id: "bad-input", cursor: "broken" }), call(13, "get", { id: "private" })];
     const result = await run(ctx.dir, ["mcp", "--tool", "future-tool"], inputs.join("\n"), {}, mock);
     expect(result.code).toBe(0); expect(result.stderr).toBe("");
     const messages = result.stdout.trim().split("\n").map(line => JSON.parse(line));
@@ -211,6 +212,9 @@ test("MCP 转发参数、默认 brief、错误保密、截断及失败后继续�
     expect(messages[8].result.content[0].text).toBe("合成上下文\n第二行");
     expect(messages[9].result.content[0].text).toBe("No Tacit project matches this directory. Pass the repository's absolute working directory as cwd, or use search with a project keyword to find source records.");
     expect(messages[10].result).toEqual({ isError: true, content: [{ type: "text", text: "cwd must be an absolute path" }] });
+    expect(messages[12].result).toEqual({ isError: true, content: [{ type: "text",
+      text: "This record is private. Tacit does not share private records with AI tools.",
+    }] });
     expect(messages[11].result).toEqual({ isError: true, content: [{ type: "text", text: "Tacit rejected the tool parameters. Check the tool's input schema and try again." }] });
   } finally { ctx.cleanup(); }
 });

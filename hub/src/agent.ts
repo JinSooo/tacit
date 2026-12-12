@@ -1,6 +1,6 @@
 import { retentionMs } from "./operation-events.ts";
 import { DEFAULT_EXCLUDED_TOOLS, excludedSession } from "./distill/session-purpose.ts";
-import { currentNow } from "./now-status.ts";
+import { currentNow, nowSummary } from "./now-status.ts";
 import { logFailure } from "./diagnostics.ts";
 import { isDatabaseBusy } from "./db-busy.ts";
 import { createHash } from "node:crypto";
@@ -8,16 +8,16 @@ import { isAbsolute, resolve, win32 } from "node:path";
 import { toLocalIso, ulid, type RecordV1 } from "../../packages/record/index.ts";
 import type { HubDB } from "./db.ts";
 import { approximateQueryTerms, approximateRecordExcerpt, recordSearchExcerpt, selectApproximateRecordMatches } from "./record-search.ts";
-import { publicRecord, recordRoot, versionReferences, type VersionReference } from "./record-catalog.ts";
+import { publicRecord, publicThreadInput, recordRoot, versionReferences, type VersionReference } from "./record-catalog.ts";
 import { localDayBounds, localDayStart, localDayStartAt } from "./local-date.ts";
-import { overviewFromDayItems, type DraftItem, type ReviewItem } from "./distill/day-review.ts";
+import { overviewFromDayItems, type DraftItem, type ReviewDetail, type ReviewItem } from "./distill/day-review.ts";
 import { timelineDayDates } from "./timeline.ts";
 import { summaryMatches } from "./summary-search.ts";
 import { estimateTokens, fitItem, fitsResponse, sourceVersionId } from "./agent-response.ts";
 export { estimateTokens, AGENT_TEXT_LIMIT } from "./agent-response.ts";
 import { InputError } from "./input-error.ts";
 import { redactString } from "./redact.ts";
-import { DistillStore, type Project, type Thread } from "./distill/store.ts";
+import { canShareTimelineItem, DistillStore, type Fact, type Project, type Thread } from "./distill/store.ts";
 import { projectForPath, projectForRemote, resolveRepoRoot } from "./distill/repos.ts";
 import { ignoredRepo } from "./distill/rules.ts";
 import { GENERAL_DEFAULTS, readGeneral } from "./general-settings.ts";
@@ -124,6 +124,21 @@ function truncateOpen(text: string, lang: Lang) {
 
 const recordTier = (source: string) => SKELETON_SOURCES.has(source) ? 1 : 0;
 
+// Corrections withdraw cached prose, but user-edited facts survive. A summary can repeat a
+// fact or a quote anywhere in its text. Only its individual public sources can then be shared.
+function shareableSummary(table: "threads" | "projects") {
+  const thread = table === "threads";
+  const owner = thread ? "a.thread_id=threads.id" : "a.thread_id IN (SELECT id FROM threads WHERE project_id=projects.id)";
+  const field = thread ? "thread_id" : "project_id";
+  return `(NOT EXISTS (SELECT 1 FROM assignments a WHERE ${owner})
+      OR EXISTS (SELECT 1 FROM assignments a JOIN frame_records fr ON fr.frame_id=a.frame_id
+        JOIN records r ON r.id=fr.record_id WHERE ${owner} AND ${publicRecord}))
+    AND NOT EXISTS (SELECT 1 FROM derived_record_refs ref LEFT JOIN records r ON r.id=ref.record_id
+      WHERE ref.kind='${thread ? "thread" : "project"}' AND ref.owner_id=${table}.id AND NOT ${publicRecord})
+    AND NOT EXISTS (SELECT 1 FROM facts f JOIN json_each(f.evidence) e LEFT JOIN records r ON r.id=e.value
+      WHERE f.${field}=${table}.id AND f.invalid_at IS NULL AND NOT ${publicRecord})`;
+}
+
 function compactContext(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const input = value as Record<string, unknown>, output: Record<string, unknown> = {};
@@ -138,9 +153,9 @@ function compactRecord(record: Item, ref: VersionReference, extra: Item = {}): I
   const value: Item = {
     id: record.id, record_id: ref.record_id, version_id: ref.version_id, content_hash: ref.content_hash,
     title: record.title, source: record.source, source_name: pluginSessionName(record.source, record.context), device: record.device, source_ref: record.source_ref,
-    t_start: record.t_start, t_end: record.t_end, sensitivity: ref.private ? "private" : record.sensitivity,
+    t_start: record.t_start, t_end: record.t_end, sensitivity: record.sensitivity,
     ...(record.body_expired ? { body_expired: true, body: "", capture: { method: record.capture.method } } : {}),
-    ...(ref.private ? { private: true } : {}), ...extra,
+    ...extra,
   };
   const context = compactContext(record.context);
   if (context) value.context = context;
@@ -225,7 +240,9 @@ export class AgentReads {
     if (params.has("event") && !["startup", "resume", "clear", "compact"].includes(params.get("event")!)) throw new InputError("event 无效");
     const project = this.projectAt(cwd, remote);
     if (!project) return { value: { text: "", project_id: null, tokens_est: 0 }, ids: [] };
-    const result = this.projectContext(project, { includeEvidence: !includeCache, showScope: !includeCache && !params.has("event") });
+    const visible = this.readableThreads();
+    const result = this.projectContext(project, { includeEvidence: !includeCache,
+      showScope: !includeCache && !params.has("event"), thread: t => visible(t.id) });
     if (!includeCache) return result;
     const { repos, remotes } = project.keys;
     return { ids: result.ids, value: { ...result.value, cache: {
@@ -234,6 +251,12 @@ export class AgentReads {
       result_ids: result.ids,
       synced_at: new Date().toISOString(),
     } } };
+  }
+
+  private readableThreads() {
+    // Historical now snapshots may name a task no longer in the live list. Check its sources by ID.
+    const query = this.hub.db.prepare(`SELECT 1 FROM (SELECT ? AS id) threads WHERE ${shareableSummary("threads")}`);
+    return (id: string) => !!query.get(id);
   }
 
   private openFacts(threadId: string, limit: number): string[] {
@@ -378,9 +401,17 @@ export class AgentReads {
   private now() {
     const { language } = readGeneral(this.hub);
     type ThreadList = { threads?: { thread_id: string }[] };
-    const now = currentNow(this.hub, Date.now(), language, { agent: true }) as {
+    const clock = Date.now();
+    const now = currentNow(this.hub, clock, language, { agent: true }) as {
       detail?: ThreadList; drafts?: { record_ids: string[] }[]; history?: { detail?: ThreadList };
     } | null;
+    const summary = now?.history ?? now;
+    if (summary?.detail?.threads?.length) {
+      const visible = this.readableThreads();
+      if (summary.detail.threads.some(t => !visible(t.thread_id))) {
+        Object.assign(summary, nowSummary(this.store, clock, visible, language));
+      }
+    }
     const value: Item = { notice: framing[language].notice, now };
     if (now && !fitsResponse(value)) {
       value.truncated = true;
@@ -416,7 +447,7 @@ export class AgentReads {
     if (segment) return this.segment(segment[1]!, segment[2]!, params);
     const id = /^\d{4}-\d{2}-\d{2}$/.test(asked) ? asked : this.store.threadId(asked);
     const kind = /^\d{4}-\d{2}-\d{2}$/.test(id) ? "day" : this.store.thread(id) ? "thread" : "project";
-    let item: Item | null = kind === "day" ? this.store.dayView(id, { agent: true }) : this.store.view(kind === "thread" ? "threads" : "projects",id,level);
+    let item: Item | null = kind === "day" ? this.dayView(id, { agent: true }) : this.summaryView(kind === "thread" ? "threads" : "projects", id, level);
     if (!item) return this.record(asked, level, params);
     if (params.has("cursor")) throw new InputError("cursor 只用于原始记录续读");
     // 评测和发布检查的读取不算真实使用，不触发按需重写。
@@ -433,6 +464,40 @@ export class AgentReads {
     return { value, ids: [...ids], status: 200 };
   }
 
+  private summaryView(table: "threads" | "projects", id: string, level: string) {
+    const item = this.store.view(table, id, level);
+    if (!item || this.hub.db.prepare(`SELECT 1 FROM ${table} WHERE id=? AND ${shareableSummary(table)}`).get(id)) return item;
+    // store.view already checks historical facts and filters the evidence records in SQL.
+    const facts = item.facts as Fact[] | undefined;
+    const refs = versionReferences(this.hub.db, facts?.flatMap(f => f.evidence) ?? []);
+    return { id, records: item.records, facts: facts?.filter(f => f.evidence.every(rid => refs.get(rid)?.private === false)) };
+  }
+
+  // Recheck stored reviews before creating segments, headings, cursors or audit IDs. Live
+  // drafts and focus blocks already select public versions. Use the full saved membership
+  // here because the date get deliberately omits member IDs from its response.
+  private hiddenDayRecords(date: string) {
+    const visible = this.hub.frozen ? publicRecord : publicThreadInput;
+    return new Set(this.hub.db.prepare<[string], string>(`SELECT r.id FROM derived_record_refs ref
+      CROSS JOIN records r ON r.id=ref.record_id WHERE ref.kind='day' AND ref.owner_id=? AND NOT (${visible})`)
+      .pluck().all(date));
+  }
+
+  private dayView(date: string, options: Parameters<DistillStore["dayView"]>[1]) {
+    const row = this.store.dayView(date, options);
+    if (!row?.detail) return row;
+    const hidden = this.hiddenDayRecords(date);
+    if (!hidden.size) return row;
+    const original = this.store.day(date)?.detail as ReviewDetail;
+    const allowed = new Set(original.items?.filter(item => !hidden.has(item.id.split(":")[0]!) &&
+      canShareTimelineItem(item, original, id => !hidden.has(id))).map(item => item.id));
+    row.brief = null;
+    row.detail.summary = null;
+    delete row.detail.timeline;
+    row.detail.items = row.detail.items?.filter((item: ReviewItem) => item.kind === "focus" || allowed.has(item.id));
+    return row;
+  }
+
   private record(id: string, level: string, params: URLSearchParams, pinned?: string) {
     const requested = pinned ?? (params.has("version_id") ? required(params, "version_id", 128) : null);
     const r = requested ? this.hub.stored(requested) : this.hub.effective(id) ?? this.hub.stored(id);
@@ -442,6 +507,8 @@ export class AgentReads {
     if (!ref || refs.get(id)?.record_id !== ref.record_id) {
       return { value: { error: "指定的记录版本不属于这条记录" }, ids: [], status: 404 };
     }
+    // Check both the supplied handle and the resolved version on every page, before reporting cursor changes.
+    if (ref.private || refs.get(id)!.private) return { value: { kind: "private_record" }, ids: [] };
     const item = compactRecord(r, ref, { id, ...(r.corrects ? { corrects: r.corrects } : {}) });
     const value: Item = { notice: this.notice, kind: "record", item, next_cursor: null };
     if (level === "brief") {
@@ -485,6 +552,8 @@ export class AgentReads {
     const item = ([...(day?.detail?.items ?? []), ...(day?.drafts ?? [])] as (ReviewItem | DraftItem)[])
       .find(item => item.id === id);
     if (!item) return { value: { error: "内容不存在或已删除" }, ids: [], status: 404 };
+    const hidden = "excerpt" in item || item.kind === "focus" ? new Set<string>() : this.hiddenDayRecords(date);
+    if (hidden.has(id.split(":")[0]!)) return { value: { error: "内容不存在或已删除" }, ids: [], status: 404 };
     const handle = segmentHandle(date, id);
     let after: Position = null;
     if (params.has("cursor")) {
@@ -495,11 +564,15 @@ export class AgentReads {
       after = c[1];
     }
     const evidence: Item[] = [], versionIds: string[] = [];
-    const value = { notice: this.notice, kind: "segment", item: timelineSegment(date, item), evidence, next_cursor: null as string | null };
+    // An old handle for a mixed segment can still page through its public sources.
+    const shareText = !hidden.size || "excerpt" in item || canShareTimelineItem(item, this.store.day(date)?.detail, rid => !hidden.has(rid));
+    const value = { notice: this.notice, kind: "segment", item: shareText ? timelineSegment(date, item) : { id: handle },
+      evidence, next_cursor: null as string | null };
     const excerpt = recordSearchExcerpt(this.hub, []);
     const members = this.hub.db.prepare<[string], { id: string; t_start_ms: number; t_start: string; source: string }>(`
       SELECT r.id,r.t_start_ms,r.t_start,r.source FROM records r WHERE r.id IN (SELECT value FROM json_each(?))
       AND ${publicRecord} ORDER BY r.t_start_ms,r.id`).all(JSON.stringify(item.record_ids ?? []));
+    if (!shareText && !members.length) return { value: { error: "内容不存在或已删除" }, ids: [], status: 404 };
     let previous = after;
     for (const member of members) {
       if (after && (member.t_start_ms < after[0] || member.t_start_ms === after[0] && member.id <= after[1])) continue;
@@ -547,16 +620,14 @@ export class AgentReads {
     if (q) rp.set("q", q);
     if (cursor.records) rp.set("cursor",encode(cursor.records));
     const recordOptions = {
-      collapseScreenMatches: !!q, prioritizeContent: true,
-      ...(project && {
-        recordFilter: `EXISTS (SELECT 1 FROM frame_records f JOIN assignments a ON a.frame_id=f.frame_id
-          JOIN threads t ON t.id=a.thread_id WHERE f.record_id=(${recordRoot("r")}) AND t.project_id=?)`,
-        recordFilterArgs: [project],
-      }),
+      collapseScreenMatches: !!q, prioritizeContent: true, publicAliasesOnly: true,
+      recordFilter: project ? `${publicRecord} AND EXISTS (
+        SELECT 1 FROM frame_records f JOIN assignments a ON a.frame_id=f.frame_id
+        JOIN threads t ON t.id=a.thread_id WHERE f.record_id=(${recordRoot("r")}) AND t.project_id=?)` : publicRecord,
+      recordFilterArgs: project ? [project] : [],
     };
     const records = this.hub.list(rp, recordOptions);
     const strictPage = records.records.slice(0, limit);
-    const versions = versionReferences(this.hub.db, strictPage.map(r => r.participant_match?.revision_id ?? r.id!));
     const excerptFor = strictPage.length ? recordSearchExcerpt(this.hub, terms) : undefined;
     for (const record of strictPage) {
       const { body, participant_match, ...r } = record, excerpt = participant_match?.text ?? excerptFor!(r.title!, body ?? "");
@@ -564,13 +635,13 @@ export class AgentReads {
         ...searchRecord({ ...r, id: participant_match.revision_id }, excerpt),
         record_id: r.id, line_index: participant_match.line_index,
       } : searchRecord(r, excerpt);
-      if (versions.get(participant_match?.revision_id ?? r.id!)?.private) Object.assign(item, { private: true });
       candidates.push({ kind: "records", ms: Date.parse(r.t_start!), id: r.id!, item });
     }
     let more = records.next_cursor !== null || records.records.length > limit;
     const includeSummaries = !!q && source === null && device === null;
     for (const kind of includeSummaries ? ["threads","projects"] as const : []) {
       const { where, args } = summaryMatches(kind, terms);
+      where.push(shareableSummary(kind));
       if (project) { where.push(kind === "threads" ? "project_id=?" : "id=?"); args.push(project); }
       if (times.from !== null) { where.push("COALESCE(last_ms,0)>=?"); args.push(times.from); }
       if (times.to !== null) { where.push("COALESCE(last_ms,0)<=?"); args.push(times.to); }
@@ -629,7 +700,6 @@ export class AgentReads {
     const recordIds = result.records.map(r => sourceVersionId(r.id)!);
     if (firstWithKeywords && records.records.length < 3) {
       const matches = selectApproximateRecordMatches(this.hub, rp, recordOptions, records.records.map(row => row.id!));
-      for (const [id, ref] of versionReferences(this.hub.db, matches.map(m => m.id))) versions.set(id, ref);
       const approximate_records: Item[] = [];
       const hint = "These approximate results use relaxed matching; verify the original with get before relying on them.";
       for (const match of matches) {
@@ -637,7 +707,7 @@ export class AgentReads {
         if (!record) continue;
         const { id, match_mode, matched_terms, missing_terms } = match;
         const item = { ...searchRecord(record, approximateRecordExcerpt(this.hub, match, record.title, record.body)),
-          ...(versions.get(id)?.private && { private: true }), match_mode, matched_terms, missing_terms };
+          match_mode, matched_terms, missing_terms };
         approximate_records.push(item);
         if (!fitsResponse({ ...value, approximate_records, hint })) { approximate_records.pop(); continue; }
         ids.push(id);
@@ -645,7 +715,9 @@ export class AgentReads {
       }
       if (approximate_records.length) Object.assign(value, { approximate_records, hint });
     }
-    return { value, ids, versions: recordIds.flatMap(id => versions.get(id) ?? []), project };
+    // Named participant hits point to the current transcript revision, not the root used for pagination.
+    const versions = versionReferences(this.hub.db, recordIds);
+    return { value, ids, versions: [...versions.values()], project };
   }
 
   private timeline(params: URLSearchParams, remote: string | null, focus = true): ReadResult {
@@ -671,7 +743,7 @@ export class AgentReads {
     let taken = 0, previous: TimelineCursor | null = null;
     for (const date of timelineDayDates(this.hub, times.from, upper, now)) {
       if (date === after?.[0] && after[1] === null) continue;
-      const row = this.store.dayView(date, { historicalDrafts: true, now, focus });
+      const row = this.dayView(date, { historicalDrafts: true, now, focus });
       if (!row) continue;
       const items = ([...(row.detail?.items ?? []), ...(row.drafts ?? [])] as (ReviewItem | DraftItem)[])
         .filter(item => {
