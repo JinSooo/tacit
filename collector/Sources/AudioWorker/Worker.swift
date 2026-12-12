@@ -205,7 +205,7 @@ final class Worker {
 
   func recover(_ locator: String, loadTranscriber: () throws -> any Transcription) async throws {
     let lease = try store.lockWorker()
-    defer { try? lease.close() }
+    defer { lease.releaseWorkerLock() }
     try await recover(store.takeRecoveryRequest(locator), loadTranscriber: loadTranscriber)
   }
 
@@ -259,7 +259,7 @@ final class Worker {
 
   func run() async throws -> Int {
     let lease = try store.lockWorker()
-    defer { try? lease.close() }
+    defer { lease.releaseWorkerLock() }
     if !store.allowsRelisten {
       do { try store.clearRelistenIndices() } catch { fputs("relisten_index_clear_failed\n", stderr) }
     }

@@ -4,6 +4,15 @@ import Darwin
 import Security
 import CollectorCore
 
+extension FileHandle {
+  // A concurrent spawn may still hold a copy until exec, even with O_CLOEXEC.
+  // Closing our descriptor alone would leave the next worker seeing a stale lock.
+  package func releaseWorkerLock() {
+    _ = flock(fileDescriptor, LOCK_UN)
+    try? close()
+  }
+}
+
 /// 采集端和 worker 共用；不会把解密后的音频写到临时文件。
 public final class AudioStore {
   public let root: URL
@@ -362,7 +371,7 @@ public final class AudioStore {
     guard preview.root == root else { throw AudioError.invalidPath }
     guard preview.bytes > 0 else { return 0 }
     let lease = try lockWorker()
-    defer { try? lease.close() }
+    defer { lease.releaseWorkerLock() }
     var removed: Int64 = 0
     for (id, item) in preview.conversations {
       let metadataURL = item.directory.appendingPathComponent("meta.json")
