@@ -132,8 +132,7 @@ package final class AudioAnalyzer {
     try inference().transcribe(samples)
   }
   package func audio(_ segment: AudioSegment, _ meta: AudioMetadata) throws -> [Float] {
-    let decoded = try decode(store.readSegment(segment.file, meta: meta))
-    return WorkerLogic.trimPadding(decoded)
+    try store.readSamples(segment.file, meta: meta, decode: decode)
   }
 
   package func tagsMusic(_ segment: AudioSegment, in meta: AudioMetadata) -> Bool {
@@ -282,8 +281,7 @@ package final class AudioAnalyzer {
   }
 
   private func clipAudio(_ clip: SpeechClip, _ meta: AudioMetadata, selected: RecoverableRecording.Clip? = nil) throws -> (samples: [Float], frames: Range<Int>) {
-    let samples = try selected.map { WorkerLogic.trimPadding(try decode(store.readRecoveryClip($0, in: meta))) }
-      ?? audio(meta.segments[clip.source], meta)
+    let samples = try store.readSamples(meta.segments[clip.source].file, meta: meta, selected: selected, decode: decode)
     guard let range = clip.samples else { return (samples, samples.indices) }
     let frames = range.clamped(to: samples.indices)
     return (Array(samples[frames]), frames)

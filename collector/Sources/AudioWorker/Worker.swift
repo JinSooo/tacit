@@ -241,6 +241,7 @@ final class Worker {
                        start: AudioPolicy.date(original.t_start)!, end: AudioPolicy.date(original.t_end),
                        context: RecordContext(app: app), title: record["title"] as! String,
                        body: record["body"] as! String, capture: Capture(method: "asr"))
+    let originalBody = plain.body
     plain = RecordRedaction.record(plain)
     record["title"] = plain.title; record["body"] = plain.body
     record["sensitivity"] = plain.sensitivity; record["redactions"] = plain.redactions
@@ -254,6 +255,9 @@ final class Worker {
     guard receipt.accepted == 1 || receipt.verified_duplicates == 1 else { throw RecordingRecoveryError.unconfirmedSelection }
     var completed = original
     try completed.finishRecovery(at: Date())
+    if receipt.accepted == 1, plain.body == originalBody {
+      try? store.saveSegmentLocators(speech, for: completed, rootID: original.id)
+    }
     try store.updateMetadata(completed)
   }
 
@@ -358,7 +362,10 @@ final class Worker {
             }
             let response = try await post("/v1/ingest", ["device": device, "records": [record]], trace: trace)
             guard let receipt = DeliveryReceipt.decode(response, batchCount: 1), receipt.rejected.isEmpty else { throw WorkerError.response }
-            if let recordID = record["id"] as? String { saved = (recordID, receipt, !speech.isEmpty) }
+            if let recordID = record["id"] as? String {
+              saved = (recordID, receipt, !speech.isEmpty)
+              if receipt.accepted == 1 { try? store.saveSegmentLocators(ordered, for: meta, rootID: recordID) }
+            }
           }
         }
         guard try conversationExists(meta) else { continue }
@@ -415,6 +422,7 @@ final class Worker {
     let relabelUntil = Date().addingTimeInterval(300)
     var relabelLeft = false
     for meta in (all.reversed() + newlySavedMeetings) where meta.status == .done && meta.manually_recovered != true {
+      guard (try? store.audioGeneration(meta)) == 0 else { continue }
       guard Date() < relabelUntil else { relabelLeft = true; break }
       if sync.delete_conversations.contains(meta.id) || AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: sync.retention_days, purgeBefore: AudioPolicy.date(sync.purge_before)) { continue }
       let current = (try? cacheURL(meta)).flatMap { try? store.readPrivateData(at: $0) }.flatMap { try? JSONDecoder().decode(SpeakerCache.self, from: $0) }
@@ -442,7 +450,7 @@ final class Worker {
       FileManager.default.createFile(atPath: marker.path, contents: Data(), attributes: [.posixPermissions: 0o600])
     }
     for request in sync.sample_requests {
-      guard var meta = all.first(where: { $0.id == request.conversation_ref }), meta.status != .open, meta.removing_original_audio != true, meta.manually_recovered != true,
+      guard var meta = all.first(where: { $0.id == request.conversation_ref }), (try? store.audioGeneration(meta)) == 0, meta.status != .open, meta.removing_original_audio != true, meta.manually_recovered != true,
         !sync.delete_conversations.contains(meta.id), !AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: sync.retention_days, purgeBefore: AudioPolicy.date(sync.purge_before)) else { continue }
       do {
         meta.segments.sort { AudioPolicy.date($0.t_start)! == AudioPolicy.date($1.t_start)! ? $0.file < $1.file : AudioPolicy.date($0.t_start)! < AudioPolicy.date($1.t_start)! }

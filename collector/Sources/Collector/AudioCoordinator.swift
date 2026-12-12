@@ -471,7 +471,7 @@ final class AudioCoordinator: @unchecked Sendable {
       current = meta
     }
     let file = String(format: "%@-%04d.enc", track.rawValue, meta.segments.filter { $0.track == track }.count + 1)
-    try store.writeSegment(AudioCodec.encode(samples), file: file, meta: meta)
+    try store.capture(samples, file: file, meta: meta, start: start, end: end)
     meta.segments.append(AudioSegment(file: file, track: track, start: start, end: end, dbfs: AudioPipeline.dbfs(samples)))
     let now = time ?? Date()
     let read = readMeetingMicrophone ?? (enabled && !startGuard.blocked ? microphoneInputBundles : nil)
@@ -849,8 +849,7 @@ final class AudioCoordinator: @unchecked Sendable {
           defer { try? lease.close() }
           let (meta, clip) = try storage.resolveRecoveryPlayback(request)
           try policy.check(meta)
-          let input = try storage.readRecoveryClip(clip, in: meta)
-          return WorkerLogic.wav(WorkerLogic.trimPadding(try AudioCodec.decode(input)))
+          return try WorkerLogic.wav(storage.readSamples(clip.id, meta: meta, selected: clip))
         }, completion: { result in
           guard (try? self.config.hubRoute()) == route else {
             continuation.resume(throwing: RecordingRecoveryError.expired); return

@@ -7,7 +7,7 @@ import CollectorCore
 /// 采集端和 worker 共用；不会把解密后的音频写到临时文件。
 public final class AudioStore {
   public let root: URL
-  private let key: SymmetricKey
+  let key: SymmetricKey
   private let fm = FileManager.default
   #if DEBUG
   private let recoveryReadLock = NSLock()
@@ -159,6 +159,8 @@ public final class AudioStore {
       for dir in try fm.contentsOfDirectory(at: day, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey]) {
         try rejectLink(dir)
         guard try dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { continue }
+        let disk = CutDisk(directory: dir, key: key)
+        guard (try? disk.journal().blocked) == false else { continue }
         guard readOnly else { result.append(try readMetadata(at: dir, readOnly: false)); continue }
         let key = dir.standardizedFileURL.path
         result.append(try cachedMetadata(at: dir, key: key))
@@ -248,14 +250,21 @@ public final class AudioStore {
     try validateFile(file)
     let dir = try directory(for: meta)
     try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    let sealed = try AES.GCM.seal(aac, using: key)
-    guard let data = sealed.combined else { throw AudioError.invalidMetadata }
-    try atomic(data, to: dir.appendingPathComponent(file))
+    let disk = CutDisk(directory: dir, key: key)
+    try disk.locked {
+      try requireLegacy(dir)
+      let sealed = try AES.GCM.seal(aac, using: key)
+      guard let data = sealed.combined else { throw AudioError.invalidMetadata }
+      try atomic(data, to: dir.appendingPathComponent(file))
+    }
   }
   public func readSegment(_ file: String, meta: AudioMetadata) throws -> Data {
     try validateFile(file)
-    let url = try directory(for: meta).appendingPathComponent(file); try rejectLink(url)
-    return try decryptSegment(Data(contentsOf: url))
+    let disk = try disk(for: meta)
+    return try disk.locked {
+      try requireLegacy(disk.directory)
+      return try decryptSegment(disk.bytes(disk.directory.appendingPathComponent(file)))
+    }
   }
 
   public func readRecoveryClip(_ clip: RecoverableRecording.Clip, in meta: AudioMetadata) throws -> Data {
@@ -267,6 +276,7 @@ public final class AudioStore {
 
   func readRecoverySegment(at url: URL) throws -> (fingerprint: String, data: Data) {
     try rejectLink(url)
+    try requireLegacy(url.deletingLastPathComponent())
     #if DEBUG
     recoveryReadLock.withLock { recoveryReadCount += 1 }
     #endif
@@ -279,15 +289,18 @@ public final class AudioStore {
     try AES.GCM.open(AES.GCM.SealedBox(combined: encrypted), using: key)
   }
 
-  /// Look up the recording by its original transcript's path without migrating metadata or scanning the day.
-  package func transcriptMetadata(reference: String, start: String) throws -> AudioMetadata {
-    try readMetadata(at: recoveryDirectory(day: String(start.prefix(10)), id: reference), readOnly: true)
-  }
-
   package func containsSegment(_ segment: AudioSegment, in meta: AudioMetadata) -> Bool {
-    guard let directory = try? directory(for: meta),
-          (try? stamp(directory.appendingPathComponent(segment.file))) != nil else { return false }
-    return true
+    guard let disk = try? disk(for: meta) else { return false }
+    return (try? disk.locked {
+      if let active = try disk.readable() {
+        guard active.timings[segment.file] != nil else { return false }
+        if let block = active.blocks[segment.file] {
+          let folder = try disk.folder(block.generation)
+          return block.parts.compactMap(\.fileID).allSatisfy { (try? stamp(folder.appendingPathComponent($0.uuidString))) != nil }
+        }
+      }
+      return (try? stamp(disk.directory.appendingPathComponent(segment.file))) != nil
+    }) == true
   }
 
   public struct SavedAudioPreview: Sendable {
@@ -325,7 +338,7 @@ public final class AudioStore {
       // Verify the metadata associated with that exact file. It may have changed during inventory.
       guard try readMetadata(at: dir, readOnly: true) == meta else { continue }
       var segments: [String: ReclaimableFile] = [:]
-      for name in Set(meta.segments.map(\.file)) {
+      for name in try audioFiles(meta) {
         if let file = try ReclaimableFile.read(dir.appendingPathComponent(name)) { segments[name] = file }
       }
       guard !segments.isEmpty else { continue }
@@ -374,6 +387,8 @@ public final class AudioStore {
             try Self.canRemoveSavedAudio(meta, hasSpeakerMapping: hasSpeakerMapping(meta), pendingSamples: pendingSamples)
       else { continue }
       // Fence the worker before deleting any file. Keep all metadata, speaker state and text.
+      let currentNames = try audioFiles(meta)
+      guard Set(item.segments.keys).isSubset(of: currentNames) else { continue }
       let currentFiles = try item.segments.filter { name, identity in
         try ReclaimableFile.read(item.directory.appendingPathComponent(name)) == identity
       }
@@ -411,14 +426,23 @@ public final class AudioStore {
     guard (0...365).contains(retentionDays), deleting.allSatisfy(AudioPolicy.validID) else { throw AudioError.invalidMetadata }
     let all = try conversations(readOnly: true)
     var deleted: [String] = []
+    var blocked = Set<String>()
+    for dir in try cutDirectories() {
+      let disk = CutDisk(directory: dir, key: key)
+      if (try? disk.journal().progress == nil) != true { blocked.insert(disk.id) }
+    }
     for meta in all where meta.status != .open {
       if deleting.contains(meta.id) || AudioPolicy.shouldDelete(meta, now: now, retentionDays: retentionDays,
         purgeBefore: purgeBefore, preservingPending: preservingPending) {
-        try fm.removeItem(at: directory(for: meta)); deleted.append(meta.id)
+        let disk = try disk(for: meta)
+        try disk.locked(exclusive: true) {
+          guard try disk.journal().progress == nil else { blocked.insert(meta.id); return }
+          try fm.removeItem(at: disk.directory); deleted.append(meta.id)
+        }
       }
     }
     // 已不在本机的目录也可以确认删除，仍在录的不能 ack。
-    return Array(Set(deleted + deleting.filter { id in !all.contains { $0.id == id && $0.status == .open } }))
+    return Array(Set(deleted + deleting.filter { id in !blocked.contains(id) && !all.contains { $0.id == id && $0.status == .open } }))
   }
   public func recoverInterrupted() throws {
     for var meta in try conversations() where meta.status == .open {
@@ -443,6 +467,11 @@ public final class AudioStore {
   }
   /// 旧 JSON 首次读取时原位加密，任何解密/JSON 校验失败均保留原文件并报错。
   public func readPrivateData(at url: URL, migrate: Bool = true) throws -> Data {
+    let dir = url.deletingLastPathComponent()
+    if try CutDisk(directory: dir, key: key).journal().blocked { throw SegmentCutError.blocked }
+    return try documentData(at: url, migrate: migrate)
+  }
+  func documentData(at url: URL, migrate: Bool) throws -> Data {
     try validateDocument(url)
     let data = try Data(contentsOf: url)
     if data.starts(with: Self.documentHeader) {
@@ -455,14 +484,27 @@ public final class AudioStore {
   }
   public func writePrivateData(_ data: Data, to url: URL) throws {
     try validateDocument(url)
-    let box = try AES.GCM.seal(data, using: key, authenticating: Data(url.lastPathComponent.utf8))
-    guard let encrypted = box.combined else { throw AudioError.invalidMetadata }
-    try atomic(Self.documentHeader + encrypted, to: url)
+    let disk = CutDisk(directory: url.deletingLastPathComponent(), key: key)
+    try disk.locked {
+      let state = try disk.journal()
+      guard !state.blocked else { throw SegmentCutError.blocked }
+      if state.active != nil {
+        guard url.lastPathComponent == "meta.json", try AudioMetadata.decode(data).removing_original_audio == true else {
+          throw SegmentCutError.blocked
+        }
+      }
+      try atomic(encryptedDocument(data, name: url.lastPathComponent), to: url)
+    }
   }
-  private func validateFile(_ file: String) throws {
+  func encryptedDocument(_ data: Data, name: String) throws -> Data {
+    let box = try AES.GCM.seal(data, using: key, authenticating: Data(name.utf8))
+    guard let encrypted = box.combined else { throw AudioError.invalidMetadata }
+    return Self.documentHeader + encrypted
+  }
+  func validateFile(_ file: String) throws {
     guard file.range(of: "^(mic|sys)-[0-9]{4,}\\.enc$", options: .regularExpression) != nil else { throw AudioError.invalidPath }
   }
-  private func rejectLink(_ url: URL) throws {
+  func rejectLink(_ url: URL) throws {
     // 每轮盘点都要重新检查目录，不能信任上次盘点的类型。只查链接本身，避免逐项构造完整属性字典。
     var info = stat()
     if lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFLNK { throw AudioError.invalidPath }
