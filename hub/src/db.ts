@@ -7,6 +7,7 @@ const Database: typeof DatabaseTypes = createRequire(import.meta.url)("better-sq
 import { chmodSync, openSync, closeSync, fsyncSync, readdirSync, lstatSync } from "node:fs";
 import { copyLockedHistory, replaceFile, removeFile, unlinkFile, syncDirectory, retryFileOperation } from "./file-operations.ts";
 import { basename, dirname, join } from "node:path";
+import { cutSchema } from "./segment-cut-schema.ts";
 import { AudioStore, audioSchema } from "./audio.ts";
 import { distillSchema, projectDecisionReviewsSchema, usageTaskSchema } from "./distill/schema.ts";
 import { requestsSchema, regenDaysRequestsSchema } from "./distill/requests.ts";
@@ -281,6 +282,7 @@ export class HubDB {
         this.db.exec(summaryExclusionSyncSchema);
         this.db.exec(participantAliasSchema);
         this.db.exec(conversationRelistenSchema);
+        this.db.exec(cutSchema);
         ensureTimelineCorrectionProjections(this.db);
         ensureDraftCorrectionProjections(this.db);
         this.db.exec(recordSearchIndexes);
@@ -773,6 +775,24 @@ export class HubDB {
 
   /** 有界批次共享一次引用清理和事务，包含原记录的所有修正。 */
   deleteMany(ids: string[], device?: string, authorize?: (rows: DeletionTarget[]) => void): number {
+    return this.removeVersions(ids, device, authorize);
+  }
+
+  deletionClosure(ids: string[]) {
+    return this.db.prepare<[string,null,null],{id:string}>(`${deletionTargets} SELECT id FROM targets ORDER BY id`)
+      .all(JSON.stringify(ids), null, null).map(row => row.id);
+  }
+
+  /** Only the cut transaction may replace a complete, previously checked deletion closure. */
+  replaceCutVersions(ids: string[], hashes: ReadonlyMap<string,string>) {
+    if (!this.db.inTransaction || !hashes.size) throw new Error("cut_transaction_required");
+    return this.removeVersions(ids, undefined, rows => {
+      if (rows.length !== hashes.size || rows.some(r => !hashes.has(r.id))) throw new WireError(409,"cut_changed");
+    }, hashes);
+  }
+
+  private removeVersions(ids: string[], device?: string, authorize?: (rows: DeletionTarget[]) => void,
+                         cut?: ReadonlyMap<string,string>): number {
     return projectionWithdrawal(this.db, () => {
       const input = JSON.stringify([...new Set(ids)]);
       const rows = this.db.prepare<[string, string | null, string | null], Row & DeletionTarget>(`
@@ -793,7 +813,7 @@ export class HubDB {
       this.recordFtsMaintenance?.markActivity(true);
       eraseSnapshots(this);
       const store = new DistillStore(this);
-      store.removeRecords(rows.map(r => ({ id: r.id as string, time: r.t_start as string })));
+      store.removeRecords(rows.map(r => ({ id: r.id as string, time: r.t_start as string })), !!cut);
       const deleted = new Set(rows.map(r => r.id));
       if (this.frozen) retainFrozenAuditVersions(this, [...deleted]);
       const roots = new Map(rows.filter(row => row.source === "manual.correction").map(row => [row.id, this.rootId(row.id)]));
@@ -816,12 +836,12 @@ export class HubDB {
       const rememberAudioDeletion = !this.frozen && this.db.prepare(
         "INSERT OR IGNORE INTO android_audio_deletions(device,record_id) VALUES(?,?)");
       // 原记录仍在时查修正的接收方，批量删除的顺序不会影响下发。
-      for (const r of rows) change.run(r.id, r.source, r.source_ref, at, r.device,
+      if (!cut) for (const r of rows) change.run(r.id, r.source, r.source_ref, at, r.device,
         r.source === "manual.correction" ? r.corrects : null, roots.get(r.id) ?? null);
       for (const r of rows) {
-        if (rememberAudioDeletion && r.source === "android.audio" && r.corrects === null) rememberAudioDeletion.run(r.device, r.id);
-        const contentHash = createHash("sha256").update(JSON.stringify(decode(r))).digest("hex");
-        tombstone.run(r.id,r.source,r.source_ref,contentHash,at); fts.run(r.rowid); record.run(r.id);
+        if (!cut && rememberAudioDeletion && r.source === "android.audio" && r.corrects === null) rememberAudioDeletion.run(r.device, r.id);
+        const contentHash = cut?.get(r.id) ?? createHash("sha256").update(JSON.stringify(decode(r))).digest("hex");
+        tombstone.run(r.id,r.source,cut ? null : r.source_ref,contentHash,at); fts.run(r.rowid); record.run(r.id);
       }
       for (const scope of aliasScopes) pruneParticipantAliases(this, scope);
       const hasQuoteMarks = !this.frozen || !!this.db.prepare(

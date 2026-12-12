@@ -1180,14 +1180,14 @@ export class DistillStore {
     for (const id of ids) withdrawProjectionRecord(this.sql, id);
   }
 
-  removeRecords(records: { id: string; time: string }[]) {
+  removeRecords(records: { id: string; time: string }[], replacingAudio = false) {
     const removed = new Set(records.map(r => r.id)), input = JSON.stringify([...removed]);
     const now = Date.now();
     for (const {id} of records) {
       const record = this.hub.stored(id);
       if (!record) continue;
       this.touchSpanningProjectionDrafts(record, now);
-      if (AUDIO_SOURCES.has(record.source) && record.source_ref) new AudioStore(this.hub).removeConversation(record.source_ref,record.device);
+      if (AUDIO_SOURCES.has(record.source) && record.source_ref) new AudioStore(this.hub).removeConversation(record.source_ref,record.device,replacingAudio);
     }
     removeSummariesOf(this.hub, [...removed]);
     const { threads, projects, factIds } = this.evidenceOwners(input);

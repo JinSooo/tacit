@@ -526,7 +526,7 @@ export class AudioStore {
     }
   }
 
-  removeConversation(ref: string, device: string) {
+  removeConversation(ref: string, device: string, replacing = false) {
     this.sql.prepare("DELETE FROM conversation_lines WHERE conversation_ref=?").run(ref);
     const seen = new Set<string>();
     const devices: string[] = [];
@@ -536,7 +536,7 @@ export class AudioStore {
       seen.add(identity);
       devices.push(d);
     }
-    for (const d of devices) this.set(`delete:${d}`, [...new Set([...this.setting<string[]>(`delete:${d}`,[]),ref])]);
+    if (!replacing) for (const d of devices) this.set(`delete:${d}`, [...new Set([...this.setting<string[]>(`delete:${d}`,[]),ref])]);
     this.sql.prepare("DELETE FROM voice_embeddings WHERE conversation_ref=?").run(ref);
     const requests = this.sql.prepare("SELECT id FROM sample_requests WHERE conversation_ref=?").all(ref) as { id: string }[];
     for (const r of requests) this.sql.prepare("DELETE FROM voice_samples WHERE request_id=?").run(r.id);
