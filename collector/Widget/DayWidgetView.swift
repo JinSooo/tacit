@@ -10,7 +10,7 @@ struct DayWidgetView: View {
 
   private var large: Bool { family == .systemLarge }
   private var language: AppLanguage { snapshot.resolvedLanguage }
-  private var timeWidth: CGFloat { language == .zh ? 34 : 61 }
+  private var timeWidth: CGFloat { language == .zh ? 36 : 64 }
   private let columnSpacing: CGFloat = 8
 
   var body: some View {
@@ -27,15 +27,16 @@ struct DayWidgetView: View {
       contents(recentCount: large ? 3 : 2)
       contents(recentCount: large ? 2 : 1)
     }
-    .padding(.horizontal, large ? 18 : 16)
-    .padding(.vertical, large ? 18 : 12)
+    .monospacedDigit()
+    .padding(.horizontal, 16)
+    .padding(.vertical, large ? 16 : 12)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
   }
 
   /// 大号分三块：日期和概述、活动条、最近几段，块间留白比块内大，读起来不挤。
   private func contents(recentCount: Int) -> some View {
-    VStack(alignment: .leading, spacing: large ? 16 : 6) {
-      VStack(alignment: .leading, spacing: large ? 6 : 4) {
+    VStack(alignment: .leading, spacing: large ? 12 : 8) {
+      VStack(alignment: .leading, spacing: 4) {
         Text(L10n.dayHeader(date, lang: language))
           .font(.system(size: TextSize.title, weight: .semibold, design: .serif))
           .foregroundStyle(Palette.ink)
@@ -106,15 +107,14 @@ struct DayWidgetView: View {
   }
 
   private func recentRow(_ segment: WidgetSnapshot.Segment, index: Int, last: Bool) -> some View {
-    let verticalInset: CGFloat = large ? 5 : 2
-    return HStack(alignment: .top, spacing: columnSpacing) {
+    let verticalInset: CGFloat = 4
+    return HStack(alignment: .firstTextBaseline, spacing: columnSpacing) {
       Text(clock(segment.start))
         .font(.system(size: TextSize.caption).monospacedDigit())
         .foregroundStyle(Palette.muted)
         .frame(width: timeWidth, alignment: .leading)
-        .padding(.top, 2)
-      Color.clear.frame(width: 10, height: 0).accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 2) {
+      Color.clear.frame(width: 8, height: 0).accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 4) {
         Text(segment.title)
           .font(.system(size: TextSize.body, weight: .medium))
           .foregroundStyle(Palette.ink)
@@ -131,7 +131,7 @@ struct DayWidgetView: View {
     .padding(.vertical, verticalInset)
     .background {
       Canvas { context, size in
-        let x = timeWidth + columnSpacing + 5
+        let x = timeWidth + columnSpacing + 4
         let y = verticalInset + 8
         let top = index == 0 ? y + 4 : 0
         let bottom = last ? y : size.height

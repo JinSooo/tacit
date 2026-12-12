@@ -17,7 +17,9 @@ struct TimelineToolbar<Leading: View, More: View>: ToolbarContent {
           .help(L10n.backToSimple).accessibilityLabel(L10n.backToSimple).keyboardShortcut("[", modifiers: .command)
       }
     }
-    ToolbarItemGroup(placement: .primaryAction) { leading }
+    // Keep the controls for changing days and opening the menu out of overflow on
+    // small windows, even with both a source and a long device name selected.
+    ToolbarItemGroup(placement: .navigation) { leading }
     ToolbarItem(placement: .primaryAction) {
       ControlGroup {
         Button { $day.shiftDay(by: -1, through: today) } label: { PhIcon("caret-left", size: PhIcon.toolbar) }

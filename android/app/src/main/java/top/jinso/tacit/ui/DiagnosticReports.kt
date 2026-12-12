@@ -216,7 +216,7 @@ internal fun observationLabel(value: RecentObservation): Int = when (value) {
     DiagnosticButton.SEGMENT_DELETE_OPEN -> R.string.diagnostic_opened_segment_delete
     DiagnosticButton.SEGMENT_DELETE_CONFIRM -> R.string.diagnostic_confirm_segment_delete
     DiagnosticButton.RETRY -> R.string.retry
-    DiagnosticButton.DEVICE_PAIR -> R.string.connect
+    DiagnosticButton.DEVICE_PAIR -> R.string.pair_attempt
     DiagnosticButton.DEVICE_DISCONNECT -> R.string.disconnect
     DiagnosticButton.MODEL_TEST -> R.string.test_connection
     DiagnosticButton.UPDATE_CHECK -> R.string.check_for_updates

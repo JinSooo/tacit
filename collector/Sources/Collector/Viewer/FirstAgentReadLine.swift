@@ -141,7 +141,7 @@ struct FirstAgentReadLine<Header: View>: View {
     let read = presentation.read
     return HStack(alignment: .center, spacing: 8) {
       EnsoMark(size: 30, duration: presentation.writesInk ? Motion.firstReadInkDuration : nil, delay: Motion.firstReadInkDelay)
-      VStack(alignment: .leading, spacing: 2) {
+      VStack(alignment: .leading, spacing: 4) {
         Text(L10n.firstAgentRead(AgentTools.auditTool(id: read.tool).label))
           .font(.system(size: TextSize.body, weight: .medium))
           .foregroundStyle(Palette.ink)

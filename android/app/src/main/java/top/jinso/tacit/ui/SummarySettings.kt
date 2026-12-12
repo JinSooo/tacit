@@ -7,6 +7,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
@@ -78,12 +79,13 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
     var busy by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var task by remember { mutableStateOf<Job?>(null) }
-    var testPassed by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
+    // A reply describes only the settings that were tested, never the next edit.
+    var testPassed by remember(base, model, key) { mutableStateOf(false) }
+    var message by remember(base, model, key) { mutableStateOf<String?>(null) }
     var confirmDeleteKey by rememberSaveable { mutableStateOf(false) }
     val enabled = saved?.optBoolean("enabled") == true
     val hasKey = !savedModel?.key.isNullOrEmpty()
-    // The service comes first the first time: the switch opens the form, and its button saves and turns it on.
+    // A disclosure opens the draft. Only an explicitly saved service has an on/off switch.
     var setup by rememberSaveable { mutableStateOf(false) }
     val configured = savedModel != null && savedModel.base.isNotBlank() && savedModel.model.isNotBlank()
 
@@ -98,9 +100,10 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
 
     val lookupKey = current().key
     var models by remember(preset?.id, lookupKey) { mutableStateOf(preset?.recommended().orEmpty()) }
-    LaunchedEffect(preset?.id, lookupKey) {
-        if (preset?.supportsModels == true && lookupKey.isNotBlank()) {
-            delay(600)
+    var choosingModel by remember(preset?.id, lookupKey) { mutableStateOf(false) }
+    // Editing a key must not send it anywhere. Fetch provider choices only while the menu is open.
+    LaunchedEffect(preset?.id, lookupKey, choosingModel) {
+        if (choosingModel && preset?.supportsModels == true && lookupKey.isNotBlank()) {
             models = withContext(Dispatchers.IO) { presetModelChoices(preset, lookupKey) }
         }
     }
@@ -163,15 +166,19 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
             }
             SummaryWorker.apply(app, state.getBoolean("enabled"))
         }
+        setup = false
         base = draft.base
         model = draft.model
         key = ""
     }
 
     GroupCard {
-        SettingsRow(strings.text(R.string.ai_summaries), onClick = {
-            if (!enabled && !configured) setup = !setup
-            else act {
+        if (!configured && !enabled) {
+            SettingsRow(strings.text(R.string.summary_configure), expanded = setup, onClick = {
+                if (!busy) setup = !setup
+            })
+        } else SettingsRow(strings.text(R.string.ai_summaries), onClick = {
+            act {
                 if (enabled) {
                     withContext(Dispatchers.IO) {
                         val vault = app.vault
@@ -202,9 +209,19 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
     GroupNote(strings.text(R.string.ai_summary_hint))
     Reveal(enabled || setup) { GroupCard {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(strings.text(R.string.summary_provider))
-                SummaryChoices(preset?.name(lang) ?: strings.text(R.string.summary_custom_provider), !busy,
+            var providers by remember { mutableStateOf(false) }
+            Box {
+                TextButton(onClick = { providers = true }, enabled = !busy, modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 8.dp)) {
+                    FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween,
+                        itemVerticalAlignment = Alignment.CenterVertically) {
+                        Text(strings.text(R.string.summary_provider), Modifier.padding(end = 12.dp), color = tacitColors.ink)
+                        Text(preset?.name(lang) ?: strings.text(R.string.summary_custom_provider),
+                            color = tacitColors.muted, style = MaterialTheme.typography.bodyLarge)
+                    }
+                    ExpandChevron(providers, tacitColors.muted, Modifier.padding(start = 8.dp).size(16.dp))
+                }
+                SummaryMenu(providers, { providers = false },
                     openAIPresets.map { it.name(lang) } + strings.text(R.string.summary_custom_provider)) { index ->
                     choose(openAIPresets.getOrNull(index))
                 }
@@ -223,11 +240,15 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
             OutlinedTextField(base, { editBase(it.take(512)) }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
                 readOnly = preset?.workspacePlaceholder != null,
                 label = { Text(strings.text(R.string.service_address)) }, placeholder = { Text("https://api.example.com/v1") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
             OutlinedTextField(model, { model = it.take(200) }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
                 label = { Text(strings.text(R.string.model)) }, placeholder = { Text(strings.text(R.string.model_name)) },
                 trailingIcon = if (models.isNotEmpty()) { {
-                    SummaryChoices(strings.text(R.string.summary_choose_model), !busy, models) { model = models[it] }
+                    Box {
+                        TextAction(strings.text(R.string.summary_choose_model), { choosingModel = true }, enabled = !busy)
+                        SummaryMenu(choosingModel, { choosingModel = false }, models) { model = models[it] }
+                    }
                 } } else null)
             if (preset != null) TextAction(strings.text(R.string.summary_get_key), { uriHandler.openUri(preset.keyUrl) })
             val hasDraftKey = savedKeyForDraft.isNotEmpty()
@@ -236,7 +257,8 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
                 placeholder = if (hasDraftKey) { { Text(strings.text(R.string.keep_existing_key)) } } else null,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (canSubmit || busy) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                itemVerticalAlignment = Alignment.CenterVertically) {
                 TonalButton(if (testing) strings.text(R.string.testing_connection) else strings.text(R.string.test_connection), {
                     app.recentOperations.record(DiagnosticButton.MODEL_TEST)
                     act(test = true) {
@@ -246,8 +268,12 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
                     }
                 }, enabled = canSubmit)
                 if (testing) TextAction(strings.text(R.string.cancel), { task?.cancel() })
-                if (!enabled) PrimaryButton(strings.text(R.string.turn_on), { act { store(turnOn = true) } },
-                    enabled = canSubmit)
+                if (!enabled && !testing) PrimaryButton(strings.text(R.string.summary_save_enable), {
+                    act {
+                        store(turnOn = true)
+                        if (message == null) notify(strings.text(R.string.saved))
+                    }
+                }, enabled = canSubmit)
                 val changed = enabled && (base != savedModel?.base.orEmpty() || model != savedModel?.model.orEmpty() || key.isNotBlank())
                 FadeVisibility(changed && !testing) {
                     TonalButton(strings.text(R.string.save), {
@@ -271,7 +297,7 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
             TextAction(strings.text(R.string.delete_api_key), { confirmDeleteKey = true }, enabled = !busy, color = tacitColors.attention)
         }
-        if (confirmDeleteKey) AlertDialog(
+        if (confirmDeleteKey) TacitDialog(
             onDismissRequest = { confirmDeleteKey = false },
             title = { Text(strings.text(R.string.delete_api_key_title)) },
             text = { Text(strings.text(R.string.delete_api_key_message)) },
@@ -299,17 +325,13 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
 }
 
 @Composable
-private fun SummaryChoices(label: String, enabled: Boolean, choices: List<String>, select: (Int) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        TextAction(label, { expanded = true }, enabled = enabled)
-        TacitMenu(expanded, onDismissRequest = { expanded = false }, modifier = Modifier.heightIn(max = 320.dp)) {
-            choices.forEachIndexed { index, choice ->
-                DropdownMenuItem(text = { Text(choice) }, onClick = {
-                    expanded = false
-                    select(index)
-                })
-            }
+private fun SummaryMenu(expanded: Boolean, dismiss: () -> Unit, choices: List<String>, select: (Int) -> Unit) {
+    TacitMenu(expanded, onDismissRequest = dismiss, modifier = Modifier.heightIn(max = 320.dp)) {
+        choices.forEachIndexed { index, choice ->
+            DropdownMenuItem(text = { Text(choice) }, onClick = {
+                dismiss()
+                select(index)
+            })
         }
     }
 }

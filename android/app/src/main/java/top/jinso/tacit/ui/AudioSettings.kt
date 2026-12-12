@@ -504,7 +504,7 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
     val confirmation = retentionConfirmation
     if (confirmation != null && storage != null) {
         val (change, clips) = confirmation
-        AlertDialog(
+        TacitDialog(
             onDismissRequest = { retentionConfirmation = null },
             title = { Text(strings.text(R.string.retention_shorten_title)) },
             text = { Text(strings.quantity(R.plurals.retention_shorten_message, clips, countLabel(clips))) },
@@ -517,7 +517,7 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
             dismissButton = { TextAction(strings.text(R.string.cancel), { retentionConfirmation = null }) },
         )
     }
-    if (clear) AlertDialog(
+    if (clear) TacitDialog(
         onDismissRequest = { clear = false },
         title = { Text(strings.text(R.string.delete_local_audio_title)) },
         text = { Text(strings.text(R.string.delete_local_audio_message)) },

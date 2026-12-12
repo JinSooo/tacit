@@ -27,6 +27,8 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.dp
 import top.jinso.tacit.ui.DelayedAppearance
 import top.jinso.tacit.ui.ExpandChevron
@@ -116,7 +118,10 @@ internal fun SettingsRow(
         // 两行的行（标题加一句说明）上下也留 12dp，和单行的行在 48dp 里居中时一样，不显得顶着边。
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            status?.let { Caption(it, color = if (problem) tacitColors.attention else tacitColors.muted) }
+            status?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading),
+                    color = if (problem) tacitColors.attention else tacitColors.muted)
+            }
         }
         if (value != null) {
             Text(value, Modifier.widthIn(max = 160.dp), style = MaterialTheme.typography.bodySmall,
@@ -202,7 +207,7 @@ internal fun TextAction(
             Icon(icon, null, Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
         }
-        Text(label, fontWeight = weight)
+        Text(label, fontWeight = weight, textAlign = TextAlign.Center)
     }
 }
 
@@ -234,11 +239,13 @@ internal fun PrivacyLock() {
 
 /** Thin accent progress line; the Material default is a heavy ink bar on this palette. */
 @Composable
-internal fun ProgressLine(modifier: Modifier = Modifier) {
-    // Only a wait the user would notice shows a line; quick local reads show nothing.
-    DelayedAppearance(modifier.fillMaxWidth()) {
+internal fun ProgressLine(modifier: Modifier = Modifier, delayed: Boolean = true) {
+    // Startup has already waited under the system splash. Other short reads stay quiet.
+    val line: @Composable () -> Unit = {
         LinearProgressIndicator(Modifier.fillMaxWidth(), color = tacitColors.accent, trackColor = tacitColors.fill)
     }
+    if (delayed) DelayedAppearance(modifier.fillMaxWidth(), line)
+    else Box(modifier.fillMaxWidth()) { line() }
 }
 
 /**

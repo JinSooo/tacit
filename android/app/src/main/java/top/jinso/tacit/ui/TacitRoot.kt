@@ -4,6 +4,7 @@ import top.jinso.tacit.data.DiagnosticButton
 import top.jinso.tacit.R
 import kotlinx.coroutines.flow.merge
 
+import android.view.ViewTreeObserver
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedContent
@@ -17,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
@@ -163,6 +165,7 @@ internal fun TacitRoot(
     }
     val open = detail != null || conversation.isNotEmpty() || timelineItem != null || askOriginal != null || search != null
     BackHandler(open) { back() }
+    if (openAttempt == 0 && vault == null && !locked && waitingForFirstContent()) return@TacitTheme
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = tacitColors.paper,
@@ -218,7 +221,7 @@ internal fun TacitRoot(
                                 openAttempt++
                             }, enabled = active)
                         }
-                        page.kind == PageKind.LOADING || store == null -> ProgressLine()
+                        page.kind == PageKind.LOADING || store == null -> ProgressLine(delayed = openAttempt > 0)
                         page.kind == PageKind.RECORD -> if (shownDetail != null) RecordDetail(
                             shownDetail, store, app, onBack = ::back, notify = ::notify,
                     onSelect = { reading.detail = it },
@@ -241,7 +244,8 @@ internal fun TacitRoot(
                     },
                 )
                         page.kind == PageKind.CONVERSATION -> if (shownConversation != null) {
-                            ConversationDetail(shownConversation, app, store, ::back, ::notify, shownTarget) { reading.detail = it }
+                            ConversationDetail(shownConversation, app, store, ::back, ::notify, shownTarget,
+                                reading.transcriptEdits) { reading.detail = it }
                 }
                         page.kind == PageKind.SEARCH -> if (shownSearch != null) {
                             ConversationSearchPage(shownSearch, store, app, clock, timeline.invalidation, ::back,
@@ -293,6 +297,29 @@ internal fun TacitRoot(
             } } } }
         }
     }
+}
+
+// Keep the platform starting window until there is something to draw. A slow open
+// releases it at the usual loading threshold. A failed open and retries never wait.
+@Composable
+internal fun waitingForFirstContent(): Boolean {
+    val view = LocalView.current
+    var waiting by remember { mutableStateOf(true) }
+    if (waiting) {
+        DisposableEffect(view) {
+            // The timeout must keep running even if Compose's frame clock is paused.
+            val listener = ViewTreeObserver.OnPreDrawListener { !waiting }
+            val timeout = Runnable { waiting = false }
+            view.viewTreeObserver.addOnPreDrawListener(listener)
+            view.postDelayed(timeout, Motion.LOADING_DELAY_MS)
+            onDispose {
+                view.removeCallbacks(timeout)
+                view.viewTreeObserver.removeOnPreDrawListener(listener)
+                view.invalidate()
+            }
+        }
+    }
+    return waiting
 }
 
 /** Depth orders the pages: going to a deeper one pushes in, going to a shallower one comes back. */

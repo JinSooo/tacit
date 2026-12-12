@@ -14,6 +14,14 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 class TimelineDatePickerTest {
+    @Test fun sevenDayTargetsFitOnSmallPhones() {
+        for (width in 308..600) {
+            val inset = calendarInset(width)
+            assertEquals(0, inset % 4)
+            assertTrue((width - 2 * inset) / 7 >= if (width < 336) 44 else 48)
+        }
+    }
+
     @Test fun todayFollowsTheCurrentZoneAndDstMidnightWhileAChosenDateStaysPut() {
         val beforeMidnight = Instant.parse("2018-11-04T02:59:59Z")
         val atMidnight = Instant.parse("2018-11-04T03:00:00Z")

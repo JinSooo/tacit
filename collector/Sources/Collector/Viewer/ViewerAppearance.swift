@@ -5,6 +5,11 @@ enum ViewerAppearance: String, CaseIterable {
   static let preferenceKey = "viewer.appearance"
   case system, light, dark
 
+  static func initial(saved: String?, existing: Bool) -> Self {
+    if let saved { return Self(rawValue: saved) ?? .system }
+    return existing ? .system : .light
+  }
+
   var colorScheme: ColorScheme? {
     switch self {
     case .system: nil
@@ -61,6 +66,7 @@ struct ViewerAppearanceScope<Content: View>: View {
 
   var body: some View {
     content()
+      .monospacedDigit()
       .environment(\.viewerAccent, theme.accent)
       .environment(\.viewerAccentContainer, theme.container)
       .environment(\.readingScale, textSize.scale)
@@ -160,9 +166,9 @@ private struct MiniTimeline: View {
   var body: some View {
     HStack(spacing: 0) {
       Palette.fill.frame(width: 13)
-      VStack(alignment: .leading, spacing: 5) {
+      VStack(alignment: .leading, spacing: 4) {
         Capsule().fill(Palette.ink).frame(width: 20, height: 3)
-        HStack(spacing: 2) {
+        HStack(spacing: 4) {
           Capsule().fill(accent).frame(width: 9, height: 2)
           Capsule().fill(accent).frame(width: 5, height: 2)
           Capsule().fill(accent).frame(width: 13, height: 2)
@@ -170,8 +176,8 @@ private struct MiniTimeline: View {
         segment(dot: Circle().strokeBorder(accent, lineWidth: 1.3), width: 28)
         segment(dot: Circle().fill(Palette.faint), width: 22)
       }
-      .padding(.leading, 7)
-      .padding(.top, 7)
+      .padding(.leading, 8)
+      .padding(.top, 8)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .background(Palette.paper)
     }
@@ -180,7 +186,7 @@ private struct MiniTimeline: View {
   private func segment(dot: some View, width: CGFloat) -> some View {
     HStack(alignment: .top, spacing: 4) {
       dot.frame(width: 5, height: 5)
-      VStack(alignment: .leading, spacing: 2) {
+      VStack(alignment: .leading, spacing: 4) {
         Capsule().fill(Palette.ink.opacity(0.7)).frame(width: width, height: 2)
         Capsule().fill(Palette.faint).frame(width: width - 8, height: 1.5)
       }

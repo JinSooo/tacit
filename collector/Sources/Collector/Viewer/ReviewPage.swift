@@ -143,8 +143,6 @@ private struct ReviewDayContent: View {
   private func toggleFold(_ key: String) {
     if reading.openFolds.remove(key) == nil { reading.openFolds.insert(key) }
   }
-  /// 这天还在长出新内容。往日补写的草稿只是等下次整理，不算。
-  private var growing: Bool { review?.catchUpDate != nil }
   private var compactDevices: [String] { TimelineDeviceFilter.devices(in: selection.drafts + compactItems) }
   private func segmentKey(_ item: DayDiary.Item) -> String { item.occurrenceKey(on: TimelineDay.key(day)) }
   private var hasSegments: Bool { review?.detail?.reviewedItems != nil }
@@ -166,7 +164,9 @@ private struct ReviewDayContent: View {
       PrincipalSlot { toolbarDate }
       // 后台还没装好时没有可翻的天，也没有可筛的内容。
       if localSetup == nil {
-        TimelineToolbar(day: $selectedDay, today: today) { filterToken } more: { moreItems }
+        TimelineToolbar(day: $selectedDay, today: today) {
+          filterToken
+        } more: { moreItems }
       }
     }
     // 只有一台设备时没有筛选，用不着名字。
@@ -425,32 +425,34 @@ private struct ReviewDayContent: View {
     density == .compact ? compactDevices : Set(dayRecords.map { HistoryDeviceFilter.group($0.device) }).sorted()
   }
 
-  /// 正在生效的筛选。简约档只按设备筛，详细档两样都有；只有一台设备的日子设备筛选不生效。
-  private var activeFilters: [String] {
-    let filter = reading.detailed
-    return [density == .detailed ? filter.lane?.name : nil, devices.count > 1 ? filter.device.map(store.deviceName) : nil].compactMap { $0 }
+  /// Show remembered filters even when the chart is out of view. In compact mode the
+  /// detailed source is dormant, so clearing the device must not discard that source.
+  private var filterSource: String? { density == .detailed ? reading.detailed.lane?.name : nil }
+  private var filterDevice: String? { density == .compact ? compactDevice : reading.detailed.device }
+
+  @ViewBuilder private var filterToken: some View {
+    if let source = filterSource {
+      removeFilter(.source, label: filterDevice == nil ? L10n.onlyShowing(source) : source)
+    }
+    if let device = filterDevice.map(store.deviceName) {
+      removeFilter(.device, label: filterSource == nil ? L10n.onlyShowing(device) : device)
+    }
   }
 
-  /// 筛选收在“…”里，生效时工具栏上留一个能一键清掉的标记：筛选会被记住，看不见它会以为记录丢了。
-  @ViewBuilder private var filterToken: some View {
-    let active = activeFilters
-    if !active.isEmpty {
-      let label = L10n.onlyShowing(active.joined(separator: L10n.comma))
-      Button {
-        Motion.animate {
-          if density == .detailed { reading.detailed.lane = nil }
-          reading.detailed.device = nil
-        }
-      } label: {
-        HStack(spacing: 8) {
-          Text(label).lineLimit(1)
-          PhIcon("x", size: 12).foregroundStyle(Palette.muted)
-        }
+  private func removeFilter(_ filter: HistoryPageReading.ToolbarFilter, label: String) -> some View {
+    Button {
+      Motion.animate { reading.detailed.clearToolbarFilter(filter) }
+    } label: {
+      HStack(spacing: 8) {
+        // With two filters the English day control needs the remaining toolbar width at 1080 pt.
+        Text(label).lineLimit(1).truncationMode(.middle)
+          .frame(maxWidth: filterSource == nil || filterDevice == nil ? 144 : 96)
+        PhIcon("x", size: 12).foregroundStyle(Palette.muted)
       }
-      .help(label + "\n" + L10n.clearFilter)
-      .accessibilityLabel(label)
-      .accessibilityHint(L10n.clearFilter)
     }
+    .help(label + "\n" + L10n.clearThisFilter)
+    .accessibilityLabel(label)
+    .accessibilityHint(L10n.clearThisFilter)
   }
 
   /// 工具栏“…”：补写；这一天的全部记录；按来源、设备筛选（只有一种时不放）。详细档用左上角的返回回到简约，这里不再放。
@@ -515,7 +517,7 @@ private struct ReviewDayContent: View {
       // 换天时只有日期数字朝翻页方向滚过去。
       dateStamp.foregroundStyle(Palette.ink)
         .contentTransition(Motion.reduced ? .opacity : .numericText(countsDown: dateEdge == .leading))
-      Text(ViewerFormat.weekday(selectedDay)).font(.system(size: TextSize.scaled(TextSize.body, readingScale))).foregroundStyle(Palette.muted)
+      Text(ViewerFormat.weekday(selectedDay)).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
         .contentTransition(.opacity)
     }
     .padding(.leading, -8)
@@ -526,7 +528,7 @@ private struct ReviewDayContent: View {
   private var toolbarDate: some View {
     let shown = position.isPastTitle
     return TimelineDateButton(day: $selectedDay, today: today, chevronSize: 10) {
-      Text(ReviewDateStamp.short(selectedDay, today: today))
+      Text(ReviewDateStamp.short(selectedDay, today: today)).monospacedDigit()
         .font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(Palette.ink)
         .contentTransition(Motion.reduced ? .opacity : .numericText(countsDown: dateEdge == .leading))
     }
@@ -538,24 +540,22 @@ private struct ReviewDayContent: View {
   }
 
   private var dateStamp: SwiftUI.Text {
-    // 详细档用同一种写法（大数字、小“月”“日”），只是整体小一号：它是下一级页面，日期不用那么大（2026-12-11）。
-    let compact = density == .compact
-    let numerals = Font.system(size: TextSize.scaled(compact ? 46 : TextSize.display, readingScale), design: .serif)
+    let numerals = Font.system(size: TextSize.scaled(TextSize.display, readingScale), design: .serif).monospacedDigit()
     if AppLanguage.current == .zh {
       let parts = Calendar.current.dateComponents([.year, .month, .day], from: selectedDay)
-      let units = Font.serif(TextSize.scaled(compact ? 20 : TextSize.body, readingScale))
+      let units = Font.serif(TextSize.scaled(TextSize.title, readingScale))
       let month = Text(String(parts.month ?? 0)).font(numerals)
       let day = Text(String(parts.day ?? 0)).font(numerals)
       let monthUnit = Text("月").font(units), dayUnit = Text("日").font(units)
       let monthAndDay = Text("\(month) \(monthUnit) \(day) \(dayUnit)")
       if let year = parts.year, ReviewDateStamp.showsYear(selectedDay, today: today) {
-        let yearLabel = Text(verbatim: "\(year) 年").font(units)
+        let yearLabel = Text(verbatim: "\(year) 年").font(units.monospacedDigit())
         return Text("\(yearLabel) \(monthAndDay)")
       }
       return monthAndDay
     }
     return Text(ReviewDateStamp.englishDate(selectedDay, today: today))
-      .font(.system(size: TextSize.scaled(compact ? 38 : TextSize.display, readingScale), design: .serif))
+      .font(numerals)
   }
 
   @ViewBuilder private func headline(filteredDevice: String? = nil) -> some View {
@@ -605,7 +605,7 @@ private struct ReviewDayContent: View {
           if failed { TimelineFailureLine(text: L10n.lastSummaryFailed, request: { dayIssue(.summary) }) }
         } else if selection.reviewedItems != nil, let at = cutoff, !wholeDay {
           // 有草稿时截止时间只代表润色到哪，草稿本身已经更新到最新。
-          Text(L10n.timelineCutoff(ReviewTime.clock(at, on: day), hasDrafts: growing && !selection.drafts.isEmpty, failed: failed))
+          Text(ReviewTime.cutoff(at, on: day, selection: selection, failed: failed))
             .foregroundStyle(failed ? Palette.attention : Palette.muted)
             .rollingNumber(at)
           if failed { IssueReportButton { dayIssue(.summary) } }
@@ -923,6 +923,11 @@ enum ReviewDateStamp {
 }
 
 enum ReviewTime {
+  /// Backfilled drafts can be visible even when there is no active catch-up request.
+  static func cutoff(_ date: Date, on day: Date, selection: TimelineDaySelection, failed: Bool) -> String {
+    L10n.timelineCutoff(clock(date, on: day), hasDrafts: !selection.drafts.isEmpty, failed: failed)
+  }
+
   static func clock(_ date: Date, on day: Date, calendar: Calendar = .current, lang: AppLanguage = .current) -> String {
     if lang == .zh && date == ViewerTime.dayBounds(day, calendar: calendar).end { return "24:00" }
     return ViewerFormat.clock(date, calendar: calendar, lang: lang)

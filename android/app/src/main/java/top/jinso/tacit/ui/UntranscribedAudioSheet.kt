@@ -51,7 +51,7 @@ internal fun UntranscribedAudioSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
         containerColor = tacitColors.paper,
         contentColor = tacitColors.ink,
         dragHandle = { BottomSheetDefaults.DragHandle(color = tacitColors.faint) },
@@ -195,7 +195,7 @@ internal fun UntranscribedAudioSheet(
 
     val target = pendingDelete
     if (target != null) {
-        AlertDialog(
+        TacitDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text(strings.text(R.string.delete_untranscribed_title)) },
             text = { Text(strings.text(R.string.delete_untranscribed_message)) },

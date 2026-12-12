@@ -12,23 +12,32 @@ class DayEndTest {
     private val yesterday = LocalDate.of(2026, 12, 11)
 
     @Test fun anEmptyDayPutsTheWayToTheDayBeforeUnderItsLine() {
-        assertEquals(DayEnd(emptyLine = true, earlierUnderEmptyLine = yesterday, earlierAtEnd = null),
+        assertEquals(DayEnd(emptyLine = true, underEmptyLine = yesterday, earlierAtEnd = null),
             dayEnd(loaded = true, loadFailed = false, hasRecords = false, before = yesterday))
     }
 
     @Test fun aDayWithRecordsEndsWithTheWayToTheDayBefore() {
-        assertEquals(DayEnd(emptyLine = false, earlierUnderEmptyLine = null, earlierAtEnd = yesterday),
+        assertEquals(DayEnd(emptyLine = false, underEmptyLine = null, earlierAtEnd = yesterday),
             dayEnd(loaded = true, loadFailed = false, hasRecords = true, before = yesterday))
     }
 
     @Test fun theFirstDayWithNothingBeforeItShowsOnlyItsLine() {
-        assertEquals(DayEnd(emptyLine = true, earlierUnderEmptyLine = null, earlierAtEnd = null),
+        assertEquals(DayEnd(emptyLine = true, underEmptyLine = null, earlierAtEnd = null),
             dayEnd(loaded = true, loadFailed = false, hasRecords = false, before = null))
+    }
+
+    @Test fun aDayBeforeTheFirstEntryOffersTheLaterDayOnlyAfterALoadedEmptyResult() {
+        val next = yesterday.plusDays(2)
+        assertEquals(next, dayEnd(true, false, false, null, next).underEmptyLine)
+        assertEquals(yesterday, dayEnd(true, false, false, yesterday, next).underEmptyLine)
+        assertEquals(null, dayEnd(false, false, false, null, next).underEmptyLine)
+        assertEquals(null, dayEnd(true, true, false, null, next).underEmptyLine)
+        assertEquals(null, dayEnd(true, false, true, null, next).underEmptyLine)
     }
 
     @Test fun aFailedReadShowsItsRetryRowInsteadOfTheEmptyLine() {
         assertEquals(false, dayEnd(loaded = true, loadFailed = true, hasRecords = false, before = yesterday).emptyLine)
-        assertEquals(DayEnd(emptyLine = false, earlierUnderEmptyLine = null, earlierAtEnd = null),
+        assertEquals(DayEnd(emptyLine = false, underEmptyLine = null, earlierAtEnd = null),
             dayEnd(loaded = false, loadFailed = false, hasRecords = false, before = yesterday))
     }
 }

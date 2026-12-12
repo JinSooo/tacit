@@ -317,12 +317,56 @@ struct DocsScreenshotFixture {
       let text = VNRecognizeTextRequest()
       text.recognitionLevel = .accurate
       text.recognitionLanguages = language == "zh" ? ["zh-Hans", "en-US"] : ["en-US"]
-      try VNImageRequestHandler(cgImage: image).perform([text])
+      let handler = VNImageRequestHandler(cgImage: image)
+      try handler.perform([text])
       let lines = (text.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-      guard labels.allSatisfy({ label in lines.contains { $0.localizedCaseInsensitiveContains(label) } }) else { return false }
+      guard labels.allSatisfy({ label in
+        matchesRenderedLabel(label, lines: lines, language: language) {
+          hasVisibleLabel(label, in: window, bounds: window.frame) ||
+            confirmsLine(label, text: text, handler: handler)
+        }
+      }) else { return false }
     }
     try FileManager.default.moveItem(at: temporary, to: destination)
     return true
+  }
+
+  // A cold SwiftUI window may not publish accessibility children until a client connects.
+  // Read the actual candidate line again at a tighter scale. Only spacing may differ.
+  private func confirmsLine(_ label: String, text: VNRecognizeTextRequest, handler: VNImageRequestHandler) -> Bool {
+    let title = label.filter { !$0.isWhitespace }
+    let candidate = title.replacingOccurrences(of: "的", with: "")
+    for line in text.results ?? [] {
+      guard let value = line.topCandidates(1).first?.string.filter({ !$0.isWhitespace }),
+            value.contains(title) || value.contains(candidate) else { continue }
+      let close = VNRecognizeTextRequest()
+      close.recognitionLevel = .accurate
+      close.recognitionLanguages = text.recognitionLanguages
+      close.regionOfInterest = line.boundingBox.insetBy(dx: -0.025, dy: -0.025)
+        .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+      guard (try? handler.perform([close])) != nil else { continue }
+      if (close.results ?? []).contains(where: { result in
+        result.topCandidates(1).first?.string.filter { !$0.isWhitespace }.contains(title) == true
+      }) { return true }
+    }
+    return false
+  }
+
+  @MainActor
+  private func hasVisibleLabel(_ label: String, in object: Any, bounds: NSRect, depth: Int = 0) -> Bool {
+    guard depth < 64 else { return false }
+    // SwiftUI exposes the accessibility selectors without declaring conformance
+    // to NSAccessibilityProtocol. Requiring the protocol skips every hosted row.
+    let element = object as AnyObject
+    let value: Any? = element.accessibilityValue?()
+    let names = [element.accessibilityLabel?(), value as? String].compactMap { $0 }
+    if let frame = element.accessibilityFrame?(), frame.intersects(bounds),
+       names.contains(where: { hasAccessibleTitle(label, in: $0) }) {
+      return true
+    }
+    return (element.accessibilityChildren?() ?? []).contains {
+      hasVisibleLabel(label, in: $0, bounds: bounds, depth: depth + 1)
+    }
   }
 
   @MainActor
@@ -333,4 +377,41 @@ struct DocsScreenshotFixture {
       app.postEvent(wake, atStart: true)
     }
   }
+}
+
+// SettingsLinkRow announces the value after a comma. SwiftUI combines the setup
+// title with the next line of help. Match only the complete first component.
+private func hasAccessibleTitle(_ title: String, in label: String) -> Bool {
+  label == title || ["，", ", ", "\n"].contains { label.hasPrefix(title + $0) }
+}
+
+@Test func combinedScreenshotLabelMustBeginWithTheExactTitle() {
+  #expect(hasAccessibleTitle("整理用的模型", in: "整理用的模型，Claude Code 账号"))
+  #expect(hasAccessibleTitle("让 AI 整理你的记录", in: "让 AI 整理你的记录, 第一次整理会在 15 分钟内完成。"))
+  #expect(hasAccessibleTitle("让 AI 整理你的记录", in: "让 AI 整理你的记录\n第一次整理会在 15 分钟内完成。"))
+  #expect(!hasAccessibleTitle("整理用的模型", in: "整理用的模型设置"))
+  #expect(!hasAccessibleTitle("整理用的模型", in: "没有配置整理用的模型"))
+}
+
+// When Vision omits 的 or spaces around AI require both a matching line of pixels
+// and an independent reading of the complete title (accessibility or local OCR).
+private func matchesRenderedLabel(_ label: String, lines: [String], language: String, exactLabelVisible: () -> Bool) -> Bool {
+  if lines.contains(where: { $0.localizedCaseInsensitiveContains(label) }) { return true }
+  guard language == "zh" else { return false }
+  let compact = label.filter { !$0.isWhitespace }
+  let withoutParticle = compact.replacingOccurrences(of: "的", with: "")
+  guard withoutParticle.count >= 4, lines.contains(where: { line in
+    let text = line.filter { !$0.isWhitespace }
+    return text.contains(compact) || text.contains(withoutParticle)
+  }) else { return false }
+  return exactLabelVisible()
+}
+
+@Test func screenshotNeedsBothTheVisibleWordsAndTheExactChineseLabel() {
+  let label = "整理用的模型"
+  #expect(matchesRenderedLabel(label, lines: ["整理用模型"], language: "zh") { true })
+  #expect(!matchesRenderedLabel(label, lines: ["整理用模型"], language: "zh") { false })
+  #expect(!matchesRenderedLabel(label, lines: ["整理", "模型"], language: "zh") { true })
+  #expect(!matchesRenderedLabel(label, lines: ["整理用的"], language: "zh") { true })
+  #expect(matchesRenderedLabel("让 AI 整理你的记录", lines: ["让AI整理你的记录"], language: "zh") { true })
 }

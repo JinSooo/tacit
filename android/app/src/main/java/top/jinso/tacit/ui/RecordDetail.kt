@@ -169,7 +169,7 @@ internal fun RecordDetail(
             TextAction(strings.text(R.string.delete), { deleting = true }, color = tacitColors.attention)
         }
     }
-    if (deleting && !removed) AlertDialog(
+    if (deleting && !removed) TacitDialog(
         onDismissRequest = { deleting = false },
         title = { Text(strings.text(R.string.delete_record_title)) },
         text = {

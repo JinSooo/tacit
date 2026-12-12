@@ -15,8 +15,8 @@ enum TimelineReadingLayout {
   static let headlineWidth: CGFloat = 660
   static let edge: CGFloat = 8
   static let gap: CGFloat = 8
-  static func timeWidth(_ scale: CGFloat) -> CGFloat { TextSize.scaled(AppLanguage.current == .zh ? 46 : 68, scale) }
-  static func markerWidth(_ scale: CGFloat) -> CGFloat { TextSize.scaled(22, scale) }
+  static func timeWidth(_ scale: CGFloat) -> CGFloat { TextSize.scaled(AppLanguage.current == .zh ? 48 : 68, scale) }
+  static func markerWidth(_ scale: CGFloat) -> CGFloat { TextSize.scaled(24, scale) }
   static func gutter(_ scale: CGFloat) -> CGFloat { gap + markerWidth(scale) + gap }
   static func axis(_ scale: CGFloat) -> CGFloat { edge + timeWidth(scale) + gap + (markerWidth(scale) - 1) / 2 }
   static func contentInset(_ scale: CGFloat) -> CGFloat { edge + timeWidth(scale) + gutter(scale) }
@@ -219,7 +219,7 @@ struct TimelineTimeColumn: View {
   var nested = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 2) {
+    VStack(alignment: .leading, spacing: 4) {
       Text(times.start).fontWeight(nested ? .regular : .medium).foregroundStyle(nested ? Palette.muted : Palette.ink)
       if let end = times.end { Text(end).foregroundStyle(Palette.muted) }
     }
@@ -252,7 +252,7 @@ struct TimelineSourceIcons: View {
   }
 
   var body: some View {
-    HStack(spacing: size == 20 ? 8 : 6) {
+    HStack(spacing: 8) {
       ForEach(Array(icons.prefix(3)), id: \.self) { app in
         let text = label(for: app)
         SourceGlyph(source: app.source, app: app.app, size: size, readingScale: readingScale)
@@ -565,7 +565,7 @@ struct SpeechExcerpt: View {
     let shown = Array(turns.prefix(Self.limit))
     VStack(alignment: .leading, spacing: 12) {
       ForEach(Array(shown.enumerated()), id: \.offset) { index, turn in
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
           if let speaker = turn.speaker, index == 0 || shown[index - 1].speaker != speaker {
             SpeakerName(speaker, me: turn.me)
           }

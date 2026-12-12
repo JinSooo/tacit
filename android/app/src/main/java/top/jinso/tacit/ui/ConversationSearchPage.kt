@@ -411,13 +411,13 @@ private fun SearchTimelineRow(hit: TimelineSearchHit, onClick: () -> Unit) {
     }
     val lead = hit.snippet?.let { marked(it.text, it.highlight) } ?: marked(item.title, hit.titleMatch)
     val under = if (hit.snippet != null) marked(item.title, hit.titleMatch) else marked(item.description, null)
-    Row(
+    TimelineRowLayout(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
             .clearAndSetSemantics { contentDescription = listOf(format.clock(item.start.toEpochMilli()), item.title, item.description)
                 .filter(String::isNotBlank).joinToString(", ") }
             .padding(vertical = 12.dp),
+        from = format.clock(item.start.toEpochMilli()), to = null, onAxis = false,
     ) {
-        Caption(format.clock(item.start.toEpochMilli()), Modifier.width(format.timeColumnWidth.dp), color = tacitColors.ink)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(lead, color = tacitColors.readingBody, style = readingTextStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -446,19 +446,23 @@ private fun SearchConversationRow(hit: ConversationSearchHit, onClick: () -> Uni
                 hit.snippet.highlight.first, hit.snippet.highlight.last + 1)
         }
     }
+    val distinctTitle = title.takeUnless { it == hit.snippet.text }
     val accessibility = listOfNotNull(
-        format.dateAndClock(start, year = true), title, hit.snippet.text, count,
+        format.dateAndClock(start, year = true), distinctTitle, hit.snippet.text, count,
         strings.text(R.string.private_record).takeIf { hit.conversation.private },
     ).joinToString(", ")
-    Row(
+    TimelineRowLayout(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
             .clearAndSetSemantics { contentDescription = accessibility }.padding(vertical = 12.dp),
+        from = format.clock(start), to = null, onAxis = false,
     ) {
-        Caption(format.clock(start), Modifier.width(format.timeColumnWidth.dp), color = tacitColors.ink)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(excerpt, color = tacitColors.readingBody, style = readingTextStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (distinctTitle != null || hit.conversation.private || count != null) Row(
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (distinctTitle != null) Text(distinctTitle, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (hit.conversation.private) PrivacyLock()
                 if (count != null) Caption(count)
             }

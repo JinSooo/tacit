@@ -10,6 +10,8 @@ struct HistoryPage<Header: View>: View {
 
   @Environment(ViewerStore.self) private var store
   @Bindable var reading: HistoryPageReading
+  @FocusState private var listFocused: Bool
+  @State private var picked: String?
   @State private var scrollTarget: String?
   /// 要滚到的那句聊天。每句话读到正文才出现，出现后再滚过去。
   @State private var awaitedMessage: String?
@@ -65,6 +67,7 @@ struct HistoryPage<Header: View>: View {
 
   /// 选中一条记录：展开它所在的段并滚过去。
   private func reveal(_ id: String, search: RecordSearchFocus? = nil) {
+    picked = nil
     // 右侧详情直接出现：它一动，上面的泳道图就要逐帧按新宽度重画整天的记录，实测会连续掉帧。
     selection = .record(id, search: search)
     if let block = allBlocks.first(where: { $0.segment.recordIds.contains(id) }) {
@@ -92,10 +95,27 @@ struct HistoryPage<Header: View>: View {
       }
       .scrollContentBackground(.hidden)
       .background(Palette.paper)
+      .focusable()
+      .focused($listFocused)
+      .focusEffectDisabled()
+      .onAppear { listFocused = true }
+      .onKeyPress(keys: [.upArrow, .downArrow, .return, .space], action: navigate)
+      .onChange(of: picked) { _, id in
+        guard let id else { return }
+        Motion.animate(Motion.quick) { proxy.scrollTo(id, anchor: reading.position.isPastTitle ? .center : nil) }
+      }
+      .onChange(of: listFocused) { _, focused in if !focused { picked = nil } }
       .onChange(of: scrollTarget) { _, id in
         guard let id else { return }
         withAnimation(Motion.page) { proxy.scrollTo(id, anchor: .center) }
         scrollTarget = nil
+      }
+      // A row click is not a jump from search or the chart. Let SwiftUI reveal only the
+      // clipped part after the inspector takes its width, without centering a visible row.
+      .onChange(of: selection == nil) { _, closed in
+        if closed { picked = nil; return }
+        guard scrollTarget == nil, awaitedMessage == nil, let id = selectedRowID() else { return }
+        proxy.scrollTo(id)
       }
     }
     .inspector(isPresented: Binding(get: { selection != nil }, set: { if !$0, !store.settingsPresented { selection = nil } })) {
@@ -120,24 +140,16 @@ struct HistoryPage<Header: View>: View {
     .onChange(of: reading.device) { clearHiddenSelection() }
     .onChange(of: reading.lane) { clearHiddenSelection() }
     .onChange(of: reading.brush) { clearHiddenSelection() }
-    // 详情栏打开时列表变窄、行高变了，布局完成后再把选中的行滚回来。
-    .onChange(of: selection == nil) { _, closed in
-      guard !closed else { return }
-      Task {
-        do { try await Task.sleep(for: .milliseconds(300)) }
-        catch { return }
-        guard store.section == .review else { return }
-        scrollTarget = selectedRowID()
-      }
-    }
     .onKeyPress(.escape) {
-      if selection != nil { selection = nil; return .handled }
+      if selection != nil { selection = nil; picked = nil; return .handled }
+      if picked != nil { picked = nil; return .handled }
       if brush != nil { Motion.animate { brush = nil }; return .handled }
       return .ignored
     }
   }
 
   private func clearHiddenSelection() {
+    picked = nil
     guard device != nil || lane != nil || brush != nil else { return }
     switch selection {
     case .segment(let id) where !blocks.contains(where: { $0.id == id }): selection = nil
@@ -200,7 +212,8 @@ struct HistoryPage<Header: View>: View {
     let blocks = derivation.blocks, records = derivation.records
     return LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
       header(loadedKey != nil && !records.isEmpty
-        ? HistoryDayStats(count: derivation.allBlocks.count, activeSeconds: derivation.activeSeconds, start: derivation.firstStart)
+        ? HistoryDayStats(count: derivation.allBlocks.count, activeSeconds: derivation.activeSeconds,
+                          start: derivation.firstStart, filtered: reading.hasFilter)
         : nil)
         // 详细档是通栏：页首与下方泳道、活动行共用左右边距，不再单独收窄居中。
         .padding(.horizontal, HistoryLayout.inset).padding(.top, 28).padding(.bottom, 12)
@@ -231,12 +244,21 @@ struct HistoryPage<Header: View>: View {
       DayStrata(records: derivation.deviceRecords, chapters: DayStrata.chapters(from: diary, on: day), day: day, selected: selectedRecord,
                 brush: $reading.brush, lane: $reading.lane,
                 conversationTitles: derivation.conversationTitles) { r in reveal(r.id) }
-      if brush != nil || lane != nil {
+      if reading.hasFilter {
         HStack(spacing: 8) {
           if let b = brush { chip("\(ViewerFormat.clock(b.lowerBound))–\(ViewerFormat.clock(b.upperBound))", "clock") { Motion.animate { brush = nil } } }
-          if let l = lane { chip(l.name, "funnel-simple") { Motion.animate { lane = nil } } }
-          Text(L10n.recordCount(visible.count)).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
+          Text(L10n.text(zh: "筛选后 \(L10n.recordCount(visible.count))", en: "Filtered · \(L10n.recordCount(visible.count))"))
+            .font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
             .rollingNumber(visible.count)
+          if lane != nil && device != nil {
+            Button(L10n.text(zh: "清除两项", en: "Clear both")) {
+              Motion.animate { reading.clearToolbarFilter() }
+            }
+            .buttonStyle(.accentLink)
+            .font(.system(size: TextSize.meta, weight: .medium))
+            .padding(.leading, 8)
+            .help(L10n.text(zh: "清除来源和设备筛选", en: "Clear source and device filters"))
+          }
         }
         .transition(.notice)
       }
@@ -249,7 +271,7 @@ struct HistoryPage<Header: View>: View {
         .frame(height: 16).offset(y: 16).allowsHitTesting(false).accessibilityHidden(true)
     }
     .zIndex(2)
-    .animation(Motion.standard, value: brush != nil || lane != nil)
+    .animation(Motion.standard, value: reading.hasFilter)
   }
 
   func chip(_ text: String, _ symbol: String, clear: @escaping () -> Void) -> some View {
@@ -270,6 +292,66 @@ struct HistoryPage<Header: View>: View {
 
   // MARK: 行
 
+  // Keep the keyboard order in sync with folded groups and merged records. Only build
+  // this list in response to a key, never while hovering or scrolling.
+  private func navigate(_ press: KeyPress) -> KeyPress.Result {
+    guard press.modifiers.isDisjoint(with: [.command, .option, .control]) else { return .ignored }
+    var targets: [(id: String, selection: HistoryPageReading.Selection?)] = []
+    func append(_ block: SegmentBlock) {
+      if block.records.count == 1, let only = block.records.first {
+        targets.append((block.id, .record(only.id)))
+        return
+      }
+      targets.append((block.id, .segment(block.id)))
+      guard expanded.contains(block.id) else { return }
+      if isChat(block) {
+        for record in block.records.sorted(by: { ($0.start, $0.id) < ($1.start, $1.id) }) {
+          targets.append((record.id, .record(record.id)))
+        }
+      } else {
+        for run in RecordRuns.collapse(block.records, conversations: conversations) {
+          targets.append((run.id, .record(run.newest.id)))
+        }
+      }
+    }
+    for item in derivation.items {
+      switch item {
+      case .single(let block): append(block)
+      case .minor(let group):
+        targets.append((item.id, nil))
+        if expanded.contains(item.id) { group.forEach(append) }
+      }
+    }
+    guard !targets.isEmpty else { return .ignored }
+    let current = picked ?? selectedRowID()
+    let index = targets.firstIndex { $0.id == current }
+    if press.key == .return || press.key == .space {
+      guard let index else { return .ignored }
+      let row = targets[index]
+      switch row.selection {
+      case nil: toggleGroup(row.id)
+      case .segment: toggleGroup(row.id); selection = row.selection
+      case .record: selection = row.selection
+      }
+    } else {
+      let step = press.key == .upArrow ? -1 : 1
+      let row = targets[min(max(0, (index ?? -1) + step), targets.count - 1)]
+      picked = row.id
+      if selection != nil, let next = row.selection { selection = next }
+    }
+    return .handled
+  }
+
+  private func toggleGroup(_ id: String) {
+    Motion.animate { if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) } }
+  }
+
+  private func selectRow(_ target: HistoryPageReading.Selection?) {
+    listFocused = true
+    picked = nil
+    selection = target
+  }
+
   /// 每段一张卡片；展开后列出原始记录（相邻同标题的合成一行）。连续的零碎段折成一行"其他 N 段"。
   @ViewBuilder func segmentRows(_ items: [SegmentListItem], largestRecordCount: Int) -> some View {
     let cal = Calendar.current
@@ -284,8 +366,10 @@ struct HistoryPage<Header: View>: View {
         segmentRow(block, omitted: omitted, largestRecordCount: largestRecordCount)
       case .minor(let group):
         let includesOmissions = group.contains { block in block.records.contains { omitted.contains($0.id) } }
-        MinorSegmentsRow(blocks: group, expanded: expanded.contains(item.id), includesOmissions: includesOmissions) {
-          Motion.animate { if expanded.contains(item.id) { expanded.remove(item.id) } else { expanded.insert(item.id) } }
+        MinorSegmentsRow(blocks: group, expanded: expanded.contains(item.id), selected: picked == item.id, includesOmissions: includesOmissions) {
+          picked = nil
+          listFocused = true
+          toggleGroup(item.id)
         }
         .padding(.horizontal, HistoryLayout.inset)
         .id(item.id)
@@ -301,27 +385,28 @@ struct HistoryPage<Header: View>: View {
   @ViewBuilder func segmentRow(_ block: SegmentBlock, omitted: Set<String>, largestRecordCount: Int) -> some View {
     let hasOmission = block.records.contains { omitted.contains($0.id) }
     let only = block.records.count == 1 ? block.records.first?.id : nil
-    SegmentRow(block: block, conversation: conversationNote(block), selected: only.map { $0 == selectedRecord } ?? (selection == .segment(block.id)),
+    let selected = only.map { $0 == selectedRecord } ?? (selection == .segment(block.id))
+    SegmentRow(block: block, conversation: conversationNote(block), selected: selected || picked == block.id,
                expanded: expanded.contains(block.id), includesOmissions: hasOmission, largestRecordCount: largestRecordCount) {
-      if let only { selection = .record(only); return }
-      Motion.animate { if expanded.contains(block.id) { expanded.remove(block.id) } else { expanded.insert(block.id) } }
-      selection = .segment(block.id)
+      if let only { selectRow(.record(only)); return }
+      toggleGroup(block.id)
+      selectRow(.segment(block.id))
     }
     .padding(.horizontal, HistoryLayout.inset)
     .id(block.id)
     if expanded.contains(block.id), isChat(block) {
-      SegmentChat(records: block.records, selected: selectedRecord, awaited: awaitedMessage, arrived: {
+      SegmentChat(records: block.records, selected: selectedRecord ?? picked, awaited: awaitedMessage, arrived: {
         scrollTarget = awaitedMessage
         awaitedMessage = nil
-      }) { selection = .record($0.id) }
+      }) { selectRow(.record($0.id)) }
         .padding(.horizontal, HistoryLayout.inset).padding(.bottom, 8)
         .transition(.reveal)
     } else if only == nil, expanded.contains(block.id) {
       ForEach(RecordRuns.collapse(block.records, conversations: conversations)) { run in
         let hasOmission = run.records.contains { omitted.contains($0.id) }
-        RecordRow(record: run.newest, run: run, selected: run.records.contains { $0.id == selectedRecord },
+        RecordRow(record: run.newest, run: run, selected: picked == run.id || run.records.contains { $0.id == selectedRecord },
                   expanded: false, nested: true, includesOmissions: hasOmission) {
-          selection = .record(run.newest.id)
+          selectRow(.record(run.newest.id))
         }
         .padding(.horizontal, HistoryLayout.inset)
         .id(run.id)
@@ -399,10 +484,13 @@ struct HistoryDayStats: View {
   let count: Int
   let activeSeconds: TimeInterval
   let start: Date?
+  var filtered = false
 
   var body: some View {
     let startLabel = start.map { L10n.startTime(ViewerFormat.clock($0)) }
-    let stats = [L10n.activityCount(count), L10n.activeTime(Fmt.duration(activeSeconds))] + (startLabel.map { [$0] } ?? [])
+    let total = L10n.activityCount(count)
+    let countLabel = filtered ? L10n.text(zh: "全天 \(total)", en: "Full day · \(total)") : total
+    let stats = [countLabel, L10n.activeTime(Fmt.duration(activeSeconds))] + (startLabel.map { [$0] } ?? [])
     Text(stats.joined(separator: L10n.comma))
       .font(.system(size: TextSize.scaled(TextSize.body, readingScale))).foregroundStyle(Palette.muted)
       .rollingNumber(stats)
@@ -470,7 +558,7 @@ struct RecordRow: View {
         else { SourceGlyph(record: record, readingScale: readingScale) }
       }
       .frame(width: markerWidth)
-      VStack(alignment: .leading, spacing: 2) {
+      VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 8) {
           // 简约档展开的原始记录也是要读的话，和段的描述同一字号；详细档是密集的清单，仍用正文小字。
           Text(title)
@@ -521,7 +609,7 @@ struct RecordRow: View {
 
   private var searchResult: some View {
     HStack(alignment: .top, spacing: gap) {
-      timeColumn.padding(.top, 2)
+      timeColumn.padding(.top, 4)
       SourceGlyph(record: record, readingScale: readingScale)
         .frame(width: markerWidth)
         .accessibilityLabel(TimelineSourceIdentity(record: record).label)
@@ -609,7 +697,7 @@ enum ViewerCalendar {
 /// 详细档通栏的左右边距：页首、泳道和活动行共用，留出与窗口边缘的呼吸空间。
 enum HistoryLayout {
   static let rowGap: CGFloat = 12
-  static func markerWidth(_ scale: CGFloat) -> CGFloat { TextSize.scaled(26, scale) }
+  static func markerWidth(_ scale: CGFloat) -> CGFloat { TextSize.scaled(28, scale) }
   static func rowGutter(_ scale: CGFloat) -> CGFloat { rowGap + markerWidth(scale) + rowGap }
 
   static let inset: CGFloat = 44

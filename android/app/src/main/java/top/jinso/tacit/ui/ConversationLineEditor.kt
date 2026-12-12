@@ -9,10 +9,11 @@ import top.jinso.tacit.ui.components.TacitMenu
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.DisableSelection
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
@@ -23,12 +24,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import top.jinso.tacit.R
 import top.jinso.tacit.core.TranscriptLineCorrection
 import top.jinso.tacit.core.TranscriptLineConflict
@@ -97,22 +101,43 @@ internal fun ConversationOriginalLine(
     }
     // The dialog sits in its own window but inherits the transcript's text selection; a long press on its text would crash.
     if (active && original && before != null) DisableSelection {
-        AlertDialog(onDismissRequest = { original = false },
+        TacitDialog(onDismissRequest = { original = false },
             title = { Text(strings.text(R.string.conversation_line_before)) },
             text = { Text(before) },
             confirmButton = { TextAction(strings.text(R.string.close), { original = false }) })
     }
 }
 
+internal fun ConversationLineDraft.canSave(line: EditableTranscriptLine) =
+    awaiting == null && line.copy(text = version.originalText).replacingText(input) != null
+
+/** Keep the field above the action bar when a line wraps or the keyboard changes height.
+ * Request focus only on entry, never on each edit or when dismissing the keyboard. */
+@Composable
+internal fun Modifier.transcriptEditor(): Modifier {
+    val focus = remember { FocusRequester() }
+    val reveal = remember { BringIntoViewRequester() }
+    var height by remember { mutableIntStateOf(0) }
+    val keyboard = WindowInsets.ime.getBottom(LocalDensity.current)
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(height, keyboard) {
+        if (height > 0) {
+            withFrameNanos { }
+            reveal.bringIntoView()
+        }
+    }
+    return this.focusRequester(focus).bringIntoViewRequester(reveal).onSizeChanged { height = it.height }
+}
+
 @Composable
 internal fun ConversationInlineEditor(
     draft: ConversationLineDraft, line: EditableTranscriptLine, busy: Boolean, error: Boolean,
-    onChange: (String) -> Unit, onSave: () -> Unit, onCancel: () -> Unit,
+    viewportHeight: Dp,
+    onChange: (String) -> Unit, onSave: () -> Unit,
 ) {
     val strings = uiStrings()
     val format = uiFormat()
-    val focus = remember { FocusRequester() }
-    val valid = draft.awaiting == null && line.copy(text = draft.version.originalText).replacingText(draft.input) != null
+    val valid = draft.canSave(line)
     DisableSelection {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (line.prefix.isNotBlank()) Caption(localizeTranscriptLines(line.prefix, format.lang, strings))
@@ -125,17 +150,12 @@ internal fun ConversationInlineEditor(
                     else -> strings.text(R.string.conversation_removed)
                 })
             }
-            OutlinedTextField(draft.input, onChange, Modifier.fillMaxWidth().focusRequester(focus),
+            OutlinedTextField(draft.input, onChange, Modifier.fillMaxWidth().heightIn(max = viewportHeight).transcriptEditor(),
                 label = { Text(strings.text(R.string.conversation_edit_line)) },
                 minLines = 1, maxLines = 5, enabled = !busy,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { if (valid && !busy) onSave() }))
             if (error) Caption(strings.text(R.string.operation_failed), color = tacitColors.attention)
-            Row(Modifier.align(Alignment.End)) {
-                TextAction(strings.text(R.string.cancel), onCancel, enabled = !busy)
-                TextAction(strings.text(R.string.save), onSave, enabled = !busy && valid, color = tacitColors.accent)
-            }
         }
     }
-    LaunchedEffect(Unit) { focus.requestFocus() }
 }

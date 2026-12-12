@@ -6,7 +6,7 @@ import android.content.Intent
 import top.jinso.tacit.i18n.AppLocale
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
+import top.jinso.tacit.ui.applyTacitBars
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,9 +29,10 @@ class MainActivity : ComponentActivity() {
         const val OPEN_CONNECTION = "top.jinso.tacit.OPEN_CONNECTION"
     }
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState); enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
         if (savedInstanceState == null) openConnection.value = intent.getBooleanExtra(OPEN_CONNECTION, false)
         val app = application as TacitApp
+        applyTacitBars(app.prefs.appearance.value.mode.dark)
         setContent {
             val timeline by app.sync.timelineSnapshots.collectAsState()
             val clock = rememberTimelineClock(resumed.value, timeline.days)

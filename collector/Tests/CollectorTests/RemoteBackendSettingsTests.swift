@@ -603,7 +603,17 @@ private enum ImportSnapshotFailure: Error { case retry }
 
 @MainActor @Test func renderRemoteBackendSettingsSnapshots() async throws {
   guard let path = ProcessInfo.processInfo.environment["TACIT_WIZARD_SNAPSHOTS"] else { return }
-  let output = URL(fileURLWithPath: path, isDirectory: true)
+  let root = URL(fileURLWithPath: path, isDirectory: true)
+  // Keep the existing snapshot paths and exercise long localized labels in both languages.
+  for language in AppLanguage.allCases {
+    let output = language == AppLanguage.current ? root : root.appendingPathComponent(language.rawValue)
+    try await AppLanguage.$scopedLanguage.withValue(language) {
+      try await renderWizardStates(in: output)
+    }
+  }
+}
+
+@MainActor private func renderWizardStates(in output: URL) async throws {
   try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
   let fixture = try WizardFixture()
 
@@ -633,6 +643,7 @@ private enum ImportSnapshotFailure: Error { case retry }
     try render(name, SettingsForm {
       RemoteBackendSettingsSection(model: model, queue: 27, sent: 184, openModels: {}) { EmptyView() }
     }
+    .environment(fixture.viewer(model))
     .frame(width: 640, height: height)
     .font(.system(size: TextSize.body))
     .foregroundStyle(Palette.ink).background(Palette.paper).tint(Palette.accent))
@@ -704,15 +715,16 @@ private enum ImportSnapshotFailure: Error { case retry }
   await waiting.refreshStatus()
   try renderSection("12-remote-unconfirmed", waiting, height: 740)
   waiting.updateImport(fixture.progress(complete: true), backup: fixture.backup(allowed: true))
-  try render("13-details-issues", RemoteBackendDetails(model: waiting, close: {}))
+  let details = RemoteBackendDetails(model: waiting, close: {}).environment(fixture.viewer(waiting))
+  try render("13-details-issues", details)
   waiting.updateImport(fixture.progress(complete: true, pending: true), backup: fixture.backup())
-  try render("17-retry-pending", RemoteBackendDetails(model: waiting, close: {}))
+  try render("17-retry-pending", details)
   fixture.channelState = .connected(.direct)
   await waiting.refreshStatus()
   waiting.updateImport(fixture.progress(complete: true), backup: fixture.backup(allowed: true))
   fixture.retryError = ImportSnapshotFailure.retry
   if let issue = waiting.progress?.issues.first { await waiting.retryIssue(issue.id) }
-  try render("18-retry-error", RemoteBackendDetails(model: waiting, close: {}))
+  try render("18-retry-error", details)
   fixture.retryError = nil
   fixture.channelState = nil
 

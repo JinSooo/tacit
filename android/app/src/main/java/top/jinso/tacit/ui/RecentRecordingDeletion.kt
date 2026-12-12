@@ -2,6 +2,12 @@ package top.jinso.tacit.ui
 
 import top.jinso.tacit.data.DiagnosticButton
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.*
@@ -25,10 +31,8 @@ private val recentMinutes = listOf(15, 60, 180)
 @Composable
 internal fun RecentRecordingDeletion(app: TacitApp, audio: AudioController, connected: Boolean, notify: (String) -> Unit) {
     val strings = uiStrings()
-    val format = uiFormat()
     val scope = rememberCoroutineScope()
     var opened by remember { mutableStateOf<Long?>(null) }
-    var minutes by remember { mutableIntStateOf(recentMinutes.first()) }
     var busy by remember { mutableStateOf(false) }
     SettingsRow(
         strings.text(R.string.delete_recent_recordings),
@@ -36,53 +40,88 @@ internal fun RecentRecordingDeletion(app: TacitApp, audio: AudioController, conn
         onClick = {
             if (!busy) {
                 app.recentOperations.record(DiagnosticButton.RECENT_DELETE_OPEN)
-                minutes = recentMinutes.first()
                 opened = System.currentTimeMillis()
             }
         },
     )
     val now = opened ?: return
+    RecentRecordingDialog(now, connected, onDismiss = { opened = null }) { from ->
+        app.recentOperations.record(DiagnosticButton.RECENT_DELETE_CONFIRM)
+        opened = null
+        busy = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { audio.deleteSince(from).get() }
+                notify(strings.text(R.string.deleted))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                notify(strings.text(R.string.delete_retry))
+            } finally {
+                busy = false
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RecentRecordingDialog(now: Long, connected: Boolean, onDismiss: () -> Unit, onConfirm: (Long) -> Unit) {
+    val strings = uiStrings()
+    val format = uiFormat()
+    var minutes by remember(now) { mutableIntStateOf(recentMinutes.first()) }
     val from = now - minutes * 60_000L
-    AlertDialog(
-        onDismissRequest = { opened = null },
+    val clock = format.clock(from).replace(' ', '\u00a0')
+    TacitDialog(
+        onDismissRequest = onDismiss,
         title = { Text(strings.text(R.string.delete_recent_recordings)) },
         text = {
             Column {
-                Column(Modifier.selectableGroup()) {
-                    recentMinutes.forEach { choice ->
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                .selectable(choice == minutes, role = Role.RadioButton, onClick = { minutes = choice }),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(choice == minutes, onClick = null)
-                            Text(strings.text(R.string.last_duration, format.durationLabel(choice * 60_000L)), color = tacitColors.ink)
-                        }
-                    }
-                }
-                Text(strings.text(if (connected) R.string.delete_recent_recordings_connected else R.string.delete_recent_recordings_message, format.clock(from)), Modifier.padding(top = 12.dp))
+                val labels = recentMinutes.map { strings.text(R.string.last_duration, format.durationLabel(it * 60_000L)) }
+                RecentPeriodChoices(labels, recentMinutes.indexOf(minutes)) { minutes = recentMinutes[it] }
+                Text(strings.text(if (connected) R.string.delete_recent_recordings_connected else R.string.delete_recent_recordings_message, clock),
+                    Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodyLarge.copy(lineBreak = LineBreak.Heading))
             }
         },
         confirmButton = {
             TextAction(strings.text(R.string.delete_permanently), {
-                app.recentOperations.record(DiagnosticButton.RECENT_DELETE_CONFIRM)
-                opened = null
-                busy = true
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) { audio.deleteSince(from).get() }
-                        notify(strings.text(R.string.deleted))
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (_: Exception) {
-                        notify(strings.text(R.string.delete_retry))
-                    } finally {
-                        busy = false
-                    }
-                }
+                onConfirm(from)
             }, color = tacitColors.attention)
         },
-        dismissButton = { TextAction(strings.text(R.string.cancel), { opened = null }) },
+        dismissButton = { TextAction(strings.text(R.string.cancel), onDismiss) },
     )
+}
+
+@Composable
+internal fun RecentPeriodChoices(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    val style = MaterialTheme.typography.bodyLarge
+    val measure = rememberTextMeasurer()
+    BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
+        val widest = labels.maxOf { measure.measure(it, style, softWrap = false).size.width }
+        val minCell = with(LocalDensity.current) { widest.toDp() } + 24.dp
+        if (maxWidth >= minCell * labels.size + 8.dp * (labels.size - 1)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                labels.forEachIndexed { index, label ->
+                    val chosen = index == selected
+                    Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
+                        .background(if (chosen) tacitColors.accentContainer else tacitColors.fill)
+                        .then(if (chosen) Modifier.border(1.dp, tacitColors.accent, MaterialTheme.shapes.small) else Modifier)
+                        .selectable(chosen, role = Role.RadioButton, onClick = { onSelect(index) })
+                        .padding(8.dp), contentAlignment = Alignment.Center) {
+                        Text(label, style = style, color = if (chosen) tacitColors.accent else tacitColors.ink)
+                    }
+                }
+            }
+        } else {
+            Column {
+                labels.forEachIndexed { index, label ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .selectable(index == selected, role = Role.RadioButton, onClick = { onSelect(index) }),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(index == selected, onClick = null)
+                        Text(label, color = tacitColors.ink)
+                    }
+                }
+            }
+        }
+    }
 }

@@ -56,6 +56,16 @@ struct TimelineIconFixtures: Decodable {
   #expect(TimelineSourceIdentity(source: "android.notification", app: nil).symbol == "chat-circle-dots")
 }
 
+@MainActor @Test func sessionSourceMatchesTheInspectorEvenWhenItsHostHasAnotherName() {
+  for host in ["ChatGPT", "Studio Preview", nil] {
+    let session = TimelineSourceIdentity(source: "codex.session", app: "com.openai.codex", name: host)
+    #expect(session.label == "Codex")
+    #expect(session.label == SourceInfo.name("codex.session"))
+  }
+  let window = TimelineSourceIdentity(source: "mac.screen", app: "com.openai.codex", name: "Studio Preview")
+  #expect(window.label == "Studio Preview")
+}
+
 @MainActor @Test(ChineseUITrait()) func searchAndOriginalKeepLegacyWindowNamesWithoutPromotingUnknownIdentifiers() throws {
   func record(app: String, title: String) throws -> HistoryRecord {
     let data = try JSONSerialization.data(withJSONObject: [

@@ -699,7 +699,7 @@ struct SetupStepLabel: View {
   let detail: String?
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 2) {
+    VStack(alignment: .leading, spacing: 4) {
       Text(title).font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(done ? Palette.muted : Palette.ink)
       if !done, let detail {
         Text(detail).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)

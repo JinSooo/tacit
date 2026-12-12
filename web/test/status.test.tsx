@@ -1,8 +1,15 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { browserLanguage, statusLanguage } from "../src/i18n.ts";
+import { browserLanguage, statusLanguage, statusPath } from "../src/i18n.ts";
 import { StatusContent } from "../src/status-view.tsx";
 import type { HubStatus } from "../src/status.ts";
+
+test("a missing status token points to the actual local desktop menu in both languages", () => {
+  expect(statusPath("zh", "MacIntel")).toBe("设置 → 高级 → 后台服务 → 在浏览器中打开");
+  expect(statusPath("en", "MacIntel")).toContain("Advanced → Background service");
+  expect(statusPath("zh", "Win32")).toContain("设备与连接 → 打开网页版");
+  expect(statusPath("en", "Win32")).toContain("Devices & connections → Open web view");
+});
 
 const generated_at = "2026-11-12T02:03:00Z";
 const total = { calls: 0, ok: 0, failed: 0, ms: 0, input_tokens: null, output_tokens: null, input_tokens_incomplete: false, output_tokens_incomplete: false };

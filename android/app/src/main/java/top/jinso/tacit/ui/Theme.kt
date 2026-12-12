@@ -13,6 +13,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -40,7 +41,7 @@ internal val tacitColors: TacitPalette @Composable get() = localPalette.current
 
 private val caption = TextStyle(fontSize = 12.sp, lineHeight = 18.sp, fontFeatureSettings = "tnum")
 private val body = caption.copy(fontSize = 15.sp, lineHeight = 24.sp)
-private val title = body.copy(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.Medium)
+private val title = body.copy(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.Medium, lineBreak = LineBreak.Heading)
 private val heading = title.copy(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold)
 /** Reading prose (a segment's summary, originals, what was said): 15sp on a 26sp line, about 1.75, so Chinese paragraphs don't crowd. Same step as the Mac's reading text. */
 internal val readingTextStyle = body.copy(lineHeight = 26.sp)
@@ -52,9 +53,9 @@ private val tacitTypography = Typography(
     labelLarge = body.copy(fontWeight = FontWeight.Medium), labelMedium = caption, labelSmall = caption,
 )
 private val tacitShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp), small = RoundedCornerShape(6.dp),
-    medium = RoundedCornerShape(10.dp), large = RoundedCornerShape(14.dp),
-    extraLarge = RoundedCornerShape(14.dp),
+    extraSmall = RoundedCornerShape(8.dp), small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp), large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(16.dp),
 )
 
 internal fun paletteFor(accent: ThemeAccent, isDark: Boolean): TacitPalette {
@@ -68,15 +69,24 @@ internal fun paletteFor(accent: ThemeAccent, isDark: Boolean): TacitPalette {
     }
 }
 
+/** Apply the saved appearance before the first frame and again on a live theme change. */
+internal fun ComponentActivity.applyTacitBars(dark: Boolean?) {
+    if (dark == null) {
+        enableEdgeToEdge()
+        return
+    }
+    val clear = android.graphics.Color.TRANSPARENT
+    val bars = if (dark) SystemBarStyle.dark(clear) else SystemBarStyle.light(clear, clear)
+    enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+}
+
 @Composable
 internal fun TacitTheme(appearance: Appearance, content: @Composable () -> Unit) {
     val isDark = appearance.mode.dark ?: isSystemInDarkTheme()
     val palette = paletteFor(appearance.accent, isDark)
     val activity = LocalActivity.current as? ComponentActivity
     LaunchedEffect(activity, isDark) {
-        val clear = android.graphics.Color.TRANSPARENT
-        val bars = if (isDark) SystemBarStyle.dark(clear) else SystemBarStyle.light(clear, clear)
-        activity?.enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+        activity?.applyTacitBars(isDark)
     }
     val base = if (isDark) darkColorScheme() else lightColorScheme()
     val colors = with(palette) {

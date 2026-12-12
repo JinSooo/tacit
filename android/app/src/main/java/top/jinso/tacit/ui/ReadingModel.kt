@@ -11,7 +11,17 @@ import top.jinso.tacit.data.ConversationSummary
 /** What is open on top of the tabs; kept in memory, never in the persisted instance-state Bundle. */
 class ReadingModel : ViewModel() {
     var detail by mutableStateOf<HistoryRecord?>(null)
-    var conversation by mutableStateOf<List<HistoryRecord>>(emptyList())
+    private var openConversation by mutableStateOf<List<HistoryRecord>>(emptyList())
+    internal var transcriptEdits = TranscriptEdits()
+        private set
+    var conversation: List<HistoryRecord>
+        get() = openConversation
+        set(records) {
+            // A rotation keeps the reading model. Leaving the page or removing a record
+            // drops the draft and its revision without writing either into saved state.
+            if (records.map { it.id } != openConversation.map { it.id }) transcriptEdits = TranscriptEdits()
+            openConversation = records
+        }
     internal var search by mutableStateOf<ConversationSearchState?>(null)
     internal var searchTarget by mutableStateOf<ConversationSearchTarget?>(null)
     /** 展开着的零碎内容折叠行，键里带着日期；换天时只留当天的。 */
@@ -19,6 +29,16 @@ class ReadingModel : ViewModel() {
     internal var organizeSession by mutableStateOf<OrganizeNowSession?>(null)
     /** What the home page read last, so coming back to it shows the same list in the same place. */
     internal var recorded by mutableStateOf<RecordedConversations?>(null)
+}
+
+internal class TranscriptEdits {
+    val line = mutableStateOf<ConversationLineDraft?>(null)
+    val name = mutableStateOf<ConversationAliasDraft?>(null)
+    val active get() = line.value != null || name.value != null
+    fun cancel() {
+        line.value = null
+        name.value = null
+    }
 }
 
 internal data class RecordedConversations(

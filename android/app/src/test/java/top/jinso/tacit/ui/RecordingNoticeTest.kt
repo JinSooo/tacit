@@ -13,6 +13,19 @@ import top.jinso.tacit.sources.Sources
 
 class RecordingNoticeTest {
     private val strings = TestStrings(AppLang.ZH)
+    @Test fun microphoneDenialKeepsOneRecoveryActionUntilAccessIsRestored() {
+        val off = AudioState(recording = false, modelsReady = false, message = null)
+        fun notice(granted: Boolean, known: Boolean, blocked: Boolean) = recordingNotice(
+            off, false, granted, notificationsBlocked = true, macRemoved = false, strings = strings,
+            microphoneKnown = known, microphoneBlocked = blocked,
+        )
+        val start = RecordingNotice.Problem("录音没有开启", start = true)
+        assertEquals(start, notice(false, false, false))
+        assertEquals(RecordingNotice.Microphone(false), notice(false, true, false))
+        assertEquals(RecordingNotice.Microphone(true), notice(false, true, true))
+        assertEquals(start, notice(true, true, true))
+    }
+
     @Test fun connectionPageUsesThePairedComputerNameInBothLanguages() {
         for ((language, unpaired) in listOf(AppLang.ZH to "连接电脑", AppLang.EN to "Connect to a computer")) {
             val labels = TestStrings(language)

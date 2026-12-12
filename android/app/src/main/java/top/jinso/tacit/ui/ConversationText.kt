@@ -1,7 +1,9 @@
 package top.jinso.tacit.ui
 
 import top.jinso.tacit.data.DiagnosticButton
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -9,7 +11,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -18,7 +19,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.LinkAnnotation
@@ -109,6 +112,7 @@ private const val SOURCE_HIGHLIGHT_HOLD_MS = 1_500L
 internal fun ConversationDetail(
     records: List<HistoryRecord>, app: TacitApp, vault: Vault, onBack: () -> Unit, notify: (String) -> Unit,
     target: ConversationSearchTarget?,
+    edits: TranscriptEdits,
     onSelect: (HistoryRecord) -> Unit,
 ) {
     val format = uiFormat()
@@ -170,7 +174,7 @@ internal fun ConversationDetail(
     val reading = rendered?.takeIf { it.transcripts == transcripts }
     var excluding by remember { mutableStateOf<Set<String>>(emptySet()) }
     val scope = rememberCoroutineScope()
-    if (excluding.isNotEmpty()) AlertDialog(
+    if (excluding.isNotEmpty()) TacitDialog(
         onDismissRequest = { excluding = emptySet() },
         title = { Text(strings.text(R.string.exclude_from_summaries_title)) },
         text = { Text(strings.text(R.string.exclude_from_summaries_message)) },
@@ -217,15 +221,19 @@ internal fun ConversationDetail(
     val canExport = LocalContentActive.current && currentReading != null && dateTime != null &&
         currentReading.transcripts.any { it.revision.body.isNotBlank() }
     Column(Modifier.fillMaxSize()) {
-        PageBar("", onBack) {
+        // One bar at a time. In landscape the IME can leave room for just a field and a bar.
+        if (!edits.active || transcripts.isNullOrEmpty()) PageBar("", onBack) {
+            var copied by remember { mutableStateOf(false) }
+            LaunchedEffect(copied) { if (copied) { delay(Motion.COPY_REVERT_MS); copied = false } }
             IconButton(enabled = canExport, onClick = {
                 val text = exportText() ?: return@IconButton
                 copyRecordText(context, text, hasPrivate)
                 notify(strings.text(R.string.copied))
-            }) { Icon(PhIcons.Copy, strings.text(R.string.copy)) }
+                copied = true
+            }) { CopyCheckIcon(copied, strings.text(R.string.copy_conversation)) }
             IconButton(enabled = canExport, onClick = {
                 exportText()?.let { if (!shareRecordText(context, it)) notify(strings.text(R.string.operation_failed)) }
-            }) { Icon(PhIcons.Share, strings.text(R.string.share)) }
+            }) { Icon(PhIcons.Share, strings.text(R.string.share_conversation)) }
         }
         // Loading → the conversation as a cross-fade; the loading line itself only shows after a noticeable wait.
         LoadCrossfade(loaded == null) { loading ->
@@ -238,7 +246,7 @@ internal fun ConversationDetail(
                         refresh++
                     })
                 }
-                else -> ConversationReading(current, reading, player, target, vault, audio, onSelect, notify,
+                else -> ConversationReading(current, reading, player, target, vault, audio, onSelect, notify, edits,
                     current.vaultVersion == changes, app.prefs.editHints, scope, onRefresh = { refresh++ }) { excluding = it }
             }
         }
@@ -255,6 +263,7 @@ private fun ConversationReading(
     audioController: AudioController,
     onSelect: (HistoryRecord) -> Unit,
     notify: (String) -> Unit,
+    edits: TranscriptEdits,
     currentVersion: Boolean,
     editHints: EditHints,
     saveScope: CoroutineScope,
@@ -278,10 +287,10 @@ private fun ConversationReading(
     var extraRoots by remember(conversationId) { mutableStateOf(emptySet<String>()) }
     var jump by remember(conversationId) { mutableStateOf<ConversationJump?>(null) }
     var highlight by remember(conversationId) { mutableStateOf<ConversationHighlight?>(null) }
-    var draft by remember(conversationId) { mutableStateOf<ConversationLineDraft?>(null) }
+    var draft by edits.line
     var savingLine by remember(conversationId) { mutableStateOf(false) }
     var lineError by remember(conversationId) { mutableStateOf(false) }
-    var nameDraft by remember(conversationId) { mutableStateOf<ConversationAliasDraft?>(null) }
+    var nameDraft by edits.name
     var savingName by remember(conversationId) { mutableStateOf(false) }
     var nameError by remember(conversationId) { mutableStateOf(false) }
     fun nameTarget(source: ConversationPointSource?): ConversationAliasDraft? {
@@ -293,7 +302,7 @@ private fun ConversationReading(
     }
     fun saveName() {
         val editing = nameDraft ?: return
-        if (savingName) return
+        if (savingName || !editing.canSave) return
         savingName = true
         nameError = false
         saveScope.launch {
@@ -315,8 +324,8 @@ private fun ConversationReading(
     }
     val nameEditor: @Composable () -> Unit = {
         nameDraft?.let { editing ->
-            ParticipantNameEditor(editing.input, savingName, nameError,
-                change = { nameDraft = editing.copy(input = it) }, save = ::saveName, cancel = { nameDraft = null })
+            ParticipantNameEditor(editing, savingName, nameError,
+                change = { nameDraft = editing.copy(input = it) }, save = ::saveName)
         }
     }
     LaunchedEffect(content.vaultVersion, draft?.awaiting) {
@@ -444,7 +453,30 @@ private fun ConversationReading(
 
     val private = transcripts.any { it.sensitive }
     val summary = content.summary
-    SelectionContainer {
+    val canName = remember(turns, content, currentVersion) {
+        currentVersion && turns.any { turn -> turn.sentences.any { sentence ->
+            val source = sentence.source
+            source != null && source.recordId in content.editable &&
+                content.sourceTranscripts[source.recordId]?.lines?.getOrNull(source.lineIndex)?.let(::numberedParticipant) != null
+        } }
+    }
+    // The scaffold consumes the IME inset. Keep the edit bar out of the scrolling transcript.
+    BackHandler(active && edits.active) { if (!savingLine && !savingName) edits.cancel() }
+    TranscriptEditorLayout(actions = {
+        val editingName = nameDraft
+        val editingLine = draft
+        if (editingName != null || editingLine != null) {
+            val busy = savingName || savingLine
+            val valid = if (editingName != null) editingName.canSave
+            else editingLine?.let { edit ->
+                content.sourceTranscripts[edit.root]?.lines?.getOrNull(edit.version.lineIndex)
+                    ?.let { edit.canSave(editableTranscriptLine(it)) }
+            } == true
+            TranscriptEditorActions(busy, valid,
+                cancel = edits::cancel,
+                save = { if (editingName != null) saveName() else saveLine() })
+        }
+    }) { viewportHeight ->
         LazyColumn(
             Modifier.fillMaxSize(), state = listState,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
@@ -487,11 +519,16 @@ private fun ConversationReading(
                         }
                     }
                     if (!showRaw && turns.isEmpty()) Caption(strings.text(R.string.conversation_no_transcript))
-                    if (!showRaw && editHints.shouldShow(
-                            EditHints.Kind.CONVERSATION, currentVersion && turns.isNotEmpty() && hasEditableLine,
+                    if (draft == null && nameDraft == null && editHints.shouldShow(
+                            EditHints.Kind.CONVERSATION, currentVersion && hasEditableLine && (showRaw || turns.isNotEmpty()),
                         )
                     ) DisableSelection {
-                        EditHintLabel(editHints, EditHints.Kind.CONVERSATION, pageVisible, Modifier.padding(bottom = 12.dp))
+                        val hint = when {
+                            showRaw -> R.string.conversation_raw_edit_hint
+                            canName -> R.string.conversation_edit_hint
+                            else -> R.string.conversation_open_raw_hint
+                        }
+                        EditHintLabel(editHints, EditHints.Kind.CONVERSATION, pageVisible, Modifier.padding(bottom = 12.dp), hint)
                     }
                 } else Caption(strings.text(R.string.conversation_no_transcript))
             }
@@ -541,8 +578,8 @@ private fun ConversationReading(
                 if (row.text.isBlank()) Spacer(Modifier.height(12.dp))
                 else if (nameDraft?.source == row.transcript.source(row.lineIndex)) nameEditor()
                 else if (rowDraft != null) Box(Modifier.padding(top = if (startsRecord) 20.dp else 0.dp)) {
-                    ConversationInlineEditor(rowDraft, parts, savingLine, lineError,
-                        onChange = { draft = rowDraft.copy(input = it) }, onSave = ::saveLine, onCancel = { draft = null })
+                    ConversationInlineEditor(rowDraft, parts, savingLine, lineError, viewportHeight,
+                        onChange = { draft = rowDraft.copy(input = it) }, onSave = ::saveLine)
                 }
                 else {
                     val source = highlight?.takeIf { it.content == content && row.transcript.source(row.lineIndex) in it.sources }
@@ -590,6 +627,46 @@ private fun ConversationReading(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun TranscriptEditorActions(busy: Boolean, valid: Boolean, cancel: () -> Unit, save: () -> Unit) {
+    val strings = uiStrings()
+    Column(Modifier.fillMaxWidth().background(tacitColors.raised)) {
+        GroupDivider()
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween) {
+            TextAction(strings.text(R.string.cancel), cancel, enabled = !busy)
+            TextAction(strings.text(R.string.save), save, enabled = !busy && valid, color = tacitColors.accent)
+        }
+    }
+}
+
+@Composable
+internal fun TranscriptEditorLayout(actions: @Composable () -> Unit, content: @Composable (Dp) -> Unit) {
+    // The landscape keyboard can leave less than one text field plus a button
+    // row. Place controls beside the field then, without remounting the focused editor.
+    Layout(modifier = Modifier.fillMaxSize(), content = {
+        BoxWithConstraints {
+            SelectionContainer(Modifier.fillMaxSize()) { content(maxHeight) }
+        }
+        Box { actions() }
+    }) { (text, bar), bounds ->
+        val width = bounds.maxWidth
+        val height = bounds.maxHeight
+        val beside = height < 128.dp.roundToPx() && width >= 440.dp.roundToPx()
+        val controls = bar.measure(bounds.copy(minWidth = 0, minHeight = 0,
+            maxWidth = if (beside) minOf(width / 2, 240.dp.roundToPx()) else width))
+        val editor = text.measure(androidx.compose.ui.unit.Constraints.fixed(
+            if (beside) width - controls.width else width,
+            if (beside) height else height - controls.height,
+        ))
+        layout(width, height) {
+            editor.placeRelative(0, 0)
+            if (beside) controls.placeRelative(editor.width, (height - controls.height) / 2)
+            else controls.placeRelative(0, editor.height)
         }
     }
 }

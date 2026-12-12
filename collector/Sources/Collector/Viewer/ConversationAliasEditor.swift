@@ -15,6 +15,7 @@ final class ConversationAliasEdit {
   private let participant: String
   private var revision: String
   private var expected: String?
+  private var original: String
   private var request: (name: String, revision: String)?
   var input: String
   var busy = false
@@ -29,10 +30,14 @@ final class ConversationAliasEdit {
     index = row.index
     revision = row.record.revisionId ?? row.record.id
     expected = alias?.aliasRevision
+    original = alias?.name ?? ""
     input = alias?.name ?? ""
   }
 
-  var canSave: Bool { !busy && ConversationParticipantAlias.normalized(input) != nil }
+  var canSave: Bool {
+    guard !busy, let name = ConversationParticipantAlias.normalized(input) else { return false }
+    return name != original
+  }
 
   func payload() -> [String: Any]? {
     guard let name = ConversationParticipantAlias.normalized(input) else { return nil }
@@ -46,7 +51,9 @@ final class ConversationAliasEdit {
     let lines = (record.body as NSString).components(separatedBy: "\n")
     guard lines.indices.contains(index), ConversationParticipantAlias.number(in: lines[index]) == participant else { return }
     revision = record.revisionId ?? record.id
-    expected = record.participantAliases?.first { $0.participant == participant }?.aliasRevision
+    let alias = record.participantAliases?.first { $0.participant == participant }
+    expected = alias?.aliasRevision
+    original = alias?.name ?? ""
     request = nil
   }
 }

@@ -9,7 +9,14 @@ import java.util.UUID
 internal const val DEFAULT_AUDIO_RETENTION_DAYS = 7
 internal const val MAX_AUDIO_RETENTION_DAYS = 365
 
-internal enum class DisplayMode(val dark: Boolean?) { SYSTEM(null), LIGHT(false), DARK(true) }
+internal enum class DisplayMode(val dark: Boolean?) {
+    SYSTEM(null), LIGHT(false), DARK(true);
+
+    companion object {
+        fun initial(saved: String?, existing: Boolean): DisplayMode =
+            if (saved == null && !existing) LIGHT else entries.find { it.name.equals(saved, true) } ?: SYSTEM
+    }
+}
 internal enum class ThemeAccent { JADE, BLUE, PLUM }
 internal data class Appearance(val mode: DisplayMode, val accent: ThemeAccent)
 
@@ -23,7 +30,7 @@ class Preferences(context: Context) {
     )
 
     private val appearanceState = MutableStateFlow(Appearance(
-        DisplayMode.entries.find { it.name.equals(prefs.getString("appearance.mode", null), true) } ?: DisplayMode.SYSTEM,
+        DisplayMode.initial(prefs.getString("appearance.mode", null), existing = true),
         ThemeAccent.entries.find { it.name.equals(prefs.getString("appearance.accent", null), true) } ?: ThemeAccent.JADE,
     ))
     internal val appearance = appearanceState.asStateFlow()

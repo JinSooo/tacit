@@ -4,7 +4,6 @@ import top.jinso.tacit.data.DiagnosticButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -14,7 +13,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -84,7 +82,7 @@ internal fun localActivityDialogs(
     when (val current = dialog) {
         is LocalActivityDialog.Rewrite -> {
             var description by remember(current) { mutableStateOf(current.description) }
-            AlertDialog(
+            TacitDialog(
                 onDismissRequest = ::dismiss,
                 title = { Text(strings.text(R.string.activity_rewrite_title)) },
                 text = {
@@ -106,7 +104,7 @@ internal fun localActivityDialogs(
                                 notify(strings.text(R.string.saved))
                             } else gone()
                         }
-                    }, enabled = !busy && description.isNotBlank(), color = tacitColors.accent)
+                    }, enabled = !busy && description.isNotBlank() && description.trim() != current.description.trim(), color = tacitColors.accent)
                 },
                 dismissButton = cancel,
             )
@@ -115,14 +113,13 @@ internal fun localActivityDialogs(
             val preview = current.preview
             val audio = preview.retainedAudio
             val roots = preview.target.roots.size
-            AlertDialog(
+            TacitDialog(
                 onDismissRequest = ::dismiss,
                 title = { Text(strings.text(R.string.activity_delete_title)) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (current.changed) Text(strings.text(R.string.activity_delete_changed))
-                        Text(listOf(format.clock(preview.start), preview.description).filter(String::isNotBlank).joinToString(" · "),
-                            maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Text(listOf(format.clock(preview.start), preview.description).filter(String::isNotBlank).joinToString(" · "))
                         val texts = strings.quantity(R.plurals.activity_text_count, roots, countLabel(roots))
                         Text(if (audio > 0) strings.text(R.string.activity_delete_message,
                             strings.quantity(R.plurals.activity_audio_count, audio, countLabel(audio)), texts)
@@ -156,7 +153,7 @@ internal fun localActivityDialogs(
                 dismissButton = cancel,
             )
         }
-        LocalActivityDialog.AudioPending -> AlertDialog(
+        LocalActivityDialog.AudioPending -> TacitDialog(
             onDismissRequest = ::dismiss,
             title = { Text(strings.text(R.string.activity_delete_audio_pending)) },
             text = error,

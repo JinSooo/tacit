@@ -2,7 +2,6 @@ package top.jinso.tacit.ui
 
 import top.jinso.tacit.data.DiagnosticButton
 import android.text.format.Formatter
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
@@ -103,7 +102,7 @@ internal fun FreeSpaceSettings(app: TacitApp, resumed: Int, notify: (String) -> 
     }
 
     confirm?.let { preview ->
-        AlertDialog(
+        TacitDialog(
             onDismissRequest = { confirm = null },
             title = { Text(strings.text(R.string.confirm_audio_cleanup)) },
             text = { Text(strings.text(R.string.confirm_audio_cleanup_message, size(preview.bytes))) },

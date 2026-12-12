@@ -21,10 +21,14 @@ internal fun countLabel(n: Int): String = NumberFormat.getIntegerInstance(Locale
 
 internal class UiFormat(
     private val strings: UiStrings, val lang: AppLang, private val use24Hour: Boolean,
-    private val zone: ZoneId = ZoneId.systemDefault(), private val fontScale: Float = 1f,
+    private val zone: ZoneId = ZoneId.systemDefault(), private val fontScale: Float = 1f, val screenWidthDp: Int = 360,
 ) {
     private val locale = if (lang == AppLang.ZH) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
-    val timeColumnWidth get() = ((if (lang == AppLang.EN && !use24Hour) 76 else 56) * fontScale.coerceIn(1f, 1.5f)).toInt()
+    private val clockWidth = if (lang == AppLang.EN && !use24Hour) 76 else 56
+    val timeColumnWidth = kotlin.math.ceil(clockWidth * fontScale.coerceIn(1f, 2f) / 4).toInt() * 4
+    // Leave space for eight title characters, page margins and the trailing source mark.
+    val stackTimes = screenWidthDp - timeColumnWidth - 64 < 8 * 18 * fontScale
+    val timelineInset = if (stackTimes) 16 else timeColumnWidth
 
     private fun date(time: Long, pattern: String): String = Instant.ofEpochMilli(time)
         .atZone(zone).format(DateTimeFormatter.ofPattern(pattern, locale))

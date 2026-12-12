@@ -178,7 +178,7 @@ struct TimelineCalendarPopover: View {
             Text(L10n.backToToday)
               .font(.system(size: TextSize.body, weight: .medium))
               .frame(maxWidth: .infinity)
-              .padding(.vertical, 2)
+              .padding(.vertical, 4)
           }
           .buttonStyle(.accentLink)
           .accessibilityLabel(L10n.backToToday)
@@ -273,7 +273,7 @@ private struct CalendarDayCell: View {
   var body: some View {
     if let date = cell.date, let number = cell.dayNumber {
       Button { select(date) } label: {
-        VStack(spacing: 2) {
+        VStack(spacing: 4) {
           ZStack {
             if cell.isSelected {
               Circle().fill(accent)

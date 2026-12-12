@@ -168,9 +168,20 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
             .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
             .setPrompt(strings.text(R.string.scan_mac_qr)).setBeepEnabled(false).setBarcodeImageEnabled(false))
     }
-    val recoverPermission = rememberPermissionRecovery { message = it to true }
+    var cameraDenied by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(pageVisible) {
+        if (pageVisible && activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            cameraDenied = false
+        }
+    }
+    val recoverPermission = rememberPermissionRecovery { cameraDenied = true }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) scan() else recoverPermission(Manifest.permission.CAMERA, strings.text(R.string.camera_ungranted))
+        if (granted) {
+            cameraDenied = false
+            scan()
+        } else if (cameraDenied) {
+            recoverPermission(Manifest.permission.CAMERA, strings.text(R.string.camera_ungranted))
+        } else cameraDenied = true
     }
 
     var manualOpen by rememberSaveable { mutableStateOf(false) }
@@ -220,13 +231,16 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                         val linkInvalid = link.isNotEmpty() && !linkValid
                         val startScan = {
                             app.recentOperations.record(DiagnosticButton.DEVICE_PAIR)
-                            if (activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) scan()
-                            else permission.launch(Manifest.permission.CAMERA)
+                            if (activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                cameraDenied = false
+                                scan()
+                            } else permission.launch(Manifest.permission.CAMERA)
                         }
                         if (linkValid) TonalButton(strings.text(R.string.connect_scan), startScan, enabled = !busy,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
                         else PrimaryButton(strings.text(R.string.connect_scan), startScan, enabled = !busy,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
+                        if (cameraDenied && !linkValid) Caption(strings.text(R.string.camera_ungranted), color = tacitColors.attention)
                         OutlinedTextField(invite, { invite = it.take(16_400) }, Modifier.fillMaxWidth(),
                             enabled = !busy, label = { Text(strings.text(R.string.invite_link)) }, placeholder = { Text(strings.text(R.string.invite_paste)) },
                             singleLine = true, isError = linkInvalid,
@@ -305,7 +319,7 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
                     TextAction(strings.text(R.string.disconnect), { confirmDisconnect = true }, enabled = !busy, color = tacitColors.attention)
                 }
-                if (confirmDisconnect) AlertDialog(
+                if (confirmDisconnect) TacitDialog(
                     onDismissRequest = { confirmDisconnect = false },
                     title = { Text(strings.text(R.string.disconnect_title)) },
                     text = { Text(strings.text(R.string.disconnect_message)) },
@@ -324,7 +338,7 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
                     TextAction(strings.text(R.string.delete_old_connection), { confirmDisconnect = true }, enabled = !busy, color = tacitColors.attention)
                 }
-                if (confirmDisconnect) AlertDialog(
+                if (confirmDisconnect) TacitDialog(
                     onDismissRequest = { confirmDisconnect = false },
                     title = { Text(strings.text(R.string.delete_old_connection_title)) },
                     text = { Text(strings.text(R.string.delete_old_connection_message)) },

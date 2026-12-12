@@ -16,6 +16,15 @@ export function englishLocale(): string {
 }
 
 export const statusPageCopy = {
-  zh: { title: "Tacit 详细状态", open: "请从 Tacit 打开状态页", instructions: "在 Tacit 的“设置 → 设备与连接”里点“在浏览器中打开”。" },
-  en: { title: "Tacit status", open: "Open the status page from Tacit", instructions: "In Tacit, go to Settings → Devices & connections, then choose Open in browser." },
+  zh: { title: "Tacit 详细状态", open: "请从 Tacit 打开状态页" },
+  en: { title: "Tacit status", open: "Open the status page from Tacit" },
 };
+
+export function statusPath(lang: Lang, platform = globalThis.navigator?.platform ?? ""): string {
+  if (/^Win/i.test(platform)) {
+    return lang === "zh" ? "设置 → 设备与连接 → 打开网页版" : "Settings → Devices & connections → Open web view";
+  }
+  return lang === "zh"
+    ? "设置 → 高级 → 后台服务 → 在浏览器中打开"
+    : "Settings → Advanced → Background service → Open in browser";
+}

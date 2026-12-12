@@ -46,7 +46,7 @@ extension Phosphor {
 
 /// 单个 Phosphor 图标。用 `.foregroundStyle` 上色，尺寸只认 `size`（外层 `.font` 不影响它）。
 /// 画成墨迹居中的模板图，在任何容器里都按方框居中，不依赖字体行高。和文字按基线对齐时，
-/// 基线取方框顶下 0.9375em，和原来用 Text 画时一致。
+/// 基线以字形本身为准，透明外框只负责对齐。
 /// 工具栏按钮里图标偏上（2026-11-10 用户报告）的根因不在这里，而是构建记错了 SDK 版本，见 swift.sh。
 /// 图标对辅助功能隐藏，名字由外层按钮的 `.accessibilityLabel` 或 Label 的文字提供。
 /// 只有图标的 `Menu` 例外：里面全是隐藏内容时整个菜单对旁白消失，名字要写在图标上（`label`）。
@@ -64,11 +64,12 @@ struct PhIcon: View {
   }
 
   var body: some View {
+    let box: CGFloat = size == Self.toolbar ? 24 : size == 12 ? 16 : size
     Image(nsImage: Phosphor.image(name, fill: fill, size: size))
       .renderingMode(.template)
-      .frame(width: size, height: size)
-      .alignmentGuide(.firstTextBaseline) { $0.height * 0.9375 }
-      .alignmentGuide(.lastTextBaseline) { $0.height * 0.9375 }
+      .frame(width: box, height: box)
+      .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + size * 0.4375 }
+      .alignmentGuide(.lastTextBaseline) { $0[VerticalAlignment.center] + size * 0.4375 }
       .accessibilityLabel(label ?? "")
       .accessibilityHidden(label == nil)
   }
@@ -76,7 +77,7 @@ struct PhIcon: View {
 
 /// 工具栏按钮里图标的统一尺寸，和系统工具栏符号看起来一样大。
 extension PhIcon {
-  static let toolbar: CGFloat = 19
+  static let toolbar: CGFloat = 18
 }
 
 struct PrivateRecordIcon: View {

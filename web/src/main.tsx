@@ -15,7 +15,7 @@ import { AudioSettings } from "./audio-views.tsx";
 import { createSettingsApi } from "./settings.ts";
 import { AgentSettings, GeneralSettings, HubSettingsBlock, ModelSettings } from "./settings-views.tsx";
 import { StatusView } from "./status-view.tsx";
-import { browserLanguage, statusPageCopy } from "./i18n.ts";
+import { browserLanguage, statusPageCopy, statusPath } from "./i18n.ts";
 import { initialPage, pageHash, parseHash, type Page } from "./route.ts";
 import "./style.css";
 
@@ -262,7 +262,7 @@ export function App() {
     document.addEventListener("keydown", keyboard);
     return () => document.removeEventListener("keydown", keyboard);
   }, []);
-  if (!token) return <div className="token-prompt"><strong>请重新打开网页版</strong><p className="muted">{statusPageCopy.zh.instructions}</p></div>;
+  if (!token) return <div className="token-prompt"><strong>请重新打开网页版</strong><p className="muted">{statusPath("zh")}</p></div>;
   return <><a className="skip" href="#content" onClick={event => { event.preventDefault(); document.getElementById("content")?.focus(); }}>跳到内容</a><main>
     <header><div className="heading-row"><h1>Tacit</h1><nav aria-label="页面">{([["history", "历史记录"], ["now", "此刻"], ["pending", "待确认"], ["audit", "运行记录"], ["status", "状态"], ["settings", "设置"]] as const).map(([key, label]) => <button key={key} aria-current={view === key ? "page" : undefined} onClick={() => navigate(key)}>{label}{key === "pending" && pendingCount > 0 && <span className="pending-count" aria-label={`${pendingCount} 项`}>{pendingCount}</span>}</button>)}</nav></div>{view === "history" && <div className="toolbar">
       <input ref={search} type="search" aria-label="搜索历史记录" placeholder="搜索历史记录" value={q} onChange={event => setQ(event.target.value)} />
@@ -316,7 +316,7 @@ function StatusApp() {
     forgetToken();
     setToken("");
   }), [token]);
-  if (!token) return <div className="token-prompt"><strong>{copy.open}</strong><p className="muted">{copy.instructions}</p></div>;
+  if (!token) return <div className="token-prompt"><strong>{copy.open}</strong><p className="muted">{statusPath(lang)}</p></div>;
   return <main><header><div className="heading-row"><h1>{copy.title}</h1></div></header><StatusView api={api} focus={startFocus} fallback={fallback} onLanguage={setStatusLang} /></main>;
 }
 

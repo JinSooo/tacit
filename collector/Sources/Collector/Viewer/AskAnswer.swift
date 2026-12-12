@@ -102,14 +102,14 @@ struct AskAnswerView: View {
     VStack(alignment: .leading, spacing: 24) {
       ForEach(session.turns) { turn in
         VStack(alignment: .leading, spacing: 8) {
-          Text(turn.question)
+          Text(turn.heading(singleTurn: session.turns.count == 1, search: store.timelineSearch))
             .font(.system(size: TextSize.reading, weight: .semibold)).foregroundStyle(Palette.ink)
             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
           state(turn)
         }
         .transition(.opacity)
       }
-      if !session.busy, !session.turns.isEmpty { followUpField }
+      if session.turns.last?.state.allowsFollowUp == true { followUpField }
     }
     .padding(.horizontal, TimelineReadingLayout.edge)
   }
@@ -124,7 +124,7 @@ struct AskAnswerView: View {
       VStack(alignment: .leading, spacing: 8) {
         Text(AskText.notFound).readingText(Palette.muted)
         if !queries.isEmpty {
-          VStack(alignment: .leading, spacing: 2) {
+          VStack(alignment: .leading, spacing: 4) {
             Text(AskText.searched)
             ForEach(Array(queries.enumerated()), id: \.offset) { _, query in Text(AskText.describe(query)) }
           }
@@ -133,7 +133,12 @@ struct AskAnswerView: View {
         }
       }
     case .failed(let message):
-      ReadingNote(text: message, tone: .problem, scale: .section) { session.retry(turn.id, api: store.api) }
+      HStack(alignment: .firstTextBaseline, spacing: 12) {
+        ReadingNote(text: message, tone: .problem, scale: .section)
+        Button(L10n.Settings.retry) { session.retry(turn.id, api: store.api) }
+          .buttonStyle(.quiet).fixedSize()
+      }
+      .padding(.bottom, 12)
     }
   }
 
@@ -149,7 +154,7 @@ struct AskAnswerView: View {
           open(item)
           return .handled
         })
-      VStack(alignment: .leading, spacing: 2) {
+      VStack(alignment: .leading, spacing: 4) {
         ForEach(evidence.sorted { $0.n < $1.n }, id: \.n) { item in
           AskSourceRow(item: item) { open(item) }
         }

@@ -158,11 +158,9 @@ private fun ThemeColorChoices(selectedAccent: ThemeAccent, dark: Boolean, choose
     val strings = uiStrings()
     val targetSize = 48.dp
     val dotSize = 18.dp
-    val dotSpacing = 8.dp
-    val inwardOffset = targetSize - (dotSize + ringInset * 2 + dotSpacing)
     val accents = ThemeAccent.entries
-    Row(Modifier.selectableGroup()) {
-        accents.forEachIndexed { index, accent ->
+    Row(Modifier.offset(x = 8.dp).selectableGroup()) {
+        accents.forEach { accent ->
             val label = strings.text(accent.title())
             val selected = accent == selectedAccent
             val color = paletteFor(accent, dark).accent
@@ -172,10 +170,8 @@ private fun ThemeColorChoices(selectedAccent: ThemeAccent, dark: Boolean, choose
                     .semantics { contentDescription = label },
                 contentAlignment = Alignment.Center,
             ) {
-                // Bring the dots closer together inside three separate, full-size touch targets.
-                val offset = inwardOffset * (accents.lastIndex / 2 - index)
                 Box(
-                    Modifier.offset(x = offset)
+                    Modifier
                         .then(if (selected) Modifier.border(2.dp, color, CircleShape) else Modifier)
                         .padding(ringInset),
                 ) {

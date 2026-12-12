@@ -3,7 +3,6 @@ package top.jinso.tacit.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -90,7 +89,7 @@ private fun CopySettingsRow(title: String, enabled: Boolean, onClick: () -> Unit
 
 @Composable
 private fun CopySettingsDialog(labels: CopyLabels, onDismiss: () -> Unit, onAccept: () -> Unit) {
-    AlertDialog(
+    TacitDialog(
         onDismissRequest = onDismiss,
         title = { Text(labels.title) },
         text = labels.message?.let { body -> { Text(body) } },

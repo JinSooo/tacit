@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
@@ -216,7 +215,7 @@ private fun TranscriptionForm(
         Caption(strings.text(message), Modifier.padding(horizontal = 12.dp),
             color = if (problem) tacitColors.attention else tacitColors.muted)
     }
-    if (confirmClear) AlertDialog(
+    if (confirmClear) TacitDialog(
         onDismissRequest = { confirmClear = false },
         title = { Text(strings.text(R.string.delete_api_key_title)) },
         confirmButton = {

@@ -337,24 +337,23 @@ struct RemoteBackendDetails: View {
             if !progress.issues.isEmpty {
               SettingsMessage(text: L10n.Settings.keptInLocalBackup, warning: false)
               ForEach(progress.issues, id: \.id) { issue in
-                SettingsRow {
-                  HStack(spacing: 8) {
-                    if issue.category != "kept_in_backup" {
-                      Button(L10n.Settings.keepInBackup) { Task { await model.keepIssue(issue.id) } }.disabled(!model.canKeepIssue)
+                VStack(alignment: .leading, spacing: 4) {
+                  SettingsRow(Self.issueText(issue.category)) {
+                    HStack(spacing: 8) {
+                      if issue.category != "kept_in_backup" {
+                        Button(L10n.Settings.keepInBackup) { Task { await model.keepIssue(issue.id) } }.disabled(!model.canKeepIssue)
+                      }
+                      Button(L10n.Settings.retry) {
+                        store.noteDiagnosticButton(.retry)
+                        Task { await model.retryIssue(issue.id) }
+                      }.disabled(!model.canRetryIssue)
                     }
-                    Button(L10n.Settings.retry) {
-                      store.noteDiagnosticButton(.retry)
-                      Task { await model.retryIssue(issue.id) }
-                    }.disabled(!model.canRetryIssue)
                   }
-                } label: {
-                  VStack(alignment: .leading, spacing: 2) {
-                    Text(Self.issueText(issue.category))
-                    HStack(spacing: 0) {
-                      Text(L10n.Settings.recordID).font(.system(size: TextSize.caption))
-                      Text(issue.id).font(.mono(TextSize.caption)).textSelection(.enabled)
-                    }.foregroundStyle(Palette.muted)
-                  }
+                  // The full identifier must remain readable and selectable alongside long action titles.
+                  HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(L10n.Settings.recordID).font(.system(size: TextSize.caption)).fixedSize()
+                    Text(issue.id).font(.mono(TextSize.caption)).textSelection(.enabled)
+                  }.foregroundStyle(Palette.muted)
                 }
               }
             }

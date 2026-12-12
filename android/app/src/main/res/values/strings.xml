@@ -153,6 +153,7 @@
     <string name="microphone_permission">Microphone access</string>
     <string name="microphone_ungranted">Microphone access is off</string>
     <string name="microphone_ungranted_recording">Allow microphone access to start recording</string>
+    <string name="request_microphone_again">Ask again</string>
     <string name="model">Model</string>
     <string name="model_activation_failed">Couldn\'t switch models. Check your storage and try again.</string>
     <string name="model_cancelled">Cancelled. Installed models are unchanged.</string>
@@ -485,7 +486,7 @@
     <string name="acceleration_cleanup_failed">Couldn\'t clear the previous acceleration download.</string>
     <string name="model_folder_duplicate">More than one file or folder is named %1$s.</string>
     <string name="go_to_system_settings">Go to system settings</string>
-    <string name="permission_blocked_hint">Android won\'t ask again. Turn it on in system settings.</string>
+    <string name="permission_blocked_hint">You can grant access in system settings.</string>
     <string name="confirm_mac_online">Check that your computer is on and connected to the internet.</string>
     <string name="sync_pair_timed_out">No reply yet. Try connecting again with the same invite link.</string>
     <string name="invite_format_hint">Paste the full link starting with tacit://pair?d=.</string>
@@ -518,7 +519,7 @@
     <string name="exclude_from_summaries_message">Tacit will remove conversation summaries that used this conversation and leave it out of future summaries, while keeping the original transcript and its access permissions.</string>
     <string name="exclude_from_summaries_failed">Couldn\'t exclude it from summaries. Try again.</string>
     <string name="excluded_from_summaries">Excluded from summaries</string>
-    <string name="recording_consent">Tell people you\'re recording before in-person conversations.</string>
+    <string name="recording_consent">Tell people before you start recording.</string>
     <string name="summary_provider">Provider</string>
     <string name="summary_custom_provider">OpenAI-compatible (custom)</string>
     <string name="summary_workspace_id">Workspace ID</string>
@@ -541,7 +542,7 @@
     <string name="conversation_copy_line">Copy this line</string>
     <string name="conversation_line_corrected">Corrected</string>
     <string name="conversation_line_before">Before correction</string>
-    <string name="conversation_edit_hint">Tap a line to fix a word or name a speaker.</string>
+    <string name="conversation_edit_hint">Touch and hold a speaker’s words to name them. Open the transcript to edit text.</string>
     <string name="conversation_line_current">Current version</string>
     <string name="conversation_line_syncing">Waiting for the updated line…</string>
     <string name="conversation_line_gone_copied">This line is gone. Your text was copied.</string>
@@ -623,4 +624,13 @@
     <string name="phone_archive_changed">Records changed during export. Try again.</string>
     <string name="phone_archive_cleanup_failed">Could not remove the incomplete export. Delete it in Files.</string>
     <string name="screen_text_expired">Screen text is kept for 2 days. The app, title and duration remain.</string>
+    <string name="copy_conversation">Copy entire conversation</string>
+    <string name="share_conversation">Share entire conversation</string>
+    <string name="conversation_open_raw_hint">Open the transcript to edit text.</string>
+    <string name="conversation_raw_edit_hint">Touch and hold a line to edit it.</string>
+    <string name="pair_attempt">Tried to connect</string>
+    <string name="summary_save_enable">Save and enable</string>
+    <string name="summary_configure">Configure service</string>
+    <string name="read_next_available_day">View %1$s</string>
+    <string name="day_without_records">No records for this day.</string>
 </resources>

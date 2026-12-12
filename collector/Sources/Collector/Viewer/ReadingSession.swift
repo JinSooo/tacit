@@ -473,6 +473,15 @@ extension ProjectReading: ReadingPlace {
   var brush: ClosedRange<Date>?
   var lane: Lane?
   var device: String?
+  var hasFilter: Bool { lane != nil || device != nil || brush != nil }
+
+  /// The chart owns its time range. Clearing toolbar filters must leave it intact.
+  enum ToolbarFilter { case source, device }
+
+  func clearToolbarFilter(_ filter: ToolbarFilter? = nil) {
+    if filter != .device { lane = nil }
+    if filter != .source { device = nil }
+  }
   fileprivate(set) var position = ReadingPosition()
   fileprivate(set) var inspector = ReadingSession()
 

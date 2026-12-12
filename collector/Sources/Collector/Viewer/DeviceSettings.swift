@@ -414,7 +414,7 @@ struct DeviceSettingsRow: View {
     HStack(spacing: 8) {
       Image(systemName: device.platform == "android" ? "iphone" : device.platform == "windows" ? "desktopcomputer" : "laptopcomputer")
         .frame(width: 20).foregroundStyle(Palette.muted).accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 2) {
+      VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 8) {
           Text(device.name).lineLimit(1).help(device.name)
           if isCurrent {
@@ -543,7 +543,7 @@ struct DeviceInvitationChoices: View {
     Button(action: action) {
       HStack(spacing: 12) {
         Image(systemName: icon).font(.system(size: 17)).foregroundStyle(Palette.muted).frame(width: 24)
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
           Text(title)
           Text(note).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
         }

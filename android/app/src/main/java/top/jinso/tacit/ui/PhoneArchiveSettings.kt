@@ -180,7 +180,7 @@ private fun PhoneArchiveControls(
                 checkedThumbColor = tacitColors.paper))
         }
         GroupDivider()
-        SettingsRow(strings.text(R.string.phone_archive_export), onClick = export) {
+        SettingsRow(strings.text(R.string.phone_archive_export), status = strings.text(R.string.phone_archive_note), onClick = export) {
             Icon(PhIcons.Export, contentDescription = null, Modifier.size(18.dp), tint = tacitColors.muted)
         }
         GroupDivider()
@@ -188,7 +188,6 @@ private fun PhoneArchiveControls(
             Icon(PhIcons.Import, contentDescription = null, Modifier.size(18.dp), tint = tacitColors.muted)
         }
     }
-    GroupNote(strings.text(R.string.phone_archive_note))
 }
 
 @Preview(name = "导出与导入", locale = "zh", widthDp = 390, heightDp = 720, showBackground = true)

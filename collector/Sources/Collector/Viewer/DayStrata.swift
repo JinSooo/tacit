@@ -41,7 +41,7 @@ struct DayStrata: View {
 
   var labelWidth: CGFloat { AppLanguage.current == .zh ? 60 : 84 }
   var laneHeight: CGFloat { 16 }
-  var laneGap: CGFloat { 5 }
+  var laneGap: CGFloat { 4 }
   var lanePitch: CGFloat { laneHeight + laneGap }
 
   /// 每条记录落在哪条泳道只算一次：以前画每条记录都要把整天的泳道重算一遍，一天上千条记录时是平方级（2026-12-07 实测）。
@@ -49,7 +49,7 @@ struct DayStrata: View {
   var lanes: [Lane] { layout.lanes }
   var chapterTop: CGFloat { Self.axisHeight + 4 }
   var lanesTop: CGFloat { chapterTop + (chapters.isEmpty ? 0 : Self.chapterHeight + 8) }
-  var height: CGFloat { lanesTop + CGFloat(lanes.count) * lanePitch + 2 }
+  var height: CGFloat { lanesTop + CGFloat(lanes.count) * lanePitch + 4 }
 
   /// 时间轴只覆盖有活动的小时，前后各留一点；今天会延伸到此刻。
   var fullDomain: ClosedRange<Date> {
@@ -203,7 +203,7 @@ struct DayStrata: View {
       }
       .buttonStyle(.plain)
       .foregroundStyle(Palette.muted)
-      .padding(.horizontal, 4).padding(.vertical, 2)
+      .padding(4)
       .background(Palette.paperRaised, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
       .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(Palette.hairline))
       .offset(y: -4)
@@ -222,11 +222,12 @@ struct DayStrata: View {
   }
 
   var laneLabels: some View {
-    VStack(alignment: .leading, spacing: laneGap) {
+    let hovered = hover.flatMap { laneIndex(at: $0.y) }.map { lanes[$0] }
+    return VStack(alignment: .leading, spacing: laneGap) {
       ForEach(lanes, id: \.self) { l in
         Text(l.name)
-          .font(.system(size: TextSize.meta, weight: lane == l ? .semibold : .regular))
-          .foregroundStyle(lane == nil || lane == l ? Palette.muted : Palette.faint)
+          .font(.system(size: TextSize.meta, weight: lane == l || hovered == l ? .semibold : .regular))
+          .foregroundStyle(lane == l ? accent : hovered == l ? Palette.ink : Palette.muted)
           .lineLimit(1).fixedSize()
           .frame(width: labelWidth - 8, height: laneHeight, alignment: .leading)
       }
@@ -235,15 +236,12 @@ struct DayStrata: View {
     .allowsHitTesting(false)
   }
 
-  // 来源色只用于时间轴上的记录。选中项与交互仍用铜绿。
-  // 颜色跟来源的角色走：AI 会话和对话是主体，用暖色；屏幕和浏览只是时间骨架，用暖灰和石板灰退到后面，
-  // 也不和铜绿的选中色撞。
+  // 名称标识来源，灰阶表示阅读优先级。只给当前选中项和时间指针用主题色。
   private static let laneColors: [Lane: Color] = [
-    .screen: Palette.dynamic(0x8F887E, 0x8E887F),
-    .browser: Palette.dynamic(0x62737F, 0x98A8B3),
-    .agent: Palette.dynamic(0x965C45, 0xCF947A),
-    .terminal: Palette.dynamic(0x836A31, 0xC6AB6A),
-    .voice: Palette.dynamic(0x8E5574, 0xC791B0),
+    .screen: Palette.dynamic(0x88837C, 0x918D87),
+    .browser: Palette.dynamic(0x78736D, 0xA29D96),
+    .agent: Palette.readingBody,
+    .voice: Palette.dynamic(0x55514C, 0xBEBAB4),
   ]
 
   func draw(_ ctx: GraphicsContext, plot: CGRect, domain d: ClosedRange<Date>) {
@@ -251,7 +249,7 @@ struct DayStrata: View {
     let span = d.upperBound.timeIntervalSince(d.lowerBound)
     let (major, minor) = Self.ticks(span: span, width: plot.width)
     let step = minor ?? major
-    let bottom = height - 2
+    let bottom = height - 4
     let dayStart = cal.startOfDay(for: day)
     // 缩放后画在可见范围外的部分要裁掉，泳道标签在左边不受影响。
     let labels = ctx
@@ -349,7 +347,7 @@ struct DayStrata: View {
   @ViewBuilder func hoverLine(plot: CGRect) -> some View {
     if let h = hover, h.x >= plot.minX, h.x <= plot.maxX {
       Path { line in
-        line.move(to: CGPoint(x: h.x, y: Self.axisHeight)); line.addLine(to: CGPoint(x: h.x, y: height - 2))
+        line.move(to: CGPoint(x: h.x, y: Self.axisHeight)); line.addLine(to: CGPoint(x: h.x, y: height - 4))
       }
       .stroke(Palette.ink.opacity(0.25), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
       .allowsHitTesting(false)
@@ -409,7 +407,7 @@ struct DayStrata: View {
       .background(Palette.paperRaised, in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
       .overlay(RoundedRectangle(cornerRadius: Radius.group, style: .continuous).strokeBorder(Palette.hairline))
       .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
-      .offset(x: min(max(0, h.x - 24), max(0, width - titleWidth)), y: height + 6)
+      .offset(x: min(max(0, h.x - 24), max(0, width - titleWidth - 24)), y: height + 8)
       .allowsHitTesting(false)
       .transition(.opacity)
     }

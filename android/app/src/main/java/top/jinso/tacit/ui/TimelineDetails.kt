@@ -79,7 +79,10 @@ import java.util.concurrent.atomic.AtomicReference
 
 @Composable
 internal fun Modifier.timelineAxis(first: Boolean, last: Boolean, draft: Boolean, visible: Boolean, muted: Boolean = false): Modifier {
-    val axisX = (uiFormat().timeColumnWidth - 9).dp
+    val format = uiFormat()
+    val axisX = (format.timelineInset - 8).dp
+    val firstLine = if (format.stackTimes) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleLarge
+    val axisY = with(LocalDensity.current) { 12.dp + firstLine.lineHeight.toDp() / 2 }
     val line = tacitColors.faint
     val dot = if (muted) tacitColors.muted else tacitColors.accent
     val paper = tacitColors.paper
@@ -94,7 +97,7 @@ internal fun Modifier.timelineAxis(first: Boolean, last: Boolean, draft: Boolean
     }
     return drawBehind {
         val x = axisX.toPx()
-        val y = 26.dp.toPx()
+        val y = axisY.toPx()
         val center = Offset(x, y)
         val stroke = Stroke(1.dp.toPx())
         drawLine(line, Offset(x, if (first) y else 0f), Offset(x, if (last) y else size.height), stroke.width)
@@ -176,19 +179,29 @@ private fun draftTextTiming(
     else -> tween(Motion.INK_TEXT_IN_MS, delayMillis = delayMs, easing = Motion.MomentEase)
 }
 
-/**
- * When a segment started and, under it, when it ended. Digits line up, and a screen reader hears one range.
- * The start is in ink so the eye finds it when scanning down the left edge; the end is muted (same as the Mac).
- */
+/** Keep time and title readable together when large type leaves too little room beside the axis. */
 @Composable
-internal fun TimelineTimes(start: Instant, end: Instant?, activeSeconds: Double) {
+internal fun TimelineRowLayout(
+    modifier: Modifier, from: String, to: String?, muted: Boolean = false, onAxis: Boolean = true,
+    content: @Composable RowScope.() -> Unit,
+) {
     val format = uiFormat()
-    val (from, to) = format.segmentTimes(start, end, activeSeconds)
-    Column(Modifier.width(format.timeColumnWidth.dp).padding(top = 5.dp)
-        .clearAndSetSemantics { contentDescription = listOfNotNull(from, to).joinToString("–") },
-        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(from, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = tacitColors.ink)
-        if (to != null) Caption(to)
+    val range = listOfNotNull(from, to).joinToString("–")
+    val ink = if (muted) tacitColors.muted else tacitColors.ink
+    if (format.stackTimes) {
+        Column(modifier.padding(start = if (onAxis) format.timelineInset.dp else 0.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(range, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = ink)
+            Row(Modifier.fillMaxWidth(), content = content)
+        }
+    } else {
+        Row(modifier) {
+            Column(Modifier.width(format.timelineInset.dp).padding(top = if (onAxis) 4.dp else 0.dp)
+                .clearAndSetSemantics { contentDescription = range }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(from, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = ink)
+                if (to != null) Caption(to)
+            }
+            content()
+        }
     }
 }
 
@@ -196,9 +209,9 @@ internal fun TimelineTimes(start: Instant, end: Instant?, activeSeconds: Double)
 internal fun ProjectedTimelineRow(item: TimelineItem, modifier: Modifier, visible: Boolean, dim: Boolean = false, onClick: () -> Unit) {
     // 零碎段和专注块退到背景里，仍可点开原始记录（共用样例 schema/fixtures/timeline-quiet-focus.json）。
     val fade = if (dim) 0.6f else if (item.focus) 0.8f else 1f
-    Row(modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onClick)
-        .padding(top = 12.dp, bottom = 12.dp, end = 12.dp)) {
-        TimelineTimes(item.start, item.end, item.activeSeconds)
+    val (from, to) = uiFormat().segmentTimes(item.start, item.end, item.activeSeconds)
+    TimelineRowLayout(modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onClick)
+        .padding(top = 12.dp, bottom = 12.dp, end = 12.dp), from, to) {
         Column(Modifier.weight(1f).alpha(fade)) {
             // A draft's sentence gives way to the written title and description with a cross-fade, in place.
             DraftTextSwap(item.title, item.description, item.draft, visible) { title, description, titleLayer, descriptionLayer ->
@@ -236,21 +249,17 @@ internal fun TimelineFoldedRow(start: Instant, end: Instant, count: Int, open: B
     val sentence = strings.text(R.string.minor_items_summary, from, to ?: from, number)
     val state = strings.text(if (open) R.string.minor_items_expanded else R.string.minor_items_collapsed)
     val action = strings.text(if (open) R.string.minor_items_collapse else R.string.minor_items_expand, number)
-    Row(modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClickLabel = action, onClick = onToggle)
+    TimelineRowLayout(modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClickLabel = action, onClick = onToggle)
         .padding(top = 12.dp, bottom = 12.dp, end = 12.dp)
         .clearAndSetSemantics {
             contentDescription = sentence
             stateDescription = state
             role = Role.Button
             onClick(action) { onToggle(); true }
-        }) {
-        Column(Modifier.width(format.timeColumnWidth.dp).padding(top = 5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(from, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = tacitColors.muted)
-            if (to != null) Caption(to)
-        }
-        Text(strings.text(R.string.minor_items_count, number), Modifier.weight(1f).padding(top = 3.dp),
+        }, from, to, muted = true) {
+        Text(strings.text(R.string.minor_items_count, number), Modifier.weight(1f).padding(top = 4.dp),
             color = tacitColors.muted, style = readingTextStyle)
-        ExpandChevron(open, tacitColors.muted, Modifier.padding(start = 12.dp, top = 5.dp).size(16.dp))
+        ExpandChevron(open, tacitColors.muted, Modifier.padding(start = 12.dp, top = 4.dp).size(16.dp))
     }
 }
 
@@ -258,7 +267,7 @@ internal fun TimelineFoldedRow(start: Instant, end: Instant, count: Int, open: B
 @Composable
 internal fun TitleLineMarks(content: @Composable RowScope.() -> Unit) {
     val line = with(LocalDensity.current) { MaterialTheme.typography.titleLarge.lineHeight.toDp() }
-    Row(Modifier.padding(start = 12.dp, top = ((line - 16.dp) / 2).coerceAtLeast(0.dp)),
+    Row(Modifier.padding(start = 12.dp).height(line), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }
 
@@ -419,9 +428,8 @@ private fun ChatLine(record: TimelineOriginal, modifier: Modifier) {
     val format = uiFormat()
     val speaker = chatOf(record.source, record.title)?.second.orEmpty()
     val name = speakerDisplayName(speaker, format.lang, uiStrings())
-    Row(modifier.fillMaxWidth()) {
-        Caption(format.clock(record.start.toEpochMilli()), Modifier.width(format.timeColumnWidth.dp).alignByBaseline())
-        SelectionContainer(Modifier.weight(1f).alignByBaseline()) {
+    TimelineRowLayout(modifier.fillMaxWidth(), format.clock(record.start.toEpochMilli()), null, muted = true, onAxis = false) {
+        SelectionContainer(Modifier.weight(1f)) {
             Text(buildAnnotatedString {
                 withStyle(SpanStyle(color = if (speaker == SPEAKER_ME) tacitColors.accent else tacitColors.muted)) { append(name) }
                 append("　")
