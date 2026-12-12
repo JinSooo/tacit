@@ -898,6 +898,20 @@ struct ConversationBody: View {
       HStack(alignment: .firstTextBaseline) {
         Text(L10n.conversationContent).sectionTitle(readingScale: readingScale)
         Spacer()
+        if let transcript, transcript.detail == c, !transcript.chapters.isEmpty {
+          Menu(L10n.text(zh: "跳到…", en: "Jump to…")) {
+            ForEach(transcript.chapters, id: \.self) { index in
+              let turn = c.turns[index]
+              if let time = ViewerTime.parse(turn.at) {
+                let preview = String(turn.text.prefix(22))
+                Button(ViewerFormat.clock(time) + "  " + preview) {
+                  pending = Jump(locations: [.turn(index, NSRange(location: 0, length: preview.utf16.count))])
+                }
+              }
+            }
+          }
+          .menuStyle(.borderlessButton).fixedSize().font(.system(size: TextSize.meta))
+        }
         if store.canReadLiveProjectEvidence, record.sensitivity != "private",
            c.state != "private", c.state != "excluded", !c.turns.isEmpty || c.summary?.isEmpty == false {
           Button(L10n.text(zh: "分享…", en: "Share…")) { sharing = true }

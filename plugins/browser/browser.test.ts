@@ -4,6 +4,8 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HubDB } from "../../hub/src/db.ts";
+import { AgentReads } from "../../hub/src/agent.ts";
+import screenCases from "../../schema/fixtures/screen-exclusions.json";
 import { runPlugin } from "../../hub/src/run-plugin.ts";
 import { validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 import { historyCopyDirectory, withHistoryCopy } from "./history-copy.ts";
@@ -67,6 +69,61 @@ async function collect(home: string, browsers: readonly Browser[], state?: Brows
   });
   return { ...result, records, logs };
 }
+
+test("Mac browser activity uses the screen exclusion contract, including subdomains and app IDs", async () => {
+  for (const sample of screenCases.cases) {
+    const browser = BROWSERS.find(item => item.bundleId === sample.app)!;
+    const f = fixture(browser);
+    const file = join(f.home, "screen-exclusions.json");
+    writeFileSync(file, JSON.stringify(screenCases));
+    f.add(1, NOW + 2_000, sample.url);
+    const records: RecordV1[] = [];
+    const result = await collectBrowserHistory({ platform: "darwin", home: f.home, browsers: [browser], device: "mac",
+      exclusionsFile: file, now: NOW + 60_000, onRecord: r => records.push(r) });
+    expect(result.failed).toBe(false);
+    expect(records.length === 0).toBe(sample.skip);
+  }
+});
+
+test("new Mac exclusions prevent replaying private visits without withdrawing earlier history", async () => {
+  const safari = BROWSERS.find(item => item.engine === "safari")!;
+  const f = fixture(safari);
+  const file = join(f.home, "screen-exclusions.json");
+  const records: RecordV1[] = [];
+  const options = { platform: "darwin" as const, home: f.home, browsers: [safari], device: "mac",
+    exclusionsFile: file, now: NOW + 120_000, onRecord: (r: RecordV1) => records.push(r) };
+  f.add(1, NOW - 5_000, "https://private.example/before", "EarlierBeacon");
+  f.add(2, NOW + 1_000, "https://private.example/hiddenpath", "HiddenBeacon");
+  f.add(3, NOW + 2_000, "https://public.example/outside", "PublicBeacon");
+  writeFileSync(file, JSON.stringify(screenCases));
+  const first = await collectBrowserHistory(options);
+  expect(first.failed).toBe(false);
+  expect(records.map(r => r.title)).toEqual(["EarlierBeacon", "PublicBeacon"]);
+  expect(JSON.stringify([records, first.state])).not.toMatch(/HiddenBeacon|hiddenpath/);
+  const hub = new HubDB(join(f.home, "test.sqlite"), "synthetic");
+  try {
+    expect(hub.ingest(records).accepted).toBe(2);
+    const agent = new AgentReads(hub);
+    const search = (q: string) => agent.read("search", new URLSearchParams({ tool: "codex", q })).body;
+    expect(search("EarlierBeacon")).toMatchObject({ records: [{ title: "EarlierBeacon" }] });
+    expect(search("HiddenBeacon")).toMatchObject({ records: [] });
+    expect(search("hiddenpath")).toMatchObject({ records: [] });
+  } finally { hub.close(); }
+  records.length = 0;
+  // This matches the closed interval written by the Swift client on removal.
+  writeFileSync(file, JSON.stringify({ active: [], closed: [{
+    digest: "cbd8cc5db682a4e9b0d2e1f01fed03e54f64762043b5b250e60573745bb646d5", since: NOW, until: NOW + 5_000,
+  }] }));
+  f.add(4, NOW + 5_000, "https://private.example/after", "LaterBeacon");
+  expect((await collectBrowserHistory({ ...options, state: first.state, since: new Date(NOW - 10_000) })).failed).toBe(false);
+  expect(records.map(r => r.title)).toContain("LaterBeacon");
+  expect(JSON.stringify(records)).not.toMatch(/HiddenBeacon|hiddenpath/);
+  records.length = 0;
+  writeFileSync(file, "{");
+  const corrupt = await collectBrowserHistory({ ...options, log: () => {} });
+  expect(corrupt.failed).toBe(true);
+  expect(records).toHaveLength(0);
+});
 
 test("同站连续访问跨插件轮次合并，保留各地址与最后页标题", async () => {
   const chrome = BROWSERS[0]!;
@@ -680,6 +737,22 @@ async function cli(home: string, args: string[], env: NodeJS.ProcessEnv = {}, la
   const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   return { stdout, stderr, code };
 }
+
+test.skipIf(process.platform !== "darwin")("Mac browser plugin discovers exclusions from the runner state directory", async () => {
+  const f = fixture(BROWSERS[0]!);
+  const path = join(f.home, "plugins", "browser", "state.json");
+  mkdirSync(dirname(path), { recursive: true });
+  const now = Date.now();
+  f.add(1, now - 100_000, "https://private.example/keep-out", "HiddenFixture");
+  f.add(2, now - 60_000, "https://public.example/keep-in", "PublicFixture");
+  writeFileSync(join(f.home, "screen-exclusions.json"), JSON.stringify({
+    active: [{ kind: "site", value: "private.example", since: now - 110_000 }], closed: [],
+  }));
+  const result = await cli(f.home, ["--device", "test-mac", "--state", path]);
+  expect(result.code).toBe(0);
+  expect(result.stdout).not.toMatch(/private\.example|keep-out|HiddenFixture/);
+  expect(result.stdout).toContain("PublicFixture");
+});
 
 test.skipIf(process.platform === "win32")("CLI 输出 JSONL 和末尾单个 checkpoint，state 只读，环境变量替换 home", async () => {
   const f = fixture(BROWSERS[0]!);

@@ -9,11 +9,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   /// 第二个实例启动时发这个通知，请已在运行的采集端打开窗口。
   static let showWindowNotification = "\(LegacyMigration.bundleID).show-window"
   let config: Config
+  let screenExclusions: ScreenExclusionStore
   private let pauseClock: () -> Date
   private let pauseCalendar: Calendar
 
   init(config: Config, pauseClock: @escaping () -> Date = { .now }, pauseCalendar: Calendar = .autoupdatingCurrent) {
     self.config = config
+    self.screenExclusions = ScreenExclusionStore(directory: config.dataDir)
     self.pauseClock = pauseClock
     self.pauseCalendar = pauseCalendar
   }
@@ -727,13 +729,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     captureQueue.async { [self] in
       defer { lifecycleLock.withLock { captureInFlight = false } }
       guard !isTerminating else { return }
-      if CapturePolicy.shouldSkip(bundleID: bundle, window: "") {
+      guard let exclusions = screenExclusions.snapshot, !exclusions.blocks(app: bundle),
+            !CapturePolicy.shouldSkip(bundleID: bundle, window: "") else {
         stats["skippedPolicy", default: 0] += 1
         emit(segmenter.flush()); return
       }
-      let snap = ax.snapshot(pid: pid, includeText: keepText)
+      let snap = ax.snapshot(pid: pid, includeText: keepText, filter: exclusions.hidesSites ? exclusions : nil,
+                             webOnly: exclusions.restrictToWebContent(app: bundle))
       let window = snap?.window ?? ""
-      if CapturePolicy.shouldSkip(bundleID: bundle, window: window) {
+      if screenExclusions.snapshot != exclusions || CapturePolicy.shouldSkip(bundleID: bundle, window: window)
+         || snap?.excludedSite == true || exclusions.blocksSite(app: bundle, url: snap?.url, sawWebArea: false) {
         stats["skippedPolicy", default: 0] += 1
         emit(segmenter.flush()); return
       }
@@ -750,7 +755,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
       // 辅助功能几乎读不到正文时用 OCR 兜底，节奏见 OCRSchedule：画面文字没变就逐步放慢。
       let key = o.key
-      if ocrOn, keepText, let segmentID = segmenter.currentID, (snap?.chars ?? 0) < 80, ocrSchedule.due(key, now: now), ocr.granted {
+      // A screenshot can capture a newly selected tab or a background tab title.
+      let allowOCR = !exclusions.hidesSites || (snap?.url == nil && snap?.hasWebArea == false)
+      if ocrOn, keepText, allowOCR, let segmentID = segmenter.currentID, (snap?.chars ?? 0) < 80, ocrSchedule.due(key, now: now), ocr.granted {
         ocrSchedule.started(key, now: now)
         ocr.recognizeLines(pid: pid, frame: snap?.frame) { [self] found, size, ms, _ in
           let lines = OCRLine.redactingPrivateKeys(in: found).filter { line in
@@ -759,6 +766,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
           }.map(\.text)
           DispatchQueue.main.async { [self] in lastOCRRun = Date() }
           captureQueue.async { [self] in
+            guard screenExclusions.snapshot == exclusions else { return }
             stats["ocrRuns", default: 0] += 1
             stats["ocrMsTotal", default: 0] += ms
             stats["ocrMsMax"] = max(stats["ocrMsMax"] ?? 0, ms)
