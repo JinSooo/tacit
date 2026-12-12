@@ -46,6 +46,29 @@ class ConversationSpeakerCorrectionTest {
         }
     }
 
+    /** Review 2026-12-12 item 9: two people with the same name could not be told apart in the picker. */
+    @Test fun sharedSpeakerTitles() {
+        for (sample in fixture.objects("titles")) {
+            val choices = sample.objects("choices").map { SpeakerChoice(it.getString("speaker"), it.text("name")) }
+            val titles = sample.getJSONArray("titles").let { list -> (0 until list.length()).map(list::getString) }
+            assertEquals(sample.getString("name"), titles, speakerChoiceTitles(choices) { it })
+        }
+    }
+
+    /** Review 2026-12-12 item 4: each shown line rescanned the whole transcript for its candidates. */
+    @Test fun aLongTranscriptIsScannedForSpeakersOnce() {
+        val body = (0 until 2_000).joinToString("\n") { "[10:%02d:%02d] %s：第 %d 句".format(it / 60 % 60, it % 60,
+            if (it % 3 == 0) "我" else "对方 ${it % 3}", it) }
+        val labels = transcriptSpeakerLabels(body)
+        assertEquals(setOf("我", "对方 1", "对方 2"), labels)
+        val lines = body.split('\n')
+        val started = System.nanoTime()
+        val all = lines.map { speakerChoices(labels, it, emptyMap(), null) }
+        assertTrue(System.nanoTime() - started < 2_000_000_000L)
+        assertEquals(listOf("我", "对方 2"), all[1].first.map { it.speaker })
+        assertEquals(speakerChoices(body, 1, emptyMap(), null), all[1])
+    }
+
     @Test fun sharedHistoryWalksTextAndSpeakerEditsTogether() {
         for (sample in fixture.objects("history")) {
             val root = sample.getString("root")

@@ -39,6 +39,7 @@ import top.jinso.tacit.core.TranscriptLineConflict
 import top.jinso.tacit.core.EditableTranscriptLine
 import top.jinso.tacit.core.localizeTranscriptLines
 import top.jinso.tacit.core.SpeakerChoice
+import top.jinso.tacit.core.speakerChoiceTitles
 import top.jinso.tacit.ui.components.Caption
 import top.jinso.tacit.ui.components.TextAction
 
@@ -184,17 +185,18 @@ internal data class SpeakerPick(
 )
 
 @Composable
-internal fun SpeakerPicker(pick: SpeakerPick, busy: Boolean, title: (SpeakerChoice) -> String,
+internal fun SpeakerPicker(pick: SpeakerPick, busy: Boolean, display: (String) -> String,
                            onPick: (String) -> Unit, onDismiss: () -> Unit) {
     val strings = uiStrings()
+    val titles = speakerChoiceTitles(pick.choices + listOfNotNull(pick.restore), display)
     DisableSelection {
         TacitDialog(onDismissRequest = { if (!busy) onDismiss() },
             title = { Text(strings.text(R.string.conversation_change_speaker)) },
             text = {
                 Column {
-                    for (choice in pick.choices) SpeakerPickerRow(title(choice), busy) { onPick(choice.speaker) }
+                    for ((index, choice) in pick.choices.withIndex()) SpeakerPickerRow(titles[index], busy) { onPick(choice.speaker) }
                     pick.restore?.let { restore ->
-                        SpeakerPickerRow(strings.text(R.string.conversation_restore_speaker, title(restore)), busy) {
+                        SpeakerPickerRow(strings.text(R.string.conversation_restore_speaker, titles.last()), busy) {
                             onPick(restore.speaker)
                         }
                     }

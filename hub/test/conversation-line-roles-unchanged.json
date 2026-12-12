@@ -1,0 +1,482 @@
+[
+  {
+    "record": "01M9MWBXEADCSMWMQXEXHZGG4C",
+    "turns": [
+      {
+        "at": "2026-12-10T02:10:01.000Z",
+        "speaker": "小海",
+        "text": "明天下午三点到",
+        "sources": [
+          {
+            "record_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+            "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+            "line_index": 0,
+            "start": 0,
+            "end": 7
+          }
+        ],
+        "named_participant": true
+      },
+      {
+        "at": "2026-12-10T02:10:04.000Z",
+        "speaker": "我",
+        "text": "明天下午三点到",
+        "sources": [
+          {
+            "record_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+            "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+            "line_index": 1,
+            "start": 0,
+            "end": 7
+          }
+        ]
+      },
+      {
+        "at": "2026-12-10T02:10:30.000Z",
+        "speaker": "小海",
+        "text": "展架放在左边",
+        "sources": [
+          {
+            "record_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+            "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+            "line_index": 2,
+            "start": 0,
+            "end": 6
+          }
+        ],
+        "named_participant": true
+      },
+      {
+        "at": "2026-12-10T02:10:40.000Z",
+        "speaker": "小橙",
+        "text": "橙色纸鸢交给阿林来挂",
+        "sources": [
+          {
+            "record_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+            "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+            "line_index": 3,
+            "start": 0,
+            "end": 10
+          }
+        ]
+      },
+      {
+        "at": "2026-12-10T02:10:50.000Z",
+        "speaker": "小海",
+        "text": "蓝色纸鸢也放左边",
+        "sources": [
+          {
+            "record_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+            "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+            "line_index": 4,
+            "start": 0,
+            "end": 8
+          }
+        ],
+        "named_participant": true
+      },
+      {
+        "at": "2026-12-10T02:11:00.000Z",
+        "speaker": "我",
+        "text": "我来拿梯子",
+        "sources": [
+          {
+            "record_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+            "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+            "line_index": 5,
+            "start": 0,
+            "end": 5
+          }
+        ]
+      },
+      {
+        "at": "2026-12-10T02:11:10.000Z",
+        "speaker": "我",
+        "text": "好的谢谢你",
+        "sources": [
+          {
+            "record_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+            "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+            "line_index": 6,
+            "start": 0,
+            "end": 5
+          }
+        ]
+      },
+      {
+        "at": "2026-12-10T02:11:20.000Z",
+        "speaker": "小海",
+        "text": "明天下午三点到",
+        "sources": [
+          {
+            "record_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+            "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+            "line_index": 7,
+            "start": 0,
+            "end": 7
+          }
+        ],
+        "named_participant": true
+      }
+    ],
+    "summary_input": [
+      {
+        "clock": "10:10:01",
+        "label": "对方 1",
+        "text": "明天下午三点到",
+        "at_ms": 1796868601000,
+        "source": {
+          "record_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+          "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+          "line_index": 0
+        },
+        "participant": "[\"root:01M9MWBXEADCSMWMQXEXHZGG4C\",\"1\"]",
+        "alias": "小海",
+        "speaker_id": "V1",
+        "speaker": "小海",
+        "startsTurn": true
+      },
+      {
+        "clock": "10:10:04",
+        "label": "我",
+        "text": "明天下午三点到",
+        "at_ms": 1796868604000,
+        "source": {
+          "record_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+          "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+          "line_index": 1
+        },
+        "participant": "[\"root:01M9MWBXEADCSMWMQXEXHZGG4C\",\"2\"]",
+        "speaker": "我",
+        "startsTurn": true
+      },
+      {
+        "clock": "10:10:30",
+        "label": "对方",
+        "text": "展架放在左边",
+        "at_ms": 1796868630000,
+        "source": {
+          "record_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+          "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+          "line_index": 2
+        },
+        "participant": "[\"root:01M9MWBXEADCSMWMQXEXHZGG4C\",\"1\"]",
+        "alias": "小海",
+        "speaker": "小海",
+        "startsTurn": true
+      },
+      {
+        "clock": "10:10:40",
+        "label": "对方 3",
+        "text": "橙色纸鸢交给阿林来挂",
+        "at_ms": 1796868640000,
+        "source": {
+          "record_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+          "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+          "line_index": 3
+        },
+        "participant": "[\"root:01M9MWBXEADCSMWMQXEXHZGG4C\",\"3\"]",
+        "speaker_id": "V3",
+        "speaker": "小橙",
+        "startsTurn": true
+      },
+      {
+        "clock": "10:10:50",
+        "label": "对方01",
+        "text": "蓝色纸鸢也放左边",
+        "at_ms": 1796868650000,
+        "source": {
+          "record_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+          "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+          "line_index": 4
+        },
+        "participant": "[\"root:01M9MWBXEADCSMWMQXEXHZGG4C\",\"1\"]",
+        "alias": "小海",
+        "speaker_id": "V4",
+        "speaker": "小海",
+        "startsTurn": true
+      },
+      {
+        "clock": "10:11:00",
+        "label": "对方2",
+        "text": "我来拿梯子",
+        "at_ms": 1796868660000,
+        "source": {
+          "record_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+          "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+          "line_index": 5
+        },
+        "participant": "[\"root:01M9MWBXEADCSMWMQXEXHZGG4C\",\"2\"]",
+        "speaker_id": "V5",
+        "speaker": "我",
+        "startsTurn": true
+      },
+      {
+        "clock": "10:11:10",
+        "label": "我",
+        "text": "好的谢谢你",
+        "at_ms": 1796868670000,
+        "source": {
+          "record_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+          "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+          "line_index": 6
+        },
+        "speaker": "我",
+        "startsTurn": true
+      },
+      {
+        "clock": "10:11:20",
+        "label": "对方 1",
+        "text": "明天下午三点到",
+        "at_ms": 1796868680000,
+        "source": {
+          "record_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+          "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4C",
+          "line_index": 7
+        },
+        "participant": "[\"root:01M9MWBXEADCSMWMQXEXHZGG4C\",\"1\"]",
+        "alias": "小海",
+        "speaker_id": "V1",
+        "speaker": "小海",
+        "startsTurn": true
+      }
+    ]
+  },
+  {
+    "record": "01M9MWBXEADCSMWMQXEXHZGG4E",
+    "turns": [
+      {
+        "at": "2026-12-10T02:26:01.000Z",
+        "speaker": "对方 2",
+        "text": "三点前挂好",
+        "sources": [
+          {
+            "record_id": "01M9MWBXEADCSMWMQXEXHZGG4E",
+            "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4E",
+            "line_index": 0,
+            "start": 0,
+            "end": 5
+          }
+        ]
+      },
+      {
+        "at": "2026-12-10T02:26:04.000Z",
+        "speaker": "小海",
+        "text": "放在门口那边，我去拿梯子",
+        "sources": [
+          {
+            "record_id": "01M9MWBXEADCSMWMQXEXHZGG4E",
+            "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4E",
+            "line_index": 1,
+            "start": 0,
+            "end": 6
+          },
+          {
+            "record_id": "01M9MWBXEADCSMWMQXEXHZGG4E",
+            "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4E",
+            "line_index": 2,
+            "start": 7,
+            "end": 12
+          }
+        ],
+        "named_participant": true
+      },
+      {
+        "at": "2026-12-10T02:26:40.000Z",
+        "speaker": "对方 2",
+        "text": "三点前挂好",
+        "sources": [
+          {
+            "record_id": "01M9MWBXEADCSMWMQXEXHZGG4E",
+            "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4E",
+            "line_index": 3,
+            "start": 0,
+            "end": 5
+          }
+        ]
+      }
+    ],
+    "summary_input": [
+      {
+        "clock": "10:26:01",
+        "label": "对方 2",
+        "text": "三点前挂好",
+        "at_ms": 1796869561000,
+        "source": {
+          "record_id": "01M9MWBXEADCSMWMQXEXHZGG4E",
+          "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4E",
+          "line_index": 0
+        },
+        "participant": "[\"root:01M9MWBXEADCSMWMQXEXHZGG4E\",\"2\"]",
+        "speaker": "对方 2",
+        "startsTurn": true
+      },
+      {
+        "clock": "10:26:04",
+        "label": "对方",
+        "text": "放在门口那边",
+        "at_ms": 1796869564000,
+        "source": {
+          "record_id": "01M9MWBXEADCSMWMQXEXHZGG4E",
+          "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4E",
+          "line_index": 1
+        },
+        "participant": "[\"root:01M9MWBXEADCSMWMQXEXHZGG4E\",\"1\"]",
+        "alias": "小海",
+        "speaker": "小海",
+        "startsTurn": true
+      },
+      {
+        "clock": "10:26:30",
+        "label": "对方 1",
+        "text": "我去拿梯子",
+        "at_ms": 1796869590000,
+        "source": {
+          "record_id": "01M9MWBXEADCSMWMQXEXHZGG4E",
+          "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4E",
+          "line_index": 2
+        },
+        "participant": "[\"root:01M9MWBXEADCSMWMQXEXHZGG4E\",\"1\"]",
+        "alias": "小海",
+        "speaker": "小海",
+        "startsTurn": false
+      },
+      {
+        "clock": "10:26:40",
+        "label": "对方 2",
+        "text": "三点前挂好",
+        "at_ms": 1796869600000,
+        "source": {
+          "record_id": "01M9MWBXEADCSMWMQXEXHZGG4E",
+          "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4E",
+          "line_index": 3
+        },
+        "participant": "[\"root:01M9MWBXEADCSMWMQXEXHZGG4E\",\"2\"]",
+        "speaker": "对方 2",
+        "startsTurn": true
+      }
+    ]
+  },
+  {
+    "record": "01M9MWBXEADCSMWMQXEXHZGG4G",
+    "turns": [
+      {
+        "at": "2026-12-10T02:41:01.000Z",
+        "speaker": "我",
+        "text": "找北辰码表",
+        "sources": [
+          {
+            "record_id": "01M9MWBXEADCSMWMQXEXHZGG4G",
+            "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4G",
+            "line_index": 0,
+            "start": 0,
+            "end": 5
+          }
+        ]
+      },
+      {
+        "at": "2026-12-10T02:41:08.000Z",
+        "speaker": "阿林",
+        "text": "已经放在抽屉",
+        "sources": [
+          {
+            "record_id": "01M9MWBXEADCSMWMQXEXHZGG4G",
+            "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4G",
+            "line_index": 2,
+            "start": 0,
+            "end": 6
+          }
+        ],
+        "named_participant": true
+      },
+      {
+        "at": "2026-12-10T02:41:20.000Z",
+        "speaker": "对方1",
+        "text": "我等会去拿",
+        "sources": [
+          {
+            "record_id": "01M9MWBXEADCSMWMQXEXHZGG4G",
+            "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4G",
+            "line_index": 3,
+            "start": 0,
+            "end": 5
+          }
+        ]
+      },
+      {
+        "at": "2026-12-10T02:41:30.000Z",
+        "speaker": "阿林",
+        "text": "已经放在抽屉",
+        "sources": [
+          {
+            "record_id": "01M9MWBXEADCSMWMQXEXHZGG4G",
+            "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4G",
+            "line_index": 4,
+            "start": 0,
+            "end": 6
+          }
+        ],
+        "named_participant": true
+      }
+    ],
+    "summary_input": [
+      {
+        "clock": "10:41:01",
+        "label": "我",
+        "text": "找北辰码表",
+        "at_ms": 1796870461000,
+        "source": {
+          "record_id": "01M9MWBXEADCSMWMQXEXHZGG4G",
+          "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4G",
+          "line_index": 0
+        },
+        "speaker": "我",
+        "startsTurn": true
+      },
+      {
+        "clock": "10:41:08",
+        "label": "对方 2",
+        "text": "已经放在抽屉",
+        "at_ms": 1796870468000,
+        "source": {
+          "record_id": "01M9MWBXEADCSMWMQXEXHZGG4G",
+          "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4G",
+          "line_index": 2
+        },
+        "participant": "[\"root:01M9MWBXEADCSMWMQXEXHZGG4G\",\"2\"]",
+        "alias": "阿林",
+        "speaker": "阿林",
+        "startsTurn": true
+      },
+      {
+        "clock": "10:41:20",
+        "label": "对方1",
+        "text": "我等会去拿",
+        "at_ms": 1796870480000,
+        "source": {
+          "record_id": "01M9MWBXEADCSMWMQXEXHZGG4G",
+          "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4G",
+          "line_index": 3
+        },
+        "participant": "[\"root:01M9MWBXEADCSMWMQXEXHZGG4G\",\"1\"]",
+        "speaker": "对方1",
+        "startsTurn": true
+      },
+      {
+        "clock": "10:41:30",
+        "label": "对方 2",
+        "text": "已经放在抽屉",
+        "at_ms": 1796870490000,
+        "source": {
+          "record_id": "01M9MWBXEADCSMWMQXEXHZGG4G",
+          "revision_id": "01M9MWBXEADCSMWMQXEXHZGG4G",
+          "line_index": 4
+        },
+        "participant": "[\"root:01M9MWBXEADCSMWMQXEXHZGG4G\",\"2\"]",
+        "alias": "阿林",
+        "speaker": "阿林",
+        "startsTurn": true
+      }
+    ]
+  }
+]

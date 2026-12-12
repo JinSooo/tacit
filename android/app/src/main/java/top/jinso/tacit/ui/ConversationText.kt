@@ -56,8 +56,8 @@ import top.jinso.tacit.core.TranscriptLineCorrection
 import top.jinso.tacit.core.RejectedConversationLine
 import top.jinso.tacit.core.editableTranscriptLine
 import top.jinso.tacit.core.trimLineText
-import top.jinso.tacit.core.SpeakerChoice
 import top.jinso.tacit.core.speakerChoices
+import top.jinso.tacit.core.transcriptSpeakerLabels
 import top.jinso.tacit.core.transcriptSpeaker
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.data.ConversationSummary
@@ -68,7 +68,7 @@ import top.jinso.tacit.i18n.UiStrings
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.ui.components.*
 
-private data class ConversationContent(
+internal data class ConversationContent(
     val transcripts: List<ConversationTranscript>,
     val excluded: Set<String>,
     val summary: ConversationSummary?,
@@ -80,6 +80,42 @@ private data class ConversationContent(
     val conflicts: Map<String, Map<Int, RejectedConversationLine>>,
     val vaultVersion: Long,
 )
+
+/**
+ * What a conversation page shows: its own transcripts, the summary, and the other recordings the summary's points
+ * cite, each with the names given in the conversation (including a changed line's original speaker, for "Restore").
+ */
+internal fun loadConversationContent(vault: Vault, ordered: List<HistoryRecord>, version: Long, active: () -> Unit = {}): ConversationContent {
+    val transcripts = ordered.mapNotNull { previous ->
+        active()
+        val record = vault.get(previous.id) ?: return@mapNotNull null
+        val revision = vault.latestCorrection(record.id) ?: record
+        ConversationTranscript(record, revision, vault.participantAliases(record.id, revision.body,
+            also = vault.changedSpeakerParticipants(record.id, revision)))
+    }
+    val byId = transcripts.associateBy { it.record.id }
+    val excluded = vault.summaryExclusions(byId.keys)
+    val summary = if (transcripts.any { it.sensitive } || excluded.isNotEmpty()) null
+        else vault.summaries().firstOrNull { it.recordIds.any(byId::containsKey) }
+    // Summary groups can span more recording sessions than the timeline row that opened this page.
+    val otherIds = summary?.pointSources.orEmpty().flatten().map { it.recordId }.toSet() - byId.keys
+    val otherExclusions = vault.summaryExclusions(otherIds)
+    val others = (otherIds - otherExclusions).mapNotNull { id ->
+        active()
+        val record = vault.get(id)?.takeIf { it.source == Sources.AUDIO } ?: return@mapNotNull null
+        val revision = vault.latestCorrection(id) ?: record
+        ConversationTranscript(record, revision, vault.participantAliases(id, revision.body, allowPrivate = false,
+            also = vault.changedSpeakerParticipants(id, revision)))
+            .takeUnless { it.sensitive }
+    }
+    val sourceTranscripts = byId + others.associateBy { it.record.id }
+    val editable = sourceTranscripts.keys.filterTo(mutableSetOf(), vault::canCorrectConversationLine)
+    val previous = sourceTranscripts.mapValues { (id, transcript) -> vault.previousConversationEdits(id, transcript.revision) }
+    return ConversationContent(transcripts, excluded, summary, sourceTranscripts,
+        availablePointSources(summary?.pointSources, sourceTranscripts), editable,
+        previous.mapValues { it.value.texts }, previous.mapValues { it.value.speakers },
+        editable.associateWith(vault::conflictedConversationLines), version)
+}
 
 private data class RenderedConversation(
     val transcripts: List<ConversationTranscript>,
@@ -130,33 +166,7 @@ internal fun ConversationDetail(
     val loaded by produceState<Result<ConversationContent>?>(null, ordered, changes, refresh) {
         val version = changes
         value = try { Result.success(withContext(Dispatchers.IO) {
-            val transcripts = ordered.mapNotNull { previous ->
-                ensureActive()
-                val record = vault.get(previous.id) ?: return@mapNotNull null
-                val revision = vault.latestCorrection(record.id) ?: record
-                ConversationTranscript(record, revision, vault.participantAliases(record.id, revision.body))
-            }
-            val byId = transcripts.associateBy { it.record.id }
-            val excluded = vault.summaryExclusions(byId.keys)
-            val summary = if (transcripts.any { it.sensitive } || excluded.isNotEmpty()) null
-                else vault.summaries().firstOrNull { it.recordIds.any(byId::containsKey) }
-            // Summary groups can span more recording sessions than the timeline row that opened this page.
-            val otherIds = summary?.pointSources.orEmpty().flatten().map { it.recordId }.toSet() - byId.keys
-            val otherExclusions = vault.summaryExclusions(otherIds)
-            val others = (otherIds - otherExclusions).mapNotNull { id ->
-                ensureActive()
-                val record = vault.get(id)?.takeIf { it.source == Sources.AUDIO } ?: return@mapNotNull null
-                val revision = vault.latestCorrection(id) ?: record
-                ConversationTranscript(record, revision, vault.participantAliases(id, revision.body, allowPrivate = false))
-                    .takeUnless { it.sensitive }
-            }
-            val sourceTranscripts = byId + others.associateBy { it.record.id }
-            val editable = sourceTranscripts.keys.filterTo(mutableSetOf(), vault::canCorrectConversationLine)
-            val previous = sourceTranscripts.mapValues { (id, transcript) -> vault.previousConversationEdits(id, transcript.revision) }
-            ConversationContent(transcripts, excluded, summary, sourceTranscripts,
-                availablePointSources(summary?.pointSources, sourceTranscripts), editable,
-                previous.mapValues { it.value.texts }, previous.mapValues { it.value.speakers },
-                editable.associateWith(vault::conflictedConversationLines), version)
+            loadConversationContent(vault, ordered, version) { ensureActive() }
         }) } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -321,7 +331,7 @@ private fun ConversationReading(
     var nameDraft by edits.name
     var speakerPick by remember(conversationId) { mutableStateOf<SpeakerPick?>(null) }
     var savingSpeaker by remember(conversationId) { mutableStateOf(false) }
-    fun speakerTitle(choice: SpeakerChoice) = choice.name ?: speakerDisplayName(choice.speaker, format.lang, strings)
+    fun speakerTitle(speaker: String) = speakerDisplayName(speaker, format.lang, strings)
     fun saveSpeaker(speaker: String) {
         val pick = speakerPick ?: return
         if (savingSpeaker) return
@@ -437,6 +447,8 @@ private fun ConversationReading(
     val spellings = remember(content.summary, currentVersion) {
         if (currentVersion) content.summary?.nameSpellings.orEmpty().groupBy { it.source } else emptyMap()
     }
+    // Each version's speakers are scanned once, not once per line shown.
+    val speakerLabels = remember(content) { content.sourceTranscripts.mapValues { transcriptSpeakerLabels(it.value.revision.body) } }
     val originalLines = remember(content, showRaw, extraRoots) {
         if (!showRaw) emptyList() else (transcripts + extraRoots.mapNotNull(content.sourceTranscripts::get))
             .distinctBy { it.record.id }.sortedWith(compareBy({ it.record.start }, { it.record.id }))
@@ -683,7 +695,7 @@ private fun ConversationReading(
                     val speakerBefore = content.speakerOriginals[root]?.get(row.lineIndex)
                     val speaker = transcriptSpeaker(row.text)
                     val choices = if (!canEdit || !currentVersion || speaker == null || savingSpeaker) null
-                        else speakerChoices(row.transcript.revision.body, row.lineIndex, names, speakerBefore)
+                        else speakerChoices(speakerLabels[root] ?: emptySet(), row.text, names, speakerBefore)
                             .takeIf { it.first.isNotEmpty() || it.second != null }
                     ConversationOriginalLine(text, Modifier.padding(top = if (startsRecord) 20.dp else 0.dp), matches,
                         private = row.transcript.sensitive || row.transcript.alias(row.lineIndex)?.private == true,
