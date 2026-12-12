@@ -77,10 +77,18 @@ export interface ProjectionPage {
 type Visibility = "public" | "mixed" | "hidden";
 type StoredDay = { detail: ReviewDetail | null };
 
+// Keep the same privacy predicate for single reads and large batches. In particular, a
+// correction can withdraw an earlier version, even if that version itself was public.
+function visibilityLookup(sql: HubDB["db"]) {
+  return sql.prepare<[string], { id: string }>(`
+    SELECT r.id FROM json_each(?) ids CROSS JOIN records r ON r.id=ids.value WHERE ${publicRecord}`);
+}
+
 export class Projection {
   private readonly store: DistillStore;
   private readonly sql: HubDB["db"];
   private readonly visibility = new Map<string, boolean>();
+  private visibleRecords?: ReturnType<typeof visibilityLookup>;
   private readonly threadVisibility = new Map<string, Visibility>();
   private readonly projects = new Map<string, ReturnType<Projection["buildProjectData"]>>();
   private readonly dayInputs = new Map<string, ReviewDetail | null>();
@@ -90,12 +98,18 @@ export class Projection {
     this.sql = hub.db;
   }
 
+  private checkVisibility(ids: string[]) {
+    const pending = ids.filter(id => !this.visibility.has(id));
+    if (!pending.length) return;
+    const read = this.visibleRecords ??= visibilityLookup(this.sql);
+    const allowed = read.all(JSON.stringify(pending));
+    for (const id of pending) this.visibility.set(id, false);
+    for (const row of allowed) this.visibility.set(row.id, true);
+  }
+
   private public(id: string) {
-    const seen = this.visibility.get(id);
-    if (seen !== undefined) return seen;
-    const allowed = !!this.sql.prepare(`SELECT 1 FROM records r WHERE r.id=? AND ${publicRecord}`).get(id);
-    this.visibility.set(id, allowed);
-    return allowed;
+    if (!this.visibility.has(id)) this.checkVisibility([id]);
+    return this.visibility.get(id) === true;
   }
 
   private publicEvidence(ids: string[]) {
@@ -116,6 +130,7 @@ export class Projection {
       UNION SELECT fr.record_id FROM distill_state s JOIN json_each(s.v,'$.frames') f
         JOIN frame_records fr ON fr.frame_id=f.value WHERE s.k='digest:' || ?
       UNION SELECT json_extract(q.value,'$.record_id') FROM threads t JOIN json_each(t.detail,'$.quotes') q WHERE t.id=?`).all(id, id, id, id);
+    this.checkVisibility(rows.map(row => row.id));
     const publicCount = rows.filter(row => this.public(row.id)).length;
     const access = publicCount === 0 ? "hidden" : publicCount === rows.length ? "public" : "mixed";
     this.threadVisibility.set(id, access);

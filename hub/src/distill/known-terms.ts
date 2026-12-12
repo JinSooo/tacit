@@ -5,8 +5,8 @@ import { publicRecord } from "../record-catalog.ts";
 import { agentSessionSql, AUDIO_SOURCES, audioDeviceGroup, sourceList } from "../record-sources.ts";
 import { redactString } from "../redact.ts";
 import { publicEvidenceRecord } from "./decision-evidence.ts";
-import { eligibleDistillRoot } from "./segment-exclusion.ts";
-import { DistillStore, type ProjectKeys } from "./store.ts";
+import { distillExclusionPrefix, eligibleDistillRoot } from "./segment-exclusion.ts";
+import { DistillStore, type Project, type ProjectKeys } from "./store.ts";
 
 // A name is a few words at most. Project names can come from any repo folder, so a whole sentence never qualifies.
 const MAX_TERMS = 40, MAX_CHARS = 400, MAX_TERM_CHARS = 32, MAX_TERM_WORDS = 4, RECENT_MS = 30 * 86_400_000;
@@ -29,7 +29,7 @@ function ignoredProject(keys: ProjectKeys, ignored: ProjectKeys) {
     keys.remotes?.some(remote => ignored.remotes?.includes(remote));
 }
 
-function addProjects(hub: HubDB, add: Add) {
+function addProjects(hub: HubDB, now: number, add: Add) {
   const store = new DistillStore(hub);
   const ignored = store.ignoredProjectKeys();
   // A hint counts only until the thread is classified; a thread judged outside the project keeps its stale hint.
@@ -38,39 +38,56 @@ function addProjects(hub: HubDB, add: Add) {
   const projects = store.projects().filter(p => !archived.has(p.id) && !ignoredProject(p.keys, ignored));
   if (!projects.length) return;
 
+  const recent = addRepositoryTerms(hub, now, projects, add);
+  if (recent.size === projects.length) return;
   const activity = hub.db.prepare<[string], { at: number | null }>(`SELECT MAX(r.t_start_ms) at
     FROM threads t JOIN assignments a ON a.thread_id=t.id JOIN frame_records fr ON fr.frame_id=a.frame_id
     JOIN records r ON r.id=fr.record_id
     WHERE t.project_id=? AND t.status NOT IN ('archived','abandoned') AND ${eligibleDistillRoot} AND ${publicRecord}
     AND NOT EXISTS (SELECT 1 FROM frame_rejections x WHERE x.frame_id=a.frame_id AND x.thread_id=t.id)`);
-  const repos = projects.flatMap(project => project.keys.repos.map(path => ({ identity: pathIdentity(path), project })))
-    .filter(repo => repo.identity).sort((a, b) => b.identity.length - a.identity.length);
   for (const project of projects) {
+    if (recent.has(project.id)) continue;
     const at = activity.get(project.id)?.at;
     if (at != null) add(project.name, at);
   }
-  if (!repos.length) return;
+}
+
+function addRepositoryTerms(hub: HubDB, now: number, projects: Project[], add: Add) {
+  const repos = projects.flatMap(project => project.keys.repos.map(path => ({ identity: pathIdentity(path), project })))
+    .filter(repo => repo.identity).sort((a, b) => b.identity.length - a.identity.length);
+  const recent = new Set<string>();
+  if (!repos.length) return recent;
 
   const rejected = hub.db.prepare<[string, string, string], { denied: number }>(`SELECT 1 denied
     FROM frame_rejections x JOIN threads t ON t.id=x.thread_id
     WHERE x.frame_id=? AND (t.project_id=? OR t.project_hint=?) LIMIT 1`);
+  // A recent main-repository hit supplies both possible spellings at the highest
+  // rank. Walk in reverse insertion order for locality, never assuming event order.
+  const projectCount = new Set(repos.map(repo => repo.project.id)).size;
   const paths = hub.db.prepare<[], { frame: string | null; at: number; repo: string | null; cwd: string | null }>(`SELECT
       fr.frame_id frame,r.t_start_ms at,json_extract(r.context,'$.repo') repo,
       CASE WHEN ${agentSessionSql("r")} THEN json_extract(r.context,'$.cwd') END cwd
     FROM records r LEFT JOIN frame_records fr ON fr.record_id=r.id
     WHERE r.source<>'manual.correction' AND (repo IS NOT NULL OR cwd IS NOT NULL)
-    AND ${eligibleDistillRoot} AND ${publicRecord}`).iterate();
+    AND ${eligibleDistillRoot} AND ${publicRecord} ORDER BY r.rowid DESC`).iterate();
   for (const { frame, at, repo, cwd } of paths) {
     const path = repo ?? cwd;
     if (!path) continue;
     const identity = pathIdentity(path);
     const match = repos.find(alias => identity === alias.identity || (!repo && identity.startsWith(alias.identity + "/")));
-    if (!match || (frame && rejected.get(frame, match.project.id, match.project.id))) continue;
+    if (!match || recent.has(match.project.id) || (frame && rejected.get(frame, match.project.id, match.project.id))) continue;
     add(match.project.name, at);
     // The first stored path is the main repo. Later aliases can be worktree directories.
     const main = match.project.keys.repos[0]!;
-    if (match.identity === pathIdentity(main)) add(win32.basename(main), at, true);
+    if (match.identity === pathIdentity(main)) {
+      add(win32.basename(main), at, true);
+      if (at <= now && at >= now - RECENT_MS) {
+        recent.add(match.project.id);
+        if (recent.size === projectCount) break;
+      }
+    }
   }
+  return recent;
 }
 
 function addSpeakers(hub: HubDB, add: Add) {
@@ -126,36 +143,91 @@ function addCorrections(hub: HubDB, add: Add) {
   }
 }
 
+function collectTerms(hub: HubDB, now: number) {
+  let until = Infinity;
+  const names = new Map<string, { name: string; recent: boolean; repoAlias: boolean }>();
+  const add: Add = (raw, at, repoAlias = false) => {
+    if (at > now) { until = Math.min(until, at); return; }
+    const name = raw.trim().normalize("NFC"), key = name.toLowerCase();
+    const recent = at >= now - RECENT_MS;
+    if (recent) until = Math.min(until, at + RECENT_MS + 1);
+    const existing = names.get(key);
+    // The same repository can occur thousands of times. Its exact spelling already passed validation.
+    if (existing?.name === name) {
+      existing.recent ||= recent;
+      existing.repoAlias &&= repoAlias;
+      return;
+    }
+    const length = Array.from(name).length;
+    if (length < 2 || length > MAX_TERM_CHARS || name.split(/\s+/u).length > MAX_TERM_WORDS ||
+        !termShape.test(name) || !/\p{L}/u.test(name) ||
+        stopWords.has(key) || redactString(name).text !== name) return;
+    // A display name is the spelling the user sees when a repo alias differs only in case.
+    if (!existing || (Number(repoAlias) - Number(existing.repoAlias) || compareSpelling(name, existing.name)) < 0) {
+      names.set(key, { name, recent: recent || !!existing?.recent, repoAlias });
+    } else if (recent) existing.recent = true;
+  };
+  addProjects(hub, now, add);
+  addSpeakers(hub, add);
+  addCorrections(hub, add);
+
+  const sorted = [...names.values()].sort((a, b) => Number(b.recent) - Number(a.recent) || compareSpelling(a.name, b.name));
+  const terms: string[] = [];
+  let remaining = MAX_CHARS;
+  for (const { name } of sorted) {
+    const length = Array.from(name).length;
+    if (terms.length === MAX_TERMS || length > remaining) break;
+    terms.push(name);
+    remaining -= length;
+  }
+  return { terms, until };
+}
+
 /** Rebuild from live structured sources in a single read snapshot. */
 export function knownTerms(hub: HubDB, now: number): string[] {
-  return hub.db.transaction(() => {
-    const names = new Map<string, { name: string; recent: boolean; repoAlias: boolean }>();
-    const add: Add = (raw, at, repoAlias = false) => {
-      const name = raw.trim().normalize("NFC"), key = name.toLowerCase();
-      const length = Array.from(name).length;
-      if (length < 2 || length > MAX_TERM_CHARS || name.split(/\s+/u).length > MAX_TERM_WORDS ||
-          !termShape.test(name) || !/\p{L}/u.test(name) ||
-          stopWords.has(key) || redactString(name).text !== name || at > now) return;
-      const recent = at >= now - RECENT_MS;
-      const existing = names.get(key);
-      // A display name is the spelling the user sees when a repo alias differs only in case.
-      if (!existing || (Number(repoAlias) - Number(existing.repoAlias) || compareSpelling(name, existing.name)) < 0) {
-        names.set(key, { name, recent: recent || !!existing?.recent, repoAlias });
-      } else if (recent) existing.recent = true;
-    };
-    addProjects(hub, add);
-    addSpeakers(hub, add);
-    addCorrections(hub, add);
+  return hub.db.transaction(() => collectTerms(hub, now).terms)();
+}
 
-    const sorted = [...names.values()].sort((a, b) => Number(b.recent) - Number(a.recent) || compareSpelling(a.name, b.name));
-    const terms: string[] = [];
-    let remaining = MAX_CHARS;
-    for (const { name } of sorted) {
-      const length = Array.from(name).length;
-      if (terms.length === MAX_TERMS || length > remaining) break;
-      terms.push(name);
-      remaining -= length;
+// A device poll writes receipts, cursors and audit rows itself. total_changes() would
+// therefore never hit. Watch only the inputs read above on this connection and use
+// data_version to invalidate on any commit from another connection.
+const snapshots = new WeakMap<HubDB["db"], {
+  token: string; version: unknown; since: number; until: number; terms: string[];
+}>();
+
+function snapshotToken(sql: HubDB["db"]) {
+  if (!sql.prepare("SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='known_terms_token'").get()) {
+    // Keep only a random marker in SQLite. A savepoint rollback restores its old
+    // value, so a result computed inside an aborted transaction cannot be reused.
+    sql.exec("CREATE TEMP TABLE known_terms_token (id INTEGER PRIMARY KEY, token TEXT NOT NULL)");
+    for (const table of ["records", "projects", "threads", "assignments", "frame_records", "frame_rejections",
+      "facts", "distill_state", "devices", "speakers", "voice_embeddings"]) {
+      for (const event of ["INSERT", "UPDATE", "DELETE"]) {
+        const rows = event === "INSERT" ? ["NEW"] : event === "DELETE" ? ["OLD"] : ["OLD", "NEW"];
+        const when = table === "distill_state" ? "WHEN " + rows.map(row =>
+          `${row}.k = 'ignored_project_keys' OR ${row}.k GLOB '${distillExclusionPrefix}*'`).join(" OR ") : "";
+        const update = table === "devices" && event === "UPDATE" ? " OF id,platform,local_only" : "";
+        sql.exec(`CREATE TEMP TRIGGER known_terms_${table}_${event} AFTER ${event}${update} ON main.${table}
+          ${when} BEGIN DELETE FROM known_terms_token; END`);
+      }
     }
-    return terms;
+  }
+  return sql.prepare<[], { token: string }>("SELECT token FROM temp.known_terms_token WHERE id=1").get()?.token;
+}
+
+/** Only call after authenticating the device and checking its current opt-in. */
+export function deviceKnownTerms(hub: HubDB, now: number): string[] {
+  const sql = hub.db;
+  return sql.transaction(() => {
+    const version = sql.pragma("data_version", { simple: true });
+    const token = snapshotToken(sql), cached = snapshots.get(sql);
+    if (cached && cached.token === token && cached.version === version && now >= cached.since && now < cached.until) {
+      return cached.terms.slice();
+    }
+    const result = collectTerms(hub, now);
+    const row = sql.prepare<[], { token: string }>(`INSERT OR REPLACE INTO temp.known_terms_token(id,token)
+      VALUES(1,hex(randomblob(16))) RETURNING token`).get()!;
+    snapshots.set(sql, { ...result, since: now, version, token: row.token });
+    return result.terms.slice();
   })();
 }
