@@ -1,3 +1,4 @@
+import { receiptTransaction, receiptWritten } from "../history-durability.ts";
 import { isAgentSessionRecord, requiresSourceRef } from "../record-sources.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { validateRecord, type RecordV1 } from "../../../packages/record/index.ts";
@@ -384,6 +385,7 @@ class HistoryImport {
     this.sql.prepare("INSERT INTO history_import_batches VALUES(?,?,?,?,?,?,?,?,?,?)")
       .run(session.id, number, fingerprint, JSON.stringify(receipt), counts.added, counts.exists, counts.deleted, counts.conflict, counts.rejected,
         new Date(this.now).toISOString());
+    receiptWritten(this.sql);
     return ok(receipt);
   }
 
@@ -426,6 +428,7 @@ class HistoryImport {
     session.queued_days = valid.length;
     this.sql.prepare("UPDATE history_import_sessions SET finished_at=?,queued_days=? WHERE id=?")
       .run(session.finished_at, session.queued_days, session.id);
+    receiptWritten(this.sql);
     return ok(this.progress(session));
   }
 
@@ -469,5 +472,5 @@ class HistoryImport {
 }
 
 export function historyImport(hub: HubDB, actor: string, hubID: string, now: number, op: string, body: Record<string, unknown>) {
-  return hub.db.transaction(() => new HistoryImport(hub, actor, hubID, now).run(op, body)).immediate();
+  return receiptTransaction(hub.db, () => new HistoryImport(hub, actor, hubID, now).run(op, body));
 }

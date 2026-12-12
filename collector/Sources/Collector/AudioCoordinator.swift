@@ -937,7 +937,8 @@ final class AudioCoordinator: @unchecked Sendable {
     var state: [String: Any] = ["last_worker": LocalTime.iso(lastWorker), "voice_changed": voiceChanged]
     if let retentionDays { state["retention_days"] = retentionDays }
     if let voiceHash { state["voice_hash"] = voiceHash }
-    tryOperation { try JSONSerialization.data(withJSONObject: state).write(to: audioDirectory(for: audioRoute).appendingPathComponent("collector-audio-state.json"), options: .atomic) }
+    let url = audioDirectory(for: audioRoute).appendingPathComponent("collector-audio-state.json")
+    tryOperation { try DurableFile.write(JSONSerialization.data(withJSONObject: state), to: url) }
   }
   private func acceptInventory(_ all: [AudioMetadata], revision: Int) {
     if revision == inventoryRevision { inventory = all; closedScan.invalidate(); pendingScan.invalidate() }

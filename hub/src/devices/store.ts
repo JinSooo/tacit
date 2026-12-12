@@ -1,3 +1,4 @@
+import { receiptTransaction, receiptWritten } from "../history-durability.ts";
 import { createPublicKey, diffieHellman, generateKeyPairSync, randomBytes } from "node:crypto";
 import type { HubDB } from "../db.ts";
 import { auditSecurity } from "../security-audit.ts";
@@ -51,7 +52,7 @@ export function allocateDeviceID(sql: SQL, platform: "mac" | "windows" | "androi
 }
 
 export function registerLocalDevices(sql: SQL, agentKey: Buffer, macKey: Buffer | null, now: number) {
-  return sql.transaction(() => {
+  return receiptTransaction(sql, () => {
     const find = sql.prepare<[Buffer], { id: string; platform: string; role: DeviceRole; local_only: number; bootstrap_agent_id: string | null }>(
       "SELECT id, platform, role, local_only, bootstrap_agent_id FROM devices WHERE public_key=? ORDER BY id LIMIT 2");
     const agents = find.all(agentKey), macs = macKey ? find.all(macKey) : [];
@@ -68,6 +69,7 @@ export function registerLocalDevices(sql: SQL, agentKey: Buffer, macKey: Buffer 
     if (existingPair) return { mac_device_id: mac.id, agent_device_id: agent.id };
     if (usableAgent && !macKey) return { agent_device_id: agent.id };
 
+    receiptWritten(sql);
     const at = new Date(now).toISOString();
     const insert = sql.prepare(`INSERT INTO devices(id,name,platform,public_key,paired_at,last_seen,role,local_only,bootstrap_agent_id)
       VALUES(?,?,?,?,?,?,?,1,?)`);
@@ -82,7 +84,7 @@ export function registerLocalDevices(sql: SQL, agentKey: Buffer, macKey: Buffer 
     auditSecurity(sql, "device.local_register", { target: macId, code: "admin", now });
     touchProjectionDay(sql, localDateString(now));
     return { mac_device_id: macId, agent_device_id: agentId };
-  }).immediate();
+  });
 }
 
 /** 低阶点（全零等）协商出全零密钥，OpenSSL 会拒绝；这里同步试一次，避免登记出无法通信的僵尸设备。 */
@@ -112,6 +114,7 @@ export function enrollRemoteAgent(sql: SQL, parent: string, agentPK: unknown, no
   const id = allocateDeviceID(sql, "agent"), at = new Date(now).toISOString();
   sql.prepare(`INSERT INTO devices(id,name,platform,public_key,paired_at,last_seen,role,local_only,bootstrap_agent_id)
     VALUES(?, 'Tacit AI', 'agent', ?, ?, ?, 'agent', 0, ?)`).run(id, key, at, at, parent);
+  receiptWritten(sql);
   return id;
 }
 
@@ -136,7 +139,7 @@ function clearDeviceReceipts(sql: SQL, id: string, activeOnly: boolean) {
 
 export function updateDeviceRole(sql: SQL, id: unknown, role: unknown, options: Actor = {}) {
   if (!isPairingRole(role)) throw new WireError(400, "设备角色无效");
-  return sql.transaction(() => {
+  return receiptTransaction(sql, () => {
     const target = targetDevice(sql, id);
     if (target.role === role) return { id: target.id, role };
     if (target.role === "agent" || (options.actor && role === "admin")) {
@@ -148,12 +151,13 @@ export function updateDeviceRole(sql: SQL, id: unknown, role: unknown, options: 
     sql.prepare(`UPDATE devices SET role=?,role_revision=role_revision+1,projection_reset=?,
       projection_cursor=0,projection_epoch=0,projection_window_from=NULL,projection_window_until=NULL WHERE id=?`)
       .run(role, Number(reset), target.id);
+    receiptWritten(sql);
     clearDeviceReceipts(sql, target.id, true);
     if (target.role === "admin") revokeRemoteAgents(sql, target.id, options);
     if (projectionRoles(role)) touchProjectionDay(sql, localDateString(options.now ?? Date.now()));
     auditSecurity(sql, "device.role_change", { ...options, target: target.id, code: target.role + ":" + role });
     return { id: target.id, role };
-  }).immediate();
+  });
 }
 
 function deleteDevice(sql: SQL, id: string, options: Actor, code?: string) {
@@ -174,11 +178,12 @@ function revokeRemoteAgents(sql: SQL, parent: string, options: Actor) {
 }
 
 export function removeDevice(sql: SQL, id: unknown, options: Actor = {}) {
-  return sql.transaction(() => {
+  return receiptTransaction(sql, () => {
     const target = targetDevice(sql, id);
     protectLastAdmin(sql, target.role, options.force);
     if (target.role === "admin") revokeRemoteAgents(sql, target.id, options);
     deleteDevice(sql, target.id, options);
+    receiptWritten(sql);
     return { deleted: true };
-  }).immediate();
+  });
 }

@@ -1,3 +1,4 @@
+import { receiptTransaction } from "./history-durability.ts";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -113,7 +114,7 @@ export function localAudioInstallation(hub: HubDB): Buffer | null {
 export function ingestLocalMacAudio<T>(hub: HubDB, device: string, ingest: () => T): T {
   const installation = localAudioInstallation(hub);
   if (!installation) return ingest();
-  return hub.db.transaction(() => {
+  return receiptTransaction(hub.db, () => {
     const before = hub.db.prepare<[], { seq: number }>("SELECT COALESCE(MAX(seq),0) AS seq FROM record_ingest_seq").get()!.seq;
     const result = ingest();
     hub.db.prepare(`INSERT INTO local_audio_capture(record_id,installation)
@@ -121,7 +122,7 @@ export function ingestLocalMacAudio<T>(hub: HubDB, device: string, ingest: () =>
       WHERE i.seq>? AND r.device=? AND r.source='mac.audio' AND r.corrects IS NULL
         AND json_extract(r.capture,'$.method')='asr'`).run(installation, before, device);
     return result;
-  }).immediate();
+  });
 }
 
 export function isLocalMacAudio(hub: HubDB, roots: readonly string[]): boolean {

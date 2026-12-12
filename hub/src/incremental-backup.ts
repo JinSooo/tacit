@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
-  closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync,
+  closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync,
   readdirSync, readSync, realpathSync, writeFileSync, writeSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import { backupError, copyPrivate, inspectDatabase, readManifest, readSecretFile, readStdinSecret, resolveBackupDbKey, verifyBackup } from "./backup.ts";
 import { loadConfig } from "./config.ts";
 import { HubDB, openExistingHistory, openHistoryReadOnly, rekeyHistory } from "./db.ts";
-import { copyLockedHistory, removeFile, replaceFile, syncDirectory } from "./file-operations.ts";
+import { copyLockedHistory, removeFile, replaceFile, fullSync, syncDirectory } from "./file-operations.ts";
 import { acquireBackupWork, acquireHistoryAccess, finishHistoryRestore, makeBackupWork, reapBackupWork, restoreDirectory } from "./history-access.ts";
 import { isValidTimeZone, resolveTimezone } from "./hub-json.ts";
 import { readHubBinding } from "./hub-binding.ts";
@@ -79,7 +79,7 @@ function readJSON(path: string, limit: number): unknown {
 
 function writeSynced(path: string, data: Buffer | string): void {
   const fd = openSync(path, "wx", 0o600);
-  try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeFileSync(fd, data); fullSync(fd); } finally { closeSync(fd); }
 }
 
 function atomicWrite(path: string, data: Buffer | string): void {
@@ -371,7 +371,7 @@ function reconstruct(path: string, point: StoredPoint, file: string): void {
       writeAll(fd, bytes);
       remaining -= bytes.length;
     }
-    fsyncSync(fd);
+    fullSync(fd);
   } finally { closeSync(fd); }
 }
 
@@ -442,7 +442,7 @@ function prepareDesktopHistory(file: string, key: string, destination: string, d
   rekeyHistory(file, key, destinationKey);
   inspectDatabase(file, destinationKey);
   const fd = openSync(file, process.platform === "win32" ? "r+" : "r");
-  try { fsyncSync(fd); } finally { closeSync(fd); }
+  try { fullSync(fd); } finally { closeSync(fd); }
 }
 
 export function restoreDesktopBackup(selection: string, dataDir: string, id: string | undefined, secret: string, keyFormat: KeyFormat): DatabaseSummary {

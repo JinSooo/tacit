@@ -1,3 +1,4 @@
+import { receiptWritten } from "./history-durability.ts";
 // Most writes go straight to History's encrypted database under a non-waiting transaction.
 // A separate encrypted SQLite file is opened only to absorb contention or replay a previous process's backlog.
 import { existsSync } from "node:fs";
@@ -86,6 +87,7 @@ class OperationOutbox {
           if (gap && gap.to_ms > Date.now() - retentionMs) addGap(this.hub.db, gap);
         });
         if (!written) return true;
+        receiptWritten(this.hub.db);
         if (rows.length) db.prepare("DELETE FROM pending WHERE seq<=?").run(rows.at(-1)!.seq);
         if (gap) db.prepare("DELETE FROM loss WHERE slot=1").run();
         return rows.length === batchSize;

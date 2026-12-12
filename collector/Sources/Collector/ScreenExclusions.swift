@@ -1,3 +1,4 @@
+import CollectorCore
 import CryptoKit
 import Foundation
 
@@ -107,7 +108,7 @@ final class ScreenExclusionStore {
       guard updated != current else { return updated }
       try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
                                               attributes: [.posixPermissions: 0o700])
-      try JSONEncoder().encode(updated).write(to: file, options: .atomic)
+      try DurableFile.write(JSONEncoder().encode(updated), to: file)
       current = updated
       return updated
     }

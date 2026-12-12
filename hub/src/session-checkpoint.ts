@@ -1,13 +1,13 @@
 import { Database, SQLiteError } from "bun:sqlite";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { closeSync, createReadStream, existsSync, fsyncSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
 import { clampTitle, type RecordV1 } from "../../packages/record/index.ts";
 import { PENDING_BYTES, PENDING_MESSAGES, receiptHash } from "../../packages/record/session-delivery.ts";
 import type { RecoveryWindow, SessionReceipt, State } from "../../plugins/agent-sessions/main.ts";
 import type { IngestResult } from "./db.ts";
-import { removeFile, replaceFile, syncDirectory } from "./file-operations.ts";
+import { removeFile, replaceFile, fullSync, syncDirectory } from "./file-operations.ts";
 import { jsonLines } from "./jsonl.ts";
 import { openSecretStore, type OpenSecretStoreOptions } from "./secrets/index.ts";
 import { redactString } from "./redact.ts";
@@ -72,6 +72,7 @@ function deliveryProgress(file: string) {
   const db = new Database(file);
   try {
     db.exec(`
+      PRAGMA fullfsync = ON;
       PRAGMA synchronous = FULL;
       CREATE TABLE IF NOT EXISTS cursor (batch TEXT PRIMARY KEY, frame INTEGER NOT NULL, offset INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS confirmed (hash TEXT PRIMARY KEY, hour INTEGER NOT NULL);
@@ -268,7 +269,7 @@ function writeState(dir: string, value: DiskState): void {
   const temporary = stagingFile(dir);
   const fd = openSync(temporary, "wx", 0o600);
   try {
-    try { writeFileSync(fd, JSON.stringify(value) + "\n"); fsyncSync(fd); }
+    try { writeFileSync(fd, JSON.stringify(value) + "\n"); fullSync(fd); }
     finally { closeSync(fd); }
     replaceFile(temporary, join(dir, "state.json"));
     syncDirectory(dir);
@@ -509,7 +510,7 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
               return true;
             }
             append({ checkpoint: next });
-            fsyncSync(fd);
+            fullSync(fd);
             close();
             replaceFile(temporary, pendingFile);
             syncDirectory(dir);

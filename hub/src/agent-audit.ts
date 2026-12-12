@@ -1,6 +1,7 @@
+import { receiptWritten } from "./history-durability.ts";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { constants, openSync, closeSync, fsyncSync, writeFileSync, readFileSync, mkdirSync, chmodSync, lstatSync, readdirSync, fstatSync } from "node:fs";
-import { replaceFile, unlinkFile, syncDirectory } from "./file-operations.ts";
+import { constants, openSync, closeSync, writeFileSync, readFileSync, mkdirSync, chmodSync, lstatSync, readdirSync, fstatSync } from "node:fs";
+import { replaceFile, unlinkFile, fullSync, syncDirectory } from "./file-operations.ts";
 import { join } from "node:path";
 import { tryWriteWithoutWaiting } from "./db-busy.ts";
 import { diagnostic } from "./diagnostics.ts";
@@ -112,7 +113,7 @@ function persist(queue: Queue, row: AgentAuditRow) {
   let fd: number | undefined;
   try {
     fd = openSync(temp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
-    writeFileSync(fd, bytes); fsyncSync(fd); closeSync(fd); fd = undefined;
+    writeFileSync(fd, bytes); fullSync(fd); closeSync(fd); fd = undefined;
     replaceFile(temp, target); syncDirectory(queue.directory);
   } finally {
     if (fd !== undefined) closeSync(fd);
@@ -204,6 +205,7 @@ export function flushAgentAudit(hub: HubDB): void {
         insert.run(...safe);
       }
     })) {
+      receiptWritten(hub.db);
       for (const id of queue.rows.keys()) if (queue.directory) {
         try { unlinkFile(join(queue.directory, `${id}.enc`)); } catch (e) { if (!missing(e)) throw e; }
       }

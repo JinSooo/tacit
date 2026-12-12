@@ -251,3 +251,22 @@ func inventoryRejectsReplacedDirectoriesEvenWithWarmCache(replaceDay: Bool) thro
   try FileManager.default.createSymbolicLink(at: file, withDestinationURL: outside)
   #expect(throws: (any Error).self) { try collector.conversations(readOnly: true) }
 }
+
+@Test func segmentReplacementKeepsPrivateCiphertextAndRejectsNonFiles() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  let fm = FileManager.default
+  defer { try? fm.removeItem(at: root) }
+  let store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
+  let meta = AudioMetadata(start: Date()), file = "mic-0001.enc"
+  let url = try store.directory(for: meta).appendingPathComponent(file)
+  for bytes in [Data([1, 2]), Data([3])] {
+    try store.writeSegment(bytes, file: file, meta: meta)
+    #expect(try store.readSegment(file, meta: meta) == bytes)
+    #expect(try Data(contentsOf: url) != bytes)
+    let attributes = try fm.attributesOfItem(atPath: url.path)
+    #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+  }
+  try fm.removeItem(at: url)
+  try #require(mkfifo(url.path, 0o600) == 0)
+  #expect(throws: (any Error).self) { try store.writeSegment(Data([4]), file: file, meta: meta) }
+}

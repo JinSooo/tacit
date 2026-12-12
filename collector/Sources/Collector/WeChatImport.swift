@@ -130,7 +130,7 @@ struct WeChatImportMemoryFile {
     let plain = try JSONEncoder().encode(memory)
     let box = try AES.GCM.seal(plain, using: key(), authenticating: Data(url.lastPathComponent.utf8))
     guard let data = box.combined else { throw CocoaError(.fileWriteUnknown) }
-    try data.write(to: url, options: .atomic)
+    try DurableFile.write(data, to: url)
   }
 }
 

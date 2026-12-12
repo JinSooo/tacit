@@ -1,3 +1,4 @@
+import { receiptTransaction } from "./history-durability.ts";
 import { retentionMs } from "./operation-events.ts";
 import { DEFAULT_EXCLUDED_TOOLS, excludedSession } from "./distill/session-purpose.ts";
 import { currentNow, nowSummary } from "./now-status.ts";
@@ -947,7 +948,7 @@ export class AgentReads {
     const operation = new OperationLog(this.hub).start("agent.append", {tool}, {device, component:"agent", link:{type:"agent_read", id:auditId}});
     let value: Item, ids: string[] = [], status = 200;
     try {
-      value = this.hub.db.transaction(() => {
+      value = receiptTransaction(this.hub.db, () => {
         const perform = (): Item => {
         const ingest = (record: RecordV1) => {
           const result = this.hub.ingest([record]);
@@ -984,7 +985,7 @@ export class AgentReads {
         insertAgentAudit(this.hub)
           .run(auditId, new Date().toISOString(), tool, "append", JSON.stringify(auditArgs), JSON.stringify(ids), Buffer.byteLength(JSON.stringify(result)), 1);
         return result;
-      }).immediate() as Item;
+      }) as Item;
     } catch (error) {
       if (error instanceof InputError) {
         operation.fail(error);

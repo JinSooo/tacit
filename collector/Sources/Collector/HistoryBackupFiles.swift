@@ -49,7 +49,7 @@ struct HistoryBackupFiles: Sendable {
     let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
     guard fd >= 0 else { throw HistoryImporter.Failure.backupUnavailable }
     defer { close(fd) }
-    guard fsync(fd) == 0 else { throw HistoryImporter.Failure.backupUnavailable }
+    guard DurableFile.sync(fd) else { throw HistoryImporter.Failure.backupUnavailable }
   }
 }
 

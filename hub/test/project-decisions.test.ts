@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { decisionEvidenceReader } from "../src/distill/decision-evidence.ts";
 import { projectDecisions } from "../src/distill/project-decisions.ts";
+import { receiptTransaction } from "../src/history-durability.ts";
 import { AgentReads } from "../src/agent.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { digestStep, projectStep, type LLM } from "../src/distill/run.ts";
@@ -62,11 +63,13 @@ function replacement(req: LLMRequest, old: RecordV1, newer: RecordV1, version: s
 }
 
 function addUnrelated(ctx: ReturnType<typeof seed>, reverseWrites = false) {
-  for (let i = 0; i < 25; i++) {
-    const id = `quiet-${i}`, text = `本次采用独立的样品包装 ${i}。`;
-    ctx.add(id, id, text, "decision", note(20 + i, text));
-    if (reverseWrites) ctx.db.db.prepare("UPDATE facts SET created_at=? WHERE id=?").run(iso(70 - i), id);
-  }
+  receiptTransaction(ctx.db.db, () => {
+    for (let i = 0; i < 25; i++) {
+      const id = `quiet-${i}`, text = `本次采用独立的样品包装 ${i}。`;
+      ctx.add(id, id, text, "decision", note(20 + i, text));
+      if (reverseWrites) ctx.db.db.prepare("UPDATE facts SET created_at=? WHERE id=?").run(iso(70 - i), id);
+    }
+  });
 }
 
 const comparison = (calls: LLMRequest[]) => calls.find(req => req.prompt.includes('"decision_facts"'));
@@ -378,13 +381,15 @@ test("补选超过 200 个配对时仍往前推进，不因检查点淘汰最早
   try {
     ctx.add("old-0", "shipping", delayed, "decision", note(0, delayed));
     const template = ctx.store.fact("old-0")!;
-    for (let i = 1; i < 204; i++) {
-      ctx.store.writeFact({ ...template, id: `old-${i}`, valid_at: iso(i), created_at: iso(i) });
-    }
-    for (let i = 0; i < 12; i++) {
-      const text = "样品箱按编号入库。";
-      ctx.add(`quiet-${i}`, `quiet-${i}`, text, "decision", note(220 + i, text));
-    }
+    receiptTransaction(ctx.db.db, () => {
+      for (let i = 1; i < 204; i++) {
+        ctx.store.writeFact({ ...template, id: `old-${i}`, valid_at: iso(i), created_at: iso(i) });
+      }
+      for (let i = 0; i < 12; i++) {
+        const text = "样品箱按编号入库。";
+        ctx.add(`quiet-${i}`, `quiet-${i}`, text, "decision", note(220 + i, text));
+      }
+    });
     projectDecisions(ctx.store, "p").save();
     ctx.add("new", "cancel", canceled, "rejected", note(240, canceled), "user");
     const sent = new Set<string>();
@@ -516,8 +521,10 @@ test("千条有效决定的检查点有上限，无关更新只发送近期决�
     ctx.add(id(0), "shipping", delayed, "decision", note(0, delayed));
     const template = ctx.store.fact(id(0))!;
     // Make the event and write windows disjoint, with enough shared-scope pairs to fill the ledger.
-    for (let i = 1; i < 1000; i++) ctx.store.writeFact({ ...template,
-      id: id(i), valid_at: iso(i), created_at: iso(2000 - i) });
+    receiptTransaction(ctx.db.db, () => {
+      for (let i = 1; i < 1000; i++) ctx.store.writeFact({ ...template,
+        id: id(i), valid_at: iso(i), created_at: iso(2000 - i) });
+    });
     const initial = projectDecisions(ctx.store, "p");
     expect(comparedFacts(initial)).toHaveLength(28);
     initial.save();
@@ -553,11 +560,13 @@ test("合并 350 条旧决定后分轮补比，直到已有 310 条决定的目�
     ctx.add("destination-0", "destination", "样品按编号摆放。", "decision", note(1000, "样品按编号摆放。"));
     ctx.add("merged-0", "source", "保留样品摆放记录。", "decision", note(0, "保留样品摆放记录。"), "user", "source");
     const target = ctx.store.fact("destination-0")!, source = ctx.store.fact("merged-0")!;
-    for (let i = 1; i < 310; i++) ctx.store.writeFact({ ...target, id: `destination-${i}`, text: `保留「样品编号 ${i}」。`,
-      valid_at: iso(1000 + i), created_at: iso(1000 + i) });
-    for (let i = 1; i < 350; i++) ctx.store.writeFact({ ...source, id: `merged-${i}`,
-      text: `核对「样品编号 ${i % 309 + 1}」。`, valid_at: iso(i), created_at: iso(i) });
-    ctx.db.db.prepare("UPDATE facts SET text=? WHERE id='merged-0'").run("核对「样品编号 1」。");
+    receiptTransaction(ctx.db.db, () => {
+      for (let i = 1; i < 310; i++) ctx.store.writeFact({ ...target, id: `destination-${i}`, text: `保留「样品编号 ${i}」。`,
+        valid_at: iso(1000 + i), created_at: iso(1000 + i) });
+      for (let i = 1; i < 350; i++) ctx.store.writeFact({ ...source, id: `merged-${i}`,
+        text: `核对「样品编号 ${i % 309 + 1}」。`, valid_at: iso(i), created_at: iso(i) });
+      ctx.db.db.prepare("UPDATE facts SET text=? WHERE id='merged-0'").run("核对「样品编号 1」。");
+    });
     projectDecisions(ctx.store, "p").save();
     projectDecisions(ctx.store, "source").save();
     const reviews = ctx.db.db.prepare("SELECT count(*) AS n FROM project_decision_reviews WHERE project_id=?");
@@ -589,7 +598,7 @@ test("合并 350 条旧决定后分轮补比，直到已有 310 条决定的目�
     expect(idle).toBe(true);
     expect(reviews.get("p")).toEqual({ n: 660 });
   } finally { ctx.cleanup(); }
-});
+}, 30_000); // Each of the 88+ review rounds intentionally commits its own checkpoint.
 
 test("升级 4 版检查点后保留已核对记录，只补比新增或已修改的决定", () => {
   const ctx = seed();
@@ -773,38 +782,33 @@ test.each([
   } finally { ctx.cleanup(); }
 });
 
-test("对象后的金额、日期和计量单位不算版本，显式版本和裸版本仍核对", async () => {
-  const cases = [
-    { object: "预算", number: " 3.5 万", version: null },
-    { object: "上线", number: " 12.6 日", version: null },
-    { object: "预算", number: " ¥3.5", version: null },
-    { object: "预算¥", number: "3.5", version: null },
-    { object: "缓存", number: " 3.5 GB", version: null },
-    { object: "缓存", number: " 3.5km", version: null },
-    { object: "Atlas", number: " 2.1 migration", version: "2.1" },
-    { object: "Atlas", number: "版本 3.0", version: "3" },
-    { object: "Atlas", number: " v2", version: "v2" },
-    { object: "Atlas", number: "版本 3.0 MB", version: "3" },
-    { object: "预算", number: " 1.5 USD", version: null },
-    { object: "预算", number: " 1.5美元", version: null },
-    { object: "上线", number: " 2026.12.07", version: null },
-    { object: "超时", number: " 1.5 ms", version: null },
-    { object: "容量", number: " 2.5 TB", version: null },
-    { object: "API", number: " 2.0", version: "2" },
-  ];
-  const results = [];
-  for (const { object, number, version } of cases) {
-    const ctx = seed();
-    const older = note(0, `已确定${object}${number}。`), newer = note(5, `撤回${object}${number}的安排。`);
-    try {
-      ctx.add("old", "start", older.body, "decision", older);
-      ctx.add("new", "end", newer.body, "rejected", newer);
-      const llm = model([], req => [{ ...replacement(req, older, newer, version, older.body, newer.body), scope: { object, version } }]);
-      await projectStep({ db: ctx.db, llm }, ctx.store, base + 6 * 60_000);
-      results.push([object + number, ctx.store.fact("old")?.superseded_by]);
-    } finally { ctx.cleanup(); }
-  }
-  expect(results).toEqual(cases.map(({ object, number }) => [object + number, "new"]));
+test.each([
+  { object: "预算", number: " 3.5 万", version: null },
+  { object: "上线", number: " 12.6 日", version: null },
+  { object: "预算", number: " ¥3.5", version: null },
+  { object: "预算¥", number: "3.5", version: null },
+  { object: "缓存", number: " 3.5 GB", version: null },
+  { object: "缓存", number: " 3.5km", version: null },
+  { object: "Atlas", number: " 2.1 migration", version: "2.1" },
+  { object: "Atlas", number: "版本 3.0", version: "3" },
+  { object: "Atlas", number: " v2", version: "v2" },
+  { object: "Atlas", number: "版本 3.0 MB", version: "3" },
+  { object: "预算", number: " 1.5 USD", version: null },
+  { object: "预算", number: " 1.5美元", version: null },
+  { object: "上线", number: " 2026.12.07", version: null },
+  { object: "超时", number: " 1.5 ms", version: null },
+  { object: "容量", number: " 2.5 TB", version: null },
+  { object: "API", number: " 2.0", version: "2" },
+])("对象后的金额、日期和计量单位不算版本，显式版本和裸版本仍核对：%j", async ({ object, number, version }) => {
+  const ctx = seed();
+  const older = note(0, `已确定${object}${number}。`), newer = note(5, `撤回${object}${number}的安排。`);
+  try {
+    ctx.add("old", "start", older.body, "decision", older);
+    ctx.add("new", "end", newer.body, "rejected", newer);
+    const llm = model([], req => [{ ...replacement(req, older, newer, version, older.body, newer.body), scope: { object, version } }]);
+    await projectStep({ db: ctx.db, llm }, ctx.store, base + 6 * 60_000);
+    expect(ctx.store.fact("old")?.superseded_by).toBe("new");
+  } finally { ctx.cleanup(); }
 });
 
 test("升级到 api-v3 时，可用明确撤回 api-v2 的原话作废旧决定", async () => {

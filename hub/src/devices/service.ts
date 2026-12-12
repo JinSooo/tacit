@@ -1,3 +1,4 @@
+import { flushPendingReceipts, receiptTransaction, receiptWritten } from "../history-durability.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { hostname, networkInterfaces } from "node:os";
@@ -313,7 +314,7 @@ export class DeviceService {
     const raw = this.keys.read();
     const hex = raw ?? randomBytes(32).toString("hex");
     const identity = await identityFromRaw(hex);
-    this.sql.transaction(() => {
+    receiptTransaction(this.sql, () => {
       if (this.boundHubID() !== identity.hubID) {
         this.sql.prepare("DELETE FROM device_changes").run();
         this.sql.prepare("DELETE FROM android_audio_pairing_keys").run();
@@ -325,9 +326,10 @@ export class DeviceService {
         this.sql.prepare("DELETE FROM distill_state WHERE k GLOB 'collector_status:*'").run();
         this.sql.prepare("INSERT INTO distill_state(k,v) VALUES (?,json_quote(?)) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
           .run(identityKey, identity.hubID);
+        receiptWritten(this.sql);
       }
       if (raw === null) this.keys.write(hex);
-    }).immediate();
+    });
     this.identity = Promise.resolve(identity);
     this.reconcileProjectionEvents();
     return identity;
@@ -699,6 +701,8 @@ export class DeviceService {
                         pairKey: Buffer | null, identity: Awaited<ReturnType<typeof identityFromRaw>>, requestBytes: number,
                         context?: RelayRequest, hash?: string, local = false): Promise<Result | null> {
     const { hubID } = identity;
+    // A cached relay or pairing receipt can bypass the normal write transaction.
+    flushPendingReceipts(this.sql);
     const space = context?.mailbox.space, up = context?.mailbox.up;
     let retryRead = false;
     if (context) {
@@ -758,7 +762,7 @@ export class DeviceService {
       }
       if (context?.mailbox.state === "pair_reply") return null;
       const memoryOnly = uncachedReads.has(op);
-      const result = this.sql.transaction(() => {
+      const result = receiptTransaction(this.sql, () => {
         if (!retryRead && !claim()) return replay();
         try {
           const name = auditOp(op);
@@ -787,7 +791,7 @@ export class DeviceService {
           if (error instanceof WireError) return finish(remember(fail(error.status, error.message)));
           throw error;
         }
-      }).immediate();
+      });
       // Network and file settings may await. Keep SQLite transactions synchronous and
       // claim the authenticated nonce before running an async operation.
       if (typeof result === "function") {
@@ -855,7 +859,7 @@ export class DeviceService {
     }
     const at = new Date(this.clock()).toISOString();
     try {
-      const result = this.sql.transaction(() => {
+      const result = receiptTransaction(this.sql, () => {
         if (!claim()) return context ? null : fail(400, "请求 nonce 已使用");
         const active = this.currentInvite();
         if (!active || !timingSafeEqual(active.code, invite.code)) {
@@ -879,9 +883,10 @@ export class DeviceService {
         const reply = { device_id, hub_id: hubID, hub_name: this.name, name, role: invite.role,
           ...(platform === "android" ? { initial_voiceprint: this.audio.initialVoiceprint() } : {}),
           ...(provisioned ? { relay: provisioned.relay } : {}) };
+        receiptWritten(this.sql);
         savePairReceipt(this.sql, key!, request!, invite.expires, reply, invite.relay);
         return remember(ok(reply));
-      }).immediate();
+      });
       if (result?.status !== 200) {
         if (provisioned) this.relay.revokeDevice(device_id);
         return result;

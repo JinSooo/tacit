@@ -1,3 +1,4 @@
+import { receiptTransaction } from "./history-durability.ts";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -63,7 +64,7 @@ export function reconcileHistory(file: string, key: string, changes: HistoryChan
     const prepareWithdrawal = () => {
       if (!ready) { store.prepareFrozenWithdrawal(); ready = true; }
     };
-    return hub.db.transaction(() => {
+    return receiptTransaction(hub.db, () => {
       const excluded = new Set<string>();
       const items = changes.map(({ id, kind }): Item => {
         if (kind === "deleted") {
@@ -99,7 +100,7 @@ export function reconcileHistory(file: string, key: string, changes: HistoryChan
         projectionWithdrawal(hub.db, () => markDistillExclusions(store, excluded, Date.now()));
       }
       return { items };
-    }).immediate();
+    });
   } finally {
     hub.close();
   }

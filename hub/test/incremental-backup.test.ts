@@ -53,9 +53,9 @@ function crashPreload(base: string) {
   const file = join(base, "crash-preload.ts");
   writeFileSync(file, `
     import * as fs from "node:fs";
-    import { mock } from "bun:test";
+    import { mock, spyOn } from "bun:test";
     import { basename, dirname, join } from "node:path";
-    const { copyFileSync, fsyncSync, openSync, rmSync, renameSync, writeFileSync, existsSync } = fs;
+    const { copyFileSync, openSync, rmSync, renameSync, writeFileSync, existsSync } = fs;
     const { CRASH_PHASE: phase, CRASH_READY: ready } = process.env;
     const staged = new Map();
     function pause(path) {
@@ -76,10 +76,6 @@ function crashPreload(base: string) {
         }
         return fd;
       },
-      fsyncSync(fd) {
-        fsyncSync(fd);
-        if (staged.has(fd)) pause(staged.get(fd));
-      },
       rmSync(path, options) {
         if (typeof path !== "string") return rmSync(path, options);
         if (phase === "unavailable" && basename(path) === "history.db" && basename(dirname(path)).startsWith(".incremental-backup-")) {
@@ -93,6 +89,13 @@ function crashPreload(base: string) {
         return rmSync(path, options);
       },
     }));
+    // Pause only after the real sync, whether it used fcntl or fsync.
+    const files = await import(${JSON.stringify(new URL("../src/file-operations.ts", import.meta.url).href)});
+    const sync = files.fullSync;
+    spyOn(files, "fullSync").mockImplementation(fd => {
+      sync(fd);
+      if (staged.has(fd)) pause(staged.get(fd));
+    });
   `);
   return file;
 }
