@@ -125,11 +125,13 @@ internal fun TimelineDatePickerSheet(
     availableDays: Set<LocalDate>,
     onSelect: (LocalDate) -> Unit,
     onDismiss: () -> Unit,
+    week: List<Pair<LocalDate, String>> = emptyList(),
 ) {
     val format = uiFormat()
     val strings = uiStrings()
     val lang = format.lang
     var visibleMonth by remember(selected) { mutableStateOf(YearMonth.from(selected)) }
+    var showWeek by remember(selected) { mutableStateOf(false) }
     val nextEnabled = canGoToNextMonth(visibleMonth, today)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val reduceMotion = LocalReduceMotion.current
@@ -150,6 +152,16 @@ internal fun TimelineDatePickerSheet(
                     .padding(start = inset, end = inset, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (showWeek && week.isNotEmpty()) {
+                    TextAction(strings.text(R.string.select_date), { showWeek = false }, color = tacitColors.accent)
+                    week.forEach { (date, text) ->
+                        Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { onSelect(date) }.padding(vertical = 8.dp)) {
+                            Caption(date.toString())
+                            Text(text, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                    return@Column
+                }
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -235,8 +247,12 @@ internal fun TimelineDatePickerSheet(
                     }
                 }
 
-                if (showsReturnToToday(selected, visibleMonth, today)) {
-                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
+                    if (week.isNotEmpty() && visibleMonth == YearMonth.from(selected)) {
+                        TextAction(strings.text(R.string.week_review), { showWeek = true }, color = tacitColors.accent)
+                        Spacer(Modifier.weight(1f))
+                    }
+                    if (showsReturnToToday(selected, visibleMonth, today)) {
                         TextAction(
                             strings.text(R.string.return_to_today),
                             onClick = { onSelect(today) },

@@ -614,4 +614,5 @@
     <string name="summary_configure">配置总结服务</string>
     <string name="read_next_available_day">看 %1$s</string>
     <string name="day_without_records">这一天没有记录。</string>
+    <string name="week_review">这一周</string>
 </resources>

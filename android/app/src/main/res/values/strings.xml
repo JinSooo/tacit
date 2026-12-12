@@ -636,4 +636,5 @@
     <string name="summary_configure">Configure service</string>
     <string name="read_next_available_day">View %1$s</string>
     <string name="day_without_records">No records for this day.</string>
+    <string name="week_review">Week in review</string>
 </resources>
