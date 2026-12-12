@@ -127,6 +127,7 @@ private fun states(quote: String, claim: String): Boolean {
 /** Applies only to local model output. The computer already checked against its full set of passages. */
 internal fun checkAskAnswer(
     raw: JSONArray, evidence: List<AskEvidence>, queries: List<AskQuery>, question: String, language: AppLang, partial: Boolean,
+    quoteOnlyThrough: Int = 0,
 ): CheckedAskAnswer {
     val known = evidence.associateBy(AskEvidence::n)
     val lines = checkCitations(raw, known.keys.toList()).sentences
@@ -161,7 +162,8 @@ internal fun checkAskAnswer(
         val risky = sensitive.containsMatchIn(question) || (listOf(line.text) + refs.map { it.quote.replace(speechMarker, "") }).any {
             sensitive.containsMatchIn(it) || negative.containsMatchIn(it) || change.containsMatchIn(it)
         }
-        if (newer == null && (!risky || (refs.size == 1 && states(refs.single().quote, line.text)))) {
+        if (newer == null && refs.none { it.n <= quoteOnlyThrough } &&
+            (!risky || (refs.size == 1 && states(refs.single().quote, line.text)))) {
             sentences += line
             continue
         }

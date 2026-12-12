@@ -82,6 +82,36 @@ class PhoneAskTest {
         assertEquals("not_found", result.answer.status)
     }
 
+    @Test fun recoverInferredCompoundsOnlyWithinAnEmptyScopedLookup() = runBlocking {
+        val fixtures = JSONArray(File("../../schema/fixtures/ask-compounds.json").readText())
+        for (sample in fixtures.askObjects()) {
+            val question = sample.getString("question")
+            val body = sample.getString("body")
+            val index = searchIndex(listOf(record("target", body), record("secret", body + "私密批注", "private"),
+                record("unrelated", "隔壁会场的失物、道具、海报和退票都送西门。")))
+            fun words(key: String) = sample.optJSONArray(key)?.let { array ->
+                (0 until array.length()).map(array::getString)
+            }.orEmpty()
+            fun queries(key: String) = JSONArray(words(key).map { AskQuery(it, "2026-12-06", "2026-12-06", Sources.AUDIO).json() })
+            var calls = 0
+            val result = askPhone(question, emptyList(), AppLang.ZH, start.atZone(zone), model = { _, prompt, _ ->
+                assertFalse(prompt.contains("私密批注") || prompt.contains("隔壁会场"))
+                calls++
+                when {
+                    calls == 1 -> JSONObject().put("queries", queries("queries"))
+                    calls == 2 && sample.has("more") -> JSONObject().put("status", "need_more").put("queries", queries("more"))
+                    else -> JSONObject().put("status", "answer").put("sentences", JSONArray().put(AskSentence("都在西门。", listOf(1)).json()))
+                }
+            }, search = { index.askEvidence(it, zone) }, stillReadable = { true })
+            val extra = if (sample.has("fallback")) listOf(sample.getString("fallback")) else emptyList()
+            assertEquals(question, words("queries") + words("more") + extra, result.queries.map(AskQuery::keywords))
+            assertTrue(result.queries.all { it.source == Sources.AUDIO && it.from == "2026-12-06" && it.to == it.from })
+            assertEquals(if (sample.has("more")) 3 else 2, calls)
+            if (extra.isNotEmpty()) assertEquals("原话是“我：$body”", result.answer.sentences.single().text)
+            assertEquals(question, extra.isNotEmpty() || sample.optBoolean("strict"), result.evidence.isNotEmpty())
+        }
+    }
+
     @Test fun sharedLookupCases() = runBlocking {
         val fixtures = JSONArray(File("../../schema/fixtures/ask-lookups.json").readText())
         for (fixture in fixtures.askObjects()) {
