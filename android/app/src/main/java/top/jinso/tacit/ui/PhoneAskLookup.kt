@@ -38,7 +38,7 @@ internal suspend fun askPhoneConversations(
         val context = currentCoroutineContext()
         val index = loadPhoneConversationSearch(vault, audio)
         val readable = vault.askRevisions(index.versions.keys)
-        val matches = index.askEvidence(request.query, now.zone, complete = true, readable = { item ->
+        val matches = index.askEvidence(request.query, now.zone, statisticKind = request.kind, readable = { item ->
             val current = readable[item.recordId]
             if (current != null && current != item.versionId) throw AskEvidenceChanged()
             current != null
