@@ -38,6 +38,7 @@ import XCTest
     XCTAssertEqual(requests.count, 3)
     for (index, body) in requests.enumerated() {
       XCTAssertEqual(body["scope"], .object([
+        "time_zone": .string(TimeZone.current.identifier),
         "source": .string("manual.note"), "marked_only": .bool(true),
         "from": .string(ViewerTime.dayQuery(first).from), "to": .string(ViewerTime.dayQuery(last).to),
       ]))
@@ -49,7 +50,7 @@ import XCTest
     XCTAssertTrue(session.turns.isEmpty)
     session.ask("New search", followUp: false, scope: all, api: api)
     while session.busy { await Task.yield() }
-    XCTAssertNil(requests.last?["scope"])
+    XCTAssertEqual(requests.last?["scope"], .object(["time_zone": .string(TimeZone.current.identifier)]))
     XCTAssertEqual(requests.last?["history"], .array([]))
   }
 

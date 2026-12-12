@@ -1,3 +1,5 @@
+/// <reference lib="esnext.temporal" />
+import { isValidTimeZone } from "./hub-json.ts";
 import type { AskEvidence, AskQuery } from "./ask.ts";
 import type { HubDB } from "./db.ts";
 import { excludedDistillRoot } from "./distill/segment-exclusion.ts";
@@ -8,7 +10,7 @@ import { recordSearchExcerpt } from "./record-search.ts";
 import { SKELETON_SOURCES } from "./record-sources.ts";
 import contract from "./ask-contract.json";
 
-export type AskScope = { from?: string; to?: string; source?: string; marked_only?: boolean };
+export type AskScope = { from?: string; to?: string; source?: string; marked_only?: boolean; time_zone?: string };
 
 // Mac sends the same inclusive instants it uses for ordinary search, including its UTC offsets.
 // In particular, neither UTC midnight nor the hub's midnight necessarily starts the selected day.
@@ -21,12 +23,15 @@ function instant(value: unknown): value is string {
 export function parseAskScope(raw: unknown): AskScope | undefined {
   if (raw === undefined) return;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new InputError("scope 无效");
-  const { from, to, source, marked_only } = raw as Record<string, unknown>;
-  if (Object.keys(raw).some(key => !["from", "to", "source", "marked_only"].includes(key))
+  const { from, to, source, marked_only, time_zone } = raw as Record<string, unknown>;
+  if (Object.keys(raw).some(key => !["from", "to", "source", "marked_only", "time_zone"].includes(key))
       || (from !== undefined || to !== undefined) && (!instant(from) || !instant(to) || Date.parse(from) > Date.parse(to))
       || source !== undefined && (typeof source !== "string" || source.length > 96 || !/^[a-z0-9_]+(?:\.[a-z0-9_]+)+$/.test(source))
       || marked_only !== undefined && typeof marked_only !== "boolean"
-      || from === undefined && source === undefined && !marked_only) throw new InputError("scope 无效");
+      || time_zone !== undefined && !isValidTimeZone(time_zone)
+      || from === undefined && source === undefined && !marked_only && !time_zone) throw new InputError("scope 无效");
+  // Keep the existing unfiltered timeline path when both devices agree on the day.
+  if (!from && !source && !marked_only && time_zone === Intl.DateTimeFormat().resolvedOptions().timeZone) return;
   return raw as AskScope;
 }
 
@@ -34,8 +39,15 @@ export function parseAskScope(raw: unknown): AskScope | undefined {
 export function applyAskScope(query: AskQuery, scope?: AskScope): AskQuery | null {
   if (!scope) return query;
   if (scope.source && query.source && scope.source !== query.source) return null;
-  const from = Math.max(scope.from ? Date.parse(scope.from) : -Infinity, query.from ? localDayStart(query.from)! : -Infinity);
-  const to = Math.min(scope.to ? Date.parse(scope.to) : Infinity, query.to ? localDayStartAt(localDayStart(query.to)!, 1) - 1 : Infinity);
+  const midnight = (date: string, next: boolean) => {
+    if (scope.time_zone) {
+      return Temporal.PlainDate.from(date).add({ days: next ? 1 : 0 }).toZonedDateTime(scope.time_zone).epochMilliseconds;
+    }
+    const start = localDayStart(date)!;
+    return next ? localDayStartAt(start, 1) : start;
+  };
+  const from = Math.max(scope.from ? Date.parse(scope.from) : -Infinity, query.from ? midnight(query.from, false) : -Infinity);
+  const to = Math.min(scope.to ? Date.parse(scope.to) : Infinity, query.to ? midnight(query.to, true) - 1 : Infinity);
   if (from > to) return null;
   return {
     keywords: query.keywords,
