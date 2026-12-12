@@ -317,6 +317,44 @@ class SegmentDeleteAudioDeviceTest {
         }
     }
 
+    @Test fun SegmentDeleteSync_interruptReceiptRebinding() {
+        // At the hub commit the local plan still has provisional IDs. Once the final IDs arrive,
+        // even interruptions before the journal transaction must resume from the same receipt.
+        val points = mutableListOf<String>()
+        fun exercise(stop: Int?) = lab {
+            val staged = plan.copy(roots = roots.map { root ->
+                root.copy(fragments = root.fragments.map { it.copy(id = Ids.next(), ref = Ids.next()) })
+            })
+            val prepared = engine().prepare(staged)
+            val ids = roots.associate { root -> root.id to root.fragments.map { it.id to it.ref } }
+            var occurrence = 0
+            val crash = engine { name ->
+                if (name.endsWith("Sync") || name.endsWith("Rename")) {
+                    if (stop == null) points += name
+                    else if (occurrence++ == stop) throw Interruption()
+                }
+            }
+            if (stop == null) crash.installReceipt(prepared, 1, ids)
+            else {
+                assertThrows(Interruption::class.java) { crash.installReceipt(prepared, 1, ids) }
+                reopen()
+                blocked()
+                val pending = checkNotNull(engine().pending())
+                if (pending.seq == 0L) engine().installReceipt(pending, 1, ids)
+                else engine().recover { error("Do not replace committed IDs again") }
+            }
+            val done = engine().unacknowledged().single()
+            assertEquals(1L, done.seq)
+            engine().acknowledge(done)
+            reopen()
+            cleaned()
+            for (part in staged.roots.flatMap { it.fragments }) assertNull(vault.get(part.id))
+        }
+        exercise(null)
+        assertTrue(points.containsAll(listOf("beforeFileSync", "afterFileSync", "beforeRename", "afterRename")))
+        for (stop in points.indices) exercise(stop)
+    }
+
     @Test fun A03_diskFullAndUnavailableKey() {
         lab {
             val full = engine { if (it == "beforeFileSync") throw IOException("ENOSPC") }
