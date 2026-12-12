@@ -351,9 +351,9 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         if (spans.isEmpty()) journal { audioFinished(id, AudioOperationResult.SKIPPED) }
     }
 
-    private fun waitStage(clip: JSONObject, stage: AudioStage) = synchronized(lock) {
+    private fun waitStage(clip: JSONObject, stage: AudioStage, at: Long = clock()) = synchronized(lock) {
         // Extra timing writes must never prevent a later eligible clip from being transcribed.
-        if (clip.moveAudioStage(stage, clock()) && store.exists(clip.audioClipId())) {
+        if (clip.moveAudioStage(stage, at) && store.exists(clip.audioClipId())) {
             try { store.saveClip(clip) } catch (_: Exception) { /* diagnostic-only */ }
         }
     }
@@ -398,23 +398,29 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
             if (conv.isNotEmpty() && skipConversation(conv)) return false
             return ledger.eligible(clip, allowed(), voiceprint, voice, presence)
         }
+        // Persist gate changes before the first slow or failing ASR. If this drain aborts, later
+        // clips were already eligible, and must not accrue more time waiting for human consent.
+        // This queue is never an authorization: recheck before reading audio and before publishing.
+        val ready = ArrayList<JSONObject>()
         for (clip in clips) {
             if (!allowed()) return
-            if (!clip.canAttemptAudio()) continue
+            if (!clip.canAttemptAudio() || clip.getJSONArray("utterances").objects().all { it.optBoolean("done") }) continue
+            if (synchronized(lock) { eligible(clip) }) {
+                waitStage(clip, AudioStage.QUEUE, readyAt)
+                ready += clip
+            } else if (voice != null && allowed() && !skipConversation(clip.optString("conversation"))) {
+                waitStage(clip, AudioStage.PRESENCE, readyAt)
+            }
+        }
+        for (clip in ready) {
+            if (!allowed()) return
             val id = clip.getString("id")
             val utterances = clip.getJSONArray("utterances").objects()
-            if (utterances.all { it.optBoolean("done") }) continue
             val convId = clip.optString("conversation")
             val (canProcess, isManual) = synchronized(lock) {
                 eligible(clip) to ledger.isClipConfirmed(clip)
             }
-            if (!canProcess) {
-                if (voice != null && allowed() && !skipConversation(convId)) waitStage(clip, AudioStage.PRESENCE)
-                continue
-            }
-            synchronized(lock) {
-                if (clip.audioStage() != AudioStage.QUEUE) clip.moveAudioStage(AudioStage.QUEUE, readyAt)
-            }
+            if (!canProcess) continue
             val showStatus = convId.isNotEmpty() && (isManual || clip.audioRetryExhausted())
             if (showStatus) onManualStatus(convId, ManualTranscriptionStatus.RUNNING)
             try {
@@ -435,6 +441,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                     }
                 } catch (error: Exception) {
                     // Publication and ledger writes are shared. A failure here leaves prepared text for retry.
+                    waitStage(clip, AudioStage.RETRY)
                     journal { audioFailure(id, localOperationFailure(error)) }
                     throw error
                 }
