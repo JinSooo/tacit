@@ -308,6 +308,27 @@ test("clocked lines with a half-width colon stay readable and merge under their 
   }
 });
 
+// Review 2026-12-12 item 8: once the only named line was changed, its name left the reply and "Restore" showed a number.
+test("the original speaker keeps its name for Restore after their last line was changed", () => {
+  const ctx = setup();
+  try {
+    const { db } = ctx;
+    const root = audio();
+    expect(db.ingest([root], root.device).accepted).toBe(1);
+    expect(setParticipantAlias(db, { v: 1, record_id: root.id, revision_id: root.id, line_index: 1, alias_revision: ulid(),
+      expected_alias_revision: null, name: "小海" }).status).toBe(200);
+    const change = speakerEdit(root, root, 1, "我");
+    expect(db.ingest([change]).accepted).toBe(1);
+    const record = conversationDetail(db, root.id).records[0]!;
+    expect(record.speaker_corrections).toEqual([{ line_index: 1, original_speaker: "对方 1" }]);
+    const names = Object.fromEntries((record.participant_aliases ?? []).flatMap(a => a.name ? [[a.participant, a.name]] : []));
+    expect(names).toEqual({ "1": "小海" });
+    expect(speakerChoices(record.body, 1, names, "对方 1").restore).toEqual({ speaker: "对方 1", name: "小海" });
+  } finally {
+    ctx.cleanup();
+  }
+});
+
 test("a speaker change is never evidence for voices: voiceprints, the self speaker and per-line voices stay put", () => {
   const ctx = setup();
   try {

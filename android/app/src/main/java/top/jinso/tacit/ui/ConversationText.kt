@@ -134,7 +134,8 @@ internal fun ConversationDetail(
                 ensureActive()
                 val record = vault.get(previous.id) ?: return@mapNotNull null
                 val revision = vault.latestCorrection(record.id) ?: record
-                ConversationTranscript(record, revision, vault.participantAliases(record.id, revision.body))
+                ConversationTranscript(record, revision, vault.participantAliases(record.id, revision.body,
+                    also = vault.changedSpeakerParticipants(record.id, revision)))
             }
             val byId = transcripts.associateBy { it.record.id }
             val excluded = vault.summaryExclusions(byId.keys)
