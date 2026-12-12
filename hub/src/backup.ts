@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
+  chmodSync, closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync,
   readSync, writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { openHistoryReadOnly } from "./db.ts";
 import { replaceFile, removeFile, syncDirectory } from "./file-operations.ts";
-import { hubModeOf, isValidTimeZone, resolveTimezone } from "./hub-json.ts";
+import { withCutRestore, type CutRestore, type RestoreNotice } from "./segment-cut-ledger-mirror.ts";
+import { dataDirOf, hubModeOf, isValidTimeZone, resolveTimezone } from "./hub-json.ts";
 import { parseHistoryBackupKey, readHistoryBackupDbKey } from "./keys.ts";
 import { openSecretStore } from "./secrets/index.ts";
 import { SECRETS_FILE } from "./secrets/sealed-file.ts";
@@ -288,7 +289,8 @@ export function resolveBackupDbKey(root: string, key: string, format: "database"
   throw backupError("backup_key_invalid");
 }
 
-export function restoreBackup(bundle: string, target: string, key: string, format: "database" | "sealed" = "database"): BackupManifest {
+export function restoreBackup(bundle: string, target: string, key: string, format: "database" | "sealed" = "database",
+  options: CutRestore = { liveDir: process.env.RA_DATA_DIR }): BackupManifest & RestoreNotice {
   const source = resolve(bundle), destination = resolve(target);
   if (source === destination || destination.startsWith(source + sep) || source.startsWith(destination + sep)) throw backupError("backup_target_is_source");
   if (existsSync(destination)) {
@@ -310,7 +312,7 @@ export function restoreBackup(bundle: string, target: string, key: string, forma
       writeFileSync(fd, JSON.stringify(verified.manifest, null, 2) + "\n");
     } finally { closeSync(fd); }
     for (const file of verified.manifest.files) {
-      copyPrivate(safeBundlePath(source, file.path), join(destination, file.path), created);
+      if (file.path !== "history.db") copyPrivate(safeBundlePath(source, file.path), join(destination, file.path), created);
     }
     if (verified.manifest.files.some(file => file.path === "settings.json")) {
       const settings = JSON.parse(readFileSync(join(destination, "settings.json"), "utf8"));
@@ -322,9 +324,30 @@ export function restoreBackup(bundle: string, target: string, key: string, forma
         finally { closeSync(fd); }
       }
     }
-    copyPrivate(pending, join(destination, "backup-manifest.json"), created);
-    syncDirectory(destination);
-    return verified.manifest;
+    const scratch = mkdtempSync(join(destination, ".cut-restore-"));
+    try {
+      const original = join(source, "history.db"), file = join(scratch, "history.db");
+      copyPrivate(original, file);
+      if (fileHash(file).sha256 !== verified.manifest.files.find(f => f.path === "history.db")!.sha256) {
+        throw backupError("backup_file_changed");
+      }
+      const dbKey = resolveBackupDbKey(destination, key, format);
+      return withCutRestore({ file, key: dbKey, original, directory: dirname(source), keyDir: destination }, options,
+        ({ recheck, warning, reconciled }) => {
+          if (reconciled) {
+            verified.manifest.database = inspectDatabase(file, dbKey);
+            Object.assign(verified.manifest.files.find(f => f.path === "history.db")!, fileHash(file));
+            writeFileSync(pending, JSON.stringify(verified.manifest, null, 2) + "\n");
+          }
+          copyPrivate(pending, join(destination, "backup-manifest.json"), created);
+          const target = join(destination, "history.db");
+          recheck();
+          linkSync(file, target);
+          created.push(target);
+          syncDirectory(destination);
+          return warning ? { ...verified.manifest, warning } : verified.manifest;
+        });
+    } finally { removeFile(scratch, { recursive: true, force: true }); }
   } catch (error) {
     for (const path of created) removeFile(path, { force: true });
     if ((error as NodeJS.ErrnoException).code === "EEXIST") throw backupError("backup_target_not_empty", error);
@@ -380,5 +403,5 @@ export async function runBackupCLI(argv: string[]): Promise<void> {
     return;
   }
   if (!values["data-dir"] || !key) throw new Error(usage());
-  console.log(JSON.stringify(restoreBackup(values.bundle, values["data-dir"], key, format)));
+  console.log(JSON.stringify(restoreBackup(values.bundle, values["data-dir"], key, format, {liveDir: dataDirOf()})));
 }
