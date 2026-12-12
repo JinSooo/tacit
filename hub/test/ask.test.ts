@@ -108,6 +108,17 @@ test("私密记录不进证据", async () => {
   expect(result).toMatchObject({ status: "answered", evidence: [{ record_id: open.id }] });
 });
 
+test("改正过的记录只拿改正后的版本当原话", async () => {
+  // Acceptance story 2026-12-12: the pre-correction "300" was listed next to the corrected "280".
+  const original = note("灯塔折页改成 300 份。");
+  const fix = fixture({ source: "manual.correction", corrects: original.id, title: "印量勘误", body: "灯塔折页改成 280 份。", t_start: at });
+  expect(ctx.db.ingest([fix]).accepted).toBe(1);
+  const { calls, deps } = fakeModel([answer([{ text: "灯塔折页改成 280 份。", cites: [1] }])]);
+  const result = await ask(ctx.db, { question: "灯塔折页印多少份？" }, deps);
+  expect(calls[1]!.prompt).not.toContain("300");
+  expect(result).toMatchObject({ status: "answered", evidence: [{ record_id: original.id, version_id: fix.id }] });
+});
+
 test("冷却中和用量到上限时不调用模型", async () => {
   note("灯塔项目");
   const store = new DistillStore(ctx.db);
