@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { current, partial, quantityAnswer } from "../../scripts/acceptance-story.ts";
+import { correctedAnswer, current, partial, quantityAnswer } from "../../scripts/acceptance-story.ts";
 import story from "../../scripts/fixtures/acceptance-story.json";
 
 test("同一条折页故事能从实际回答核对到两端原文，改权限后旧入口失效", async () => {
@@ -68,7 +68,9 @@ test("不能靠提到正确的数字或首批就通过验收", () => {
   expect(partial("第一批已签收，整单已完成。")).toBe(false);
   // Live run 2026-12-12: an open question about full delivery is not a claim of it.
   expect(current("现定 300 份，首批已送达。未决：300 份折页是否已全部交付")).toBe(true);
-  // Live run 2026-12-12: a quote-only reply with the change passes; a delay note riding along does not.
+  // Live run 2026-12-12: a quote-only reply passes when it quotes the current wording.
   expect(quantityAnswer(`原话是“[10:01:00] 我：${story.change}”\n原话是“[10:02:00] 我：灯塔折页印 500 份。”`)).toBe(true);
-  expect(quantityAnswer(`原话是“${story.delay}”\n原话是“[10:01:00] 我：${story.change}”`)).toBe(false);
+  expect(quantityAnswer(`原话是“[10:02:00] 我：灯塔折页印 500 份。”`)).toBe(false);
+  expect(correctedAnswer(`原话是“${story.corrected}”\n原话是“[10:02:00] 我：灯塔折页印 500 份。”`)).toBe(true);
+  expect(correctedAnswer(`原话是“${story.corrected}”\n原话是“[10:01:00] 我：${story.change}”`)).toBe(false);
 });

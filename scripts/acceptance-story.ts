@@ -251,10 +251,13 @@ export function current(s: string) {
     && !/(?:改成|改为|最终|定稿|现印)[^。]{0,6}(?:500|五百)/.test(s);
 }
 const progress = (s: string) => current(s) && delayed(s) && partial(s);
-// Ask may fall back to quotes when two passages support one amount. Accept that only
-// when every line is a quote, the change to 300 is among them, and no delay note rides along.
+// Ask lists quotes instead of concluding when several passages state amounts or a later
+// note may amend one. Accept that only when the current wording is among the quotes.
 const quoteOnly = (s: string) => s.split("\n").every(line => line.startsWith("原话是“"));
-export const quantityAnswer = (s: string) => quoteOnly(s) ? s.includes(story.change) && !delayed(s) : current(s);
+export const quantityAnswer = (s: string) => quoteOnly(s) ? s.includes(story.change) : current(s);
+// After the correction, the superseded 300 must not be quoted as the user's words.
+export const correctedAnswer = (s: string) => quoteOnly(s) ? s.includes(story.corrected) && !amount(s, 300)
+  : amount(s, 280) && !amount(s, 300) && !amount(s, 500);
 
 async function run(ctx: Context, live: boolean) {
   const { db, mobile, cwd, dataDir, http, tool } = ctx;
@@ -451,7 +454,7 @@ async function run(ctx: Context, live: boolean) {
     { healthy: healthy(corrected), currentSearch: history.records?.some((hit: { id: string }) => hit.id === handle(fix)),
       staleRemoved: !amount(textOf([published, history.threads, history.projects]), 300) });
   await question("withdrawal", "ask.corrected", questions.quantity, undefined,
-    [[fix, story.corrected, s => amount(s, 280) && !amount(s, 300) && !amount(s, 500)]], [...members, fix], []);
+    [[fix, story.corrected, correctedAnswer]], [...members, fix], []);
 
   start = performance.now();
   const hidden = revise(change, fix.body, true, 2);
