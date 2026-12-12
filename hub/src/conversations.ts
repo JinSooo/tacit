@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { currentNameSpellings, spellReadableTurn, type NameSpelling, type ReadingSpelling, type SpellingLine } from "./conversation-name-spelling.ts";
 import { newestCorrection, privateLineage } from "./record-catalog.ts";
-import type { HubDB } from "./db.ts";
+import type { HubDB, StoredRecord } from "./db.ts";
 import { InputError } from "./input-error.ts";
 import { AUDIO_SOURCES, audioDeviceGroup, audioEquivalentDevices, isLocalMacAudio, recordDeviceFilter, sourceList } from "./record-sources.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
 import { speakerDisplayName } from "./i18n/speakers.ts";
 import { matchingAliasRevisions, numberedParticipant, participantAliases, participantAliasRevisions, participantScope } from "./conversation-participant-alias.ts";
-import { previousLineTexts } from "./conversation-line-correction.ts";
+import { canonicalSpeaker, previousLineEdits } from "./conversation-line-correction.ts";
 import { speechUnits } from "./i18n/units.ts";
 import conversationSummary from "./distill/prompts/conversation-summary.json";
 import { anyExcludedRoots, distillExclusionPrefix } from "./distill/segment-exclusion.ts";
@@ -438,12 +438,26 @@ export function conversationsIn(db: HubDB, from: number, to: number, device?: st
  */
 function visibleRecordLines<T extends { clock?: string; label: string; speaker_id?: string | null }>(
   db: HubDB["db"], record: { id: string; source: string; source_ref: string | null }, original: boolean,
-  lines: T[], lineIndex: (line: T) => number, temporarySelf: ReadonlySet<string> = new Set()): T[] {
+  lines: T[], lineIndex: (line: T) => number, temporarySelf: ReadonlySet<string> = new Set(),
+  relabeled: ReadonlySet<number> = new Set()): T[] {
   if (record.source === "android.audio") return lines;
   const overrides = new Map(db.prepare<[string], { at: string; speaker_id: string | null; hidden: number }>(
     "SELECT at,speaker_id,hidden FROM conversation_lines WHERE conversation_ref=?").all(record.source_ref ?? "").map(o => [o.at, o]));
+  // A line whose speaker the user corrected follows its written label, not the voice id stored for its clock.
+  // "对方 N" borrows the voice of an untouched line with the same label in this recording, so both read alike.
+  const voiceOf = new Map<string, string>();
+  if (relabeled.size) for (const line of lines) {
+    const id = line.clock && !relabeled.has(lineIndex(line)) ? overrides.get(line.clock)?.speaker_id : undefined;
+    const label = canonicalSpeaker(line.label);
+    if (id && !voiceOf.has(label)) voiceOf.set(label, id);
+  }
   return lines.flatMap(line => {
     const clock = line.clock;
+    if (relabeled.has(lineIndex(line))) {
+      if (clock && overrides.get(clock)?.hidden) return [];
+      const label = canonicalSpeaker(line.label);
+      return [{ ...line, speaker_id: label === "我" ? undefined : voiceOf.get(label) }];
+    }
     if (clock && original) {
       const key = (role: LineRole) => lineRoleKey(record.id, lineIndex(line), clock, role);
       if (overrides.has(key("self"))) return [{ ...line, label: "我" }];
@@ -532,6 +546,12 @@ export function readAudioMatchScenes(db: HubDB["db"], from: number, to: number):
   });
 }
 
+/** Lines of the effective version whose speaker the user corrected away from the transcribed one. */
+function relabeledLines(db: HubDB, root: string, version: StoredRecord | null): ReadonlySet<number> {
+  if (!version || version.id === root) return new Set();
+  return new Set(previousLineEdits(db, root, version).speaker_corrections.map(edit => edit.line_index));
+}
+
 function groupLines(db: HubDB, g: ConversationGroup, showTemporarySelf = false, applyRelisten = false) {
   const record = db.db.prepare<[string], { id: string; t_start: string; source: string; source_ref: string | null; context: string | null }>(
     "SELECT id,source,source_ref,t_start,context FROM records WHERE id=?");
@@ -557,7 +577,8 @@ function groupLines(db: HubDB, g: ConversationGroup, showTemporarySelf = false, 
     const temporary: unknown = showTemporarySelf && r.source === "mac.audio" && r.context
       ? JSON.parse(r.context)?.extra?.temporary_self_lines : null;
     const temporarySelf = new Set(Array.isArray(temporary) ? temporary.filter(item => typeof item === "string") : []);
-    return visibleRecordLines(db.db, r, version.id === r.id || !!relisten, lines, line => line.source.line_index, temporarySelf);
+    return visibleRecordLines(db.db, r, version.id === r.id || !!relisten, lines, line => line.source.line_index, temporarySelf,
+      relabeledLines(db, id, version));
   });
 }
 
@@ -869,10 +890,11 @@ export function conversationDetail(db: HubDB, recordId: string, now = Date.now()
     const row = db.db.prepare("SELECT id,t_start,t_start_ms,t_end,context,sensitivity,body FROM records WHERE id=?").get(id) as RecordRow | undefined;
     const version = row && db.effective(row.id);
     if (!row || !version) return [];
-    const edits = previousLineTexts(db, row.id, version);
+    const { line_corrections: edits, speaker_corrections: speakers } = previousLineEdits(db, row.id, version);
     const aliases = participantAliases(db, row.id, version.body, g.private);
     return [{ id: row.id, revision_id: version.id, t_start: row.t_start, t_end: row.t_end, body: version.body,
-      ...(edits.length ? { line_corrections: edits } : {}), ...(aliases.length ? { participant_aliases: aliases } : {}) }];
+      ...(edits.length ? { line_corrections: edits } : {}), ...(speakers.length ? { speaker_corrections: speakers } : {}),
+      ...(aliases.length ? { participant_aliases: aliases } : {}) }];
   });
   let state: SummaryState = !g.private && anyExcludedRoots(db, g.record_ids) ? "excluded"
     : summaryState(g, summary || g.private ? turns : groupTurns(db, g), summary, now);
