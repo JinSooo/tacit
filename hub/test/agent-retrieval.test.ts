@@ -127,13 +127,15 @@ test("filter-only discovery includes repeated screen activity that keyword searc
   expect((await read("search", { source: "mac.screen" })).page.records.map((r: any) => r.id)).toEqual([hitId(rows[1]!.id), hitId(rows[0]!.id)]);
 });
 
-test("a pinned read keeps a later private correction marked private", async () => {
+test("a private correction withdraws a previously public search handle", async () => {
   const original = fixture({ source: "manual.note", body: "预算初稿" });
   const correction = fixture({ source: "manual.correction", corrects: original.id, sensitivity: "private", body: "最终私密" });
-  expect(ctx.db.ingest([original, correction]).accepted).toBe(2);
+  expect(ctx.db.ingest([original]).accepted).toBe(1);
   const hit = (await read("search", { q: "初稿" })).page.records[0];
   expect(hit.id).toBe(hitId(original.id));
-  expect((await read("get", { id: hit.id, level: "detail" })).page.item.private).toBe(true);
+  expect(ctx.db.ingest([correction]).accepted).toBe(1);
+  expect((await read("search", { q: "初稿" })).page.records).toEqual([]);
+  expect((await read("get", { id: hit.id, level: "detail" })).page).toEqual({ kind: "private_record" });
 });
 
 test("opaque oversized metadata cannot strand the first record on a search or source-text page", async () => {
@@ -338,10 +340,9 @@ test("branching corrections resolve the newest version, keep old pins and withdr
   const hidden = revision(nested.id, 4, "Synthetic private ancestor", "private");
   const inherited = revision(hidden.id, 5, "Synthetic private descendant");
   expect(ctx.db.ingest([hidden, inherited]).accepted).toBe(2);
-  const active = (await read("get", { id: first.id, level: "detail" })).page.item;
-  expect(active).toMatchObject({ record_id: root.id, version_id: inherited.id, body: inherited.body, private: true });
-  expect((await get(sibling.id, root.id)).page.item).toMatchObject({ body: root.body, sensitivity: "private" });
-  expect((await read("search", { q: "Launch", source: "manual.note" })).page.records[0]).toMatchObject({ id: hitId(root.id) });
+  expect((await read("get", { id: first.id, level: "detail" })).page).toEqual({ kind: "private_record" });
+  expect((await get(sibling.id, root.id)).page).toEqual({ kind: "private_record" });
+  expect((await read("search", { q: "Launch", source: "manual.note" })).page.records).toEqual([]);
   expect(projection().read("records.get", { ids: [root.id, inherited.id], include_corrections: true }, 100_000, false))
     .toMatchObject({ records: [{ id: root.id, redacted_private: true }, { id: inherited.id, redacted_private: true }] });
   expect(() => projection().recordQuote(root.id, { version_id: sibling.id, start: 0, end: 6 })).toThrow("记录不存在");
@@ -359,11 +360,12 @@ test("search appends labeled partial results only below three strict hits and au
   const note = (body: string, minute: number, fields: Partial<ReturnType<typeof fixture>> = {}) => fixture({
     title: "展馆排练", source: "manual.note", body, t_start: new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString(), ...fields,
   });
-  const weak = note(partial.weak, 0, { sensitivity: "private" });
+  const weak = note(partial.weak, 0);
+  const hidden = note(partial.weak, 2, { sensitivity: "private" });
   const strong = note(partial.strong, 1);
   const generic = Array.from({ length: 20 }, (_, i) => note(partial.generic, i + 2));
   const perfect = Array.from({ length: 3 }, (_, i) => note(partial.query, i + 30));
-  expect(ctx.db.ingest([weak, strong, ...generic, ...perfect]).accepted).toBe(25);
+  expect(ctx.db.ingest([weak, hidden, strong, ...generic, ...perfect]).accepted).toBe(26);
   const filters = { q: partial.query, from: weak.t_start, source: weak.source, device: weak.device, limit: "1" };
   const until = (i: number) => note("", 29 + i).t_start;
   for (let count = 0; count <= 3; count++) {
@@ -373,7 +375,7 @@ test("search appends labeled partial results only below three strict hits and au
     if (count < 3) {
       expect(page.approximate_records.map((record: any) => record.id)).toEqual([hitId(strong.id), hitId(weak.id)]);
       expect(page.approximate_records[1]).toEqual({
-        id: hitId(weak.id), title: weak.title, source: weak.source, t_start: weak.t_start, snippet: partial.weak, private: true,
+        id: hitId(weak.id), title: weak.title, source: weak.source, t_start: weak.t_start, snippet: partial.weak,
         match_mode: "partial_terms", matched_terms: partial.matched_terms, missing_terms: partial.missing_terms,
       });
       expect(page.hint).toContain("verify the original with get");
