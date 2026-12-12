@@ -10,6 +10,8 @@ import top.jinso.tacit.ask.AskEvidenceChanged
 import top.jinso.tacit.ask.AskReply
 import top.jinso.tacit.ask.AskTurn
 import top.jinso.tacit.ask.askPhone
+import top.jinso.tacit.ask.phoneStatistics
+import top.jinso.tacit.ask.statisticQuery
 import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.i18n.AppLang
@@ -31,6 +33,21 @@ internal suspend fun askPhoneConversations(
 ): AskReply? = withContext(Dispatchers.IO) {
     val initial = vault.summaryModel()
     val model = initial.configuredAskModel() ?: return@withContext null
+    val request = statisticQuery(question, now.toLocalDate(), history.isNotEmpty())
+    if (request != null) {
+        val context = currentCoroutineContext()
+        val index = loadPhoneConversationSearch(vault, audio)
+        val readable = vault.askRevisions(index.versions.keys)
+        val matches = index.askEvidence(request.query, now.zone, complete = true, readable = { item ->
+            val current = readable[item.recordId]
+            if (current != null && current != item.versionId) throw AskEvidenceChanged()
+            current != null
+        }) { context.ensureActive() }
+        return@withContext phoneStatistics(request, language, now, matches) { rows ->
+            val current = vault.askRevisions(rows.map(AskEvidence::recordId))
+            rows.all { current[it.recordId] == it.versionId }
+        }
+    }
     val pausedUntil = checkNotNull(initial).optLong("pausedUntil")
     if (pausedUntil > System.currentTimeMillis()) return@withContext AskReply(error = "rate_limited", until = Instant.ofEpochMilli(pausedUntil))
     var search: PhoneConversationSearch? = null

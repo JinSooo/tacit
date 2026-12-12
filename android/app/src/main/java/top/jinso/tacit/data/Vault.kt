@@ -275,6 +275,10 @@ class Vault(
         return current.takeIf { ownSummaryCurrent(s.recordRevisions, it) && s.aliasRevisions == names }
     }
 
+    /** Batch equivalent of checking the current public version of every local Ask result. */
+    @Synchronized internal fun askRevisions(roots: Collection<String>): Map<String, String> =
+        localSummaryRevisions(roots) - summaryExclusions(roots)
+
     /** [localSummaryRevision] for many roots in a fixed number of queries; roots that may not be summarized are absent. */
     private fun localSummaryRevisions(roots: Collection<String>): Map<String, String> {
         val tombstones = roots.associateBy { hash("id:$it") }
