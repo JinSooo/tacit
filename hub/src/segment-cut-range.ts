@@ -42,20 +42,35 @@ export function frames(track: Track, span: Span): Span {
   return result;
 }
 
+// A registered block covers only part of the timeline. Intersect before
+// interpolation, otherwise a cut in a different block would extrapolate.
+export function blockFrames(track: Track, span: Span): Span | undefined {
+  check(track.anchors.length >= 2);
+  const from = Math.max(span[0],track.anchors[0]![0]);
+  const to = Math.min(span[1],track.anchors.at(-1)![0]);
+  return from < to ? frames(track,[from,to]) : undefined;
+}
+
 export type Utterance = { span: Span; tracks?: readonly Track[] };
 export function expand(selection: Span, lines: readonly Utterance[], scene: Span): Span {
   check(valid(selection), "invalid_selection", 400);
   check(valid(scene) && contains(scene, selection) && lines.length);
   const candidates = lines.map(({span,tracks}) => {
     check(valid(span) && contains(scene, span));
-    return { span, samples: tracks?.map(track => ({track, range:frames(track, span)})) };
+    return { span, samples: tracks?.flatMap(track => {
+      const range = blockFrames(track,span);
+      return range ? [{track,range}] : [];
+    }) };
   });
   let cut = selection;
   let hit = false;
   for (;;) {
     const before = cut;
     for (const {span,samples} of candidates) {
-      if (!intersects(cut,span) && !samples?.some(({track,range}) => intersects(frames(track,cut),range))) continue;
+      if (!intersects(cut,span) && !samples?.some(({track,range}) => {
+        const selected = blockFrames(track,cut);
+        return selected && intersects(selected,range);
+      })) continue;
       hit = true;
       if (!contains(cut,span)) cut = [Math.min(cut[0],span[0]),Math.max(cut[1],span[1])];
     }

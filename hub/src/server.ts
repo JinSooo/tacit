@@ -11,6 +11,8 @@ import { DistillRequests } from "./distill/requests.ts";
 import { organizeNowCooldown } from "./distill/cooldown.ts";
 import { ulid } from "../../packages/record/index.ts";
 import { timingSafeEqual } from "node:crypto";
+import { realpathSync, statSync } from "node:fs";
+import { segmentCutKeys } from "./segment-cut-keys.ts";
 import { realpath, stat } from "node:fs/promises";
 import { resolve, extname, sep, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -139,8 +141,8 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
                              hasBody: boolean, loopbackEndpoint?: string, actor?: ViewerActor,
                              acceptLanguage?: string | null): Promise<Response> => {
     try {
-      const cut = !actor && method === "POST" && /^\/v1\/audio\/cut\/(preview|status|commit|cancel)$/.exec(url.pathname);
-      if (cut && options.devices?.segmentDelete) {
+      const cut = !actor && method === "POST" && /^\/v1\/audio\/cut\/(register|preview|status|commit|cancel)$/.exec(url.pathname);
+      if (cut && options.devices?.segmentDelete?.supports("audio.cut." + cut[1])) {
         const reply = options.devices.segmentDelete.execute("local", "audio.cut." + cut[1], object(await readJSON()) ?? {}, false);
         return Response.json(reply.body, { status: reply.status, headers: {"Cache-Control":"no-store"} });
       }
@@ -482,6 +484,21 @@ export function startServer(options: StartServerOptions): RunningServer {
   }
 }
 
+// Compare the opened database as well as the configured directory. Aliases
+// (including a symlink to history.db) must not opt a normal installation in.
+function previewDataDir(env: NodeJS.ProcessEnv, dataDir: string | null, file: string) {
+  if (env.TACIT_SEGMENT_DELETE_PREVIEW !== "1" || !dataDir || file === ":memory:") return;
+  const normal = dataDirOf({ ...env, RA_DATA_DIR: undefined });
+  try {
+    const dir = realpathSync.native(dataDir);
+    if (dirname(realpathSync.native(file)) !== dir || resolve(dataDir) === resolve(normal)) return;
+    const ordinary = statSync(normal, { throwIfNoEntry: false });
+    const actual = statSync(dir);
+    if (ordinary && ordinary.dev === actual.dev && ordinary.ino === actual.ino) return;
+    return dir;
+  } catch { return; }
+}
+
 function startListeners(options: StartServerOptions): RunningServer {
   const env = options.env ?? options.settings?.env ?? process.env;
   const mode = options.mode ?? options.settings?.mode ?? hubModeOf(env);
@@ -489,8 +506,10 @@ function startListeners(options: StartServerOptions): RunningServer {
   const dataDir = options.settings?.dataDir ?? (databaseFile === ":memory:" ? null : dirname(databaseFile));
   const lanPort = options.lanPort ?? (dataDir === null ? DEFAULT_LAN_PORT : resolveLanPort(dataDir, env));
   let localServer: Bun.Server<unknown> | undefined;
+  const previewDir = previewDataDir(env, dataDir, databaseFile);
   const devices = new DeviceService(options.db, lanPort, {
     ...options.deviceDeps,
+    segmentDeletePreview: previewDir ? segmentCutKeys(options.db, previewDir, env) : undefined,
     alwaysListen: mode === "server",
   });
   const startLocal = (port: number) => {

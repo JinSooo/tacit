@@ -99,7 +99,9 @@ function cursorOf(value: unknown): number {
 }
 
 export interface DeviceDeps {
-  /** Isolated synthetic recordings only. No production caller or environment flag. */
+  segmentDeletePreview?: Pick<SegmentDeleteOptions, "keys" | "planKey">;
+  onCommitted?: (seq: number) => void;
+  /** Explicit scene injection for isolated synthetic recordings only. */
   segmentDeleteTestOnly?: SegmentDeleteOptions;
   keys?: DeviceKeyStorage;
   relayKeys?: RelayKeyStorage;
@@ -138,7 +140,8 @@ export class DeviceService {
     this.audio = new AudioStore(hub);
     this.clock = deps.now ?? Date.now;
     this.keys = deps.keys ?? deviceKeychain;
-    if (deps.segmentDeleteTestOnly) this.segmentDelete = new SegmentDeleteSync(hub, deps.segmentDeleteTestOnly, this.clock);
+    const cut = deps.segmentDeleteTestOnly ?? deps.segmentDeletePreview;
+    if (cut) this.segmentDelete = new SegmentDeleteSync(hub, cut, this.clock, deps.onCommitted);
     this.relay = new RelayService(hub, deps.relayKeys ?? relayKeychain, this.clock,
       (request, context) => this.receive(request, context),
       async (publicKey, id, payload) => {
