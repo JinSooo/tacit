@@ -276,15 +276,35 @@ internal fun checkAskAnswer(
         val amount = direct && ((!aggregate && singleDecision) || counts.containsMatchIn(first.quote)) &&
             quantity.containsMatchIn(line.text.replace(speechMarker, "").replace(calendar, " "))
         val warnCount = total && (partial || !amount) && (aggregate || newer == null && !onlyDrafts)
+        fun showQuote(item: AskEvidence) {
+            if (!quoted.add(item.n)) return
+            val quote = if (item.quote.isNotEmpty()) p.getString("quoted").replace("{quote}", item.quote) else p.getString("uncertain")
+            val prefix = if (onlyDrafts && (newer == null || newer.preliminary()) && quoted.size == 1) p.getString("preliminary") else ""
+            sentences += AskSentence(prefix + quote, listOf(item.n))
+        }
         if (warnCount || partial && extremes) {
-            val count = evidence.distinctBy(AskEvidence::recordId).size
-            val warning = if (warnCount) p.getString("recordCount").replace("{count}", count.toString()) else p.getString("incomplete")
-            val cites = line.cites.toMutableList()
-            if (warnCount) for (item in evidence) {
-                if (cites.size >= AskContract.maxCitations) break
-                if (item.n !in cites && (refs.any { it.recordId == item.recordId || it.quote == item.quote } || related(item))) cites += item.n
+            val matches = evidence.filter { item ->
+                refs.any { it.recordId == item.recordId || it.quote == item.quote } || related(item)
             }
-            if (sentences.none { it.text == warning }) sentences += AskSentence(warning, cites)
+            val warning = when {
+                aggregate -> p.getString("recordCount").replace("{count}", evidence.distinctBy(AskEvidence::recordId).size.toString())
+                partial -> p.getString("incomplete")
+                else -> null
+            }?.takeUnless { warning -> sentences.any { it.text == warning } }
+            // Reserve room for the caveat. Quote in evidence order, but cite the affected line first on the caveat.
+            val slots = AskContract.maxSentences - sentences.size
+            var remaining = minOf(AskContract.maxCitations, slots - if (warning != null) 1 else 0)
+            val shown = quoted.mapTo(mutableSetOf()) { known.getValue(it).quote }
+            for (item in matches) {
+                if (remaining <= 0) break
+                if (!shown.add(item.quote)) continue
+                showQuote(item)
+                remaining--
+            }
+            if (warning != null) {
+                val cites = (line.cites + matches.map(AskEvidence::n)).distinct().take(AskContract.maxCitations)
+                sentences += AskSentence(warning, cites)
+            }
             continue
         }
         val risky = sensitive.containsMatchIn(question) || (listOf(line.text) + refs.map { it.quote.replace(speechMarker, "") }).any {
@@ -294,12 +314,7 @@ internal fun checkAskAnswer(
             sentences += line
             continue
         }
-        for (item in listOfNotNull(newer) + refs) {
-            if (!quoted.add(item.n)) continue
-            val quote = if (item.quote.isNotEmpty()) p.getString("quoted").replace("{quote}", item.quote) else p.getString("uncertain")
-            val prefix = if (onlyDrafts && (newer == null || newer.preliminary()) && quoted.size == 1) p.getString("preliminary") else ""
-            sentences += AskSentence(prefix + quote, listOf(item.n))
-        }
+        for (item in listOfNotNull(newer) + refs) showQuote(item)
     }
     val bounded = sentences.take(AskContract.maxSentences)
     val cited = bounded.flatMap(AskSentence::cites).toSet()
