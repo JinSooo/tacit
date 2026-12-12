@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "status": "draft",
+  "units": { "time": "us from epochUs", "frames": "zero-based per channel", "interval": "[start,end)", "line": "zero-based LF" },
+  "epochUs": "1800000000000000",
+  "scene": {
+    "linkedBy": "synthetic authenticated capture manifest",
+    "segment": { "id": "s1", "startUs": 0, "recordIds": ["m", "a", "n"] },
+    "roots": [
+      { "id": "m", "device": "mac-abcdefgh", "source": "mac.audio", "ref": "old-m", "origin": "mic-1", "generation": 7, "revision": "c", "span": [0,6000000], "private": true, "excluded": false },
+      { "id": "a", "device": "android-abcdefgh", "source": "android.audio", "ref": "old-a", "origin": "phone-1", "generation": 2, "revision": "a", "span": [0,6000000], "private": false, "excluded": true },
+      { "id": "n", "device": "mac-abcdefgh", "source": "mac.audio", "ref": "independent", "origin": "other-1", "generation": 1, "revision": "n", "span": [0,6000000], "private": false, "excluded": false }
+    ],
+    "lines": [
+      { "id": "m0", "root": "m", "line": 0, "span": [0,2400000], "text": "竹篮装好。" },
+      { "id": "m1", "root": "m", "line": 1, "span": [2450000,3450000], "text": "蓝色纸船" },
+      { "id": "m2", "root": "m", "line": 2, "span": [3600000,6000000], "text": "领取纸箱。" },
+      { "id": "a0", "root": "a", "line": 0, "span": [0,2400000], "text": "竹篮装好。" },
+      { "id": "a1", "root": "a", "line": 1, "span": [2400000,3600000], "text": "薄荷蜜罐" },
+      { "id": "a2", "root": "a", "line": 2, "span": [3600000,6000000], "text": "领取纸箱。" },
+      { "id": "n0", "root": "n", "line": 0, "span": [2800000,3300000], "text": "薄荷蜜罐" }
+    ],
+    "corrections": [{ "id": "c", "root": "m", "previous": "m", "line": 0, "replace": "竹篮封好。" }],
+    "selection": { "root": "m", "line": 1, "span": [2900000,3100000], "linkedRoots": ["m","a"] },
+    "expected": {
+      "cut": [2400000,3600000], "removedLines": ["m1","a1"], "deletedVersions": ["m","c","a"], "unmodified": ["n"],
+      "fragments": [
+        { "root": "m", "ordinal": 0, "span": [0,2400000], "text": "竹篮封好。", "private": true, "excluded": false },
+        { "root": "m", "ordinal": 1, "span": [3600000,6000000], "text": "领取纸箱。", "private": true, "excluded": false },
+        { "root": "a", "ordinal": 0, "span": [0,2400000], "text": "竹篮装好。", "private": false, "excluded": true },
+        { "root": "a", "ordinal": 1, "span": [3600000,6000000], "text": "领取纸箱。", "private": false, "excluded": true }
+      ]
+    }
+  },
+  "boundaries": [
+    { "id": "transitive", "selection": [13,15], "lines": [[26,32],[19,26],[18,25],[12,20],[1,12]], "expected": [12,26] },
+    { "id": "empty", "selection": [12,12], "lines": [[11,13]], "error": 400 },
+    { "id": "unknownEnd", "selection": [12,13], "lines": [[11,null]], "error": "needs_review" },
+    { "id": "whole", "selection": [12,13], "lines": [[0,20]], "root": [0,20], "error": "whole_preview_required" }
+  ],
+  "audio": {
+    "rateHz": 16000, "validFrames": 96000, "cutFrames": [38400,57600],
+    "mapping": [
+      { "id": "roundOut", "anchors": [[0,0],[6000000,96000]], "span": [2400001,3600001], "frames": [38400,57601] },
+      { "id": "offsetDrift", "anchors": [[1000,0],[6001000,96006]], "span": [2400000,3600000], "frames": [38386,57588] }
+    ],
+    "android": {
+      "signal": "1 + (globalFrame % 20000)",
+      "blocks": [
+        { "global": [0,50000], "localZero": [38400,50000] },
+        { "global": [46000,96000], "localZero": [0,11600] }
+      ],
+      "zeroUnique": 19200, "zeroStored": 23200, "sameStored": 76800,
+      "nextBlockWithMissingIndex": { "knownPrefix": [0,11600], "keepFrom": 11600 }
+    },
+    "mac": {
+      "tracks": ["mic","sys"], "decodedFrames": 98304, "leading": 2112, "trailing": 192,
+      "decodedCut": [40512,59712], "retainedDecoded": [[2112,40512],[59712,98112]],
+      "layout": [["f32le",38400],["zero",19200],["f32le",38400]],
+      "zeroPerTrack": 19200, "sameBitsPerTrack": 76800, "peak": 0, "unknownDelay": "needs_review"
+    }
+  },
+  "replay": {
+    "vector": {
+      "keyRecipe": "test only: bytes 0 through 31 in order",
+      "raw": "[12:00:00] 我：竹篮装好。\r\n[12:00:03] 我：薄荷蜜罐\n[12:00:04] 我：领取纸箱。",
+      "input": ["tacit-cut-v1","lab","android-abcdefgh","android.audio","1800000000000000","1800000006000000","full","竹篮装好。\n薄荷蜜罐\n领取纸箱。"],
+      "hmacSha256": "b40dc785937bd541b83b1f1632f23a08dd769e8719b8725d88165ab997cba6e1"
+    },
+    "cases": [
+      { "id": "sameId", "base": "a", "change": {}, "result": "duplicate" },
+      { "id": "sameRef", "base": "a", "change": { "id": "x" }, "result": "duplicate" },
+      { "id": "bothChanged", "base": "a", "change": { "id": "x", "ref": "y", "origin": null }, "result": "reject_replay" },
+      { "id": "overlap", "base": "a", "change": { "id": "x", "ref": "y", "origin": null, "span": [50000,6050000] }, "result": "reject_replay" },
+      { "id": "staleGeneration", "base": "a", "change": { "id": "x", "ref": "y", "text": "换过的词" }, "result": "reject_replay" },
+      { "id": "newWords", "base": "a", "change": { "id": "x", "ref": "y", "origin": null, "text": "把蓝纸叠起来。" }, "result": "accept" },
+      { "id": "shortLater", "base": "short", "change": { "id": "x", "ref": "y", "origin": null, "span": [3600000,4800000] }, "result": "accept" },
+      { "id": "shortIndependent", "base": "short", "change": { "id": "x", "ref": "y", "origin": "verified-distinct" }, "result": "accept" },
+      { "id": "shortAmbiguous", "base": "short", "change": { "id": "x", "ref": "y", "origin": null }, "result": "needs_review" },
+      { "id": "otherDevice", "base": "short", "change": { "id": "x", "ref": "y", "origin": null, "device": "android-bcdefghi" }, "result": "accept" }
+    ],
+    "short": { "id": "k", "ref": "old-k", "device": "android-abcdefgh", "source": "android.audio", "text": "好的", "span": [2400000,3600000], "origin": "short-1" }
+  },
+  "conflicts": ["expired","memberAdded","startMoved","newCorrection","unmappedCorrection","fileChanged","aliasChanged","changedOwner","nonceReusedWithOtherBody","staleGeneration"],
+  "quota": [
+    { "minute": 198, "day": 998, "crossIncludingCorrections": 2, "status": 200 },
+    { "minute": 199, "day": 998, "crossIncludingCorrections": 2, "status": 429 },
+    { "minute": 0, "day": 999, "crossIncludingCorrections": 2, "status": 429 },
+    { "minute": 200, "day": 1000, "crossIncludingCorrections": 0, "status": 200 }
+  ],
+  "recovery": {
+    "abortAt": ["staging","verified","beforeHubCommit"],
+    "resumeAt": ["hubCommitted","blocked","firstFile","manifestSwapped","textSwapped","purging","beforeAck","ackLost"],
+    "expectedAfterResume": { "newRoots": 4, "oldReadable": 0, "oldFiles": 0, "chargedOnce": true, "final": "cleaned" }
+  },
+  "delivery": [
+    { "id": "offlineViewer", "events": ["commit","reconnect","block","purge","ack","oldReply"], "expected": "cleaned" },
+    { "id": "offlineRecorder", "events": ["preview","noPrepare"], "expected": "waiting_connection" },
+    { "id": "oldClient", "events": ["noCapability"], "expected": "upgrade_required" },
+    { "id": "sameHubRePair", "events": ["proveContinuity","block","purge","ack"], "expected": "cleaned" },
+    { "id": "unknownOwner", "events": ["rePair","noProof"], "expected": "needs_review" },
+    { "id": "oldBackup", "events": ["stage","getNewLedger","apply","verify","publish"], "expected": "sanitized" },
+    { "id": "orphanBackup", "events": ["stage","noTrustedHead"], "expected": "quarantined" }
+  ]
+}
