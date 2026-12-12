@@ -225,6 +225,14 @@ public extension L10n {
   static var correctMenu: String { text(zh: "修正…", en: "Correct…") }
   static var nameConversationParticipant: String { text(zh: "这是谁…", en: "Who is this…") }
   static var editConversationLine: String { text(zh: "改这句…", en: "Edit this line…") }
+  static var changeConversationSpeaker: String { text(zh: "改说话人", en: "Change speaker") }
+  static func restoreConversationSpeaker(_ speaker: String) -> String {
+    text(zh: "恢复原来的说话人（\(speaker)）", en: "Restore original speaker (\(speaker))")
+  }
+  static var conversationSpeakerBefore: String { text(zh: "原来的说话人", en: "Original speaker") }
+  static var conversationSpeakerChanged: String {
+    text(zh: "这句已经更新，请再选一次说话人。", en: "This line changed. Choose the speaker again.")
+  }
   static var conversationLineCorrected: String { text(zh: "已修正", en: "Corrected") }
   static var conversationLineBefore: String { text(zh: "改前原句", en: "Before correction") }
   static func conversationEditHint(canName: Bool) -> String {

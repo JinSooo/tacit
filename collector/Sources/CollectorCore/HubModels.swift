@@ -524,7 +524,13 @@ public struct ConversationDetail: Decodable, Equatable, Sendable {
     public let revisionId: String?
     public let tStart: String
     public let body: String
+    public struct SpeakerCorrection: Decodable, Hashable, Sendable {
+      public let lineIndex: Int
+      public let originalSpeaker: String
+    }
     public let lineCorrections: [LineCorrection]?
+    /// Lines whose speaker label differs from the earliest one in the checked edit chain.
+    public let speakerCorrections: [SpeakerCorrection]?
     public let participantAliases: [ConversationParticipantAlias]?
   }
   public let records: [Raw]?

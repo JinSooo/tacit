@@ -814,8 +814,9 @@ public actor RemoteDeviceSession {
 
   private static func relayAllowed(_ op: String, body: [String: DeviceJSON]) -> Bool {
     if op == "records.create" {
+      let extra = body["context"]?.objectValue?["extra"]?.objectValue
       return body["source"] == .string("manual.correction") && body["sensitivity"] != .string("private") &&
-        body["context"]?.objectValue?["extra"]?.objectValue?["conversation_line_correction"]?.objectValue != nil
+        (extra?["conversation_line_correction"]?.objectValue != nil || extra?[ConversationSpeaker.metadataKey]?.objectValue != nil)
     }
     return ["ingest", "sync", "sync.ack", "audio.sync", "audio.sync.ack", "audio.embeddings", "audio.skipped",
      "audio.lines", "collector.status", "status.get", "agent.enroll", "records.get", "records.list", "records.sources", "history.segments",
