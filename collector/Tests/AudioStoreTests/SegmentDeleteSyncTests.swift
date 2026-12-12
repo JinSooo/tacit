@@ -48,6 +48,13 @@ import Testing
                                       data: .string("薄荷蜜罐"))], epoch: 1, cursorSeq: 1)
     try Data("合成".utf8).write(to: widget)
     #expect(try cache.get(kind: .now, id: "now") != nil)
+    let memory = RawReadMemoryCache()
+    memory.set("search", data: Data("薄荷蜜罐".utf8))
+    let outbox = try OutboxStore(dataDirectory: lab.root, key: lab.key)
+    var old = Record(device: device, source: "mac.audio", kind: "span", start: lab.start,
+                     context: nil, title: "合成", body: "薄荷蜜罐", capture: .init(method: "asr"))
+    old.id = mapping.originalRootID
+    _ = try outbox.append(old)
     let first = try await pull()
     let decision = try #require(first.decision)
     let task = try #require(decision.prepare.first)
@@ -67,7 +74,12 @@ import Testing
     let reset = try #require(page.entry)
     try #require(reset.reset == true && reset.target == viewer && reset.seq == 1 && reset.op == plan.opID)
     try await report("blocked", viewing: true)
-    try cache.reset(toEpoch: 0, hubID: info.hub)
+    try reset.withdrawViewer(device: viewer, cache: cache, memory: memory, drain: {})
+    memory.set("late-reply", data: Data("薄荷蜜罐".utf8))
+    #expect(memory.count == 0)
+    #expect(throws: (any Error).self) {
+      try cache.applyChanges([], epoch: 1, cursorSeq: 2)
+    }
     #expect(!FileManager.default.fileExists(atPath: widget.path))
     let reopened = try ProjectionCache(dataDirectory: cacheDir, widgetSnapshotURL: widget, keyProvider: provider)
     #expect(try reopened.get(kind: .now, id: "now") == nil)
@@ -82,6 +94,9 @@ import Testing
     peer.replacements = refs
     try await report("blocked")
     // Deliberately lose the first completion; M must not record ACKED before a network reply.
+    try entry.withdrawUploads(device: device, outbox: outbox)
+    let restored = try OutboxStore(dataDirectory: lab.root, key: lab.key)
+    #expect(restored.restore(limit: 1).records.isEmpty)
     peer.failAck = true
     let store = try lab.reopen()
     #expect(throws: SegmentDeleteMacTests.Failure.interrupt) {

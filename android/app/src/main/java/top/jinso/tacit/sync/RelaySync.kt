@@ -45,6 +45,17 @@ internal class RelayJournal(
         return if (relaying.isEmpty()) emptySet() else relaying + correctionsOf(relaying)
     }
 
+    /** Called with the sync lock held, before making the next generation visible. */
+    fun withdrawSegmentVersions(ids: Set<String>) {
+        require(ids.isNotEmpty())
+        for (delivery in deliveries()) {
+            if (delivery.ids.any(ids::contains) || delivery.guarded.any(ids::contains) ||
+                delivery.op in setOf("conversations", "sync", "audio.sync")) entries.remove(delivery.nonce)
+        }
+        RelayTimeline.invalidateAfterDiscard(data)
+        save()
+    }
+
     fun prune() {
         val cutoff = now() - DELIVERY_TTL
         val expired = deliveries().filter { entries.getJSONObject(it.nonce).getLong("at") <= cutoff }

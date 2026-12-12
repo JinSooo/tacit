@@ -1,4 +1,5 @@
 import Foundation
+import CollectorCore
 
 /// Decoded only after device-envelope authentication. No capability or network registration.
 struct SegmentDeleteSync: Decodable {
@@ -35,6 +36,7 @@ struct SegmentDeleteSync: Decodable {
       }
       let root, origin, proof, epoch: String
       let generation: Int
+      let versions: [String]
       let fragments: [Fragment]
     }
     let op, role, target: String
@@ -55,6 +57,22 @@ struct SegmentDeleteSync: Decodable {
         return .init(recordID: f.new_id, sourceRef: f.new_ref, startUs: epoch + f.start_us, endUs: epoch + f.end_us)
       }
       return (.committed(seq: seq, manifestVersion: manifest), refs)
+    }
+
+    func withdrawViewer(device: String, cache: ProjectionCache, memory: RawReadMemoryCache,
+                        drain: () throws -> Void) throws {
+      guard role == "viewer", target == device, reset == true, seq > 0 else { throw SegmentCutError.conflict }
+      // Retire before unlinking. An old reply must not recreate either cache on the same path.
+      memory.retire()
+      cache.retire()
+      try drain()
+      try ProjectionCache.discardPersisted(in: cache.dataDirectory, widgetSnapshotURL: cache.widgetSnapshotURL)
+    }
+
+    func withdrawUploads(device: String, outbox: OutboxStore) throws {
+      guard target == device, role == "recorder", let roots, !roots.isEmpty,
+            roots.allSatisfy({ $0.versions.contains($0.root) }) else { throw SegmentCutError.conflict }
+      try outbox.acknowledge(Set(roots.flatMap(\.versions)))
     }
 
     static func proof(_ data: Data) -> String {
