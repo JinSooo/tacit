@@ -143,3 +143,30 @@ test("等待模型时撤下重点，旧回答和补查都不能再使用这句�
   expect(attempts).toBe(1);
   expect(JSON.stringify(result)).not.toContain(record.body);
 });
+
+test("同一版本的两处重点分别检查撤回，补查时撤下第二处就不返回它，审计仍计一个版本", async () => {
+  const first = "灯塔配色。", last = "定稿选用赭色。";
+  const note = fixture({ source: "manual.note", body: first + last });
+  expect(ctx.db.ingest([note]).accepted).toBe(1);
+  const marks = new QuoteMarks(ctx.db);
+  const key = { record_id: note.id, version_id: note.id };
+  marks.set({ ...key, start: 0, end: first.length, marked: true });
+  const second = { ...key, start: first.length, end: note.body.length };
+  marks.set({ ...second, marked: true });
+  let attempts = 0;
+  const model: LLM = { async complete<T>(req: LLMRequest) {
+    if (req.schema === PLAN_SCHEMA) return { ok: true, data: { queries: [q("灯塔")], date_range: null } as T, ms: 1 };
+    if (++attempts === 1) {
+      expect(req.prompt).not.toContain(last);
+      return { ok: true, data: { status: "need_more", sentences: [], queries: [q("定稿")] } as T, ms: 1 };
+    }
+    expect(req.prompt).toContain(last);
+    marks.set({ ...second, marked: false });
+    return { ok: true, data: { status: "answer", sentences: [{ text: last, cites: [2] }], queries: [] } as T, ms: 1 };
+  } };
+  const result = await ask(ctx.db, { question: "灯塔选色？", scope: { marked_only: true } }, { dataDir: ctx.dir, model });
+  expect(attempts).toBe(2);
+  expect(result.status).toBe("error");
+  expect(JSON.stringify(result)).not.toContain(last);
+  expect(ctx.db.db.prepare("SELECT json_extract(args, '$.record_result_count') n FROM agent_reads WHERE tool='ask'").get()).toEqual({ n: 1 });
+});
