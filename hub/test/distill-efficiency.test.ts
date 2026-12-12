@@ -17,6 +17,36 @@ const now = new Date("2026-11-08T18:00:00").getTime(), date = "2026-11-08";
 const base = new Date(`${date}T10:00:00`).getTime(), MIN = 60_000;
 const projectDetail = { goal: "目标", status: "项目进展", people: [] };
 
+test("没有事项可归的纯屏幕批次不请求模型、不重复排队，也不影响原文", async () => {
+  const records = Array.from({ length: 21 }, (_, i) => fixture({ title: `合成窗口${i}` }));
+  expect(ctx.db.ingest(records).accepted).toBe(21);
+  for (const r of records) store.createFrame({ id: r.id, record_ids: [r.id], key: "app:synthetic",
+    t_start_ms: base, t_end_ms: base + MIN, chars: 1, private: 0, status: "new" });
+  const llm: LLM = { async complete() { throw new Error("没有可选项"); } };
+  expect(await assignStep({ db: ctx.db, llm }, store, now)).toMatchObject({ calls: 0, ignored: 21, failed: 0 });
+  expect(await assignStep({ db: ctx.db, llm }, store, now)).toMatchObject({ calls: 0, ignored: 0 });
+  expect(store.frames().every(f => f.status === "ignored")).toBe(true);
+  for (const r of records) expect(ctx.db.get(r.id)?.title).toBe(r.title);
+});
+
+test.each(["事项", "候选", "正文", "修正"])("纯屏幕快路径保留含%s的归属请求", async kind => {
+  const r = fixture(), note = fixture({ source: "manual.note" });
+  ctx.db.ingest([r, note]);
+  if (kind === "修正") ctx.db.ingest([fixture({ source: "manual.correction", corrects: r.id, body: "改用纸盒" })]);
+  if (kind === "事项") store.upsertThread({ id: "t", title: "包装", status: "active" });
+  if (kind === "候选") store.setState("candidates", [{ id: "c", title: "包装", frame_ids: [], last_ms: base, minutes: 1 }]);
+  for (const row of kind === "正文" ? [note, r] : [r]) store.createFrame({ id: row.id, record_ids: [row.id],
+    key: "app:synthetic", t_start_ms: base, t_end_ms: base + MIN, chars: 1, private: 0, status: "new" });
+  const requests: LLMRequest[] = [];
+  const llm: LLM = { async complete<T>(req: LLMRequest) {
+    requests.push(req);
+    return { ok: true, data: { items: [] } as T, ms: 1 };
+  } };
+  await assignStep({ db: ctx.db, llm }, store, now);
+  expect(requests).toHaveLength(1);
+  if (kind === "修正") expect(requests[0]!.prompt).toContain("改用纸盒");
+});
+
 function seed() {
   const record = fixture({ t_start: new Date(base).toISOString(), body: "合成活动证据" });
   ctx.db.ingest([record]);

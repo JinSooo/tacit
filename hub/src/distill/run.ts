@@ -402,6 +402,16 @@ export async function assignStep(d: Deps, store: DistillStore, now: number) {
       ...threads.map(t => ({ id: t.id, title: t.title, brief: t.brief ?? "", project: t.project_id ? names.get(t.project_id) ?? null : null, status: t.status, last: t.last_ms ? clock(t.last_ms) : "" })),
       ...candidates.map(c => ({ id: `cand:${c.id}`, title: c.title, brief: "", project: c.project_id ? names.get(c.project_id) ?? null : null, status: "candidate", last: clock(c.last_ms) })),
     ];
+    // 骨架不能发起事项。整批没有正文，也没地方可归时，送给模型仍只能忽略。
+    // 不能逐条跳过，混合批里较早的正文可能先创建候选，后面的骨架可以加入。
+    if (!choices.length && !group.rejected.length && batch.every(({ f }) => skeletonOnly(store, f, true))) {
+      ignored += store.hub.db.transaction(() => {
+        if (revision !== contentRevision(d.db)) return 0;
+        return store.hub.db.prepare(`UPDATE frames SET status='ignored' WHERE status='new'
+          AND id IN (SELECT value FROM json_each(?))`).run(JSON.stringify(batch.map(({ f }) => f.id))).changes;
+      }).immediate();
+      continue;
+    }
     calls++;
     const request = assignRequest(batch.map(x => x.v), choices, lang);
     const r = await complete<P.AssignOutput>(d, { tier: "minute", task: "assign", system: P.getPrompts(lang).ASSIGN_SYSTEM, prompt: request.prompt, schema: request.schema, refs: request.refs });

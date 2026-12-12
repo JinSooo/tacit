@@ -285,6 +285,9 @@ export class HubDB {
         ensureDraftCorrectionProjections(this.db);
         this.db.exec(recordSearchIndexes);
         this.db.exec(screenTextRetentionIndex);
+        // Every model and project read expires snapshots. Keep already cleared rows off that path.
+        this.db.exec(`CREATE INDEX IF NOT EXISTS runtime_calls_expiry ON runtime_calls(at_ms)
+          WHERE content_state='available' OR error IS NOT NULL`);
         this.db.exec(`CREATE INDEX IF NOT EXISTS records_span_end ON records(julianday(t_end),t_start_ms,id)
           WHERE t_end IS NOT NULL AND source != 'manual.correction'`);
         // JSON-only migration. Keep the schema version so older readers can still open the database.
