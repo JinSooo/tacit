@@ -34,6 +34,17 @@ internal fun JSONObject.moveAudioStage(next: AudioStage, now: Long, interrupted:
     return true
 }
 
+/** A process death ends in-flight work and the old microphone run. The length of the outage
+ * is unknown, so none of the last open interval can be attributed to the model or successor. */
+internal fun JSONObject.recoverAudioTiming(now: Long) {
+    when (audioStage()) {
+        AudioStage.MODEL_PREPARATION -> moveAudioStage(AudioStage.NO_MODEL, now, interrupted = true)
+        AudioStage.NEXT_CLIP, AudioStage.ANALYSIS, AudioStage.TRANSCRIPTION ->
+            moveAudioStage(AudioStage.QUEUE, now, interrupted = true)
+        else -> Unit
+    }
+}
+
 internal fun JSONObject.audioDurations(now: Long): Map<AudioStage, Long> {
     val timing = optJSONObject(TIMING) ?: return emptyMap()
     val stage = audioStage() ?: return emptyMap()
@@ -51,16 +62,23 @@ internal fun JSONObject.audioDurations(now: Long): Map<AudioStage, Long> {
 internal fun audioTimingReport(clips: List<JSONObject>, now: Long): String {
     val published = clips.filter { it.audioStage() == AudioStage.PUBLISHED }.map { it.audioDurations(now) }
     val slow = published.filter { it.values.sum() > 300_000L }
-    val pending = clips.mapNotNull { it.audioStage() }.filter { it != AudioStage.PUBLISHED && it != AudioStage.NO_TEXT }
+    val pending = clips.mapNotNull { clip ->
+        val stage = clip.audioStage() ?: return@mapNotNull null
+        if (stage == AudioStage.PUBLISHED || stage == AudioStage.NO_TEXT) return@mapNotNull null
+        val since = clip.getJSONObject(TIMING).optLong("at", now)
+        stage to (now - since).coerceAtLeast(0)
+    }
     val primary = slow.groupingBy { it.maxByOrNull { entry -> entry.value }?.key }.eachCount()
     return buildString {
         appendLine("retained timed clips: published=${published.size} over5m=${slow.size} pending=${pending.size}")
         for (phase in AudioStage.entries) {
             val ms = published.mapNotNull { it[phase] }.sorted()
-            val waiting = pending.count { it == phase }
-            if (ms.isNotEmpty() || waiting != 0) {
+            val waiting = pending.filter { it.first == phase }
+            if (ms.isNotEmpty() || waiting.isNotEmpty()) {
                 val p95 = ms.getOrNull((ms.size * 95 + 99) / 100 - 1)
-                appendLine("${phase.name} n=${ms.size} p95_ms=${p95 ?: "na"} primary_over5m=${primary[phase] ?: 0} pending=$waiting")
+                append("${phase.name} n=${ms.size} p95_ms=${p95 ?: "na"} primary_over5m=${primary[phase] ?: 0} pending=${waiting.size}")
+                if (waiting.isNotEmpty()) append(" waiting_over5m=${waiting.count { it.second > 300_000L }} oldest_ms=${waiting.maxOf { it.second }}")
+                appendLine()
             }
         }
     }.trimEnd()

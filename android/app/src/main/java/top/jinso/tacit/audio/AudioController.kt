@@ -172,8 +172,8 @@ class AudioController internal constructor(
         runtime.invalidatePolicy()
         return runtime.change {
             synchronized(runtime.lock) { runtime.ledger.markMe(id) }
-            if (runtime.drain().retry) runtime.schedule()
-            Unit
+            // Confirm as soon as the voice is durable, even when hours of retained speech are eligible.
+            runtime.schedule()
         }
     }
     internal fun unmarkMe(id: String): CompletableFuture<VoiceMarkUndo> {
@@ -745,6 +745,8 @@ internal class AudioRuntime private constructor(val context: Context) {
 
     private val tailHandler = Handler(context.mainLooper)
     private val retryTail = Runnable { schedule() }
+    private val retryDrain = Runnable { if (allowed()) schedule() }
+    private val recovery = AudioDrainRecovery { delay -> tailHandler.postDelayed(retryDrain, delay) }
 
     private fun waitForNext(clip: JSONObject): Long? =
         pendingWrites.deadline(clip, activeCaptureRun, generation, SystemClock.elapsedRealtime())
@@ -765,10 +767,14 @@ internal class AudioRuntime private constructor(val context: Context) {
             val policyAtStart = policyRevision
             val token = generation
             var outcome: AudioDrainOutcome? = null
+            tailHandler.removeCallbacks(retryDrain)
             try {
                 outcome = drain()
+                recovery.succeeded()
             } catch (error: Throwable) {
                 reportProcessingProblem(token, R.string.audio_processing_failed, failed = true)
+                if (error is Exception && token == generation && policyAtStart == policyRevision &&
+                    allowed() && models.current() != null) recovery.failed(error)
                 throw error
             } finally {
                 queued.set(false)
@@ -793,7 +799,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     }
     data class AudioDrainOutcome(val deferred: DeferredAudioAnalysis? = null, val retry: Boolean = false)
 
-    fun drain(): AudioDrainOutcome {
+    private fun drain(): AudioDrainOutcome {
         if (!PHONE_RELISTEN_ENABLED) return drainFirstPass()
         firstPassActive = true
         return try { drainFirstPass() } finally {

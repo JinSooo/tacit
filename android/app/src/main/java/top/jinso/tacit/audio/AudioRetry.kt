@@ -37,3 +37,22 @@ internal fun isAudioEnvironmentFailure(error: Exception): Boolean = when (error)
     is TimeoutException -> true
     else -> false
 }
+
+/** A shared transient outage aborts the entire drain without using a clip's retry budget.
+ * The final recording may have no further capture to wake the worker. Bound these extra
+ * wakeups, and only re-enter the ordinary policy-checked drain. Worker thread only. */
+internal class AudioDrainRecovery(private val wakeAfter: (Long) -> Unit) {
+    private val delays = longArrayOf(5_000, 15_000, 60_000)
+    private var failures = 0
+
+    fun failed(error: Throwable) {
+        val cause = if (error is AudioProcessingUnavailable) error.cause else error
+        if (cause is SecurityException || cause is CancellationException || cause is InterruptedException || cause is Error) return
+        if (error !is AudioProcessingUnavailable && error !is IOException && error !is TimeoutException) return
+        val delay = delays.getOrNull(failures) ?: return
+        failures++
+        wakeAfter(delay)
+    }
+
+    fun succeeded() { failures = 0 }
+}
