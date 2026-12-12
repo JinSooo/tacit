@@ -503,8 +503,10 @@ function presenceRecords(records: ReviewRecord[], dayStart: number, dayEnd: numb
   return result.sort((a,b) => a.start-b.start);
 }
 
-function recordedVoices(rows: ReviewRecord[], normalizeDevice: ((device: string | undefined) => string | undefined) | undefined,
-  combineDevices = false) {
+type Recording = Pick<ReviewRecord, "id" | "source" | "device" | "start" | "end" | "app" | "corrected" | "evidence">;
+
+export function recordingBundles<T extends Recording>(rows: T[], normalizeDevice: ((device: string | undefined) => string | undefined) | undefined,
+  combineDevices: boolean) {
   // One raw recording can appear as several fragments. Conversation membership
   // must identify the fragment, while published references still use the raw ID.
   const recordings = new Map(rows.filter(r => AUDIO_SOURCES.has(r.source)).map(r => [`${r.id}:${r.start}`, r]));
@@ -529,6 +531,12 @@ function recordedVoices(rows: ReviewRecord[], normalizeDevice: ((device: string 
     if (bundle) bundle.push(entry);
     else bundles.push([entry]);
   }
+  return bundles;
+}
+
+function recordedVoices(rows: ReviewRecord[], normalizeDevice: ((device: string | undefined) => string | undefined) | undefined,
+  combineDevices = false) {
+  const bundles = recordingBundles(rows, normalizeDevice, combineDevices);
   const voices = new Map<ReviewRecord, { id: string; thread: string | null; combined?: true }>();
   for (const bundle of bundles) {
     const members = bundle.flatMap(entry => entry.members);
@@ -931,6 +939,13 @@ function overlappingRecords(rows: ReviewRecord[], candidate: Candidate) {
     .sort((x,y) => Date.parse(x.at)-Date.parse(y.at) || x.id.localeCompare(y.id));
 }
 
+export function timedSpeechKey(entry: UnnumberedEvidence) {
+  if (!entry.audioTimed || !AUDIO_SOURCES.has(entry.source)) return;
+  // The phone retains its device-local "对方 N" marker. Mac omits the generic label.
+  const speaker = entry.speaker?.match(/^对方\s*\d*$/u) ? undefined : entry.speaker;
+  return JSON.stringify([entry.at, entry.role, speaker, entry.text]);
+}
+
 // Only an already-matched conversation can share an utterance. Keep the original
 // records, their dependencies and every differing word, including late corrections.
 function sharedSpeech(entries: UnnumberedEvidence[], primary: ReviewRecord[]) {
@@ -938,10 +953,8 @@ function sharedSpeech(entries: UnnumberedEvidence[], primary: ReviewRecord[]) {
   const first = new Map<string, string>();
   return entries.filter(entry => {
     const device = devices.get(entry.reference.id);
-    if (!device || !entry.audioTimed || !AUDIO_SOURCES.has(entry.source)) return true;
-    // The phone retains its device-local "对方 N" marker. Mac omits the generic label.
-    const speaker = entry.speaker?.match(/^对方\s*\d*$/u) ? undefined : entry.speaker;
-    const key = JSON.stringify([entry.at, entry.role, speaker, entry.text]);
+    const key = timedSpeechKey(entry);
+    if (!device || !key) return true;
     const prior = first.get(key);
     if (prior !== undefined) return prior === device;
     first.set(key, device);
