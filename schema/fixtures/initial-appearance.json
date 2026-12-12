@@ -1,0 +1,8 @@
+[
+  { "existing": false, "saved": null,     "expected": "light" },
+  { "existing": true,  "saved": null,     "expected": "system" },
+  { "existing": true,  "saved": "system", "expected": "system" },
+  { "existing": true,  "saved": "dark",   "expected": "dark" },
+  { "existing": true,  "saved": "light",  "expected": "light" },
+  { "existing": false, "saved": "dark",   "expected": "dark" }
+]

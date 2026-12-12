@@ -198,7 +198,7 @@ struct AuditRow: View {
             SourceGlyph(source: entry.source ?? "", app: entry.bundle, size: 28, symbol: entry.symbol)
               .help(entry.label)
           }
-          VStack(alignment: .leading, spacing: 2) {
+          VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
               Text(action).font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(Palette.ink)
               if !read.ok.value { Text(L10n.failed).font(.system(size: TextSize.caption, weight: .semibold)).foregroundStyle(Palette.attention) }

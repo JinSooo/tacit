@@ -5,6 +5,8 @@ import top.jinso.tacit.ui.components.PhIcons
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -17,10 +19,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -35,6 +39,12 @@ import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
+
+// Preserve seven 48dp targets wherever possible. A narrow phone still has room for seven 44dp cells.
+internal fun calendarInset(width: Int): Int {
+    val target = if (width >= 7 * 48) 48 else 44
+    return ((width - 7 * target) / 8 * 4).coerceIn(0, 16)
+}
 
 internal data class CalendarDayCell(
     val date: LocalDate?,
@@ -128,104 +138,111 @@ internal fun TimelineDatePickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
         containerColor = tacitColors.paper,
         contentColor = tacitColors.ink,
         dragHandle = { BottomSheetDefaults.DragHandle(color = tacitColors.faint) },
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+        BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding()) {
+            val inset = calendarInset(maxWidth.value.toInt()).dp
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(start = inset, end = inset, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    calendarMonthTitle(visibleMonth, lang, strings),
-                    Modifier.weight(1f).padding(start = 8.dp),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Normal,
-                    color = tacitColors.ink,
-                )
-                val nextTint by animateColorAsState(
-                    if (nextEnabled) tacitColors.muted else tacitColors.faint,
-                    Motion.quick(),
-                    label = "next-month",
-                )
-                IconButton(onClick = { visibleMonth = visibleMonth.minusMonths(1) }) {
-                    Icon(
-                        PhIcons.Previous,
-                        strings.text(R.string.previous_month),
-                        tint = tacitColors.muted,
-                    )
-                }
-                IconButton(
-                    onClick = { if (nextEnabled) visibleMonth = visibleMonth.plusMonths(1) },
-                    enabled = nextEnabled,
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        PhIcons.Next,
-                        strings.text(R.string.next_month),
-                        tint = nextTint,
-                    )
-                }
-            }
-
-            Row(Modifier.fillMaxWidth()) {
-                calendarWeekdayHeaders(lang).forEach { label ->
                     Text(
-                        label,
-                        Modifier.weight(1f).padding(vertical = 4.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tacitColors.muted,
-                        textAlign = TextAlign.Center,
+                        calendarMonthTitle(visibleMonth, lang, strings),
+                        Modifier.weight(1f).padding(start = 8.dp),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Normal,
+                        color = tacitColors.ink,
                     )
+                    val nextTint by animateColorAsState(
+                        if (nextEnabled) tacitColors.muted else tacitColors.faint,
+                        Motion.quick(),
+                        label = "next-month",
+                    )
+                    IconButton(onClick = { visibleMonth = visibleMonth.minusMonths(1) }) {
+                        Icon(
+                            PhIcons.Previous,
+                            strings.text(R.string.previous_month),
+                            tint = tacitColors.muted,
+                        )
+                    }
+                    IconButton(
+                        onClick = { if (nextEnabled) visibleMonth = visibleMonth.plusMonths(1) },
+                        enabled = nextEnabled,
+                    ) {
+                        Icon(
+                            PhIcons.Next,
+                            strings.text(R.string.next_month),
+                            tint = nextTint,
+                        )
+                    }
                 }
-            }
 
-            AnimatedContent(
-                visibleMonth,
-                transitionSpec = {
-                    dayTransform(
-                        later = targetState.isAfter(initialState),
-                        shiftIn = shiftIn,
-                        shiftOut = shiftOut,
-                        reduce = reduceMotion,
-                    )
-                },
-                label = "calendar-month",
-            ) { month ->
-                val cells = remember(month, selected, today, availableDays, lang) {
-                    monthGrid(month, selected, today, availableDays, calendarFirstDayOfWeek(lang))
+                val headers = remember(lang) { calendarWeekdayHeaders(lang) }
+                val measure = rememberTextMeasurer()
+                val style = MaterialTheme.typography.bodySmall
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val narrow = lang == AppLang.EN && headers.any {
+                        measure.measure(it, style, softWrap = false).size.width > constraints.maxWidth / 7
+                    }
+                    Row(Modifier.fillMaxWidth()) {
+                        headers.forEach { label ->
+                            Text(
+                                if (narrow) label.take(2) else label,
+                                Modifier.weight(1f).padding(vertical = 4.dp).clearAndSetSemantics { contentDescription = label },
+                                style = style, maxLines = 1, color = tacitColors.muted, textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    cells.chunked(7).forEach { week ->
-                        Row(Modifier.fillMaxWidth()) {
-                            week.forEach { cell ->
-                                CalendarDaySlot(
-                                    cell = cell,
-                                    dayDescription = calendarDayAccessibilityLabel(cell, lang, strings),
-                                    onSelect = onSelect,
-                                    modifier = Modifier.weight(1f),
-                                )
+
+                AnimatedContent(
+                    visibleMonth,
+                    transitionSpec = {
+                        dayTransform(
+                            later = targetState.isAfter(initialState),
+                            shiftIn = shiftIn,
+                            shiftOut = shiftOut,
+                            reduce = reduceMotion,
+                        )
+                    },
+                    label = "calendar-month",
+                ) { month ->
+                    val cells = remember(month, selected, today, availableDays, lang) {
+                        monthGrid(month, selected, today, availableDays, calendarFirstDayOfWeek(lang))
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        cells.chunked(7).forEach { week ->
+                            Row(Modifier.fillMaxWidth()) {
+                                week.forEach { cell ->
+                                    CalendarDaySlot(
+                                        cell = cell,
+                                        dayDescription = calendarDayAccessibilityLabel(cell, lang, strings),
+                                        onSelect = onSelect,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            if (showsReturnToToday(selected, visibleMonth, today)) {
-                Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
-                    TextAction(
-                        strings.text(R.string.return_to_today),
-                        onClick = { onSelect(today) },
-                        color = tacitColors.accent,
-                    )
+                if (showsReturnToToday(selected, visibleMonth, today)) {
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
+                        TextAction(
+                            strings.text(R.string.return_to_today),
+                            onClick = { onSelect(today) },
+                            color = tacitColors.accent,
+                        )
+                    }
                 }
             }
         }
@@ -244,6 +261,7 @@ private fun CalendarDaySlot(
         Spacer(modifier.height(48.dp))
         return
     }
+    val diameter = with(LocalDensity.current) { maxOf(32.dp, MaterialTheme.typography.bodyLarge.lineHeight.toDp()) }
     val circleModifier = when {
         cell.isSelected -> Modifier.background(tacitColors.accent, CircleShape)
         cell.isToday -> Modifier.border(1.dp, tacitColors.accent, CircleShape)
@@ -269,7 +287,7 @@ private fun CalendarDaySlot(
         verticalArrangement = Arrangement.Center,
     ) {
         Box(
-            Modifier.size(32.dp).then(circleModifier),
+            Modifier.size(diameter).then(circleModifier),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -280,7 +298,7 @@ private fun CalendarDaySlot(
                 textAlign = TextAlign.Center,
             )
         }
-        Spacer(Modifier.height(3.dp))
+        Spacer(Modifier.height(if (diameter > 40.dp) 8.dp else 4.dp))
         Box(Modifier.size(4.dp)) {
             if (cell.hasContent) {
                 Box(Modifier.fillMaxSize().background(tacitColors.accent, CircleShape))

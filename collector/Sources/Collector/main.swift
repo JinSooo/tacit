@@ -1128,11 +1128,17 @@ if let i = CommandLine.arguments.firstIndex(of: "--render-icon"), i + 1 < Comman
   catch { FileHandle.standardError.write(Data("\(error)\n".utf8)); exit(1) }
 }
 
-@MainActor private func initializeAppLanguage(_ config: Config) {
+@MainActor private func initializeAppPreferences(_ config: Config) {
   let priorFiles = Set((try? FileManager.default.contentsOfDirectory(atPath: config.dataDir.path)) ?? [])
   let priorDefaults = Bundle.main.bundleIdentifier.flatMap { UserDefaults.standard.persistentDomain(forName: $0) } ?? [:]
-  LanguageStore.shared.initialize(existingInstallation: LanguagePreference.hasExistingInstallation(
-    fileNames: priorFiles, defaultsKeys: Set(priorDefaults.keys)))
+  let existing = LanguagePreference.hasExistingInstallation(fileNames: priorFiles, defaultsKeys: Set(priorDefaults.keys))
+  let defaults = UserDefaults.standard
+  let initialized = defaults.object(forKey: LanguagePreference.defaultsKey) != nil
+  let saved = defaults.string(forKey: ViewerAppearance.preferenceKey)
+  if saved == nil, ViewerAppearance.initial(saved: saved, existing: existing || initialized) == .light {
+    defaults.set(ViewerAppearance.light.rawValue, forKey: ViewerAppearance.preferenceKey)
+  }
+  LanguageStore.shared.initialize(existingInstallation: existing)
 }
 
 let explicitDataDir: String? = {
@@ -1151,7 +1157,7 @@ LegacyMigration.migrateUserDefaultsIfNeeded()
 let config = Config.load()
 // The source installer prepares the Hub before launching the collector.
 if CommandLine.arguments.contains("--initialize-language") {
-  MainActor.assumeIsolated { initializeAppLanguage(config) }
+  MainActor.assumeIsolated { initializeAppPreferences(config) }
   exit(0)
 }
 guard MainActor.assumeIsolated({ AppSetup.checkPlacement() }) else { exit(0) }
@@ -1181,7 +1187,7 @@ if case .held = instanceLock {
   guard let lock = InstanceLock.wait(path: lockPath), !CleanQuitMarker.isMarked(in: config.dataDir) else { exit(0) }
   instanceLock = .acquired(lock)
 }
-MainActor.assumeIsolated { initializeAppLanguage(config) }
+MainActor.assumeIsolated { initializeAppPreferences(config) }
 CleanQuitMarker.clear(in: config.dataDir)
 DiagnosticLog.shared.record(.started(DiagnosticBuild(), launchSource))
 

@@ -74,7 +74,7 @@ struct SegmentRow: View {
           .foregroundStyle(Palette.muted)
           .frame(width: RecordRow.timeWidth(readingScale), alignment: .trailing)
           .lineLimit(1)
-          .padding(.top, 2)
+          .padding(.top, 4)
         Group {
           if let lead = segment.apps.first { SourceGlyph(source: lead.source, app: lead.app, size: 22, readingScale: readingScale) }
           else if let record = block.records.first { SourceGlyph(record: record, readingScale: readingScale) }
@@ -116,7 +116,7 @@ struct SegmentRow: View {
           .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
           .foregroundStyle(Palette.muted)
           .fixedSize()
-          .padding(.top, 2)
+          .padding(.top, 4)
         }
       }
       .padding(.vertical, 8)
@@ -252,7 +252,7 @@ struct SegmentInspector: View {
             SourceGlyph(source: a.source, app: a.app, size: 30, readingScale: readingScale).zIndex(Double(3 - i))
           }
         }
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 8) {
             if let p = segment.thread?.projectName {
               if let id = segment.thread?.projectId {
@@ -352,8 +352,10 @@ struct SegmentChat: View {
 /// 连续几段零碎活动折成的一行：列出涉及的应用，点开再逐段显示。
 struct MinorSegmentsRow: View {
   @Environment(\.readingScale) private var readingScale
+  @Environment(\.viewerAccent) private var accent
   let blocks: [SegmentBlock]
   let expanded: Bool
+  var selected = false
   var includesOmissions = false
   let action: () -> Void
   @State private var hovering = false
@@ -411,7 +413,7 @@ struct MinorSegmentsRow: View {
       .padding(.horizontal, 8)
       .background {
         RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-          .fill(hovering ? Palette.fill : .clear)
+          .fill(selected ? accent.opacity(0.13) : (hovering ? Palette.fill : .clear))
       }
       .contentShape(Rectangle())
     }

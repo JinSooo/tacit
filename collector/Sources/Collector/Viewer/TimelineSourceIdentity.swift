@@ -81,6 +81,8 @@ struct TimelineSourceIdentity {
   private static let desktopWindows: Set<String> = ["mac.screen", "windows.screen", "mac.app"]
 
   @MainActor var appLabel: String? {
+    // A session identifies the tool, even when macOS gives its host a different display name.
+    if let tool = AgentTools.session(source: source) { return tool.label }
     if source == WeChatSource.android { return SourceInfo.name(source) }
     if let name, !isIdentifier(name) { return name }
     if let known { return known.label }

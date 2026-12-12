@@ -180,16 +180,16 @@ struct MenuBarPanel: View {
 
   var status: some View {
     let c = store.capture
-    return HStack(spacing: 10) {
+    return HStack(spacing: 12) {
       // 圆点跟着标题那一行（和侧栏底部一样），小字折成两行时不往下沉；右边的按钮仍居中。
-      HStack(alignment: .firstTextBaseline, spacing: 10) {
+      HStack(alignment: .firstTextBaseline, spacing: 12) {
         if listening {
           ListeningMark(size: 16).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
         } else {
           Circle().fill(dot).frame(width: 8, height: 8)
             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
         }
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
           Text(title).font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(.primary)
           Group {
             if c.canShowAgentReads, let display = model.readCounter.display {
@@ -312,7 +312,7 @@ struct MenuBarPanel: View {
       let range = ctx.date.addingTimeInterval(-Self.window)...ctx.date
       let spans = model.snapshot.hourSpans(within: range)
       if !spans.isEmpty {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
           HStack(alignment: .firstTextBaseline) {
             Text(L10n.text(zh: "近 1 小时", en: "Past hour")).font(.system(size: TextSize.caption, weight: .semibold)).foregroundStyle(Palette.muted)
             Spacer()
@@ -365,7 +365,7 @@ struct MenuBarPanel: View {
             }
           }
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 8)
       }
     } else if let e = snapshot.recentError {
       Text(L10n.text(zh: "读不到最近的记录", en: "Couldn't load recent records")).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).help(e).padding(.horizontal, 16).padding(.vertical, 12)
@@ -382,12 +382,12 @@ struct MenuBarPanel: View {
     HStack(spacing: 4) {
       if !store.pending.isEmpty {
         Button { open(.pending) } label: {
-          HStack(spacing: 6) {
+          HStack(spacing: 8) {
             PhIcon("tray", size: 14)
             Text(L10n.text(zh: "待确认", en: "To confirm"))
-            Text("\(store.pending.count)").font(.system(size: TextSize.caption, weight: .semibold))
+            Text("\(store.pending.count)").monospacedDigit().font(.system(size: TextSize.caption, weight: .semibold))
               .rollingNumber(store.pending.count)
-              .padding(.horizontal, 6).frame(minWidth: 18, minHeight: 16)
+              .padding(.horizontal, 8).frame(minWidth: 18, minHeight: 16)
               .background(.quaternary, in: Capsule())
           }
         }
@@ -429,9 +429,9 @@ struct RecentRow: View {
         Text(ViewerFormat.clock(run.last?.start ?? record.start))
           .font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
           .frame(width: timeWidth, alignment: .leading)
-          .padding(.top, 2)
+          .padding(.top, 4)
         Color.clear.frame(width: 10, height: 0).accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
           Text(title)
             .font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(.primary).lineLimit(1)
           if let line = detail, line != title {
@@ -442,7 +442,7 @@ struct RecentRow: View {
       }
       .padding(.vertical, verticalInset)
       .background { axis }
-      .padding(.horizontal, 10)
+      .padding(.horizontal, 12)
       // 面板圆角 14，行在 6 的内边距里：悬停底色圆角 14 − 6 = 8。
       .background(RoundedRectangle(cornerRadius: StatusPanel.cornerRadius - 6, style: .continuous).fill(.quaternary.opacity(hovering ? 1 : 0)))
       .contentShape(Rectangle())

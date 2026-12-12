@@ -396,7 +396,7 @@ struct EvidenceRow: View {
     Button(action: action) {
       HStack(spacing: 8) {
         SourceGlyph(source: evidence.source ?? "", size: 20, readingScale: readingScale)
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
           Text(title).font(.system(size: TextSize.scaled(TextSize.body, readingScale))).foregroundStyle(Palette.ink).lineLimit(1)
           if let s = evidence.start {
             Text("\(ViewerFormat.dayTitle(s)) \(ViewerFormat.clock(s))").font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit().foregroundStyle(Palette.muted)
@@ -479,7 +479,7 @@ struct FactCorrectionSheet: View {
 
 /// 简单的流式布局：放不下就换行。
 struct FlowLayout: Layout {
-  var spacing: CGFloat = 6
+  var spacing: CGFloat = 8
   /// 不写时和横向间距一样。
   var lineSpacing: CGFloat? = nil
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

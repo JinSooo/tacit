@@ -16,10 +16,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.onLongClick
@@ -30,9 +27,13 @@ import top.jinso.tacit.R
 import top.jinso.tacit.core.normalizeParticipantName
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.ui.components.Caption
-import top.jinso.tacit.ui.components.TextAction
 
-internal data class ConversationAliasDraft(val source: ConversationPointSource, val expected: String?, val input: String)
+internal data class ConversationAliasDraft(
+    val source: ConversationPointSource, val expected: String?, val input: String, val original: String = input,
+) {
+    // An empty replacement clears an existing name. A blank new name must not invalidate a summary.
+    val canSave get() = normalizeParticipantName(input)?.let { it != original } == true
+}
 
 @Composable
 internal fun ParticipantNameMenu(onName: (() -> Unit)?, private: Boolean, copyText: () -> String?, content: @Composable () -> Unit) {
@@ -65,23 +66,17 @@ internal fun ParticipantNameMenu(onName: (() -> Unit)?, private: Boolean, copyTe
 }
 
 @Composable
-internal fun ParticipantNameEditor(input: String, busy: Boolean, error: Boolean,
-    change: (String) -> Unit, save: () -> Unit, cancel: () -> Unit) {
+internal fun ParticipantNameEditor(draft: ConversationAliasDraft, busy: Boolean, error: Boolean,
+    change: (String) -> Unit, save: () -> Unit) {
     val strings = uiStrings()
-    val focus = remember { FocusRequester() }
-    val valid = !busy && normalizeParticipantName(input) != null
+    val valid = !busy && draft.canSave
     DisableSelection {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            OutlinedTextField(input, change, Modifier.fillMaxWidth().focusRequester(focus),
+            OutlinedTextField(draft.input, change, Modifier.fillMaxWidth().transcriptEditor(),
                 label = { Text(strings.text(R.string.conversation_name_participant)) },
                 singleLine = true, enabled = !busy, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { if (valid) save() }))
             if (error) Caption(strings.text(R.string.operation_failed), color = tacitColors.attention)
-            Row(Modifier.align(Alignment.End)) {
-                TextAction(strings.text(R.string.cancel), cancel, enabled = !busy)
-                TextAction(strings.text(R.string.save), save, enabled = valid, color = tacitColors.accent)
-            }
         }
     }
-    LaunchedEffect(Unit) { focus.requestFocus() }
 }

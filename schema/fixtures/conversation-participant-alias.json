@@ -33,6 +33,15 @@
       "number": null
     }
   ],
+  "edits": [
+    { "original": "", "input": "", "save": false },
+    { "original": "", "input": "　 ", "save": false },
+    { "original": "", "input": "小海", "save": true },
+    { "original": "小海", "input": " 小海 ", "save": false },
+    { "original": "小海", "input": "", "save": true },
+    { "original": "小海", "input": "对方 1", "save": false },
+    { "original": "小海", "input": "阿林", "save": true }
+  ],
   "validation": [
     {
       "input": "　乔小弦 ",

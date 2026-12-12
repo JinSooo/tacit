@@ -40,12 +40,13 @@ import enum CollectorCore.L10n
 
 struct EditHintLabel: View {
   let kind: EditHints.Kind
+  var canName = false
   @Environment(ViewerStore.self) private var store
   @Environment(\.readingScale) private var readingScale
   @State private var inViewport = false
 
   var body: some View {
-    Text(kind == .timeline ? L10n.timelineEditHint : L10n.conversationEditHint)
+    Text(kind == .timeline ? L10n.timelineEditHint : L10n.conversationEditHint(canName: canName))
       .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
       .foregroundStyle(Palette.muted)
       .onInkVisibilityChange { inViewport = $0 }

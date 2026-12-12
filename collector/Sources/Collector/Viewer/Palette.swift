@@ -54,8 +54,8 @@ enum ViewerTheme: String, CaseIterable {
 
 /// 字号级别见 docs/ui.md 第 3 节，一页最多用 4 级。
 enum TextSize {
-  static let caption: CGFloat = 11
-  /// 阅读页的时刻、日期旁的星期、出处和页脚。中文 11pt 笔画挤在一起，阅读页用 12。
+  static let caption: CGFloat = 12
+  /// 阅读页的时刻、日期旁的星期、出处和页脚。
   static let meta: CGFloat = 12
   static let body: CGFloat = 13
   /// 阅读正文：段的描述、原文、对话。中文 15pt 配约 1.8 倍行高，一行约 40 字最好读。

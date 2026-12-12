@@ -4,9 +4,9 @@ import CollectorCore
 
 /// 圆角三级，嵌套时内层 = 外层 − 间距。
 enum Radius {
-  static let control: CGFloat = 6
-  static let group: CGFloat = 10
-  static let floating: CGFloat = 14
+  static let control: CGFloat = 8
+  static let group: CGFloat = 12
+  static let floating: CGFloat = 16
 }
 
 enum SourceInfo {

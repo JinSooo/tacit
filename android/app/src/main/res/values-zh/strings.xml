@@ -151,6 +151,7 @@
     <string name="microphone_permission">麦克风权限</string>
     <string name="microphone_ungranted">麦克风未授权</string>
     <string name="microphone_ungranted_recording">麦克风未授权，录音没有开启</string>
+    <string name="request_microphone_again">重新申请</string>
     <string name="model">模型</string>
     <string name="model_activation_failed">模型切换未完成，请检查存储空间后重试</string>
     <string name="model_cancelled">已取消，未更换现有模型</string>
@@ -470,7 +471,7 @@
     <string name="acceleration_cleanup_failed">无法清理上次未完成的加速模型。</string>
     <string name="model_folder_duplicate">文件夹里有多个同名项：%1$s。</string>
     <string name="go_to_system_settings">去系统设置</string>
-    <string name="permission_blocked_hint">系统不会再弹出授权框，需要到系统设置里打开。</string>
+    <string name="permission_blocked_hint">可在系统设置中授权。</string>
     <string name="confirm_mac_online">请确认电脑开着并联网。</string>
     <string name="sync_pair_timed_out">暂时没收到电脑的回复，可以用同一个邀请链接重试。</string>
     <string name="invite_format_hint">请粘贴以 tacit://pair?d= 开头的完整邀请链接。</string>
@@ -503,7 +504,7 @@
     <string name="exclude_from_summaries_message">这场对话会从对话总结中移除，已有的相关总结会撤下，转写原文和读取权限会保留。</string>
     <string name="exclude_from_summaries_failed">退出整理未完成，请重试</string>
     <string name="excluded_from_summaries">已退出整理</string>
-    <string name="recording_consent">当面聊天前，请先告诉对方你在录音。</string>
+    <string name="recording_consent">开始录音前，请先告诉对方。</string>
     <string name="summary_provider">提供商</string>
     <string name="summary_custom_provider">OpenAI 兼容（自定义）</string>
     <string name="summary_workspace_id">业务空间 ID</string>
@@ -525,7 +526,7 @@
     <string name="conversation_copy_line">复制这句</string>
     <string name="conversation_line_corrected">已修正</string>
     <string name="conversation_line_before">改前原句</string>
-    <string name="conversation_edit_hint">点一句可以改错字、给人起名</string>
+    <string name="conversation_edit_hint">长按对方的话可起名，改字请先看转写原文。</string>
     <string name="conversation_line_current">新的版本</string>
     <string name="conversation_line_syncing">等待同步这句的新版本…</string>
     <string name="conversation_line_gone_copied">这句已经不在了，你输入的文字已复制</string>
@@ -601,4 +602,13 @@
     <string name="phone_archive_changed">导出期间记录有变动，请重试。</string>
     <string name="phone_archive_cleanup_failed">无法移除未完成的导出文件，请在文件管理中删除。</string>
     <string name="screen_text_expired">屏幕文字只保留 2 天，应用、标题和时长仍在。</string>
+    <string name="copy_conversation">复制整场对话</string>
+    <string name="share_conversation">分享整场对话</string>
+    <string name="conversation_open_raw_hint">改字请先看转写原文。</string>
+    <string name="conversation_raw_edit_hint">长按一句可改字。</string>
+    <string name="pair_attempt">尝试连接</string>
+    <string name="summary_save_enable">保存并开启</string>
+    <string name="summary_configure">配置总结服务</string>
+    <string name="read_next_available_day">看 %1$s</string>
+    <string name="day_without_records">这一天没有记录。</string>
 </resources>

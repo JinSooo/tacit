@@ -387,7 +387,7 @@ struct Sidebar: View {
       Section { SettingsReturnButton() }
       Section {
         ForEach(SettingsGroup.allCases) { group in
-          SidebarLabel(title: group.title, icon: group.icon, lines: 2).tag(group)
+          SidebarLabel(title: group.title, icon: group.icon, lines: 2, selected: store.settingsGroup == group).tag(group)
         }
       }
     }
@@ -397,8 +397,8 @@ struct Sidebar: View {
     let (recent, older) = Project.byRecency(store.projects, now: .now)
     return List(selection: Binding(get: { store.readingPage }, set: { if let s = $0, !store.settingsPresented { store.section = s } })) {
       Section {
-        SidebarLabel(title: L10n.timeline, icon: "clock-counter-clockwise").tag(Page.review)
-        SidebarLabel(title: L10n.search, icon: "magnifying-glass").tag(Page.search)
+        SidebarLabel(title: L10n.timeline, icon: "clock-counter-clockwise", selected: store.readingPage == .review).tag(Page.review)
+        SidebarLabel(title: L10n.search, icon: "magnifying-glass", selected: store.readingPage == .search).tag(Page.search)
       }
       if !store.projects.isEmpty {
         Section(L10n.projects, isExpanded: $projectsExpanded) {
@@ -411,7 +411,7 @@ struct Sidebar: View {
               Label {
                 Text(L10n.earlier).lineLimit(1)
               } icon: {
-                DisclosureChevron(expanded: open, size: 16, sideways: true).frame(width: 16)
+                DisclosureChevron(expanded: open, size: 16, sideways: true).foregroundStyle(Palette.muted).frame(width: 16)
               }
                 .foregroundStyle(Palette.muted).contentShape(Rectangle())
             }
@@ -425,7 +425,7 @@ struct Sidebar: View {
 
   // 还没确认的项目用虚线文件夹，和待确认里"新项目"同一个图标。
   private func projectRow(_ p: Project) -> some View {
-    SidebarLabel(title: p.name, icon: p.confirmed.value ? "folder" : "folder-dashed")
+    SidebarLabel(title: p.name, icon: p.confirmed.value ? "folder" : "folder-dashed", selected: store.readingPage == .project(p.id))
       .accessibilityValue(p.confirmed.value ? "" : L10n.unconfirmedProjectStatus)
       .help(p.confirmed.value ? p.name : L10n.unconfirmedProject(p.name))
       .contextMenu {
@@ -454,18 +454,53 @@ struct SidebarLabel: View {
   let title: String
   let icon: String
   var lines = 1
+  var selected = false
+  @Environment(\.colorSchemeContrast) private var contrast
+
   var body: some View {
     Label {
       Text(title).lineLimit(lines).fixedSize(horizontal: false, vertical: true)
     } icon: {
       PhIcon(icon, size: 16).foregroundStyle(IconStyle()).frame(width: 16)
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .contentShape(Rectangle())
+    .background {
+      SidebarSelectionStyle(native: contrast == .increased)
+      if selected && contrast == .standard {
+        RoundedRectangle(cornerRadius: Radius.control).fill(Palette.ink.opacity(0.10))
+          .padding(.horizontal, -8).padding(.vertical, -4)
+      }
+    }
   }
 
-  /// 平时浅灰；选中行是深灰底，图标跟文字一起反白，固定的浅灰在上面几乎看不见。
+  /// 高对比度下保留系统选中底和反白图标。
   private struct IconStyle: ShapeStyle {
     func resolve(in env: EnvironmentValues) -> some ShapeStyle {
       env.backgroundProminence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(Palette.muted)
+    }
+  }
+}
+
+/// Only replace AppKit's blue row fill. List still owns focus, arrow keys and VoiceOver selection.
+private struct SidebarSelectionStyle: NSViewRepresentable {
+  let native: Bool
+  func makeNSView(context: Context) -> Probe { Probe() }
+  func updateNSView(_ view: Probe, context: Context) {
+    view.native = native
+    view.apply()
+  }
+
+  final class Probe: NSView {
+    var native = false
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      apply()
+    }
+    func apply() {
+      guard let table = enclosingScrollView?.documentView as? NSTableView else { return }
+      let style: NSTableView.SelectionHighlightStyle = native ? .regular : .none
+      if table.selectionHighlightStyle != style { table.selectionHighlightStyle = style }
     }
   }
 }
@@ -485,7 +520,7 @@ struct CaptureFooter: View {
             control
             Spacer(minLength: 0)
             settingsButton
-          }.padding(.leading, 31)  // 和标题同一条左边线（5 + 16 + 10）
+          }.padding(.leading, 32)  // 和标题同一条左边线（4 + 16 + 12）
         }
       } else {
         // 文字和按钮之间最少留 8：外层间距为 0，免得 Spacer 两边各算一次间距、白白吃掉标题的宽度。
@@ -513,10 +548,10 @@ struct CaptureFooter: View {
     let c = store.capture
     // 圆点占一列和上面侧栏行图标一样宽的位置：圆点对准图标的中线，标题对准行文字的左边；
     // 圆点跟着标题那一行走，小字折成两行时也不往下沉。
-    return HStack(alignment: .firstTextBaseline, spacing: 10) {
-      Circle().fill(dot).frame(width: 8, height: 8).frame(width: 16).padding(.leading, 5)
+    return HStack(alignment: .firstTextBaseline, spacing: 12) {
+      Circle().fill(dot).frame(width: 8, height: 8).frame(width: 16).padding(.leading, 4)
         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
-      VStack(alignment: .leading, spacing: 2) {
+      VStack(alignment: .leading, spacing: 4) {
         // 英文在窄侧栏里（如 Not recording）宁可折成两行，也不截成省略号。
         Text(title).font(.system(size: TextSize.body, weight: .semibold))
           .foregroundStyle(c.state == .noPermission ? Palette.attention : Palette.ink)

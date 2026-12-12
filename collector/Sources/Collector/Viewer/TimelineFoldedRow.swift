@@ -25,6 +25,7 @@ struct TimelineFoldedRow: View {
           .padding(.trailing, TimelineReadingLayout.gutter(readingScale))
         Text(L10n.minorItemsCount(count))
           .font(.system(size: TextSize.scaled(TextSize.reading, readingScale)))
+          .monospacedDigit()
           .foregroundStyle(Palette.muted)
           .frame(maxWidth: .infinity, alignment: .leading)
         // 箭头只在指着、选中或展开时出现；不出现时仍占位。

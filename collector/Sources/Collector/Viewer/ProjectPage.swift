@@ -390,7 +390,7 @@ private struct ProjectContextRow: View {
                   }
                 }
               }
-              .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted).padding(.top, 2)
+              .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted).padding(.top, 4)
             }
           }
           .fixedSize(horizontal: false, vertical: true)

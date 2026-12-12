@@ -11,6 +11,15 @@ import enum CollectorCore.ViewerTime
     let id = UUID()
     let question: String
     var state: State
+
+    // The search field already contains the initial question. A failed follow-up,
+    // however, has no other visible copy and must keep the original wording.
+    func heading(singleTurn: Bool, search: String) -> String {
+      if case .failed = state, singleTurn, question == search.trimmingCharacters(in: .whitespacesAndNewlines) {
+        return L10n.text(zh: "暂时无法回答这个问题", en: "Couldn’t answer this question")
+      }
+      return question
+    }
   }
 
   enum State {
@@ -18,6 +27,13 @@ import enum CollectorCore.ViewerTime
     case answered([AskSentence], [AskEvidence])
     case notFound([AskQuery])
     case failed(String)
+
+    var allowsFollowUp: Bool {
+      switch self {
+      case .answered, .notFound: true
+      case .asking, .failed: false
+      }
+    }
   }
 
   private(set) var turns: [Turn] = []

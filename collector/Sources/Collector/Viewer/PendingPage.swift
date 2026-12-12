@@ -95,7 +95,7 @@ struct PendingCard: View {
         .font(.system(size: TextSize.meta)).monospacedDigit().foregroundStyle(Palette.muted)
       VStack(spacing: 4) {
         ForEach(p.samples ?? [], id: \.id) { s in
-          VStack(alignment: .leading, spacing: 2) {
+          VStack(alignment: .leading, spacing: 4) {
             SamplePlayer(sample: s)
             // 一段模糊的录音很难凭音色认人，配上时间和他当时说的话（用户报告）。
             Text(SampleNote.line(at: s.at, said: s.said)).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)

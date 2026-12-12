@@ -36,14 +36,14 @@ import top.jinso.tacit.sync.MacStatus
 import top.jinso.tacit.ui.components.*
 import top.jinso.tacit.ui.onboarding.*
 
-/** Use after a denied permission result, when Android can tell whether it will show the prompt again. */
+/** No rationale can mean either dismissal or a blocked request. Never promise what the OS will do next. */
 @Composable
 internal fun rememberPermissionRecovery(notify: (String) -> Unit): (String, String) -> Unit {
     val activity = LocalActivity.current ?: return { _, _ -> }
     val strings = uiStrings()
     var explanation by rememberSaveable { mutableStateOf<String?>(null) }
     explanation?.let { message ->
-        AlertDialog(
+        TacitDialog(
             onDismissRequest = { explanation = null },
             title = { Text(message) },
             text = { Text(strings.text(R.string.permission_blocked_hint)) },
@@ -306,7 +306,7 @@ private fun VersionLine(app: TacitApp, resumed: Int) {
     }
     DisposableEffect(Unit) { onDispose { app.updates.clearManual() } }
     // 版本号和上面卡片里的行文字对齐。
-    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = GroupTextInset), verticalAlignment = Alignment.CenterVertically,
+    FlowRow(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = GroupTextInset), itemVerticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Caption("Tacit ${BuildConfig.VERSION_NAME}")
         when {
@@ -343,7 +343,9 @@ private fun VersionLine(app: TacitApp, resumed: Int) {
                 CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = tacitColors.muted)
             update.manual == top.jinso.tacit.data.UpdateCheck.Manual.UP_TO_DATE -> Caption(strings.text(R.string.up_to_date))
             else -> {
-                if (update.manual == top.jinso.tacit.data.UpdateCheck.Manual.FAILED) Caption(strings.text(R.string.update_check_failed))
+                if (update.manual == top.jinso.tacit.data.UpdateCheck.Manual.FAILED) {
+                    Text(strings.text(R.string.update_check_failed), color = tacitColors.attention)
+                }
                 TextButton(onClick = {
                     app.recentOperations.record(DiagnosticButton.UPDATE_CHECK)
                     scope.launch { app.updates.checkNow() }

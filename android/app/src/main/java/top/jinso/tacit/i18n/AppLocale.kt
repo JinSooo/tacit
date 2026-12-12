@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.LocaleList
 import androidx.core.content.edit
+import top.jinso.tacit.data.DisplayMode
 import top.jinso.tacit.data.Preferences
 import java.io.File
 import java.util.Locale
@@ -29,6 +30,8 @@ internal object AppLocale {
         }
         // Record the migration before the rest of startup creates installation data.
         prefs.edit(commit = true) {
+            // This is the last point before startup creates data on an empty installation.
+            if (!initialized && !existing) putString("appearance.mode", DisplayMode.initial(null, existing).name.lowercase())
             if (legacyPin) putString("pinned_language", "zh")
             if (migrateLegacyPin) remove("pinned_language")
             putBoolean("locale_initialized", true)

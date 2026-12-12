@@ -88,7 +88,7 @@ struct TimelineSecurityEventLine: View {
   var body: some View {
     HStack(spacing: 8) {
       Image(systemName: "checkmark.shield").frame(width: 14).accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 2) {
+      VStack(alignment: .leading, spacing: 4) {
         Text(event.message)
         if let time = event.occurredAt {
           Text("\(ViewerFormat.date(time)) \(ViewerFormat.clock(time))")

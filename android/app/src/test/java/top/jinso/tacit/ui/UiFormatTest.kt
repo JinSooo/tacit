@@ -16,6 +16,15 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 
 class UiFormatTest {
+    @Test fun timesMoveAboveTheTitleOnlyWhenSpaceIsTight() {
+        fun phone(width: Int, scale: Float, lang: AppLang = AppLang.ZH) =
+            UiFormat(TestStrings(lang), lang, false, fontScale = scale, screenWidthDp = width)
+        assertFalse(phone(320, 1f).stackTimes)
+        assertTrue(phone(320, 2f).stackTimes)
+        assertTrue(phone(360, 1.5f, AppLang.EN).stackTimes)
+        assertFalse(phone(600, 2f, AppLang.EN).stackTimes)
+    }
+
     private val chinese = UiFormat(TestStrings(AppLang.ZH), AppLang.ZH, use24Hour = false)
 
     @Test fun englishLabelsHandleClockWidthDurationsAndPlurals() {

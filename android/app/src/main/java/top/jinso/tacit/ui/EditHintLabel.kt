@@ -14,11 +14,11 @@ import top.jinso.tacit.data.EditHints
 import top.jinso.tacit.ui.components.Caption
 
 @Composable
-internal fun EditHintLabel(hints: EditHints, kind: EditHints.Kind, pageVisible: Boolean, modifier: Modifier = Modifier) {
+internal fun EditHintLabel(hints: EditHints, kind: EditHints.Kind, pageVisible: Boolean, modifier: Modifier = Modifier, message: Int? = null) {
     var inViewport by remember { mutableStateOf(false) }
     val visible = pageVisible && inViewport
     LaunchedEffect(hints, kind, visible) { hints.recordAppearance(kind, visible) }
-    val text = when (kind) {
+    val text = message ?: when (kind) {
         EditHints.Kind.TIMELINE -> R.string.timeline_edit_hint
         EditHints.Kind.CONVERSATION -> R.string.conversation_edit_hint
     }

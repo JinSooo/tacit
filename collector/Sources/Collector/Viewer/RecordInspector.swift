@@ -767,7 +767,7 @@ struct NoteSheet: View {
       // 13 不是 4 的倍数：和下面 TextEditor 自带的 5pt 文字内边距加 8pt 外边距对齐，标题和正文的字落在同一条左边线上。
       TextField(L10n.title, text: $title, prompt: Text(L10n.whatDidYouDo))
         .textFieldStyle(.plain).font(.system(size: TextSize.body)).focused($titleFocused)
-        .padding(.horizontal, 13).padding(.vertical, 8).card(Radius.control)
+        .padding(.horizontal, 12).padding(.vertical, 8).card(Radius.control)
       TextEditor(text: $text)
         .font(.system(size: TextSize.body))
         .scrollContentBackground(.hidden)
@@ -777,7 +777,7 @@ struct NoteSheet: View {
         .overlay(alignment: .topLeading) {
           if text.isEmpty {
             Text(L10n.addMoreDetailHere).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
-              .padding(.horizontal, 13).padding(.vertical, 8).allowsHitTesting(false)
+              .padding(.horizontal, 12).padding(.vertical, 8).allowsHitTesting(false)
           }
         }
       Form {
@@ -906,7 +906,9 @@ struct ConversationBody: View {
       }
       .padding(.top, hasSummary ? 32 : 0)
       if !showRaw, store.editHints.shouldShow(.conversation, hasContent: !c.turns.isEmpty && hasEditableLine) {
-        EditHintLabel(kind: .conversation).padding(.top, 8)
+        let visibleTurns = showAll ? c.turns.count : min(c.turns.count, Self.previewTurnCount)
+        EditHintLabel(kind: .conversation, canName: (0..<visibleTurns).contains { editableParticipant(in: $0) != nil })
+          .padding(.top, 8)
       }
       if showRaw, let original = localizedOriginal {
         originalReading(original)

@@ -9,11 +9,28 @@ import org.junit.Test
 import top.jinso.tacit.audio.TranscriptDetail
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.TranscriptLine
+import top.jinso.tacit.core.TranscriptLineCorrection
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.TestStrings
 
 class ConversationReadingTest {
+    @Test fun unsavedWordsSurviveRecreatingTheViewButNeverFollowTheReaderToAnotherRecording() {
+        val model = ReadingModel()
+        val record = HistoryRecord("clip", "android.audio", "对话", "六点见", 0, 4_000, null, "normal", null, 0)
+        model.conversation = listOf(record)
+        val edit = ConversationLineDraft(record.id, TranscriptLineCorrection("v1", 0, record.body), "七点见")
+        model.transcriptEdits.line.value = edit
+        model.conversation = listOf(record.copy(title = "见面时间"))
+        assertEquals(edit, model.transcriptEdits.line.value)
+        model.conversation = emptyList()
+        model.conversation = listOf(record)
+        assertFalse(model.transcriptEdits.active)
+        model.transcriptEdits.line.value = edit
+        model.conversation = listOf(record.copy(id = "another"))
+        assertFalse(model.transcriptEdits.active)
+    }
+
     @Test fun relisteningChangesReadableParagraphsAndKeepsOriginalCoordinates() {
         val body = "[10:00:01] 我：先把纸灯挂在门口。\n[10:00:03] 对方 1：あお\n[10:00:04] 我：LED"
         val original = HistoryRecord("clip", "android.audio", "对话记录", body, 0, 4_000, null, "normal", null, 0)

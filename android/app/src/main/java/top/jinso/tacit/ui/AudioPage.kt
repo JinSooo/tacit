@@ -33,6 +33,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -49,6 +50,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.activity.compose.LocalActivity
 import androidx.compose.ui.platform.LocalDensity
@@ -162,7 +164,15 @@ import java.util.concurrent.CompletableFuture
     }
     val owner = activity as? LifecycleOwner
     val reportRecording = rememberDiagnosticReport(app, DiagnosticCategory.RECORDING_READ)
-    val startRecording = rememberRecordingStarter(app, audio, notify) { state = audio.state() }
+    // A false rationale flag before the first request does not mean Android has blocked it.
+    var microphoneBlocked by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val microphoneGranted = activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    LaunchedEffect(microphoneGranted) {
+        if (microphoneGranted) microphoneBlocked = null
+    }
+    val startRecording = rememberRecordingStarter(app, audio, notify, onDenied = {
+        microphoneBlocked = !activity.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+    }) { state = audio.state() }
     LaunchedEffect(owner, resumed) {
         // Opening Tacit picks recording back up after a reboot or a system stop, unless the user turned it off.
         if (app.prefs.audioCaptureWanted && !audio.state().recording &&
@@ -222,7 +232,6 @@ import java.util.concurrent.CompletableFuture
         // Row one: the date (tap for the month) with search and settings. Row two: which day it is, and the day
         // arrows on the same line, so the arrows sit beside the words they change instead of hanging below them.
         Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp)) {
-            // On top of row two: in the shared band a thumb landing a little low on search or settings still opens it.
             Row(Modifier.fillMaxWidth().zIndex(1f), verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier.weight(1f).heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
@@ -240,14 +249,24 @@ import java.util.concurrent.CompletableFuture
                     Icon(PhIcons.Settings, strings.text(R.string.settings), tint = tacitColors.muted)
                 }
             }
-            // Pulled up 8dp so the day note reads with the date above it rather than the list below; the 8dp shared
-            // band lies outside both rows' icons, and the freed 8dp stays under the bar.
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).offset(y = (-8).dp), verticalAlignment = Alignment.CenterVertically) {
+            // Keep search/settings and the day arrows in separate, full-height touch targets.
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Crossfade(day, Modifier.weight(1f), animationSpec = Motion.quick(), label = "day-note") {
-                    Caption(dayNote(it, today))
+                    val full = dayNote(it, today)
+                    val measure = rememberTextMeasurer()
+                    val style = MaterialTheme.typography.bodySmall
+                    BoxWithConstraints {
+                        val fits = measure.measure(full, style, softWrap = false).size.width <= constraints.maxWidth
+                        val short = when (it) {
+                            today -> strings.text(R.string.today)
+                            today.minusDays(1) -> strings.text(R.string.yesterday)
+                            else -> full
+                        }
+                        Caption(if (fits) full else short, Modifier.clearAndSetSemantics { contentDescription = full })
+                    }
                 }
                 // Left of the arrows: between them it would slide under a finger that taps "previous day" twice.
-                if (day != today) TextButton(onClick = { onDay(today) }) { Text(strings.text(R.string.today)) }
+                if (day != today) TextAction(strings.text(R.string.today), { onDay(today) })
                 // With nowhere to go (the first day) the arrows would only be grey placeholders.
                 if (earlier != null || later != null) {
                     val earlierTint by animateColorAsState(if (earlier != null) tacitColors.muted else tacitColors.faint, Motion.quick(), label = "earlier")
@@ -316,15 +335,24 @@ import java.util.concurrent.CompletableFuture
         // Recording problems are about now, so they lead today's page and stay out of the way of past days.
         val notice = if (day != today) null else recordingNotice(
             state, app.prefs.audioCaptureWanted,
-            activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+            microphoneGranted,
             health?.recordingNotificationsBlocked == true, macRemoved, strings,
             backgroundLimited = health?.batteryExempt == false || health?.backgroundRestricted == true,
             preparation = preparation,
+            microphoneKnown = microphoneBlocked != null || app.prefs.microphonePermissionKnown,
+            microphoneBlocked = microphoneBlocked == true,
             waitingForVoice = voiceConfirmationWaiting(state.modelsReady, recorded?.hasRecordedSpeech == true, voice),
         )
         if (notice != null) item(key = "notice") {
             Box(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) {
                 when (notice) {
+                    is RecordingNotice.Microphone -> NoticeAction(
+                        strings.text(R.string.microphone_ungranted_recording), null,
+                        strings.text(if (notice.blocked) R.string.go_to_system_settings else R.string.request_microphone_again),
+                        !busy, {
+                            if (notice.blocked) openSystemPage(activity, SystemPage.APP, notify) else startRecording()
+                        },
+                    )
                     is RecordingNotice.Problem -> {
                         val route = notice.route
                         val readFailed = state.message == R.string.recording_read_interrupted
@@ -438,28 +466,28 @@ import java.util.concurrent.CompletableFuture
                 )
             }
         }
-                val closing = dayEnd(loaded, recordingsLoadFailed, day in availableDays,
-                    availableDays.filter { it < day }.maxOrNull())
-                if ((!loaded && !recordingsLoadFailed) || busy) item(key = "progress") { ProgressLine(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) }
-                if (recordingsLoadFailed) item(key = "failed") {
-                    ReadRetryRow(
-                        strings.text(R.string.recordings_unavailable), {
-                            app.recentOperations.record(DiagnosticButton.RETRY)
-                            retryRecordings()
-                        },
-                        Modifier.itemMotion(this).padding(top = 8.dp, end = 12.dp),
-                    )
+        val closing = dayEnd(loaded, recordingsLoadFailed, day in availableDays,
+            availableDays.filter { it < day }.maxOrNull(), availableDays.filter { it > day }.minOrNull())
+        if ((!loaded && !recordingsLoadFailed) || busy) item(key = "progress") { ProgressLine(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) }
+        if (recordingsLoadFailed) item(key = "failed") {
+            ReadRetryRow(
+                strings.text(R.string.recordings_unavailable), {
+                    app.recentOperations.record(DiagnosticButton.RETRY)
+                    retryRecordings()
+                },
+                Modifier.itemMotion(this).padding(top = 8.dp, end = 12.dp),
+            )
         } else if (closing.emptyLine) item(key = "empty") {
             // A whole empty page gets one serif line, centred a little above the middle of what is left; the way to
             // the day before sits right under it, so the two read as one thing.
             Column(Modifier.itemMotion(this).fillParentMaxWidth().fillParentMaxHeight(0.6f).padding(end = 12.dp),
                 verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(strings.text(R.string.timeline_empty), style = MaterialTheme.typography.titleLarge,
+                Text(strings.text(if (availableDays.isEmpty() && day == today) R.string.timeline_empty else R.string.day_without_records), style = MaterialTheme.typography.titleLarge,
                     fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, color = tacitColors.muted,
                     textAlign = TextAlign.Center)
-                closing.earlierUnderEmptyLine?.let { earlier ->
+                closing.underEmptyLine?.let { target ->
                     Spacer(Modifier.height(12.dp))
-                    TextAction(readEarlierLabel(earlier, today), { onDay(earlier) }, color = tacitColors.accent)
+                    TextAction(readDayLabel(target, today, later = target > day), { onDay(target) }, color = tacitColors.accent)
                 }
             }
         }
@@ -503,7 +531,7 @@ import java.util.concurrent.CompletableFuture
                     if (line.key == hintKey && editHints.shouldShow(EditHints.Kind.TIMELINE, hasEditableActivity)) {
                         EditHintLabel(
                             editHints, EditHints.Kind.TIMELINE, dayVisible,
-                            Modifier.padding(start = format.timeColumnWidth.dp, end = 12.dp, bottom = 12.dp),
+                            Modifier.padding(start = format.timelineInset.dp, end = 12.dp, bottom = 12.dp),
                         )
                     }
                 }
@@ -525,7 +553,7 @@ import java.util.concurrent.CompletableFuture
                     .padding(top = 12.dp, bottom = 12.dp, end = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.width(format.timeColumnWidth.dp)) {
+                Box(Modifier.width(format.timelineInset.dp)) {
                     Box(Modifier.width(16.dp).height(1.dp).background(tacitColors.faint))
                 }
                 Caption(
@@ -536,7 +564,7 @@ import java.util.concurrent.CompletableFuture
             }
         }
         if (devices.size > 1 && visibleDevice == null) item(key = "device-filter") {
-            DeviceFilter(devices, { selectedDevice = it }, Modifier.itemMotion(this).padding(start = (format.timeColumnWidth - 12).dp))
+            DeviceFilter(devices, { selectedDevice = it }, Modifier.itemMotion(this).padding(start = (format.timelineInset - 12).dp))
         }
         staleSync?.takeIf { day == today }?.let { instant ->
             val synced = if (instant.atZone(zone).toLocalDate() == day) format.clock(instant.toEpochMilli())
@@ -548,8 +576,8 @@ import java.util.concurrent.CompletableFuture
         // Reading to the end of a day goes on to the one before, where the thumb already is.
         closing.earlierAtEnd?.let { before ->
             item(key = "read-earlier") {
-                Box(Modifier.itemMotion(this).padding(top = 16.dp, start = (format.timeColumnWidth - 12).dp)) {
-                    TextAction(readEarlierLabel(before, today), { onDay(before) },
+                Box(Modifier.itemMotion(this).padding(top = 16.dp, start = (format.timelineInset - 12).dp)) {
+                    TextAction(readDayLabel(before, today), { onDay(before) },
                         color = tacitColors.accent)
                 }
             }
@@ -689,7 +717,10 @@ private fun DeviceFilter(devices: List<String>, onChange: (String) -> Unit, modi
 
 /** One tap does both system prompts and the start, because capture may only begin from a visible page. */
 @Composable
-internal fun rememberRecordingStarter(app: TacitApp, audio: AudioController, notify: (String) -> Unit, after: () -> Unit): () -> Unit {
+internal fun rememberRecordingStarter(
+    app: TacitApp, audio: AudioController, notify: (String) -> Unit,
+    onDenied: (() -> Unit)? = null, after: () -> Unit,
+): () -> Unit {
     val strings = uiStrings()
     val activity = LocalActivity.current ?: return {}
     val owner = activity as? LifecycleOwner
@@ -704,21 +735,37 @@ internal fun rememberRecordingStarter(app: TacitApp, audio: AudioController, not
         after()
     }
     val recoverPermission = rememberPermissionRecovery(notify)
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        app.captureState.microphoneChanged(activity, decisionReturned = Manifest.permission.RECORD_AUDIO in result)
-        if (result[Manifest.permission.RECORD_AUDIO] == true ||
-            activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        ) {
-            // The result arrives before the page is resumed, and capture may only start from a visible page:
-            // starting here failed the first time ("无法开始录音") right after the permission dialogs.
-            scope.launch { owner?.lifecycle?.withResumed { start() } ?: start() }
-        } else recoverPermission(Manifest.permission.RECORD_AUDIO, strings.text(R.string.microphone_ungranted_recording))
+    fun denied() {
+        if (onDenied != null) onDenied()
+        else recoverPermission(Manifest.permission.RECORD_AUDIO, strings.text(R.string.microphone_ungranted_recording))
+    }
+    fun startWhenVisible() {
+        // Permission callbacks can arrive before onResume. Recheck the microphone after the
+        // optional notification prompt, which can be declined without cancelling capture.
+        scope.launch {
+            fun resumeCapture() {
+                if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) start()
+                else denied()
+            }
+            owner?.lifecycle?.withResumed { resumeCapture() } ?: resumeCapture()
+        }
+    }
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        startWhenVisible()
+    }
+    val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        app.captureState.microphoneChanged(activity, decisionReturned = true)
+        when {
+            !granted -> denied()
+            Build.VERSION.SDK_INT >= 33 &&
+                activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED ->
+                notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+            else -> startWhenVisible()
+        }
     }
     return {
         app.recentOperations.record(DiagnosticButton.CAPTURE_RESUME)
-        val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= 33) permissions += Manifest.permission.POST_NOTIFICATIONS
-        permission.launch(permissions.toTypedArray())
+        microphone.launch(Manifest.permission.RECORD_AUDIO)
     }
 }
 
@@ -730,6 +777,7 @@ internal sealed interface RecordingNotice {
         val openNotifications: Boolean = false,
     ) : RecordingNotice
 
+    data class Microphone(val blocked: Boolean) : RecordingNotice
     enum class Models : RecordingNotice { DOWNLOAD, PREPARING, RETRY }
     data object VoiceWaiting : RecordingNotice
 }
@@ -747,9 +795,12 @@ internal fun recordingNotice(
     backgroundLimited: Boolean = false,
     preparation: SpeechPreparationState = SpeechPreparationState(),
     waitingForVoice: Boolean = false,
+    microphoneKnown: Boolean = false,
+    microphoneBlocked: Boolean = false,
 ): RecordingNotice? = when {
     !microphoneGranted && (wanted || state.recording) ->
         RecordingNotice.Problem(strings.text(R.string.microphone_ungranted), Sources.AUDIO)
+    !microphoneGranted && microphoneKnown -> RecordingNotice.Microphone(microphoneBlocked)
     !state.recording && !wanted && state.message == null ->
         RecordingNotice.Problem(strings.text(R.string.recording_off), start = true)
     !state.recording && state.message != null ->
@@ -774,17 +825,35 @@ private fun NoticeAction(
     report: (@Composable () -> Unit)? = null,
 ) {
     Surface(color = tacitColors.fill, shape = MaterialTheme.shapes.medium) {
-        // 按钮离右边和文字离左边一样都是 16dp；提示折成两行时也不会一边宽一边窄。
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                Text(text, color = tacitColors.ink)
-                // 窄栏里折成两行时让两行差不多长，大字号下不剩一个孤字。
-                if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading),
-                    color = tacitColors.muted)
+        val measure = rememberTextMeasurer()
+        val style = MaterialTheme.typography.bodyLarge
+        val label = MaterialTheme.typography.labelLarge
+        val copy: @Composable () -> Unit = {
+            Text(text, color = tacitColors.ink, style = style.copy(lineBreak = LineBreak.Heading))
+            if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading),
+                color = tacitColors.muted)
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            val labels = measure.measure(text, style, softWrap = false).size.width +
+                measure.measure(action, label, softWrap = false).size.width
+            val controls = if (report == null) 60.dp else 120.dp
+            if (labels + with(LocalDensity.current) { controls.roundToPx() } > constraints.maxWidth) {
+                Column(Modifier.fillMaxWidth()) {
+                    copy()
+                    FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
+                        report?.invoke()
+                        PrimaryButton(action, onClick, enabled, if (report == null) Modifier.fillMaxWidth() else Modifier)
+                    }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { copy() }
+                    report?.invoke()
+                    PrimaryButton(action, onClick, enabled)
+                }
             }
-            report?.invoke()
-            PrimaryButton(action, onClick, enabled)
         }
     }
 }
@@ -851,8 +920,8 @@ private fun DayTitle(day: LocalDate, today: LocalDate) {
         }
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(text, style = MaterialTheme.typography.headlineMedium, fontFamily = FontFamily.Serif,
-            maxLines = 1)
+        Text(text, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.headlineMedium,
+            fontFamily = FontFamily.Serif, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Icon(PhIcons.Down, null, Modifier.size(20.dp), tint = tacitColors.muted)
     }
 }
@@ -871,14 +940,15 @@ private fun dayNote(day: LocalDate, today: LocalDate): String {
     return which?.let { strings.text(R.string.day_heading_note, it, weekday) } ?: weekday
 }
 
-/** The label of the "go on to the day before" line at the end of a day. */
 @Composable
-private fun readEarlierLabel(day: LocalDate, today: LocalDate): String {
+private fun readDayLabel(day: LocalDate, today: LocalDate, later: Boolean = false): String {
     val strings = uiStrings()
-    if (day == today.minusDays(1)) return strings.text(R.string.read_yesterday)
+    if (!later && day == today.minusDays(1)) return strings.text(R.string.read_yesterday)
     val locale = if (uiFormat().lang == AppLang.ZH) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
     val pattern = if (day.year != today.year) R.string.day_heading_year else R.string.day_heading
-    return strings.text(R.string.read_previous_day, day.format(DateTimeFormatter.ofPattern(strings.text(pattern), locale)))
+    val date = day.format(DateTimeFormatter.ofPattern(strings.text(pattern), locale))
+    return strings.text(if (later) R.string.read_next_available_day else R.string.read_previous_day,
+        if (uiFormat().lang == AppLang.ZH) date.replace(" ", "") else date)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -914,7 +984,7 @@ private fun VoiceConfirmation(
                     }
                 }
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(6, 12, 18, 10, 22, 14, 8, 16, 24, 12, 6, 14, 20, 10, 16, 8, 12, 18, 10, 6).forEach { height ->
                         Box(Modifier.width(3.dp).height(height.dp).background(wave, CircleShape))
                     }
@@ -1050,16 +1120,20 @@ private fun RecordedConversation(
             onLongClick = { menu = true },
         )
     Box {
-        Row(modifier.fillMaxWidth().heightIn(min = 56.dp).then(interaction)
-            .padding(top = 12.dp, bottom = 12.dp, end = 12.dp)) {
-            TimelineTimes(Instant.ofEpochMilli(scene.start), Instant.ofEpochMilli(scene.end), (scene.end - scene.start) / 1000.0)
+        val (from, to) = format.segmentTimes(
+            Instant.ofEpochMilli(scene.start), Instant.ofEpochMilli(scene.end), (scene.end - scene.start) / 1000.0)
+        TimelineRowLayout(modifier.fillMaxWidth().heightIn(min = 56.dp).then(interaction)
+            .padding(top = 12.dp, bottom = 12.dp, end = 12.dp), from, to) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 // A phone-only draft uses its excerpt or rewritten description in the main text slot.
                 DraftTextSwap(title, text, summary == null, visible) { title, text, titleLayer, descriptionLayer ->
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row {
-                            Text(title, Modifier.weight(1f).then(titleLayer), style = MaterialTheme.typography.titleLarge,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            val excerpt = format.stackTimes && summary == null && !showsSource
+                            Text(title, Modifier.weight(1f).then(titleLayer),
+                                style = if (excerpt) MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
+                                    else MaterialTheme.typography.titleLarge,
+                                maxLines = if (format.stackTimes) 4 else 2, overflow = TextOverflow.Ellipsis)
                             if (showsSource || scene.private) TitleLineMarks {
                                 if (showsSource) SourceIcon(AUDIO_SOURCE, 16.dp)
                                 if (scene.private) PrivacyLock()
@@ -1085,13 +1159,12 @@ private fun RecordedConversation(
 }
 
 /**
- * What closes a day: an empty page gets its one line, and the way to the day before sits under that line;
+ * What closes a day: an empty page gets its one line, and the way to an available day sits under that line;
  * a day with content ends with the way to the day before as its last row.
  */
-internal data class DayEnd(val emptyLine: Boolean, val earlierUnderEmptyLine: LocalDate?, val earlierAtEnd: LocalDate?)
+internal data class DayEnd(val emptyLine: Boolean, val underEmptyLine: LocalDate?, val earlierAtEnd: LocalDate?)
 
-internal fun dayEnd(loaded: Boolean, loadFailed: Boolean, hasRecords: Boolean, before: LocalDate?): DayEnd {
+internal fun dayEnd(loaded: Boolean, loadFailed: Boolean, hasRecords: Boolean, before: LocalDate?, after: LocalDate? = null): DayEnd {
     val empty = loaded && !loadFailed && !hasRecords
-    val earlier = before.takeIf { loaded }
-    return DayEnd(empty, earlier.takeIf { empty }, earlier.takeUnless { empty })
+    return DayEnd(empty, (before ?: after).takeIf { empty }, before.takeIf { loaded && !loadFailed && hasRecords })
 }

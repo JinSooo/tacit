@@ -56,9 +56,32 @@ import Testing
   #expect(search.expanded == "matching-segment")
 }
 
+@MainActor @Test func timelineFilterRemovalPreservesTheOtherScopes() {
+  let state = HistoryPageReading(device: "orchard")
+  let start = Date(timeIntervalSince1970: 3600)
+  let range = start...start.addingTimeInterval(60)
+  state.lane = .agent
+  state.brush = range
+  state.clearToolbarFilter(.source)
+  #expect(state.lane == nil && state.device == "orchard")
+  state.lane = .voice
+  state.clearToolbarFilter(.device)
+  #expect(state.lane == .voice && state.device == nil)
+  state.device = "orchard"
+  state.clearToolbarFilter()
+  #expect(state.device == nil && state.lane == nil && state.brush == range)
+  #expect(state.hasFilter)
+  state.brush = nil
+  #expect(!state.hasFilter)
+  state.device = "orchard"
+  #expect(state.hasFilter)
+}
+
 /// Opt-in live AppKit/SwiftUI fixture. Launch from a disposable CFFIXED_USER_HOME.
 /// With TACIT_VIEWER_FIXTURE_INVALIDATION=1, the test menu can simulate
 /// invalidations and DELETE is accepted only for the selected fictional original.
+/// TACIT_VIEWER_FIXTURE_DETAIL=check verifies the minimum window after opening row two.
+/// Use =preview to keep that two-device fixture open for manual keyboard and filter checks.
 @MainActor @Test func liveViewerFixture() async throws {
   let environment = ProcessInfo.processInfo.environment
   guard environment["TACIT_VIEWER_FIXTURE"] == "1" else { return }
@@ -111,7 +134,8 @@ import Testing
   defer { withExtendedLifetime(invalidation) {} }
   let window = try #require(application.windows.first { $0.isVisible })
   window.title = "Tacit Viewer Fixture"
-  if environment["TACIT_VIEWER_FIXTURE_SMALL"] == "1" { window.setContentSize(ViewerWindow.minimumContentSize) }
+  let detail = environment["TACIT_VIEWER_FIXTURE_DETAIL"]
+  if environment["TACIT_VIEWER_FIXTURE_SMALL"] == "1" || detail != nil { window.setContentSize(ViewerWindow.minimumContentSize) }
   defer { window.close() }
 
   let timer = Timer.scheduledTimer(withTimeInterval: 240, repeats: false) { _ in
@@ -126,6 +150,43 @@ import Testing
     }
   }
 
+  let detailCheck = Task { @MainActor in
+    guard let detail else { return }
+    let day = Calendar.current.startOfDay(for: .now)
+    store.showDayRecords(day)
+    let state = store.reading.state { ReviewDayReading(day: day) }.detailed
+    // ReadingPosition.offset is intentionally nil until the first bounds change.
+    // Inspect the real scroll view, excluding the sidebar and the inspector.
+    @MainActor func list(in view: NSView) -> NSScrollView? {
+      if let scroll = view as? NSScrollView, scroll.bounds.width > 380,
+         scroll.documentView?.frame.height ?? 0 > scroll.bounds.height { return scroll }
+      for child in view.subviews {
+        if let found = list(in: child) { return found }
+      }
+      return nil
+    }
+    let content = try #require(window.contentView)
+    for _ in 0..<100 where state.loadedKey == nil || list(in: content) == nil {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    defer { if detail == "check" { window.close() } }
+    let before = try #require(list(in: content)).contentView.bounds.minY
+    try #require(state.loadedKey != nil)
+    let row = "r-\(TimelineDay.key(day))-20"
+    state.selection = .record(row)
+    // Wait beyond the old 300 ms delayed recenter and its animation.
+    try await Task.sleep(for: .milliseconds(800))
+    let after = try #require(list(in: content)).contentView.bounds.minY
+    #expect(state.selection == .record(row))
+    #expect(abs(after - before) < 1)
+    state.lane = Lane.of("codex.session")
+    state.device = "fictional-studio-MacBook-Pro"
+    try await Task.sleep(for: .milliseconds(450))
+    let toolbar = try #require(window.toolbar)
+    let visibleItems = try #require(toolbar.visibleItems)
+    #expect(visibleItems.count == toolbar.items.count)
+  }
+
   // SwiftPM's helper does not start AppKit. Run its event loop outside the
   // current MainActor job so the Viewer can also run its async tasks.
   await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
@@ -134,6 +195,7 @@ import Testing
       done.resume()
     }
   }
+  try await detailCheck.value
 }
 
 @MainActor private final class ViewerInvalidationFixture: NSObject {
@@ -264,6 +326,9 @@ class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
         "t_end": DeviceProtocol.formatRFC3339(at(index, extra: index == 8 ? 0 : 1400)),
         "title": "\(title) \(index + 1)", "body": "\(quote) \(index + 1)", "sensitivity": "public"
       ]
+      if ProcessInfo.processInfo.environment["TACIT_VIEWER_FIXTURE_DETAIL"] != nil && index % 4 < 2 {
+        record["device"] = "fictional-studio-MacBook-Pro"
+      }
       if let fixture = icon(index) {
         record["source"] = fixture.source
         record["title"] = "\(fixture.name ?? "unknown") · 样例窗口"
