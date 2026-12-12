@@ -62,6 +62,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
     private val speech: SpeechEngine, private val voiceprint: Voiceprint? = null,
     private val journal: (OperationJournal.() -> Unit) -> Unit = {},
     private val onClipFailure: (retryable: Boolean) -> Unit = {},
+    private val pendingWrites: PendingAudioWrites? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     /** publish must return the existing record ID on a duplicate clipId; null means rejected/tombstoned. */
@@ -115,6 +116,8 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         val tail: AudioContinuation? = null)
 
     private fun beginAttempt(clip: JSONObject) {
+        // Persist one new recording between clips without restarting analysis or starving ASR.
+        pendingWrites?.saveOne()
         synchronized(lock) {
             if (!store.exists(clip.audioClipId())) return
             val now = clock()
@@ -464,6 +467,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         return try {
             utterances.map { u ->
                 if (!allowed() || skipped()) return null
+                pendingWrites?.saveOne()
                 val from = u.getInt("start")
                 val (samples, primaryOnly) = synchronized(lock) {
                     if (!allowed() || !store.exists(clip.audioClipId())) return null
