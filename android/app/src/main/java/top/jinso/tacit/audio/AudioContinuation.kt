@@ -1,6 +1,9 @@
 package top.jinso.tacit.audio
 
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executor
+import java.util.concurrent.FutureTask
 
 /** The rest of an utterance lives at the start of the next encrypted PCM file. */
 internal data class AudioContinuation(val clipId: String, val samples: Int) {
@@ -71,6 +74,25 @@ private const val AUDIO_TAIL_WAIT_MS = (AUDIO_CLIP_SECONDS + 1) * 1000L
 internal class PendingAudioWrites {
     private data class Capture(val run: String, val start: Long, val generation: Long)
     private val writes = HashMap<Capture, Long?>()
+
+    private val saves = ConcurrentLinkedQueue<FutureTask<Unit>>()
+
+    // Both entry points run on the same serial worker. During a long drain we can save the PCM
+    // early, but must retain the successor marker until its original turn: the in-flight drain
+    // cannot see a new file in its snapshot. FutureTask drops the capture closure once run.
+    fun saveOne() { saves.poll()?.run() }
+
+    fun enqueue(worker: Executor, run: String, start: Long, generation: Long, afterWrite: () -> Unit,
+        save: () -> Unit) {
+        queued(run, start, generation)
+        val task = FutureTask(save)
+        saves.add(task)
+        worker.execute {
+            if (saves.remove(task)) task.run()
+            completed(run, start, generation)
+            afterWrite()
+        }
+    }
 
     @Synchronized fun queued(run: String, start: Long, generation: Long) {
         writes[Capture(run, start, generation)] = null
