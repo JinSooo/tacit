@@ -571,7 +571,11 @@ struct SetupChecklist: View {
       step(done: true, title: L10n.Settings.grantSystemPermissions, detail: nil) { EmptyView() }
     }
     ForEach(store.capture.sources.compactMap { current in required.first { $0.id == current.id } }) { source in
-      step(done: !permissions.required.contains { $0.id == source.id }, title: L10n.permission(source.permissionName ?? source.title), detail: nil) {
+      let hint = source.id == "audio" ? L10n.text(
+        zh: "请先告知对方，面对面聊天录下后，在时间线确认你的声音，就能查看转写。",
+        en: "Tell people before recording. For in-person conversations, confirm your voice on the timeline to see your transcript."
+      ) : nil
+      step(done: !permissions.required.contains { $0.id == source.id }, title: L10n.permission(source.permissionName ?? source.title), detail: hint) {
         Button(L10n.Settings.grantPermission) { store.perform(.requestPermission(source.id)) }
       }
     }

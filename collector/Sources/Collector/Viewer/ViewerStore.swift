@@ -224,6 +224,7 @@ struct RecordSearchFocus: Hashable {
   let version: String
   let query: String
   var participantLine: Int? = nil
+  var citation: CitationFocus? = nil
 }
 
 struct HistoryRecordFocus: Equatable {

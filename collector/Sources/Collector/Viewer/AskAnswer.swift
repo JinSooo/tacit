@@ -16,6 +16,7 @@ struct AskEvidence: Decodable, Hashable, Sendable {
   let recordId: String
   let versionId: String
   let markId: String?
+  var quote: String? = nil
   let title: String
   let source: String
   let tStart: String
@@ -255,7 +256,12 @@ private struct AskSourceRow: View {
     Button(action: action) {
       HStack(alignment: .firstTextBaseline, spacing: 8) {
         Text("\(item.n)").monospacedDigit().foregroundStyle(accent)
-        Text(line).foregroundStyle(hovering ? Palette.ink : Palette.muted).lineLimit(1).truncationMode(.tail)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(line).foregroundStyle(hovering ? Palette.ink : Palette.muted).lineLimit(1).truncationMode(.tail)
+          if let quote = item.quote, !quote.isEmpty {
+            Text(verbatim: quote).lineLimit(2).multilineTextAlignment(.leading).foregroundStyle(Palette.readingBody)
+          }
+        }
         Spacer(minLength: 0)
       }
       .font(.system(size: TextSize.meta))
