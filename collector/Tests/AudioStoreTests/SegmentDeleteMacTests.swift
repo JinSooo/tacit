@@ -320,3 +320,113 @@ extension SegmentDeleteMacTests {
     #expect(throws: SegmentCutError.conflict) { try store.prepareSegmentCut(plan, for: r.meta, barriers: peer.hooks) }
   }
 }
+
+extension SegmentDeleteMacTests {
+  @Test func m03InterruptEveryPublishSyncAndRemoval() throws {
+    // Discover the actual I/O sequence instead of sampling one rename per phase.
+    // Each replay gets an independent key, both tracks, files and journal.
+    var seen: [String] = []
+    for attempt in 0..<512 {
+      let r = try Recording(count: 16000), peer = Peer()
+      try r.index([0..<4000, 4000..<12000, 12000..<16000])
+      let plan = try r.plan(250000..<750000, indices: [1])
+      let file = "mic-0001.enc"
+      let old = try r.store.readSegment(file, meta: r.meta)
+      let baseline = try AudioCodec.decode(old)
+      var disk = r.disk, event = 0
+      disk.checkpoint = { name in
+        if event == attempt { seen.append(name); throw Failure.interrupt }
+        event += 1
+      }
+      var prepared: SegmentProgress?
+      do {
+        let p = try r.store.prepare(plan, for: r.meta, barriers: peer.hooks, on: disk)
+        prepared = p
+        _ = try r.store.resolve(p, decision: peer.commit(p), barriers: peer.hooks, on: disk)
+        try #require(event == seen.count)
+        break
+      } catch Failure.interrupt {}
+      let restart = try r.reopen()
+      if let prepared {
+        if try r.disk.journal().blocked {
+          #expect(throws: SegmentCutError.blocked) { try restart.readSamples(file, meta: r.meta) }
+        }
+        _ = try restart.recoverSegmentCuts(decide: { _ in try peer.commit(prepared) }, barriers: peer.hooks)
+        let actual = try restart.readSamples(file, meta: r.meta)
+        try #require(actual.count == 16000)
+        let p = try #require(AudioCodec.measuredPriming)
+        #expect(actual.indices.allSatisfy { actual[$0].bitPattern == ((4000..<12000).contains($0) ? 0 : baseline[p + $0].bitPattern) })
+        #expect(peer.installs == [plan.opID] && peer.acks == [plan.opID])
+        for s in r.meta.segments { #expect(try !r.disk.exists(r.disk.directory.appendingPathComponent(s.file))) }
+      } else {
+        _ = try restart.recoverSegmentCuts(decide: { _ in .aborted }, barriers: peer.hooks)
+        #expect(try restart.readSegment(file, meta: r.meta) == old)
+        #expect(try !r.disk.exists(r.disk.directory.appendingPathComponent(".cut-1")))
+      }
+      #expect(try r.disk.journal().progress == nil)
+    }
+    let required = ["beforeFileSync", "afterFileSync", "beforeDirectorySync", "afterDirectorySync",
+                    "beforeRename", "afterRename", "staging", "verified", "prepared", "blocked", "firstFile",
+                    "manifestSwapped", "textSwapped", "purging", "cleaned", "beforeAck"]
+    #expect(Set(required).isSubset(of: seen))
+    #expect(seen.count < 512)
+    print("SegmentDeleteMacTests interrupted durable checkpoints: \(seen.count)")
+  }
+
+  @Test func m03FailureBeforeCommitKeepsOldCiphertextAndRequiresAbort() throws {
+    let r = try Recording(), peer = Peer(), plan = try r.prepared()
+    let old = try r.store.readSegment("mic-0001.enc", meta: r.meta)
+    var disk = r.disk, count = 0
+    disk.checkpoint = { name in
+      if name == "beforeFileSync" {
+        count += 1
+        if count == 4 { throw POSIXError(.ENOSPC) }
+      }
+    }
+    #expect(throws: POSIXError(.ENOSPC)) { try r.store.prepare(plan, for: r.meta, barriers: peer.hooks, on: disk) }
+    let wrong = try AudioStore(dataDirectory: r.root, key: SymmetricKey(size: .bits256))
+    #expect(throws: (any Error).self) { try wrong.recoverSegmentCuts(decide: { _ in .aborted }, barriers: peer.hooks) }
+    #expect(throws: (any Error).self) { try wrong.readSamples("mic-0001.enc", meta: r.meta) }
+    #expect(throws: SegmentCutError.blocked) { try r.reopen().readSegment("mic-0001.enc", meta: r.meta) }
+    _ = try r.reopen().recoverSegmentCuts(decide: { _ in .aborted }, barriers: peer.hooks)
+    #expect(try r.store.readSegment("mic-0001.enc", meta: r.meta) == old)
+  }
+
+  @Test func m03CorruptCandidateRebuildAndLostAck() throws {
+    let r = try Recording(), peer = Peer(), plan = try r.prepared()
+    let proof = try r.store.prepareSegmentCut(plan, for: r.meta, barriers: peer.hooks)
+    let manifest = try r.disk.folder(1).appendingPathComponent("manifest")
+    try Data([0]).write(to: manifest)
+    #expect(throws: (any Error).self) { try r.store.prepareSegmentCut(plan, for: r.meta, barriers: peer.hooks) }
+    peer.failAck = true
+    #expect(throws: Failure.interrupt) {
+      try r.reopen().resolveSegmentCut(proof, decision: peer.commit(proof), for: r.meta, barriers: peer.hooks)
+    }
+    #expect(try r.disk.journal().progress?.phase == .cleaned)
+    let installed = try Data(contentsOf: manifest)
+    peer.failAck = false
+    let result = try r.reopen().recoverSegmentCuts(decide: { _ in throw Failure.interrupt }, barriers: peer.hooks)
+    #expect(result.first?.phase == .acked)
+    #expect(try Data(contentsOf: manifest) == installed)
+    let frames = try r.reopen().readSamples("sys-0001.enc", meta: r.meta)
+    #expect(frames[38400..<57600].allSatisfy { $0.bitPattern == 0 })
+    try Data([0]).write(to: manifest)
+    #expect(throws: SegmentCutError.damaged) { try r.reopen().readSamples("mic-0001.enc", meta: r.meta) }
+  }
+
+  @Test func m03DamagedBothGenerationsCannotReleaseOldData() throws {
+    let r = try Recording(), peer = Peer(), plan = try r.prepared()
+    let proof = try r.store.prepareSegmentCut(plan, for: r.meta, barriers: peer.hooks)
+    try Data([0]).write(to: r.disk.folder(1).appendingPathComponent("manifest"))
+    try Data([0]).write(to: r.disk.directory.appendingPathComponent("mic-0001.enc"))
+    #expect(throws: (any Error).self) {
+      try r.reopen().resolveSegmentCut(proof, decision: peer.commit(proof), for: r.meta, barriers: peer.hooks)
+    }
+    #expect(try r.disk.journal().progress?.phase == .blocked)
+    #expect(throws: SegmentCutError.conflict) {
+      try r.reopen().resolveSegmentCut(proof, decision: .aborted, for: r.meta, barriers: peer.hooks)
+    }
+    #expect(throws: SegmentCutError.blocked) { try r.reopen().readSamples("sys-0001.enc", meta: r.meta) }
+    #expect(peer.acks.isEmpty)
+  }
+}
