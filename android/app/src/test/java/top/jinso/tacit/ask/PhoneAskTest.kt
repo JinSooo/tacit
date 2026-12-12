@@ -126,6 +126,7 @@ class PhoneAskTest {
                 JSONArray((0 until words.length()).map { AskQuery(words.getString(it), null, null, null).json() })
             }
             val more = queries("more")
+            val decision = fixture.has("decisionLookup")
             val count = fixture.getInt("count")
             val prompts = mutableListOf<String>()
             val result = askPhone("折页用什么颜色？", emptyList(), AppLang.ZH, start.atZone(zone), model = { _, prompt, _ ->
@@ -133,9 +134,17 @@ class PhoneAskTest {
                 when {
                     prompts.size == 1 -> JSONObject().put("queries", queries("queries"))
                     prompts.size == 2 && more.length() > 0 -> JSONObject().put("status", "need_more").put("queries", more)
+                    prompts.size == 2 && decision -> JSONObject().put("status", "answer")
+                        .put("sentences", JSONArray().put(AskSentence("折页用蓝色。", listOf(1)).json()))
                     else -> JSONObject().put("status", "answer").put("sentences", JSONArray().put(AskSentence("黛青色", listOf(count)).json()))
                 }
             }, search = { data.askEvidence(it, zone) }, stillReadable = { true })
+            if (decision) {
+                assertEquals(3, prompts.size)
+                assertFalse(prompts[1].contains("黛青色"))
+                assertEquals(fixture.getString("decisionLookup"), result.queries.last().keywords)
+                assertEquals(2 + more.length(), result.queries.size)
+            }
             val prompt = prompts.last()
             val expected = fixture.getJSONArray("expected")
             for (i in 0 until expected.length()) assertTrue(fixture.getString("name"), prompt.contains(expected.getString(i)))

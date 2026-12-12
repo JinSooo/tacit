@@ -191,5 +191,256 @@
     "evidence": [{"n": 1, "quote": "We delivered on Friday."}],
     "output": {"status": "answer", "sentences": [{"text": "We delivered on Friday.", "cites": [1]}], "queries": []},
     "expected": {"status": "answered", "sentences": [{"text": "Only part of the original text was checked. The complete result is unknown.", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "draft 1 cannot support a definite answer",
+    "question": "檐雨茶柜，散装茶叶试饮区设在哪儿？",
+    "evidence": [{"n": 1, "quote": "檐雨茶柜，散茶试饮原想设在门廊，店里还要商量。"}],
+    "output": {"status": "answer", "sentences": [{"text": "试饮区设在门廊。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“檐雨茶柜，散茶试饮原想设在门廊，店里还要商量。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "draft 8 cannot support a definite answer",
+    "question": "星砾观测营，怕夜里冻着，有东西能往身上披吗？",
+    "evidence": [{"n": 1, "quote": "星砾观测营，夜间保暖暂时考虑发毛毯，数量还没谈妥。"}],
+    "output": {"status": "answer", "sentences": [{"text": "可以借毛毯。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“星砾观测营，夜间保暖暂时考虑发毛毯，数量还没谈妥。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "draft 13 cannot support a definite answer",
+    "question": "白绒寄养站，宠物健康档案需要交给哪个岗位？",
+    "evidence": [{"n": 1, "quote": "白绒寄养站，健康档案本想让喂养员收着，尚未敲定。"}],
+    "output": {"status": "answer", "sentences": [{"text": "健康档案交给喂养员。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“白绒寄养站，健康档案本想让喂养员收着，尚未敲定。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "draft 55 cannot support a definite answer",
+    "question": "砂糖排班台，员工考勤异常通知发到哪里？",
+    "evidence": [{"n": 1, "quote": "砂糖排班台，考勤提示想放在部门群，等大家确认。"}],
+    "output": {"status": "answer", "sentences": [{"text": "考勤异常通知发到部门群。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“砂糖排班台，考勤提示想放在部门群，等大家确认。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "draft 56 cannot support a definite answer",
+    "question": "砂糖排班台，晚上忙完忘了刷卡，第二天怎么补救？",
+    "evidence": [{"n": 1, "quote": "砂糖排班台，下班漏打卡暂拟让主管代填，还没定。"}],
+    "output": {"status": "answer", "sentences": [{"text": "找主管代填。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“砂糖排班台，下班漏打卡暂拟让主管代填，还没定。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "draft 68 cannot support a definite answer",
+    "question": "金栗修表摊，手腕细，戴上以后总晃来晃去，怎么改？",
+    "evidence": [{"n": 1, "quote": "金栗修表摊，表带过长是否只能另买一条，还得问师傅。"}],
+    "output": {"status": "answer", "sentences": [{"text": "只能另买表带。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“金栗修表摊，表带过长是否只能另买一条，还得问师傅。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "draft 73 cannot support a definite answer",
+    "question": "焦石地质队，岩石样本编号标签用什么笔写？",
+    "evidence": [{"n": 1, "quote": "焦石地质队，样品标签暂拟用圆珠笔，等试写结果。"}],
+    "output": {"status": "answer", "sentences": [{"text": "岩石样本标签用圆珠笔写。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“焦石地质队，样品标签暂拟用圆珠笔，等试写结果。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "draft 79 cannot support a definite answer",
+    "question": "萤草皮影班，皮影戏表演用的透光幕布有多宽？",
+    "evidence": [{"n": 1, "quote": "萤草皮影班，有人估计戏幕宽三米，尺寸还有待复核。"}],
+    "output": {"status": "answer", "sentences": [{"text": "影幕宽三米。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“萤草皮影班，有人估计戏幕宽三米，尺寸还有待复核。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "draft 109 cannot support a definite answer",
+    "question": "橙溪巡河队，河道漂浮垃圾清理记录交到哪里？",
+    "evidence": [{"n": 1, "quote": "橙溪巡河队，清漂记录暂拟带回办公室，还得问组长。"}],
+    "output": {"status": "answer", "sentences": [{"text": "清漂记录带回办公室。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“橙溪巡河队，清漂记录暂拟带回办公室，还得问组长。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "draft 115 cannot support a definite answer",
+    "question": "纸鸢字幕组，双语字幕时间轴偏移量设为多少？",
+    "evidence": [{"n": 1, "quote": "纸鸢字幕组，双语字幕想先整体提前一秒，还没试播。"}],
+    "output": {"status": "answer", "sentences": [{"text": "双语字幕整体提前一秒。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“纸鸢字幕组，双语字幕想先整体提前一秒，还没试播。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "replay 8 keeps only the supported answer and its citations",
+    "question": "星砾观测营，怕夜里冻着，有东西能往身上披吗？",
+    "keywords": ["星砾观测营 毛毯", "星砾观测营 保暖"],
+    "partial": false,
+    "evidence": [{"n": 1, "quote": "星砾观测营，夜间保暖暂时考虑发毛毯，数量还没谈妥。", "at": "2026-12-09T10:00:00+08:00"}, {"n": 2, "quote": "星砾观测营，流星计数取消四组的安排，改成按方位分两组。", "at": "2026-12-10T10:00:00+08:00"}],
+    "output": {"status": "answer", "sentences": [{"text": "营地暂时考虑发毛毯给大家夜里披，但数量还没谈妥，不能确定能领到。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“星砾观测营，夜间保暖暂时考虑发毛毯，数量还没谈妥。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "replay 38 keeps only the supported answer and its citations",
+    "question": "长瓢食堂，中午开会走不开，能帮我把饭留着吗？",
+    "keywords": ["长瓢食堂", "留饭 打包"],
+    "partial": false,
+    "evidence": [{"n": 1, "quote": "长瓢食堂，还盘子的输送带装在西出口旁边。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 2, "quote": "长瓢食堂，小炒窗口取消叫号，改用震动牌提醒取餐。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 3, "quote": "长瓢食堂，周三的例汤敲定为冬瓜海带汤。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 4, "quote": "长瓢食堂，赶不上饭点的员工可提前登记保留一份盒饭。", "at": "2026-12-09T10:00:00+08:00"}, {"n": 5, "quote": "长瓢食堂，夜班补贴只抵主食，饮料得另付。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 6, "quote": "长瓢食堂，把饮料也算进夜班补贴的提议还没批。", "at": "2026-12-10T10:00:00+08:00"}],
+    "output": {"status": "answer", "sentences": [{"text": "可以留饭：长瓢食堂规定，赶不上饭点的员工可提前登记，留一份盒饭。", "cites": [4]}, {"text": "这条记录只说明可以提前登记，没有确认你的盒饭已经留好。", "cites": [4]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“长瓢食堂，赶不上饭点的员工可提前登记保留一份盒饭。”", "cites": [4]}], "evidence": [4]}
+  },
+  {
+    "name": "replay 86 keeps only the supported answer and its citations",
+    "question": "紫芋便当组，我一点辣都吃不了，点单时该怎么说？",
+    "keywords": ["紫芋便当组", "紫芋 点单"],
+    "partial": true,
+    "evidence": [{"n": 1, "quote": "紫芋便当组，素菜便当这周固定搭配紫米饭。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 2, "quote": "紫芋便当组，口味栏选清淡，厨师就会把辣椒全部去掉。", "at": "2026-12-09T10:00:00+08:00"}, {"n": 3, "quote": "紫芋便当组，工作日和周末用过的餐盒都收，每天傍晚回收。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 4, "quote": "紫芋便当组，保温包试装过了，一包能放八份饭。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 5, "quote": "紫芋便当组，酸奶赠送取消，现在每份随餐送一个蜜橘。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 6, "quote": "紫芋便当组，餐盒先只收工作日的建议还没定。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 7, "quote": "紫芋便当组，有人提议在备注里画个圈表示免辣，尚未定下来。", "at": "2026-12-09T10:00:00+08:00"}],
+    "output": {"status": "answer", "sentences": [{"text": "点单时口味栏选「清淡」，厨师就会把辣椒全部去掉。", "cites": [2]}, {"text": "不用在备注里画圈，画圈表示免辣还只是提议，没定下来。", "cites": [7]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "点单时口味栏选「清淡」，厨师就会把辣椒全部去掉。", "cites": [2]}, {"text": "原话是“紫芋便当组，有人提议在备注里画个圈表示免辣，尚未定下来。”", "cites": [7]}], "evidence": [2, 7]}
+  },
+  {
+    "name": "keep the 500 to 300 amendment across records",
+    "question": "苗圃的导览图印几份？",
+    "keywords": ["苗圃 导览图"],
+    "evidence": [{"n": 1, "quote": "苗圃，导览图原想印500份。", "at": "2026-12-09T10:00:00+08:00"}, {"n": 2, "quote": "苗圃，导览图定稿改成300份。"}],
+    "output": {"status": "answer", "sentences": [{"text": "导览图印500份。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“苗圃，导览图定稿改成300份。”", "cites": [2]}, {"text": "原话是“苗圃，导览图原想印500份。”", "cites": [1]}], "evidence": [1, 2]}
+  },
+  {
+    "name": "keep the 500 to 300 amendment within one version",
+    "question": "苗圃的导览图印几份？",
+    "keywords": ["苗圃 导览图"],
+    "evidence": [{"n": 1, "quote": "苗圃，导览图原想印500份。", "version": "single"}, {"n": 2, "quote": "苗圃，导览图定稿改成300份。", "version": "single"}],
+    "output": {"status": "answer", "sentences": [{"text": "导览图印500份。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“苗圃，导览图定稿改成300份。”", "cites": [2]}, {"text": "原话是“苗圃，导览图原想印500份。”", "cites": [1]}], "evidence": [1, 2]}
+  },
+  {
+    "name": "one version can contain two different decisions",
+    "question": "苗圃的导览图什么颜色？",
+    "keywords": ["苗圃 导览图"],
+    "evidence": [{"n": 1, "quote": "苗圃，导览图用绿色。", "version": "single"}, {"n": 2, "quote": "苗圃，浇水改到下午。", "version": "single"}],
+    "output": {"status": "answer", "sentences": [{"text": "苗圃，导览图用绿色。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "苗圃，导览图用绿色。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "an earlier change cannot override the final decision",
+    "keywords": ["导览图"],
+    "evidence": [{"n": 1, "quote": "导览图改成300份。", "at": "2026-12-09T10:00:00+08:00"}, {"n": 2, "quote": "导览图最终印500份。"}],
+    "output": {"status": "answer", "sentences": [{"text": "导览图最终印500份。", "cites": [2]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "导览图最终印500份。", "cites": [2]}], "evidence": [2]}
+  },
+  {
+    "name": "preserve a stated confirmation",
+    "evidence": [{"n": 1, "quote": "确认用绿色。"}],
+    "output": {"status": "answer", "sentences": [{"text": "确认用绿色。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "确认用绿色。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "preserve a stated negation",
+    "evidence": [{"n": 1, "quote": "不印折页。"}],
+    "output": {"status": "answer", "sentences": [{"text": "不印折页。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "不印折页。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "preserve a stated amount",
+    "evidence": [{"n": 1, "quote": "总价为五百元。"}],
+    "output": {"status": "answer", "sentences": [{"text": "总价为五百元。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "总价为五百元。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "preserve a stated measurement",
+    "evidence": [{"n": 1, "quote": "幕布实测宽两米六。"}],
+    "output": {"status": "answer", "sentences": [{"text": "幕布实测宽两米六。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "幕布实测宽两米六。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "preserve a stated assignee",
+    "evidence": [{"n": 1, "quote": "校对由接待员负责。"}],
+    "output": {"status": "answer", "sentences": [{"text": "校对由接待员负责。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "校对由接待员负责。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "preserve a stated new date",
+    "evidence": [{"n": 1, "quote": "寄样改到周一。"}],
+    "output": {"status": "answer", "sentences": [{"text": "寄样改到周一。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "寄样改到周一。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "do not turn conditional confirmation into a decision",
+    "evidence": [{"n": 1, "quote": "若试用通过就确认用绿色。"}],
+    "output": {"status": "answer", "sentences": [{"text": "用绿色。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“若试用通过就确认用绿色。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "do not turn rejected proposal into a decision",
+    "evidence": [{"n": 1, "quote": "不是暂拟用绿色，最终决定用黄色。"}],
+    "output": {"status": "answer", "sentences": [{"text": "用绿色。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“不是暂拟用绿色，最终决定用黄色。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "do not turn tentative amount into a decision",
+    "evidence": [{"n": 1, "quote": "预算试算五百元，尚待审批。"}],
+    "output": {"status": "answer", "sentences": [{"text": "预算五百元。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“预算试算五百元，尚待审批。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "do not turn assignee into a decision",
+    "evidence": [{"n": 1, "quote": "拟由接待员负责，等主管确认。"}],
+    "output": {"status": "answer", "sentences": [{"text": "接待员负责。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“拟由接待员负责，等主管确认。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "do not turn new date into a decision",
+    "evidence": [{"n": 1, "quote": "建议改到周一，待确认。"}],
+    "output": {"status": "answer", "sentences": [{"text": "改到周一。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“建议改到周一，待确认。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "uncertainty in a paraphrase cannot excuse changing a number",
+    "evidence": [{"n": 1, "quote": "估计宽三米，有待复核。"}],
+    "output": {"status": "answer", "sentences": [{"text": "估计宽五米。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“估计宽三米，有待复核。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a mixed passage is not just a proposal",
+    "evidence": [{"n": 1, "quote": "初步考虑红色，最终确认改用蓝色。"}],
+    "output": {"status": "answer", "sentences": [{"text": "最终确认改用蓝色。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“初步考虑红色，最终确认改用蓝色。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "preserve an English estimate",
+    "language": "en",
+    "evidence": [{"n": 1, "quote": "Estimated width is three metres, pending review."}],
+    "output": {"status": "answer", "sentences": [{"text": "The width is three metres.", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "Only a preliminary account was found. The record says “Estimated width is three metres, pending review.”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a coverage warning cites the affected line",
+    "partial": true,
+    "question": "最早什么时候寄样？",
+    "evidence": [{"n": 1, "quote": "海报是蓝色。"}, {"n": 2, "quote": "票价待定。"}, {"n": 3, "quote": "盒饭已发放。"}, {"n": 4, "quote": "校样周五寄出。"}],
+    "output": {"status": "answer", "sentences": [{"text": "最早是周五。", "cites": [4]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只核对了部分原文，无法确认完整结果。", "cites": [4]}], "evidence": [4]}
+  },
+  {
+    "name": "a count warning cites the affected line",
+    "partial": true,
+    "question": "寄样几次？",
+    "evidence": [{"n": 1, "quote": "海报是蓝色。"}, {"n": 2, "quote": "票价待定。"}, {"n": 3, "quote": "盒饭已发放。"}, {"n": 4, "quote": "校样周五寄出。"}],
+    "output": {"status": "answer", "sentences": [{"text": "一共寄出三次。", "cites": [4]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "本次核对了 4 条不同的原始记录，不能据此确定实际总数。", "cites": [4]}], "evidence": [4]}
+  },
+  {
+    "name": "a partial search does not hide a separately supported instruction",
+    "partial": true,
+    "evidence": [{"n": 1, "quote": "海报是蓝色。"}, {"n": 2, "quote": "票价待定。"}, {"n": 3, "quote": "盒饭已发放。"}, {"n": 4, "quote": "校样周五寄出。"}],
+    "output": {"status": "answer", "sentences": [{"text": "海报是蓝色。", "cites": [1]}, {"text": "最晚周五寄样。", "cites": [4]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "海报是蓝色。", "cites": [1]}, {"text": "只核对了部分原文，无法确认完整结果。", "cites": [4]}], "evidence": [1, 4]}
+  },
+  {
+    "name": "a local total in the quoted recipe does not count records",
+    "question": "这个汤怎么做？",
+    "partial": true,
+    "evidence": [{"n": 1, "quote": "一锅总共加两勺盐。"}],
+    "output": {"status": "answer", "sentences": [{"text": "一锅总共加两勺盐。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "一锅总共加两勺盐。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "do not transplant all into a different claim",
+    "partial": true,
+    "evidence": [{"n": 1, "quote": "辣椒全部去掉。"}],
+    "output": {"status": "answer", "sentences": [{"text": "全部记录都要求免辣。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只核对了部分原文，无法确认完整结果。", "cites": [1]}], "evidence": [1]}
   }
 ]
