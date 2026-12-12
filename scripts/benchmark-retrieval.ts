@@ -17,10 +17,10 @@ import { runAnswers, type Recording } from "./benchmark-ask-answers.ts";
 import topics from "./fixtures/retrieval-trial.json";
 
 const [mode, file, ...rest] = Bun.argv.slice(2);
-const answers = mode === "--replay-answers" || mode === "--codex-answers";
+const answers = mode === "--replay-answers" || mode === "--codex-answers" || mode === "--codex-absent";
 const control = mode === "--control", replay = mode === "--replay" || answers;
-assert(!rest.length && (((control || mode === "--replay-answers") && !file) || (file && ["--replay","--codex","--resume","--codex-answers"].includes(mode))),
-  "usage: bun scripts/benchmark-retrieval.ts --control | --codex NEW_FILE | --resume FILE | --replay FILE | --replay-answers | --codex-answers NEW_FILE");
+assert(!rest.length && (((control || mode === "--replay-answers") && !file) || (file && ["--replay","--codex","--resume","--codex-answers","--codex-absent"].includes(mode))),
+  "usage: bun scripts/benchmark-retrieval.ts --control | --codex NEW_FILE | --resume FILE | --replay FILE | --replay-answers | --codex-answers NEW_FILE | --codex-absent NEW_FILE");
 const dates = ["2026-06-08", "2026-06-20"];
 const types = ["literal", "compound", "paraphrase", "revision", "contrast", "absent"];
 const cap = 4;
@@ -142,10 +142,12 @@ function inspect(prompt: string, c: Item) {
   });
 }
 
-async function measureAnswers(mode: "--replay-answers" | "--codex-answers") {
-  const rows = readFileSync(join(import.meta.dir, "fixtures/ask-decisions.jsonl"), "utf8").trim().split("\n")
-    .map(line => JSON.parse(line) as Recording);
-  assert.equal(rows.length, 19);
+async function measureAnswers(mode: "--replay-answers" | "--codex-answers" | "--codex-absent") {
+  // --codex-absent asks the 20 questions that have no answer in the library; any reply must be read by hand.
+  const absent = mode === "--codex-absent";
+  const rows = absent ? items.filter(c => !c.target).map(c => ({ id: c.id, topic: c.topic, question: c.question.slice(c.topic.length + 1) }) as Recording)
+    : readFileSync(join(import.meta.dir, "fixtures/ask-decisions.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line) as Recording);
+  assert.equal(rows.length, absent ? 20 : 19);
   assert.equal(new Set(rows.map(row => row.id)).size, rows.length);
   const trials = rows.map(before => {
     const c = items[before.id];
@@ -155,10 +157,10 @@ async function measureAnswers(mode: "--replay-answers" | "--codex-answers") {
     const plans = journal.get("plan-" + batch + "-" + (topic - topic % 10))?.value as Record<string, Plan>;
     const plan = plans["q" + topic % 10];
     assert(ajv.validate(PLAN_SCHEMA, plan));
-    return { ...c, plan, before, now: Date.parse(c.at(1370)),
+    return { ...c, plan, before: absent ? undefined : before, now: Date.parse(c.at(1370)),
       inspect: (prompt: string) => labels(inspect(prompt, c)), label: (quote: string) => byBody.get(quote)?.label };
   });
-  await runAnswers(ctx, trials, mode, file);
+  await runAnswers(ctx, trials, absent ? "--codex-answers" : mode, file);
 }
 
 // Capture the production planner prompt, then time the first search using the recorded plan.
