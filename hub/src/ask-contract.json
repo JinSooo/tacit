@@ -24,6 +24,44 @@
       "calendar": "(?:前|这|那|最近|过去|上|下)几(?:天|年|周|个月|小时|分钟)|[0-9]{2,4}[-/][0-9]{1,2}[-/][0-9]{1,2}|[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?|[0-9０-９]{1,4}(?:年|月|日|号|点)|\\b(?:last|first) +(?:(?:[0-9]+|few|two|three|four) +)?(?:hours?|days?|weeks?|weekends?|months?|quarters?|years?|nights?|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december)\\b"
     }
   },
+  "statistics": {
+    "dates": {
+      "today": "今天|today",
+      "yesterday": "昨天|yesterday",
+      "before": "前天",
+      "thisWeek": "本周|这周|this week",
+      "lastWeek": "上周|上星期|last week",
+      "seven": "(?:最近|过去|近) ?(?:7|七) ?天|(?:the )?(?:past|last) (?:7|seven) days",
+      "day": "[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    },
+    "phrase": "(?:包含|含有|提到|关于|mentioning |about |containing )? ?[“「\"]([^”」\"]{1,120})[”」\"](?:的)?",
+    "term": "(?:包含|含有|提到|关于)([^的，？。？！“”「」\"]{1,120})的(?=录音|记录|微信|笔记)",
+    "recordedFor": "(?:总共|一共|共)?(?:录了音?|录音)(?:总共|一共|共)?(?:录了|有)?(?:多长时间|多久)|how long did (?:we|i) record(?: in total)?",
+    "audio": "录音(?:记录|片段)?|\\brecordings?\\b",
+    "wechat": "微信(?:消息|记录)?",
+    "note": "笔记(?:记录)?",
+    "count": "(?:总共|一共|共)?(?:有|有过|记录了)?(?:多少|几)条?(?:原始)?记录|(?:原始)?记录(?:总共|一共|共)?(?:有)?(?:多少|几)条?|(?:原始)?记录(?:数|总数|条数)(?:是|有)?(?:多少)?|how many records?(?: (?:are|were) there)?(?: in total)?|(?:what is )?(?:the )?(?:total )?(?:number|count) of records",
+    "duration": "(?:记录的?)?(?:总|累计|合计)时长(?:是|有)?(?:多少|多长|多久)?|(?:总|累计|合计)记录时长(?:是|有)?(?:多少|多长)?|记录(?:总共|一共|共)(?:有|了)?(?:多长时间|多久|多少秒)|(?:what is )?(?:the )?total duration of (?:the )?records?|how long (?:are|were) (?:the )?records? in total",
+    "first": "(?:最早(?:的)?(?:一条|1条)?|第一条)(?:原始)?记录(?:的时间|时间)?(?:在|是|发生在|来自)?(?:哪天|什么时候|几点|何时)?|(?:when was )?(?:the )?(?:first|earliest|oldest) record",
+    "last": "(?:最晚(?:的)?(?:一条|1条)?|最新(?:的)?(?:一条|1条)?|最后一条)(?:原始)?记录(?:的时间|时间)?(?:在|是|发生在|来自)?(?:哪天|什么时候|几点|何时)?|(?:when was )?(?:the )?(?:last|latest|newest) record",
+    "zh": {
+      "count": "符合条件的原始记录共 {n} 条。",
+      "duration": "共 {n} 条原始记录，重叠时间只算一次，合计 {seconds} 秒。",
+      "unknown": "共 {n} 条原始记录，其中 {missing} 条缺少有效结束时间，无法计算总时长。",
+      "first": "最早一条记录开始于 {time}。",
+      "last": "最晚一条记录开始于 {time}。"
+    },
+    "en": {
+      "count": "Found {n} records in this selection.",
+      "duration": "These {n} records cover {seconds} seconds, counting overlapping time once.",
+      "unknown": "Of {n} records, {missing} lack a valid end time. Total duration is unknown.",
+      "first": "The earliest record started at {time}.",
+      "last": "The latest record started at {time}.",
+      "single": "Found one record in this selection.",
+      "durationOne": "This record covers {seconds} seconds.",
+      "unknownOne": "The record has no valid end time. Its duration is unknown."
+    }
+  },
   "querySchema": {
     "type": "object",
     "additionalProperties": false,

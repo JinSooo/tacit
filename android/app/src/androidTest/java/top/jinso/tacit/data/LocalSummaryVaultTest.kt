@@ -64,6 +64,7 @@ class LocalSummaryVaultTest {
 
         val revisions = requireNotNull(vault.summaryInputRevisions(listOf(a, b)))
         assertEquals(mapOf(a to a, b to "00000000000000000000000005"), revisions)
+        assertEquals(revisions, vault.askRevisions(listOf(a, b)))
         val evidence = listOf(listOf(ConversationPointSource(b, "00000000000000000000000005", 0)))
         val rewritten = old.copy(summary = expect.getString("savedSummary"), points = listOf(expect.getString("savedSummary")),
             pointSources = evidence)
@@ -101,6 +102,7 @@ class LocalSummaryVaultTest {
             vault.saveSyncConnection(null) // disconnect
             assertFalse(id, vault.saveOwnSummary(own, revisions))
             assertNull(id, vault.summaryInputRevisions(listOf(a, b)))
+            assertEquals(id, mapOf(a to a), vault.askRevisions(listOf(a, b)))
             val expect = freshness(id).getJSONObject("expect")
             when (id) {
                 "exit-summary" -> assertEquals(expect.getJSONArray("textsRemain").length(), listOf(a, b).count { vault.get(it) != null })

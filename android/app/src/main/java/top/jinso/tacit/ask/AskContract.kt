@@ -11,6 +11,7 @@ import java.time.Instant
 internal object AskContract {
     private val contract = JSONObject(ASK_CONTRACT_JSON)
     private val rules = contract.getJSONObject("rules")
+    val statistics = contract.getJSONObject("statistics")
     val planSchema = contract.getJSONObject("planSchema")
     val answerSchema = contract.getJSONObject("answerSchema")
     private val querySchema = planSchema.getJSONObject("properties").getJSONObject("queries")
@@ -50,7 +51,7 @@ internal data class AskQuery(val keywords: String, val from: String?, val to: St
 
 internal data class AskEvidence(
     val n: Int, val recordId: String, val versionId: String, val source: String, val start: Instant,
-    val title: String, val quote: String,
+    val title: String, val quote: String, val endMillis: Long? = null,
 )
 
 internal data class AskSentence(val text: String, val cites: List<Int>) {
