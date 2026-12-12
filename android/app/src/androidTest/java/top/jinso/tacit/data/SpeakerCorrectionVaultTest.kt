@@ -136,6 +136,27 @@ class SpeakerCorrectionVaultTest {
         assertNull(arrived.awaiting)
     }
 
+    /** Final review 2026-12-12 item 2: the computer deleted its version before the phone pulled it. */
+    @Test fun aDraftWaitingForAComputerVersionThatWasDeletedCanBeSavedAgain() = isolated {
+        vault.pairSyncConnection(JSONObject().put("hub", hub.hub).put("device", hub.device))
+        val root = transcript()
+        val first = vault.uploadBatch(hub).map { it.first }
+        vault.applyUploadReceipt(hub, first, JSONObject().put("accepted", first.size).put("duplicates", 0).put("rejected", JSONArray()))
+        val speaker = vault.correctConversationSpeaker(root, TranscriptLineCorrection(root, 0, "Fold the card.", "我"), "对方 2")
+        val sent = vault.uploadBatch(hub).map { it.first }
+        vault.correctConversationLine(root, TranscriptLineCorrection(speaker, 1, "Bring the blue paper."), "Bring the red paper.")
+        val computer = Ids.next()
+        val refusal = JSONObject().put("index", 0).put("status", 409).put("errors", JSONArray(listOf(LINE_CORRECTION_CONFLICT)))
+            .put("conflict", JSONObject().put("current_revision_id", computer).put("current_text", "Fold the blue card."))
+        vault.applyUploadReceipt(hub, sent, JSONObject().put("accepted", 0).put("duplicates", 0).put("rejected", JSONArray(listOf(refusal))))
+        assertEquals(computer, requireNotNull(vault.conflictedConversationLines(root)[1]).awaiting?.revisionId)
+
+        vault.applyChanges(hub, listOf(RecordChange.Delete(computer, null, null)))
+        val released = requireNotNull(vault.conflictedConversationLines(root)[1])
+        assertEquals("Bring the red paper.", released.input)
+        assertNull(released.awaiting)
+    }
+
     /** Review 2026-12-12 item 8: the name of a speaker whose only line was changed vanished from "Restore". */
     @Test fun theOriginalSpeakerKeepsItsNameAfterTheirLastLineWasChanged() = isolated {
         val root = transcript()

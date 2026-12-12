@@ -1085,8 +1085,9 @@ class Vault(
                 lineConflictHeads[refused]?.let { head -> if (sameLine) head else TranscriptLineConflict(head.revisionId, null) }
                     ?: TranscriptLineConflict(it.drop(1).ifEmpty { null }, null)
             }
+            // A version the computer deleted before it arrived never will; the draft then works from what is current.
             val awaiting = conflict?.takeIf {
-                it.revisionId == null || this@Vault.get(it.revisionId) == null
+                it.revisionId == null || this@Vault.get(it.revisionId) == null && !isRecordDeleted(it.revisionId)
             }
             storedLineReplacement(previous.body, version.body, edit)?.let { put(edit.lineIndex, RejectedConversationLine(it, awaiting)) }
         }
