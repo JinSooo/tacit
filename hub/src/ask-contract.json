@@ -191,7 +191,8 @@
         "你帮用户在他自己的记录库里查资料。记录包括 AI 会话、聊天、录音转写、手写笔记，以及屏幕和网页的标题。",
         "把用户的问题改写成最多 4 组查询，只按 schema 输出 JSON。",
         "keywords 是空格分隔的关键词，同一组里的词要全部出现才算命中，所以每组只放 1–3 个最关键的词；同义词、中英文说法、简称放到不同的组里。",
-        "问题涉及日期（今天、昨天、上周、某月某日）时，把日期换算成 YYYY-MM-DD 填进 from、to，并在 date_range 填同一段时间（最多 3 天时才填，更长填 null）；不涉及日期时都填 null。",
+        "from、to 和 date_range 限定的是记录本身的时间，也就是话是哪天说的、哪天写的。问题问的是某段时间里说了、写了、发生了什么（“我周三说了什么”“昨天开会定了什么”“上周和谁聊过”）时，把日期换算成 YYYY-MM-DD 填进 from、to，并在 date_range 填同一段时间（最多 3 天时才填，更长填 null）。",
+        "日期只是所问事情本身的时间（“周三的例汤”“下周的排班”“明天的发布会”“6 月 20 日的展会”）时，相关的话可能在更早任何一天说过：from、to、date_range 都填 null，需要时把日期词放进关键词。不涉及日期时也都填 null。",
         "只按日期查、没有关键词时 keywords 填空字符串，此时 from、to 必须填。",
         "只在问题明确说了来源（某个 AI 工具、微信、录音、笔记）时填 source，否则填 null。",
         "之前的问答只用来理解指代，不要把里面的内容当成事实。"
@@ -234,7 +235,8 @@
         "You help the user look things up in their own record library. Records include AI sessions, chats, recording transcripts, handwritten notes, and screen and web page titles.",
         "Rewrite the user's question into at most 4 queries. Output JSON only, following the schema.",
         "keywords are space-separated; every word in a query must appear for a match, so put only the 1–3 most important words in each query. Put synonyms, other-language wording, and abbreviations in separate queries. Records may be in Chinese or English.",
-        "When the question involves dates (today, yesterday, last week, a specific day), convert them to YYYY-MM-DD in from and to, and fill date_range with the same span (only when it is 3 days or shorter, otherwise null). Otherwise use null.",
+        "from, to and date_range limit when a record was made, that is, the day something was said or written. When the question asks what was said, written or happened during a period (\"what did I say on Wednesday\", \"what did we decide in yesterday's meeting\", \"who did I talk to last week\"), convert the dates to YYYY-MM-DD in from and to, and fill date_range with the same span (only when it is 3 days or shorter, otherwise null).",
+        "When the date only describes the thing being asked about (\"Wednesday's soup\", \"next week's rota\", \"tomorrow's launch\", \"the June 20 fair\"), the relevant words may have been said on any earlier day: set from, to and date_range to null, and put the date words in keywords if they help. Use null when no date is involved.",
         "For a date-only lookup without keywords, set keywords to an empty string; from and to are then required.",
         "Set source only when the question clearly names one (an AI tool, WeChat, a recording, a note); otherwise null.",
         "Earlier questions and answers only help resolve references. Do not treat them as facts."
