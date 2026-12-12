@@ -174,4 +174,23 @@ class ConversationSourcesTest {
         val references = listOf(emptyList(), listOf(source(1)))
         assertEquals(references, availablePointSources(references, mapOf(record.id to transcript)))
     }
+
+    @Test fun longReadingSkipsEmptyTimeIntervalsAndUsesTheFirstAvailableTurn() {
+        val cases = JSONArray(File("../../schema/fixtures/conversation-chapters.json").readText())
+        for (index in 0 until cases.length()) {
+            val row = cases.getJSONObject(index)
+            val starts = row.getJSONArray("starts")
+            val indices = row.getJSONArray("indices")
+            val times = List(starts.length()) { starts.getLong(it) }
+            assertEquals(List(indices.length()) { indices.getInt(it) }, conversationChapterIndices(times))
+        }
+        val body = "我：第一段。\n对方 1：第二段。"
+        val root = record.copy(body = body)
+        val reading = ConversationTranscript(root, root)
+        val details = mapOf(root.id to TranscriptDetail(body, spokenAt = mapOf(0 to 35000L, 1 to 1_235_000L)))
+        val turns = readableConversation(listOf(reading), details)
+        assertEquals(listOf(0 to 35000L, 1 to 1_235_000L), conversationChapters(turns, listOf(reading), details))
+        val stale = reading.copy(revision = root.copy(id = "changed"))
+        assertTrue(conversationChapters(turns, listOf(stale), details).isEmpty())
+    }
 }
