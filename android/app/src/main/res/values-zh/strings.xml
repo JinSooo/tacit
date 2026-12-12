@@ -613,6 +613,7 @@
     <string name="copy_conversation">复制整场对话</string>
     <string name="share_conversation">分享对话</string>
     <string name="share_preview">分享预览</string>
+    <string name="conversation_jump_time">按时间跳转</string>
     <string name="share_summary_only">只分享摘要</string>
     <string name="share_first_only">只分享第一段</string>
     <string name="share_readable_all">改为分享整场对话</string>
