@@ -356,12 +356,12 @@ function accuracyMcp() {
   ].flatMap(value => ["-c", value]);
 }
 
-async function main(args: string[]) {
+export async function runAgentAccuracy(args: string[], connectionOverride?: CodexConnection) {
   if (args[0] === "--help") { console.log(usage); return; }
   const regrade = args[1] === "--regrade" ? args[2] : undefined;
   if (args.length !== 1 && !(args.length === 3 && regrade)) throw new Error(usage);
   const data = await loadDataset(args[0]!);
-  const connection = await codexConnection();
+  const connection = connectionOverride ?? await codexConnection();
   const previous = regrade ? new Map((await readFile(regrade, "utf8")).split("\n").filter(Boolean)
     .map(line => object(JSON.parse(line))).filter(row => row?.type === "question").map(row => [String(row!.id), row!])) : null;
   let mcp: string[] | undefined;
@@ -411,7 +411,7 @@ async function main(args: string[]) {
 }
 
 if (import.meta.main) {
-  try { await main(process.argv.slice(2)); }
+  try { await runAgentAccuracy(process.argv.slice(2)); }
   catch (error) {
     console.error(error instanceof SyntaxError ? "题集不是有效 JSON" : error instanceof Error ? error.message : "准确率测量失败");
     process.exitCode = 1;
