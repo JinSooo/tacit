@@ -5,7 +5,7 @@ import { AgentReads } from "../src/agent.ts";
 import { AudioStore } from "../src/audio.ts";
 import { correctionKey, replaceSpeaker, speakerChoices, speakerCorrectionKey, type SpeakerCorrection } from "../src/conversation-line-correction.ts";
 import { setParticipantAlias } from "../src/conversation-participant-alias-write.ts";
-import { conversationDetail, conversationsIn, groupSummaryLines, saveSummary, speakerNamer } from "../src/conversations.ts";
+import { conversationDetail, conversationsIn, groupSummaryLines, saveLineRoles, saveSummary, speakerNamer } from "../src/conversations.ts";
 import { createHandler } from "../src/server.ts";
 import { fixture, setup } from "./helpers.ts";
 
@@ -249,6 +249,34 @@ test("changing 对方 1 to 对方 2 on a Mac recording reads 对方 2 in the rea
       ["对方 2", "展架放在左边，橙色纸鸢交给阿林来挂"], ["对方 1", "蓝色纸鸢也放左边"],
     ]);
     expect(summarySpeakers(db, root)).toEqual(["对方 2", "对方 2", "对方 1"]);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+// Review 2026-12-12 item 5: any correction dropped the per-line "我" confirmed on the recording, even after undo.
+test("per-line roles stay on unchanged lines after sentence and speaker edits, and undo reads like the recording", () => {
+  const ctx = setup();
+  try {
+    const { db } = ctx;
+    const { root, ref } = macWithVoices(db, "[10:10:01] 对方 1：展架放在左边\n[10:10:04] 对方 2：橙色纸鸢交给我来挂",
+      [["10:10:01", "S1"], ["10:10:04", "S2"]]);
+    saveLineRoles(db, ref, root.id, [{ at: "10:10:04", line_index: 1, role: "self" }]);
+    const speakers = () => conversationDetail(db, root.id).turns.map(t => t.speaker);
+    expect(speakers()).toEqual(["对方 1", "我"]);
+    const toMe = speakerEdit(root, root, 0, "我");
+    expect(db.ingest([toMe]).accepted).toBe(1);
+    expect(conversationDetail(db, root.id).turns.map(t => [t.speaker, t.text])).toEqual([["我", "展架放在左边，橙色纸鸢交给我来挂"]]);
+    expect(summarySpeakers(db, root)).toEqual(["我", "我"]);
+    const undo = speakerEdit(root, { id: toMe.id, body: toMe.body }, 0, "对方 1");
+    expect(db.ingest([undo]).accepted).toBe(1);
+    expect(speakers()).toEqual(["对方 1", "我"]);
+    expect(summarySpeakers(db, root)).toEqual(["对方 1", "我"]);
+    const text = fixture({ source: "manual.correction", corrects: root.id, capture: { method: "manual" },
+      t_start: "2026-12-10T10:13:00+08:00", body: undo.body.replace("展架放在左边", "展架放在右边"),
+      context: { extra: { [correctionKey]: { expected_revision_id: undo.id, line_index: 0, original_text: "展架放在左边" } } } });
+    expect(db.ingest([text]).accepted).toBe(1);
+    expect(speakers()).toEqual(["对方 1", "我"]);
   } finally {
     ctx.cleanup();
   }
