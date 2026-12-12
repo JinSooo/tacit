@@ -857,7 +857,7 @@ final class AudioCoordinator: @unchecked Sendable {
         }
         let started = performMaintenance(operation: {
           let lease = try storage.lockWorker()
-          defer { try? lease.close() }
+          defer { lease.releaseWorkerLock() }
           let (meta, clip) = try storage.resolveRecoveryPlayback(request)
           try policy.check(meta)
           return try WorkerLogic.wav(storage.readSamples(clip.id, meta: meta, selected: clip))
@@ -1116,7 +1116,7 @@ final class AudioCoordinator: @unchecked Sendable {
     let revision = inventoryRevision, keepPending = audioRoute?.remote != nil
     return performMaintenance(operation: {
       if !store.allowsRelisten, let lease = try? store.lockWorker() {
-        defer { try? lease.close() }
+        defer { lease.releaseWorkerLock() }
         do { try store.clearRelistenIndices() } catch { fputs("relisten_index_clear_failed\n", stderr) }
       }
       if let retentionDays {

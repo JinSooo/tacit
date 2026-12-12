@@ -166,7 +166,12 @@ func fixture(_ samples: [[Float]], meetings: [String] = [], age: TimeInterval = 
 
   let busy = try store.lockWorker()
   #expect(throws: AudioError.self) { try store.removeSavedAudio(plan, pendingSamples: []) }
-  try busy.close()
+  // Simulate the descriptor a concurrent spawn holds until exec. The real
+  // owner has finished, so cleanup must be able to acquire the lock right away.
+  let inherited = dup(busy.fileDescriptor)
+  try #require(inherited >= 0)
+  defer { _ = close(inherited) }
+  busy.releaseWorkerLock()
   #expect(try store.removeSavedAudio(plan, pendingSamples: [accepted.id]) == 0)
   #expect(try store.removeSavedAudio(plan, pendingSamples: []) == bytes)
   #expect(try store.removeSavedAudio(plan, pendingSamples: []) == 0)
