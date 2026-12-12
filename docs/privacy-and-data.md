@@ -13,7 +13,7 @@ Tacit is designed to keep your personal history under your own control while bei
 | --- | --- | --- |
 | **Database (`history.db`)** | Yes | Encrypted locally with SQLCipher. |
 | **Screenshots** | Memory only | Used transiently in memory for Screen text extraction and never written to disk. |
-| **Screen text** | Yes | Mac 0.17.0 has no 48-hour expiry. In the development branch, text is searchable for 48 hours after the activity ends, then cleared from the active database and search index while the app, title, URL, duration, and capture method remain. |
+| **Screen text** | Yes | From Mac 0.18.0, text is searchable for 48 hours after the activity ends, then cleared from the active database and search index while the app, title, URL, duration, and capture method remain. Earlier versions have no 48-hour expiry. |
 | **Original audio** | Yes (by default) | Cloud transcription sends speech clips to your chosen provider. Encrypted locally on the recording device; retained for 7 days by default (configurable to custom days or **Don't auto-delete**). |
 | **Summary model requests** | Depends on model | Sent to the provider you configure in **Settings › AI › Summary model** on Mac or **Settings › AI models** on Windows (Anthropic, OpenAI-compatible API, the model service used by your signed-in Claude Code / Codex account, or a self-hosted OpenAI-compatible endpoint). |
 | **Android conversation search and sharing** | Search stays on the phone | **Search** uses local transcripts and computer timelines already saved on the phone. **Share** hands the conversation text to the Android app you choose. **Copy** puts the same text on the clipboard. |
@@ -76,10 +76,9 @@ On Android, open **Settings › Advanced › Export and import**. The phone expo
 ### Automatic capture exclusions
 
 - **Password managers**: Screen capture automatically skips common password managers (such as Apple Passwords, Keychain Access, 1Password, Bitwarden, LastPass, Dashlane, Proton Pass, and on Windows also KeePass, KeePassXC, Enpass, RoboForm, NordPass, and system credential/lock screens). On Windows, Tacit also skips password fields and avoids screenshot text recognition in windows that contain them or in recognized remote desktop and virtual machine windows.
-- **App and website exclusions on Mac (development branch)** apply to future screen captures and browser visits on this Mac, including subdomains. Resuming capture does not import visits made during the exclusion. Existing records stay searchable. Audio, WeChat and AI sessions have separate controls. For a browser that does not expose its address reliably, exclude the app or pause capture. Active rules are stored locally. After removal, a hash and time range remain to prevent backfill.
+- **App and website exclusions on Mac (0.18.0 and later)** apply to future screen captures and browser visits on this Mac, including subdomains. Resuming capture does not import visits made during the exclusion. Existing records stay searchable. Audio, WeChat and AI sessions have separate controls. For a browser that does not expose its address reliably, exclude the app or pause capture. Active rules are stored locally. After removal, a hash and time range remain to prevent backfill.
 - **Private browser windows**: Detected by window title. Because browser titles vary across browsers and languages, some private windows may not be detected—pause Tacit manually before handling sensitive information.
 - **Pause anytime**: Use the menu bar left-click panel or shortcut on Mac, or the notification area tray icon on Windows, to pause all capture temporarily without changing your per-source toggles.
-- **No custom exclusion list yet**: Built-in filters are documented here; custom per-app exclusion rules are not exposed in settings in the current release.
 
 ### Secret redaction
 
