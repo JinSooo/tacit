@@ -6,6 +6,7 @@ import top.jinso.tacit.core.optionalString
 import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.data.liveDestination
 import top.jinso.tacit.i18n.AppLang
+import top.jinso.tacit.sync.DeviceStatus
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -398,8 +399,17 @@ internal typealias AskSender = suspend (String, JSONObject) -> JSONObject
 internal suspend fun askComputer(question: String, history: List<AskTurn>, language: AppLang, zone: ZoneId, send: AskSender): AskReply {
     val body = JSONObject().put("question", question).put("language", language.code)
         .put("history", JSONArray(history.takeLast(AskContract.maxHistory).map(AskTurn::json)))
+    val scoped = JSONObject(body.toString())
         .put("scope", JSONObject().put("time_zone", if (zone == ZoneOffset.UTC) "UTC" else zone.id))
-    return AskReply.read(send("ask", body))
+    val reply = try {
+        send("ask", scoped)
+    } catch (error: DeviceStatus) {
+        // Mac 0.17.0 and earlier reject the unregistered scope field with 400 before reading the question.
+        // Ask again without it; such a Mac reads dates in its own time zone.
+        if (error.status != 400) throw error
+        send("ask", body)
+    }
+    return AskReply.read(reply)
 }
 
 internal fun JSONArray.askObjects(): List<JSONObject> = (0 until length()).mapNotNull(::optJSONObject)

@@ -10,6 +10,7 @@ import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.sources.Sources
+import top.jinso.tacit.sync.DeviceStatus
 import top.jinso.tacit.ui.AudioConversationRow
 import top.jinso.tacit.ui.ParticipantNameHit
 import top.jinso.tacit.ui.PhoneConversationSearch
@@ -248,6 +249,28 @@ class PhoneAskTest {
         send(before, listOf("纸样 3", "纸样 4", "纸样 5"))
         session.clear()
         send(session.history(computer), emptyList())
+    }
+
+    @Test fun olderComputerThatRejectsTheTimeZoneScopeIsAskedAgainWithoutIt() = runBlocking {
+        val bodies = mutableListOf<JSONObject>()
+        val reply = askComputer("包装用什么颜色？", emptyList(), AppLang.ZH, zone) { _, body ->
+            bodies += body
+            if (body.has("scope")) throw DeviceStatus(400, "ask")
+            JSONObject().put("status", "not_found").put("queries", JSONArray())
+        }
+        assertNull(reply.error)
+        assertEquals(listOf(true, false), bodies.map { it.has("scope") })
+        assertEquals(setOf("question", "language", "history"), bodies[1].keys().asSequence().toSet())
+
+        bodies.clear()
+        val refused = runCatching {
+            askComputer("包装用什么颜色？", emptyList(), AppLang.ZH, zone) { _, body ->
+                bodies += body
+                throw DeviceStatus(403, "ask")
+            }
+        }.exceptionOrNull()
+        assertEquals(403, (refused as DeviceStatus).status)
+        assertEquals(1, bodies.size)
     }
 
     @Test fun completeStatisticsAreLocalAndIgnoreThePromptSizeLimit() = runBlocking {
