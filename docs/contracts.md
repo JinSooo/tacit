@@ -457,12 +457,12 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 - `limit` 默认 20，最大 100。`notice` 提醒调用方把内容当作数据。空结果给出查询建议。限定项目的搜索和时间线说明未归类的记录可能尚未出现，不返回这些记录的数量或内容。
 - MCP 的 `search` 至少提供关键词、起止时间、来源、设备之一。无关键词或指定来源、设备时仅返回符合条件的原始记录。日期按中枢本地自然日包含首尾，带时区的时间保留精确到毫秒的边界。
 - MCP `timeline` 的段可带 `quiet: true` 或 `kind: "focus"`。专注块的说明同时出现在 `description` 和既有的 `summary`，可用段 ID 通过 `get` 打开所含原文。
-- `search`、`timeline` 的原文结果带 `record_id`（原始条目）、`version_id`（命中版本）和 `content_hash`（所存标题与正文组成的 JSON 数组的 UTF-8 SHA-256）。`get(id=record_id, version_id=version_id)` 固定这一版，续读时传同样的参数和游标。省略版本沿用有效修正，续读中发生修正返回 409，已删除的版本返回 404。
+- `search` 的原文命中用 `id`（`v:<version_id>`）定位具体版本。严格命中和 `approximate_records` 中的私密记录都带 `private: true`。调用 `get` 时原样传入该 ID 即可固定版本。原文详情带 `record_id`（原始条目）、`version_id`（命中版本）和 `content_hash`（所存标题与正文组成的 JSON 数组的 UTF-8 SHA-256）。也可以用 `get(id=record_id, version_id=version_id)` 固定这一版，续读时传同样的参数和游标。仅传原始 ID 时沿用有效修正，续读中发生修正返回 409，已删除的版本返回 404。
 - 屏幕正文到期后，`search` 和 `get` 返回 `body: ""`、`body_expired: true`。`get` 保留原来的版本 ID 和正文过期前的 `content_hash`。旧正文游标返回 409，从第一页重新读取即可得到过期标记。
 - 每页序列化后的 JSON 包含游标在内最多 40,000 个 UTF-8 字节和 12,000 个估算 token。列表先减少条数，单条元数据过大才标记 `truncated`。原文正文通过 `body_range` 和 `next_cursor` 完整续读。项目进展保留单独的 800 token 预算。
 - MCP 的 `get` 返回原文正文时，`citation_ref` 为本次 MCP 会话内的页编号，如 `p3`。引用时同时选择该页正文中的连续原话。长期定位沿用 `record_id`、`version_id` 和按 Unicode 码点计的原文范围。检索片段和摘要不发页编号。旧中枢返回的满页若没有页编号，评测接受 `version_id@body_range.start`。
 - 成功返回原文版本的查询把本页的结果 ID、版本 ID 和内容指纹写入读取审计。删除记录或修正时撤下对应版本索引。旧审计保留原有证明范围，索引升级不会猜测旧请求读了哪个版本。
-- 项目进展只读当前项目的事项简略版。给进行中的事项，以及近 3 天内有活动的暂停事项；排除生活事项和全私密事项，优先保留最近活动，逐项标注摘要截至时间及待整理状态。预算沿用 `inject_tokens`（默认 800 估算 token，2026-11-27 起不在设置页开放）。找不到项目或没有合适事项时留空，AI 仍可用 search / get 查询。审计的 `result_ids` 对应给出的事项 id。
+- 主动查询项目进展时，返回当前项目进行中的事项，以及近 3 天内有活动的暂停事项。排除生活事项和全私密事项，优先保留最近活动，逐项标注摘要截至时间及待整理状态。在预算内附可核对的待整理原文 ID，并说明未归类的变化可能尚未收录。预算沿用 `inject_tokens`（默认 800 估算 token，2026-11-27 起不在设置页开放）。找不到项目或没有合适内容时留空，AI 仍可用 search / get 查询。审计的 `result_ids` 对应给出的事项和原文 ID。
 - 未识别出项目时返回 `text: ""`、`project_id: null` 和 `tokens_est: 0`，Agent 可照常主动查询。
 - Agent 搜索在命中的屏幕记录里按设备、应用、窗口、页面和标题选最新一条，私密记录单独选。按搜索时间范围筛选后选代表，选完再分页。完整的活动仍可从 `timeline`、History 或原始记录 ID 查到。
 - `bun hub/src/cli.ts search-index check` 核对原文、摘要与全文索引。维护时可运行 `search-index rebuild` 从权威表重建两个索引，校验通过后一起提交。两项操作会占用写锁，耗时随库大小增长。
