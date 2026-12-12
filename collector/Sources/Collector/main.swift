@@ -595,9 +595,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     sources.register(BlockSource("audio") { s in
       s.permissionName = "麦克风"
       s.permissionCheck = SystemPermissions.microphone
-      s.request = SystemPermissions.requestMicrophone
+      s.request = { [weak self] in self?.requestMicrophone(openSettingsIfDenied: true) }
       // 用户手动打开录音时解除"上次启动崩溃"的保护（与原来的菜单开关一致）；启动时不解除。
-      s.onEnable = { [weak self] user in if user { self?.audio.allowManualStart() } }
+      s.onEnable = { [weak self] user in
+        guard user, let self else { return }
+        audio.allowManualStart()
+        // 手动开启时接住系统弹窗的结果。只靠 Core Audio 启动时隐式申请，界面收不到回调。
+        if !paused { requestMicrophone(openSettingsIfDenied: false) }
+      }
       s.onApply = { [weak self] _ in self?.updateAudio() }
       s.describe = { [weak self] in
         // 第一行是今天的计数，第二行是麦克风，之后是问题：有问题时先说问题，让列表也标红。
@@ -789,6 +794,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   // MARK: 录音
+
+  private func requestMicrophone(openSettingsIfDenied: Bool) {
+    SystemPermissions.requestMicrophone(openSettingsIfDenied: openSettingsIfDenied) { [weak self] in
+      guard let self, !terminating else { return }
+      viewer.store.refreshCapture()
+      observeCaptureState()
+    }
+  }
 
   func updateAudio() {
     guard !terminating else { return }
