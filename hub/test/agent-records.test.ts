@@ -30,17 +30,22 @@ test("依据记录可按 ID 读取并续读完整 Unicode 原文，brief 不复�
   expect(text).toBe(record.body);
 });
 
-test("主动查询标出 private；修正返回有效版本且旧游标失效；删除后不可读", async () => {
-  const record = fixture({ body: "待修正".repeat(18000), sensitivity: "private" });
+test("公开修正返回有效版本且旧游标失效；转私密后拒绝续读；删除后不可读", async () => {
+  const record = fixture({ body: "待修正".repeat(18000) });
   ctx.db.ingest([record]);
   const first = await (await get(record.id)).json();
-  expect(first.item.private).toBe(true);
+  expect(first.item).not.toHaveProperty("private");
   expect(first.next_cursor).toBeTruthy();
-  const correction = fixture({ source: "manual.correction", corrects: record.id, body: "用户修正后的正文", sensitivity: "private", t_start: "2026-11-14T12:00:00+09:00" });
+  const correction = fixture({ source: "manual.correction", corrects: record.id, body: "用户修正后的正文", t_start: "2026-11-14T12:00:00+09:00" });
   ctx.db.ingest([correction]);
   const updated = await (await get(record.id)).json();
   expect(updated.item).toMatchObject({ id: record.id, version_id: correction.id, body: correction.body });
   expect((await get(record.id, "detail", first.next_cursor)).status).toBe(409);
+  const withdrawn = fixture({ source: "manual.correction", corrects: record.id, sensitivity: "private", t_start: "2026-11-15T12:00:00+09:00" });
+  expect(ctx.db.ingest([withdrawn]).accepted).toBe(1);
+  for (const response of [await get(record.id), await get(record.id, "detail", first.next_cursor), await get(withdrawn.id, "brief")]) {
+    expect(await response.json()).toEqual({ kind: "private_record" });
+  }
   ctx.db.deleteMany([record.id]);
   expect((await get(record.id)).status).toBe(404);
 });
