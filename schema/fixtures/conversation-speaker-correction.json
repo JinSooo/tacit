@@ -256,7 +256,7 @@
   ],
   "scenes": [
     {
-      "name": "两台设备同场：只改手机那份里的这一句，起名各按各的录音",
+      "name": "电脑和手机同时录下一场：只改手机那份里的这一句，名字和说话人各按各的录音",
       "roots": [
         { "source": "mac.audio", "device": "mac", "body": "[10:10:01] 对方 1：展架放在左边" },
         { "source": "android.audio", "device": "android-aaaaaaaa", "body": "[10:10:05] 对方 1：纸鸢放在右边\n[10:10:09] 我：红色那只也放右边" }
@@ -265,8 +265,8 @@
       "edit": { "root": 1, "line_index": 1, "new_speaker": "对方 1" },
       "candidates": [{ "speaker": "对方 1", "name": null }],
       "turns": [
-        { "speaker": "小海", "text": "展架放在左边" },
-        { "speaker": "对方 1", "text": "纸鸢放在右边，红色那只也放右边" }
+        [{ "speaker": "小海", "text": "展架放在左边" }],
+        [{ "speaker": "对方 1", "text": "纸鸢放在右边，红色那只也放右边" }]
       ]
     }
   ]
