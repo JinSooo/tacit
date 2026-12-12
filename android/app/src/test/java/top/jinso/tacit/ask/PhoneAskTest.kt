@@ -114,6 +114,20 @@ class PhoneAskTest {
         }
     }
 
+    @Test fun sevenMatchesDoNotMeanSixDeliveries() = runBlocking {
+        val index = searchIndex((1..7).map { record(it.toString(), "灯塔寄出校样。") })
+        var calls = 0
+        val result = askPhone("灯塔一共寄了多少份校样？", emptyList(), AppLang.ZH, start.atZone(zone), model = { _, prompt, _ ->
+            if (++calls == 1) {
+                JSONObject("""{"queries":[{"keywords":"灯塔","from":null,"to":null,"source":null}]}""")
+            } else {
+                assertTrue(prompt.contains("本次只核对了部分原文"))
+                JSONObject("""{"status":"answer","sentences":[{"text":"一共寄了 6 份。","cites":[1]}],"queries":[]}""")
+            }
+        }, search = { index.askEvidence(it, zone) }, stillReadable = { true })
+        assertEquals("本次核对了 6 条不同的原始记录，不能据此确定实际总数。", result.answer.sentences.single().text)
+    }
+
     @Test fun evidenceWithdrawnDuringModelCallCannotBeDisplayed() = runBlocking {
         val public = record("public", "样纸 选了灰蓝色。")
         var readable = true

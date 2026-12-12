@@ -26,5 +26,84 @@
       {"text": "成品用了灰蓝色。", "cites": [4, 3, 2, 1]}
     ], "queries": []},
     "expected": {"status": "answered", "sentences": [{"text": "成品用了灰蓝色。", "cites": [4, 3, 2]}], "evidence": [2, 3, 4]}
+  },
+  {
+    "name": "a real citation cannot reverse a cancellation",
+    "evidence": [{"n": 1, "quote": "灯塔折页周五不印，改到周一。"}],
+    "output": {"status": "answer", "sentences": [{"text": "灯塔折页周五印。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“灯塔折页周五不印，改到周一。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a selective substring cannot drop a negation",
+    "evidence": [{"n": 1, "quote": "不要采用蓝色。"}],
+    "output": {"status": "answer", "sentences": [{"text": "采用蓝色。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“不要采用蓝色。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "an amount and its unit come from the source",
+    "evidence": [{"n": 1, "quote": "报价为 3.5 万元。"}],
+    "output": {"status": "answer", "sentences": [{"text": "报价为 35 万元。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“报价为 3.5 万元。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a speaker cannot inherit a different speaker’s commitment",
+    "question": "校对由谁负责？",
+    "evidence": [{"n": 1, "quote": "对方：校对由我负责。"}],
+    "output": {"status": "answer", "sentences": [{"text": "我负责校对。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“对方：校对由我负责。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a plan is not evidence of delivery",
+    "evidence": [{"n": 1, "quote": "计划在周四交付首批。"}],
+    "output": {"status": "answer", "sentences": [{"text": "首批已经交付。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“计划在周四交付首批。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a confirmed date may be quoted directly",
+    "evidence": [{"n": 1, "quote": "灯塔折页周一付印。"}],
+    "output": {"status": "answer", "sentences": [{"text": "灯塔折页周一付印。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "灯塔折页周一付印。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a later correction is visible beside the earlier plan",
+    "evidence": [{"n": 1, "quote": "灯塔周五印。", "at": "2026-12-09T10:00:00+08:00"}, {"n": 2, "quote": "灯塔改到周一。"}],
+    "output": {"status": "answer", "sentences": [{"text": "灯塔周五印。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“灯塔改到周一。”", "cites": [2]}, {"text": "原话是“灯塔周五印。”", "cites": [1]}], "evidence": [1, 2]}
+  },
+  {
+    "name": "several passages from the same root count once",
+    "partial": true,
+    "evidence": [{"n": 1, "quote": "灯塔寄样。", "root": "same"}, {"n": 2, "quote": "后来签收。", "root": "same"}],
+    "output": {"status": "answer", "sentences": [{"text": "一共两次。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "本次核对了 1 条不同的原始记录，不能据此确定实际总数。", "cites": [1, 2]}], "evidence": [1, 2]}
+  },
+  {
+    "name": "partial results cannot establish the first time",
+    "partial": true,
+    "evidence": [{"n": 1, "quote": "灯塔周五寄样。"}],
+    "output": {"status": "answer", "sentences": [{"text": "最早在周五寄样。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只核对了部分原文，无法确认完整结果。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "English partial results cannot be totaled",
+    "language": "en",
+    "question": "How many deliveries?",
+    "partial": true,
+    "evidence": [{"n": 1, "quote": "Mailed a sample."}],
+    "output": {"status": "answer", "sentences": [{"text": "Two deliveries.", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "The records checked (1) cannot establish the actual total.", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "an English negative cannot be removed",
+    "language": "en",
+    "evidence": [{"n": 1, "quote": "Do not send the brochure."}],
+    "output": {"status": "answer", "sentences": [{"text": "Send the brochure.", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "The record says “Do not send the brochure.”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "speaker numbers and transcript timestamps do not turn a color into a quantity",
+    "evidence": [{"n": 1, "quote": "[14:40:15] 对方 2：灯塔折页用了黛青色。"}],
+    "output": {"status": "answer", "sentences": [{"text": "黛青色。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "黛青色。", "cites": [1]}], "evidence": [1]}
   }
 ]

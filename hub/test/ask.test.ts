@@ -219,12 +219,13 @@ test("Android Ask contract matches the shared registration", () => {
 
 for (const sample of askAnswers) {
   test(`shared Ask answers: ${sample.name}`, () => {
-    const evidence = sample.evidence.map(item => ({
-      ...item, id: `fixture-${item.n}`, record_id: `fixture-${item.n}`, version_id: `fixture-${item.n}`,
-      title: "Fixture", source: "android.audio", t_start: "2026-12-10T16:00:00+08:00",
+    const evidence = sample.evidence.map((item: { n: number; quote: string; root?: string; at?: string }) => ({
+      ...item, id: `fixture-${item.n}`, record_id: item.root ?? `fixture-${item.n}`, version_id: `fixture-${item.n}`,
+      title: "Fixture", source: "android.audio", t_start: item.at ?? "2026-12-10T16:00:00+08:00",
     }));
     const queries = [{ keywords: "灯塔", from: null, to: null, source: null }];
-    const result = checkAskAnswer(sample.output.sentences, evidence, queries);
+    const result = checkAskAnswer(sample.output.sentences, evidence, queries,
+      { question: sample.question ?? "", language: sample.language === "en" ? "en" : "zh" }, sample.partial);
     expect(result.queries).toEqual(queries);
     expect<typeof sample.expected>({
       status: result.status,
@@ -239,7 +240,7 @@ for (const sample of askLookups) {
     let i = 0;
     for (const group of sample.groups) for (let j = 0; j < group.count; j++) {
       note(group.text.replace("【长段】", "说明".repeat(350)) + j, {
-        t_start: toLocalIso(Date.parse(at) - 1000 * i++), sensitivity: group.private ? "private" : "normal",
+        t_start: toLocalIso(Date.parse(at) - 1000 * i++), sensitivity: "private" in group && group.private ? "private" : "normal",
       });
     }
     const query = (keywords: string) => ({ keywords, from: null, to: null, source: null });
@@ -260,3 +261,12 @@ for (const sample of askLookups) {
     }
   });
 }
+
+test("问问还有下一页时只核对样本记录数，不把样本数说成寄件总数", async () => {
+  for (let i = 0; i < 7; i++) note("灯塔寄出校样。", { t_start: toLocalIso(Date.parse(at) - i * 86_400_000) });
+  const { calls, deps } = fakeModel([answer([{ text: "一共寄了 6 份。", cites: [1] }])]);
+  const result = await ask(ctx.db, { question: "灯塔一共寄了多少份校样？" }, deps);
+  expect(calls[1]!.prompt).toContain("本次只核对了部分原文");
+  expect(result).toMatchObject({ status: "answered",
+    sentences: [{ text: "本次核对了 6 条不同的原始记录，不能据此确定实际总数。", cites: [1, 2, 3] }] });
+});
