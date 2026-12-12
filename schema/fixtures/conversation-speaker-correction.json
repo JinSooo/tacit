@@ -1,0 +1,273 @@
+{
+  "edits": [
+    {
+      "name": "对方改成我",
+      "body": "[10:10:01] 我：找北辰码表\n[10:10:04] 对方 1：已经放在抽屉",
+      "revision_id": "01KBZ6NS2G0000000000000001",
+      "expected_revision_id": "01KBZ6NS2G0000000000000001",
+      "line_index": 1, "original_speaker": "对方 1", "original_text": "已经放在抽屉", "new_speaker": "我",
+      "status": 200,
+      "result": "[10:10:01] 我：找北辰码表\n[10:10:04] 我：已经放在抽屉"
+    },
+    {
+      "name": "改成同场另一个人",
+      "body": "[10:10:01] 对方 1：展架边上\n[10:10:03] 对方 2：红色纸鸢\n[10:10:05] 对方 1：蓝色纸鸢",
+      "revision_id": "01KBZ6NS2G0000000000000001",
+      "expected_revision_id": "01KBZ6NS2G0000000000000001",
+      "line_index": 2, "original_speaker": "对方 1", "original_text": "蓝色纸鸢", "new_speaker": "对方 2",
+      "status": 200,
+      "result": "[10:10:01] 对方 1：展架边上\n[10:10:03] 对方 2：红色纸鸢\n[10:10:05] 对方 2：蓝色纸鸢"
+    },
+    {
+      "name": "我改成没编号的对方",
+      "body": "[10:10:01] 我：展架边上\n[10:10:03] 对方：红色纸鸢",
+      "revision_id": "01KBZ6NS2G0000000000000001",
+      "expected_revision_id": "01KBZ6NS2G0000000000000001",
+      "line_index": 0, "original_speaker": "我", "original_text": "展架边上", "new_speaker": "对方",
+      "status": 200,
+      "result": "[10:10:01] 对方：展架边上\n[10:10:03] 对方：红色纸鸢"
+    },
+    {
+      "name": "旧写法保留前导空白、半角冒号、空格和 CRLF",
+      "body": "\t对方2:  找北辰码表\r\n我：检查底座\r\n",
+      "revision_id": "01KBZ6NS2G0000000000000001",
+      "expected_revision_id": "01KBZ6NS2G0000000000000001",
+      "line_index": 0, "original_speaker": "对方2", "original_text": "找北辰码表", "new_speaker": "我",
+      "status": 200,
+      "result": "\t我:  找北辰码表\r\n我：检查底座\r\n"
+    },
+    {
+      "name": "改字之后的版本再改说话人",
+      "body": "[10:10:01] 我：找北辰秒表\n[10:10:04] 对方 1：已经放在第二格",
+      "revision_id": "01KBZ6NS2G0000000000000003",
+      "expected_revision_id": "01KBZ6NS2G0000000000000003",
+      "line_index": 1, "original_speaker": "对方 1", "original_text": "已经放在第二格", "new_speaker": "我",
+      "status": 200,
+      "result": "[10:10:01] 我：找北辰秒表\n[10:10:04] 我：已经放在第二格"
+    },
+    {
+      "name": "按规范写法没变",
+      "body": "对方2：找北辰码表",
+      "revision_id": "01KBZ6NS2G0000000000000001",
+      "expected_revision_id": "01KBZ6NS2G0000000000000001",
+      "line_index": 0, "original_speaker": "对方2", "original_text": "找北辰码表", "new_speaker": "对方 2",
+      "status": 400
+    },
+    {
+      "name": "新标记不是规范写法",
+      "body": "对方 1：找北辰码表",
+      "revision_id": "01KBZ6NS2G0000000000000001",
+      "expected_revision_id": "01KBZ6NS2G0000000000000001",
+      "line_index": 0, "original_speaker": "对方 1", "original_text": "找北辰码表", "new_speaker": "对方 02",
+      "status": 400
+    },
+    {
+      "name": "新标记是零号",
+      "body": "对方 1：找北辰码表",
+      "revision_id": "01KBZ6NS2G0000000000000001",
+      "expected_revision_id": "01KBZ6NS2G0000000000000001",
+      "line_index": 0, "original_speaker": "对方 1", "original_text": "找北辰码表", "new_speaker": "对方 0",
+      "status": 400
+    },
+    {
+      "name": "新标记是名字",
+      "body": "对方 1：找北辰码表",
+      "revision_id": "01KBZ6NS2G0000000000000001",
+      "expected_revision_id": "01KBZ6NS2G0000000000000001",
+      "line_index": 0, "original_speaker": "对方 1", "original_text": "找北辰码表", "new_speaker": "小海",
+      "status": 400
+    },
+    {
+      "name": "没有说话人的旧行",
+      "body": "找北辰码表\n\n检查底座",
+      "revision_id": "01KBZ6NS2G0000000000000001",
+      "expected_revision_id": "01KBZ6NS2G0000000000000001",
+      "line_index": 0, "original_speaker": "我", "original_text": "找北辰码表", "new_speaker": "我",
+      "status": 400
+    },
+    {
+      "name": "旧名字写法不能改",
+      "body": "[10:10:01] 小海：找北辰码表",
+      "revision_id": "01KBZ6NS2G0000000000000001",
+      "expected_revision_id": "01KBZ6NS2G0000000000000001",
+      "line_index": 0, "original_speaker": "小海", "original_text": "找北辰码表", "new_speaker": "我",
+      "status": 400
+    },
+    {
+      "name": "说话人已被别处改过",
+      "body": "[10:10:01] 我：找北辰码表",
+      "revision_id": "01KBZ6NS2G0000000000000001",
+      "expected_revision_id": "01KBZ6NS2G0000000000000001",
+      "line_index": 0, "original_speaker": "对方 1", "original_text": "找北辰码表", "new_speaker": "对方 2",
+      "status": 409, "current_text": "找北辰码表"
+    },
+    {
+      "name": "原句不符",
+      "body": "[10:10:01] 对方 1：找北辰秒表",
+      "revision_id": "01KBZ6NS2G0000000000000001",
+      "expected_revision_id": "01KBZ6NS2G0000000000000001",
+      "line_index": 0, "original_speaker": "对方 1", "original_text": "找北辰码表", "new_speaker": "我",
+      "status": 409, "current_text": "找北辰秒表"
+    },
+    {
+      "name": "版本过期",
+      "body": "[10:10:01] 对方 1：找北辰码表",
+      "revision_id": "01KBZ6NS2G0000000000000003",
+      "expected_revision_id": "01KBZ6NS2G0000000000000001",
+      "line_index": 0, "original_speaker": "对方 1", "original_text": "找北辰码表", "new_speaker": "我",
+      "status": 409, "current_text": "找北辰码表"
+    },
+    {
+      "name": "行号超出当前正文",
+      "body": "[10:10:01] 对方 1：找北辰码表",
+      "revision_id": "01KBZ6NS2G0000000000000001",
+      "expected_revision_id": "01KBZ6NS2G0000000000000001",
+      "line_index": 3, "original_speaker": "对方 1", "original_text": "找北辰码表", "new_speaker": "我",
+      "status": 409, "current_text": null
+    }
+  ],
+  "candidates": [
+    {
+      "name": "本场出现过的人加上我，起过名的显示名字",
+      "body": "[10:10:01] 对方 2：展架边上\n[10:10:03] 对方 1：红色纸鸢\n[10:10:05] 对方：嗯对\n[10:10:07] 对方 10：蓝色纸鸢\n[10:10:09] 对方 1：放左边",
+      "line_index": 1,
+      "aliases": { "2": "小海" },
+      "original_speaker": null,
+      "candidates": [
+        { "speaker": "我", "name": null },
+        { "speaker": "对方 2", "name": "小海" },
+        { "speaker": "对方 10", "name": null },
+        { "speaker": "对方", "name": null }
+      ],
+      "restore": null
+    },
+    {
+      "name": "改过的句子多一项恢复，当前说话人不列",
+      "body": "[10:10:01] 我：展架边上\n[10:10:03] 我：红色纸鸢\n[10:10:05] 对方2：蓝色纸鸢",
+      "line_index": 1,
+      "aliases": { "1": "阿林" },
+      "original_speaker": "对方 1",
+      "candidates": [
+        { "speaker": "对方 2", "name": null }
+      ],
+      "restore": { "speaker": "对方 1", "name": "阿林" }
+    },
+    {
+      "name": "已经改回原说话人",
+      "body": "[10:10:01] 我：展架边上\n[10:10:03] 对方 1：红色纸鸢",
+      "line_index": 1,
+      "aliases": {},
+      "original_speaker": "对方 1",
+      "candidates": [
+        { "speaker": "我", "name": null }
+      ],
+      "restore": null
+    },
+    {
+      "name": "没有说话人标记的行没有候选",
+      "body": "找北辰码表",
+      "line_index": 0,
+      "aliases": {},
+      "original_speaker": null,
+      "candidates": [],
+      "restore": null
+    }
+  ],
+  "history": [
+    {
+      "name": "先改字再改说话人",
+      "root": "01KBZ6NS2G0000000000000001",
+      "versions": [
+        { "id": "01KBZ6NS2G0000000000000001", "body": "[10:10:01] 我：找北辰码表\n[10:10:04] 对方 1：已经放在抽屉" },
+        { "id": "01KBZ6NS2G0000000000000002", "kind": "text", "expected_revision_id": "01KBZ6NS2G0000000000000001",
+          "line_index": 1, "original_text": "已经放在抽屉",
+          "body": "[10:10:01] 我：找北辰码表\n[10:10:04] 对方 1：已经放在第二格" },
+        { "id": "01KBZ6NS2G0000000000000003", "kind": "speaker", "expected_revision_id": "01KBZ6NS2G0000000000000002",
+          "line_index": 1, "original_text": "已经放在第二格", "original_speaker": "对方 1",
+          "body": "[10:10:01] 我：找北辰码表\n[10:10:04] 我：已经放在第二格" }
+      ],
+      "line_corrections": [{ "line_index": 1, "original_text": "已经放在抽屉" }],
+      "speaker_corrections": [{ "line_index": 1, "original_speaker": "对方 1" }]
+    },
+    {
+      "name": "先改说话人再改字",
+      "root": "01KBZ6NS2G0000000000000001",
+      "versions": [
+        { "id": "01KBZ6NS2G0000000000000001", "body": "[10:10:01] 对方 1：找北辰码表" },
+        { "id": "01KBZ6NS2G0000000000000002", "kind": "speaker", "expected_revision_id": "01KBZ6NS2G0000000000000001",
+          "line_index": 0, "original_text": "找北辰码表", "original_speaker": "对方 1",
+          "body": "[10:10:01] 我：找北辰码表" },
+        { "id": "01KBZ6NS2G0000000000000003", "kind": "text", "expected_revision_id": "01KBZ6NS2G0000000000000002",
+          "line_index": 0, "original_text": "找北辰码表",
+          "body": "[10:10:01] 我：找北辰秒表" }
+      ],
+      "line_corrections": [{ "line_index": 0, "original_text": "找北辰码表" }],
+      "speaker_corrections": [{ "line_index": 0, "original_speaker": "对方 1" }]
+    },
+    {
+      "name": "撤销：改回原来的说话人后不再标出",
+      "root": "01KBZ6NS2G0000000000000001",
+      "versions": [
+        { "id": "01KBZ6NS2G0000000000000001", "body": "[10:10:01] 对方 1：找北辰码表" },
+        { "id": "01KBZ6NS2G0000000000000002", "kind": "speaker", "expected_revision_id": "01KBZ6NS2G0000000000000001",
+          "line_index": 0, "original_text": "找北辰码表", "original_speaker": "对方 1",
+          "body": "[10:10:01] 我：找北辰码表" },
+        { "id": "01KBZ6NS2G0000000000000003", "kind": "speaker", "expected_revision_id": "01KBZ6NS2G0000000000000002",
+          "line_index": 0, "original_text": "找北辰码表", "original_speaker": "我",
+          "body": "[10:10:01] 对方 1：找北辰码表" }
+      ],
+      "line_corrections": [],
+      "speaker_corrections": []
+    },
+    {
+      "name": "连改两次取最早的说话人，按规范写法给出",
+      "root": "01KBZ6NS2G0000000000000001",
+      "versions": [
+        { "id": "01KBZ6NS2G0000000000000001", "body": "对方2：找北辰码表\n对方 1：放左边" },
+        { "id": "01KBZ6NS2G0000000000000002", "kind": "speaker", "expected_revision_id": "01KBZ6NS2G0000000000000001",
+          "line_index": 0, "original_text": "找北辰码表", "original_speaker": "对方2",
+          "body": "我：找北辰码表\n对方 1：放左边" },
+        { "id": "01KBZ6NS2G0000000000000003", "kind": "speaker", "expected_revision_id": "01KBZ6NS2G0000000000000002",
+          "line_index": 0, "original_text": "找北辰码表", "original_speaker": "我",
+          "body": "对方 1：找北辰码表\n对方 1：放左边" }
+      ],
+      "line_corrections": [],
+      "speaker_corrections": [{ "line_index": 0, "original_speaker": "对方 2" }]
+    },
+    {
+      "name": "说话人修正改了别的行，不算已核对",
+      "root": "01KBZ6NS2G0000000000000001",
+      "versions": [
+        { "id": "01KBZ6NS2G0000000000000001", "body": "对方 1：找北辰码表\n对方 1：放左边" },
+        { "id": "01KBZ6NS2G0000000000000002", "kind": "speaker", "expected_revision_id": "01KBZ6NS2G0000000000000001",
+          "line_index": 0, "original_text": "找北辰码表", "original_speaker": "对方 1",
+          "body": "我：找北辰码表\n我：放左边" }
+      ],
+      "line_corrections": [],
+      "speaker_corrections": []
+    }
+  ],
+  "permissions": [
+    { "name": "手机改本机录的", "root_source": "android.audio", "root_device": "android-aaaaaaaa", "actor": "android-aaaaaaaa", "status": 200 },
+    { "name": "手机不能改另一台手机录的", "root_source": "android.audio", "root_device": "android-aaaaaaaa", "actor": "android-bbbbbbbb", "status": 403 },
+    { "name": "手机不能改电脑录的", "root_source": "mac.audio", "root_device": "mac", "actor": "android-aaaaaaaa", "status": 403 },
+    { "name": "电脑能改手机录的", "root_source": "android.audio", "root_device": "android-aaaaaaaa", "actor": null, "status": 200 },
+    { "name": "电脑能改自己录的", "root_source": "mac.audio", "root_device": "mac", "actor": null, "status": 200 }
+  ],
+  "scenes": [
+    {
+      "name": "电脑和手机同时录下一场：只改手机那份里的这一句，名字和说话人各按各的录音",
+      "roots": [
+        { "source": "mac.audio", "device": "mac", "body": "[10:10:01] 对方 1：展架放在左边" },
+        { "source": "android.audio", "device": "android-aaaaaaaa", "body": "[10:10:05] 对方 1：纸鸢放在右边\n[10:10:09] 我：红色那只也放右边" }
+      ],
+      "aliases": [{ "root": 0, "participant": "1", "name": "小海" }],
+      "edit": { "root": 1, "line_index": 1, "new_speaker": "对方 1" },
+      "candidates": [{ "speaker": "对方 1", "name": null }],
+      "turns": [
+        [{ "speaker": "小海", "text": "展架放在左边" }],
+        [{ "speaker": "对方 1", "text": "纸鸢放在右边，红色那只也放右边" }]
+      ]
+    }
+  ]
+}

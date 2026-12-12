@@ -202,7 +202,7 @@ struct RecordInspector: View {
     } == true && range != nil && verifiedMark == nil
     let showOriginal = reading.showOriginal ?? (matched == r.id)
     let visibleMatch = matched == r.id && cur.id != r.id && !showOriginal ? nil : matched
-    let sentenceEdit = conversation?.records?.first { $0.id == r.id && $0.revisionId == cur.id }?.lineCorrections?.isEmpty == false
+    let sentenceEdit = conversation?.records?.first { $0.id == r.id && $0.revisionId == cur.id }.map { $0.lineCorrections?.isEmpty == false || $0.speakerCorrections?.isEmpty == false } == true
     return ScrollView {
       VStack(alignment: .leading, spacing: 28) {
         if let back {
@@ -855,6 +855,7 @@ struct ConversationBody: View {
   @State private var visibleTurnJump: UUID?
   @State private var playback = ConversationPartPlayback()
   @State private var nameEdit: ConversationAliasEdit?
+  @State private var speakerError: String?
   @State private var locatedFocus: RecordSearchFocus?
   @State private var sharing = false
   @Environment(ViewerStore.self) private var store
@@ -936,6 +937,13 @@ struct ConversationBody: View {
         let visibleTurns = showAll ? c.turns.count : min(c.turns.count, Self.previewTurnCount)
         EditHintLabel(kind: .conversation, canName: (0..<visibleTurns).contains { editableParticipant(in: $0) != nil })
           .padding(.top, 8)
+      }
+      if showRaw, let speakerError {
+        ReadingNote(readingScale: readingScale, text: speakerError, tone: .problem, scale: .section).padding(.top, 20)
+          .task(id: speakerError) {
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            self.speakerError = nil
+          }
       }
       if showRaw, let original = localizedOriginal {
         originalReading(original)
@@ -1024,8 +1032,18 @@ struct ConversationBody: View {
     let lines = rows.enumerated().compactMap { index, row -> ConversationOriginalText.Line? in
       guard let range = ranges[index], range.length > 0 else { return nil }
       let editable = store.canManageBackend && !ConversationLine.trimmed(ConversationLine(row.text).text).isEmpty
+      let names = Self.participantNames(row.record)
+      let title = { (choice: ConversationSpeaker.Choice) in
+        ConversationOriginalText.Line.Speaker(label: choice.speaker, title: choice.name ?? L10n.speaker(choice.speaker))
+      }
+      let choices = editable
+        ? ConversationSpeaker.choices(body: row.record.body, index: row.index, names: names, original: row.speakerBefore)
+        : (candidates: [], restore: nil)
+      let before = row.speakerBefore.map(ConversationSpeaker.canonical)
       return .init(row: index, range: range, before: row.before, editable: editable,
-                   nameable: store.canManageBackend && ConversationParticipantAlias.number(in: row.text) != nil)
+                   nameable: store.canManageBackend && ConversationParticipantAlias.number(in: row.text) != nil,
+                   speakerBefore: before.map { names[String($0.dropFirst(3))] ?? L10n.speaker($0) },
+                   speakers: choices.candidates.map(title), restore: choices.restore.map(title))
     }
     let editor: ConversationOriginalText.Editor? = if let lineEdit, lineEdit.binding == store.api.currentBinding,
       let row = rows.firstIndex(where: { $0.record.id == lineEdit.target.root && $0.index == lineEdit.target.index }) {
@@ -1045,7 +1063,54 @@ struct ConversationBody: View {
     }, name: { index in
       guard lineEdit == nil, nameEdit == nil, rows.indices.contains(index) else { return }
       nameEdit = ConversationAliasEdit(row: rows[index], binding: store.api.currentBinding)
+    }, speak: { index, speaker in
+      guard lineEdit == nil, nameEdit == nil, rows.indices.contains(index) else { return }
+      Task { await saveSpeaker(rows[index], speaker: speaker) }
     })
+  }
+
+  private static func participantNames(_ record: ConversationDetail.Raw) -> [String: String] {
+    (record.participantAliases ?? []).reduce(into: [:]) { names, alias in
+      if let name = alias.name { names[alias.participant] = name }
+    }
+  }
+
+  /// Changes only who said this line. A newer version of the line asks for the choice again.
+  @MainActor private func saveSpeaker(_ row: ConversationTranscript.RawLine, speaker: String) async {
+    let binding = store.api.currentBinding
+    guard let parts = ConversationSpeaker(row.text) else { return }
+    let revision = row.record.revisionId ?? row.record.id
+    let text = ConversationLine(row.text).text
+    speakerError = nil
+    do {
+      let body = try ConversationSpeaker.replace(in: row.record.body, revision: revision, expected: revision, index: row.index,
+                                                 originalText: text, originalSpeaker: parts.label, speaker: speaker).get()
+      let current = try await store.dataSource.record(row.record.id)
+      guard binding == store.api.currentBinding else { return }
+      let record: [String: Any] = [
+        "id": ULID.make(), "schema": 1, "device": store.device, "source": "manual.correction", "kind": "event",
+        "t_start": LocalTime.iso(Date()), "title": current.current.title, "body": body, "corrects": row.record.id,
+        "capture": ["method": "manual"], "sensitivity": current.current.sensitivity ?? "normal",
+        "context": ["extra": [ConversationSpeaker.metadataKey: [
+          "expected_revision_id": revision, "line_index": row.index, "original_text": text, "original_speaker": parts.label,
+        ]]],
+      ]
+      try await store.api.saveManual(record, lineCorrection: true, on: binding)
+      store.editHints.recordCompletion(.conversation)
+      onLineSaved()
+    } catch is CancellationError {
+      return
+    } catch let error as HubError where error.status == 404 {
+      if binding == store.api.currentBinding { onLineSaved() }
+    } catch is ConversationLineConflict {
+      speakerError = L10n.conversationSpeakerChanged
+      onLineSaved()
+    } catch LineCorrectionFailure.conflict {
+      speakerError = L10n.conversationSpeakerChanged
+      onLineSaved()
+    } catch {
+      speakerError = UserFacingError.message(for: error, fallback: L10n.recordSaveFailed)
+    }
   }
 
   private func aliasEditor(_ edit: ConversationAliasEdit) -> some View {

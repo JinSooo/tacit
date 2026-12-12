@@ -531,6 +531,10 @@
     <string name="conversation_line_actions">这句的操作</string>
     <string name="conversation_name_participant">这是谁…</string>
     <string name="conversation_edit_line">改这句…</string>
+    <string name="conversation_change_speaker">改说话人…</string>
+    <string name="conversation_restore_speaker">恢复原来的说话人（%1$s）</string>
+    <string name="conversation_speaker_before">原来的说话人</string>
+    <string name="conversation_speaker_changed">这句已经更新，请再选一次说话人</string>
     <string name="conversation_copy_line">复制这句</string>
     <string name="conversation_line_corrected">已修正</string>
     <string name="conversation_line_before">改前原句</string>

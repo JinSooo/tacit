@@ -40,7 +40,7 @@ import { initializeGeneralLanguage } from "./general-settings.ts";
 import { currentOperation, OperationLog } from "./operation-log.ts";
 import { operationSchema, pruneOperationLog } from "./operation-events.ts";
 import { closeOperationOutbox, registerOperationOutbox } from "./operation-outbox.ts";
-import { correctionKey, hasLineCorrection, lineMetadata, onlyLineChanged, splitLine, type LineConflict } from "./conversation-line-correction.ts";
+import { correctionKey, hasLineCorrection, lineEditApplies, lineEditMetadata, speakerCorrectionKey, speakerParts, splitLine, type LineConflict } from "./conversation-line-correction.ts";
 import { participantAliasChange, participantAliasSchema, participantScope, pruneParticipantAliases, registerParticipantRoot } from "./conversation-participant-alias.ts";
 import { conversationRelistenSchema } from "./conversation-relisten.ts";
 import type { ParticipantSearchHit } from "./conversation-participant-alias.ts";
@@ -475,8 +475,8 @@ export class HubDB {
         const validation = validateRecord(raw);
         if (!validation.ok) { reject(400, validation.errors); return; }
         const r = raw as RecordV1;
-        const metadata = lineEdit ? lineMetadata(r) : null;
-        const invalidLine = () => reject(400, ["/context/extra/conversation_line_correction 无效"]);
+        const metadata = lineEdit ? lineEditMetadata(r) : null;
+        const invalidLine = () => reject(400, [`/context/extra/${metadata?.kind === "speaker" ? speakerCorrectionKey : correctionKey} 无效`]);
         if (lineEdit && (!metadata || r.source !== "manual.correction" || !r.corrects || r.source_ref != null)) {
           invalidLine(); return;
         }
@@ -559,19 +559,21 @@ export class HubDB {
           }
           const rawLine = current?.body.split("\n")[metadata.line_index];
           const currentText = rawLine === undefined ? null : splitLine(rawLine).text;
-          if (!current || current.id !== metadata.expected_revision_id || currentText !== metadata.original_text) {
+          const currentSpeaker = rawLine === undefined ? undefined : speakerParts(rawLine)?.label;
+          if (!current || current.id !== metadata.expected_revision_id || currentText !== metadata.original_text ||
+              metadata.kind === "speaker" && currentSpeaker !== undefined && currentSpeaker !== metadata.original_speaker) {
             result.rejected.push({ index: i, status: 409, errors: ["/corrects 转写版本已更新"],
               conflict: { current_revision_id: current?.id ?? null, current_text: options.fromRelay ? null : currentText } });
             return;
           }
           const before = redactString(current.body).text;
-          if (!onlyLineChanged(current, metadata, r.body) && !onlyLineChanged(current, metadata, r.body, before, android)) {
+          if (!lineEditApplies(current, metadata, r.body) && !lineEditApplies(current, metadata, r.body, before, android)) {
             invalidLine(); return;
           }
           const t_start = new Date(Math.max(Date.parse(r.t_start), Date.parse(current.t_start) + 1)).toISOString();
           record = { ...redactRecord({ ...r, t_start, title: current.title,
             sensitivity: current.sensitivity === "private" ? "private" : r.sensitivity }), t_received: now };
-          if (!onlyLineChanged(current, metadata, record.body, before, android)) { invalidLine(); return; }
+          if (!lineEditApplies(current, metadata, record.body, before, android)) { invalidLine(); return; }
         } else {
           record = { ...redactRecord(r), t_received: now };
         }
@@ -845,9 +847,10 @@ function sameRecording(original: RecordV1, replay: RecordV1) {
 
 type DeletionTarget = { device: string; corrects: string | null; id: string; previous: string | null };
 const lineRevisionPath = `$.extra.${correctionKey}.expected_revision_id`;
+const speakerRevisionPath = `$.extra.${speakerCorrectionKey}.expected_revision_id`;
 // Keep the preview and the write in agreement about every dependent correction.
 const deletionTargets = `WITH RECURSIVE line_dependencies(id, previous) AS MATERIALIZED (
-  SELECT id,json_extract(context,'${lineRevisionPath}')
+  SELECT id,coalesce(json_extract(context,'${lineRevisionPath}'),json_extract(context,'${speakerRevisionPath}'))
   FROM records WHERE source='manual.correction' AND context IS NOT NULL
 ), targets(id) AS (
   SELECT id FROM records WHERE id IN (SELECT value FROM json_each(?)) AND (? IS NULL OR device=?)

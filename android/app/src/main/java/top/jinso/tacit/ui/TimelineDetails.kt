@@ -489,7 +489,8 @@ internal fun OriginalRecord(record: TimelineOriginal, modifier: Modifier, citati
                 record.body.split('\n').forEachIndexed { index, line ->
                     if (line.isBlank()) Spacer(Modifier.height(12.dp))
                     else ConversationOriginalLine(AnnotatedString(localizeTranscriptLines(line, format.lang, strings)),
-                        before = record.previousLines[index])
+                        before = record.previousLines[index],
+                        speakerBefore = record.previousSpeakers[index]?.let { speakerDisplayName(it, format.lang, strings) })
                 }
             } else ReadingBody(readableTranscript(record.body, record.relisten), transcript = true)
         }

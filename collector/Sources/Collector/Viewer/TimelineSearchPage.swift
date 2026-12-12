@@ -710,8 +710,10 @@ enum SearchResultRow: Identifiable {
   private static func spokenExcerptText(_ record: HistoryRecord, raw: String) -> String {
     // 手写的修正保持原样；改一句只换了一行，正文仍是录音转写，按录音去掉时间和说话人。
     var lineCorrection = false
-    if case .object(let extra)? = record.context?["extra"], case .object? = extra["conversation_line_correction"] {
-      lineCorrection = true
+    if case .object(let extra)? = record.context?["extra"] {
+      for key in ["conversation_line_correction", ConversationSpeaker.metadataKey] {
+        if case .object? = extra[key] { lineCorrection = true }
+      }
     }
     guard record.corrects == nil || lineCorrection else { return raw }
     let source = lineCorrection ? "mac.audio" : record.source
