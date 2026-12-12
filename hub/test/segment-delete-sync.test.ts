@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { loadConfig } from "../src/config.ts";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import { ulid } from "../../packages/record/index.ts";
 import fixture from "../../schema/fixtures/segment-delete.json";
@@ -11,7 +12,7 @@ import { DeviceClient, type ResponseEnvelope } from "../src/devices/client.ts";
 import type { RelayConfig } from "../src/devices/relay-store.ts";
 import { startRelay } from "../../relay/src/bun.ts";
 import { auditSecurity } from "../src/security-audit.ts";
-import { actor, lab } from "./segment-delete-fixture.ts";
+import { actor, lab, saveDay } from "./segment-delete-fixture.ts";
 
 const mac = actor, phone = "android-abcdefgh", admin = "mac-bcdefghi", viewer = "mac-cdefghij", ai = "agent-abcdefgh";
 const roles:Record<string,string> = {[mac]:"admin",[phone]:"collect",[admin]:"admin",[viewer]:"view",[ai]:"agent"};
@@ -245,3 +246,112 @@ test("SegmentDeleteSync S02 missing independent root key cannot mint a database"
     expect(existsSync(join(dir,"secrets.enc"))).toBe(false);
   } finally { l.cleanup(); }
 });
+
+function requireTestDevice() {
+  if (process.env.ANDROID_SERIAL !== "emulator-5556") throw Error("requires ANDROID_SERIAL=emulator-5556");
+  const sdk = process.env.ANDROID_HOME!;
+  const home = join(sdk,"../../..");
+  const pid = parseInt(readFileSync(join(home,".android/avd/tacit-e2e-1210.avd/hardware-qemu.ini.lock"),"utf8"));
+  const args = Bun.spawnSync(["ps","-p",String(pid),"-o","args="]).stdout.toString();
+  if (!/ -avd tacit-e2e-1210( |$)/.test(args) || !/ -port 5556( |$)/.test(args))
+    throw Error("isolated AVD not running on 5556");
+}
+
+type Registration = {root:string;origin:string;manifest:string;pk:string;viewer?:string};
+if (process.env.TACIT_CUT_ISOLATED === "1") test("SegmentDeleteSync S01 S03 native Swift and Android publish after hub SIGKILL",async () => {
+  requireTestDevice();
+  const l = lab({public:true}), h = await isolated(l);
+  const registrations = new Map<string,Registration>();
+  const open = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const rendezvous = Bun.serve({hostname:"127.0.0.1",port:0,idleTimeout:120,async fetch(req) {
+    const name = new URL(req.url).pathname.slice(1);
+    if (req.method !== "POST") return new Response(null,{status:404});
+    if (name === "resume") { await resume.promise; return Response.json({}); }
+    if (!["mac","phone"].includes(name) || registrations.has(name)) return new Response(null,{status:403});
+    registrations.set(name,await req.json() as Registration);
+    await open.promise;
+    return Response.json({hub:h.hub.hubID,pk:h.hub.publicKey.toString("base64url"),port:h.options.port});
+  }});
+  const assetDir = "android/app/src/androidTest/assets", asset = join(assetDir,"segment-sync-port");
+  const created = !existsSync(assetDir);
+  const tasks:Promise<void>[] = [];
+  let owned = false, failure:unknown;
+  async function run(command:string[], match:RegExp,dir=".",extra:Record<string,string>={}) {
+    const proc = Bun.spawn(command,{cwd:dir,env:{...process.env,...extra},stdout:"pipe",stderr:"pipe"});
+    const [out,err,code] = await Promise.all([new Response(proc.stdout).text(),new Response(proc.stderr).text(),proc.exited]);
+    const log = out+"\n"+err;
+    if (code || !match.test(log)) throw Error(command[0]+" failed\n"+log.slice(-3500));
+    console.log("SegmentDeleteSync",command[0],proc.pid,log.match(match)?.[0]);
+  }
+  async function until(done:()=>boolean) {
+    const until = Date.now()+100000;
+    while (!done()) {
+      if (failure) throw failure;
+      if (Date.now()>until) throw Error("native barrier timed out");
+      await Bun.sleep(25);
+    }
+  }
+  try {
+    mkdirSync(assetDir,{recursive:true});
+    writeFileSync(asset,String(rendezvous.port),{flag:"wx"});
+    owned = true;
+    await run(["env","-u","CFFIXED_USER_HOME","-u","JAVA_TOOL_OPTIONS","ANDROID_HOME="+process.env.ANDROID_HOME,"./gradlew","--offline",
+      ":app:assembleDebug",":app:assembleDebugAndroidTest"],/BUILD SUCCESSFUL.*/,"android",{HOME:userInfo().homedir});
+    for (const apk of ["debug/app-debug.apk","androidTest/debug/app-debug-androidTest.apk"]) {
+      const result = Bun.spawnSync([join(process.env.ANDROID_HOME!,"build-tools/35.0.0/apksigner"),
+        "verify","--print-certs",join("android/app/build/outputs/apk",apk)]);
+      if (result.exitCode || !/CN=Tacit(?:,|$)/m.test(result.stdout.toString())) throw Error("unexpected APK certificate");
+      console.log("SegmentDeleteSync",apk,"CN=Tacit");
+    }
+    requireTestDevice();
+    const start = (task:Promise<void>) => tasks.push(task.catch(e=>{failure=e;}));
+    start(run(["collector/swift.sh","test","--filter","SegmentDeleteSyncTests"],/SegmentDeleteSync Swift recorder.*/,".",
+      {HOME:l.dir,CFFIXED_USER_HOME:l.dir,TACIT_CUT_TEST_PORT:String(rendezvous.port)}));
+    start(run(["python3","-B","android/scripts/verify-device.py","--class","top.jinso.tacit.audio.SegmentDeleteSyncDeviceTest"],
+      /Device tests: 1 passed; 0 hardware-only skips; 0 errors.*/));
+    await until(()=>registrations.size===2);
+    const m = registrations.get("mac")!, a = registrations.get("phone")!;
+    for (const [who,key] of [[mac,m.pk],[phone,a.pk],[viewer,m.viewer!]])
+      l.sql.prepare("UPDATE devices SET public_key=? WHERE id=?").run(Buffer.from(key,"base64url"),who);
+    const sources = [m,a];
+    const records = sources.map((r,i)=>({...l.records[i],id:r.root,source_ref:r.origin,
+      body:["竹篮装好。","薄荷蜜罐","领取纸箱。"].map(x=>"对方："+x).join("\n")}));
+    expect(l.db.ingest(records).accepted).toBe(2);
+    const point = {root:m.root,revision:m.root,line:1};
+    const request = {...l.req,members:[m.root,a.root],first:point,last:point};
+    saveDay(l.db,request);
+    l.mapping.linked = sources.map((r,i)=>({...l.mapping.linked[i],root:r.root,revision:r.root,manifest:r.manifest,
+      generation:0,origin:r.origin,lines:l.mapping.linked[1].lines}));
+    await h.start();
+    const p = await h.send(admin,"preview",{request});
+    expect(p.status).toBe(200);
+    open.resolve();
+    await until(()=>l.sql.prepare("SELECT count(*) FROM cut_prepare WHERE proof IS NOT NULL").pluck().get()===2);
+    const commit = {request,cut:p.body.cut,planMac:p.body.planMac};
+    const result = await h.send(admin,"commit",commit);
+    expect(result.status).toBe(200);
+    await h.stop("SIGKILL");
+    await h.start();
+    const receipt = await h.send(admin,"commit",commit);
+    expect(receipt.body.fragments).toEqual(result.body.fragments);
+    expect(receipt.body.fragments).toHaveLength(4);
+    resume.resolve();
+    await Promise.all(tasks);
+    if (failure) throw failure;
+    await h.stop(); await h.start();
+    const rows = l.sql.prepare("SELECT target,seq,phase,acked_seq FROM cut_delivery ORDER BY target").all();
+    console.log("SegmentDeleteSync native second restart",rows);
+    expect(rows).toEqual([phone,mac,viewer].map(target=>({target,seq:1,phase:"cleaned",acked_seq:1})));
+    expect(l.sql.prepare("SELECT detail_code FROM security_audit WHERE action='remote.delete' AND ok=1").pluck().all()).toEqual(["2"]);
+    for (const d of [m,a]) expect(l.db.stored(d.root)).toBeFalsy();
+    for (const f of receipt.body.fragments as {new_id:string}[]) expect(l.db.stored(f.new_id)?.body).not.toContain("薄荷蜜罐");
+  } finally {
+    open.resolve(); resume.resolve();
+    await rendezvous.stop(true);
+    await h.stop();
+    await Promise.all(tasks);
+    if (owned) rmSync(asset);
+    if (created) rmdirSync(assetDir);
+    l.cleanup();
+  }
+},240000);

@@ -119,6 +119,29 @@ internal class SegmentDeleteAudio(
         probe(phase.name.lowercase())
     }
 
+    // H assigns public IDs only inside its commit. Rebind the retained LF groups, never
+    // their content or intervals. All staged metadata can be recreated before publication.
+    internal fun installReceipt(expected: SegmentProgress, seq: Long,
+                                assigned: Map<String, List<Pair<String,String>>>): SegmentProgress = exclusive {
+        check(expected.phase == SegmentPhase.PREPARED && journal.status(expected.opId) == expected)
+        val plan = journal.plan(expected.opId)
+        check(assigned.keys == plan.roots.map { it.id }.toSet())
+        val final = plan.copy(roots = plan.roots.map { root ->
+            val refs = assigned.getValue(root.id)
+            check(refs.size == root.fragments.size)
+            root.copy(fragments = root.fragments.mapIndexed { i, f ->
+                f.copy(id = refs[i].first, ref = refs[i].second)
+            })
+        })
+        val entries = journal.files(plan.opId)
+        for (entry in entries.filter { it.kind == "meta" })
+            check(files.original(entry.name).cutDigest() == entry.old)
+        vault.validateSegment(final, files.json(files.original("index.enc")))
+        journal.assign(final, entries.filter { it.kind == "pcm" } + files.stageIndex(final), seq)
+        finish(final)
+        checkNotNull(journal.status(plan.opId))
+    }
+
     /** Supply only a decision bound to this exact progress identity, never a local expiry. */
     fun decide(expected: SegmentProgress, decision: SegmentDecision): SegmentProgress = exclusive {
         val current = checkNotNull(journal.status(expected.opId))

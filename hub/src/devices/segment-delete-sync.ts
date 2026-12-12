@@ -237,7 +237,7 @@ export class SegmentDeleteSync {
     if (role === "viewer") return {...base,reset:true};
     this.privateAccess(op,relay);
     const roots = this.sql.prepare<[string,string,string],{root:string;versions:string;origin:string;generation:number;proof:string}>(
-      `SELECT t.root,t.versions,t.origin,t.generation,p.proof FROM cut_targets t JOIN cut_prepare p
+      `SELECT t.root,t.versions,t.origin,t.generation,p.proof,json_extract(p.detail,'$.epoch') epoch FROM cut_targets t JOIN cut_prepare p
        ON p.op=t.op AND p.root=t.root AND p.owner=t.owner WHERE t.op=? AND (?='backup' OR t.owner=?)`).all(op,role,target);
     return {...base,roots:roots.map(r => ({...r,versions:JSON.parse(r.versions),fragments:this.sql.prepare(
       "SELECT ordinal,new_id,new_ref,start_us,end_us FROM cut_fragments WHERE op=? AND root=? ORDER BY ordinal").all(op,r.root)}))};
