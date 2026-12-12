@@ -300,7 +300,10 @@ test("问问还有下一页时只核对样本记录数，不把样本数说成�
   const result = await ask(ctx.db, { question: "灯塔一共寄了多少份校样？" }, deps);
   expect(calls[1]!.prompt).toContain("本次只核对了部分原文");
   expect(result).toMatchObject({ status: "answered",
-    sentences: [{ text: "本次核对了 6 条不同的原始记录，不能据此确定实际总数。", cites: [1, 2, 3] }] });
+    sentences: [
+      { text: "原话是“灯塔寄出校样。”", cites: [1] },
+      { text: "本次核对了 6 条不同的原始记录，不能据此确定实际总数。", cites: [1, 2, 3] },
+    ] });
 });
 
 test("自动补查无新证据不重复调用模型，补查已满四组时不另开一轮", async () => {
