@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>下载 Tacit | Tacit</title>
+  <title>下载 Tacit</title>
   <meta name="description" content="在 Apple 芯片 Mac 或 Android 手机上安装 Tacit。应用免费开源。">
-  <meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#181716" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f9f5ee" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#161d19" media="(prefers-color-scheme: dark)">
   <meta property="og:title" content="下载 Tacit">
   <meta property="og:description" content="在 Apple 芯片 Mac 或 Android 手机上安装 Tacit。应用免费开源。">
   <meta property="og:type" content="website">
@@ -29,36 +29,13 @@
   <link rel="stylesheet" href="styles/download.css">
 </head>
 <body>
-  <header class="nav" id="nav">
-    <div class="wrap nav-inner">
-      <a class="brand" href="../" aria-label="Tacit 首页"><svg class="brand-mark" aria-hidden="true"><use href="assets/sources.svg#enso"/></svg>Tacit</a>
-      <nav class="nav-links" aria-label="页面导航">
-        <a href="../#ai" data-nav-anchor>AI 工具</a>
-        <a href="../#sources" data-nav-anchor>自动记录</a>
-        <a href="../#privacy" data-nav-anchor>隐私</a>
-        <a href="../docs/">文档</a>
-      </nav>
-      <div class="nav-actions">
-        <a class="icon-btn nav-github" href="https://github.com/JinSooo/tacit" aria-label="在 GitHub 上查看源码" title="GitHub">
-          <svg aria-hidden="true"><use href="assets/sources.svg#github"/></svg>
-        </a>
-        <a class="icon-btn nav-lang" href="../../en/download/" hreflang="en" lang="en" data-lang-switch="en" aria-label="Switch to English" title="Switch to English">
-          <svg aria-hidden="true"><use href="assets/sources.svg#lang"/></svg>
-        </a>
-        <button class="icon-btn theme-toggle" type="button" id="theme-toggle" aria-label="切换深浅色外观" title="切换深浅色外观"
-          data-light-label="切换到浅色外观" data-dark-label="切换到深色外观" hidden>
-          <svg class="icon-sun" aria-hidden="true"><use href="assets/sources.svg#sun"/></svg>
-          <svg class="icon-moon" aria-hidden="true"><use href="assets/sources.svg#moon"/></svg>
-        </button>
-        <a class="btn btn-quiet" href="#download-platforms" aria-current="page">下载</a>
-      </div>
-    </div>
-  </header>
+  <!-- site-header -->
 
   <main id="top" class="download-page">
     <header class="wrap download-header" id="download-hero">
       <h1 class="display" id="download-page-title">下载 Tacit</h1>
-      <p class="lead">在 Apple 芯片 Mac 或 Android 手机上安装 Tacit。应用免费开源。</p>
+      <p class="lead">免费开源。Mac 和 Android 都可以单独使用。</p>
+      <canvas class="wave" aria-hidden="true"></canvas>
     </header>
 
     <section class="wrap download-platforms" id="download-platforms" aria-label="下载 Mac 或 Android 版">
@@ -69,8 +46,8 @@
           <a class="btn btn-primary" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>下载 Tacit-{{MAC_VERSION}}.dmg</a>
           {{MAC_MIRROR_LINK}}
         </div>
-        <p class="prose">打开 DMG，把 Tacit 拖进「应用程序」，打开应用后点击<strong>开始记录</strong>。</p>
-        <p class="prose" id="download-open">Tacit 用自己的证书签名，没有经过 Apple 开发者账号认证，所以 macOS 可能拦住首次打开。到「系统设置 › 隐私与安全性」点「仍要打开」即可。</p>
+        <p class="prose">打开 DMG，把 Tacit 拖进「应用程序」。启动后点<strong>开始记录</strong>。</p>
+        <p class="prose" id="download-open">Mac 版使用自签名证书。首次打开如被拦截，请在「系统设置 › 隐私与安全性」中点「仍要打开」。</p>
         <ul class="download-links" role="list">
           <li><a class="link" href="../docs/trial-guide/">Mac 安装与首次打开</a></li>
           <li><a class="link" href="../docs/changelog/#如何升级">Mac 升级说明</a></li>
@@ -84,7 +61,8 @@
           <a class="btn btn-primary" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg>下载 Tacit-{{ANDROID_VERSION}}.apk</a>
           {{ANDROID_MIRROR_LINK}}
         </div>
-        <p class="prose">打开 APK。系统提示时，允许浏览器或文件管理器安装应用。要转写时，开启录音，下载约 280 MB 的语音模型，再确认你的声音。</p>
+        <p class="prose">打开 APK。按系统提示允许浏览器或文件管理器安装应用。</p>
+        <p class="prose">首次转写前，开启录音，下载约 280 MB 的语音模型，再确认你的声音。</p>
         <ul class="download-links" role="list">
           <li><a class="link" href="../docs/android-and-sync/#手机单独使用">用 Android 录音和转写</a></li>
           <li><a class="link" href="../docs/android-and-sync/#配对手机">连接电脑（可选）</a></li>
@@ -126,21 +104,9 @@
     </section>
   </main>
 
-  <footer class="footer">
-    <div class="wrap footer-inner caption">
-      <a class="brand" href="../"><svg class="brand-mark" aria-hidden="true"><use href="assets/sources.svg#enso"/></svg>Tacit</a>
-      <span>在时间线上，找回当时的原话。</span>
-      <nav class="footer-links" aria-label="页脚链接">
-        <a href="./">下载</a>
-        <a href="../docs/">文档</a>
-        <a href="../llms.txt">llms.txt</a>
-        <a href="https://github.com/JinSooo/tacit">GitHub</a>
-        <a href="../docs/changelog/">更新日志</a>
-        <a href="https://github.com/JinSooo/tacit/blob/main/LICENSE">许可证</a>
-      </nav>
-    </div>
-  </footer>
+  <!-- site-footer -->
 
   <script type="module" src="scripts/main.js"></script>
+  <script type="module" src="scripts/wave.js"></script>
 </body>
 </html>

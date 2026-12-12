@@ -42,10 +42,11 @@ For manual deployment with `wrangler pages deploy`, copy `site/dist/` into a tem
 
 ## Home and guides
 
-- The homepage follows a recording through an AI lookup, sources, search, devices, privacy and download. The desktop timeline opens at 13:10. Phones show the same transcript on Android. Search for “province” and switch to the Lighthouse project.
+- The homepage follows the offline map beta shown in the apps and guides. The timeline, search results and agent’s draft all draw on two chat messages and a recording from `schema/fixtures/docs-demo/day.json`.
+- The wave starts narrow on the left and opens into two peaks on the right. Ripples and highlights move left to right. Each pass reveals a random selection of excerpts in time order, with the source and timestamp intact. Hover over a strand to read a record while the wave keeps moving. Clicking, tapping or pressing Enter selects a record and lets the next one appear automatically. With reduced motion, records change only on request. The download page and share cards use a still from the same drawing.
 - The guides start with Mac, Android and pairing. Keep the heading order and levels aligned between languages. The build pairs translated sections by outline and retains each public anchor. Update navigation and search when adding guides.
 - Readers’ language choices override browser preferences. Pages start in light mode and remember the selected theme. Follow the app’s paper, ink, patina, serif headings and brush mark. Use 4px spacing, 18px symbols with a 1.5px stroke in 24px boxes, and tabular numerals.
-- Use the same positioning across the website, share cards and README. Suggested bilingual GitHub description below.
+- The website and share cards use the same headline. Suggested bilingual GitHub description below.
 
   在时间线上回看 AI 对话、聊天与录音，支持 MCP 查询。 | Revisit conversations and recordings on a daily timeline. Connect an assistant over MCP.
 
@@ -68,4 +69,8 @@ For manual deployment with `wrangler pages deploy`, copy `site/dist/` into a tem
 - Run `bun test site/ scripts/release-version.test.ts`.
 - Run `PORT=4312 bun site/build.ts --serve` and check `/`, `/en`, `/en/`, `/zh`, `/zh/`, `/en/download`, `/zh/download/`, `/en/docs/`, `/zh/docs/troubleshooting/`, and `/latest.json`. Reload to confirm that the preview rebuilds.
 - Check light and dark mode at widths of 1440, 1024, and 390 px. Look for horizontal scrolling, clipping, and overlap. At 390 px, check that the header and documentation navigation can collapse and expand.
+- Resize from 1440×900 to 1920×1080. The homepage headline should stay at or below 44px and body text at 16px. At 1440px the nav, title and chapters share a 160px left margin. At 390px select each map beta record and check that the full quote fits without moving the next chapter.
+- Watch two passes without touching the wave. The five excerpts should appear once each. Within a pass the highlights, timestamps and captions should advance to the right. At 390px, move across the whole wave and check that longer quotes never start to the left of earlier ones. At 1440px, hover for seven seconds. The wave should move under the same quote. Click a point and leave the pointer still. The next record should appear automatically. Repeat with a tap at 390px and with Tab and Enter in both languages. There should be no playback control. With reduced motion the wave stays still and records remain selectable.
+- Switch between Search, Timeline and Projects and check that the selected tab has an underline with no vertical edge.
+- At 1024 px, open Troubleshooting and search for “installation blocked”. The result must extend over the article without clipping. Follow the result, then switch language and check that the same section opens.
 - Use the keyboard to reach every interactive element and check that focus is visible. Decorative graphics use `aria-hidden="true"`. All content should be readable immediately with `prefers-reduced-motion: reduce`.

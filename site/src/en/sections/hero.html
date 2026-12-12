@@ -1,91 +1,52 @@
 <section class="hero" id="hero" aria-labelledby="hero-title">
-  <div class="home-wrap hero-grid">
-    <header class="hero-copy">
-      <p class="hero-name" data-hero-name><svg class="hero-mark" aria-hidden="true"><use href="assets/sources.svg#enso"/></svg><span class="hero-word">Tacit</span></p>
-      <h1 class="hero-title" id="hero-title">Find the conversation behind a decision.</h1>
-      <p class="hero-lead">Tacit brings your AI conversations, chats and recordings into a daily timeline, encrypted on your devices. Connect an AI assistant to pick up where you left off.</p>
-      <p class="hero-lead" data-platform-req="android">Transcribe on your phone. Add a model for summaries. Pair a Mac to see your AI chats on the same timeline.</p>
-      <div class="hero-download">
-        <div class="platform-actions" data-platform-single>
-          <a class="btn btn-primary" data-platform-cta="mac" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>Download for Mac</a>
-          <a class="btn btn-primary" data-platform-cta="android" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg>Download for Android</a>
-          <a class="btn btn-primary" data-platform-cta="other" href="download/">All downloads</a>
-          <a class="link" data-platform-more href="download/">Other downloads</a>
+  <canvas class="grain" aria-hidden="true"></canvas>
+  <header class="intro">
+    <h1 id="hero-title" class="hero-title">Personal context for you and your agents</h1>
+    <p><span>Find the original words in chats, recordings and AI conversations.</span> <span>Connected agents can look them up too.</span></p>
+    <div class="buttons">
+      <a class="action" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}" title="Apple silicon, macOS 14 or later"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg><span class="full">Download for Mac</span><span class="short">Mac</span><svg class="down" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v19m-7-7 7 7 7-7"/></svg></a>
+      <a class="action" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}" title="arm64, Android 9 or later"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg><span class="full">Get Android app</span><span class="short">Android</span><svg class="down" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v19m-7-7 7 7 7-7"/></svg></a>
+    </div>
+  </header>
+
+  <figure class="stage" id="hero-sheet" aria-label="Sample records from an offline map beta">
+    <canvas class="wave" aria-hidden="true"></canvas>
+    <ol class="memories" id="source" aria-label="December 2. Explore the strands to read the original words.">
+      <li>
+        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="when-1012" aria-describedby="quote-1012"></button>
+        <div class="excerpt">
+          <div class="source" id="when-1012"><svg aria-hidden="true"><use href="assets/sources.svg#chat"/></svg>Chat<time datetime="2026-12-02T10:12">Dec 2　10:12</time></div>
+          <blockquote id="quote-1012"><span>The Android beta is ready.</span> <span>Can we send it on <em>Friday</em>?</span></blockquote>
         </div>
-        <p class="caption" data-platform-req="mac">Apple silicon Mac, macOS 14 or later. Free and open source.</p>
-        <p class="caption" data-platform-req="android">arm64, Android 9 or later. No computer needed.</p>
-      </div>
-    </header>
-
-    <picture class="mobile-proof">
-      <source media="not all" data-dark-screenshot srcset="assets/product/android-map-en-dark.png">
-      <img src="assets/product/android-map-en-light.png" width="1080" height="2400" alt="Phone transcript. “Let’s start with one offline download per province.”">
-    </picture>
-    <figure class="sheet" id="hero-sheet" aria-label="Example: the timeline for December 2. Open a moment to read the original words.">
-      <div class="sheet-chrome" aria-hidden="true">
-        <span class="sheet-lights"><i></i><i></i><i></i></span>
-        <span class="sheet-nav"><svg viewBox="0 0 16 16"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg><b>Today</b><svg viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></svg></span>
-      </div>
-      <div class="sheet-page">
-        <header class="sheet-head">
-          <p class="sheet-date"><span class="sheet-day">December <b>2</b></span><span class="sheet-week">Wednesday</span></p>
-          <p class="sheet-summary">Tide Notes reorganized the harbor interviews by topic and fixed the PDF page numbers. Lighthouse agreed to ship province-wide offline maps first.</p>
-          <div class="sheet-bar" aria-hidden="true">
-            <span class="num">9:05</span>
-            <span class="sheet-track">
-              <i style="--from: 0; --to: 7.5"></i>
-              <i style="--from: 26.9; --to: 30.1"></i>
-              <i style="--from: 47.2; --to: 59.5"></i>
-              <i class="is-on" style="--from: 97.2; --to: 100"></i>
-            </span>
-            <span class="num">13:17</span>
-          </div>
-        </header>
-
-        <ol class="rows" role="list">
-          <li class="row" data-row data-seg="3" data-open>
-            <button class="row-head" type="button" aria-expanded="true" aria-controls="hero-src-2">
-              <span class="row-time num"><span>13:10</span><span>13:17</span></span>
-              <span class="row-dot" aria-hidden="true"></span>
-              <span class="row-text"><b>Agreed on province-wide offline maps</b><span>Start with province packs and show their size before download. City packs can wait until the next release.</span></span>
-              <span class="row-meta"><em>Lighthouse</em><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg></span>
-            </button>
-            <div class="row-source" id="hero-src-2"><div>
-              <p class="source-line"><span>Recording</span><span class="num">7 min</span></p>
-              <p class="say"><b class="me">Me</b>Let's start with one offline download per province.</p>
-              <p class="say"><b>Map teammate</b>Can we show the size before anyone starts a download?</p>
-              <p class="say"><b class="me">Me</b>Yes. We'll add city packs in the next release.</p>
-            </div></div>
-          </li>
-          <li class="row" data-row data-seg="2">
-            <button class="row-head" type="button" aria-expanded="false" aria-controls="hero-src-3">
-              <span class="row-time num"><span>11:03</span><span>11:34</span></span>
-              <span class="row-dot" aria-hidden="true"></span>
-              <span class="row-text"><b>Fixed the PDF contents page</b><span>The cover was missing from the page count. Three older drafts now export with the right page numbers.</span></span>
-              <span class="row-meta"><em>Tide Notes</em><svg aria-hidden="true"><use href="assets/sources.svg#terminal"/></svg></span>
-            </button>
-            <div class="row-source" id="hero-src-3"><div>
-              <p class="source-line"><span>AI session</span><span class="num">31 min</span></p>
-              <p class="say"><b class="me">Me</b>The PDF contents are one page off. Can you check how the cover is counted?</p>
-              <p class="say"><b>AI</b>The exporter skipped the cover. I counted it and re-exported three older drafts. The page numbers now match.</p>
-              <p class="say"><b class="me">Me</b>Keep the photo spread open until we print both layouts.</p>
-            </div></div>
-          </li>
-          <li class="row" data-row data-seg="1">
-            <button class="row-head" type="button" aria-expanded="false" aria-controls="hero-src-4">
-              <span class="row-time num"><span>10:12</span><span>10:20</span></span>
-              <span class="row-dot" aria-hidden="true"></span>
-              <span class="row-text"><b>Scheduled the offline map beta</b><span>The map team will send the Android beta on Friday and ask testers to try a download on mobile data.</span></span>
-              <span class="row-meta"><em>Lighthouse</em><svg aria-hidden="true"><use href="assets/sources.svg#chat"/></svg></span>
-            </button>
-            <div class="row-source" id="hero-src-4"><div>
-              <p class="source-line"><span>WeChat</span><span class="num">8 min</span></p>
-              <p class="say"><b>Map teammate</b>The Android beta is ready. Can we send it on Friday?</p>
-              <p class="say"><b class="me">Me</b>Friday works. Let's ask testers to try a map download on mobile data.</p>
-            </div></div>
-          </li>
-        </ol>
-      </div>
-    </figure>
-  </div>
+      </li>
+      <li>
+        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="when-1020" aria-describedby="quote-1020"></button>
+        <div class="excerpt">
+          <div class="source" id="when-1020"><svg aria-hidden="true"><use href="assets/sources.svg#chat"/></svg>Chat<time datetime="2026-12-02T10:20">Dec 2　10:20</time></div>
+          <blockquote id="quote-1020"><span>Friday works. Let's ask testers to try</span> <span>a map download on <em>mobile data</em>.</span></blockquote>
+        </div>
+      </li>
+      <li>
+        <button class="thread" type="button" disabled aria-pressed="true" aria-labelledby="when-1310" aria-describedby="quote-1310"></button>
+        <div class="excerpt">
+          <div class="source" id="when-1310"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg>Phone recording<time datetime="2026-12-02T13:10">Dec 2　13:10</time></div>
+          <blockquote id="quote-1310"><span>Let's start with one offline</span> <span>download <em>per province</em>.</span></blockquote>
+        </div>
+      </li>
+      <li>
+        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="when-1313" aria-describedby="quote-1313"></button>
+        <div class="excerpt">
+          <div class="source" id="when-1313"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg>Phone recording<time datetime="2026-12-02T13:13">Dec 2　13:13</time></div>
+          <blockquote id="quote-1313"><span>Can we show the <em>size</em> before</span> <span>anyone starts a download?</span></blockquote>
+        </div>
+      </li>
+      <li>
+        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="when-1316" aria-describedby="quote-1316"></button>
+        <div class="excerpt">
+          <div class="source" id="when-1316"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg>Phone recording<time datetime="2026-12-02T13:16">Dec 2　13:16</time></div>
+          <blockquote id="quote-1316"><span>Yes. We'll add city packs</span> <span>in the <em>next release</em>.</span></blockquote>
+        </div>
+      </li>
+    </ol>
+  </figure>
 </section>

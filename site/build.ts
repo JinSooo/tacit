@@ -503,6 +503,54 @@ function expand(file: string, seen: string[] = []): string {
   );
 }
 
+// The header and footer use the same relative routes on the static site and in local builds.
+function siteFrame(html: string, locale: Locale, route: string): string {
+  const zh = locale === "zh";
+  const alt = zh ? "en" : "zh";
+  const root = "../".repeat(route.split("/").length - 1);
+  const home = root || "#top";
+  const docs = root + "docs/";
+  const download = root + "download/";
+  const brand = `<a class="brand" href="${home}" aria-label="${zh ? "Tacit 首页" : "Tacit home"}"><svg class="brand-mark" aria-hidden="true"><use href="assets/sources.svg#enso"/></svg>Tacit</a>`;
+  const guide = zh ? "使用指南" : "Guides";
+  const get = zh ? "下载" : "Download";
+  const theme = zh ? "切换深浅色外观" : "Switch color theme";
+  const header = `<header class="nav" id="nav">
+    <div class="wrap nav-inner">
+      ${brand}
+      <nav class="nav-actions" aria-label="${zh ? "网站导航" : "Main navigation"}">
+        <a href="${docs}"${route === "docs/" ? ' aria-current="page"' : ""}>${guide}</a>
+        <a class="nav-download" href="${download}"${route === "download/" ? ' aria-current="page"' : ""}>${get}</a>
+        <a class="nav-github" href="https://github.com/JinSooo/tacit" aria-label="GitHub">
+          <svg aria-hidden="true"><use href="assets/sources.svg#github"/></svg>
+          <span>GitHub</span><svg class="outbound" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5M6 5h13v13"/></svg>
+        </a>
+        <a class="nav-lang" href="${root}../${alt}/${route}" hreflang="${zh ? "en" : "zh-CN"}" lang="${zh ? "en" : "zh-CN"}" data-lang-switch="${alt}" aria-label="${zh ? "Switch to English" : "切换到中文"}">${zh ? "EN" : "中文"}</a>
+        <button class="theme-toggle" type="button" id="theme-toggle" aria-label="${theme}" title="${theme}"
+          data-light-label="${zh ? "切换到浅色外观" : "Switch to light theme"}" data-dark-label="${zh ? "切换到深色外观" : "Switch to dark theme"}" hidden>
+          <svg class="icon-sun" aria-hidden="true"><use href="assets/sources.svg#sun"/></svg>
+          <svg class="icon-moon" aria-hidden="true"><use href="assets/sources.svg#moon"/></svg>
+        </button>
+      </nav>
+    </div>
+  </header>`;
+  const footer = `<footer class="footer">
+    <div class="wrap footer-inner">
+      ${brand}
+      <nav class="footer-links" aria-label="${zh ? "页脚链接" : "Footer links"}">
+        <a href="${download}">${get}</a>
+        <a href="${docs}">${guide}</a>
+        <a href="${docs}changelog/">${zh ? "更新日志" : "Changelog"}</a>
+        <a href="${docs}privacy-and-data/">${zh ? "隐私" : "Privacy"}</a>
+        <a href="${root}llms.txt">llms.txt</a>
+        <a href="https://github.com/JinSooo/tacit">GitHub</a>
+        <a href="https://github.com/JinSooo/tacit/blob/main/LICENSE">${zh ? "许可证" : "License"}</a>
+      </nav>
+    </div>
+  </footer>`;
+  return html.replace("<!-- site-header -->", header).replace("<!-- site-footer -->", footer);
+}
+
 // 圆相标志与应用图标同源（scripts/export-icons.swift 生成 assets/enso.svg），并进符号表后用 assets/sources.svg#enso 引用。
 function ensoSymbol(svg: string): string {
   const viewBox = svg.match(/viewBox="([^"]+)"/)?.[1];
@@ -1055,7 +1103,7 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
     ? [
         "# Tacit",
         "",
-        "> Tacit 在你的设备上记录 AI 会话、聊天与本机录音转写，整理成每天发生的事和项目进展，并让接入 MCP 的 AI 工具按需查询记录。",
+        "> Tacit 在你的设备上记录 AI 会话、聊天与本机录音转写，整理成每天发生的事和项目进展。接入的 Agent 可以通过 MCP 按需查询记录。",
         "",
         `支持平台：Apple 芯片 Mac（macOS 14 及以上）、Windows 10 / 11（x64）、arm64 Android（Android 9 及以上），以及 Docker 独立部署后台服务（linux/amd64、linux/arm64）。Intel Mac 暂不支持，iOS 仍在调研中。`,
         `当前版本：Mac v${versions.mac.version}、Windows v${versions.windows.version}、Android v${versions.android.version}、Docker 后台服务 v${versions.hub.version}。采用 MIT 开源协议，不收集遥测。`,
@@ -1065,7 +1113,7 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
     : [
         "# Tacit",
         "",
-        "> Tacit records your AI sessions, chats, and local voice recordings on your own device, summarizes them into a daily timeline and project progress, and lets AI tools query your context on demand over MCP.",
+        "> Tacit records your AI sessions, chats, and local voice recordings on your own device, summarizes them into a daily timeline and project progress, and lets connected agents look up your records over MCP.",
         "",
         "Platforms: Apple silicon Mac (macOS 14+), Windows 10 or 11 (x64), Android arm64 (Android 9+), and a self-hosted Docker background service (linux/amd64, linux/arm64). Intel Macs are unsupported; iOS is under exploration.",
         `Current releases: Mac v${versions.mac.version}, Windows v${versions.windows.version}, Android v${versions.android.version}, Docker service v${versions.hub.version}. Free and open source under the MIT license, with no telemetry.`,
@@ -1166,8 +1214,8 @@ export function renderRobotsTxt(): string {
 }
 
 function renderRootRedirectPage(): string {
-  const title = "Tacit | 在时间线上，找回当时的原话 | Find the conversation behind a decision";
-  const description = "在时间线上回看 AI 对话、聊天和录音。支持 MCP 的 AI 工具也可以查记录。 | Revisit chats and recordings, or connect an assistant over MCP to check past decisions.";
+  const title = "Tacit | 给你和 Agent 的个人上下文 | Personal context for you and your agents";
+  const description = "从聊天、录音和 AI 对话里找回原话。接入的 Agent 也能按需查阅。 | Find the original words in chats, recordings and AI conversations. Connected agents can look them up too.";
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -1175,8 +1223,8 @@ function renderRootRedirectPage(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escapeHtml(title)}</title>
   <meta name="description" content="${escapeHtml(description)}">
-  <meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#181716" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f9f5ee" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#161d19" media="(prefers-color-scheme: dark)">
   <meta property="og:title" content="${escapeHtml(title)}">
   <meta property="og:description" content="${escapeHtml(description)}">
   <meta property="og:type" content="website">
@@ -1223,16 +1271,16 @@ function renderRootRedirectPage(): string {
       display: grid;
       place-items: center;
       padding: 24px;
-      background: #fbfaf7;
-      color: #1c1b1a;
+      background: #f9f5ee;
+      color: #1c1b18;
       font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
     }
-    :root[data-theme="dark"] body { background: #181716; color: #f2efea; color-scheme: dark; }
+    :root[data-theme="dark"] body { background: #161d19; color: #f4f0e7; color-scheme: dark; }
     main { text-align: center; display: grid; gap: 16px; }
     h1 { margin: 0; font-family: Georgia, serif; font-size: 24px; font-weight: 400; }
     nav { display: flex; justify-content: center; gap: 20px; }
-    a { color: #3b7468; text-decoration: underline; text-underline-offset: 4px; }
-    :root[data-theme="dark"] a { color: #7db8a9; }
+    a { color: #174b34; text-decoration: underline; text-underline-offset: 4px; }
+    :root[data-theme="dark"] a { color: #a4d4b5; }
   </style>
 </head>
 <body>
@@ -1264,8 +1312,8 @@ export function renderNotFoundPage(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <title>找不到这一页 | Page not found | Tacit</title>
-  <meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#181716" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f9f5ee" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#161d19" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="/assets/favicon.ico" sizes="any">
   <link rel="icon" href="/assets/favicon-32.png" type="image/png" sizes="32x32">
   <script>
@@ -1292,20 +1340,21 @@ export function renderNotFoundPage(): string {
   <style>
     :root {
       color-scheme: light;
-      --paper: #fbfaf7; --ink: #1c1b1a; --reading: #45413c; --muted: #6e6860; --line: #e7e3dc; --accent: #3b7468; --on-accent: #ffffff;
+      --paper: #f9f5ee; --ink: #1c1b18; --reading: #413f38; --muted: #68675f; --line: #d9d5ca; --accent: #174b34; --on-accent: #ffffff;
     }
-    :root[data-theme="dark"] { color-scheme: dark; --paper: #181716; --ink: #f2efea; --reading: #ccc7c0; --muted: #a8a197; --line: #2f2c29; --accent: #7db8a9; --on-accent: #181716; }
+    :root[data-theme="dark"] { color-scheme: dark; --paper: #161d19; --ink: #f4f0e7; --reading: #deded4; --muted: #b6bdb3; --line: #435147; --accent: #a4d4b5; --on-accent: #161d19; }
     * { box-sizing: border-box; }
     body {
-      margin: 0; min-height: 100svh; display: grid; place-items: center; padding: 32px 16px;
+      margin: 0; min-height: 100svh; display: grid; place-items: center; padding: 40px 28px;
       background: var(--paper); color: var(--ink);
       font: 16px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", sans-serif;
       -webkit-font-smoothing: antialiased;
     }
-    main { width: min(100%, 480px); display: grid; justify-items: start; gap: 16px; }
+    main { width: min(100%, 560px); display: grid; justify-items: start; gap: 28px; }
     main > div { display: grid; justify-items: start; gap: 12px; }
-    .mark { width: 48px; height: 48px; fill: currentColor; color: var(--ink); }
-    h1 { margin: 8px 0 0; font: 600 32px/1.25 "Songti SC", "STSong", "Source Han Serif SC", "Noto Serif SC", Georgia, serif; }
+    .error-brand { display: flex; align-items: center; gap: 8px; font: 28px Georgia, serif; }
+    .mark { width: 24px; height: 24px; fill: currentColor; color: var(--ink); }
+    h1 { margin: 8px 0 0; font: 600 clamp(28px, 3vw, 36px)/1.3 "Songti SC", "STSong", "Source Han Serif SC", "Noto Serif SC", Georgia, serif; }
     html[lang="en"] h1 { font-family: ui-serif, "New York", Georgia, serif; letter-spacing: -0.01em; }
     p { margin: 0; color: var(--reading); }
     nav { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; margin-top: 12px; }
@@ -1319,7 +1368,7 @@ export function renderNotFoundPage(): string {
 </head>
 <body>
   <main>
-    ${enso.trim()}
+    <div class="error-brand">${enso.trim()} Tacit</div>
     <div lang="zh-CN">
       <h1>找不到这一页</h1>
       <p>链接可能写错了，或者这一页已经换了地址。</p>
@@ -1357,18 +1406,13 @@ function renderDocsShell(options: {
   const { locale, pageTitle, description, routePath, activeSlug, contentHtml, toc = [], mobileCurrentLabel } = options;
   const isArticle = activeSlug !== "index";
   const isZh = locale === "zh";
-  const otherLocale: Locale = isZh ? "en" : "zh";
   const htmlLang = isZh ? "zh-CN" : "en";
   const ogLocale = isZh ? "zh_CN" : "en_US";
   const ogAltLocale = isZh ? "en_US" : "zh_CN";
   const ogImage = isZh ? `${SITE_ORIGIN}/assets/og-cover.png` : `${SITE_ORIGIN}/assets/og-cover-en.png`;
 
-  // 相对当前页到本语言根、下载页、文档根、另一语言同路由的路径
-  const homeHref = isArticle ? "../../" : "../";
-  const downloadHref = isArticle ? "../../download/" : "../download/";
+  // 相对当前页的文档目录和搜索资源
   const docsIndexHref = isArticle ? "../" : "./";
-  const llmsHref = isArticle ? "../../llms.txt" : "../llms.txt";
-  const altLangHref = isArticle ? `../../../${otherLocale}/${routePath}` : `../../${otherLocale}/${routePath}`;
   const searchIndexHref = isArticle ? "../search-index.json" : "search-index.json";
   const docBaseHref = isArticle ? "../" : "";
 
@@ -1376,18 +1420,6 @@ function renderDocsShell(options: {
 
   const navLabels = isZh
     ? {
-        homeAria: "Tacit 首页",
-        navAria: "页面导航",
-        timeline: "自动记录",
-        ai: "AI 工具",
-        privacy: "隐私",
-        download: "下载",
-        docs: "文档",
-        langLabel: "Switch to English",
-        langHreflang: "en",
-        themeAria: "切换深浅色外观",
-        themeLight: "切换到浅色外观",
-        themeDark: "切换到深色外观",
         sidebarTitle: "文档目录",
         overview: "文档概览",
         tocTitle: "本页目录",
@@ -1397,25 +1429,8 @@ function renderDocsShell(options: {
         searchLoading: "正在加载索引…",
         searchError: "无法加载搜索索引",
         searchHint: "按 / 聚焦搜索",
-        footerTagline: "在时间线上，找回当时的原话。",
-        githubAria: "在 GitHub 上查看源码",
-        footerAria: "页脚链接",
-        releases: "更新日志",
-        license: "许可证",
       }
     : {
-        homeAria: "Tacit home",
-        navAria: "Page navigation",
-        timeline: "Recording",
-        ai: "AI tools",
-        privacy: "Privacy",
-        download: "Download",
-        docs: "Docs",
-        langLabel: "切换到中文",
-        langHreflang: "zh-CN",
-        themeAria: "Switch color theme",
-        themeLight: "Switch to light theme",
-        themeDark: "Switch to dark theme",
         sidebarTitle: "Documentation",
         overview: "Overview",
         tocTitle: "On this page",
@@ -1425,11 +1440,6 @@ function renderDocsShell(options: {
         searchLoading: "Loading index…",
         searchError: "Unable to load search index",
         searchHint: "Press / to search",
-        footerTagline: "Find the conversation behind a decision.",
-        githubAria: "View the source on GitHub",
-        footerAria: "Footer links",
-        releases: "Changelog",
-        license: "License",
       };
 
   const renderGroupedNav = () => {
@@ -1484,8 +1494,8 @@ function renderDocsShell(options: {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escapeHtml(pageTitle)} | Tacit</title>
   <meta name="description" content="${escapeHtml(description)}">
-  <meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#181716" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f9f5ee" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#161d19" media="(prefers-color-scheme: dark)">
   <meta property="og:title" content="${escapeHtml(pageTitle)} | Tacit">
   <meta property="og:description" content="${escapeHtml(description)}">
   <meta property="og:type" content="website">
@@ -1508,31 +1518,7 @@ function renderDocsShell(options: {
   <link rel="stylesheet" href="styles/docs.css">
 </head>
 <body>
-  <header class="nav" id="nav">
-    <div class="wrap nav-inner">
-      <a class="brand" href="${homeHref}" aria-label="${navLabels.homeAria}"><svg class="brand-mark" aria-hidden="true"><use href="assets/sources.svg#enso"/></svg>Tacit</a>
-      <nav class="nav-links" aria-label="${navLabels.navAria}">
-        <a href="${homeHref}#ai" data-nav-anchor>${navLabels.ai}</a>
-        <a href="${homeHref}#sources" data-nav-anchor>${navLabels.timeline}</a>
-        <a href="${homeHref}#privacy" data-nav-anchor>${navLabels.privacy}</a>
-        <a href="${docsIndexHref}" aria-current="page">${navLabels.docs}</a>
-      </nav>
-      <div class="nav-actions">
-        <a class="icon-btn nav-github" href="https://github.com/JinSooo/tacit" aria-label="${navLabels.githubAria}" title="GitHub">
-          <svg aria-hidden="true"><use href="assets/sources.svg#github"/></svg>
-        </a>
-        <a class="icon-btn nav-lang" href="${altLangHref}" hreflang="${navLabels.langHreflang}" lang="${navLabels.langHreflang}" data-lang-switch="${otherLocale}" aria-label="${navLabels.langLabel}" title="${navLabels.langLabel}">
-          <svg aria-hidden="true"><use href="assets/sources.svg#lang"/></svg>
-        </a>
-        <button class="icon-btn theme-toggle" type="button" id="theme-toggle" aria-label="${navLabels.themeAria}" title="${navLabels.themeAria}"
-          data-light-label="${navLabels.themeLight}" data-dark-label="${navLabels.themeDark}" hidden>
-          <svg class="icon-sun" aria-hidden="true"><use href="assets/sources.svg#sun"/></svg>
-          <svg class="icon-moon" aria-hidden="true"><use href="assets/sources.svg#moon"/></svg>
-        </button>
-        <a class="btn btn-primary" href="${downloadHref}">${navLabels.download}</a>
-      </div>
-    </div>
-  </header>
+  <!-- site-header -->
 
   <main id="top" class="docs-page">
     <div class="wrap">
@@ -1576,20 +1562,7 @@ function renderDocsShell(options: {
     </div>
   </main>
 
-  <footer class="footer">
-    <div class="wrap footer-inner caption">
-      <a class="brand" href="${homeHref}"><svg class="brand-mark" aria-hidden="true"><use href="assets/sources.svg#enso"/></svg>Tacit</a>
-      <span>${navLabels.footerTagline}</span>
-      <nav class="footer-links" aria-label="${navLabels.footerAria}">
-        <a href="${downloadHref}">${navLabels.download}</a>
-        <a href="${docsIndexHref}">${navLabels.docs}</a>
-        <a href="${llmsHref}">llms.txt</a>
-        <a href="https://github.com/JinSooo/tacit">GitHub</a>
-        <a href="${docsIndexHref}changelog/">${navLabels.releases}</a>
-        <a href="https://github.com/JinSooo/tacit/blob/main/LICENSE">${navLabels.license}</a>
-      </nav>
-    </div>
-  </footer>
+  <!-- site-footer -->
 
   <script type="module" src="scripts/main.js"></script>
 </body>
@@ -1832,25 +1805,25 @@ export function build(): BuildResult {
   for (const locale of ["en", "zh"] as const) {
     // 1. Home page: /en/ & /zh/
     const homeRaw = applyReleaseTokens(expand(join(src, locale, "index.html")), versions);
-    const homeHtml = inline(homeRaw, "../");
+    const homeHtml = inline(siteFrame(homeRaw, locale, ""), "../");
     builtPages.set(`${locale}/index.html`, homeHtml);
     homeAudits[locale] = auditHtmlPage(`${locale}/index.html`, homeHtml);
 
     // 2. Download page: /en/download/ & /zh/download/
     const downloadRaw = applyDownloadTokens(expand(join(src, locale, "download.html")), versions, locale);
-    const downloadHtml = inline(downloadRaw, "../../");
+    const downloadHtml = inline(siteFrame(downloadRaw, locale, "download/"), "../../");
     builtPages.set(`${locale}/download/index.html`, downloadHtml);
     downloadAudits[locale] = auditHtmlPage(`${locale}/download/index.html`, downloadHtml);
 
     // 3. Docs index page: /en/docs/ & /zh/docs/
-    const docsIndexHtml = inline(renderDocsIndexPage(locale), "../../");
+    const docsIndexHtml = inline(siteFrame(renderDocsIndexPage(locale), locale, "docs/"), "../../");
     builtPages.set(`${locale}/docs/index.html`, docsIndexHtml);
 
     // 4. Docs article pages: /en/docs/<slug>/ & /zh/docs/<slug>/ + clean .md endpoints
     for (let i = 0; i < DOCS.length; i += 1) {
       const meta = DOCS[i]!;
       const article = renderDocArticlePage(locale, i);
-      const articleHtml = inline(article.html, "../../../");
+      const articleHtml = inline(siteFrame(article.html, locale, `docs/${meta.slug}/`), "../../../");
       builtPages.set(`${locale}/docs/${meta.slug}/index.html`, articleHtml);
       generatedFiles.set(`${locale}/docs/${meta.slug}.md`, article.llmMarkdown);
       searchIndexes[locale].push(...article.searchEntries);

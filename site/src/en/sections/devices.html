@@ -1,45 +1,27 @@
-<section class="chapter" id="devices" aria-labelledby="devices-title">
-  <div class="home-wrap chapter-grid">
-    <div class="chapter-mark" aria-hidden="true"><span>Devices</span><i class="chapter-dot"></i></div>
-    <div class="chapter-body">
-      <header class="chapter-head">
-        <h2 class="chapter-title" id="devices-title">Start with one device</h2>
-        <p class="chapter-lead">Mac and Android each work on their own. Your phone records and transcribes without a computer. Pair them to see records from both devices on one timeline.</p>
-      </header>
-
-      <div class="devices-grid">
-        <ol class="routes" role="list">
-          <li class="route" id="only-mac">
-            <span class="route-glyph" aria-hidden="true"><svg><use href="assets/sources.svg#screen"/></svg></span>
-            <div class="route-text">
-              <h3>Mac only</h3>
-              <p>Follow your AI sessions, chats and recordings on a daily timeline.</p>
-              <a class="link" href="docs/trial-guide/">Get started on Mac</a>
-            </div>
-          </li>
-          <li class="route" id="only-android">
-            <span class="route-glyph" aria-hidden="true"><svg><use href="assets/sources.svg#smartphone"/></svg></span>
-            <div class="route-text">
-              <h3>Android only</h3>
-              <p>Record and transcribe on your phone. No computer needed.</p>
-              <a class="link" href="docs/android-and-sync/#use-android-on-its-own">Get started on Android</a>
-            </div>
-          </li>
-          <li class="route" id="connected-devices">
-            <span class="route-glyph route-glyph-pair" aria-hidden="true"><svg><use href="assets/sources.svg#screen"/></svg><i></i><svg><use href="assets/sources.svg#smartphone"/></svg></span>
-            <div class="route-text">
-              <h3>One timeline on both</h3>
-              <p>Connect your Mac and Android phone. Records sync with end-to-end encryption.</p>
-              <a class="link" href="docs/android-and-sync/#pair-your-phone">Connect your devices</a>
-            </div>
-          </li>
-        </ol>
-
-        <picture class="phone">
-          <source media="not all" data-dark-screenshot srcset="assets/product/android-home-en-dark.png">
-          <img src="assets/product/android-home-en-light.png" loading="lazy" width="1080" height="2400" alt="Recordings on an unpaired Android phone. Open a conversation to read its transcript.">
-        </picture>
-      </div>
+<section class="chapter devices" id="devices" aria-labelledby="devices-title">
+  <header>
+    <h2 id="devices-title">Use one device or pair both</h2>
+    <p id="connected-devices">Paired devices share a timeline. Your phone syncs transcripts and keeps the original audio on the phone.</p>
+    <a class="link" href="docs/android-and-sync/#pair-your-phone">Pair your Mac and Android phone</a>
+  </header>
+  <div class="screens">
+    <div id="only-mac">
+      <picture>
+        <source media="not all" data-dark-screenshot srcset="assets/product/mac-timeline-expanded-en-dark.png">
+        <img src="assets/product/mac-timeline-expanded-en-light.png" loading="lazy" width="2400" height="1640" alt="The Mac timeline with a recording open to its transcript">
+      </picture>
+      <h3>Mac</h3>
+      <p>Review your day, search the original words and catch up on projects.</p>
+      <a class="link" href="docs/trial-guide/">Get started on Mac</a>
+    </div>
+    <div id="only-android">
+      <picture>
+        <source media="not all" data-dark-screenshot srcset="assets/product/android-home-en-dark.png">
+        <img src="assets/product/android-home-en-light.png" loading="lazy" width="1080" height="2400" alt="Recordings on an Android phone">
+      </picture>
+      <h3>Android</h3>
+      <p>Record, transcribe and search on your phone, even without a computer.</p>
+      <a class="link" href="docs/android-and-sync/#use-android-on-its-own">Get started on Android</a>
     </div>
   </div>
 </section>

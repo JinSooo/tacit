@@ -1,48 +1,42 @@
 <section class="chapter" id="privacy" aria-labelledby="privacy-title">
-  <div class="home-wrap chapter-grid">
-    <div class="chapter-mark" aria-hidden="true"><span>隐私</span><i class="chapter-dot"></i></div>
-    <div class="chapter-body">
-      <header class="chapter-head">
-        <h2 class="chapter-title" id="privacy-title">记录放在哪里</h2>
-        <p class="chapter-lead">记录和音频都加密存在你的设备上。屏幕文字在内存里读，读完就丢掉截图。</p>
-      </header>
+  <header>
+    <h2 id="privacy-title">记录留在你的设备上</h2>
+    <p>文字和录音都加密保存。你可以暂停记录，或排除不想记录的应用。Tacit 不收集遥测数据。</p>
+    <a class="link" href="docs/privacy-and-data/">隐私与数据安全</a>
+  </header>
+  <div class="answers">
+    <details>
+      <summary>会保存我的屏幕截图吗？</summary>
+      <p>不会。识别文字时，截图只在内存里短暂停留。写入前，Tacit 会遮盖识别出的密钥，但可能有遗漏。</p>
+    </details>
+    <details>
+      <summary>哪些内容会发给模型或 Agent？</summary>
+      <p>选用云端转写时，需要转写的人声片段会发给你选的服务商。用云端模型整理时，服务商会收到相关文字。Agent 查到的记录会进入当前对话。</p>
+    </details>
+    <details>
+      <summary>设备之间怎么同步？</summary>
+      <p>配对后，记录在设备之间端到端加密传输。如果使用中转信箱，信箱只经手加密消息。</p>
+    </details>
+  </div>
+</section>
 
-      <dl class="facts">
-        <div>
-          <dt>录音</dt>
-          <dd>默认在本机转写。选用云端转写时，需要转写的人声片段会发给你选的服务商。</dd>
-        </div>
-        <div>
-          <dt>密钥</dt>
-          <dd>写入前会遮盖识别出的密钥。识别可能有遗漏，敏感应用可以排除。</dd>
-        </div>
-        <div>
-          <dt>同步</dt>
-          <dd>连接设备后端到端加密同步。可选的中转信箱只经手加密消息。</dd>
-        </div>
-        <div>
-          <dt>模型与 AI 工具</dt>
-          <dd>选用云端模型整理时，相关文字会发给模型服务商。AI 工具查到的记录会进入它的对话。</dd>
-        </div>
-      </dl>
-      <p class="facts-foot">不收集遥测数据，代码以 MIT 许可开源。<a class="link" href="docs/privacy-and-data/">数据与隐私说明</a></p>
-
-      <div class="faq" id="faq">
-        <h3 class="faq-title">常见问题</h3>
-        <details>
-          <summary>安装被系统拦住怎么办？</summary>
-          <p>Mac 在系统设置里放行。Android 要允许浏览器或文件管理器安装 APK。查看 <a class="link" href="download/#download-open">Mac 放行说明</a>和 <a class="link" href="download/#download-android">Android 安装说明</a>。</p>
-        </details>
-        <details>
-          <summary>手机需要电脑吗？</summary>
-          <p>不需要。Android 可以单独录音和转写。想在同一条时间线上看两台设备的记录时，再连接 Mac。</p>
-        </details>
-        <details>
-          <summary>要花钱吗？</summary>
-          <p>Tacit 免费开源，录音和本机转写无需订阅。用模型生成整理结果时，会用到你自己的模型账号或 API，服务商可能收取费用。</p>
-        </details>
-        <a class="link" href="docs/faq/">查看完整常见问题</a>
-      </div>
-    </div>
+<section class="chapter" id="faq" aria-labelledby="faq-title">
+  <header>
+    <h2 id="faq-title">常见问题</h2>
+  </header>
+  <div class="answers">
+    <details>
+      <summary>安装被系统拦住怎么办？</summary>
+      <p>Mac 在系统设置里放行。Android 要允许浏览器或文件管理器安装 APK。查看 <a class="link" href="download/#download-open">Mac 放行说明</a>和 <a class="link" href="download/#download-android">Android 安装说明</a>。</p>
+    </details>
+    <details>
+      <summary>手机需要电脑吗？</summary>
+      <p>Android 手机可以单独录音、转写和搜索。和电脑配对后，两端就能看同一条时间线。想让 Agent 查已同步的记录，还要在电脑上把它接入 Tacit。</p>
+    </details>
+    <details>
+      <summary>要花钱吗？</summary>
+      <p>Tacit 免费开源，录音和本机转写无需订阅。用模型生成整理结果时，会用到你自己的模型账号或 API，服务商可能收取费用。</p>
+    </details>
+    <a class="link" href="docs/faq/">查看完整常见问题</a>
   </div>
 </section>

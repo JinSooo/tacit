@@ -1,24 +1,26 @@
 /* Documentation index & article layout — Tacit paper-and-ink aesthetic. */
 
 .docs-page {
-  padding-block: 40px 88px;
+  padding-block: clamp(32px, 4vw, 64px) 96px;
 }
 
 .docs-shell {
   display: grid;
-  grid-template-columns: 236px minmax(0, 1fr);
-  gap: 40px;
+  grid-template-columns: 224px minmax(0, 864px);
+  gap: clamp(40px, 5.5vw, 88px);
   align-items: start;
 }
 
 .docs-shell-article {
-  grid-template-columns: 236px minmax(0, var(--reading-width)) 200px;
+  grid-template-columns: 224px minmax(0, var(--reading-width)) 180px;
+  gap: 4%;
   justify-content: space-between;
 }
 
 /* ---------- Left rail (search + mobile nav + desktop sidebar) ---------- */
 .doc-rail {
   position: sticky;
+  z-index: 1;
   top: calc(var(--nav-h) + 28px);
   display: grid;
   gap: 16px;
@@ -50,11 +52,12 @@
 
 .doc-search-input {
   width: 100%;
-  height: 36px;
-  padding: 0 36px 0 36px;
+  height: 44px;
+  min-width: 0;
+  padding: 0 36px;
   border: 1px solid var(--line);
-  border-radius: var(--r-control);
-  background: var(--raised);
+  border-radius: 999px;
+  background: transparent;
   color: var(--ink);
   font: inherit;
   font-size: 14px;
@@ -188,9 +191,7 @@
 /* ---------- Mobile collapsible docs nav ---------- */
 .doc-mobile-nav {
   display: none;
-  border: 1px solid var(--line);
-  border-radius: var(--r-group);
-  background: var(--raised);
+  border-bottom: 1px solid var(--line);
 }
 
 .doc-mobile-nav summary {
@@ -238,9 +239,7 @@
   gap: 16px;
   max-height: calc(100svh - var(--nav-h) - 104px);
   overflow-y: auto;
-  /* 右边给滚动条留 4px，但往外让出去：选中块和上面的搜索框一样宽。 */
-  padding-right: 4px;
-  margin-right: -4px;
+  padding-inline: 4px;
 }
 
 .doc-nav-group {
@@ -277,8 +276,11 @@
 
 .doc-nav-link[aria-current="page"] {
   color: var(--accent);
-  background: var(--accent-soft);
-  font-weight: 600;
+  position: relative; font-weight: 600;
+}
+.doc-nav-link[aria-current="page"]::before {
+  content: ""; position: absolute; left: 0; top: 50%; width: 5px; height: 5px;
+  border-radius: 50%; background: currentColor; transform: translateY(-50%);
 }
 
 /* ---------- Right-hand On This Page TOC ---------- */
@@ -335,7 +337,8 @@
 @media (min-width: 861px) and (max-width: 1179px) {
   .doc-tablet-toc { display: block; }
   .doc-tablet-toc summary { cursor: pointer; }
-  .doc-rail { max-height: calc(100svh - 112px); overflow: auto; }
+  /* The search popup extends into the article. Only the links below it scroll. */
+  .doc-rail:has(.doc-tablet-toc) .doc-sidebar { max-height: calc(100svh - var(--nav-h) - 152px); }
   .doc-rail:has(.doc-tablet-toc[open]) .doc-sidebar { display: none; }
 }
 
@@ -383,20 +386,30 @@
 }
 
 .doc-index-head .heading {
-  font-size: clamp(32px, 4.4vw, 48px);
+  font-size: clamp(28px, 3vw, 36px);
 }
 
 .doc-index-head p { color: var(--reading); line-height: 1.75; }
 .doc-index-head .link { white-space: nowrap; }
-.doc-start { display: grid; gap: 24px; }
-.doc-start a { display: block; padding-right: 32px; position: relative; }
+.doc-start { display: grid; }
+.doc-start a { display: block; padding: 0 32px 32px; position: relative; }
+.doc-start a:last-child { padding-bottom: 0; }
+.doc-start a:not(:last-child)::before {
+  content: ""; position: absolute; top: 16px; bottom: -16px; left: 4px;
+  width: 1px; background: var(--line);
+}
+.doc-start h2::before {
+  content: ""; position: absolute; left: 1px; top: 12px;
+  width: 7px; height: 7px; border-radius: 50%; background: var(--highlight);
+  box-shadow: 0 0 0 5px var(--paper);
+}
 .doc-start a::after {
-  content: ""; position: absolute; top: 8px; right: 8px; width: 8px; height: 8px;
-  transform: rotate(45deg); border: solid var(--muted); border-width: 1.5px 1.5px 0 0;
+  content: ""; position: absolute; top: 12px; right: 8px; width: 8px; height: 8px;
+  transform: rotate(45deg); border: solid var(--accent); border-width: 1.5px 1.5px 0 0;
   transition: transform var(--t-quick) var(--ease);
 }
 .doc-start a:hover::after { transform: translateX(4px) rotate(45deg); }
-.doc-start h2 { font-size: 20px; font-weight: 600; line-height: 1.4; }
+.doc-start h2 { font: 600 20px/1.5 var(--serif); }
 .doc-start p { max-width: var(--reading-width); color: var(--reading); line-height: 1.75; margin-top: 8px; }
 .doc-index-groups {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px 48px;
@@ -407,6 +420,8 @@
 .doc-index-group a:hover, .doc-start a:hover h2 { color: var(--accent); }
 @media (max-width: 540px) {
   .doc-index-groups { grid-template-columns: minmax(0, 1fr); }
+  .doc-start a { padding-inline: 24px 20px; }
+  .doc-start a::after { right: 4px; }
   .doc-index-group a { padding-block: 12px; }
 }
 
@@ -417,12 +432,14 @@
 }
 
 .doc-article-header {
-  margin-bottom: 40px;
+  margin-bottom: 32px;
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--line);
 }
 
 .doc-article-header h1 {
   font-family: var(--serif);
-  font-size: clamp(30px, 4vw, 42px);
+  font-size: clamp(28px, 3vw, 36px);
   font-weight: 600;
   line-height: 1.25;
   color: var(--ink);
@@ -455,8 +472,9 @@
 /* ---------- Rendered Markdown prose ---------- */
 .doc-prose {
   color: var(--reading);
-  line-height: 1.75;
-  overflow-wrap: break-word;
+  font-size: var(--fs-body);
+  line-height: 1.85;
+  overflow-wrap: anywhere;
 }
 
 .doc-prose > :first-child {
@@ -798,10 +816,8 @@
 .doc-pager a {
   display: grid;
   gap: 4px;
-  padding: 16px 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-group);
-  background: var(--raised);
+  padding-block: 16px;
+  border-top: 1px solid var(--line);
   transition: border-color var(--t-quick) var(--ease);
 }
 

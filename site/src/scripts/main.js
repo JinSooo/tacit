@@ -1,47 +1,10 @@
 const nav = document.getElementById("nav");
 
-for (const langLink of document.querySelectorAll("[data-lang-switch]")) {
-  const target = langLink.getAttribute("href");
-  const translated = JSON.parse(document.documentElement.dataset.translatedIds || "{}");
-  const updateLanguageLink = () => {
-    let id = location.hash.slice(1);
-    try { id = decodeURIComponent(id); } catch { return; }
-    const other = Object.hasOwn(translated, id) ? translated[id] : id;
-    langLink.href = target + location.search + (other ? "#" + encodeURIComponent(other) : "");
-  };
-  updateLanguageLink();
-  window.addEventListener("hashchange", updateLanguageLink);
-  langLink.addEventListener("click", () => {
-    const nextLang = langLink.getAttribute("data-lang-switch");
-    if (nextLang === "zh" || nextLang === "en") {
-      try { localStorage.setItem("tacit-lang", nextLang); } catch {}
-    }
-  });
-}
-
-const navLinks = [...document.querySelectorAll(".nav-links a[href^='#']")];
-const linkById = new Map(navLinks.map((link) => [link.getAttribute("href").slice(1), link]));
-const allSections = [...document.querySelectorAll("main > section[id]")];
-
 function updateNav() {
-  if (!nav) return;
-  nav.toggleAttribute("data-scrolled", window.scrollY > 8);
-  if (!allSections.length || !navLinks.length) return;
-  const probe = window.scrollY + nav.offsetHeight + window.innerHeight * 0.28;
-  let activeId = null;
-  for (const section of allSections) {
-    if (section.offsetTop <= probe) activeId = section.id;
-  }
-  const activeLink = activeId ? linkById.get(activeId) ?? null : null;
-  for (const link of navLinks) {
-    if (link === activeLink) link.setAttribute("aria-current", "location");
-    else link.removeAttribute("aria-current");
-  }
+  nav?.toggleAttribute("data-scrolled", window.scrollY > 8);
 }
-
 updateNav();
 window.addEventListener("scroll", updateNav, { passive: true });
-window.addEventListener("resize", updateNav, { passive: true });
 
 // Docs right-hand TOC scrollspy
 const tocLinks = [...document.querySelectorAll(".doc-toc a[href^='#']")];
@@ -395,23 +358,4 @@ if (navigator.clipboard?.writeText) {
       }
     });
   }
-}
-
-// Scroll reveals
-const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const targets = document.querySelectorAll("[data-reveal], [data-reveal-group]");
-if (reduced || !("IntersectionObserver" in window)) {
-  targets.forEach((el) => el.classList.add("is-in"));
-} else {
-  const io = new IntersectionObserver(
-    (entries) => {
-      for (const e of entries) {
-        if (!e.isIntersecting) continue;
-        e.target.classList.add("is-in");
-        io.unobserve(e.target);
-      }
-    },
-    { rootMargin: "0px 0px -8% 0px", threshold: 0.05 },
-  );
-  targets.forEach((el) => io.observe(el));
 }

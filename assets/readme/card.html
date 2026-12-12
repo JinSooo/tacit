@@ -7,24 +7,19 @@
 <style id="card-style">
   html, body { margin: 0; overflow: hidden; background: transparent; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
-  .card { position: relative; overflow: hidden; }
+  /* Headless Chrome can lay out a wider viewport than the requested crop. */
+  .card { position: relative; margin: 0; overflow: hidden; }
 
-  .card[data-kind="card"] {
-    width: 1200px; height: 630px; background: var(--paper);
-    display: grid; grid-template-columns: 456px 1fr; align-items: center; gap: 48px;
-    padding-inline: 64px;
-  }
-  .card .hero-name { font-size: 76px; }
-  .card .hero-title { margin-top: 32px; font-size: 44px; line-height: 1.4; }
-  html[lang="en"] .card .hero-title { font-size: 40px; max-width: 12em; }
-  .card-meta { margin-top: 32px; font-size: 20px; color: var(--muted); }
-  .card .sheet { width: 568px; border: 1px solid var(--line); box-shadow: none; }
-  .card .sheet-page { padding: 24px 28px 12px; }
-  .card .sheet-date { font-size: 20px; }
-  .card .row-text b { font-size: 20px; line-height: 1.4; }
-  .card .row-text span, .card .say { font-size: 17px; }
-  .card .sheet-summary, .card .sheet-bar, .card .row:not([data-open]) { display: none; }
-  .card .hero-mark { animation: none; }
+  .card[data-kind="card"] { width: 1200px; height: 630px; background: var(--paper); }
+  .card .hero { padding: 0; }
+  .card .grain { display: none; }
+  .card .intro { padding-top: 40px; }
+  .card .intro .brand { font-size: 32px; }
+  .card .hero-title { margin-top: 28px; font-size: 48px; }
+  html .card .hero .intro p { max-width: none; margin-top: 12px; font-size: 18px; }
+  .card .stage { --wave-height: 212px; margin-top: 0; }
+  .card .source { font-size: 16px; }
+
   .card[data-kind="hero"] { width: 752px; height: 276px; }
   .card[data-kind="excerpt"] { width: 352px; height: 196px; }
   .card .shot { position: absolute; max-width: none; width: 1200px; height: 820px; }
@@ -36,7 +31,7 @@
   html[lang="en"] .card[data-kind="excerpt"] .shot { left: -344px; top: -460px; }
 
   .card[data-kind="mark"] { width: 320px; height: 88px; display: flex; align-items: center; justify-content: center; }
-  .card[data-kind="mark"] .hero-name { font-size: 64px; }
+  .card[data-kind="mark"] .brand { font-size: 64px; gap: 12px; }
 </style>
 </head>
 <body>
@@ -46,6 +41,7 @@
   const q = new URLSearchParams(location.search);
   const lang = q.get("lang") === "en" ? "en" : "zh";
   const kind = ["hero", "excerpt", "mark"].includes(q.get("kind")) ? q.get("kind") : "card";
+  document.documentElement.classList.add("has-js");
   document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
   document.documentElement.dataset.theme = q.get("theme") === "dark" ? "dark" : "light";
 
@@ -68,22 +64,20 @@
     return copy;
   };
   if (kind === "card") {
-    const copy = document.createElement("div");
-    copy.className = "card-copy";
-    copy.append(take(".hero-name"), take(".hero-title"));
-    const meta = document.createElement("p");
-    meta.className = "card-meta";
-    meta.textContent = lang === "zh" ? "AI 对话、聊天与录音" : "AI conversations, chats and recordings";
-    copy.append(meta);
-    card.append(copy, take("#hero-sheet"));
+    const hero = take(".hero");
+    hero.querySelector(".intro").prepend(take(".nav .brand"));
+    hero.querySelector(".buttons").remove();
+    hero.querySelector(".stage").dataset.still = "";
+    card.append(hero);
   } else if (kind === "hero" || kind === "excerpt") {
     const shot = document.createElement("img");
     shot.className = "shot";
     shot.src = `../../site/src/assets/product/mac-timeline-expanded-${lang}-${document.documentElement.dataset.theme}.png`;
     card.append(shot);
   } else {
-    card.append(take(".hero-name"));
+    card.append(take(".nav .brand"));
   }
 </script>
+<script src="../../site/src/scripts/wave.js"></script>
 </body>
 </html>

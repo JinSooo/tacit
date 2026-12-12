@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import demo from "../schema/fixtures/docs-demo/day.json";
 import {
   applyDownloadTokens,
   applyReleaseTokens,
@@ -98,7 +99,7 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     expect(rootHtml).toContain("location.replace(target + location.search + location.hash)");
     // 静态无 JS 回落（纯静态 HTML 仅跳转至默认英文首页，不拼接 query/hash）
     expect(rootHtml).toContain('<html lang="zh-CN">');
-    expect(rootHtml).toContain('<title>Tacit | 在时间线上，找回当时的原话 | Find the conversation behind a decision</title>');
+    expect(rootHtml).toContain('<title>Tacit | 给你和 Agent 的个人上下文 | Personal context for you and your agents</title>');
     expect(rootHtml).toContain('<meta property="og:image" content="https://tacit.jinso.top/assets/og-cover.png">');
     expect(rootHtml).toContain('<meta http-equiv="refresh" content="0; url=en/">');
     expect(rootHtml).toContain('<link rel="canonical" href="https://tacit.jinso.top/en/">');
@@ -109,7 +110,7 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     expect(rootHtml).toContain('href="zh/"');
   });
 
-  test("顶栏采用图标化语言/主题切换、去除顶部语言横幅并保持同页语言互链", () => {
+  test("顶栏标明目标语言、保留主题开关并切到同一页", () => {
     const checks: Array<{ file: string; altHref: string; switchLang: string }> = [
       { file: "en/index.html", altHref: "../zh/", switchLang: "zh" },
       { file: "zh/index.html", altHref: "../en/", switchLang: "en" },
@@ -126,16 +127,21 @@ describe("site/build.ts 多页官网与文档站构建", () => {
       expect(html).not.toContain("language-notice");
       expect(html).toContain(`href="${altHref}"`);
       expect(html).toContain(`data-lang-switch="${switchLang}"`);
-      expect(html).toContain('href="#src-lang"');
+      const switcher = html.match(/<a [^>]*data-lang-switch="[^"]+"[^>]*>(.*?)<\/a>/)?.[1];
+      expect(switcher).toBe(switchLang === "zh" ? "中文" : "EN");
       expect(html).toContain('href="#src-sun"');
       expect(html).toContain('href="#src-moon"');
       expect(html).not.toMatch(/fonts\.googleapis\.com|cdn\.jsdelivr|unpkg\.com|cdnjs\.cloudflare/i);
     }
   });
 
-  test("首页采用按设备匹配的单一主下载按钮与站内文档链接", () => {
+  test("首页首屏直达两端安装包，收尾按设备提供下载与站内帮助", () => {
     for (const locale of ["en", "zh"] as const) {
       const html = readFileSync(join(distDir, `${locale}/index.html`), "utf8");
+      const intro = html.split('id="hero-title"')[1]!.split("</header>")[0]!;
+      const versions = readReleaseVersions(repoRoot);
+      expect(intro).toContain(`href="${versions.mac.download}"`);
+      expect(intro).toContain(`href="${versions.android.download}"`);
       expect(html).toContain("data-platform-single");
       expect(html).not.toContain('data-platform-target="windows"');
       expect(html).toContain('data-platform-cta="mac"');
@@ -599,17 +605,41 @@ describe("发布页与文档的用户路径", () => {
   for (const lang of ["zh", "en"] as const) {
     const page = (path: string) => readFileSync(join(distDir, lang, path, "index.html"), "utf8");
 
-    test(`${lang} — 首页、原话和 AI 回答使用同一场录音`, () => {
-      const demo = JSON.parse(readFileSync(join(repoRoot, "schema/fixtures/docs-demo/day.json"), "utf8"));
-      const call = demo.activities.find((item: { id: string }) => item.id === demo.expandedActivity);
+    test(`${lang} — 时间线、搜索和 Agent 引用能追溯到客户端内置的地图内测记录`, () => {
       const home = page("");
-      const hero = home.split('id="hero-sheet"')[1]!.split("</figure>")[0]!;
-      const answer = home.split('id="ai-title"')[1]!.split("</section>")[0]!;
-      expect(hero).toContain('aria-expanded="true"');
-      expect(answer).toContain(call.summary[lang]);
-      for (const text of [call.start, ...call.lines.map((line: {text: Record<string, string>}) => line.text[lang])]) {
-        expect(hero).toContain(text);
-        expect(answer).toContain(text);
+      const text = (selector: string) => {
+        const rows: string[] = [];
+        new HTMLRewriter().on(selector, {
+          element() { rows.push(""); },
+          text(chunk) { rows[rows.length - 1] += chunk.text.replace(/\s/g, ""); },
+        }).transform(home);
+        return rows;
+      };
+
+      const map = demo.activities.filter(activity => activity.id === "docs-map-chat" || activity.id === "docs-map-call");
+      // The wave can surface any utterance, including later lines of the same recording.
+      const lines = map.flatMap(activity => activity.lines).sort((a, b) => a.time.localeCompare(b.time));
+      expect(text("#source time")).toEqual(lines.map(line => (lang === "zh" ? "12月2日" : "Dec2") + line.time));
+      expect(text("#source blockquote")).toEqual(lines.map(line => line.text[lang].replace(/\s/g, "")));
+
+      // Search, timeline and the agent's draft cite the first utterance of the call.
+      const records = map.flatMap(activity => activity.kind === "audio" ? activity.lines.slice(0, 1) : activity.lines)
+        .sort((a, b) => a.time.localeCompare(b.time));
+      const times = records.map(line => line.time);
+      const quotes = records.map(line => line.text[lang].replace(/\s/g, ""));
+      expect(text("#app-timeline li")).toEqual(quotes.map((quote, i) => times[i] + quote).reverse());
+      expect(text("main.home").join("")).not.toMatch(/微信|WeChat|上次怎么定的/);
+
+      const keyword = text("#app-search h3")[0]!;
+      const hits = text("#app-search li");
+      const evidence = text("#ai blockquote p");
+      expect(keyword).toBeTruthy();
+      expect(hits).toHaveLength(quotes.filter(quote => quote.includes(keyword)).length);
+      expect(evidence).toHaveLength(records.length);
+      for (const [i, quote] of quotes.entries()) {
+        const atTime = (item: string) => item.includes(times[i]!);
+        expect(evidence.find(atTime)).toEndWith(quote);
+        if (quote.includes(keyword)) expect(hits.find(atTime)).toEndWith(quote);
       }
     });
 

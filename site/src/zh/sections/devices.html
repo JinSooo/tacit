@@ -1,45 +1,27 @@
-<section class="chapter" id="devices" aria-labelledby="devices-title">
-  <div class="home-wrap chapter-grid">
-    <div class="chapter-mark" aria-hidden="true"><span>设备</span><i class="chapter-dot"></i></div>
-    <div class="chapter-body">
-      <header class="chapter-head">
-        <h2 class="chapter-title" id="devices-title">从一台设备开始</h2>
-        <p class="chapter-lead">Mac 和 Android 各自就能用。手机录音在本机转写，不需要电脑；配对后，两台设备的记录排在同一条时间线上。</p>
-      </header>
-
-      <div class="devices-grid">
-        <ol class="routes" role="list">
-          <li class="route" id="only-mac">
-            <span class="route-glyph" aria-hidden="true"><svg><use href="assets/sources.svg#screen"/></svg></span>
-            <div class="route-text">
-              <h3>只用 Mac</h3>
-              <p>在每天的时间线上回看 AI 对话、聊天和录音。</p>
-              <a class="link" href="docs/trial-guide/">在 Mac 上开始</a>
-            </div>
-          </li>
-          <li class="route" id="only-android">
-            <span class="route-glyph" aria-hidden="true"><svg><use href="assets/sources.svg#smartphone"/></svg></span>
-            <div class="route-text">
-              <h3>只用 Android</h3>
-              <p>手机自己就能录音和转写，不需要电脑。</p>
-              <a class="link" href="docs/android-and-sync/#手机单独使用">在 Android 上开始</a>
-            </div>
-          </li>
-          <li class="route" id="connected-devices">
-            <span class="route-glyph route-glyph-pair" aria-hidden="true"><svg><use href="assets/sources.svg#screen"/></svg><i></i><svg><use href="assets/sources.svg#smartphone"/></svg></span>
-            <div class="route-text">
-              <h3>在两端看同一条时间线</h3>
-              <p>连起 Mac 和 Android，记录端到端加密同步。</p>
-              <a class="link" href="docs/android-and-sync/#配对手机">连接两台设备</a>
-            </div>
-          </li>
-        </ol>
-
-        <picture class="phone">
-          <source media="not all" data-dark-screenshot srcset="assets/product/android-home-zh-dark.png">
-          <img src="assets/product/android-home-zh-light.png" loading="lazy" width="1080" height="2400" alt="手机上的录音列表，点开可以看转写">
-        </picture>
-      </div>
+<section class="chapter devices" id="devices" aria-labelledby="devices-title">
+  <header>
+    <h2 id="devices-title">一台就能用，两台也能连</h2>
+    <p id="connected-devices">配对后，两台设备的记录会出现在同一条时间线上。手机同步转写文字，原始录音留在手机上。</p>
+    <a class="link" href="docs/android-and-sync/#配对手机">连接 Mac 和 Android</a>
+  </header>
+  <div class="screens">
+    <div id="only-mac">
+      <picture>
+        <source media="not all" data-dark-screenshot srcset="assets/product/mac-timeline-expanded-zh-dark.png">
+        <img src="assets/product/mac-timeline-expanded-zh-light.png" loading="lazy" width="2400" height="1640" alt="Mac 时间线，展开录音查看原话">
+      </picture>
+      <h3>Mac</h3>
+      <p>在电脑上翻看一天的记录，搜原话，查项目进展。</p>
+      <a class="link" href="docs/trial-guide/">在 Mac 上开始</a>
+    </div>
+    <div id="only-android">
+      <picture>
+        <source media="not all" data-dark-screenshot srcset="assets/product/android-home-zh-dark.png">
+        <img src="assets/product/android-home-zh-light.png" loading="lazy" width="1080" height="2400" alt="Android 手机上的录音列表">
+      </picture>
+      <h3>Android</h3>
+      <p>手机自己就能录音、转写和搜索，不用连电脑。</p>
+      <a class="link" href="docs/android-and-sync/#手机单独使用">在 Android 上开始</a>
     </div>
   </div>
 </section>

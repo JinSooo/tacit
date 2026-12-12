@@ -1,30 +1,13 @@
 <section class="chapter" id="sources" aria-labelledby="sources-title">
-  <div class="home-wrap chapter-grid">
-    <div class="chapter-mark" aria-hidden="true"><span>自动记录</span><i class="chapter-dot"></i></div>
-    <div class="chapter-body">
-      <header class="chapter-head">
-        <h2 class="chapter-title" id="sources-title">哪些内容会留下来</h2>
-        <p class="chapter-lead">你可以选择记录哪些内容。配好整理模型后，Tacit 会把相关记录归在一起，写出当天概述。</p>
-      </header>
-
-      <ol class="ink" role="list">
-        <li class="ink-row ink-1">
-          <p class="ink-say">AI 对话</p>
-          <p class="ink-what"><svg aria-hidden="true"><use href="assets/sources.svg#ai"/></svg>Claude Code、Codex 等 10 款本机 AI 工具里，你说的话和 AI 的最终回复</p>
-        </li>
-        <li class="ink-row ink-1">
-          <p class="ink-say">微信</p>
-          <p class="ink-what"><svg aria-hidden="true"><use href="assets/sources.svg#chat"/></svg>Mac 上正打开的聊天，默认关闭，需要时打开</p>
-        </li>
-        <li class="ink-row ink-1">
-          <p class="ink-say">录音</p>
-          <p class="ink-what"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg>开启录音后，Mac 或手机默认在本机转写</p>
-        </li>
-        <li class="ink-row ink-3">
-          <p class="ink-say">屏幕和网页</p>
-          <p class="ink-what"><svg aria-hidden="true"><use href="assets/sources.svg#screen"/></svg>文字可以搜到，整理每天时只用来标出时间</p>
-        </li>
-      </ol>
-    </div>
-  </div>
+  <header>
+    <h2 id="sources-title">记什么，你来选</h2>
+    <p>各个来源可以单独开关。漏掉的事，也可以在时间线上补写一句。</p>
+    <a class="link" href="docs/sources-and-recording/">了解记录范围</a>
+  </header>
+  <dl class="sources">
+    <div><dt><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg>录音</dt><dd>用手机或 Mac 录下对话，默认在录音的设备上转成文字。</dd></div>
+    <div><dt><svg aria-hidden="true"><use href="assets/sources.svg#ai"/></svg>AI 对话</dt><dd>保留你在 Codex、Claude Code 等工具里发的消息和收到的最终回复。</dd></div>
+    <div><dt><svg aria-hidden="true"><use href="assets/sources.svg#chat"/></svg>聊天</dt><dd>默认关闭。开启后，记录 Mac 上支持的聊天应用里当前打开的对话。</dd></div>
+    <div><dt><svg aria-hidden="true"><use href="assets/sources.svg#screen"/></svg>屏幕和网页</dt><dd>用窗口标题和浏览记录串起时间，保存的文字也能搜到。</dd></div>
+  </dl>
 </section>
