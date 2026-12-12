@@ -11,6 +11,7 @@ import { check, type Span } from "./segment-cut-range.ts";
 
 export type CutHooks = {
   resolve?: CutVerifier["resolve"];
+  onCommitted?: (seq: number) => void;
   keys: CutKeys; planKey: Buffer; now: () => number;
   // S resolves authenticated identity, never a device field in an upload.
   authorize: (actor:string, scope:CutRequest["scope"]) => "remote" | "local" | false;
@@ -44,12 +45,14 @@ function union(ranges: Span[], cut:Span) {
 
 export class SegmentCut {
   constructor(private db: HubDB, private hooks: CutHooks) {
-    check(!db.frozen && hooks.planKey.length === 32 && hooks.keys.hub);
+    check(!db.frozen);
     bindCutVerifier(db,hooks);
   }
 
   private sign(kind:string,...args:unknown[]) {
-    return mac(this.hooks.planKey,["cut-v1",this.hooks.keys.hub,kind,canonical(args)]).toString("hex");
+    const { keys, planKey } = this.hooks;
+    check(planKey.length === 32 && keys.hub);
+    return mac(planKey,["cut-v1",keys.hub,kind,canonical(args)]).toString("hex");
   }
 
   private access(actor:string,scope:CutRequest["scope"]) {
@@ -108,7 +111,7 @@ export class SegmentCut {
       const old = this.read(actor,req.op);
       const requestMac = this.sign("preview",actor,req);
       if (old) check(old.state === "preview" && same(old.request_mac,requestMac),"changed");
-      const plan = makePlan(this.db,req,actor,this.hooks.mapped(actor,req),now,!!old);
+      const plan = makePlan(this.db,req,actor,() => this.hooks.mapped(actor,req),now,!!old);
       const expires = old?.expires ?? now + 300_000;
       const planMac = this.sign("plan",requestMac,mode,expires,plan);
       if (old) check(same(old.plan_mac,planMac),"changed");
@@ -121,7 +124,8 @@ export class SegmentCut {
         }
       }
       return {op:req.op,state:"preview",expires,planMac,cut:plan.cut,deleted_count:plan.deleted.length,
-        copies:plan.scene.copies,targets:plan.targets.map(({r,removed,samples}) => ({
+        copies:[...plan.scene.copies,...(plan.scene.unverified ?? []).map(target => ({target,role:"unverified" as const}))],
+        targets:plan.targets.map(({r,removed,samples}) => ({
           root:r.root,revision:r.revision,owner:r.owner,manifest:r.manifest,generation:r.generation,audio:r.audio,removed,samples,
         }))};
     }).immediate();
@@ -130,6 +134,7 @@ export class SegmentCut {
   commit(actor:string,input:CutRequest,planMac:string,cut:Span) {
     const sql = this.db.db;
     check(!sql.inTransaction,"outer_transaction");
+    let committed = false;
     const result = projectionWithdrawal(sql,() => {
       const now = this.hooks.now();
       this.sweep(now);
@@ -144,7 +149,7 @@ export class SegmentCut {
       }
       if (row.state === "expired") return null;
       check(row.state === "preview" && same(row.plan_mac,planMac),"changed");
-      const plan = makePlan(this.db,req,actor,this.hooks.mapped(actor,req),now,true);
+      const plan = makePlan(this.db,req,actor,() => this.hooks.mapped(actor,req),now,true);
       check(same(planMac,this.sign("plan",row.request_mac,mode,row.expires,plan)) &&
         cut.length === 2 && plan.cut.every((x,i) => x === cut[i]),"changed");
       for (const {r} of plan.targets) {
@@ -157,9 +162,15 @@ export class SegmentCut {
       sql.prepare(`UPDATE cut_ops SET state='committed',seq=(SELECT coalesce(max(seq),0)+1 FROM cut_ops),
         deleted_count=?,commit_mac=?,plan_mac=NULL WHERE op=?`).run(plan.deleted.length,commitMac,req.op);
       sql.prepare("DELETE FROM cut_locks WHERE op=?").run(req.op);
+      committed = true;
       return this.receipt(this.read(actor,req.op)!);
     });
     check(result,"expired");
+    // Notify only after the outer write has committed, never on receipt retries.
+    // Mirror failures are tracked by the consumer and cannot undo a deletion.
+    if (committed) {
+      try { this.hooks.onCommitted?.(result.seq!); } catch { /* already committed */ }
+    }
     return result;
   }
 

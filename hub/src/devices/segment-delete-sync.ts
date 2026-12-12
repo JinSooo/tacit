@@ -1,3 +1,6 @@
+import { registeredScene, registerRecording } from "../segment-cut-registry.ts";
+import { registrationSchema } from "../segment-cut-schema.ts";
+import { bindCutVerifier } from "../segment-cut-replay.ts";
 import { mac } from "../segment-cut-marks.ts";
 import type { HubDB } from "../db.ts";
 import { SegmentCut, type CutHooks } from "../segment-cut.ts";
@@ -10,7 +13,7 @@ import { androidAudioOwners } from "./summary-exclusions.ts";
 
 export type SegmentDeleteOptions = Pick<CutHooks,"keys"|"planKey"|"resolve"> & {
   // Trusted, closed capture registry, independent of the request's member list.
-  scene: (date:string, segment:string) => VerifiedScene | undefined;
+  scene?: (date:string, segment:string) => VerifiedScene | undefined;
 };
 type Body = Record<string,unknown>;
 type Task = {op:string; owner:string; root:string; proof:string|null; ticket:string; detail:string};
@@ -42,16 +45,18 @@ function request(value:unknown): CutRequest {
 
 export class SegmentDeleteSync {
   private readonly sql;
-  constructor(private db:HubDB, private deps:SegmentDeleteOptions, private now:()=>number) {
+  constructor(private db:HubDB, private deps:SegmentDeleteOptions, private now:()=>number,
+              private onCommitted?: (seq:number) => void) {
     this.sql = db.db;
     this.sql.exec(`CREATE TABLE IF NOT EXISTS cut_prepare(
       op TEXT,owner TEXT,root TEXT,ticket TEXT NOT NULL,detail TEXT NOT NULL,proof TEXT,
       PRIMARY KEY(op,owner,root));
       CREATE TABLE IF NOT EXISTS cut_private(op TEXT PRIMARY KEY);`);
-    this.service(false);
+    if (!deps.scene) this.sql.exec(registrationSchema);
+    bindCutVerifier(db, deps);
   }
 
-  supports(op:string) { return operations.has(op); }
+  supports(op:string) { return operations.has(op) || (!this.deps.scene && op === "audio.cut.register"); }
 
   private authorize(actor:string, scope:CutRequest["scope"]) {
     if (actor === "local") return scope === "shared" ? "local" : false;
@@ -63,14 +68,14 @@ export class SegmentDeleteSync {
   }
 
   private scene(actor:string,r:CutRequest,relay:boolean) {
-    const scene = this.deps.scene(r.date,r.segment);
+    if (relay || r.scope === "own") check(!this.isPrivate(r),"forbidden",403);
+    const scene = this.deps.scene ? this.deps.scene(r.date,r.segment) : registeredScene(this.db,actor,r,this.now());
     check(scene,"not_found",404);
     if (r.scope === "own") {
       check(scene.own && scene.linked.every(t => t.owner === actor) &&
         scene.own.members.every(x => r.members.includes(x)) && r.members.every(x => this.db.stored(x)?.device === actor),
         "forbidden",403);
     }
-    if (relay || r.scope === "own") check(!this.isPrivate(r),"forbidden",403);
     return scene;
   }
 
@@ -78,11 +83,13 @@ export class SegmentDeleteSync {
     return this.db.deletionClosure(r.members).some(x => this.db.stored(x)?.sensitivity === "private");
   }
 
-  private service(relay:boolean) {
+  private service(mapped: CutHooks["mapped"]) {
+    const deps = this.deps;
     return new SegmentCut(this.db,{
-      ...this.deps,now:this.now,
+      keys:deps.keys,resolve:deps.resolve,now:this.now,onCommitted:this.onCommitted,
+      get planKey() { return deps.planKey; },
       authorize:(actor,scope) => this.authorize(actor,scope),
-      mapped:(actor,r) => this.scene(actor,r,relay),
+      mapped,
       prepared:(op,ticket,t) => !!this.sql.prepare(`SELECT 1 FROM cut_prepare
         WHERE op=? AND owner=? AND root=? AND ticket=? AND proof IS NOT NULL`).get(op,t.owner,t.root,ticket),
       reserve:(actor,count,now,deleted) => {
@@ -101,7 +108,8 @@ export class SegmentDeleteSync {
         check(access,"unpaired",401);
         check(access.role !== "agent","forbidden",403);
       }
-      const service = this.service(relay);
+      let scene: VerifiedScene | undefined;
+      const service = this.service((actor,r) => scene = this.scene(actor,r,relay));
       if (op === "audio.cut.commit") {
         fields(body,"v request planMac cut");
         const r = request(body.request);
@@ -111,11 +119,15 @@ export class SegmentDeleteSync {
         return {status:200,body:service.commit(actor,r,body.planMac,body.cut)};
       }
       return {status:200,body:this.sql.transaction(() => {
+        if (op === "audio.cut.register") {
+          fields(body,"v capability origin root generation manifest start span lines tracks");
+          return registerRecording(this.db,actor,body);
+        }
         if (op === "audio.cut.preview") {
           fields(body,"v request");
           const r = request(body.request);
           const preview = service.preview(actor,r);
-          const scene = this.scene(actor,r,relay);
+          check(scene);
           if (this.isPrivate(r)) this.sql.prepare("INSERT OR IGNORE INTO cut_private VALUES(?)").run(r.op);
           for (const t of preview.targets) {
             const m = scene.linked.find(x => x.root === t.root)!;

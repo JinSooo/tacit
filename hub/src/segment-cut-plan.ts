@@ -7,7 +7,7 @@ import { excludedDistillRoot, validSegmentExclusionDate } from "./distill/segmen
 import { lineMetadata, onlyLineChanged } from "./conversation-line-correction.ts";
 import { participantScope } from "./conversation-participant-alias.ts";
 import { absolute } from "./segment-cut-marks.ts";
-import { check, contains, expand, frames, intersects, valid, type Span, type Track } from "./segment-cut-range.ts";
+import { blockFrames, check, contains, expand, intersects, valid, type Span, type Track } from "./segment-cut-range.ts";
 
 type Anchor = { root: string; revision: string; line: number };
 export type CutRequest = {
@@ -23,6 +23,7 @@ export type MappedRoot = {
 export type VerifiedScene = {
   epoch: string; span: Span; linked: MappedRoot[];
   copies: {target:string; role:"viewer"|"backup"}[];
+  unverified?: string[]; // Warnings only. Never create a delivery or preparation task.
   own?: { id: string; start: string; members: string[] };
 };
 
@@ -43,7 +44,7 @@ function versionsFor(db: HubDB, root: StoredRecord, revision: string, versions: 
   check(current?.id === root.id && seen.size + 1 === versions.length, "unmapped_correction");
 }
 
-export function makePlan(db: HubDB, req: CutRequest, actor: string, scene: VerifiedScene, now: number, retry: boolean) {
+export function makePlan(db: HubDB, req: CutRequest, actor: string, resolveScene: () => VerifiedScene, now: number, retry: boolean) {
   const ids = req.members;
   const members = new Set(ids);
   check(req.segment && ids.length && ids.length === members.size && ids.every(id => /^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) &&
@@ -53,7 +54,9 @@ export function makePlan(db: HubDB, req: CutRequest, actor: string, scene: Verif
       {historicalDrafts:true,now},"edit");
     check(target,"not_found",retry ? 409 : 404);
     check(!("changed" in target),"changed");
-  } else {
+  }
+  const scene = resolveScene();
+  if (req.scope === "own") {
     const own = scene.own;
     check(own && own.id === req.segment && own.start === req.start && own.members.length === members.size &&
       new Set(own.members).size === members.size && own.members.every(id => members.has(id)), "changed");
@@ -115,7 +118,11 @@ export function makePlan(db: HubDB, req: CutRequest, actor: string, scene: Verif
     }
     versionsFor(db,m.root,r.revision,m.versions);
     const removed = lines.filter(l => intersects(l.span,cut));
-    const samples = r.tracks.map(track => ({id:track.id,range:frames(track,cut)}));
+    const samples = r.tracks.flatMap(track => {
+      const range = blockFrames(track,cut);
+      return range ? [{id:track.id,range}] : [];
+    });
+    check(r.audio === "expired" || samples.length);
     const parts: Span[] = [[r.span[0],cut[0]],[cut[1],r.span[1]]];
     const keep = parts.filter(valid).flatMap(span => {
       const kept = lines.filter(l => contains(span,l.span));

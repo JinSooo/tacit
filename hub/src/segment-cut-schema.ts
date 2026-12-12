@@ -45,3 +45,13 @@ CREATE TABLE IF NOT EXISTS cut_marks(
   PRIMARY KEY(owner,source,end_us,start_us,kind,version,tag)
 ) WITHOUT ROWID;
 `;
+
+// Only the preview service accepts registrations. Keep the existing root
+// layout intact for older v19 databases and the recovery ledger.
+export const registrationSchema = `
+CREATE TABLE IF NOT EXISTS cut_tracks(
+  root TEXT PRIMARY KEY REFERENCES cut_roots(root) ON DELETE CASCADE,
+  manifest TEXT NOT NULL, tracks TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS cut_roots_origin ON cut_roots(owner,origin,root);
+`;
