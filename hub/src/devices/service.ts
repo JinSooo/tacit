@@ -8,7 +8,7 @@ import { conversationRelistenMembers, conversationsIn, saveSummary, selfSummariz
 import { relistenCapability, relistenMembersOp, relistenSetOp, setConversationRelisten } from "../conversation-relisten.ts";
 import { ingestLocalMacAudio } from "../record-sources.ts";
 import { ingestStatus } from "../db.ts";
-import { knownTerms } from "../distill/known-terms.ts";
+import { deviceKnownTerms } from "../distill/known-terms.ts";
 import type { HubDB } from "../db.ts";
 import { InputError } from "../input-error.ts";
 import { setParticipantAlias } from "../conversation-participant-alias-write.ts";
@@ -910,7 +910,7 @@ export class DeviceService {
   private conversationTerms(device: string, hash: unknown) {
     if (typeof hash !== "string" || (hash !== "" && !/^[a-f0-9]{64}$/.test(hash)) ||
         !selfSummarizingDevices(this.hub).has(device)) return {};
-    const terms = knownTerms(this.hub, this.clock());
+    const terms = deviceKnownTerms(this.hub, this.clock());
     const current = terms.length ? createHash("sha256").update(terms.join("\n")).digest("hex") : "";
     return hash === current ? {} : { known_terms: terms };
   }

@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { toLocalIso, type RecordV1 } from "../../packages/record/index.ts";
+import { openExistingHistory } from "../src/db.ts";
 import { AudioStore } from "../src/audio.ts";
 import { conversationDetail } from "../src/conversations.ts";
-import { knownTerms } from "../src/distill/known-terms.ts";
+import { deviceKnownTerms, knownTerms } from "../src/distill/known-terms.ts";
 import contract from "../src/distill/prompts/conversation-summary.json";
 import { conversationPrompt } from "../src/distill/prompts.ts";
 import { conversationStep, type LLM } from "../src/distill/run.ts";
@@ -84,6 +85,72 @@ function correctFact(old: string, next: string, record = ingest(fixture({ source
   store.writeFact({ ...common, evidence: [...common.evidence], id: "new-" + record.id, origin: "user", text: next }, "old-" + record.id);
   return record;
 }
+
+test("device vocabulary tracks live privacy, exclusions, project edits, and withdrawal between polls", () => {
+  const poll = () => deviceKnownTerms(ctx.db, now);
+  expect(poll()).toEqual([]);
+  const record = project("Copper Loom", "copper");
+  const names = ["copper", "Copper Loom"];
+  expect(poll()).toEqual(names);
+  const copy = poll();
+  copy.push("Never Published");
+  expect(poll()).toEqual(names);
+  const key = record.context!.repo!;
+  store.upsertProject({ id: key, name: "Amber Loom", keys: { repos: [key], chats: [], hosts: [] } });
+  expect(poll()).toEqual(["Amber Loom", "copper"]);
+  const correction = ingest(fixture({ source: "manual.correction", corrects: record.id,
+    t_start: toLocalIso(older + MIN), sensitivity: "private" }));
+  expect(poll()).toEqual([]);
+  expect(ctx.db.delete(correction.id)).toBe(true);
+  expect(poll()).toEqual(["Amber Loom", "copper"]);
+  markDistillExclusions(store, new Set([record.id]), now);
+  expect(poll()).toEqual([]);
+  const other = project("Gossamer Loom", "gossamer");
+  expect(poll()).toEqual(["gossamer", "Gossamer Loom"]);
+  expect(ctx.db.delete(other.id)).toBe(true);
+  expect(poll()).toEqual([]);
+});
+
+test("device vocabulary cannot reuse an uncommitted answer or miss another writer's withdrawal", () => {
+  const poll = () => deviceKnownTerms(ctx.db, now);
+  const record = project("Indigo");
+  expect(poll()).toEqual(["Indigo"]);
+  expect(() => ctx.db.db.transaction(() => {
+    project("Jasper");
+    expect(poll()).toEqual(["Indigo", "Jasper"]);
+    throw new Error("abort");
+  })()).toThrow("abort");
+  expect(poll()).toEqual(["Indigo"]);
+  const other = openExistingHistory(ctx.file, ctx.config.dbKey, false);
+  try {
+    other.prepare("UPDATE records SET sensitivity='private' WHERE id=?").run(record.id);
+    expect(poll()).toEqual([]);
+    other.prepare("UPDATE records SET sensitivity='normal' WHERE id=?").run(record.id);
+    expect(poll()).toEqual(["Indigo"]);
+  } finally { other.close(); }
+});
+
+test("device vocabulary observes the 30-day boundary, future dates and clocks moving back", () => {
+  project("Alpine", undefined, now - 31 * DAY);
+  project("Zephyr", undefined, now - 30 * DAY);
+  project("Linen", undefined, now + MIN);
+  const poll = (at: number) => deviceKnownTerms(ctx.db, at);
+  expect(poll(now)).toEqual(["Zephyr", "Alpine"]);
+  expect(poll(now + 1)).toEqual(["Alpine", "Zephyr"]);
+  expect(poll(now + MIN)).toEqual(["Linen", "Alpine", "Zephyr"]);
+  expect(poll(now)).toEqual(["Zephyr", "Alpine"]);
+});
+
+test("an out-of-order worktree path cannot replace the public main alias or make it recent", () => {
+  const main = "/sample/cedar", worktree = "/sample/cedar-trial";
+  project("Alpine", undefined, now - 40 * DAY);
+  store.upsertProject({ id: main, name: "Zinc", keys: { repos: [main, worktree], chats: [], hosts: [] } });
+  ingest(fixture({ t_start: toLocalIso(now - 35 * DAY), context: { repo: main } }));
+  ingest(fixture({ t_start: toLocalIso(now + MIN), context: { repo: main } }));
+  ingest(fixture({ t_start: toLocalIso(older), context: { repo: worktree } }));
+  expect(deviceKnownTerms(ctx.db, now)).toEqual(["Zinc", "Alpine", "cedar"]);
+  expect(deviceKnownTerms(ctx.db, now + MIN)).toEqual(["cedar", "Zinc", "Alpine"]);
+});
 
 test("known terms read live project names, repo names, confirmed speakers, and aligned user corrections", () => {
   project("Vale Workshop", "river-loom");
