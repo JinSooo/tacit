@@ -28,7 +28,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIconName</key><string>AppIcon</string>
   <key>NSAccentColorName</key><string>AccentColor</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.17.0</string>
+  <key>CFBundleShortVersionString</key><string>0.18.0</string>
   <key>CFBundleVersion</key><string>$BUILD</string>
   <key>TacitCommit</key><string>$COMMIT</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
