@@ -1,4 +1,4 @@
-<!-- source: docs/privacy-and-data.md @ 6433adc4c17dde51dd335b1165d98f0acb3203d3 -->
+<!-- source: docs/privacy-and-data.md @ 507df07d8eb16a7a97a5a5e873aede1f614d89e0 -->
 
 [English](../privacy-and-data.md) | 简体中文
 
