@@ -26,7 +26,7 @@ export function saveDay(db:HubDB,req:CutRequest,marker = "折纸活动") {
   }});
 }
 
-export function lab(options:{short?:boolean;public?:boolean} = {}) {
+export function lab(options:{short?:boolean;public?:boolean;rich?:boolean} = {}) {
   const dir = mkdtempSync(join(tmpdir(),"cut-")), file = join(dir,"history.db");
   const secret = randomBytes(32).toString("hex");
   const db = new HubDB(file,secret), sql = db.db;
@@ -40,7 +40,7 @@ export function lab(options:{short?:boolean;public?:boolean} = {}) {
       scene.lines.filter(l => l.root === root);
     const records = roots.map(r => fixture({
       id:ids[r.id],source:r.source,device:r.device,source_ref:r.ref,kind:"span",capture:{method:"asr"},
-      t_start:at(r.span[0]!),t_end:at(r.span[1]!),body:lines(r.id).map(l => l.text).join("\n"),
+      t_start:at(r.span[0]!),t_end:at(r.span[1]!),body:lines(r.id).map(l => options.rich && r.id === "a" && l.line === 1 ? "对方 1："+l.text+"蓝".repeat(40000) : l.text).join("\n"),
       sensitivity:!options.public && r.private ? "private":"normal",
     }));
     const correction = fixture({id:ids.c,source:"manual.correction",corrects:ids.m,t_start:at(7000000),

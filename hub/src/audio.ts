@@ -526,7 +526,32 @@ export class AudioStore {
     }
   }
 
+  // A cut cannot keep the removed recording in a speaker centroid. Recompute
+  // from remaining contributions only. Incomplete legacy aggregates need review.
+  private withdrawVoice(ref: string) {
+    const affected = this.sql.prepare<[string], Speaker>(`SELECT * FROM speakers WHERE id IN
+      (SELECT speaker_id FROM voice_embeddings WHERE conversation_ref=?)`).all(ref);
+    for (const speaker of affected) {
+      const known = this.contributions(speaker);
+      if (!known) throw new InputError("needs_review");
+      const keep = known.filter(e => e.conversation_ref !== ref);
+      if (keep.length) {
+        this.sql.prepare("UPDATE speakers SET centroid=?,seconds=?,conversations=? WHERE id=?")
+          .run(pack(weighted(keep)),keep.reduce((n,e) => n+e.seconds,0),new Set(keep.map(e => e.conversation_ref)).size,speaker.id);
+      } else {
+        if (this.sql.prepare("SELECT 1 FROM speakers WHERE merged_into=?").get(speaker.id) ||
+            this.sql.prepare("SELECT 1 FROM conversation_lines WHERE speaker_id=? AND conversation_ref<>?").get(speaker.id,ref)) {
+          throw new InputError("needs_review");
+        }
+        this.set("label_seq",this.labelSeq());
+        this.sql.prepare("DELETE FROM pending WHERE kind='voice' AND json_extract(payload,'$.speaker_id')=?").run(speaker.id);
+        this.sql.prepare("DELETE FROM speakers WHERE id=?").run(speaker.id);
+      }
+    }
+  }
+
   removeConversation(ref: string, device: string, replacing = false) {
+    if (replacing) this.withdrawVoice(ref);
     this.sql.prepare("DELETE FROM conversation_lines WHERE conversation_ref=?").run(ref);
     const seen = new Set<string>();
     const devices: string[] = [];
@@ -541,6 +566,6 @@ export class AudioStore {
     const requests = this.sql.prepare("SELECT id FROM sample_requests WHERE conversation_ref=?").all(ref) as { id: string }[];
     for (const r of requests) this.sql.prepare("DELETE FROM voice_samples WHERE request_id=?").run(r.id);
     this.sql.prepare("DELETE FROM sample_requests WHERE conversation_ref=?").run(ref);
-    this.pruneOrphans();
+    if (!replacing) this.pruneOrphans();
   }
 }
