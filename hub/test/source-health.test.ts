@@ -29,7 +29,7 @@ test("AI 会话没记到时，前台满 30 分钟才提示；没用过和只有 
   const from = now - day;
   const records = [
     screen("com.google.antigravity", from - 12 * minute, from + 10 * minute),
-    screen("com.google.antigravity", from + 5 * minute, from + 30 * minute, "mac-bbbbbbbb"),
+    screen("com.google.antigravity", from + 5 * minute, from + 30 * minute),
     screen("com.openai.codex", now - 29 * minute, now + minute),
     screen("com.openai.codex", from - 5 * minute, from),
     fixture({ context: { app: "ai.opencode.desktop" }, t_start: toLocalIso(now - 2 * minute) }),
@@ -60,15 +60,55 @@ test("T3 Code 用满 30 分钟却一条 AI 对话都没有时提示", () => {
   ]);
 });
 
-test("最近的会话可来自任意设备，状态缓存 5 分钟后更新", () => {
+test("同一设备的会话可以稍晚到达，状态缓存 5 分钟后更新", () => {
   const usage = screen("com.google.antigravity", now - 45 * minute, now - 15 * minute);
   const oldSession = fixture({ source: "antigravity.session", source_ref: "fixture-old", t_start: toLocalIso(now - day - 1) });
   expect(ctx.db.ingest([usage, oldSession]).accepted).toBe(2);
   expect(sourceHealth(ctx.db, now).issues).toEqual([quietAntigravity]);
 
-  expect(ctx.db.ingest([fixture({ device: "win-bbbbbbbb", source: "antigravity.session", source_ref: "fixture-recent", t_start: toLocalIso(now - minute) })]).accepted).toBe(1);
+  expect(ctx.db.ingest([fixture({ source: "antigravity.session", source_ref: "fixture-recent", t_start: toLocalIso(now - 11 * minute) })]).accepted).toBe(1);
   expect(sourceHealth(ctx.db, now + 5 * minute - 1).issues).toEqual([quietAntigravity]);
   expect(sourceHealth(ctx.db, now + 5 * minute).issues).toEqual([]);
+});
+
+test("另一台设备的成功和同台较早的成功都不能掩盖之后漏记，前台时长也不跨设备相加", () => {
+  const other = "mac-bbbbbbbb";
+  const records = [
+    screen("com.google.antigravity", now - 150 * minute, now - 95 * minute),
+    screen("com.google.antigravity", now - 45 * minute, now - 15 * minute),
+    screen("com.google.antigravity", now - 45 * minute, now - 15 * minute, other),
+    screen("com.openai.codex", now - 80 * minute, now - 60 * minute),
+    screen("com.openai.codex", now - 60 * minute, now - 40 * minute, other),
+    fixture({ source: "antigravity.session", source_ref: "prior", t_start: toLocalIso(now - 130 * minute) }),
+    fixture({ source: "antigravity.session", device: other, source_ref: "elsewhere", t_start: toLocalIso(now - 32 * minute) }),
+  ];
+  expect(ctx.db.ingest(records).accepted).toBe(records.length);
+  expect(sourceHealth(ctx.db, now, other).issues).toEqual([]);
+  expect(sourceHealth(ctx.db, now, "mac").issues).toEqual([quietAntigravity]);
+  expect(sourceHealth(ctx.db, now).issues).toEqual([quietAntigravity]);
+});
+
+test("最近一次采集尚有余量，跨日开始的会话按覆盖时段计入", () => {
+  const records = [
+    screen("com.google.antigravity", now - day, now - day + 60 * minute),
+    screen("com.google.antigravity", now - 30 * minute, now),
+    fixture({ source: "antigravity.session", source_ref: "span", kind: "span",
+      t_start: toLocalIso(now - day - 20 * minute), t_end: toLocalIso(now - day + 10 * minute) }),
+  ];
+  expect(ctx.db.ingest(records).accepted).toBe(records.length);
+  expect(sourceHealth(ctx.db, now).issues).toEqual([]);
+  expect(sourceHealth(ctx.db, now + 5 * minute).issues).toEqual([quietAntigravity]);
+});
+
+test("微信只比较同一台设备的读取方式，另一台仍能直接读取也提示", () => {
+  const other = "mac-bbbbbbbb";
+  const records = [...wechat(20, now - minute, "ocr"), ...wechat(3, now - 2 * day, "ax"),
+    ...wechat(2, now - 2 * minute, "ax").map(r => ({ ...r, device: other }))];
+  expect(ctx.db.ingest(records).accepted).toBe(records.length);
+  expect(sourceHealth(ctx.db, now, other)).toEqual({ issues: [], wechat: { ax: 2, ocr: 0 } });
+  expect(sourceHealth(ctx.db, now, "mac")).toEqual({
+    issues: [{ kind: "wechat_ocr_only", source: "mac.wechat" }], wechat: { ax: 0, ocr: 20 },
+  });
 });
 
 test("微信近期全靠截图认字且历史直接读取超过半数时提示", () => {

@@ -172,7 +172,7 @@ function recordGroups(hub: HubDB) {
 }
 
 export function hubStatus(hub: HubDB, options: {
-  port: number | null; lanPort?: number | null; now?: number;
+  port: number | null; lanPort?: number | null; now?: number; sourceDevice?: string;
   busy?: ReturnType<BusyResponses["snapshot"]>; relay?: ReturnType<RelayService["status"]>;
   mode?: HubMode; env?: NodeJS.ProcessEnv; dataDir?: string; processTimezone?: string;
 }) {
@@ -277,7 +277,7 @@ export function hubStatus(hub: HubDB, options: {
       by_source: bySource,
       by_device: byDevice,
     },
-    source_health: sourceHealth(hub, now),
+    source_health: sourceHealth(hub, now, options.sourceDevice),
     distill: {
       enabled_at: time(state("enabled_ms")),
       heartbeat_at: time(state("heartbeat_at")),

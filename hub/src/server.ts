@@ -97,7 +97,8 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
   const settings = createSettings({ ...(options.settings ?? { dataDir: settingsDataDir }), mode, env });
   const busy = new BusyResponses();
   const port = options.port ?? DEFAULT_PORT;
-  const statusSnapshot = () => hubStatus(db, {
+  const statusSnapshot = (sourceDevice?: string) => hubStatus(db, {
+    sourceDevice,
     port: options.deviceOnly ? null : port, lanPort: options.devices?.open ? options.devices.lanPort : null,
     busy: busy.snapshot(), relay: options.devices?.relay.status(), mode, env, dataDir: settingsDataDir,
   });
@@ -140,7 +141,7 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
     try {
       if (method === "GET" && url.pathname.startsWith("/v1/agent/")) return await new AgentReads(db).handle(url.pathname.slice("/v1/agent/".length),url.searchParams);
       if (method === "POST" && url.pathname === "/v1/agent/append") return new AgentReads(db).append(url.searchParams,await readJSON());
-      if (method === "GET" && url.pathname === "/v1/status") return Response.json(statusSnapshot());
+      if (method === "GET" && url.pathname === "/v1/status") return Response.json(statusSnapshot(url.searchParams.get("source_device") ?? undefined));
       if (method === "GET" && url.pathname === "/v1/operations/capabilities") return Response.json(recentOperationCapabilities, {headers:{"Cache-Control":"no-store"}});
       if (method === "POST" && url.pathname === "/v1/operations/publish") {
         const input = object(await readJSON());

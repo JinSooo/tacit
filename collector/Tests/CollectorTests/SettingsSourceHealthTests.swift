@@ -23,9 +23,9 @@ import CollectorCore
       """)
     let health = try #require(decoded)
     #expect(health.hint(for: source("agent-sessions"), paused: false, lang: .zh) ==
-            "过去 24 小时用了 Antigravity（约 2 小时）、Codex（约 30 分钟），但没记到对话")
+            "过去 24 小时，这台 Mac 使用 Antigravity（约 2 小时）、Codex（约 30 分钟） 时没记到对话")
     #expect(health.hint(for: source("agent-sessions"), paused: false, lang: .en) ==
-            "No conversations recorded in the past 24 hours from Antigravity (about 2 hr of use), Codex (about 30 min of use).")
+            "Some sessions on this Mac may be missing from the past 24 hours for Antigravity (about 2 hr of use), Codex (about 30 min of use).")
     #expect(health.hint(for: source("wechat"), paused: false, lang: .zh) == "微信最近都在截图认字，可能读不全")
     #expect(health.hint(for: source("wechat"), paused: false, lang: .en) ==
             "Recent WeChat messages were read from screenshots, so some may be missing.")

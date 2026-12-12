@@ -90,7 +90,7 @@ Before any record is written to disk or appended by an AI tool, Tacit scans for 
 
 Records marked **Private**:
 
-- Never enter summaries, the Day overview, project progress, desktop widgets, or View-level synced devices.
+- Are excluded from Ask evidence, summaries, the Day overview, project progress, desktop widgets, or View-level synced devices.
 - Can still be found if an AI tool explicitly runs `search` or `get`, or viewed temporarily in memory on an Admin device.
 
 ## Deletion, corrections & Run log

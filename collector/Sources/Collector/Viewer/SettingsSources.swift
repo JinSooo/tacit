@@ -35,7 +35,7 @@ struct SourcesSettingsView: View {
     .task(id: store.remoteBackend?.context.binding.route) {
       sourceHealth = nil
       while !Task.isCancelled {
-        let latest = try? await store.api.sourceHealth()
+        let latest = try? await store.api.sourceHealth(localDevice: store.device)
         guard !Task.isCancelled else { return }
         sourceHealth = latest
         try? await Task.sleep(for: .seconds(300))

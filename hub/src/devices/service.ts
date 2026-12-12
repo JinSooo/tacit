@@ -121,7 +121,7 @@ export class DeviceService {
   private creatingIdentity?: Promise<Identity>;
   private stopped = false;
   private restartAfterRelayReply?: () => void;
-  private viewerStatus?: () => ReturnType<typeof hubStatus>;
+  private viewerStatus?: (sourceDevice: string) => ReturnType<typeof hubStatus>;
   private viewerHandler?: (route: ViewerOperation, actor: ViewerActor) => Promise<Response>;
   readonly relay: RelayService;
   private readonly audio: AudioStore;
@@ -144,7 +144,7 @@ export class DeviceService {
       });
   }
 
-  setViewerHandlers(handler: NonNullable<DeviceService["viewerHandler"]>, status: () => ReturnType<typeof hubStatus>, restart?: () => void) {
+  setViewerHandlers(handler: NonNullable<DeviceService["viewerHandler"]>, status: (sourceDevice: string) => ReturnType<typeof hubStatus>, restart?: () => void) {
     this.viewerHandler = handler;
     this.viewerStatus = status;
     this.restartAfterRelayReply = restart;
@@ -1205,7 +1205,7 @@ export class DeviceService {
       case "timeline.organize-now": return this.organizeToday(device);
       case "status.get": {
         if (this.deps.getStatus) return ok(this.deps.getStatus(role));
-        const snapshot = this.viewerStatus?.() ?? hubStatus(this.hub, { port: null, lanPort: this.open ? this.lanPort : null, now: this.clock(), relay: this.relay.status() });
+        const snapshot = this.viewerStatus?.(device) ?? hubStatus(this.hub, { sourceDevice: device, port: null, lanPort: this.open ? this.lanPort : null, now: this.clock(), relay: this.relay.status() });
         return ok(role === "admin" ? snapshot : { ...snapshot, database: { ...snapshot.database, file: null } });
       }
       default: return fail(400, "设备操作无效");

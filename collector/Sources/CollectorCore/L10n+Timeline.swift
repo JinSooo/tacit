@@ -156,7 +156,7 @@ public extension L10n {
   static var activeTimeHelp: String { text(zh: "活跃时长按记录覆盖的时段算，几个来源同时在记录只算一次", en: "Active time counts overlapping records only once") }
   static var screenText: String { text(zh: "截图识字", en: "Screen text") }
   static var secretsHidden: String { text(zh: "已隐去密钥", en: "Secrets hidden") }
-  static var privateRecordHelp: String { text(zh: "私密：不交给 AI 整理", en: "Private: excluded from AI summaries") }
+  static var privateRecordHelp: String { text(zh: "不用于问答和整理，已连接的 AI 工具仍可主动查到", en: "Excluded from Ask and summaries. Connected AI tools can still find this record.") }
   static var privateRecordStatus: String { text(zh: "私密", en: "Private") }
   static var includesPrivateRecords: String { text(zh: "含私密记录", en: "Includes private records") }
   static var app: String { text(zh: "应用", en: "App") }

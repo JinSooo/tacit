@@ -61,7 +61,7 @@ public extension L10n {
     public static var passwordsAndKeys: String { L10n.text(zh: "密码和密钥", en: "Passwords and keys") }
     public static var redactionRule: String { L10n.text(zh: "保存前换成 [已脱敏]，原文不写进磁盘", en: "Replaced with [redacted] before saving") }
     public static var privateContent: String { L10n.text(zh: "标为私密的内容", en: "Private content") }
-    public static var privateDefaultRule: String { L10n.text(zh: "不交给 AI 整理，也不出现在项目进展里", en: "Excluded from AI summaries and project progress") }
+    public static var privateDefaultRule: String { L10n.text(zh: "不用于问一问、AI 整理或项目进展", en: "Excluded from Ask, AI summaries and project progress") }
     public static var deletedRecords: String { L10n.text(zh: "删除的记录", en: "Deleted records") }
     public static var deletionRule: String { L10n.text(zh: "在线的设备马上清掉，离线的下次连上时清掉", en: "Removed from online devices now and offline devices when they reconnect") }
     public static var privateSearchNote: String { L10n.text(zh: "已连接的 AI 工具主动查询时仍能读到私密记录，每次查询都记在运行记录里。", en: "Connected AI tools can search private records, and every query appears in the Run log.") }
@@ -1045,8 +1045,8 @@ public extension L10n {
     }
 
     public static func quietSources(_ tools: [String], lang: AppLanguage = .current) -> String {
-      L10n.text(zh: "过去 24 小时用了 \(tools.joined(separator: "、"))，但没记到对话",
-                en: "No conversations recorded in the past 24 hours from \(tools.joined(separator: ", ")).", lang: lang)
+      L10n.text(zh: "过去 24 小时，这台 Mac 使用 \(tools.joined(separator: "、")) 时没记到对话",
+                en: "Some sessions on this Mac may be missing from the past 24 hours for \(tools.joined(separator: ", ")).", lang: lang)
     }
 
     public static func wechatOCRFallback(lang: AppLanguage = .current) -> String {
