@@ -4,6 +4,7 @@ import CollectorCore
 import SwiftUI
 
 enum CutText {
+  static var otherDevice: String { L10n.text(zh: "另一台设备", en: "Another device") }
   static var menu: String { L10n.text(zh: "删除这一段…", en: "Delete this part…") }
   static var upgrade: String { L10n.text(zh: "需要升级", en: "Needs update") }
   static var review: String { L10n.text(zh: "待核对", en: "Unverified") }
@@ -59,7 +60,16 @@ struct CutCommit: Encodable, Equatable {
 }
 
 struct CutDevice: Hashable {
-  let target, role: String
+  let target, role, name: String
+
+  init(target: String, role: String, names: [String: String]?) {
+    self.target = target
+    self.role = role
+    let value = names?[target]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    name = value.isEmpty ? CutText.otherDevice : value
+  }
+
+  func matches(_ other: CutDevice) -> Bool { target == other.target && role == other.role }
 }
 
 struct CutDelivery: Equatable {
@@ -108,7 +118,7 @@ struct CutSnapshot {
   var ready: Bool
   var devices: [CutDevice] { recordings.map(\.device) + copies }
   /// Other devices' overlapping recordings without same-scene proof, plus anything else unverified.
-  var unverified: [String] { copies.filter { $0.role == "unverified" }.map(\.target) + review }
+  var unverified: [String] { copies.filter { $0.role == "unverified" }.map(\.name) + review }
   var removed: [Line] { recordings.flatMap { source in source.lines.filter { source.removed.contains($0.id) } } }
   var count: Int { removed.count }
   var canConfirm: Bool {
@@ -201,7 +211,7 @@ struct CutSnapshot {
     if case .receipt(let items) = phase, receiptOp == op, state == "committed" {
       phase = .receipt(items.map { previous in
         guard previous.phase != "cleaned" else { return previous }
-        return delivery.first { $0.device == previous.device } ?? previous
+        return delivery.first { $0.device.matches(previous.device) } ?? previous
       })
       return
     }
@@ -211,7 +221,7 @@ struct CutSnapshot {
       receiptOp = op
       snapshot = nil
       phase = .receipt(plan.devices.map { device in
-        delivery.first { $0.device == device } ?? CutDelivery(device: device, phase: "unknown")
+        delivery.first { $0.device.matches(device) } ?? CutDelivery(device: device, phase: "unknown")
       })
     case "cancelled", "expired":
       snapshot = nil
@@ -234,7 +244,7 @@ struct CutSnapshot {
       case .receipt(let devices):
         title(CutText.withdrawn)
         ForEach(devices, id: \.device) { item in
-          pair(item.device.target, item.label, problem: item.label == CutText.failed)
+          pair(item.device.name, item.label, problem: item.label == CutText.failed)
         }
         Text(CutText.offline).foregroundStyle(muted)
         Text(CutText.irreversible).fontWeight(.semibold).padding(.top, 8)
@@ -266,7 +276,7 @@ struct CutSnapshot {
     title(host.conflict ? CutText.changed : CutText.check)
     ForEach(plan.recordings, id: \.device) { source in
       VStack(alignment: .leading, spacing: 4) {
-        pair(source.device.target, plan.interval).fontWeight(.medium)
+        pair(source.device.name, plan.interval).fontWeight(.medium)
         ForEach(source.context, id: \.id) { row in
           let hit = source.removed.contains(row.id)
           let overlap = plan.removed.contains { $0.id != row.id && $0.speaker != row.speaker && row.span.overlaps($0.span) }
@@ -283,9 +293,9 @@ struct CutSnapshot {
       }
     }
     VStack(spacing: 8) {
-      group(CutText.cacheOnly, plan.copies.filter { $0.role == "viewer" }.map(\.target))
-      group(CutText.backup, plan.copies.filter { $0.role == "backup" }.map(\.target))
-      group(CutText.expired, plan.recordings.filter(\.expired).map(\.device.target))
+      group(CutText.cacheOnly, plan.copies.filter { $0.role == "viewer" }.map(\.name))
+      group(CutText.backup, plan.copies.filter { $0.role == "backup" }.map(\.name))
+      group(CutText.expired, plan.recordings.filter(\.expired).map(\.device.name))
       // Copies recorded on other devices have no same-scene proof: listed, never deleted.
       group(CutText.review, plan.unverified)
     }

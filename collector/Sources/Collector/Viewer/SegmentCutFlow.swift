@@ -16,6 +16,7 @@ struct CutPreviewReply: Decodable {
   let copies: [Copy]
   let targets: [Target]
   let ready: Bool?
+  let devices: [String: String]?
 }
 
 struct CutStatusReply: Decodable {
@@ -23,9 +24,10 @@ struct CutStatusReply: Decodable {
   let op, state: String
   let delivery: [Delivery]?
   let ready: Bool?
+  let devices: [String: String]?
 
   var deliveries: [CutDelivery] {
-    (delivery ?? []).map { CutDelivery(device: CutDevice(target: $0.target, role: $0.role), phase: $0.phase, error: $0.error_code) }
+    (delivery ?? []).map { CutDelivery(device: CutDevice(target: $0.target, role: $0.role, names: devices), phase: $0.phase, error: $0.error_code) }
   }
 }
 
@@ -51,11 +53,11 @@ extension CutSnapshot {
                     text: ConversationLine(row.text).text, span: span)
       }
       let points = Set(target.removed.map { CutPoint(root: target.root, revision: target.revision, line: $0.line) })
-      return Recording(device: CutDevice(target: target.owner, role: "recorder"), lines: lines, removed: points,
+      return Recording(device: CutDevice(target: target.owner, role: "recorder", names: reply.devices), lines: lines, removed: points,
                        expired: target.audio == "expired")
     }
     self.init(commit: CutCommit(request: request, planMac: reply.planMac, cut: reply.cut), recordings: recordings,
-              copies: reply.copies.map { CutDevice(target: $0.target, role: $0.role) }, review: [],
+              copies: reply.copies.map { CutDevice(target: $0.target, role: $0.role, names: reply.devices) }, review: [],
               ready: reply.ready == true)
   }
 }

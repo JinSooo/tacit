@@ -28,3 +28,10 @@ test("SegmentDeleteHub H01 frame collision expands again, ambiguous frames and e
   expect(() => frames({...track,uncertainty:[[0,0],[100,15]]},[20,50])).toThrow("needs_review");
   expect(() => frames(track,[0,101])).toThrow("needs_review");
 });
+
+test("SegmentDeleteHub two adjacent blocks expand a crossing line, but never ignore an uncovered line", () => {
+  const tracks = [{id:"a",anchors:[[0,0],[50,5]] as const},{id:"b",anchors:[[50,0],[100,5]] as const}];
+  expect(expand([44,45],[{span:[10,20],tracks},{span:[40,60],tracks},{span:[70,90],tracks}],[0,100])).toEqual([40,60]);
+  expect(() => expand([10,20],[{span:[10,20],tracks},{span:[70,90],tracks:tracks.slice(0,1)}],[0,100]))
+    .toThrow("needs_review");
+});

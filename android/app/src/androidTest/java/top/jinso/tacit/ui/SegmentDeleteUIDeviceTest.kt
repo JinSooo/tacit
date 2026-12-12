@@ -62,10 +62,10 @@ class SegmentDeleteUIDeviceTest {
         val cut = expandSegmentDelete(selected, lines.map { SegmentLine(root, it.id.line, it.span) },
             setOf(root), SegmentSpan(0, 6000000))
         val body = Commit(request, (if (changed) "b" else "a").repeat(64), listOf(cut.start, cut.until()))
-        return PhonePreview(body, CopyTarget("这台手机", "recorder"), lines,
+        return PhonePreview(body, CopyTarget("phone", "recorder", "这台手机"), lines,
             lines.filter { it.span.intersects(cut) }.map { it.id }.toSet(),
-            listOf(CopyTarget("书房电脑", "viewer"), CopyTarget("平板", "viewer"), CopyTarget("旧电脑", "viewer"),
-                CopyTarget("书房备份", "backup"), CopyTarget("客厅电脑", "unverified")), expired = true, review = emptyList(), ready = ready)
+            listOf(CopyTarget("mac-desk", "viewer", "书房电脑"), CopyTarget("pad", "viewer", "平板"), CopyTarget("old", "viewer", "旧电脑"),
+                CopyTarget("archive", "backup", "书房备份"), CopyTarget("other", "unverified", "客厅电脑")), expired = true, review = emptyList(), ready = ready)
             .also { previews.add(it) }
     }
 
@@ -120,7 +120,7 @@ class SegmentDeleteUIDeviceTest {
         val bound = previews.single { it.commit.planMac == sentBody.planMac }
         assertEquals(setOf(Point(root, root, 1), Point(root, root, 2)), bound.removed)
         assertEquals(listOf("薄荷蜜罐", "蓝色纸船"), bound.hits.map { it.text })
-        assertEquals(listOf("这台手机", "书房电脑", "平板", "旧电脑", "书房备份", "客厅电脑"), bound.devices.map { it.target })
+        assertEquals(listOf("这台手机", "书房电脑", "平板", "旧电脑", "书房备份", "客厅电脑"), bound.devices.map { it.name })
         compose.runOnIdle {
             host.timeout()
             host.status(nextOp, "committed")
@@ -131,10 +131,12 @@ class SegmentDeleteUIDeviceTest {
         val devices = bound.devices
         compose.runOnIdle {
             host.status(firstOp, "committed", delivery = listOf(Delivery(devices[0], "cleaned"),
-                Delivery(devices[1], "pending"), Delivery(devices[2], "pending", "upgrade_required"),
+                Delivery(devices[1].copy(name = "办公电脑"), "pending"), Delivery(devices[2], "pending", "upgrade_required"),
                 Delivery(devices[3], "blocked", "storage")))
         }
         assertNull(host.plan)
+        compose.onNodeWithText("办公电脑").assertIsDisplayed()
+        compose.onNodeWithText("mac-desk").assertDoesNotExist()
         compose.onNodeWithText("蓝色纸船").assertDoesNotExist()
         compose.onAllNodesWithText("待核对").assertCountEquals(2)
         for (name in listOf("已从后台撤下", "已清理", "等待连接", "需要升级", "清理失败", "无法撤回"))

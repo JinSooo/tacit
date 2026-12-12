@@ -74,18 +74,23 @@ extension AudioStore {
           let finish = SegmentRange.exactMicros(end), start < finish else { throw SegmentCutError.needsReview }
     let span = finish - start
     var tracks: [SegmentRegistration.Track] = []
-    var clocks: [String: [SegmentRange.Anchor]] = [:]
+    var blocks: [String: SegmentMapping.Block] = [:]
     for (index, block) in mapping.blocks.enumerated() {
       guard block.anchors.count >= 2 else { throw SegmentCutError.needsReview }
-      clocks[block.file] = block.anchors
+      blocks[block.file] = block
       tracks.append(.init(id: "\(block.track.rawValue)-\(index)",
                           anchors: block.anchors.map { [$0.us - start, Int64($0.frame)] }))
     }
+    // The hub sees only time intervals. Check actual track identity here,
+    // before discarding the file-to-line mapping.
+    var trackEnd: [AudioTrack: Int64] = [:]
     let lines = try mapping.lines.sorted { $0.index < $1.index }.map { line -> SegmentRegistration.Line in
-      guard let anchors = clocks[line.file], !line.frames.isEmpty else { throw SegmentCutError.needsReview }
+      guard let block = blocks[line.file], !line.frames.isEmpty else { throw SegmentCutError.needsReview }
+      let anchors = block.anchors
       let lower = try SegmentRange.micros(line.frames.lowerBound, anchors: anchors, roundUp: true) - start
       let upper = try SegmentRange.micros(line.frames.upperBound, anchors: anchors, roundUp: false) - start
-      guard 0 <= lower, lower < upper, upper <= span else { throw SegmentCutError.needsReview }
+      guard (trackEnd[block.track] ?? 0) <= lower, lower < upper, upper <= span else { throw SegmentCutError.needsReview }
+      trackEnd[block.track] = upper
       return .init(line: line.index, span: [lower, upper])
     }
     guard !lines.isEmpty, Set(lines.map(\.line)).count == lines.count else { throw SegmentCutError.needsReview }

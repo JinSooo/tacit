@@ -84,6 +84,7 @@ private struct Example: Decodable {
   }
 
   func preview(changed: Bool = false) -> CutSnapshot {
+    let names = ["m": "书房电脑", "a": "随身手机", "pad": "平板", "old": "旧电脑", "archive": "书房备份"]
     let sources = ["m", "a"].map { root in
       let revision = changed && root == "m" ? "d" : scene.roots.first { $0.id == root }!.revision
       let rows = scene.lines.filter { $0.root == root }
@@ -95,7 +96,7 @@ private struct Example: Decodable {
           span: row.span[0]..<row.span[1])
       }
       let removed = Set(zip(rows, lines).filter { scene.expected.removedLines.contains($0.0.id) }.map { $0.1.id })
-      return CutSnapshot.Recording(device: CutDevice(target: root == "m" ? "书房电脑" : "随身手机", role: "recorder"),
+      return CutSnapshot.Recording(device: CutDevice(target: root, role: "recorder", names: names),
         lines: lines, removed: removed, expired: root == "a")
     }
     let point = sources[0].lines[1].id
@@ -103,8 +104,8 @@ private struct Example: Decodable {
       start: "2027-01-15T08:00:00Z", members: scene.roots.map { fixtureID($0.id) }, first: point, last: point)
     let commit = CutCommit(request: request, planMac: String(repeating: changed ? "b" : "a", count: 64), cut: scene.expected.cut)
     return CutSnapshot(commit: commit, recordings: sources,
-      copies: [CutDevice(target: "平板", role: "viewer"), CutDevice(target: "旧电脑", role: "viewer"),
-               CutDevice(target: "书房备份", role: "backup")], review: ["未能识别的副本"], ready: true)
+      copies: [CutDevice(target: "pad", role: "viewer", names: names), CutDevice(target: "old", role: "viewer", names: names),
+               CutDevice(target: "archive", role: "backup", names: names)], review: ["未能识别的副本"], ready: true)
   }
 }
 
@@ -158,7 +159,7 @@ private struct Example: Decodable {
     // The fake service resolves the MAC to its immutable plan, just as 6.14 does.
     let signed = try #require([plan.commit.planMac: plan][wire.planMac])
     #expect(signed.removed.map(\.id) == [CutPoint(root: fixtureID("m"), revision: fixtureID("c"), line: 1), CutPoint(root: fixtureID("a"), revision: fixtureID("a"), line: 1)])
-    #expect(signed.devices.map(\.target) == ["书房电脑", "随身手机", "平板", "旧电脑", "书房备份"])
+    #expect(signed.devices.map(\.name) == ["书房电脑", "随身手机", "平板", "旧电脑", "书房备份"])
     let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(wire)) as? [String: Any])
     #expect(Set(json.keys) == ["v", "request", "planMac", "cut"])
     try render(host, "confirming")
@@ -278,7 +279,8 @@ private struct Example: Decodable {
         let request = try #require(body["request"]?.objectValue)
         return try payload(["op": request["op"]!.stringValue!, "state": "preview", "planMac": String(repeating: "a", count: 64),
           "cut": [2_000_000, 4_000_000], "deleted_count": 3, "ready": false, "expires": 1,
-          "copies": [["target": "书房备份", "role": "backup"], ["target": "旧手机", "role": "unverified"], ["target": "平板", "role": "viewer"]],
+          "devices": ["mac-abcdefgh": "工作电脑", "archive": "书房备份", "pad": "平板"],
+          "copies": [["target": "archive", "role": "backup"], ["target": "old", "role": "unverified"], ["target": "pad", "role": "viewer"]],
           "targets": [["root": Self.rootA, "revision": Self.revisionA, "owner": "mac-abcdefgh", "manifest": "m", "generation": 0,
                        "audio": "mapped", "samples": [], "removed": [["line": 2, "span": [2_000_000, 4_000_000]]]]]])
       case "audio.cut.commit":
@@ -288,8 +290,9 @@ private struct Example: Decodable {
         let op = try #require(body["op"]?.stringValue)
         let committed = calls.contains { $0.0 == "audio.cut.commit" }
         return try payload(["op": op, "state": committed ? "committed" : "preview", "ready": true, "seq": 1,
+          "devices": ["mac-abcdefgh": "书房电脑", "pad": "  "],
           "delivery": [["target": "mac-abcdefgh", "role": "recorder", "seq": 1, "phase": "cleaned"],
-                       ["target": "平板", "role": "viewer", "seq": 1, "phase": "pending"]]])
+                       ["target": "pad", "role": "viewer", "seq": 1, "phase": "pending"]]])
       default: throw HubError(status: 400)
       }
     }, hubRoute: { .local })
@@ -302,8 +305,9 @@ private struct Example: Decodable {
     var snapshot = try #require(host.snapshot)
     #expect(snapshot.removed.map(\.text) == ["薄荷蜜罐"])
     #expect(snapshot.count == 1)
-    #expect(snapshot.unverified == ["旧手机"])
-    #expect(snapshot.copies.filter { $0.role == "backup" }.map(\.target) == ["书房备份"])
+    #expect(snapshot.unverified == [CutText.otherDevice])
+    #expect(snapshot.recordings.first?.device.name == "工作电脑")
+    #expect(snapshot.copies.filter { $0.role == "backup" }.map(\.name) == ["书房备份"])
     #expect(!snapshot.canConfirm)
     let request = try #require(calls.first?.1["request"]?.objectValue)
     #expect(Set(request.keys) == ["op", "scope", "date", "segment", "start", "members", "first", "last"])
@@ -318,8 +322,10 @@ private struct Example: Decodable {
     #expect(calls.filter { $0.0 == "audio.cut.commit" }.count == 1)
     guard case .receipt(let items) = host.phase else { Issue.record("no receipt"); return }
     #expect(items.first { $0.device.target == "mac-abcdefgh" }?.label == CutText.cleaned)
-    #expect(items.first { $0.device.target == "平板" }?.label == CutText.waiting)
-    #expect(items.first { $0.device.target == "旧手机" }?.label == CutText.review)
+    #expect(items.first { $0.device.target == "mac-abcdefgh" }?.device.name == "书房电脑")
+    #expect(items.first { $0.device.target == "pad" }?.device.name == CutText.otherDevice)
+    #expect(items.first { $0.device.target == "pad" }?.label == CutText.waiting)
+    #expect(items.first { $0.device.target == "old" }?.label == CutText.review)
     flow.close()
   }
 }

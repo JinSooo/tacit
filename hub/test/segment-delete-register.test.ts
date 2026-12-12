@@ -170,6 +170,58 @@ test("SegmentDeleteHub registration binds the authenticated recorder, local capt
   } finally { await l.cleanup(); }
 });
 
+test("SegmentDeleteHub local Mac envelope registers three VAD blocks separated by silence",async () => {
+  const l = await serverLab();
+  try {
+    const d = l.client(mac);
+    const a = registration(await l.ingest(recording(mac)));
+    expect(l.db.stored(a.root)?.device).toBe(mac);
+    const parts = [[0,1_000_000],[2_000_000,3_000_000],[4_000_000,5_000_000]];
+    a.tracks = parts.map(([from,to],i) => ({id:"mic-"+i,anchors:[[from,0],[to,16_000]]}));
+    a.lines = a.lines.map(({line},i) => ({line,span:parts[i]}));
+    const register = (body:object) => d.send("audio.cut.register",body);
+    for (const span of [[1_000_000,2_000_000],[500_000,2_500_000]]) {
+      const lines = a.lines.map(row => row.line === 2 ? {...row,span} : row);
+      expect((await register({...a,lines})).body).toMatchObject({error:"needs_review"});
+    }
+    expect(await register(a)).toMatchObject({status:200,body:{registered:true}});
+    expect(l.db.db.prepare("SELECT owner FROM cut_roots WHERE root=?").pluck().get(a.root)).toBe(mac);
+    expect((await l.local("register",a)).status).toBe(200);
+    const r = request(l.db,a.root);
+    const p = await d.send("audio.cut.preview",{v:1,request:r});
+    expect(p.body).toMatchObject({cut:parts[1],targets:[{owner:mac,samples:[{id:"mic-1",range:[0,16_000]}]}]});
+    expect(p.body.devices).toEqual({[mac]:"fixture",[remote]:"fixture"});
+    expect((await d.send("audio.cut.progress",{...recorder,phase:"prepared",op:r.op,ticket:p.body.planMac,
+      proofs:[{root:a.root,generation:0,manifest:a.manifest,proof:random()}]})).status).toBe(200);
+    const result = await d.send("audio.cut.commit",{v:1,request:r,planMac:p.body.planMac,cut:p.body.cut});
+    expect(result.body).toMatchObject({state:"committed",devices:p.body.devices});
+    expect((await d.send("audio.cut.status",{v:1,op:r.op})).body.devices).toEqual(p.body.devices);
+    expect(l.db.stored(a.root)).toBeNull();
+    const original = recording(mac).body.split("\n");
+    expect(l.db.db.prepare("SELECT body FROM records ORDER BY t_start").pluck().all()).toEqual([original[0],original[3]]);
+  } finally { await l.cleanup(); }
+});
+
+test("SegmentDeleteHub simultaneous lines require concurrent clocks and expand together",async () => {
+  const l = await serverLab();
+  try {
+    const a = registration(await l.ingest(recording(mac)));
+    a.lines[0].span = [0,3_000_000];
+    a.tracks = [{id:"mic",anchors:[[0,0],[6_000_000,96_000]]}];
+    const register = () => l.client(mac).send("audio.cut.register",a);
+    expect((await register()).body).toMatchObject({error:"needs_review"});
+    a.tracks.push({id:"sys",anchors:[[2_000_000,0],[4_000_000,32_000]]});
+    a.lines[0].span = [2_500_000,3_000_000];
+    expect((await register()).body).toMatchObject({error:"changed"});
+    a.lines[0].span = [0,3_000_000];
+    expect((await register()).status).toBe(200);
+    const r = request(l.db,a.root);
+    const p = await l.local("preview",{v:1,request:r});
+    expect(p.body).toMatchObject({cut:[0,4_000_000],targets:[{removed:a.lines.slice(0,2),
+      samples:[{id:"mic",range:[0,64_000]},{id:"sys",range:[0,32_000]}]}]});
+  } finally { await l.cleanup(); }
+});
+
 test("SegmentDeleteSync registered segment survives restart, cuts across blocks and never delivers to unverified recorders",async () => {
   const l = await serverLab();
   try {
@@ -182,7 +234,11 @@ test("SegmentDeleteSync registered segment survives restart, cuts across blocks 
     expect((await l.client(phone).send("audio.cut.register",b)).status).toBe(200);
     expect((await l.local("register",a)).status).toBe(200);
     expect((await l.local("register",other)).status).toBe(200);
+    l.db.db.prepare("UPDATE devices SET name=? WHERE id=?").run("书房电脑",mac);
+    l.db.db.prepare("UPDATE devices SET name=? WHERE id=?").run("随身手机",phone);
     const p = await preview();
+    expect(p.body.devices).toEqual({[mac]:"书房电脑",[remote]:"fixture",[phone]:"随身手机"});
+    expect((await l.local("status",{v:1,op:r.op})).body.devices).toEqual({});
     expect(p.body).toMatchObject({state:"preview",ready:false,cut:[2_000_000,4_000_000],deleted_count:1});
     expect(p.body.copies).toEqual([{target:remote,role:"viewer"},{target:phone,role:"unverified"}]);
     expect(p.body.targets).toMatchObject([{owner:mac,root:a.root,revision:a.root,samples:[
@@ -198,7 +254,10 @@ test("SegmentDeleteSync registered segment survives restart, cuts across blocks 
     expect(pull.body.decision).toMatchObject({op:r.op,prepare:[{root:a.root,ticket:p.body.planMac}]});
     expect((await device.send("audio.cut.progress",{...recorder,phase:"prepared",op:r.op,ticket:p.body.planMac,
       proofs:[{root:a.root,generation:0,manifest:a.manifest,proof:random()}]})).status).toBe(200);
+    l.db.db.prepare("UPDATE devices SET name=? WHERE id=?").run("办公电脑",mac);
     const result = await l.local("commit",payload);
+    expect(result.body.devices).toEqual({[mac]:"办公电脑",[remote]:"fixture"});
+    expect((await l.local("status",{v:1,op:r.op})).body.devices).toEqual(result.body.devices);
     expect(result.body).toMatchObject({state:"committed",seq:1,deleted_count:1});
     expect(l.notified).toEqual([[1,false]]);
     // The commit itself records the watermark that the backup mirror must catch up to.

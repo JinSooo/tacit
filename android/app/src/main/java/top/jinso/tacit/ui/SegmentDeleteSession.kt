@@ -44,6 +44,11 @@ internal fun SegmentRecording.request(selection: SegmentSelection): PreviewReque
         time.toString(), members, selection.first, selection.last)
 }
 
+private fun JSONObject.device(target: String, role: String): CopyTarget {
+    val name = (optJSONObject("devices")?.opt(target) as? String)?.trim()
+    return CopyTarget(target, role, name.takeUnless { it.isNullOrEmpty() } ?: "另一台设备")
+}
+
 internal fun SegmentRecording.preview(owner: String, request: PreviewRequest, reply: JSONObject): PhonePreview {
     check(reply.getString("op") == request.op && reply.getString("state") == "preview")
     val interval = reply.getJSONArray("cut")
@@ -71,10 +76,10 @@ internal fun SegmentRecording.preview(owner: String, request: PreviewRequest, re
     check(removed.size == removed.toSet().size && removed.toSet() ==
         lines.filter { it.span.intersects(cut) }.map { it.id }.toSet())
     val copies = reply.getJSONArray("copies").objects().map {
-        CopyTarget(it.getString("target"), it.getString("role"))
+        reply.device(it.getString("target"), it.getString("role"))
     }
     return PhonePreview(Commit(request, reply.getString("planMac"), listOf(cut.start, cut.until())),
-        CopyTarget(owner, "recorder", "这台手机"), lines, removed.toSet(), copies,
+        reply.device(owner, "recorder"), lines, removed.toSet(), copies,
         targets.any { it.getString("audio") == "expired" }, emptyList(), reply.getBoolean("ready"))
 }
 
@@ -120,10 +125,8 @@ internal class SegmentDeleteSession(private val selection: SegmentSelection, val
         }
 
     private fun receive(reply: JSONObject) {
-        val devices = host.plan?.devices ?: host.receipt.map { it.device }
-        val delivery = reply.getJSONArray("delivery").objects().mapNotNull { item ->
-            val device = devices.singleOrNull { it.target == item.getString("target") && it.role == item.getString("role") }
-                ?: return@mapNotNull null
+        val delivery = reply.getJSONArray("delivery").objects().map { item ->
+            val device = reply.device(item.getString("target"), item.getString("role"))
             Delivery(device, item.getString("phase"), item.opt("error_code") as? String)
         }
         host.status(reply.getString("op"), reply.getString("state"), reply.optBoolean("ready"), delivery)

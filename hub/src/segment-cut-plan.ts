@@ -106,7 +106,7 @@ export function makePlan(db: HubDB, req: CutRequest, actor: string, resolveScene
   const selection = req.selection ?? [first.span[0],last.span[1]];
   check(valid(selection) && selection[0] >= first.span[0] && selection[0] < first.span[1] &&
     selection[1] > last.span[0] && selection[1] <= last.span[1],"invalid_selection",400);
-  const cut = expand(selection,mapped.flatMap(m => m.lines.map(l => ({span:l.span,tracks:m.r.tracks}))),scene.span);
+  const cut = expand(selection,mapped.flatMap(m => m.lines.map(l => ({span:l.span,tracks:m.r.audio === "expired" ? undefined : m.r.tracks}))),scene.span);
   const targets = mapped.filter(m => intersects(m.r.span,cut)).map(m => {
     const {r,lines,body} = m;
     // Records key a ref by source. The voice tables key it globally, so a
