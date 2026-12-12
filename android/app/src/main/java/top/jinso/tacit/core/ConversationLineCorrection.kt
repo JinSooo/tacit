@@ -196,3 +196,17 @@ internal fun previousTranscriptEdits(root: String, current: TranscriptVersion, v
     }
     return PreviousTranscriptEdits(texts, currentSpeakerChanges(current.body, speakers))
 }
+
+/**
+ * The refused version this one is built on, itself included, following each sentence edit's base revision.
+ * Everything built on a refused version leaves display and upload with it; the newest such edit becomes a draft.
+ */
+internal fun rejectedEditBase(id: String, base: (String) -> String?, rejected: (String) -> Boolean): String? {
+    val seen = mutableSetOf<String>()
+    var revision: String? = id
+    while (revision != null && seen.add(revision)) {
+        if (rejected(revision)) return revision
+        revision = base(revision)
+    }
+    return null
+}
