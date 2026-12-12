@@ -24,6 +24,39 @@ internal class SegmentDeleteSync(private val engine: SegmentDeleteAudio, private
         return engine.prepare(plan)
     }
 
+    /** Authenticate all targets against one frozen microphone run, including every cross-block continuation. */
+    fun prepare(decision: JSONObject, owner: String, recording: SegmentRecording): SegmentProgress {
+        val tasks = decision.getJSONArray("prepare").objects()
+        val first = tasks.first()
+        val cut = first.getJSONArray("cut").let { SegmentSpan(it.getLong(0), it.getLong(1)) }
+        val frames = SegmentTrack(recording.anchors).samples(cut)
+        val targets = recording.roots.filter { it.span.intersects(cut) }
+        check(targets.size == tasks.size)
+        val roots = targets.map { source ->
+            val id = source.record.id
+            val task = tasks.single { it.getString("root") == id }
+            check(task.getString("owner") == owner && task.getString("origin") == recording.origin &&
+                task.getString("revision") == id && task.integer("generation") == 0L &&
+                task.getString("manifest") == recording.manifest && task.getString("audio") == "mapped" &&
+                task.getJSONArray("cut").toString() == first.getJSONArray("cut").toString())
+            val samples = task.getJSONArray("samples").objects().single()
+            val range = samples.getJSONArray("range")
+            val overlap = SegmentSpan(maxOf(cut.start, source.span.start), minOf(cut.until(), source.span.until()))
+            val local = SegmentTrack(recording.anchors).samples(overlap)
+            check(samples.getString("id") == recording.origin && range.getLong(0) == local.first &&
+                range.getLong(1) == local.last + 1)
+            val keep = task.getJSONArray("keep")
+            val parts = List(keep.length()) { i ->
+                val group = keep.getJSONArray(i)
+                SegmentFragment(Ids.next(), Ids.next(), List(group.length(), group::getInt))
+            }
+            check(parts.flatMap { it.lines } == source.lines.indices.filterNot { source.lines[it].intersects(cut) })
+            SegmentRoot(id, source.clip, parts)
+        }
+        return engine.prepare(SegmentDeletePlan(hub, decision.getString("op"), recording.origin,
+            recording.manifest, 0, 1, frames, recording.blocks, roots))
+    }
+
     fun apply(entry: JSONObject, owner: String, prepared: SegmentProgress): SegmentProgress {
         check(entry.getString("target") == owner && entry.getString("role") == "recorder" &&
             entry.getString("op") == prepared.opId && prepared.hub == hub && prepared.phase == SegmentPhase.PREPARED)

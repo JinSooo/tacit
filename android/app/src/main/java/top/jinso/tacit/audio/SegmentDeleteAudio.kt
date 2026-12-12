@@ -45,6 +45,7 @@ internal class SegmentDeleteAudio(
     }
 
     fun status(op: String): SegmentProgress? = synchronized(lock) { journal.status(op) }
+    fun pendingPlan(op: String) = synchronized(lock) { journal.plan(op) }
     fun pending(): SegmentProgress? = synchronized(lock) { journal.status() }
     fun unacknowledged() = synchronized(lock) { journal.unacknowledged() }
 

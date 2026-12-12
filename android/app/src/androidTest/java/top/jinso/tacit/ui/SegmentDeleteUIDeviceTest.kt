@@ -65,7 +65,7 @@ class SegmentDeleteUIDeviceTest {
         return PhonePreview(body, CopyTarget("这台手机", "recorder"), lines,
             lines.filter { it.span.intersects(cut) }.map { it.id }.toSet(),
             listOf(CopyTarget("书房电脑", "viewer"), CopyTarget("平板", "viewer"), CopyTarget("旧电脑", "viewer"),
-                CopyTarget("书房备份", "backup")), expired = true, review = listOf("未能识别的副本"), ready = ready)
+                CopyTarget("书房备份", "backup"), CopyTarget("客厅电脑", "unverified")), expired = true, review = emptyList(), ready = ready)
             .also { previews.add(it) }
     }
 
@@ -102,7 +102,7 @@ class SegmentDeleteUIDeviceTest {
         compose.onNodeWithText("领取纸箱。").assertIsDisplayed()
         compose.onNodeWithText("00:02.4 – 00:03.6").assertIsDisplayed()
         compose.onAllNodesWithText("重叠发言").assertCountEquals(2)
-        for (name in listOf("仅有缓存", "原声已清理", "待核对", confirm)) compose.onNodeWithText(name).assertIsDisplayed()
+        for (name in listOf("仅有缓存", "备份", "原声已清理", "待核对", "客厅电脑", confirm)) compose.onNodeWithText(name).assertIsDisplayed()
         shots("preview")
         compose.onNodeWithText(confirm).performClick()
         val displayed = previews.single()
@@ -120,7 +120,7 @@ class SegmentDeleteUIDeviceTest {
         val bound = previews.single { it.commit.planMac == sentBody.planMac }
         assertEquals(setOf(Point(root, root, 1), Point(root, root, 2)), bound.removed)
         assertEquals(listOf("薄荷蜜罐", "蓝色纸船"), bound.hits.map { it.text })
-        assertEquals(listOf("这台手机", "书房电脑", "平板", "旧电脑", "书房备份"), bound.devices.map { it.target })
+        assertEquals(listOf("这台手机", "书房电脑", "平板", "旧电脑", "书房备份", "客厅电脑"), bound.devices.map { it.target })
         compose.runOnIdle {
             host.timeout()
             host.status(nextOp, "committed")
@@ -136,7 +136,8 @@ class SegmentDeleteUIDeviceTest {
         }
         assertNull(host.plan)
         compose.onNodeWithText("蓝色纸船").assertDoesNotExist()
-        for (name in listOf("已从后台撤下", "已清理", "等待连接", "需要升级", "清理失败", "待核对", "无法撤回"))
+        compose.onAllNodesWithText("待核对").assertCountEquals(2)
+        for (name in listOf("已从后台撤下", "已清理", "等待连接", "需要升级", "清理失败", "无法撤回"))
             compose.onNodeWithText(name).assertIsDisplayed()
         shots("success")
         compose.runOnIdle {
@@ -231,5 +232,76 @@ class SegmentDeleteUIDeviceTest {
         compose.onNodeWithText(expected[1]).performClick()
         compose.waitForIdle()
         assertTrue(changed)
+    }
+
+    @Test fun committedWithdrawalDismissesShareAndDropsBothEdits() {
+        val reading = ReadingModel()
+        val record = top.jinso.tacit.core.HistoryRecord(root, "android.audio", "合成", "分享纸船", 0, 1000,
+            null, "normal", null, 0)
+        reading.conversation = listOf(record)
+        reading.detail = record
+        val edits = reading.transcriptEdits
+        edits.line.value = ConversationLineDraft(root, top.jinso.tacit.core.TranscriptLineCorrection(root, 0, record.body), "草稿")
+        edits.name.value = ConversationAliasDraft(top.jinso.tacit.data.ConversationPointSource(root, root, 0), null, "对方")
+        compose.setContent {
+            ProvideUiLocalization {
+                TacitTheme(Appearance(mode, ThemeAccent.JADE)) {
+                    if (reading.conversation.isNotEmpty())
+                        ConversationShareDialog(ConversationPreview(record.body, false, emptyList()), false, {}) {}
+                }
+            }
+        }
+        compose.runOnIdle { reading.withdrawSegment(setOf(nextOp)) }
+        compose.onNodeWithText(record.body).assertIsDisplayed()
+        compose.runOnIdle { reading.withdrawSegment(setOf(root)) }
+        compose.onNodeWithText(record.body).assertDoesNotExist()
+        assertFalse(edits.active)
+        assertNull(reading.detail)
+    }
+
+    @Test fun mixedSelectionCannotSubmitFromTheOriginalPage() {
+        val selection = SegmentLineSelection()
+        val point = Point(root, root, 0)
+        selection.begin(point, 0)
+        selection.end(point, 0)
+        compose.setContent {
+            TacitTheme(Appearance(mode, ThemeAccent.JADE)) {
+                SegmentSelectionBar(selection, mixed = true) { _, _ -> fail() }
+            }
+        }
+        compose.onNodeWithText("请在有管理权限的电脑上删除").assertIsDisplayed()
+        compose.onNodeWithText("删除这一段…").assertDoesNotExist()
+    }
+
+    @Test fun selectionOnOriginalLinesRequiresTheBuildFlag() {
+        val selection = SegmentLineSelection()
+        val points = listOf(Point(root, root, 0), Point(root, root, 1))
+        var chosen: Pair<Point, Point>? = null
+        compose.setContent {
+            ProvideUiLocalization {
+                TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.JADE)) {
+                    androidx.compose.foundation.layout.Column {
+                        points.forEachIndexed { index, point ->
+                            ConversationOriginalLine(AnnotatedString("原文$index"),
+                                onCutStart = { selection.begin(point, index) },
+                                onCutEnd = if (selection.first == null) null else ({ selection.end(point, index) }))
+                        }
+                        if (selection.first != null) SegmentSelectionBar(selection) { a, b -> chosen = a to b }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("原文0").performTouchInput { longClick() }
+        if (top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW) {
+            compose.onNodeWithText("选择最后一句").assertIsDisplayed()
+            compose.onNodeWithText("原文1").performClick()
+            compose.onNodeWithText("删除这一段…").performClick()
+            compose.runOnIdle { assertEquals(points.first() to points.last(), chosen) }
+        } else {
+            compose.onNodeWithText("选择最后一句").assertDoesNotExist()
+            compose.onNodeWithText("删除这一段…").assertDoesNotExist()
+            compose.onAllNodes(hasAnyAncestor(isPopup()) and hasClickAction()).assertCountEquals(1)
+            assertNull(chosen)
+        }
     }
 }

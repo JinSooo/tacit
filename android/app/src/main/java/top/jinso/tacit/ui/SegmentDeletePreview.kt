@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.dp
 import java.util.Locale
 import top.jinso.tacit.audio.SegmentSpan
 
-// Test APK only. No transport, app routes or transcript editor hooks.
+// Test builds only. The transport supplies verified positions, never rendered row offsets.
 internal data class Point(val root: String, val revision: String, val line: Int)
 internal data class Utterance(val id: Point, val speaker: String, val text: String, val span: SegmentSpan)
 internal data class PreviewRequest(
@@ -27,7 +27,7 @@ internal data class PreviewRequest(
     val members: List<String>, val first: Point, val last: Point,
 )
 internal data class Commit(val request: PreviewRequest, val planMac: String, val cut: List<Long>, val v: Int = 1)
-internal data class CopyTarget(val target: String, val role: String)
+internal data class CopyTarget(val target: String, val role: String, val name: String = target)
 internal data class Delivery(val device: CopyTarget, val phase: String, val error: String? = null) {
     val label get() = when (error) {
         "upgrade_required" -> "需要升级"
@@ -124,12 +124,23 @@ internal class SegmentDeleteHost(
         send(CutAction.Cancel(requireNotNull(plan).commit.request.op))
     }
 
+    fun resumeAfterTimeout() {
+        if (phase == Phase.CONFIRMING || phase == Phase.CANCELLING) phase = Phase.PREVIEW
+    }
+
     fun timeout() {
         if (phase == Phase.CONFIRMING || phase == Phase.CANCELLING)
             send(CutAction.Status(requireNotNull(plan).commit.request.op))
     }
 
-    private fun fail(reason: String) {
+    fun show(result: PhonePreview) {
+        if (phase != Phase.SELECT) return
+        plan = result
+        lines = emptyList()
+        phase = Phase.PREVIEW
+    }
+
+    fun fail(reason: String) {
         first = null
         lines = emptyList()
         plan = null
@@ -162,7 +173,7 @@ internal class SegmentDeleteHost(
     fun status(op: String, state: String, ready: Boolean = false, delivery: List<Delivery> = emptyList()) {
         if (phase == Phase.RECEIPT && op == receiptOp && state == "committed") {
             receipt = receipt.map { old ->
-                if (old.phase == "cleaned") old else delivery.singleOrNull { it.device == old.device } ?: old
+                if (old.phase == "cleaned" || old.device.role == "unverified") old else delivery.singleOrNull { it.device == old.device } ?: old
             }
             return
         }
@@ -172,7 +183,7 @@ internal class SegmentDeleteHost(
             "committed" -> {
                 receiptOp = op
                 receipt = current.devices.map { device ->
-                    delivery.singleOrNull { it.device == device } ?: Delivery(device, "unknown")
+                    delivery.singleOrNull { it.device == device && device.role != "unverified" } ?: Delivery(device, "unknown")
                 }
                 plan = null
                 phase = Phase.RECEIPT
@@ -181,7 +192,9 @@ internal class SegmentDeleteHost(
                 plan = null
                 phase = Phase.CLOSED
             }
-            "preview" -> if (phase == Phase.PREVIEW) plan = current.copy(ready = ready)
+            "preview" -> {
+                if (phase == Phase.PREVIEW) plan = current.copy(ready = ready)
+            }
         }
     }
 }
@@ -194,10 +207,10 @@ internal class SegmentDeleteHost(
 }
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun SegmentDeleteSheet(host: SegmentDeleteHost) {
+@Composable internal fun SegmentDeleteSheet(host: SegmentDeleteHost, close: (() -> Unit)? = null) {
     val colors = tacitColors
     val type = MaterialTheme.typography
-    Column(Modifier.fillMaxSize().testTag("cut-sheet").background(colors.paper).safeDrawingPadding()
+    Column(Modifier.fillMaxWidth().testTag("cut-sheet").background(colors.paper, MaterialTheme.shapes.large)
         .verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         when {
             !host.own -> Text("请在有管理权限的电脑上删除", color = colors.ink)
@@ -215,7 +228,7 @@ internal class SegmentDeleteHost(
             host.phase == SegmentDeleteHost.Phase.FAILED -> Text(host.failure, color = colors.attention)
             host.phase == SegmentDeleteHost.Phase.RECEIPT -> {
                 Text("已从后台撤下", style = type.titleLarge, color = colors.ink)
-                host.receipt.forEach { PairRow(it.device.target, it.label) }
+                host.receipt.forEach { PairRow(it.device.name, it.label) }
                 Text("离线设备上可能仍能看到这些话。", color = colors.muted)
                 Text("无法撤回", Modifier.padding(top = 12.dp), color = colors.ink, fontWeight = FontWeight.Medium)
                 Text("已解除配对的设备、导出文件、独立备份和已分享内容", color = colors.muted)
@@ -223,7 +236,7 @@ internal class SegmentDeleteHost(
             else -> host.plan?.let { plan ->
                 Text(if (host.changes != null) "预览已更新，请重新确认" else "核对要删除的原文",
                     style = type.titleLarge, color = colors.ink)
-                PairRow(plan.recorder.target, plan.interval)
+                PairRow(plan.recorder.name, plan.interval)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     for (line in plan.context) {
                         val hit = line.id in plan.removed
@@ -238,12 +251,13 @@ internal class SegmentDeleteHost(
                         }
                     }
                 }
-                for ((role, name) in listOf("viewer" to "仅有缓存", "backup" to "可写备份")) {
-                    val names = plan.copies.filter { it.role == role }.joinToString("、") { it.target }
+                for ((role, name) in listOf("viewer" to "仅有缓存", "backup" to "备份")) {
+                    val names = plan.copies.filter { it.role == role }.joinToString("、") { it.name }
                     if (names.isNotEmpty()) PairRow(name, names)
                 }
-                if (plan.expired) PairRow("原声已清理", plan.recorder.target)
-                if (plan.review.isNotEmpty()) PairRow("待核对", plan.review.joinToString("、"))
+                if (plan.expired) PairRow("原声已清理", plan.recorder.name)
+                val review = plan.review + plan.copies.filter { it.role == "unverified" }.map { it.name }
+                if (review.isNotEmpty()) PairRow("待核对", review.distinct().joinToString("、"))
                 Text("这些话和对应录音将永久删除，后面的话仍在原时间。", color = colors.readingBody)
                 if (!plan.canConfirm) Text(if (plan.ready) "待核对" else "等待连接", color = colors.muted)
                 val idle = host.phase == SegmentDeleteHost.Phase.PREVIEW
@@ -259,6 +273,9 @@ internal class SegmentDeleteHost(
                     }
                 }
             }
+        }
+        if (close != null) TextButton(onClick = close, modifier = Modifier.align(Alignment.End)) {
+            Text("关闭", color = colors.ink)
         }
     }
 }

@@ -237,6 +237,13 @@ internal class TimelineCache(
         check(!disk.discard().incomplete && disk.storedBytes() == 0L)
     }
 
+    /** The coordinator holds its sync mutex until all pages of the reset have been acknowledged. */
+    @Synchronized fun clearForSegment() {
+        clearMemory()
+        publish(true)
+        check(!disk.discard().incomplete && disk.storedBytes() == 0L)
+    }
+
     @Synchronized fun bind(device: String?) {
         check(!retired)
         if (bound && owner == device) {
