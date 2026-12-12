@@ -1,6 +1,7 @@
 // Run on the baseline: bun scripts/benchmark-ask-holdout.ts --codex /tmp/unique-file.jsonl
 // Run on either checkout: bun scripts/benchmark-ask-holdout.ts --replay /tmp/unique-file.jsonl
-// Default or --control NEW_FILE runs offline wiring checks. No final answer is graded in any mode.
+// Default or --control NEW_FILE runs offline wiring checks.
+// --codex-answers NEW_FILE uses saved plans, records each live answer and checks references for manual review.
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -10,12 +11,13 @@ import contract from "../hub/src/ask-contract.json";
 import type { LLMRequest } from "../hub/src/llm/types.ts";
 import { fixture, setup } from "../hub/test/helpers.ts";
 import { codex, type Usage } from "./benchmark-synthetic-model.ts";
+import { runAnswers } from "./benchmark-ask-answers.ts";
 import topics from "./fixtures/ask-holdout.json";
 
 const [mode = "offline", file] = Bun.argv.slice(2);
 assert(mode === "offline" ? Bun.argv.length === 2 :
-  ["--codex", "--control", "--resume", "--replay"].includes(mode) && file && Bun.argv.length === 4,
-  "usage: bun scripts/benchmark-ask-holdout.ts [--codex NEW_FILE | --resume FILE | --replay FILE | --control NEW_FILE]");
+  ["--codex", "--control", "--resume", "--replay", "--codex-answers"].includes(mode) && file && Bun.argv.length === 4,
+  "usage: bun scripts/benchmark-ask-holdout.ts [--codex NEW_FILE | --resume FILE | --replay FILE | --control NEW_FILE | --codex-answers NEW_FILE]");
 const live = mode === "--codex" || mode === "--resume";
 const replay = mode === "--replay";
 const dates = ["2026-07-16", "2026-07-24"];
@@ -165,8 +167,7 @@ function totals(rows: Sample[]) {
   };
 }
 
-try {
-  seed();
+async function compareRetrieval() {
   if (mode === "offline" || mode === "--control") {
     // Sanity-check the evaluator against hidden markers and mis-scoped evidence headers.
     const p = contract.prompts.zh, c = cases[0];
@@ -240,4 +241,22 @@ try {
     budgetSkipped: [...saved.values()].filter(r => !hit(r.id, r.prompts[0]) && !r.reply).length,
     result, ...(replay && { baseline: totals([...saved.values()]), firstGains: changed(false, true, true),
       firstLosses: changed(true, false, true), gains: changed(false, true), losses: changed(true, false) }) }));
+}
+
+try {
+  seed();
+  if (mode === "--codex-answers") {
+    const [meta, ...entries] = readFileSync(import.meta.dir + "/fixtures/ask-holdout-baseline.jsonl", "utf8")
+      .trimEnd().split("\n").map(line => JSON.parse(line));
+    assert(meta.digest === digest && !meta.synthetic);
+    const plans = new Map<number, Plan>();
+    for (const entry of entries as Entry[]) if ("row" in entry) plans.set(entry.row.id, entry.row.plan);
+    const trials = cases.map(item => {
+      const plan = plans.get(item.id);
+      assert(plan && validPlan(plan));
+      return { ...item, plan, now: Date.parse(item.at(1360)), target: item.fact,
+        inspect: (prompt: string) => inspect(prompt, item), label: (quote: string) => allowed.get(quote)?.label };
+    });
+    await runAnswers(ctx, trials, mode, file);
+  } else await compareRetrieval();
 } finally { ctx.cleanup(); }

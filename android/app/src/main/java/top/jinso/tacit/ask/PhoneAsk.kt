@@ -99,14 +99,23 @@ internal suspend fun askPhone(
         if (!stillReadable(current)) throw AskEvidenceChanged()
         val status = output.optString("status")
         if (status !in setOf("answer", "need_more")) throw SummaryFailure(SummaryError.FORMAT)
-        if (round == 0 && status == "need_more") {
-            val more = normalizedPhoneQueries(output.optJSONArray("queries") ?: JSONArray())
-                .filter { query -> queries.none { it.lookupKey() == query.lookupKey() } }
+        if (round == 0) {
+            val more = if (status == "need_more") normalizedPhoneQueries(output.optJSONArray("queries") ?: JSONArray())
+                .filter { query -> queries.none { it.lookupKey() == query.lookupKey() } }.toMutableList()
+                else mutableListOf()
+            val requested = more.isNotEmpty()
+            if (more.size < AskContract.maxQueries) {
+                val retry = decisionLookup(question, language, queries, current, output.optJSONArray("sentences") ?: JSONArray())
+                if (retry != null && more.none { it.lookupKey() == retry.lookupKey() }) more += retry
+            }
             if (more.isNotEmpty()) {
                 queries += more
                 lookup(more, followUp = true)
-                recoverIfEmpty(more.size)
-                return@repeat
+                if (requested || evidence != current) {
+                    recoverIfEmpty(more.size)
+                    return@repeat
+                }
+                if (!stillReadable(current)) throw AskEvidenceChanged()
             }
         }
         val sentences = output.optJSONArray("sentences") ?: throw SummaryFailure(SummaryError.FORMAT)

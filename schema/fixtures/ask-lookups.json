@@ -22,5 +22,24 @@
     "groups": [{"text": "折页打样私密内容", "count": 6, "private": true}, {"text": "折页打样采用黛青色", "count": 1}],
     "queries": ["折页打样"], "more": [],
     "expected": ["黛青色"], "count": 1
+  },
+  {
+    "name": "a confident answer based only on a proposal still looks for the decision",
+    "groups": [{"text": "折页定稿采用黛青色", "count": 1}, {"text": "折页暂拟用蓝色", "count": 1}, {"text": "折页定稿私密内容", "count": 1, "private": true}],
+    "queries": ["折页 暂拟 蓝色"], "more": [], "decisionLookup": "折页",
+    "expected": ["黛青色", "暂拟"], "count": 2
+  },
+  {
+    "name": "a proposal shares the second round with the model's other searches",
+    "groups": [{"text": "折页定稿采用黛青色", "count": 1}, {"text": "折页暂拟用蓝色", "count": 1}],
+    "queries": ["折页 暂拟 蓝色"], "more": ["试印结论", "样张确认", "色卡"], "decisionLookup": "折页",
+    "expected": ["黛青色", "暂拟"], "count": 2
+  },
+  {
+    "name": "retain the project and both characters when an inferred compound hid a measurement",
+    "question": "青桐展馆，展板有多宽？", "claim": "板宽三米。", "answer": "两米",
+    "groups": [{"text": "青桐展馆，展板的实测宽度是两米", "count": 1}, {"text": "青桐展馆，板宽估计三米，待复核", "count": 1}, {"text": "别馆，展板的实测宽度是四米", "count": 1}],
+    "queries": ["青桐展馆 板宽"], "more": [], "decisionLookup": "青桐展馆 板 宽",
+    "expected": ["实测宽度", "待复核"], "count": 2
   }
 ]

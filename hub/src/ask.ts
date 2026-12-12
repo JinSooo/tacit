@@ -219,11 +219,11 @@ class EvidenceSet {
   }
 
   /** Keep all first-round evidence unless new passages actually need the space. */
-  finishRound(more: AskQuery[] = []) {
+  finishRound(more: AskQuery[] = [], strict?: AskQuery) {
     const previous = this.items.length;
     const groups = more.map(query => {
       const start = this.items.length;
-      this.search(query);
+      this.search(query, query === strict);
       return this.items.slice(start);
     });
     if (this.items.length <= MAX_EVIDENCE) return;
@@ -335,12 +335,82 @@ function shorterLookup(question: string, queries: AskQuery[]): AskQuery | undefi
   }
 }
 
+const pair = guard("pair"), proposal = guard("proposal"), decision = guard("decision"), heading = guard("heading");
+const clause = guard("clause"), all = guard("all"), recordScope = guard("recordScope"), generic = guard("generic");
+const preliminary = (item: AskEvidence) => proposal.test(item.quote) && !decision.test(item.quote);
+const content = (item: AskEvidence) => item.quote.replace(speechMarker, "").trim().toLowerCase();
+
+function subjectTerms(keywords: string[]) {
+  return keywords.filter(word => word.length >= 2 && !generic.test(word) && !change.test(word) && !proposal.test(word));
+}
+
+// A two-character term coined by the planner can be separated in the question
+// and final wording. Keep both characters in order and require the same heading.
+function separated(word: string, text: string) {
+  if (!pair.test(word) || protectedCompound.test(word) || generic.test(word)) return false;
+  const i = text.indexOf(word[0]);
+  return i >= 0 && text.slice(i + 1, i + 10).includes(word[1]);
+}
+
+/** A topic heading can match every item on the same project. Require a term in the
+ * passages themselves, tied to the question or the claim, even within one version. */
+function sameMatter(old: AskEvidence, other: AskEvidence, keywords: string[], wording: string) {
+  const a = content(old), b = content(other);
+  const prefix = heading.exec(a);
+  if (prefix && keywords.includes(prefix[1]) && !b.includes(prefix[1])) return false;
+  const offset = prefix && b.startsWith(prefix[0]) ? prefix[0].length : 0;
+  const left = a.slice(offset), right = b.slice(offset);
+  return keywords.some(word => {
+    if (offset && left.includes(word) && separated(word, wording) && separated(word, right)) return true;
+    if (!wording.includes(word) || !left.includes(word) || !right.includes(word)) return false;
+    // Even without punctuation a repeated project prefix alone is ambiguous.
+    if (!offset && a.startsWith(word) && b.startsWith(word)) {
+      const next = a.slice(word.length, word.length + 2);
+      return [a, b].some(value => {
+        const tail = value.slice(word.length).trim();
+        return change.exec(tail)?.index === 0 || decision.exec(tail)?.index === 0;
+      }) || next.trim().length === 2 && b.slice(word.length).startsWith(next);
+    }
+    return true;
+  });
+}
+
+/** Spend one spare slot in the second round. Drop draft-specific words, retaining
+ * the subject from the question. Never reparse already intersected timestamps. */
+function decisionLookup(input: AskInput, queries: AskQuery[], evidence: AskEvidence[], cited: number[]): AskQuery | undefined {
+  const refs = cited.length ? evidence.filter(item => cited.includes(item.n)) : evidence;
+  if (!refs.length || !refs.every(preliminary)) return;
+  const question = input.question.toLowerCase(), draft = content(refs[0]);
+  const title = heading.exec(draft)?.[1];
+  const project = title && !proposal.test(title) ? title : "";
+  const tried = (words: string) => queries.some(q => q.keywords.toLowerCase() === words.toLowerCase());
+  let fallback: AskQuery | undefined;
+  for (const query of queries) {
+    const words = query.keywords.split(" ").filter(word => word && draft.includes(word.toLowerCase()) && !proposal.test(word));
+    if (!words.length) continue;
+    const shared = words.filter(word => (question.includes(word.toLowerCase()) || project.includes(word.toLowerCase())) && !generic.test(word));
+    const subject = shared.find(word => title?.includes(word.toLowerCase()) && word.length >= 2);
+    const split = words.find(word => !question.includes(word) && separated(word, question) && !title?.includes(word));
+    if (subject && split) {
+      const keywords = [subject, ...split].join(" ");
+      if (!tried(keywords) && keywords.length <= contract.querySchema.properties.keywords.maxLength) return { ...query, keywords };
+    }
+    let keywords = (shared.length ? shared : words).join(" ");
+    const headingOnly = project.includes(keywords.toLowerCase());
+    if (headingOnly || tried(keywords)) keywords += " " + PROMPTS[input.language].decisionKeyword;
+    if (keywords.length > contract.querySchema.properties.keywords.maxLength || tried(keywords)) continue;
+    if (!headingOnly) return { ...query, keywords };
+    fallback ??= { ...query, keywords };
+  }
+  return fallback;
+}
+
 function states(quote: string, claim: string) {
   const source = quote.replace(trailing, ""), text = claim.replace(trailing, "");
   if (!text || !source.endsWith(text)) return false;
   if (source === text) return true;
   const prefix = source.slice(0, -text.length);
-  return intro.test(prefix) && !negative.test(prefix);
+  return intro.test(prefix) && !negative.test(prefix) && !proposal.test(prefix);
 }
 
 /** Bound risky claims to the actual wording. This is a conservative guard, not semantic verification. */
@@ -356,45 +426,71 @@ export function checkAskAnswer(
     return cites.length && text ? [{ text, cites }] : [];
   });
   const p = PROMPTS[input.language];
-  const sample = evidence.slice(0, MAX_CITATIONS).map(item => item.n);
-  const wording = [input.question, ...lines.map(line => line.text)].map(text => text.replace(calendar, " "));
-  const aggregate = wording.some(text => counts.test(text));
-  const total = aggregate || wording.some(text => quantityQuestion.test(text));
-  const extremes = wording.some(text => whole.test(text));
+  const question = input.question.replace(calendar, " ");
   const sentences: AnswerOutput["sentences"] = [];
   const quoted = new Set<number>();
-  const keywords = queries.flatMap(query => query.keywords.toLowerCase().split(" ")).filter(Boolean);
-  // A count of records neither counts real-world events nor proves completeness.
-  // A single uncut source can state a quantity directly. A sum needs explicit support for the total.
-  const statedAmount = (line: AnswerOutput["sentences"][number]) => line.cites.some(n => {
-    const quote = known.get(n)!.quote;
-    return ((!aggregate && evidence.length === 1) || counts.test(quote)) && states(quote, line.text) &&
-      quantity.test(line.text.replace(speechMarker, "").replace(calendar, " "));
-  });
-  if (sample.length && total && (partial || !lines.length || !lines.every(statedAmount))) {
-    const count = new Set(evidence.map(item => item.record_id)).size;
-    sentences.push({ text: p.recordCount.replace("{count}", String(count)), cites: sample });
-  } else if (sample.length && partial && extremes) {
-    sentences.push({ text: p.incomplete, cites: sample });
-  } else for (const line of lines) {
+  const keywords = subjectTerms(queries.flatMap(query => query.keywords.toLowerCase().split(" ")));
+  // Never repair invalid citations. On abstention, quote a sole draft only when
+  // a subject in the question occurs outside the common topic heading.
+  if (!raw?.length && evidence.length === 1 && preliminary(evidence[0])) {
+    const draft = content(evidence[0]);
+    const title = heading.exec(draft)?.[1];
+    const body = title && keywords.includes(title) ? draft.slice(title.length + 1) : draft;
+    if (keywords.some(word => body.includes(word) && input.question.toLowerCase().includes(word))) {
+      lines.push({ text: evidence[0].quote, cites: [evidence[0].n] });
+    }
+  }
+  const onlyDrafts = lines.every(line => line.cites.every(n => preliminary(known.get(n)!)));
+  for (const line of lines) {
     const refs = line.cites.map(n => known.get(n)!);
-    const newer = evidence.filter(item => change.test(item.quote) && !line.cites.includes(item.n) &&
-      refs.some(old => item.version_id === old.version_id || (Date.parse(item.t_start) > Date.parse(old.t_start) &&
-        keywords.some(word => old.quote.toLowerCase().includes(word) && item.quote.toLowerCase().includes(word)))))
+    const wording = (input.question + " " + line.text).toLowerCase();
+    const related = (item: AskEvidence) => refs.some(old => sameMatter(old, item, keywords, wording));
+    const newer = evidence.filter(item => !line.cites.includes(item.n) && refs.some(old =>
+      (change.test(item.quote) || preliminary(old) && decision.test(item.quote)) &&
+      (item.version_id === old.version_id || Date.parse(item.t_start) > Date.parse(old.t_start)) &&
+      sameMatter(old, item, keywords, wording)))
       .sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start))[0];
+
+    // A copied instruction such as “辣椒全部去掉” does not quantify the search.
+    // Require the whole clause, not just the word “全部”. Extremes still need coverage.
+    const text = line.text.replace(calendar, " ");
+    const direct = refs.length === 1 && states(refs[0].quote, line.text);
+    const aggregate = counts.test(question) || !direct && counts.test(text);
+    const total = aggregate || quantityQuestion.test(question) || !direct && quantityQuestion.test(text);
+    const extremes = whole.test(question) || text.split(clause).some(part =>
+      whole.test(part) && (recordScope.test(part) || whole.test(part.replace(all, "")) ||
+        !refs.some(ref => ref.quote.includes(part.trim()))));
+    const singleDecision = evidence.length === 1 || decision.test(refs[0].quote) && !preliminary(refs[0]) &&
+      evidence.every(item => item === refs[0] || preliminary(item) && Date.parse(item.t_start) < Date.parse(refs[0].t_start) && related(item));
+    const amount = direct && ((!aggregate && singleDecision) || counts.test(refs[0].quote)) &&
+      quantity.test(line.text.replace(speechMarker, "").replace(calendar, " "));
+    // A sample cannot establish an aggregate. Keep an explicit amendment visible
+    // for an ordinary quantity question without inferring a total from either row.
+    const warnCount = total && (partial || !amount) && (aggregate || !newer && !onlyDrafts);
+    if (warnCount || partial && extremes) {
+      const count = new Set(evidence.map(item => item.record_id)).size;
+      const warning = warnCount ? p.recordCount.replace("{count}", String(count)) : p.incomplete;
+      const cites = [...line.cites];
+      if (warnCount) for (const item of evidence) {
+        if (cites.length >= MAX_CITATIONS) break;
+        if (!cites.includes(item.n) && (refs.some(old => old.record_id === item.record_id || old.quote === item.quote) ||
+            related(item))) cites.push(item.n);
+      }
+      if (!sentences.some(s => s.text === warning)) sentences.push({ text: warning, cites });
+      continue;
+    }
     const risky = sensitive.test(input.question) || [line.text, ...refs.map(item => item.quote.replace(speechMarker, ""))]
-      .some(text => sensitive.test(text) || negative.test(text) || change.test(text));
-    if (!newer && !refs.some(ref => ref.n <= quoteOnlyThrough) &&
-      (!risky || (refs.length === 1 && states(refs[0]!.quote, line.text)))) {
+      .some(value => sensitive.test(value) || negative.test(value) || change.test(value) || proposal.test(value));
+    if (!newer && !onlyDrafts && !refs.some(ref => ref.n <= quoteOnlyThrough) && (!risky || direct)) {
       sentences.push(line);
       continue;
     }
-    // Quote possible amendments alongside the original rather than inferring which one wins.
     for (const item of newer ? [newer, ...refs] : refs) {
       if (quoted.has(item.n)) continue;
       quoted.add(item.n);
-      const text = item.quote ? p.quoted.replace("{quote}", () => item.quote) : p.uncertain;
-      sentences.push({ text, cites: [item.n] });
+      const quote = item.quote ? p.quoted.replace("{quote}", () => item.quote) : p.uncertain;
+      const prefix = onlyDrafts && (!newer || preliminary(newer)) && quoted.size === 1 ? p.preliminary : "";
+      sentences.push({ text: prefix + quote, cites: [item.n] });
     }
   }
   sentences.splice(ANSWER_SCHEMA.properties.sentences.maxItems);
@@ -521,16 +617,25 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
     let final = false, answer: Call<AnswerOutput>;
     for (;;) {
       if (!evidence.items.length && final) return { status: "not_found", queries };
-      pending = [...evidence.items];
+      const current = [...evidence.items];
+      pending = current;
       answer = await call<AnswerOutput>(p.answerSystem.join("\n"), answerPrompt(hub, input, now(), evidence.items, queries, final, evidence.partial), ANSWER_SCHEMA, ANSWER_TIMEOUT_MS);
       if (!answer.ok) return { status: "error", error: answer.error, queries };
       // 最多补查一轮，然后必须作答。
-      if (answer.data.status !== "need_more" || final) break;
-      const more = normalizeQueries(answer.data.queries ?? [], input.scope).filter(query => !queries.some(old => JSON.stringify(old) === JSON.stringify(query)));
-      final = true;
+      if (final) break;
+      const more = answer.data.status === "need_more"
+        ? normalizeQueries(answer.data.queries ?? [], input.scope).filter(query => !queries.some(old => JSON.stringify(old) === JSON.stringify(query)))
+        : [];
+      const requested = more.length;
+      const retry = more.length < MAX_QUERIES
+        ? decisionLookup(input, queries, evidence.items, (answer.data.sentences ?? []).flatMap(line => line.cites)) : undefined;
+      if (retry && !more.some(q => JSON.stringify(q) === JSON.stringify(retry))) more.push(retry);
       if (!more.length) break;
+      final = true;
       queries.push(...more);
-      evidence.finishRound(more);
+      evidence.finishRound(more, retry);
+      // A local check that finds nothing new need not send the same prompt twice.
+      if (!requested && evidence.items.every(item => current.includes(item))) break;
       recoverIfEmpty(more.length);
     }
 
