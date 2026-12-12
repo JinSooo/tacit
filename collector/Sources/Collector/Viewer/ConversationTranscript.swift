@@ -34,6 +34,20 @@ struct ConversationTranscript: Sendable {
   let pointRawRows: [[Int]]
   let turnRawRows: [[Int]]
   let playbackParts: [Int: Range<Date>]
+  let chapters: [Int]
+
+  /// Ten-minute intervals, measured from speech rather than midnight. Keep the
+  /// first turn in each occupied interval. Summary points already provide links.
+  static func chapterStarts(_ starts: [Int64]) -> [Int] {
+    guard let start = starts.first, let end = starts.last, end - start >= 1_200_000 else { return [] }
+    var last: Int64 = -1
+    return starts.indices.filter { index in
+      let bucket = (starts[index] - start) / 600_000
+      guard bucket > last else { return false }
+      last = bucket
+      return true
+    }
+  }
 
   static func prepare(_ detail: ConversationDetail) async -> Self {
     await Task.detached(priority: .userInitiated) { Self(detail) }.value
@@ -48,6 +62,11 @@ struct ConversationTranscript: Sendable {
     var rows: [RawLine] = []
     var utterances: [Utterance?] = []
     let times = detail.turns.map { ViewerTime.parse($0.at) }
+    if detail.state != "ready", times.allSatisfy({ $0 != nil }) {
+      chapters = Self.chapterStarts(times.compactMap { $0.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) } })
+    } else {
+      chapters = []
+    }
     for record in detail.records ?? [] {
       let start = lines.count
       let body = (record.body as NSString).components(separatedBy: "\n")

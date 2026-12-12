@@ -14,6 +14,8 @@ struct AXSnapshot {
   var calls: Int
   var truncated: Bool
   var ms: Int
+  var hasWebArea = false
+  var excludedSite = false
 }
 
 /// 读前台应用聚焦窗口的辅助功能树。
@@ -48,6 +50,10 @@ final class AXReader {
     var editable: [[Int]: [String]] = [:]
     var editableFrames: [CGRect] = []
     var url: String?
+    var filter: ScreenExclusions?
+    var webOnly = false
+    var hasWebArea = false
+    var excludedSite = false
   }
 
   struct Node {
@@ -67,7 +73,8 @@ final class AXReader {
     manualEnabled.insert(pid)
   }
 
-  func snapshot(pid: pid_t, includeText: Bool = true) -> AXSnapshot? {
+  func snapshot(pid: pid_t, includeText: Bool = true, filter: ScreenExclusions? = nil,
+                webOnly: Bool = false) -> AXSnapshot? {
     let started = Date()
     prepare(pid: pid)
     let app = AXUIElementCreateApplication(pid)
@@ -79,7 +86,7 @@ final class AXReader {
                         chars: 0, elements: 0, calls: 2, truncated: false, ms: Int(Date().timeIntervalSince(started) * 1000))
     }
     let frame = frameOf(win)
-    var w = Walk(deadline: started.addingTimeInterval(budget))
+    var w = Walk(deadline: started.addingTimeInterval(budget), filter: filter, webOnly: webOnly)
     w.calls = 4
     if let root = info(win, &w) { visitFast(root, visible: frame, depth: 0, path: [], &w) }
     // 按文档顺序输出。Segmenter 先遮私钥，再去重。
@@ -95,12 +102,14 @@ final class AXReader {
     for line in w.editable.values.joined() where seen.insert(line).inserted { chars += line.count }
     return AXSnapshot(window: title, url: w.url, lines: lines, editable: w.editable, editableFrames: w.editableFrames,
                       frame: frame, chars: chars, elements: w.elements,
-                      calls: w.calls, truncated: w.truncated, ms: Int(Date().timeIntervalSince(started) * 1000))
+                      calls: w.calls, truncated: w.truncated, ms: Int(Date().timeIntervalSince(started) * 1000),
+                      hasWebArea: w.hasWebArea, excludedSite: w.excludedSite)
   }
 
   func forget(pid: pid_t) { manualEnabled.remove(pid) }
 
   private func overBudget(_ w: inout Walk) -> Bool {
+    if w.excludedSite { return true }
     if w.elements >= maxElements || Date() > w.deadline { w.truncated = true; return true }
     return false
   }
@@ -116,10 +125,15 @@ final class AXReader {
                 kids: vals[2] as? [AXUIElement] ?? [], frame: rect(vals[3], vals[4]))
   }
 
-  func visitFast(_ n: Node, visible: CGRect?, depth: Int, path: [Int], _ w: inout Walk) {
+  func visitFast(_ n: Node, visible: CGRect?, depth: Int, path: [Int], _ w: inout Walk, inWebArea: Bool = false) {
     if n.role == kAXSecureTextFieldSubrole || n.subrole == kAXSecureTextFieldSubrole { return }
-    if editableRoles.contains(n.role), collectEditable(n, path: path, &w) { return }
-    collectText(n.el, role: n.role, path: path, &w)
+    // Other tabs and the browser's address suggestions can expose blocked page titles.
+    let inPage = inWebArea || n.role == "AXWebArea"
+    if !w.webOnly || inPage {
+      if editableRoles.contains(n.role), collectEditable(n, path: path, &w) { return }
+      collectText(n.el, role: n.role, path: path, &w)
+      if w.excludedSite { return }
+    }
     if depth >= maxDepth { w.truncated = true; return }
 
     var kids = n.kids
@@ -141,7 +155,7 @@ final class AXReader {
     }
     for (i, c) in ordered {
       if overBudget(&w) { return }
-      visitFast(c, visible: visible, depth: depth + 1, path: path + [i], &w)
+      visitFast(c, visible: visible, depth: depth + 1, path: path + [i], &w, inWebArea: inPage)
     }
   }
 
@@ -180,9 +194,12 @@ final class AXReader {
     } else if role == "AXTextArea" {
       w.calls += 2
       if let s = visibleText(el).text, !s.isEmpty { w.pieces.append((path, s)) }
-    } else if role == "AXWebArea", w.url == nil {
+    } else if role == "AXWebArea", w.url == nil || w.filter != nil {
       w.calls += 1
-      w.url = url(el)
+      w.hasWebArea = true
+      let address = url(el)
+      if w.filter?.blocksSite(app: "", url: address, sawWebArea: true) == true { w.excludedSite = true }
+      if w.url == nil { w.url = address }
     }
   }
 

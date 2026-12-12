@@ -4,6 +4,15 @@ import CollectorCore
 @testable import Collector
 
 final class CitationAndShareTests: XCTestCase {
+  func testSharedChapterBoundariesSkipEmptyIntervalsAndHandleMidnight() throws {
+    struct Sample: Decodable { let starts: [Int64], indices: [Int] }
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../schema/fixtures/conversation-chapters.json").standardizedFileURL
+    for sample in try JSONDecoder().decode([Sample].self, from: Data(contentsOf: fixture)) {
+      XCTAssertEqual(ConversationTranscript.chapterStarts(sample.starts), sample.indices)
+    }
+  }
+
   func testQuoteMatchesThePinnedExcerptWithOriginalWhitespaceAndOffsets() throws {
     let body = "📎 早期样稿\n蓝色  暂定\n定稿：蓝色\t改成\n墨绿，明天送样。"
     let quote = "…蓝色 改成 墨绿…"
