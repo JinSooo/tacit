@@ -563,6 +563,29 @@ func relayRegressionReleasesRequestRejectionWithoutDroppingCapture(status: Int) 
   #expect(response.body["current_text"] == .null)
 }
 
+@Test func publicSpeakerCorrectionTravelsThroughTheMailbox() async throws {
+  let f = try RelayFixture()
+  defer { f.remove() }
+  let session = try f.session()
+  let client = try await session.clientInBackground()
+  let edit: [String: DeviceJSON] = [
+    "source": .string("manual.correction"), "sensitivity": .string("normal"),
+    "context": .object(["extra": .object([ConversationSpeaker.metadataKey: .object([
+      "expected_revision_id": .string("fixture-base"), "line_index": .int(0), "original_text": .string("Old line"),
+      "original_speaker": .string("对方 1"),
+    ])])]),
+  ]
+  let request = Task { try await client.send(op: "records.create", body: edit, timeout: 5) }
+  defer { request.cancel() }
+  let delivery = try await f.waitForDelivery(op: "records.create")
+  await session.runPump()
+  await f.firstBox.deliver(id: delivery.nonce, wire: try f.wire(
+    ["status": .int(200), "body": .object(["accepted": .int(1), "duplicates": .int(0), "rejected": .array([])])],
+    id: delivery.nonce))
+  await session.runPump()
+  #expect(try await request.value.status == 200)
+}
+
 private extension RelayFixture {
   func journal() throws -> RemoteRelayJournal {
     let key = try access.relayJournalKey(for: route, link: link, revision: access.credentialRevision(for: route))

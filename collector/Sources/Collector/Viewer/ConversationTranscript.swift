@@ -8,6 +8,8 @@ struct ConversationTranscript: Sendable {
     let index: Int
     let text: String
     let before: String?
+    /// The speaker this line had before the user changed it, in stored form.
+    var speakerBefore: String? = nil
   }
   enum Anchor: Hashable, Sendable {
     case turn(Int)
@@ -74,7 +76,13 @@ struct ConversationTranscript: Sendable {
       let corrections = (record.lineCorrections ?? []).reduce(into: [Int: String]()) {
         $0[$1.lineIndex] = $1.originalText
       }
-      rows += body.enumerated().map { RawLine(record: record, index: $0.offset, text: $0.element, before: corrections[$0.offset]) }
+      let speakers = (record.speakerCorrections ?? []).reduce(into: [Int: String]()) {
+        $0[$1.lineIndex] = $1.originalSpeaker
+      }
+      rows += body.enumerated().map {
+        RawLine(record: record, index: $0.offset, text: $0.element, before: corrections[$0.offset],
+                speakerBefore: speakers[$0.offset])
+      }
       records[record.id] = (record.revisionId, start..<lines.count)
       let startDate = ViewerTime.parse(record.tStart)
       utterances.append(contentsOf: body.map { Self.utterance($0, recordStart: record.tStart, start: startDate) })
