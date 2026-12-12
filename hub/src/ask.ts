@@ -512,8 +512,10 @@ export function checkAskAnswer(
       sentences.push({ text: prefix + quote, cites: [item.n] });
     }
     if (warnCount || partial && extremes) {
+      // Each related row counts toward a total; for a single amount list only rows that state one.
+      const amountOnly = warnCount && !aggregate;
       const matches = evidence.filter(item => refs.some(old => old.record_id === item.record_id || old.quote === item.quote) ||
-        related(item));
+        related(item) && (!amountOnly || quantity.test(item.quote.replace(speechMarker, "").replace(calendar, " "))));
       const warning = aggregate ? p.recordCount.replace("{count}", String(new Set(evidence.map(item => item.record_id)).size))
         : partial ? p.incomplete : undefined;
       const addWarning = warning && !sentences.some(s => s.text === warning);

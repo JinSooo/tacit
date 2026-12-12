@@ -298,8 +298,11 @@ internal fun checkAskAnswer(
             sentences += AskSentence(prefix + quote, listOf(item.n))
         }
         if (warnCount || partial && extremes) {
+            // Each related row counts toward a total; for a single amount list only rows that state one.
+            val amountOnly = warnCount && !aggregate
             val matches = evidence.filter { item ->
-                refs.any { it.recordId == item.recordId || it.quote == item.quote } || related(item)
+                refs.any { it.recordId == item.recordId || it.quote == item.quote } || related(item) &&
+                    (!amountOnly || quantity.containsMatchIn(item.quote.replace(speechMarker, "").replace(calendar, " ")))
             }
             val warning = when {
                 aggregate -> p.getString("recordCount").replace("{count}", evidence.distinctBy(AskEvidence::recordId).size.toString())
