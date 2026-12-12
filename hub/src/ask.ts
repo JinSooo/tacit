@@ -299,6 +299,8 @@ class EvidenceSet {
 
 const guard = (name: keyof typeof contract.rules.guards) => new RegExp(contract.rules.guards[name], "iu");
 const speechMarker = new RegExp(contract.rules.guards.speechMarker, "giu");
+const calendar = new RegExp(contract.rules.guards.calendar, "giu");
+const quantityQuestion = guard("quantityQuestion"), quantity = guard("quantity");
 const counts = guard("count"), whole = guard("whole"), change = guard("change"), negative = guard("negative");
 const sensitive = guard("sensitive"), intro = guard("intro"), trailing = guard("trailing");
 
@@ -323,14 +325,21 @@ export function checkAskAnswer(
   });
   const p = PROMPTS[input.language];
   const sample = evidence.slice(0, MAX_CITATIONS).map(item => item.n);
-  const total = counts.test(input.question) || lines.some(line => counts.test(line.text));
-  const extremes = whole.test(input.question) || lines.some(line => whole.test(line.text));
+  const wording = [input.question, ...lines.map(line => line.text)].map(text => text.replace(calendar, " "));
+  const aggregate = wording.some(text => counts.test(text));
+  const total = aggregate || wording.some(text => quantityQuestion.test(text));
+  const extremes = wording.some(text => whole.test(text));
   const sentences: AnswerOutput["sentences"] = [];
   const quoted = new Set<number>();
   const keywords = queries.flatMap(query => query.keywords.toLowerCase().split(" ")).filter(Boolean);
   // A count of records neither counts real-world events nor proves completeness.
-  if (sample.length && total && (partial || !lines.length || lines.some(line =>
-    !line.cites.some(n => counts.test(known.get(n)!.quote) && states(known.get(n)!.quote, line.text))))) {
+  // A single uncut source can state a quantity directly. A sum needs explicit support for the total.
+  const statedAmount = (line: AnswerOutput["sentences"][number]) => line.cites.some(n => {
+    const quote = known.get(n)!.quote;
+    return ((!aggregate && evidence.length === 1) || counts.test(quote)) && states(quote, line.text) &&
+      quantity.test(line.text.replace(speechMarker, "").replace(calendar, " "));
+  });
+  if (sample.length && total && (partial || !lines.length || !lines.every(statedAmount))) {
     const count = new Set(evidence.map(item => item.record_id)).size;
     sentences.push({ text: p.recordCount.replace("{count}", String(count)), cites: sample });
   } else if (sample.length && partial && extremes) {
