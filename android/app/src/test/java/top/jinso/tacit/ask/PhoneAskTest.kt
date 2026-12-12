@@ -200,7 +200,7 @@ class PhoneAskTest {
                 continue
             }
             val language = if (example.optString("language") == "en") AppLang.EN else AppLang.ZH
-            val rows = index.askEvidence(checkNotNull(request).query, zone, complete = true)
+            val rows = index.askEvidence(checkNotNull(request).query, zone, statisticKind = request.kind)
             val result = phoneStatistics(request, language, now, rows) { true }
             val sentence = result.answer.sentences.single()
             assertTrue("$question / ${sentence.text}", sentence.text.contains(example.getString("result")))
@@ -210,11 +210,31 @@ class PhoneAskTest {
         }
     }
 
+    @Test fun crossingAudioContributesOnlyTimeAndNeverWidensModelEvidence() = runBlocking {
+        val now = Instant.parse("2026-12-07T04:00:00Z").atZone(zone)
+        val midnight = now.toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
+        val crossing = record("visible", "竹篮越界").copy(start = midnight - 10_000, end = midnight + 20_000)
+        val index = searchIndex(listOf(crossing, crossing.copy(id = "touch", end = midnight),
+            crossing.copy(id = "excluded", end = midnight + 30_000),
+            crossing.copy(id = "private", end = midnight + 40_000, sensitivity = "private")), setOf("excluded"))
+        val request = checkNotNull(statisticQuery("今天关于竹篮的录音总时长？", now.toLocalDate(), false))
+        val rows = index.askEvidence(request.query, zone, statisticKind = request.kind)
+        val result = phoneStatistics(request, AppLang.ZH, now, rows) { true }
+        assertTrue(result.answer.sentences.single().text.contains("合计 20 秒"))
+        assertEquals(crossing.id, result.evidence.single().recordId)
+        assertEquals("", result.evidence.single().quote)
+        assertEquals("", result.evidence.single().title)
+        assertTrue(index.askEvidence(request.query, zone).none())
+        for (kind in listOf("count", "first", "last")) {
+            assertTrue(index.askEvidence(request.query, zone, statisticKind = kind).none())
+        }
+    }
+
     @Test fun statisticsRevalidateAllRootsAndRefuseToGuessMissingDurations() = runBlocking {
         val now = start.atZone(zone)
         val index = searchIndex(listOf(record("a", "新样"), record("b", "打样"), record("c", "旧样")))
         val request = checkNotNull(statisticQuery("录音总时长", now.toLocalDate(), false))
-        val rows = index.askEvidence(request.query, zone, complete = true)
+        val rows = index.askEvidence(request.query, zone, statisticKind = request.kind)
         val result = phoneStatistics(request, AppLang.ZH, now, rows) { true }
         assertTrue(result.answer.sentences.single().text.contains("无法计算总时长"))
         try {
