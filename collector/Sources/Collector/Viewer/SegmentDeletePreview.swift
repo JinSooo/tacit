@@ -1,9 +1,45 @@
+#if SEGMENT_DELETE_PREVIEW
 import AppKit
+import CollectorCore
 import SwiftUI
-@testable import Collector
 
-// Only the test bundle owns the UI and the injected 6.14 exchange. Text is resolved
-// locally by (root, revision, LF line), never included in a command or receipt.
+enum CutText {
+  static var menu: String { L10n.text(zh: "删除这一段…", en: "Delete this part…") }
+  static var upgrade: String { L10n.text(zh: "需要升级", en: "Needs update") }
+  static var review: String { L10n.text(zh: "待核对", en: "Unverified") }
+  static var failed: String { L10n.text(zh: "清理失败", en: "Cleanup failed") }
+  static var cleaned: String { L10n.text(zh: "已清理", en: "Cleaned") }
+  static var waiting: String { L10n.text(zh: "等待连接", en: "Waiting to connect") }
+  static var limit: String { L10n.text(zh: "已达到删除上限，请稍后再试", en: "Deletion limit reached. Try again later.") }
+  static var unknown: String { L10n.text(zh: "无法确认删除结果", en: "Couldn't confirm the result") }
+  static var unavailable: String { L10n.text(zh: "这一段暂时不能删除", en: "This part can't be deleted right now") }
+  static var withdrawn: String { L10n.text(zh: "已从后台撤下", en: "Removed from the backend") }
+  static var offline: String { L10n.text(zh: "离线设备上可能仍能看到这些话。", en: "Offline devices may still show these lines.") }
+  static var irreversible: String { L10n.text(zh: "无法撤回", en: "Can't be withdrawn") }
+  static var irreversibleItems: String {
+    L10n.text(zh: "已解除配对的设备、导出文件、独立备份和已分享内容", en: "Unpaired devices, exports, separate backups and shared content")
+  }
+  static var rereading: String { L10n.text(zh: "正在重新读取原文…", en: "Reading the transcript again…") }
+  static var changed: String { L10n.text(zh: "预览已更新，请重新确认", en: "The preview changed. Check it again.") }
+  static var check: String { L10n.text(zh: "核对要删除的原文", en: "Check the lines to delete") }
+  static var overlap: String { L10n.text(zh: "重叠发言", en: "Overlapping") }
+  static var rowChanged: String { L10n.text(zh: "已变化", en: "Changed") }
+  static var cacheOnly: String { L10n.text(zh: "仅有缓存", en: "Cache only") }
+  static var backup: String { L10n.text(zh: "备份", en: "Backup") }
+  static var expired: String { L10n.text(zh: "原声已清理", en: "Audio already removed") }
+  static var permanent: String {
+    L10n.text(zh: "这些话和对应录音将永久删除，后面的话仍在原时间。",
+              en: "These lines and their audio will be permanently deleted. Later lines keep their times.")
+  }
+  static var confirming: String { L10n.text(zh: "正在确认…", en: "Confirming…") }
+  static var cancelling: String { L10n.text(zh: "正在取消…", en: "Cancelling…") }
+  static func delete(_ count: Int) -> String {
+    L10n.text(zh: "永久删除这 \(count) 句", en: count == 1 ? "Permanently delete 1 line" : "Permanently delete \(count) lines")
+  }
+}
+
+// Test builds only (docs/contracts.md 6.15). Text is resolved locally by
+// (root, revision, LF line), never included in a command or receipt.
 struct CutPoint: Codable, Hashable {
   let root, revision: String
   let line: Int
@@ -33,16 +69,16 @@ struct CutDelivery: Equatable {
 
   var label: String {
     switch error {
-    case "upgrade_required": return "需要升级"
-    case "needs_review": return "待核对"
-    case "storage", "key_unavailable": return "清理失败"
+    case "upgrade_required": return CutText.upgrade
+    case "needs_review": return CutText.review
+    case "storage", "key_unavailable": return CutText.failed
     case nil, "busy":
       switch phase {
-      case "cleaned": return "已清理"
-      case "pending", "blocked", "switched": return "等待连接"
-      default: return "待核对"
+      case "cleaned": return CutText.cleaned
+      case "pending", "blocked", "switched": return CutText.waiting
+      default: return CutText.review
       }
-    default: return "待核对"
+    default: return CutText.review
     }
   }
 }
@@ -71,6 +107,8 @@ struct CutSnapshot {
   let review: [String]
   var ready: Bool
   var devices: [CutDevice] { recordings.map(\.device) + copies }
+  /// Other devices' overlapping recordings without same-scene proof, plus anything else unverified.
+  var unverified: [String] { copies.filter { $0.role == "unverified" }.map(\.target) + review }
   var removed: [Line] { recordings.flatMap { source in source.lines.filter { source.removed.contains($0.id) } } }
   var count: Int { removed.count }
   var canConfirm: Bool {
@@ -140,7 +178,7 @@ struct CutSnapshot {
       send(.reread)
     } else {
       snapshot = nil
-      phase = .failed(code == 429 ? "已达到删除上限，请稍后再试" : "无法确认删除结果")
+      phase = .failed(code == 429 ? CutText.limit : CutText.unknown)
     }
   }
 
@@ -194,15 +232,15 @@ struct CutSnapshot {
     VStack(alignment: .leading, spacing: 16) {
       switch host.phase {
       case .receipt(let devices):
-        title("已从后台撤下")
+        title(CutText.withdrawn)
         ForEach(devices, id: \.device) { item in
-          pair(item.device.target, item.label, problem: item.label == "清理失败")
+          pair(item.device.target, item.label, problem: item.label == CutText.failed)
         }
-        Text("离线设备上可能仍能看到这些话。").foregroundStyle(muted)
-        Text("无法撤回").fontWeight(.semibold).padding(.top, 8)
-        Text("已解除配对的设备、导出文件、独立备份和已分享内容").foregroundStyle(muted)
+        Text(CutText.offline).foregroundStyle(muted)
+        Text(CutText.irreversible).fontWeight(.semibold).padding(.top, 8)
+        Text(CutText.irreversibleItems).foregroundStyle(muted)
       case .failed(let message): Text(message).foregroundStyle(Palette.attention)
-      case .loading: Text("正在重新读取原文…")
+      case .loading: Text(CutText.rereading)
       case .closed: EmptyView()
       default:
         if let plan = host.snapshot { preview(plan) }
@@ -225,7 +263,7 @@ struct CutSnapshot {
   }
 
   @ViewBuilder private func preview(_ plan: CutSnapshot) -> some View {
-    title(host.conflict ? "预览已更新，请重新确认" : "核对要删除的原文")
+    title(host.conflict ? CutText.changed : CutText.check)
     ForEach(plan.recordings, id: \.device) { source in
       VStack(alignment: .leading, spacing: 4) {
         pair(source.device.target, plan.interval).fontWeight(.medium)
@@ -236,8 +274,8 @@ struct CutSnapshot {
             Text(row.speaker).font(.system(size: 12)).foregroundStyle(muted).frame(width: 48, alignment: .leading)
             Text(row.text).foregroundStyle(hit ? Palette.ink : muted)
             Spacer()
-            if hit && overlap { Text("重叠发言").foregroundStyle(muted) }
-            if host.changes.contains(row.id) { Text("已变化").foregroundStyle(Palette.accent) }
+            if hit && overlap { Text(CutText.overlap).foregroundStyle(muted) }
+            if host.changes.contains(row.id) { Text(CutText.rowChanged).foregroundStyle(Palette.accent) }
           }
           .padding(.horizontal, 8).padding(.vertical, 4)
           .background(hit ? Palette.accent.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 8))
@@ -245,17 +283,18 @@ struct CutSnapshot {
       }
     }
     VStack(spacing: 8) {
-      group("仅有缓存", plan.copies.filter { $0.role == "viewer" }.map(\.target))
-      group("可写备份", plan.copies.filter { $0.role == "backup" }.map(\.target))
-      group("原声已清理", plan.recordings.filter(\.expired).map(\.device.target))
-      group("待核对", plan.review)
+      group(CutText.cacheOnly, plan.copies.filter { $0.role == "viewer" }.map(\.target))
+      group(CutText.backup, plan.copies.filter { $0.role == "backup" }.map(\.target))
+      group(CutText.expired, plan.recordings.filter(\.expired).map(\.device.target))
+      // Copies recorded on other devices have no same-scene proof: listed, never deleted.
+      group(CutText.review, plan.unverified)
     }
-    Text("这些话和对应录音将永久删除，后面的话仍在原时间。").foregroundStyle(Palette.readingBody)
+    Text(CutText.permanent).foregroundStyle(Palette.readingBody)
     HStack(spacing: 16) {
-      if !plan.canConfirm { Text(plan.ready ? "待核对" : "等待连接").foregroundStyle(muted) }
+      if !plan.canConfirm { Text(plan.ready ? CutText.review : CutText.waiting).foregroundStyle(muted) }
       Spacer()
-      Button("取消", action: host.cancel).disabled(host.phase != .preview)
-      let label = host.phase == .confirming ? "正在确认…" : host.phase == .cancelling ? "正在取消…" : "永久删除这 \(plan.count) 句"
+      Button(L10n.cancel, action: host.cancel).disabled(host.phase != .preview)
+      let label = host.phase == .confirming ? CutText.confirming : host.phase == .cancelling ? CutText.cancelling : CutText.delete(plan.count)
       Button { host.confirm(plan.commit) } label: {
         Text(label).foregroundStyle(host.phase == .preview && plan.canConfirm ? Palette.attention : muted)
       }.disabled(!plan.canConfirm || host.phase != .preview)
@@ -278,3 +317,4 @@ extension CutSnapshot.Recording {
     return (first.id, last.id)
   }
 }
+#endif

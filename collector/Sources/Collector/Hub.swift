@@ -828,3 +828,15 @@ final class PluginScheduler {
   /// collector-status.json 用。
   func status() -> [String: String] { lock.lock(); defer { lock.unlock() }; return last.mapValues(\.text) }
 }
+
+#if SEGMENT_DELETE_PREVIEW
+extension HubClient {
+  /// A committed segment cut withdraws queued uploads of the replaced versions.
+  func withdrawQueuedVersions(_ ids: Set<String>) throws {
+    guard !ids.isEmpty else { return }
+    try io.sync {
+      try buffer(for: try? config.hubRoute()).acknowledge(ids, at: ProcessInfo.processInfo.systemUptime)
+    }
+  }
+}
+#endif

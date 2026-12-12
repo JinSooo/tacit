@@ -903,3 +903,13 @@ struct RelayTestResult: Decodable {
   let tacitRelay: Int
   let limits: Limits
 }
+
+#if SEGMENT_DELETE_PREVIEW
+extension HubAPI {
+  /// docs/contracts.md 6.14 on the viewer's route: the device envelope, or the local management channel.
+  func segmentCut(_ name: String, _ body: Data, timeout: TimeInterval? = nil, expectedBinding: HubBinding.Route) async throws -> Data {
+    try await request("/v1/audio/cut/" + name, method: "POST", body: body, timeout: timeout,
+                      device: .init("audio.cut." + name), expectedBinding: expectedBinding)
+  }
+}
+#endif

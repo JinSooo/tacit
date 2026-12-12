@@ -259,6 +259,9 @@ final class Worker {
       try? store.saveSegmentLocators(speech, for: completed, rootID: original.id)
     }
     try store.updateMetadata(completed)
+    #if SEGMENT_DELETE_PREVIEW
+    if receipt.accepted == 1 { await registerSegmentCut(completed) }
+    #endif
   }
 
   func run() async throws -> Int {
@@ -376,6 +379,9 @@ final class Worker {
           completed.confirmSavedTranscript(saved.recordID, receipt: saved.receipt, hasSpeech: saved.hasSpeech)
         }
         try store.updateMetadata(completed)
+        #if SEGMENT_DELETE_PREVIEW
+        if completed.status == .done, saved?.receipt.accepted == 1 { await registerSegmentCut(completed) }
+        #endif
         if completed.status == .done, let index = transientIndex ?? completed.relisten, !index.initiallyCollapsed.isEmpty {
           await publishInitialRelisten(&completed, transient: transientIndex)
         }
@@ -418,6 +424,9 @@ final class Worker {
       var usage = rusage(); getrusage(RUSAGE_SELF, &usage)
       fputs("\(meta.id) \(meta.status.rawValue) segments=\(meta.segments.count) seconds=\(String(format: "%.3f", Date().timeIntervalSince(start))) peak_rss_bytes=\(usage.ru_maxrss)\n", stderr)
     }
+    #if SEGMENT_DELETE_PREVIEW
+    await registerPendingSegmentCuts()
+    #endif
     // 旧版写进历史的对话按新规则重认，每次最多花 5 分钟，剩下的下次接着做。
     let relabelUntil = Date().addingTimeInterval(300)
     var relabelLeft = false
@@ -489,3 +498,42 @@ final class Worker {
     return failures
   }
 }
+
+#if SEGMENT_DELETE_PREVIEW
+extension Worker {
+  enum SegmentRegistrationResult: Equatable { case registered, rejected, retry, skipped }
+
+  /// 6.15 `audio.cut.register`. It never fails or delays transcription, and its
+  /// outcome stays out of logs. A final rejection is not retried.
+  @discardableResult
+  func registerSegmentCut(_ meta: AudioMetadata) async -> SegmentRegistrationResult {
+    guard store.segmentRegistrationPending(meta) else { return .skipped }
+    let body: Data
+    do { body = try store.segmentRegistration(for: meta).json() }
+    catch SegmentCutError.blocked { return .retry }
+    catch AudioError.busy { return .retry }
+    catch {
+      // Missing proofs do not appear later; mark them so each run does not rebuild them.
+      try? store.markSegmentRegistered(meta)
+      return .rejected
+    }
+    do {
+      _ = try await hub.request("/v1/audio/cut/register", body: body)
+      try? store.markSegmentRegistered(meta)
+      return .registered
+    } catch let refused as AudioRequestRefused where [400, 404, 409].contains(refused.status) {
+      try? store.markSegmentRegistered(meta)
+      return .rejected
+    } catch {
+      return .retry
+    }
+  }
+
+  func registerPendingSegmentCuts(limit: Int = 20) async {
+    guard let all = try? store.conversations() else { return }
+    for meta in all.filter(store.segmentRegistrationPending).prefix(limit) {
+      if await registerSegmentCut(meta) == .retry { return }
+    }
+  }
+}
+#endif

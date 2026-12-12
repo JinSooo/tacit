@@ -9,6 +9,12 @@ BIN="$(./swift.sh build -c release --show-bin-path)"
 APP="build/Tacit.app"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS"
 cp "$BIN/Collector" "$APP/Contents/MacOS/Tacit"
+# 单段删除的入口只编进 TACIT_SEGMENT_DELETE_PREVIEW=1 的测试构建（swift.sh 加编译条件，docs/contracts.md 6.15）。
+if [ "${TACIT_SEGMENT_DELETE_PREVIEW:-}" = 1 ]; then
+  LC_ALL=C grep -q "删除这一段" "$APP/Contents/MacOS/Tacit" || { echo "测试构建里没有单段删除入口" >&2; exit 1; }
+else
+  ! LC_ALL=C grep -q "删除这一段" "$APP/Contents/MacOS/Tacit" || { echo "正式构建里出现了单段删除入口" >&2; exit 1; }
+fi
 # CFBundleVersion 是构建时间（UTC，14 位数字）。Sparkle 安装前按自己的版本规则比较新旧 CFBundleVersion，新的不比旧的大
 # 就当作降级、拒绝安装。以前写的是提交号，它比的是开头那串数字，0.13.0（8644cbdf）因此装不上 0.14.0（464c61f6）
 # （2026-12-06）。14 位数字比任何 8 位提交号都大，Sparkle 按 64 位整数比。提交号另存在 TacitCommit，给诊断信息用。
