@@ -1389,6 +1389,16 @@ private func locateBun() -> String? {
     let api = HubAPI(base: { config.hubURL }, token: { seeded.token }, busyRetryDelays: [0.2, 0.5])
     let httpSource = HTTPViewerDataSource(api: api)
     let widgetFile = dataDir.appendingPathComponent("widget/today.json")
+    // The active WebSocket subscriber can commit a page before an explicit pull.
+    // Observe what actually reaches the viewer, including both delivery paths.
+    let updates = LockedList<ProjectionSyncResult>()
+    func awaitUpdate(_ received: ([ProjectionSyncResult]) -> Bool) async throws {
+      let deadline = ContinuousClock.now + .seconds(3)
+      while !received(updates.snapshot), ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      try #require(received(updates.snapshot))
+    }
     let adaptiveSource = AdaptiveViewerDataSource(
       http: httpSource,
       dataDir: dataDir,
@@ -1396,7 +1406,8 @@ private func locateBun() -> String? {
       widgetSnapshotURL: widgetFile,
       files: files,
       keys: tempKeys,
-      cacheKeyProvider: InMemoryProjectionCacheKeyProvider()
+      cacheKeyProvider: InMemoryProjectionCacheKeyProvider(),
+      onUpdate: { updates.append($0) }
     )
     defer { adaptiveSource.stop() }
 
@@ -1405,7 +1416,7 @@ private func locateBun() -> String? {
     let sync = try #require(adaptiveSource.activeSync)
     let initialSync = try await sync.pullToLatest()
     #expect(initialSync.cursor.epoch >= 1)
-    #expect(initialSync.upsertedCount > 0)
+    try await awaitUpdate { $0.contains { $0.upsertedCount > 0 } }
 
     let today = try #require(TimelineDay.date(seeded.todayDate))
     let yesterday = try #require(TimelineDay.date(seeded.yesterdayDate))
@@ -1559,11 +1570,14 @@ private func locateBun() -> String? {
     #expect(widgetBeforeDelete.segments.contains { $0.title == "更新雾号排班界面" })
 
     // 在中枢删除 seg-t2 的记录（recT2、recT3），验证缓存段消失且小组件快照同步更新。
-    try await api.deleteRecord(seeded.ids.recT2)
-    try await api.deleteRecord(seeded.ids.recT3)
-    let afterDeleteSync = try await sync.pullToLatest()
-    #expect(afterDeleteSync.goneRecordIDs.contains(seeded.ids.recT2))
-    #expect(afterDeleteSync.goneRecordIDs.contains(seeded.ids.recT3))
+    let beforeDelete = updates.snapshot.count
+    for id in [seeded.ids.recT2, seeded.ids.recT3] {
+      try await api.deleteRecord(id)
+      try await sync.pullToLatest()
+      try await awaitUpdate { $0.dropFirst(beforeDelete).contains { $0.goneRecordIDs.contains(id) } }
+    }
+    let deletedIDs = updates.snapshot.dropFirst(beforeDelete).flatMap(\.goneRecordIDs)
+    #expect(Set(deletedIDs).isSuperset(of: [seeded.ids.recT2, seeded.ids.recT3]))
 
     // 缓存数据源中的今日段 seg-t2 消失（与 HTTP 一致）。
     let httpAfterDelete = try await httpSource.diary(today)
@@ -1583,7 +1597,7 @@ private func locateBun() -> String? {
     - days: yesterday=\(seeded.yesterdayDate) (items=\(cacheYesterdayDiary.detail?.items?.count ?? 0)), today=\(seeded.todayDate) (items=\(cacheTodayDiary.detail?.items?.count ?? 0), corrected seg-t1 matched)
     - projects=\(cacheProjects.count), threadA_story_days=\(cacheThreadStory.days.count), latest=\(cacheLatest?.title ?? "nil")
     - detailed today records=\(cacheTodayRecords.count) (private record present in both HTTP & cache; absent from widget & viewer-cache.db)
-    - after deleting \(seeded.ids.recT2) & \(seeded.ids.recT3): gone=\(afterDeleteSync.goneRecordIDs), today_items_after=\(cacheAfterDelete?.detail?.items?.count ?? 0), widget_segments_before=\(widgetBeforeDelete.segments.count) -> after=\(widgetAfterDelete.segments.count)
+    - after deleting \(seeded.ids.recT2) & \(seeded.ids.recT3): gone=\(deletedIDs), today_items_after=\(cacheAfterDelete?.detail?.items?.count ?? 0), widget_segments_before=\(widgetBeforeDelete.segments.count) -> after=\(widgetAfterDelete.segments.count)
     """)
 
     // History is a live read even when the surrounding thread uses the projection.
