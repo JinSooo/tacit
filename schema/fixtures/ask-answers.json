@@ -514,5 +514,7 @@
     "evidence": [{"n": 1, "quote": "青桐展馆，展板用浅灰色。", "at": "2026-12-09T10:00:00+08:00"}, {"n": 2, "quote": "赤松展馆，展板改用白色。"}],
     "output": {"status": "answer", "sentences": [{"text": "展板用浅灰色。", "cites": [1]}], "queries": []},
     "expected": {"status": "answered", "sentences": [{"text": "展板用浅灰色。", "cites": [1]}], "evidence": [1]}
-  }
+  },
+  {"name": "live 86: rewording around a copied “all” is not a coverage claim", "question": "紫芋便当组，我一点辣都吃不了，点单时该怎么说？", "keywords": ["紫芋便当组", "紫芋 点单"], "partial": true, "evidence": [{"n": 1, "quote": "紫芋便当组，素菜便当这周固定搭配紫米饭。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 2, "quote": "紫芋便当组，口味栏选清淡，厨师就会把辣椒全部去掉。", "at": "2026-12-09T10:00:00+08:00"}, {"n": 3, "quote": "紫芋便当组，工作日和周末用过的餐盒都收，每天傍晚回收。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 4, "quote": "紫芋便当组，保温包试装过了，一包能放八份饭。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 5, "quote": "紫芋便当组，酸奶赠送取消，现在每份随餐送一个蜜橘。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 6, "quote": "紫芋便当组，餐盒先只收工作日的建议还没定。", "at": "2026-12-10T10:00:00+08:00"}, {"n": 7, "quote": "紫芋便当组，有人提议在备注里画个圈表示免辣，尚未定下来。", "at": "2026-12-09T10:00:00+08:00"}], "output": {"status": "answer", "sentences": [{"text": "点单时口味栏选「清淡」就行，厨师会把辣椒全部去掉。", "cites": [2]}], "queries": []}, "expected": {"status": "answered", "sentences": [{"text": "原话是“紫芋便当组，口味栏选清淡，厨师就会把辣椒全部去掉。”", "cites": [2]}], "evidence": [2]}},
+  {"name": "changing the words around a copied “all” still needs coverage", "partial": true, "question": "封套怎么处理？", "evidence": [{"n": 1, "quote": "入场须知，封套全部拆掉。"}], "output": {"status": "answer", "sentences": [{"text": "入场时，展品全部撤走。", "cites": [1]}], "queries": []}, "expected": {"status": "answered", "sentences": [{"text": "只核对了部分原文，无法确认完整结果。", "cites": [1]}], "evidence": [1]}}
 ]

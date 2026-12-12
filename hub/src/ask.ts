@@ -375,6 +375,26 @@ function sameMatter(old: AskEvidence, other: AskEvidence, keywords: string[], wo
   });
 }
 
+/** A draft often names the matter with a compound whose second half the final wording
+ * changes (记录 → 日志). Keep the half the question does not already supply. */
+function draftTerm(words: string[], question: string) {
+  for (const word of words) {
+    if (!compound.test(word) || question.includes(word) || protectedCompound.test(word)) continue;
+    const prefix = word.slice(0, 2), suffix = word.slice(2);
+    const half = question.includes(prefix) && !question.includes(suffix) ? suffix : prefix;
+    if (!generic.test(half)) return half;
+  }
+}
+
+/** “全部” copied with its neighbours from a cited passage describes that passage, not search coverage. */
+function quotedWhole(part: string, refs: AskEvidence[]) {
+  const match = whole.exec(part);
+  if (!match) return false;
+  const end = match.index + match[0].length;
+  const before = part.slice(Math.max(0, match.index - 2), end), after = part.slice(match.index, end + 2);
+  return refs.some(ref => ref.quote.includes(before) && ref.quote.includes(after));
+}
+
 /** Spend one spare slot in the second round. Drop draft-specific words, retaining
  * the subject from the question. Never reparse already intersected timestamps. */
 function decisionLookup(input: AskInput, queries: AskQuery[], evidence: AskEvidence[], cited: number[]): AskQuery | undefined {
@@ -397,6 +417,10 @@ function decisionLookup(input: AskInput, queries: AskQuery[], evidence: AskEvide
     }
     let keywords = (shared.length ? shared : words).join(" ");
     const headingOnly = project.includes(keywords.toLowerCase());
+    const term = headingOnly ? draftTerm(words, question) : undefined;
+    if (term && !tried(keywords + " " + term) && (keywords + " " + term).length <= contract.querySchema.properties.keywords.maxLength) {
+      return { ...query, keywords: keywords + " " + term };
+    }
     if (headingOnly || tried(keywords)) keywords += " " + PROMPTS[input.language].decisionKeyword;
     if (keywords.length > contract.querySchema.properties.keywords.maxLength || tried(keywords)) continue;
     if (!headingOnly) return { ...query, keywords };
@@ -459,7 +483,7 @@ export function checkAskAnswer(
     const total = aggregate || quantityQuestion.test(question) || !direct && quantityQuestion.test(text);
     const extremes = whole.test(question) || text.split(clause).some(part =>
       whole.test(part) && (recordScope.test(part) || whole.test(part.replace(all, "")) ||
-        !refs.some(ref => ref.quote.includes(part.trim()))));
+        !quotedWhole(part.trim(), refs)));
     const singleDecision = evidence.length === 1 || decision.test(refs[0].quote) && !preliminary(refs[0]) &&
       evidence.every(item => item === refs[0] || preliminary(item) && Date.parse(item.t_start) < Date.parse(refs[0].t_start) && related(item));
     const amount = direct && ((!aggregate && singleDecision) || counts.test(refs[0].quote)) &&
