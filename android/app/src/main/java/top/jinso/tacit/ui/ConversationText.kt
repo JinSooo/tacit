@@ -56,8 +56,8 @@ import top.jinso.tacit.core.TranscriptLineCorrection
 import top.jinso.tacit.core.RejectedConversationLine
 import top.jinso.tacit.core.editableTranscriptLine
 import top.jinso.tacit.core.trimLineText
-import top.jinso.tacit.core.SpeakerChoice
 import top.jinso.tacit.core.speakerChoices
+import top.jinso.tacit.core.transcriptSpeakerLabels
 import top.jinso.tacit.core.transcriptSpeaker
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.data.ConversationSummary
@@ -134,7 +134,8 @@ internal fun ConversationDetail(
                 ensureActive()
                 val record = vault.get(previous.id) ?: return@mapNotNull null
                 val revision = vault.latestCorrection(record.id) ?: record
-                ConversationTranscript(record, revision, vault.participantAliases(record.id, revision.body))
+                ConversationTranscript(record, revision, vault.participantAliases(record.id, revision.body,
+                    also = vault.changedSpeakerParticipants(record.id, revision)))
             }
             val byId = transcripts.associateBy { it.record.id }
             val excluded = vault.summaryExclusions(byId.keys)
@@ -321,7 +322,7 @@ private fun ConversationReading(
     var nameDraft by edits.name
     var speakerPick by remember(conversationId) { mutableStateOf<SpeakerPick?>(null) }
     var savingSpeaker by remember(conversationId) { mutableStateOf(false) }
-    fun speakerTitle(choice: SpeakerChoice) = choice.name ?: speakerDisplayName(choice.speaker, format.lang, strings)
+    fun speakerTitle(speaker: String) = speakerDisplayName(speaker, format.lang, strings)
     fun saveSpeaker(speaker: String) {
         val pick = speakerPick ?: return
         if (savingSpeaker) return
@@ -437,6 +438,8 @@ private fun ConversationReading(
     val spellings = remember(content.summary, currentVersion) {
         if (currentVersion) content.summary?.nameSpellings.orEmpty().groupBy { it.source } else emptyMap()
     }
+    // Each version's speakers are scanned once, not once per line shown.
+    val speakerLabels = remember(content) { content.sourceTranscripts.mapValues { transcriptSpeakerLabels(it.value.revision.body) } }
     val originalLines = remember(content, showRaw, extraRoots) {
         if (!showRaw) emptyList() else (transcripts + extraRoots.mapNotNull(content.sourceTranscripts::get))
             .distinctBy { it.record.id }.sortedWith(compareBy({ it.record.start }, { it.record.id }))
@@ -683,7 +686,7 @@ private fun ConversationReading(
                     val speakerBefore = content.speakerOriginals[root]?.get(row.lineIndex)
                     val speaker = transcriptSpeaker(row.text)
                     val choices = if (!canEdit || !currentVersion || speaker == null || savingSpeaker) null
-                        else speakerChoices(row.transcript.revision.body, row.lineIndex, names, speakerBefore)
+                        else speakerChoices(speakerLabels[root] ?: emptySet(), row.text, names, speakerBefore)
                             .takeIf { it.first.isNotEmpty() || it.second != null }
                     ConversationOriginalLine(text, Modifier.padding(top = if (startsRecord) 20.dp else 0.dp), matches,
                         private = row.transcript.sensitive || row.transcript.alias(row.lineIndex)?.private == true,

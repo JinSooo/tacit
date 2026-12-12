@@ -2,6 +2,7 @@ package top.jinso.tacit.ui
 
 import top.jinso.tacit.audio.RetainedUtterance
 import top.jinso.tacit.audio.TranscriptDetail
+import top.jinso.tacit.audio.TranscriptParticipant
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.ParticipantAlias
 import top.jinso.tacit.core.displayParticipantLine
@@ -87,20 +88,43 @@ internal fun readableConversation(
         sentences = mutableListOf()
     }
 
+    // A correction may replace sentences or speakers. Each line keeps the recorded identity and time of the
+    // transcription only while its own clock and speaker header are unchanged and the lines still align.
+    fun header(raw: String): Pair<String?, String> {
+        val trimmed = raw.trim()
+        return transcriptClockPrefix.find(trimmed)?.value?.trim() to transcriptLine(trimmed).speaker
+    }
+    class Alignment(val clock: (Int) -> Boolean, val speaker: (Int) -> Boolean, val words: (Int) -> Boolean)
+    fun alignment(fragment: ConversationTranscript, sourceMatches: Boolean): Alignment {
+        if (!fragment.corrected) return Alignment({ sourceMatches }, { sourceMatches }, { sourceMatches })
+        val recordedLines = fragment.record.body.split('\n')
+        val recorded = recordedLines.map(::header)
+        val current = fragment.lines.map(::header)
+        val aligned = recorded.size == current.size
+        return Alignment({ aligned && recorded[it].first == current[it].first }, { aligned && recorded[it] == current[it] },
+            { aligned && recorded[it].first == current[it].first &&
+                transcriptLine(recordedLines[it]).text == transcriptLine(fragment.lines[it]).text })
+    }
+    // A line moved to another numbered speaker takes the identity that speaker has elsewhere in this scene.
+    val sceneIdentities = mutableMapOf<Pair<String, String>, TranscriptParticipant>()
+    for (fragment in fragments) {
+        val detail = details[fragment.record.id] ?: continue
+        val sourceMatches = detail.body.split('\n').map { transcriptLine(it).text } == fragment.lines.map { transcriptLine(it).text }
+        val matches = alignment(fragment, sourceMatches)
+        for ((index, identity) in detail.participants) if (matches.speaker(index)) {
+            val speaker = fragment.lines.getOrNull(index)?.let(::transcriptLine)?.speaker ?: continue
+            sceneIdentities.putIfAbsent(identity.conversationId to speaker, identity)
+        }
+    }
+
     for (fragment in fragments) {
         val record = fragment.record
         val detail = details[record.id]
         val body = if (fragment.corrected) fragment.revision.body else detail?.body ?: fragment.revision.body
         val lines = body.split('\n').map(::transcriptLine)
         val sourceMatches = lines.map { it.text } == fragment.lines.map { transcriptLine(it).text }
-        // A correction may replace sentences, but only unchanged clock/speaker headers can still use the original identity.
-        fun header(raw: String): Pair<String?, String> {
-            val trimmed = raw.trim()
-            return transcriptClockPrefix.find(trimmed)?.value?.trim() to transcriptLine(trimmed).speaker
-        }
-        val metadataMatches = if (fragment.corrected) {
-            record.body.split('\n').map(::header) == fragment.lines.map(::header)
-        } else sourceMatches
+        val matches = alignment(fragment, sourceMatches)
+        val scene = detail?.participants?.entries?.firstOrNull { matches.speaker(it.key) }?.value?.conversationId
         val relisten = detail?.relisten.orEmpty().takeIf { !fragment.corrected && sourceMatches }.orEmpty()
         for ((index, original) in lines.withIndex()) {
             val line = if (index in relisten) original.copy(text = relisten[index] ?: continue) else {
@@ -109,14 +133,15 @@ internal fun readableConversation(
             }
             val alias = fragment.alias(index)?.name?.takeIf { sourceMatches }
             val displaySpeaker = alias ?: line.speaker
-            val identity = detail?.participants?.get(index)?.takeIf { metadataMatches }
+            val identity = detail?.participants?.get(index)?.takeIf { matches.speaker(index) }
+                ?: scene?.takeIf { !matches.speaker(index) }?.let { sceneIdentities[it to line.speaker] }
             val participant = when {
                 line.speaker == SPEAKER_ME -> "self"
                 identity != null -> "scene:${identity.conversationId}:${identity.number}"
                 numberedParticipant.matches(line.speaker) -> "root:${record.id}:${line.speaker}"
                 else -> null
             }
-            val at = detail?.spokenAt?.get(index)?.takeIf { metadataMatches }
+            val at = detail?.spokenAt?.get(index)?.takeIf { matches.clock(index) }
             val sameRoot = previousRoot == record.id
             val gap = if (at != null && previousAt != null) at - previousAt
                 else if (sameRoot) 0 else record.start - (previousEnd ?: record.start)
@@ -133,7 +158,8 @@ internal fun readableConversation(
             val start = words.length
             words.append(line.text)
             sentences += ConversationSentence(line, fragment.source(index).takeIf { sourceMatches },
-                detail?.audio?.get(index)?.takeIf { sourceMatches && !fragment.corrected }, start until words.length)
+                // Unchanged words at an unchanged clock still play the recorded sentence, as after a speaker change.
+                detail?.audio?.get(index)?.takeIf { sourceMatches && matches.words(index) }, start until words.length)
             previousParticipant = participant
             previousAt = at
             previousEnd = record.end ?: record.start

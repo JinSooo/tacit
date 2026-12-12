@@ -84,13 +84,16 @@ export function participantLine(body: string, participant: string) {
   return body.split("\n").findIndex(line => numberedParticipant(line) === participant);
 }
 
-export function participantAliases(hub: HubDB, root: string, body: string, allowPrivate = true): ParticipantAlias[] {
+/** Names of participants in this body, plus [also]: those a changed line originally belonged to. */
+export function participantAliases(hub: HubDB, root: string, body: string, allowPrivate = true,
+                                   also: ReadonlySet<string> = new Set()): ParticipantAlias[] {
   if (!hasParticipantAliases(hub)) return [];
   const scope = participantScope(hub, root);
   const rows = hub.db.prepare<[string], AliasRow>(
     "SELECT * FROM conversation_participant_aliases WHERE scope=? ORDER BY participant").all(scope);
   if (!rows.length || !allowPrivate && scopeRoots(hub, scope).some(r => r.private)) return [];
-  return rows.filter(row => (allowPrivate || !row.private) && participantLine(body, row.participant) !== -1)
+  return rows.filter(row => (allowPrivate || !row.private) &&
+      (also.has(row.participant) || participantLine(body, row.participant) !== -1))
     .map(({ participant, name, alias_revision }) => ({ participant, name, alias_revision }));
 }
 

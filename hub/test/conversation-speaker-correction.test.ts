@@ -5,7 +5,7 @@ import { AgentReads } from "../src/agent.ts";
 import { AudioStore } from "../src/audio.ts";
 import { correctionKey, replaceSpeaker, speakerChoices, speakerCorrectionKey, type SpeakerCorrection } from "../src/conversation-line-correction.ts";
 import { setParticipantAlias } from "../src/conversation-participant-alias-write.ts";
-import { conversationDetail, conversationsIn, groupSummaryLines, saveSummary, speakerNamer } from "../src/conversations.ts";
+import { conversationDetail, conversationsIn, groupSummaryLines, saveLineRoles, saveSummary, speakerNamer } from "../src/conversations.ts";
 import { createHandler } from "../src/server.ts";
 import { fixture, setup } from "./helpers.ts";
 
@@ -216,6 +216,114 @@ test("a corrected Mac line follows its written speaker, not the voice stored for
     const toMe = speakerEdit(root, { id: toOther.id, body: toOther.body }, 2, "我");
     expect(db.ingest([toMe]).accepted).toBe(1);
     expect(conversationDetail(db, root.id).turns.map(t => t.speaker)).toEqual(["对方 1", "我"]);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+function macWithVoices(db: ReturnType<typeof setup>["db"], body: string, voices: [string, string][]) {
+  const ref = ulid();
+  const root = audio({ source: "mac.audio", device: "mac", source_ref: ref, body });
+  expect(db.ingest([root]).accepted).toBe(1);
+  const now = new Date().toISOString();
+  for (const id of new Set(voices.map(([, id]) => id))) {
+    db.db.prepare("INSERT INTO speakers(id,label,status,centroid,created_at) VALUES(?,?,'new',?,?)").run(id, "说话人 " + id, Buffer.alloc(4), now);
+  }
+  for (const [at, id] of voices) {
+    db.db.prepare("INSERT INTO conversation_lines(conversation_ref,at,speaker_id,hidden) VALUES(?,?,?,0)").run(ref, at, id);
+  }
+  return { root, ref };
+}
+const summarySpeakers = (db: ReturnType<typeof setup>["db"], root: RecordV1) => groupSummaryLines(db,
+  conversationsIn(db, Date.parse(root.t_start), Date.parse(root.t_end!))[0]!, speakerNamer(db)()).map(line => line.speaker);
+
+// Review 2026-12-12 item 3: the borrowed voice was renumbered by order of appearance, so both lines read "对方 1".
+test("changing 对方 1 to 对方 2 on a Mac recording reads 对方 2 in the readable version and the summary input", () => {
+  const ctx = setup();
+  try {
+    const { db } = ctx;
+    const { root } = macWithVoices(db, "[10:10:01] 对方 1：展架放在左边\n[10:10:04] 对方 2：橙色纸鸢交给阿林来挂\n[10:10:30] 对方 1：蓝色纸鸢也放左边",
+      [["10:10:01", "S1"], ["10:10:04", "S2"], ["10:10:30", "S1"]]);
+    expect(db.ingest([speakerEdit(root, root, 0, "对方 2")]).accepted).toBe(1);
+    expect(conversationDetail(db, root.id).turns.map(t => [t.speaker, t.text])).toEqual([
+      ["对方 2", "展架放在左边，橙色纸鸢交给阿林来挂"], ["对方 1", "蓝色纸鸢也放左边"],
+    ]);
+    expect(summarySpeakers(db, root)).toEqual(["对方 2", "对方 2", "对方 1"]);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+// Review 2026-12-12 item 5: any correction dropped the per-line "我" confirmed on the recording, even after undo.
+test("per-line roles stay on unchanged lines after sentence and speaker edits, and undo reads like the recording", () => {
+  const ctx = setup();
+  try {
+    const { db } = ctx;
+    const { root, ref } = macWithVoices(db, "[10:10:01] 对方 1：展架放在左边\n[10:10:04] 对方 2：橙色纸鸢交给我来挂",
+      [["10:10:01", "S1"], ["10:10:04", "S2"]]);
+    saveLineRoles(db, ref, root.id, [{ at: "10:10:04", line_index: 1, role: "self" }]);
+    const speakers = () => conversationDetail(db, root.id).turns.map(t => t.speaker);
+    expect(speakers()).toEqual(["对方 1", "我"]);
+    const toMe = speakerEdit(root, root, 0, "我");
+    expect(db.ingest([toMe]).accepted).toBe(1);
+    expect(conversationDetail(db, root.id).turns.map(t => [t.speaker, t.text])).toEqual([["我", "展架放在左边，橙色纸鸢交给我来挂"]]);
+    expect(summarySpeakers(db, root)).toEqual(["我", "我"]);
+    const undo = speakerEdit(root, { id: toMe.id, body: toMe.body }, 0, "对方 1");
+    expect(db.ingest([undo]).accepted).toBe(1);
+    expect(speakers()).toEqual(["对方 1", "我"]);
+    expect(summarySpeakers(db, root)).toEqual(["对方 1", "我"]);
+    const text = fixture({ source: "manual.correction", corrects: root.id, capture: { method: "manual" },
+      t_start: "2026-12-10T10:13:00+08:00", body: undo.body.replace("展架放在左边", "展架放在右边"),
+      context: { extra: { [correctionKey]: { expected_revision_id: undo.id, line_index: 0, original_text: "展架放在左边" } } } });
+    expect(db.ingest([text]).accepted).toBe(1);
+    expect(speakers()).toEqual(["对方 1", "我"]);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+// Review 2026-12-12 item 7: a clocked line with a half-width colon was accepted but missing from the readable version.
+test("clocked lines with a half-width colon stay readable and merge under their new speaker", () => {
+  for (const source of ["mac.audio", "android.audio"]) {
+    const ctx = setup();
+    try {
+      const { db } = ctx;
+      const root = audio({ source, device: source === "mac.audio" ? "mac" : "android-aaaaaaaa",
+        body: "[10:10:01] 对方 1:橙色纸鸢交给我来挂：三点前\n[10:10:04] 对方 2：蓝色纸鸢交给你来挂" });
+      expect(db.ingest([root], source === "mac.audio" ? undefined : root.device).accepted).toBe(1);
+      expect(conversationDetail(db, root.id).turns.map(t => [t.speaker, t.text]), source).toEqual([
+        ["对方 1", "橙色纸鸢交给我来挂：三点前"], ["对方 2", "蓝色纸鸢交给你来挂"],
+      ]);
+      const meta = { expected_revision_id: root.id, line_index: 0, original_text: "橙色纸鸢交给我来挂：三点前", original_speaker: "对方 1" };
+      const result = replaceSpeaker(root, meta, "对方 2");
+      if (result.status !== 200) throw new Error("fixture edit failed");
+      expect(result.body.startsWith("[10:10:01] 对方 2:橙色")).toBe(true);
+      expect(db.ingest([edit(root, meta, result.body)]).accepted, source).toBe(1);
+      expect(conversationDetail(db, root.id).turns.map(t => [t.speaker, t.text]), source).toEqual([
+        ["对方 2", "橙色纸鸢交给我来挂：三点前，蓝色纸鸢交给你来挂"],
+      ]);
+    } finally {
+      ctx.cleanup();
+    }
+  }
+});
+
+// Review 2026-12-12 item 8: once the only named line was changed, its name left the reply and "Restore" showed a number.
+test("the original speaker keeps its name for Restore after their last line was changed", () => {
+  const ctx = setup();
+  try {
+    const { db } = ctx;
+    const root = audio();
+    expect(db.ingest([root], root.device).accepted).toBe(1);
+    expect(setParticipantAlias(db, { v: 1, record_id: root.id, revision_id: root.id, line_index: 1, alias_revision: ulid(),
+      expected_alias_revision: null, name: "小海" }).status).toBe(200);
+    const change = speakerEdit(root, root, 1, "我");
+    expect(db.ingest([change]).accepted).toBe(1);
+    const record = conversationDetail(db, root.id).records[0]!;
+    expect(record.speaker_corrections).toEqual([{ line_index: 1, original_speaker: "对方 1" }]);
+    const names = Object.fromEntries((record.participant_aliases ?? []).flatMap(a => a.name ? [[a.participant, a.name]] : []));
+    expect(names).toEqual({ "1": "小海" });
+    expect(speakerChoices(record.body, 1, names, "对方 1").restore).toEqual({ speaker: "对方 1", name: "小海" });
   } finally {
     ctx.cleanup();
   }

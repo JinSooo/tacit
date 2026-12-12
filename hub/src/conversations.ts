@@ -7,7 +7,7 @@ import { AUDIO_SOURCES, audioDeviceGroup, audioEquivalentDevices, isLocalMacAudi
 import type { Lang } from "../../packages/i18n/language.ts";
 import { speakerDisplayName } from "./i18n/speakers.ts";
 import { matchingAliasRevisions, numberedParticipant, participantAliases, participantAliasRevisions, participantScope } from "./conversation-participant-alias.ts";
-import { canonicalSpeaker, previousLineEdits } from "./conversation-line-correction.ts";
+import { previousLineEdits } from "./conversation-line-correction.ts";
 import { speechUnits } from "./i18n/units.ts";
 import conversationSummary from "./distill/prompts/conversation-summary.json";
 import { anyExcludedRoots, distillExclusionPrefix } from "./distill/segment-exclusion.ts";
@@ -196,8 +196,9 @@ export interface Line { at_ms: number; label: string; text: string; clock?: stri
 type TranscriptTurn = Pick<Line, "label" | "text" | "clock">;
 
 function parseTimedTurn(raw: string): TranscriptTurn | null {
-  const line = /^\[(\d\d:\d\d:\d\d)\]\s*([^：]+)：(.*)$/.exec(raw);
-  return line ? { clock: line[1]!, label: line[2]!.trim(), text: line[3]!.trim() } : null;
+  // A stored speaker label may end with either colon; any other name keeps the full-width one it was written with.
+  const line = /^\[(\d\d:\d\d:\d\d)\]\s*(?:(我|对方(?:[ \t\u3000]*[0-9]+)?)[ \t\u3000]*[：:]|([^：]+)：)(.*)$/u.exec(raw);
+  return line ? { clock: line[1]!, label: (line[2] ?? line[3]!).trim(), text: line[4]!.trim() } : null;
 }
 
 type IndexedTranscriptTurn = TranscriptTurn & {
@@ -443,31 +444,40 @@ function visibleRecordLines<T extends { clock?: string; label: string; speaker_i
   if (record.source === "android.audio") return lines;
   const overrides = new Map(db.prepare<[string], { at: string; speaker_id: string | null; hidden: number }>(
     "SELECT at,speaker_id,hidden FROM conversation_lines WHERE conversation_ref=?").all(record.source_ref ?? "").map(o => [o.at, o]));
-  // A line whose speaker the user corrected follows its written label, not the voice id stored for its clock.
-  // "对方 N" borrows the voice of an untouched line with the same label in this recording, so both read alike.
-  const voiceOf = new Map<string, string>();
-  if (relabeled.size) for (const line of lines) {
-    const id = line.clock && !relabeled.has(lineIndex(line)) ? overrides.get(line.clock)?.speaker_id : undefined;
-    const label = canonicalSpeaker(line.label);
-    if (id && !voiceOf.has(label)) voiceOf.set(label, id);
-  }
+  // Once the user changed a speaker, this recording's written labels say who is who. A voice id stored for a
+  // clock still names "我" or a confirmed person, but no longer renumbers "对方 N" by order of appearance:
+  // that order changed with the correction, and the numbers would no longer match the text.
+  const known = relabeled.size ? knownVoices(db) : undefined;
   return lines.flatMap(line => {
     const clock = line.clock;
     if (relabeled.has(lineIndex(line))) {
       if (clock && overrides.get(clock)?.hidden) return [];
-      const label = canonicalSpeaker(line.label);
-      return [{ ...line, speaker_id: label === "我" ? undefined : voiceOf.get(label) }];
+      return [{ ...line, speaker_id: undefined }];
     }
     if (clock && original) {
       const key = (role: LineRole) => lineRoleKey(record.id, lineIndex(line), clock, role);
-      if (overrides.has(key("self"))) return [{ ...line, label: "我" }];
-      if (overrides.has(key("other"))) return [{ ...line, label: "对方" }];
-      if (temporarySelf.has(`${lineIndex(line)}/${clock}`)) return [{ ...line, label: "我" }];
+      // A confirmed role replaces the written speaker, including the numbered person and name it implied.
+      const as = (label: string) => [{ ...line, label, participant: undefined, alias: undefined }];
+      if (overrides.has(key("self"))) return as("我");
+      if (overrides.has(key("other"))) return as("对方");
+      if (temporarySelf.has(`${lineIndex(line)}/${clock}`)) return as("我");
     }
     const o = clock ? overrides.get(clock) : undefined;
     if (o?.hidden) return [];
+    if (known && o?.speaker_id && !known(o.speaker_id)) return [{ ...line, speaker_id: undefined }];
     return [o?.speaker_id ? { ...line, speaker_id: o.speaker_id } : line];
   });
+}
+
+/** Whether a voice id resolves to "我" or to a person with a confirmed name, following merges. */
+function knownVoices(db: HubDB["db"]) {
+  const rows = new Map(db.prepare<[], { id: string; is_me: number; name: string | null; status: string; merged_into: string | null }>(
+    "SELECT id,is_me,name,status,merged_into FROM speakers").all().map(row => [row.id, row]));
+  return (id: string) => {
+    let row = rows.get(id);
+    for (let i = 0; i < 10 && row?.status === "merged" && row.merged_into && rows.has(row.merged_into); i++) row = rows.get(row.merged_into);
+    return !!row && (row.is_me === 1 || !!row.name && row.status === "confirmed");
+  };
 }
 
 /** Match absolute clocks, including Mac recordings whose UTC offset changed mid-recording. */
@@ -546,10 +556,15 @@ export function readAudioMatchScenes(db: HubDB["db"], from: number, to: number):
   });
 }
 
-/** Lines of the effective version whose speaker the user corrected away from the transcribed one. */
-function relabeledLines(db: HubDB, root: string, version: StoredRecord | null): ReadonlySet<number> {
-  if (!version || version.id === root) return new Set();
-  return new Set(previousLineEdits(db, root, version).speaker_corrections.map(edit => edit.line_index));
+/**
+ * Lines of the effective version whose speaker the user corrected away from the transcribed one, and whether
+ * per-line roles confirmed on the recording still apply: the version equals the recording, or it is reached from
+ * the recording only through checked sentence and speaker edits, which keep line numbers and clocks.
+ */
+function lineEditState(db: HubDB, root: string, version: StoredRecord): { relabeled: ReadonlySet<number>; rolesApply: boolean } {
+  if (version.id === root || version.body === db.stored(root)?.body) return { relabeled: new Set(), rolesApply: true };
+  const edits = previousLineEdits(db, root, version);
+  return { relabeled: new Set(edits.speaker_corrections.map(edit => edit.line_index)), rolesApply: edits.reaches_root };
 }
 
 function groupLines(db: HubDB, g: ConversationGroup, showTemporarySelf = false, applyRelisten = false) {
@@ -577,8 +592,8 @@ function groupLines(db: HubDB, g: ConversationGroup, showTemporarySelf = false, 
     const temporary: unknown = showTemporarySelf && r.source === "mac.audio" && r.context
       ? JSON.parse(r.context)?.extra?.temporary_self_lines : null;
     const temporarySelf = new Set(Array.isArray(temporary) ? temporary.filter(item => typeof item === "string") : []);
-    return visibleRecordLines(db.db, r, version.id === r.id || !!relisten, lines, line => line.source.line_index, temporarySelf,
-      relabeledLines(db, id, version));
+    const { relabeled, rolesApply } = lineEditState(db, id, version);
+    return visibleRecordLines(db.db, r, rolesApply || !!relisten, lines, line => line.source.line_index, temporarySelf, relabeled);
   });
 }
 
@@ -891,7 +906,9 @@ export function conversationDetail(db: HubDB, recordId: string, now = Date.now()
     const version = row && db.effective(row.id);
     if (!row || !version) return [];
     const { line_corrections: edits, speaker_corrections: speakers } = previousLineEdits(db, row.id, version);
-    const aliases = participantAliases(db, row.id, version.body, g.private);
+    // Keep the name of a changed line's original speaker for "Restore", even once no line of theirs is left.
+    const aliases = participantAliases(db, row.id, version.body, g.private,
+      new Set(speakers.flatMap(s => s.original_speaker.startsWith("对方 ") ? [s.original_speaker.slice(3)] : [])));
     return [{ id: row.id, revision_id: version.id, t_start: row.t_start, t_end: row.t_end, body: version.body,
       ...(edits.length ? { line_corrections: edits } : {}), ...(speakers.length ? { speaker_corrections: speakers } : {}),
       ...(aliases.length ? { participant_aliases: aliases } : {}) }];

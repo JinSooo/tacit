@@ -566,12 +566,23 @@ class Vault(
             get(id)?.takeIf { it.source == Sources.AUDIO && it.corrects == null }?.let { it to (latestCorrection(id) ?: it) }
         }
 
-    @Synchronized internal fun participantAliases(root: String, body: String, allowPrivate: Boolean = true): Map<String, ParticipantAlias> {
+    /** Names of participants in [body], plus [also]: those a changed line originally belonged to. */
+    @Synchronized internal fun participantAliases(
+        root: String, body: String, allowPrivate: Boolean = true, also: Set<String> = emptySet(),
+    ): Map<String, ParticipantAlias> {
         val scope = participantScope(root)
         val aliases = conversationAliases.forScope(scope)
         if (!allowPrivate && aliases.isNotEmpty() && aliasRoots(scope).any(::privateAliasRoot)) return emptyMap()
-        return aliases.filter { (participant, alias) -> (allowPrivate || !alias.private) && aliasLine(body, participant) >= 0 }
+        return aliases.filter { (participant, alias) ->
+            (allowPrivate || !alias.private) && (participant in also || aliasLine(body, participant) >= 0)
+        }
     }
+
+    /** Participants whose line was changed to someone else, so "Restore" can still name them. */
+    @Synchronized internal fun changedSpeakerParticipants(root: String, current: HistoryRecord): Set<String> =
+        previousConversationEdits(root, current).speakers.values.mapNotNullTo(mutableSetOf()) { label ->
+            label.takeIf { it.startsWith("对方 ") }?.drop(3)
+        }
 
     private fun privateAliasRoot(pair: Pair<HistoryRecord, HistoryRecord>) =
         pair.first.sensitivity == "private" || pair.second.sensitivity == "private"
@@ -932,7 +943,7 @@ class Vault(
             while (cursor.moveToNext()) {
                 val root = cursor.getString(10)
                 if (cursor.getString(0) == root) originals += cursor.historyRecord()
-                else if (root !in latest) latest[root] = cursor.historyRecord()
+                else if (root !in latest && !hasRejectedLineBase(cursor.getString(0))) latest[root] = cursor.historyRecord()
             }
         }
         return originals.map { it to latest[it.id] }
@@ -959,7 +970,8 @@ class Vault(
                 while(c.moveToNext()) if(c.getString(0) !in ids) {
                     val child = c.getString(0)
                     ids += child
-                    if (includeConflicted || lineRejection(child) == null) get(child)?.let { result += it }
+                    // A version built on a refused one carries the refused text too, even before its own receipt.
+                    if (includeConflicted || !hasRejectedLineBase(child)) get(child)?.let { result += it }
                 }
             }
         }
@@ -1062,11 +1074,12 @@ class Vault(
             // A speaker change that lost to a newer version is simply chosen again; it leaves no draft.
             val edit = lineCorrection(version.id)?.takeIf { it.originalSpeaker == null } ?: continue
             if (!seen.add(edit.lineIndex)) continue
-            lineRejection(version.id) ?: continue
+            // Its own refusal, or that of the version it was built on: then this text is offered again as well.
+            val refused = rejectedLineBase(version.id) ?: continue
             val previous = this@Vault.get(edit.expectedRevisionId) ?: continue
-            val savedVersion = destination?.let { lineRejection(version.id, it) }?.removePrefix(LINE_CORRECTION_CONFLICT)
+            val savedVersion = destination?.let { lineRejection(refused, it) }?.removePrefix(LINE_CORRECTION_CONFLICT)
             val conflict = savedVersion?.takeIf { it.startsWith("|") }?.let {
-                lineConflictHeads[version.id] ?: TranscriptLineConflict(it.drop(1).ifEmpty { null }, null)
+                lineConflictHeads[refused] ?: TranscriptLineConflict(it.drop(1).ifEmpty { null }, null)
             }
             val awaiting = conflict?.takeIf {
                 it.revisionId == null || this@Vault.get(it.revisionId) == null
@@ -1090,15 +1103,10 @@ class Vault(
         }
     }
 
-    private fun hasRejectedLineBase(id: String): Boolean {
-        val seen = mutableSetOf<String>()
-        var revision: String? = id
-        while (revision != null && seen.add(revision)) {
-            if (lineRejection(revision) != null) return true
-            revision = lineCorrection(revision)?.expectedRevisionId
-        }
-        return false
-    }
+    private fun rejectedLineBase(id: String): String? =
+        rejectedEditBase(id, { lineCorrection(it)?.expectedRevisionId }, { lineRejection(it) != null })
+
+    private fun hasRejectedLineBase(id: String): Boolean = rejectedLineBase(id) != null
     @Synchronized fun count(): Long = db.rawQuery("SELECT count(*) FROM records", emptyArray<String>()).use { it.moveToFirst(); it.getLong(0) }
     @Synchronized fun wire(id: String): String? = db.rawQuery("SELECT wire FROM records WHERE id=?", arrayOf(id)).use { if(it.moveToFirst()) it.getString(0) else null }
     /** Wire payload for sync. Raw local records remain available through list/get/wire. */
