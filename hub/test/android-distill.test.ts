@@ -97,7 +97,7 @@ test("只有手机应用使用记录时没有时间线正文或新事项，Agent
     { frame_id: "s1", thread_id: null, new_thread_title: "合成事项", ignore: false, confidence: 0.9 },
   ] } as T }; } };
   expect(view(usage.id).records).toMatchObject([{ id: usage.id, excerpt: "" }]);
-  expect(await assignStep({ db: ctx.db, llm }, store, Date.parse(at(150)))).toMatchObject({ calls: 1, created_threads: 0, candidates: 0, ignored: 1 });
+  expect(await assignStep({ db: ctx.db, llm }, store, Date.parse(at(150)))).toMatchObject({ calls: 0, created_threads: 0, candidates: 0, ignored: 1 });
   const chat = notification(80, "合成甲：synthetic-needle 已入档。");
   const clip = audio(70, "对方 1：synthetic-needle 已入档。");
   ctx.db.ingest([chat, clip], phone);

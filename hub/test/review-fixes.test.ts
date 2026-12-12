@@ -23,7 +23,7 @@ test.skipIf(process.platform === "win32")("数据库创建和重新打开均限�
 test("归属坏批次保留待重试，后续批次仍能处理，日志不带正文", async () => {
   const ctx = context(), store = new DistillStore(ctx.db), logs: string[] = [];
   for (let i = 0; i < 21; i++) {
-    const r = fixture(); ctx.db.ingest([r]);
+    const r = fixture({ source: "manual.note" }); ctx.db.ingest([r]);
     store.createFrame({ id: `f${String(i).padStart(2, "0")}`, key: `app:${i}`, record_ids: [r.id], t_start_ms: i, t_end_ms: i, chars: 1, private: 0, status: "new" });
   }
   let calls = 0;
