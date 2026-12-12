@@ -3,7 +3,7 @@ import type { AskEvidence, AskInput, AskQuery, AskResult } from "./ask.ts";
 import contract from "./ask-contract.json";
 import { applyAskScope } from "./ask-scope.ts";
 import type { HubDB } from "./db.ts";
-import { eligibleDistillRoot, excludedDistillRoot } from "./distill/segment-exclusion.ts";
+import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
 import { localDateString, localDayStart, localDayStartAt } from "./local-date.ts";
 import { QuoteMarks } from "./quote-marks.ts";
 import { newestCorrection, publicRecord, recordRoot } from "./record-catalog.ts";
@@ -63,11 +63,15 @@ class Incomplete extends Error {}
 
 // Iterate metadata only. Corrections retain the original activity time and source.
 // When searching text, only the current version may match. Explicit marks retain their pinned version.
-function* roots(hub: HubDB, queries: AskQuery[], marked: boolean, check: () => void): Iterable<Hit> {
+function* roots(hub: HubDB, queries: AskQuery[], kind: Kind, marked: boolean, check: () => void): Iterable<Hit> {
   const { keywords, from, to, source } = queries[0]!;
   const allowed = source ? queries.map(q => q.source!) : [];
-  const bounds = [from && "r.t_start_ms>=?", to && "r.t_start_ms<=?", source && "r.source IN (SELECT value FROM json_each(?))"].filter(Boolean);
-  const args = [...(from ? [Date.parse(from)] : []), ...(to ? [Date.parse(to)] : []), ...(source ? [JSON.stringify(allowed)] : [])];
+  // Counts and first/last use start time. Duration includes spans crossing the left edge.
+  const overlap = from && kind === "duration";
+  const lower = overlap ? "(r.t_start_ms>=? OR (r.t_end IS NOT NULL AND julianday(r.t_end)>julianday(?)))" : "r.t_start_ms>=?";
+  const bounds = [from && lower, to && "r.t_start_ms<=?", source && "r.source IN (SELECT value FROM json_each(?))"].filter(Boolean);
+  const args = [...(from ? [Date.parse(from)] : []), ...(overlap ? [from] : []),
+    ...(to ? [Date.parse(to)] : []), ...(source ? [JSON.stringify(allowed)] : [])];
   const sql = (version = "") => `SELECT ${version} r.id, r.source, r.t_start, r.t_start_ms, r.t_end FROM records r
     WHERE r.source<>'manual.correction' AND r.sensitivity<>'private'
     ${bounds.map(part => "AND " + part).join(" ")}
@@ -82,17 +86,17 @@ function* roots(hub: HubDB, queries: AskQuery[], marked: boolean, check: () => v
   if (marked) {
     const marks = new QuoteMarks(hub);
     const fields: Record<string, string> = { q: keywords };
-    if (from) fields.from = from;
+    // Mark search filters start times only. Let the same root query check intersections.
+    if (from && !overlap) fields.from = from;
     if (to) fields.to = to;
     if (source && allowed.length === 1) fields.source = source;
-    const root = hub.db.prepare<[string], Hit>("SELECT id, source, t_start, t_start_ms, t_end FROM records WHERE id=?");
+    const root = hub.db.prepare<unknown[], Hit>(sql() + " AND r.id=?");
     for (;;) {
       check();
       const page = marks.list(fields);
       for (const mark of page.marks) {
-        if (source && !allowed.includes(mark.source)) continue;
-        if (hits.has(mark.record_id) || SKELETON_SOURCES.has(mark.source) || excludedDistillRoot(hub, mark.record_id)) continue;
-        const row = root.get(mark.record_id);
+        if (hits.has(mark.record_id) || SKELETON_SOURCES.has(mark.source)) continue;
+        const row = root.get(...args, mark.record_id);
         if (row) hits.set(row.id, { ...row, mark });
       }
       if (!page.next_cursor) break;
@@ -127,8 +131,10 @@ function cite(hub: HubDB, hit: Hit, n: number, query: AskQuery): AskEvidence {
   const version = hit.mark ? null : hub.effective(hit.id);
   if (!hit.mark && (!version || version.sensitivity === "private")) throw new Incomplete();
   const versionId = hit.mark?.version_id ?? version!.id;
-  const title = version?.title ?? "";
-  const quote = hit.mark?.text ?? hit.participant ?? (SKELETON_SOURCES.has(hit.source) ? "" :
+  // A span can contribute time before we can safely attribute any of its text to the window.
+  const crossing = query.from && hit.t_start_ms < Date.parse(query.from);
+  const title = crossing ? "" : version?.title ?? "";
+  const quote = crossing ? "" : hit.mark?.text ?? hit.participant ?? (SKELETON_SOURCES.has(hit.source) ? "" :
     recordSearchExcerpt(hub, query.keywords.split(/\s+/u).filter(Boolean))(title, version?.body ?? ""));
   return {
     n, id: "v:" + versionId, record_id: hit.id, version_id: versionId, t_start: hit.t_start, source: hit.source,
@@ -143,8 +149,8 @@ function summarize(hub: HubDB, input: AskInput, queries: AskQuery[], kind: Kind)
   const texts = rules[input.language];
   let first: Hit | undefined, last: Hit | undefined, missing = 0, n = 0, duration = 0;
   const end = queries[0]?.to ? Date.parse(queries[0].to) + 1 : Infinity;
-  let until = -Infinity;
-  for (const hit of roots(hub, queries, !!input.scope?.marked_only, check)) {
+  let until = queries[0]?.from ? Date.parse(queries[0].from) : -Infinity;
+  for (const hit of roots(hub, queries, kind, !!input.scope?.marked_only, check)) {
     first ??= hit;
     last = hit;
     if (++n % 256 === 0) check();

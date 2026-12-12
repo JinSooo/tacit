@@ -78,3 +78,34 @@ test("marked statistics count distinct roots across pages and never use unselect
   expect(await lookup("关于竹篮的记录有几条？", scope)).toMatchObject({ evidence: [{ quote: "竹篮", title: "" }] });
   expect(await lookup("关于越界的记录有几条？", scope)).toMatchObject({ status: "not_found" });
 });
+
+test("duration includes an authorized crossing only, clipping both Mac boundaries without exposing earlier words", async () => {
+  const scope = { source: "android.audio", from: "2026-12-07T10:00:00+05:45", to: "2026-12-07T10:00:12.999+05:45" };
+  const start = Date.parse(scope.from);
+  const audio = (end: number) => fixture({ source: scope.source, kind: "span", capture: { method: "asr" },
+    t_start: toLocalIso(start - 10_000), t_end: toLocalIso(start + end), body: "竹篮陶罐越界", title: "旧标题" });
+  const crossing = audio(20_000), excluded = audio(21_000), hidden = audio(22_000), touching = audio(0);
+  expect(ctx.db.ingest([crossing, excluded, hidden, touching, { ...audio(24_000), source: "mac.audio" },
+    { ...audio(23_000), sensitivity: "private" }, fixture({ source: "manual.correction", corrects: hidden.id,
+      t_start: toLocalIso(start), body: "竹篮", sensitivity: "private" })]).accepted).toBe(7);
+  const marks = new QuoteMarks(ctx.db);
+  for (const row of [crossing, excluded, touching]) {
+    marks.set({ record_id: row.id, version_id: row.id, start: 0, end: 2, marked: true });
+  }
+  ctx.db.db.prepare("INSERT INTO distill_state(k,v) VALUES (?, 'true')").run(distillExclusionPrefix + excluded.id);
+  for (const marked_only of [false, true]) {
+    const filter = { ...scope, marked_only };
+    for (const question of ["一共录了多久？", "关于竹篮的录音总时长？"]) {
+      const result = await lookup(question, filter);
+      expect(result).toMatchObject({ status: "answered",
+        sentences: [{ text: "共 1 条原始记录，重叠时间只算一次，合计 13 秒。" }],
+        evidence: [{ record_id: crossing.id, title: "", quote: "" }] });
+      expect(JSON.stringify(result)).not.toContain("越界");
+    }
+    for (const question of ["有几条录音？", "最早的录音？", "最晚的录音？"]) {
+      expect(await lookup(question, filter)).toMatchObject({ status: "not_found" });
+    }
+  }
+  expect(await lookup("关于陶罐的录音总时长", { ...scope, marked_only: true })).toMatchObject({ status: "not_found" });
+  expect(ctx.db.db.prepare("SELECT count(*) AS n FROM agent_reads WHERE tool='ask'").get()).toEqual({ n: 0 });
+});

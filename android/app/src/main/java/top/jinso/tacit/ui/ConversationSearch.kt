@@ -114,10 +114,12 @@ internal data class PhoneConversationSearch(
 
     /** Use the same phone-only transcript index as search, excluding private and withdrawn rows before matching. */
     fun askEvidence(
-        query: AskQuery, zone: ZoneId, complete: Boolean = false, readable: (AskEvidence) -> Boolean = { true }, checkActive: () -> Unit = {},
+        query: AskQuery, zone: ZoneId, statisticKind: String? = null, readable: (AskEvidence) -> Boolean = { true }, checkActive: () -> Unit = {},
     ): Iterable<AskEvidence> {
         if (query.source != null && query.source != Sources.AUDIO) return emptyList()
         val words = query.keywords.split(' ').filter(String::isNotEmpty)
+        val fromMillis = query.from?.let { LocalDate.parse(it).atStartOfDay(zone).toInstant().toEpochMilli() }
+        val until = query.to?.let { LocalDate.parse(it).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() }
         return rows.asSequence().filterNot(AudioConversationRow::private)
             .flatMap { row -> row.records.asSequence() }
             .filter { it.source == Sources.AUDIO && it.sensitivity != "private" && it.id !in excluded }
@@ -125,13 +127,17 @@ internal data class PhoneConversationSearch(
             .mapNotNull { record ->
                 checkActive()
                 val start = Instant.ofEpochMilli(record.start)
-                val day = start.atZone(zone).toLocalDate().toString()
-                if (query.from?.let { day < it } == true || query.to?.let { day > it } == true) return@mapNotNull null
+                if (until != null && record.start >= until) return@mapNotNull null
+                val crossing = fromMillis != null && record.start < fromMillis
+                if (crossing && (statisticKind != "duration" || (record.end ?: record.start) <= fromMillis)) return@mapNotNull null
                 val paragraphs = turns[record.id].orEmpty()
                 val quote = AskContract.oneLine(paragraphs.joinToString(" ") { line ->
                     if (line.speaker.isBlank()) line.text else "${line.speaker}：${line.text}"
                 })
                 if (quote.isEmpty() || words.any { !quote.contains(it, ignoreCase = true) }) return@mapNotNull null
+                // A crossing contributes time locally, never pre-window text to a citation or model.
+                if (crossing) return@mapNotNull AskEvidence(0, record.id, versions.getValue(record.id),
+                    record.source, start, "", "", record.end)
                 val first = quote.indexOf(query.keywords, ignoreCase = true).takeIf { it >= 0 }
                     ?: words.minOf { quote.indexOf(it, ignoreCase = true) }
                 val firstPoint = quote.codePointCount(0, first)
@@ -144,7 +150,7 @@ internal data class PhoneConversationSearch(
                     clipAskText(AskContract.oneLine(record.title), 120), "$lead$excerpt$tail", record.end)
             }.filter(readable)
             // Bound work for duplicate matches and retain a look-ahead for partial answers.
-            .take(if (complete) Int.MAX_VALUE else AskContract.perQuery * AskContract.maxLookupPages + 1).asIterable()
+            .take(if (statisticKind != null) Int.MAX_VALUE else AskContract.perQuery * AskContract.maxLookupPages + 1).asIterable()
     }
 
 }
