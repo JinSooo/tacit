@@ -114,6 +114,7 @@ extension CutDisk {
     guard fd >= 0 else { throw AudioError.invalidPath }
     defer { close(fd) }
     guard flock(fd, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) == 0 else { throw AudioError.busy }
+    defer { _ = flock(fd, LOCK_UN) } // A concurrent spawn can outlive close(fd).
     return try body()
   }
 
@@ -266,7 +267,7 @@ extension AudioStore {
     guard meta.id == plan.originID, !plan.hub.isEmpty, !plan.opID.isEmpty, !plan.cutUs.isEmpty,
           plan.newGeneration > plan.oldGeneration else { throw SegmentCutError.conflict }
     let lease = try lockWorker()
-    defer { try? lease.close() }
+    defer { lease.releaseWorkerLock() }
     return try disk.locked(exclusive: true) {
       var state = try disk.journal()
       guard state.receipts[plan.opID] == nil else { throw SegmentCutError.conflict }
@@ -320,7 +321,7 @@ extension AudioStore {
   func resolve(_ request: SegmentProgress, decision: SegmentDecision, barriers: SegmentCutBarriers,
                on disk: CutDisk) throws -> SegmentProgress {
     let lease = try lockWorker()
-    defer { try? lease.close() }
+    defer { lease.releaseWorkerLock() }
     return try disk.locked(exclusive: true) {
       var state = try disk.journal()
       if let receipt = state.receipts[request.opID] {

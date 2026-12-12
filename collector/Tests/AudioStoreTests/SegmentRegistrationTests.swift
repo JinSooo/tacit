@@ -29,6 +29,20 @@ import Testing
     #expect(!text.contains("合成") && !text.contains(lab.root.path) && !text.contains(".enc"))
   }
 
+  @Test func simultaneousSpeechNeedsDifferentInputTracks() throws {
+    let lab = try SegmentDeleteMacTests.Recording()
+    let root = try #require(lab.meta.saved_transcript_id)
+    var mic = TranscriptLine(segment: lab.meta.segments[0], local: "", text: "蓝色")
+    mic.clipFrames = 0..<48000
+    var sys = TranscriptLine(segment: lab.meta.segments[1], local: "", text: "纸船")
+    sys.clipFrames = 32000..<64000
+    try lab.store.saveSegmentLocators([mic, sys], for: lab.meta, rootID: root)
+    let registration = try lab.store.segmentRegistration(for: lab.meta)
+    #expect(registration.lines.map(\.span) == [[0, 3_000_000], [2_000_000, 4_000_000]])
+    try lab.index([0..<48000, 32000..<64000])
+    #expect(throws: SegmentCutError.needsReview) { try lab.store.segmentRegistration(for: lab.meta) }
+  }
+
   /// 62.5 µs per frame: rounding inward keeps neighbours apart and maps back exactly.
   @Test func oddFrameBoundariesRoundTripWithoutTouchingNeighbours() throws {
     let lab = try SegmentDeleteMacTests.Recording()

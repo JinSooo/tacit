@@ -27,7 +27,9 @@ internal data class PreviewRequest(
     val members: List<String>, val first: Point, val last: Point,
 )
 internal data class Commit(val request: PreviewRequest, val planMac: String, val cut: List<Long>, val v: Int = 1)
-internal data class CopyTarget(val target: String, val role: String, val name: String = target)
+internal data class CopyTarget(val target: String, val role: String, val name: String) {
+    fun matches(other: CopyTarget) = target == other.target && role == other.role
+}
 internal data class Delivery(val device: CopyTarget, val phase: String, val error: String? = null) {
     val label get() = when (error) {
         "upgrade_required" -> "需要升级"
@@ -173,7 +175,7 @@ internal class SegmentDeleteHost(
     fun status(op: String, state: String, ready: Boolean = false, delivery: List<Delivery> = emptyList()) {
         if (phase == Phase.RECEIPT && op == receiptOp && state == "committed") {
             receipt = receipt.map { old ->
-                if (old.phase == "cleaned" || old.device.role == "unverified") old else delivery.singleOrNull { it.device == old.device } ?: old
+                if (old.phase == "cleaned" || old.device.role == "unverified") old else delivery.singleOrNull { it.device.matches(old.device) } ?: old
             }
             return
         }
@@ -183,7 +185,7 @@ internal class SegmentDeleteHost(
             "committed" -> {
                 receiptOp = op
                 receipt = current.devices.map { device ->
-                    delivery.singleOrNull { it.device == device && device.role != "unverified" } ?: Delivery(device, "unknown")
+                    delivery.singleOrNull { it.device.matches(device) && device.role != "unverified" } ?: Delivery(device, "unknown")
                 }
                 plan = null
                 phase = Phase.RECEIPT

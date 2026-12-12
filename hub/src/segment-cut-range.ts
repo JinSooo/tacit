@@ -57,10 +57,12 @@ export function expand(selection: Span, lines: readonly Utterance[], scene: Span
   check(valid(scene) && contains(scene, selection) && lines.length);
   const candidates = lines.map(({span,tracks}) => {
     check(valid(span) && contains(scene, span));
-    return { span, samples: tracks?.flatMap(track => {
+    const samples = tracks?.flatMap(track => {
       const range = blockFrames(track,span);
       return range ? [{track,range}] : [];
-    }) };
+    });
+    check(samples === undefined || samples.length > 0);
+    return {span,samples};
   });
   let cut = selection;
   let hit = false;

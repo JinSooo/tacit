@@ -82,12 +82,22 @@ export class SegmentCut {
       "SELECT op FROM cut_ops WHERE state='preview' AND expires<=?").all(now)) this.release(op,"expired");
   }
 
+  // Display names may change between preview and cleanup. Keep them out of
+  // the signed plan and look up only identities already in this reply.
+  private deviceNames(ids: string[]) {
+    const rows = this.db.db.prepare<[string],{id:string;name:string}>(
+      "SELECT id,name FROM devices WHERE id IN (SELECT value FROM json_each(?))"
+    ).all(JSON.stringify(ids));
+    return Object.fromEntries(rows.filter(row => row.name.trim()).map(row => [row.id,row.name]));
+  }
+
   private receipt(row:Operation) {
     const {op,state,seq,deleted_count,expires} = row;
     const fragments = this.db.db.prepare<[string],{root:string;ordinal:number;new_id:string;new_ref:string;start_us:number;end_us:number}>(
       "SELECT root,ordinal,new_id,new_ref,start_us,end_us FROM cut_fragments WHERE op=? ORDER BY root,ordinal").all(op);
-    const delivery = this.db.db.prepare("SELECT target,role,seq,phase,error_code FROM cut_delivery WHERE op=? ORDER BY target,role").all(op);
-    return {op,state,seq,deleted_count,expires,fragments,delivery};
+    const delivery = this.db.db.prepare<[string],{target:string;role:string;seq:number;phase:string;error_code:string|null}>(
+      "SELECT target,role,seq,phase,error_code FROM cut_delivery WHERE op=? ORDER BY target,role").all(op);
+    return {op,state,seq,deleted_count,expires,fragments,delivery,devices:this.deviceNames(delivery.map(d => d.target))};
   }
 
   status(actor:string,op:string,cancel = false) {
@@ -124,8 +134,9 @@ export class SegmentCut {
           check(sql.prepare("SELECT 1 FROM cut_locks WHERE owner=? AND origin=? AND op=?").get(r.owner,r.origin,req.op),"busy");
         }
       }
-      return {op:req.op,state:"preview",expires,planMac,cut:plan.cut,deleted_count:plan.deleted.length,
-        copies:[...plan.scene.copies,...(plan.scene.unverified ?? []).map(target => ({target,role:"unverified" as const}))],
+      const copies = [...plan.scene.copies,...(plan.scene.unverified ?? []).map(target => ({target,role:"unverified" as const}))];
+      const devices = this.deviceNames([...plan.targets.map(t => t.r.owner),...copies.map(c => c.target)]);
+      return {op:req.op,state:"preview",expires,planMac,cut:plan.cut,deleted_count:plan.deleted.length,copies,devices,
         targets:plan.targets.map(({r,removed,samples}) => ({
           root:r.root,revision:r.revision,owner:r.owner,manifest:r.manifest,generation:r.generation,audio:r.audio,removed,samples,
         }))};

@@ -13,7 +13,7 @@ const pair = (v: unknown): v is Span => Array.isArray(v) && v.length === 2 && v.
 function recordingTracks(input: unknown, span: Span): Track[] {
   check(Array.isArray(input) && input.length, "invalid_request", 400);
   const ids = new Set<string>();
-  const tracks = input.map(value => {
+  return input.map(value => {
     const track = object(value);
     check(track && Object.keys(track).length === 2 && typeof track.id === "string" &&
       /^[a-zA-Z0-9_.:-]+$/.test(track.id) && !ids.has(track.id) &&
@@ -28,15 +28,29 @@ function recordingTracks(input: unknown, span: Span): Track[] {
     }
     return { id: track.id, anchors };
   });
-  // A Mac track can describe a single physical block. Never bridge a gap
-  // between blocks or extrapolate beyond the last measured sample.
-  let end = span[0];
-  for (const { anchors } of [...tracks].sort((a,b) => a.anchors[0][0] - b.anchors[0][0])) {
-    check(anchors[0][0] <= end);
-    end = Math.max(end, anchors.at(-1)![0]);
+}
+
+// The wire format has no line-to-track IDs. Check the number of independent
+// sample clocks throughout each utterance. Silence between VAD blocks needs
+// no clock. Combine events at equal times because intervals are half-open.
+function checkCoverage(tracks: Track[], lines: {span:Span}[]) {
+  const events = new Map<number,number>();
+  function add(time: number, delta: number) {
+    events.set(time,(events.get(time) ?? 0) + delta);
   }
-  check(end === span[1]);
-  return tracks;
+  for (const {anchors} of tracks) {
+    add(anchors[0]![0],1);
+    add(anchors.at(-1)![0],-1);
+  }
+  for (const {span} of lines) {
+    add(span[0],-1);
+    add(span[1],1);
+  }
+  let available = 0;
+  for (const [,delta] of [...events].sort(([a],[b]) => a-b)) {
+    available += delta;
+    check(available >= 0);
+  }
 }
 
 type Registration = {
@@ -77,7 +91,8 @@ export function registerRecording(db: HubDB, actor: string, b: Record<string,unk
     return { line: Number(line.line), span: line.span };
   });
   const lineJSON = JSON.stringify(positions);
-  const trackJSON = JSON.stringify(recordingTracks(tracks,span));
+  const clocks = recordingTracks(tracks,span);
+  const trackJSON = JSON.stringify(clocks);
   const old = sql.prepare<[string],Registration>(registrations + " WHERE r.root=?").get(root);
   if (old) {
     check(old.owner === owner && old.origin === origin && old.epoch === start && old.generation === generation &&
@@ -89,7 +104,8 @@ export function registerRecording(db: HubDB, actor: string, b: Record<string,unk
   check(absolute(record.t_start) === epoch + BigInt(span[0]) && absolute(record.t_end) === epoch + BigInt(span[1]), "changed");
   const expected = record.body.split("\n").flatMap((line,i) => line.trim() ? [i] : []);
   check(positions.length === expected.length && positions.every((p,i) => p.line === expected[i] &&
-    contains(span,p.span) && (!i || positions[i-1].span[1] <= p.span[0])), "changed");
+    contains(span,p.span) && (!i || positions[i-1].span[0] <= p.span[0])), "changed");
+  checkCoverage(clocks,positions);
 
   check(generation === 0, "stale_generation");
   sql.prepare("INSERT OR IGNORE INTO cut_origins VALUES(?,?,0,?,'[]')").run(owner,origin,start);
