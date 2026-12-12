@@ -1,0 +1,87 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { toLocalIso } from "../../packages/record/index.ts";
+import { stopAgentAudit } from "../src/agent-audit.ts";
+import { ask, PLAN_SCHEMA } from "../src/ask.ts";
+import type { LLM } from "../src/distill/run.ts";
+import type { LLMRequest } from "../src/llm/index.ts";
+import { fixture, setup } from "./helpers.ts";
+
+let ctx: ReturnType<typeof setup>;
+beforeEach(() => { ctx = setup(); });
+afterEach(() => { stopAgentAudit(ctx.db); ctx.cleanup(); });
+
+const base = Date.parse("2026-11-16T10:00:00");
+const at = (minute: number) => toLocalIso(base + minute * 60_000);
+const plan = "苗圃导览图初步考虑印制五百份。";
+const final = "定稿改成三百份。";
+const shared = [
+  "东面的长廊已经画上参观顺序和无障碍路线。",
+  plan,
+  "志愿者在玻璃温室门口发放彩色的纸质手册。",
+  "开放日把登记表放在木制展示架的最上面。",
+];
+function recording(source: "mac.audio" | "android.audio", start: number, texts: string[], first = 4) {
+  return fixture({
+    source, device: source === "mac.audio" ? "synthetic-mac" : "synthetic-phone", kind: "span",
+    t_start: at(start), t_end: at(start + 10), capture: { method: "asr" },
+    body: texts.map((text, i) => `[${at(first + i).slice(11, 19)}] 我：${text}`).join("\n"),
+  });
+}
+const pair = () => [recording("mac.audio", 0, shared), recording("android.audio", 3, [...shared, final])];
+
+async function run(records: ReturnType<typeof fixture>[], source?: string, cites = [1, 2]) {
+  expect(ctx.db.ingest(records).accepted).toBe(records.length);
+  let prompt = "";
+  const model: LLM = { async complete<T>(request: LLMRequest) {
+    const planning = request.schema === PLAN_SCHEMA;
+    if (!planning) prompt = request.prompt;
+    const data = planning ? { queries: [{ keywords: "苗圃 导览图", from: null, to: null, source: null }], date_range: null }
+      : { status: "answer", sentences: [{ text: plan, cites }], queries: [] };
+    return { ok: true, data: data as T, ms: 1 };
+  } };
+  const result = await ask(ctx.db, { question: "苗圃导览图怎么讨论的？", language: "zh", scope: source ? { source } : undefined },
+    { dataDir: ctx.dir, model });
+  if (result.status !== "answered") throw new Error(result.status);
+  const versions = ctx.db.db.prepare<[], { version_id: string }>(`
+    SELECT v.version_id FROM agent_read_versions v JOIN agent_reads a ON v.audit_id=a.id
+    WHERE a.kind='ask' AND a.ok=1`).all().map(row => row.version_id);
+  expect(versions.sort()).toEqual(records.filter(r => !source || r.source === source).map(r => r.id).sort());
+  for (const record of records) expect(ctx.db.get(record.id)?.body).toBe(record.body);
+  return { prompt, evidence: result.evidence };
+}
+
+test("同场同一句只送一次，两个出处可核对，手机独有的改口只归手机", async () => {
+  const records = pair();
+  const { prompt, evidence } = await run(records);
+  for (const text of [...shared, final]) expect(prompt.split(text)).toHaveLength(2);
+  expect(evidence.map(e => e.version_id).sort()).toEqual(records.map(r => r.id).sort());
+  expect(evidence.filter(e => e.quote.includes(final)).map(e => e.source)).toEqual(["android.audio"]);
+});
+
+test("不同场次同时念到同一句，不能只凭相同时间和文字合并", async () => {
+  const other = ["渔船停靠在港湾北侧的临时码头。", plan, "换掉甲板下生锈的锚链。", "明天下午从旧灯塔出发。"];
+  const { prompt } = await run([recording("mac.audio", 0, shared), recording("android.audio", 3, other)]);
+  expect(prompt.split(plan)).toHaveLength(3);
+});
+
+test("同场有一句观点相反，保留双方的原话", async () => {
+  const opposed = "苗圃导览图初步考虑不印制五百份。";
+  const { prompt } = await run([recording("mac.audio", 0, shared),
+    recording("android.audio", 3, shared.map(text => text === plan ? opposed : text))]);
+  expect(prompt).toContain(plan);
+  expect(prompt).toContain(opposed);
+  expect(prompt.split(shared[0]!)).toHaveLength(2);
+});
+
+test("相邻会议即使逐字重复，短暂重叠内的同一句也各自保留", async () => {
+  const { prompt } = await run([recording("mac.audio", 0, shared, 6), recording("android.audio", 6, shared, 6)]);
+  for (const text of shared) expect(prompt.split(text)).toHaveLength(3);
+});
+
+test.each(["mac.audio", "android.audio"])("只查 %s 时保留选中设备的原文和审计", async source => {
+  const { prompt, evidence } = await run(pair(), source, [1]);
+  expect(prompt.split(plan)).toHaveLength(2);
+  expect(prompt.includes(final)).toBe(source === "android.audio");
+  expect(evidence.map(e => e.source)).toEqual([source]);
+  expect(prompt).not.toContain(source === "mac.audio" ? "android.audio" : "mac.audio");
+});
