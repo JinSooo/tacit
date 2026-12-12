@@ -138,9 +138,9 @@ function compactRecord(record: Item, ref: VersionReference, extra: Item = {}): I
   const value: Item = {
     id: record.id, record_id: ref.record_id, version_id: ref.version_id, content_hash: ref.content_hash,
     title: record.title, source: record.source, source_name: pluginSessionName(record.source, record.context), device: record.device, source_ref: record.source_ref,
-    t_start: record.t_start, t_end: record.t_end, sensitivity: ref.private ? "private" : record.sensitivity,
+    t_start: record.t_start, t_end: record.t_end, sensitivity: record.sensitivity,
     ...(record.body_expired ? { body_expired: true, body: "", capture: { method: record.capture.method } } : {}),
-    ...(ref.private ? { private: true } : {}), ...extra,
+    ...extra,
   };
   const context = compactContext(record.context);
   if (context) value.context = context;
@@ -442,6 +442,8 @@ export class AgentReads {
     if (!ref || refs.get(id)?.record_id !== ref.record_id) {
       return { value: { error: "指定的记录版本不属于这条记录" }, ids: [], status: 404 };
     }
+    // Check both the supplied handle and the resolved version on every page, before reporting cursor changes.
+    if (ref.private || refs.get(id)!.private) return { value: { kind: "private_record" }, ids: [] };
     const item = compactRecord(r, ref, { id, ...(r.corrects ? { corrects: r.corrects } : {}) });
     const value: Item = { notice: this.notice, kind: "record", item, next_cursor: null };
     if (level === "brief") {
@@ -547,16 +549,14 @@ export class AgentReads {
     if (q) rp.set("q", q);
     if (cursor.records) rp.set("cursor",encode(cursor.records));
     const recordOptions = {
-      collapseScreenMatches: !!q, prioritizeContent: true,
-      ...(project && {
-        recordFilter: `EXISTS (SELECT 1 FROM frame_records f JOIN assignments a ON a.frame_id=f.frame_id
-          JOIN threads t ON t.id=a.thread_id WHERE f.record_id=(${recordRoot("r")}) AND t.project_id=?)`,
-        recordFilterArgs: [project],
-      }),
+      collapseScreenMatches: !!q, prioritizeContent: true, publicAliasesOnly: true,
+      recordFilter: project ? `${publicRecord} AND EXISTS (
+        SELECT 1 FROM frame_records f JOIN assignments a ON a.frame_id=f.frame_id
+        JOIN threads t ON t.id=a.thread_id WHERE f.record_id=(${recordRoot("r")}) AND t.project_id=?)` : publicRecord,
+      recordFilterArgs: project ? [project] : [],
     };
     const records = this.hub.list(rp, recordOptions);
     const strictPage = records.records.slice(0, limit);
-    const versions = versionReferences(this.hub.db, strictPage.map(r => r.participant_match?.revision_id ?? r.id!));
     const excerptFor = strictPage.length ? recordSearchExcerpt(this.hub, terms) : undefined;
     for (const record of strictPage) {
       const { body, participant_match, ...r } = record, excerpt = participant_match?.text ?? excerptFor!(r.title!, body ?? "");
@@ -564,7 +564,6 @@ export class AgentReads {
         ...searchRecord({ ...r, id: participant_match.revision_id }, excerpt),
         record_id: r.id, line_index: participant_match.line_index,
       } : searchRecord(r, excerpt);
-      if (versions.get(participant_match?.revision_id ?? r.id!)?.private) Object.assign(item, { private: true });
       candidates.push({ kind: "records", ms: Date.parse(r.t_start!), id: r.id!, item });
     }
     let more = records.next_cursor !== null || records.records.length > limit;
@@ -629,7 +628,6 @@ export class AgentReads {
     const recordIds = result.records.map(r => sourceVersionId(r.id)!);
     if (firstWithKeywords && records.records.length < 3) {
       const matches = selectApproximateRecordMatches(this.hub, rp, recordOptions, records.records.map(row => row.id!));
-      for (const [id, ref] of versionReferences(this.hub.db, matches.map(m => m.id))) versions.set(id, ref);
       const approximate_records: Item[] = [];
       const hint = "These approximate results use relaxed matching; verify the original with get before relying on them.";
       for (const match of matches) {
@@ -637,7 +635,7 @@ export class AgentReads {
         if (!record) continue;
         const { id, match_mode, matched_terms, missing_terms } = match;
         const item = { ...searchRecord(record, approximateRecordExcerpt(this.hub, match, record.title, record.body)),
-          ...(versions.get(id)?.private && { private: true }), match_mode, matched_terms, missing_terms };
+          match_mode, matched_terms, missing_terms };
         approximate_records.push(item);
         if (!fitsResponse({ ...value, approximate_records, hint })) { approximate_records.pop(); continue; }
         ids.push(id);
@@ -645,7 +643,9 @@ export class AgentReads {
       }
       if (approximate_records.length) Object.assign(value, { approximate_records, hint });
     }
-    return { value, ids, versions: recordIds.flatMap(id => versions.get(id) ?? []), project };
+    // Named participant hits point to the current transcript revision, not the root used for pagination.
+    const versions = versionReferences(this.hub.db, recordIds);
+    return { value, ids, versions: [...versions.values()], project };
   }
 
   private timeline(params: URLSearchParams, remote: string | null, focus = true): ReadResult {
