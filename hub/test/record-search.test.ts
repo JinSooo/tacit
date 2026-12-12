@@ -118,6 +118,11 @@ test("sparse single Han searches preserve exact title, body, scope, and screen m
   seedRecent(ctx.db);
 
   expect(allPages(ctx.db, { q: "龘" })).toEqual([]);
+  // Without screen grouping, include the older prefix-only pair as well
+  // as standalone and suffix matches beyond the recent probe.
+  expect(allPages(ctx.db, { q: "鸮" }, {})).toEqual([
+    symbolNeighbor.id, compatibilityNeighbor.id, latestMatch.id, priorScreen.id, standalone.id, titleOnly.id,
+  ]);
   expect(allPages(ctx.db, { q: "鸮" })).toEqual([
     symbolNeighbor.id, compatibilityNeighbor.id, standalone.id, titleOnly.id, latestMatch.id,
   ]);

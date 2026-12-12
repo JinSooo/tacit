@@ -222,21 +222,21 @@ function singleHanPostings(hub: HubDB, han: string): number[] | undefined {
   if (!schema || !/^CREATE VIRTUAL TABLE records_fts USING fts5\(title,\s*body,\s*tokenize='unicode61'\)$/i.test(schema)) return;
 
   try {
+    // bigram() pads each Han run with spaces. A prefix lookup covers
+    // standalone tokens and every pair starting with this character.
     const postings = ftsPostings(hub);
-    const candidates = new Set(postings.all(ftsQuote(han), ftsProbeSize + 1));
+    const candidates = new Set(postings.all(ftsQuote(han) + "*", ftsProbeSize + 1));
     if (candidates.size > ftsProbeSize) return;
 
-    // bigram() pads the run with spaces. An indexed Han is either alone or
-    // part of an adjacent pair. unicode61 doesn't fold these ranges; an
-    // unassigned or symbol neighbor can only split the pair.
-    // Use bounded exact OR queries. Vocabulary range seeks can read through
-    // a frequent term's entire posting list just to find the next term.
+    // Only pairs ending with this character remain. Use bounded exact OR
+    // queries: vocabulary range seeks may read a frequent term's entire
+    // posting list. unicode61 does not fold these ranges and a symbol or
+    // unassigned neighbor can only split the pair.
     for (const [start, end] of hanBigramRanges) {
-      for (let base = start; base < end; base += 128) {
+      for (let base = start; base < end; base += 256) {
         const terms: string[] = [];
-        for (let code = base; code < Math.min(base + 128, end); code++) {
-          const neighbor = String.fromCodePoint(code);
-          terms.push(ftsQuote(neighbor + han), ftsQuote(han + neighbor));
+        for (let code = base; code < Math.min(base + 256, end); code++) {
+          terms.push(ftsQuote(String.fromCodePoint(code) + han));
         }
         for (const rowid of postings.all(terms.join(" OR "), ftsProbeSize + 1)) candidates.add(rowid);
         if (candidates.size > ftsProbeSize) return;
@@ -399,10 +399,15 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
             // A complete Han candidate list is shared across tiers and
             // devices. Use the date window to decide when to build it.
             const dateArgs: unknown[] = [];
-            const largeWindow = hub.db.prepare<unknown[], number>(`
-              SELECT 1 FROM records r INDEXED BY records_time
-              WHERE 1 ${timeFilter("r", dateArgs, before)} ${ordered} LIMIT 1 OFFSET ?
-            `).pluck().get(...dateArgs, hanScanLimit - 1);
+            // With no time bounds a single rowid seek avoids reading 32k
+            // cold index entries. Gaps can only change the choice of plan.
+            const window = timeFilter("r", dateArgs, before);
+            const largeWindow = window
+              ? hub.db.prepare<unknown[], number>(`
+                  SELECT 1 FROM records r INDEXED BY records_time
+                  WHERE 1 ${window} ${ordered} LIMIT 1 OFFSET ?
+                `).pluck().get(...dateArgs, hanScanLimit - 1)
+              : hub.db.prepare("SELECT 1 FROM records WHERE rowid>=? LIMIT 1").get(hanScanLimit);
             if (largeWindow) {
               hanPostings = singleHanPostings(hub, han);
               triedHanIndex = true;
