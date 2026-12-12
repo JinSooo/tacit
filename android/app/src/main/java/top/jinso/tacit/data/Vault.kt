@@ -779,7 +779,9 @@ class Vault(
         val destination = connection.liveDestination()
         if (!localOnlyAudio && source in Sources.UPLOADABLE && destination != null) {
             if (!private) withOperationJournal(destination) {
-                if (uploadableWire(id, destination, connection?.optBoolean("replayLegacy") == true) != null) uploadQueued(id)
+                if (uploadableWire(id, destination, connection?.optBoolean("replayLegacy") == true) != null) {
+                    uploadQueued(id, audio = source == Sources.AUDIO)
+                }
             }
             if (received == null) onSendableChange()
         }
