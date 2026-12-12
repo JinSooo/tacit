@@ -1,6 +1,6 @@
-// bun scripts/benchmark-sync-capacity.ts [--smoke] [--burst 22]
+// bun scripts/benchmark-sync-capacity.ts [--smoke | --burst 22 | --rate 180 --rate 210]
 // Default: sample fixed bursts three times, extend beyond 32 if needed, then issue 6 s
-// of open-loop arrivals per rate. --burst isolates one burst size and its empty-page control.
+// of open-loop arrivals per rate. --burst and --rate isolate a band and its empty-page control.
 // Only loopback and a synthetic encrypted database. No host, device or data path arguments.
 // One encrypted request pulls one large project change from the same cursor, without the
 // separate known-terms poll. This is a workload boundary, not a count of supported devices.
@@ -29,7 +29,7 @@ function stats(samples: number[]) {
 }
 
 type Work = { request: ReturnType<typeof seed>; reference: ProjectionPage };
-type Target = { origin: string; token: string; smoke: boolean; burst?: number };
+type Target = { origin: string; token: string; smoke: boolean; burst?: number; rates: number[] };
 type Span = { start: number; end: number };
 
 async function register({ origin, token }: Target) {
@@ -156,7 +156,12 @@ async function workload(target: Target) {
     for (let i = 0; i < (target.smoke ? 1 : 3); i++) runs.push(await trial("burst", count, project));
     return { missed: runs.some(run => run.timedOut), throughput: Math.min(...runs.map(run => run.completed_per_s)) };
   }
-  if (target.burst) {
+  if (target.rates.length) {
+    for (const rate of target.rates) {
+      assert(rate * 6 * warmup.elapsed_ms < 20000, "Choose a smaller rate for this machine");
+      await trial("sustained", rate * 6, project, rate);
+    }
+  } else if (target.burst) {
     await burst(target.burst);
   } else if (target.smoke) {
     await burst(3);
@@ -196,8 +201,14 @@ async function workload(target: Target) {
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { smoke: { type: "boolean", default: false }, burst: { type: "string" } } });
+  const { values } = parseArgs({ options: {
+    smoke: { type: "boolean", default: false }, burst: { type: "string" }, rate: { type: "string", multiple: true },
+  } });
   const smoke = values.smoke, burst = values.burst === undefined ? undefined : Number(values.burst);
+  const rates = (values.rate ?? []).map(Number);
+  if (rates.length && (smoke || burst !== undefined || rates.length > 6 ||
+      rates.some(rate => !Number.isSafeInteger(rate) || rate < 1 || rate > 210)))
+    throw new Error("Use --rate alone with up to six rates in [1, 210]");
   if (burst !== undefined && (!Number.isSafeInteger(burst) || burst < 1 || burst > maxBurst))
     throw new Error("Expected --burst between 1 and " + maxBurst);
   const [rows, linked] = smoke ? [1000, 200] : [100000, 20000];
@@ -212,7 +223,7 @@ async function main() {
     const pull = Projection.prototype.pull;
     try {
       const spans: Span[] = [];
-      const target: Target = { origin: server.url.origin, token: ctx.config.token, smoke, burst };
+      const target: Target = { origin: server.url.origin, token: ctx.config.token, smoke, burst, rates };
       assert.equal(server.url.hostname, "127.0.0.1");
       console.log(JSON.stringify({ rows, linked, timeout_ms: timeout }));
       const client = new Worker(import.meta.path, { workerData: target });
