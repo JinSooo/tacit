@@ -1,0 +1,157 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { toLocalIso, ulid, type RecordV1 } from "../../packages/record/index.ts";
+import { AgentReads } from "../src/agent.ts";
+import { setParticipantAlias } from "../src/conversation-participant-alias-write.ts";
+import { DistillStore } from "../src/distill/store.ts";
+import { fixture, setup } from "./helpers.ts";
+
+let ctx: ReturnType<typeof setup>, reads: AgentReads, store: DistillStore;
+beforeEach(() => { ctx = setup(); reads = new AgentReads(ctx.db); store = reads.store; });
+afterEach(() => ctx.cleanup());
+
+const cwd = "/synthetic/orchard", keyword = "opalmill";
+const read = (kind: string, input: Record<string, string> = {}) =>
+  reads.read(kind, new URLSearchParams({ tool: "privacy-test", ...input }));
+
+function excludes(value: unknown, hidden: RecordV1[]) {
+  const text = JSON.stringify(value);
+  for (const record of hidden) {
+    expect(text).not.toContain(record.id);
+    expect(text).not.toContain(record.title);
+    expect(text).not.toContain(record.body.slice(-10));
+  }
+}
+function checkAudit(hidden: RecordV1[]) {
+  const { reads: rows, next_cursor } = reads.audit(new URLSearchParams({ limit: "100" }));
+  expect(rows.length).toBeGreaterThan(0);
+  expect(next_cursor).toBeNull();
+  for (const { result_ids, result_versions, args } of rows) {
+    excludes([result_ids, result_versions, args.approximate_result_ids], hidden);
+  }
+}
+
+function assign(thread: string, record: RecordV1) {
+  const id = ulid(), ms = Date.parse(record.t_start);
+  store.createFrame({ id, key: "manual:fixture", record_ids: [record.id], t_start_ms: ms, t_end_ms: ms,
+    chars: record.body.length, private: Number(record.sensitivity === "private"), status: "new" });
+  store.assign(id, thread, "user", 1);
+}
+
+test("private records never consume search pages, return content by ID, or supply audit results", () => {
+  const note = (minute: number, extra: Partial<RecordV1> = {}) => fixture({ source: "manual.note",
+    title: `Orchard sample ${minute}`, body: `${keyword} lantern sample-${minute}-end`,
+    t_start: toLocalIso(new Date(2026, 3, 6, 10, minute)), ...extra });
+  const visible = [note(1), note(3), note(5)];
+  const root = note(2), secret = note(4, { sensitivity: "private" });
+  const withdrawn = note(7, { source: "manual.correction", corrects: root.id, sensitivity: "private" });
+  const inherited = note(8, { source: "manual.correction", corrects: secret.id });
+  const hidden = [root, secret, note(6, { source: "mac.audio", sensitivity: "private" }),
+    note(9, { source: "mac.wechat", sensitivity: "private" }), withdrawn, inherited];
+  expect(ctx.db.ingest([...visible, ...hidden]).accepted).toBe(9);
+  store.upsertProject({ id: "orchard", name: "Orchard", keys: { repos: [cwd], hosts: [], chats: [] } });
+  store.upsertThread({ id: "t", project_id: "orchard", title: "Inspect trees", domain: "work", status: "active" });
+  for (const record of [...visible, ...hidden.filter(r => !r.corrects)]) assign("t", record);
+  const filters: Record<string, string>[] = [{ q: keyword }, { q: keyword, cwd },
+    { from: "2026-04-06", to: "2026-04-06" }, { source: "manual.note" }];
+  for (const filter of filters) {
+    const page = (cursor?: string) => {
+      const result = read("search", { ...filter, limit: "2", ...(cursor && { cursor }) });
+      expect(result.status).toBe(200);
+      excludes(result.body, hidden);
+      return result.body as { next_cursor: string | null; records: { id: string }[] };
+    };
+    const first = page();
+    expect(first.records.map(r => r.id)).toEqual(visible.slice(1).reverse().map(r => "v:" + r.id));
+    expect(first.next_cursor).toBeTruthy();
+    const second = page(first.next_cursor!);
+    expect(second.records.map(r => r.id)).toEqual(["v:" + visible[0]!.id]);
+    expect(second.next_cursor).toBeNull();
+  }
+  const approximate = read("search", { q: keyword + " lantern missing", cwd });
+  excludes(approximate.body, hidden);
+  expect(approximate.body).toMatchObject({ records: [], approximate_records: expect.arrayContaining(
+    visible.map(r => expect.objectContaining({ id: "v:" + r.id }))) });
+  for (const row of hidden) {
+    const keys: Record<string, string>[] = [{ id: row.id }, { id: "v:" + row.id }, { id: row.corrects ?? row.id, version_id: row.id }];
+    for (const key of keys) expect(read("get", { ...key, level: "detail" })).toEqual({ status: 200, body: { kind: "private_record" } });
+  }
+  expect(read("get", { id: ulid() }).status).toBe(404);
+  expect(ctx.db.list(new URLSearchParams({ q: keyword, body: "1" })).records).toHaveLength(9);
+  checkAudit(hidden);
+});
+
+test("participant matches follow transcript privacy, including aliases created while private", () => {
+  const root = fixture({ source: "mac.audio", capture: { method: "asr" }, body: "对方1：虚构站台开门" });
+  const edit = fixture({ source: "manual.correction", corrects: root.id, t_start: toLocalIso(Date.now()),
+    title: "合成灯光记录", body: "对方1：虚构站台亮起橙色灯光", sensitivity: "private" });
+  expect(ctx.db.ingest([root, edit]).accepted).toBe(2);
+  expect(setParticipantAlias(ctx.db, { v: 1, record_id: root.id, revision_id: edit.id, line_index: 0,
+    alias_revision: ulid(), expected_alias_revision: null, name: "合成沙鸥" }).status).toBe(200);
+  const search = () => read("search", { q: "合成沙鸥" }).body;
+  expect(search()).toMatchObject({ records: [] });
+  expect(ctx.db.deleteMany([edit.id])).toBe(1);
+  expect(ctx.db.list(new URLSearchParams({ q: "合成沙鸥" })).records[0]?.participant_match?.revision_id).toBe(root.id);
+  expect(search()).toMatchObject({ records: [] });
+  checkAudit([root, edit]);
+});
+
+test("stored day headings, chapters and segment handles cannot reveal withdrawn evidence", () => {
+  const date = "2026-04-06";
+  const open = fixture({ source: "manual.note", t_start: date + "T09:00:00+08:00", title: "Orchard", body: "Check the trees." });
+  const secret = fixture({ source: "manual.note", t_start: date + "T10:00:00+08:00", title: "Hidden orchard entry",
+    body: "Water the saffron seedlings.", sensitivity: "private" });
+  expect(ctx.db.ingest([open, secret]).accepted).toBe(2);
+  const segment = (r: RecordV1) => ({ id: r.id, title: r.title, description: r.body, t_start: r.t_start, t_end: r.t_start,
+    active_seconds: 30, sources: [r.source], apps: [], record_ids: [r.id],
+    evidence: [{ id: r.id, title: r.title, at: r.t_start, source: r.source }] });
+  store.upsertDay({ date, brief: secret.body, detail: { summary: secret.body, timeline: [{ text: secret.title }],
+    items: [segment(open), segment(secret)] } });
+  const page = read("timeline", { from: date, to: date, limit: "1" });
+  excludes(page, [secret]);
+  expect(page.body).toMatchObject({ days: [{ segments: [{ title: open.title }] }], next_cursor: null });
+  for (const level of ["brief", "detail", "evidence"]) excludes(read("get", { id: date, level }), [secret]);
+  const direct = read("get", { id: "seg:" + date + ":" + secret.id });
+  expect(direct.status).toBe(404);
+  excludes(direct, [secret]);
+  expect(read("get", { id: "seg:" + date + ":" + open.id }).body).toMatchObject({ evidence: [{ snippet: open.body }] });
+  checkAudit([secret]);
+});
+
+test("a saved user fact can outlive its source visibility without exposing it through summaries or evidence", () => {
+  const at = toLocalIso(Date.now() - 60_000);
+  const open = fixture({ source: "manual.note", t_start: at, title: "Orchard tour", body: "Check the trees." });
+  const original = fixture({ source: "manual.note", t_start: at, title: "Hidden orchard plan", body: "Water the saffron seedlings." });
+  const edit = fixture({ source: "manual.correction", corrects: original.id, title: "Revised orchard plan",
+    body: "Use the other greenhouse.", sensitivity: "private" });
+  expect(ctx.db.ingest([open, original]).accepted).toBe(2);
+  store.upsertProject({ id: "p", name: "Orchard", keys: { repos: [cwd], hosts: [], chats: [] } });
+  store.upsertThread({ id: "t", status: "active", domain: "work", title: "Tour", project_id: "p" });
+  for (const r of [open, original]) {
+    assign("t", r);
+    store.writeFact({ id: ulid(), origin: "user", thread_id: "t", project_id: "p", kind: "open", text: r.body,
+      evidence: [r.id], valid_at: at, created_at: at });
+  }
+  expect(ctx.db.ingest([edit]).accepted).toBe(1);
+  expect(store.facts("thread_id", "t")).toHaveLength(2);
+  // The correction withdrew the digest, but a user fact and its searchable text remain.
+  expect(read("search", { q: "saffron" }).body).toMatchObject({ threads: [], projects: [], records: [] });
+  excludes(read("get", { id: "t", level: "evidence" }), [original, edit]);
+  // Exercise a retained summary as well as the actual surviving user fact.
+  const detail = { quotes: [{ record_id: original.id, text: original.body }] };
+  store.upsertThread({ ...store.thread("t")!, title: original.title, brief: original.body, detail, last_ms: Date.parse(at) });
+  store.upsertProject({ ...store.project("p")!, brief: original.body, detail });
+  store.setState("now", { brief: original.body, detail: { threads: [{ thread_id: "t", title: original.title }] }, updated_at: at });
+  for (const kind of ["now", "context", "search"]) {
+    const result = read(kind, kind === "now" ? {} : kind === "context" ? { cwd } : { q: "saffron" });
+    expect(result.status).toBe(200);
+    excludes(result, [original, edit]);
+    if (kind === "search") expect(result.body).toMatchObject({ threads: [], projects: [], records: [] });
+  }
+  for (const id of ["p", "t"]) for (const level of ["brief", "detail", "evidence"]) {
+    const result = read("get", { id, level });
+    excludes(result, [original, edit]);
+    if (level !== "brief") expect(result.body).toMatchObject({ item: { facts: [{ text: open.body }] } });
+    if (level === "evidence") expect(result.body).toMatchObject({ item: { records: [{ id: open.id }] } });
+  }
+  checkAudit([original, edit]);
+});
