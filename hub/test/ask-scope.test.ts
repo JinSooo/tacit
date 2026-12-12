@@ -123,6 +123,34 @@ test("重点选区首轮占满 24 个位置后，补查仍能读到改口且不�
   }
 });
 
+test("短词补查仍只读可见时段的重点原话，模型等待期间撤销也会生效", async () => {
+  const quote = "青瓦展馆失物交北门";
+  const note = fixture({ source: "manual.note", body: quote + "。越界后文", title: "越界标题", t_start: dates.from });
+  const outside = [
+    fixture({ source: note.source, body: "越界日期" + quote, t_start: "2026-12-09T04:59:59.999Z" }),
+    weChatMessage({ at: dates.from, body: "越界来源" + quote }),
+  ];
+  expect(ctx.db.ingest([note, ...outside]).accepted).toBe(3);
+  const marks = new QuoteMarks(ctx.db);
+  const selection = { record_id: note.id, version_id: note.id, start: 0, end: quote.length };
+  marks.set({ ...selection, marked: true });
+  for (const row of outside) marks.set({ record_id: row.id, version_id: row.id, start: 0, end: row.body.length, marked: true });
+  let sent = 0;
+  const model: LLM = { async complete<T>(req: LLMRequest) {
+    if (req.schema === PLAN_SCHEMA) return { ok: true as const, data: { queries: [q("青瓦展馆 失物招领")], date_range: null } as T, ms: 1 };
+    expect(req.prompt).toContain(quote);
+    expect(req.prompt).not.toContain("越界");
+    sent++;
+    marks.set({ ...selection, marked: false });
+    return { ok: true as const, data: { status: "answer", sentences: [{ text: quote, cites: [1] }], queries: [] } as T, ms: 1 };
+  } };
+  const result = await ask(ctx.db, { question: "青瓦展馆丢东西了找谁？", scope: { ...dates, source: note.source, marked_only: true } },
+    { dataDir: ctx.dir, model });
+  expect(sent).toBe(1);
+  expect(result.status).toBe("error");
+  expect(JSON.stringify(result)).not.toContain(quote);
+});
+
 test("等待模型时撤下重点，旧回答和补查都不能再使用这句话", async () => {
   const record = fixture({ source: "manual.note", body: "灯塔选用青色。" });
   expect(ctx.db.ingest([record]).accepted).toBe(1);

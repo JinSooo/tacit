@@ -70,6 +70,18 @@ internal suspend fun askPhone(
     val dateRange = plan.optJSONObject("date_range")
     val dates = dateRange?.let { normalizePhoneQuery(AskQuery("", it.optString("from"), it.optString("to"), null)) }
     if (dates != null && dates.from != null && dates.to != null) lookup(listOf(dates))
+    var recovered = false
+    var quoteOnlyThrough = 0
+    suspend fun recoverIfEmpty(usedSlots: Int) {
+        if (recovered || usedSlots >= AskContract.maxQueries || dates != null || evidence.isNotEmpty() || partial) return
+        val retry = shorterLookup(question, queries) ?: return
+        recovered = true
+        queries += retry
+        lookup(listOf(retry))
+        // Later exact matches are appended after this initial group.
+        quoteOnlyThrough = evidence.size
+    }
+    recoverIfEmpty(queries.size)
 
     repeat(2) { round ->
         val current = evidence.toList()
@@ -93,19 +105,44 @@ internal suspend fun askPhone(
             if (more.isNotEmpty()) {
                 queries += more
                 lookup(more, followUp = true)
+                recoverIfEmpty(more.size)
                 return@repeat
             }
         }
         val sentences = output.optJSONArray("sentences") ?: throw SummaryFailure(SummaryError.FORMAT)
         val bounded = JSONArray(sentences.askObjects().take(AskContract.maxSentences)
             .filter { (it.opt("text") as? String)?.let { s -> s.codePointCount(0, s.length) <= AskContract.maxSentenceLength } == true })
-        val answer = checkAskAnswer(bounded, current, queries, question, language, partial)
+        val answer = checkAskAnswer(bounded, current, queries, question, language, partial, quoteOnlyThrough)
         return AskReply(answer, current.filter { it.n in answer.cited }, queries)
     }
     error("Ask's last round must return an answer")
 }
 
 internal class AskEvidenceChanged : Exception()
+
+private val topic = AskContract.guard("topic")
+private val compound = AskContract.guard("compound")
+private val protectedCompound = AskContract.guard("protectedCompound")
+
+/** As in the hub, keep the user's topic and all filters. Only shorten a model-supplied compound. */
+private fun shorterLookup(question: String, queries: List<AskQuery>): AskQuery? {
+    val first = queries.firstOrNull() ?: return null
+    if (queries.any { it.source != first.source || it.from != first.from || it.to != first.to }) return null
+    for (query in queries) {
+        val words = query.keywords.split(' ')
+        if (words.size !in 2..3 || words.none { topic.matches(it) && it in question }) continue
+        for ((index, word) in words.withIndex()) {
+            if (!compound.matches(word) || word in question || protectedCompound.containsMatchIn(word)) continue
+            val prefix = word.take(2)
+            val suffix = word.takeLast(2)
+            val short = if (suffix in question && prefix !in question) suffix else prefix
+            if (words.indices.any { it != index && short in words[it] }) continue
+            val keywords = words.toMutableList().apply { set(index, short) }.joinToString(" ")
+            if (queries.none { it.keywords == keywords }) return query.copy(keywords = keywords)
+        }
+    }
+    return null
+}
 
 private fun AskQuery.lookupKey() = copy(keywords = keywords.lowercase())
 

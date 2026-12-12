@@ -13,6 +13,7 @@ import { createHandler } from "../src/server.ts";
 import type { LLM } from "../src/distill/run.ts";
 import type { LLMRequest } from "../src/llm/index.ts";
 import askLookups from "../../schema/fixtures/ask-lookups.json";
+import compounds from "../../schema/fixtures/ask-compounds.json";
 import askAnswers from "../../schema/fixtures/ask-answers.json";
 import { fixture, setup } from "./helpers.ts";
 
@@ -232,6 +233,32 @@ for (const sample of askAnswers) {
       sentences: result.status === "answered" ? result.sentences : [],
       evidence: result.status === "answered" ? result.evidence.map(item => item.n) : [],
     }).toEqual(sample.expected);
+  });
+}
+
+for (const sample of compounds) {
+  test("compound recovery: " + sample.question, async () => {
+    const target = note(sample.body);
+    note(sample.body + "私密批注", { sensitivity: "private" });
+    note("隔壁会场的失物、道具、海报和退票都送西门。");
+    const query = (keywords: string) => ({ keywords, from: null, to: null, source: "manual.note" });
+    const { calls, deps } = fakeModel([
+      ...(sample.more ? [answer([], "need_more", sample.more.map(query))] : []),
+      answer([{ text: "都在西门。", cites: [1] }]),
+    ], { queries: sample.queries.map(query), date_range: null });
+    const result = await ask(ctx.db, { question: sample.question, language: "zh" }, deps);
+    expect(result.queries.map(q => q.keywords)).toEqual([
+      ...sample.queries, ...sample.more ?? [], ...sample.fallback ? [sample.fallback] : [],
+    ]);
+    expect(calls.length).toBe(sample.more ? 3 : 2);
+    for (const call of calls) {
+      expect(call.prompt).not.toContain("私密批注");
+      expect(call.prompt).not.toContain("隔壁会场");
+    }
+    if (sample.fallback || sample.strict) {
+      expect(result).toMatchObject({ status: "answered", evidence: [{ record_id: target.id }] });
+      if (sample.fallback) expect(result).toMatchObject({ sentences: [{ text: "原话是“" + sample.body + "”", cites: [1] }] });
+    } else expect(result.status).toBe("not_found");
   });
 }
 

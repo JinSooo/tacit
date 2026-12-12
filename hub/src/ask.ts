@@ -251,7 +251,7 @@ class EvidenceSet {
     });
   }
 
-  search(query: AskQuery) {
+  search(query: AskQuery, strictOnly = false) {
     if (this.scope?.marked_only) {
       const { added, partial } = markedEvidence(this.hub, query, this.items);
       this.items.push(...added);
@@ -269,8 +269,9 @@ class EvidenceSet {
       let value: Record<string, any>;
       try { value = this.reads.askRead("search", params).value; }
       catch (error) { if (error instanceof InputError) { this.partial = true; return; } throw error; }
-      if (value.approximate_records?.length) this.partial = true;
-      const hits = [...(value.records ?? []), ...(value.approximate_records ?? [])] as { id: string; snippet?: string }[];
+      const approximate = strictOnly ? [] : value.approximate_records ?? [];
+      if (approximate.length) this.partial = true;
+      const hits = [...(value.records ?? []), ...approximate] as { id: string; snippet?: string }[];
       for (const hit of hits) {
         if (this.items.length - before >= PER_QUERY) { this.partial = true; return; }
         const version = /^v:([0-9A-HJKMNP-TV-Z]{26})$/.exec(hit.id)?.[1];
@@ -310,6 +311,26 @@ const calendar = new RegExp(contract.rules.guards.calendar, "giu");
 const quantityQuestion = guard("quantityQuestion"), quantity = guard("quantity");
 const counts = guard("count"), whole = guard("whole"), change = guard("change"), negative = guard("negative");
 const sensitive = guard("sensitive"), intro = guard("intro"), trailing = guard("trailing");
+const topic = guard("topic"), compound = guard("compound"), protectedCompound = guard("protectedCompound");
+
+/** Use one spare lookup for a model-expanded compound, never for a user-supplied phrase.
+ * Keep the subject and all other terms. Queries here already carry the intersected scope. */
+function shorterLookup(question: string, queries: AskQuery[]): AskQuery | undefined {
+  const first = queries[0];
+  if (!first || queries.some(q => q.source !== first.source || q.from !== first.from || q.to !== first.to)) return;
+  for (const query of queries) {
+    const words = query.keywords.split(" ");
+    if (words.length < 2 || words.length > 3 || !words.some(w => topic.test(w) && question.includes(w))) continue;
+    for (const [i, word] of words.entries()) {
+      if (!compound.test(word) || question.includes(word) || protectedCompound.test(word)) continue;
+      const prefix = word.slice(0, 2), suffix = word.slice(2);
+      const short = question.includes(suffix) && !question.includes(prefix) ? suffix : prefix;
+      if (words.some((w, j) => j !== i && w.includes(short))) continue;
+      const keywords = words.with(i, short).join(" ");
+      if (!queries.some(q => q.keywords === keywords)) return { ...query, keywords };
+    }
+  }
+}
 
 function states(quote: string, claim: string) {
   const source = quote.replace(trailing, ""), text = claim.replace(trailing, "");
@@ -323,6 +344,7 @@ function states(quote: string, claim: string) {
 export function checkAskAnswer(
   raw: AnswerOutput["sentences"], evidence: AskEvidence[], queries: AskQuery[],
   input: Pick<AskInput, "question" | "language"> = { question: "", language: "zh" }, partial = false,
+  quoteOnlyThrough = 0,
 ): Exclude<AskResult, { status: "error" }> {
   const known = new Map(evidence.map(item => [item.n, item]));
   const lines = (raw ?? []).flatMap(sentence => {
@@ -359,7 +381,8 @@ export function checkAskAnswer(
       .sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start))[0];
     const risky = sensitive.test(input.question) || [line.text, ...refs.map(item => item.quote.replace(speechMarker, ""))]
       .some(text => sensitive.test(text) || negative.test(text) || change.test(text));
-    if (!newer && (!risky || (refs.length === 1 && states(refs[0]!.quote, line.text)))) {
+    if (!newer && !refs.some(ref => ref.n <= quoteOnlyThrough) &&
+      (!risky || (refs.length === 1 && states(refs[0]!.quote, line.text)))) {
       sentences.push(line);
       continue;
     }
@@ -480,6 +503,18 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
     }
 
     evidence.finishRound();
+    let recovered = false, quoteOnlyThrough = 0;
+    function recoverIfEmpty(usedSlots: number) {
+      if (recovered || usedSlots >= MAX_QUERIES || range || evidence.items.length || evidence.partial) return;
+      const retry = shorterLookup(input.question, queries);
+      if (!retry) return;
+      recovered = true;
+      queries.push(retry);
+      evidence.search(retry, true);
+      // Recovery starts with an empty set. Any later exact hits are appended after these rows.
+      quoteOnlyThrough = evidence.items.length;
+    }
+    recoverIfEmpty(queries.length);
     let final = false, answer: Call<AnswerOutput>;
     for (;;) {
       if (!evidence.items.length && final) return { status: "not_found", queries };
@@ -493,9 +528,10 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
       if (!more.length) break;
       queries.push(...more);
       evidence.finishRound(more);
+      recoverIfEmpty(more.length);
     }
 
-    const checked = checkAskAnswer(answer.data.sentences, evidence.items, queries, input, evidence.partial);
+    const checked = checkAskAnswer(answer.data.sentences, evidence.items, queries, input, evidence.partial, quoteOnlyThrough);
     if (checked.status !== "answered") return checked;
     for (const id of used) {
       try { appliedCall(hub, id); } catch { /* 记录在等待期间变了：回答照样给，运行记录里不标“已采用”。 */ }
