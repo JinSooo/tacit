@@ -29,6 +29,20 @@ test("每日概述提示词和输出 schema 约定四条带上下文的主线，
   expect(valid(normalized)).toBe(true);
 });
 
+test("中英文全天整理和逐段润色都区分定量与请求，两种概述都保留决定的数值", () => {
+  for (const lang of ["zh", "en"] as const) {
+    const { DAY_SYSTEM, DAY_POLISH_SYSTEM, DAY_OVERVIEW_SYSTEM } = getPrompts(lang);
+    for (const prompt of [DAY_SYSTEM, DAY_POLISH_SYSTEM]) {
+      expect(prompt).toMatch(lang === "zh" ? /海报印 80 张.*海报改成 60 张.*judgment/ : /print 80 posters.*now 60 posters.*judgment/);
+      expect(prompt).toMatch(lang === "zh" ? /请帮我把海报改成 60 张.*request_only/ : /Please change the print run to 60 posters.*request_only/);
+      expect(prompt).toMatch(lang === "zh" ? /description.*定下的数量、单位或日期/ : /description.*quantity and unit or date/);
+    }
+    for (const prompt of [DAY_SYSTEM, DAY_OVERVIEW_SYSTEM]) {
+      expect(prompt).toContain(lang === "zh" ? "定下或改动的数量（含单位）、日期要写明" : "quantities with units and dates set or changed");
+    }
+  }
+});
+
 test("三个输出 schema 都能编译，并拒绝多余字段", () => {
   const ajv = new Ajv2020({ strict: false });
   for (const s of [ASSIGN_SCHEMA, THREAD_SCHEMA, BRIEF_SCHEMA, CLASSIFY_SCHEMA]) expect(() => ajv.compile(s)).not.toThrow();

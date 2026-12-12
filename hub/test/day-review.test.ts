@@ -1,7 +1,7 @@
 import { updateGeneral } from "../src/general-settings.ts";
 import { expect, test } from "bun:test";
 import { toLocalIso } from "../../packages/record/index.ts";
-import { composeReview, reviewInput, reviewMaterial, reviewPlan } from "../src/distill/day-review.ts";
+import { composeReview, overviewFromDayItems, reviewInput, reviewMaterial, reviewPlan } from "../src/distill/day-review.ts";
 import { dayStep, distillRound, sliceStep, touchThread, type LLM } from "../src/distill/run.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { createHandler } from "../src/server.ts";
@@ -566,6 +566,35 @@ test("结构化判断排除纯请求与空录音，保留后续结果和用户�
     expect(detail.omitted_record_ids).toEqual([records[0]!.id,records[2]!.id]);
     output.items[1]!.content = "request_only";
     expect(composeReview(plan.segments, output, base + 86400000, point(100), [], [])!.items).toHaveLength(1);
+  } finally { ctx.cleanup(); }
+});
+
+test("录音里定量和单句改量可进概述，单纯请人改量不进概述", () => {
+  const ctx = setup();
+  try {
+    const records = [
+      span(0, 5, { source: "mac.audio", body: "[10:01:00] 我：核对场地。\n[10:02:00] 我：桌牌印 90 张。\n[10:03:00] 我：桌子靠窗。" }),
+      span(45, 50, { source: "android.audio", body: "[10:46:00] 我：桌牌改成 70 张。" }),
+      span(90, 95, { source: "mac.audio", body: "[11:31:00] 我：请帮我把桌牌改成 40 张。" }),
+    ];
+    expect(ctx.db.ingest(records).accepted).toBe(3);
+    const segments = reviewInput(ctx.db, base, base + 100 * min);
+    const [initial, change, request] = reviewMaterial(segments);
+    expect(initial.evidence[1]).toMatchObject({ role: "user", text: "桌牌印 90 张。" });
+    expect(change.evidence).toMatchObject([{ role: "user", text: "桌牌改成 70 张。" }]);
+    const summary = "桌牌原定印 90 张。后来改成 70 张。";
+    const detail = composeReview(segments, {
+      items: [
+        { activity: initial.key, content: "judgment", title: "桌牌印量", description: "桌牌定印 90 张。", refs: [initial.evidence[1].key] },
+        { activity: change.key, content: "judgment", title: "调整印量", description: "桌牌改成 70 张。", refs: [change.evidence[0].key] },
+      ],
+      omissions: [{ activity: request.key, reason: "request_only", title: "请人调量", description: "请求改成 40 张。", refs: [request.evidence[0].key] }],
+      highlight: { activities: [initial.key, change.key], text: summary },
+    }, base + 100 * min, point(100), [], []);
+    expect(detail.summary).toBe(summary);
+    expect(detail.items.filter(item => !item.quiet).map(item => item.id)).toEqual([records[0].id, records[1].id]);
+    expect(overviewFromDayItems(detail.items, { day_start: point(0), day_end: point(100) }, "zh"))
+      .toBe("桌牌定印 90 张。桌牌改成 70 张。");
   } finally { ctx.cleanup(); }
 });
 
