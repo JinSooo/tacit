@@ -130,7 +130,7 @@ function planPrompt(input: AskInput, now: number) {
   return `${todayLine(now, input.language)}\n\n${historyBlock(input)}${p.question}${input.question}`;
 }
 
-function answerPrompt(input: AskInput, now: number, evidence: AskEvidence[], queries: AskQuery[], final: boolean) {
+function answerPrompt(input: AskInput, now: number, evidence: AskEvidence[], queries: AskQuery[], final: boolean, partial: boolean) {
   const p = PROMPTS[input.language];
   const lines = evidence.map(item => [
     `[${item.n}] ${item.t_start.slice(0, 16).replace("T", " ")} · ${item.source} · ${item.title}`,
@@ -141,6 +141,7 @@ function answerPrompt(input: AskInput, now: number, evidence: AskEvidence[], que
     todayLine(now, input.language), "",
     historyBlock(input) + `${p.question}${input.question}`, "",
     p.queried, JSON.stringify(queries), "",
+    p.verify, ...(partial ? [p.partial] : []),
     p.evidence, lines.length ? lines.join("\n\n") : p.noEvidence, "",
     final ? p.finalRound : p.moreAllowed,
   ].join("\n");
@@ -251,6 +252,7 @@ class EvidenceSet {
       let value: Record<string, any>;
       try { value = this.reads.askRead("search", params).value; }
       catch (error) { if (error instanceof InputError) { this.partial = true; return; } throw error; }
+      if (value.approximate_records?.length) this.partial = true;
       const hits = [...(value.records ?? []), ...(value.approximate_records ?? [])] as { id: string; snippet?: string }[];
       for (const hit of hits) {
         if (this.items.length - before >= PER_QUERY) { this.partial = true; return; }
@@ -285,16 +287,65 @@ class EvidenceSet {
   }
 }
 
-/** Keep each sentence only when it cites a number in this answer's evidence. */
+const guard = (name: keyof typeof contract.rules.guards) => new RegExp(contract.rules.guards[name], "iu");
+const speechMarker = new RegExp(contract.rules.guards.speechMarker, "giu");
+const counts = guard("count"), whole = guard("whole"), change = guard("change"), negative = guard("negative");
+const sensitive = guard("sensitive"), intro = guard("intro"), trailing = guard("trailing");
+
+function states(quote: string, claim: string) {
+  const source = quote.replace(trailing, ""), text = claim.replace(trailing, "");
+  if (!text || !source.endsWith(text)) return false;
+  if (source === text) return true;
+  const prefix = source.slice(0, -text.length);
+  return intro.test(prefix) && !negative.test(prefix);
+}
+
+/** Bound risky claims to the actual wording. This is a conservative guard, not semantic verification. */
 export function checkAskAnswer(
   raw: AnswerOutput["sentences"], evidence: AskEvidence[], queries: AskQuery[],
+  input: Pick<AskInput, "question" | "language"> = { question: "", language: "zh" }, partial = false,
 ): Exclude<AskResult, { status: "error" }> {
-  const known = new Set(evidence.map(item => item.n));
-  const sentences = (raw ?? []).flatMap(sentence => {
+  const known = new Map(evidence.map(item => [item.n, item]));
+  const lines = (raw ?? []).flatMap(sentence => {
     const cites = [...new Set((sentence.cites ?? []).filter(n => known.has(n)))].slice(0, MAX_CITATIONS);
-    const textValue = oneLine(sentence.text ?? "");
-    return cites.length && textValue ? [{ text: textValue, cites }] : [];
+    const text = oneLine(sentence.text ?? "");
+    return cites.length && text ? [{ text, cites }] : [];
   });
+  const p = PROMPTS[input.language];
+  const sample = evidence.slice(0, MAX_CITATIONS).map(item => item.n);
+  const total = counts.test(input.question) || lines.some(line => counts.test(line.text));
+  const extremes = whole.test(input.question) || lines.some(line => whole.test(line.text));
+  const sentences: AnswerOutput["sentences"] = [];
+  const quoted = new Set<number>();
+  const keywords = queries.flatMap(query => query.keywords.toLowerCase().split(" ")).filter(Boolean);
+  // A count of records neither counts real-world events nor proves completeness.
+  if (sample.length && total && (partial || !lines.length || lines.some(line =>
+    !line.cites.some(n => counts.test(known.get(n)!.quote) && states(known.get(n)!.quote, line.text))))) {
+    const count = new Set(evidence.map(item => item.record_id)).size;
+    sentences.push({ text: p.recordCount.replace("{count}", String(count)), cites: sample });
+  } else if (sample.length && partial && extremes) {
+    sentences.push({ text: p.incomplete, cites: sample });
+  } else for (const line of lines) {
+    const refs = line.cites.map(n => known.get(n)!);
+    const newer = evidence.filter(item => change.test(item.quote) && !line.cites.includes(item.n) &&
+      refs.some(old => item.version_id === old.version_id || (Date.parse(item.t_start) > Date.parse(old.t_start) &&
+        keywords.some(word => old.quote.toLowerCase().includes(word) && item.quote.toLowerCase().includes(word)))))
+      .sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start))[0];
+    const risky = sensitive.test(input.question) || [line.text, ...refs.map(item => item.quote.replace(speechMarker, ""))]
+      .some(text => sensitive.test(text) || negative.test(text) || change.test(text));
+    if (!newer && (!risky || (refs.length === 1 && states(refs[0]!.quote, line.text)))) {
+      sentences.push(line);
+      continue;
+    }
+    // Quote possible amendments alongside the original rather than inferring which one wins.
+    for (const item of newer ? [newer, ...refs] : refs) {
+      if (quoted.has(item.n)) continue;
+      quoted.add(item.n);
+      const text = item.quote ? p.quoted.replace("{quote}", () => item.quote) : p.uncertain;
+      sentences.push({ text, cites: [item.n] });
+    }
+  }
+  sentences.splice(ANSWER_SCHEMA.properties.sentences.maxItems);
   if (!sentences.length) return { status: "not_found", queries };
   const cited = new Set(sentences.flatMap(sentence => sentence.cites));
   return { status: "answered", sentences, evidence: evidence.filter(item => cited.has(item.n)), queries };
@@ -391,7 +442,7 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
     for (;;) {
       if (!evidence.items.length && final) return { status: "not_found", queries };
       pending = [...evidence.items];
-      answer = await call<AnswerOutput>(p.answerSystem.join("\n"), answerPrompt(input, now(), evidence.items, queries, final), ANSWER_SCHEMA, ANSWER_TIMEOUT_MS);
+      answer = await call<AnswerOutput>(p.answerSystem.join("\n"), answerPrompt(input, now(), evidence.items, queries, final, evidence.partial), ANSWER_SCHEMA, ANSWER_TIMEOUT_MS);
       if (!answer.ok) return { status: "error", error: answer.error, queries };
       // 最多补查一轮，然后必须作答。
       if (answer.data.status !== "need_more" || final) break;
@@ -402,7 +453,7 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
       evidence.finishRound(more);
     }
 
-    const checked = checkAskAnswer(answer.data.sentences, evidence.items, queries);
+    const checked = checkAskAnswer(answer.data.sentences, evidence.items, queries, input, evidence.partial);
     if (checked.status !== "answered") return checked;
     for (const id of used) {
       try { appliedCall(hub, id); } catch { /* 记录在等待期间变了：回答照样给，运行记录里不标“已采用”。 */ }

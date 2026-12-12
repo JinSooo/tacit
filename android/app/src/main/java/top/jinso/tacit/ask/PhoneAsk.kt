@@ -79,7 +79,8 @@ internal suspend fun askPhone(
         val numbered = current.joinToString("\n\n") {
             "[${it.n}] ${it.start.atZone(now.zone).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))} · ${it.source} · ${it.title}\n${it.quote}"
         }
-        val prompt = listOf(opening, "", p.getString("queried"), checkedQueries.toString(), "",
+        val prompt = listOfNotNull(opening, "", p.getString("queried"), checkedQueries.toString(), "",
+            p.getString("verify"), p.getString("partial").takeIf { partial },
             p.getString("evidence"), numbered.ifEmpty { p.getString("noEvidence") }, "",
             p.getString(if (round == 0) "moreAllowed" else "finalRound")).joinToString("\n")
         val output = complete("answerSystem", prompt, AskContract.answerSchema, AskContract.answerTimeout)
@@ -98,7 +99,7 @@ internal suspend fun askPhone(
         val sentences = output.optJSONArray("sentences") ?: throw SummaryFailure(SummaryError.FORMAT)
         val bounded = JSONArray(sentences.askObjects().take(AskContract.maxSentences)
             .filter { (it.opt("text") as? String)?.let { s -> s.codePointCount(0, s.length) <= AskContract.maxSentenceLength } == true })
-        val answer = checkAskAnswer(bounded, current.map(AskEvidence::n))
+        val answer = checkAskAnswer(bounded, current, queries, question, language, partial)
         return AskReply(answer, current.filter { it.n in answer.cited }, queries)
     }
     error("Ask's last round must return an answer")
