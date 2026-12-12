@@ -557,6 +557,7 @@ test("search 跨种类统一分页、时间范围及私密原文读取", async (
     ids.push(items[0].id); cursor = page.next_cursor;
     if (items[0].id === hitId(records[0]!.id)) {
       expect(items[0]).not.toHaveProperty("body");
+      expect(items[0].private).toBe(true);
       const detail = await read(`/v1/agent/get?tool=codex&level=detail&id=${items[0].id}`);
       expect(detail.item.private).toBe(true);
     }
@@ -566,6 +567,44 @@ test("search 跨种类统一分页、时间范围及私密原文读取", async (
   expect(ids).toEqual(["t", "p", ...records.map(r => hitId(r.id))]);
   const range = await read(`/v1/agent/search?tool=codex&q=needle&from=${new Date(1500).toISOString()}&to=${new Date(2500).toISOString()}`);
   expect(range.threads.map((t: any) => t.id)).toEqual(["t"]); expect(range.records).toEqual([]); expect(range.projects).toEqual([]);
+});
+
+test("主动查项目时提示归属边界，不能从目录猜测尚未归类的原话，归入后立即可核对", async () => {
+  project();
+  thread("exhibit", { domain: "work", brief: "展厅原计划周五开放", needs_regen: 0 });
+  store.setState("digest:exhibit", { brief_frames: [] });
+  const cwd = "/synthetic/foo";
+  const progress = () => read(`/v1/agent/context?tool=codex&cwd=${cwd}`);
+  const before = await progress();
+  const note = fixture({ source: "manual.note", t_start: toLocalIso(Date.now()), body: "展厅暂停开放", context: { repo: cwd } });
+  expect(ctx.db.ingest([note]).accepted).toBe(1);
+  const scoped = () => read(`/v1/agent/search?tool=codex&q=暂停开放&cwd=${cwd}`);
+  expect((await read("/v1/agent/search?tool=codex&q=暂停开放")).records[0].id).toBe(hitId(note.id));
+  expect(await scoped()).toMatchObject({ records: [], notice: expect.stringContaining("already assigned") });
+  const pending = await progress();
+  expect(pending).toEqual(before);
+  expect(pending.text).toContain("近期变化可能尚未收录");
+  const frame = { id: ulid(), key: "repo:" + cwd, record_ids: [note.id], t_start_ms: Date.parse(note.t_start),
+    t_end_ms: Date.parse(note.t_start), chars: 6, private: 0, status: "new" as const };
+  store.createFrame(frame);
+  expect(await progress()).toEqual(before);
+  store.assign(frame.id, "exhibit", "user", 1);
+  const updated = await progress();
+  expect(updated.text).toContain(note.id);
+  expect(updated.text).toContain("有新活动待整理");
+  expect(updated.tokens_est).toBeLessThanOrEqual(800);
+  expect((await scoped()).records[0].id).toBe(hitId(note.id));
+});
+
+test("私密修正后，显式查到的历史版本和近似命中与 get 一样标明私密", async () => {
+  const record = fixture({ source: "manual.note", title: "合成指示灯", body: "lighthouse prism" });
+  ctx.db.ingest([record]);
+  const correction = fixture({ source: "manual.correction", corrects: record.id, body: "灯光已熄灭", sensitivity: "private" });
+  expect(ctx.db.ingest([correction]).accepted).toBe(1);
+  const search = (q: string) => read(`/v1/agent/search?tool=codex&q=${encodeURIComponent(q)}`);
+  const hit = { id: hitId(record.id), private: true };
+  expect((await search("lighthouse")).records[0]).toMatchObject(hit);
+  expect((await search("lighthouse prism beacon")).approximate_records[0]).toMatchObject(hit);
 });
 
 function savedActivity(record: RecordV1, project_id: string | null = null, description = "Synthetic activity finished.") {

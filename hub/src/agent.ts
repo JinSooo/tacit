@@ -40,6 +40,7 @@ const projectEvidenceSources = sourceList([...AUDIO_SOURCES, MAC_WECHAT_SOURCE, 
 // 旧令牌接口仍用历史 Mac 身份。
 const LEGACY_AGENT_DEVICE = "mac";
 const NO_PROJECT = "No Tacit project matches this directory. Pass the repository's absolute working directory as cwd, or use search with a project keyword to find source records.";
+const PROJECT_SCOPE = "Only records already assigned to this project are included. Recent changes may still be missing. Verify decisions and completion against source records.";
 type Item = Record<string, any>;
 type Position = [number, string] | null;
 type RecordPosition = [number, number, string] | null;
@@ -224,7 +225,7 @@ export class AgentReads {
     if (params.has("event") && !["startup", "resume", "clear", "compact"].includes(params.get("event")!)) throw new InputError("event 无效");
     const project = this.projectAt(cwd, remote);
     if (!project) return { value: { text: "", project_id: null, tokens_est: 0 }, ids: [] };
-    const result = this.projectContext(project, { includeEvidence: !includeCache });
+    const result = this.projectContext(project, { includeEvidence: !includeCache, showScope: !includeCache && !params.has("event") });
     if (!includeCache) return result;
     const { repos, remotes } = project.keys;
     return { ids: result.ids, value: { ...result.value, cache: {
@@ -304,7 +305,7 @@ export class AgentReads {
   }
 
   projectContext(project: Pick<Project, "id" | "name">, options?: {
-    thread?: (thread: Thread) => boolean; openFacts?: (id: string) => string[]; now?: number; includeEvidence?: boolean;
+    thread?: (thread: Thread) => boolean; openFacts?: (id: string) => string[]; now?: number; includeEvidence?: boolean; showScope?: boolean;
   }) {
     const { language: lang, inject_tokens } = readGeneral(this.hub);
     const limit = Math.min(inject_tokens, GENERAL_DEFAULTS.inject_tokens);
@@ -340,6 +341,10 @@ export class AgentReads {
       return { thread: { ...t, open }, text };
     };
     const heading = [intro, `${lang === "zh" ? "项目：" : "Project: "}${line(project.name)}`];
+    // 目录只是归属线索。提示范围不依赖未归类记录是否存在，不能透露它们的数量或内容。
+    if (options?.showScope) heading.push(lang === "zh"
+      ? "只含已归入项目的记录，近期变化可能尚未收录。确认最新决定和是否完成，请核对原文。"
+      : PROJECT_SCOPE);
     const refs: { id: string; text: string }[] = [];
     const render = () => [...heading, ...(refs.length ? [projectGap, ...refs.map(r => r.text)] : []), ...entries.map(e => e.text)].join("\n");
     if (includeEvidence) {
@@ -551,6 +556,7 @@ export class AgentReads {
     };
     const records = this.hub.list(rp, recordOptions);
     const strictPage = records.records.slice(0, limit);
+    const versions = versionReferences(this.hub.db, strictPage.map(r => r.participant_match?.revision_id ?? r.id!));
     const excerptFor = strictPage.length ? recordSearchExcerpt(this.hub, terms) : undefined;
     for (const record of strictPage) {
       const { body, participant_match, ...r } = record, excerpt = participant_match?.text ?? excerptFor!(r.title!, body ?? "");
@@ -558,6 +564,7 @@ export class AgentReads {
         ...searchRecord({ ...r, id: participant_match.revision_id }, excerpt),
         record_id: r.id, line_index: participant_match.line_index,
       } : searchRecord(r, excerpt);
+      if (versions.get(participant_match?.revision_id ?? r.id!)?.private) Object.assign(item, { private: true });
       candidates.push({ kind: "records", ms: Date.parse(r.t_start!), id: r.id!, item });
     }
     let more = records.next_cursor !== null || records.records.length > limit;
@@ -599,6 +606,7 @@ export class AgentReads {
         ? "Tacit has saved records. This search returned no matches. Try fewer or different keywords, a wider date range, or fewer filters."
         : "Tacit has no saved records yet. Open Tacit, start recording, and retry after a record has been saved.";
     }
+    if (project) notice = `${notice} ${PROJECT_SCOPE}`;
     let taken = 0;
     for (const entry of page) {
       const next = { ...cursor };
@@ -618,9 +626,10 @@ export class AgentReads {
       notice, ...result, next_cursor: more || taken < candidates.length ? encode(cursor) : null,
     };
     const ids = page.slice(0, taken).map(entry => entry.id);
-    const recordIds = page.slice(0, taken).filter(entry => entry.kind === "records").map(entry => entry.id);
+    const recordIds = result.records.map(r => sourceVersionId(r.id)!);
     if (firstWithKeywords && records.records.length < 3) {
       const matches = selectApproximateRecordMatches(this.hub, rp, recordOptions, records.records.map(row => row.id!));
+      for (const [id, ref] of versionReferences(this.hub.db, matches.map(m => m.id))) versions.set(id, ref);
       const approximate_records: Item[] = [];
       const hint = "These approximate results use relaxed matching; verify the original with get before relying on them.";
       for (const match of matches) {
@@ -628,7 +637,7 @@ export class AgentReads {
         if (!record) continue;
         const { id, match_mode, matched_terms, missing_terms } = match;
         const item = { ...searchRecord(record, approximateRecordExcerpt(this.hub, match, record.title, record.body)),
-          match_mode, matched_terms, missing_terms };
+          ...(versions.get(id)?.private && { private: true }), match_mode, matched_terms, missing_terms };
         approximate_records.push(item);
         if (!fitsResponse({ ...value, approximate_records, hint })) { approximate_records.pop(); continue; }
         ids.push(id);
@@ -636,7 +645,7 @@ export class AgentReads {
       }
       if (approximate_records.length) Object.assign(value, { approximate_records, hint });
     }
-    return { value, ids, versions: [...versionReferences(this.hub.db, recordIds).values()], project };
+    return { value, ids, versions: recordIds.flatMap(id => versions.get(id) ?? []), project };
   }
 
   private timeline(params: URLSearchParams, remote: string | null, focus = true): ReadResult {
@@ -654,6 +663,7 @@ export class AgentReads {
     const value = { notice, days, next_cursor: null as string | null };
     const project = this.scopedProject(params, remote);
     if (project === null) return { value: { ...value, notice: NO_PROJECT }, ids: [] };
+    if (project) value.notice = `${notice} ${PROJECT_SCOPE}`;
     const now = Date.now(), restricted = project || source || device;
     const ids: string[] = [];
     const before = after ? localDayStartAt(localDayStart(after[0])!, 1) - 1 : times.to;
