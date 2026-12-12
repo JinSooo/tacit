@@ -172,6 +172,22 @@ class Native:
         return result
 
 
+def collector_owner(data_dir, native):
+    # A LaunchAgent can be waiting on the Finder instance's lock. Never count
+    # that process (or a recycled PID) as a near-idle active collector.
+    try:
+        with (data_dir / "collector.lock").open("rb") as lock:
+            marker = lock.read(16)
+        if not marker.endswith(b"\n") or not marker[:-1].isdigit():
+            return None
+        pid = int(marker)
+        if 0 < pid <= 2**31 - 1 and os.path.basename(native.path(pid)) in ("Tacit", "Collector"):
+            return pid
+    except OSError:
+        pass
+    return None
+
+
 def roots():
     result = subprocess.run(["/bin/launchctl", "list"], capture_output=True, text=True, timeout=5)
     if result.returncode:
@@ -179,7 +195,7 @@ def roots():
     found = {}
     for line in result.stdout.splitlines():
         parts = line.split()
-        if len(parts) == 3 and parts[2] in {"top.jinso.tacit." + n for n in ("collector", "hub", "distill")}:
+        if len(parts) == 3 and parts[2] in {"top.jinso.tacit.hub", "top.jinso.tacit.distill"}:
             found[parts[2].rsplit(".", 1)[1]] = int(parts[0]) if parts[0].isdigit() else None
     return found
 
@@ -372,6 +388,7 @@ def run(directory, data_dir):
         try:
             if started - last_roots >= 60 or any(not native.usage(p) for p in targets.values() if p):
                 targets = roots(); last_roots = started
+            targets["collector"] = collector_owner(data_dir, native)
             processes = {name: native.tree(targets.get(name), track_audio_workers=name == "collector")
                          for name in ("collector", "hub", "distill")}
             processes["sampler"] = native.tree(os.getpid())
