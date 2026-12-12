@@ -23,6 +23,7 @@ internal object AskContract {
     val maxSentenceLength = sentenceFields.getJSONObject("text").getInt("maxLength")
     val maxCitations = sentenceFields.getJSONObject("cites").getInt("maxItems")
     val perQuery = rules.getInt("perQuery")
+    val maxLookupPages = rules.getInt("maxLookupPages")
     val maxEvidence = rules.getInt("maxEvidence")
     val quoteChars = rules.getInt("quoteChars")
     val maxQuestion = rules.getInt("maxQuestion")

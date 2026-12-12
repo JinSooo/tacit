@@ -1,0 +1,26 @@
+[
+  {
+    "name": "23 candidates leave room for the final wording",
+    "groups": [{"text": "草稿甲", "count": 6}, {"text": "草稿乙", "count": 6}, {"text": "草稿丙", "count": 6}, {"text": "草稿丁", "count": 5}, {"text": "折页定稿采用黛青色", "count": 1}],
+    "queries": ["草稿甲", "草稿乙", "草稿丙", "草稿丁"], "more": ["折页定稿"],
+    "expected": ["黛青色"], "count": 24
+  },
+  {
+    "name": "a full first round still allows a follow-up",
+    "groups": [{"text": "草稿甲", "count": 6}, {"text": "草稿乙", "count": 6}, {"text": "草稿丙", "count": 6}, {"text": "草稿丁", "count": 6}, {"text": "折页定稿采用黛青色", "count": 1}],
+    "queries": ["草稿甲", "草稿乙", "草稿丙", "草稿丁"], "more": ["折页定稿"],
+    "expected": ["黛青色"], "count": 24
+  },
+  {
+    "name": "a repeated prefix does not hide a second passage in the same record",
+    "groups": [{"text": "草图采用红色【长段】折页定稿采用黛青色", "count": 1}],
+    "queries": ["草图"], "more": ["折页定稿"],
+    "expected": ["红色", "黛青色"], "count": 2
+  },
+  {
+    "name": "private results do not crowd out the next public match",
+    "groups": [{"text": "折页打样私密内容", "count": 6, "private": true}, {"text": "折页打样采用黛青色", "count": 1}],
+    "queries": ["折页打样"], "more": [],
+    "expected": ["黛青色"], "count": 1
+  }
+]

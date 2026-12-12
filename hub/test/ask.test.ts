@@ -12,6 +12,7 @@ import { viewerOperation } from "../src/devices/viewer-operations.ts";
 import { createHandler } from "../src/server.ts";
 import type { LLM } from "../src/distill/run.ts";
 import type { LLMRequest } from "../src/llm/index.ts";
+import askLookups from "../../schema/fixtures/ask-lookups.json";
 import askAnswers from "../../schema/fixtures/ask-answers.json";
 import { fixture, setup } from "./helpers.ts";
 
@@ -230,5 +231,32 @@ for (const sample of askAnswers) {
       sentences: result.status === "answered" ? result.sentences : [],
       evidence: result.status === "answered" ? result.evidence.map(item => item.n) : [],
     }).toEqual(sample.expected);
+  });
+}
+
+for (const sample of askLookups) {
+  test('shared Ask lookup: ' + sample.name, async () => {
+    let i = 0;
+    for (const group of sample.groups) for (let j = 0; j < group.count; j++) {
+      note(group.text.replace("【长段】", "说明".repeat(350)) + j, {
+        t_start: toLocalIso(Date.parse(at) - 1000 * i++), sensitivity: group.private ? "private" : "normal",
+      });
+    }
+    const query = (keywords: string) => ({ keywords, from: null, to: null, source: null });
+    const { calls, deps } = fakeModel([
+      ...(sample.more.length ? [answer([], "need_more", sample.more.map(query))] : []),
+      answer([{ text: "黛青色", cites: [sample.count] }]),
+    ], { queries: sample.queries.map(query), date_range: null });
+    const result = await ask(ctx.db, { question: "折页用什么颜色？" }, deps);
+    expect(calls).toHaveLength(sample.more.length ? 3 : 2);
+    const prompt = calls.at(-1)!.prompt;
+    expect(prompt).not.toContain("私密内容");
+    for (const term of sample.expected) expect(prompt).toContain(term);
+    expect(prompt.match(/^\[\d+\] /gm)).toHaveLength(sample.count);
+    expect(result).toMatchObject({ status: "answered", evidence: [{ n: sample.count, quote: expect.stringContaining("黛青色") }] });
+    if (sample.count === 2) {
+      const row = ctx.db.db.prepare("SELECT args FROM agent_reads WHERE kind='ask'").get() as { args: string };
+      expect(JSON.parse(row.args).record_result_count).toBe(1);
+    }
   });
 }

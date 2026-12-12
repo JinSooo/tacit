@@ -13,6 +13,7 @@ import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.ui.AudioConversationRow
 import top.jinso.tacit.ui.PhoneConversationSearch
 import top.jinso.tacit.ui.configuredAskModel
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 
@@ -78,6 +79,39 @@ class PhoneAskTest {
         assertEquals(listOf("cover", "样纸"), lookup)
         assertEquals(lookup, result.queries.map(AskQuery::keywords))
         assertEquals("not_found", result.answer.status)
+    }
+
+    @Test fun sharedLookupCases() = runBlocking {
+        val fixtures = JSONArray(File("../../schema/fixtures/ask-lookups.json").readText())
+        for (fixture in fixtures.askObjects()) {
+            val records = buildList {
+                for (group in fixture.getJSONArray("groups").askObjects()) repeat(group.getInt("count")) {
+                    val text = group.getString("text").replace("【长段】", "说明".repeat(350)) + it
+                    add(record(size.toString().padStart(3, '0'), text, if (group.optBoolean("private")) "private" else "normal"))
+                }
+            }
+            val data = searchIndex(records)
+            fun queries(key: String) = fixture.getJSONArray(key).let { words ->
+                JSONArray((0 until words.length()).map { AskQuery(words.getString(it), null, null, null).json() })
+            }
+            val more = queries("more")
+            val count = fixture.getInt("count")
+            val prompts = mutableListOf<String>()
+            val result = askPhone("折页用什么颜色？", emptyList(), AppLang.ZH, start.atZone(zone), model = { _, prompt, _ ->
+                prompts += prompt
+                when {
+                    prompts.size == 1 -> JSONObject().put("queries", queries("queries"))
+                    prompts.size == 2 && more.length() > 0 -> JSONObject().put("status", "need_more").put("queries", more)
+                    else -> JSONObject().put("status", "answer").put("sentences", JSONArray().put(AskSentence("黛青色", listOf(count)).json()))
+                }
+            }, search = { data.askEvidence(it, zone) }, stillReadable = { true })
+            val prompt = prompts.last()
+            val expected = fixture.getJSONArray("expected")
+            for (i in 0 until expected.length()) assertTrue(fixture.getString("name"), prompt.contains(expected.getString(i)))
+            assertFalse(prompt.contains("私密内容"))
+            assertEquals(count, Regex("""(?m)^\[\d+\] """).findAll(prompt).count())
+            assertTrue(result.evidence.single().quote.contains("黛青色"))
+        }
     }
 
     @Test fun evidenceWithdrawnDuringModelCallCannotBeDisplayed() = runBlocking {

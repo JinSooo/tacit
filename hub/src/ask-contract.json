@@ -4,6 +4,7 @@
     "maxAnswer": 4000,
     "maxHistory": 3,
     "perQuery": 6,
+    "maxLookupPages": 4,
     "maxEvidence": 24,
     "quoteChars": 280,
     "planTimeoutMs": 45000,
