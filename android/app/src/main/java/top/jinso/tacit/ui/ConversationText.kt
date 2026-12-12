@@ -68,7 +68,7 @@ import top.jinso.tacit.i18n.UiStrings
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.ui.components.*
 
-private data class ConversationContent(
+internal data class ConversationContent(
     val transcripts: List<ConversationTranscript>,
     val excluded: Set<String>,
     val summary: ConversationSummary?,
@@ -80,6 +80,42 @@ private data class ConversationContent(
     val conflicts: Map<String, Map<Int, RejectedConversationLine>>,
     val vaultVersion: Long,
 )
+
+/**
+ * What a conversation page shows: its own transcripts, the summary, and the other recordings the summary's points
+ * cite, each with the names given in the conversation (including a changed line's original speaker, for "Restore").
+ */
+internal fun loadConversationContent(vault: Vault, ordered: List<HistoryRecord>, version: Long, active: () -> Unit = {}): ConversationContent {
+    val transcripts = ordered.mapNotNull { previous ->
+        active()
+        val record = vault.get(previous.id) ?: return@mapNotNull null
+        val revision = vault.latestCorrection(record.id) ?: record
+        ConversationTranscript(record, revision, vault.participantAliases(record.id, revision.body,
+            also = vault.changedSpeakerParticipants(record.id, revision)))
+    }
+    val byId = transcripts.associateBy { it.record.id }
+    val excluded = vault.summaryExclusions(byId.keys)
+    val summary = if (transcripts.any { it.sensitive } || excluded.isNotEmpty()) null
+        else vault.summaries().firstOrNull { it.recordIds.any(byId::containsKey) }
+    // Summary groups can span more recording sessions than the timeline row that opened this page.
+    val otherIds = summary?.pointSources.orEmpty().flatten().map { it.recordId }.toSet() - byId.keys
+    val otherExclusions = vault.summaryExclusions(otherIds)
+    val others = (otherIds - otherExclusions).mapNotNull { id ->
+        active()
+        val record = vault.get(id)?.takeIf { it.source == Sources.AUDIO } ?: return@mapNotNull null
+        val revision = vault.latestCorrection(id) ?: record
+        ConversationTranscript(record, revision, vault.participantAliases(id, revision.body, allowPrivate = false,
+            also = vault.changedSpeakerParticipants(id, revision)))
+            .takeUnless { it.sensitive }
+    }
+    val sourceTranscripts = byId + others.associateBy { it.record.id }
+    val editable = sourceTranscripts.keys.filterTo(mutableSetOf(), vault::canCorrectConversationLine)
+    val previous = sourceTranscripts.mapValues { (id, transcript) -> vault.previousConversationEdits(id, transcript.revision) }
+    return ConversationContent(transcripts, excluded, summary, sourceTranscripts,
+        availablePointSources(summary?.pointSources, sourceTranscripts), editable,
+        previous.mapValues { it.value.texts }, previous.mapValues { it.value.speakers },
+        editable.associateWith(vault::conflictedConversationLines), version)
+}
 
 private data class RenderedConversation(
     val transcripts: List<ConversationTranscript>,
@@ -130,34 +166,7 @@ internal fun ConversationDetail(
     val loaded by produceState<Result<ConversationContent>?>(null, ordered, changes, refresh) {
         val version = changes
         value = try { Result.success(withContext(Dispatchers.IO) {
-            val transcripts = ordered.mapNotNull { previous ->
-                ensureActive()
-                val record = vault.get(previous.id) ?: return@mapNotNull null
-                val revision = vault.latestCorrection(record.id) ?: record
-                ConversationTranscript(record, revision, vault.participantAliases(record.id, revision.body,
-                    also = vault.changedSpeakerParticipants(record.id, revision)))
-            }
-            val byId = transcripts.associateBy { it.record.id }
-            val excluded = vault.summaryExclusions(byId.keys)
-            val summary = if (transcripts.any { it.sensitive } || excluded.isNotEmpty()) null
-                else vault.summaries().firstOrNull { it.recordIds.any(byId::containsKey) }
-            // Summary groups can span more recording sessions than the timeline row that opened this page.
-            val otherIds = summary?.pointSources.orEmpty().flatten().map { it.recordId }.toSet() - byId.keys
-            val otherExclusions = vault.summaryExclusions(otherIds)
-            val others = (otherIds - otherExclusions).mapNotNull { id ->
-                ensureActive()
-                val record = vault.get(id)?.takeIf { it.source == Sources.AUDIO } ?: return@mapNotNull null
-                val revision = vault.latestCorrection(id) ?: record
-                ConversationTranscript(record, revision, vault.participantAliases(id, revision.body, allowPrivate = false))
-                    .takeUnless { it.sensitive }
-            }
-            val sourceTranscripts = byId + others.associateBy { it.record.id }
-            val editable = sourceTranscripts.keys.filterTo(mutableSetOf(), vault::canCorrectConversationLine)
-            val previous = sourceTranscripts.mapValues { (id, transcript) -> vault.previousConversationEdits(id, transcript.revision) }
-            ConversationContent(transcripts, excluded, summary, sourceTranscripts,
-                availablePointSources(summary?.pointSources, sourceTranscripts), editable,
-                previous.mapValues { it.value.texts }, previous.mapValues { it.value.speakers },
-                editable.associateWith(vault::conflictedConversationLines), version)
+            loadConversationContent(vault, ordered, version) { ensureActive() }
         }) } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
