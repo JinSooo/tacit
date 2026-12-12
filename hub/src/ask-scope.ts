@@ -64,7 +64,7 @@ export function markedEvidence(hub: HubDB, query: AskQuery, existing: AskEvidenc
   const marks = new QuoteMarks(hub);
   const added: AskEvidence[] = [];
   let partial = false;
-  for (let page = 0; page < 4; page++) {
+  for (let page = 0; page < contract.rules.maxLookupPages; page++) {
     const result = marks.list(fields);
     for (const mark of result.marks) {
       if (seen.has(mark.id) || SKELETON_SOURCES.has(mark.source) || excludedDistillRoot(hub, mark.record_id)) continue;

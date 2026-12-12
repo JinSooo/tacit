@@ -198,7 +198,6 @@ class EvidenceSet {
   partial = false;
   private readonly reads: AgentReads;
   private readonly store: DistillStore;
-  partial = false;
   constructor(private readonly hub: HubDB, private readonly scope?: AskScope) { this.reads = new AgentReads(hub); this.store = new DistillStore(hub); }
 
   /** Different passages in the same version can contain different decisions. */

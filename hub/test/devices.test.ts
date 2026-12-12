@@ -88,6 +88,25 @@ async function runningHub(beforeModelKeySet?: () => Promise<void>, ports?: { loc
   };
 }
 
+test("来源提示按已配对的 Mac 身份返回，本机 HTTP 可单独查自己的来源", async () => {
+  const hub = await runningHub();
+  try {
+    const first = await hub.pair("admin"), second = await hub.pair("view");
+    const now = hub.time();
+    const foreground = (device: string) => fixture({ device, kind: "span", context: { app: "com.google.antigravity" },
+      t_start: new Date(now - 80 * minute).toISOString(), t_end: new Date(now - 30 * minute).toISOString() });
+    const session = fixture({ device: second.device!, source: "antigravity.session", source_ref: "sample-second",
+      t_start: new Date(now - 55 * minute).toISOString() });
+    expect(hub.db.ingest([foreground(first.device!), foreground(second.device!), session]).accepted).toBe(3);
+    const warning = { source_health: { issues: [{ kind: "quiet_source", foreground_minutes: 50 }] } };
+    const clear = { source_health: { issues: [] } };
+    expect((await first.send("status.get", {})).body).toMatchObject(warning);
+    expect((await second.send("status.get", {})).body).toMatchObject(clear);
+    expect(await (await hub.admin("/v1/status?source_device=" + second.device)).json()).toMatchObject(clear);
+    expect(await (await hub.admin("/v1/status")).json()).toMatchObject(warning);
+  } finally { await hub.dispose(); }
+});
+
 test("settings.copy reads only the conversation model and ready Mac transcription for paired viewers and admins", async () => {
   const summaryKey = "synthetic-copy-summary-key", voiceKey = "synthetic-copy-transcription-key";
   const accounts: string[] = [];

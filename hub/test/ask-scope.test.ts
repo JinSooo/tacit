@@ -103,6 +103,26 @@ test("只看重点只发送选区，补查和日期检索不泄露同版本的�
   expect(calendar[0]).not.toContain("越界");
 });
 
+test("重点选区首轮占满 24 个位置后，补查仍能读到改口且不泄露上下文", async () => {
+  const groups = ["初稿甲", "初稿乙", "初稿丙", "初稿丁"];
+  const quotes = [...groups.flatMap(group => Array.from({ length: 6 }, (_, i) => group + i)), "灯塔定稿改到周一"];
+  const marks = new QuoteMarks(ctx.db);
+  for (const quote of quotes) {
+    const note = fixture({ source: "manual.note", t_start: dates.from, title: "越界标题", body: quote + "。越界后文" });
+    expect(ctx.db.ingest([note]).accepted).toBe(1);
+    marks.set({ record_id: note.id, version_id: note.id, start: 0, end: quote.length, marked: true });
+  }
+  const { prompts } = await run({ ...dates, source: "manual.note", marked_only: true },
+    groups.map(group => q(group)), [q("灯塔定稿")]);
+  expect(prompts).toHaveLength(2);
+  expect(prompts[0]).not.toContain("改到周一");
+  expect(prompts[1]).toContain("改到周一");
+  for (const prompt of prompts) {
+    expect(prompt).not.toContain("越界");
+    expect(prompt.match(/^\[\d+\] /gm)).toHaveLength(24);
+  }
+});
+
 test("等待模型时撤下重点，旧回答和补查都不能再使用这句话", async () => {
   const record = fixture({ source: "manual.note", body: "灯塔选用青色。" });
   expect(ctx.db.ingest([record]).accepted).toBe(1);
