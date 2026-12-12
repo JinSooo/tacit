@@ -71,6 +71,21 @@ final class ConversationSpeakerCorrectionTests: XCTestCase {
     }
   }
 
+  /// Review 2026-12-12 item 4: the original text rescanned the whole transcript for every line.
+  func testLongTranscriptsScanTheirSpeakersOnce() throws {
+    let body = (0..<2_000).map { "[10:\(String(format: "%02d", $0 / 60 % 60)):\(String(format: "%02d", $0 % 60))] " +
+      ($0 % 3 == 0 ? "我" : "对方 \($0 % 3)") + "：第 \($0) 句" }.joined(separator: "\n")
+    let lines = body.components(separatedBy: "\n")
+    let labels = ConversationSpeaker.labels(in: body)
+    XCTAssertEqual(labels, ["我", "对方 1", "对方 2"])
+    let started = Date()
+    let all = lines.map { ConversationSpeaker.choices(labels: labels, line: $0, names: [:], original: nil) }
+    XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+    XCTAssertEqual(all[1].candidates.map(\.speaker), ["我", "对方 2"])
+    let direct = ConversationSpeaker.choices(body: body, index: 1, names: [:], original: nil)
+    XCTAssertEqual(direct.candidates, all[1].candidates)
+  }
+
   func testTranscriptRowsCarryTheOriginalSpeaker() throws {
     let data = try JSONSerialization.data(withJSONObject: [
       "id": "fixture-root", "revision_id": "fixture-v2", "t_start": "2026-12-10T10:10:00+08:00",
