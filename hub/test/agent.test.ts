@@ -622,7 +622,7 @@ test("timeline 显示 App 当天概述和活动，往日草稿也能沿编号续
   expect(ctx.db.ingest([first, screen, draft]).accepted).toBe(3);
   const reviewed = first.t_start.slice(0, 10), unreviewed = draft.t_start.slice(0, 10);
   const summary = "The test lamp was checked.";
-  store.upsertDay({ date: reviewed, brief: summary, detail: { summary, items: [savedActivity(first)] } });
+  store.upsertDay({ date: reviewed, brief: summary, detail: { summary, record_ids: [first.id], items: [savedActivity(first)] } });
   const response = await call(`/v1/agent/timeline?tool=codex&from=${reviewed}&to=${unreviewed}`);
   const json = await response.text(), { days, next_cursor } = JSON.parse(json);
   expect(days.map((day: any) => day.date)).toEqual([unreviewed, reviewed]);

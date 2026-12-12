@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { toLocalIso, ulid, type RecordV1 } from "../../packages/record/index.ts";
 import { AgentReads } from "../src/agent.ts";
 import { setParticipantAlias } from "../src/conversation-participant-alias-write.ts";
+import { dayStep, distillRound, type LLM } from "../src/distill/run.ts";
+import type { LLMRequest } from "../src/llm/types.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { fixture, setup } from "./helpers.ts";
 
@@ -186,3 +188,61 @@ for (const input of ["fact", "quote", "frame"] as const) {
     expect(result.body).toMatchObject({ item: { facts: [{ text: open.body }], records: [{ id: open.id }] } });
   });
 }
+
+const date = "2026-04-06", at = (hour: number, minute = 0) => toLocalIso(new Date(2026, 3, 6, hour, minute));
+const heading = "The orchard gate was repaired.", title = "Repair the gate";
+const dayModel: LLM = { async complete<T>(req: LLMRequest) {
+  const [activity] = JSON.parse(req.prompt.split("<data>\n")[1]!.split("\n</data>")[0]!).activities;
+  return { ok: true, ms: 1, data: {
+    highlight: { activities: [activity.key], text: heading },
+    items: [{ activity: activity.key, content: "result", title, description: heading, refs: [activity.evidence[0].key] }],
+    omissions: [],
+  } as T };
+} };
+const publicSession = () => fixture({ source: "codex.session", source_ref: "orchard#0", kind: "span",
+  t_start: at(9), t_end: at(9, 10), title: "Gate maintenance", body: "[我] The orchard gate was repaired." });
+
+function expectPublicDay(open: RecordV1, hidden: RecordV1[], summary: string) {
+  const day = read("get", { id: date, level: "detail" });
+  const timeline = read("timeline", { from: date, to: date });
+  const segment = read("get", { id: `seg:${date}:${open.id}` });
+  excludes([day, timeline, segment], hidden);
+  expect(day.body).toMatchObject({ item: { brief: summary, detail: {
+    summary, timeline: [{ text: title }], items: [{ title }] } } });
+  expect(timeline.body).toMatchObject({ days: [{ summary, segments: [{ title }] }] });
+  expect(segment.body).toMatchObject({ item: { title }, evidence: [{ id: "v:" + open.id }] });
+}
+
+test("a private correction to an omitted screen leaves the closed day's public overview and segments intact", async () => {
+  const open = publicSession();
+  const screen = fixture({ kind: "span", t_start: at(12), t_end: at(12, 1), title: "Unused window", body: "Unrelated screen text." });
+  const edit = fixture({ source: "manual.correction", t_start: at(14), corrects: screen.id,
+    title: "Withdrawn window", body: "Withdrawn screen text.", sensitivity: "private" });
+  expect(ctx.db.ingest([open, screen]).accepted).toBe(2);
+  expect(await dayStep({ db: ctx.db, llm: dayModel }, store, date, Date.parse(at(25)))).toMatchObject({ ok: true, calls: 1 });
+  expect(store.day(date)!.detail.omitted_record_ids).toContain(screen.id);
+  const summary = store.day(date)!.detail.summary;
+  expect(summary).toBeTruthy();
+  expect(ctx.db.ingest([edit]).accepted).toBe(1);
+  expect(store.day(date)!.detail.summary).toBe(summary);
+  expectPublicDay(open, [screen, edit], summary);
+});
+
+test("an omitted private chat leaves today's public timeline and stored overview intact", async () => {
+  const now = Date.parse(at(13)), clock = spyOn(Date, "now").mockReturnValue(now);
+  try {
+    const open = publicSession();
+    const secret = fixture({ source: "mac.wechat", t_start: at(11), sensitivity: "private",
+      context: { chat: "Synthetic hidden chat" }, title: "Private chat", body: "Secret orchard message." });
+    expect(ctx.db.ingest([open, secret]).accepted).toBe(2);
+    await distillRound({ db: ctx.db, llm: dayModel, now: () => now }, { slow: true, days: "all", enabledDefault: now });
+    const detail = store.day(date)!.detail;
+    expect(detail.omitted_record_ids).toContain(secret.id);
+    expect(detail.record_ids).toContain(secret.id);
+    expect(detail.timeline).toMatchObject([{ text: title }]);
+    expect(read("get", { id: date, level: "detail" }).body).toMatchObject({ item: { detail: { timeline: detail.timeline } } });
+    // Today's polish writes segments first. Also check the same checkpoint with a published overview.
+    store.upsertDay({ date, brief: heading, detail: { ...detail, summary: heading, overview_closed: true } });
+    expectPublicDay(open, [secret], heading);
+  } finally { clock.mockRestore(); }
+});
