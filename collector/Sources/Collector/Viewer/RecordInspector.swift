@@ -1044,14 +1044,15 @@ struct ConversationBody: View {
         labels[version] = seen
         choices = ConversationSpeaker.choices(labels: seen, line: row.text, names: named, original: row.speakerBefore)
       }
-      let title = { (choice: ConversationSpeaker.Choice) in
-        ConversationOriginalText.Line.Speaker(label: choice.speaker, title: choice.name ?? L10n.speaker(choice.speaker))
-      }
+      let all = choices.candidates + (choices.restore.map { [$0] } ?? [])
+      let titles = ConversationSpeaker.titles(all, display: { L10n.speaker($0) })
+      let speakers = zip(all, titles).map { ConversationOriginalText.Line.Speaker(label: $0.speaker, title: $1) }
       let before = row.speakerBefore.map(ConversationSpeaker.canonical)
       return .init(row: index, range: range, before: row.before, editable: editable,
                    nameable: store.canManageBackend && ConversationParticipantAlias.number(in: row.text) != nil,
                    speakerBefore: before.map { named[String($0.dropFirst(3))] ?? L10n.speaker($0) },
-                   speakers: choices.candidates.map(title), restore: choices.restore.map(title))
+                   speakers: Array(speakers.prefix(choices.candidates.count)),
+                   restore: choices.restore == nil ? nil : speakers.last)
     }
     let editor: ConversationOriginalText.Editor? = if let lineEdit, lineEdit.binding == store.api.currentBinding,
       let row = rows.firstIndex(where: { $0.record.id == lineEdit.target.root && $0.index == lineEdit.target.index }) {

@@ -33,8 +33,14 @@ final class ConversationSpeakerCorrectionTests: XCTestCase {
       let candidates: [Choice]
       let restore: Choice?
     }
+    struct Titles: Decodable {
+      let name: String
+      let choices: [Choice]
+      let titles: [String]
+    }
     let edits: [Edit]
     let candidates: [Candidates]
+    let titles: [Titles]
   }
 
   private func fixture() throws -> Fixture {
@@ -68,6 +74,14 @@ final class ConversationSpeakerCorrectionTests: XCTestCase {
                                                 original: sample.originalSpeaker)
       XCTAssertEqual(choices.candidates.map { Fixture.Choice(speaker: $0.speaker, name: $0.name) }, sample.candidates, sample.name)
       XCTAssertEqual(choices.restore.map { Fixture.Choice(speaker: $0.speaker, name: $0.name) }, sample.restore, sample.name)
+    }
+  }
+
+  /// Review 2026-12-12 item 9: two people with the same name could not be told apart in the menu.
+  func testSharedSpeakerTitles() throws {
+    for sample in try fixture().titles {
+      let choices = sample.choices.map { ConversationSpeaker.Choice(speaker: $0.speaker, name: $0.name) }
+      XCTAssertEqual(ConversationSpeaker.titles(choices, display: { $0 }), sample.titles, sample.name)
     }
   }
 

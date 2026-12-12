@@ -46,6 +46,15 @@ class ConversationSpeakerCorrectionTest {
         }
     }
 
+    /** Review 2026-12-12 item 9: two people with the same name could not be told apart in the picker. */
+    @Test fun sharedSpeakerTitles() {
+        for (sample in fixture.objects("titles")) {
+            val choices = sample.objects("choices").map { SpeakerChoice(it.getString("speaker"), it.text("name")) }
+            val titles = sample.getJSONArray("titles").let { list -> (0 until list.length()).map(list::getString) }
+            assertEquals(sample.getString("name"), titles, speakerChoiceTitles(choices) { it })
+        }
+    }
+
     /** Review 2026-12-12 item 4: each shown line rescanned the whole transcript for its candidates. */
     @Test fun aLongTranscriptIsScannedForSpeakersOnce() {
         val body = (0 until 2_000).joinToString("\n") { "[10:%02d:%02d] %s：第 %d 句".format(it / 60 % 60, it % 60,
