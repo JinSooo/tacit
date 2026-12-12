@@ -37,7 +37,7 @@ class SegmentDeletePowerLossDeviceTest {
     private fun body(index: Int) = (if (index == 0) lines else lines.reversed()).joinToString("\n") { "对方：$it" }
 
     private val request = InstrumentationRegistry.getArguments().getString("powercut")
-    private val name = "powercut-" + (request?.substringAfter(':') ?: Ids.next())
+    private val name = "segment-powercut-" + (request?.substringAfter(':') ?: Ids.next())
     private val base = runner.targetContext
     private val dir = File(base.noBackupFilesDir, name)
     private val baseline = File(dir, "baseline.json")
@@ -144,6 +144,8 @@ class SegmentDeletePowerLossDeviceTest {
     }
 
     private fun verify(plan: SegmentDeletePlan, hashes: JSONObject, phase: SegmentPhase, decision: String) {
+        val journal = File(dir, "history.db-journal")
+        Log.i("TacitPowerCut", "PREOPEN journal=${journal.exists()} size=${journal.length()} op=${plan.opId}")
         val commit = decision == "commit"
         withStorage { vault, store ->
             val engine = SegmentDeleteAudio(store, vault, Any())
