@@ -286,7 +286,7 @@
     <string name="saved">Saved</string>
     <string name="scan_mac_qr">Scan the QR code on your computer</string>
     <string name="search">Search</string>
-    <string name="search_no_results">No results found</string>
+    <string name="search_no_results">No results on this phone</string>
     <string name="ask">Ask</string>
     <string name="ask_looking">Looking…</string>
     <string name="ask_follow_up">Ask a follow-up</string>
@@ -297,8 +297,11 @@
     <string name="ask_budget">Today\'s model usage limit is reached. You can ask again tomorrow.</string>
     <string name="ask_paused">The model service is unavailable for now. You can ask again after %1$s.</string>
     <string name="search_phone_conversations">Search conversations on this phone</string>
-    <string name="search_phone_and_timeline">Search conversations and the timeline</string>
-    <string name="search_ask_instead">Ask about all records</string>
+    <string name="search_phone_and_timeline">Search phone conversations and synced timeline</string>
+    <string name="search_ask_computer">Ask about records on your computer</string>
+    <string name="search_ask_phone">Ask about conversations on this phone</string>
+    <string name="ask_computer_scope">Searched records on your computer</string>
+    <string name="ask_phone_scope">Searched only conversations on this phone</string>
     <string name="clear_search">Clear</string>
     <string name="select_date">Choose date</string>
     <string name="service_address">Service address</string>
