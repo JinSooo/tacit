@@ -337,6 +337,10 @@ const clause = guard("clause"), all = guard("all"), recordScope = guard("recordS
 const preliminary = (item: AskEvidence) => proposal.test(item.quote) && !decision.test(item.quote);
 const content = (item: AskEvidence) => item.quote.replace(speechMarker, "").trim().toLowerCase();
 
+function subjectTerms(keywords: string[]) {
+  return keywords.filter(word => word.length >= 2 && !generic.test(word) && !change.test(word) && !proposal.test(word));
+}
+
 // A two-character term coined by the planner can be separated in the question
 // and final wording. Keep both characters in order and require the same heading.
 function separated(word: string, text: string) {
@@ -349,11 +353,11 @@ function separated(word: string, text: string) {
  * passages themselves, tied to the question or the claim, even within one version. */
 function sameMatter(old: AskEvidence, other: AskEvidence, keywords: string[], wording: string) {
   const a = content(old), b = content(other);
-  const prefix = heading.exec(a)?.[0];
-  const offset = prefix && b.startsWith(prefix) ? prefix.length : 0;
+  const prefix = heading.exec(a);
+  if (prefix && keywords.includes(prefix[1]) && !b.includes(prefix[1])) return false;
+  const offset = prefix && b.startsWith(prefix[0]) ? prefix[0].length : 0;
+  const left = a.slice(offset), right = b.slice(offset);
   return keywords.some(word => {
-    if (word.length < 2 || generic.test(word) || change.test(word) || proposal.test(word)) return false;
-    const left = a.slice(offset), right = b.slice(offset);
     if (offset && left.includes(word) && separated(word, wording) && separated(word, right)) return true;
     if (!wording.includes(word) || !left.includes(word) || !right.includes(word)) return false;
     // Even without punctuation a repeated project prefix alone is ambiguous.
@@ -375,12 +379,13 @@ function decisionLookup(input: AskInput, queries: AskQuery[], evidence: AskEvide
   if (!refs.length || !refs.every(preliminary)) return;
   const question = input.question.toLowerCase(), draft = content(refs[0]);
   const title = heading.exec(draft)?.[1];
+  const project = title && !proposal.test(title) ? title : "";
   const tried = (words: string) => queries.some(q => q.keywords.toLowerCase() === words.toLowerCase());
   let fallback: AskQuery | undefined;
   for (const query of queries) {
     const words = query.keywords.split(" ").filter(word => word && draft.includes(word.toLowerCase()) && !proposal.test(word));
     if (!words.length) continue;
-    const shared = words.filter(word => question.includes(word.toLowerCase()) && !generic.test(word));
+    const shared = words.filter(word => (question.includes(word.toLowerCase()) || project.includes(word.toLowerCase())) && !generic.test(word));
     const subject = shared.find(word => title?.includes(word.toLowerCase()) && word.length >= 2);
     const split = words.find(word => !question.includes(word) && separated(word, question) && !title?.includes(word));
     if (subject && split) {
@@ -388,7 +393,7 @@ function decisionLookup(input: AskInput, queries: AskQuery[], evidence: AskEvide
       if (!tried(keywords) && keywords.length <= contract.querySchema.properties.keywords.maxLength) return { ...query, keywords };
     }
     let keywords = (shared.length ? shared : words).join(" ");
-    const headingOnly = title?.includes(keywords.toLowerCase());
+    const headingOnly = project.includes(keywords.toLowerCase());
     if (headingOnly || tried(keywords)) keywords += " " + PROMPTS[input.language].decisionKeyword;
     if (keywords.length > contract.querySchema.properties.keywords.maxLength || tried(keywords)) continue;
     if (!headingOnly) return { ...query, keywords };
@@ -421,7 +426,17 @@ export function checkAskAnswer(
   const question = input.question.replace(calendar, " ");
   const sentences: AnswerOutput["sentences"] = [];
   const quoted = new Set<number>();
-  const keywords = queries.flatMap(query => query.keywords.toLowerCase().split(" ")).filter(Boolean);
+  const keywords = subjectTerms(queries.flatMap(query => query.keywords.toLowerCase().split(" ")));
+  // Never repair invalid citations. On abstention, quote a sole draft only when
+  // a subject in the question occurs outside the common topic heading.
+  if (!raw?.length && evidence.length === 1 && preliminary(evidence[0])) {
+    const draft = content(evidence[0]);
+    const title = heading.exec(draft)?.[1];
+    const body = title && keywords.includes(title) ? draft.slice(title.length + 1) : draft;
+    if (keywords.some(word => body.includes(word) && input.question.toLowerCase().includes(word))) {
+      lines.push({ text: evidence[0].quote, cites: [evidence[0].n] });
+    }
+  }
   const onlyDrafts = lines.every(line => line.cites.every(n => preliminary(known.get(n)!)));
   for (const line of lines) {
     const refs = line.cites.map(n => known.get(n)!);

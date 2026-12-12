@@ -138,12 +138,13 @@ private fun separated(word: String, text: String): Boolean {
 private fun sameMatter(old: AskEvidence, other: AskEvidence, keywords: List<String>, wording: String): Boolean {
     val a = old.content()
     val b = other.content()
-    val prefix = heading.find(a)?.value
-    val offset = if (prefix != null && b.startsWith(prefix)) prefix.length else 0
+    val prefix = heading.find(a)
+    val title = prefix?.groupValues?.get(1)
+    if (title != null && title in keywords && title !in b) return false
+    val offset = if (prefix != null && b.startsWith(prefix.value)) prefix.value.length else 0
     val left = a.drop(offset)
     val right = b.drop(offset)
     return keywords.any { word ->
-        if (word.length < 2 || generic.matches(word) || change.containsMatchIn(word) || proposal.containsMatchIn(word)) return@any false
         if (offset > 0 && word in left && separated(word, wording) && separated(word, right)) return@any true
         if (word !in wording || word !in left || word !in right) return@any false
         if (offset == 0 && a.startsWith(word) && b.startsWith(word)) {
@@ -165,13 +166,14 @@ internal fun decisionLookup(
     if (refs.isEmpty() || !refs.all(AskEvidence::preliminary)) return null
     val draft = refs.first().content()
     val title = heading.find(draft)?.groupValues?.get(1).orEmpty()
+    val project = title.takeUnless(proposal::containsMatchIn).orEmpty()
     val wording = question.lowercase()
     fun tried(words: String) = queries.any { it.keywords.equals(words, ignoreCase = true) }
     var fallback: AskQuery? = null
     for (query in queries) {
         val words = query.keywords.split(' ').filter { it.isNotEmpty() && it.lowercase() in draft && !proposal.containsMatchIn(it) }
         if (words.isEmpty()) continue
-        val shared = words.filter { it.lowercase() in wording && !generic.matches(it) }
+        val shared = words.filter { (it.lowercase() in wording || it.lowercase() in project) && !generic.matches(it) }
         val subject = shared.firstOrNull { it.lowercase() in title && it.length >= 2 }
         val split = words.firstOrNull { it !in wording && separated(it, wording) && it !in title }
         if (subject != null && split != null) {
@@ -179,7 +181,7 @@ internal fun decisionLookup(
             if (!tried(keywords) && keywords.length <= AskContract.maxKeywordLength) return query.copy(keywords = keywords)
         }
         var keywords = shared.ifEmpty { words }.joinToString(" ")
-        val headingOnly = keywords.lowercase() in title
+        val headingOnly = keywords.lowercase() in project
         if (headingOnly || tried(keywords)) keywords += " " + AskContract.prompts(language).getString("decisionKeyword")
         if (keywords.length > AskContract.maxKeywordLength || tried(keywords)) continue
         if (!headingOnly) return query.copy(keywords = keywords)
@@ -203,10 +205,20 @@ internal fun checkAskAnswer(
     quoteOnlyThrough: Int = 0,
 ): CheckedAskAnswer {
     val known = evidence.associateBy(AskEvidence::n)
-    val lines = checkCitations(raw, known.keys.toList()).sentences
+    val lines = checkCitations(raw, known.keys.toList()).sentences.toMutableList()
     val p = AskContract.prompts(language)
     val request = question.replace(calendar, " ")
-    val keywords = queries.flatMap { it.keywords.lowercase().split(' ') }.filter(String::isNotEmpty)
+    val keywords = queries.flatMap { it.keywords.lowercase().split(' ') }.filter {
+        it.length >= 2 && !generic.matches(it) && !change.containsMatchIn(it) && !proposal.containsMatchIn(it)
+    }
+    // An invalid citation is not an abstention. A shared heading alone is insufficient.
+    if (raw.length() == 0 && evidence.size == 1 && evidence.single().preliminary()) {
+        val item = evidence.single()
+        val draft = item.content()
+        val title = heading.find(draft)?.groupValues?.get(1)
+        val body = if (title != null && title in keywords) draft.drop(title.length + 1) else draft
+        if (keywords.any { it in body && it in question.lowercase() }) lines += AskSentence(item.quote, listOf(item.n))
+    }
     val quoted = mutableSetOf<Int>()
     val sentences = mutableListOf<AskSentence>()
     val onlyDrafts = lines.all { line -> line.cites.all { known.getValue(it).preliminary() } }
