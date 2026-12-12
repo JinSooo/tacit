@@ -53,8 +53,7 @@ export function operationAccess(role: DeviceRole, op: string): "allow" | "deny" 
   if (projectionOps.has(op)) return role === "collect" ? "deny" : "allow";
   if (op === "records.agent-reads") return role === "admin" ? "allow" : "deny";
   if (projectionReads.has(op) || projectionRequests.has(op) || viewOps.has(op) || op.startsWith("timeline.") || statusOps.has(op)) return projectionRoles(role) ? "allow" : "deny";
-  // AI queries include private originals by design, so a view device must not reach them (2026-11-24 review:
-  // phones now default to view, and agent.* let them bypass include_private=false).
+  // Only agent and admin identities can use agent.*. Both receive public records only.
   if (agentOps.has(op)) return role === "agent" || role === "admin" ? "allow" : "deny";
   if (adminOps.has(op) || /^(?:facts|pending|settings|devices|runtime|audio\.settings)\./.test(op)) {
     return role === "admin" ? "allow" : "deny";
