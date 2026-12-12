@@ -129,6 +129,7 @@ struct QuoteMarkSearchResults: View {
   let query: String
   let filter: TimelineSearchReading.Filter
   let binding: HubBinding.Route
+  let showEmpty: Bool
   @Environment(ViewerStore.self) private var store
   @State private var result: QuoteMarkPage?
   @State private var failed = false
@@ -142,7 +143,7 @@ struct QuoteMarkSearchResults: View {
       if failed {
         Placeholder(kind: .error(L10n.text(zh: "暂时读不到重点原话。", en: "Marked quotes are unavailable.")) { retry += 1 }, readingScale: readingScale)
       } else if let result, active {
-        if result.marks.isEmpty {
+        if result.marks.isEmpty && showEmpty {
           Text(L10n.text(zh: "没有符合条件的重点原话", en: "No matching marked quotes"))
             .font(.system(size: TextSize.scaled(TextSize.body, readingScale))).foregroundStyle(Palette.muted)
             .padding(.horizontal, TimelineReadingLayout.edge)

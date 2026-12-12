@@ -25,6 +25,7 @@ import { createLLM, type LLMRequest, type ReadKey, type Spawn } from "./llm/inde
 import { classifyModelError, modelErrorCategory, type ModelErrorCategory } from "./llm/error-category.ts";
 import type { HubMode } from "./hub-json.ts";
 import contract from "./ask-contract.json";
+import { applyAskScope, markedEvidence, parseAskScope, withdrawnAskMark, type AskScope } from "./ask-scope.ts";
 
 /** 用途单独记为问问：模型用量、运行记录和读取审计都用这个名字。 */
 export const ASK_TASK = "ask";
@@ -43,13 +44,13 @@ export const ASK_SOURCES = [...new Set([...AGENT_SESSION_SOURCES, ...AUDIO_SOURC
   "manual.note", "manual.agent"])].sort();
 
 export type AskTurn = { question: string; answer: string };
-export type AskInput = { question: string; history: AskTurn[]; language: Lang };
+export type AskInput = { question: string; history: AskTurn[]; language: Lang; scope?: AskScope };
 export type AskQuery = { keywords: string; from: string | null; to: string | null; source: string | null };
 type Plan = { queries: AskQuery[]; date_range: { from: string; to: string } | null };
 type AnswerOutput = { status: "answer" | "need_more"; sentences: { text: string; cites: number[] }[]; queries: AskQuery[] };
 export type AskEvidence = {
   n: number; id: string; record_id: string; version_id: string;
-  title: string; source: string; t_start: string; quote: string; activity?: string;
+  title: string; source: string; t_start: string; quote: string; activity?: string; mark_id?: string;
 };
 export type AskResult =
   | { status: "answered"; sentences: { text: string; cites: number[] }[]; evidence: AskEvidence[]; queries: AskQuery[] }
@@ -76,7 +77,7 @@ const text = (value: unknown, max: number, name: string, allowEmpty = false) => 
 export function parseAskInput(body: unknown, fallback: Lang): AskInput {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new InputError("请求体必须是对象");
   const input = body as Record<string, unknown>;
-  if (Object.keys(input).some(key => !["question", "history", "language"].includes(key))) throw new InputError("只接受 question、history 和 language");
+  if (Object.keys(input).some(key => !["question", "history", "language", "scope"].includes(key))) throw new InputError("只接受 question、history、language 和 scope");
   const question = text(input.question, MAX_QUESTION, "question");
   const rawHistory = input.history ?? [];
   if (!Array.isArray(rawHistory) || rawHistory.length > MAX_HISTORY) throw new InputError(`history 最多 ${MAX_HISTORY} 轮`);
@@ -89,7 +90,7 @@ export function parseAskInput(body: unknown, fallback: Lang): AskInput {
   });
   const language = input.language === undefined ? fallback : parseLang(input.language);
   if (!language) throw new InputError('language 必须是 "zh" 或 "en"');
-  return { question, history, language };
+  return { question, history, language, scope: parseAskScope(input.scope) };
 }
 
 // ---------------- 提示词 ----------------
@@ -172,18 +173,21 @@ function validDay(value: string | null) {
   return value !== null && localDayStart(value) !== null ? value : null;
 }
 
-function normalizeQueries(raw: AskQuery[]): AskQuery[] {
+function normalizeQueries(raw: AskQuery[], scope?: AskScope): AskQuery[] {
   const seen = new Set<string>(), queries: AskQuery[] = [];
   for (const query of raw.slice(0, MAX_QUERIES)) {
     const keywords = oneLine(query.keywords ?? "").slice(0, 120);
     let from = validDay(query.from), to = validDay(query.to);
     if (from && to && from > to) [from, to] = [to, from];
     const source = query.source && ASK_SOURCES.includes(query.source) ? query.source : null;
-    if (!keywords && !from && !to && !source) continue;
-    const key = JSON.stringify([keywords.toLowerCase(), from, to, source]);
+    if (scope && (query.from && !from || query.to && !to || query.source && !source)) continue;
+    if (!keywords && !from && !to && !source && !scope) continue;
+    const scoped = applyAskScope({ keywords, from, to, source }, scope);
+    if (!scoped) continue;
+    const key = JSON.stringify([keywords.toLowerCase(), scoped.from, scoped.to, scoped.source]);
     if (seen.has(key)) continue;
     seen.add(key);
-    queries.push({ keywords, from, to, source });
+    queries.push(scoped);
   }
   return queries;
 }
@@ -193,7 +197,8 @@ class EvidenceSet {
   private readonly versions = new Set<string>();
   private readonly reads: AgentReads;
   private readonly store: DistillStore;
-  constructor(private readonly hub: HubDB) { this.reads = new AgentReads(hub); this.store = new DistillStore(hub); }
+  partial = false;
+  constructor(private readonly hub: HubDB, private readonly scope?: AskScope) { this.reads = new AgentReads(hub); this.store = new DistillStore(hub); }
 
   /** 私密、已退出整理的不进证据；屏幕和网页只给标题（正文不进整理）。 */
   private add(versionId: string, snippet: string | undefined, activity?: string) {
@@ -213,6 +218,12 @@ class EvidenceSet {
   }
 
   search(query: AskQuery) {
+    if (this.scope?.marked_only) {
+      const { added, partial } = markedEvidence(this.hub, query, this.items);
+      this.items.push(...added);
+      this.partial ||= partial;
+      return;
+    }
     const params = new URLSearchParams({ limit: String(PER_QUERY) });
     if (query.keywords) params.set("q", query.keywords);
     if (query.from) params.set("from", query.from);
@@ -329,7 +340,7 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
     const result = await llm.complete<T>(req);
     pending = [];
     if (delivered && (result.ok || READ_BY_SERVICE.has(modelErrorCategory(classifyModelError(result.error))))) reached = true;
-    if (revision !== contentRevision(hub)) {
+    if (revision !== contentRevision(hub) || input.scope?.marked_only && withdrawnAskMark(hub, sent)) {
       discardedCall(hub, result.call_id);
       return { ok: false, error: "unknown" };
     }
@@ -341,13 +352,21 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
   try {
     const plan = await call<Plan>(p.planSystem.join("\n"), planPrompt(input, now()), PLAN_SCHEMA, PLAN_TIMEOUT_MS);
     if (!plan.ok) return { status: "error", error: plan.error, queries };
-    queries.push(...normalizeQueries(plan.data.queries));
-    const evidence = new EvidenceSet(hub);
+    queries.push(...normalizeQueries(plan.data.queries, input.scope));
+    const evidence = new EvidenceSet(hub, input.scope);
     const range = plan.data.date_range && validDay(plan.data.date_range.from) && validDay(plan.data.date_range.to)
       ? { from: plan.data.date_range.from, to: plan.data.date_range.to } : null;
     if (range && range.from > range.to) [range.from, range.to] = [range.to, range.from];
     for (const query of queries) evidence.search(query);
-    if (range) evidence.timeline(range);
+    if (range && !input.scope) evidence.timeline(range);
+    else if (range && input.scope && queries.length) {
+      // A segment can span several sources or days. Read records in the intersection, never a mixed title.
+      const scoped = applyAskScope({ keywords: "", ...range, source: null }, input.scope);
+      if (scoped && !queries.some(old => JSON.stringify(old) === JSON.stringify(scoped))) {
+        queries.push(scoped);
+        evidence.search(scoped);
+      }
+    }
 
     let final = false, answer: Call<AnswerOutput>;
     for (;;) {
@@ -357,7 +376,7 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
       if (!answer.ok) return { status: "error", error: answer.error, queries };
       // 最多补查一轮，然后必须作答。
       if (answer.data.status !== "need_more" || final) break;
-      const more = normalizeQueries(answer.data.queries ?? []).filter(query => !queries.some(old => JSON.stringify(old) === JSON.stringify(query)));
+      const more = normalizeQueries(answer.data.queries ?? [], input.scope).filter(query => !queries.some(old => JSON.stringify(old) === JSON.stringify(query)));
       final = true;
       if (!more.length) break;
       queries.push(...more);
