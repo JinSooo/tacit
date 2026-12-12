@@ -11,6 +11,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.19.0 (2026-12-12)
+
+- Change who said a line: right-click it in a recording's original text and choose **Change speaker**. Summaries, search and AI tools follow, and **Restore original speaker** undoes it.
+- After you correct a record, Ask answers from the corrected text, also under a source or date filter. When it can't confirm an amount, it lists only the quotes that state one.
+- Day overviews and timeline entries keep amounts and dates you settle or change.
+- AI tool search marks hits on a version you later corrected. Searching for a single Chinese character is faster.
+
 ### 0.18.0 (2026-12-12)
 
 - Screen text is kept for 48 hours. On upgrade, older screen text and its highlights are cleared; titles, apps, URLs and durations stay.
@@ -145,6 +152,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.17.0 (2026-12-12)
+
+- Change who said a line: long-press it in a transcript and choose **Change speaker…**. **Restore original speaker** undoes it.
+- With a Mac on 0.17.0 or earlier, Ask no longer drops your date or source filter to get an answer.
 
 ### 0.16.0 (2026-12-12)
 
