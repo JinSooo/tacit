@@ -221,6 +221,32 @@ test("a corrected Mac line follows its written speaker, not the voice stored for
   }
 });
 
+// Review 2026-12-12 item 7: a clocked line with a half-width colon was accepted but missing from the readable version.
+test("clocked lines with a half-width colon stay readable and merge under their new speaker", () => {
+  for (const source of ["mac.audio", "android.audio"]) {
+    const ctx = setup();
+    try {
+      const { db } = ctx;
+      const root = audio({ source, device: source === "mac.audio" ? "mac" : "android-aaaaaaaa",
+        body: "[10:10:01] 对方 1:橙色纸鸢交给我来挂：三点前\n[10:10:04] 对方 2：蓝色纸鸢交给你来挂" });
+      expect(db.ingest([root], source === "mac.audio" ? undefined : root.device).accepted).toBe(1);
+      expect(conversationDetail(db, root.id).turns.map(t => [t.speaker, t.text]), source).toEqual([
+        ["对方 1", "橙色纸鸢交给我来挂：三点前"], ["对方 2", "蓝色纸鸢交给你来挂"],
+      ]);
+      const meta = { expected_revision_id: root.id, line_index: 0, original_text: "橙色纸鸢交给我来挂：三点前", original_speaker: "对方 1" };
+      const result = replaceSpeaker(root, meta, "对方 2");
+      if (result.status !== 200) throw new Error("fixture edit failed");
+      expect(result.body.startsWith("[10:10:01] 对方 2:橙色")).toBe(true);
+      expect(db.ingest([edit(root, meta, result.body)]).accepted, source).toBe(1);
+      expect(conversationDetail(db, root.id).turns.map(t => [t.speaker, t.text]), source).toEqual([
+        ["对方 2", "橙色纸鸢交给我来挂：三点前，蓝色纸鸢交给你来挂"],
+      ]);
+    } finally {
+      ctx.cleanup();
+    }
+  }
+});
+
 test("a speaker change is never evidence for voices: voiceprints, the self speaker and per-line voices stay put", () => {
   const ctx = setup();
   try {
