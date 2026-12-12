@@ -64,6 +64,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
 import top.jinso.tacit.sync.LocalTimelineDay
+import top.jinso.tacit.sync.SyncCoordinator
 import top.jinso.tacit.ui.components.SourceIcon
 import top.jinso.tacit.ui.components.TextAction
 import java.time.LocalDate
@@ -98,6 +99,7 @@ internal fun ConversationSearchPage(
     timelineDays: Map<LocalDate, LocalTimelineDay> = emptyMap(),
     localRootIds: Set<String> = emptySet(),
     onTimelineHit: (String, LocalDate) -> Unit = { _, _ -> },
+    sync: SyncCoordinator = app.sync,
 ) {
     val strings = uiStrings()
     val format = uiFormat()
@@ -204,7 +206,7 @@ internal fun ConversationSearchPage(
         val phoneHistory = askSession.phoneHistory()
         val task = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val remote = computer?.let { app.sync.askComputerIfReachable(it.destination, phrase, computerHistory, format.lang, zone) }
+                val remote = computer?.let { sync.askComputerIfReachable(it.destination, phrase, computerHistory, format.lang, zone) }
                 val route = if (remote != null) checkNotNull(computer) else AskScope.Phone
                 val reply = remote ?: run {
                     if (computer != null) computerUnavailable = true

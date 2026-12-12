@@ -34,6 +34,7 @@ import top.jinso.tacit.audio.AudioRuntime
 import top.jinso.tacit.audio.PENDING_AUDIO_SEED
 import top.jinso.tacit.audio.PHONE_RELISTEN_ENABLED
 import top.jinso.tacit.data.Keys
+import top.jinso.tacit.data.Vault
 import top.jinso.tacit.data.RecordChange
 import top.jinso.tacit.data.SyncObservation
 import top.jinso.tacit.data.SyncDestination
@@ -56,16 +57,22 @@ internal data class MacStatus(
 
 internal data class SettingsCopyPeer(val destination: SyncDestination, val syncError: String?)
 
-internal class SyncCoordinator(private val app: TacitApp) {
+internal class SyncCoordinator(
+    private val app: TacitApp,
+    private val openVault: () -> Vault = { app.vault },
+    timelineDisk: TimelineDisk = EncryptedTimelineDisk(app),
+    private val syncObservations: SyncObservations = SyncObservations { result, destination ->
+        app.recentOperations.record(result, destination)
+    },
+) {
     private val mutex = Mutex()
     private data class PendingPair(val invite: Invitation, val keys: AsymmetricCipherKeyPair, val relay: RelayPairRequest)
     private var pendingPair: PendingPair? = null
-    private val vault get() = app.vault
-    private val timelineCache = TimelineCache(EncryptedTimelineDisk(app), deletedRecords = { vault.deletedRecordIds(it) })
+    private val vault get() = openVault()
+    private val timelineCache = TimelineCache(timelineDisk, deletedRecords = { vault.deletedRecordIds(it) })
     private val timeline = TimelineSync(timelineCache)
     private val relayBackoff = RelayRateLimit(SystemClock::elapsedRealtime)
     private val recentPublisher = RecentOperationPublisher()
-    private val syncObservations = SyncObservations { result, destination -> app.recentOperations.record(result, destination) }
     private val operationRelayBackoff = RelayRateLimit(SystemClock::elapsedRealtime)
     private val directDiscovery = DirectDiscoveryBackoff(SystemClock::elapsedRealtime)
     private val originalReads = Mutex()
