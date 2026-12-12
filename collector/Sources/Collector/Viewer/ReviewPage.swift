@@ -63,6 +63,7 @@ private struct ReviewDayContent: View {
     case failure(String)
   }
   @State private var showingRecovery = false
+  @State private var showingWeek = false
   /// 键盘选中的那一段（简约档）。↑↓ 换段，回车或空格展开收起，Esc 收起；和搜索结果同一种选中样子。
   @State private var picked: String?
   @State private var setupPlaying = false
@@ -210,6 +211,7 @@ private struct ReviewDayContent: View {
         await WindowVisibility.pause(.seconds(120))
       }
     }
+    .sheet(isPresented: $showingWeek) { WeekReviewSheet(day: selectedDay, today: today) }
     .sheet(isPresented: $showingRecovery) {
       if let service = store.recordingRecovery {
         RecordingRecoverySheet(audio: service, day: day, state: reading.recovery) { reading.refresh += 1 }
@@ -472,6 +474,9 @@ private struct ReviewDayContent: View {
     if density == .compact || !reading.recovery.recordings.isEmpty {
       Section {
         if density == .compact { Button(L10n.allRecordsForThisDay) { store.showDayRecords(day) } }
+        if density == .compact, filter.device == nil {
+          Button(L10n.text(zh: "这一周…", en: "Week in review…")) { showingWeek = true }
+        }
         // 没认出声音的录音由系统自己消化（到保留期自动删除），想找回时才从这里打开。
         if !reading.recovery.recordings.isEmpty {
           Button(L10n.text(zh: "没转写的录音…", en: "Recordings not transcribed…")) { showingRecovery = true }

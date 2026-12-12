@@ -684,10 +684,18 @@ import java.util.concurrent.CompletableFuture
         )
     }
     if (showDatePicker) {
+        val week = if (selectedDevice == null) weekDates(day, today).mapNotNull { date ->
+            val cached = timeline[date]
+            val titles = cached?.entries.orEmpty().map { it.item }
+                .filterNot { it.draft || it.quiet || it.focus }.map { it.title }
+            val phone = local[date].orEmpty().filterNot { it.private }.mapNotNull { recorded?.summaries?.get(it.key)?.title }
+            weekLine(cached?.overview, titles + phone).takeIf(String::isNotEmpty)?.let { date to it }
+        } else emptyList()
         TimelineDatePickerSheet(
             selected = day,
             today = today,
             availableDays = availableDays,
+            week = week,
             onSelect = { chosen ->
                 onDay(chosen)
                 showDatePicker = false
