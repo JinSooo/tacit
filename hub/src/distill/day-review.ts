@@ -931,6 +931,24 @@ function overlappingRecords(rows: ReviewRecord[], candidate: Candidate) {
     .sort((x,y) => Date.parse(x.at)-Date.parse(y.at) || x.id.localeCompare(y.id));
 }
 
+// Only an already-matched conversation can share an utterance. Keep the original
+// records, their dependencies and every differing word, including late corrections.
+function sharedSpeech(entries: UnnumberedEvidence[], primary: ReviewRecord[]) {
+  const devices = new Map(primary.map(r => [r.id, r.device]));
+  const first = new Map<string, string>();
+  return entries.filter(entry => {
+    const device = devices.get(entry.reference.id);
+    if (!device || !entry.audioTimed || !AUDIO_SOURCES.has(entry.source)) return true;
+    // The phone retains its device-local "对方 N" marker. Mac omits the generic label.
+    const speaker = entry.speaker?.match(/^对方\s*\d*$/u) ? undefined : entry.speaker;
+    const key = JSON.stringify([entry.at, entry.role, speaker, entry.text]);
+    const prior = first.get(key);
+    if (prior !== undefined) return prior === device;
+    first.set(key, device);
+    return true;
+  });
+}
+
 function reviewSegments(rows: ReviewRecord[], selected: Candidate[], evidenceLimit?: number) {
   const projectNames = new Map(rows.flatMap(r => r.projectId && r.projectName ? [[r.projectId, r.projectName] as const] : []));
   const baseLimit = evidenceLimit ?? Math.max(4, Math.floor(120 / Math.max(1, selected.length)));
@@ -941,7 +959,8 @@ function reviewSegments(rows: ReviewRecord[], selected: Candidate[], evidenceLim
     const apps = timelineApps(overlapping);
     const records = recordMembership(a, overlapping);
     const primaryIds = new Set(a.primary.map(r => r.id));
-    const entries = [...new Map(records.flatMap(r => r.evidence.filter(entry => evidenceInPiece(entry, r, a))).map(e => [JSON.stringify([e.reference.id,e.at,e.role,e.text]),e])).values()];
+    const unique = [...new Map(records.flatMap(r => r.evidence.filter(entry => evidenceInPiece(entry, r, a))).map(e => [JSON.stringify([e.reference.id,e.at,e.role,e.text]),e])).values()];
+    const entries = a.activity.combinedAudio ? sharedSpeech(unique, a.primary) : unique;
     const direct = entries.filter(e => primaryIds.has(e.reference.id) || a.primary.some(r => r.related?.some(related => related.id === e.reference.id)));
     const directEntries = new Set(direct);
     const secondary = direct.length ? sampleDayEvidence(entries.filter(e => !directEntries.has(e)),
