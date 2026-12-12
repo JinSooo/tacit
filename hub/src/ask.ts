@@ -491,16 +491,34 @@ export function checkAskAnswer(
     // A sample cannot establish an aggregate. Keep an explicit amendment visible
     // for an ordinary quantity question without inferring a total from either row.
     const warnCount = total && (partial || !amount) && (aggregate || !newer && !onlyDrafts);
+    function showQuote(item: AskEvidence) {
+      if (quoted.has(item.n)) return;
+      quoted.add(item.n);
+      const quote = item.quote ? p.quoted.replace("{quote}", () => item.quote) : p.uncertain;
+      const prefix = onlyDrafts && (!newer || preliminary(newer)) && quoted.size === 1 ? p.preliminary : "";
+      sentences.push({ text: prefix + quote, cites: [item.n] });
+    }
     if (warnCount || partial && extremes) {
-      const count = new Set(evidence.map(item => item.record_id)).size;
-      const warning = warnCount ? p.recordCount.replace("{count}", String(count)) : p.incomplete;
-      const cites = [...line.cites];
-      if (warnCount) for (const item of evidence) {
-        if (cites.length >= MAX_CITATIONS) break;
-        if (!cites.includes(item.n) && (refs.some(old => old.record_id === item.record_id || old.quote === item.quote) ||
-            related(item))) cites.push(item.n);
+      const matches = evidence.filter(item => refs.some(old => old.record_id === item.record_id || old.quote === item.quote) ||
+        related(item));
+      const warning = aggregate ? p.recordCount.replace("{count}", String(new Set(evidence.map(item => item.record_id)).size))
+        : partial ? p.incomplete : undefined;
+      const addWarning = warning && !sentences.some(s => s.text === warning);
+      // Reserve room for the caveat. Quote in evidence order, but cite the affected line first on the caveat.
+      const slots = ANSWER_SCHEMA.properties.sentences.maxItems - sentences.length;
+      let remaining = Math.min(MAX_CITATIONS, slots - (addWarning ? 1 : 0));
+      const shown = new Set([...quoted].map(n => known.get(n)!.quote));
+      for (const item of matches) {
+        if (remaining <= 0) break;
+        if (shown.has(item.quote)) continue;
+        shown.add(item.quote);
+        showQuote(item);
+        remaining--;
       }
-      if (!sentences.some(s => s.text === warning)) sentences.push({ text: warning, cites });
+      if (addWarning) {
+        const cites = [...new Set([...line.cites, ...matches.map(item => item.n)])].slice(0, MAX_CITATIONS);
+        sentences.push({ text: warning, cites });
+      }
       continue;
     }
     const risky = sensitive.test(input.question) || [line.text, ...refs.map(item => item.quote.replace(speechMarker, ""))]
@@ -509,13 +527,7 @@ export function checkAskAnswer(
       sentences.push(line);
       continue;
     }
-    for (const item of newer ? [newer, ...refs] : refs) {
-      if (quoted.has(item.n)) continue;
-      quoted.add(item.n);
-      const quote = item.quote ? p.quoted.replace("{quote}", () => item.quote) : p.uncertain;
-      const prefix = onlyDrafts && (!newer || preliminary(newer)) && quoted.size === 1 ? p.preliminary : "";
-      sentences.push({ text: prefix + quote, cites: [item.n] });
-    }
+    for (const item of newer ? [newer, ...refs] : refs) showQuote(item);
   }
   sentences.splice(ANSWER_SCHEMA.properties.sentences.maxItems);
   if (!sentences.length) return { status: "not_found", queries };
