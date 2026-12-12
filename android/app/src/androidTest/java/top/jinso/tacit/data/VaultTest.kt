@@ -45,6 +45,26 @@ class VaultTest {
         }
         created.clear()
     }
+    @Test fun rollbackJournalDeletionIsSyncedOnEveryOpen() {
+        val context = isolated()
+        val prefs = Preferences(context)
+        repeat(2) {
+            Vault(context, prefs).useVault { vault ->
+                // PRAGMAs are connection-local. A separate connection would report its own default.
+                val db = Vault::class.java.getDeclaredField("storage").apply { isAccessible = true }
+                    .get(vault) as SQLiteDatabase
+                db.rawQuery("PRAGMA journal_mode", emptyArray<String>()).use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("delete", it.getString(0).lowercase())
+                }
+                db.rawQuery("PRAGMA synchronous", emptyArray<String>()).use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals(3, it.getInt(0))
+                }
+            }
+        }
+    }
+
     @Test fun encryptedRoundTripRedactionDedupCorrectionAndTrueDelete() {
         val context=isolated();val prefs=Preferences(context);prefs.setEnabled(Sources.AUDIO,true)
         var vault=Vault(context,prefs)
