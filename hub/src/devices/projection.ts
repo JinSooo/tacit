@@ -10,6 +10,7 @@ import { flushAgentAudit } from "../agent-audit.ts";
 import { conversationDetail } from "../conversations.ts";
 import { conversationRelistenReading, relistenReadRevision, type RelistenLine } from "../conversation-relisten.ts";
 import { recordListCursor, type HubDB, type StoredRecord } from "../db.ts";
+import { SCREEN_SOURCES, sourceList } from "../record-sources.ts";
 import { InputError } from "../input-error.ts";
 import type { DraftItem, ReviewDetail, ReviewItem } from "../distill/day-review.ts";
 import { decisionHistory, readDecisionHistory } from "../distill/decision-history.ts";
@@ -320,6 +321,7 @@ export class Projection {
   }
 
   private dayItem(date: string, item: ReviewItem) {
+    if (item.kind === "focus") return this.publicEvidence(item.record_ids);
     return canShareTimelineItem(item, this.inputs(date), id => this.public(id));
   }
 
@@ -330,21 +332,23 @@ export class Projection {
   }
 
   private cleanItem(item: ReviewItem | DraftItem) {
-    const { id, title, t_start, t_end, active_seconds, active_intervals, sources, apps, record_ids, project_id } = item;
+    const { id, title, t_start, t_end, active_seconds, active_intervals, sources, apps, record_ids, project_id, quiet, kind } = item;
     const thread = (item as DraftItem).thread_id;
     const fields = { id, title, t_start, t_end, active_seconds, sources,
+      ...(quiet && { quiet }), ...(kind && { kind }),
       apps: apps?.map(({ source, app, name }) => ({ source, app, ...(typeof name === "string" ? { name } : {}) })),
       record_ids, devices: this.store.recordDevices(record_ids), project_id: project_id && this.projectData(project_id) ? project_id : null,
       ...(Array.isArray(active_intervals) ? { active_intervals: active_intervals.flatMap(interval =>
         typeof interval?.start === "string" && typeof interval.end === "string" ? [{ start: interval.start, end: interval.end }] : [],
       ) } : {}),
       ...(thread && this.threadAccess(thread) !== "hidden" ? { thread_id: thread } : {}) };
-    return "excerpt" in item ? { ...fields, excerpt: item.excerpt, ...(item.late ? { late: true } : {}) } : { ...fields, description: item.description,
+    return "excerpt" in item ? { ...fields, excerpt: item.excerpt,
+      ...(kind === "focus" ? { description: item.description } : {}), ...(item.late ? { late: true } : {}) } : { ...fields, description: item.description,
       evidence: item.evidence.map(({ id, at, source, title }) => ({ id, at, source, title })) };
   }
 
   private dayData(date: string, historicalDrafts: boolean) {
-    const row = this.store.dayView(date, { now: this.clock, historicalDrafts });
+    const row = this.store.dayView(date, { now: this.clock, historicalDrafts, focus: true });
     if (!row) return null;
     const original = this.inputs(date);
     const visible = (row.detail?.items ?? []) as ReviewItem[];
@@ -500,9 +504,9 @@ export class Projection {
       case "project.evidence.get": {
         const id = recordID(body.record_id);
         this.requireProjectEvidence(body.project_id, id);
-        return this.recordsGet({ ids: [id], include_corrections: true, cursor: body.cursor }, max, false, true);
+        return this.sql.transaction(() => this.recordsGet({ ids: [id], include_corrections: true, cursor: body.cursor }, max, false, true))();
       }
-      case "records.get": return this.recordsGet(body, max, includePrivate);
+      case "records.get": return this.sql.transaction(() => this.recordsGet(body, max, includePrivate))();
       case "records.sources": result = this.recordSources(body.from, body.to, includePrivate); break;
       case "quote-marks.get": return new QuoteMarks(this.hub).get(body.id);
       case "quote-marks.list": result = new QuoteMarks(this.hub).list(body); break;
@@ -620,7 +624,14 @@ export class Projection {
     const scope = includePrivate ? [true] : publicCorrectionsOnly ? ["project.evidence"] : [];
     const key = createHash("sha256").update(JSON.stringify([ids, corrections, ...scope])).digest("base64url");
     const contentRevision = this.store.getState<number>("content_revision") ?? 0;
-    const revision = publicCorrectionsOnly ? contentRevision : `${contentRevision}/${this.store.getState<number>(relistenReadRevision) ?? 0}`;
+    const baseline = publicCorrectionsOnly ? contentRevision : `${contentRevision}/${this.store.getState<number>(relistenReadRevision) ?? 0}`;
+    const expired = this.sql.prepare<[string], { id: string }>(`
+      SELECT r.id FROM json_each(?) ids CROSS JOIN records r ON r.id=ids.value
+      WHERE r.source IN (${sourceList(SCREEN_SOURCES)}) AND r.body=''
+        AND json_type(r.context,'$.extra.body_expired_at')='text' ORDER BY r.id
+    `).all(JSON.stringify(ids));
+    // Include every requested root so even a fully read earlier page cannot survive expiration.
+    const revision = expired.length ? `${baseline}/${createHash("sha256").update(JSON.stringify(expired)).digest("base64url")}` : baseline;
     let index = 0, part = 0, offset = 0;
     const cursor = (i: number, p: number, at: number) => encode([key, revision, i, p, at]);
     if (body.cursor !== undefined) {
@@ -646,7 +657,8 @@ export class Projection {
         const entry = versions[part]!;
         const visible = includePrivate || this.public(entry.id);
         const { id: version, device, source, kind, t_start, t_end, title, source_ref, context, people, capture, sensitivity, redactions, corrects, t_received } = entry;
-        const meta = visible ? { id: version, device, source, kind, t_start, t_end, title, source_ref, context, people, capture, sensitivity, redactions, corrects, t_received, schema: entry.schema }
+        const meta = visible ? { id: version, device, source, kind, t_start, t_end, title, source_ref, context, people, capture,
+          sensitivity, redactions, corrects, t_received, schema: entry.schema, body_expired: entry.body_expired }
           : { id: version, redacted_private: true };
         const points = visible ? Array.from(entry.body) : [];
         const edits = visible && relisten?.revision_id === version && relisten.lines.length

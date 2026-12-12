@@ -6,6 +6,7 @@ import type { NameSpellingProposal } from "../conversation-name-spelling.ts";
 // - 每个新 fact 必须引用至少一条输入里出现过的 record id，调用方会校验，引用不到的丢弃。
 
 import type { Lang } from "../../../packages/i18n/language.ts";
+import type { RecordContext } from "../../../packages/record/index.ts";
 import { hasCjkLeakage, summaryLength } from "../i18n/units.ts";
 import * as zh from "./prompts/zh.ts";
 import * as en from "./prompts/en.ts";
@@ -35,6 +36,7 @@ export interface FrameView {
   repos?: string[];       // 项目候选线索，不等同于事项身份。
   private: boolean;
   records: { id: string; source: string; title: string; excerpt: string;
+    context?: RecordContext;
     recorded_at?: string; recorded_until?: string; query_dates?: { parameter: string; value: string }[];
     part?: { start: number; end: number; total: number }; conversation_id?: string; conversation_summary?: { summary: string; points: string[] } }[];
   /** 用户说过这个片段不属于的线程标题。 */

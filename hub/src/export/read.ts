@@ -8,8 +8,9 @@ import { HubDB, type StoredRecord } from "../db.ts";
 import { isDatabaseBusy } from "../db-busy.ts";
 import { acquireHistoryAccess } from "../history-access.ts";
 import { pluginRecordPolicy } from "../plugin-policy.ts";
-import { recordTextHash } from "../record-catalog.ts";
 import { redactString } from "../redact.ts";
+import { importedScreenDigest, screenDigestMatches, screenTextExpired } from "../screen-text-retention.ts";
+import { SCREEN_SOURCES } from "../record-sources.ts";
 import { dayPath, exportError, manifestFile, readmeFile, recordsFile, type ExportManifest } from "./format.ts";
 
 const recordId = "[0-9A-HJKMNP-TV-Z]{26}";
@@ -20,6 +21,7 @@ const validDate = (date: unknown): date is string => typeof date === "string" &&
 const validTimestamp = (value: unknown): value is string => typeof value === "string" && value.length === 24 &&
   Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 type Counts = { imported: number; skipped: number; rejected: number };
+type ImportedRecord = { record: StoredRecord; digest?: Buffer };
 
 function directory(path: string) {
   if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) throw exportError("import_invalid_directory");
@@ -82,34 +84,47 @@ async function verifyFiles(root: string, manifest: ExportManifest, verifiedRecor
   }
 }
 
-function recordForImport(line: string, manifest: ExportManifest): StoredRecord | null {
+function recordForImport(line: string, manifest: ExportManifest): ImportedRecord | null {
   let raw: unknown;
   try { raw = JSON.parse(line); }
   catch { return null; }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const { t_received, ...record } = raw as StoredRecord;
+  const { t_received, content_hash, ...record } = raw as StoredRecord & { content_hash?: unknown };
   if (!validTimestamp(t_received) || record.media !== undefined ||
       !manifest.include_private && record.sensitivity === "private" || !validateRecord(record).ok) return null;
+  const digest = importedScreenDigest(record, content_hash);
+  if (digest === null) return null;
   // CapturePolicy is implemented on collectors and in pluginRecordPolicy on the hub.
   // The policy's source-ref requirement for plugins is separate from the capture blacklist.
   if (pluginRecordPolicy({ ...record, source_ref: record.source_ref || "import" }, record.source) === "blocked") return null;
   // Ingest checks the natural key before its own redaction pass. Use the stored form for that lookup.
   const source_ref = record.source_ref == null ? record.source_ref : redactString(record.source_ref).text;
-  return { ...record, source_ref, t_received };
+  return { record: { ...record, source_ref, t_received }, digest };
 }
 
 async function importVerified(hub: HubDB, file: string, manifest: ExportManifest): Promise<Counts> {
   const { db } = hub;
   db.pragma("busy_timeout=150");
   const received = db.prepare("UPDATE records SET t_received=?, source_ref=? WHERE id=?");
-  const digest = db.prepare("UPDATE record_ingest_seq SET text_hash=? WHERE record_id=?");
+  const screenMatches = db.prepare<[string, string, string | null], { id: string; text_hash: Buffer | null }>(`
+    SELECT r.id,c.text_hash FROM records r LEFT JOIN record_ingest_seq c ON c.record_id=r.id
+    WHERE r.id=? OR (r.source=? AND r.source_ref=?)`);
   const duplicate = db.prepare(`SELECT 1 FROM records WHERE id=? OR (source='manual.correction' AND source_ref=?)
     UNION ALL SELECT 1 FROM tombstones WHERE id=? OR (source='manual.correction' AND source_ref=?) LIMIT 1`);
-  const write = db.transaction((records: (StoredRecord | null)[]) => {
+  const write = db.transaction((records: (ImportedRecord | null)[]) => {
     const counts: Counts = { imported: 0, skipped: 0, rejected: 0 };
     for (const entry of records) {
       if (!entry) { counts.rejected++; continue; }
-      const { t_received, ...record } = entry;
+      const { t_received, ...record } = entry.record;
+      if (SCREEN_SOURCES.has(record.source)) {
+        const matches = screenMatches.all(record.id, record.source, record.source_ref ?? null);
+        const conflict = matches.some(({id, text_hash}) => {
+          const stored = hub.stored(id)!;
+          return (stored.body_expired || screenTextExpired(record)) &&
+            !screenDigestMatches(stored, text_hash, record, entry.digest);
+        });
+        if (conflict) { counts.rejected++; continue; }
+      }
       const special = record.source === "manual.correction" && record.source_ref?.startsWith("history-private:");
       if (special) {
         // Only replay the precise reserved shape produced by a historical privacy withdrawal.
@@ -121,11 +136,10 @@ async function importVerified(hub: HubDB, file: string, manifest: ExportManifest
         }
         if (duplicate.get(record.id, record.source_ref, record.id, record.source_ref)) { counts.skipped++; continue; }
       }
-      const result = hub.ingest([special ? { ...record, source_ref: null } : record]);
+      const result = hub.ingest([special ? { ...record, source_ref: null } : record], undefined, undefined,
+        { importedScreenDigest: entry.digest });
       if (result.accepted) {
         received.run(t_received, record.source_ref ?? null, record.id);
-        const stored = hub.stored(record.id)!;
-        digest.run(recordTextHash(stored.title, stored.body), record.id);
       }
       counts.imported += result.accepted;
       counts.skipped += result.duplicates;
@@ -135,7 +149,7 @@ async function importVerified(hub: HubDB, file: string, manifest: ExportManifest
   });
 
   const totals: Counts = { imported: 0, skipped: 0, rejected: 0 };
-  async function flush(batch: (StoredRecord | null)[]) {
+  async function flush(batch: (ImportedRecord | null)[]) {
     for (let attempt = 0; ; attempt++) {
       try {
         const result = write.immediate(batch);
@@ -149,7 +163,7 @@ async function importVerified(hub: HubDB, file: string, manifest: ExportManifest
       }
     }
   }
-  let batch: (StoredRecord | null)[] = [], bytes = 0;
+  let batch: (ImportedRecord | null)[] = [], bytes = 0;
   const input = createReadStream(file);
   const lines = createInterface({ input, crlfDelay: Infinity });
   try {

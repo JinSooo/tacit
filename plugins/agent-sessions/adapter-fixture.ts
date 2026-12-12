@@ -16,6 +16,7 @@ export function sessionDirectories(root: string): Required<SessionDirectories> {
     factoryDir: path.join(root, "factory"), copilotDir: path.join(root, "copilot"),
     codebuddyDir: path.join(root, "codebuddy"), workbuddyDir: path.join(root, "workbuddy"),
     qwenDir: path.join(root, "qwen"), opencodeDir: path.join(root, "opencode"),
+    t3Dir: path.join(root, "t3"),
   };
 }
 

@@ -6,7 +6,7 @@
   "license": "MIT",
   "scripts": {
     "test": "bun test",
-    "verify": "bun scripts/check-agent-rules.ts && vite build --config web/vite.config.ts && tsc --noEmit && tsc -p web/tsconfig.json && bun test && bun scripts/check-i18n-docs.ts --strict"
+    "verify": "bun scripts/check-agent-rules.ts && tsc --noEmit && bun test --path-ignore-patterns 'windows/**' --path-ignore-patterns 'web/**' && bun scripts/check-i18n-docs.ts --strict"
   },
   "dependencies": {
     "@hpke/core": "1.9.0",

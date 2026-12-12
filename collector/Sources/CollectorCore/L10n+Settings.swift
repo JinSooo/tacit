@@ -1037,6 +1037,27 @@ public extension L10n {
       }
     }
 
+    public static func quietSourceTool(_ tool: String, minutes: Int, lang: AppLanguage = .current) -> String {
+      let hours = minutes / 60
+      let remainder = minutes % 60
+      let duration = hours == 0 ? "\(minutes) 分钟" : "\(hours) 小时" + (remainder == 0 ? "" : " \(remainder) 分钟")
+      return L10n.text(zh: "\(tool)（约 \(duration)）", en: "\(tool) (about \(L10n.englishDuration(minutes: minutes)) of use)", lang: lang)
+    }
+
+    public static func quietSources(_ tools: [String], lang: AppLanguage = .current) -> String {
+      L10n.text(zh: "过去 24 小时用了 \(tools.joined(separator: "、"))，但没记到对话",
+                en: "No conversations recorded in the past 24 hours from \(tools.joined(separator: ", ")).", lang: lang)
+    }
+
+    public static func wechatOCRFallback(lang: AppLanguage = .current) -> String {
+      L10n.text(zh: "微信最近都在截图认字，可能读不全", en: "Recent WeChat messages were read from screenshots, so some may be missing.", lang: lang)
+    }
+
+    public static func sourceHealthCounts(issues: Int, ax: Int, ocr: Int) -> String {
+      L10n.text(zh: "问题 \(issues) 项，微信直接读取 \(ax) 条，截图认字 \(ocr) 条",
+                en: "\(issues) alerts, \(ax) WeChat messages read directly, \(ocr) from screenshots")
+    }
+
     public static func sourceStatus(_ status: String, source: String, succeeded: Bool) -> String {
       if source == "audio" { return recordingStatus(status) }
       guard AppLanguage.current == .en, !status.isEmpty else { return status }

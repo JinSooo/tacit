@@ -318,6 +318,8 @@ struct ReadingPositionProbe: NSViewRepresentable {
   let records = Loader<[HistoryRecord]>(animated: true)
   var loadedRevision: Int?
   var expanded: String?
+  /// 点开了的“零碎内容”折叠行。
+  var openFolds: Set<String> = []
   var setup: (health: DistillHealth, minuteModel: ModelTierConfig?)?
   var setupTools: [AgentToolState]?
   let securityEvents = TimelineSecurityEventState()
@@ -338,6 +340,7 @@ extension ReviewDayReading: ReadingPlace {
   fileprivate func samePlace(keepingSelection: Bool) -> ReviewDayReading {
     let next = ReviewDayReading(day: day)
     next.expanded = expanded
+    next.openFolds = openFolds
     // 准备清单要的状态不是正文，带过去，免得重建时那几行先消失再出现。
     next.setup = setup
     next.setupTools = setupTools
