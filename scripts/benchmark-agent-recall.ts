@@ -64,8 +64,9 @@ try {
       const lines = (await new Response(proc.stdout).text()).trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
       const code = await proc.exited;
       if (lines.at(-1)?.total !== items.length) throw new Error("Incomplete evaluation");
-      for (const row of lines.slice(0, -1)) console.log(JSON.stringify({id:row.id, correct:row.correct, error:row.error,
-        retrieved:row.evidence.found_reference_ids.length > 0, supported:row.citation_supported, model:row.model}));
+      // Preserve the synthetic answers, citations and judge reasons for inspection and regrading.
+      for (const row of lines.slice(0, -1)) console.log(JSON.stringify({ ...row,
+        retrieved:row.evidence.found_reference_ids.length > 0, supported:row.citation_supported }));
       return { ...lines.at(-1), code };
     }
     const first = await batch(0, questions.slice(0, 1));
