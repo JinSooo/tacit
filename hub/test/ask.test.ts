@@ -119,6 +119,20 @@ test("改正过的记录只拿改正后的版本当原话", async () => {
   expect(result).toMatchObject({ status: "answered", evidence: [{ record_id: original.id, version_id: fix.id }] });
 });
 
+test("只按来源筛选时，改正过的录音仍用改正后的版本作答", async () => {
+  // Review 2026-12-12: a source filter matches only the original recording row, never the correction row.
+  const original = fixture({ source: "android.audio", title: "合成录音", body: "[10:01:00] 对方 1：橙色纸鸢交给我来挂", t_start: at });
+  expect(ctx.db.ingest([original]).accepted).toBe(1);
+  const fix = fixture({ source: "manual.correction", corrects: original.id, title: "合成录音", body: "[10:01:00] 对方 2：橙色纸鸢交给我来挂", t_start: at });
+  expect(ctx.db.ingest([fix]).accepted).toBe(1);
+  const plan = { queries: [{ keywords: "橙色纸鸢", from: null, to: null, source: "android.audio" }], date_range: null };
+  const { calls, deps } = fakeModel([answer([{ text: "对方 2 负责挂橙色纸鸢。", cites: [1] }])], plan);
+  const result = await ask(ctx.db, { question: "谁来挂橙色纸鸢？" }, deps);
+  expect(calls[1]!.prompt).toContain("对方 2：橙色纸鸢");
+  expect(calls[1]!.prompt).not.toContain("对方 1：橙色纸鸢");
+  expect(result).toMatchObject({ status: "answered", evidence: [{ record_id: original.id, version_id: fix.id }] });
+});
+
 test("冷却中和用量到上限时不调用模型", async () => {
   note("灯塔项目");
   const store = new DistillStore(ctx.db);

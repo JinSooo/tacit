@@ -672,7 +672,11 @@ export class AgentReads {
         ...searchRecord({ ...r, id: participant_match.revision_id }, excerpt),
         record_id: r.id, line_index: participant_match.line_index,
       } : searchRecord(r, excerpt);
-      candidates.push({ kind: "records", ms: Date.parse(r.t_start!), id: r.id!, item });
+      // A hit names the version that matched, so a citation can be checked. When a later correction
+      // replaced it, say so and give the record ID, whose get returns the current text.
+      const current = participant_match ? null : this.hub.effective(r.id!);
+      const marked = current && current.id !== r.id ? { ...item, record_id: this.hub.rootId(r.id!)!, superseded: true } : item;
+      candidates.push({ kind: "records", ms: Date.parse(r.t_start!), id: r.id!, item: marked });
     }
     let more = records.next_cursor !== null || records.records.length > limit;
     const includeSummaries = !!q && source === null && device === null;

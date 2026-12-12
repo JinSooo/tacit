@@ -371,7 +371,7 @@ function complete<T>(req: LLMRequest): Promise<LLMResult<T>>;   // 每次调用�
 
 原文的 `records[].line_corrections?` 携带 `[{ line_index, original_text }]`。只沿当前版本连续、已核对的逐句修正回溯，每行提供最近一次修改前的正文。旧整条修正中断回溯。既有原文读取权限和私密规则同样适用。
 
-原文的 `records[].speaker_corrections?` 携带 `[{ line_index, original_speaker }]`。沿当前版本连续、已核对的逐句修正和说话人修正回溯（两种可以交错，`line_corrections` 的回溯也穿过说话人修正），每行取链上最早的原说话人，按规范写法给出；只有当前标记与它不同时才列出。改回原说话人即为撤销，是又一条说话人修正。可读版、单场总结输入、当天整理、搜索、Agent 的 get 和 search 都读有效版本的正文，因此用改后的说话人；Mac 录音按逐句说话人编号（`conversation_lines`）换称呼时，被改过说话人的行改按正文标记：改成某个“对方 N”时沿用这份原文里未改过的同一标记那句的说话人，没有就直接用标记。
+原文的 `records[].speaker_corrections?` 携带 `[{ line_index, original_speaker }]`。沿当前版本连续、已核对的逐句修正和说话人修正回溯（两种可以交错，`line_corrections` 的回溯也穿过说话人修正），每行取链上最早的原说话人，按规范写法给出；只有当前标记与它不同时才列出。改回原说话人即为撤销，是又一条说话人修正。可读版、单场总结输入、当天整理、问一问和 Agent 的 get（按原始 ID）都读有效版本的正文，因此用改后的说话人；Agent 的 search 按命中版本返回，旧版命中带 `superseded: true`（见 4.6）；Mac 录音按逐句说话人编号（`conversation_lines`）换称呼时，被改过说话人的行改按正文标记：改成某个“对方 N”时沿用这份原文里未改过的同一标记那句的说话人，没有就直接用标记。
 
 **场内说话人名字**（共享样例 `schema/fixtures/conversation-participant-alias.json`）。`records[].participant_aliases?` 是 `[{ participant, name, alias_revision }]`。参与者编号为无前导零的十进制字符串；`name:null` 表示名字已清空。原文 `body`、原始记录导出和 Agent 的原文读取沿用存储标记。可读段的 `speaker` 是展示名，仍按原场和编号判定是否合段，逐句来源不变。应用复制和分享用展示文字。搜索单独匹配名字，返回当前版本的原句位置与展示文字，沿用记录的过滤和权限；全文索引继续只存原有字段。
 
@@ -464,7 +464,7 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 - `get` 按原始 ID、固定版本或续读游标读取私密记录，均返回 HTTP 200 和唯一字段 `{ "kind": "private_record" }`。MCP 返回固定英文错误 “This record is private. Tacit does not share private records with AI tools.”，不附原文元数据。记录不存在或已删除仍返回 404。私密原文的修正、私密修正及其后续版本继承限制，当前有效版本转私密后，旧公开版本也不能读取。
 - MCP 的 `search` 至少提供关键词、起止时间、来源、设备之一。无关键词或指定来源、设备时仅返回符合条件的原始记录。日期按中枢本地自然日包含首尾，带时区的时间保留精确到毫秒的边界。
 - MCP `timeline` 的段可带 `quiet: true` 或 `kind: "focus"`。专注块的说明同时出现在 `description` 和既有的 `summary`，可用段 ID 通过 `get` 打开所含原文。
-- `search` 的原文命中用 `id`（`v:<version_id>`）定位具体版本。严格命中、`approximate_records`、按条件列举和参与者行匹配都在分页前排除私密记录。调用 `get` 时原样传入该 ID 即可固定版本。原文详情带 `record_id`（原始条目）、`version_id`（命中版本）和 `content_hash`（所存标题与正文组成的 JSON 数组的 UTF-8 SHA-256）。也可以用 `get(id=record_id, version_id=version_id)` 固定这一版，续读时传同样的参数和游标。仅传原始 ID 时沿用有效修正，续读中发生公开修正返回 409，已删除的版本返回 404。
+- `search` 的原文命中用 `id`（`v:<version_id>`）定位具体版本。严格命中、`approximate_records`、按条件列举和参与者行匹配都在分页前排除私密记录。调用 `get` 时原样传入该 ID 即可固定版本。命中的版本已被后来的修正取代时，该条另带 `record_id`（原始条目）和 `superseded: true`，用 `record_id` 调 `get` 读当前正文（2026-12-12）。问一问取证时改用有效版本的正文，按来源或时间只命中原版时也不丢这条记录。原文详情带 `record_id`（原始条目）、`version_id`（命中版本）和 `content_hash`（所存标题与正文组成的 JSON 数组的 UTF-8 SHA-256）。也可以用 `get(id=record_id, version_id=version_id)` 固定这一版，续读时传同样的参数和游标。仅传原始 ID 时沿用有效修正，续读中发生公开修正返回 409，已删除的版本返回 404。
 - 屏幕正文到期后，`search` 和 `get` 返回 `body: ""`、`body_expired: true`。`get` 保留原来的版本 ID 和正文过期前的 `content_hash`。旧正文游标返回 409，从第一页重新读取即可得到过期标记。
 - 每页序列化后的 JSON 包含游标在内最多 40,000 个 UTF-8 字节和 12,000 个估算 token。列表先减少条数，单条元数据过大才标记 `truncated`。原文正文通过 `body_range` 和 `next_cursor` 完整续读。项目进展保留单独的 800 token 预算。
 - MCP 的 `get` 返回原文正文时，`citation_ref` 为本次 MCP 会话内的页编号，如 `p3`。引用时同时选择该页正文中的连续原话。长期定位沿用 `record_id`、`version_id` 和按 Unicode 码点计的原文范围。检索片段和摘要不发页编号。旧中枢返回的满页若没有页编号，评测接受 `version_id@body_range.start`。

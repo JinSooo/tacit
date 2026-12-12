@@ -245,8 +245,11 @@ class EvidenceSet {
     if (!ref || ref.private) return;
     const record = this.hub.stored(versionId);
     if (!record || record.sensitivity === "private" || excludedDistillRecord(this.hub, ref.record_id)) return;
-    // A corrected version replaces the text it corrects; search keeps older versions only for checking.
-    if (this.hub.effective(ref.record_id)?.id !== versionId) return;
+    // Search names the version that matched. Answer from the record's current text instead,
+    // so a source or time filter that only matches the original still finds the corrected record.
+    const current = this.hub.effective(ref.record_id);
+    if (!current || current.sensitivity === "private") return;
+    if (current.id !== versionId) { this.add(current.id, snippet, activity); return; }
     const skeleton = SKELETON_SOURCES.has(record.source);
     const quote = skeleton ? "" : quoteAround(record.body ?? "", snippet);
     this.append({

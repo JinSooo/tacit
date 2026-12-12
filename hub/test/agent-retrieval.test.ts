@@ -40,7 +40,7 @@ test("filter-only search includes the entire local day, scopes every hit and kee
   const expected = createHash("sha256").update(JSON.stringify([original.title, original.body])).digest("hex");
   const ref = { record_id: original.id, version_id: original.id, content_hash: expected };
   expect(page.records[0]).toEqual({ id: hitId(original.id), title: original.title, source: original.source,
-    t_start: original.t_start, snippet: expect.stringMatching(/^预算初稿/) });
+    t_start: original.t_start, snippet: expect.stringMatching(/^预算初稿/), record_id: original.id, superseded: true });
   const revisedHit = (await read("search", { q: "终稿" })).page.records[0];
   expect(revisedHit.id).toBe(hitId(revised.id));
   expect((await read("get", { id: revisedHit.id, level: "detail" })).page.item).toMatchObject({
