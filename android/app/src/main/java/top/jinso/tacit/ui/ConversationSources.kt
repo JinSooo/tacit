@@ -124,7 +124,9 @@ internal fun readableConversation(
         val lines = body.split('\n').map(::transcriptLine)
         val sourceMatches = lines.map { it.text } == fragment.lines.map { transcriptLine(it).text }
         val matches = alignment(fragment, sourceMatches)
-        val scene = detail?.participants?.entries?.firstOrNull { matches.speaker(it.key) }?.value?.conversationId
+        // The chunk's scene, also when every speaker in it was changed: its sentences still sit at their recorded clocks.
+        val scene = (detail?.participants?.entries?.firstOrNull { matches.speaker(it.key) }
+            ?: detail?.participants?.entries?.firstOrNull { matches.clock(it.key) })?.value?.conversationId
         val relisten = detail?.relisten.orEmpty().takeIf { !fragment.corrected && sourceMatches }.orEmpty()
         for ((index, original) in lines.withIndex()) {
             val line = if (index in relisten) original.copy(text = relisten[index] ?: continue) else {
