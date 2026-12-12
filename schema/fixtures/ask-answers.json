@@ -482,5 +482,37 @@
     "evidence": [{"n": 1, "quote": "青桐展馆，板宽估计为三米，尺寸待复核。", "at": "2026-12-09T10:00:00+08:00"}, {"n": 2, "quote": "青桐展馆，展板的实测宽度是两米。"}],
     "output": {"status": "answer", "sentences": [{"text": "板宽三米。", "cites": [1]}], "queries": []},
     "expected": {"status": "answered", "sentences": [{"text": "原话是“青桐展馆，展板的实测宽度是两米。”", "cites": [2]}, {"text": "原话是“青桐展馆，板宽估计为三米，尺寸待复核。”", "cites": [1]}], "evidence": [1, 2]}
+  },
+  {
+    "name": "an empty answer may still show one directly relevant proposal",
+    "question": "展板用什么颜色？",
+    "keywords": ["展板 暂拟", "展板"],
+    "evidence": [{"n": 1, "quote": "展板暂拟用浅灰色。"}],
+    "output": {"status": "answer", "sentences": [], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "只查到当时的说法，未找到定论。原话是“展板暂拟用浅灰色。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a project heading alone must not turn abstention into an answer",
+    "question": "青桐展馆，午餐怎么安排？",
+    "keywords": ["青桐展馆"],
+    "evidence": [{"n": 1, "quote": "青桐展馆，展板暂拟用浅灰色。"}],
+    "output": {"status": "answer", "sentences": [], "queries": []},
+    "expected": {"status": "not_found", "sentences": [], "evidence": []}
+  },
+  {
+    "name": "an invalid citation cannot be repaired by picking the first draft",
+    "question": "展板用什么颜色？",
+    "keywords": ["展板"],
+    "evidence": [{"n": 1, "quote": "展板暂拟用浅灰色。"}],
+    "output": {"status": "answer", "sentences": [{"text": "浅灰色。", "cites": [8]}], "queries": []},
+    "expected": {"status": "not_found", "sentences": [], "evidence": []}
+  },
+  {
+    "name": "an amendment needs the same project as well as the same subject",
+    "question": "青桐展馆，展板用什么颜色？",
+    "keywords": ["青桐展馆 展板"],
+    "evidence": [{"n": 1, "quote": "青桐展馆，展板用浅灰色。", "at": "2026-12-09T10:00:00+08:00"}, {"n": 2, "quote": "赤松展馆，展板改用白色。"}],
+    "output": {"status": "answer", "sentences": [{"text": "展板用浅灰色。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "展板用浅灰色。", "cites": [1]}], "evidence": [1]}
   }
 ]
