@@ -56,7 +56,9 @@ struct CutDisk {
     guard fd >= 0 else { throw AudioError.invalidPath }
     defer { close(fd) }
     try checkpoint("beforeDirectorySync")
-    guard fsync(fd) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    // A plain fsync does not survive power loss on macOS: a VM power cut right
+    // after "prepared" lost the rename. F_FULLFSYNC flushes the device cache too.
+    guard fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
     try checkpoint("afterDirectorySync")
   }
 
