@@ -2,6 +2,8 @@ English | [简体中文](zh/windows.md)
 
 # Tacit for Windows
 
+Windows development is on hold. These instructions cover existing Windows releases. New work focuses on Mac and Android.
+
 Tacit records activity on this PC. Open the Timeline to see what you did or use Search to find an original record. You can also let local AI tools look up your records.
 
 ## Install and open Tacit

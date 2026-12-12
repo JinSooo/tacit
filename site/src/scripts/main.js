@@ -1,6 +1,16 @@
 const nav = document.getElementById("nav");
 
 for (const langLink of document.querySelectorAll("[data-lang-switch]")) {
+  const target = langLink.getAttribute("href");
+  const translated = JSON.parse(document.documentElement.dataset.translatedIds || "{}");
+  const updateLanguageLink = () => {
+    let id = location.hash.slice(1);
+    try { id = decodeURIComponent(id); } catch { return; }
+    const other = Object.hasOwn(translated, id) ? translated[id] : id;
+    langLink.href = target + location.search + (other ? "#" + encodeURIComponent(other) : "");
+  };
+  updateLanguageLink();
+  window.addEventListener("hashchange", updateLanguageLink);
   langLink.addEventListener("click", () => {
     const nextLang = langLink.getAttribute("data-lang-switch");
     if (nextLang === "zh" || nextLang === "en") {
@@ -54,7 +64,14 @@ function updateDocToc() {
 
 if (tocTargets.length) {
   updateDocToc();
+  window.addEventListener("resize", updateDocToc);
   window.addEventListener("scroll", updateDocToc, { passive: true });
+}
+
+for (const menu of document.querySelectorAll(".doc-mobile-nav, .doc-tablet-toc")) {
+  menu.addEventListener("click", event => {
+    if (event.target.closest("a")) menu.open = false;
+  });
 }
 
 // Static client-side documentation search
@@ -85,6 +102,10 @@ if (searchBox) {
         .then((data) => {
           indexEntries = Array.isArray(data) ? data : [];
           return indexEntries;
+        })
+        .catch((error) => {
+          indexPromise = null;
+          throw error;
         });
     }
     return indexPromise;
@@ -308,51 +329,36 @@ if (searchBox) {
   });
 }
 
-// Theme: the page follows the system theme (see platform.js); the toggle overrides it until the system switches.
+// Keep the page, the browser chrome and native screenshots in the same theme.
 const toggle = document.getElementById("theme-toggle");
-const darkQuery = matchMedia("(prefers-color-scheme: dark)");
 const darkScreenshots = document.querySelectorAll("[data-dark-screenshot]");
 const themeColors = [...document.querySelectorAll('meta[name="theme-color"]')];
-for (const meta of themeColors) meta.dataset.systemContent = meta.content;
+for (const meta of themeColors) meta.dataset.paperColor = meta.content;
 
-function syncThemeUi(theme) {
-  for (const source of darkScreenshots) {
-    source.media = theme ? (theme === "dark" ? "all" : "not all") : darkQuery.media;
-  }
-  // The browser bar takes the chosen theme's paper color, or each media query's own color when following the system.
-  const chosen = theme && themeColors.find((meta) => meta.media.includes(theme));
-  for (const meta of themeColors) meta.content = chosen ? chosen.dataset.systemContent : meta.dataset.systemContent;
+function setTheme(theme) {
+  const dark = theme === "dark";
+  document.documentElement.dataset.theme = theme;
+  for (const source of darkScreenshots) source.media = dark ? "all" : "not all";
+  const color = themeColors.find(meta => meta.media.includes(theme))?.dataset.paperColor;
+  if (color) for (const meta of themeColors) meta.content = color;
   if (!toggle) return;
-  const isDark = theme === "dark" || (!theme && darkQuery.matches);
-  const label = isDark ? toggle.dataset.lightLabel : toggle.dataset.darkLabel;
-  toggle.dataset.activeTheme = isDark ? "dark" : "light";
+  const label = dark ? toggle.dataset.lightLabel : toggle.dataset.darkLabel;
+  toggle.dataset.activeTheme = theme;
   toggle.setAttribute("aria-label", label);
-  toggle.setAttribute("title", label);
-}
-
-function followSystem() {
-  document.documentElement.removeAttribute("data-theme");
-  try { localStorage.removeItem("tacit-theme"); localStorage.removeItem("tacit-theme-system"); } catch {}
-  syncThemeUi(null);
-}
-
-syncThemeUi(document.documentElement.getAttribute("data-theme"));
-
-if (toggle) {
+  toggle.title = label;
   toggle.hidden = false;
-  toggle.addEventListener("click", () => {
-    const current = document.documentElement.getAttribute("data-theme");
-    const system = darkQuery.matches ? "dark" : "light";
-    const next = (current || system) === "dark" ? "light" : "dark";
-    if (next === system) return followSystem();
-    document.documentElement.setAttribute("data-theme", next);
-    try { localStorage.setItem("tacit-theme", next); localStorage.setItem("tacit-theme-system", system); } catch {}
-    syncThemeUi(next);
-  });
 }
 
-// Switching the system theme is the newest choice, so it replaces a manual one.
-darkQuery.addEventListener("change", followSystem);
+setTheme(document.documentElement.dataset.theme || "light");
+toggle?.addEventListener("click", () => {
+  const next = toggle.dataset.activeTheme === "dark" ? "light" : "dark";
+  setTheme(next);
+  try { localStorage.setItem("tacit-theme", next); } catch {}
+});
+
+// Move the actual article so keyboard focus follows the visual order.
+const android = document.getElementById("download-android");
+if (android && document.documentElement.dataset.platform === "android") android.parentElement.prepend(android);
 
 // Copy buttons in docs code blocks
 if (navigator.clipboard?.writeText) {
@@ -370,7 +376,10 @@ if (navigator.clipboard?.writeText) {
 
       try {
         await navigator.clipboard.writeText(text);
-        if (statusEl) statusEl.textContent = button.dataset.copied || defaultLabel;
+        if (statusEl) {
+          statusEl.classList.add("visually-hidden");
+          statusEl.textContent = button.dataset.copied || defaultLabel;
+        }
         if (button.dataset.copiedButton) button.textContent = button.dataset.copiedButton;
         button.setAttribute("data-copied-state", "true");
         clearTimeout(resetTimer);
@@ -379,7 +388,10 @@ if (navigator.clipboard?.writeText) {
           button.removeAttribute("data-copied-state");
         }, 1800);
       } catch {
-        if (statusEl) statusEl.textContent = button.dataset.copyFailed || "";
+        if (statusEl) {
+          statusEl.textContent = button.dataset.copyFailed || "";
+          statusEl.classList.remove("visually-hidden");
+        }
       }
     });
   }

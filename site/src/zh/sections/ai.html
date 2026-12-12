@@ -3,53 +3,28 @@
     <div class="chapter-mark" aria-hidden="true"><span>AI 工具</span><i class="chapter-dot"></i></div>
     <div class="chapter-body">
       <header class="chapter-head">
-        <h2 class="chapter-title" id="ai-title">让 AI 工具查你的记录</h2>
-        <p class="chapter-lead">记录和回看不连 AI 也能用。通过标准 MCP 接入后，在任意 AI 工具里问上次定了什么、项目做到哪儿，它会先查 Tacit，回答附上出处，还能调出原话核对。</p>
+        <h2 class="chapter-title" id="ai-title">让 AI 接着上次的工作</h2>
+        <p class="chapter-lead">换一个对话窗口，也能请 AI 查上次的决定，再回到原话核对。</p>
       </header>
-
       <div class="ai-grid">
-        <div class="term" data-term>
-          <p class="term-bar" aria-hidden="true"><span class="term-lights"><i></i><i></i><i></i></span><span>tide-notes — MCP</span></p>
-
-          <section class="term-scene" aria-labelledby="ai-start-title">
-            <h3 class="visually-hidden" id="ai-start-title">查询项目进展</h3>
-            <p class="term-line term-cmd"><span aria-hidden="true">~/</span><code>tide-notes · MCP: tacit</code></p>
-            <p class="term-line term-turn"><b>你</b><span>接着做访谈册的印刷版。</span></p>
-            <p class="term-line term-tool"><span>MCP <code>tacit.project</code></span></p>
-            <div class="term-line term-context">
-              <p>项目：潮声计划</p>
-              <p>准备访谈册印刷版（进行中，截至 <span class="num">12 月 2 日 11:34</span>）：转写稿已按话题分段，PDF 目录现在能跳到正确的页码。</p>
-              <p>未决：码头照片要不要铺满两个页面？</p>
-            </div>
-            <p class="term-line term-turn"><b>AI</b><span>目录页码已经对上了，我接着排正文。码头照片要不要跨页还没定，两种版式我都先留着。</span></p>
-          </section>
-
-          <section class="term-scene" aria-labelledby="ai-search-title">
-            <h3 class="visually-hidden" id="ai-search-title">找回原话</h3>
-            <p class="term-line term-turn"><b>你</b><span>目录页码上次是怎么修好的？</span></p>
-            <p class="term-line term-tool"><span>MCP <code>tacit.search</code> → <code>tacit.get</code></span></p>
-            <p class="term-line term-turn"><b>AI</b><span>导出时漏算了封面。把封面计入总页数、重导三份旧稿后，页码都对上了。</span></p>
-            <details class="term-line term-source">
-              <summary>出自 <span class="num">12 月 2 日 11:03</span> 的 AI 对话</summary>
-              <blockquote>
-                <p><b>我</b>PDF 的目录页码差一页，帮我看看封面是怎么算的？</p>
-                <p><b>AI</b>导出时漏算了封面。我把它计入总页数并重导了三份旧稿，页码都对上了。</p>
-              </blockquote>
-            </details>
-          </section>
+        <div class="exchange">
+          <p class="question">离线地图第一版按省还是按城市下载？</p>
+          <p>先做省级地图包，下载前显示大小。城市级地图包留到下个版本。</p>
+          <details class="answer-source">
+            <summary>查看录音原话 <span class="num">12 月 2 日 · 13:10</span></summary>
+            <blockquote>
+              <p><b>我</b>离线下载先按省做，一个省一个包。</p>
+              <p><b>地图组同事</b>能在开始下载前显示包的大小吗？</p>
+              <p><b>我</b>可以。城市级地图包放到下个版本。</p>
+            </blockquote>
+          </details>
         </div>
-
         <div class="ai-notes">
-          <h3 class="ai-notes-title">可以这样问</h3>
-          <ul class="ai-asks" role="list">
-            <li>昨天下午我主要在做什么？</li>
-            <li>这个项目上次定了哪些事，还有什么没做完？</li>
-            <li>把这次讨论的结论记到历史里。</li>
-          </ul>
           <dl class="ai-rules">
-            <div><dt>标准 MCP 接入</dt><dd>提供本地标准 MCP 服务。可在 Mac 的“设置 › AI”里一键连接常用工具，或复制配置接入任意支持 MCP 的客户端。</dd></div>
-            <div><dt>读了什么都看得到</dt><dd>AI 工具每次查询都留记录，在 Mac 的“设置 › 隐私 › AI 读过什么”里能看到。只有你明确要求时，它才会追加一条记录，不会改动或删除已有的。</dd></div>
+            <div><dt>按需连接</dt><dd>在 Mac 的「设置 › AI」里连接支持 MCP 的工具。是否查询由工具决定。记录和回看无需连接。</dd></div>
+            <div><dt>查过什么，随时可看</dt><dd>在「设置 › 隐私 › AI 读过什么」查看查询记录。工具不能修改或删除已有记录。</dd></div>
           </dl>
+          <a class="link" href="docs/ai-tools-and-models/">连接 AI 工具</a>
         </div>
       </div>
     </div>

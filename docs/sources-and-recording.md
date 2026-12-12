@@ -2,6 +2,8 @@ English | [简体中文](zh/sources-and-recording.md)
 
 # Sources & recording
 
+Check the supported AI tools and transcription conditions below. If a source is missing, [check its status and permissions](troubleshooting.md#records-or-a-source-are-missing).
+
 Tacit collects from multiple built-in sources on Mac, Windows, and Android. Each source can be enabled or disabled independently under **Settings › Sources** (on Mac, Screen activity, Screen text, and Browser are grouped under **Screen and web**)—when a source is off, Tacit does not read it or request its permissions.
 
 ## Source roles

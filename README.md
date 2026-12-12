@@ -1,87 +1,65 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/mark-dark.png">
-    <img src="assets/readme/mark-light.png" width="160" alt="Tacit">
+    <img src="assets/readme/mark-light.png" width="168" alt="Tacit">
   </picture>
 </p>
 
-<h3 align="center">AI 对话、聊天和录音，自动放进一条时间线。</h3>
+<p align="center"><b>简体中文</b> · <a href="README.en.md">English</a></p>
 
-<p align="center">点开任何一段都能读到原话，通过 MCP 让任意 AI 工具查到你上次做到哪儿。</p>
+<h3 align="center">在时间线上，找回当时的原话。</h3>
+
+<p align="center">AI 对话、聊天和录音，按天排列，在本机加密。</p>
 
 <p align="center">
   <a href="https://tacit.jinso.top/zh/download/"><b>下载</b></a> ·
   <a href="https://tacit.jinso.top/zh/">官网</a> ·
-  <a href="https://tacit.jinso.top/zh/docs/">文档</a> ·
-  <a href="docs/zh/changelog.md">更新日志</a>
+  <a href="https://tacit.jinso.top/zh/docs/">快速开始</a>
 </p>
-
-<p align="center"><sub>macOS 14+（Apple 芯片）· Android 9+（arm64）· MIT 许可证 · <a href="README.en.md">English</a></sub></p>
 
 <p align="center">
   <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/readme/excerpt-zh-dark.png">
+    <source media="(max-width: 600px)" srcset="assets/readme/excerpt-zh-light.png">
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-zh-dark.png">
-    <img src="assets/readme/hero-zh-light.png" width="100%" alt="12 月 2 日的时间线展开了一段录音的原话，旁边是 AI 工具通过 MCP 查同一天的记录">
+    <img src="assets/readme/hero-zh-light.png" width="752" alt="Mac 时间线中展开了 13:10 的录音，原话是“离线下载先按省做，一个省一个包。”">
   </picture>
 </p>
 
-## 让 AI 工具查你的记录
+## 为什么做 Tacit
 
-记录和回看不连 AI 也能用。Tacit 提供标准本地 MCP 服务：在 Mac 的 **设置 › AI** 里一键接入常用工具，或复制配置连上任意支持 MCP 的客户端，然后直接问：
+上周开会定了一个方案，后来又在几个 AI 窗口里讨论。今天接着做时，只记得一句话，却想不起是在哪儿说的。
 
-> 昨天下午我主要在做什么？
->
-> 这个项目上次定了哪些事，还有什么没做完？
->
-> 把这次讨论的结论记到历史里。
+- **按天回看。** Mac 能记录 Claude Code、Codex 等 10 款工具的会话。微信默认关闭，开启后只记当前聊天。
+- **从结论读回原话。** 搜记得的几个字，点开活动，核对对应的对话或录音转写。
+- **接着做。** 在新对话里，请接入 Tacit 的 AI 工具查找上次的决定和依据。
 
-AI 工具只读你的记录，只有你明确要求时才追加一条，不能改动或删除已有记录；每次查询都能在 **设置 › 隐私 › AI 读过什么** 里看到。[连接 AI 工具](docs/zh/ai-tools-and-models.md)
+## 开始使用
 
-## 会记下哪些内容
+| 设备 | 安装与第一次使用 |
+| --- | --- |
+| [下载 Mac 版](https://tacit.jinso.top/zh/download/#download-mac) · Apple 芯片，macOS 14+ | 打开 DMG，把 Tacit 拖进「应用程序」。打开后点 **开始记录**，按需授权。首次打开被系统拦住时，见 [Mac 快速上手](docs/zh/trial-guide.md)。 |
+| [下载 Android 版](https://tacit.jinso.top/zh/download/#download-android) · arm64，Android 9+ | 安装 APK，开启录音，下载语音模型并确认自己的声音。手机能[独立录音和转写](docs/zh/android-and-sync.md#手机单独使用)。 |
 
-打开 Tacit 就开始记，不用手动操作。每天由你选的模型整理一遍：写出当天概述，把同一件事的记录归在一起，每段都留着原话。
+在 Mac 上打开今天的时间线，点一段活动就能回看原文。还没有记录时，按 **⌘N** 补写一句话，保存后点开试试。想在两端看同一条时间线，再[配对手机](docs/zh/android-and-sync.md#配对手机)。
 
-- **AI 对话**：Claude Code、Codex 等 10 款本机 AI 工具里，你说的话和 AI 的最终回复。
-- **微信**：Mac 上正打开的聊天，默认关闭，需要时打开。
-- **录音**：Mac 或手机录下的谈话，在设备上转成文字。
-- **屏幕和网页**：文字可以搜到，整理每天时只用来标出时间。
+[国内下载](https://tacit.jinso.top/zh/download/) · [升级与更新日志](docs/zh/changelog.md#如何升级) · [常见问题](docs/zh/faq.md) · [故障排查](docs/zh/troubleshooting.md)
 
-[来源与录音](docs/zh/sources-and-recording.md)
+## 让 AI 查记录
 
-## 回看记录和原话
+在 Mac 的 **设置 › AI** 里连接支持 MCP 的工具。以图里的录音为例，可以这样问：
 
-点开一段活动，就能读到它依据的 AI 对话、聊天或谈话。也可以搜一句记得的话、查看当天的全部记录，或打开项目看进展和还没定的事。总结难免漏掉细节，所以原话始终点一下就能看到。[时间线、搜索与项目](docs/zh/timeline-and-projects.md)
+> 请在 Tacit 里搜“按省”。离线地图第一版按省还是按城市下载？给我看当时的原话。
 
-## 从一台设备开始
+核对 13:10 的录音就能看到，“离线下载先按省做，一个省一个包。”是否查询由 AI 工具决定。你可以在 **设置 › 隐私 › AI 读过什么** 查看记录。工具可以按你的明确要求追加记录，不能修改或删除已有内容。[连接指南](docs/zh/ai-tools-and-models.md)
 
-- **只用 Mac。** 在每天的时间线上回看 AI 对话、聊天和录音。[在 Mac 上开始](docs/zh/trial-guide.md)
-- **只用 Android。** 手机自己就能录音和转写，不需要电脑。[单独使用 Android](docs/zh/android-and-sync.md#手机单独使用)
-- **在两端看同一条时间线。** 配对 Mac 和 Android 后，两台设备的记录排在同一条时间线上。[连接两台设备](docs/zh/android-and-sync.md#配对手机)
+## 记录放在哪里
 
-## 数据放在哪里
+- 记录和音频加密保存在设备上。屏幕截图只在内存里用于识字。写入前会拦截已识别的密钥，仍可能有遗漏。
+- 录音默认在本机转写。选择云端转写时，需要处理的人声片段会发给服务商。云端整理会发送相关文字，AI 工具查到的记录会进入它的对话。模型服务可能收费。
+- 配对设备之间端到端加密同步，可选的中转信箱只处理加密消息。Tacit 不收集遥测。检查更新不带设备信息，托管方可以看到请求的 IP 地址。
 
-记录和音频都加密存在你的设备上。屏幕文字在内存里读，读完就丢掉截图。
-
-- **录音**：默认在设备上转写，原始音频加密保存，保留几天由你定。
-- **私钥**：读到的私钥在写入前就换成占位符，从不落盘。
-- **同步**：在你的设备之间端到端加密，可选的中转信箱只经手加密消息。
-- **模型与 AI 工具**：选用云端模型整理时，相关文字会发给模型服务商；AI 工具查到的记录会进入它的对话。
-
-Tacit 不收集遥测数据。检查更新不带设备信息，但官网托管方能看到请求的 IP 地址。[隐私与数据](docs/zh/privacy-and-data.md)
-
-## 下载与安装
-
-在 Mac 上（Apple 芯片，macOS 14 或更高版本）：
-
-1. 从[下载页](https://tacit.jinso.top/zh/download/)下载 DMG，把 Tacit 拖进「应用程序」。
-2. 打开 Tacit。Tacit 用自己的证书签名，macOS 可能拦住首次打开，到 **系统设置 › 隐私与安全性** 点 **仍要打开**。
-3. 点 **开始记录**，按准备清单给辅助功能和麦克风授权。
-
-详细步骤见[快速上手](docs/zh/trial-guide.md)。Android 手机（arm64，Android 9 或更高版本）在同一个下载页装 APK，不需要电脑也能录音和转写，见 [Android 与多设备同步](docs/zh/android-and-sync.md)。
-
-- 升级：[Mac 升级说明](docs/zh/installation.md#mac)、[Android 更新说明](android/README.zh-CN.md)。
-- 当前开发重心在 Mac 和 Android。[现有 Windows 版](https://tacit.jinso.top/zh/download/#download-windows)和 [Docker 自建服务端](docs/zh/server-deployment.md)仍可使用。
-- 遇到问题：[常见问题](docs/zh/faq.md)、[出错了怎么办](docs/zh/troubleshooting.md)。
+[数据与隐私](docs/zh/privacy-and-data.md) · [自行部署后台](docs/zh/server-deployment.md) · [现有 Windows 版本](docs/zh/windows.md)
 
 ## 参与开发
 
@@ -95,7 +73,7 @@ Tacit 不收集遥测数据。检查更新不带设备信息，但官网托管�
 | [`windows/`](windows/) | 现有的 Windows 应用（Tauri） |
 | `packages/`、`plugins/`、`schema/` | 共享记录类型、内置数据源和跨端测试样例 |
 
-从源码装到本机（需要 [Bun](https://bun.sh) 和 Xcode 命令行工具）：
+在 Apple 芯片 Mac 上从源码安装需要 [Bun](https://bun.sh) 和 Xcode 命令行工具。安装脚本会替换本机应用并重启相关服务。
 
 ```sh
 git clone https://github.com/JinSooo/tacit.git
@@ -103,7 +81,7 @@ cd tacit
 ./install.sh
 ```
 
-再运行一次 `./install.sh` 就是升级，细节见[从源码安装](docs/zh/installation.md#从源码安装)。运行 `bun run verify` 执行通用检查，仓库规则见 [AGENTS.md](AGENTS.md)。
+拉取新版本后，运行 `./install.sh` 升级，细节见[从源码安装](docs/zh/installation.md#从源码安装)。运行 `bun run verify` 执行通用检查，仓库规则见 [AGENTS.md](AGENTS.md)。
 
 ## 许可证
 

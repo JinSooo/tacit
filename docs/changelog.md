@@ -11,6 +11,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.17.0 (2026-12-11)
+
+- Ask from Search with ⌘↩ or press Return when there are no matches.
+- On an empty day, jump to the nearest day with records or add a note. Use ↑/↓ to select an activity, Return or Space to expand it, and Esc to collapse it.
+- The menu bar shows a waveform while recording. Updated source icons and setup prompts. Fixed stale results after deletion, secret masking and truncated English daily summaries.
+
 ### 0.16.0 (2026-12-11)
 
 - Type a whole question in **Search** and click **Ask** (or press ⌘↩). The answer cites the records it came from, and **Ask a follow-up** keeps going.
@@ -130,6 +136,15 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.15.1 (2026-12-11)
+
+- On an empty day, the link to yesterday now sits directly below the message.
+
+### 0.15.0 (2026-12-11)
+
+- Browse adjacent days and continue into yesterday at the bottom. Search includes computer timelines already on your phone. If nothing matches, you can ask across your records.
+- Recording and connection settings are grouped together. Details show sources and a checkmark confirms copying. Fixed edited transcripts appearing deleted after relay sync and improved secret masking.
 
 ### 0.14.1 (2026-12-11)
 

@@ -170,15 +170,15 @@ private fun demoScenes(language: String): List<DemoScene> = if (language == "zh"
         "潮声计划把老码头的访谈分成渡船、绳结和夜班三节。码头照片留整页，夜班一节的新页码是十八。",
         listOf("核对照片图注和目录页码。", "周四看印刷样张。", "保留三处待核对的地名。"),
     )),
-    DemoScene("maps", 0, 14, 10, 22, listOf(
-        0 to "灯塔的第一版离线地图按省下载，先让人在出门前看见地图包大小。",
-        1 to "石苔姐在雾松岭打开地图时没信号，但昨天存的路线还能看。",
-        0 to "那就把下载入口放在省名旁边，别藏在路线详情里。",
-        2 to "大的地图包能不能先显示要占多少空间？",
-        0 to "显示估算大小，下载中断后从已经下好的地方接着下。",
-        1 to "路线照片先留在线上，不然一个省的包又要大一圈。",
-        2 to "我周末会用飞行模式走一遍回程，看看能不能找到岔口。",
-        0 to "也看一下切到隔壁省时，有没有提示地图还没下载。",
+    // The same recording as docs-map-call in schema/fixtures/docs-demo/day.json.
+    DemoScene("maps", 0, 13, 10, 7, listOf(
+        0 to "离线下载先按省做，一个省一个包。",
+        1 to "能在开始下载前显示包的大小吗？",
+        0 to "可以。城市级地图包放到下个版本。",
+    ), DemoSummary(
+        "定下先按省下载离线地图",
+        "先做省级地图包，下载前显示大小。城市级地图包留到下个版本。",
+        emptyList(),
     )),
     DemoScene("captions", 1, 16, 0, 20, listOf(
         0 to "潮声计划里那张旧浮标照片，能确认拍的是北堤还是西堤吗？",
@@ -203,15 +203,15 @@ private fun demoScenes(language: String): List<DemoScene> = if (language == "zh"
         "Tide Notes split the old harbor interviews into ferries, ropework, and the night shift. The harbor photo gets a full page, and the night shift now starts on page eighteen.",
         listOf("Check the photo caption and contents.", "Review the print proof on Thursday.", "Keep three place names on the proofing list."),
     )),
-    DemoScene("maps", 0, 14, 10, 22, listOf(
-        0 to "Lighthouse should offer offline maps by province and show the package size before hikers leave home.",
-        1 to "Pebblemoss lost signal on Fogpine Ridge, but she could still see the route she'd saved the night before.",
-        0 to "Put the download button next to the province name where people can find it easily.",
-        2 to "Can we show how much space the larger packages need?",
-        0 to "Show an estimate and resume the download where it stopped if the connection drops.",
-        1 to "Let's leave trail photos online for now so the packages stay small.",
-        2 to "I'll hike the return route in airplane mode this weekend and check that I can find the fork.",
-        0 to "Try crossing into the next province too and see what the app says when its map is missing.",
+    // The same recording as docs-map-call in schema/fixtures/docs-demo/day.json.
+    DemoScene("maps", 0, 13, 10, 7, listOf(
+        0 to "Let's start with one offline download per province.",
+        1 to "Can we show the size before anyone starts a download?",
+        0 to "Yes. We'll add city packs in the next release.",
+    ), DemoSummary(
+        "Agreed on province-wide offline maps",
+        "Start with province packs and show their size before download. City packs can wait until the next release.",
+        emptyList(),
     )),
     DemoScene("captions", 1, 16, 0, 20, listOf(
         0 to "Can we tell if the old buoy photo in Tide Notes shows the north or the west breakwater?",

@@ -33,9 +33,11 @@ The service refuses to start if the key is under `/srv/tacit-data` (`RA_DATA_DIR
 
 Each Mac release publishes the same Background service code to GitHub Container Registry for `linux/amd64` and `linux/arm64`. The image tag matches the Mac version.
 
+These commands pin the image for Mac 0.17.0. For another release, use the same published version in both commands.
+
 ```bash
-docker pull ghcr.io/jinsooo/tacit-hub:<version>
-docker tag ghcr.io/jinsooo/tacit-hub:<version> tacit-hub:local
+docker pull ghcr.io/jinsooo/tacit-hub:0.17.0
+docker tag ghcr.io/jinsooo/tacit-hub:0.17.0 tacit-hub:local
 ```
 
 You can also build the image from the repository root.

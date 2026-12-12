@@ -2,7 +2,7 @@ English | [简体中文](zh/faq.md)
 
 # FAQ
 
-Answers to common questions about how Tacit works, what it records, how it connects to AI tools, and how your data is handled. If something is broken or won't start, see [Troubleshooting](troubleshooting.md).
+[Can't install Tacit](troubleshooting.md#tacit-wont-open-or-your-system-blocks-it) · [Cost](#how-much-does-it-cost-to-run) · [Audio privacy](#does-recording-send-my-audio-to-the-cloud) · [Devices](#which-platforms-are-supported) · [Updates](changelog.md#how-to-update)
 
 ## Product & positioning
 

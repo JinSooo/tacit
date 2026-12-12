@@ -1,8 +1,10 @@
-<!-- source: docs/windows.md @ 1b08c08a131ecdb7bacc1fd153bcd019052adf44 -->
+<!-- source: docs/windows.md @ 028501513a5f284bd313180cdab2e65529e442a8 -->
 
 [English](../windows.md) | 简体中文
 
 # Windows 版 Tacit
+
+Windows 版已暂停开发。以下步骤适用于已发布的 Windows 版本。新功能和文档优先更新 Mac 与 Android。
 
 Tacit 记录这台电脑上的活动。打开时间线可以回顾做过的事，也可以用搜索找原始记录。你还可以让本机的 AI 工具查询这些记录。
 

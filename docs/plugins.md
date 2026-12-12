@@ -2,7 +2,7 @@ English | [简体中文](zh/plugins.md)
 
 # Source plugins
 
-Mac and Windows can import text, chat exports, or AI conversations with a local file plugin. Review the files it can read before you install it.
+On Mac or Windows, a local file plugin can import text and chat exports. Check the files it can access before installing. To build a plugin, start with the [minimal manifest](#minimal-manifest).
 
 ## Install and run a plugin
 
@@ -71,6 +71,8 @@ Read the saved position from `--state` if the file exists. The initial run cover
 Try the [sample generator](../examples/chat-export-plugin/sample.mjs) and install the plugin in Tacit. Select today's fictional export and click **Run** twice. Append a message and run it again. Only the new message should be added. Search for a phrase from the export, then expand its conversation on today's Timeline. Both speakers' original messages should open from that activity.
 
 ## Write an AI conversation source
+
+This section applies to the development branch. Mac 0.17.0 does not yet support marking plugin records as AI sessions.
 
 Give your AI this guide and a fictional export in your tool's format. You can copy this request.
 

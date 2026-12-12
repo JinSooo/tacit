@@ -3,53 +3,28 @@
     <div class="chapter-mark" aria-hidden="true"><span>AI tools</span><i class="chapter-dot"></i></div>
     <div class="chapter-body">
       <header class="chapter-head">
-        <h2 class="chapter-title" id="ai-title">Let AI tools look up your records</h2>
-        <p class="chapter-lead">Recording and reading back work without AI. Once connected over standard MCP, ask any AI tool what you decided last time or where a project left off. It checks Tacit first, cites where each answer came from, and can pull up the original words for you to check.</p>
+        <h2 class="chapter-title" id="ai-title">Pick up where you left off</h2>
+        <p class="chapter-lead">Ask your assistant to check a past decision, even in a new chat. Open the source to verify it.</p>
       </header>
-
       <div class="ai-grid">
-        <div class="term" data-term>
-          <p class="term-bar" aria-hidden="true"><span class="term-lights"><i></i><i></i><i></i></span><span>tide-notes — MCP</span></p>
-
-          <section class="term-scene" aria-labelledby="ai-start-title">
-            <h3 class="visually-hidden" id="ai-start-title">Project progress</h3>
-            <p class="term-line term-cmd"><span aria-hidden="true">~/</span><code>tide-notes · MCP: tacit</code></p>
-            <p class="term-line term-turn"><b>You</b><span>Pick up the print edition of the interview booklet.</span></p>
-            <p class="term-line term-tool"><span>MCP <code>tacit.project</code></span></p>
-            <div class="term-line term-context">
-              <p>Project: Tide Notes</p>
-              <p>Prepare the interview booklet (in progress, up to <span class="num">Dec 2, 11:34</span>): The transcripts are grouped by topic, and the PDF contents now point to the right pages.</p>
-              <p>Open: Should the harbor photo span two pages?</p>
-            </div>
-            <p class="term-line term-turn"><b>AI</b><span>The contents pages already line up, so I’ll continue with the body layout. The harbor photo spread is still open, so I’ll keep both layouts for now.</span></p>
-          </section>
-
-          <section class="term-scene" aria-labelledby="ai-search-title">
-            <h3 class="visually-hidden" id="ai-search-title">Find what was said</h3>
-            <p class="term-line term-turn"><b>You</b><span>How did we fix the page numbers in the contents?</span></p>
-            <p class="term-line term-tool"><span>MCP <code>tacit.search</code> → <code>tacit.get</code></span></p>
-            <p class="term-line term-turn"><b>AI</b><span>The exporter skipped the cover. Once it was counted and three older drafts were re-exported, the page numbers matched.</span></p>
-            <details class="term-line term-source">
-              <summary>From an AI session, <span class="num">Dec 2, 11:03</span></summary>
-              <blockquote>
-                <p><b>Me</b>The PDF contents are one page off. Can you check how the cover is counted?</p>
-                <p><b>AI</b>The exporter skipped the cover. I counted it and re-exported three older drafts. The page numbers now match.</p>
-              </blockquote>
-            </details>
-          </section>
+        <div class="exchange">
+          <p class="question">Did we agree to ship offline maps by province or by city?</p>
+          <p>Start with province packs and show their size before download. City packs can wait until the next release.</p>
+          <details class="answer-source">
+            <summary>Read the transcript <span class="num">Dec 2 · 13:10</span></summary>
+            <blockquote>
+              <p><b>Me</b>Let's start with one offline download per province.</p>
+              <p><b>Map teammate</b>Can we show the size before anyone starts a download?</p>
+              <p><b>Me</b>Yes. We'll add city packs in the next release.</p>
+            </blockquote>
+          </details>
         </div>
-
         <div class="ai-notes">
-          <h3 class="ai-notes-title">Things you can ask</h3>
-          <ul class="ai-asks" role="list">
-            <li>What did I work on yesterday afternoon?</li>
-            <li>What did we decide last time, and what’s still open?</li>
-            <li>Save the decisions from this conversation.</li>
-          </ul>
           <dl class="ai-rules">
-            <div><dt>Standard MCP</dt><dd>Provides a local MCP server. Connect common tools in one click under Settings › AI on Mac, or copy the config for any MCP client.</dd></div>
-            <div><dt>See what it read</dt><dd>Every lookup is logged under Settings › Privacy › What AI has read on Mac. AI tools add a record only when you ask, and never change or delete existing ones.</dd></div>
+            <div><dt>Connect when you need it</dt><dd>Connect a compatible assistant over MCP in Settings › AI on Mac. The assistant decides when to look things up. Recording and browsing work independently.</dd></div>
+            <div><dt>See what was read</dt><dd>Check Settings › Privacy to see what the assistant read. It can’t change or delete existing records.</dd></div>
           </dl>
+          <a class="link" href="docs/ai-tools-and-models/">Connect an assistant</a>
         </div>
       </div>
     </div>

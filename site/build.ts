@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { installerUrl, isVersion } from "../scripts/windows-release.ts";
 
 export type Locale = "en" | "zh";
-export type DocGroupId = "start" | "guides" | "help" | "advanced";
+export type DocGroupId = "start" | "guides" | "reference" | "help" | "advanced";
 export type DocSlug =
   | "trial-guide"
   | "windows"
@@ -47,7 +47,7 @@ export interface SearchIndexEntry {
 }
 
 export interface TocItem {
-  level: 2 | 3;
+  level: 2 | 3 | 4;
   id: string;
   text: string;
 }
@@ -235,8 +235,13 @@ export const DOC_GROUPS: readonly DocGroupMeta[] = [
     },
   },
   {
+    id: "reference",
+    title: { en: "Settings & reference", zh: "设置与参考" },
+    description: { en: "Shortcuts, model settings and privacy.", zh: "快捷键、模型与隐私。" },
+  },
+  {
     id: "help",
-    title: { en: "Questions & troubleshooting", zh: "疑问与排障" },
+    title: { en: "Troubleshooting", zh: "遇到问题" },
     description: {
       en: "Common questions, and what to check when something goes wrong.",
       zh: "常见疑问，以及出问题时怎么查。",
@@ -244,7 +249,7 @@ export const DOC_GROUPS: readonly DocGroupMeta[] = [
   },
   {
     id: "advanced",
-    title: { en: "Other platforms & advanced", zh: "其他版本与进阶" },
+    title: { en: "Other versions & development", zh: "其他版本与开发" },
     description: {
       en: "Tacit for Windows, self-hosting with Docker, app bundle internals, and source plugins.",
       zh: "Windows 版、用 Docker 自建后台、安装包结构和数据源插件。",
@@ -256,7 +261,7 @@ export const DOCS: readonly DocMeta[] = [
   {
     slug: "trial-guide",
     group: "start",
-    navTitle: { en: "Get started", zh: "快速上手" },
+    navTitle: { en: "Get started on Mac", zh: "Mac 快速上手" },
     summary: {
       en: "Install on a Mac, open your first record, then set up what you need next.",
       zh: "在 Mac 上安装并打开第一条记录，再按需设置。",
@@ -269,15 +274,6 @@ export const DOCS: readonly DocMeta[] = [
     summary: {
       en: "Record and transcribe on the phone alone, or pair it with a Mac over Wi-Fi, Tailscale, or an encrypted mailbox.",
       zh: "手机单独录音转写，或与 Mac 配对，经局域网、Tailscale 或加密信箱同步。",
-    },
-  },
-  {
-    slug: "ai-tools-and-models",
-    group: "guides",
-    navTitle: { en: "AI tools & models", zh: "AI 工具与模型" },
-    summary: {
-      en: "Let AI tools look up your records over MCP, and choose the model that sorts your day.",
-      zh: "让 AI 工具通过 MCP 查你的记录，选择整理每天用的模型。",
     },
   },
   {
@@ -299,8 +295,17 @@ export const DOCS: readonly DocMeta[] = [
     },
   },
   {
+    slug: "ai-tools-and-models",
+    group: "reference",
+    navTitle: { en: "AI tools & models", zh: "AI 工具与模型" },
+    summary: {
+      en: "Let AI tools look up your records over MCP, and choose the model that sorts your day.",
+      zh: "让 AI 工具通过 MCP 查你的记录，选择整理每天用的模型。",
+    },
+  },
+  {
     slug: "privacy-and-data",
-    group: "guides",
+    group: "reference",
     navTitle: { en: "Privacy & data", zh: "隐私与数据安全" },
     summary: {
       en: "What stays on your devices and what can leave, encryption, backups, private records, and deletion.",
@@ -328,7 +333,7 @@ export const DOCS: readonly DocMeta[] = [
   {
     slug: "changelog",
     group: "help",
-    navTitle: { en: "Changelog", zh: "更新日志" },
+    navTitle: { en: "Updates & changelog", zh: "升级与更新日志" },
     summary: {
       en: "What changed in each released version of Tacit for Mac and Android.",
       zh: "Tacit 已发布的 Mac 和 Android 版本各改了什么。",
@@ -355,7 +360,7 @@ export const DOCS: readonly DocMeta[] = [
   {
     slug: "installation",
     group: "advanced",
-    navTitle: { en: "Installation & releases", zh: "安装与发布" },
+    navTitle: { en: "Build & release", zh: "源码安装与发布" },
     summary: {
       en: "Inside the Mac app bundle, signing, automatic updates, uninstalling, and release builds.",
       zh: "安装包结构、自签名与首次放行、更新机制、卸载方式与发版构建流程。",
@@ -841,7 +846,7 @@ export function renderDocMarkdown(markdown: string, sourceRepoRelPath: string, l
 
   html = html.replace(/<pre><code(?: class="language-([^"]+)")?>([\s\S]*?)<\/code><\/pre>/g, (match, lang: string | undefined) => {
     const idx = codeBlocks.length;
-    const langTag = lang ? `<span class="doc-code-lang">${escapeHtml(lang)}</span>` : `<span class="doc-code-lang"></span>`;
+    const langTag = lang ? `<span class="doc-code-lang">${escapeHtml(lang)}</span>` : `<span class="doc-code-lang">${locale === "zh" ? "文本" : "text"}</span>`;
     const wrapped = [
       `<div class="doc-code-block">`,
       `<div class="doc-code-bar">${langTag}<button class="code-copy" type="button" data-copy-code aria-label="${copyAria}" data-copied="${copiedStatus}" data-copied-button="${copiedLabel}" data-copy-failed="${copyFailed}" hidden>${copyLabel}</button></div>`,
@@ -870,18 +875,15 @@ export function renderDocMarkdown(markdown: string, sourceRepoRelPath: string, l
   const anchorAria = locale === "zh" ? "此节链接" : "Link to this section";
 
   html = html.replace(/<h([234])(?:\s+[^>]*)?>([\s\S]*?)<\/h\1>/g, (_, levelStr: string, inner: string) => {
-    const level = Number(levelStr);
+    const level = Number(levelStr) as TocItem["level"];
     const plainText = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).trim();
     const baseSlug = slugifyHeading(inner) || `section-${toc.length + 1}`;
     const count = usedSlugs.get(baseSlug) ?? 0;
     usedSlugs.set(baseSlug, count + 1);
     const id = count === 0 ? baseSlug : `${baseSlug}-${count}`;
 
-    if (level === 2 || level === 3) {
-      toc.push({ level, id, text: plainText });
-      return `<h${level} id="${escapeHtml(id)}">${inner}<a class="doc-heading-anchor" href="#${escapeHtml(id)}" aria-label="${anchorAria}">#</a></h${level}>`;
-    }
-    return `<h${level} id="${escapeHtml(id)}">${inner}</h${level}>`;
+    toc.push({ level, id, text: plainText });
+    return `<h${level} id="${escapeHtml(id)}">${inner}<a class="doc-heading-anchor" href="#${escapeHtml(id)}" aria-label="${anchorAria}">#</a></h${level}>`;
   });
 
   // 使用 HTMLRewriter 解析属性并先解码实体，避免 &amp; 二次转义，同时只放行安全链接
@@ -890,7 +892,14 @@ export function renderDocMarkdown(markdown: string, sourceRepoRelPath: string, l
       element(element) {
         const src = element.getAttribute("src");
         const published = src && publishedDocImage(decodeHtmlEntities(src), sourceRepoRelPath);
-        if (published) element.setAttribute("src", encodeAttrValueForRewriter(`../../../${published}`));
+        if (!published) return;
+        element.setAttribute("src", encodeAttrValueForRewriter(`../../../${published}`));
+        element.setAttribute("loading", "lazy");
+        const dark = published.replace(/-light\.png$/, "-dark.png");
+        if (dark !== published && existsSync(join(root, "src", dark))) {
+          element.before(`<picture><source media="not all" data-dark-screenshot srcset="../../../${escapeHtml(dark)}">`, { html: true });
+          element.after("</picture>", { html: true });
+        }
       },
     })
     .on("a[href]", {
@@ -909,7 +918,12 @@ export function renderDocMarkdown(markdown: string, sourceRepoRelPath: string, l
     .transform(html);
 
   // 表格响应式包裹
-  html = html.replace(/<table>([\s\S]*?)<\/table>/g, '<div class="doc-table-wrap"><table>$1</table></div>');
+  html = html.replace(/<table>([\s\S]*?)<\/table>/g, (_, body: string) => {
+    // 让手机优先在路径分隔符处换行，复制时不混入空格或换行。
+    const cells = body.replace(/<code>([^<]*)<\/code>/g, (_, text: string) =>
+      "<code>" + text.replaceAll("/", "/<wbr>") + "</code>");
+    return '<div class="doc-table-wrap"><table>' + cells + "</table></div>";
+  });
 
   // 还原代码块
   html = html.replace(/<!--CODE_BLOCK_(\d+)-->/g, (_, idx: string) => codeBlocks[Number(idx)] ?? "");
@@ -932,7 +946,7 @@ export function extractSearchEntries(rendered: RenderedDoc, meta: DocMeta, local
   const docTitle = meta.navTitle[locale];
   const entries: SearchIndexEntry[] = [];
 
-  const headingRe = /<h([23])\s+id="([^"]+)"[^>]*>([\s\S]*?)<\/h\1>/g;
+  const headingRe = /<h([234])\s+id="([^"]+)"[^>]*>([\s\S]*?)<\/h\1>/g;
   const matches = [...rendered.html.matchAll(headingRe)];
 
   const introHtml = matches.length > 0 ? rendered.html.slice(0, matches[0]!.index) : rendered.html;
@@ -1041,7 +1055,7 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
     ? [
         "# Tacit",
         "",
-        "> 本地优先的每日时间线与 AI 工具上下文层。Tacit 在你的设备上记录 AI 会话、聊天与本机录音转写，整理成每天发生的事和项目进展，并通过 MCP 让任意 AI 工具按需查询上下文。",
+        "> Tacit 在你的设备上记录 AI 会话、聊天与本机录音转写，整理成每天发生的事和项目进展，并让接入 MCP 的 AI 工具按需查询记录。",
         "",
         `支持平台：Apple 芯片 Mac（macOS 14 及以上）、Windows 10 / 11（x64）、arm64 Android（Android 9 及以上），以及 Docker 独立部署后台服务（linux/amd64、linux/arm64）。Intel Mac 暂不支持，iOS 仍在调研中。`,
         `当前版本：Mac v${versions.mac.version}、Windows v${versions.windows.version}、Android v${versions.android.version}、Docker 后台服务 v${versions.hub.version}。采用 MIT 开源协议，不收集遥测。`,
@@ -1051,7 +1065,7 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
     : [
         "# Tacit",
         "",
-        "> Local-first daily timeline and MCP context layer for AI tools. Tacit records your AI sessions, chats, and local voice recordings on your own device, summarizes them into a daily timeline and project progress, and lets AI tools query your context on demand over MCP.",
+        "> Tacit records your AI sessions, chats, and local voice recordings on your own device, summarizes them into a daily timeline and project progress, and lets AI tools query your context on demand over MCP.",
         "",
         "Platforms: Apple silicon Mac (macOS 14+), Windows 10 or 11 (x64), Android arm64 (Android 9+), and a self-hosted Docker background service (linux/amd64, linux/arm64). Intel Macs are unsupported; iOS is under exploration.",
         `Current releases: Mac v${versions.mac.version}, Windows v${versions.windows.version}, Android v${versions.android.version}, Docker service v${versions.hub.version}. Free and open source under the MIT license, with no telemetry.`,
@@ -1105,7 +1119,7 @@ export function renderLlmsFullTxt(
     ? [
         "# Tacit 完整产品文档",
         "",
-        "> 本地优先的每日时间线与 AI 工具上下文层。本文件合并了 Tacit 官网全部中文产品文档，供 AI 助手一次性读取完整上下文。",
+        "> 本文件合并了 Tacit 官网全部中文产品文档，供 AI 助手一次性读取完整上下文。",
         "",
         `- 官网：${SITE_ORIGIN}/zh/`,
         `- 文档索引：${llmsIndexUrl}`,
@@ -1116,7 +1130,7 @@ export function renderLlmsFullTxt(
     : [
         "# Tacit Full Documentation",
         "",
-        "> Local-first daily timeline and MCP context layer for AI tools. This file concatenates all English Tacit product guides for single-fetch LLM consumption.",
+        "> This file concatenates all English Tacit product guides for single-fetch LLM consumption.",
         "",
         `- Website: ${SITE_ORIGIN}/en/`,
         `- Index: ${llmsIndexUrl}`,
@@ -1152,8 +1166,8 @@ export function renderRobotsTxt(): string {
 }
 
 function renderRootRedirectPage(): string {
-  const title = "Tacit | AI 对话、聊天和录音，自动放进一条时间线 | Your AI sessions, chats and recordings, on one timeline";
-  const description = "AI 对话、聊天和录音，自动放进一条时间线。点开读原话，通过 MCP 让任意 AI 工具查到你的上下文 | Your AI sessions, chats and recordings, on one timeline. Read the original words, or let any AI tool look up your context over MCP.";
+  const title = "Tacit | 在时间线上，找回当时的原话 | Find the conversation behind a decision";
+  const description = "在时间线上回看 AI 对话、聊天和录音。支持 MCP 的 AI 工具也可以查记录。 | Revisit chats and recordings, or connect an assistant over MCP to check past decisions.";
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -1183,6 +1197,9 @@ function renderRootRedirectPage(): string {
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
   <script>
     (() => {
+      try {
+        if (localStorage.getItem("tacit-theme") === "dark") document.documentElement.dataset.theme = "dark";
+      } catch {}
       let lang = null;
       try {
         const saved = localStorage.getItem("tacit-lang");
@@ -1199,7 +1216,7 @@ function renderRootRedirectPage(): string {
     })();
   </script>
   <style>
-    :root { color-scheme: light dark; }
+    :root { color-scheme: light; }
     body {
       margin: 0;
       min-height: 100svh;
@@ -1210,16 +1227,12 @@ function renderRootRedirectPage(): string {
       color: #1c1b1a;
       font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
     }
-    @media (prefers-color-scheme: dark) {
-      body { background: #181716; color: #f2efea; }
-    }
+    :root[data-theme="dark"] body { background: #181716; color: #f2efea; color-scheme: dark; }
     main { text-align: center; display: grid; gap: 16px; }
     h1 { margin: 0; font-family: Georgia, serif; font-size: 24px; font-weight: 400; }
     nav { display: flex; justify-content: center; gap: 20px; }
     a { color: #3b7468; text-decoration: underline; text-underline-offset: 4px; }
-    @media (prefers-color-scheme: dark) {
-      a { color: #7db8a9; }
-    }
+    :root[data-theme="dark"] a { color: #7db8a9; }
   </style>
 </head>
 <body>
@@ -1257,6 +1270,9 @@ export function renderNotFoundPage(): string {
   <link rel="icon" href="/assets/favicon-32.png" type="image/png" sizes="32x32">
   <script>
     (() => {
+      try {
+        if (localStorage.getItem("tacit-theme") === "dark") document.documentElement.dataset.theme = "dark";
+      } catch {}
       let lang = null;
       const path = location.pathname;
       if (path.startsWith("/zh/")) lang = "zh";
@@ -1275,12 +1291,10 @@ export function renderNotFoundPage(): string {
   </script>
   <style>
     :root {
-      color-scheme: light dark;
+      color-scheme: light;
       --paper: #fbfaf7; --ink: #1c1b1a; --reading: #45413c; --muted: #6e6860; --line: #e7e3dc; --accent: #3b7468; --on-accent: #ffffff;
     }
-    @media (prefers-color-scheme: dark) {
-      :root { --paper: #181716; --ink: #f2efea; --reading: #ccc7c0; --muted: #a8a197; --line: #2f2c29; --accent: #7db8a9; --on-accent: #181716; }
-    }
+    :root[data-theme="dark"] { color-scheme: dark; --paper: #181716; --ink: #f2efea; --reading: #ccc7c0; --muted: #a8a197; --line: #2f2c29; --accent: #7db8a9; --on-accent: #181716; }
     * { box-sizing: border-box; }
     body {
       margin: 0; min-height: 100svh; display: grid; place-items: center; padding: 32px 16px;
@@ -1383,7 +1397,7 @@ function renderDocsShell(options: {
         searchLoading: "正在加载索引…",
         searchError: "无法加载搜索索引",
         searchHint: "按 / 聚焦搜索",
-        footerTagline: "AI 对话、聊天和录音，自动放进一条时间线。",
+        footerTagline: "在时间线上，找回当时的原话。",
         githubAria: "在 GitHub 上查看源码",
         footerAria: "页脚链接",
         releases: "更新日志",
@@ -1411,7 +1425,7 @@ function renderDocsShell(options: {
         searchLoading: "Loading index…",
         searchError: "Unable to load search index",
         searchHint: "Press / to search",
-        footerTagline: "Your AI sessions, chats and recordings, on one timeline.",
+        footerTagline: "Find the conversation behind a decision.",
         githubAria: "View the source on GitHub",
         footerAria: "Footer links",
         releases: "Changelog",
@@ -1438,18 +1452,19 @@ function renderDocsShell(options: {
   };
 
   const groupedNavHtml = renderGroupedNav();
+  const tocItems = toc.map(item =>
+    `<li data-level="${item.level}"><a href="#${escapeHtml(item.id)}">${escapeHtml(item.text)}</a></li>`).join("\n");
+  const mobileToc = toc.length ? `<details class="doc-tablet-toc">
+    <summary>${navLabels.tocTitle}</summary>
+    <ul class="doc-toc-list">${tocItems}</ul>
+  </details>` : "";
 
   const tocHtml =
     isArticle && toc.length > 0
       ? `<aside class="doc-toc" aria-label="${navLabels.tocTitle}">
           <p class="doc-toc-title">${navLabels.tocTitle}</p>
           <ul class="doc-toc-list">
-            ${toc
-              .map(
-                (item) =>
-                  `<li data-level="${item.level}"><a href="#${escapeHtml(item.id)}">${escapeHtml(item.text)}</a></li>`,
-              )
-              .join("\n            ")}
+            ${tocItems}
           </ul>
         </aside>`
       : "";
@@ -1542,12 +1557,14 @@ function renderDocsShell(options: {
           </div>
 
           <details class="doc-mobile-nav">
-            <summary>${escapeHtml(navLabels.sidebarTitle)} · ${escapeHtml(mobileCurrentLabel)}</summary>
+            <summary>${escapeHtml(navLabels.sidebarTitle)}${isArticle ? " · " + escapeHtml(mobileCurrentLabel) : ""}</summary>
             <div class="doc-mobile-nav-body">
+              ${tocItems ? `<p class="doc-nav-group-title">${navLabels.tocTitle}</p><ul class="doc-toc-list">${tocItems}</ul>` : ""}
               ${groupedNavHtml}
             </div>
           </details>
 
+          ${mobileToc}
           <nav class="doc-sidebar" aria-label="${navLabels.sidebarTitle}">
             ${groupedNavHtml}
           </nav>
@@ -1582,50 +1599,43 @@ function renderDocsShell(options: {
 
 function renderDocsIndexPage(locale: Locale): string {
   const isZh = locale === "zh";
-  const pageTitle = isZh ? "文档" : "Documentation";
+  const pageTitle = isZh ? "30 秒快速开始" : "30-second quick start";
   const description = isZh
     ? "Tacit 使用文档：Mac 与 Android 快速上手、AI 工具与模型、时间线与项目、数据源与录音、隐私安全、常见问题与排障，以及 Windows 版和自建后台。"
     : "Tacit documentation: getting started on Mac and Android, AI tools & models, timeline & projects, sources & recording, privacy, FAQ, troubleshooting, Tacit for Windows, and self-hosting.";
-  const lead = isZh
-    ? "从快速上手开始，或直接搜索你要找的内容。"
-    : "Start with Get started, or search for what you need.";
-
-  const groupsHtml = DOC_GROUPS.map((group) => {
-    const cards = DOCS.filter((doc) => doc.group === group.id)
-      .map(
-        (doc) => `<a class="doc-index-card" href="${doc.slug}/">
-              <h3>${escapeHtml(doc.navTitle[locale])}</h3>
-              <p>${escapeHtml(doc.summary[locale])}</p>
-            </a>`,
-      )
-      .join("\n            ");
+  const routes = isZh ? [
+    ["trial-guide/", "在 Mac 上打开第一条记录", "从「应用程序」打开 Tacit，点「开始记录」。在时间线上点一段活动，看当时的原话。"],
+    ["android-and-sync/#手机单独使用", "在 Android 上录音", "允许使用麦克风，下载语音模型并确认自己的声音。只用手机也能转写。"],
+    ["android-and-sync/#配对手机", "连接手机和电脑", "想在两端看同一条时间线时，用手机扫描电脑上的配对码。"],
+  ] : [
+    ["trial-guide/", "Open your first record on Mac", "Open Tacit in Applications and click Start recording. Select an activity on the timeline to read the original."],
+    ["android-and-sync/#use-android-on-its-own", "Record on Android", "Allow microphone access, download the speech models and confirm your voice. No computer needed."],
+    ["android-and-sync/#pair-your-phone", "Pair your devices", "Scan the pairing code on your computer to see both devices on one timeline."],
+  ];
+  const groupsHtml = DOC_GROUPS.filter(group => group.id !== "start").map(group => {
+    const links = DOCS.filter(doc => doc.group === group.id)
+      .map(doc => `<li><a href="${doc.slug}/">${escapeHtml(doc.navTitle[locale])}</a></li>`);
+    if (group.id === "reference") links.unshift(isZh
+      ? '<li><a href="timeline-and-projects/#mac-快捷键">Mac 快捷键</a></li>'
+      : '<li><a href="timeline-and-projects/#mac-keyboard-shortcuts">Mac keyboard shortcuts</a></li>');
     return `<section class="doc-index-group" aria-labelledby="doc-group-${group.id}">
-            <div class="doc-index-group-head">
-              <h2 id="doc-group-${group.id}">${escapeHtml(group.title[locale])}</h2>
-              <p class="caption">${escapeHtml(group.description[locale])}</p>
-            </div>
-            <div class="doc-index-grid">
-              ${cards}
-            </div>
-          </section>`;
-  }).join("\n          ");
+      <h2 id="doc-group-${group.id}">${escapeHtml(group.title[locale])}</h2>
+      <ul>${links.join("")}</ul>
+    </section>`;
+  }).join("\n");
 
   const contentHtml = `<section class="doc-index" aria-labelledby="docs-index-heading">
-          <header class="doc-index-head">
-            <h1 class="heading" id="docs-index-heading">${escapeHtml(pageTitle)}</h1>
-            <p class="lead">${escapeHtml(lead)}</p>
-          </header>
-          <div class="doc-index-groups">
-            ${groupsHtml}
-          </div>
-          <div class="doc-index-foot caption">
-            <a class="link" href="faq/">${isZh ? "产品常见问题" : "Product FAQ"}</a>
-            <a class="link" href="../download/">${isZh ? "前往下载页" : "Go to downloads"}</a>
-            <a class="link" href="../llms.txt">llms.txt</a>
-            <a class="link" href="../llms-full.txt">llms-full.txt</a>
-            <a class="link" href="https://github.com/JinSooo/tacit/issues">${isZh ? "在 GitHub 提交反馈" : "Report an issue on GitHub"}</a>
-          </div>
-        </section>`;
+    <header class="doc-index-head">
+      <h1 class="heading" id="docs-index-heading">${pageTitle}</h1>
+      <p>${isZh ? "先选你手上的设备。首次下载和准备模型需要额外时间。" : "Choose your device. Allow extra time for downloads and setup."}
+        <a class="link" href="../download/">${isZh ? "下载 Tacit" : "Download Tacit"}</a></p>
+    </header>
+    <section id="doc-group-start" class="doc-start" aria-label="${escapeHtml(DOC_GROUPS[0]!.title[locale])}">
+      ${routes.map(([url, title, tip]) => `<a href="${url}"><h2>${title}</h2><p>${tip}</p></a>`).join("")}
+    </section>
+    <div class="doc-index-groups">${groupsHtml}</div>
+    <p class="doc-index-foot caption"><a class="link" href="https://github.com/JinSooo/tacit/issues">${isZh ? "在 GitHub 提交反馈" : "Report an issue on GitHub"}</a></p>
+  </section>`;
 
   return renderDocsShell({
     locale,
@@ -1850,6 +1860,22 @@ export function build(): BuildResult {
     generatedFiles.set(`${locale}/docs/search-index.json`, JSON.stringify(searchIndexes[locale]));
     generatedFiles.set(`${locale}/llms.txt`, renderLlmsTxt(locale, versions));
     generatedFiles.set(`${locale}/llms-full.txt`, renderLlmsFullTxt(locale, versions, llmDocs[locale]));
+  }
+
+  // Pair translated sections by the shared outline. Keep each language’s public
+  // IDs (and old deep links), including when a browser redirects a shared URL.
+  for (const { slug } of DOCS) {
+    const page = (lang: Locale) => `${lang}/docs/${slug}/index.html`;
+    const outline = (lang: Locale) => [...builtPages.get(page(lang))!.matchAll(/<h([234]) id="([^"]+)"/g)];
+    const zh = outline("zh"), en = outline("en");
+    assertParity(slug, zh.map(m => m[1]!), en.map(m => m[1]!));
+    for (const language of ["zh", "en"] as const) {
+      const [from, to] = language === "zh" ? [zh, en] : [en, zh];
+      const ids = Object.fromEntries(from.map((m, i) => [m[2]!, to[i]![2]!]));
+      const url = page(language);
+      builtPages.set(url, builtPages.get(url)!.replace("<html ", () =>
+        `<html data-translated-ids="${escapeHtml(JSON.stringify(ids))}" `));
+    }
   }
 
   // 根路径 llms.txt / llms-full.txt 默认提供英文版（与 / -> /en/ 一致），robots.txt 放行抓取并标注 llms 入口

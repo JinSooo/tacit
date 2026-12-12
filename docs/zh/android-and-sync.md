@@ -1,8 +1,10 @@
-<!-- source: docs/android-and-sync.md @ 35bc6a0846c9b5889e047385dbe047c27d8a76c3 -->
+<!-- source: docs/android-and-sync.md @ a67b6dcedfbbb112e857daae43fae4063e912f4e -->
 
 [English](../android-and-sync.md) | 简体中文
 
 # Android 上手与连接电脑
+
+**只想记录一场谈话？** 先[开启录音](#2-开启录音)，再[确认自己的声音](#4-确认自己的声音)。已经有转写，直接[搜索一句话](#6-搜索记得的一句话)。
 
 手机不用连电脑，就能录音、转写、搜索和分享对话。想在两端看同一条时间线时，再连接电脑。原始音频留在手机上。
 
@@ -12,7 +14,7 @@
 
 ### 1. 安装 Tacit
 
-在运行 Android 9 或更新版本的 arm64 手机上[下载 APK](https://tacit.jinso.top/zh/download/#download-android)。打开 APK，按提示安装。如果 Android 询问是否允许浏览器或文件管理器安装应用，允许后返回安装界面。装好后打开 Tacit。
+在运行 Android 9 或更新版本的 arm64 手机上[下载 APK](https://tacit.jinso.top/zh/download/#download-android)。GitHub 下载慢时，可在同一页点 **国内下载**。打开 APK，按提示安装。如果 Android 询问是否允许浏览器或文件管理器安装应用，允许后返回安装界面。装好后打开 Tacit。
 
 ### 2. 开启录音
 
@@ -32,11 +34,10 @@
 
 <img src="../../site/src/assets/product/android-home-zh-light.png" width="280" alt="Android 首页列出当天的两场对话"> <img src="../../site/src/assets/product/android-conversation-zh-light.png" width="280" alt="在 Android 上打开的一场对话，有摘要和分说话人的转写">
 
-*首页和一场对话。*
 
 ### 6. 搜索记得的一句话
 
-点首页顶栏的 **搜索**，输入对话里的词或短句。结果按日期分组。点一条结果，就会跳到命中的那句。搜索范围是这台手机保存的对话文字，连接电脑后也是如此。
+点首页顶栏的 **搜索**，输入对话里的词或短句。结果按日期分组。点一条结果，就会跳到命中的那句。搜索范围包括本机的对话文字，以及已保存在这部手机上的电脑时间线。
 
 想问“我们最后选了哪版册子封面？”，输入问题后点搜索框右侧的 **问**。连着电脑时，和 Mac 一样从电脑上的全部记录里找答案；没连时，用 [手机对话总结](#8-给一场对话写总结可选) 里设置的模型，只在这部手机的对话里找。点答案里的数字就能打开它依据的那句。私密对话不会用来回答。没连电脑、手机也没配模型时，不显示 **问**。
 

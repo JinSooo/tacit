@@ -2,6 +2,8 @@ English | [简体中文](zh/troubleshooting.md)
 
 # Troubleshooting Tacit
 
+If you can’t open the app, [check the first launch steps](#tacit-wont-open-or-your-system-blocks-it). If the app opens, check [missing records](#records-or-a-source-are-missing), [summaries](#summaries-arent-updating) or [transcription](#a-recording-hasnt-been-transcribed).
+
 On Mac, click **Report** next to a Timeline, summary, or transcription error. Review the draft, then click **Open in GitHub** or **Copy**. The preview works offline. You submit the issue yourself.
 
 If the error has no **Report** button, include what happened and roughly when. For local diagnostics, open **Settings › Advanced › Diagnostics** on Mac or **Settings › Maintenance › Diagnostics** on Windows, click **Preview and copy…**, review the contents, and click **Copy**. If the app won't open, start with what happened and when.
@@ -18,7 +20,11 @@ An administrator of the same Hub can retrieve a report by its ID. To share it wi
 
 ## Tacit won't open or your system blocks it
 
-On Mac, drag Tacit from the disk image to Applications and open it from there. If macOS says it can't verify the developer, confirm that you downloaded the installer from the project release page. Then open **System Settings › Privacy & Security**, click **Open Anyway** under Security, and follow the prompts. Include the macOS message and Tacit version in your report. [Apple's instructions for opening the app](https://support.apple.com/en-us/102445)
+Installation blocked? Check that the installer came from a source listed on the [Tacit download page](https://tacit.jinso.top/en/download/). If you’re unsure, download it again.
+
+On Android, the system may ask whether your browser or file manager can install apps. After checking the source, grant permission and return to the installer. See [Install the APK](android-and-sync.md#1-install-tacit).
+
+On Mac, drag Tacit from the disk image to Applications and open it from there. If macOS says it can't verify the developer, open **System Settings › Privacy & Security**, click **Open Anyway** under Security, and follow the prompts. Include the macOS message and Tacit version in your report. [Apple's instructions for opening the app](https://support.apple.com/en-us/102445)
 
 On Windows, run `Tacit-<version>-setup.exe`. If Windows SmartScreen warns about an unrecognized app, confirm that you downloaded it from the project release page, click **More info**, and choose **Run anyway**. Tacit also requires the Microsoft Edge WebView2 Runtime (already installed on Windows 11 and most updated Windows 10 systems). See the [Windows guide](windows.md) for setup details.
 
