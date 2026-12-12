@@ -1,4 +1,4 @@
-// Standalone synthetic experiment. Only --codex and --resume may spend subscription quota.
+// Standalone synthetic experiment. Only --codex, --codex-answers and --resume may spend subscription quota.
 // --control uses fake plans. --replay reuses recorded model choices and vector ranks offline.
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
@@ -13,12 +13,14 @@ import { eligibleDistillRoot } from "../hub/src/distill/segment-exclusion.ts";
 import { publicRecord } from "../hub/src/record-catalog.ts";
 import { fixture, setup } from "../hub/test/helpers.ts";
 import { codex, type Usage } from "./benchmark-synthetic-model.ts";
+import { runAnswers, type Recording } from "./benchmark-ask-answers.ts";
 import topics from "./fixtures/retrieval-trial.json";
 
 const [mode, file, ...rest] = Bun.argv.slice(2);
-const control = mode === "--control", replay = mode === "--replay";
-assert(!rest.length && ((control && !file) || (file && ["--replay","--codex","--resume"].includes(mode))),
-  "usage: bun scripts/benchmark-retrieval.ts --control | --codex NEW_FILE | --resume FILE | --replay FILE");
+const answers = mode === "--replay-answers" || mode === "--codex-answers";
+const control = mode === "--control", replay = mode === "--replay" || answers;
+assert(!rest.length && (((control || mode === "--replay-answers") && !file) || (file && ["--replay","--codex","--resume","--codex-answers"].includes(mode))),
+  "usage: bun scripts/benchmark-retrieval.ts --control | --codex NEW_FILE | --resume FILE | --replay FILE | --replay-answers | --codex-answers NEW_FILE");
 const dates = ["2026-06-08", "2026-06-20"];
 const types = ["literal", "compound", "paraphrase", "revision", "contrast", "absent"];
 const cap = 4;
@@ -44,7 +46,7 @@ type Entry = { key: string; input: string; value: unknown; usage?: Usage };
 const journal = new Map<string, Entry>();
 if (mode === "--codex") writeFileSync(file, JSON.stringify({ digest }) + "\n", { flag: "wx", mode: 0o600 });
 if (replay || mode === "--resume") {
-  const [first, ...lines] = readFileSync(file, "utf8").trimEnd().split("\n");
+  const [first, ...lines] = readFileSync(answers ? join(import.meta.dir, "fixtures/retrieval-trial-run.jsonl") : file, "utf8").trimEnd().split("\n");
   assert.equal(JSON.parse(first).digest, digest, "Corpus mismatch");
   for (const line of lines) {
     const entry = JSON.parse(line);
@@ -126,11 +128,45 @@ function vectorRun(payload: unknown): VectorRun {
   } finally { rmSync(work, { recursive: true, force: true }); }
 }
 
+function inspect(prompt: string, c: Item) {
+  assert(!prompt.includes(marker));
+  const p = contract.prompts.zh;
+  const blocks = prompt.split("\n" + p.evidence + "\n")[1].split("\n\n");
+  assert([p.finalRound, p.moreAllowed].includes(blocks.pop()!));
+  return blocks[0] === p.noEvidence ? [] : blocks.map((block, i) => {
+    const [header, body, ...rest] = block.split("\n");
+    const note = byBody.get(body);
+    assert(note && !rest.length && note.day === c.day && header.startsWith("["+(i+1)+"] "+c.day) &&
+      header.includes(" · manual.note · "), "Out-of-scope keyword candidate");
+    return note;
+  });
+}
+
+async function measureAnswers(mode: "--replay-answers" | "--codex-answers") {
+  const rows = readFileSync(join(import.meta.dir, "fixtures/ask-decisions.jsonl"), "utf8").trim().split("\n")
+    .map(line => JSON.parse(line) as Recording);
+  assert.equal(rows.length, 19);
+  assert.equal(new Set(rows.map(row => row.id)).size, rows.length);
+  const trials = rows.map(before => {
+    const c = items[before.id];
+    assert.equal(before.topic + "，" + before.question, c.question);
+    // Invert the topic rotation and the two groups of ten used by the original planner.
+    const topic = Math.floor(c.id / 6), batch = (c.id % 6 - topic % 6 + 6) % 6;
+    const plans = journal.get("plan-" + batch + "-" + (topic - topic % 10))?.value as Record<string, Plan>;
+    const plan = plans["q" + topic % 10];
+    assert(ajv.validate(PLAN_SCHEMA, plan));
+    return { ...c, plan, before, now: Date.parse(c.at(1370)),
+      inspect: (prompt: string) => labels(inspect(prompt, c)), label: (quote: string) => byBody.get(quote)?.label };
+  });
+  await runAnswers(ctx, trials, mode, file);
+}
+
 // Capture the production planner prompt, then time the first search using the recorded plan.
 // Match numbered evidence sections only. Question text and query strings cannot count as hits.
 async function lookup(c: Item, plan?: Plan) {
   let request: { system: string; prompt: string } | undefined, rows: Note[] | undefined;
   const start = performance.now();
+  let firstElapsed: number | undefined;
   const result = await ask(ctx.db, { question: c.question, language: "zh", scope: c.scope }, {
     dataDir: ctx.dir, now: () => Date.parse(c.at(1370)), model: { async complete<T>(req: LLMRequest) {
       if (req.schema === PLAN_SCHEMA) {
@@ -138,20 +174,14 @@ async function lookup(c: Item, plan?: Plan) {
         return { ok: true as const, data: (plan ?? { date_range: null, queries: [] }) as T, ms: 0 };
       }
       assert(req.schema === ANSWER_SCHEMA && !req.prompt.includes(marker));
-      const p = contract.prompts.zh;
-      const blocks = req.prompt.split("\n" + p.evidence + "\n")[1].split("\n\n");
-      assert([p.finalRound, p.moreAllowed].includes(blocks.pop()!));
-      rows = blocks[0] === p.noEvidence ? [] : blocks.map((block, i) => {
-        const [header, body, ...rest] = block.split("\n");
-        const note = byBody.get(body);
-        assert(note && !rest.length && note.day === c.day && header.startsWith("["+(i+1)+"] "+c.day) &&
-          header.includes(" · manual.note · "), "Out-of-scope keyword candidate");
-        return note;
-      });
+      const candidates = inspect(req.prompt, c);
+      // This experiment scores the first search only. A draft can now cause a second prompt.
+      rows ??= candidates;
+      firstElapsed ??= performance.now() - start;
       return { ok: true as const, data: { status: "answer", sentences: [], queries: [] } as T, ms: 0 };
     } },
   });
-  const elapsed = performance.now() - start;
+  const elapsed = firstElapsed ?? performance.now() - start;
   assert(request && result.status !== "error", "Question did not use the production planner: " + c.id);
   assert(rows || result.status === "not_found");
   return { request, rows: (rows ?? []) as Note[], elapsed };
@@ -212,8 +242,7 @@ function timing(samples: number[]) {
   return { n: sorted.length, medianMS: at(.5), p95MS: at(.95), maxMS: at(1) };
 }
 
-try {
-  seed();
+async function compareRetrieval() {
   // Split by day before embedding. Do not use the answer key, question type or topic as a filter.
   const partitions = dates.map(day => {
     const questions = items.filter(c => c.day === day);
@@ -299,4 +328,10 @@ try {
     outOfScope: 0, withdrawalsBlocked: 2, scores: Object.fromEntries(arms.map(arm => [arm, sum(report[arm])])),
     ifEmptyOnly: sum(retryEmpty), controlOnly: control,
   }));
+}
+
+try {
+  seed();
+  if (answers) await measureAnswers(mode);
+  else await compareRetrieval();
 } finally { ctx.cleanup(); }
