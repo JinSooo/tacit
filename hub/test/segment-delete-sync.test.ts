@@ -105,7 +105,12 @@ test("SegmentDeleteSync S03 recorder offline, duplicate, missing page, old capab
     for (const d of [fresh,phone]) l.sql.prepare("INSERT INTO android_audio_pairing_keys VALUES(?,?)").run(d,Buffer.alloc(32,1));
     expect(l.call(fresh,"pull",pull).body).toMatchObject({head:1,entry:{seq:1,roots:[{root:l.ids.a}]}});
     expect(l.call(viewer,"pull",{...viewing,after:1}).status).toBe(409);
-    const ack = (phase:string) => l.call(viewer,"progress",{...viewing,phase,op:p.op,seq:1});
+    const {entry} = l.call(viewer,"pull",{...viewing,after:0}).body as {entry:{receipt:string}};
+    const ack = (phase:string, extra:object={}) => l.call(viewer,"progress",{...viewing,phase,op:p.op,seq:1,receipt:entry.receipt,...extra});
+    expect(ack("blocked",{receipt:random()}).status).toBe(409);
+    expect(ack("pending",{error_code:"storage"}).status).toBe(200);
+    expect(ack("pending",{error_code:"arbitrary text"}).status).toBe(409);
+    expect(l.call(mac,"status",{op:p.op}).body).toMatchObject({delivery:expect.arrayContaining([expect.objectContaining({error_code:"storage"})])});
     expect(ack("cleaned").status).toBe(409);
     for (const phase of ["blocked","switched","cleaned","cleaned","blocked"]) expect(ack(phase).status).toBe(200);
     expect(l.call(viewer,"pull",{...viewing,after:1}).body).toMatchObject({entry:null,head:1});
@@ -215,19 +220,21 @@ if (process.env.TACIT_CUT_ISOLATED === "1") test("SegmentDeleteSync S02 S03 dire
     expect(l.db.stored(l.ids.a)).toBeTruthy();
     expect(l.sql.prepare("SELECT count(*) FROM cut_delivery").pluck().get()).toBe(0);
     l.sql.prepare("UPDATE security_audit SET at=? WHERE action='remote.delete' AND ok=1").run(new Date(Date.now()-90000).toISOString());
-    const [a,b] = await Promise.all([send(admin,"commit",commit),send(mac,"commit",commit)]);
+    const [a,b] = await Promise.all([mailbox(remote,"commit",commit),send(mac,"commit",commit)]);
     expect([a.status,b.status]).toEqual([200,403]);
     await h.stop("SIGKILL");
     await h.start();
     const recovered = await send(admin,"commit",commit);
-    expect(recovered.body.fragments).toEqual(a.body.fragments);
+    expect(recovered.body.fragments).toEqual((a.body as {fragments:unknown[]}).fragments);
     expect(recovered.body.fragments).toHaveLength(4);
     expect(l.sql.prepare("SELECT detail_code FROM security_audit WHERE action='remote.delete' AND ok=1 AND detail_code!='198'").pluck().all()).toEqual(["3"]);
     for (const d of [mac,phone,viewer]) {
       const spec = d===viewer ? viewing : recorder;
-      expect((await send(d,"pull",{...spec,after:0})).body).toMatchObject({head:1,entry:{seq:1,phase:"pending"}});
+      const {body} = await send(d,"pull",{...spec,after:0});
+      const {receipt} = body.entry as {receipt:string};
+      expect(body).toMatchObject({head:1,entry:{seq:1,phase:"pending"}});
       for (const phase of ["blocked","switched","cleaned","cleaned"])
-        expect((await send(d,"progress",{...spec,phase,seq:1,op:request.op})).status).toBe(200);
+        expect((await send(d,"progress",{...spec,phase,seq:1,op:request.op,receipt})).status).toBe(200);
     }
     console.log("SegmentDeleteSync reopened",l.sql.prepare("SELECT target,role,seq,acked_seq FROM cut_delivery ORDER BY target").all());
     expect((await clients.get(admin)!.send("devices.role.update",{id:mac,role:"view"})).status).toBe(200);

@@ -1,3 +1,4 @@
+import { mac } from "../segment-cut-marks.ts";
 import type { HubDB } from "../db.ts";
 import { SegmentCut, type CutHooks } from "../segment-cut.ts";
 import type { CutRequest, MappedRoot, VerifiedScene } from "../segment-cut-plan.ts";
@@ -27,7 +28,7 @@ function request(value:unknown): CutRequest {
   const r = object(value);
   check(r,"invalid_request",400);
   fields(r,"op scope date segment start members first last selection");
-  check(id(r.op) && ["shared","own"].includes(String(r.scope)) &&
+  check(id(r.op) && (r.scope === "own" || r.scope === "shared") &&
     [r.segment,r.start,r.date].every(x => typeof x === "string" && x.length && x.length <= 256) &&
     Array.isArray(r.members) && r.members.length && r.members.every(id),"invalid_request",400);
   for (const point of [r.first,r.last]) {
@@ -159,6 +160,7 @@ export class SegmentDeleteSync {
       role === "recorder" && androidAudioOwners(this.sql,actor).includes(target)),"forbidden",403);
     const access = deviceAccess(this.sql,actor);
     check(access && access.role !== "agent" && (role === "recorder" || access.role !== "collect"),"forbidden",403);
+    check(role !== "backup" || access.role === "admin","forbidden",403);
     const common = "v capability role target";
     const queue = this.sql.prepare<[string,string],Delivery>(
       "SELECT * FROM cut_delivery WHERE target=? AND role=? ORDER BY seq").all(target,role);
@@ -197,7 +199,7 @@ export class SegmentDeleteSync {
           ...JSON.parse(task.detail),ticket:task.ticket,
         })) : []}};
     }
-    fields(b,common+" op phase seq ticket proofs error_code");
+    fields(b,common+(b.phase === "prepared" ? " op phase ticket proofs" : " op phase seq receipt error_code"));
     check(id(b.op),"invalid_request",400);
     const key = b.op as string;
     if (b.phase === "prepared") {
@@ -220,8 +222,16 @@ export class SegmentDeleteSync {
     const entry = queue.find(x => x.op === key);
     check(entry,"forbidden",403);
     check(entry.seq === b.seq && (entry.phase === "cleaned" || entry === next),"gap");
+    check(b.receipt === this.page(entry,relay).receipt,"changed");
+    if (b.error_code !== undefined) {
+      check(["storage","key_unavailable","needs_review","busy"].some(code => code === b.error_code) &&
+        b.phase === entry.phase && entry.phase !== "cleaned","invalid_phase");
+      this.sql.prepare("UPDATE cut_delivery SET error_code=? WHERE op=? AND target=? AND role=?")
+        .run(String(b.error_code),key,target,role);
+      return {op:key,seq:entry.seq,phase:entry.phase,error_code:b.error_code};
+    }
     const phases = ["pending","blocked","switched","cleaned"];
-    const i = phases.indexOf(entry.phase), j = phases.indexOf(String(b.phase));
+    const i = phases.indexOf(entry.phase), j = phases.findIndex(p => p === b.phase);
     check(j>0 && j<=i+1,"invalid_phase");
     if (j > i) {
       this.sql.prepare("UPDATE cut_delivery SET phase=?,acked_seq=?,error_code=NULL WHERE op=? AND target=? AND role=?")
@@ -232,15 +242,19 @@ export class SegmentDeleteSync {
 
   private page(entry:Delivery,relay:boolean) {
     const {op,target,role,seq,phase} = entry;
-    const base = {op,target,role,seq,phase};
+    // A stable receipt survives lost replies. It never signs the mutable progress or error.
+    const base = (payload:unknown) => ({op,target,role,seq,phase,receipt:mac(this.deps.planKey,
+      ["cut-delivery-v1",this.deps.keys.hub,op,target,role,seq,payload]).toString("hex")});
     // Viewers receive a generation reset only. No private IDs, proof or transcript.
-    if (role === "viewer") return {...base,reset:true};
+    if (role === "viewer") return {...base("reset"),reset:true};
     this.privateAccess(op,relay);
     const roots = this.sql.prepare<[string,string,string],{root:string;versions:string;origin:string;generation:number;proof:string}>(
       `SELECT t.root,t.versions,t.origin,t.generation,p.proof,json_extract(p.detail,'$.epoch') epoch FROM cut_targets t JOIN cut_prepare p
-       ON p.op=t.op AND p.root=t.root AND p.owner=t.owner WHERE t.op=? AND (?='backup' OR t.owner=?)`).all(op,role,target);
-    return {...base,roots:roots.map(r => ({...r,versions:JSON.parse(r.versions),fragments:this.sql.prepare(
-      "SELECT ordinal,new_id,new_ref,start_us,end_us FROM cut_fragments WHERE op=? AND root=? ORDER BY ordinal").all(op,r.root)}))};
+       ON p.op=t.op AND p.root=t.root AND p.owner=t.owner WHERE t.op=? AND (?='backup' OR t.owner=?) ORDER BY t.root`).all(op,role,target);
+    const payload = roots.map(r => ({...r,versions:JSON.parse(r.versions),fragments:this.sql.prepare(
+      "SELECT ordinal,new_id,new_ref,start_us,end_us FROM cut_fragments WHERE op=? AND root=? ORDER BY ordinal").all(op,r.root)}));
+    check(payload.length,"needs_review");
+    return {...base(payload),roots:payload};
   }
 }
 

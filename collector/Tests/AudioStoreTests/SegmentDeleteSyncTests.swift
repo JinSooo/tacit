@@ -66,14 +66,15 @@ import Testing
         "proofs":.array([.object(["root":.string(task.root),"manifest":.string(task.manifest),
                                   "generation":.int(Int64(mapping.generation)), "proof":.string(proof)])])])
     _ = try await handshake("resume", [:])
-    func report(_ phase: String, viewing: Bool = false) async throws {
-      _ = try await send("progress", ["op":.string(plan.opID),"seq":.int(1),"phase":.string(phase)], viewing: viewing)
+    func report(_ page: SegmentDeleteSync.Entry, _ phase: String) async throws {
+      _ = try await send("progress", ["op":.string(plan.opID),"seq":.int(page.seq),
+        "receipt":.string(page.receipt),"phase":.string(phase)], viewing: page.role == "viewer")
     }
     let start = ContinuousClock.now
     let page = try await pull(true)
     let reset = try #require(page.entry)
     try #require(reset.reset == true && reset.target == viewer && reset.seq == 1 && reset.op == plan.opID)
-    try await report("blocked", viewing: true)
+    try await report(reset, "blocked")
     try reset.withdrawViewer(device: viewer, cache: cache, memory: memory, drain: {})
     memory.set("late-reply", data: Data("薄荷蜜罐".utf8))
     #expect(memory.count == 0)
@@ -85,14 +86,14 @@ import Testing
     #expect(try reopened.get(kind: .now, id: "now") == nil)
     let elapsed = start.duration(to: .now)
     #expect(elapsed < .seconds(1))
-    try await report("switched", viewing: true)
-    try await report("cleaned", viewing: true)
+    try await report(reset, "switched")
+    try await report(reset, "cleaned")
     let committed = try await pull()
     let entry = try #require(committed.entry)
     let (final, refs) = try entry.commit(device: device, hub: info.hub, root: task.root, prepared: prepared)
     try #require(refs.count == 2 && entry.seq == 1)
     peer.replacements = refs
-    try await report("blocked")
+    try await report(entry, "blocked")
     // Deliberately lose the first completion; M must not record ACKED before a network reply.
     try entry.withdrawUploads(device: device, outbox: outbox)
     let restored = try OutboxStore(dataDirectory: lab.root, key: lab.key)
@@ -102,8 +103,8 @@ import Testing
     #expect(throws: SegmentDeleteMacTests.Failure.interrupt) {
       try store.resolveSegmentCut(prepared, decision: final, for: lab.meta, barriers: peer.hooks)
     }
-    try await report("switched")
-    try await report("cleaned")
+    try await report(entry, "switched")
+    try await report(entry, "cleaned")
     peer.failAck = false
     let done = try lab.reopen().resolveSegmentCut(prepared, decision: final, for: lab.meta, barriers: peer.hooks)
     #expect(done.phase == .acked)

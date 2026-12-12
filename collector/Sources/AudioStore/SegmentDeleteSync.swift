@@ -39,7 +39,7 @@ struct SegmentDeleteSync: Decodable {
       let versions: [String]
       let fragments: [Fragment]
     }
-    let op, role, target: String
+    let op, role, target, receipt: String
     let seq: Int64
     let roots: [Root]?
     let reset: Bool?
