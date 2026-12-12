@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { toLocalIso } from "../../packages/record/index.ts";
+import { toLocalIso, ulid } from "../../packages/record/index.ts";
 import examples from "../../schema/fixtures/ask-statistics.json";
 import { ask } from "../src/ask.ts";
-import { statisticQuery } from "../src/ask-statistics.ts";
+import { recordStatistics, statisticQuery } from "../src/ask-statistics.ts";
+import { setParticipantAlias } from "../src/conversation-participant-alias-write.ts";
 import { QuoteMarks } from "../src/quote-marks.ts";
 import { distillExclusionPrefix } from "../src/distill/segment-exclusion.ts";
 import { fixture, setup } from "./helpers.ts";
@@ -23,12 +24,18 @@ test("complete statistics bypass both evidence limits, merge overlapping spans a
   const records = Array.from({ length: 31 }, (_, i) => {
     const ms = start + (i === 30 ? 95 : i * 2) * 1000;
     return fixture({ device: "phone", source: "android.audio", source_ref: "sample-" + i, kind: "span", capture: { method: "asr" },
-      t_start: toLocalIso(ms), t_end: toLocalIso(ms + 30_000), body: i === 0 || i === 30 ? "竹篮" : "纸样" });
+      t_start: toLocalIso(ms), t_end: toLocalIso(ms + 30_000), body: i === 30 ? "对方 1：竹篮" : i === 0 ? "竹篮" : "纸样" });
   });
   expect(ctx.db.ingest(records).accepted).toBe(31);
+  const alias = { v: 1, record_id: records[30]!.id, revision_id: records[30]!.id, line_index: 0,
+    expected_alias_revision: null, alias_revision: ulid(), name: "乔小弦" };
+  expect(setParticipantAlias(ctx.db, alias).status).toBe(200);
   for (const example of examples) {
     if (example.fallback) {
-      expect(statisticQuery(example.question, now)).toBeUndefined();
+      if (example.history) {
+        expect(recordStatistics(ctx.db, { question: example.question, language: "zh",
+          history: [{ question: example.history, answer: "" }] }, now)).toBeUndefined();
+      } else expect(statisticQuery(example.question, now)).toBeUndefined();
       continue;
     }
     const result = await lookup(example.question, undefined, example.language);
@@ -38,6 +45,9 @@ test("complete statistics bypass both evidence limits, merge overlapping spans a
       [example.first, example.last].filter(i => i !== undefined).map(i => records[i!]!.id));
     expect(result.sentences[0]!.cites).toEqual(result.evidence.map(item => item.n));
   }
+  expect(setParticipantAlias(ctx.db, { ...alias, expected_alias_revision: alias.alias_revision,
+    alias_revision: ulid(), name: "" }).status).toBe(200);
+  expect(await lookup("关于“乔小弦 竹篮”的录音有几条？")).toMatchObject({ status: "not_found" });
   expect(ctx.db.db.prepare("SELECT count(*) AS n FROM agent_reads WHERE tool='ask'").get()).toEqual({ n: 0 });
 });
 

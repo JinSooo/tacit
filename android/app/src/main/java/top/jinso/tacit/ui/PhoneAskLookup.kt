@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import top.jinso.tacit.ask.AskEvidence
 import top.jinso.tacit.ask.AskEvidenceChanged
+import top.jinso.tacit.ask.AskInputVersion
 import top.jinso.tacit.ask.AskReply
 import top.jinso.tacit.ask.AskTurn
 import top.jinso.tacit.ask.askPhone
@@ -43,10 +44,7 @@ internal suspend fun askPhoneConversations(
             if (current != null && current != item.versionId) throw AskEvidenceChanged()
             current != null
         }) { context.ensureActive() }
-        return@withContext phoneStatistics(request, language, now, matches) { rows ->
-            val current = vault.askRevisions(rows.map(AskEvidence::recordId))
-            rows.all { current[it.recordId] == it.versionId }
-        }
+        return@withContext phoneStatistics(request, language, now, matches, vault::hasCurrentInputs)
     }
     val pausedUntil = checkNotNull(initial).optLong("pausedUntil")
     if (pausedUntil > System.currentTimeMillis()) return@withContext AskReply(error = "rate_limited", until = Instant.ofEpochMilli(pausedUntil))
@@ -83,9 +81,16 @@ internal suspend fun askPhoneConversations(
 
 internal fun Vault.hasAskVersions(evidence: List<AskEvidence>): Boolean {
     if (evidence.isEmpty()) return true
+    // Both boundary citations share the complete local statistics input list.
+    return hasCurrentInputs(evidence.first().statisticInputs ?: evidence.map(AskEvidence::inputVersion))
+}
+
+private fun Vault.hasCurrentInputs(inputs: List<AskInputVersion>): Boolean = synchronized(this) {
     // Several excerpts may come from one version. Never let a later version mask a stale one.
-    val current = summaryInputRevisions(evidence.map(AskEvidence::recordId).distinct()) ?: return false
-    return evidence.all { current[it.recordId] == it.versionId }
+    val current = askRevisions(inputs.map(AskInputVersion::recordId).distinct())
+    val named = inputs.mapNotNull { if (it.participantRevision == null) null else it.recordId }.distinct()
+    val aliases = summaryAliasRevisions(named)
+    inputs.all { it.current(current, aliases) }
 }
 
 private class PhoneAskPaused(val until: Long) : Exception()
