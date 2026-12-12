@@ -117,9 +117,13 @@ internal fun speakerChoices(seen: Set<String>, line: String, names: Map<String, 
     return seen.filter { it != current && canonicalSpeakerLabel.matches(it) }.sortedBy(::rank).map(::choice) to restore
 }
 
-/** Picker titles. A name shared by two of these people also shows who is who. */
+/**
+ * Picker titles. A name shared by two different people also shows who is who; the same person offered both as a
+ * choice and as the way back is one person.
+ */
 internal fun speakerChoiceTitles(choices: List<SpeakerChoice>, display: (String) -> String): List<String> {
-    val shared = choices.mapNotNull { it.name }.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+    val shared = choices.filter { it.name != null }.groupBy({ it.name!! }, { it.speaker })
+        .filterValues { it.toSet().size > 1 }.keys
     return choices.map { choice ->
         val name = choice.name ?: return@map display(choice.speaker)
         if (name in shared) "$name · ${display(choice.speaker)}" else name

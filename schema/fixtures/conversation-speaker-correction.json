@@ -194,6 +194,15 @@
       "titles": ["小海 · 对方 2", "小海 · 对方 1"]
     },
     {
+      "name": "同一个人既是选项又是恢复项，不算重名",
+      "choices": [
+        { "speaker": "我", "name": null },
+        { "speaker": "对方 1", "name": "小海" },
+        { "speaker": "对方 1", "name": "小海" }
+      ],
+      "titles": ["我", "小海", "小海"]
+    },
+    {
       "name": "没有重名时不附编号",
       "choices": [
         { "speaker": "我", "name": null },
