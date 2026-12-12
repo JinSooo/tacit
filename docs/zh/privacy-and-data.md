@@ -1,4 +1,4 @@
-<!-- source: docs/privacy-and-data.md @ 507df07d8eb16a7a97a5a5e873aede1f614d89e0 -->
+<!-- source: docs/privacy-and-data.md @ 8008ff79fa948c1962f696fe39020b3ebb6db0ad -->
 
 [English](../privacy-and-data.md) | 简体中文
 
@@ -78,6 +78,7 @@ bun hub/src/cli.ts backup restore --bundle <备份目录> --data-dir <空的新�
 ### 自动排除采集
 
 - **密码管理器**：屏幕采集默认跳过主流密码管理器（如 Apple 密码、钥匙串访问、1Password、Bitwarden、LastPass、Dashlane、Proton Pass，Windows 上还包括 KeePass、KeePassXC、Enpass、RoboForm、NordPass 与系统凭据/锁屏界面）。Windows 还会跳过密码框，含密码框的窗口和识别出的远程桌面、虚拟机窗口均不截图识字。
+- **Mac 上排除应用和网站（开发分支）**。在设置的来源页找到“在这台 Mac 上排除”。排除只影响这台 Mac 之后的屏幕采集和浏览记录，包含子域名。恢复记录也不会补回排除期间的访问。已有记录仍可搜索。录音、微信和 AI 会话由各自的设置控制。若浏览器不能可靠地提供网址，建议排除整个应用或暂停记录。生效的规则保存在本机，移除后保留散列值和时间范围以防回补。
 - **浏览器隐私窗口**：通过窗口标题识别；不同浏览器或语言下可能存在漏判，处理敏感信息前请手动暂停记录。
 - **随时暂停**：在 Mac 可通过菜单栏左键面板或快捷键、在 Windows 可通过系统托盘图标随时全局暂停所有采集，不会改动单个数据源的开关状态。
 - **自定义排除列表**：内置过滤规则如上所列，当前版本暂未开放按应用自定义排除入口。

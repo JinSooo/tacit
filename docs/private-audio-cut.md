@@ -11,6 +11,7 @@
 | 检查 | 本次结果 | 能证明的范围 |
 | --- | --- | --- |
 | [跨块 PCM](../scripts/verify-private-cut.ts) | 16 kHz、16 位单声道，6 秒。两个块重叠 4,000 个采样，切口覆盖 19,200 个不同时间点，实际清零 23,200 个采样。其余 76,800 个逐一相等。每块重新加密后解密复查，错误的块名无法通过验证 | 内存模拟的 AES-GCM 封装。没有运行 Android Keystore、真机录制、真实文件替换或崩溃恢复 |
+| [Android 加密文件](../android/app/src/androidTest/java/top/jinso/tacit/audio/AudioPipelineDeviceTest.kt) | API 35 隔离模拟器使用 Android Keystore。两块各 50,000 个非零采样，重叠 4,000 个。调用现有的单文件静音操作，重新打开加密存储，逐点检查切口内 23,200 个采样全为零，其余 76,800 个与原始信号相同 | 证明单台模拟器上两份文件完成写回后的内容。未验证写回中断、闪存物理残留和离线副本 |
 | [Mac 两条音轨](../scripts/private-cut-codec.swift) | 麦克风和系统声各用 96,000 个合成采样，经应用的 AudioCodec 与加密 AudioStore 写入、解码、清零、重写再打开。两轨首次解码均为 98,304 个采样，每轮测出的延迟均为 2,112 个采样，即 132 毫秒 | 使用临时目录与随机密钥。合成的定位信号用来测出延迟，实际录音没有这个信号，不能直接套用 132 毫秒 |
 | Mac 重编码边界 | 写回前切口内峰值为 0。写回并重新对齐后，两轨切口内绝对峰值均约 0.00191，两侧各略去 2,048 个采样后内区峰值为 0。切口外两段仍有信号 | 不能保证切口内逐点静音。微弱信号也不能据此判定原话仍可辨认。没有对人声做听辨实验 |
 | [后台撤回](../scripts/verify-private-cut.ts) | 临时加密库内两条源记录和一条修正一起删除，写回四条保留片段。关键词命中从 3 变 0，左右两句各有 2 条，另一场谈话不变，库完整性检查通过 | 用现有后台存储代码和人为标好的左右句子运行。未调用删除接口、权限校验、真实转写或网络同步 |
@@ -59,6 +60,8 @@ collector/swift.sh build --target AudioStore
   "$work/probe"
 )
 ```
+
+Android 验证只在独立模拟器上执行。先运行 `android/scripts/verify.sh`，核对 `ANDROID_SERIAL` 指向该模拟器，然后运行 `python3 -B android/scripts/verify-device.py --class top.jinso.tacit.audio.AudioPipelineDeviceTest#overlappingAudioCutSurvivesReopenWithoutChangingAdjacentSamples`。所有音频放在用例的临时目录中。
 
 ## 下一次验证的通过条件
 
