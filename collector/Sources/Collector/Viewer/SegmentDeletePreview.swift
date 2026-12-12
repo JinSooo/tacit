@@ -13,7 +13,6 @@ enum CutText {
   static var waiting: String { L10n.text(zh: "等待连接", en: "Waiting to connect") }
   static var limit: String { L10n.text(zh: "已达到删除上限，请稍后再试", en: "Deletion limit reached. Try again later.") }
   static var unknown: String { L10n.text(zh: "无法确认删除结果", en: "Couldn't confirm the result") }
-  static var unavailable: String { L10n.text(zh: "这一段暂时不能删除", en: "This part can't be deleted right now") }
   static var withdrawn: String { L10n.text(zh: "已从后台撤下", en: "Removed from the backend") }
   static var offline: String { L10n.text(zh: "离线设备上可能仍能看到这些话。", en: "Offline devices may still show these lines.") }
   static var irreversible: String { L10n.text(zh: "无法撤回", en: "Can't be withdrawn") }
@@ -36,6 +35,44 @@ enum CutText {
   static var cancelling: String { L10n.text(zh: "正在取消…", en: "Cancelling…") }
   static func delete(_ count: Int) -> String {
     L10n.text(zh: "永久删除这 \(count) 句", en: count == 1 ? "Permanently delete 1 line" : "Permanently delete \(count) lines")
+  }
+}
+
+/// Never display or log the server's free-form message.
+enum CutFailure: String {
+  case needsReview = "needs_review", busy, notFound = "not_found", unsupported, limit
+  case whole = "whole_preview_required", changed, unavailable
+
+  init(_ error: Error) {
+    guard let hub = error as? HubError else { self = .unavailable; return }
+    if hub.hasServiceMessage("接口不存在") || hub.hasServiceMessage("设备操作无效") || hub.hasServiceMessage("upgrade_required") {
+      self = .unsupported
+    } else if hub.hasServiceMessage("needs_review") { self = .needsReview }
+    else if hub.hasServiceMessage("whole_preview_required") { self = .whole }
+    else if hub.hasServiceMessage("busy") || hub.status == 503 { self = .busy }
+    else if hub.hasServiceMessage("not_found") || hub.status == 404 { self = .notFound }
+    else if hub.status == 429 { self = .limit }
+    else if hub.hasServiceMessage("changed") { self = .changed }
+    else { self = .unavailable }
+  }
+
+  func report() -> String {
+    fputs("segment deletion failed: \(rawValue)\n", stderr)
+    switch self {
+    case .needsReview:
+      return L10n.text(zh: "这场录音缺少每句话的准确位置，无法单独删除这一段。", en: "This recording lacks precise line timings, so you can’t delete just this part.")
+    case .busy, .notFound:
+      return L10n.text(zh: "这一段还在整理，请稍后再试。", en: "This part is still being organized. Try again later.")
+    case .unsupported:
+      return L10n.text(zh: "这台电脑上的 Tacit 不支持删除部分录音。", en: "Tacit on this computer doesn’t support deleting part of a recording.")
+    case .whole:
+      return L10n.text(zh: "选中的内容覆盖了整场录音，请少选几句。", en: "Your selection covers the entire recording. Select fewer lines.")
+    case .changed:
+      return L10n.text(zh: "原文已更新，请重新选择。", en: "The transcript changed. Select the lines again.")
+    case .limit: return CutText.limit
+    case .unavailable:
+      return L10n.text(zh: "无法核对要删除的内容，请稍后再试。", en: "Couldn’t verify the selected lines. Try again later.")
+    }
   }
 }
 
@@ -181,14 +218,16 @@ struct CutSnapshot {
     send(.status(snapshot.commit.request.op))
   }
 
-  func reject(op: String, code: Int) {
+  func reject(op: String, error: HubError) {
     guard phase == .confirming, snapshot?.commit.request.op == op else { return }
-    if code == 409 {
+    let failure = CutFailure(error)
+    if error.status == 409 && (failure == .changed || failure == .unavailable) {
       phase = .loading
       send(.reread)
     } else {
       snapshot = nil
-      phase = .failed(code == 429 ? CutText.limit : CutText.unknown)
+      let message = failure.report()
+      phase = .failed(failure == .unavailable ? CutText.unknown : message)
     }
   }
 

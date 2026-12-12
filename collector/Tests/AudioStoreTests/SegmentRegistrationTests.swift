@@ -29,6 +29,27 @@ import Testing
     #expect(!text.contains("合成") && !text.contains(lab.root.path) && !text.contains(".enc"))
   }
 
+  @Test func fractionalLastBlockIsSilencedThroughItsFinalSampleAfterReopening() throws {
+    let lab = try SegmentDeleteMacTests.Recording(count: 34000, blocks: 3)
+    try lab.index([0..<34000])
+    let registration = try lab.store.segmentRegistration(for: lab.meta)
+    #expect(registration.span == [0, 6_375_000])
+    let last = try #require(registration.lines.last)
+    let plan = try lab.plan(last.span[0]..<last.span[1], indices: [last.line])
+    let peer = SegmentDeleteMacTests.Peer()
+    let proof = try lab.store.prepareSegmentCut(plan, for: lab.meta, barriers: peer.hooks)
+    let done = try lab.store.resolveSegmentCut(proof, decision: peer.commit(proof), for: lab.meta, barriers: peer.hooks)
+    #expect(done.phase == .acked)
+    let reader = try lab.reopen()
+    for segment in lab.meta.segments.suffix(2) {
+      let samples = try reader.readSamples(segment.file, meta: lab.meta)
+      #expect(samples.count == 34000)
+      #expect(samples.allSatisfy { $0 == 0 })
+    }
+    let first = try reader.readSamples(lab.meta.segments[0].file, meta: lab.meta)
+    #expect(first.contains { abs($0) > 0.1 })
+  }
+
   @Test func simultaneousSpeechNeedsDifferentInputTracks() throws {
     let lab = try SegmentDeleteMacTests.Recording()
     let root = try #require(lab.meta.saved_transcript_id)

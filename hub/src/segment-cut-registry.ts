@@ -3,7 +3,7 @@ import { DistillStore } from "./distill/store.ts";
 import { localDateString } from "./local-date.ts";
 import { object } from "./devices/envelope.ts";
 import { audioIdentity, AUDIO_SOURCES, isLocalMacAudio, sourceList } from "./record-sources.ts";
-import { absolute } from "./segment-cut-marks.ts";
+import { absolute, recordingEndMatches } from "./segment-cut-marks.ts";
 import type { CutRequest, MappedRoot, VerifiedScene } from "./segment-cut-plan.ts";
 import { check, contains, valid, type Span, type Track } from "./segment-cut-range.ts";
 
@@ -101,7 +101,8 @@ export function registerRecording(db: HubDB, actor: string, b: Record<string,unk
     return { registered: true };
   }
   const epoch = BigInt(start);
-  check(absolute(record.t_start) === epoch + BigInt(span[0]) && absolute(record.t_end) === epoch + BigInt(span[1]), "changed");
+  check(absolute(record.t_start) === epoch + BigInt(span[0]) &&
+    recordingEndMatches(record,epoch,span[1],clocks,Number(generation)), "changed");
   const expected = record.body.split("\n").flatMap((line,i) => line.trim() ? [i] : []);
   check(positions.length === expected.length && positions.every((p,i) => p.line === expected[i] &&
     contains(span,p.span) && (!i || positions[i-1].span[0] <= p.span[0])), "changed");

@@ -99,10 +99,24 @@ extension CutSnapshot {
   static func scope(api: HubAPI, binding: HubBinding.Route, record: String) async throws -> CutScope {
     let location = try await api.timelineLocation(record: record)
     let diary = try await api.canonicalDiary(location.date, on: binding)
+    return try resolveScope(location: location, diary: diary, binding: binding, record: record)
+  }
+
+  static func resolveScope(location: HubAPI.TimelineLocation, diary: DayDiary?, binding: HubBinding.Route,
+                           record: String) throws -> CutScope {
     let items = (diary?.drafts ?? []).map(\.item) + (diary?.detail?.items ?? [])
-    guard let segment = location.segmentId, let item = items.first(where: { $0.id == segment }),
-          let target = SegmentActionTarget(item, on: location.date, binding: binding) else { throw HubError(status: 404) }
-    return CutScope(date: target.date, segment: item.id, start: item.tStart, members: target.recordIDs)
+    let target: SegmentActionTarget
+    if let segment = location.segmentId, !segment.isEmpty {
+      guard let item = items.first(where: { $0.id == segment }),
+            let named = SegmentActionTarget(item, on: location.date, binding: binding) else { throw HubError(status: 404) }
+      target = named
+    } else {
+      let matches = items.compactMap { SegmentActionTarget($0, on: location.date, binding: binding) }
+        .filter { $0.recordIDs.contains(record) }
+      guard matches.count == 1, let match = matches.first else { throw HubError(status: 404) }
+      target = match
+    }
+    return CutScope(date: target.date, segment: target.item.id, start: target.item.tStart, members: target.recordIDs)
   }
 
   func start() async {
@@ -113,7 +127,7 @@ extension CutSnapshot {
       host = CutHost(snapshot) { [weak self] action in self?.perform(action) }
       watchReady()
     } catch {
-      failure = CutText.unavailable
+      failure = CutFailure(error).report()
     }
   }
 
@@ -146,7 +160,7 @@ extension CutSnapshot {
         host.status(op: reply.op, state: reply.state, delivery: reply.deliveries)
         watchDelivery(reply.op)
       } catch let error as HubError where error.status != 0 && error.reason != .timedOut {
-        host.reject(op: commit.request.op, code: error.status)
+        host.reject(op: commit.request.op, error: error)
       } catch {
         // No reply: ask about the same operation, never resend blindly.
         host.timeout()
@@ -166,12 +180,14 @@ extension CutSnapshot {
         host.timeout()
       }
     case .reread:
-      guard let scope, let fresh = try? await preview(scope) else {
-        failure = CutText.unavailable
-        return
+      do {
+        guard let scope else { throw HubError(status: 404) }
+        host.reload(try await preview(scope))
+        watchReady()
+      } catch {
+        self.host = nil
+        failure = CutFailure(error).report()
       }
-      host.reload(fresh)
-      watchReady()
     }
   }
 

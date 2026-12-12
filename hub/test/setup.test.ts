@@ -37,6 +37,17 @@ function fixture() {
     agents: join(home, "Library/LaunchAgents"), cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
+test.skipIf(process.platform === "win32")("collector launch agent reopens the configured data directory", async () => {
+  const f = fixture();
+  try {
+    const data = join(f.root, "Test & Audio");
+    await f.run({ env: { RA_DATA_DIR: data } });
+    const file = join(f.agents, "top.jinso.tacit.collector.plist");
+    const args = spawnSync("/usr/bin/plutil", ["-extract", "ProgramArguments", "json", "-o", "-", file]);
+    expect(JSON.parse(args.stdout.toString())).toEqual([join(f.app, "Contents/MacOS/Tacit"), "--data-dir", data]);
+  } finally { f.cleanup(); }
+});
+
 test.skipIf(process.platform === "win32")("SegmentDeleteHub setup forwards only an explicit preview=1 to the hub agent", async () => {
   const f = fixture();
   try {

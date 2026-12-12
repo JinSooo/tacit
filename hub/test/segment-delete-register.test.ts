@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ulid, type RecordV1 } from "../../packages/record/index.ts";
 import { HubDB } from "../src/db.ts";
+import { DistillStore } from "../src/distill/store.ts";
+import { timelineRecord } from "../src/timeline.ts";
 import { DeviceClient } from "../src/devices/client.ts";
 import { identityFromRaw } from "../src/devices/envelope.ts";
 import { localDateString } from "../src/local-date.ts";
@@ -167,6 +169,43 @@ test("SegmentDeleteHub registration binds the authenticated recorder, local capt
     expect(l.db.db.prepare("SELECT count(*) FROM cut_tracks").pluck().get()).toBe(1);
     expect(l.store.has("cut-plan")).toBe(false);
     expect(l.store.has("cut-fingerprint-1")).toBe(false);
+  } finally { await l.cleanup(); }
+});
+
+test("SegmentDeleteHub Mac fractional final block registers and commits on an unsummarized draft", async () => {
+  const l = await serverLab();
+  try {
+    const t_start = "2025-01-15T10:00:00Z", t_end = "2025-01-15T10:00:06Z";
+    const root = await l.ingest({...recording(mac), t_start, t_end});
+    const {date,segment_id} = timelineRecord(l.db,root)!;
+    expect(segment_id).toBeNull();
+    const draft = new DistillStore(l.db).dayView(date,{historicalDrafts:true})!.drafts[0];
+    expect(draft.record_ids).toEqual([root]);
+    const a = registration(root);
+    a.start = String(absolute(t_start));
+    a.span[1] = a.lines[2].span[1] = 6_125_001;
+    a.tracks = a.lines.map(({span:[from,to]},i) => ({
+      id:"mic-"+i, anchors:[[from,0],[to,Math.round((to-from)*0.016)]],
+    }));
+    // A longer interval needs a matching clock and must stay inside the truncated second.
+    expect((await l.local("register",{...a,span:[0,6_125_002]})).status).toBe(409);
+    expect((await l.local("register",{...a,span:[0,7_000_001],
+      tracks:[{id:"mic",anchors:[[0,0],[7_000_001,112_000]]}]})).status).toBe(409);
+    expect(await l.local("register",a)).toEqual({status:200,body:{registered:true}});
+    const point = {root,revision:root,line:2};
+    const request: CutRequest = {op:ulid(),scope:"shared",date,segment:draft.id,start:draft.t_start,
+      members:draft.record_ids,first:point,last:point};
+    const p = await l.local("preview",{v:1,request});
+    expect(p.body).toMatchObject({state:"preview",cut:[2_000_000,4_000_000],deleted_count:1});
+    expect((await l.client(mac).send("audio.cut.progress",{...recorder,phase:"prepared",op:request.op,
+      ticket:p.body.planMac,proofs:[{root,generation:0,manifest:a.manifest,proof:random()}]})).status).toBe(200);
+    const result = await l.local("commit",{v:1,request,planMac:p.body.planMac,cut:p.body.cut});
+    expect(result.body).toMatchObject({state:"committed",deleted_count:1});
+    expect(l.db.stored(root)).toBeNull();
+    const original = recording(mac).body.split("\n");
+    const kept = l.db.db.prepare("SELECT body,t_end FROM records ORDER BY t_start").all();
+    expect(kept).toEqual([{body:original[0],t_end:"2025-01-15T10:00:02.000000Z"},
+      {body:original[3],t_end:"2025-01-15T10:00:06.125001Z"}]);
   } finally { await l.cleanup(); }
 });
 

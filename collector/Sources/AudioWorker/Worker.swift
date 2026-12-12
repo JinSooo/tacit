@@ -503,10 +503,9 @@ final class Worker {
 extension Worker {
   enum SegmentRegistrationResult: Equatable { case registered, rejected, retry, skipped }
 
-  /// 6.15 `audio.cut.register`. It never fails or delays transcription, and its
-  /// outcome stays out of logs. A final rejection is not retried.
+  /// 6.15 `audio.cut.register`. Log only a fixed category for terminal rejections.
   @discardableResult
-  func registerSegmentCut(_ meta: AudioMetadata) async -> SegmentRegistrationResult {
+  func registerSegmentCut(_ meta: AudioMetadata, log: (String) -> Void = { fputs($0 + "\n", stderr) }) async -> SegmentRegistrationResult {
     guard store.segmentRegistrationPending(meta) else { return .skipped }
     let body: Data
     do { body = try store.segmentRegistration(for: meta).json() }
@@ -514,6 +513,7 @@ extension Worker {
     catch AudioError.busy { return .retry }
     catch {
       // Missing proofs do not appear later; mark them so each run does not rebuild them.
+      log("segment registration rejected: needs_review")
       try? store.markSegmentRegistered(meta)
       return .rejected
     }
@@ -522,6 +522,7 @@ extension Worker {
       try? store.markSegmentRegistered(meta)
       return .registered
     } catch let refused as AudioRequestRefused where [400, 404, 409].contains(refused.status) {
+      log("segment registration rejected: refused")
       try? store.markSegmentRegistered(meta)
       return .rejected
     } catch {

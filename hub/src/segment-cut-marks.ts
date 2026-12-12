@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { HubDB, StoredRecord } from "./db.ts";
-import { check, type Span } from "./segment-cut-range.ts";
+import { check, type Span, type Track } from "./segment-cut-range.ts";
 
 export function mac(key: Buffer, fields: unknown[]) {
   return createHmac("sha256",key).update(JSON.stringify(fields)).digest();
@@ -17,6 +17,17 @@ export function absolute(time: string) {
 export function iso(us: bigint) {
   const rem = (us % 1000n + 1000n) % 1000n;
   return new Date(Number((us-rem)/1000n)).toISOString().replace("Z",String(rem).padStart(3,"0")+"Z");
+}
+
+// Mac originals store whole seconds. Only the last clock can prove the missing
+// fraction. A boundary rounded up to microseconds can reach the next second.
+export function recordingEndMatches(record: StoredRecord, epoch: bigint, end: number, tracks: Track[], generation: number) {
+  if (!record.t_end) return false;
+  const delta = epoch + BigInt(end) - absolute(record.t_end);
+  if (delta === 0n) return true;
+  return record.source === "mac.audio" && generation === 0 && !record.t_end.includes(".") &&
+    delta > 0n && delta <= 1_000_000n &&
+    tracks.reduce((latest,t) => Math.max(latest,t.anchors.at(-1)?.[0] ?? -1),-1) === end;
 }
 
 // Do not use splitLine's display fallback here: an arbitrary name or colon is content.

@@ -1,5 +1,5 @@
 import AppKit
-import CollectorCore
+@testable import CollectorCore
 import SwiftUI
 import Testing
 @testable import Collector
@@ -188,7 +188,7 @@ private struct Example: Decodable {
     var actions: [CutHost.Action] = []
     let host = CutHost(old) { actions.append($0) }
     host.confirm(old.commit)
-    host.reject(op: firstOp, code: 409)
+    host.reject(op: firstOp, error: HubError(status: 409))
     #expect(actions.last == .reread)
     host.reload(fresh)
     host.confirm(old.commit)
@@ -197,7 +197,7 @@ private struct Example: Decodable {
     try render(host, "conflict")
     host.confirm(fresh.commit)
     #expect(actions.last == .commit(fresh.commit))
-    host.reject(op: nextOp, code: 429)
+    host.reject(op: nextOp, error: HubError(status: 429))
     host.confirm(fresh.commit)
     #expect(actions.count == 3)
     #expect(host.snapshot == nil)
@@ -262,6 +262,55 @@ private struct Example: Decodable {
     #expect(points.first == CutPoint(root: Self.rootA, revision: Self.revisionA, line: 0))
     #expect(points.last == CutPoint(root: Self.rootA, revision: Self.revisionA, line: 2))
     #expect(SegmentCutFlow.points(NSRange(location: hit.location, length: 0), rows: rows, ranges: ranges) == nil)
+  }
+
+  @Test func missingSegmentIDRequiresExactlyOneContainingDraftOrFormalItem() throws {
+    let date = "2027-01-15", start = date + "T08:00:00Z"
+    func item(_ id: String, _ members: [String]) -> [String: Any] {
+      ["id": id, "title": "纸船", "description": "折纸", "excerpt": "折纸", "t_start": start,
+       "t_end": date + "T08:00:06Z", "record_ids": members, "active_seconds": 6,
+       "sources": ["mac.audio"], "evidence": [], "apps": []]
+    }
+    let draft = item("d1", [Self.recordB, Self.rootA]), formal = item("s1", [Self.rootA])
+    let other = item("s2", [Self.recordB])
+    func resolve(_ drafts: [[String: Any]], _ items: [[String: Any]], id: String? = nil) throws -> CutScope {
+      let diary = try HubAPI.decodeDiary(JSONSerialization.data(withJSONObject: [
+        "date": date, "drafts": drafts, "detail": ["items": items],
+      ]))
+      return try SegmentCutFlow.resolveScope(location: .init(date: date, segmentId: id), diary: diary,
+                                             binding: .local, record: Self.rootA)
+    }
+    #expect(try resolve([draft], [other]) == CutScope(date: date, segment: "d1", start: start, members: [Self.recordB, Self.rootA]))
+    #expect(try resolve([], [formal]).segment == "s1")
+    #expect(throws: HubError.self) { try resolve([], [other]) }
+    #expect(throws: HubError.self) { try resolve([draft], [formal]) }
+    #expect(throws: HubError.self) { try resolve([draft], [], id: "missing") }
+    #expect(try resolve([draft], [formal], id: "s1").segment == "s1")
+  }
+
+  @Test(arguments: AppLanguage.allCases)
+  func previewFailureExplainsTheCauseWithoutEchoingServerText(language: AppLanguage) async {
+    let point = CutPoint(root: Self.rootA, revision: Self.revisionA, line: 2)
+    let cases = [
+      ("needs_review", 409, "每句话的准确位置", "line timings"),
+      ("busy", 409, "稍后再试", "Try again later"),
+      ("not_found", 404, "还在整理", "still being organized"),
+      ("接口不存在", 404, "不支持", "doesn’t support"),
+      ("设备操作无效", 400, "不支持", "doesn’t support"),
+      ("fictional private transcript", 500, "无法核对", "Couldn’t verify"),
+    ]
+    for (code, status, zh, en) in cases {
+      let api = HubAPI(base: { URL(string: "http://unused.test")! }, token: { nil }, deviceAction: { _, _, _, _ in
+        throw HubError(serviceMessage: code, status: status)
+      })
+      let flow = SegmentCutFlow(api: api, binding: .local, rows: [], first: point, last: point) { _, _, _ in
+        CutScope(date: "2027-01-15", segment: "s1", start: "2027-01-15T08:00:00Z", members: [Self.rootA])
+      }
+      await AppLanguage.$scopedLanguage.withValue(language) { await flow.start() }
+      #expect(flow.failure?.contains(language == .zh ? zh : en) == true)
+      #expect(flow.failure?.contains(code) == false)
+      #expect(flow.host == nil)
+    }
   }
 
   @Test func previewConfirmTimeoutAndReceipts() async throws {

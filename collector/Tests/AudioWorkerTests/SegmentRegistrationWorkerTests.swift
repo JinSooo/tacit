@@ -7,7 +7,7 @@ import Foundation
 import Testing
 @testable import ra_audio_worker
 
-/// Registration after an accepted transcript: retried, never blocking, out of the logs.
+/// Registration after an accepted transcript: retried, never blocking, no content in logs.
 @Suite struct SegmentRegistrationWorkerTests {
   final class RegisterHub: HubTransport {
     var bodies: [[String: Any]] = []
@@ -25,10 +25,10 @@ import Testing
     let root: URL
     let store: AudioStore
     let meta: AudioMetadata
-    init(index: Bool = true) throws {
+    init(index: Bool = true, offset: TimeInterval = 0) throws {
       root = FileManager.default.temporaryDirectory.appendingPathComponent("segment-register-" + UUID().uuidString)
       store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
-      let start = Date(timeIntervalSince1970: 1_800_000_000), end = start.addingTimeInterval(6)
+      let start = Date(timeIntervalSince1970: 1_800_000_000 + offset), end = start.addingTimeInterval(6)
       var meta = AudioMetadata(start: start)
       meta.meeting_periods = []
       let samples = (0..<96000).map { Float(0.25 * sin(Double($0) * 0.18)) }
@@ -50,6 +50,30 @@ import Testing
       self.meta = meta
     }
     func worker(_ hub: RegisterHub) -> Worker { Worker(store: store, hub: hub, device: "mac-test") { FakeModels() } }
+  }
+
+  @Test func fractionalBlockEndSurvivesWholeSecondMetadata() async throws {
+    let lab = try Lab(offset: 0.12500025), hub = RegisterHub()
+    defer { try? FileManager.default.removeItem(at: lab.root) }
+    #expect(lab.meta.t_end == LocalTime.iso(Date(timeIntervalSince1970: 1_800_000_006)))
+    #expect(await lab.worker(hub).registerSegmentCut(lab.meta) == .registered)
+    let body = try #require(hub.bodies.first)
+    #expect(body["span"] as? [Int] == [0, 6_125_001])
+    let lines = try #require(body["lines"] as? [[String: Any]])
+    #expect(lines.last?["span"] as? [Int] == [2_525_001, 6_125_001])
+  }
+
+  @Test func missingClockLogsOnlyCategoryAndStopsRetrying() async throws {
+    let lab = try Lab(), hub = RegisterHub()
+    defer { try? FileManager.default.removeItem(at: lab.root) }
+    let dir = try lab.store.directory(for: lab.meta)
+    try FileManager.default.removeItem(at: dir.appendingPathComponent("mic-0001.enc.timing"))
+    var log: [String] = []
+    let worker = lab.worker(hub)
+    #expect(await worker.registerSegmentCut(lab.meta, log: { log.append($0) }) == .rejected)
+    #expect(await worker.registerSegmentCut(lab.meta, log: { log.append($0) }) == .skipped)
+    #expect(log == ["segment registration rejected: needs_review"])
+    #expect(hub.paths.isEmpty)
   }
 
   @Test func acceptedRootIsRegisteredOnceThroughTheTransport() async throws {

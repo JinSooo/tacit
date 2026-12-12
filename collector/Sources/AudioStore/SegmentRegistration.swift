@@ -71,8 +71,10 @@ extension AudioStore {
     let mapping = try segmentMapping(for: meta)
     guard mapping.generation == 0, AudioPolicy.validID(mapping.originID), AudioPolicy.validID(mapping.originalRootID),
           let end = meta.t_end, let start = SegmentRange.exactMicros(meta.t_start),
-          let finish = SegmentRange.exactMicros(end), start < finish else { throw SegmentCutError.needsReview }
-    let span = finish - start
+          let finish = SegmentRange.exactMicros(end), start <= finish,
+          let lastBlock = mapping.blocks.compactMap({ $0.anchors.last?.us }).max() else { throw SegmentCutError.needsReview }
+    // Metadata ends at a whole second. Include even blocks with no transcribed line.
+    let span = max(finish, lastBlock) - start
     var tracks: [SegmentRegistration.Track] = []
     var blocks: [String: SegmentMapping.Block] = [:]
     for (index, block) in mapping.blocks.enumerated() {
