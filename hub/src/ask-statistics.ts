@@ -4,7 +4,7 @@ import contract from "./ask-contract.json";
 import { applyAskScope } from "./ask-scope.ts";
 import type { HubDB } from "./db.ts";
 import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
-import { localDateString, localDayStart, localDayStartAt } from "./local-date.ts";
+import { localDayStart } from "./local-date.ts";
 import { QuoteMarks } from "./quote-marks.ts";
 import { newestCorrection, publicRecord, recordRoot } from "./record-catalog.ts";
 import { recordSearchExcerpt } from "./record-search.ts";
@@ -21,22 +21,23 @@ const exact = (pattern: string, value: string) => new RegExp(`^(?:${pattern})$`,
 
 // Recognize a complete, unambiguous question. Never calculate totals from paraphrases,
 // loose keywords, a sample supplied to a model, or the subject of an earlier turn.
-export function statisticQuery(question: string, now: number) {
+export function statisticQuery(question: string, now: number, zone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
   let text = question.replace(/\s+/gu, " ").trim().replace(/[？?。!！.]+$/u, "").trim();
   const date = dateAtEdge.exec(text);
   let from: string | null = null, to: string | null = null;
   if (date) {
     const phrase = (date[1] ?? date[2])!;
     const key = Object.entries(rules.dates).find(([, pattern]) => exact(pattern, phrase))?.[0];
-    const monday = -(new Date(now).getDay() + 6) % 7;
+    const today = Temporal.Instant.fromEpochMilliseconds(now).toZonedDateTimeISO(zone).toPlainDate();
+    const monday = 1 - today.dayOfWeek;
     const days: Record<string, [number, number]> = {
       today: [0, 0], yesterday: [-1, -1], before: [-2, -2], seven: [-6, 0],
       thisWeek: [monday, 0], lastWeek: [monday - 7, monday - 1],
     };
     if (key && days[key]) {
       const [start, end] = days[key];
-      from = localDateString(localDayStartAt(now, start));
-      to = localDateString(localDayStartAt(now, end));
+      from = today.add({ days: start }).toString();
+      to = today.add({ days: end }).toString();
     } else if (localDayStart(phrase) !== null) from = to = phrase;
     else return;
     text = text.replace(dateAtEdge, "").trim();
@@ -171,14 +172,18 @@ function summarize(hub: HubDB, input: AskInput, queries: AskQuery[], kind: Kind)
   const template = input.language === "en" && n === 1 ? ({
     count: rules.en.single, duration: rules.en.durationOne, unknown: rules.en.unknownOne, first: texts.first, last: texts.last,
   })[key] : texts[key];
-  const time = toLocalIso(sample[0]!.t_start_ms).slice(0, 19).replace("T", " ");
+  const when = sample[0]!.t_start_ms;
+  const stamp = input.scope?.time_zone
+    ? Temporal.Instant.fromEpochMilliseconds(when).toZonedDateTimeISO(input.scope.time_zone).toPlainDateTime().toString()
+    : toLocalIso(when);
+  const time = stamp.slice(0, 19).replace("T", " ");
   const text = template.replace("{n}", String(n)).replace("{missing}", String(missing))
     .replace("{seconds}", String(duration / 1000)).replace("{time}", time);
   return { status: "answered", queries, evidence, sentences: [{ text, cites: evidence.map(item => item.n) }] };
 }
 
 export function recordStatistics(hub: HubDB, input: AskInput, now: number): AskResult | undefined {
-  const request = statisticQuery(input.question, now);
+  const request = statisticQuery(input.question, now, input.scope?.time_zone);
   if (!request || (input.history.length && !request.from && !request.keywords && !request.source)) return;
   const { kind, source, ...fields } = request;
   const queries = (source ? [...sources[source]] : [null]).flatMap(value =>

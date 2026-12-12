@@ -170,3 +170,27 @@ test("同一版本的两处重点分别检查撤回，补查时撤下第二处�
   expect(JSON.stringify(result)).not.toContain(last);
   expect(ctx.db.db.prepare("SELECT json_extract(args, '$.record_result_count') n FROM agent_reads WHERE tool='ask'").get()).toEqual({ n: 1 });
 });
+
+test("按查看设备的零点解释相对日、指定日和出处，日期筛选遇到夏令时仍对应同一天", async () => {
+  const record = fixture({ source: "manual.note", t_start: "2026-11-01T04:30:00.000Z", body: "灯塔记录" });
+  const after = fixture({ source: "manual.note", t_start: "2026-11-02T05:00:00.000Z", body: "灯塔越界" });
+  expect(ctx.db.ingest([record, after]).accepted).toBe(2);
+  const zone = { time_zone: "America/New_York" };
+  const bounds = { from: "2026-11-01T00:00:00-04:00", to: "2026-11-01T23:59:59.999-05:00" };
+  for (const [question, scope] of [
+    ["今天最早的一条记录是什么时候？", zone],
+    ["2026-11-01 最早的一条记录是什么时候？", { ...zone, ...bounds }],
+  ] as const) {
+    const result = await ask(ctx.db, { question, scope }, {
+      dataDir: ctx.dir, now: () => Date.parse("2026-11-02T04:45:00.000Z"),
+      model: { async complete() { throw new Error("Statistics must stay local"); } },
+    });
+    expect(result).toMatchObject({ status: "answered", sentences: [{ text: expect.stringContaining("2026-11-01 00:30:00") }],
+      queries: [{ from: "2026-11-01T04:00:00.000Z", to: "2026-11-02T04:59:59.999Z" }] });
+  }
+  const date = { from: "2026-11-01", to: "2026-11-01" };
+  const { prompts } = await run({ ...zone, ...bounds }, [q("灯塔", date)]);
+  expect(prompts[0]).toContain("2026-11-01 00:30");
+  expect(prompts[0]).not.toContain("灯塔越界");
+  expect(() => parseAskInput({ question: "灯塔", scope: { time_zone: "Mars/Ocean" } }, "zh")).toThrow(InputError);
+});

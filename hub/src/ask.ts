@@ -114,10 +114,12 @@ export const ANSWER_SCHEMA = {
 const MAX_CITATIONS = ANSWER_SCHEMA.properties.sentences.items.properties.cites.maxItems;
 const PROMPTS = contract.prompts;
 
-function todayLine(now: number, lang: Lang) {
+function todayLine(now: number, lang: Lang, zone?: string) {
+  const client = zone && Temporal.Instant.fromEpochMilliseconds(now).toZonedDateTimeISO(zone);
   const iso = toLocalIso(now), p = PROMPTS[lang];
   return p.today.replace(/\$\{(date|weekday|offset)\}/g, (_, key: "date" | "weekday" | "offset") => ({
-    date: localDateString(now), weekday: p.weekdays[new Date(now).getDay()]!, offset: iso.slice(-6),
+    date: client ? client.toPlainDate().toString() : localDateString(now),
+    weekday: p.weekdays[client ? client.dayOfWeek % 7 : new Date(now).getDay()]!, offset: client ? client.offset : iso.slice(-6),
   })[key]);
 }
 
@@ -129,18 +131,22 @@ function historyBlock(input: AskInput) {
 
 function planPrompt(input: AskInput, now: number) {
   const p = PROMPTS[input.language];
-  return `${todayLine(now, input.language)}\n\n${historyBlock(input)}${p.question}${input.question}`;
+  return `${todayLine(now, input.language, input.scope?.time_zone)}\n\n${historyBlock(input)}${p.question}${input.question}`;
 }
 
 function answerPrompt(input: AskInput, now: number, evidence: AskEvidence[], queries: AskQuery[], final: boolean, partial: boolean) {
   const p = PROMPTS[input.language];
+  const zone = input.scope?.time_zone;
+  const display = (stamp: string) => (zone
+    ? Temporal.Instant.fromEpochMilliseconds(Date.parse(stamp)).toZonedDateTimeISO(zone).toString()
+    : stamp).slice(0, 16).replace("T", " ");
   const lines = evidence.map(item => [
-    `[${item.n}] ${item.t_start.slice(0, 16).replace("T", " ")} · ${item.source} · ${item.title}`,
+    `[${item.n}] ${display(item.t_start)} · ${item.source} · ${item.title}`,
     ...(item.activity ? [`${p.activity}: ${item.activity}`] : []),
     item.quote,
   ].join("\n"));
   return [
-    todayLine(now, input.language), "",
+    todayLine(now, input.language, input.scope?.time_zone), "",
     historyBlock(input) + `${p.question}${input.question}`, "",
     p.queried, JSON.stringify(queries), "",
     p.verify, ...(partial ? [p.partial] : []),
@@ -183,7 +189,7 @@ function normalizeQueries(raw: AskQuery[], scope?: AskScope): AskQuery[] {
     if (from && to && from > to) [from, to] = [to, from];
     const source = query.source && ASK_SOURCES.includes(query.source) ? query.source : null;
     if (scope && (query.from && !from || query.to && !to || query.source && !source)) continue;
-    if (!keywords && !from && !to && !source && !scope) continue;
+    if (!keywords && !from && !to && !source && !scope?.from && !scope?.source && !scope?.marked_only) continue;
     const scoped = applyAskScope({ keywords, from, to, source }, scope);
     if (!scoped) continue;
     const key = JSON.stringify([keywords.toLowerCase(), scoped.from, scoped.to, scoped.source]);
@@ -464,7 +470,7 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
     if (range && range.from > range.to) [range.from, range.to] = [range.to, range.from];
     for (const query of queries) evidence.search(query);
     if (range && !input.scope) evidence.timeline(range);
-    else if (range && input.scope && queries.length) {
+    else if (range && input.scope && (queries.length || (!input.scope.source && !input.scope.marked_only && !input.scope.from))) {
       // A segment can span several sources or days. Read records in the intersection, never a mixed title.
       const scoped = applyAskScope({ keywords: "", ...range, source: null }, input.scope);
       if (scoped && !queries.some(old => JSON.stringify(old) === JSON.stringify(scoped))) {

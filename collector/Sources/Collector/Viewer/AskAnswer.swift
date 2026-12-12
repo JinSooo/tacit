@@ -42,6 +42,7 @@ struct AskScope: Hashable, Sendable {
   let to: String?
   let source: String?
   let markedOnly: Bool
+  let timeZone: String
   let revision: Int
   let binding: HubBinding.Route?
 
@@ -51,17 +52,18 @@ struct AskScope: Hashable, Sendable {
     from = query.from
     to = query.to
     source = query.source
+    self.timeZone = TimeZone.current.identifier
     self.markedOnly = markedOnly
     self.revision = revision
     self.binding = binding
   }
 
-  var parameters: [String: Any]? {
-    var result: [String: Any] = [:]
+  var parameters: [String: Any] {
+    var result: [String: Any] = ["time_zone": timeZone]
     if let from, let to { result["from"] = from; result["to"] = to }
     if let source { result["source"] = source }
     if markedOnly { result["marked_only"] = true }
-    return result.isEmpty ? nil : result
+    return result
   }
 }
 
