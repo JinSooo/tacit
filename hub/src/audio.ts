@@ -1,3 +1,4 @@
+import { removedConversation } from "./segment-cut-replay.ts";
 import { tryWriteWithoutWaiting } from "./db-busy.ts";
 import { ulid } from "../../packages/record/index.ts";
 import type { HubDB } from "./db.ts";
@@ -184,7 +185,7 @@ export class AudioStore {
     if (new Set(input.map(s => s.local)).size !== input.length) throw new InputError("local 不能重复");
     return this.sql.transaction(() => {
       if (caller) this.assertDeviceConversation(ref, caller);
-      if (this.sql.prepare(`SELECT 1 FROM tombstones WHERE source IN (${sourceList(AUDIO_SOURCES)}) AND source_ref=?`).get(ref)) throw new InputError("对话已删除");
+      if (this.sql.prepare(`SELECT 1 FROM tombstones WHERE source IN (${sourceList(AUDIO_SOURCES)}) AND source_ref=?`).get(ref) || removedConversation(this.hub,ref)) throw new InputError("对话已删除");
       const old = this.sql.prepare("SELECT * FROM voice_embeddings WHERE conversation_ref=?").all(ref) as Embedding[];
       const deviceGroup = audioIdentity(this.hub, device);
       if (old.some(s => audioIdentity(this.hub, s.device) !== deviceGroup)) throw new InputError("对话属于其他设备");
@@ -508,7 +509,7 @@ export class AudioStore {
       if (caller) this.assertDeviceConversation(ref, caller, true);
       const owner = this.sql.prepare("SELECT device FROM voice_embeddings WHERE conversation_ref=? LIMIT 1").get(ref) as { device: string } | undefined;
       if (owner && audioIdentity(this.hub, owner.device) !== audioIdentity(this.hub, device)) throw new InputError("对话属于其他设备");
-      if (this.sql.prepare(`SELECT 1 FROM tombstones WHERE source IN (${sourceList(AUDIO_SOURCES)}) AND source_ref=?`).get(ref)) throw new InputError("对话已删除");
+      if (this.sql.prepare(`SELECT 1 FROM tombstones WHERE source IN (${sourceList(AUDIO_SOURCES)}) AND source_ref=?`).get(ref) || removedConversation(this.hub,ref)) throw new InputError("对话已删除");
       return { stored: saveLines(this.hub, ref, lines) };
     }).immediate();
   }

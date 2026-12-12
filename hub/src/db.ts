@@ -7,6 +7,7 @@ const Database: typeof DatabaseTypes = createRequire(import.meta.url)("better-sq
 import { chmodSync, openSync, closeSync, fsyncSync, readdirSync, lstatSync } from "node:fs";
 import { copyLockedHistory, replaceFile, removeFile, unlinkFile, syncDirectory, retryFileOperation } from "./file-operations.ts";
 import { basename, dirname, join } from "node:path";
+import { replayDecision } from "./segment-cut-replay.ts";
 import { cutSchema } from "./segment-cut-schema.ts";
 import { AudioStore, audioSchema } from "./audio.ts";
 import { distillSchema, projectDecisionReviewsSchema, usageTaskSchema } from "./distill/schema.ts";
@@ -169,6 +170,7 @@ export class HubDB {
   private recordByIdStmt?: DatabaseTypes.Statement<[string], Row>;
   private correctionsByTargetStmt?: DatabaseTypes.Statement<[string, string], Row>;
   private screenEndStmt?: DatabaseTypes.Statement<[string, number], { ms: number }>;
+  private hasCutSchema = true;
   private readonly screenTextClock: () => number;
   constructor(file: string, key: string, { frozen = false, screenTextClock = Date.now, ...options }: {
     fileMustExist?: boolean; frozen?: boolean; screenTextClock?: () => number;
@@ -195,6 +197,7 @@ export class HubDB {
           throw new Error("snapshot_schema_unsupported");
         }
         this.db.pragma("secure_delete=ON");
+        this.hasCutSchema = !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='cut_keys'").get();
         return;
       }
       this.db.pragma("secure_delete=ON");
@@ -386,12 +389,15 @@ export class HubDB {
 
   ingest(records: unknown[], device?: string, platform = "android", options: {
     crossDeviceCorrections?: boolean; verifyAudioDuplicate?: boolean; publicLineCorrections?: boolean; fromRelay?: boolean;
-    importedScreenDigest?: Buffer;
+    importedScreenDigest?: Buffer; cutImport?: "file" | "history";
   } = {}): IngestResult {
     return this.db.transaction(() => {
       const result: IngestResult = { accepted: 0, duplicates: 0, rejected: [] };
+      // Fold the presence bit into the existing lookup. No per-record query or
+      // process-local negative cache that could outlive a commit on another connection.
       const exists = this.db.prepare(`SELECT 1 FROM records WHERE id=? OR (source=? AND source_ref=?)
-        UNION ALL SELECT 1 FROM tombstones WHERE id=? OR (source=? AND source_ref=?) LIMIT 1`);
+        UNION ALL SELECT 1 FROM tombstones WHERE id=? OR (source=? AND source_ref=?)
+        ${this.hasCutSchema ? "UNION ALL SELECT 2 FROM cut_keys" : ""} LIMIT 1`).pluck();
       const deletedTarget = this.db.prepare("SELECT 1 FROM tombstones WHERE id=?");
       const screenNow = this.screenTextClock();
       const matchingAudio = options.verifyAudioDuplicate && this.db.prepare(`SELECT 1 FROM records
@@ -513,7 +519,8 @@ export class HubDB {
               (excluded.has(root) || excludedDistillRoot(this, root));
           if (!supported) { reject(400, ["/distill_excluded 需要已退出整理的录音原文"]); return; }
         }
-        if (exists.get(r.id, r.source, r.source_ref ?? null, r.id, r.source, r.source_ref ?? null)) {
+        const found = exists.get(r.id, r.source, r.source_ref ?? null, r.id, r.source, r.source_ref ?? null);
+        if (found === 1) {
           if (carriedExclusion && r.source === "android.audio") {
             const existing = this.stored(r.id);
             if (existing) {
@@ -576,6 +583,14 @@ export class HubDB {
           if (!onlyLineChanged(current, metadata, record.body, before, android)) { invalidLine(); return; }
         } else {
           record = { ...redactRecord(r), t_received: now };
+        }
+        if (found === 2 && (AUDIO_SOURCES.has(record.source) || record.source === "manual.correction" && record.source_ref)) {
+          const decision = replayDecision(this,record,options.cutImport ?? "upload");
+          if (decision === "duplicate") { result.duplicates++; return; }
+          if (decision !== "accept") {
+            result.rejected.push({index:i,errors:[decision],status:409});
+            return;
+          }
         }
         if (isWeChatSource(record.source)) {
           // Stored after the batch is compared; a repeat inside the batch is a duplicate as it would be once stored.

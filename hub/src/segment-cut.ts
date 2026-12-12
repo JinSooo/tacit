@@ -6,9 +6,11 @@ import { DistillStore } from "./distill/store.ts";
 import { distillExclusionPrefix, markDistillExclusions } from "./distill/segment-exclusion.ts";
 import { iso, mac, markVersions, writingKey, type CutKeys } from "./segment-cut-marks.ts";
 import { makePlan, type CutPlan, type CutRequest, type VerifiedScene } from "./segment-cut-plan.ts";
+import { bindCutVerifier, type CutVerifier } from "./segment-cut-replay.ts";
 import { check, type Span } from "./segment-cut-range.ts";
 
 export type CutHooks = {
+  resolve?: CutVerifier["resolve"];
   keys: CutKeys; planKey: Buffer; now: () => number;
   // S resolves authenticated identity, never a device field in an upload.
   authorize: (actor:string, scope:CutRequest["scope"]) => "remote" | "local" | false;
@@ -43,6 +45,7 @@ function union(ranges: Span[], cut:Span) {
 export class SegmentCut {
   constructor(private db: HubDB, private hooks: CutHooks) {
     check(!db.frozen && hooks.planKey.length === 32 && hooks.keys.hub);
+    bindCutVerifier(db,hooks);
   }
 
   private sign(kind:string,...args:unknown[]) {

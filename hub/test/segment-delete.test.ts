@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { test,expect } from "bun:test";
 import { ulid } from "../../packages/record/index.ts";
 import data from "../../schema/fixtures/segment-delete.json";
@@ -40,7 +41,10 @@ test("SegmentDeleteHub H02 replace two roots and correction, retry and cut again
     req.first = req.last = {root:left,revision:left,line:0};
     req.selection = [100,200];
     saveDay(db,req);
+    x.keys.set(2,randomBytes(32));
     expect(x.commit().deleted_count).toBe(2);
+    expect(sql.prepare("SELECT DISTINCT version FROM cut_marks ORDER BY version").pluck().all()).toEqual([1,2]);
+    expect(db.ingest([{...x.records[1]!,id:ulid(),source_ref:ulid()}]).rejected[0]?.errors).toEqual(["reject_replay"]);
     for (const f of receipt.fragments) expect(!!db.stored(f.new_id)).toBe(!!f.ordinal);
     expect(sql.prepare("SELECT DISTINCT ranges FROM cut_origins").pluck().all()).toEqual(["[[0,3600000]]"]);
     expect(sql.pragma("integrity_check",{simple:true})).toBe("ok");

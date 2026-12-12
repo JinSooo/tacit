@@ -20,7 +20,7 @@ const pageSize = 200;
 const statuses = ["added", "exists", "deleted", "conflict", "rejected"] as const;
 type ItemStatus = typeof statuses[number];
 type ItemError = "invalid_record" | "out_of_scope" | "private_record" | "media_not_allowed" |
-  "device_collision" | "correction_target" | "unsafe_source_ref" | "record_conflict";
+  "device_collision" | "correction_target" | "unsafe_source_ref" | "record_conflict" | "reject_replay" | "needs_review";
 type Item = { id: string | null; status: ItemStatus; remote_id?: string; code?: ItemError };
 type Counts = Record<ItemStatus, number>;
 type SQL = HubDB["db"];
@@ -368,7 +368,9 @@ class HistoryImport {
         if (distill_excluded) excluded.add(found);
         return { id, status: "exists", remote_id: found };
       }
-      const result = this.hub.ingest([record], undefined, undefined, { importedScreenDigest: importedDigest });
+      const result = this.hub.ingest([record], undefined, undefined, { importedScreenDigest: importedDigest, cutImport: "history" });
+      const reason = result.rejected[0]?.errors[0];
+      if (reason === "reject_replay" || reason === "needs_review") return reject(reason);
       // A WeChat copy from another source can match without being the same record for migration.
       if (result.duplicates) return conflict();
       if (result.accepted !== 1) throw new Error("history_import_insert_invariant");

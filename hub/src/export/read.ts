@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { validateRecord } from "../../../packages/record/index.ts";
 import { HubDB, type StoredRecord } from "../db.ts";
+import { bindCutVerifier, type CutVerifier } from "../segment-cut-replay.ts";
 import { isDatabaseBusy } from "../db-busy.ts";
 import { acquireHistoryAccess } from "../history-access.ts";
 import { pluginRecordPolicy } from "../plugin-policy.ts";
@@ -137,7 +138,7 @@ async function importVerified(hub: HubDB, file: string, manifest: ExportManifest
         if (duplicate.get(record.id, record.source_ref, record.id, record.source_ref)) { counts.skipped++; continue; }
       }
       const result = hub.ingest([special ? { ...record, source_ref: null } : record], undefined, undefined,
-        { importedScreenDigest: entry.digest });
+        { importedScreenDigest: entry.digest, cutImport: "file" });
       if (result.accepted) {
         received.run(t_received, record.source_ref ?? null, record.id);
       }
@@ -182,7 +183,7 @@ async function importVerified(hub: HubDB, file: string, manifest: ExportManifest
   return totals;
 }
 
-export async function readUserExport(directoryPath: string, dataDir: string, key: string) {
+export async function readUserExport(directoryPath: string, dataDir: string, key: string, verifier?: CutVerifier) {
   const root = resolve(directoryPath);
   directory(root);
   const manifest = readManifest(root);
@@ -197,7 +198,10 @@ export async function readUserExport(directoryPath: string, dataDir: string, key
       // The existing-schema mode avoids migrations, maintenance timers and other startup writes.
       // The short IMMEDIATE transactions share the database safely with the running service.
       const hub = new HubDB(join(dataDir, "history.db"), key, { fileMustExist: true, frozen: true });
-      try { return await importVerified(hub, records, manifest); }
+      try {
+        if (verifier) bindCutVerifier(hub,verifier);
+        return await importVerified(hub, records, manifest);
+      }
       finally { hub.close(); }
     } finally { release(); }
   } finally { rmSync(temp, { recursive: true, force: true }); }
