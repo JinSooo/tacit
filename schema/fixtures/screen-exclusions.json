@@ -1,0 +1,15 @@
+{
+  "active": [
+    {"kind":"site","value":"private.example","since":1794110400000},
+    {"kind":"app","value":"com.google.chrome","since":1794110400000}
+  ],
+  "closed": [],
+  "cases": [
+    {"app":"com.apple.Safari","url":"https://private.example/a?x=1","skip":true},
+    {"app":"com.apple.Safari","url":"https://docs.Private.Example.:8443/view","skip":true},
+    {"app":"com.apple.Safari","url":"https://also-private.example/a","skip":false},
+    {"app":"com.apple.Safari","url":"https://private.example.example.net/","skip":false},
+    {"app":"com.apple.Safari","url":"https://example.net/path/private.example","skip":false},
+    {"app":"com.google.Chrome","url":"https://example.net/","skip":true}
+  ]
+}

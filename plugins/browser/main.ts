@@ -4,7 +4,7 @@ import type { Lang } from "../../packages/i18n/language.ts";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, type copyFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   clampTitle, emitCheckpoint, emitRecord, parsePluginArgs, toLocalIso, ulid, validateRecord,
   type RecordV1,
@@ -181,7 +181,45 @@ function compactReceipts(
   };
 }
 
+// Mac screen capture writes the same local policy. Match the original visit
+// time, not the import time: reopening the app or importing an earlier date
+// must not restore pages visited while an exclusion was active.
+type ScreenRules = {
+  active: { kind: "site" | "app"; value: string; since: number }[];
+  closed: { digest: string; since: number; until: number }[];
+};
+
+function loadExclusions(file?: string) {
+  if (!file) return null;
+  let data: string;
+  try { data = readFileSync(file, "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  const rules = JSON.parse(data) as ScreenRules;
+  if (!Array.isArray(rules.active) || !Array.isArray(rules.closed)
+    || !rules.active.every(r => (r.kind === "site" || r.kind === "app")
+      && typeof r.value === "string" && !!r.value && r.value === r.value.toLowerCase() && Number.isSafeInteger(r.since))
+    || !rules.closed.every(r => /^[0-9a-f]{64}$/.test(r.digest)
+      && Number.isSafeInteger(r.since) && Number.isSafeInteger(r.until) && r.until >= r.since)) {
+    throw new Error("Invalid local screen exclusions");
+  }
+  return { data, blocked(bundle: string, hostname: string, time: number) {
+    const app = bundle.toLowerCase();
+    const site = hostname.toLowerCase().replace(/\.+$/, "");
+    if (rules.active.some(r => time >= r.since && (r.kind === "app" ? app === r.value
+      : site === r.value || site.endsWith("." + r.value)))) return true;
+    if (!rules.closed.some(r => r.since <= time && time < r.until)) return false;
+    const parts = site.split(".");
+    const keys = ["app:" + app, ...parts.map((_, i) => "site:" + parts.slice(i).join("."))];
+    const hashes = new Set(keys.map(key => createHash("sha256").update(key).digest("hex")));
+    return rules.closed.some(r => r.since <= time && time < r.until && hashes.has(r.digest));
+  } };
+}
+
 interface CollectOptions {
+  exclusionsFile?: string;
   device: string;
   home?: string;
   platform?: NodeJS.Platform;
@@ -202,6 +240,7 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
   const platform = options.platform ?? process.platform;
   const windows = platform === "win32";
   const source = browserSource(platform);
+  const exclusionsFile = platform === "darwin" ? options.exclusionsFile : undefined;
   const state: BrowserState = structuredClone(options.state ?? { version: 1, profiles: {} });
   const log = options.log ?? ((message: string) => console.error(message));
   const t = (zh: string, en: string) => cliText(zh, en, options.lang ?? "zh");
@@ -230,6 +269,7 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
       const key = `${browser.name}:${profile}`;
       const saved = state.profiles[key];
       try {
+        const exclusions = loadExclusions(exclusionsFile);
         const { next, records } = withHistoryDatabase(join(root, relativePath), (db, fileId) => {
           const engine = ENGINES[browser.engine];
           const visitIdentity = `SELECT v.id, ${engine.time} AS time, ${engine.url} AS url FROM ${engine.from}`;
@@ -430,6 +470,11 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
             const oldVisit = row.legacy === 1;
             const cleaned = cleanUrl(row.url);
             if (!cleaned) continue;
+            if (exclusions?.blocked(browser.bundleId, cleaned.hostname, time)) {
+              // Consume the cursor, but never add this visit's URL or title to a span.
+              close();
+              continue;
+            }
             const visitFingerprint = fingerprint(row.time, cleaned.url);
             if (inherited.has(visitFingerprint) || (row.id > previousLastId && seen.has(visitFingerprint))
               || (overlap !== undefined && legacyUntil !== undefined && time <= legacyUntil)) {
@@ -502,6 +547,9 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
           };
           return { next, records };
         }, platform, options.copyFile);
+        // A rule changed mid-read. Retry this profile next poll before emitting
+        // anything or advancing its checkpoint.
+        if (loadExclusions(exclusionsFile)?.data !== exclusions?.data) throw new Error("Exclusions changed");
         for (const record of records) options.onRecord(record);
         state.profiles[key] = next;
       } catch (error) {
@@ -595,7 +643,10 @@ if (import.meta.main) {
         console.error(cliText("无法启用浏览器历史写入保护，将继续只读采集。", "Could not enable browser history write protection. Continuing with read-only collection.", lang));
       }
     }
-    const result = await collectBrowserHistory({ device: args.device, state: loadState(args.stateFile), since: args.since, onRecord: emitRecord, lang });
+    const exclusionsFile = args.stateFile && basename(dirname(args.stateFile)) === "browser"
+      ? join(dirname(args.stateFile), "..", "..", "screen-exclusions.json") : undefined;
+    const result = await collectBrowserHistory({ device: args.device, state: loadState(args.stateFile),
+      since: args.since, onRecord: emitRecord, lang, exclusionsFile });
     if (result.failed) process.exitCode = 1;
     else emitCheckpoint(result.state);
   } catch (error) {
