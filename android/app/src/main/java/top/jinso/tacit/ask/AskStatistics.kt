@@ -55,10 +55,11 @@ internal fun statisticQuery(question: String, today: LocalDate, followUp: Boolea
         if (keywords.isEmpty()) return null
         text = text.removeRange(term.range).trim()
     }
+    // An inferred audio source does not make an ambiguous follow-up an independent question.
+    if (followUp && (from == null || keywords.isEmpty())) return null
     val query = AskQuery(keywords, from?.toString(), to?.toString(), Sources.AUDIO)
     if (pattern("recordedFor").matches(text)) return StatisticQuery("duration", query)
     val audio = pattern("audio").find(text)
-    if (followUp && from == null && keywords.isEmpty() && audio == null) return null
     if (audio != null) {
         val label = audio.value.lowercase()
         text = text.replaceRange(audio.range, if (label.startsWith("recording")) label.replace("recording", "record") else "记录")
@@ -70,7 +71,7 @@ internal fun statisticQuery(question: String, today: LocalDate, followUp: Boolea
 /** Caller supplies all current matches, never the capped evidence used for a model prompt. */
 internal suspend fun phoneStatistics(
     request: StatisticQuery, language: AppLang, now: ZonedDateTime, matches: Iterable<AskEvidence>,
-    stillReadable: (List<AskEvidence>) -> Boolean,
+    stillReadable: (List<AskInputVersion>) -> Boolean,
 ): AskReply {
     val (kind, query) = request
     val queries = listOf(query)
@@ -89,11 +90,14 @@ internal suspend fun phoneStatistics(
             until = maxOf(until, stop)
         }
     }
+    // Keep versions, never text, for uncited inputs too. Renaming a speaker in the middle
+    // can change the total even when both visible citations are still current.
+    val inputs = rows.map(AskEvidence::inputVersion)
     val evidence = when {
         kind == "first" || rows.size == 1 -> listOf(rows.first())
         kind == "last" -> listOf(rows.last())
         else -> listOf(rows.first(), rows.last())
-    }.mapIndexed { index, item -> item.copy(n = index + 1) }
+    }.mapIndexed { index, item -> item.copy(n = index + 1, statisticInputs = inputs) }
     val key = if (missing > 0) "unknown" else kind
     val template = if (language == AppLang.EN && rows.size == 1) when (key) {
         "count" -> "single"
@@ -106,6 +110,6 @@ internal suspend fun phoneStatistics(
         .replace("{seconds}", (duration / 1000.0).toString().removeSuffix(".0")).replace("{time}", time)
     val cites = evidence.map { it.n }
     currentCoroutineContext().ensureActive()
-    if (!stillReadable(rows)) throw AskEvidenceChanged()
+    if (!stillReadable(inputs)) throw AskEvidenceChanged()
     return AskReply(CheckedAskAnswer(listOf(AskSentence(text, cites)), cites), evidence, queries)
 }

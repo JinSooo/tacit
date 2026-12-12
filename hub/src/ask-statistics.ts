@@ -179,7 +179,9 @@ function summarize(hub: HubDB, input: AskInput, queries: AskQuery[], kind: Kind)
 
 export function recordStatistics(hub: HubDB, input: AskInput, now: number): AskResult | undefined {
   const request = statisticQuery(input.question, now);
-  if (!request || (input.history.length && !request.from && !request.keywords && !request.source)) return;
+  // A source, even "recordings", cannot disambiguate an omitted date or topic in a follow-up.
+  // Let the normal planner see the conversation instead of silently widening to unrelated records.
+  if (!request || (input.history.length && (!request.from || !request.keywords))) return;
   const { kind, source, ...fields } = request;
   const queries = (source ? [...sources[source]] : [null]).flatMap(value =>
     applyAskScope({ ...fields, source: value }, input.scope ?? {}) ?? []);
