@@ -5,7 +5,7 @@ import { publicRecord } from "../record-catalog.ts";
 import { createHash } from "node:crypto";
 import { toLocalIso } from "../../../packages/record/index.ts";
 import { searchSnippet } from "../../../packages/record/search-snippet.ts";
-import { AgentReads, threadInputCountsSQL } from "../agent.ts";
+import { AgentReads, shareableDayOverview, threadInputCountsSQL } from "../agent.ts";
 import { flushAgentAudit } from "../agent-audit.ts";
 import { conversationDetail } from "../conversations.ts";
 import { conversationRelistenReading, relistenReadRevision, type RelistenLine } from "../conversation-relisten.ts";
@@ -370,8 +370,7 @@ export class Projection {
     const items = visible.filter(item => this.dayItem(date, item)).map(item => this.cleanItem(item));
     const drafts = ((row.drafts ?? []) as DraftItem[]).filter(item => this.publicEvidence(item.record_ids)).map(item => this.cleanItem(item));
     if (historicalDrafts && !drafts.length && !this.store.day(date)) return null;
-    // The overview is generated from the whole review, not just the references it quotes.
-    const safe = items.length === visible.length && this.publicEvidence(original?.polished_segments?.flatMap(segment => segment.model_dependencies ?? segment.dependencies) ?? original?.record_ids ?? []);
+    const safe = shareableDayOverview(original, visible.length, items.length, id => this.public(id));
     const summary = safe ? row.detail?.summary ?? null : null;
     return { date, ...(row.day_start && row.day_end ? { day_start: row.day_start, day_end: row.day_end } : {}),
       brief: safe ? row.brief ?? null : null, detail: row.detail ? {

@@ -158,6 +158,15 @@ function shareableSummary(table: "threads" | "projects", hub: HubDB) {
       WHERE ${thread ? "f.thread_id=threads.id AND f.invalid_at IS NULL" : "f.project_id=projects.id"} AND NOT ${publicRecord})`;
 }
 
+// A review tracks omitted records for bookkeeping. Only the model inputs and any
+// removed activity can invalidate its overview. Legacy reviews have one input list.
+export function shareableDayOverview(original: ReviewDetail | null, visible: number, retained: number,
+  isPublic: (id: string) => boolean) {
+  const inputs = original?.polished_segments?.flatMap(segment => segment.model_dependencies ?? segment.dependencies)
+    ?? original?.record_ids ?? [];
+  return visible === retained && inputs.length > 0 && inputs.every(isPublic);
+}
+
 function compactContext(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const input = value as Record<string, unknown>, output: Record<string, unknown> = {};
@@ -497,8 +506,8 @@ export class AgentReads {
   // here because the date get deliberately omits member IDs from its response.
   private hiddenDayRecords(date: string) {
     const visible = this.hub.frozen ? publicRecord : publicThreadInput;
-    return new Set(this.hub.db.prepare<[string], string>(`SELECT r.id FROM derived_record_refs ref
-      CROSS JOIN records r ON r.id=ref.record_id WHERE ref.kind='day' AND ref.owner_id=? AND NOT (${visible})`)
+    return new Set(this.hub.db.prepare<[string], string>(`SELECT ref.record_id FROM derived_record_refs ref
+      LEFT JOIN records r ON r.id=ref.record_id WHERE ref.kind='day' AND ref.owner_id=? AND NOT (${visible})`)
       .pluck().all(date));
   }
 
@@ -506,14 +515,23 @@ export class AgentReads {
     const row = this.store.dayView(date, options);
     if (!row?.detail) return row;
     const hidden = this.hiddenDayRecords(date);
-    if (!hidden.size) return row;
     const original = this.store.day(date)?.detail as ReviewDetail;
-    const allowed = new Set(original.items?.filter(item => !hidden.has(item.id.split(":")[0]!) &&
-      canShareTimelineItem(item, original, id => !hidden.has(id))).map(item => item.id));
-    row.brief = null;
-    row.detail.summary = null;
-    delete row.detail.timeline;
-    row.detail.items = row.detail.items?.filter((item: ReviewItem) => item.kind === "focus" || allowed.has(item.id));
+    const isPublic = (id: string) => !hidden.has(id);
+    const visible = (row.detail.items ?? []) as ReviewItem[];
+    const members = new Map(original.items?.map(item => [item.id, item]));
+    const items = visible.filter(item => {
+      if (item.kind === "focus") return true;
+      const full = members.get(item.id);
+      return full && isPublic(item.id.split(":")[0]!) &&
+        canShareTimelineItem({ ...item, record_ids: full.record_ids }, original, isPublic);
+    });
+    if (!shareableDayOverview(original, visible.length, items.length, isPublic)) {
+      row.brief = null;
+      row.detail.summary = null;
+      delete row.detail.timeline;
+    }
+    if (row.detail.items) row.detail.items = items;
+    if (row.detail.omitted_record_ids) row.detail.omitted_record_ids = row.detail.omitted_record_ids.filter(isPublic);
     return row;
   }
 
