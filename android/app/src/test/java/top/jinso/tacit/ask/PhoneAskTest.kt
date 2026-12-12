@@ -189,7 +189,10 @@ class PhoneAskTest {
                 JSONObject("""{"status":"answer","sentences":[{"text":"一共寄了 6 份。","cites":[1]}],"queries":[]}""")
             }
         }, search = { index.askEvidence(it, zone) }, stillReadable = { true })
-        assertEquals("本次核对了 6 条不同的原始记录，不能据此确定实际总数。", result.answer.sentences.single().text)
+        assertEquals(listOf(
+            AskSentence("原话是“我：灯塔寄出校样。”", listOf(1)),
+            AskSentence("本次核对了 6 条不同的原始记录，不能据此确定实际总数。", listOf(1, 2, 3)),
+        ), result.answer.sentences)
     }
 
     @Test fun evidenceWithdrawnDuringModelCallCannotBeDisplayed() = runBlocking {
