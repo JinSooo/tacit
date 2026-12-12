@@ -356,6 +356,17 @@ struct FactRow: View {
         ForEach(hits) { e in
           EvidenceRow(evidence: e) { showEvidence = false; store.path.append(.reviewRecord(e.id)) }
         }
+        if fact.kind == "decision", !hits.isEmpty {
+          let later = RecordFollowUp.after(supporting: fact.evidence, among: rows)
+          Divider()
+          Text(later.isEmpty
+            ? L10n.text(zh: "未找到后续依据，无法确认是否完成", en: "No later evidence to confirm completion")
+            : L10n.text(zh: "之后的原文", en: "Later records"))
+            .font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted).padding(8)
+          ForEach(later) { e in
+            EvidenceRow(evidence: e) { showEvidence = false; store.path.append(.reviewRecord(e.id)) }
+          }
+        }
       } else if let e = evidence.error {
         Text(e).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).padding(8)
       } else {
@@ -364,7 +375,10 @@ struct FactRow: View {
     }
     .padding(8)
     .frame(width: 400)
-    .task { if evidence.value == nil { await evidence.run(loadEvidence) } }
+    .task(id: store.contentKey) {
+      evidence.value = nil
+      await evidence.run { try await store.whileCurrent { try await loadEvidence() } }
+    }
   }
 }
 

@@ -10,6 +10,8 @@ import { isReadableReviewItem, reviewWindowArgs, type ReviewDetail, type ReviewI
 import { DistillStore, isTimelineItem, timelineCorrectionKey, type StoredReviewItem, type TimelineCorrections } from "./distill/store.ts";
 import { redactString } from "./redact.ts";
 import { hasHistoricalDraftInput } from "./devices/historical-drafts.ts";
+import { publicRecord } from "./record-catalog.ts";
+import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
 
 type DayRow = { date: string; detail: string };
 type TimelineDay = { date: string; items: ReviewItem[] };
@@ -184,11 +186,19 @@ export function timelineDays(hub: HubDB, params: URLSearchParams, visible = (_da
   return { days, next_cursor: null };
 }
 
-export function timelineRecord(hub: HubDB, id: string, visible = (_date: string, _item: ReviewItem) => true) {
+export function timelineRecord(hub: HubDB, id: string, visible = (_date: string, _item: ReviewItem) => true,
+  visibleThread = (_thread: string) => true) {
   const record = hub.db.prepare<[string], { id: string; t_start_ms: number }>(`
     SELECT id,t_start_ms FROM records WHERE id=?`).get(hub.rootId(id) ?? id);
   if (!record) return null;
   const from = localDateString(record.t_start_ms);
+  // A timeline segment can include other activities. Only link the record's own live assignment.
+  const owner = hub.db.prepare<[string], { id: string }>(`SELECT t.id FROM records r
+    JOIN frame_records fr ON fr.record_id=r.id JOIN assignments a ON a.frame_id=fr.frame_id
+    JOIN threads t ON t.id=a.thread_id
+    WHERE r.id=? AND ${publicRecord} AND ${eligibleDistillRoot}
+    AND NOT EXISTS (SELECT 1 FROM frame_rejections x WHERE x.frame_id=fr.frame_id AND x.thread_id=t.id)`).get(record.id);
+  const link = owner && visibleThread(owner.id) ? { thread_id: owner.id } : {};
   // Saved segments retain the day key under which their actions and evidence are stored, even after a time zone change.
   const days = hub.db.prepare<[string], { date: string }>(`
     SELECT owner_id AS date FROM derived_record_refs WHERE record_id=? AND kind='day' ORDER BY owner_id`).all(record.id);
@@ -197,9 +207,9 @@ export function timelineRecord(hub: HubDB, id: string, visible = (_date: string,
     const items = store.dayView(date)?.detail?.items as ReviewItem[] | undefined;
     const item = items?.filter(isTimelineItem).sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start) || a.id.localeCompare(b.id))
       .find(item => item.record_ids.includes(record.id) && visible(date, item));
-    if (item) return { date, segment_id: item.id };
+    if (item) return { date, segment_id: item.id, ...link };
   }
-  return { date: from, segment_id: null };
+  return { date: from, segment_id: null, ...link };
 }
 
 function confirmedSegment(store: DistillStore, date: string, id: string, input: unknown,

@@ -402,6 +402,7 @@ final class HubAPI: @unchecked Sendable {
   struct TimelineLocation: Decodable, Equatable, Sendable {
     let date: String
     let segmentId: String?
+    var threadId: String? = nil
 
     func segment(in diary: DayDiary?) -> DayDiary.Item? {
       guard let diary, diary.date == date, let segmentId else { return nil }
