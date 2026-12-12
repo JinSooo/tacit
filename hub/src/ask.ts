@@ -25,6 +25,7 @@ import { createLLM, type LLMRequest, type ReadKey, type Spawn } from "./llm/inde
 import { classifyModelError, modelErrorCategory, type ModelErrorCategory } from "./llm/error-category.ts";
 import type { HubMode } from "./hub-json.ts";
 import contract from "./ask-contract.json";
+import { recordStatistics } from "./ask-statistics.ts";
 import { applyAskScope, markedEvidence, parseAskScope, withdrawnAskMark, type AskScope } from "./ask-scope.ts";
 
 /** 用途单独记为问问：模型用量、运行记录和读取审计都用这个名字。 */
@@ -408,6 +409,9 @@ type Call<T> = { ok: true; data: T; call_id?: string } | { ok: false; error: str
 export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<AskResult> {
   const now = deps.now ?? Date.now;
   const input = parseAskInput(body, readGeneral(hub).language);
+  // Explicit record statistics do not need a model or a sampled set of quotes.
+  const statistics = recordStatistics(hub, input, now());
+  if (statistics) return statistics;
   const store = new DistillStore(hub);
   const queries: AskQuery[] = [];
   // 冷却中（含每天用量上限）不调用模型，直接说什么时候能再问。

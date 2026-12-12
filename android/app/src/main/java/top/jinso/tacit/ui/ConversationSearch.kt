@@ -114,7 +114,7 @@ internal data class PhoneConversationSearch(
 
     /** Use the same phone-only transcript index as search, excluding private and withdrawn rows before matching. */
     fun askEvidence(
-        query: AskQuery, zone: ZoneId, readable: (AskEvidence) -> Boolean = { true }, checkActive: () -> Unit = {},
+        query: AskQuery, zone: ZoneId, complete: Boolean = false, readable: (AskEvidence) -> Boolean = { true }, checkActive: () -> Unit = {},
     ): Iterable<AskEvidence> {
         if (query.source != null && query.source != Sources.AUDIO) return emptyList()
         val words = query.keywords.split(' ').filter(String::isNotEmpty)
@@ -141,10 +141,10 @@ internal data class PhoneConversationSearch(
                 val lead = if (from > 0) "…" else ""
                 val tail = if (from + excerpt.length < quote.length) "…" else ""
                 AskEvidence(0, record.id, versions.getValue(record.id), record.source, start,
-                    clipAskText(AskContract.oneLine(record.title), 120), "$lead$excerpt$tail")
+                    clipAskText(AskContract.oneLine(record.title), 120), "$lead$excerpt$tail", record.end)
             }.filter(readable)
             // Bound work for duplicate matches and retain a look-ahead for partial answers.
-            .take(AskContract.perQuery * AskContract.maxLookupPages + 1).asIterable()
+            .take(if (complete) Int.MAX_VALUE else AskContract.perQuery * AskContract.maxLookupPages + 1).asIterable()
     }
 
 }

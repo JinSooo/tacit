@@ -1,0 +1,18 @@
+[
+  { "question": "一共有多少条记录？", "result": "共 31 条", "first": 0, "last": 30 },
+  { "question": "昨天的录音总时长是多少？", "result": "85 秒", "first": 0, "last": 29 },
+  { "question": "昨天一共录了多久？", "result": "85 秒", "first": 0, "last": 29 },
+  { "question": "今天最早的一条记录是什么时候？", "result": "2026-12-07 00:00:10", "first": 30 },
+  { "question": "昨天最晚的记录是几点？", "result": "2026-12-06 23:59:33", "first": 29 },
+  { "question": "包含“竹篮”的记录有几条？", "result": "共 2 条", "first": 0, "last": 30 },
+  { "question": "How many recordings yesterday?", "language": "en", "result": "30 records", "first": 0, "last": 29 },
+  { "question": "When was the earliest record?", "language": "en", "result": "2026-12-06 23:58:35", "first": 0 },
+  { "question": "What is the total duration of recordings?", "language": "en", "result": "118 seconds", "first": 0, "last": 30 },
+  { "question": "2026-12-07 有多少条记录？", "result": "共 1 条", "first": 30 },
+  { "question": "上周有多少条记录？", "result": "共 30 条", "first": 0, "last": 29 },
+  { "question": "明天有多少条记录？", "fallback": true },
+  { "question": "灯塔一共寄了多少份校样？", "fallback": true },
+  { "question": "昨天开了几次会？", "fallback": true },
+  { "question": "最早的记录里有多少人签字？", "fallback": true },
+  { "question": "How many deliveries do these records confirm?", "fallback": true }
+]

@@ -182,6 +182,47 @@ class PhoneAskTest {
         send(session.history(computer), emptyList())
     }
 
+    @Test fun completeStatisticsAreLocalAndIgnoreThePromptSizeLimit() = runBlocking {
+        val now = Instant.parse("2026-12-07T04:00:00Z").atZone(zone)
+        val base = Instant.parse("2026-12-06T15:58:35Z").toEpochMilli()
+        val records = (0..30).map { i ->
+            val ms = base + (if (i == 30) 95 else 2 * i) * 1000
+            record("r$i", if (i == 0 || i == 30) "竹篮" else "纸样").copy(start = ms, end = ms + 30_000)
+        }
+        val index = searchIndex(records + listOf(record("omitted", "竹篮"), record("private", "竹篮", "private")),
+            excluded = setOf("omitted"))
+        val fixtures = JSONArray(File("../../schema/fixtures/ask-statistics.json").readText())
+        for (example in fixtures.askObjects()) {
+            val question = example.getString("question")
+            val request = statisticQuery(question, now.toLocalDate(), false)
+            if (example.optBoolean("fallback")) {
+                assertNull(question, request)
+                continue
+            }
+            val language = if (example.optString("language") == "en") AppLang.EN else AppLang.ZH
+            val rows = index.askEvidence(checkNotNull(request).query, zone, complete = true)
+            val result = phoneStatistics(request, language, now, rows) { true }
+            val sentence = result.answer.sentences.single()
+            assertTrue("$question / ${sentence.text}", sentence.text.contains(example.getString("result")))
+            assertEquals(result.evidence.map { it.n }, sentence.cites)
+            val expected = listOf("first", "last").filter { example.has(it) }.map { records[example.getInt(it)].id }
+            assertEquals(question, expected, result.evidence.map { it.recordId })
+        }
+    }
+
+    @Test fun statisticsRevalidateAllRootsAndRefuseToGuessMissingDurations() = runBlocking {
+        val now = start.atZone(zone)
+        val index = searchIndex(listOf(record("a", "新样"), record("b", "打样"), record("c", "旧样")))
+        val request = checkNotNull(statisticQuery("录音总时长", now.toLocalDate(), false))
+        val rows = index.askEvidence(request.query, zone, complete = true)
+        val result = phoneStatistics(request, AppLang.ZH, now, rows) { true }
+        assertTrue(result.answer.sentences.single().text.contains("无法计算总时长"))
+        try {
+            phoneStatistics(request, AppLang.ZH, now, rows) { items -> items.none { it.recordId == "b" } }
+            fail("A withdrawn uncited middle recording still affects the statistics")
+        } catch (_: AskEvidenceChanged) { }
+    }
+
     private fun record(id: String, body: String, sensitivity: String = "normal", source: String = Sources.AUDIO) =
         HistoryRecord(id, source, "纸样展", body, start.toEpochMilli(), null, null, sensitivity, null, 0)
 
