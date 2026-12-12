@@ -41,5 +41,6 @@
     "groups": [{"text": "青桐展馆，展板的实测宽度是两米", "count": 1}, {"text": "青桐展馆，板宽估计三米，待复核", "count": 1}, {"text": "别馆，展板的实测宽度是四米", "count": 1}],
     "queries": ["青桐展馆 板宽"], "more": [], "decisionLookup": "青桐展馆 板 宽",
     "expected": ["实测宽度", "待复核"], "count": 2
-  }
+  },
+  {"name": "a heading-only lookup keeps the half of a draft compound the question lacks", "question": "青石码头，河道巡查记录交到哪里？", "claim": "巡检记录带回办公室。", "answer": "蓝色文件筐", "groups": [{"text": "青石码头，巡检日志放进值班亭的蓝色文件筐", "count": 1}, {"text": "青石码头，巡检记录暂拟带回办公室，还得问组长", "count": 1}], "queries": ["青石码头 巡检记录"], "more": [], "decisionLookup": "青石码头 巡检", "expected": ["蓝色文件筐", "暂拟"], "count": 2}
 ]

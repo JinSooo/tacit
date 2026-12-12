@@ -157,6 +157,30 @@ private fun sameMatter(old: AskEvidence, other: AskEvidence, keywords: List<Stri
     }
 }
 
+private val compoundWord = AskContract.guard("compound")
+
+/** As in the hub: keep the half of a draft compound that the question does not already supply. */
+private fun draftTerm(words: List<String>, question: String): String? {
+    for (word in words) {
+        if (!compoundWord.matches(word) || word in question || protectedPair.containsMatchIn(word)) continue
+        val prefix = word.take(2)
+        val suffix = word.drop(2)
+        val half = if (prefix in question && suffix !in question) suffix else prefix
+        if (!generic.matches(half)) return half
+    }
+    return null
+}
+
+/** As in the hub: “全部” copied with its neighbours describes the cited passage, not search coverage. */
+private fun quotedWhole(part: String, refs: List<AskEvidence>): Boolean {
+    val match = whole.find(part) ?: return false
+    val start = match.range.first
+    val end = match.range.last + 1
+    val before = part.substring(maxOf(0, start - 2), end)
+    val after = part.substring(start, minOf(part.length, end + 2))
+    return refs.any { before in it.quote && after in it.quote }
+}
+
 /** Use one available second-round slot. Keep the exact same date and source filters. */
 internal fun decisionLookup(
     question: String, language: AppLang, queries: List<AskQuery>, evidence: List<AskEvidence>, raw: JSONArray,
@@ -182,6 +206,10 @@ internal fun decisionLookup(
         }
         var keywords = shared.ifEmpty { words }.joinToString(" ")
         val headingOnly = keywords.lowercase() in project
+        val term = if (headingOnly) draftTerm(words, wording) else null
+        if (term != null && !tried("$keywords $term") && "$keywords $term".length <= AskContract.maxKeywordLength) {
+            return query.copy(keywords = "$keywords $term")
+        }
         if (headingOnly || tried(keywords)) keywords += " " + AskContract.prompts(language).getString("decisionKeyword")
         if (keywords.length > AskContract.maxKeywordLength || tried(keywords)) continue
         if (!headingOnly) return query.copy(keywords = keywords)
@@ -240,7 +268,7 @@ internal fun checkAskAnswer(
         val total = aggregate || quantityQuestion.containsMatchIn(request) || !direct && quantityQuestion.containsMatchIn(text)
         val extremes = whole.containsMatchIn(request) || text.split(clause).any { part ->
             whole.containsMatchIn(part) && (recordScope.containsMatchIn(part) || whole.containsMatchIn(all.replaceFirst(part, "")) ||
-                refs.none { part.trim() in it.quote })
+                !quotedWhole(part.trim(), refs))
         }
         val first = refs.first()
         val singleDecision = evidence.size == 1 || decision.containsMatchIn(first.quote) && !first.preliminary() &&
