@@ -173,6 +173,14 @@ test("ordered search pages over skewed screen history match the exact result and
     checkPages(ctx.db, { q: "commonword marker", source: "mac.screen", device: "mac" }, visibleAgent, 3);
     checkPages(ctx.db, { q: "scatterword" }, { collapseScreenMatches: true }, 3);
     checkPages(ctx.db, { q: "鸮" }, agent, 1);
+    // A miss used to need 221 MATCH probes plus a walk over 32k index
+    // entries just to decide whether to use the index. Bound both costs.
+    const miss = capturePlans(ctx.db, () => {
+      expect(ctx.db.list(new URLSearchParams({ q: "龘" }), visibleAgent)).toEqual({ records: [], next_cursor: null });
+    });
+    expect(miss.filter(p => p.sql.includes("records_fts MATCH")).length).toBeLessThan(120);
+    expect(miss.some(p => p.sql.includes("SELECT 1 FROM records r INDEXED BY records_time"))).toBe(false);
+    expect(miss.some(p => p.sql.includes("r.body LIKE") && !p.sql.includes(">= (?,?)"))).toBe(false);
     checkPages(ctx.db, { device: "mac" }, {}, 3);
     checkPages(ctx.db, { device: "mac" }, {}, 2, rows / 4);
     checkPages(ctx.db, { device: "windows", source: "mac.screen" }, agent, 3);
