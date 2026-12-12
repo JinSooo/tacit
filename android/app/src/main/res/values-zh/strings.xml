@@ -362,6 +362,11 @@
     <string name="test_failed">测试连接失败，请重试。</string>
     <string name="testing_connection">正在测试…</string>
     <string name="timeline_empty">说过的话，会按天写在这里。</string>
+    <string name="first_recording_unknown">先自然地说一段话，等首页请你试听时确认自己的声音。</string>
+    <string name="first_recording_known">在一场对话里认出你说了 20 秒后，文字会出现在这里。</string>
+    <string name="untranscribed_presence">自动转写需要在这场对话里认出你说了至少 20 秒。</string>
+    <string name="untranscribed_confirm">回到首页试听并确认你的声音。</string>
+    <string name="untranscribed_voice_sample">还在收集同一个声音，累计约 45 秒后可试听确认。</string>
     <string name="timeline_synced">上次同步于 %1$s</string>
     <string name="update_available">Tacit %1$s 可以更新了</string>
     <string name="skip_this_version">跳过</string>
@@ -606,7 +611,11 @@
     <string name="phone_archive_cleanup_failed">无法移除未完成的导出文件，请在文件管理中删除。</string>
     <string name="screen_text_expired">屏幕文字只保留 2 天，应用、标题和时长仍在。</string>
     <string name="copy_conversation">复制整场对话</string>
-    <string name="share_conversation">分享整场对话</string>
+    <string name="share_conversation">分享对话</string>
+    <string name="share_preview">分享预览</string>
+    <string name="share_summary_only">只分享摘要</string>
+    <string name="share_first_only">只分享第一段</string>
+    <string name="share_readable_all">改为分享整场对话</string>
     <string name="conversation_open_raw_hint">改字请先看转写原文。</string>
     <string name="conversation_raw_edit_hint">长按一句可改字。</string>
     <string name="pair_attempt">尝试连接</string>

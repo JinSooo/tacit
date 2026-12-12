@@ -131,4 +131,20 @@ class RecordingNoticeTest {
         assertNull(recordingNotice(state, true, true, false, false, strings))
         assertNull(recordingNotice(state.copy(recording = false), true, true, false, false, strings))
     }
+
+    @Test fun firstRecordingKeepsFailuresAheadOfVoiceGuidanceAndShowsHowToGetText() {
+        val ready = AudioState(true, true, null)
+        val start = myVoiceOverview(emptyList(), false)
+        val waiting = myVoiceOverview(listOf(AudioSpeaker("sample", false, false, 3, 46.0, true)), false)
+        val known = myVoiceOverview(emptyList(), true)
+        assertEquals(R.string.timeline_empty, firstRecordingHint(ready, start, hasNotice = true))
+        assertEquals(R.string.timeline_empty, firstRecordingHint(ready.copy(recording = false), start, false))
+        assertEquals(R.string.first_recording_unknown, firstRecordingHint(ready, start, false))
+        assertEquals(R.string.first_recording_known, firstRecordingHint(ready, known, false))
+        assertEquals(R.string.timeline_empty, firstRecordingHint(ready, waiting, false))
+        assertEquals(R.string.untranscribed_waiting_models, untranscribedReason(false, known))
+        assertEquals(R.string.untranscribed_voice_sample, untranscribedReason(true, start))
+        assertEquals(R.string.untranscribed_confirm, untranscribedReason(true, waiting))
+        assertEquals(R.string.untranscribed_presence, untranscribedReason(true, known))
+    }
 }
