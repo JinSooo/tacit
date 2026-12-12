@@ -294,7 +294,10 @@ private fun ConversationReading(
     val strings = uiStrings()
     val context = LocalContext.current
     val transcripts = content.transcripts
-    if (transcripts.isEmpty()) {
+    if (transcripts.isEmpty() || target?.pinnedVersion != null && (
+            target.recordId in content.excluded || content.sourceTranscripts[target.recordId]?.let {
+                !it.sensitive && it.revision.id == target.pinnedVersion
+            } != true)) {
         Box(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) { Caption(strings.text(R.string.conversation_removed)) }
         return
     }
@@ -417,7 +420,14 @@ private fun ConversationReading(
         target?.let { transcriptHighlights(turns.map { it.line }, target.query) }.orEmpty()
     }
     val searchPosition = remember(turns, target) {
-        if (target == null || target.lineIndex != null) null else turns.withIndex().firstNotNullOfOrNull { (index, paragraph) ->
+        if (target?.pinnedVersion != null) {
+            turns.withIndex().firstNotNullOfOrNull { (index, paragraph) ->
+                paragraph.sentences.firstOrNull { sentence ->
+                    sentence.source?.let { it.recordId == target.recordId && it.revisionId == target.pinnedVersion &&
+                        it.lineIndex == target.lineIndex } == true
+                }?.let { index to it.range }
+            }
+        } else if (target == null || target.lineIndex != null) null else turns.withIndex().firstNotNullOfOrNull { (index, paragraph) ->
             val first = paragraph.sentences.firstNotNullOfOrNull { sentence ->
                 if (sentence.source?.recordId != target.recordId) return@firstNotNullOfOrNull null
                 transcriptHighlights(listOf(sentence.line), target.query)[0]?.firstOrNull()?.let {

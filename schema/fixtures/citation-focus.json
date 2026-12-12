@@ -1,0 +1,9 @@
+[
+  {"body":"📎 早期样稿\n蓝色  暂定\n定稿：蓝色\t改成\n墨绿，明天送样。","quote":"…蓝色 改成 墨绿…","match":"蓝色\t改成\n墨绿"},
+  {"body":"[11:01] 我：找圆点。\n[11:03] 我：改成 A+B (3)。","quote":"…改成 A+B (3)。","match":"改成 A+B (3)。"},
+  {"body":"甲 乙　丙","quote":"甲 乙 丙","match":"甲 乙　丙"},
+  {"body":"蓝色 改成 墨绿；蓝色\t改成\n墨绿","quote":"…蓝色 改成 墨绿…","match":null},
+  {"body":"哈哈哈","quote":"…哈哈…","match":null},
+  {"body":"蓝色 暂定","quote":"…蓝色 改成 墨绿…","match":null},
+  {"body":"只有时间","quote":"","match":null}
+]

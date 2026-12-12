@@ -14,13 +14,15 @@ final class CitationAndShareTests: XCTestCase {
   }
 
   func testQuoteMatchesThePinnedExcerptWithOriginalWhitespaceAndOffsets() throws {
-    let body = "📎 早期样稿\n蓝色  暂定\n定稿：蓝色\t改成\n墨绿，明天送样。"
-    let quote = "…蓝色 改成 墨绿…"
-    let range = try XCTUnwrap(CitationFocus.match(quote, in: body))
-    XCTAssertEqual((body as NSString).substring(with: range), "蓝色\t改成\n墨绿")
-    XCTAssertNil(CitationFocus.match(quote, in: body + "蓝色 改成 墨绿"))
-    XCTAssertNil(CitationFocus.match(quote, in: "蓝色 暂定"))
-    XCTAssertNil(CitationFocus.match("…哈哈…", in: "哈哈哈"))
+    struct Sample: Decodable { let body, quote: String; let match: String? }
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../schema/fixtures/citation-focus.json").standardizedFileURL
+    let samples = try JSONDecoder().decode([Sample].self, from: Data(contentsOf: fixture))
+    for sample in samples {
+      let range = CitationFocus.match(sample.quote, in: sample.body)
+      XCTAssertEqual(range.map { (sample.body as NSString).substring(with: $0) }, sample.match)
+    }
+    let body = try XCTUnwrap(samples.first?.body)
     let ordinary = RecordSearchFocus(version: "rev", query: "墨绿")
     XCTAssertEqual(ordinary.matchRange(in: body), (body as NSString).range(of: "墨绿"))
   }

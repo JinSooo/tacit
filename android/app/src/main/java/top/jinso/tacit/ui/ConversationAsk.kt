@@ -18,10 +18,13 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withContext
 import top.jinso.tacit.R
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.TacitApp
+import top.jinso.tacit.ask.AskContract
 import top.jinso.tacit.ask.AskEvidence
 import top.jinso.tacit.ask.AskReply
 import top.jinso.tacit.data.SyncDestination
@@ -120,12 +123,18 @@ internal fun AskOriginalDetail(app: TacitApp, selection: AskOriginalSelection, i
     val active = LocalContentActive.current
     var retry by remember(selection) { mutableIntStateOf(0) }
     var failed by remember(selection, invalidation, retry) { mutableStateOf(false) }
+    var focus by remember(selection, invalidation, retry) { mutableStateOf<IntRange?>(null) }
     var records by remember(selection, invalidation, retry) { mutableStateOf<List<TimelineOriginal>?>(null) }
     LaunchedEffect(active, selection, invalidation, retry) {
         if (!active) return@LaunchedEffect
         try {
-            records = app.sync.timelineOriginals(setOf(selection.evidence.recordId),
+            val fetched = app.sync.timelineOriginals(setOf(selection.evidence.recordId),
                 pinnedVersion = selection.evidence.versionId, expectedViewer = selection.destination)
+            val exact = fetched.singleOrNull()?.takeIf { it.id == selection.evidence.recordId && !it.bodyExpired }
+            focus = exact?.let {
+                withContext(Dispatchers.Default) { AskContract.citationRange(it.body, selection.evidence.quote) }
+            }
+            records = fetched
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -140,7 +149,9 @@ internal fun AskOriginalDetail(app: TacitApp, selection: AskOriginalSelection, i
                 failed -> item { ReadRetryRow(strings.text(R.string.originals_unavailable), { retry++ }) }
                 result == null -> item { ProgressLine() }
                 result.isEmpty() -> item { Text(strings.text(R.string.originals_empty), color = tacitColors.muted, style = readingTextStyle) }
-                else -> items(result, key = TimelineOriginal::id) { record -> OriginalRecord(record, Modifier.fillMaxWidth()) }
+                else -> items(result, key = TimelineOriginal::id) { record ->
+                    OriginalRecord(record, Modifier.fillMaxWidth(), citation = focus)
+                }
             }
         }
     }
