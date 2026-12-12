@@ -24,7 +24,7 @@ import { GENERAL_DEFAULTS, readGeneral } from "./general-settings.ts";
 import { auditQueryExpiry, enqueueAgentAudit, flushAgentAudit, insertAgentAudit, type AgentAuditRow, type AgentAuditVersion } from "./agent-audit.ts";
 import { RuntimeLog, contentRevision } from "./runtime-log.ts";
 import { OperationLog, httpError } from "./operation-log.ts";
-import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, recordDeviceFamily, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
+import { agentSessionSql, AUDIO_SOURCES, pluginSessionName, recordDeviceFamily, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
 import { ANDROID_WECHAT_SOURCE, MAC_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
 import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
 import { framing } from "../../packages/record/context-framing.ts";
@@ -36,7 +36,7 @@ const PAUSED_CONTEXT_MS = 3 * 86_400_000;
 const PROJECT_EVIDENCE_LIMIT = 3;
 /** Agent 按用户要求代写的记录。修正沿用 manual.correction，网页、客户端、删除联动和提炼都不用另做分支。 */
 export const AGENT_SOURCE = "manual.agent";
-const projectEvidenceSources = sourceList([...AGENT_SESSION_SOURCES, ...AUDIO_SOURCES, MAC_WECHAT_SOURCE, ANDROID_WECHAT_SOURCE, "manual.note", AGENT_SOURCE]);
+const projectEvidenceSources = sourceList([...AUDIO_SOURCES, MAC_WECHAT_SOURCE, ANDROID_WECHAT_SOURCE, "manual.note", AGENT_SOURCE]);
 // 旧令牌接口仍用历史 Mac 身份。
 const LEGACY_AGENT_DEVICE = "mac";
 const NO_PROJECT = "No Tacit project matches this directory. Pass the repository's absolute working directory as cwd, or use search with a project keyword to find source records.";
@@ -136,8 +136,9 @@ function compactContext(value: unknown) {
 function compactRecord(record: Item, ref: VersionReference, extra: Item = {}): Item {
   const value: Item = {
     id: record.id, record_id: ref.record_id, version_id: ref.version_id, content_hash: ref.content_hash,
-    title: record.title, source: record.source, device: record.device, source_ref: record.source_ref,
+    title: record.title, source: record.source, source_name: pluginSessionName(record.source, record.context), device: record.device, source_ref: record.source_ref,
     t_start: record.t_start, t_end: record.t_end, sensitivity: ref.private ? "private" : record.sensitivity,
+    ...(record.body_expired ? { body_expired: true, body: "", capture: { method: record.capture.method } } : {}),
     ...(ref.private ? { private: true } : {}), ...extra,
   };
   const context = compactContext(record.context);
@@ -169,12 +170,14 @@ function searchRecord(record: Item, snippet?: string) {
     context[key] = clip(key === "repo" ? win32.basename(value) : value, 60);
   }
   return { id: versionHandle(record.id), title: clip(record.title, 120), source: clip(record.source, 128),
+    source_name: pluginSessionName(record.source, record.context),
     t_start: record.t_start, t_end: record.t_end ?? undefined, snippet,
+    ...(record.body_expired ? { body_expired: true, body: "" } : {}),
     ...(Object.keys(context).length && { context }) };
 }
 
 function timelineSegment(date: string, item: ReviewItem | DraftItem) {
-  const draft = "excerpt" in item;
+  const draft = "excerpt" in item && item.kind !== "focus";
   const apps = [...new Set((item.apps ?? []).flatMap(app => {
     const name = app.name || app.app;
     return name ? [clip(name, 60)] : [];
@@ -182,7 +185,9 @@ function timelineSegment(date: string, item: ReviewItem | DraftItem) {
   return { id: segmentHandle(date, item.id), title: clip(item.title, 160), t_start: item.t_start, t_end: item.t_end,
     summary: clip((draft ? item.excerpt : item.description) || "", 320) || undefined,
     sources: (item.sources ?? []).slice(0, 16).map(source => clip(source, 128)),
-    ...(apps.length > 0 && { apps }), ...(draft && { draft: true }) };
+    ...(apps.length > 0 && { apps }), ...(draft && { draft: true }),
+    ...(item.quiet && { quiet: true }),
+    ...(item.kind && { kind: item.kind, description: item.description, active_seconds: item.active_seconds }) };
 }
 
 export class AgentReads {
@@ -237,8 +242,9 @@ export class AgentReads {
 
   pendingProjectEvidence(projectId: string, now: number, visible?: (id: string) => boolean,
     context?: { pending: Set<string>; thread?: (thread: Thread) => boolean }) {
-    type Evidence = { id: string; source: string; t_start_ms: number; thread_id: string };
-    const rows = this.hub.db.prepare<[string, number], Evidence>(`SELECT DISTINCT r.id,r.source,r.t_start_ms,t.id AS thread_id
+    type Evidence = { id: string; source: string; t_start_ms: number; thread_id: string; source_name?: string };
+    const rows = this.hub.db.prepare<[string, number], Evidence & { is_session: number }>(`SELECT DISTINCT r.id,r.source,r.t_start_ms,t.id AS thread_id,
+        ${agentSessionSql("r")} AS is_session
       FROM threads t JOIN assignments a ON a.thread_id=t.id JOIN frame_records fr ON fr.frame_id=a.frame_id
       JOIN records r ON r.id=fr.record_id
       LEFT JOIN distill_state d ON d.k='digest:' || t.id
@@ -246,6 +252,7 @@ export class AgentReads {
         AND (t.status='active' OR (t.status='paused' AND t.last_ms>=?))
         AND ${publicRecord} AND ${eligibleDistillRoot}
         AND (r.source IN (${projectEvidenceSources})
+          OR ${agentSessionSql("r")}
           OR (r.source NOT IN (${sourceList(SKELETON_SOURCES)},'mac.shell','mac.git','mac.file','mac.clipboard','android.notification','manual.correction')
             AND json_type(r.context,'$.chat')='text' AND json_extract(r.context,'$.extra.from_me') IN (0,1)))
         AND CASE
@@ -264,7 +271,7 @@ export class AgentReads {
     const extra = new Map<string, Evidence>();
     // The query walks newest first. Keep the first readable record for each task
     // and a small reserve of repeats to fill slots left after task coverage.
-    for (const row of rows) {
+    for (const { is_session, ...row } of rows) {
       const repeat = firstByThread.has(row.thread_id);
       const canSelect = firstByThread.size < PROJECT_EVIDENCE_LIMIT && !firstIds.has(row.id)
         && (!repeat || (extra.size < PROJECT_EVIDENCE_LIMIT - firstByThread.size && !extra.has(row.id)));
@@ -274,9 +281,11 @@ export class AgentReads {
         const thread = this.store.thread(row.thread_id);
         if (!thread || !context.thread(thread)) continue;
       }
-      if (AGENT_SESSION_SOURCES.has(row.source)) {
-        const record = this.hub.get(row.id);
+      if (is_session) {
+        const record = this.hub.stored(row.id);
         if (!record || excludedSession(record.body, record.context)) continue;
+        const name = pluginSessionName(row.source, record.context);
+        if (name) row.source_name = name;
       }
       // get resolves thread aliases and project IDs before it falls back to a source record.
       const id = this.store.threadId(row.id);
@@ -334,9 +343,9 @@ export class AgentReads {
     const refs: { id: string; text: string }[] = [];
     const render = () => [...heading, ...(refs.length ? [projectGap, ...refs.map(r => r.text)] : []), ...entries.map(e => e.text)].join("\n");
     if (includeEvidence) {
-      for (const { id, t_start_ms, source, thread_id } of this.pendingProjectEvidence(project.id, now, undefined, { pending, thread: options?.thread })) {
+      for (const { id, t_start_ms, source, source_name, thread_id } of this.pendingProjectEvidence(project.id, now, undefined, { pending, thread: options?.thread })) {
         const time = toLocalIso(t_start_ms).slice(0, 16).replace("T", " ");
-        const text = `- ${taskLabel} [${thread_id}] · ${time} · ${source} · get ${JSON.stringify({ id, level: "detail" })}`;
+        const text = `- ${taskLabel} [${thread_id}] · ${time} · ${source_name ?? source} · get ${JSON.stringify({ id, level: "detail" })}`;
         if (estimateTokens([...heading, projectGap, ...refs.map(r => r.text), text].join("\n")) <= limit) refs.push({ id, text });
       }
     }
@@ -436,12 +445,12 @@ export class AgentReads {
     } else {
       // Include the MCP page label while sizing the body and its continuation cursor.
       const pageRef = params.get("citation_ref");
-      if (pageRef && /^p[1-9]\d{0,15}$/.test(pageRef)) value.citation_ref = pageRef;
+      if (!r.body_expired && pageRef && /^p[1-9]\d{0,15}$/.test(pageRef)) value.citation_ref = pageRef;
       let offset = 0;
       if (params.has("cursor")) {
         const c = decode(params.get("cursor")!);
         if (!Array.isArray(c) || c.length !== 3 || c[0] !== id || typeof c[1] !== "string" || !Number.isSafeInteger(c[2]) || c[2] < 0) throw new InputError("cursor 无效");
-        if (c[1] !== r.id) return { value: { error: "记录已修正，请从第一页重新读取" }, ids: [id], status: 409 };
+        if (c[1] !== r.id || r.body_expired) return { value: { error: "记录已修正，请从第一页重新读取" }, ids: [id], status: 409 };
         offset = c[2];
       }
       const points = Array.from(r.body);
@@ -492,7 +501,9 @@ export class AgentReads {
       const record = this.hub.effective(member.id);
       if (!record) continue;
       if (evidence.length === 20) { value.next_cursor = encode([handle, previous]); break; }
-      evidence.push({ id: versionHandle(record.id), t_start: member.t_start, source: clip(member.source, 128), snippet: excerpt(record.title, record.body) });
+      evidence.push({ id: versionHandle(record.id), t_start: member.t_start, source: clip(member.source, 128),
+        source_name: pluginSessionName(member.source, record.context), snippet: excerpt(record.title, record.body),
+        ...(record.body_expired ? { body_expired: true } : {}) });
       const next = [member.t_start_ms, member.id] satisfies Position;
       if (!fitsResponse({ ...value, next_cursor: encode([handle, next]) })) {
         evidence.pop();
@@ -628,7 +639,7 @@ export class AgentReads {
     return { value, ids, versions: [...versionReferences(this.hub.db, recordIds).values()], project };
   }
 
-  private timeline(params: URLSearchParams, remote: string | null): ReadResult {
+  private timeline(params: URLSearchParams, remote: string | null, focus = true): ReadResult {
     const notice = this.notice, times = range(params), limit = limitOf(params);
     const source = optionalFilter(params, "source"), device = optionalFilter(params, "device");
     const family = recordDeviceFamily(device);
@@ -650,7 +661,7 @@ export class AgentReads {
     let taken = 0, previous: TimelineCursor | null = null;
     for (const date of timelineDayDates(this.hub, times.from, upper, now)) {
       if (date === after?.[0] && after[1] === null) continue;
-      const row = this.store.dayView(date, { historicalDrafts: true, now });
+      const row = this.store.dayView(date, { historicalDrafts: true, now, focus });
       if (!row) continue;
       const items = ([...(row.detail?.items ?? []), ...(row.drafts ?? [])] as (ReviewItem | DraftItem)[])
         .filter(item => {
@@ -661,7 +672,7 @@ export class AgentReads {
         })
         .sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start) || a.id.localeCompare(b.id));
       const heading = restricted
-        ? overviewFromDayItems(items.filter((item): item is ReviewItem => "description" in item),
+        ? overviewFromDayItems(items.filter((item): item is ReviewItem => !("excerpt" in item)),
           localDayBounds(localDayStart(date)!), readGeneral(this.hub).language)
         : row.detail?.summary ?? row.brief;
       const summary = date !== after?.[0] && typeof heading === "string" && heading ? clip(heading, 1200) : undefined;
@@ -693,7 +704,7 @@ export class AgentReads {
 
   /** 问问复用 MCP search / timeline 的同一套查找；不在这里记审计，问问只把实际送给模型的记录记进审计。 */
   askRead(kind: "search" | "timeline", params: URLSearchParams): ReadResult {
-    return this.hub.db.transaction(() => kind === "search" ? this.search(params, null) : this.timeline(params, null))();
+    return this.hub.db.transaction(() => kind === "search" ? this.search(params, null) : this.timeline(params, null, false))();
   }
 
   async handle(kind: string, params: URLSearchParams): Promise<Response> {

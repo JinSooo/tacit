@@ -13,12 +13,17 @@ Tacit is designed to keep your personal history under your own control while bei
 | --- | --- | --- |
 | **Database (`history.db`)** | Yes | Encrypted locally with SQLCipher. |
 | **Screenshots** | Memory only | Used transiently in memory for Screen text extraction and never written to disk. |
+| **Screen text** | Yes | Searchable for 48 hours after the activity ends, then cleared from the active database and search index while the app, title, URL, duration, and capture method remain. |
 | **Original audio** | Yes (by default) | Encrypted locally on the recording device; retained for 7 days by default (configurable to custom days or **Don't auto-delete**). |
 | **Summary model requests** | Depends on model | Sent to the provider you configure in **Settings › AI › Summary model** on Mac or **Settings › AI models** on Windows (Anthropic, OpenAI-compatible API, the model service used by your signed-in Claude Code / Codex account, or a self-hosted OpenAI-compatible endpoint). |
 | **Android conversation search and sharing** | Search stays on the phone | **Search** uses transcripts saved on this phone. **Share** hands the conversation text to the Android app you choose. **Copy** puts the same text on the clipboard. |
 | **AI tool queries (MCP)** | Depends on tool | Records returned by `project`, `search`, `timeline`, or `get` enter that AI tool's conversation context. |
 | **Relay mailbox (optional)** | Encrypted in transit | Carries only HPKE end-to-end encrypted envelopes and deletes them after pickup. The relay can observe timing and size, never plaintext. Can be self-hosted or disabled. |
 | **Daily update check** | Metadata only | Mac, Windows, and Android fetch `https://tacit.jinso.top/latest.json` once a day with no cookies or device info (Windows also fetches `windows-update.json` when installing a signed update). The hosting provider can see the requesting IP address. |
+
+An unread reply already sent to the relay mailbox can still contain expired screen text, encrypted for the paired device and kept by the mailbox for up to 30 days by default.
+
+Current summaries use screen titles only, and older task citations and encrypted model-call snapshots kept for 7 days can still contain screen text.
 
 ## Encryption and key backups
 

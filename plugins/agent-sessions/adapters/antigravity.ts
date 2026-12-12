@@ -4,8 +4,9 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { cleanUserText } from "../../../packages/record/session-text.ts";
 import { ignored, unknown, type Json, type Parsed } from "../session-events.ts";
+import { cliReader, conversationDatabases } from "./antigravity-cli.ts";
 import { withReadOnlySqlite } from "./sqlite.ts";
-import type { SessionAdapter } from "./types.ts";
+import type { DatabaseSessionAdapter, SessionAdapter, SessionDirectories, SessionFile } from "./types.ts";
 
 interface Summary {
   conversation_id: string;
@@ -15,9 +16,14 @@ interface Summary {
 }
 
 function readSummaries(root: string): Map<string, Summary> | null {
-  const file = path.join(root, "conversation_summaries.db");
+  const filename = "conversation_summaries.db";
   try {
-    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    let file = path.join(root, filename);
+    let stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat && path.basename(root) === "antigravity-cli") {
+      file = path.join(root, "conversations", filename);
+      stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    }
     if (!stat) return new Map();
     if (!stat.isFile()) return null;
     const hasUncheckpointedWal = () => (fs.statSync(file + "-wal", { throwIfNoEntry: false })?.size ?? 0) > 0;
@@ -87,11 +93,25 @@ function parseAntigravityEvent(event: Json | null, hasSession: boolean): Parsed 
   return text ? { recognized: true, message: { role, time, text } } : ignored;
 }
 
-export const antigravity: SessionAdapter = {
+function rootDirectory({ antigravityDir }: SessionDirectories): string {
+  return antigravityDir ?? process.env.RA_ANTIGRAVITY_DIR ?? path.join(os.homedir(), ".gemini");
+}
+
+function sessionMetadata(id: string, summary: Summary | undefined): NonNullable<SessionFile["session"]> {
+  return {
+    id,
+    cwd: workspaceCwd(summary?.workspace_uris),
+    subagent: !!summary?.parent_conversation_id || (summary?.nesting_depth ?? 0) > 0,
+  };
+}
+
+export const antigravity: SessionAdapter & DatabaseSessionAdapter = {
   id: "antigravity",
   additionalRootFields: new Set(["source", "created_at", "content"]),
-  *files({ antigravityDir }, deferDirectory) {
-    const gemini = antigravityDir ?? process.env.RA_ANTIGRAVITY_DIR ?? path.join(os.homedir(), ".gemini");
+  *files(directories, deferDirectory) {
+    const gemini = rootDirectory(directories);
+    const sqliteIds = new Set(conversationDatabases(path.join(gemini, "antigravity-cli"))
+      .map(file => path.basename(file, ".db")));
     for (const name of ["antigravity", "antigravity-cli", "antigravity-ide"]) {
       const root = path.join(gemini, name);
       if (!fs.lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) continue;
@@ -103,7 +123,7 @@ export const antigravity: SessionAdapter = {
         continue;
       }
       for (const entry of fs.readdirSync(brain, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
+        if (!entry.isDirectory() || sqliteIds.has(entry.name)) continue;
         const generated = path.join(brain, entry.name, ".system_generated");
         if (!fs.lstatSync(generated, { throwIfNoEntry: false })?.isDirectory()) continue;
         const logs = path.join(generated, "logs");
@@ -112,17 +132,20 @@ export const antigravity: SessionAdapter = {
           .map(name => path.join(logs, name))
           .find(file => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile());
         if (!transcript) continue;
-        const summary = summaries.get(entry.name);
-        yield {
-          path: transcript,
-          session: {
-            id: entry.name,
-            cwd: workspaceCwd(summary?.workspace_uris),
-            subagent: !!summary?.parent_conversation_id || (summary?.nesting_depth ?? 0) > 0,
-          },
-        };
+        yield { path: transcript, session: sessionMetadata(entry.name, summaries.get(entry.name)) };
       }
     }
   },
   parse: parseAntigravityEvent,
+  *databases(directories) {
+    const cli = path.join(rootDirectory(directories), "antigravity-cli");
+    const files = conversationDatabases(cli);
+    if (!files.length) return;
+    const summaries = readSummaries(cli);
+    for (const file of files) {
+      const id = path.basename(file, ".db");
+      yield { path: file, session: sessionMetadata(id, summaries?.get(id)), deferred: !summaries };
+    }
+  },
+  readDatabase: cliReader(parseAntigravityEvent),
 };

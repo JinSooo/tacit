@@ -4,8 +4,8 @@ import path from "node:path";
 import { capturePrefix } from "../../../packages/record/capture-prefix.ts";
 import { cleanUserText } from "../../../packages/record/session-text.ts";
 import { ignored, unknown, type Json, type Parsed } from "../session-events.ts";
-import { withReadOnlySqlite } from "./sqlite.ts";
-import type { DatabaseSessionAdapter } from "./types.ts";
+import { readOnlyMode, withReadOnlySqlite } from "./sqlite.ts";
+import type { DatabaseScan, DatabaseSessionAdapter } from "./types.ts";
 
 interface MessageRow {
   id: string;
@@ -51,30 +51,16 @@ function parse(row: MessageRow, parts: () => Iterable<PartRow>): Parsed | null {
   return { recognized, message: texts.length ? { role, time: row.created, text: texts.join("\n") } : undefined };
 }
 
-function readOnlyMode(file: string): { immutable: boolean } | null {
-  const header = Buffer.alloc(20);
-  const fd = fs.openSync(file, "r");
-  try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
-  if (header[18] !== 2 && header[19] !== 2) return { immutable: false };
-
-  const wal = fs.statSync(file + "-wal", { throwIfNoEntry: false });
-  if (wal && fs.existsSync(file + "-shm")) return { immutable: false };
-  // 只读 SQLite 也可能创建 WAL sidecar。没有待写回的 WAL 时直接读已写回的库。
-  if (wal && wal.size > 0) return null;
-  return { immutable: true };
-}
-
 export const opencode: DatabaseSessionAdapter = {
   id: "opencode",
-  database({ opencodeDir }) {
+  *databases({ opencodeDir }) {
     const override = opencodeDir ?? process.env.RA_OPENCODE_DIR;
     const dataHome = process.env.XDG_DATA_HOME || path.join(process.env.OPENCODE_TEST_HOME || os.homedir(), ".local", "share");
     const root = override ?? process.env.OPENCODE_DATA_DIR ?? path.join(dataHome, "opencode");
     const filename = (override === undefined && process.env.OPENCODE_DB) || "opencode.db";
-    if (filename === ":memory:") return null;
-    return path.isAbsolute(filename) ? filename : path.resolve(root, filename);
+    if (filename !== ":memory:") yield { path: path.isAbsolute(filename) ? filename : path.resolve(root, filename) };
   },
-  readDatabase(file, previous, floor, rescan) {
+  readDatabase({ path: file }, previous, floor, rescan) {
     try {
       const stat = fs.statSync(file, { throwIfNoEntry: false });
       if (!stat?.isFile()) return null;
@@ -88,7 +74,7 @@ export const opencode: DatabaseSessionAdapter = {
         let updated = since;
         let blocked = false;
         const boundary = new Set(old?.updated === updated ? old.boundary : []);
-        const rows: NonNullable<ReturnType<DatabaseSessionAdapter["readDatabase"]>>["rows"] = [];
+        const rows: DatabaseScan["rows"] = [];
         const messages = db.query<MessageRow, [number, number, number]>(`
           WITH changed AS (
             SELECT id FROM message WHERE time_updated >= ?

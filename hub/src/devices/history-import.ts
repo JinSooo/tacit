@@ -1,4 +1,4 @@
-import { AGENT_SESSION_SOURCES, requiresSourceRef } from "../record-sources.ts";
+import { isAgentSessionRecord, requiresSourceRef } from "../record-sources.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { validateRecord, type RecordV1 } from "../../../packages/record/index.ts";
 import type { HubDB } from "../db.ts";
@@ -6,6 +6,7 @@ import { distillExclusionPrefix, eligibleDistillVersion, markDistillExclusions }
 import { DistillStore } from "../distill/store.ts";
 import { localDateString, localDayStart, localDayStartAt } from "../local-date.ts";
 import { redactString } from "../redact.ts";
+import { importedScreenDigest, screenDigestMatches, screenTextExpired } from "../screen-text-retention.ts";
 import { deviceID, object } from "./envelope.ts";
 import { auditSecurity } from "../security-audit.ts";
 import { projectionWithdrawal } from "./projection-store.ts";
@@ -118,11 +119,11 @@ export function historicalSource(kind: HistoricalIdentity["kind"], source: strin
   if (kind === "agent") return source === "manual.agent" || source === correctionSource;
   if (source === "manual.agent") return device === "mac" || kind === "windows";
   if (kind === "windows") {
-    return source === "manual.note" || source === correctionSource || AGENT_SESSION_SOURCES.has(source) ||
+    return source === "manual.note" || source === correctionSource || isAgentSessionRecord(source) ||
       /^windows\.(?:screen|browser|audio|wechat)$/.test(source) ||
       /^plugin\.ext_[a-z0-9_]+(?:\.[a-z0-9_]+)*$/.test(source);
   }
-  return source === "manual.note" || source === correctionSource || AGENT_SESSION_SOURCES.has(source) ||
+  return source === "manual.note" || source === correctionSource || isAgentSessionRecord(source) ||
     /^(?:mac|plugin\.ext_[a-z0-9_]+)\.[a-z0-9_]+(?:\.[a-z0-9_]+)*$/.test(source) ||
     /^plugin\.ext_[a-z0-9_]+$/.test(source);
 }
@@ -159,6 +160,14 @@ function comparable(record: RecordV1) {
   const { id, source_ref, t_end, corrects, redactions, ...contents } = record;
   return JSON.stringify(sortKeys({ ...contents, source_ref: source_ref ?? null, t_end: t_end ?? null,
     corrects: corrects ?? null, redactions: redactions ?? 0 }));
+}
+
+function screenMetadata(record: RecordV1): RecordV1 {
+  if (!screenTextExpired(record)) return { ...record, body: "" };
+  const { extra, ...context } = record.context!;
+  const { body_expired_at: _, ...retained } = extra!;
+  if (Object.keys(retained).length) return { ...record, context: { ...context, extra: retained } };
+  return { ...record, context: Object.keys(context).length ? context : undefined };
 }
 
 const ok = (body: object) => ({ status: 200, body });
@@ -297,6 +306,8 @@ class HistoryImport {
     const scope = new Map((JSON.parse(session.identities) as HistoricalIdentity[]).map(i => [i.device, i.sources]));
     const byId = this.sql.prepare("SELECT id FROM records WHERE id=?");
     const byKey = this.sql.prepare("SELECT id FROM records WHERE source=? AND source_ref=?");
+    const digest = this.sql.prepare<[string], { text_hash: Buffer | null }>(
+      "SELECT text_hash FROM record_ingest_seq WHERE record_id=?");
     const mapped = this.sql.prepare<[string, string], { remote_id: string }>(
       "SELECT remote_id FROM history_import_ids WHERE session_id=? AND source_id=?");
     const map = this.sql.prepare("INSERT OR IGNORE INTO history_import_ids VALUES(?,?,?)");
@@ -305,7 +316,7 @@ class HistoryImport {
     const deleted = this.sql.prepare("INSERT OR IGNORE INTO history_import_changes(session_id,id,kind) VALUES(?,?,'deleted')");
     const excluded = new Set<string>();
     const items = records.map((raw): Item => {
-      const { distill_excluded, ...recordFields } = object(raw)!;
+      const { distill_excluded, content_hash, ...recordFields } = object(raw)!;
       const input: unknown = recordFields;
       const inputId = recordFields.id;
       const id = typeof inputId === "string" && idPattern.test(inputId) ? inputId : null;
@@ -313,12 +324,14 @@ class HistoryImport {
       const conflict = (): Item => ({ id, status: "conflict", code: "record_conflict" });
       if (!validateRecord(input).ok) return reject("invalid_record");
       let record = input as RecordV1;
+      const importedDigest = importedScreenDigest(record, content_hash);
+      if (importedDigest === null) return reject("invalid_record");
       if (!scope.get(record.device)?.includes(record.source)) return reject("out_of_scope");
       if (destinationIdentity(this.sql, record.device)) return reject("device_collision");
       if (privateIDs.has(record.id) || (record.corrects && privateIDs.has(record.corrects))) return reject("private_record");
       if (record.media != null || record.context?.url?.trim().match(/^file:/i)) return reject("media_not_allowed");
       if (localDayStart(localDateString(Date.parse(record.t_start))) === null ||
-          (requiresSourceRef(record.source) && !record.source_ref)) return reject("invalid_record");
+          (requiresSourceRef(record.source, record.context) && !record.source_ref)) return reject("invalid_record");
       const previous = mapped.get(session.id, record.id);
       const removed = tombstone.get(record.id, record.source, record.source_ref ?? null);
       if (removed) {
@@ -345,13 +358,17 @@ class HistoryImport {
         return byId.get(previous.remote_id) ? conflict() : { id, status: "deleted" };
       }
       if (found) {
-        const { corrections: _, t_received: __, ...stored } = this.hub.get(found)!;
-        if (this.isPrivate(found) || comparable(stored) !== comparable(record)) return conflict();
+        const { corrections: _, t_received: __, body_expired: expired, ...stored } = this.hub.get(found)!;
+        if (this.isPrivate(found)) return conflict();
+        if (expired || screenTextExpired(record)) {
+          if (!screenDigestMatches(stored, digest.get(found)?.text_hash, record, importedDigest) ||
+              comparable(screenMetadata(stored)) !== comparable(screenMetadata(record))) return conflict();
+        } else if (comparable(stored) !== comparable(record)) return conflict();
         map.run(session.id, record.id, found);
         if (distill_excluded) excluded.add(found);
         return { id, status: "exists", remote_id: found };
       }
-      const result = this.hub.ingest([record]);
+      const result = this.hub.ingest([record], undefined, undefined, { importedScreenDigest: importedDigest });
       // A WeChat copy from another source can match without being the same record for migration.
       if (result.duplicates) return conflict();
       if (result.accepted !== 1) throw new Error("history_import_insert_invariant");

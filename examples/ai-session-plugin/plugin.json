@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "ext-ai-session-export",
+  "name": "Paper Kite AI export",
+  "version": "1.0.0",
+  "description": "Imports conversations from one local Paper Kite AI JSON Lines export.",
+  "entry": "main.mjs",
+  "permissions": ["Read the single AI session export selected in settings"],
+  "access": {"readFiles": ["path"]},
+  "config": [
+    {"key": "path", "label": "Full path to the AI session export", "type": "string", "required": true}
+  ]
+}

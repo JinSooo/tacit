@@ -7,6 +7,7 @@ import CollectorCore
 struct SourcesSettingsView: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
+  @State private var sourceHealth: HubAPI.SourceHealthStatus.Health?
 
   var body: some View {
     let sources = store.capture.sources
@@ -18,7 +19,9 @@ struct SourcesSettingsView: View {
           if category == .activity {
             ScreenSourcesRow(sources: sources.filter { $0.category == .activity })
           } else {
-            ForEach(sources.filter { $0.category == category }) { source in SourceListRow(source: source) }
+            ForEach(sources.filter { $0.category == category }) { source in
+              SourceListRow(source: source, sourceHealth: sourceHealth)
+            }
           }
         } header: {
           if category != .activity { Text(category.title) }
@@ -29,6 +32,15 @@ struct SourcesSettingsView: View {
     }
     .tint(accent)
     .onAppear { store.perform(.refreshExtensions) }
+    .task(id: store.remoteBackend?.context.binding.route) {
+      sourceHealth = nil
+      while !Task.isCancelled {
+        let latest = try? await store.api.sourceHealth()
+        guard !Task.isCancelled else { return }
+        sourceHealth = latest
+        try? await Task.sleep(for: .seconds(300))
+      }
+    }
   }
 
   /// 还没加微信时才有；本地插件从高级里装。
@@ -42,6 +54,24 @@ struct SourcesSettingsView: View {
       }
       .fixedSize()
       .disabled(store.controls == nil || store.extensions.busy)
+    }
+  }
+}
+
+extension HubAPI.SourceHealthStatus.Health {
+  func hint(for source: DataSourceStatus, paused: Bool, lang: AppLanguage = .current) -> String? {
+    guard source.enabled, !paused else { return nil }
+    switch source.id {
+    case "agent-sessions":
+      let tools = issues.compactMap { issue -> String? in
+        guard issue.kind == "quiet_source", let tool = issue.tool, let minutes = issue.foregroundMinutes else { return nil }
+        return L10n.Settings.quietSourceTool(tool, minutes: minutes, lang: lang)
+      }
+      return tools.isEmpty ? nil : L10n.Settings.quietSources(tools, lang: lang)
+    case "wechat":
+      return issues.contains { $0.kind == "wechat_ocr_only" } ? L10n.Settings.wechatOCRFallback(lang: lang) : nil
+    default:
+      return nil
     }
   }
 }
@@ -79,12 +109,14 @@ struct ScreenSourcesSettingsView: View {
 struct SourceListRow: View {
   @Environment(ViewerStore.self) private var store
   let source: DataSourceStatus
+  var sourceHealth: HubAPI.SourceHealthStatus.Health? = nil
   private var paused: Bool { if case .paused = store.capture.state { return true }; return false }
 
   var body: some View {
     let s = source
     let download = s.id == "audio" && !s.enabled && store.capture.needsSpeechModel
     let status = download ? L10n.Settings.firstSpeechModelDownload : s.overviewStatus(paused: paused)
+    let hint = sourceHealth?.hint(for: s, paused: paused)
     // 开关只管开关；点其余地方进详情。箭头和别的下一级行一样排在最右边，整页的箭头落在同一条线上。
     HStack(spacing: 12) {
       Button { store.path.append(.source(s.id)) } label: {
@@ -94,10 +126,13 @@ struct SourceListRow: View {
             Text(status).font(.system(size: TextSize.caption))
               .foregroundStyle(s.needsAttention ? Palette.attention : Palette.muted)
           }
+          if let hint {
+            Text(hint).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+          }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
-      }.buttonStyle(.plain).accessibilityLabel([s.title, status, L10n.Settings.viewDetails].filter { !$0.isEmpty }.joined(separator: L10n.Settings.listSeparator))
+      }.buttonStyle(.plain).accessibilityLabel([s.title, status, hint ?? "", L10n.Settings.viewDetails].filter { !$0.isEmpty }.joined(separator: L10n.Settings.listSeparator))
       Toggle(s.title, isOn: Binding(get: { s.enabled }, set: { store.perform(.setSource(s.id, $0)) }))
         .labelsHidden().toggleStyle(.switch).accessibilityLabel(L10n.Settings.enableSource(s.title)).disabled(store.extensions.busy)
       Button { store.path.append(.source(s.id)) } label: {

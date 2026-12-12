@@ -170,12 +170,14 @@ public struct WeChatSpeakers {
   /// 微信一直在最前面（`live`）时，没有对不上的也行。
   public mutating func learn(_ page: WeChatPage, after: WeChatPage, image: CGImage, lines: [OCRLine], live: Bool) {
     guard page == after else { return }
-    let lines = OCRLine.redactingPrivateKeys(in: lines).sorted { $0.y < $1.y }
+    let lines = OCRLine.redactingPrivateKeys(in: lines)
+    guard let background = WeChatOCRBackground(image: image, width: page.area.width, height: page.area.height) else { return }
+    let visible = lines.filter { !background.isImageText($0) }.sorted { $0.y < $1.y }
     let sides = Self.sides(page, image: image)
     var nicknames = [String?](repeating: nil, count: page.rows.count)
     var agreed: [Int] = [], disagreed = 0
     for (i, row) in page.rows.enumerated() {
-      var found = lines.filter { (row.frame.minY..<row.frame.maxY).contains($0.y + $0.height / 2) }
+      var found = visible.filter { (row.frame.minY..<row.frame.maxY).contains($0.y + $0.height / 2) }
       // 昵称在气泡上方，从气泡边缘开始；正文更靠右。
       if page.isGroup, sides[i] == false, let first = found.first, (60..<76).contains(first.minX) {
         nicknames[i] = first.text

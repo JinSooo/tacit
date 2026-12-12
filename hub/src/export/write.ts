@@ -14,6 +14,7 @@ import { publicRecord, recordRoot } from "../record-catalog.ts";
 import { AUDIO_SOURCES, isWeChatSource, SKELETON_SOURCES } from "../record-sources.ts";
 import { redactRecord, redactString } from "../redact.ts";
 import { exportError, manifestFile, readmeFile, recordsFile, type ExportManifest } from "./format.ts";
+import { portableScreenDigest } from "../screen-text-retention.ts";
 
 const pageSize = 64;
 const readme = `# Tacit export / Tacit 导出
@@ -48,6 +49,7 @@ class OutputFile {
 
 type RecordRow = Parameters<typeof decode>[0] & {
   id: string; seq: number; visible: number;
+  digest?: Buffer | null;
 };
 
 const dayOf = (ms: number) => localDateString(ms);
@@ -123,7 +125,7 @@ export async function writeUserExport(db: HubDB["db"], parent: string, includePr
   const text = (zh: string, en: string) => lang === "zh" ? zh : en;
   const visibility = includePrivate ? "1" : publicRecord;
   const ingestPage = db.prepare<[number, number, number], RecordRow>(`
-    SELECT r.rowid,r.*,c.seq,(${visibility}) visible FROM record_ingest_seq c
+    SELECT r.rowid,r.*,c.seq,(${visibility}) visible,c.text_hash AS digest FROM record_ingest_seq c
     CROSS JOIN records r ON r.id=c.record_id WHERE c.seq>? AND c.seq<=? ORDER BY c.seq LIMIT ?`);
   const dayPage = db.prepare<[number, string, number, number], RecordRow>(`
     SELECT r.*,c.seq,(${visibility}) visible FROM (
@@ -164,7 +166,8 @@ export async function writeUserExport(db: HubDB["db"], parent: string, includePr
         for (const row of page) {
           if (!row.visible) continue;
           const { media: _audio, ...record } = redactRecord(decode(row)) as StoredRecord;
-          records.write(JSON.stringify(record) + "\n");
+          const content_hash = portableScreenDigest(record, row.digest);
+          records.write(JSON.stringify({ ...record, ...(content_hash ? { content_hash } : {}) }) + "\n");
           manifest.record_count++;
           days.add(dayOf(row.t_start_ms));
         }

@@ -14,6 +14,8 @@ class ReadingModel : ViewModel() {
     var conversation by mutableStateOf<List<HistoryRecord>>(emptyList())
     internal var search by mutableStateOf<ConversationSearchState?>(null)
     internal var searchTarget by mutableStateOf<ConversationSearchTarget?>(null)
+    /** 展开着的零碎内容折叠行，键里带着日期；换天时只留当天的。 */
+    internal var openFolds by mutableStateOf<Set<String>>(emptySet())
     internal var organizeSession by mutableStateOf<OrganizeNowSession?>(null)
     /** What the home page read last, so coming back to it shows the same list in the same place. */
     internal var recorded by mutableStateOf<RecordedConversations?>(null)

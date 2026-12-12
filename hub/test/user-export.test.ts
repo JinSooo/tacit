@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { expireScreenTextBatch } from "../src/screen-text-retention.ts";
+import { versionReferences } from "../src/record-catalog.ts";
 import { join } from "node:path";
 import { openHistoryReadOnly, type StoredRecord } from "../src/db.ts";
 import { DistillStore } from "../src/distill/store.ts";
@@ -263,4 +265,23 @@ test("day files count screen and browser records instead of copying their text",
     expect(dayText).toContain("1 screen, browser and app-usage record is kept only in records.jsonl.");
     expect(records(result.path).map(record => record.id).sort()).toEqual([note.id, screen.id].sort());
   } finally { ctx.cleanup(); }
+});
+
+test("portable export preserves expired version digests and old exports cannot restore old screen text", async () => {
+  const ctx = setup(), destination = setup(), oldDestination = setup();
+  try {
+    const screen = fixture({ t_start: "2020-01-01T00:00:00Z", title: "Synthetic gate", body: "Synthetic gate inventory" });
+    expect(ctx.db.ingest([screen]).accepted).toBe(1);
+    const old = await cli(ctx, "export", "--out", target(ctx.dir, "old"));
+    expect(records(old.path)[0]?.body).toBe(screen.body);
+    expect(expireScreenTextBatch(ctx.db, Date.now())).toBe(1);
+    const expired = await cli(ctx, "export", "--out", target(ctx.dir, "expired"));
+    const digest = sha256(JSON.stringify([screen.title, screen.body]));
+    expect(records(expired.path)[0]).toMatchObject({ body: "", content_hash: digest });
+    for (const [dest, bundle] of [[destination, expired], [oldDestination, old]] as const) {
+      expect(await cli(dest, "import", bundle.path)).toMatchObject({ imported: 1 });
+      expect(dest.db.stored(screen.id)).toMatchObject({ body: "", body_expired: true });
+      expect(versionReferences(dest.db.db, [screen.id]).get(screen.id)?.content_hash).toBe(digest);
+    }
+  } finally { ctx.cleanup(); destination.cleanup(); oldDestination.cleanup(); }
 });

@@ -2,7 +2,7 @@ import { posix, win32 } from "node:path";
 import { chatKey } from "../chat.ts";
 import type { HubDB } from "../db.ts";
 import { publicRecord } from "../record-catalog.ts";
-import { AGENT_SESSION_SOURCES, AUDIO_SOURCES, audioDeviceGroup, sourceList } from "../record-sources.ts";
+import { agentSessionSql, AUDIO_SOURCES, audioDeviceGroup, sourceList } from "../record-sources.ts";
 import { redactString } from "../redact.ts";
 import { publicEvidenceRecord } from "./decision-evidence.ts";
 import { eligibleDistillRoot } from "./segment-exclusion.ts";
@@ -56,7 +56,7 @@ function addProjects(hub: HubDB, add: Add) {
     WHERE x.frame_id=? AND (t.project_id=? OR t.project_hint=?) LIMIT 1`);
   const paths = hub.db.prepare<[], { frame: string | null; at: number; repo: string | null; cwd: string | null }>(`SELECT
       fr.frame_id frame,r.t_start_ms at,json_extract(r.context,'$.repo') repo,
-      CASE WHEN r.source IN (${sourceList(AGENT_SESSION_SOURCES)}) THEN json_extract(r.context,'$.cwd') END cwd
+      CASE WHEN ${agentSessionSql("r")} THEN json_extract(r.context,'$.cwd') END cwd
     FROM records r LEFT JOIN frame_records fr ON fr.record_id=r.id
     WHERE r.source<>'manual.correction' AND (repo IS NOT NULL OR cwd IS NOT NULL)
     AND ${eligibleDistillRoot} AND ${publicRecord}`).iterate();

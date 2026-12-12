@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import Testing
 @testable import CollectorCore
@@ -220,20 +221,20 @@ private func view(_ chat: String, _ texts: [String], time: String = "17:00", gro
   context.setFillColor(red: 0.05, green: 0.65, blue: 0.36, alpha: 1)
   context.fill(CGRect(x: 60, y: H - 180, width: 230, height: 55))
   let image = try #require(context.makeImage())
-  func read(_ selected: String, timeY: Double = 135) throws -> WeChatView {
+  func read(_ selected: String, timeY: Double = 135) -> WeChatView? {
     let rows = [line("合成海鸟", 118, 210, 69), line("09:15", 247, 279, 70, h: 12),
                 line(selected, 118, 211, 133), line("08:20", 247, 279, timeY, h: 12),
                 line("合成海岛", 118, 210, 156),
                 line("别的群", 118, 190, 219), line("08:11", 247, 279, 220, h: 12),
                 line("合成海乌（8）", 304, 440, 19, h: 18)]
-    return try #require(WeChatLayout.parse(rows, width: W, height: H, image: image))
+    return WeChatLayout.parse(rows, width: W, height: H, image: image)
   }
-  let checked = try read("合成海岛")
+  let checked = try #require(read("合成海岛"))
   #expect(checked.chat == "合成海岛" && checked.sidebarName)
   for unusable in ["合成海…", "其他频道", "合成海..."] {
-    #expect(try read(unusable).chat == "合成海乌")
+    #expect(read(unusable) == nil)
   }
-  #expect(try read("合成海岛", timeY: 205).chat == "合成海乌")
+  #expect(read("合成海岛", timeY: 205) == nil)
 
   var names = ChatNameResolver()
   for _ in 0..<3 { _ = names.resolve(view("合成海乌", ["展板明天上午送到"], group: true)) }
@@ -241,6 +242,111 @@ private func view(_ chat: String, _ texts: [String], time: String = "17:00", gro
   correct.sidebarName = checked.sidebarName
   #expect(names.resolve(correct).chat == checked.chat)
   #expect(names.resolve(view("合成海乌", ["另一条消息"], group: true)).chat == checked.chat)
+}
+
+@Test(arguments: [false, true])
+func weChatOCRSkipsImageTextAndKeepsBothTextBubbles(dark: Bool) throws {
+  let canvas = try weChatOCRCanvas(dark: dark)
+  let colors = [CGColor(red: 0.86, green: 0.24, blue: 0.57, alpha: 1),
+                CGColor(red: 0.12, green: 0.52, blue: 0.91, alpha: 1)]
+  let gradient = try #require(CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray,
+                                         locations: nil))
+  func fill(_ color: CGColor, _ rect: CGRect) {
+    canvas.setFillColor(color)
+    canvas.fill(rect)
+  }
+  // Coordinates in this fixture follow Vision, with the origin at the top left.
+  canvas.saveGState()
+  canvas.clip(to: CGRect(x: 350, y: 66, width: 212, height: 88))
+  canvas.drawLinearGradient(gradient, start: CGPoint(x: 350, y: 66), end: CGPoint(x: 562, y: 154),
+                            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+  canvas.restoreGState()
+  fill(CGColor(gray: dark ? 0.17 : 1, alpha: 1), CGRect(x: 356, y: 232, width: 190, height: 36))
+  let green = dark ? CGColor(red: 0.15, green: 0.36, blue: 0.25, alpha: 1)
+                   : CGColor(red: 0.50, green: 0.90, blue: 0.32, alpha: 1)
+  fill(green, CGRect(x: 856, y: 305, width: 127, height: 36))
+  let rows = sidebar + [
+    line("合成会話乙", 304, 410, 19, h: 18),
+    line("08:20", 652, 686, 51),
+    line("架空ミカ", 357, 436, 77, h: 18),
+    line("ゲーム開始", 370, 545, 104, h: 18),
+    line("样品放在门口", 370, 540, 242),
+    line("我去取样品", 870, 968, 315),
+  ]
+  // Render the ink but feed stable OCR boxes to test classification independently of Vision.
+  canvas.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+  for row in rows {
+    let whiteInk = dark || row.y == 77 || row.y == 104
+    let styles: [NSAttributedString.Key: Any] = [
+      NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("PingFang SC" as CFString, row.height, nil),
+      NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: whiteInk ? 1 : 0, alpha: 1),
+    ]
+    let ink = CTLineCreateWithAttributedString(NSAttributedString(string: row.text, attributes: styles))
+    canvas.textPosition = CGPoint(x: row.minX, y: row.y + row.height)
+    CTLineDraw(ink, canvas)
+  }
+  let image = try #require(canvas.makeImage())
+  let view = try #require(WeChatLayout.parse(rows, width: W, height: H, image: image))
+  #expect(view.chat == "合成会话乙")
+  #expect(view.messages == [
+    WeChatMessage(sender: "合成会话乙", fromMe: false, text: "样品放在门口", shownTime: "08:20"),
+    WeChatMessage(sender: nil, fromMe: true, text: "我去取样品", shownTime: "08:20"),
+  ])
+}
+
+@Test func weChatOCRRejectsATitleThatDisagreesWithTheSelectedConversation() throws {
+  let canvas = try weChatOCRCanvas()
+  let image = try #require(canvas.makeImage())
+  let rows = sidebar + [line("合成错误标题", 304, 484, 19, h: 18)]
+  #expect(WeChatLayout.parse(rows, width: W, height: H, image: image) == nil)
+}
+
+@Test func weChatOCRFallsBackOnlyToANearbyAXName() throws {
+  let canvas = try weChatOCRCanvas()
+  let image = try #require(canvas.makeImage())
+  let rows = [line("合成会話乙", 304, 430, 19, h: 18), line("样品放在门口", 370, 540, 242)]
+  for frame in [rows, rows + sidebar.map({ row in
+    row.text == "合成会话乙" ? line("完全不同的频道", 117, 210, 133) : row
+  })] {
+    #expect(WeChatLayout.parse(frame, width: W, height: H, image: image) == nil)
+    #expect(WeChatLayout.parse(frame, width: W, height: H, image: image, axChat: ("别的会话", false)) == nil)
+    let view = try #require(WeChatLayout.parse(frame, width: W, height: H, image: image, axChat: ("合成会话乙", false)))
+    #expect(view.chat == "合成会话乙" && view.axName && !view.sidebarName)
+    #expect(view.messages.map(\.sender) == ["合成会话乙"])
+  }
+}
+
+@Test func weChatOCRImageTextCannotNameAGroupSpeaker() throws {
+  let canvas = try weChatOCRCanvas()
+  let colors = [CGColor(gray: 0.1, alpha: 1), CGColor(gray: 0.9, alpha: 1)]
+  let gradient = try #require(CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray,
+                                         locations: nil))
+  canvas.saveGState()
+  canvas.clip(to: CGRect(x: 350, y: 204, width: 130, height: 31))
+  canvas.drawLinearGradient(gradient, start: CGPoint(x: 350, y: 204), end: CGPoint(x: 480, y: 204), options: [])
+  canvas.restoreGState()
+  let image = try #require(canvas.makeImage())
+  let rows = sidebar + [
+    line("合成会话乙（8）", 304, 440, 19, h: 18),
+    line("幻灯片署名", 357, 460, 211),
+    line("没有看清发言人的正文", 370, 510, 249),
+    line("合成成员", 357, 435, 300),
+    line("正常的群聊消息", 370, 510, 331),
+  ]
+  let view = try #require(WeChatLayout.parse(rows, width: W, height: H, image: image))
+  #expect(view.messages == [WeChatMessage(sender: "合成成员", fromMe: false, text: "正常的群聊消息", shownTime: "")])
+}
+
+private func weChatOCRCanvas(dark: Bool = false) throws -> CGContext {
+  let canvas = try #require(CGContext(data: nil, width: Int(W), height: Int(H), bitsPerComponent: 8, bytesPerRow: 0,
+    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+  canvas.translateBy(x: 0, y: H)
+  canvas.scaleBy(x: 1, y: -1)
+  canvas.setFillColor(gray: dark ? 0.09 : 0.93, alpha: 1)
+  canvas.fill(CGRect(x: 0, y: 0, width: W, height: H))
+  canvas.setFillColor(red: 0.05, green: 0.65, blue: 0.36, alpha: 1)
+  canvas.fill(CGRect(x: 60, y: 125, width: 230, height: 55))
+  return canvas
 }
 
 @Test func weChatJoinsDateAndTimeReadAsSeparateBoxesOnOneLine() throws {

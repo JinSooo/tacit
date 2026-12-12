@@ -92,6 +92,12 @@
     <string name="delete_record_title">删除这条记录？</string>
     <string name="activity_actions">这段的操作</string>
     <string name="timeline_edit_hint">长按一段可以改写或删除</string>
+    <string name="minor_items_count">%1$s 段零碎内容</string>
+    <string name="minor_items_summary">%1$s–%2$s · %3$s 段零碎内容</string>
+    <string name="minor_items_expand">展开 %1$s 段零碎内容</string>
+    <string name="minor_items_collapse">收起 %1$s 段零碎内容</string>
+    <string name="minor_items_expanded">已展开</string>
+    <string name="minor_items_collapsed">已收起</string>
     <string name="activity_rewrite">改写这段…</string>
     <string name="activity_rewrite_title">改写这段</string>
     <string name="activity_description">描述</string>
@@ -594,4 +600,5 @@
     <string name="phone_archive_invalid">文件已损坏，或导出格式不受支持。</string>
     <string name="phone_archive_changed">导出期间记录有变动，请重试。</string>
     <string name="phone_archive_cleanup_failed">无法移除未完成的导出文件，请在文件管理中删除。</string>
+    <string name="screen_text_expired">屏幕文字只保留 2 天，应用、标题和时长仍在。</string>
 </resources>
