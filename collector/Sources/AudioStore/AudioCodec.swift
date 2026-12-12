@@ -24,7 +24,11 @@ public enum AudioCodec {
     AudioConverterDispose(converter); return true
   }
   public static func encode(_ samples: [Float]) throws -> Data {
-    guard !samples.isEmpty else { return Data() }
+    try encodeWithFrameCount(samples).bytes
+  }
+
+  static func encodeWithFrameCount(_ samples: [Float]) throws -> (bytes: Data, decoded: Int) {
+    guard !samples.isEmpty else { return (Data(), 0) }
     guard samples.count <= Int(UInt32.max) / 4, samples.allSatisfy({ $0.isFinite }) else { throw AudioError.codec(-2) }
     let converter = try encoder()
     defer { AudioConverterDispose(converter) }
@@ -33,7 +37,7 @@ public enum AudioCodec {
     guard maximum > 0, maximum < 8192 else { throw AudioError.codec(-3) }
     return try samples.withUnsafeBufferPointer { samples in
       var input = PCMConversionInput(samples: samples)
-      var result = Data()
+      var result = Data(), frames = 0
       while true {
         var bytes = [UInt8](repeating: 0, count: Int(maximum))
         var packet = AudioStreamPacketDescription(), count: UInt32 = 1
@@ -49,9 +53,10 @@ public enum AudioCodec {
               offset + Int(packet.mDataByteSize) <= bytes.count else { throw AudioError.codec(-3) }
         // AAC-LC，采样率索引 8（16kHz），单声道，一个 raw data block。
         result.append(contentsOf: [0xff, 0xf1, 0x60, UInt8(0x40 | (length >> 11)), UInt8((length >> 3) & 255), UInt8((length & 7) << 5 | 0x1f), 0xfc])
+        frames += 1024
         result.append(contentsOf: bytes[offset..<(offset + Int(packet.mDataByteSize))])
       }
-      return result
+      return (result, frames)
     }
   }
 
@@ -96,4 +101,24 @@ public enum AudioCodec {
 private final class AudioMemory {
   let data: Data
   init(_ data: Data) { self.data = data }
+}
+
+/// The ADTS stream does not carry priming metadata. Measure the encoder + decoder
+/// together, once per process, independently of any captured signal.
+extension AudioCodec {
+  static let configuration = "aac-lc-adts/16000/1/32000/" + ProcessInfo.processInfo.operatingSystemVersionString
+  static let measuredPriming: Int? = {
+    var probe = [Float](repeating: 0, count: 16000)
+    let markers = [3001, 9923]
+    for i in markers { probe[i] = 0.8 }
+    guard let decoded = try? decode(encode(probe)), decoded.count >= probe.count else { return nil }
+    let offsets = markers.compactMap { i -> Int? in
+      let candidates = i...(i + decoded.count - probe.count)
+      guard let peak = candidates.max(by: { abs(decoded[$0]) < abs(decoded[$1]) }),
+            abs(decoded[peak]) > 0.1 else { return nil }
+      return peak - i
+    }
+    guard offsets.count == markers.count, offsets[0] == offsets[1] else { return nil }
+    return offsets[0]
+  }()
 }

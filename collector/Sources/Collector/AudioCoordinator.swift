@@ -471,7 +471,7 @@ final class AudioCoordinator: @unchecked Sendable {
       current = meta
     }
     let file = String(format: "%@-%04d.enc", track.rawValue, meta.segments.filter { $0.track == track }.count + 1)
-    try store.writeSegment(AudioCodec.encode(samples), file: file, meta: meta)
+    try store.capture(samples, file: file, meta: meta, start: start, end: end)
     meta.segments.append(AudioSegment(file: file, track: track, start: start, end: end, dbfs: AudioPipeline.dbfs(samples)))
     let now = time ?? Date()
     let read = readMeetingMicrophone ?? (enabled && !startGuard.blocked ? microphoneInputBundles : nil)

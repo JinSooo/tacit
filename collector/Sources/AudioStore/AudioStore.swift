@@ -7,7 +7,7 @@ import CollectorCore
 /// 采集端和 worker 共用；不会把解密后的音频写到临时文件。
 public final class AudioStore {
   public let root: URL
-  private let key: SymmetricKey
+  let key: SymmetricKey
   private let fm = FileManager.default
   #if DEBUG
   private let recoveryReadLock = NSLock()
@@ -459,10 +459,10 @@ public final class AudioStore {
     guard let encrypted = box.combined else { throw AudioError.invalidMetadata }
     try atomic(Self.documentHeader + encrypted, to: url)
   }
-  private func validateFile(_ file: String) throws {
+  func validateFile(_ file: String) throws {
     guard file.range(of: "^(mic|sys)-[0-9]{4,}\\.enc$", options: .regularExpression) != nil else { throw AudioError.invalidPath }
   }
-  private func rejectLink(_ url: URL) throws {
+  func rejectLink(_ url: URL) throws {
     // 每轮盘点都要重新检查目录，不能信任上次盘点的类型。只查链接本身，避免逐项构造完整属性字典。
     var info = stat()
     if lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFLNK { throw AudioError.invalidPath }
