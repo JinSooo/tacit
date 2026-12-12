@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -11,13 +12,17 @@ import org.junit.runner.RunWith
 import top.jinso.tacit.audio.EncryptedAudioStore
 import top.jinso.tacit.core.Draft
 import top.jinso.tacit.core.Ids
+import top.jinso.tacit.core.LINE_CORRECTION_CONFLICT
 import top.jinso.tacit.core.LINE_CORRECTION_KEY
 import top.jinso.tacit.core.SPEAKER_CORRECTION_KEY
 import top.jinso.tacit.core.TranscriptLineConflict
 import top.jinso.tacit.core.TranscriptLineCorrection
 import top.jinso.tacit.sources.Sources
+import top.jinso.tacit.sync.applyUploadReceipt
+import top.jinso.tacit.sync.uploadBatch
 import java.io.File
 import java.security.MessageDigest
+import java.time.Instant
 import java.util.UUID
 
 /** Changing who said a line is a correction of display and attribution only. */
@@ -65,6 +70,38 @@ class SpeakerCorrectionVaultTest {
         val current = requireNotNull(vault.latestCorrection(root))
         assertEquals(remote.getString("id"), current.id)
         assertEquals(mapOf(0 to "我"), vault.previousConversationEdits(root, current).speakers)
+    }
+
+    /** Review 2026-12-12: an edit saved on a speaker change before its 409 arrived stayed shown and never left. */
+    @Test fun aRefusedSpeakerChangeTakesTheEditBuiltOnItAlongAndKeepsItsTextAsADraft() = isolated {
+        vault.pairSyncConnection(JSONObject().put("hub", hub.hub).put("device", hub.device))
+        val root = transcript()
+        val first = vault.uploadBatch(hub).map { it.first }
+        vault.applyUploadReceipt(hub, first, JSONObject().put("accepted", first.size).put("duplicates", 0).put("rejected", JSONArray()))
+        val speaker = vault.correctConversationSpeaker(root,
+            TranscriptLineCorrection(root, 1, "Bring the blue paper.", "对方 1"), "我")
+        val sent = vault.uploadBatch(hub).map { it.first }
+        assertEquals(listOf(speaker), sent)
+        // Saved while the speaker change is still on its way.
+        val text = vault.correctConversationLine(root, TranscriptLineCorrection(speaker, 1, "Bring the blue paper."), "Bring the red paper.")
+        // The computer had already saved its own edit, older than the phone's text edit.
+        val computer = JSONObject(requireNotNull(vault.wire(root))).apply {
+            put("id", Ids.next()).put("corrects", root).put("source", Sources.CORRECTION).put("device", "mac-fixture")
+            put("t_start", Instant.ofEpochMilli(requireNotNull(vault.get(speaker)).start).toString())
+            put("body", "[10:10:01] 我：Fold the blue card.\n[10:10:04] 对方 1：Bring the blue paper.")
+            remove("source_ref")
+            remove("context")
+        }
+        val refusal = JSONObject().put("index", 0).put("status", 409).put("errors", JSONArray(listOf(LINE_CORRECTION_CONFLICT)))
+            .put("conflict", JSONObject().put("current_revision_id", computer.getString("id")).put("current_text", JSONObject.NULL))
+        vault.applyUploadReceipt(hub, sent, JSONObject().put("accepted", 0).put("duplicates", 0).put("rejected", JSONArray(listOf(refusal))))
+        vault.applyChanges(hub, listOf(RecordChange.Correction(computer)))
+
+        assertEquals(computer.getString("id"), vault.latestCorrection(root)?.id)
+        assertTrue(vault.isCurrentConversationRevision(root, computer.getString("id")))
+        assertEquals(computer.getString("body"), vault.localConversationRecords().single { it.first.id == root }.second?.body)
+        assertEquals("Bring the red paper.", vault.conflictedConversationLines(root)[1]?.input)
+        assertFalse(text in vault.uploadBatch(hub).map { it.first })
     }
 
     @Test fun voicesTheSelfSpeakerAndTranscriptionStateAreUntouched() = isolated {
