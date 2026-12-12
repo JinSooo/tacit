@@ -377,6 +377,12 @@ private struct ProjectContextRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
           VStack(alignment: .leading, spacing: 8) {
             Text(thread.title).font(.system(size: TextSize.scaled(TextSize.title, readingScale), weight: .medium)).foregroundStyle(Palette.ink)
+            if let last = thread.last {
+              Text(thread.needsRegen?.value == true
+                ? L10n.text(zh: "最近有更新，摘要待整理", en: "Recent activity is not yet summarized")
+                : L10n.text(zh: "最近活动 · \(ViewerFormat.dayTitle(last))", en: "Last activity · \(ViewerFormat.dayTitle(last))"))
+                .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
+            }
             if let brief = thread.cardSummary {
               Text(brief).readingText()
             }

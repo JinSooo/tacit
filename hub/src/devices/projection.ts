@@ -567,7 +567,8 @@ export class Projection {
       }
       case "timeline.locate": {
         const id = recordID(body.record_id);
-        const located = (includePrivate || this.public(id)) && timelineRecord(this.hub, id, allowedItem);
+        const located = (includePrivate || this.public(id)) &&
+          timelineRecord(this.hub, id, allowedItem, thread => this.threadAccess(thread) === "public");
         if (!located) throw new WireError(404, "内容不存在");
         result = located;
         break;

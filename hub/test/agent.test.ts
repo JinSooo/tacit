@@ -1023,3 +1023,24 @@ test("activity evidence marks an expired screen source", async () => {
   const page = await read(`/v1/agent/get?tool=codex&id=seg:${date}:${note.id}`);
   expect(page.evidence).toContainEqual(expect.objectContaining({ id: hitId(screen.id), body_expired: true }));
 });
+
+test("十天前的原文能沿当前归属找到改口和首批回执，撤回依据后不再提供入口", async () => {
+  project();
+  thread("receipt", { domain: "work" });
+  const note = (day: number, body: string) => assignEvidence("receipt", {
+    t_start: `2026-08-${day}T09:00:00+08:00`, title: body, body,
+  });
+  const first = note(10, "清溪折页原定五百份。");
+  const change = note(19, "清溪折页改为三百份。");
+  const partial = note(20, "仅确认第一批送达。");
+  const path = (id: string) => "/v1/timeline/record/" + id;
+  expect((await read(path(first.id))).thread_id).toBe("receipt");
+  const details = store.view("threads", "receipt", "evidence")!;
+  expect(details.records.map((r: {id:string}) => r.id)).toEqual([first.id, change.id, partial.id]);
+  expect(details.status).toBe("active");
+  expect(ctx.db.ingest([fixture({source:"manual.correction", corrects: change.id, sensitivity:"private"})]).accepted).toBe(1);
+  expect((await read(path(change.id))).thread_id).toBeUndefined();
+  markDistillExclusions(store, new Set([first.id]), Date.now());
+  expect((await read(path(first.id))).thread_id).toBeUndefined();
+  expect((await read(path(partial.id))).thread_id).toBe("receipt");
+});

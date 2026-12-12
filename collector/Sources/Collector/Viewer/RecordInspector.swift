@@ -218,6 +218,9 @@ struct RecordInspector: View {
         VStack(alignment: .leading, spacing: 12) {
           header(d)
           actions(d, quoting: version?.id ?? (shown == r.id ? cur.id : shown))
+          if !docked, verifiedMark == nil, r.sensitivity != "private", cur.sensitivity != "private" {
+            RecordTaskLinks(record: r.id).id(r.id)
+          }
         }
         if cur.id != r.id && !sentenceEdit {
           // cur.start 是修正记录写入的时间。
