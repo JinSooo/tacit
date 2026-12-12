@@ -283,6 +283,27 @@ test("per-line roles stay on unchanged lines after sentence and speaker edits, a
   }
 });
 
+// Review 2026-12-12 round 2 item 1: the changed line read the written number while its new speaker read "我" or a name.
+test("a line changed to a speaker whose voice is me or a confirmed name reads and merges as that speaker", () => {
+  for (const [voice, reads] of [["is_me=1,status='confirmed'", "我"], ["name='小橙',status='confirmed'", "小橙"]] as const) {
+    const ctx = setup();
+    try {
+      const { db } = ctx;
+      const { root } = macWithVoices(db, "[10:10:01] 对方 1：展架放在左边\n[10:10:04] 对方 2：橙色纸鸢交给我来挂",
+        [["10:10:01", "S1"], ["10:10:04", "S2"]]);
+      db.db.prepare(`UPDATE speakers SET ${voice} WHERE id='S2'`).run();
+      expect(conversationDetail(db, root.id).turns.map(t => t.speaker), reads).toEqual(["对方 1", reads]);
+      expect(db.ingest([speakerEdit(root, root, 0, "对方 2")]).accepted).toBe(1);
+      expect(conversationDetail(db, root.id).turns.map(t => [t.speaker, t.text]), reads).toEqual([
+        [reads, "展架放在左边，橙色纸鸢交给我来挂"],
+      ]);
+      expect(summarySpeakers(db, root), reads).toEqual([reads, reads]);
+    } finally {
+      ctx.cleanup();
+    }
+  }
+});
+
 // Review 2026-12-12 round 2 item 2: two people saying the same sentence lost the second one once a line carried a role.
 test("two people saying the same sentence both stay when one line is confirmed as me, before and after an edit", () => {
   const ctx = setup();
@@ -316,6 +337,22 @@ test("a line confirmed as someone else keeps its in-conversation name and merges
     expect(db.ingest([speakerEdit(root, current, 0, "对方 1")]).accepted).toBe(1);
     expect(conversationDetail(db, root.id).turns.map(t => [t.speaker, t.text])).toEqual([["小海", "三点前挂好，放在门口那边"]]);
     expect(summarySpeakers(db, root)).toEqual(["小海", "小海"]);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+// Review 2026-12-12 round 2 item 6: "对方01" and the canonical "对方 1" read as two people after an edit.
+test("an old spelling of a number reads as the same person as a line changed to that number", () => {
+  const ctx = setup();
+  try {
+    const { db } = ctx;
+    const { root } = macWithVoices(db, "[10:10:01] 对方 2：展架放在左边\n[10:10:04] 对方01：橙色纸鸢交给我来挂",
+      [["10:10:01", "S1"], ["10:10:04", "S2"]]);
+    expect(db.ingest([speakerEdit(root, root, 0, "对方 1")]).accepted).toBe(1);
+    expect(db.effective(root.id)!.body).toContain("对方01：橙色");
+    expect(conversationDetail(db, root.id).turns.map(t => [t.speaker, t.text])).toEqual([["对方 1", "展架放在左边，橙色纸鸢交给我来挂"]]);
+    expect(summarySpeakers(db, root)).toEqual(["对方 1", "对方 1"]);
   } finally {
     ctx.cleanup();
   }
