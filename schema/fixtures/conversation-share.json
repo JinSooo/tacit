@@ -1,0 +1,22 @@
+[
+  {
+    "summary": "  船模的桅杆改用木材。  ",
+    "turns": [{"speaker":"我","text":"先试着做一支。"},{"speaker":"对方 1","text":"还有其他事情。"}],
+    "preview": "船模的桅杆改用木材。"
+  },
+  {
+    "summary": null,
+    "turns": [{"speaker":"对方 1","text":"  "},{"speaker":"我","text":"  只分享这句。 \n"},{"speaker":"我","text":"下一段留在这里。"}],
+    "preview": "只分享这句。"
+  },
+  {
+    "summary": " \n ",
+    "turns": [{"speaker":"Me","text":"Only this paragraph."},{"speaker":"Speaker 2","text":"Keep the rest here."}],
+    "preview": "Only this paragraph."
+  },
+  {
+    "summary": null,
+    "turns": [{"speaker":"我","text":"  \n"}],
+    "preview": null
+  }
+]

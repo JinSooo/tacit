@@ -30,6 +30,7 @@ struct ConversationTranscript: Sendable {
   let rawLines: [String]
   let rawRows: [RawLine]
   let pointLocations: [[Location]]
+  private let sourceLocations: [Int: Location]
   let pointRawRows: [[Int]]
   let turnRawRows: [[Int]]
   let playbackParts: [Int: Range<Date>]
@@ -81,6 +82,7 @@ struct ConversationTranscript: Sendable {
         return row
       }
     }
+    sourceLocations = mapped
     pointRawRows = hasSources ? sources.map { point in
       point.compactMap { rawRow($0.recordId, $0.revisionId, $0.lineIndex) }
     } : detail.points.map { _ in [] }
@@ -95,6 +97,30 @@ struct ConversationTranscript: Sendable {
         return .raw(row)
       }
     }
+  }
+
+  /// Resolve only within the version we actually searched. Prefer the paragraph with a
+  /// playback button. If a source was omitted in the readable view, use the raw rows together.
+  func searchLocations(recordID: String, focus: RecordSearchFocus) -> [Location] {
+    guard let first = rawRows.firstIndex(where: {
+      $0.record.id == recordID && ($0.record.revisionId ?? $0.record.id) == focus.version
+    }) else { return [] }
+    if let index = focus.participantLine {
+      guard let row = rawRows.indices.dropFirst(first).first(where: {
+        rawRows[$0].record.id == recordID && rawRows[$0].index == index
+      }) else { return [] }
+      return [.raw(row)]
+    }
+    guard let match = focus.matchRange(in: rawRows[first].record.body) else { return [] }
+    var indices: [Int] = [], offset = 0
+    for i in first..<rawRows.count {
+      guard rawRows[i].record.id == recordID, offset < NSMaxRange(match) else { break }
+      let length = rawRows[i].text.utf16.count
+      if NSIntersectionRange(NSRange(location: offset, length: length), match).length > 0 { indices.append(i) }
+      offset += length + 1
+    }
+    let readable = indices.compactMap { sourceLocations[$0] }
+    return readable.count == indices.count ? readable : indices.map(Location.raw)
   }
 
   private struct Utterance {
