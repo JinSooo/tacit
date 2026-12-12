@@ -194,7 +194,8 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     override fun speakers(): List<JSONObject> = index.getJSONArray("speakers").objects()
     override fun transcripts(): List<JSONObject> = index.optJSONArray("transcripts")?.objects().orEmpty()
     fun add(samples: ShortArray, start: Long, operationScope: String? = null,
-        captureRun: String? = null, captureElapsed: Long? = null, id: String = UUID.randomUUID().toString()): String {
+        captureRun: String? = null, captureElapsed: Long? = null, id: String = UUID.randomUUID().toString(),
+        initialStage: AudioStage? = null): String {
         require(samples.isNotEmpty() && samples.size <= SAMPLE_RATE * AUDIO_CLIP_SECONDS)
         // Load first: the load-time orphan scan must never see this PCM before its metadata exists.
         val clips = index.getJSONArray("clips")
@@ -206,8 +207,10 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             .put("samples", samples.size).put("analyzed", false).put("utterances", JSONArray())
         if (captureRun != null) clip.put("captureRun", captureRun)
         if (captureElapsed != null) clip.put("captureElapsed", captureElapsed)
+        val capturedAt = System.currentTimeMillis()
+        initialStage?.let { clip.startAudioTiming(it, capturedAt) }
         if (operationScope != null) clip.put("operationScope", operationScope)
-            .put("capturedAt", System.currentTimeMillis())
+            .put("capturedAt", capturedAt)
         clips.put(clip)
         writeItem(META, clip)
         return id

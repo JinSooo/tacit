@@ -18,7 +18,8 @@ internal object VoiceDiagnostics {
     fun report(runtime: AudioRuntime): String = synchronized(runtime.lock) {
         runtime.requireInitialized()
         val store = runtime.store
-        val load = "last load: ${(store as? EncryptedAudioStore)?.loadStats ?: "unknown"} voicesNow=${store.speakers().size}"
+        val timing = audioTimingReport(store.clips(), System.currentTimeMillis())
+        val load = "$timing\nlast load: ${(store as? EncryptedAudioStore)?.loadStats ?: "unknown"} voicesNow=${store.speakers().size}"
         val mac = runtime.voiceprint() ?: return "no stored voiceprint\n$load"
         val voices = store.speakers().filter { !it.optBoolean("ignored") }.mapNotNull { s ->
             s.vectorOrNull("vector")?.takeIf { it.size == mac.vector.size }?.let { Triple(s, AudioPolicy.unit(it), s.seconds()) }

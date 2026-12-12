@@ -17,6 +17,8 @@ import top.jinso.tacit.TacitApp
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.TimeUnit.MINUTES
 
+internal const val NEW_RECORD_DELAY_MS = 30_000L
+
 internal class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val sync = (applicationContext as TacitApp).sync
@@ -41,12 +43,12 @@ internal class SyncWorker(context: Context, params: WorkerParameters) : Coroutin
         @Synchronized fun enqueue(context: Context, newRecord: Boolean = false, fromForeground: Boolean = false) {
             if (newRecord) {
                 val now = SystemClock.elapsedRealtime()
-                if (lastRecordTrigger?.let { now - it < 30_000 } == true) return
+                if (lastRecordTrigger?.let { now - it < NEW_RECORD_DELAY_MS } == true) return
                 lastRecordTrigger = now
             }
             val request = OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(network).addTag(TAG)
                 .setInputData(androidx.work.workDataOf("foreground" to fromForeground))
-                .setInitialDelay(if (newRecord) 30_000 else 0, MILLISECONDS).build()
+                .setInitialDelay(if (newRecord) NEW_RECORD_DELAY_MS else 0, MILLISECONDS).build()
             // An open/network trigger can advance a delayed send. A new burst can queue behind
             // a running record-triggered job, so its last insert cannot be lost at job completion.
             val lane = if (newRecord) "record" else if (fromForeground) "foreground" else "now"

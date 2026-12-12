@@ -482,7 +482,9 @@ import java.util.concurrent.CompletableFuture
             // the day before sits right under it, so the two read as one thing.
             Column(Modifier.itemMotion(this).fillParentMaxWidth().fillParentMaxHeight(0.6f).padding(end = 12.dp),
                 verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(strings.text(if (availableDays.isEmpty() && day == today) R.string.timeline_empty else R.string.day_without_records), style = MaterialTheme.typography.titleLarge,
+                val empty = if (availableDays.isEmpty() && day == today)
+                    firstRecordingHint(state, voice, notice != null) else R.string.day_without_records
+                Text(strings.text(empty), style = MaterialTheme.typography.titleLarge,
                     fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, color = tacitColors.muted,
                     textAlign = TextAlign.Center)
                 closing.underEmptyLine?.let { target ->
@@ -603,6 +605,7 @@ import java.util.concurrent.CompletableFuture
     if (showUntranscribed && untranscribedForDay.isNotEmpty()) {
         UntranscribedAudioSheet(
             scenes = untranscribedForDay,
+            voice = voice,
             modelsReady = state.modelsReady,
             busy = busy,
             playingKey = playingSpeaker,
@@ -788,6 +791,12 @@ internal sealed interface RecordingNotice {
     data class Microphone(val blocked: Boolean) : RecordingNotice
     enum class Models : RecordingNotice { DOWNLOAD, PREPARING, RETRY }
     data object VoiceWaiting : RecordingNotice
+}
+
+internal fun firstRecordingHint(state: AudioState, voice: MyVoiceOverview, hasNotice: Boolean) = when {
+    hasNotice || !state.recording || !state.modelsReady || state.message != null || voice.candidate != null -> R.string.timeline_empty
+    voice.confirmed.isNotEmpty() || voice.hasVoiceprint -> R.string.first_recording_known
+    else -> R.string.first_recording_unknown
 }
 
 internal fun voiceConfirmationWaiting(modelsReady: Boolean, hasRecordedSpeech: Boolean, voice: MyVoiceOverview): Boolean =

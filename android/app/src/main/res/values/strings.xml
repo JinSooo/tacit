@@ -365,6 +365,11 @@
     <string name="test_failed">Connection test failed. Try again.</string>
     <string name="testing_connection">Testing…</string>
     <string name="timeline_empty">Your conversations will appear here by day.</string>
+    <string name="first_recording_unknown">Speak naturally, then listen and confirm your voice when prompted here.</string>
+    <string name="first_recording_known">Look here for the text once Tacit recognizes 20 seconds of your voice in a conversation.</string>
+    <string name="untranscribed_presence">Automatic transcription requires at least 20 seconds of your voice in this conversation.</string>
+    <string name="untranscribed_confirm">Listen and confirm your voice on the home screen.</string>
+    <string name="untranscribed_voice_sample">Tacit needs up to 45 seconds from one voice before you can confirm it.</string>
     <string name="timeline_synced">Last synced at %1$s</string>
     <string name="update_available">Tacit %1$s is available</string>
     <string name="skip_this_version">Skip</string>
@@ -628,7 +633,11 @@
     <string name="phone_archive_cleanup_failed">Could not remove the incomplete export. Delete it in Files.</string>
     <string name="screen_text_expired">Screen text is kept for 2 days. The app, title and duration remain.</string>
     <string name="copy_conversation">Copy entire conversation</string>
-    <string name="share_conversation">Share entire conversation</string>
+    <string name="share_conversation">Share conversation</string>
+    <string name="share_preview">Share preview</string>
+    <string name="share_summary_only">Summary only</string>
+    <string name="share_first_only">First paragraph only</string>
+    <string name="share_readable_all">Share the full conversation instead</string>
     <string name="conversation_open_raw_hint">Open the transcript to edit text.</string>
     <string name="conversation_raw_edit_hint">Touch and hold a line to edit it.</string>
     <string name="pair_attempt">Tried to connect</string>
