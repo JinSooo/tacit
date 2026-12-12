@@ -392,7 +392,7 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
     expect(found).toContain(`"id":"${pending.id}"`);
     expect(JSON.parse(original)).toMatchObject({ kind: "record", item: { id: pending.id, body: "这是合成的测试内容" } });
     expect(none).toBe("No Tacit project matches this directory. Pass the repository's absolute working directory as cwd, or use search with a project keyword to find source records.");
-    expect(empty).toBe("Tacit found a project for this directory. No progress summary is available yet. Use search with a project keyword or timeline with a date range to find source records.");
+    expect(empty).toBe("Tacit found a project for this directory. No progress summary is available yet. Recently saved records may still be unassigned. Use search with a project keyword or timeline with a date range to find source records.");
     const other = await run(ctx.dir, ["mcp", "--tool", "mcp"],
       [rpc(1, "initialize", { clientInfo: { name: " OpenCode " } }), call(2, "now")].join("\n") + "\n", env);
     expect(other.code).toBe(0);
