@@ -95,11 +95,15 @@
 
 ### Android 保留块长，覆盖每份重叠采样
 
-现有 `silenceSamples` 在 `android/app/src/main/java/top/jinso/tacit/audio/EncryptedAudioStore.kt:392-402` 按 16 位样本置零并写回，返回值表示整块是否全零。基线 `overlappingAudioCutSurvivesReopenWithoutChangingAdjacentSamples` 见 `android/app/src/androidTest/java/top/jinso/tacit/audio/AudioPipelineDeviceTest.kt:50-70`。新路径抽取相同的字节操作，准备阶段写隔离副本，不对活动文件直接调用覆盖。
+现有 `silenceSamples` 在 `android/app/src/main/java/top/jinso/tacit/audio/EncryptedAudioStore.kt:423-433` 按 16 位样本置零并写回，返回值表示整块是否全零。基线 `overlappingAudioCutSurvivesReopenWithoutChangingAdjacentSamples` 见 `android/app/src/androidTest/java/top/jinso/tacit/audio/AudioPipelineDeviceTest.kt:50-70`。新路径抽取相同的字节操作，准备阶段写隔离副本，不对活动文件直接调用覆盖。
 
 - 对每个全局块 `[B,E)`，算本地 `[max(B,L)-B,min(E,R)-B)`，跳过空交集，同块取并，按半开区间的两个端点乘 2 清零。枚举连续块、前一块引用的后续前缀、重复块和重叠块，不因前一块处理过就跳过同一采样。块长、原时间和未删字节不变，更新保留句与新根的对应。
 - 样例 `schema/fixtures/segment-delete.json:47-55` 两块分别清 `[38400,50000)` 和 `[0,11600)`。逻辑清零 19,200 点，物理清零 23,200 点，另 76,800 点逐一相同。下一块索引坏但前块持有精确前缀且能验证块身份、长度与密文时仍清前缀，覆盖未转写的已知延续部分。不能证明剩余映射时不签发整场准备成功，不按文件名整块删。见 `docs/rules/audio.md:27-29`、`android/app/src/main/java/top/jinso/tacit/audio/AudioErasure.kt:163-190`。
-- 密文认证绑定文件名（`android/app/src/main/java/top/jinso/tacit/audio/EncryptedAudioStore.kt:484-500`）。临时目录使用最终逻辑文件名、新随机 nonce，重新开库验证，不能把按临时名认证的文件简单改名。保留期和续录清理都须尊重准备锁。
+- 密文认证绑定文件名（`android/app/src/main/java/top/jinso/tacit/audio/EncryptedAudioStore.kt:550-564`）。临时目录使用最终逻辑文件名、新随机 nonce，重新开库验证，不能把按临时名认证的文件简单改名。保留期和续录清理都须尊重准备锁。
+
+Android 本地实现（隔离验证）使用现有 SQLCipher `Vault`。新增 `segment_cut_ops` 保存计划、密文版本和进度，`segment_cut_refs` 关联新根与原块。一个块可对应多条保留文字。手机原来的 `index.enc` 由全库共用，块元数据和 PCM 是独立文件。准备副本在同卷目录，提交后先整体改名，再按密文版本逐个原子替换，最后换 `index.enc`。文字替换和 switched 同事务提交。恢复时比对实际密文版本，已换的跳过，未换的续做，核验失败维持封锁。
+
+当前隔离实现一次只准备一份计划，期间暂停本地音频索引和 History 常规访问。准备前要有可信块清单、逐句证据和片段编号。存在待拆修正或无法核对的行时拒绝准备。坏索引只允许单独核验已知前缀，不能据此报告整场成功。`AudioRuntime.segmentDelete` 供 S 在正常读写之前调用恢复，正式入口和协议均未接通。
 
 ### Mac 两轨分别保存无损样本
 
