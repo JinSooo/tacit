@@ -98,6 +98,7 @@ struct CutSnapshot {
   private(set) var snapshot: CutSnapshot?
   private(set) var changes = Set<CutPoint>()
   private(set) var conflict = false
+  private var receiptOp: String?
   private let send: (Action) -> Void
 
   static func begin(online: Bool, paired: Bool, source: CutSnapshot.Recording,
@@ -145,16 +146,31 @@ struct CutSnapshot {
 
   func reload(_ fresh: CutSnapshot) {
     guard phase == .loading, let old = snapshot, fresh.commit.request.op != old.commit.request.op else { return }
-    changes = Set(fresh.removed.filter { !old.removed.contains($0) }.map(\.id))
+    // A new revision also covers unchanged LF lines.
+    let previous = old.removed
+    changes = Set(fresh.removed.filter { row in
+      !previous.contains { before in
+        before.id.root == row.id.root && before.id.line == row.id.line &&
+          before.text == row.text && before.span == row.span && before.speaker == row.speaker
+      }
+    }.map(\.id))
     conflict = true
     snapshot = fresh
     phase = .preview
   }
 
   func status(op: String, state: String, ready: Bool = false, delivery: [CutDelivery] = []) {
+    if case .receipt(let items) = phase, receiptOp == op, state == "committed" {
+      phase = .receipt(items.map { previous in
+        guard previous.phase != "cleaned" else { return previous }
+        return delivery.first { $0.device == previous.device } ?? previous
+      })
+      return
+    }
     guard let plan = snapshot, plan.commit.request.op == op else { return }
     switch state {
     case "committed":
+      receiptOp = op
       snapshot = nil
       phase = .receipt(plan.devices.map { device in
         delivery.first { $0.device == device } ?? CutDelivery(device: device, phase: "unknown")
@@ -209,7 +225,7 @@ struct CutSnapshot {
   }
 
   @ViewBuilder private func preview(_ plan: CutSnapshot) -> some View {
-    title(host.conflict ? "原文或范围有变化，请重新确认" : "核对要删除的原文")
+    title(host.conflict ? "预览已更新，请重新确认" : "核对要删除的原文")
     ForEach(plan.recordings, id: \.device) { source in
       VStack(alignment: .leading, spacing: 4) {
         pair(source.device.target, plan.interval).fontWeight(.medium)

@@ -151,6 +151,9 @@ private struct Example: Decodable {
     #expect(items.map(\.label) == ["已清理","等待连接","需要升级","清理失败","待核对"])
     #expect(host.snapshot == nil)
     try render(host, "success")
+    host.status(op: firstOp, state: "committed", delivery: [CutDelivery(device: devices[1], phase: "cleaned")])
+    guard case .receipt(let updated) = host.phase else { Issue.record("lost receipt"); return }
+    #expect(updated.map(\.label) == ["已清理","已清理","需要升级","清理失败","待核对"])
   }
 
   @Test func conflictInvalidatesDisplayedCommit() throws {
