@@ -313,17 +313,17 @@ test("SegmentDeleteSync S02 missing independent root key cannot mint a database"
 
 function requireTestDevice() {
   if (process.env.ANDROID_SERIAL !== "emulator-5556") throw Error("requires ANDROID_SERIAL=emulator-5556");
-  const sdk = process.env.ANDROID_HOME!;
-  const home = join(sdk,"../../..");
+  const home = userInfo().homedir;
   const pid = parseInt(readFileSync(join(home,".android/avd/tacit-e2e-1210.avd/hardware-qemu.ini.lock"),"utf8"));
   const args = Bun.spawnSync(["ps","-p",String(pid),"-o","args="]).stdout.toString();
   if (!/ -avd tacit-e2e-1210( |$)/.test(args) || !/ -port 5556( |$)/.test(args))
     throw Error("isolated AVD not running on 5556");
+  return process.env.ANDROID_HOME || join(home,"Library/Android/sdk");
 }
 
 type Registration = {root:string;origin:string;manifest:string;pk:string;viewer?:string};
 if (process.env.TACIT_CUT_ISOLATED === "1") test("SegmentDeleteSync S01 S03 native Swift and Android publish after hub SIGKILL",async () => {
-  requireTestDevice();
+  const sdk = requireTestDevice();
   const l = lab({public:true}), h = await isolated(l);
   const registrations = new Map<string,Registration>();
   const open = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
@@ -359,10 +359,10 @@ if (process.env.TACIT_CUT_ISOLATED === "1") test("SegmentDeleteSync S01 S03 nati
     mkdirSync(assetDir,{recursive:true});
     writeFileSync(asset,String(rendezvous.port),{flag:"wx"});
     owned = true;
-    await run(["env","-u","CFFIXED_USER_HOME","-u","JAVA_TOOL_OPTIONS","ANDROID_HOME="+process.env.ANDROID_HOME,"./gradlew","--offline",
+    await run(["env","-u","CFFIXED_USER_HOME","-u","JAVA_TOOL_OPTIONS","ANDROID_HOME="+sdk,"./gradlew","--offline",
       ":app:assembleDebug",":app:assembleDebugAndroidTest"],/BUILD SUCCESSFUL.*/,"android",{HOME:userInfo().homedir});
     for (const apk of ["debug/app-debug.apk","androidTest/debug/app-debug-androidTest.apk"]) {
-      const result = Bun.spawnSync([join(process.env.ANDROID_HOME!,"build-tools/35.0.0/apksigner"),
+      const result = Bun.spawnSync([join(sdk,"build-tools/35.0.0/apksigner"),
         "verify","--print-certs",join("android/app/build/outputs/apk",apk)]);
       if (result.exitCode || !/CN=Tacit(?:,|$)/m.test(result.stdout.toString())) throw Error("unexpected APK certificate");
       console.log("SegmentDeleteSync",apk,"CN=Tacit");
@@ -372,7 +372,7 @@ if (process.env.TACIT_CUT_ISOLATED === "1") test("SegmentDeleteSync S01 S03 nati
     start(run(["collector/swift.sh","test","--filter","SegmentDeleteSyncTests"],/SegmentDeleteSync Swift recorder.*/,".",
       {HOME:l.dir,CFFIXED_USER_HOME:l.dir,TACIT_CUT_TEST_PORT:String(rendezvous.port)}));
     start(run(["python3","-B","android/scripts/verify-device.py","--class","top.jinso.tacit.audio.SegmentDeleteSyncDeviceTest"],
-      /Device tests: 1 passed; 0 hardware-only skips; 0 errors.*/));
+      /Device tests: 1 passed; 0 hardware-only skips; 0 errors.*/,".",{ANDROID_HOME:sdk}));
     await until(()=>registrations.size===2);
     const m = registrations.get("mac")!, a = registrations.get("phone")!;
     for (const [who,key] of [[mac,m.pk],[phone,a.pk],[viewer,m.viewer!]])

@@ -200,7 +200,7 @@ android/scripts/verify.sh
 python3 -B android/scripts/verify-device.py --class top.jinso.tacit.audio.SegmentDeleteAudioDeviceTest
 # M
 collector/swift.sh test --filter SegmentDeleteMacTests
-# S，预先设置 ANDROID_HOME，确认 tacit-e2e-1210 在 emulator-5556，构建沿用正常 HOME 和项目签名
+# S，SDK 默认在 ~/Library/Android/sdk，确认 tacit-e2e-1210 在 emulator-5556，构建沿用正常 HOME 和项目签名
 export ANDROID_SERIAL=emulator-5556
 bun test -t SegmentDeleteSync
 TACIT_CUT_ISOLATED=1 bun test -t SegmentDeleteSync
