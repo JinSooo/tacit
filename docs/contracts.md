@@ -447,8 +447,8 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 |---|---|---|
 | GET | `/v1/agent/context?cwd&event&tool` | `{ text, project_id, tokens_est }`。MCP `project` 调用时不带 `event`；旧版会话开始钩子带 startup / resume / clear / compact，其他值拒绝。cwd 按路径边界匹配 `keys.repos`，再用 git 归到主仓库（见 4.7）。显示匹配项目进行中或 3 天内活跃的暂停工作事项。已有明确工作归属且简略版还未覆盖时，优先给最多 3 条公开主体记录的 ID、活动时刻和来源，提示回答现状前用 `get` 的 `detail` 读取。返回文字最多估算 800 token，预算不足时先舍弃最旧的事项摘要。未匹配项目或无合格内容时 `text` 为空 |
 | GET | `/v1/agent/now?tool` | `{ notice, now }` |
-| GET | `/v1/agent/get?tool&id&level&version_id&cursor` | `{ notice, kind, item, next_cursor?, truncated? }`。事项、项目、日期和原文均可读取。原文支持固定版本并按 Unicode 码点续读 |
-| GET | `/v1/agent/search?tool&q&from&to&source&device&limit&cursor` | `{ notice, threads, projects, records, next_cursor }`，三类合计受 `limit` 限制，线程、项目排在记录前面（各自按时间倒序，2026-11-12 起），records 不带 body，私密记录带 `private: true` |
+| GET | `/v1/agent/get?tool&id&level&version_id&cursor` | `{ notice, kind, item, next_cursor?, truncated? }`。可读取事项、项目、日期、活动段和公开原文。原文支持固定版本并按 Unicode 码点续读。私密记录只返回 `{ "kind": "private_record" }` |
+| GET | `/v1/agent/search?tool&q&from&to&source&device&limit&cursor` | `{ notice, threads, projects, records, next_cursor }`，三类合计受 `limit` 限制，线程、项目排在记录前面（各自按时间倒序，2026-11-12 起），`records` 不带正文，不列私密记录 |
 | GET | `/v1/agent/timeline?tool&from&to&device&source&limit&cursor` | `{ notice, days: [{ date, summary?, segments }], next_cursor }` |
 | POST | `/v1/agent/append?tool` | 正文 `{ title, body, source_ref?, occurred_at?, url?, project?, tags?, sensitivity? }`，返回 `{ result, id, … }`，见下 |
 | GET | `/v1/audit?limit&cursor&tool` | `{ reads: [{ id, at, tool, kind, args, result_ids, result_versions?, bytes, ok }], next_cursor }` |
@@ -456,16 +456,18 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 - 用 `--tool mcp` 启动的服务在 MCP `initialize` 时读取客户端自报的 `clientInfo.name`。去掉首尾空白、转小写、把连续的非 `[a-z0-9]` 字符换成一个 `-`，然后截到 32 个字符。若匹配工具清单中的 id 或同样规范化后的 label，使用该工具 id。缺少名称或结果为空时记录 `mcp`。其他 `--tool` 值直接沿用启动参数。
 
 - `limit` 默认 20，最大 100。`notice` 提醒调用方把内容当作数据。空结果给出查询建议。限定项目的搜索和时间线说明未归类的记录可能尚未出现，不返回这些记录的数量或内容。
+- 2026-12-12 起，`search`、`get`、`timeline`、`now` 和 `project`（`context`）都不提供私密记录的标题、片段和正文。时间线不列私密活动。事项、项目、日期和活动段读取时复核依据，含私密依据的摘要不返回。混合活动段的旧编号仍可用于分页读取公开原文，编号本身指向私密记录时不返回该段。
+- `get` 按原始 ID、固定版本或续读游标读取私密记录，均返回 HTTP 200 和唯一字段 `{ "kind": "private_record" }`。MCP 返回固定英文错误 “This record is private. Tacit does not share private records with AI tools.”，不附原文元数据。记录不存在或已删除仍返回 404。私密原文的修正、私密修正及其后续版本继承限制，当前有效版本转私密后，旧公开版本也不能读取。
 - MCP 的 `search` 至少提供关键词、起止时间、来源、设备之一。无关键词或指定来源、设备时仅返回符合条件的原始记录。日期按中枢本地自然日包含首尾，带时区的时间保留精确到毫秒的边界。
 - MCP `timeline` 的段可带 `quiet: true` 或 `kind: "focus"`。专注块的说明同时出现在 `description` 和既有的 `summary`，可用段 ID 通过 `get` 打开所含原文。
-- `search` 的原文命中用 `id`（`v:<version_id>`）定位具体版本。严格命中和 `approximate_records` 中的私密记录都带 `private: true`。调用 `get` 时原样传入该 ID 即可固定版本。原文详情带 `record_id`（原始条目）、`version_id`（命中版本）和 `content_hash`（所存标题与正文组成的 JSON 数组的 UTF-8 SHA-256）。也可以用 `get(id=record_id, version_id=version_id)` 固定这一版，续读时传同样的参数和游标。仅传原始 ID 时沿用有效修正，续读中发生修正返回 409，已删除的版本返回 404。
+- `search` 的原文命中用 `id`（`v:<version_id>`）定位具体版本。严格命中、`approximate_records`、按条件列举和参与者行匹配都在分页前排除私密记录。调用 `get` 时原样传入该 ID 即可固定版本。原文详情带 `record_id`（原始条目）、`version_id`（命中版本）和 `content_hash`（所存标题与正文组成的 JSON 数组的 UTF-8 SHA-256）。也可以用 `get(id=record_id, version_id=version_id)` 固定这一版，续读时传同样的参数和游标。仅传原始 ID 时沿用有效修正，续读中发生公开修正返回 409，已删除的版本返回 404。
 - 屏幕正文到期后，`search` 和 `get` 返回 `body: ""`、`body_expired: true`。`get` 保留原来的版本 ID 和正文过期前的 `content_hash`。旧正文游标返回 409，从第一页重新读取即可得到过期标记。
 - 每页序列化后的 JSON 包含游标在内最多 40,000 个 UTF-8 字节和 12,000 个估算 token。列表先减少条数，单条元数据过大才标记 `truncated`。原文正文通过 `body_range` 和 `next_cursor` 完整续读。项目进展保留单独的 800 token 预算。
 - MCP 的 `get` 返回原文正文时，`citation_ref` 为本次 MCP 会话内的页编号，如 `p3`。引用时同时选择该页正文中的连续原话。长期定位沿用 `record_id`、`version_id` 和按 Unicode 码点计的原文范围。检索片段和摘要不发页编号。旧中枢返回的满页若没有页编号，评测接受 `version_id@body_range.start`。
-- 成功返回原文版本的查询把本页的结果 ID、版本 ID 和内容指纹写入读取审计。删除记录或修正时撤下对应版本索引。旧审计保留原有证明范围，索引升级不会猜测旧请求读了哪个版本。
-- 主动查询项目进展时，返回当前项目进行中的事项，以及近 3 天内有活动的暂停事项。排除生活事项和全私密事项，优先保留最近活动，逐项标注摘要截至时间及待整理状态。在预算内附可核对的待整理原文 ID，并说明未归类的变化可能尚未收录。预算沿用 `inject_tokens`（默认 800 估算 token，2026-11-27 起不在设置页开放）。找不到项目或没有合适内容时留空，AI 仍可用 search / get 查询。审计的 `result_ids` 对应给出的事项和原文 ID。
+- 成功返回原文版本的查询把本页的结果 ID、版本 ID 和内容指纹写入读取审计。被拦截的私密记录不进入本次审计的 `result_ids` 和 `result_versions`。删除记录或修正时撤下对应版本索引。旧审计保留原有证明范围，索引升级不会猜测旧请求读了哪个版本。
+- 主动查询项目进展时，返回当前项目进行中的事项，以及近 3 天内有活动的暂停事项。排除生活事项和全私密事项，只给可公开核对的未决事实和原文入口。优先保留最近活动，逐项标注摘要截至时间及待整理状态。在预算内附可核对的待整理原文 ID，并说明未归类的变化可能尚未收录。预算沿用 `inject_tokens`（默认 800 估算 token，2026-11-27 起不在设置页开放）。找不到项目或没有合适内容时留空，AI 仍可用 `search` 和 `get` 查询公开记录。审计的 `result_ids` 对应给出的事项和原文 ID。
 - 未识别出项目时返回 `text: ""`、`project_id: null` 和 `tokens_est: 0`，Agent 可照常主动查询。
-- Agent 搜索在命中的屏幕记录里按设备、应用、窗口、页面和标题选最新一条，私密记录单独选。按搜索时间范围筛选后选代表，选完再分页。完整的活动仍可从 `timeline`、History 或原始记录 ID 查到。
+- Agent 搜索先按可见性和时间范围筛选，再从命中的公开屏幕记录里按设备、应用、窗口、页面和标题选最新一条，选完再分页。
 - `bun hub/src/cli.ts search-index check` 核对原文、摘要与全文索引。维护时可运行 `search-index rebuild` 从权威表重建两个索引，校验通过后一起提交。两项操作会占用写锁，耗时随库大小增长。
 - **追加（`append`）**：写一条 `source=manual.agent`、`kind=event` 的记录，旧令牌接口的 `device=mac`，设备操作的 `device` 为调用方的设备 ID，`source_ref` 取 Agent 给的外部标识（如 Notion 页面 URL / ID），没给就用脱敏后标题和正文的 `sha256:<hex>`；`t_start` 取 `occurred_at`（须带时区），默认现在；`context.app` = `tool`，`context.url` 取 `url`（没给且 `source_ref` 是 http(s) 链接时用它），`project`、`tags` 进 `context.extra`；`sensitivity` 只能是 `normal` / `private`。同一事务里按 `(manual.agent, source_ref)` 判断：
   - 有墓碑 → `result: "deleted"`，不写；
@@ -1270,7 +1272,7 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 
 #### 6.10.5 AI 工具接入（MCP）
 
-- `agent.now`、`agent.get`、`agent.search`、`agent.timeline`、`agent.context`、`agent.append` 沿用 4.6 的字段和返回。原查询参数平铺在设备操作的 `body` 中，`limit` 可传整数或数字字符串。追加的正文参数同样平铺，加上 `tool`。沿用 6.11.1 矩阵，只允许 `agent`、`admin` 直连调用（2026-11-24 起不再给 `view`：AI 查询按规则可读私密原文，查看设备不得借此绕过 `include_private` 限制）。中枢审计的 `args.agent_device` 来自已验证的设备身份。
+- `agent.now`、`agent.get`、`agent.search`、`agent.timeline`、`agent.context`、`agent.append` 沿用 4.6 的字段和返回。原查询参数平铺在设备操作的 `body` 中，`limit` 可传整数或数字字符串。追加的正文参数同样平铺，加上 `tool`。沿用 6.11.1 矩阵，只允许 `agent`、`admin` 直连调用（2026-11-24 起不再给 `view`）。两种角色走 `agent.*` 都读不到私密原文，管理设备在 App 里查看私密原文仍按 6.9 的规则执行。中枢审计的 `args.agent_device` 来自已验证的设备身份。
 - `agent.context` 可加 `remote`（已归一化的仓库标识）。中枢优先按 4.7 匹配 `cwd`；未找到时，`remote` 只有唯一匹配才采用。MCP `project` 在本机用 `git config remote.origin.url`（限时 800 ms）取 remote：保留主机和仓库路径，舍弃凭据、查询参数、默认端口和末尾 `.git`，如 `github.com/acme/sunny-ledger`。中枢识别项目时将该标识记到项目 `keys.remotes`。旧客户端传 `cache: true` 时收到已有事项摘要及 `cache` 字段。待整理依据只随实时查询返回。
 - `agent.audit_sync` 接收 `{ entries: [{ id, at, tool, session?, cwd, project_id, result_ids, cached: true }] }`，最多 500 条。客户端为每条记录生成 ULID `id` 并在重试中复用，`at` 用 UTC ISO 时间，`project_id` 和 `result_ids` 为 ULID，`cwd` 为绝对路径。服务端按 ID 去重，成功返回 `{ accepted }`，重复项也计入确认条数。入库为 `kind=context`，`args` 含 `cached: true` 和调用设备，`bytes=0`，无响应正文。
 
@@ -1319,7 +1321,7 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 | 按需读取非私密原文与搜索（`records.get/list`、`history.segments`、`conversations.detail`、`timeline.*`） | 禁止 | 允许（不含 `private` 正文） | 允许 | 禁止（走 `agent.*`） |
 | 按需读取项目页待整理原文（`project.evidence`、`project.evidence.get`） | 禁止 | 允许（仅公开记录及公开修正） | 允许（仅公开记录及公开修正） | 禁止（走 `agent.*`） |
 | 按需读取 `private` 原文（`records.get/list`、`history.segments`、`conversations.detail` 的 `include_private: true`） | 禁止 | 禁止显式请求 | 直连与本机快路允许，经信箱禁止 | 禁止（MCP `agent.get/search` 沿用 4.6） |
-| AI 查询与追加（`agent.now/get/search/timeline/context/append/audit_sync`） | 禁止 | 禁止（2026-11-24 起，AI 查询可读私密原文） | 允许 | 允许 |
+| AI 查询与追加（`agent.now/get/search/timeline/context/append/audit_sync`） | 禁止 | 禁止（2026-11-24 起） | 允许，查询不含私密记录 | 允许，查询不含私密记录 |
 | 跨设备编辑与纠错（`records.create`、`segment.correct`、`facts.*`、`pending.*`、`distill.request/list`） | 禁止 | 禁止 | 允许 | 禁止 |
 | 补整理今天（`timeline.catch-up`，见 6.9「Android 查看端」） | 禁止 | 允许（只限中枢的今天，每台 30 分钟一次） | 允许 | 禁止 |
 | 现在整理（`timeline.organize-now`，见 6.9「Android 查看端」） | 禁止 | 允许（只限中枢的今天，每台 5 分钟一次） | 允许 | 禁止 |
