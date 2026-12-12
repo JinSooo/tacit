@@ -58,7 +58,7 @@ internal interface AudioErasureStore : AudioStore {
 
 internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constructor(
     private val dir: File,
-    openKeystoreKey: (File) -> SecretKey,
+    private val openKeystoreKey: (File) -> SecretKey,
     private val beforeRemoveClip: (String) -> Unit = {},
     /** False until the one-time local audio upgrade finished: voices are never dropped before "me" is in place. */
     private val voiceSweepAllowed: () -> Boolean = { true },
@@ -393,14 +393,18 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         val target = file(id)
         val bytes = read(target)
         try {
-            for (range in ranges) {
-                require(range.first >= 0 && range.last < bytes.size / 2)
-                bytes.fill(0, range.first * 2, (range.last + 1) * 2)
-            }
+            silencePcm(bytes, ranges)
             write(target, bytes)
             return bytes.all { it == 0.toByte() }
         } finally { bytes.fill(0) }
     }
+
+    // Only the isolated cut writer may bypass the ordinary index (loading it can migrate or sweep files).
+    internal fun segmentFiles(probe: (String) -> Unit = {}) = SegmentDeleteFiles(
+        dir, { name, plain -> sealWith(dataKey, 2, name, plain) },
+        { file -> EncryptedAudioStore(dir, openKeystoreKey).decrypt(file, file.readBytes(), migrate = false) },
+        probe,
+    )
 
     private fun removeUnindexedPcm(retained: Set<String>) {
         unindexedAudioFiles(checkNotNull(dir.listFiles()), retained)
