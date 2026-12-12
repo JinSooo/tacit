@@ -166,3 +166,19 @@ test("两份同场录音在 30 段上限里只占一个名额", () => {
     expect(new Set(ids)).toEqual(new Set([...records, ...sessions].map(r => r.id)));
   } finally { ctx.cleanup(); }
 });
+
+test("两端相同发言只取一次，同一人改口和手机独有的尾句仍可核对", () => {
+  const ctx = setup();
+  try {
+    const tail = "定稿由五百份改成三百份。";
+    const [mac, phone] = pair([...linesAt(4, shared), [11, tail]]);
+    expect(ctx.db.ingest([mac, phone]).accepted).toBe(2);
+    const { segments } = reviewPlan(ctx.db, base, base + 40 * minute);
+    expect(segments).toHaveLength(1);
+    const lines = segments[0]!.evidence.map(e => e.text);
+    for (const text of shared) expect(lines.filter(line => line === text)).toHaveLength(1);
+    expect(lines).toContain(tail);
+    expect(segments[0]!.records.map(row => row.id)).toEqual([mac.id, phone.id]);
+    expect(ctx.db.get(phone.id)?.body).toContain(tail);
+  } finally { ctx.cleanup(); }
+});
