@@ -709,7 +709,7 @@ export class AgentReads {
     const page = candidates.slice(0,limit), result: Record<keyof SearchCursor, Item[]> = { threads: [],projects: [],records: [] };
     let notice = this.notice;
     if (!candidates.length) {
-      const hasRecords = this.hub.db.prepare("SELECT 1 FROM records LIMIT 1").get();
+      const hasRecords = this.hub.db.prepare(`SELECT 1 FROM records r WHERE ${publicRecord} LIMIT 1`).get();
       notice = hasRecords
         ? "Tacit has saved records. This search returned no matches. Try fewer or different keywords, a wider date range, or fewer filters."
         : "Tacit has no saved records yet. Open Tacit, start recording, and retry after a record has been saved.";

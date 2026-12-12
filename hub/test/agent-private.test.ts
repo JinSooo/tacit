@@ -246,3 +246,15 @@ test("an omitted private chat leaves today's public timeline and stored overview
     expectPublicDay(open, [secret], heading);
   } finally { clock.mockRestore(); }
 });
+
+test("empty search does not distinguish private-only storage from an empty library", () => {
+  const search = () => read("search", { q: "missing" }).body;
+  const empty = search();
+  const original = fixture({ source: "manual.note" });
+  expect(ctx.db.ingest([fixture({ sensitivity: "private" })]).accepted).toBe(1);
+  expect(search()).toEqual(empty);
+  expect(ctx.db.ingest([original]).accepted).toBe(1);
+  expect(search()).not.toEqual(empty);
+  expect(ctx.db.ingest([fixture({ source: "manual.correction", corrects: original.id, sensitivity: "private" })]).accepted).toBe(1);
+  expect(search()).toEqual(empty);
+});
