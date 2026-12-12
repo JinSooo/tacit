@@ -456,9 +456,11 @@ function visibleRecordLines<T extends { clock?: string; label: string; speaker_i
     }
     if (clock && original) {
       const key = (role: LineRole) => lineRoleKey(record.id, lineIndex(line), clock, role);
-      if (overrides.has(key("self"))) return [{ ...line, label: "我" }];
-      if (overrides.has(key("other"))) return [{ ...line, label: "对方" }];
-      if (temporarySelf.has(`${lineIndex(line)}/${clock}`)) return [{ ...line, label: "我" }];
+      // A confirmed role replaces the written speaker, including the numbered person and name it implied.
+      const as = (label: string) => [{ ...line, label, participant: undefined, alias: undefined }];
+      if (overrides.has(key("self"))) return as("我");
+      if (overrides.has(key("other"))) return as("对方");
+      if (temporarySelf.has(`${lineIndex(line)}/${clock}`)) return as("我");
     }
     const o = clock ? overrides.get(clock) : undefined;
     if (o?.hidden) return [];
@@ -554,10 +556,15 @@ export function readAudioMatchScenes(db: HubDB["db"], from: number, to: number):
   });
 }
 
-/** Lines of the effective version whose speaker the user corrected away from the transcribed one. */
-function relabeledLines(db: HubDB, root: string, version: StoredRecord | null): ReadonlySet<number> {
-  if (!version || version.id === root) return new Set();
-  return new Set(previousLineEdits(db, root, version).speaker_corrections.map(edit => edit.line_index));
+/**
+ * Lines of the effective version whose speaker the user corrected away from the transcribed one, and whether
+ * per-line roles confirmed on the recording still apply: the version equals the recording, or it is reached from
+ * the recording only through checked sentence and speaker edits, which keep line numbers and clocks.
+ */
+function lineEditState(db: HubDB, root: string, version: StoredRecord): { relabeled: ReadonlySet<number>; rolesApply: boolean } {
+  if (version.id === root || version.body === db.stored(root)?.body) return { relabeled: new Set(), rolesApply: true };
+  const edits = previousLineEdits(db, root, version);
+  return { relabeled: new Set(edits.speaker_corrections.map(edit => edit.line_index)), rolesApply: edits.reaches_root };
 }
 
 function groupLines(db: HubDB, g: ConversationGroup, showTemporarySelf = false, applyRelisten = false) {
@@ -585,8 +592,8 @@ function groupLines(db: HubDB, g: ConversationGroup, showTemporarySelf = false, 
     const temporary: unknown = showTemporarySelf && r.source === "mac.audio" && r.context
       ? JSON.parse(r.context)?.extra?.temporary_self_lines : null;
     const temporarySelf = new Set(Array.isArray(temporary) ? temporary.filter(item => typeof item === "string") : []);
-    return visibleRecordLines(db.db, r, version.id === r.id || !!relisten, lines, line => line.source.line_index, temporarySelf,
-      relabeledLines(db, id, version));
+    const { relabeled, rolesApply } = lineEditState(db, id, version);
+    return visibleRecordLines(db.db, r, rolesApply || !!relisten, lines, line => line.source.line_index, temporarySelf, relabeled);
   });
 }
 

@@ -229,6 +229,8 @@ export function previousLineEdits(db: HubDB, root: string, current: StoredRecord
   }
   const lines = current.body.split("\n");
   return {
+    /** The walk reached the recording itself: line numbers and clocks still match the transcription. */
+    reaches_root: version?.id === root,
     line_corrections: Array.from(texts, ([line_index, original_text]) => ({ line_index, original_text })),
     speaker_corrections: Array.from(speakers, ([line_index, original_speaker]) => ({ line_index, original_speaker }))
       .filter(({ line_index, original_speaker }) => {
