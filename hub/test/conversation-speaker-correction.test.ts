@@ -221,6 +221,39 @@ test("a corrected Mac line follows its written speaker, not the voice stored for
   }
 });
 
+function macWithVoices(db: ReturnType<typeof setup>["db"], body: string, voices: [string, string][]) {
+  const ref = ulid();
+  const root = audio({ source: "mac.audio", device: "mac", source_ref: ref, body });
+  expect(db.ingest([root]).accepted).toBe(1);
+  const now = new Date().toISOString();
+  for (const id of new Set(voices.map(([, id]) => id))) {
+    db.db.prepare("INSERT INTO speakers(id,label,status,centroid,created_at) VALUES(?,?,'new',?,?)").run(id, "说话人 " + id, Buffer.alloc(4), now);
+  }
+  for (const [at, id] of voices) {
+    db.db.prepare("INSERT INTO conversation_lines(conversation_ref,at,speaker_id,hidden) VALUES(?,?,?,0)").run(ref, at, id);
+  }
+  return { root, ref };
+}
+const summarySpeakers = (db: ReturnType<typeof setup>["db"], root: RecordV1) => groupSummaryLines(db,
+  conversationsIn(db, Date.parse(root.t_start), Date.parse(root.t_end!))[0]!, speakerNamer(db)()).map(line => line.speaker);
+
+// Review 2026-12-12 item 3: the borrowed voice was renumbered by order of appearance, so both lines read "对方 1".
+test("changing 对方 1 to 对方 2 on a Mac recording reads 对方 2 in the readable version and the summary input", () => {
+  const ctx = setup();
+  try {
+    const { db } = ctx;
+    const { root } = macWithVoices(db, "[10:10:01] 对方 1：展架放在左边\n[10:10:04] 对方 2：橙色纸鸢交给阿林来挂\n[10:10:30] 对方 1：蓝色纸鸢也放左边",
+      [["10:10:01", "S1"], ["10:10:04", "S2"], ["10:10:30", "S1"]]);
+    expect(db.ingest([speakerEdit(root, root, 0, "对方 2")]).accepted).toBe(1);
+    expect(conversationDetail(db, root.id).turns.map(t => [t.speaker, t.text])).toEqual([
+      ["对方 2", "展架放在左边，橙色纸鸢交给阿林来挂"], ["对方 1", "蓝色纸鸢也放左边"],
+    ]);
+    expect(summarySpeakers(db, root)).toEqual(["对方 2", "对方 2", "对方 1"]);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
 // Review 2026-12-12 item 7: a clocked line with a half-width colon was accepted but missing from the readable version.
 test("clocked lines with a half-width colon stay readable and merge under their new speaker", () => {
   for (const source of ["mac.audio", "android.audio"]) {
