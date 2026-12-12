@@ -153,8 +153,8 @@ test("opaque oversized metadata cannot strand the first record on a search or so
 
 test("indexed summary search keeps two-Han endings, literal substrings, cross-field AND and live open facts", async () => {
   const store = new DistillStore(ctx.db);
-  store.upsertThread({ id: "t", title: "代号kilo", brief: "复核预算", status: "active" });
   store.upsertProject({ id: "p", name: "基线预算", confirmed: 1, keys: { repos: [], hosts: [], chats: [] } });
+  store.upsertThread({ id: "t", project_id: "p", title: "代号kilo", brief: "复核预算", status: "active" });
   const evidence = fixture({ source: "manual.note" });
   expect(ctx.db.ingest([evidence]).accepted).toBe(1);
   store.writeFact({ id: "f", thread_id: "t", kind: "open", text: "试航审批", evidence: [evidence.id], origin: "user",

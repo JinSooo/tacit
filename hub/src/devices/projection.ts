@@ -1,11 +1,11 @@
 import { readRecordQuote } from "../record-quote.ts";
 import { matchWeChatChat } from "../wechat-match.ts";
 import { QuoteMarks } from "../quote-marks.ts";
-import { publicRecord, publicThreadInput } from "../record-catalog.ts";
+import { publicRecord } from "../record-catalog.ts";
 import { createHash } from "node:crypto";
 import { toLocalIso } from "../../../packages/record/index.ts";
 import { searchSnippet } from "../../../packages/record/search-snippet.ts";
-import { AgentReads } from "../agent.ts";
+import { AgentReads, threadInputCountsSQL } from "../agent.ts";
 import { flushAgentAudit } from "../agent-audit.ts";
 import { conversationDetail } from "../conversations.ts";
 import { conversationRelistenReading, relistenReadRevision, type RelistenLine } from "../conversation-relisten.ts";
@@ -84,21 +84,8 @@ function visibilityLookup(sql: HubDB["db"]) {
     SELECT r.id FROM json_each(?) ids CROSS JOIN records r ON r.id=ids.value WHERE ${publicRecord}`);
 }
 
-// A digest may retain earlier frames, superseded facts and quotes. We only need to
-// distinguish none, some and all, so repeated IDs need no sort or deduplication.
 function threadInputCounts(hub: HubDB) {
-  // A read-only v19 snapshot can predate the sparse visibility index.
-  const visible = hub.frozen ? publicRecord : publicThreadInput;
-  return hub.db.prepare<[string, string, string, string], { total: number; allowed: number }>(`
-    WITH inputs(id) AS (
-      SELECT fr.record_id FROM assignments a JOIN frame_records fr ON fr.frame_id=a.frame_id WHERE a.thread_id=?
-      UNION ALL SELECT e.value FROM facts f JOIN json_each(f.evidence) e WHERE f.thread_id=?
-      UNION ALL SELECT fr.record_id FROM distill_state s JOIN json_each(s.v,'$.frames') f
-        JOIN frame_records fr ON fr.frame_id=f.value WHERE s.k='digest:' || ?
-      UNION ALL SELECT json_extract(q.value,'$.record_id') FROM threads t JOIN json_each(t.detail,'$.quotes') q WHERE t.id=?
-    )
-    SELECT count(*) AS total, coalesce(sum(${visible}),0) AS allowed
-    FROM inputs LEFT JOIN records r ON r.id=inputs.id`);
+  return hub.db.prepare<[string, string, string, string], { total: number; allowed: number }>(threadInputCountsSQL(hub, "?"));
 }
 
 export class Projection {

@@ -155,3 +155,34 @@ test("a saved user fact can outlive its source visibility without exposing it th
   }
   checkAudit([original, edit]);
 });
+
+for (const input of ["fact", "quote", "frame"] as const) {
+  test(`project summaries recheck child task ${input} evidence after a private correction`, () => {
+    const open = fixture({ source: "manual.note", title: "Orchard tour", body: "Inspect the public path." });
+    const original = fixture({ source: "manual.note", title: "Watering plan", body: "Water the saffron seedlings." });
+    const edit = fixture({ source: "manual.correction", corrects: original.id, title: "Revised plan",
+      body: "Use the other greenhouse.", sensitivity: "private" });
+    expect(ctx.db.ingest([open, original]).accepted).toBe(2);
+    store.upsertProject({ id: "p", name: "Orchard", keys: { repos: [cwd], hosts: [], chats: [] } });
+    store.upsertThread({ id: "t", status: "active", title: "Tour", project_id: "p" });
+    assign("t", open);
+    store.writeFact({ id: ulid(), origin: "user", project_id: "p", kind: "open", text: open.body,
+      evidence: [open.id], valid_at: open.t_start, created_at: open.t_start });
+    if (input === "fact") store.writeFact({ id: ulid(), origin: "user", thread_id: "t", kind: "open",
+      text: original.body, evidence: [original.id], valid_at: original.t_start, created_at: original.t_start });
+    if (input === "frame") assign("t", original);
+    const rewrite = () => {
+      if (input === "quote") store.upsertThread({ ...store.thread("t")!,
+        detail: { quotes: [{ record_id: original.id, text: original.body }] } });
+      store.upsertProject({ ...store.project("p")!, brief: original.body, detail: { goal: original.body } });
+    };
+    rewrite();
+    expect(read("search", { q: "saffron" }).body).toMatchObject({ projects: [{ id: "p", snippet: original.body }] });
+    expect(ctx.db.ingest([edit]).accepted).toBe(1);
+    rewrite();
+    expect(read("search", { q: "saffron" }).body).toMatchObject({ projects: [] });
+    const result = read("get", { id: "p", level: "evidence" });
+    excludes(result, [original, edit]);
+    expect(result.body).toMatchObject({ item: { facts: [{ text: open.body }], records: [{ id: open.id }] } });
+  });
+}
