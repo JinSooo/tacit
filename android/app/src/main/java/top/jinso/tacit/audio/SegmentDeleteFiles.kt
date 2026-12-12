@@ -52,7 +52,8 @@ internal class SegmentDeleteFiles(
     private val reopen: (File) -> ByteArray,
     val probe: (String) -> Unit,
 ) {
-    val stage = File(dir, "segment-pending")
+    val ready = File(dir, "segment-ready")
+    val stage get() = if (ready.exists()) ready else File(dir, "segment-pending")
 
     fun sync(directory: File) {
         check(directory.isDirectory)

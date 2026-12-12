@@ -94,6 +94,31 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
     private val indexFile = File(dir, "index.enc")
     private val indexLoadLock = Any()
+    private val cutGate = SegmentGate.forDirectory(dir)
+    private var cutEpoch = cutGate.epoch
+
+    private fun checkReadable() {
+        check(!cutGate.blocked) { "Audio replacement pending" }
+        if (cutEpoch != cutGate.epoch) synchronized(indexLoadLock) {
+            loaded = null
+            preparedIndex = null
+            cutEpoch = cutGate.epoch
+        }
+    }
+
+    internal fun <T> segmentExclusive(action: () -> T): T = synchronized(indexLoadLock) { action() }
+
+    internal fun segmentFence(ids: List<String>, blocked: Boolean) {
+        if (blocked) {
+            cutGate.blocked = true
+            ids.forEach(beforeRemoveClip)
+        } else {
+            cutGate.epoch++
+            cutGate.blocked = false
+        }
+        loaded = null
+        preparedIndex = null
+    }
     @Volatile private var loaded: JSONObject? = null
     private var preparedIndex: Pair<JSONObject, Long>? = null
     private val unreadableClipIds = mutableSetOf<String>()
@@ -102,7 +127,9 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
      * conversations and transcripts live in index.enc; each clip is `<id>.meta.enc` and each voice is
      * `<id>.speaker.enc`, so a save costs the same no matter how long recording has run.
      */
-    override val index: JSONObject get() = loaded ?: run {
+    override val index: JSONObject get() {
+        checkReadable()
+        loaded?.let { return it }
         val (head, loadMs) = synchronized(indexLoadLock) {
             val prepared = preparedIndex ?: readIndex()
             loaded = prepared.first
@@ -112,7 +139,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         val voices = head.getJSONArray("speakers").length()
         val dropped = dropUnusedSpeakers()
         loadStats = "voices=$voices loadMs=$loadMs dropped=$dropped"
-        head
+        return head
     }
 
     /** Read and decrypt the cold files before taking the runtime lock. The first locked user adopts the index. */
@@ -124,6 +151,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
 
     private fun readIndex(): Pair<JSONObject, Long> {
+        checkReadable()
         val started = System.nanoTime()
         val head = load()
         return head to (System.nanoTime() - started) / 1_000_000
@@ -188,6 +216,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         try { write(indexFile, plain) } finally { plain.fill(0) }
     }
     private fun writeItem(suffix: String, item: JSONObject) {
+        checkReadable()
         val plain = item.toString().toByteArray(Charsets.UTF_8)
         try { write(itemFile(item.getString("id"), suffix), plain) } finally { plain.fill(0) }
     }
@@ -221,6 +250,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     /** A microphone clip without any voice has nothing to keep; remove its audio and metadata right away. */
     override fun discard(clipId: String) = erase(setOf(clipId), { false }, { false })
     override fun pcm(id: String): FloatArray {
+        checkReadable()
         val bytes = read(file(id))
         try {
             if (bytes.isEmpty() || bytes.size > SAMPLE_RATE * 31 * 2 || bytes.size % 2 != 0) {
@@ -230,7 +260,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             return FloatArray(bytes.size / 2) { buf.short / 32768f }
         } finally { bytes.fill(0) }
     }
-    override fun exists(id: String) = file(id).isFile
+    override fun exists(id: String) = !cutGate.blocked && file(id).isFile
 
     /** Read the committed files directly. Normal index loading also migrates files and sweeps orphans. */
     private fun publishedClipIds(protection: AudioCleanupProtection,
@@ -309,6 +339,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
 
     private fun readCleanupFile(file: File): ByteArray? {
+        checkReadable()
         val committed = File(file.path + ".bak").takeIf { it.isFile } ?: file.takeIf { it.isFile } ?: return null
         val encrypted = committed.readBytes()
         // Cleanup reads cannot create a wrapping key even when the directory has been damaged.
@@ -390,6 +421,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
 
     /** Overwrite only the selected PCM bytes, preserving exact sample positions and the file's length. */
     override fun silenceSamples(id: String, ranges: List<IntRange>): Boolean {
+        checkReadable()
         val target = file(id)
         val bytes = read(target)
         try {
@@ -452,6 +484,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
     private fun removeMeta(id: String) = removeAtomic(itemFile(id, META))
     internal fun removeAtomic(target: File) {
+        checkReadable()
         listOf(target, File(target.path + ".bak"), File(target.path + ".new")).forEach {
             if (it.exists()) check(it.delete()) { "Audio cleanup failed" }
         }

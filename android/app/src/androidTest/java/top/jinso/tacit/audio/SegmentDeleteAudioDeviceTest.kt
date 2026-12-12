@@ -4,6 +4,13 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONArray
+import top.jinso.tacit.core.Draft
+import top.jinso.tacit.core.Ids
+import top.jinso.tacit.data.Preferences
+import top.jinso.tacit.data.Vault
+import top.jinso.tacit.sources.Sources
+import java.io.IOException
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -113,5 +120,247 @@ class SegmentDeleteAudioDeviceTest {
         original.writeBytes(bytes)
         assertThrows(CorruptAudioFile::class.java) { files.stagePcm(b.copy(ciphertext = original.cutDigest()), listOf(cut)) }
         assertTrue(files.stage.listFiles()!!.isEmpty())
+    }
+
+    private val recovery = fixture.getJSONObject("recovery")
+    private val expected = recovery.getJSONObject("expectedAfterResume")
+    private class Interruption : RuntimeException()
+
+    private inner class Lab(val context: Context) : AutoCloseable {
+        val prefs = Preferences(context).apply { setEnabled(Sources.AUDIO, true) }
+        var vault = Vault(context, prefs)
+        val stopped = mutableListOf<String>()
+        var store = EncryptedAudioStore(context, beforeRemoveClip = { stopped.add(it) })
+        val lock = Any()
+        val blocks = List(2) { block(store, 0 until audio.getInt("validFrames")) }
+        val roots = blocks.mapIndexed { number, block ->
+            val lines = listOf("竹篮装好。", "薄荷蜜罐", "领取纸箱。")
+            val body = lines.joinToString("\n") { "对方：$it" }
+            val id = checkNotNull(vault.ingest(Draft(Sources.AUDIO, "合成", body, 100000, 106000,
+                sourceRef = "audio:${block.id}", method = "asr", private = number == 0)))
+            val clip = store.clips().single { it.audioClipId() == block.id }
+            clip.put("analyzed", true).put("conversation", "lab")
+            val saved = JSONArray()
+            val endpoints = listOf(0, cut.first.toInt(), (cut.last + 1).toInt(), block.count)
+            for ((i, line) in lines.withIndex()) {
+                val row = JSONObject().put("start", endpoints[i]).put("length", endpoints[i + 1] - endpoints[i])
+                    .put("speaker", "lab")
+                saved.put(JSONObject(row.toString()).put("text", line).put("label", 1))
+                clip.getJSONArray("utterances").put(row.put("record", id).put("done", true))
+            }
+            val transcripts = store.index.optJSONArray("transcripts") ?: JSONArray().also { store.index.put("transcripts", it) }
+            transcripts.put(JSONObject().put("recordId", id).put("clipId", block.id).put("conversationId", "lab")
+                .put("start", 100000).put("end", 106000).put("utterances", saved))
+            store.save(clip)
+            SegmentRoot(id, block.id, listOf(0, 2).map { SegmentFragment(Ids.next(), Ids.next(), listOf(it)) })
+        }
+        val plan = SegmentDeletePlan("lab", Ids.next(), "phone-1", "manifest-1", 2, 3, cut, blocks, roots)
+        init { vault.excludeFromSummaries(listOf(roots.last().id)) }
+        fun engine(probe: (String) -> Unit = {}) = SegmentDeleteAudio(store, vault, lock, probe)
+        fun reopen() {
+            vault.close()
+            vault = Vault(context, prefs)
+            store = EncryptedAudioStore(context, beforeRemoveClip = { stopped.add(it) })
+        }
+        override fun close() = vault.close()
+
+        fun blocked() {
+            assertThrows(IllegalStateException::class.java) { store.pcm(blocks.first().id) }
+            assertThrows(IllegalStateException::class.java) { store.prune(1, Long.MAX_VALUE) }
+            assertThrows(IllegalStateException::class.java) { store.sweep() }
+            assertThrows(IllegalStateException::class.java) { vault.get(roots.first().id) }
+            assertThrows(IllegalStateException::class.java) { vault.uploadableWire(roots.last().id) }
+            assertThrows(IllegalStateException::class.java) { vault.phoneExportSnapshot() }
+        }
+        fun original() {
+            assertFalse(store.segmentFiles().stage.exists())
+            for (b in blocks) {
+                assertEquals(b.ciphertext, store.segmentFiles().original(b.name).cutDigest())
+                assertArrayEquals(FloatArray(b.count) { signal(it) / 32768f }, store.pcm(b.id), 0f)
+            }
+            for (r in roots) assertTrue(vault.get(r.id)!!.body.contains("薄荷蜜罐"))
+            assertEquals(roots.size, store.transcripts().size)
+        }
+        fun cleaned() {
+            val files = store.segmentFiles()
+            assertFalse(files.stage.exists())
+            assertEquals(expected.getInt("newRoots").toLong(), vault.count())
+            assertEquals(expected.getInt("newRoots"), store.transcripts().size)
+            assertFalse(store.index.toString().contains("薄荷蜜罐"))
+            assertEquals(expected.getInt("oldReadable"), vault.list("薄荷蜜罐").size)
+            assertEquals(expected.getInt("oldFiles"), files.dir.listFiles()!!.count { f ->
+                f.isFile && blocks.any { it.ciphertext == f.cutDigest() }
+            })
+            for (b in blocks) {
+                assertArrayEquals(FloatArray(b.count) { if (it.toLong() in cut) 0f else signal(it) / 32768f }, store.pcm(b.id), 0f)
+            }
+            for ((i, root) in roots.withIndex()) {
+                assertTrue(vault.isRecordDeleted(root.id))
+                assertNull(vault.wire(root.id))
+                for ((j, f) in root.fragments.withIndex()) {
+                    val record = checkNotNull(vault.get(f.id))
+                    assertEquals(if (i == 0) "private" else "normal", record.sensitivity)
+                    assertEquals(i == 1, f.id in vault.summaryExclusions(listOf(f.id)))
+                    assertEquals(if (j == 0) "对方：竹篮装好。" else "对方：领取纸箱。", record.body)
+                    val detail = AudioLedger(store).renderDetails(mapOf(f.id to record.body),
+                        hasPlayableRecord = vault::hasPlayableAudioTranscript).getValue(f.id)
+                    assertEquals(1, detail.audio.size)
+                }
+            }
+            assertTrue(vault.pendingActivityAudio().isEmpty())
+        }
+    }
+
+    private fun lab(test: Lab.() -> Unit) = isolated { context -> Lab(context).use { it.test() } }
+
+    @Test fun A03_prepareAndAbort() {
+        val names = recovery.getJSONArray("abortAt")
+        repeat(names.length()) { index -> lab {
+            val stop = names.getString(index)
+            val crash = engine { if (it == stop) throw Interruption() }
+            if (stop == "beforeHubCommit") {
+                val prepared = crash.prepare(plan)
+                assertEquals(prepared, engine().prepare(plan))
+                assertTrue(stopped.containsAll(blocks.map { it.id }))
+                blocked()
+            } else assertThrows(Interruption::class.java) { crash.prepare(plan) }
+            reopen()
+            val state = engine().recover { null }
+            assertNotNull(state)
+            if (stop == "beforeHubCommit") blocked()
+            assertEquals(SegmentPhase.ABORTED, engine().recover { SegmentDecision.Abort }?.phase)
+            reopen()
+            original()
+        } }
+    }
+
+    @Test fun A03_resumeEveryPhase() {
+        val names = recovery.getJSONArray("resumeAt")
+        repeat(names.length()) { index -> lab {
+            val stop = names.getString(index)
+            val prepared = engine().prepare(plan)
+            val commit = SegmentDecision.Commit(17)
+            val crash = engine { if (it == stop) throw Interruption() }
+            when (stop) {
+                "hubCommitted" -> Unit // First local knowledge of the commit arrives after restart.
+                "beforeAck", "ackLost" -> crash.decide(prepared, commit)
+                else -> assertThrows(Interruption::class.java) { crash.decide(prepared, commit) }
+            }
+            reopen()
+            if (engine().pending() != null) blocked()
+            engine().recover { check(stop == "hubCommitted"); commit }
+            val cleaned = engine().unacknowledged().single()
+            assertEquals(expected.getString("final"), cleaned.phase.name.lowercase())
+            assertEquals(17L, cleaned.seq)
+            assertEquals(cleaned, engine().decide(prepared, commit))
+            assertThrows(IllegalStateException::class.java) { engine().decide(prepared, SegmentDecision.Abort) }
+            engine().acknowledge(cleaned)
+            engine().acknowledge(cleaned)
+            reopen()
+            assertTrue(engine().unacknowledged().isEmpty())
+            cleaned()
+        } }
+    }
+
+    @Test fun A03_everyFlushAndRename() {
+        // Enumerate occurrences, not just unique labels: a failure on the second block has a different recovery path.
+        val points = mutableListOf<String>()
+        val commit = SegmentDecision.Commit(1)
+        fun io(label: String) = label.endsWith("Sync") || label.endsWith("Rename")
+        lab {
+            val cut = engine { if (io(it)) points += it }
+            cut.decide(cut.prepare(plan), commit)
+        }
+        assertTrue(points.containsAll(listOf("beforeDirSync", "afterDirSync", "beforeFileSync", "afterFileSync",
+            "beforeRename", "afterRename")))
+        for (point in points.indices) lab {
+            var occurrence = 0
+            val crash = engine { if (io(it) && occurrence++ == point) throw Interruption() }
+            assertThrows(Interruption::class.java) { crash.decide(crash.prepare(plan), commit) }
+            reopen()
+            val progress = checkNotNull(engine().pending())
+            if (progress.seq == 0L) {
+                engine().recover { SegmentDecision.Abort }
+                original()
+            } else {
+                engine().recover { error("Commit already durable") }
+                cleaned()
+            }
+        }
+    }
+
+    @Test fun A03_diskFullAndUnavailableKey() {
+        lab {
+            val full = engine { if (it == "beforeFileSync") throw IOException("ENOSPC") }
+            assertThrows(IOException::class.java) { full.prepare(plan) }
+            reopen()
+            engine().recover { SegmentDecision.Abort }
+            original()
+        }
+        lab {
+            val prepared = engine().prepare(plan)
+            val noKey = EncryptedAudioStore(store.segmentFiles().dir, { error("unavailable") })
+            assertThrows(IllegalStateException::class.java) {
+                SegmentDeleteAudio(noKey, vault, lock).decide(prepared, SegmentDecision.Commit(1))
+            }
+            blocked()
+            reopen()
+            engine().recover { error("Commit already durable") }
+            cleaned()
+        }
+    }
+
+    @Test fun A03_damagedManifestAndStalePlans() {
+        lab {
+            val prepared = engine().prepare(plan)
+            val files = store.segmentFiles()
+            File(files.stage, "index.enc").writeBytes(byteArrayOf(1))
+            assertThrows(IllegalStateException::class.java) { engine().prepare(plan) }
+            assertThrows(IllegalStateException::class.java) { engine().prepare(plan.copy(origin = "other")) }
+            assertThrows(IllegalStateException::class.java) {
+                engine().decide(prepared.copy(hub = "other"), SegmentDecision.Commit(1))
+            }
+            blocked()
+            engine().decide(prepared, SegmentDecision.Commit(1))
+            cleaned()
+            assertThrows(IllegalStateException::class.java) { engine().prepare(plan.copy(opId = Ids.next())) }
+        }
+        lab {
+            val prepared = engine().prepare(plan)
+            val files = store.segmentFiles()
+            val old = files.original("index.enc")
+            val synthetic = old.readBytes()
+            File(files.stage, old.name).writeBytes(byteArrayOf(1))
+            old.writeBytes(byteArrayOf(1))
+            assertThrows(IllegalStateException::class.java) { engine().decide(prepared, SegmentDecision.Commit(1)) }
+            reopen()
+            blocked()
+            // Restore only the test's damaged input under the fence. A committed cut can never be cancelled.
+            old.writeBytes(synthetic)
+            engine().recover { error("Commit already durable") }
+            cleaned()
+        }
+    }
+
+    @Test fun A03_upgradeKeepsExistingHistoryAndAudio() = lab {
+        vault.close()
+        val key = top.jinso.tacit.data.Keys(context).databaseKey(true)
+        try {
+            val db = net.zetetic.database.sqlcipher.SQLiteDatabase.openOrCreateDatabase(
+                File(context.noBackupFilesDir, "history.db"), key, null,
+                net.zetetic.database.DatabaseErrorHandler { _, error -> throw error })
+            try {
+                db.execSQL("DROP TRIGGER remove_segment_cut_ref")
+                db.execSQL("DROP TABLE segment_cut_refs")
+                db.execSQL("DROP TABLE segment_cut_ops")
+            } finally { db.close() }
+        } finally { key.fill(0) }
+        vault = Vault(context, prefs)
+        original()
+        assertNull(engine().pending())
+        val prepared = engine().prepare(plan)
+        engine().decide(prepared, SegmentDecision.Commit(1))
+        reopen()
+        cleaned()
     }
 }

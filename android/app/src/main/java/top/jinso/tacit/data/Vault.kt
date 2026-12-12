@@ -8,6 +8,10 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import net.zetetic.database.sqlcipher.SQLiteDatabase
+import top.jinso.tacit.audio.SegmentDeleteJournal
+import top.jinso.tacit.audio.SegmentDeletePlan
+import top.jinso.tacit.audio.SegmentPhase
+import top.jinso.tacit.audio.publishedUtteranceText
 import top.jinso.tacit.audio.AudioRecordDeletion
 import top.jinso.tacit.audio.PENDING_AUDIO_SEED
 import top.jinso.tacit.audio.PHONE_RELISTEN_ENABLED
@@ -37,7 +41,98 @@ class Vault(
     private val onTranscriptInvalidated: (String) -> Unit = {},
     private val onSendableChange: () -> Unit = {},
 ) {
-    private val db: SQLiteDatabase
+    private val storage: SQLiteDatabase
+    private val db: SQLiteDatabase get() {
+        check(!segmentBlocked || segmentWriter === Thread.currentThread()) { "Audio replacement pending" }
+        return storage
+    }
+    // The existing audio head is a single file. Keep History behind the same barrier until that head
+    // and its SQL transaction agree. Authentication and decision lookup must still work offline/restart.
+    internal val segmentJournal: SegmentDeleteJournal
+    private var segmentBlocked = false
+    private var segmentWriter: Thread? = null
+
+    @Synchronized internal fun <T> segmentWrite(action: () -> T): T {
+        check(segmentWriter == null)
+        segmentWriter = Thread.currentThread()
+        try { return action() } finally {
+            segmentWriter = null
+            segmentBlocked = true
+            segmentBlocked = segmentJournal.status() != null
+        }
+    }
+
+    internal fun validateSegment(plan: SegmentDeletePlan, oldHead: JSONObject) {
+        check(Thread.holdsLock(this))
+        val ids = plan.roots.mapTo(mutableSetOf()) { it.id }
+        requireLocalActivityRecords(ids)
+        check(deletionTargets(ids).values.flatten().toSet() == ids) // Never guess how to split an edit.
+        val transcripts = oldHead.getJSONArray("transcripts")
+        for (root in plan.roots) {
+            check(hasLocalAudioTranscript(root.clip, root.id))
+            val text = checkNotNull(get(root.id)).body.split('\n')
+            val saved = (0 until transcripts.length()).map(transcripts::getJSONObject)
+                .single { it.getString("recordId") == root.id }.getJSONArray("utterances")
+            val published = (0 until saved.length()).mapNotNull { publishedUtteranceText(saved.getJSONObject(it)) }
+            check(text.map { it.substringAfter('：', "") } == published)
+            for (fragment in root.fragments) {
+                check(get(fragment.id) == null && !isRecordDeleted(fragment.id) &&
+                    !hasTombstone("${Sources.AUDIO}:${fragment.ref}"))
+                db.rawQuery("SELECT 1 FROM records WHERE source=? AND ref=?", arrayOf(Sources.AUDIO, fragment.ref))
+                    .use { check(!it.moveToFirst()) }
+            }
+        }
+        exportRevision++
+    }
+
+    /** Called under the audio and Vault locks. The durable phase and every record change commit together. */
+    internal fun switchSegment(plan: SegmentDeletePlan, head: JSONObject) {
+        check(Thread.holdsLock(this))
+        transaction {
+            val roots = plan.roots.map { it.id }
+            val exclusions = summaryExclusions(roots)
+            val old = roots.associateWith { checkNotNull(wire(it)).let(::JSONObject) }
+            val transcripts = head.getJSONArray("transcripts")
+            for (id in roots) {
+                val scope = participantScope(id)
+                for (participant in conversationAliases.forScope(scope).keys) conversationAliases.remove(scope, participant)
+            }
+            check(deleteTrees(roots, null, false).second == roots.toSet())
+            for (root in plan.roots) for (fragment in root.fragments) {
+                val source = old.getValue(root.id)
+                val lines = source.getString("body").split('\n')
+                val body = fragment.lines.joinToString("\n") { lines[it] }
+                check(Secrets.redact(body).text == body)
+                val row = (0 until transcripts.length()).map(transcripts::getJSONObject)
+                    .single { it.getString("recordId") == fragment.id }
+                val offset = OffsetDateTime.parse(source.getString("t_start")).offset
+                fun time(name: String) = Instant.ofEpochMilli(row.getLong(name)).atOffset(offset).toString()
+                val wire = JSONObject(source, arrayOf("schema", "device", "source", "sensitivity"))
+                    .put("id", fragment.id).put("source_ref", fragment.ref).put("kind", "span")
+                    .put("title", "录音").put("body", body).put("t_start", time("start")).put("t_end", time("end"))
+                    .put("capture", JSONObject().put("method", "asr"))
+                source.optJSONObject("context")?.optJSONObject("extra")?.optString("conversation_scene_id")
+                    ?.takeIf { it.isNotEmpty() }?.let {
+                        wire.put("context", JSONObject().put("extra", JSONObject().put("conversation_scene_id", it)))
+                    }
+                // Already assigned on the hub. Never put this fragment into the ordinary backfill queue.
+                check(insertLocalRecord(wire, localOnlyAudio = true) == fragment.id)
+                db.execSQL("INSERT INTO segment_cut_refs VALUES(?,?)", arrayOf(fragment.id, root.clip))
+                if (root.id in exclusions) db.execSQL("INSERT INTO summary_exclusions VALUES(?)", arrayOf(fragment.id))
+            }
+            segmentJournal.advance(plan.opId, SegmentPhase.SWITCHED)
+        }
+        changes.value++
+    }
+
+    internal fun verifySegment(plan: SegmentDeletePlan) {
+        check(Thread.holdsLock(this))
+        for (root in plan.roots) {
+            check(isRecordDeleted(root.id) && get(root.id) == null)
+            for (fragment in root.fragments) check(hasLocalAudioTranscript(root.clip, fragment.id))
+        }
+    }
+
     private val localActivities by lazy { LocalActivityDescriptions(db) }
     private val conversationAliases by lazy { ConversationAliases(db) }
     private val recentOperations by lazy { RecentOperationStore(db) }
@@ -70,7 +165,7 @@ class Vault(
         System.loadLibrary("sqlcipher")
         val file = File(context.noBackupFilesDir, "history.db")
         val key = Keys(context).databaseKey(file.exists())
-        try { db = SQLiteDatabase.openOrCreateDatabase(file, key, null, net.zetetic.database.DatabaseErrorHandler { _, error -> throw error }) }
+        try { storage = SQLiteDatabase.openOrCreateDatabase(file, key, null, net.zetetic.database.DatabaseErrorHandler { _, error -> throw error }) }
         finally { key.fill(0) }
         db.rawQuery("PRAGMA secure_delete=ON", emptyArray<String>()).use { check(it.moveToFirst() && it.getInt(0)==1) }
         db.rawQuery("PRAGMA journal_mode=DELETE", emptyArray<String>()).use { check(it.moveToFirst() && it.getString(0).equals("delete",ignoreCase=true)) }
@@ -144,6 +239,8 @@ class Vault(
         operationDestination = syncConnection().liveDestination()
         withOperationJournal { }
         clearPreviousRecentDeliveries()
+        segmentJournal = SegmentDeleteJournal(storage)
+        segmentBlocked = segmentJournal.status() != null
     }
 
     private fun migrateDeliveryScope() {
@@ -1130,7 +1227,7 @@ class Vault(
 
     @Synchronized fun delete(id: String): Int = deleteRecords(listOf(id)).first
 
-    @Synchronized internal fun localActivityDescriptions(): List<LocalActivityDescription> = localActivities.read()
+    @Synchronized internal fun localActivityDescriptions(): List<LocalActivityDescription> = db.let { localActivities.read() }
 
     @Synchronized internal fun saveLocalActivityDescription(ids: Set<String>, description: String) {
         transaction {
@@ -1301,8 +1398,9 @@ class Vault(
 
     /** Publication must be present in this phone's encrypted History, independently of the audio ledger. */
     @Synchronized internal fun hasLocalAudioTranscript(clipId: String, recordId: String): Boolean =
-        db.rawQuery("SELECT body,wire FROM records WHERE id=? AND source=? AND ref=?",
-            arrayOf(recordId, Sources.AUDIO, audioSourceRef(clipId))).use { row ->
+        db.rawQuery("""SELECT body,wire FROM records WHERE id=? AND source=? AND
+            (ref=? OR EXISTS (SELECT 1 FROM segment_cut_refs WHERE root=records.id AND clip=?))""",
+            arrayOf(recordId, Sources.AUDIO, audioSourceRef(clipId), clipId)).use { row ->
             row.moveToFirst() && row.getString(0).isNotBlank() && JSONObject(row.getString(1)).let { wire ->
                 wire.optString("device") == prefs.device && wire.optJSONObject("capture")?.optString("method") == "asr"
             }
@@ -1343,7 +1441,7 @@ class Vault(
     }
 
     @Synchronized internal fun syncConnection(): JSONObject? =
-        db.rawQuery("SELECT data FROM sync_connection WHERE slot=1", emptyArray<String>()).use {
+        storage.rawQuery("SELECT data FROM sync_connection WHERE slot=1", emptyArray<String>()).use {
             if (it.moveToFirst()) JSONObject(it.getString(0)) else null
         }
 
@@ -1364,7 +1462,7 @@ class Vault(
     }
 
     @Synchronized internal fun pairingKey(hub: String): Pair<String, String>? =
-        db.rawQuery("SELECT public,wrapped FROM sync_pairing_keys WHERE hub=?", arrayOf(hub)).use {
+        storage.rawQuery("SELECT public,wrapped FROM sync_pairing_keys WHERE hub=?", arrayOf(hub)).use {
             if (it.moveToFirst()) it.getString(0) to it.getString(1) else null
         }
 
@@ -1786,7 +1884,7 @@ class Vault(
         if (record.getString("sensitivity") == "private") localActivities.removeFor(root)
     }
 
-    @Synchronized fun close() { db.close() }
+    @Synchronized fun close() { storage.close() }
     private companion object {
         const val CHAT_AND_MICROPHONE_SCOPE = 1
         const val RECORD_VERSIONS = """WITH RECURSIVE tree(id) AS (

@@ -37,7 +37,7 @@ internal fun retainedTranscriptAudio(
     val clipId = clip.getString("id")
     val clipStart = clip.getLong("start")
     if (transcript.getString("clipId") != clipId || AudioPolicy.expired(clipStart, now, days) ||
-        !exists(clipId) || !publishedAudioClip(clip, listOf(transcript), hasLocalRecord)) return emptyMap()
+        !exists(clipId) || !publishedAudioClip(clipForRecord(clip, transcript), listOf(transcript), hasLocalRecord)) return emptyMap()
     val expiresAt = if (days > 0) clipStart + days * 86_400_000L + 1 else null
     val recordId = transcript.getString("recordId")
     val samples = clip.getInt("samples")
@@ -71,4 +71,12 @@ internal fun retainedTranscriptAudio(
             put(index, RetainedUtterance(audio, expiresAt))
         }
     }
+}
+
+
+// A cut can leave multiple roots in one physical block. Check the exact rows of this root.
+private fun clipForRecord(clip: JSONObject, transcript: JSONObject): JSONObject {
+    if (!clip.optBoolean("segmentSplit")) return clip
+    val rows = clip.getJSONArray("utterances").objects().filter { it.optString("record") == transcript.getString("recordId") }
+    return JSONObject(clip, clip.keys().asSequence().toList().toTypedArray()).put("utterances", org.json.JSONArray(rows))
 }
