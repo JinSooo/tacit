@@ -211,6 +211,28 @@ func aacCodecRoundTripInMemory() throws {
   #expect(!FileManager.default.fileExists(atPath: try store.directory(for: meta).appendingPathComponent("mic-0001.enc").path))
 }
 
+@Test(arguments: [false, true])
+func inventoryRejectsReplacedDirectoriesEvenWithWarmCache(replaceDay: Bool) throws {
+  let fm = FileManager.default
+  let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? fm.removeItem(at: root) }
+  let store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
+  let meta = AudioMetadata(start: Date(timeIntervalSince1970: 1_794_000_000))
+  try store.writeMetadata(meta)
+  #expect(try store.conversations(readOnly: true) == [meta])
+
+  // 移走目录再用链接指回它，meta.json 的 inode 和时间都没变，仍须拒绝。
+  let conversation = try store.directory(for: meta)
+  let dir = replaceDay ? conversation.deletingLastPathComponent() : conversation
+  let outside = root.appendingPathComponent("outside")
+  try fm.moveItem(at: dir, to: outside)
+  try fm.createSymbolicLink(at: dir, withDestinationURL: outside)
+  #expect(throws: AudioError.self) { try store.conversations(readOnly: true) }
+  try fm.removeItem(at: dir)
+  try fm.moveItem(at: outside, to: dir)
+  #expect(try store.conversations(readOnly: true) == [meta])
+}
+
 /// 盘点缓存（2026-11-18）：另一个进程改写、删除或换成链接后，下一次盘点必须看到。
 @Test func inventoryCacheSeesOtherWritersDeletesAndLinks() throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
