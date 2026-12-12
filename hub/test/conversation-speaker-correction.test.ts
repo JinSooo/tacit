@@ -305,6 +305,36 @@ test("a line changed to a speaker whose voice is me or a confirmed name reads an
 });
 
 // Review 2026-12-12 round 2 item 2: two people saying the same sentence lost the second one once a line carried a role.
+// Final review 2026-12-12 items 1 and 3: only a numbered "对方 N" borrows a confirmed voice, and only when all
+// of that number's visible unchanged lines agree on it.
+test("a changed line borrows a confirmed voice only for a numbered speaker whose visible lines all agree", () => {
+  const cases: { body: string; voices: [string, string][]; confirm: string; hide?: string; to: string; reads: string[] }[] = [
+    { body: "[10:10:01] 对方 1：展架放在左边\n[10:10:04] 对方：橙色纸鸢交给我来挂", voices: [["10:10:01", "S1"], ["10:10:04", "S2"]],
+      confirm: "is_me=1,status='confirmed'", to: "对方", reads: ["对方", "我"] },
+    { body: "[10:10:01] 对方 1：展架放在左边\n[10:10:04] 我：橙色纸鸢交给我来挂", voices: [["10:10:01", "S1"], ["10:10:04", "S2"]],
+      confirm: "name='小橙',status='confirmed'", to: "我", reads: ["我", "小橙"] },
+    { body: "[10:10:01] 对方 1：展架放在左边\n[10:10:04] 对方 2：橙色纸鸢交给我来挂\n[10:10:30] 对方 2：蓝色纸鸢也放左边",
+      voices: [["10:10:01", "S1"], ["10:10:04", "S2"], ["10:10:30", "S3"]], confirm: "is_me=1,status='confirmed'", to: "对方 2",
+      reads: ["对方 2", "我", "对方 2"] },
+    { body: "[10:10:01] 对方 1：展架放在左边\n[10:10:04] 对方 2：橙色纸鸢交给我来挂", voices: [["10:10:01", "S1"], ["10:10:04", "S2"]],
+      confirm: "is_me=1,status='confirmed'", hide: "10:10:04", to: "对方 2", reads: ["对方 2"] },
+  ];
+  for (const sample of cases) {
+    const ctx = setup();
+    try {
+      const { db } = ctx;
+      const { root, ref } = macWithVoices(db, sample.body, sample.voices);
+      db.db.prepare(`UPDATE speakers SET ${sample.confirm} WHERE id='S2'`).run();
+      if (sample.hide) db.db.prepare("UPDATE conversation_lines SET hidden=1 WHERE conversation_ref=? AND at=?").run(ref, sample.hide);
+      expect(db.ingest([speakerEdit(root, root, 0, sample.to)]).accepted).toBe(1);
+      expect(conversationDetail(db, root.id).turns.map(t => t.speaker), sample.to).toEqual(sample.reads);
+      expect(summarySpeakers(db, root), sample.to).toEqual(sample.reads);
+    } finally {
+      ctx.cleanup();
+    }
+  }
+});
+
 test("two people saying the same sentence both stay when one line is confirmed as me, before and after an edit", () => {
   const ctx = setup();
   try {

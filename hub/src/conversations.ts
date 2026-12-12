@@ -452,13 +452,16 @@ function visibleRecordLines<T extends { clock?: string; label: string; speaker_i
   const written = (label: string) => known ? label.replace(/^对方[ \t\u3000]*0*([0-9]+)$/u, "对方 $1") : label;
   const roleOf = (line: T, clock: string) => original && (["self", "other"] as const)
     .find(role => overrides.has(lineRoleKey(record.id, lineIndex(line), clock, role)));
-  // A changed line takes the voice that "我" or a confirmed name was given on this speaker's unchanged lines.
+  // A line changed to a numbered "对方 N" takes the voice that "我" or a confirmed name was given on that
+  // number's visible, unchanged lines, but only when every one of them names the same voice. "我" and a bare
+  // "对方" are what the user chose and never borrow a voice; hidden lines are not evidence.
+  const numbered = /^对方 [0-9]+$/u;
   const voices = new Map<string, string | null>();
   if (known) for (const line of lines) {
-    const voice = line.clock && !relabeled.has(lineIndex(line)) && !roleOf(line, line.clock)
-      ? known(overrides.get(line.clock)?.speaker_id) : undefined;
-    if (!voice) continue;
-    const label = written(line.label);
+    if (!line.clock || relabeled.has(lineIndex(line)) || roleOf(line, line.clock)) continue;
+    const o = overrides.get(line.clock), label = written(line.label);
+    if (o?.hidden || !numbered.test(label)) continue;
+    const voice = known(o?.speaker_id) ?? null;
     voices.set(label, voices.has(label) && voices.get(label) !== voice ? null : voice);
   }
   return lines.flatMap(line => {
