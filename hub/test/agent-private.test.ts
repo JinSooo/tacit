@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { toLocalIso, ulid, type RecordV1 } from "../../packages/record/index.ts";
+import { currentNow } from "../src/now-status.ts";
 import { AgentReads } from "../src/agent.ts";
 import { setParticipantAlias } from "../src/conversation-participant-alias-write.ts";
 import { dayStep, distillRound, type LLM } from "../src/distill/run.ts";
@@ -258,3 +259,21 @@ test("empty search does not distinguish private-only storage from an empty libra
   expect(ctx.db.ingest([fixture({ source: "manual.correction", corrects: original.id, sensitivity: "private" })]).accepted).toBe(1);
   expect(search()).toEqual(empty);
 });
+
+for (const hours of [1, 25]) {
+  test(`now ignores a private correction to activity from ${hours} hours ago in both AI and app status`, () => {
+    const now = Date.now();
+    const original = fixture({ source: "manual.note", t_start: toLocalIso(now - hours * 3600_000) });
+    const edit = fixture({ source: "manual.correction", corrects: original.id, sensitivity: "private",
+      t_start: toLocalIso(now - 1000), body: "Private change to the route." });
+    const status = () => ({ agent: read("now").body, app: currentNow(ctx.db, now) });
+    const empty = status();
+    expect(ctx.db.ingest([original]).accepted).toBe(1);
+    const visible = status();
+    expect(visible.app).not.toBeNull();
+    expect(visible.agent).not.toEqual(empty.agent);
+    expect(ctx.db.ingest([edit]).accepted).toBe(1);
+    expect(status()).toEqual(empty);
+    expect(ctx.db.effective(original.id)?.body).toBe(edit.body);
+  });
+}
