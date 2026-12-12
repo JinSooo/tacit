@@ -105,5 +105,91 @@
     "evidence": [{"n": 1, "quote": "[14:40:15] 对方 2：灯塔折页用了黛青色。"}],
     "output": {"status": "answer", "sentences": [{"text": "黛青色。", "cites": [1]}], "queries": []},
     "expected": {"status": "answered", "sentences": [{"text": "黛青色。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "an explicit quantity is not a sum of search hits",
+    "question": "灯塔折页最终印几份？",
+    "evidence": [{"n": 1, "quote": "灯塔折页最终印300份。"}],
+    "output": {"status": "answer", "sentences": [{"text": "灯塔折页最终印300份。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "灯塔折页最终印300份。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "one source states an English quantity",
+    "language": "en",
+    "question": "How many samples did we approve?",
+    "evidence": [{"n": 1, "quote": "We approved 300 samples."}],
+    "output": {"status": "answer", "sentences": [{"text": "We approved 300 samples.", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "We approved 300 samples.", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a spelled-out quantity is also explicit",
+    "question": "灯塔折页最终印几份？",
+    "evidence": [{"n": 1, "quote": "灯塔折页最终印三百份。"}],
+    "output": {"status": "answer", "sentences": [{"text": "灯塔折页最终印三百份。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "灯塔折页最终印三百份。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a speaker label and date are not quantities",
+    "question": "灯塔折页印几份？",
+    "evidence": [{"n": 1, "quote": "[10:30:15] 对方 2：灯塔折页12月8日送印。"}],
+    "output": {"status": "answer", "sentences": [{"text": "[10:30:15] 对方 2：灯塔折页12月8日送印。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "本次核对了 1 条不同的原始记录，不能据此确定实际总数。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "one sampled quantity cannot establish a total",
+    "partial": true,
+    "question": "灯塔折页印几份？",
+    "evidence": [{"n": 1, "quote": "灯塔折页印300份。"}],
+    "output": {"status": "answer", "sentences": [{"text": "灯塔折页印300份。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "本次核对了 1 条不同的原始记录，不能据此确定实际总数。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "do not generalize the first of several quantities",
+    "question": "灯塔折页印几份？",
+    "evidence": [{"n": 1, "quote": "灯塔折页印300份。", "at": "2026-12-09T10:00:00+08:00"}, {"n": 2, "quote": "灯塔折页加印200份。"}],
+    "output": {"status": "answer", "sentences": [{"text": "灯塔折页印300份。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "本次核对了 2 条不同的原始记录，不能据此确定实际总数。", "cites": [1, 2]}], "evidence": [1, 2]}
+  },
+  {
+    "name": "a directly cited total still needs checking for later amendments",
+    "question": "灯塔折页一共印几份？",
+    "evidence": [{"n": 1, "quote": "灯塔折页一共印300份。", "at": "2026-12-09T10:00:00+08:00"}, {"n": 2, "quote": "灯塔改为500份。"}],
+    "output": {"status": "answer", "sentences": [{"text": "灯塔折页一共印300份。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“灯塔改为500份。”", "cites": [2]}, {"text": "原话是“灯塔折页一共印300份。”", "cites": [1]}], "evidence": [1, 2]}
+  },
+  {
+    "name": "calendar periods are not a request for extremes",
+    "language": "en",
+    "partial": true,
+    "question": "What color did we choose last week?",
+    "evidence": [{"n": 1, "quote": "We chose blue last week."}],
+    "output": {"status": "answer", "sentences": [{"text": "We chose blue last week.", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "We chose blue last week.", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "relative dates remain valid in a partial search",
+    "language": "en",
+    "partial": true,
+    "question": "What did we print last Friday?",
+    "evidence": [{"n": 1, "quote": "We printed the cover."}],
+    "output": {"status": "answer", "sentences": [{"text": "We printed the cover.", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "We printed the cover.", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "temporal phrases in Chinese do not ask for counts",
+    "partial": true,
+    "question": "前几天选的什么颜色？",
+    "evidence": [{"n": 1, "quote": "选了黛青色。"}],
+    "output": {"status": "answer", "sentences": [{"text": "选了黛青色。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "选了黛青色。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "asking for the last occurrence still requires completeness",
+    "language": "en",
+    "partial": true,
+    "question": "When was the last delivery?",
+    "evidence": [{"n": 1, "quote": "We delivered on Friday."}],
+    "output": {"status": "answer", "sentences": [{"text": "We delivered on Friday.", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "Only part of the original text was checked. The complete result is unknown.", "cites": [1]}], "evidence": [1]}
   }
 ]
