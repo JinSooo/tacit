@@ -43,6 +43,7 @@ import top.jinso.tacit.summary.SummaryWorker
 import top.jinso.tacit.wechat.WeChatChatMatch
 import top.jinso.tacit.wechat.WeChatMessage
 import java.io.IOException
+import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
 
 private const val ASK_CALL_WAIT_MS = 230_000L
@@ -546,7 +547,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
 
     /** A failed route probe can fall back to the phone. Once sent, an interrupted remote Ask might still finish. */
     suspend fun askComputerIfReachable(
-        viewer: SyncDestination, question: String, history: List<AskTurn>, language: AppLang,
+        viewer: SyncDestination, question: String, history: List<AskTurn>, language: AppLang, zone: ZoneId,
     ): AskReply? = withContext(Dispatchers.IO) {
         val data = vault.syncConnection()?.takeIf { it.askViewer() == viewer } ?: return@withContext null
         val config = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
@@ -559,7 +560,7 @@ internal class SyncCoordinator(private val app: TacitApp) {
                 withTimelineTransport(data, config, remaining, probeAskRelay = true) { send ->
                     if (vault.syncConnection().askViewer() != viewer) return@withTimelineTransport null
                     dispatched = true
-                    askComputer(question, history, language, send)
+                    askComputer(question, history, language, zone, send)
                 }
             }
             if (!dispatched) return@withContext null

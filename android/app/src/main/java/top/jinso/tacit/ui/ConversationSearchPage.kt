@@ -133,7 +133,7 @@ internal fun ConversationSearchPage(
         followUp = false
         askSession.clear()
     }
-    DisposableEffect(active) {
+    DisposableEffect(active, zone) {
         if (!active) clearAsk()
         onDispose { clearAsk() }
     }
@@ -204,7 +204,7 @@ internal fun ConversationSearchPage(
         val phoneHistory = askSession.phoneHistory()
         val task = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val remote = computer?.let { app.sync.askComputerIfReachable(it.destination, phrase, computerHistory, format.lang) }
+                val remote = computer?.let { app.sync.askComputerIfReachable(it.destination, phrase, computerHistory, format.lang, zone) }
                 val route = if (remote != null) checkNotNull(computer) else AskScope.Phone
                 val reply = remote ?: run {
                     if (computer != null) computerUnavailable = true
