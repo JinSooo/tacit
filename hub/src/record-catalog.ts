@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { HubDB } from "./db.ts";
 
+const visibilityException = (row: string) => `(${row}sensitivity='private' OR ${row}source='manual.correction')`;
+
 /** Hash the immutable text as a pair. Context, corrections and query projections may change independently. */
 export function recordTextHash(title: string, body: string): Buffer {
   return createHash("sha256").update(JSON.stringify([title, body])).digest();
@@ -19,6 +21,8 @@ export function ensureRecordCatalog(db: HubDB["db"]) {
     `);
   }
   db.exec(`
+    -- The common case (an unedited, non-private original) needs no encrypted body page.
+    CREATE INDEX IF NOT EXISTS records_visibility_exceptions ON records(id) WHERE ${visibilityException("")};
     -- An earlier build copied only the correction checkpoint. Its saved sequence
     -- is a proven migration boundary even if new rows have since reused old rowids.
     INSERT OR IGNORE INTO distill_state(k,v)
@@ -89,6 +93,15 @@ export const publicRecord = `EXISTS (
   SELECT 1 FROM records root WHERE root.id=(${recordRoot("r")}) AND root.sensitivity<>'private'
     AND ${publicVersion("r", newestCorrection("root.id"))}
 )`;
+
+/** For a LEFT JOIN on the IDs in one thread. Verify existence from the ID index,
+ * then prove this is an ordinary public original with no child before skipping
+ * lineage traversal. Every exception still uses the complete visibility rule. */
+export const publicThreadInput = `CASE WHEN r.id IS NULL THEN 0
+  WHEN NOT EXISTS (SELECT 1 FROM records c INDEXED BY records_corrects WHERE c.corrects=r.id)
+   AND NOT EXISTS (SELECT 1 FROM records x INDEXED BY records_visibility_exceptions
+                   WHERE x.id=r.id AND ${visibilityException("x.")}) THEN 1
+  ELSE ${publicRecord} END`;
 
 export interface VersionReference {
   record_id: string;

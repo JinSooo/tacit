@@ -1,7 +1,7 @@
 import { readRecordQuote } from "../record-quote.ts";
 import { matchWeChatChat } from "../wechat-match.ts";
 import { QuoteMarks } from "../quote-marks.ts";
-import { publicRecord } from "../record-catalog.ts";
+import { publicRecord, publicThreadInput } from "../record-catalog.ts";
 import { createHash } from "node:crypto";
 import { toLocalIso } from "../../../packages/record/index.ts";
 import { searchSnippet } from "../../../packages/record/search-snippet.ts";
@@ -84,11 +84,29 @@ function visibilityLookup(sql: HubDB["db"]) {
     SELECT r.id FROM json_each(?) ids CROSS JOIN records r ON r.id=ids.value WHERE ${publicRecord}`);
 }
 
+// A digest may retain earlier frames, superseded facts and quotes. We only need to
+// distinguish none, some and all, so repeated IDs need no sort or deduplication.
+function threadInputCounts(hub: HubDB) {
+  // A read-only v19 snapshot can predate the sparse visibility index.
+  const visible = hub.frozen ? publicRecord : publicThreadInput;
+  return hub.db.prepare<[string, string, string, string], { total: number; allowed: number }>(`
+    WITH inputs(id) AS (
+      SELECT fr.record_id FROM assignments a JOIN frame_records fr ON fr.frame_id=a.frame_id WHERE a.thread_id=?
+      UNION ALL SELECT e.value FROM facts f JOIN json_each(f.evidence) e WHERE f.thread_id=?
+      UNION ALL SELECT fr.record_id FROM distill_state s JOIN json_each(s.v,'$.frames') f
+        JOIN frame_records fr ON fr.frame_id=f.value WHERE s.k='digest:' || ?
+      UNION ALL SELECT json_extract(q.value,'$.record_id') FROM threads t JOIN json_each(t.detail,'$.quotes') q WHERE t.id=?
+    )
+    SELECT count(*) AS total, coalesce(sum(${visible}),0) AS allowed
+    FROM inputs LEFT JOIN records r ON r.id=inputs.id`);
+}
+
 export class Projection {
   private readonly store: DistillStore;
   private readonly sql: HubDB["db"];
   private readonly visibility = new Map<string, boolean>();
   private visibleRecords?: ReturnType<typeof visibilityLookup>;
+  private inputCounts?: ReturnType<typeof threadInputCounts>;
   private readonly threadVisibility = new Map<string, Visibility>();
   private readonly projects = new Map<string, ReturnType<Projection["buildProjectData"]>>();
   private readonly dayInputs = new Map<string, ReviewDetail | null>();
@@ -117,22 +135,17 @@ export class Projection {
   }
 
   private facts(field: "thread_id" | "project_id", id: string) {
-    return this.store.facts(field, id).filter(fact => this.publicEvidence(fact.evidence));
+    const facts = this.store.facts(field, id);
+    this.checkVisibility(facts.flatMap(fact => fact.evidence));
+    return facts.filter(fact => this.publicEvidence(fact.evidence));
   }
 
   private threadAccess(id: string): Visibility {
     const seen = this.threadVisibility.get(id);
     if (seen) return seen;
-    // Digest may retain input from an earlier frame and from facts later superseded.
-    const rows = this.sql.prepare<[string, string, string, string], { id: string }>(`
-      SELECT fr.record_id AS id FROM assignments a JOIN frame_records fr ON fr.frame_id=a.frame_id WHERE a.thread_id=?
-      UNION SELECT e.value FROM facts f JOIN json_each(f.evidence) e WHERE f.thread_id=?
-      UNION SELECT fr.record_id FROM distill_state s JOIN json_each(s.v,'$.frames') f
-        JOIN frame_records fr ON fr.frame_id=f.value WHERE s.k='digest:' || ?
-      UNION SELECT json_extract(q.value,'$.record_id') FROM threads t JOIN json_each(t.detail,'$.quotes') q WHERE t.id=?`).all(id, id, id, id);
-    this.checkVisibility(rows.map(row => row.id));
-    const publicCount = rows.filter(row => this.public(row.id)).length;
-    const access = publicCount === 0 ? "hidden" : publicCount === rows.length ? "public" : "mixed";
+    const read = this.inputCounts ??= threadInputCounts(this.hub);
+    const { allowed, total } = read.get(id, id, id, id)!;
+    const access = allowed === 0 ? "hidden" : allowed === total ? "public" : "mixed";
     this.threadVisibility.set(id, access);
     return access;
   }
