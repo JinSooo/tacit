@@ -158,12 +158,12 @@ function excerpt(text: string, hit?: SearchHitRange) {
 }
 
 /** Prepare once per query. Excerpts display stored spellings, even when the index matched an alias or folded text. */
-export function recordSearchExcerpt(hub: HubDB, terms: string[]) {
+export function recordSearchExcerpt(hub: HubDB, terms: string[], scope: "raw" | "public" = "public") {
   if (!terms.length) return (title: string, body: string) => excerpt(body);
   const singles = new Set(terms.filter(isSingleHan));
   const words = [...new Set(terms)].filter(term => !isSingleHan(term));
   const starts = new Map<string, { term: number; tokens: string[] }[]>();
-  const aliases = words.length ? chatAliases(hub) : null;
+  const aliases = words.length ? chatAliases(hub, scope) : null;
   words.forEach((word, term) => {
     for (const variant of indexedVariants(word, aliases!)) {
       const tokens = [...excerptTokens(foldSearchText(variant))].map(token => token.token);
@@ -761,8 +761,8 @@ export function selectApproximateRecordMatches(hub: HubDB, params: URLSearchPara
   return results;
 }
 
-export function approximateRecordExcerpt(hub: HubDB, match: ApproximateRecordMatch, title: string, body: string) {
-  if (!match.location) return recordSearchExcerpt(hub, match.matched_terms)(title, body);
+export function approximateRecordExcerpt(hub: HubDB, match: ApproximateRecordMatch, title: string, body: string, scope: "raw" | "public") {
+  if (!match.location) return recordSearchExcerpt(hub, match.matched_terms, scope)(title, body);
   if (match.location.field === "body") return excerpt(body, match.location);
   const preview = excerpt(body);
   return `Title match: ${excerpt(title, match.location)}${preview ? `\n${preview}` : ""}`;

@@ -605,7 +605,7 @@ export class AgentReads {
     const shareText = !hidden.size || "excerpt" in item || canShareTimelineItem(item, this.store.day(date)?.detail, rid => !hidden.has(rid));
     const value = { notice: this.notice, kind: "segment", item: shareText ? timelineSegment(date, item) : { id: handle },
       evidence, next_cursor: null as string | null };
-    const excerpt = recordSearchExcerpt(this.hub, []);
+    const excerpt = recordSearchExcerpt(this.hub, [], "public");
     const members = this.hub.db.prepare<[string], { id: string; t_start_ms: number; t_start: string; source: string }>(`
       SELECT r.id,r.t_start_ms,r.t_start,r.source FROM records r WHERE r.id IN (SELECT value FROM json_each(?))
       AND ${publicRecord} ORDER BY r.t_start_ms,r.id`).all(JSON.stringify(item.record_ids ?? []));
@@ -665,7 +665,7 @@ export class AgentReads {
     };
     const records = this.hub.list(rp, recordOptions);
     const strictPage = records.records.slice(0, limit);
-    const excerptFor = strictPage.length ? recordSearchExcerpt(this.hub, terms) : undefined;
+    const excerptFor = strictPage.length ? recordSearchExcerpt(this.hub, terms, "public") : undefined;
     for (const record of strictPage) {
       const { body, participant_match, ...r } = record, excerpt = participant_match?.text ?? excerptFor!(r.title!, body ?? "");
       const item = participant_match ? {
@@ -743,7 +743,7 @@ export class AgentReads {
         const record = this.hub.stored(match.id);
         if (!record) continue;
         const { id, match_mode, matched_terms, missing_terms } = match;
-        const item = { ...searchRecord(record, approximateRecordExcerpt(this.hub, match, record.title, record.body)),
+        const item = { ...searchRecord(record, approximateRecordExcerpt(this.hub, match, record.title, record.body, "public")),
           match_mode, matched_terms, missing_terms };
         approximate_records.push(item);
         if (!fitsResponse({ ...value, approximate_records, hint })) { approximate_records.pop(); continue; }
