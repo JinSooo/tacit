@@ -87,4 +87,13 @@ public struct ConversationSpeaker: Equatable, Sendable {
     let restore = original.map(canonical).flatMap { $0 != current && isCanonical($0) ? choice($0) : nil }
     return (candidates, restore)
   }
+
+  /// Menu titles. A name shared by two of these people also shows who is who.
+  public static func titles(_ choices: [Choice], display: (String) -> String) -> [String] {
+    let shared = Dictionary(grouping: choices.compactMap(\.name), by: { $0 }).filter { $0.value.count > 1 }
+    return choices.map { choice in
+      guard let name = choice.name else { return display(choice.speaker) }
+      return shared[name] == nil ? name : "\(name) · \(display(choice.speaker))"
+    }
+  }
 }

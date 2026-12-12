@@ -117,6 +117,15 @@ internal fun speakerChoices(seen: Set<String>, line: String, names: Map<String, 
     return seen.filter { it != current && canonicalSpeakerLabel.matches(it) }.sortedBy(::rank).map(::choice) to restore
 }
 
+/** Picker titles. A name shared by two of these people also shows who is who. */
+internal fun speakerChoiceTitles(choices: List<SpeakerChoice>, display: (String) -> String): List<String> {
+    val shared = choices.mapNotNull { it.name }.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+    return choices.map { choice ->
+        val name = choice.name ?: return@map display(choice.speaker)
+        if (name in shared) "$name · ${display(choice.speaker)}" else name
+    }
+}
+
 internal class TranscriptLineConflict(val revisionId: String?, val currentText: String?) : IllegalStateException()
 internal data class RejectedConversationLine(val input: String, val awaiting: TranscriptLineConflict?)
 internal data class EditableTranscriptLine(val prefix: String, val text: String, val ending: String) {

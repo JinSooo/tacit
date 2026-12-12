@@ -56,7 +56,6 @@ import top.jinso.tacit.core.TranscriptLineCorrection
 import top.jinso.tacit.core.RejectedConversationLine
 import top.jinso.tacit.core.editableTranscriptLine
 import top.jinso.tacit.core.trimLineText
-import top.jinso.tacit.core.SpeakerChoice
 import top.jinso.tacit.core.speakerChoices
 import top.jinso.tacit.core.transcriptSpeakerLabels
 import top.jinso.tacit.core.transcriptSpeaker
@@ -323,7 +322,7 @@ private fun ConversationReading(
     var nameDraft by edits.name
     var speakerPick by remember(conversationId) { mutableStateOf<SpeakerPick?>(null) }
     var savingSpeaker by remember(conversationId) { mutableStateOf(false) }
-    fun speakerTitle(choice: SpeakerChoice) = choice.name ?: speakerDisplayName(choice.speaker, format.lang, strings)
+    fun speakerTitle(speaker: String) = speakerDisplayName(speaker, format.lang, strings)
     fun saveSpeaker(speaker: String) {
         val pick = speakerPick ?: return
         if (savingSpeaker) return
