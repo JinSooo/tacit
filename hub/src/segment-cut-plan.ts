@@ -1,7 +1,7 @@
 import type { HubDB, StoredRecord } from "./db.ts";
 import { DistillStore } from "./distill/store.ts";
 import { segmentTarget } from "./distill/segment-target.ts";
-import { excludedDistillRoot } from "./distill/segment-exclusion.ts";
+import { excludedDistillRoot, validSegmentExclusionDate } from "./distill/segment-exclusion.ts";
 import { lineMetadata, onlyLineChanged } from "./conversation-line-correction.ts";
 import { participantScope } from "./conversation-participant-alias.ts";
 import { absolute } from "./segment-cut-marks.ts";
@@ -44,8 +44,8 @@ function versionsFor(db: HubDB, root: StoredRecord, revision: string, versions: 
 export function makePlan(db: HubDB, req: CutRequest, actor: string, scene: VerifiedScene, now: number, retry: boolean) {
   const ids = req.members;
   const members = new Set(ids);
-  check(ids.length && ids.length === members.size && ids.every(id => /^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) &&
-    /^\d{4}-\d\d-\d\d$/.test(req.date) && Number.isFinite(Date.parse(req.start)), "invalid_request",400);
+  check(req.segment && ids.length && ids.length === members.size && ids.every(id => /^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) &&
+    validSegmentExclusionDate(req.date) && /(?:Z|[+-]\d\d:\d\d)$/.test(req.start) && Number.isFinite(Date.parse(req.start)), "invalid_request",400);
   if (req.scope === "shared") {
     const target = segmentTarget(new DistillStore(db), req.date,req.segment,{start:Date.parse(req.start),members},
       {historicalDrafts:true,now},"edit");
@@ -68,6 +68,7 @@ export function makePlan(db: HubDB, req: CutRequest, actor: string, scene: Verif
     return {id,revision:current.id,excluded:excludedDistillRoot(db,id),scope,aliases};
   });
   check(new Set(scene.linked.map(r => r.root)).size === scene.linked.length);
+  const generations = new Map<string,number>();
   const mapped = scene.linked.map(r => {
     const snapshot = snapshots.find(m => m.id === r.root);
     const root = db.stored(r.root);
@@ -76,13 +77,17 @@ export function makePlan(db: HubDB, req: CutRequest, actor: string, scene: Verif
       valid(r.span) && contains(scene.span,r.span) && absolute(root.t_start) === epoch+BigInt(r.span[0]) &&
       absolute(root.t_end) === epoch+BigInt(r.span[1]) && r.origin && r.manifest &&
       Number.isSafeInteger(r.generation) && r.generation >= 0 && (r.audio === "expired" || r.audio === "mapped" && r.tracks.length));
+    const identity = JSON.stringify([r.owner,r.origin]);
+    check(!generations.has(identity) || generations.get(identity) === r.generation,"stale_generation");
+    generations.set(identity,r.generation);
     const saved = db.db.prepare<[string,string],{generation:number;epoch:string}>(
       "SELECT generation,epoch FROM cut_origins WHERE owner=? AND origin=?").get(r.owner,r.origin);
     if (saved) check(saved.generation === r.generation && saved.epoch === scene.epoch,"stale_generation");
     const old = db.db.prepare<[string],{owner:string;origin:string;lines:string}>("SELECT * FROM cut_roots WHERE root=?").get(r.root);
-    if (old) check(old.owner === r.owner && old.origin === r.origin && old.lines === JSON.stringify(r.lines));
+    if (old) check(old.owner === r.owner && old.origin === r.origin &&
+      old.lines === JSON.stringify(r.lines.map(({line,span}) => ({line,span})).sort((a,b) => a.line-b.line)));
     const versions = all.filter(v => db.rootId(v.id) === root.id);
-    versionsFor(db,root,r.revision,versions);
+
     const body = db.effective(root.id)!.body.split("\n");
     const lines = [...r.lines].sort((a,b) => a.line-b.line);
     const nonempty = body.flatMap((text,i) => text.trim() ? [i] : []);
@@ -100,6 +105,7 @@ export function makePlan(db: HubDB, req: CutRequest, actor: string, scene: Verif
   const cut = expand(selection,mapped.flatMap(m => m.lines.map(l => ({span:l.span,tracks:m.r.tracks}))),scene.span);
   const targets = mapped.filter(m => intersects(m.r.span,cut)).map(m => {
     const {r,lines,body} = m;
+    versionsFor(db,m.root,r.revision,m.versions);
     const removed = lines.filter(l => intersects(l.span,cut));
     const samples = r.tracks.map(track => ({id:track.id,range:frames(track,cut)}));
     const parts: Span[] = [[r.span[0],cut[0]],[cut[1],r.span[1]]];

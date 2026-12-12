@@ -165,6 +165,7 @@ export class SegmentCut {
 
   private replace(op:string,plan:CutPlan,now:number) {
     const sql = this.db.db, signing = writingKey(this.db,this.hooks.keys);
+    const historyHead = sql.prepare("SELECT coalesce(max(seq),0) FROM history_import_changes").pluck().get();
     const epoch = BigInt(plan.scene.epoch), hashes = new Map<string,string>();
     for (const {root,versions,removed,snapshot,r} of plan.targets) {
       markVersions(this.db,signing,epoch,root,versions,removed);
@@ -179,6 +180,13 @@ export class SegmentCut {
     }
     sql.prepare("DELETE FROM device_changes WHERE record_id IN (SELECT value FROM json_each(?))").run(JSON.stringify(plan.deleted));
     check(this.db.replaceCutVersions(plan.targets.map(t => t.root.id),hashes) === plan.deleted.length,"changed");
+    // history_import_deleted is an existing trigger. Never let a replacement
+    // become a whole-file purge on an old, frozen copy. S reconciles via cut_targets.
+    sql.prepare(`INSERT INTO cut_history SELECT m.session_id,m.source_id,?,m.remote_id
+      FROM json_each(?) d JOIN history_import_ids m ON m.remote_id=d.value`).run(op,JSON.stringify(plan.deleted));
+    sql.prepare(`DELETE FROM history_import_changes AS c WHERE seq>? AND kind='deleted' AND EXISTS (
+      SELECT 1 FROM history_import_ids m JOIN json_each(?) d ON m.remote_id=d.value
+      WHERE m.session_id=c.session_id AND m.source_id=c.id)`).run(historyHead,JSON.stringify(plan.deleted));
     const excluded = new Set<string>();
     for (const {r,root,versions,keep,snapshot} of plan.targets) {
       for (const [ordinal,part] of keep.entries()) {

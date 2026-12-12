@@ -21,6 +21,10 @@ CREATE TABLE IF NOT EXISTS cut_targets(
   start_us INTEGER NOT NULL, end_us INTEGER NOT NULL, versions TEXT NOT NULL, manifest TEXT NOT NULL,
   PRIMARY KEY(op,root)
 );
+CREATE TABLE IF NOT EXISTS cut_history(
+  session_id TEXT NOT NULL, source_id TEXT NOT NULL, op TEXT NOT NULL, remote_id TEXT NOT NULL,
+  PRIMARY KEY(session_id,source_id)
+);
 CREATE TABLE IF NOT EXISTS cut_fragments(
   op TEXT NOT NULL, root TEXT NOT NULL, ordinal INTEGER NOT NULL, new_id TEXT NOT NULL UNIQUE, new_ref TEXT NOT NULL UNIQUE,
   start_us INTEGER NOT NULL, end_us INTEGER NOT NULL, PRIMARY KEY(op,root,ordinal)

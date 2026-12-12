@@ -232,6 +232,11 @@ class HistoryImport {
       SELECT s.* FROM history_import_sessions s WHERE s.id=? AND s.hub_id=?
         AND (s.actor=? OR ?=1)`).get(body.session_id, this.hubID, this.actor, Number(withdrawalRead));
     if (!session) return fail(404, "session_unknown");
+    // The legacy change feed can only erase a complete recording. Do not acknowledge
+    // an affected snapshot as current or replay an old batch until S reconciles it.
+    if (this.sql.prepare("SELECT 1 FROM cut_history WHERE session_id=? LIMIT 1").get(session.id)) {
+      return fail(409, "needs_review");
+    }
     switch (op) {
       case "history.import.batch": return this.batch(session, body);
       case "history.import.status": return ok(this.progress(session));
@@ -335,6 +340,9 @@ class HistoryImport {
       const previous = mapped.get(session.id, record.id);
       const removed = tombstone.get(record.id, record.source, record.source_ref ?? null);
       if (removed) {
+        if (this.sql.prepare("SELECT 1 FROM cut_targets t, json_each(t.versions) v WHERE v.value=? LIMIT 1").get(removed.id)) {
+          return reject("needs_review");
+        }
         if (!previous || previous.remote_id === removed.id) {
           map.run(session.id, record.id, removed.id);
           deleted.run(session.id, record.id);

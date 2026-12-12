@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import { ulid } from "../../packages/record/index.ts";
 import { AudioStore } from "../src/audio.ts";
+import { enqueueAgentAudit,flushAgentAudit } from "../src/agent-audit.ts";
 import { AgentReads } from "../src/agent.ts";
 import { setParticipantAlias } from "../src/conversation-participant-alias-write.ts";
 import { setConversationRelisten } from "../src/conversation-relisten.ts";
 import { conversationsIn, saveSummary, storedSummary } from "../src/conversations.ts";
 import { projectionHead, projectionInvalidationSince } from "../src/devices/projection-store.ts";
+import { historyImport } from "../src/devices/history-import.ts";
 import { enqueueRepairedAndroidDeletions } from "../src/devices/summary-exclusions.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { QuoteMarks } from "../src/quote-marks.ts";
@@ -68,8 +70,22 @@ test("SegmentDeleteHub H06 withdraw citations, cross-day summaries, aliases, voi
     reads.read("search",new URLSearchParams({tool:"codex",q:marker}));
     const search = () => db.list(new URLSearchParams({q:marker})).records.map(r => r.id);
     expect(search()).toContain(a.id);
+    const pending = ulid();
+    sql.transaction(() => enqueueAgentAudit(db,[pending,new Date().toISOString(),"codex","search",
+      JSON.stringify({q:marker}),"[]",0,1]))();
+    sql.prepare("INSERT INTO relay_receipts VALUES(?,?,?,?,?,?)").run("lab","up","old","hash",marker,1);
+    const session_id = crypto.randomUUID();
+    sql.prepare("INSERT INTO history_import_sessions VALUES(?,?,?,?,?,?,?,NULL,0)")
+      .run(session_id,actor,"lab","snapshot","[]",at(0),x.clock.now+10000);
+    sql.prepare("INSERT INTO history_import_ids VALUES(?,?,?)").run(session_id,ids.m,ids.m);
     const head = projectionHead(sql);
     const receipt = x.commit();
+    flushAgentAudit(db);
+    expect(sql.prepare("SELECT args FROM agent_reads WHERE id=?").pluck().get(pending)).toBe("{}");
+    expect(sql.prepare("SELECT 1 FROM relay_receipts").get()).toBeUndefined();
+    expect(sql.prepare("SELECT 1 FROM history_import_changes WHERE kind='deleted'").get()).toBeUndefined();
+    expect(historyImport(db,actor,"lab",x.clock.now,"history.import.changes",{session_id,after:0}))
+      .toEqual({status:409,body:{error:"needs_review"}});
     expect(search()).toEqual([ids.n!]);
     expect(db.stored(other.id)?.body).toBe(other.body);
     expect(page(cursor).status).toBe(404);
