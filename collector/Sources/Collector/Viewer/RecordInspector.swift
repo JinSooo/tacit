@@ -194,10 +194,12 @@ struct RecordInspector: View {
     let r = d.record, cur = d.current
     let version = (verifiedMark?.versionId ?? search?.version).flatMap { id in id == r.id ? r : d.corrections.first { $0.id == id } }
     let text = version?.body ?? ""
-    let range = verifiedMark?.range ?? search.flatMap { focus in
-      SearchSnippet.hitRange(in: text, query: focus.query).map { NSRange($0, in: text) }
-    }
-    let matched = range == nil ? nil : version?.id
+    let range = verifiedMark?.range ?? search?.matchRange(in: text)
+    // A pinned revision is still meaningful when a repeated quote is ambiguous or title-only.
+    let matched = range == nil && search?.citation == nil ? nil : version?.id
+    let inTranscript = conversation?.records?.contains {
+      $0.id == r.id && ($0.revisionId ?? $0.id) == matched && $0.body.utf8.elementsEqual(text.utf8)
+    } == true && range != nil && verifiedMark == nil
     let showOriginal = reading.showOriginal ?? (matched == r.id)
     let visibleMatch = matched == r.id && cur.id != r.id && !showOriginal ? nil : matched
     let sentenceEdit = conversation?.records?.first { $0.id == r.id && $0.revisionId == cur.id }?.lineCorrections?.isEmpty == false
@@ -235,10 +237,11 @@ struct RecordInspector: View {
                            showRaw: $conversationShowsOriginal, lineEdit: $conversationLineEdit,
                            onLineRefreshed: { reading.conversation = $0 },
                            onLineGone: { finishMissingLine($0); reload += 1 },
-                           onLineSaved: { reload += 1; store.refreshContentSoon() }, search: search)
+                           onLineSaved: { reload += 1; store.refreshContentSoon() },
+                           search: inTranscript || search?.participantLine != nil ? search : nil)
             .id(conversation.id)
         }
-        if conversation == nil || matched == cur.id {
+        if conversation == nil || matched == cur.id && !inTranscript {
           let hit = matched == cur.id ? range : nil
           if reading.chat.isEmpty {
             RecordBodyText(text: cur.body ?? "", source: r.source, bodyExpired: cur.bodyExpired, searchRange: hit)
@@ -248,14 +251,14 @@ struct RecordInspector: View {
               .padding(.horizontal, -TimelineReadingLayout.edge)
           }
         }
-        if showOriginal, cur.id != r.id && !sentenceEdit {
+        if showOriginal, cur.id != r.id && (!sentenceEdit || matched == r.id) {
           VStack(alignment: .leading, spacing: 8) {
             Text(L10n.original).sectionTitle(readingScale: readingScale)
             RecordBodyText(text: r.body ?? "", source: r.source, bodyExpired: r.bodyExpired, searchRange: matched == r.id ? range : nil)
           }
           .transition(.reveal)
         }
-        if let version, let range, version.id != cur.id, version.id != r.id {
+        if let version, matched == version.id, version.id != cur.id, version.id != r.id {
           VStack(alignment: .leading, spacing: 8) {
             Text(L10n.correctedAt(version.start)).sectionTitle(readingScale: readingScale)
             RecordBodyText(text: version.body ?? "", source: r.source, bodyExpired: version.bodyExpired, searchRange: range)
@@ -271,7 +274,7 @@ struct RecordInspector: View {
     }
     .task(id: r.device) { if fromAnotherDevice(r) { await store.nameDevices([r.device]) } }
     .task(id: visibleMatch) {
-      guard visibleMatch != nil else { return }
+      guard visibleMatch != nil, range != nil, !inTranscript else { return }
       await Task.yield()
       guard !Task.isCancelled else { return }
       scroll.scrollTo(RecordTextAnchor.searchHit, anchor: .top)
@@ -849,7 +852,8 @@ struct ConversationBody: View {
   @State private var visibleTurnJump: UUID?
   @State private var playback = ConversationPartPlayback()
   @State private var nameEdit: ConversationAliasEdit?
-  @State private var locatedName: RecordSearchFocus?
+  @State private var locatedFocus: RecordSearchFocus?
+  @State private var sharing = false
   @Environment(ViewerStore.self) private var store
 
   private static let previewTurnCount = 80
@@ -891,6 +895,12 @@ struct ConversationBody: View {
       HStack(alignment: .firstTextBaseline) {
         Text(L10n.conversationContent).sectionTitle(readingScale: readingScale)
         Spacer()
+        if store.canReadLiveProjectEvidence, record.sensitivity != "private",
+           c.state != "private", c.state != "excluded", !c.turns.isEmpty || c.summary?.isEmpty == false {
+          Button(L10n.text(zh: "分享…", en: "Share…")) { sharing = true }
+            .buttonStyle(.quiet).font(.system(size: TextSize.scaled(TextSize.body, readingScale)))
+            .sheet(isPresented: $sharing) { ConversationSharePreview(recordID: record.id, detail: c) }
+        }
         if detail.records?.isEmpty == false {
           Button(showRaw ? L10n.showReadableTranscript : L10n.showOriginalTranscript) {
             pending = nil
@@ -935,12 +945,11 @@ struct ConversationBody: View {
       transcript = prepared
     }
     .task(id: transcript?.detail == c ? search : nil) {
-      guard let search, let index = search.participantLine, search != locatedName,
-            let row = transcript?.rawRows.firstIndex(where: {
-              $0.record.id == record.id && $0.record.revisionId == search.version && $0.index == index
-            }) else { return }
-      locatedName = search
-      showOriginal(rows: [row])
+      guard let search, search != locatedFocus, let transcript, transcript.detail == c else { return }
+      let locations = transcript.searchLocations(recordID: record.id, focus: search)
+      guard !locations.isEmpty else { return }
+      locatedFocus = search
+      pending = Jump(locations: locations)
     }
     .task(id: transcript?.detail == c && !store.settingsPresented ? transcript?.detail : nil) {
       playback.reset()
