@@ -859,9 +859,6 @@ struct ConversationBody: View {
   @State private var locatedFocus: RecordSearchFocus?
   @State private var sharing = false
   @Environment(ViewerStore.self) private var store
-  #if SEGMENT_DELETE_PREVIEW
-  @State private var cutFlow: SegmentCutFlow?
-  #endif
 
   private static let previewTurnCount = 80
   private static let originalAnchor = "conversation-original"
@@ -1028,9 +1025,6 @@ struct ConversationBody: View {
       nameEdit = nil
     }
     .segmentCutHold(.share, roots: sharing ? Set(c.recordIds) : []) { sharing = false }
-    .sheet(item: $cutFlow) { flow in
-      SegmentCutSheet(flow: flow) { flow.close(); cutFlow = nil; onLineSaved() }
-    }
     #endif
   }
 
@@ -1092,10 +1086,10 @@ struct ConversationBody: View {
     #if SEGMENT_DELETE_PREVIEW
     if let binding = store.segmentActionBinding, record.sensitivity != "private" {
       view.cut = { selection in
-        guard cutFlow == nil, lineEdit == nil, nameEdit == nil,
+        guard store.segmentCutFlow == nil, lineEdit == nil, nameEdit == nil,
               let points = SegmentCutFlow.points(selection, rows: rows, ranges: ranges) else { return }
         playback.stop()
-        cutFlow = SegmentCutFlow(api: store.api, binding: binding, rows: rows, first: points.first, last: points.last)
+        store.segmentCutFlow = SegmentCutFlow(api: store.api, binding: binding, rows: rows, first: points.first, last: points.last)
       }
     }
     #endif

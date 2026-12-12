@@ -60,8 +60,8 @@ internal data class PhonePreview(
     }
 
     val interval get() = commit.cut.joinToString(" – ") {
-        String.format(Locale.ROOT, "%02d:%02d.%06d", it / 60_000_000, it / 1_000_000 % 60, it % 1_000_000)
-            .trimEnd('0').trimEnd('.')
+        val tenths = it / 100_000 + if (it % 100_000 >= 50_000) 1 else 0
+        String.format(Locale.ROOT, "%02d:%02d.%d", tenths / 600, tenths / 10 % 60, tenths % 10)
     }
 }
 

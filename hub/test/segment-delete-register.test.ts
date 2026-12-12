@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ulid, type RecordV1 } from "../../packages/record/index.ts";
+import { conversationDetail } from "../src/conversations.ts";
 import { HubDB } from "../src/db.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { timelineRecord } from "../src/timeline.ts";
@@ -172,10 +173,10 @@ test("SegmentDeleteHub registration binds the authenticated recorder, local capt
   } finally { await l.cleanup(); }
 });
 
-test("SegmentDeleteHub Mac fractional final block registers and commits on an unsummarized draft", async () => {
+for (const zone of ["Z", "+08:00", "-08:00"]) test(`SegmentDeleteHub Mac fractional final block registers and commits on an unsummarized draft (${zone})`, async () => {
   const l = await serverLab();
   try {
-    const t_start = "2025-01-15T10:00:00Z", t_end = "2025-01-15T10:00:06Z";
+    const t_start = "2025-01-15T10:00:00"+zone, t_end = "2025-01-15T10:00:06"+zone;
     const root = await l.ingest({...recording(mac), t_start, t_end});
     const {date,segment_id} = timelineRecord(l.db,root)!;
     expect(segment_id).toBeNull();
@@ -203,9 +204,18 @@ test("SegmentDeleteHub Mac fractional final block registers and commits on an un
     expect(result.body).toMatchObject({state:"committed",deleted_count:1});
     expect(l.db.stored(root)).toBeNull();
     const original = recording(mac).body.split("\n");
-    const kept = l.db.db.prepare("SELECT body,t_end FROM records ORDER BY t_start").all();
-    expect(kept).toEqual([{body:original[0],t_end:"2025-01-15T10:00:02.000000Z"},
-      {body:original[3],t_end:"2025-01-15T10:00:06.125001Z"}]);
+    const kept = l.db.db.prepare<[],{id:string;body:string;t_start:string;t_end:string}>(
+      "SELECT id,body,t_start,t_end FROM records ORDER BY t_start").all();
+    const ids = kept.map(row => row.id);
+    const day = new DistillStore(l.db).dayView(date,{historicalDrafts:true})!;
+    expect(day?.drafts?.flatMap((item: {record_ids:string[]}) => item.record_ids).sort()).toEqual([...ids].sort());
+    expect(day.detail?.omitted_record_ids ?? []).toEqual([]);
+    const detail = conversationDetail(l.db, ids[0]!);
+    expect(Date.parse(detail.turns[0]!.at)).toBe(Date.parse(t_start));
+    expect(detail.record_ids).toEqual(ids);
+    expect(kept.map(({id,...record}) => record)).toEqual([
+      {body:original[0],t_start:"2025-01-15T10:00:00.000000"+zone,t_end:"2025-01-15T10:00:02.000000"+zone},
+      {body:original[3],t_start:"2025-01-15T10:00:04.000000"+zone,t_end:"2025-01-15T10:00:06.125001"+zone}]);
   } finally { await l.cleanup(); }
 });
 

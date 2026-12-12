@@ -123,6 +123,14 @@ private struct Example: Decodable {
     }
   }
 
+  @Test func previewRoundsOnlyDisplayedTimesToTenths() throws {
+    let plan = try Example.read().preview()
+    let commit = CutCommit(request: plan.commit.request, planMac: plan.commit.planMac, cut: [17_126_970, 59_989_016])
+    let preview = CutSnapshot(commit: commit, recordings: plan.recordings, copies: [], review: [], ready: true)
+    #expect(preview.interval == "00:17.1 – 01:00.0")
+    #expect(preview.commit.cut == [17_126_970, 59_989_016])
+  }
+
   @Test func expansionAndReceipt() throws {
     let plan = try Example.read().preview()
     var sent: [CutHost.Action] = []
@@ -310,6 +318,87 @@ private struct Example: Decodable {
       #expect(flow.failure?.contains(language == .zh ? zh : en) == true)
       #expect(flow.failure?.contains(code) == false)
       #expect(flow.host == nil)
+    }
+  }
+
+  private struct WindowContent: View {
+    let store: ViewerStore
+    var body: some View {
+      Text(store.path.isEmpty ? "时间线" : "对话")
+        .id(store.revision).frame(width: 720, height: 540)
+        .segmentCutPresentation(store)
+    }
+  }
+
+  private func withCutWindow(_ exercise: (ViewerStore, NSWindow, CutHost) async throws -> Void) async throws {
+    let rows = ConversationTranscript(try detail()).rawRows
+    var calls: [String] = []
+    let api = HubAPI(base: { URL(string: "http://unused.test")! }, token: { nil }, deviceAction: { op, body, _, _ in
+      calls.append(op)
+      let id = body["request"]?.objectValue?["op"]?.stringValue ?? body["op"]?.stringValue ?? ""
+      let reply: [String: Any]
+      switch op {
+      case "audio.cut.preview":
+        reply = ["op": id, "state": "preview", "planMac": "fixture", "ready": true, "copies": [],
+                 "cut": [2_000_000, 4_000_000], "targets": [["root": Self.rootA, "revision": Self.revisionA,
+                  "owner": "mac", "audio": "mapped", "removed": [["line": 2, "span": [2_000_000, 4_000_000]]]]]]
+      case "audio.cut.cancel": reply = ["op": id, "state": "cancelled"]
+      case "audio.cut.commit", "audio.cut.status":
+        reply = ["op": id, "state": "committed", "delivery": [["target": "mac", "role": "recorder",
+                  "phase": op == "audio.cut.commit" ? "pending" : "cleaned"]]]
+      default: throw HubError(status: 400)
+      }
+      let data = try JSONSerialization.data(withJSONObject: reply)
+      return DeviceResponsePayload(status: 200, body: try JSONDecoder().decode([String: DeviceJSON].self, from: data), bodyData: data)
+    }, hubRoute: { .local })
+    let store = ViewerStore(api: api, device: "mac", controls: nil)
+    store.path = [.reviewRecord(Self.rootA)]
+    let window = NSWindow(contentViewController: NSHostingController(rootView: WindowContent(store: store)))
+    window.isReleasedWhenClosed = false
+    window.alphaValue = 0
+    window.orderBack(nil)
+    defer { window.orderOut(nil); window.close() }
+    let point = CutPoint(root: Self.rootA, revision: Self.revisionA, line: 2)
+    let flow = SegmentCutFlow(api: api, binding: .local, rows: rows, first: point, last: point) { _, _, _ in
+      CutScope(date: "2027-01-15", segment: "s1", start: "2027-01-15T08:00:00Z", members: [Self.rootA])
+    }
+    store.segmentCutFlow = flow
+    for _ in 0..<100 where flow.host == nil || window.attachedSheet == nil { try await Task.sleep(for: .milliseconds(20)) }
+    try #require(window.attachedSheet != nil)
+    let host = try #require(flow.host)
+    try await exercise(store, window, host)
+    for _ in 0..<100 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(store.segmentCutFlow == nil && window.attachedSheet == nil)
+    if host.phase == .closed { #expect(calls == ["audio.cut.preview", "audio.cut.cancel"]) }
+  }
+
+  @Test func receiptSurvivesWithdrawalUntilUserClosesWindowSheet() async throws {
+    try await withCutWindow { store, window, host in
+      let sheet = try #require(window.attachedSheet)
+      host.confirm(try #require(host.snapshot?.commit))
+      for _ in 0..<100 where host.phase == .confirming { try await Task.sleep(for: .milliseconds(20)) }
+      guard case .receipt(let pending) = host.phase else { Issue.record("missing receipt"); return }
+      #expect(pending.first?.label == CutText.waiting)
+      store.revision += 1
+      for _ in 0..<200 {
+        if case .receipt(let devices) = host.phase, devices.first?.label == CutText.cleaned { break }
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      guard case .receipt(let devices) = host.phase else { Issue.record("receipt lost"); return }
+      #expect(devices.first?.label == CutText.cleaned)
+      #expect(window.attachedSheet === sheet && store.segmentCutFlow?.host === host)
+      #expect(host.snapshot == nil)
+      store.dismissSegmentCut()
+      #expect(store.path.isEmpty)
+    }
+  }
+
+  @Test func cancelClosesWindowSheetWithoutLeavingTheConversation() async throws {
+    try await withCutWindow { store, _, host in
+      host.cancel()
+      for _ in 0..<100 where host.phase != .closed { try await Task.sleep(for: .milliseconds(20)) }
+      #expect(host.phase == .closed)
+      #expect(store.path == [.reviewRecord(Self.rootA)])
     }
   }
 

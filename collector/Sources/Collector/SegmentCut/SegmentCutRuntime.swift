@@ -83,6 +83,7 @@ final class SegmentCutSync: @unchecked Sendable {
     /// After a recording's text is replaced: read caches of the old version.
     var installed: @Sendable (_ root: String) -> Void = { _ in }
     var stateFile: URL
+    var preparationFailed: @Sendable (String) -> Void = { fputs("segment cut preparation failed: \($0)\n", stderr) }
   }
 
   private let deps: Dependencies
@@ -123,6 +124,18 @@ final class SegmentCutSync: @unchecked Sendable {
   }
 
   // MARK: Polling
+
+  /// Recovery must precede the first pass. A new installation may acquire its first store later.
+  @discardableResult
+  func startPolling(interval: @escaping @Sendable () async -> Duration) -> Task<Void, Never> {
+    if let store = deps.store() { Self.recover(store, installed: deps.installed) }
+    return Task.detached(priority: .utility) { [self] in
+      while !Task.isCancelled {
+        await tick()
+        try? await Task.sleep(for: await interval())
+      }
+    }
+  }
 
   /// One pass over both roles. Overlapping calls return at once.
   func tick() async {
@@ -218,7 +231,14 @@ final class SegmentCutSync: @unchecked Sendable {
         ])
         lock.withLock { _ = reportedPrepared.insert(decision.op) }
       } catch {
-        // The preview stays "not ready"; the next pass retries until it expires.
+        // 6.14 has no error receipt before commit. Keep retrying, without logging identifiers or server text.
+        let category: String
+        switch error {
+        case SegmentCutError.conflict: category = "conflict"
+        case let refusal as Refusal where refusal.status == 409: category = "conflict"
+        default: category = Self.code(error)
+        }
+        deps.preparationFailed(category)
       }
     default: break
     }

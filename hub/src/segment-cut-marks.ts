@@ -14,9 +14,16 @@ export function absolute(time: string) {
   return BigInt(millis) * 1000n + BigInt(fraction.slice(3,6).padEnd(3,"0"));
 }
 
-export function iso(us: bigint) {
+// The transcript's [HH:mm:ss] clocks are local to the recording, even on a hub in another zone.
+export function iso(us: bigint, original = "Z") {
+  const zone = /(Z|([+-])(\d\d):(\d\d))$/.exec(original);
+  check(zone);
+  if (zone[2]) {
+    const minutes = Number(zone[3]) * 60 + Number(zone[4]);
+    us += BigInt(zone[2] === "-" ? -minutes : minutes) * 60_000_000n;
+  }
   const rem = (us % 1000n + 1000n) % 1000n;
-  return new Date(Number((us-rem)/1000n)).toISOString().replace("Z",String(rem).padStart(3,"0")+"Z");
+  return new Date(Number((us-rem)/1000n)).toISOString().replace("Z",String(rem).padStart(3,"0")+zone[1]);
 }
 
 // Mac originals store whole seconds. Only the last clock can prove the missing

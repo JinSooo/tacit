@@ -19,6 +19,14 @@ class SegmentDeleteEntryTest {
             SegmentSpan(2_400_000, 3_600_000), SegmentSpan(3_600_000, 6_000_000)))))
     private val selection = SegmentSelection(setOf(root), point, point)
 
+    @Test fun previewRoundsOnlyDisplayedTimesToTenths() {
+        val commit = Commit(recording.request(selection), "test", listOf(17_126_970L, 59_989_016L))
+        val plan = PhonePreview(commit, CopyTarget("phone", "recorder", "手机"), emptyList(), emptySet(),
+            emptyList(), false, emptyList(), true)
+        assertEquals("00:17.1 – 01:00.0", plan.interval)
+        assertEquals(listOf(17_126_970L, 59_989_016L), plan.commit.cut)
+    }
+
     @Test fun registerHasStableOriginAndNoContentOrPath() {
         val data = recording.registration(recording.roots.single())
         assertEquals(26, data.getString("origin").length)

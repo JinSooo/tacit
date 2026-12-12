@@ -205,14 +205,77 @@ import Testing
     #expect(hub.recorderPhases == ["prepared", "blocked", "switched", "cleaned"])
   }
 
+  @Test(arguments: ["16:00:00+08:00", "00:00:00-08:00"])
+  func retainedMicrosecondFragmentsPlayAtOriginalClocks(local: String) async throws {
+    let lab = try Lab(), plan = try lab.plan()
+    let proof = try lab.store.prepareSegmentCut(plan, for: lab.meta, barriers: Self.quiet)
+    let epoch = Int64(lab.start.timeIntervalSince1970) * 1_000_000
+    let refs = [
+      SegmentPlaybackReference(recordID: ULID.make(), sourceRef: "cut-a", startUs: epoch, endUs: epoch + 2_399_937),
+      SegmentPlaybackReference(recordID: ULID.make(), sourceRef: "cut-b", startUs: epoch + 3_600_063, endUs: epoch + 6_000_000),
+    ]
+    try lab.store.saveSegmentCutCommit(.init(root: lab.rootID, references: refs), opID: plan.opID, origin: lab.meta.id)
+    let decision = SegmentDecision.committed(seq: 1, manifestVersion: try #require(proof.manifestVersion))
+    _ = try await Task.detached {
+      try lab.store.resolveSegmentCut(proof, decision: decision, for: lab.meta, barriers: SegmentCutSync.barriers(lab.store))
+    }.value
+    let prefix = "2027-01-15T" + local.prefix(6), zone = String(local.suffix(6))
+    func row(_ i: Int, _ start: String, _ end: String, _ text: String) -> [String: String] {
+      ["id": refs[i].recordID, "revision_id": refs[i].recordID, "device": "mac", "source": "mac.audio",
+       "source_ref": refs[i].sourceRef, "t_start": prefix + start + zone, "t_end": prefix + end + zone,
+       "body": "[\(local.prefix(6))\(i == 0 ? "00" : "04")] 我：\(text)"]
+    }
+    let rows = [row(0, "00.000000", "02.399937", "纸船。"), row(1, "03.600063", "06.000000", "纸桥。")]
+    let wire: [String: Any] = ["id": "scene", "record_ids": refs.map(\.recordID), "state": "short",
+      "start": "2027-01-15T08:00:00.000Z", "end": "2027-01-15T08:00:06.000Z", "points": [], "records": rows,
+      "turns": [["at": "2027-01-15T08:00:00.000Z", "speaker": "我", "text": "纸船。纸桥。"]]]
+    let decoder = HubJSON.decoder()
+    let transcript = ConversationTranscript(try decoder.decode(ConversationDetail.self, from: JSONSerialization.data(withJSONObject: wire)))
+    let records = try decoder.decode([HistoryRecord].self, from: JSONSerialization.data(withJSONObject: rows))
+    let audio = ConversationAudio(transcript: transcript, records: records, devices: ["mac"],
+                                  storage: try lab.reopen(), retentionDays: 0, now: lab.start.addingTimeInterval(10))
+    #expect(audio.available == [0])
+    let wav = try #require(try audio.bytes(for: 0))
+    #expect(wav.count == 44 + 96_000 * 2)
+    #expect(wav[(44 + 38_400 * 2)..<(44 + 57_600 * 2)].allSatisfy { $0 == 0 })
+    #expect(wav[44..<2_000].contains { $0 != 0 } && wav.suffix(2_000).contains { $0 != 0 })
+  }
+
+  @Test func pollingFindsTheFirstRecordingWithoutRestarting() async throws {
+    let lab = try Lab()
+    let hub = ScriptedHub(lab: lab, device: "mac-abcdefgh")
+    let parked = lab.root.appendingPathComponent("staged-audio")
+    try FileManager.default.moveItem(at: lab.store.root, to: parked)
+    let passes = Events()
+    let sync = SegmentCutSync(.init(link: { .init(device: "mac-abcdefgh", hub: "hub-lab", send: hub.send) },
+      store: { try? AudioStore.openExisting(dataDirectory: lab.root, key: lab.key) },
+      withdrawUploads: { _ in }, withdrawViewer: {}, stateFile: lab.root.appendingPathComponent("state.json")))
+    let task = sync.startPolling {
+      passes.add("tick")
+      return .milliseconds(20)
+    }
+    defer { task.cancel() }
+    for _ in 0..<100 where passes.all.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(!passes.all.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: lab.store.root.path))
+    try FileManager.default.moveItem(at: parked, to: lab.store.root)
+    let count = passes.all.count
+    for _ in 0..<100 where passes.all.count < count + 2 { try await Task.sleep(for: .milliseconds(10)) }
+    task.cancel()
+    await task.value
+    #expect(hub.recorderPhases == ["prepared"])
+  }
+
   @Test func refusedPreparationIsRetriedAndNeverReported() async throws {
     let lab = try Lab()
     let hub = ScriptedHub(lab: lab, device: "mac-abcdefgh")
     hub.wrongManifest = true
+    let errors = Events()
     let sync = SegmentCutSync(.init(link: { .init(device: "mac-abcdefgh", hub: "hub-lab", send: hub.send) },
                                     store: { lab.store }, withdrawUploads: { _ in }, withdrawViewer: {},
-                                    stateFile: lab.root.appendingPathComponent("state.json")))
+                                    stateFile: lab.root.appendingPathComponent("state.json"), preparationFailed: { errors.add($0) }))
     await sync.tick()
+    #expect(errors.all == ["conflict"])
     #expect(hub.recorderPhases.isEmpty)
     #expect(try lab.store.pendingSegmentCuts().isEmpty)
   }

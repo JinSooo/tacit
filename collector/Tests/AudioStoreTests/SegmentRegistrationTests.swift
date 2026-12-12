@@ -6,6 +6,28 @@ import Testing
 
 /// docs/contracts.md 6.15 `audio.cut.register`, built from M's line proofs.
 @Suite struct SegmentRegistrationTests {
+  @Test func clearingRelistenPreservesRegisteredAudioAndPreparation() throws {
+    let lab = try SegmentDeleteMacTests.Recording()
+    try lab.index([0..<38400, 38400..<57600, 57600..<96000])
+    var meta = lab.meta
+    meta.relisten = AudioRelistenIndex(rootID: try #require(meta.saved_transcript_id), lines: [], initiallyCollapsed: [])
+    try lab.store.updateMetadata(meta)
+    let registration = try lab.store.segmentRegistration(for: meta)
+    let before = try lab.store.segmentMapping(for: meta)
+    try lab.store.clearRelistenIndices()
+    let reopened = try lab.reopen()
+    let current = try #require(try reopened.segmentCutRecording(origin: meta.id))
+    #expect(current.relisten == nil)
+    #expect(try reopened.segmentRegistration(for: current) == registration)
+    try reopened.updateMetadata(current)
+    #expect(try reopened.segmentMapping(for: current).fileVersion == before.fileVersion)
+    let epoch = try #require(Int64(registration.start))
+    let plan = SegmentCutPlan(hub: "lab", opID: ULID.make(), mapping: before, newGeneration: 1,
+                              cutUs: (epoch + 2_400_000)..<(epoch + 3_600_000), lineIndices: [1])
+    let prepared = try reopened.prepareSegmentCut(plan, for: current, barriers: SegmentDeleteMacTests.Peer().hooks)
+    #expect(prepared.phase == .prepared)
+  }
+
   @Test func registrationCarriesPositionsOnlyAndMapsBackToTheSameFrames() throws {
     let lab = try SegmentDeleteMacTests.Recording()
     try lab.index([0..<38400, 38400..<57600, 57600..<96000])

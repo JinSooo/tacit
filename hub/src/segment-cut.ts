@@ -217,7 +217,7 @@ export class SegmentCut {
       for (const [ordinal,part] of keep.entries()) {
         const record: RecordV1 = {
           id:ulid(), schema:1, device:root.device, source:root.source, source_ref:"cut-"+ulid(), kind:"span",
-          t_start:iso(epoch+BigInt(part.span[0])), t_end:iso(epoch+BigInt(part.span[1])),
+          t_start:iso(epoch+BigInt(part.span[0]),root.t_start), t_end:iso(epoch+BigInt(part.span[1]),root.t_end ?? root.t_start),
           title:"对话", body:part.text, capture:{method:"asr"},
           sensitivity:versions.some(v => v.sensitivity === "private") ? "private" : versions.find(v => v.id === r.revision)!.sensitivity,
         };

@@ -163,6 +163,31 @@ extension CutTiming {
   }
 }
 
+/// Only fields that identify the recording, its eligibility and its block clocks.
+/// The encrypted document also contains mutable relisten work and a fresh nonce on each write.
+private struct CutSourceIdentity: Encodable, Equatable {
+  struct Block: Encodable, Equatable {
+    let file, start, end: String
+    let track: AudioTrack
+  }
+  let origin, start: String
+  let end, root: String?
+  let status: AudioStatus
+  let removing, recovered: Bool
+  let blocks: [Block]
+
+  init(_ meta: AudioMetadata) {
+    origin = meta.id
+    start = meta.t_start
+    end = meta.t_end
+    root = meta.saved_transcript_id
+    status = meta.status
+    removing = meta.removing_original_audio == true
+    recovered = meta.manually_recovered == true
+    blocks = meta.segments.map { Block(file: $0.file, start: $0.t_start, end: $0.t_end, track: $0.track) }
+  }
+}
+
 extension AudioStore {
   func disk(for meta: AudioMetadata) throws -> CutDisk {
     try CutDisk(directory: directory(for: meta), key: key)
@@ -190,8 +215,10 @@ extension AudioStore {
     guard meta.status == .done, meta.removing_original_audio != true, !meta.segments.isEmpty,
           let rootID = meta.saved_transcript_id ?? (meta.manually_recovered == true ? meta.id : nil),
           Set(meta.segments.map(\.file)).count == meta.segments.count else { throw SegmentCutError.needsReview }
-    let metadata = try disk.bytes(disk.directory.appendingPathComponent("meta.json"))
-    guard try cutMetadata(disk) == meta else { throw SegmentCutError.conflict }
+    // Keep the regular-file and single-link checks even though the envelope is not part of the version.
+    _ = try disk.bytes(disk.directory.appendingPathComponent("meta.json"))
+    let identity = CutSourceIdentity(meta)
+    guard try CutSourceIdentity(cutMetadata(disk)) == identity else { throw SegmentCutError.conflict }
     var manifest = try active.map(disk.manifest) ?? CutManifest(generation: 0, timings: [:], blocks: [:],
                                                                 lines: locators(on: disk, rootID: rootID))
     var blocks: [SegmentMapping.Block] = []
@@ -210,7 +237,8 @@ extension AudioStore {
     }
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
-    let version = CutDisk.digest(CutDisk.digest(metadata) + (active?.digest ?? Data()) + (try encoder.encode(manifest)))
+    // The authenticated manifest already covers each original and replacement ciphertext digest.
+    let version = try CutDisk.digest(CutDisk.digest(encoder.encode(identity)) + encoder.encode(manifest))
     let mapping = SegmentMapping(originID: meta.id, originalRootID: rootID, generation: manifest.generation,
                                  fileVersion: version, blocks: blocks, lines: manifest.lines)
     return (mapping, manifest)

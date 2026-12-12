@@ -166,8 +166,8 @@ struct CutSnapshot {
   }
   var interval: String {
     commit.cut.map { us in
-      let fraction = String(format: "%06lld", us % 1_000_000).replacingOccurrences(of: "0+$", with: "", options: .regularExpression)
-      return String(format: "%02lld:%02lld", us / 60_000_000, us / 1_000_000 % 60) + (fraction.isEmpty ? "" : "." + fraction)
+      let tenths = us / 100_000 + (us % 100_000 >= 50_000 ? 1 : 0)
+      return String(format: "%02lld:%02lld.%lld", tenths / 600, tenths / 10 % 60, tenths % 10)
     }.joined(separator: " – ")
   }
 }

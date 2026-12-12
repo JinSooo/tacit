@@ -351,19 +351,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     audio.segmentCutInstalled = { [weak self] _ in
       Task { @MainActor in self?.viewerDataSource.notifyLocalWrite() }
     }
-    guard let route = try? config.hubRoute(),
-          let storage = try? ConversationAudioSource(config: config, route: route).scope().storage else { return }
-    SegmentCutSync.recover(storage)
-    let cuts = segmentCuts, config = config
-    Task.detached(priority: .utility) {
-      while !Task.isCancelled {
-        await cuts.tick()
-        // An online viewer clears within a second while the window is open. A remote backend may be
-        // reached through the mailbox, whose daily request budget a one-second poll would use up.
-        let visible = await MainActor.run { WindowVisibility.visible }
-        let remote = (try? config.hubRoute())?.remote != nil
-        try? await Task.sleep(for: .seconds(remote ? (visible ? 15 : 60) : (visible ? 1 : 15)))
-      }
+    segmentCuts.startPolling { [config] in
+      // A one-second poll would exhaust the remote mailbox's daily request budget.
+      let visible = await MainActor.run { WindowVisibility.visible }
+      let remote = (try? config.hubRoute())?.remote != nil
+      return .seconds(remote ? (visible ? 15 : 60) : (visible ? 1 : 15))
     }
   }
   #endif

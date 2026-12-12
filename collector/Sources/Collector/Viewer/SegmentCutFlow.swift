@@ -69,7 +69,8 @@ extension CutSnapshot {
   @Published private(set) var failure: String?
   private let api: HubAPI
   private let binding: HubBinding.Route
-  private let rows: [ConversationTranscript.RawLine]
+  private var rows: [ConversationTranscript.RawLine]
+  private(set) var replacedRoots = Set<String>()
   private let points: (first: CutPoint, last: CutPoint)
   private var scope: CutScope?
   private var watch: Task<Void, Never>?
@@ -150,6 +151,15 @@ extension CutSnapshot {
     Task { await self.run(action) }
   }
 
+  private func receive(_ reply: CutStatusReply, on host: CutHost) {
+    if reply.state == "committed", let plan = host.snapshot, plan.commit.request.op == reply.op {
+      replacedRoots = Set(plan.removed.map { $0.id.root })
+      rows.removeAll()
+      scope = nil
+    }
+    host.status(op: reply.op, state: reply.state, ready: reply.ready == true, delivery: reply.deliveries)
+  }
+
   private func run(_ action: CutHost.Action) async {
     guard let host else { return }
     switch action {
@@ -157,7 +167,7 @@ extension CutSnapshot {
       do {
         let data = try await api.segmentCut("commit", JSONEncoder().encode(commit), timeout: 30, expectedBinding: binding)
         let reply = try JSONDecoder().decode(CutStatusReply.self, from: data)
-        host.status(op: reply.op, state: reply.state, delivery: reply.deliveries)
+        receive(reply, on: host)
         watchDelivery(reply.op)
       } catch let error as HubError where error.status != 0 && error.reason != .timedOut {
         host.reject(op: commit.request.op, error: error)
@@ -167,7 +177,7 @@ extension CutSnapshot {
       }
     case .status(let op):
       if let reply = try? await status(op) {
-        host.status(op: op, state: reply.state, ready: reply.ready == true, delivery: reply.deliveries)
+        receive(reply, on: host)
         if reply.state == "committed" { watchDelivery(op) }
       } else {
         try? await Task.sleep(for: .seconds(2))
@@ -175,7 +185,7 @@ extension CutSnapshot {
       }
     case .cancel(let op):
       if let reply = try? await status(op, cancel: true) {
-        host.status(op: op, state: reply.state, delivery: reply.deliveries)
+        receive(reply, on: host)
       } else {
         host.timeout()
       }
@@ -199,7 +209,7 @@ extension CutSnapshot {
         guard let self, let host = self.host, host.phase == .preview, let snapshot = host.snapshot, !snapshot.ready else { return }
         let op = snapshot.commit.request.op
         if let reply = try? await self.status(op) {
-          host.status(op: op, state: reply.state, ready: reply.ready == true)
+          receive(reply, on: host)
         }
         try? await Task.sleep(for: .seconds(1))
       }
@@ -215,7 +225,7 @@ extension CutSnapshot {
         guard let self, let host = self.host, case .receipt(let items) = host.phase,
               items.contains(where: { $0.phase != "cleaned" }) else { return }
         guard let reply = try? await self.status(op) else { continue }
-        host.status(op: op, state: reply.state, delivery: reply.deliveries)
+        receive(reply, on: host)
       }
     }
   }
@@ -253,6 +263,32 @@ extension View {
   }
 }
 
+extension ViewerStore {
+  func dismissSegmentCut() {
+    guard let flow = segmentCutFlow else { return }
+    flow.close()
+    segmentCutFlow = nil
+    guard case .receipt = flow.host?.phase else { return }
+    switch path.last {
+    case .reviewRecord(let id), .markedQuote(let id, _):
+      if flow.replacedRoots.contains(id) { path.removeLast() }
+    default: break
+    }
+    refreshContentSoon()
+  }
+}
+
+extension View {
+  /// Outside both the inspector and the navigation subtree keyed by the viewer revision.
+  func segmentCutPresentation(_ store: ViewerStore) -> some View {
+    sheet(item: Binding(get: { store.segmentCutFlow }, set: { if $0 == nil { store.dismissSegmentCut() } })) { flow in
+      SegmentCutSheet(flow: flow) {
+        if store.segmentCutFlow === flow { store.dismissSegmentCut() }
+      }
+    }
+  }
+}
+
 struct SegmentCutSheet: View {
   @ObservedObject var flow: SegmentCutFlow
   let dismiss: () -> Void
@@ -260,19 +296,41 @@ struct SegmentCutSheet: View {
   var body: some View {
     VStack(alignment: .trailing, spacing: 0) {
       if let host = flow.host {
-        CutSheet(host: host)
+        SegmentCutResult(host: host, dismiss: dismiss)
       } else if let failure = flow.failure {
         Text(failure).padding(24).frame(width: 500, alignment: .leading)
       } else {
         DelayedProgress().padding(24).frame(width: 500)
       }
-      if !(flow.host.map { $0.phase == .preview || $0.phase == .confirming || $0.phase == .cancelling } ?? false) {
+      if flow.host == nil {
         Button(L10n.text(zh: "关闭", en: "Close")) { dismiss() }
           .keyboardShortcut(.cancelAction).padding([.horizontal, .bottom], 24)
       }
     }
     .background(Palette.paper)
     .task { if flow.host == nil && flow.failure == nil { await flow.start() } }
+  }
+}
+
+/// Observe the nested object directly. Changing its phase doesn't republish flow.host.
+private struct SegmentCutResult: View {
+  @ObservedObject var host: CutHost
+  let dismiss: () -> Void
+
+  var body: some View {
+    VStack(alignment: .trailing, spacing: 0) {
+      CutSheet(host: host)
+      switch host.phase {
+      case .receipt, .failed, .loading:
+        Button(L10n.text(zh: "关闭", en: "Close"), action: dismiss)
+          .keyboardShortcut(.cancelAction).padding([.horizontal, .bottom], 24)
+      default: EmptyView()
+      }
+    }
+    .interactiveDismissDisabled(host.phase == .confirming)
+    .onChange(of: host.phase, initial: true) { _, phase in
+      if phase == .closed || phase == .cancelling { dismiss() }
+    }
   }
 }
 #endif
