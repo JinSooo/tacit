@@ -283,7 +283,7 @@
     <string name="saved">已保存</string>
     <string name="scan_mac_qr">扫描电脑上的二维码</string>
     <string name="search">搜索</string>
-    <string name="search_no_results">没有找到</string>
+    <string name="search_no_results">这台手机上没找到</string>
     <string name="ask">问</string>
     <string name="ask_looking">正在查…</string>
     <string name="ask_follow_up">接着问</string>
@@ -294,8 +294,11 @@
     <string name="ask_budget">今天的模型用量已到上限，明天可以再问。</string>
     <string name="ask_paused">模型服务暂时用不了，%1$s 之后可以再问。</string>
     <string name="search_phone_conversations">搜索这台手机上的对话</string>
-    <string name="search_phone_and_timeline">搜索对话和时间线</string>
-    <string name="search_ask_instead">问问全部记录</string>
+    <string name="search_phone_and_timeline">搜索本机对话和已同步的时间线</string>
+    <string name="search_ask_computer">问问电脑上的记录</string>
+    <string name="search_ask_phone">问问这台手机上的对话</string>
+    <string name="ask_computer_scope">已查电脑上的记录</string>
+    <string name="ask_phone_scope">只查了这台手机上的对话</string>
     <string name="clear_search">清空</string>
     <string name="select_date">选择日期</string>
     <string name="service_address">服务地址</string>

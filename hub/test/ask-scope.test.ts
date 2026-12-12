@@ -1,0 +1,125 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { ask, parseAskInput, PLAN_SCHEMA, type AskQuery } from "../src/ask.ts";
+import { viewerOperation } from "../src/devices/viewer-operations.ts";
+import { stopAgentAudit } from "../src/agent-audit.ts";
+import { QuoteMarks } from "../src/quote-marks.ts";
+import { InputError } from "../src/input-error.ts";
+import type { LLM } from "../src/distill/run.ts";
+import type { LLMRequest } from "../src/llm/index.ts";
+import { fixture, setup, weChatMessage } from "./helpers.ts";
+
+let ctx: ReturnType<typeof setup>;
+beforeEach(() => { ctx = setup(); });
+afterEach(() => { stopAgentAudit(ctx.db); ctx.cleanup(); });
+
+const dates = { from: "2026-12-09T00:00:00.000-05:00", to: "2026-12-09T23:59:59.999-05:00" };
+const day = { from: "2026-12-08", to: "2026-12-11" };
+const q = (keywords: string, extra: Partial<AskQuery> = {}): AskQuery => ({ keywords, from: null, to: null, source: null, ...extra });
+
+async function run(scope: unknown, queries: AskQuery[], more: AskQuery[] = [], date_range: typeof day | null = null) {
+  const prompts: string[] = [];
+  const model: LLM = { async complete<T>(req: LLMRequest) {
+    const plan = req.schema === PLAN_SCHEMA;
+    if (!plan) prompts.push(req.prompt);
+    const data = plan ? { queries, date_range }
+      : more.length && prompts.length === 1 ? { status: "need_more", sentences: [], queries: more }
+      : { status: "answer", sentences: [{ text: "灯塔选用青色。", cites: [1] }], queries: [] };
+    return { ok: true as const, data: data as T, ms: 1 };
+  } };
+  const input = { question: "灯塔选色？", language: "zh", scope };
+  const op = viewerOperation("ask", input);
+  const result = await ask(ctx.db, op!.input, { dataDir: ctx.dir, model });
+  return { result, prompts };
+}
+
+test("拒绝非法筛选，不把未知字段、缺少边界或无时区的日期当成不限日期", () => {
+  for (const scope of [null, [], {}, { device: "unknown" }, { marked_only: "false" }, { source: "" },
+    { source: "manual.note " }, { from: dates.from }, { ...dates, from: "2026-02-30T12:00:00Z" },
+    { ...dates, from: "2026-12-09T00:00:00" }, { from: dates.to, to: dates.from }]) {
+    expect(() => parseAskInput({ question: "灯塔", scope }, "zh")).toThrow(InputError);
+  }
+  expect(parseAskInput({ question: "灯塔" }, "zh").scope).toBeUndefined();
+});
+
+test("远端问答沿用搜索所在时区的闭区间，追问、补查和时间线均不能引入另一天或另一来源", async () => {
+  const first = weChatMessage({ at: dates.from, body: "灯塔选用青色。" });
+  const last = weChatMessage({ at: dates.to, body: "补充用靛蓝。" });
+  const outside = [
+    weChatMessage({ at: "2026-12-09T04:59:59.999Z", body: "灯塔越界前。" }),
+    weChatMessage({ at: "2026-12-10T05:00:00Z", body: "补充越界后。" }),
+    fixture({ source: "manual.note", t_start: dates.from, body: "灯塔补充越界笔记。" }),
+  ];
+  expect(ctx.db.ingest([first, last, ...outside]).accepted).toBe(5);
+  const scope = { ...dates, source: first.source };
+  const strict = await run(scope, [q("灯塔")], [q("补充"), q("越界", { source: "manual.note" })]);
+  expect(strict.prompts).toHaveLength(2);
+  expect(strict.prompts[0]).toContain(first.body);
+  expect(strict.prompts[1]).toContain(last.body);
+  const timeline = await run(scope, [q("灯塔")], [], day);
+  expect(timeline.prompts[0]).toContain(last.body);
+  for (const item of [strict, timeline]) {
+    expect(item.prompts.join("\n")).not.toContain("越界");
+    expect(item.result.queries.every(query => query.source === first.source)).toBe(true);
+  }
+  const ids = JSON.stringify(ctx.db.db.prepare("SELECT result_ids FROM agent_reads").all());
+  for (const item of outside) expect(ids).not.toContain(item.id);
+});
+
+test("模型自己的来源或日期与筛选冲突时没有交集，不能按用户筛选或模型条件单方面改查", async () => {
+  const a = fixture({ source: "manual.note", t_start: dates.from, body: "灯塔范围内" });
+  const b = weChatMessage({ at: dates.from, body: "灯塔其他来源" });
+  expect(ctx.db.ingest([a, b]).accepted).toBe(2);
+  const { result, prompts } = await run({ ...dates, source: a.source },
+    [q("灯塔", { source: b.source }), q("灯塔", { from: "2026-12-12" })], [], day);
+  expect(result).toMatchObject({ status: "not_found", queries: [] });
+  expect(prompts.join("\n")).not.toContain(a.body);
+  expect(prompts.join("\n")).not.toContain(b.body);
+});
+
+test("只看重点只发送选区，补查和日期检索不泄露同版本的其他文字或标题", async () => {
+  const body = "越界前文。灯塔选用青色。越界中间。补充用靛蓝。越界后文。";
+  const a = fixture({ source: "manual.note", t_start: dates.from, title: "越界标题", body });
+  const b = fixture({ source: "manual.note", t_start: dates.from, body: "灯塔越界整篇。" });
+  const c = weChatMessage({ at: dates.from, body: "灯塔越界来源" });
+  expect(ctx.db.ingest([a, b, c]).accepted).toBe(3);
+  const marks = new QuoteMarks(ctx.db);
+  function mark(record: typeof a, phrase: string) {
+    const start = record.body.indexOf(phrase);
+    marks.set({ record_id: record.id, version_id: record.id, start, end: start + phrase.length, marked: true });
+  }
+  mark(a, "灯塔选用青色。");
+  mark(a, "补充用靛蓝。");
+  mark(c, c.body);
+  const scope = { ...dates, source: a.source, marked_only: true };
+  const { result, prompts } = await run(scope, [q("灯塔")], [q("补充")]);
+  expect(prompts[0]).toContain("灯塔选用青色。");
+  expect(prompts[1]).toContain("补充用靛蓝。");
+  expect(prompts.join("\n")).not.toContain("越界");
+  expect(result).toMatchObject({ status: "answered", evidence: [{ version_id: a.id, quote: "灯塔选用青色。", title: "" }] });
+  if (result.status !== "answered") throw new Error("expected a marked answer");
+  expect(marks.get(result.evidence[0]!.mark_id).text).toBe("灯塔选用青色。");
+  const { prompts: calendar } = await run(scope, [q("", day)], [], day);
+  expect(calendar[0]).toContain("补充用靛蓝。");
+  expect(calendar[0]).not.toContain("越界");
+});
+
+test("等待模型时撤下重点，旧回答和补查都不能再使用这句话", async () => {
+  const record = fixture({ source: "manual.note", body: "灯塔选用青色。" });
+  expect(ctx.db.ingest([record]).accepted).toBe(1);
+  const fields = { record_id: record.id, version_id: record.id, start: 0, end: record.body.length };
+  const marks = new QuoteMarks(ctx.db);
+  marks.set({ ...fields, marked: true });
+  let attempts = 0;
+  const model: LLM = { async complete<T>(req: LLMRequest) {
+    if (req.schema === PLAN_SCHEMA) return { ok: true as const, data: { queries: [q("灯塔")], date_range: null } as T, ms: 1 };
+    expect(req.prompt).toContain(record.body);
+    attempts++;
+    marks.set({ ...fields, marked: false });
+    const data = { status: "need_more", sentences: [{ text: record.body, cites: [1] }], queries: [q("青色")] };
+    return { ok: true as const, data: data as T, ms: 1 };
+  } };
+  const result = await ask(ctx.db, { question: "灯塔选色？", scope: { marked_only: true } }, { dataDir: ctx.dir, model });
+  expect(result.status).toBe("error");
+  expect(attempts).toBe(1);
+  expect(JSON.stringify(result)).not.toContain(record.body);
+});

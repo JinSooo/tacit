@@ -15,6 +15,7 @@ struct AskEvidence: Decodable, Hashable, Sendable {
   let n: Int
   let recordId: String
   let versionId: String
+  let markId: String?
   let title: String
   let source: String
   let tStart: String
@@ -34,14 +35,45 @@ struct AskReply: Decodable, Sendable {
   let until: String?
 }
 
+/// Freeze the same inclusive instants as record search. A different backend or a withdrawal also ends this conversation.
+struct AskScope: Hashable, Sendable {
+  let from: String?
+  let to: String?
+  let source: String?
+  let markedOnly: Bool
+  let revision: Int
+  let binding: HubBinding.Route?
+
+  @MainActor init(filter: TimelineSearchReading.Filter, markedOnly: Bool, revision: Int, binding: HubBinding.Route?) {
+    var query = HubAPI.RecordQuery()
+    filter.apply(to: &query)
+    from = query.from
+    to = query.to
+    source = query.source
+    self.markedOnly = markedOnly
+    self.revision = revision
+    self.binding = binding
+  }
+
+  var parameters: [String: Any]? {
+    var result: [String: Any] = [:]
+    if let from, let to { result["from"] = from; result["to"] = to }
+    if let source { result["source"] = source }
+    if markedOnly { result["marked_only"] = true }
+    return result.isEmpty ? nil : result
+  }
+}
+
 extension HubAPI {
   /// 问问最多调用三次模型，比普通读取等得久。
   func ask(_ question: String, history: [(question: String, answer: String)], language: AppLanguage,
-           binding: HubBinding.Route) async throws -> AskReply {
-    let body: [String: Any] = [
+           scope: AskScope) async throws -> AskReply {
+    guard let binding = scope.binding else { throw HubError.invalidBinding }
+    var body: [String: Any] = [
       "question": question, "language": language.rawValue,
       "history": history.map { ["question": $0.question, "answer": $0.answer] },
     ]
+    body["scope"] = scope.parameters
     return try await call(AskReply.self, "POST", "/v1/ask", body, timeout: 230,
                           device: binding.remote == nil ? nil : .init("ask"), expectedBinding: binding)
   }
@@ -79,10 +111,10 @@ enum AskText {
   static func describe(_ query: AskQuery) -> String {
     var parts: [String] = []
     if !query.keywords.isEmpty { parts.append(query.keywords) }
-    let days = [query.from, query.to].compactMap { $0.flatMap { TimelineDay.date($0) } }
+    let days = [query.from, query.to].compactMap { $0.flatMap { TimelineDay.date($0) ?? ViewerTime.parse($0) } }
     if let first = days.first {
       let last = days.last ?? first
-      parts.append(first == last ? Fmt.date(first) : "\(Fmt.date(first)) – \(Fmt.date(last))")
+      parts.append(Calendar.current.isDate(first, inSameDayAs: last) ? Fmt.date(first) : "\(Fmt.date(first)) – \(Fmt.date(last))")
     }
     if let source = query.source { parts.append(SourceInfo.name(source)) }
     return parts.joined(separator: L10n.comma)
@@ -94,6 +126,7 @@ struct AskAnswerView: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
   let session: AskSession
+  let scope: AskScope
   let open: (AskEvidence) -> Void
   @State private var followUp = ""
   @FocusState private var followUpFocused: Bool
@@ -122,7 +155,9 @@ struct AskAnswerView: View {
       answer(sentences, evidence: evidence)
     case .notFound(let queries):
       VStack(alignment: .leading, spacing: 8) {
-        Text(AskText.notFound).readingText(Palette.muted)
+        Text(scope.parameters == nil ? AskText.notFound
+             : L10n.text(zh: "所选范围内没找到相关记录", en: "No related records in this selection"))
+          .readingText(Palette.muted)
         if !queries.isEmpty {
           VStack(alignment: .leading, spacing: 4) {
             Text(AskText.searched)
@@ -205,7 +240,7 @@ struct AskAnswerView: View {
     let text = followUp.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty, !session.busy else { return }
     followUp = ""
-    session.ask(text, followUp: true, api: store.api)
+    session.ask(text, followUp: true, scope: scope, api: store.api)
   }
 }
 

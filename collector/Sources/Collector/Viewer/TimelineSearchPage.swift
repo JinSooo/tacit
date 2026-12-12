@@ -49,6 +49,9 @@ struct TimelineSearchPage: View {
 
   private var reading: TimelineSearchReading { store.reading.state { TimelineSearchReading() } }
   private var result: Results? { reading.result }
+  private var askScope: AskScope {
+    AskScope(filter: reading.filter, markedOnly: reading.markedOnly, revision: store.revision, binding: store.api.currentBinding)
+  }
 
   private var query: String { store.timelineSearch.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -56,17 +59,19 @@ struct TimelineSearchPage: View {
     let reading = self.reading
     let key = QueryKey(text: query, filter: reading.filter, revision: store.revision, refresh: store.contentRefresh, retry: retry, markedOnly: reading.markedOnly)
     let idle = key.text.isEmpty && !key.filter.isActive
+    let scope = askScope
+    let hasAnswer = asking.scope == scope && !asking.turns.isEmpty
     ScrollViewReader { scroll in
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
+          if hasAnswer { AskAnswerView(session: asking, scope: scope) { openCitation($0) }.id(scope) }
           if key.markedOnly, let binding = store.api.currentBinding {
-            QuoteMarkSearchResults(query: key.text, filter: key.filter, binding: binding)
+            QuoteMarkSearchResults(query: key.text, filter: key.filter, binding: binding, showEmpty: !hasAnswer)
               .id(MarkedSearchKey(query: key, binding: binding))
           } else if key.markedOnly {
             ReadingNote(readingScale: readingScale, text: L10n.text(zh: "暂时读不到重点原话。", en: "Marked quotes are unavailable."), tone: .problem) { retry += 1 }
               .padding(.horizontal, TimelineReadingLayout.edge)
           } else {
-            if !asking.turns.isEmpty { AskAnswerView(session: asking) { openCitation($0) } }
             if idle { recentSearches } else { content }
           }
         }
@@ -109,6 +114,7 @@ struct TimelineSearchPage: View {
       store.wantsSearchFocus = false
       focused = true
     }
+    .onChange(of: scope) { _, current in asking.clearIfChanged(current) }
     .task(id: key) { await reset(key) }
     .task(id: MarkProbe(revision: store.revision, binding: store.api.currentBinding)) { await probeMarks() }
     .task(id: sourceBounds) {
@@ -515,12 +521,17 @@ struct TimelineSearchPage: View {
   private func askQuestion() {
     guard !query.isEmpty, !asking.busy else { return }
     picked = nil
-    asking.ask(query, followUp: false, api: store.api)
+    asking.ask(query, followUp: false, scope: askScope, api: store.api)
   }
 
   /// 和点搜索结果一样：切到那天的详细档，展开并定位那条记录的那一版。
   private func openCitation(_ item: AskEvidence) {
-    guard openingRecord == nil else { return }
+    guard openingRecord == nil, asking.scope == askScope else { return }
+    if reading.markedOnly {
+      guard let id = item.markId, let binding = store.api.currentBinding else { return }
+      store.path.append(.markedQuote(record: item.recordId, link: .init(id: id, binding: binding)))
+      return
+    }
     resultAction?.cancel()
     resultAction = Task {
       do {

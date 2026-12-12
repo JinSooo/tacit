@@ -42,7 +42,7 @@ const routes: ReadonlyMap<string, Route> = new Map<string, Route>([
   ["project.rename", { method: "PATCH", path: "/v1/projects/:id", params: { id: safeID }, body: ["name"] }],
   ["project.merge", { method: "POST", path: "/v1/projects/:id/merge", params: { id: safeID }, body: ["target"] }],
   ["thread.status", { method: "PATCH", path: "/v1/threads/:id", params: { id: safeID }, body: ["status"] }],
-  ["ask", { method: "POST", path: "/v1/ask", body: ["question", "history", "language"] }],
+  ["ask", { method: "POST", path: "/v1/ask", body: ["question", "history", "language", "scope"] }],
   ["pending.list", { method: "GET", path: "/v1/pending" }],
   ["pending.resolve", { method: "POST", path: "/v1/pending/:id", params: { id: safeID }, body: ["action", "name", "target"] }],
   ["facts.create", { method: "POST", path: "/v1/facts", body: ["kind", "text", "evidence", "thread_id", "project_id", "reason", "supersedes", "valid_at", "confidence"] }],

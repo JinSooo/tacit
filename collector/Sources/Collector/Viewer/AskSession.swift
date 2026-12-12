@@ -36,16 +36,19 @@ import enum CollectorCore.ViewerTime
     }
   }
 
+  private(set) var scope: AskScope?
   private(set) var turns: [Turn] = []
   private var task: Task<Void, Never>?
 
   var busy: Bool { if case .asking = turns.last?.state { true } else { false } }
 
   /// 从搜索框问是新的一问；从“接着问”问时带上之前最多 3 轮问答。
-  func ask(_ question: String, followUp: Bool, api: HubAPI) {
+  func ask(_ question: String, followUp: Bool, scope: AskScope, api: HubAPI) {
     let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !question.isEmpty, let binding = api.currentBinding else { return }
+    guard !question.isEmpty, let binding = api.currentBinding, binding == scope.binding,
+          !followUp || self.scope == scope else { return }
     task?.cancel()
+    self.scope = scope
     if !followUp { turns = [] }
     let history = Self.history(turns)
     let turn = Turn(question: question, state: .asking)
@@ -54,7 +57,7 @@ import enum CollectorCore.ViewerTime
     task = Task { [weak self] in
       let state: State
       do {
-        let reply = try await api.ask(question, history: history, language: language, binding: binding)
+        let reply = try await api.ask(question, history: history, language: language, scope: scope)
         state = Self.state(reply)
       } catch is CancellationError {
         return
@@ -67,13 +70,18 @@ import enum CollectorCore.ViewerTime
   }
 
   func retry(_ id: UUID, api: HubAPI) {
-    guard let at = turns.firstIndex(where: { $0.id == id }) else { return }
+    guard let scope, let at = turns.firstIndex(where: { $0.id == id }) else { return }
     let question = turns[at].question
     turns = Array(turns[..<at])
-    ask(question, followUp: true, api: api)
+    ask(question, followUp: true, scope: scope, api: api)
+  }
+
+  func clearIfChanged(_ current: AskScope) {
+    if scope != current { clear() }
   }
 
   func clear() {
+    scope = nil
     task?.cancel()
     task = nil
     turns = []
