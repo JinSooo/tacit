@@ -18,7 +18,7 @@ internal typealias AskModel = suspend (system: String, prompt: String, timeout: 
 /** One query plan, one answer, and at most one additional lookup. All inputs are scoped to this phone. */
 internal suspend fun askPhone(
     question: String, history: List<AskTurn>, language: AppLang, now: ZonedDateTime, model: AskModel,
-    search: suspend (AskQuery) -> List<AskEvidence>, stillReadable: suspend (List<AskEvidence>) -> Boolean,
+    search: suspend (AskQuery) -> Iterable<AskEvidence>, stillReadable: suspend (List<AskEvidence>) -> Boolean,
 ): AskReply {
     val p = AskContract.prompts(language)
     val today = p.getString("today")
@@ -38,11 +38,32 @@ internal suspend fun askPhone(
 
     val plan = complete("planSystem", opening, AskContract.planSchema, AskContract.planTimeout)
     val queries = normalizedPhoneQueries(plan.optJSONArray("queries") ?: throw SummaryFailure(SummaryError.FORMAT)).toMutableList()
-    val evidence = linkedMapOf<String, AskEvidence>()
-    suspend fun lookup(newQueries: List<AskQuery>) {
-        for (query in newQueries) for (item in search(query).take(AskContract.perQuery)) {
+    val evidence = mutableListOf<AskEvidence>()
+    var partial = false
+    suspend fun lookup(newQueries: List<AskQuery>, followUp: Boolean = false) {
+        val previous = evidence.size
+        val groups = newQueries.map { query ->
+            val before = evidence.size
+            for (item in search(query)) {
+                if (evidence.any { it.versionId == item.versionId && it.quote == item.quote }) continue
+                if (evidence.size - before >= AskContract.perQuery) {
+                    partial = true
+                    break
+                }
+                if (item.quote.startsWith("…") || item.quote.endsWith("…")) partial = true
+                evidence.add(item.copy(n = evidence.size + 1))
+            }
+            evidence.drop(before)
+        }
+        if (evidence.size <= AskContract.maxEvidence) return
+        partial = true
+        // Only displace earlier passages for an actual follow-up. Give each new query a turn.
+        val room = if (followUp) minOf(evidence.size - previous, AskContract.perQuery) else 0
+        val keep = minOf(previous, AskContract.maxEvidence - room)
+        evidence.subList(keep, evidence.size).clear()
+        for (i in 0 until AskContract.perQuery) for (group in groups) {
             if (evidence.size == AskContract.maxEvidence) return
-            evidence.putIfAbsent(item.recordId, item.copy(n = evidence.size + 1))
+            group.getOrNull(i)?.let { evidence.add(it.copy(n = evidence.size + 1)) }
         }
     }
     lookup(queries)
@@ -51,7 +72,7 @@ internal suspend fun askPhone(
     if (dates != null && dates.from != null && dates.to != null) lookup(listOf(dates))
 
     repeat(2) { round ->
-        val current = evidence.values.toList()
+        val current = evidence.toList()
         if (round == 1 && current.isEmpty()) return AskReply(queries = queries)
         if (!stillReadable(current)) throw AskEvidenceChanged()
         val checkedQueries = JSONArray(queries.map(AskQuery::json))
@@ -70,7 +91,7 @@ internal suspend fun askPhone(
                 .filter { query -> queries.none { it.lookupKey() == query.lookupKey() } }
             if (more.isNotEmpty()) {
                 queries += more
-                lookup(more)
+                lookup(more, followUp = true)
                 return@repeat
             }
         }

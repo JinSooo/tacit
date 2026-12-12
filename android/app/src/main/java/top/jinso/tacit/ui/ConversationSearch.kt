@@ -113,7 +113,9 @@ internal data class PhoneConversationSearch(
     }
 
     /** Use the same phone-only transcript index as search, excluding private and withdrawn rows before matching. */
-    fun askEvidence(query: AskQuery, zone: ZoneId, checkActive: () -> Unit = {}): List<AskEvidence> {
+    fun askEvidence(
+        query: AskQuery, zone: ZoneId, readable: (AskEvidence) -> Boolean = { true }, checkActive: () -> Unit = {},
+    ): Iterable<AskEvidence> {
         if (query.source != null && query.source != Sources.AUDIO) return emptyList()
         val words = query.keywords.split(' ').filter(String::isNotEmpty)
         return rows.asSequence().filterNot(AudioConversationRow::private)
@@ -130,15 +132,19 @@ internal data class PhoneConversationSearch(
                     if (line.speaker.isBlank()) line.text else "${line.speaker}：${line.text}"
                 })
                 if (quote.isEmpty() || words.any { !quote.contains(it, ignoreCase = true) }) return@mapNotNull null
-                val first = words.minOfOrNull { quote.indexOf(it, ignoreCase = true) } ?: 0
+                val first = quote.indexOf(query.keywords, ignoreCase = true).takeIf { it >= 0 }
+                    ?: words.minOf { quote.indexOf(it, ignoreCase = true) }
                 val firstPoint = quote.codePointCount(0, first)
-                val from = quote.offsetByCodePoints(0, (firstPoint - 80).coerceAtLeast(0))
+                val lastStart = (quote.codePointCount(0, quote.length) - AskContract.quoteChars).coerceAtLeast(0)
+                val from = quote.offsetByCodePoints(0, (firstPoint - 80).coerceIn(0, lastStart))
                 val excerpt = clipAskText(quote.substring(from), AskContract.quoteChars)
                 val lead = if (from > 0) "…" else ""
                 val tail = if (from + excerpt.length < quote.length) "…" else ""
                 AskEvidence(0, record.id, versions.getValue(record.id), record.source, start,
                     clipAskText(AskContract.oneLine(record.title), 120), "$lead$excerpt$tail")
-            }.take(AskContract.perQuery).toList()
+            }.filter(readable)
+            // Bound work for duplicate matches and retain a look-ahead for partial answers.
+            .take(AskContract.perQuery * AskContract.maxLookupPages + 1).asIterable()
     }
 
 }

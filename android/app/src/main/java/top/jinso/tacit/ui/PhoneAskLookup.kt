@@ -44,8 +44,9 @@ internal suspend fun askPhoneConversations(
             SummaryClient.askJson(model, language, system, prompt, timeout)
         }, search = { query ->
             val index = search ?: loadPhoneConversationSearch(vault, audio).also { search = it }
-            index.askEvidence(query, now.zone) { context.ensureActive() }
-                .filter { vault.summaryInputRevisions(listOf(it.recordId))?.get(it.recordId) == it.versionId }
+            index.askEvidence(query, now.zone, readable = {
+                vault.summaryInputRevisions(listOf(it.recordId))?.get(it.recordId) == it.versionId
+            }) { context.ensureActive() }
         }, stillReadable = { items ->
             vault.summaryModel().configuredAskModel() == model && vault.hasAskVersions(items)
         })
@@ -63,8 +64,11 @@ internal suspend fun askPhoneConversations(
     }
 }
 
-internal fun Vault.hasAskVersions(evidence: List<AskEvidence>): Boolean =
-    evidence.isEmpty() || summaryInputRevisions(evidence.map(AskEvidence::recordId)) ==
-        evidence.associate { it.recordId to it.versionId }
+internal fun Vault.hasAskVersions(evidence: List<AskEvidence>): Boolean {
+    if (evidence.isEmpty()) return true
+    // Several excerpts may come from one version. Never let a later version mask a stale one.
+    val current = summaryInputRevisions(evidence.map(AskEvidence::recordId).distinct()) ?: return false
+    return evidence.all { current[it.recordId] == it.versionId }
+}
 
 private class PhoneAskPaused(val until: Long) : Exception()

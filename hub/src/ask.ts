@@ -159,7 +159,7 @@ const oneLine = (value: string) => value.replace(whitespace, " ").trim();
 function quoteAround(body: string, snippet: string | undefined) {
   const flat = oneLine(body);
   const core = snippet ? oneLine(snippet).replace(/^…|…$/g, "") : "";
-  const at = core ? flat.indexOf(core.slice(0, 40)) : -1;
+  const at = core ? flat.indexOf(core) : -1;
   const points = Array.from(flat);
   if (points.length <= QUOTE_CHARS) return flat;
   if (at < 0) return clip(flat, QUOTE_CHARS);
@@ -190,23 +190,50 @@ function normalizeQueries(raw: AskQuery[]): AskQuery[] {
 
 class EvidenceSet {
   readonly items: AskEvidence[] = [];
-  private readonly versions = new Set<string>();
+  partial = false;
   private readonly reads: AgentReads;
   private readonly store: DistillStore;
   constructor(private readonly hub: HubDB) { this.reads = new AgentReads(hub); this.store = new DistillStore(hub); }
 
+  /** Different passages in the same version can contain different decisions. */
+  private append(item: Omit<AskEvidence, "n">): boolean {
+    if (this.items.some(old => old.version_id === item.version_id && old.quote === item.quote)) return false;
+    this.items.push({ ...item, n: this.items.length + 1 });
+    if (item.quote.startsWith("…") || item.quote.endsWith("…")) this.partial = true;
+    return true;
+  }
+
+  /** Keep all first-round evidence unless new passages actually need the space. */
+  finishRound(more: AskQuery[] = []) {
+    const previous = this.items.length;
+    const groups = more.map(query => {
+      const start = this.items.length;
+      this.search(query);
+      return this.items.slice(start);
+    });
+    if (this.items.length <= MAX_EVIDENCE) return;
+    this.partial = true;
+    const added = this.items.length - previous;
+    const keep = Math.min(previous, MAX_EVIDENCE - Math.min(added, PER_QUERY));
+    // Interleave follow-ups so the first full query cannot crowd out the other three.
+    this.items.length = Math.min(keep, MAX_EVIDENCE);
+    for (let i = 0; i < PER_QUERY; i++) for (const group of groups) {
+      if (this.items.length === MAX_EVIDENCE) return;
+      const item = group[i];
+      if (item) this.items.push({ ...item, n: this.items.length + 1 });
+    }
+  }
+
   /** 私密、已退出整理的不进证据；屏幕和网页只给标题（正文不进整理）。 */
   private add(versionId: string, snippet: string | undefined, activity?: string) {
-    if (this.items.length >= MAX_EVIDENCE || this.versions.has(versionId)) return;
     const ref = versionReferences(this.hub.db, [versionId]).get(versionId);
     if (!ref || ref.private) return;
     const record = this.hub.stored(versionId);
     if (!record || record.sensitivity === "private" || excludedDistillRecord(this.hub, ref.record_id)) return;
     const skeleton = SKELETON_SOURCES.has(record.source);
     const quote = skeleton ? "" : quoteAround(record.body ?? "", snippet);
-    this.versions.add(versionId);
-    this.items.push({
-      n: this.items.length + 1, id: `v:${versionId}`, record_id: ref.record_id, version_id: versionId,
+    this.append({
+      id: `v:${versionId}`, record_id: ref.record_id, version_id: versionId,
       title: clip(oneLine(record.title ?? ""), 120), source: record.source, t_start: record.t_start,
       quote, ...(activity ? { activity: clip(oneLine(activity), 120) } : {}),
     });
@@ -218,14 +245,23 @@ class EvidenceSet {
     if (query.from) params.set("from", query.from);
     if (query.to) params.set("to", query.to);
     if (query.source) params.set("source", query.source);
-    let value: Record<string, any>;
-    try { value = this.reads.askRead("search", params).value; }
-    catch (error) { if (error instanceof InputError) return; throw error; }
-    const hits = [...(value.records ?? []), ...(value.approximate_records ?? [])] as { id: string; snippet?: string }[];
-    for (const hit of hits.slice(0, PER_QUERY)) {
-      const version = /^v:([0-9A-HJKMNP-TV-Z]{26})$/.exec(hit.id)?.[1];
-      if (version) this.add(version, hit.snippet);
+    const before = this.items.length;
+    // Private, withdrawn, duplicate and summary results do not spend the evidence budget.
+    for (let page = 0; page < contract.rules.maxLookupPages; page++) {
+      let value: Record<string, any>;
+      try { value = this.reads.askRead("search", params).value; }
+      catch (error) { if (error instanceof InputError) { this.partial = true; return; } throw error; }
+      const hits = [...(value.records ?? []), ...(value.approximate_records ?? [])] as { id: string; snippet?: string }[];
+      for (const hit of hits) {
+        if (this.items.length - before >= PER_QUERY) { this.partial = true; return; }
+        const version = /^v:([0-9A-HJKMNP-TV-Z]{26})$/.exec(hit.id)?.[1];
+        if (version) this.add(version, hit.snippet);
+      }
+      if (!value.next_cursor) return;
+      if (this.items.length - before >= PER_QUERY) break;
+      params.set("cursor", value.next_cursor);
     }
+    this.partial = true;
   }
 
   /** 涉及日期时按时间线的活动段取证：每段挑一条主体原文（没有主体原文时取骨架标题）。 */
@@ -234,6 +270,7 @@ class EvidenceSet {
     let value: Record<string, any>;
     try { value = this.reads.askRead("timeline", params).value; }
     catch (error) { if (error instanceof InputError) return; throw error; }
+    if (value.next_cursor || value.days?.length) this.partial = true; // One representative per activity is a sample.
     for (const dayItem of (value.days ?? []).slice(0, MAX_TIMELINE_DAYS) as { date: string; segments: { id: string; title: string }[] }[]) {
       const view = this.store.dayView(dayItem.date, { historicalDrafts: true });
       const items = [...(view?.detail?.items ?? []), ...(view?.drafts ?? [])] as { id: string; record_ids?: string[] }[];
@@ -312,7 +349,7 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
   let pending: AskEvidence[] = [], delivered = false;
   const llm = withModelCooldown({ complete: req => {
     delivered = pending.length > 0;
-    for (const item of pending) if (!sent.includes(item)) sent.push(item);
+    for (const item of pending) if (!sent.some(old => old.version_id === item.version_id)) sent.push(item);
     pending = [];
     return base.complete(req);
   } }, store, now);
@@ -349,6 +386,7 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
     for (const query of queries) evidence.search(query);
     if (range) evidence.timeline(range);
 
+    evidence.finishRound();
     let final = false, answer: Call<AnswerOutput>;
     for (;;) {
       if (!evidence.items.length && final) return { status: "not_found", queries };
@@ -361,7 +399,7 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
       final = true;
       if (!more.length) break;
       queries.push(...more);
-      for (const query of more) evidence.search(query);
+      evidence.finishRound(more);
     }
 
     const checked = checkAskAnswer(answer.data.sentences, evidence.items, queries);
