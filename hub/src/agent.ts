@@ -124,19 +124,38 @@ function truncateOpen(text: string, lang: Lang) {
 
 const recordTier = (source: string) => SKELETON_SOURCES.has(source) ? 1 : 0;
 
-// Corrections withdraw cached prose, but user-edited facts survive. A summary can repeat a
-// fact or a quote anywhere in its text. Only its individual public sources can then be shared.
-function shareableSummary(table: "threads" | "projects") {
+// A digest may retain earlier frames, superseded facts and quotes. We only need to
+// distinguish none, some and all, so repeated IDs need no sort or deduplication.
+export function threadInputCountsSQL(hub: HubDB, id: "?" | "child.id") {
+  // A read-only v19 snapshot can predate the sparse visibility index.
+  const visible = hub.frozen ? publicRecord : publicThreadInput;
+  return `
+    WITH inputs(id) AS (
+      SELECT fr.record_id FROM assignments a JOIN frame_records fr ON fr.frame_id=a.frame_id WHERE a.thread_id=${id}
+      UNION ALL SELECT e.value FROM facts f JOIN json_each(f.evidence) e WHERE f.thread_id=${id}
+      UNION ALL SELECT fr.record_id FROM distill_state s JOIN json_each(s.v,'$.frames') f
+        JOIN frame_records fr ON fr.frame_id=f.value WHERE s.k='digest:' || ${id}
+      UNION ALL SELECT json_extract(q.value,'$.record_id') FROM threads t JOIN json_each(t.detail,'$.quotes') q WHERE t.id=${id}
+    )
+    SELECT count(*) AS total, coalesce(sum(${visible}),0) AS allowed
+    FROM inputs LEFT JOIN records r ON r.id=inputs.id`;
+}
+
+// A project digest can quote a child task even when its facts have no project_id.
+// Apply the viewer's all-public test before LIMIT so withheld hits cannot consume a page.
+function shareableSummary(table: "threads" | "projects", hub: HubDB) {
   const thread = table === "threads";
-  const owner = thread ? "a.thread_id=threads.id" : "a.thread_id IN (SELECT id FROM threads WHERE project_id=projects.id)";
-  const field = thread ? "thread_id" : "project_id";
-  return `(NOT EXISTS (SELECT 1 FROM assignments a WHERE ${owner})
+  const inputs = thread ? `(NOT EXISTS (SELECT 1 FROM assignments a WHERE a.thread_id=threads.id)
       OR EXISTS (SELECT 1 FROM assignments a JOIN frame_records fr ON fr.frame_id=a.frame_id
-        JOIN records r ON r.id=fr.record_id WHERE ${owner} AND ${publicRecord}))
+        JOIN records r ON r.id=fr.record_id WHERE a.thread_id=threads.id AND ${publicRecord}))`
+    : `EXISTS (SELECT 1 FROM threads WHERE project_id=projects.id)
+      AND NOT EXISTS (SELECT 1 FROM threads child WHERE child.project_id=projects.id
+        AND (SELECT allowed=0 OR allowed<>total FROM (${threadInputCountsSQL(hub, "child.id")})))`;
+  return `${inputs}
     AND NOT EXISTS (SELECT 1 FROM derived_record_refs ref LEFT JOIN records r ON r.id=ref.record_id
       WHERE ref.kind='${thread ? "thread" : "project"}' AND ref.owner_id=${table}.id AND NOT ${publicRecord})
-    AND NOT EXISTS (SELECT 1 FROM facts f JOIN json_each(f.evidence) e LEFT JOIN records r ON r.id=e.value
-      WHERE f.${field}=${table}.id AND f.invalid_at IS NULL AND NOT ${publicRecord})`;
+    AND NOT EXISTS (SELECT 1 FROM facts f LEFT JOIN json_each(f.evidence) e LEFT JOIN records r ON r.id=e.value
+      WHERE ${thread ? "f.thread_id=threads.id AND f.invalid_at IS NULL" : "f.project_id=projects.id"} AND NOT ${publicRecord})`;
 }
 
 function compactContext(value: unknown) {
@@ -255,7 +274,7 @@ export class AgentReads {
 
   private readableThreads() {
     // Historical now snapshots may name a task no longer in the live list. Check its sources by ID.
-    const query = this.hub.db.prepare(`SELECT 1 FROM (SELECT ? AS id) threads WHERE ${shareableSummary("threads")}`);
+    const query = this.hub.db.prepare(`SELECT 1 FROM (SELECT ? AS id) threads WHERE ${shareableSummary("threads", this.hub)}`);
     return (id: string) => !!query.get(id);
   }
 
@@ -466,7 +485,7 @@ export class AgentReads {
 
   private summaryView(table: "threads" | "projects", id: string, level: string) {
     const item = this.store.view(table, id, level);
-    if (!item || this.hub.db.prepare(`SELECT 1 FROM ${table} WHERE id=? AND ${shareableSummary(table)}`).get(id)) return item;
+    if (!item || this.hub.db.prepare(`SELECT 1 FROM ${table} WHERE id=? AND ${shareableSummary(table, this.hub)}`).get(id)) return item;
     // store.view already checks historical facts and filters the evidence records in SQL.
     const facts = item.facts as Fact[] | undefined;
     const refs = versionReferences(this.hub.db, facts?.flatMap(f => f.evidence) ?? []);
@@ -641,7 +660,7 @@ export class AgentReads {
     const includeSummaries = !!q && source === null && device === null;
     for (const kind of includeSummaries ? ["threads","projects"] as const : []) {
       const { where, args } = summaryMatches(kind, terms);
-      where.push(shareableSummary(kind));
+      where.push(shareableSummary(kind, this.hub));
       if (project) { where.push(kind === "threads" ? "project_id=?" : "id=?"); args.push(project); }
       if (times.from !== null) { where.push("COALESCE(last_ms,0)>=?"); args.push(times.from); }
       if (times.to !== null) { where.push("COALESCE(last_ms,0)<=?"); args.push(times.to); }
