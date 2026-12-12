@@ -63,7 +63,7 @@ class AudioBoundaryTest {
                 }
             }
         }
-        return AudioProcessor(store, Any(), engine).drain({ true },
+        return AudioProcessor(store, Any(), engine, pendingWrites = pendingWrites).drain({ true },
             waitForNext = { pendingWrites.deadline(it, run, 1, elapsed) }, publish = publish)
     }
 
@@ -624,6 +624,25 @@ class AudioBoundaryTest {
         assertArrayEquals(FloatArray(SAMPLE_RATE * 10) { 3f }, sample().read(disk), 0f)
         disk.clips().filter { it.audioClipId() != a.audioClipId() }.forEach { disk.dropPcm(it.audioClipId()) }
         assertArrayEquals(FloatArray(4800) { 1f }, sample().read(disk), 0f)
+    }
+
+    @Test fun earlySaveCannotSplitASentenceWhenTheCurrentSnapshotLacksItsSuccessor() {
+        val a = first()
+        capture(at - 60_000, FloatArray(block), session = "earlier")
+        elapsed = 167_000
+        val tasks = ArrayDeque<Runnable>()
+        var saves = 0
+        pendingWrites.enqueue({ tasks.addLast(it) }, "fictional-session", at + 30_000, 1, { process() }) {
+            saves++
+            next(keepRecording = false)
+        }
+        assertEquals(DeferredAudioAnalysis(a.audioClipId(), 198_000), process())
+        assertEquals(1, saves)
+        assertTrue(decoded.isEmpty())
+        tasks.removeFirst().run()
+        assertEquals(1, saves)
+        assertArrayEquals(FloatArray(9600) { if (it < 4800) 1f else 2f }, decoded.single(), 0f)
+        assertEquals(a.audioClipId(), published.single().clipId)
     }
 
     @Test fun successorQueuedBehindASlowDrainStillFinishesTheSentenceAfterItsWrite() {
