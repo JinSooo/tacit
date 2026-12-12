@@ -75,12 +75,13 @@ class AudioRestartProbe {
     private fun interruptAfterCommit(prefs: Preferences, store: EncryptedAudioStore, vault: Vault, ready: File): Nothing {
         prefs.setEnabled(AUDIO_SOURCE, true)
         val start = System.currentTimeMillis() - 180_000L
-        repeat(CLIPS) { n ->
+        repeat(CLIPS - 1) { n ->
             store.add(ShortArray(SAMPLE_RATE * 21) { (n + 1).toShort() }, start + n * 30_000L,
                 initialStage = AudioStage.QUEUE)
         }
         val speech = SyntheticSpeech()
-        val processor = AudioProcessor(store, Any(), speech)
+        val pending = PendingAudioWrites()
+        val processor = AudioProcessor(store, Any(), speech, pendingWrites = pending)
         val allowed = { prefs.enabled(AUDIO_SOURCE) }
         processor.drain(allowed) { error("No voice confirmed") }
         AudioLedger(store).markMe(store.speakers().single().getString("id"))
@@ -92,7 +93,19 @@ class AudioRestartProbe {
             check(failure === outage)
         }
         check(store.clips().first().audioStage() == AudioStage.RETRY)
+        // A new recording arrives while the worker is draining the older three. Its scheduled
+        // turn will never run: only an early write between attempts can survive this stop.
+        val queued = ArrayDeque<Runnable>()
+        val lastStart = start + (CLIPS - 1) * 30_000L
+        pending.enqueue({ queued.addLast(it) }, "fixture", lastStart, 1, {}) {
+            check(allowed())
+            store.add(ShortArray(SAMPLE_RATE * 21) { CLIPS.toShort() }, lastStart,
+                initialStage = AudioStage.QUEUE)
+        }
+        assertEquals(CLIPS - 1, store.clips().size)
         processor.drain(allowed) { publication ->
+            assertEquals(1, queued.size)
+            assertEquals(CLIPS, store.clips().size)
             val record = vault.publish(publication)
             check(vault.hasLocalAudioTranscript(publication.clipId, record))
             check(store.transcripts().isEmpty())
