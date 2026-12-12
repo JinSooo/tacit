@@ -38,6 +38,28 @@ internal fun isAudioEnvironmentFailure(error: Exception): Boolean = when (error)
     else -> false
 }
 
+/** Coalesce requests for one recording generation while the serial drain is active. */
+internal class AudioDrainQueue {
+    @Volatile var busy = false
+        private set
+
+    private var latestGeneration = 0L
+
+    @Synchronized fun request(generation: Long): Boolean {
+        latestGeneration = maxOf(latestGeneration, generation)
+        if (busy) return false
+        busy = true
+        return true
+    }
+
+    // A new start invalidates the old drain, including already analyzed clips. Re-run only
+    // when a newer generation actually requested work, never for a discard alone.
+    @Synchronized fun finish(started: Long): Boolean {
+        busy = false
+        return latestGeneration > started
+    }
+}
+
 /** A shared transient outage aborts the entire drain without using a clip's retry budget.
  * The final recording may have no further capture to wake the worker. Bound these extra
  * wakeups, and only re-enter the ordinary policy-checked drain. Worker thread only. */

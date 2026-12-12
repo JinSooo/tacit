@@ -28,7 +28,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import java.util.concurrent.atomic.AtomicBoolean
 
 internal const val STORED_CONVERSATION_TITLE = "对话记录"
 
@@ -651,12 +650,12 @@ internal class AudioRuntime private constructor(val context: Context) {
         changed()
     }, worker)
 
-    private val queued = AtomicBoolean(false)
+    private val drains = AudioDrainQueue()
     @Volatile private var firstPassActive = false
     private val relistenWorker by lazy { PhoneRelistenWorker(this) }
     // Monitoring usually stays on all day, so relisten runs beside capture (measured: no missed blocks) and
     // only yields to the first pass; the worker checks this before every line and closes its model when busy.
-    fun relistenBusy() = firstPassActive || queued.get() || !allowed()
+    fun relistenBusy() = firstPassActive || drains.busy || !allowed()
     fun requestRelisten() {
         if (PHONE_RELISTEN_ENABLED && !relistenBusy()) relistenWorker.request()
     }
@@ -700,8 +699,7 @@ internal class AudioRuntime private constructor(val context: Context) {
         if (token != generation || (!requested && !final) || !allowed()) return
         val copy = pcm.copyOf()
         val captureElapsed = SystemClock.elapsedRealtime().takeUnless { final }
-        pendingWrites.queued(captureRun, start, token)
-        submit {
+        pendingWrites.enqueue(worker, captureRun, start, token, ::schedule) {
             try {
                 val destination = runCatching { app.vault.operationDestination() }.getOrNull()
                 val scope = destination?.let(::operationScope)
@@ -728,9 +726,7 @@ internal class AudioRuntime private constructor(val context: Context) {
                 throw error
             } finally {
                 copy.fill(0)
-                pendingWrites.completed(captureRun, start, token)
                 changed()
-                schedule()
             }
         }
     }
@@ -762,7 +758,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     }
 
     fun schedule() {
-        if (!queued.compareAndSet(false, true)) return
+        if (!drains.request(generation)) return
         submit {
             val policyAtStart = policyRevision
             val token = generation
@@ -777,8 +773,9 @@ internal class AudioRuntime private constructor(val context: Context) {
                     allowed() && models.current() != null) recovery.failed(error)
                 throw error
             } finally {
-                queued.set(false)
-                // A new segment or Mac voiceprint can arrive while processing the current snapshot.
+                val restarted = drains.finish(token)
+                if (restarted && requested && allowed() && models.current() != null) schedule()
+                // A new segment or voiceprint can arrive while processing the current snapshot.
                 outcome?.let { completed ->
                     tailHandler.removeCallbacks(retryTail)
                     val deferred = completed.deferred
@@ -832,7 +829,7 @@ internal class AudioRuntime private constructor(val context: Context) {
         var retry = false
         var hadFailure = false
         val deferred = try {
-            AudioProcessor(store, lock, speech, voiceprint, journal = { observe ->
+            AudioProcessor(store, lock, speech, voiceprint, pendingWrites = pendingWrites, journal = { observe ->
                 if (destination != null) app.vault.withOperationJournal(destination, observe)
             }, onClipFailure = { retryable ->
                 hadFailure = true
