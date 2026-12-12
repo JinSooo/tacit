@@ -123,34 +123,58 @@ class PhoneAskTest {
             }
             val data = searchIndex(records)
             fun queries(key: String) = fixture.getJSONArray(key).let { words ->
-                JSONArray((0 until words.length()).map { AskQuery(words.getString(it), null, null, null).json() })
+                JSONArray((0 until words.length()).map { AskQuery(words.getString(it), "2026-12-06", "2026-12-06", Sources.AUDIO).json() })
             }
             val more = queries("more")
             val decision = fixture.has("decisionLookup")
+            val answer = fixture.optString("answer", "黛青色")
             val count = fixture.getInt("count")
             val prompts = mutableListOf<String>()
-            val result = askPhone("折页用什么颜色？", emptyList(), AppLang.ZH, start.atZone(zone), model = { _, prompt, _ ->
+            val result = askPhone(fixture.optString("question", "折页用什么颜色？"), emptyList(), AppLang.ZH, start.atZone(zone), model = { _, prompt, _ ->
                 prompts += prompt
                 when {
                     prompts.size == 1 -> JSONObject().put("queries", queries("queries"))
                     prompts.size == 2 && more.length() > 0 -> JSONObject().put("status", "need_more").put("queries", more)
                     prompts.size == 2 && decision -> JSONObject().put("status", "answer")
-                        .put("sentences", JSONArray().put(AskSentence("折页用蓝色。", listOf(1)).json()))
-                    else -> JSONObject().put("status", "answer").put("sentences", JSONArray().put(AskSentence("黛青色", listOf(count)).json()))
+                        .put("sentences", JSONArray().put(AskSentence(fixture.optString("claim", "折页用蓝色。"), listOf(1)).json()))
+                    else -> JSONObject().put("status", "answer").put("sentences", JSONArray().put(AskSentence(answer, listOf(count)).json()))
                 }
             }, search = { data.askEvidence(it, zone) }, stillReadable = { true })
             if (decision) {
                 assertEquals(3, prompts.size)
-                assertFalse(prompts[1].contains("黛青色"))
+                assertFalse(prompts[1].contains(answer))
                 assertEquals(fixture.getString("decisionLookup"), result.queries.last().keywords)
                 assertEquals(2 + more.length(), result.queries.size)
+                assertTrue(result.queries.all { it.source == Sources.AUDIO && it.from == "2026-12-06" && it.to == it.from })
             }
             val prompt = prompts.last()
             val expected = fixture.getJSONArray("expected")
             for (i in 0 until expected.length()) assertTrue(fixture.getString("name"), prompt.contains(expected.getString(i)))
             assertFalse(prompt.contains("私密内容"))
             assertEquals(count, Regex("""(?m)^\[\d+\] """).findAll(prompt).count())
-            assertTrue(result.evidence.single().quote.contains("黛青色"))
+            assertTrue(result.evidence.single().quote.contains(answer))
+        }
+    }
+
+    @Test fun anEmptyAutomaticLookupCannotReuseAWithdrawnProposal() = runBlocking {
+        val index = searchIndex(listOf(record("draft", "展板暂拟用蓝色。")))
+        val queries = mutableListOf<AskQuery>()
+        var calls = 0
+        try {
+            askPhone("展板用什么颜色？", emptyList(), AppLang.ZH, start.atZone(zone), model = { _, _, _ ->
+                when (++calls) {
+                    1 -> JSONObject().put("queries", JSONArray().put(AskQuery("展板 暂拟 蓝色", null, null, Sources.AUDIO).json()))
+                    2 -> JSONObject().put("status", "answer").put("sentences", JSONArray().put(AskSentence("展板用蓝色。", listOf(1)).json()))
+                    else -> error("No new evidence to send")
+                }
+            }, search = { query ->
+                queries += query
+                index.askEvidence(query, zone)
+            }, stillReadable = { queries.size == 1 })
+            fail("The proposal was withdrawn during the scoped lookup")
+        } catch (_: AskEvidenceChanged) {
+            assertEquals(listOf("展板 暂拟 蓝色", "展板"), queries.map(AskQuery::keywords))
+            assertEquals(2, calls)
         }
     }
 
