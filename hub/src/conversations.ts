@@ -906,7 +906,9 @@ export function conversationDetail(db: HubDB, recordId: string, now = Date.now()
     const version = row && db.effective(row.id);
     if (!row || !version) return [];
     const { line_corrections: edits, speaker_corrections: speakers } = previousLineEdits(db, row.id, version);
-    const aliases = participantAliases(db, row.id, version.body, g.private);
+    // Keep the name of a changed line's original speaker for "Restore", even once no line of theirs is left.
+    const aliases = participantAliases(db, row.id, version.body, g.private,
+      new Set(speakers.flatMap(s => s.original_speaker.startsWith("对方 ") ? [s.original_speaker.slice(3)] : [])));
     return [{ id: row.id, revision_id: version.id, t_start: row.t_start, t_end: row.t_end, body: version.body,
       ...(edits.length ? { line_corrections: edits } : {}), ...(speakers.length ? { speaker_corrections: speakers } : {}),
       ...(aliases.length ? { participant_aliases: aliases } : {}) }];

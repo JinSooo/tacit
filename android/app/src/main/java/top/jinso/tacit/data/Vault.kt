@@ -566,12 +566,23 @@ class Vault(
             get(id)?.takeIf { it.source == Sources.AUDIO && it.corrects == null }?.let { it to (latestCorrection(id) ?: it) }
         }
 
-    @Synchronized internal fun participantAliases(root: String, body: String, allowPrivate: Boolean = true): Map<String, ParticipantAlias> {
+    /** Names of participants in [body], plus [also]: those a changed line originally belonged to. */
+    @Synchronized internal fun participantAliases(
+        root: String, body: String, allowPrivate: Boolean = true, also: Set<String> = emptySet(),
+    ): Map<String, ParticipantAlias> {
         val scope = participantScope(root)
         val aliases = conversationAliases.forScope(scope)
         if (!allowPrivate && aliases.isNotEmpty() && aliasRoots(scope).any(::privateAliasRoot)) return emptyMap()
-        return aliases.filter { (participant, alias) -> (allowPrivate || !alias.private) && aliasLine(body, participant) >= 0 }
+        return aliases.filter { (participant, alias) ->
+            (allowPrivate || !alias.private) && (participant in also || aliasLine(body, participant) >= 0)
+        }
     }
+
+    /** Participants whose line was changed to someone else, so "Restore" can still name them. */
+    @Synchronized internal fun changedSpeakerParticipants(root: String, current: HistoryRecord): Set<String> =
+        previousConversationEdits(root, current).speakers.values.mapNotNullTo(mutableSetOf()) { label ->
+            label.takeIf { it.startsWith("对方 ") }?.drop(3)
+        }
 
     private fun privateAliasRoot(pair: Pair<HistoryRecord, HistoryRecord>) =
         pair.first.sensitivity == "private" || pair.second.sensitivity == "private"

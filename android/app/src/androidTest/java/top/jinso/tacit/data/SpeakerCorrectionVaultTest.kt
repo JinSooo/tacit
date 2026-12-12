@@ -104,6 +104,18 @@ class SpeakerCorrectionVaultTest {
         assertFalse(text in vault.uploadBatch(hub).map { it.first })
     }
 
+    /** Review 2026-12-12 item 8: the name of a speaker whose only line was changed vanished from "Restore". */
+    @Test fun theOriginalSpeakerKeepsItsNameAfterTheirLastLineWasChanged() = isolated {
+        val root = transcript()
+        vault.setParticipantAlias(root, root, 1, null, "小海", emptySet())
+        val change = vault.correctConversationSpeaker(root,
+            TranscriptLineCorrection(root, 1, "Bring the blue paper.", "对方 1"), "我")
+        val current = requireNotNull(vault.get(change))
+        assertEquals(emptyMap<String, Any>(), vault.participantAliases(root, current.body))
+        val names = vault.participantAliases(root, current.body, also = vault.changedSpeakerParticipants(root, current))
+        assertEquals("小海", names["1"]?.name)
+    }
+
     @Test fun voicesTheSelfSpeakerAndTranscriptionStateAreUntouched() = isolated {
         // Presence, "me" and whether to transcribe are decided from this store and the voiceprint alone.
         val store = EncryptedAudioStore(context)
