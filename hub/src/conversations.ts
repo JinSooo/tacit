@@ -196,8 +196,9 @@ export interface Line { at_ms: number; label: string; text: string; clock?: stri
 type TranscriptTurn = Pick<Line, "label" | "text" | "clock">;
 
 function parseTimedTurn(raw: string): TranscriptTurn | null {
-  const line = /^\[(\d\d:\d\d:\d\d)\]\s*([^：]+)：(.*)$/.exec(raw);
-  return line ? { clock: line[1]!, label: line[2]!.trim(), text: line[3]!.trim() } : null;
+  // A stored speaker label may end with either colon; any other name keeps the full-width one it was written with.
+  const line = /^\[(\d\d:\d\d:\d\d)\]\s*(?:(我|对方(?:[ \t\u3000]*[0-9]+)?)[ \t\u3000]*[：:]|([^：]+)：)(.*)$/u.exec(raw);
+  return line ? { clock: line[1]!, label: (line[2] ?? line[3]!).trim(), text: line[4]!.trim() } : null;
 }
 
 type IndexedTranscriptTurn = TranscriptTurn & {
