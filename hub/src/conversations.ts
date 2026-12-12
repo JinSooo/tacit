@@ -456,11 +456,9 @@ function visibleRecordLines<T extends { clock?: string; label: string; speaker_i
     }
     if (clock && original) {
       const key = (role: LineRole) => lineRoleKey(record.id, lineIndex(line), clock, role);
-      // A confirmed role replaces the written speaker, including the numbered person and name it implied.
-      const as = (label: string) => [{ ...line, label, participant: undefined, alias: undefined }];
-      if (overrides.has(key("self"))) return as("我");
-      if (overrides.has(key("other"))) return as("对方");
-      if (temporarySelf.has(`${lineIndex(line)}/${clock}`)) return as("我");
+      if (overrides.has(key("self"))) return [{ ...line, label: "我" }];
+      if (overrides.has(key("other"))) return [{ ...line, label: "对方" }];
+      if (temporarySelf.has(`${lineIndex(line)}/${clock}`)) return [{ ...line, label: "我" }];
     }
     const o = clock ? overrides.get(clock) : undefined;
     if (o?.hidden) return [];

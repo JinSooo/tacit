@@ -266,7 +266,8 @@ test("per-line roles stay on unchanged lines after sentence and speaker edits, a
     expect(speakers()).toEqual(["对方 1", "我"]);
     const toMe = speakerEdit(root, root, 0, "我");
     expect(db.ingest([toMe]).accepted).toBe(1);
-    expect(conversationDetail(db, root.id).turns.map(t => [t.speaker, t.text])).toEqual([["我", "展架放在左边，橙色纸鸢交给我来挂"]]);
+    // The confirmed line reads as it did before any edit: "我", still kept apart from the written "我".
+    expect(conversationDetail(db, root.id).turns.map(t => [t.speaker, t.text])).toEqual([["我", "展架放在左边"], ["我", "橙色纸鸢交给我来挂"]]);
     expect(summarySpeakers(db, root)).toEqual(["我", "我"]);
     const undo = speakerEdit(root, { id: toMe.id, body: toMe.body }, 0, "对方 1");
     expect(db.ingest([undo]).accepted).toBe(1);
@@ -277,6 +278,44 @@ test("per-line roles stay on unchanged lines after sentence and speaker edits, a
       context: { extra: { [correctionKey]: { expected_revision_id: undo.id, line_index: 0, original_text: "展架放在左边" } } } });
     expect(db.ingest([text]).accepted).toBe(1);
     expect(speakers()).toEqual(["对方 1", "我"]);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+// Review 2026-12-12 round 2 item 2: two people saying the same sentence lost the second one once a line carried a role.
+test("two people saying the same sentence both stay when one line is confirmed as me, before and after an edit", () => {
+  const ctx = setup();
+  try {
+    const { db } = ctx;
+    const { root, ref } = macWithVoices(db,
+      "[10:10:01] 对方 1：明天下午三点到\n[10:10:04] 对方 2：明天下午三点到\n[10:10:30] 对方 2：展架放在左边",
+      [["10:10:01", "S1"], ["10:10:04", "S2"], ["10:10:30", "S2"]]);
+    saveLineRoles(db, ref, root.id, [{ at: "10:10:04", line_index: 1, role: "self" }]);
+    const read = () => conversationDetail(db, root.id).turns.map(t => [t.speaker, t.text]);
+    expect(read()).toEqual([["对方 1", "明天下午三点到"], ["我", "明天下午三点到"], ["对方 2", "展架放在左边"]]);
+    expect(db.ingest([speakerEdit(root, root, 2, "对方 1")]).accepted).toBe(1);
+    expect(read()).toEqual([["对方 1", "明天下午三点到"], ["我", "明天下午三点到"], ["对方 1", "展架放在左边"]]);
+    expect(summarySpeakers(db, root)).toEqual(["对方 1", "我", "对方 1"]);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
+// Review 2026-12-12 round 2 item 3: a line confirmed as someone else lost the name the user gave them.
+test("a line confirmed as someone else keeps its in-conversation name and merges with a line changed to them", () => {
+  const ctx = setup();
+  try {
+    const { db } = ctx;
+    const { root, ref } = macWithVoices(db, "[10:10:01] 对方 2：三点前挂好\n[10:10:04] 对方 1：放在门口那边", []);
+    saveLineRoles(db, ref, root.id, [{ at: "10:10:04", line_index: 1, role: "other" }]);
+    expect(setParticipantAlias(db, { v: 1, record_id: root.id, revision_id: root.id, line_index: 1, alias_revision: ulid(),
+      expected_alias_revision: null, name: "小海" }).status).toBe(200);
+    expect(conversationDetail(db, root.id).turns.map(t => t.speaker)).toEqual(["对方 2", "小海"]);
+    const current = db.effective(root.id)!;
+    expect(db.ingest([speakerEdit(root, current, 0, "对方 1")]).accepted).toBe(1);
+    expect(conversationDetail(db, root.id).turns.map(t => [t.speaker, t.text])).toEqual([["小海", "三点前挂好，放在门口那边"]]);
+    expect(summarySpeakers(db, root)).toEqual(["小海", "小海"]);
   } finally {
     ctx.cleanup();
   }
