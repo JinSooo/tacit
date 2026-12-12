@@ -77,7 +77,7 @@ internal suspend fun phoneStatistics(
     val rows = matches.distinctBy { it.recordId }.sortedWith(compareBy<AskEvidence> { it.start }.thenBy { it.recordId })
     if (rows.isEmpty()) return AskReply(queries = queries)
     val end = query.to?.let { LocalDate.parse(it).plusDays(1).atStartOfDay(now.zone).toInstant().toEpochMilli() } ?: Long.MAX_VALUE
-    var until = Long.MIN_VALUE
+    var until = query.from?.let { LocalDate.parse(it).atStartOfDay(now.zone).toInstant().toEpochMilli() } ?: Long.MIN_VALUE
     var duration = 0L
     var missing = 0
     if (kind == "duration") for (row in rows) {
