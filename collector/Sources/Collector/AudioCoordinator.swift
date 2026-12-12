@@ -849,8 +849,7 @@ final class AudioCoordinator: @unchecked Sendable {
           defer { try? lease.close() }
           let (meta, clip) = try storage.resolveRecoveryPlayback(request)
           try policy.check(meta)
-          let input = try storage.readRecoveryClip(clip, in: meta)
-          return WorkerLogic.wav(WorkerLogic.trimPadding(try AudioCodec.decode(input)))
+          return try WorkerLogic.wav(storage.readSamples(clip.id, meta: meta, selected: clip))
         }, completion: { result in
           guard (try? self.config.hubRoute()) == route else {
             continuation.resume(throwing: RecordingRecoveryError.expired); return

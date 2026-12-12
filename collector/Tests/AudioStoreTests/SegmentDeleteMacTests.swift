@@ -190,3 +190,133 @@ extension SegmentDeleteMacTests {
     #expect(try SegmentRange.frames(1..<9_000_000_000, anchors: large) == 1..<9_000_000_000)
   }
 }
+
+extension SegmentDeleteMacTests.Recording {
+  func index(_ ranges: [Range<Int>]) throws {
+    var lines: [TranscriptLine] = []
+    for segment in meta.segments where segment.track == .mic {
+      for range in ranges {
+        var line = TranscriptLine(segment: segment, local: "", text: "合成")
+        line.clipFrames = range
+        lines.append(line)
+      }
+    }
+    try store.saveSegmentLocators(lines, for: meta, rootID: #require(meta.saved_transcript_id))
+  }
+
+  func plan(_ range: Range<Int64>, indices: Set<Int>, id: String = UUID().uuidString) throws -> SegmentCutPlan {
+    let mapping = try store.segmentMapping(for: meta)
+    let epoch = Int64(start.timeIntervalSince1970 * 1e6)
+    return .init(hub: "lab", opID: id, mapping: mapping, newGeneration: mapping.generation + 1,
+                 cutUs: (epoch + range.lowerBound)..<(epoch + range.upperBound), lineIndices: indices)
+  }
+
+  func prepared() throws -> SegmentCutPlan {
+    try index([0..<38400, 38400..<57600, 57600..<96000])
+    return try plan(2400000..<3600000, indices: [1])
+  }
+}
+
+extension SegmentDeleteMacTests {
+  final class Peer {
+    var drains = 0, installs = Set<String>(), acks = Set<String>()
+    var failAck = false
+    var hooks: SegmentCutBarriers {
+      SegmentCutBarriers(drain: { _ in self.drains += 1 }, install: { self.installs.insert($0.opID) },
+                         acknowledge: {
+        self.acks.insert($0.opID)
+        if self.failAck { throw Failure.interrupt }
+      })
+    }
+    func commit(_ p: SegmentProgress) throws -> SegmentDecision {
+      .committed(seq: 7, manifestVersion: try #require(p.manifestVersion))
+    }
+  }
+  enum Failure: Error { case interrupt }
+
+  @Test func m02FormalReaderAndRepeatedCut() throws {
+    let r = try Recording(), peer = Peer()
+    let audio = try Fixture.load().audio
+    let plan = try r.prepared()
+    let first = try r.meta.segments.map { s in
+      let raw = try AudioCodec.decode(r.store.readSegment(s.file, meta: r.meta))
+      return Array(raw[audio.mac.leading..<(raw.count - audio.mac.trailing)])
+    }
+    let proof = try r.store.prepareSegmentCut(plan, for: r.meta, barriers: peer.hooks)
+    #expect(proof.phase == .prepared)
+    #expect(try r.reopen().prepareSegmentCut(plan, for: r.meta, barriers: peer.hooks) == proof)
+    let done = try r.reopen().resolveSegmentCut(proof, decision: peer.commit(proof), for: r.meta, barriers: peer.hooks)
+    #expect(done.phase == .acked && peer.installs == [plan.opID] && peer.acks == [plan.opID])
+    let reader = try r.reopen()
+    for (i, s) in r.meta.segments.enumerated() {
+      let samples = try reader.readSamples(s.file, meta: r.meta, decode: { _ in throw Failure.interrupt })
+      try checkSamples(samples, first[i], audio.cutFrames[0]..<audio.cutFrames[1], audio.mac)
+      #expect(try !r.disk.exists(r.disk.directory.appendingPathComponent(s.file)))
+      #expect(throws: SegmentCutError.blocked) { try reader.readSegment(s.file, meta: r.meta) }
+      #expect(reader.containsSegment(s, in: r.meta))
+    }
+    #expect(try reader.segmentMapping(for: r.meta).lines.map(\.index) == [0, 2])
+    let next = try r.plan(0..<2400000, indices: [0])
+    let second = try reader.prepareSegmentCut(next, for: r.meta, barriers: peer.hooks)
+    _ = try reader.resolveSegmentCut(second, decision: peer.commit(second), for: r.meta, barriers: peer.hooks)
+    #expect(try !r.disk.exists(r.disk.directory.appendingPathComponent(".cut-1")))
+    for (i, s) in r.meta.segments.enumerated() {
+      let samples = try r.reopen().readSamples(s.file, meta: r.meta)
+      #expect(samples.count == audio.validFrames)
+      #expect(samples.indices.allSatisfy { samples[$0].bitPattern == ($0 < 57600 ? 0 : first[i][$0].bitPattern) })
+    }
+    #expect(try reader.resolveSegmentCut(proof, decision: peer.commit(proof), for: r.meta, barriers: peer.hooks) == done)
+    #expect(try reader.audioGeneration(r.meta) == 2)
+    let preview = try reader.previewSavedAudio(pendingSamples: [])
+    #expect(preview.bytes > 0)
+    #expect(try reader.removeSavedAudio(preview, pendingSamples: []) == preview.bytes)
+    #expect(throws: (any Error).self) { try reader.readSamples("mic-0001.enc", meta: r.meta) }
+  }
+
+  @Test func m02SeveralBlocksAndMissingEvidence() throws {
+    let r = try Recording(count: 32000, blocks: 4), peer = Peer()
+    try r.index([0..<16000, 16000..<32000])
+    let plan = try r.plan(1000000..<5000000, indices: [1, 2, 3, 4])
+    let proof = try r.store.prepareSegmentCut(plan, for: r.meta, barriers: peer.hooks)
+    _ = try r.store.resolveSegmentCut(proof, decision: peer.commit(proof), for: r.meta, barriers: peer.hooks)
+    for (i, s) in r.meta.segments.enumerated() {
+      let frames = try r.reopen().readSamples(s.file, meta: r.meta)
+      #expect(frames.count == 32000)
+      let offset = (i / 2) * 32000
+      #expect(frames.indices.allSatisfy { !(16000..<80000).contains($0 + offset) || frames[$0].bitPattern == 0 })
+      #expect(try r.disk.exists(r.disk.directory.appendingPathComponent(s.file)) == (i >= 6))
+    }
+    let other = try Recording()
+    let old = try other.prepared()
+    try other.disk.remove(other.disk.directory.appendingPathComponent("sys-0001.enc.timing"))
+    #expect(throws: SegmentCutError.needsReview) { try other.store.prepareSegmentCut(old, for: other.meta, barriers: peer.hooks) }
+    #expect(try !other.store.readSamples("sys-0001.enc", meta: other.meta).isEmpty)
+  }
+
+  @Test func m03UnknownDecisionFencesAllLegacyAccessAndSurvivesRestart() throws {
+    let r = try Recording(), peer = Peer(), plan = try r.prepared()
+    let preview = try r.store.previewSavedAudio(pendingSamples: [])
+    let file = "mic-0001.enc"
+    let old = try r.store.readSegment(file, meta: r.meta)
+    let proof = try r.store.prepareSegmentCut(plan, for: r.meta, barriers: peer.hooks)
+    let store = try r.reopen()
+    try store.recoverInterrupted()
+    #expect(try store.recoverSegmentCuts(decide: { _ in .unknown }, barriers: peer.hooks) == [proof])
+    #expect(throws: SegmentCutError.blocked) { try store.readSamples(file, meta: r.meta) }
+    #expect(throws: SegmentCutError.blocked) { try store.readSegment(file, meta: r.meta) }
+    #expect(throws: SegmentCutError.blocked) { try store.writeSegment(old, file: file, meta: r.meta) }
+    #expect(throws: SegmentCutError.blocked) { try store.updateMetadata(r.meta) }
+    #expect(throws: SegmentCutError.blocked) { try store.removeSavedAudio(preview, pendingSamples: []) }
+    #expect(try store.cleanup(now: Date.distantFuture, retentionDays: 1, deleting: [r.meta.id]).isEmpty)
+    #expect(try store.conversations().isEmpty)
+    #expect(!store.containsSegment(r.meta.segments[0], in: r.meta))
+    #expect(throws: SegmentCutError.conflict) {
+      try store.resolveSegmentCut(proof, decision: .committed(seq: 1, manifestVersion: Data()), for: r.meta, barriers: peer.hooks)
+    }
+    let aborted = try store.recoverSegmentCuts(decide: { _ in .aborted }, barriers: peer.hooks)
+    #expect(aborted.first?.phase == .aborted)
+    #expect(try store.readSegment(file, meta: r.meta) == old)
+    #expect(try !r.disk.exists(r.disk.directory.appendingPathComponent(".cut-1")))
+    #expect(throws: SegmentCutError.conflict) { try store.prepareSegmentCut(plan, for: r.meta, barriers: peer.hooks) }
+  }
+}
