@@ -31,6 +31,7 @@ const long = sample(7, { body: `${query} lantern ` + "withdrawn-text ".repeat(40
 const correction = sample(8, { source: "manual.correction", corrects: long.id, sensitivity: "private" });
 const blocked = [hidden, recording, chat, inherited, long, correction];
 const project = ulid(), task = ulid();
+const factProject = ulid(), factTask = ulid(), factText = "Saffron seedlings need water.";
 const privateMessage = "This record is private. Tacit does not share private records with AI tools.";
 function check(value: unknown) {
   const text = JSON.stringify(value);
@@ -45,6 +46,8 @@ function seed(key: string) {
     const store = new DistillStore(db);
     const records = [first, second, hidden, recording, chat, inherited, long];
     assert.equal(db.ingest(records).accepted, records.length);
+    store.upsertProject({ id: factProject, name: "Synthetic garden", keys: { repos: [], hosts: [], chats: [] } });
+    store.upsertThread({ id: factTask, project_id: factProject, title: "Planting", status: "active" });
     store.upsertProject({ id: project, name: "Synthetic orchard", keys: { repos: [cwd], hosts: [], chats: [] } });
     store.upsertThread({ id: task, title: "Lantern test", project_id: project, status: "active", domain: "work",
       brief: "Lanterns checked.", last_ms: Date.now() - 60_000, updated_at: new Date().toISOString() });
@@ -111,6 +114,7 @@ try {
   mcp.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
   console.log("Hub started on a random loopback port with sealed-file storage. MCP stdio initialized.");
   const invoke = (name: string, args: object) => rpc("tools/call", { name, arguments: args });
+  await admin("/v1/facts", { kind: "decision", text: factText, thread_id: factTask, evidence: [long.id] });
   const before = JSON.parse((await invoke("get", { id: long.id, level: "detail" })).content[0].text);
   assert.ok(before.next_cursor && before.item.body.includes("withdrawn-text"));
   const previous = (await admin("/v1/audit")).reads[0];
@@ -121,7 +125,11 @@ try {
     const activity = (r: RecordV1) => ({ id: r.id, title: r.title, description: r.body, t_start: r.t_start, t_end: r.t_start,
       active_seconds: 60, project_id: project, record_ids: [r.id], sources: [r.source], apps: [],
       evidence: [{ id: r.id, title: r.title, at: r.t_start, source: r.source }] });
-    new DistillStore(db).upsertDay({ date, brief: hidden.body, detail: { summary: hidden.body,
+    const store = new DistillStore(db);
+    assert.deepEqual(store.facts("thread_id", factTask).map(f => f.text), [factText]);
+    assert.equal(store.facts("project_id", factProject).length, 0);
+    store.upsertProject({ ...store.project(factProject)!, brief: factText, detail: { goal: factText } });
+    store.upsertDay({ date, brief: hidden.body, detail: { summary: hidden.body,
       items: [activity(first), activity(hidden), activity(second)] } });
   } finally { db.close(); }
 
@@ -136,6 +144,11 @@ try {
     check(result);
     assert.deepEqual(result, { isError: true, content: [{ type: "text", text: privateMessage }] });
   };
+  assert.deepEqual((await ok("search", { query: "saffron" })).projects, []);
+  const withheld = await ok("get", { id: factProject, level: "detail" });
+  assert.equal(withheld.item.id, factProject);
+  assert.ok(!JSON.stringify(withheld).includes(factText));
+  console.log("Project search and get withheld a regenerated summary based on a task-only fact after a private correction.");
   await denied({ id: long.id, cursor: before.next_cursor });
   for (const row of blocked) {
     await denied({ id: row.id });
