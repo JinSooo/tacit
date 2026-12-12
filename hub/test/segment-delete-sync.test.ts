@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { ulid } from "../../packages/record/index.ts";
 import fixture from "../../schema/fixtures/segment-delete.json";
 import { SegmentDeleteSync } from "../src/devices/segment-delete-sync.ts";
-import { identityFromRaw } from "../src/devices/envelope.ts";
-import { DeviceClient, type ResponseEnvelope } from "../src/devices/client.ts";
+import { identityFromRaw, suite, utf8 } from "../src/devices/envelope.ts";
+import { decodePairing, DeviceClient, type ResponseEnvelope } from "../src/devices/client.ts";
 import type { RelayConfig } from "../src/devices/relay-store.ts";
 import { startRelay } from "../../relay/src/bun.ts";
 import { auditSecurity } from "../src/security-audit.ts";
@@ -87,6 +87,30 @@ test("SegmentDeleteSync S02 permission loss, fake owner, AI, private mailbox, ca
     expect(l.commit(p).status).toBe(409);
     l.sql.prepare("UPDATE records SET sensitivity='private' WHERE id=?").run(l.ids.m);
     expect(l.call(mac,"preview",{request:{...l.req,op:ulid()}},true).status).toBe(403);
+  } finally { l.cleanup(); }
+});
+
+test("SegmentDeleteSync S02 own recording, late prepare and release after expiry",() => {
+  const l = setup();
+  try {
+    const root = l.ids.a!, point = {root,revision:root,line:1};
+    const request = {...l.req,scope:"own",members:[root],first:point,last:point};
+    l.mapping.linked = l.mapping.linked.filter(t=>t.root === root);
+    l.mapping.own = {id:request.segment,start:request.start,members:[root]};
+    const p = l.call(phone,"preview",{request});
+    expect(p.status).toBe(200);
+    l.clock.now += 300001;
+    const late = l.call(phone,"pull",{...recorder,after:0,pending:request.op});
+    expect(late.body).toMatchObject({decision:{op:request.op,state:"expired",prepare:[]}});
+    const {cut,planMac} = p.body as ReturnType<typeof l.preview>;
+    expect(l.call(phone,"commit",{request,cut,planMac}).status).toBe(409);
+    const retry = {...request,op:ulid()};
+    const fresh = l.call(phone,"preview",{request:retry}).body as ReturnType<typeof l.preview>;
+    l.prepare(fresh);
+    expect(l.call(phone,"commit",{request:retry,cut:fresh.cut,planMac:fresh.planMac}).status).toBe(200);
+    expect(l.db.stored(root)).toBeNull();
+    expect(l.db.stored(l.ids.m)).toBeTruthy();
+    expect(l.sql.prepare("SELECT count(*) FROM security_audit WHERE action='remote.delete' AND ok=1").pluck().get()).toBe(0);
   } finally { l.cleanup(); }
 });
 
@@ -198,6 +222,14 @@ if (process.env.TACIT_CUT_ISOLATED === "1") test("SegmentDeleteSync S02 S03 dire
     expect(setup.status).toBe(200);
     expect((await mailbox(clients.get(viewer)!,"preview",{request})).status).toBe(403);
     const remote = clients.get(admin)!;
+    // The private flag comes from the authenticated database, never from a device claim.
+    l.sql.prepare("UPDATE records SET sensitivity='private' WHERE id=?").run(l.ids.m);
+    const privateRequest = {...request,op:ulid()};
+    expect((await mailbox(remote,"preview",{request:privateRequest})).status).toBe(403);
+    expect((await send(admin,"preview",{request:privateRequest})).status).toBe(200);
+    expect((await mailbox(remote,"status",{op:privateRequest.op})).status).toBe(403);
+    expect((await send(admin,"cancel",{op:privateRequest.op})).status).toBe(200);
+    l.sql.prepare("UPDATE records SET sensitivity='normal' WHERE id=?").run(l.ids.m);
     const check = {...request,op:ulid()};
     expect((await mailbox(remote,"preview",{request:check})).status).toBe(200);
     expect((await mailbox(remote,"cancel",{op:check.op})).status).toBe(200);
@@ -228,13 +260,38 @@ if (process.env.TACIT_CUT_ISOLATED === "1") test("SegmentDeleteSync S02 S03 dire
     expect(recovered.body.fragments).toEqual((a.body as {fragments:unknown[]}).fragments);
     expect(recovered.body.fragments).toHaveLength(4);
     expect(l.sql.prepare("SELECT detail_code FROM security_audit WHERE action='remote.delete' AND ok=1 AND detail_code!='198'").pluck().all()).toEqual(["3"]);
+    // Bind the previous recorder key to this invitation and the freshly paired key.
+    const pair = async (withProof:boolean) => {
+      const response = await local("/v1/settings/devices/pairing",{role:"collect"});
+      expect(response.status).toBe(200);
+      const invite = decodePairing((await response.json() as {uri:string}).uri);
+      const fresh = await DeviceClient.fromInvite(invite,h.lan), old = clients.get(phone)!;
+      const body = await fresh.pairingBody(invite);
+      const proof = await suite.createSenderContext({recipientPublicKey:fresh.hub,senderKey:old.keys,
+        info:utf8("tacit-android-audio-continuity-v1")});
+      const audio_continuity = withProof ? {v:1,
+        pk:Buffer.from(await suite.kem.serializePublicKey(old.keys.publicKey)).toString("base64url"),
+        enc:Buffer.from(proof.enc).toString("base64url"),
+        ct:Buffer.from(await proof.seal(new Uint8Array(),utf8(invite.code+":"+body.device_pk))).toString("base64url")} : undefined;
+      const joined = await fresh.send<{device_id:string}>("pair",{...body,audio_continuity});
+      expect(joined.status).toBe(200);
+      fresh.device = joined.body.device_id;
+      return fresh;
+    };
+    const unlinked = await pair(false), repaired = await pair(true);
+    const former = {...recorder,target:phone,after:0};
+    expect((await unlinked.send("audio.cut.pull",former)).status).toBe(403);
+    expect((await repaired.send("audio.cut.pull",former)).body).toMatchObject({entry:{seq:1,target:phone}});
+    expect((await repaired.send("audio.cut.status",{v:1,op:request.op})).status).toBe(403);
+    console.log("SegmentDeleteSync continuity",repaired.device,"recovers",phone,"seq=1; unrelated denied");
     for (const d of [mac,phone,viewer]) {
-      const spec = d===viewer ? viewing : recorder;
-      const {body} = await send(d,"pull",{...spec,after:0});
+      const spec = d===viewer ? viewing : d===phone ? {...recorder,target:phone} : recorder;
+      const endpoint = d===phone ? repaired : clients.get(d)!;
+      const {body} = await endpoint.send("audio.cut.pull",{...spec,after:0});
       const {receipt} = body.entry as {receipt:string};
       expect(body).toMatchObject({head:1,entry:{seq:1,phase:"pending"}});
       for (const phase of ["blocked","switched","cleaned","cleaned"])
-        expect((await send(d,"progress",{...spec,phase,seq:1,op:request.op,receipt})).status).toBe(200);
+        expect((await endpoint.send("audio.cut.progress",{...spec,phase,seq:1,op:request.op,receipt})).status).toBe(200);
     }
     console.log("SegmentDeleteSync reopened",l.sql.prepare("SELECT target,role,seq,acked_seq FROM cut_delivery ORDER BY target").all());
     expect((await clients.get(admin)!.send("devices.role.update",{id:mac,role:"view"})).status).toBe(200);
@@ -335,8 +392,14 @@ if (process.env.TACIT_CUT_ISOLATED === "1") test("SegmentDeleteSync S01 S03 nati
     open.resolve();
     await until(()=>l.sql.prepare("SELECT count(*) FROM cut_prepare WHERE proof IS NOT NULL").pluck().get()===2);
     const commit = {request,cut:p.body.cut,planMac:p.body.planMac};
+    const sentAt = performance.now();
     const result = await h.send(admin,"commit",commit);
     expect(result.status).toBe(200);
+    await until(()=>l.sql.prepare("SELECT acked_seq FROM cut_delivery WHERE target=? AND role='viewer'").pluck().get(viewer)===1);
+    const elapsed = performance.now()-sentAt;
+    console.log("SegmentDeleteSync direct commit request to Swift viewer cache + widget ACK (ms)",elapsed);
+    expect(elapsed).toBeLessThan(1000);
+    expect(l.sql.prepare("SELECT count(*) FROM cut_delivery WHERE role='recorder' AND phase='pending'").pluck().get()).toBe(2);
     await h.stop("SIGKILL");
     await h.start();
     const receipt = await h.send(admin,"commit",commit);

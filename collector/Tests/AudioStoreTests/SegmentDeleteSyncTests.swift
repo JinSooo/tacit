@@ -65,13 +65,18 @@ import Testing
     _ = try await send("progress", ["op":.string(plan.opID), "phase":.string("prepared"), "ticket":.string(task.ticket),
         "proofs":.array([.object(["root":.string(task.root),"manifest":.string(task.manifest),
                                   "generation":.int(Int64(mapping.generation)), "proof":.string(proof)])])])
-    _ = try await handshake("resume", [:])
     func report(_ page: SegmentDeleteSync.Entry, _ phase: String) async throws {
       _ = try await send("progress", ["op":.string(plan.opID),"seq":.int(page.seq),
         "receipt":.string(page.receipt),"phase":.string(phase)], viewing: page.role == "viewer")
     }
+    // Keep the viewer online, independently of the disconnected recorder clients.
+    let deadline = ContinuousClock.now.advanced(by: .seconds(40))
+    var page = try await pull(true)
+    while page.entry == nil && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(50))
+      page = try await pull(true)
+    }
     let start = ContinuousClock.now
-    let page = try await pull(true)
     let reset = try #require(page.entry)
     try #require(reset.reset == true && reset.target == viewer && reset.seq == 1 && reset.op == plan.opID)
     try await report(reset, "blocked")
@@ -88,6 +93,7 @@ import Testing
     #expect(elapsed < .seconds(1))
     try await report(reset, "switched")
     try await report(reset, "cleaned")
+    _ = try await handshake("resume", [:])
     let committed = try await pull()
     let entry = try #require(committed.entry)
     let (final, refs) = try entry.commit(device: device, hub: info.hub, root: task.root, prepared: prepared)
@@ -109,6 +115,13 @@ import Testing
     let done = try lab.reopen().resolveSegmentCut(prepared, decision: final, for: lab.meta, barriers: peer.hooks)
     #expect(done.phase == .acked)
     let check = try lab.reopen()
+    #expect(throws: SegmentCutError.blocked) {
+      try check.playbackRecording(reference: lab.meta.id, recordID: task.root, start: lab.meta.t_start,
+                                  end: lab.start.addingTimeInterval(6))
+    }
+    let (_, generation) = try check.playbackRecording(reference: refs[0].sourceRef, recordID: refs[0].recordID,
+                                                       start: lab.meta.t_start, end: lab.start.addingTimeInterval(2.4))
+    #expect(generation == 1)
     for track in lab.meta.segments {
       let samples = try check.readSamples(track.file, meta: lab.meta)
       #expect(samples.count == 96000 && samples[38400..<57600].allSatisfy { $0.bitPattern == 0 })
