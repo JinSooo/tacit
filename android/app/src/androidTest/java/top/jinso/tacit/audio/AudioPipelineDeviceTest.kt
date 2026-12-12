@@ -45,7 +45,31 @@ class AudioPipelineDeviceTest {
         store.saveSpeakers(store.speakers())
     }
 
-    @Test fun realSpeechModelsAreReleasedBetweenCaptureBatches() = isolated { store, _ ->
+    // Exercise only the per-file primitive on synthetic PCM, including a duplicated boundary.
+    // A cross-device delete still requires a coordinated rewrite and a durable replay barrier.
+    @Test fun overlappingAudioCutSurvivesReopenWithoutChangingAdjacentSamples() = isolated { store, context ->
+        val t = System.currentTimeMillis() - 10_000
+        val spans = listOf(0 until 50_000, 46_000 until 96_000)
+        val cut = 38_400 until 57_600
+        val signal = ShortArray(96_000) { (1 + it % 20_000).toShort() }
+        val ids = spans.map { span ->
+            val id = store.add(signal.sliceArray(span), t + span.first * 1000L / SAMPLE_RATE)
+            val start = maxOf(span.first, cut.first) - span.first
+            val last = minOf(span.last, cut.last) - span.first
+            assertFalse(store.silenceSamples(id, listOf(start..last)))
+            id
+        }
+        val reopened = EncryptedAudioStore(context)
+        for ((span, id) in spans.zip(ids)) {
+            val expected = FloatArray(span.count()) { offset ->
+                val index = span.first + offset
+                if (index in cut) 0f else signal[index] / 32768f
+            }
+            assertArrayEquals(expected, reopened.pcm(id), 0f)
+        }
+    }
+
+    @Test fun realSpeechModelsAreReleasedBetweenCaptureBatches() = isolated { store, isolatedContext ->
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = SpeechModels(context).current()
         val fixture = File(context.filesDir, "speech-fixture.pcm")
@@ -59,7 +83,7 @@ class AudioPipelineDeviceTest {
         val t = System.currentTimeMillis() - 90_000
         LocalSpeechEngine(checkNotNull(directory)).use { engine ->
             val ledger = AudioLedger(store)
-            val first = store.add(pcm, t)
+            val first = store.add(pcm, t, initialStage = AudioStage.QUEUE)
             val processor = AudioProcessor(store, Any(), object : SpeechEngine by engine {
                 override fun transcribe(samples: FloatArray): String {
                     assertFalse("Voiceprint and CPU ASR must not stay loaded together", engine.voiceprintLoaded)
@@ -71,7 +95,7 @@ class AudioPipelineDeviceTest {
             assertFalse("The voiceprint model outlived its analysis batch", engine.voiceprintLoaded)
 
             ledger.markMe(store.speakers().first().getString("id"))
-            val second = store.add(pcm, t + 30_000)
+            val second = store.add(pcm, t + 30_000, initialStage = AudioStage.QUEUE)
             val published = mutableListOf<AudioPublication>()
             processor.drain({ true }) {
                 published += it
@@ -80,6 +104,12 @@ class AudioPipelineDeviceTest {
             assertEquals(listOf(first, second), published.map { it.clipId })
             assertTrue(published.all { it.body.contains("本地") || it.body.contains("记录") })
             assertFalse("The CPU ASR model outlived its transcription batch", engine.transcriberLoaded)
+            val clips = EncryptedAudioStore(isolatedContext).clips()
+            assertEquals(2, clips.size)
+            assertTrue(clips.all { it.audioStage() == AudioStage.PUBLISHED })
+            val now = System.currentTimeMillis()
+            assertTrue(clips.all { (it.audioDurations(now)[AudioStage.TRANSCRIPTION] ?: 0) > 0 })
+            android.util.Log.i("TacitFixtureTiming", audioTimingReport(clips, now))
         }
     }
 
