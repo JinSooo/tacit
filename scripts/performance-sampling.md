@@ -23,7 +23,7 @@ CPU 按单核计算，分母为有效采样间隔中 `mach_absolute_time` 的增
 
 `audio_worker` 按可执行文件名识别 `ra-audio-worker`，报告采样到的 footprint 峰值和同一进程连续快照间累计的 CPU 秒。进程起止和短命 worker 可能漏计，CPU 秒是下限。旧样本只能单列全部后代的 CPU 秒和单进程采样峰值，里面也包括插件。采集端状态只记录待转写与失败数、上次启动等信息，Hub 的对话起止时间和声纹时长无法对应 worker 实际消耗的输入音频（包括重试、补跑和未产出文字的片段）。每小时音频 CPU 秒因此显示「数据不足」。
 
-`hub`、`distill`、`sampler` 分开报告。只跟踪三个指定 LaunchAgent 的进程树，其他本机进程不纳入。`coreaudiod` 单列全系统进程计数，可读时以全系统计，权限不足时 CPU 为 `null`，本应用引起的部分显示「数据不足」。采样器以当前用户权限运行。
+`hub`、`distill`、`sampler` 分开报告。后台和整理进程按各自的 LaunchAgent 识别。采集端按持有 collector.lock 的实例写下的进程号和可执行文件名识别，避免采到正在等锁的待命实例。旧版采集端没有写入进程号时，采集端指标显示数据不足。`coreaudiod` 单列全系统进程计数，可读时以全系统计，权限不足时 CPU 为 `null`，本应用引起的部分显示「数据不足」。采样器以当前用户权限运行。
 
 模型文件保存当日以及前一日本地日期的累计用量，按 task/tier/provider/model 分组；每天第一次查询会补全前一天临近午夜的调用。缺失 token 另计 missing_input/missing_output，不解释成零用量。报告中的 `models.at` 是快照时刻，订阅通道的 token 不能直接当实际账单。
 

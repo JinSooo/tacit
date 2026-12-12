@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location("performance_sample", Path(__file__).with_name("performance-sample.py"))
 perf = importlib.util.module_from_spec(spec)
@@ -21,6 +22,21 @@ def sample(cpu, awake, wall=None, identity=(100, 10), locked=False):
 
 
 class AccountingTests(unittest.TestCase):
+    def test_finder_owner_then_launch_agent_takeover(self):
+        native = Mock()
+        native.path.side_effect = lambda pid: {20: "/app/Tacit", 30: "/app/Tacit"}.get(pid, "/bin/other")
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            lock = data / "collector.lock"
+            agent = "30 0 top.jinso.tacit.collector\n40 0 top.jinso.tacit.hub"
+            with patch.object(perf.subprocess, "run", return_value=Mock(returncode=0, stdout=agent)):
+                self.assertEqual(perf.roots(), {"hub": 40})
+            self.assertIsNone(perf.collector_owner(data, native))
+            for marker, expected in [("20\n", 20), ("30\n", 30), ("30", None),
+                                     ("", None), ("1\n", None), ("bad\n", None)]:
+                lock.write_text(marker)
+                self.assertEqual(perf.collector_owner(data, native), expected)
+
     def test_startup_baseline_excludes_existing_cpu(self):
         result = perf.interval(sample(1000, 100), sample(1000.15, 105), "collector")
         self.assertAlmostEqual(result["cpu_s"], .15)

@@ -551,8 +551,12 @@ func aiToolLaneUsesTheDisplayLanguage(_ language: AppLanguage) {
   if case .acquired(let l) = InstanceLock.acquire(path: path) { first = l }
   #expect(first != nil)
   if case .held = InstanceLock.acquire(path: path) {} else { Issue.record("第二次获取应当返回 held") }
+  #expect(try String(contentsOfFile: path, encoding: .utf8) == "\(getpid())\n")
   first = nil
-  if case .acquired = InstanceLock.acquire(path: path) {} else { Issue.record("释放后应当能再次获取") }
+  try "123456789\n".write(toFile: path, atomically: false, encoding: .utf8)
+  let successor = InstanceLock.wait(path: path)
+  #expect(successor != nil)
+  #expect(try String(contentsOfFile: path, encoding: .utf8) == "\(getpid())\n")
   #expect(InstanceLockUnavailableCheck.ok(dir.appendingPathComponent("missing/collector.lock").path))
 }
 
