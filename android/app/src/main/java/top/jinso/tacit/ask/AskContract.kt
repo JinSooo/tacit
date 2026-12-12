@@ -49,10 +49,20 @@ internal data class AskQuery(val keywords: String, val from: String?, val to: St
     }
 }
 
+/** Local-only evidence dependencies, not part of model prompts or the wire contract. */
+internal data class AskInputVersion(val recordId: String, val versionId: String, val participantRevision: String? = null) {
+    fun current(revisions: Map<String, String>, aliases: Map<String, List<String>>) =
+        revisions[recordId] == versionId &&
+            (participantRevision == null || participantRevision in aliases[recordId].orEmpty())
+}
+
 internal data class AskEvidence(
     val n: Int, val recordId: String, val versionId: String, val source: String, val start: Instant,
     val title: String, val quote: String, val endMillis: Long? = null,
-)
+    val participantRevision: String? = null, val statisticInputs: List<AskInputVersion>? = null,
+) {
+    fun inputVersion() = AskInputVersion(recordId, versionId, participantRevision)
+}
 
 internal data class AskSentence(val text: String, val cites: List<Int>) {
     fun json(): JSONObject = JSONObject().put("text", text).put("cites", JSONArray(cites))

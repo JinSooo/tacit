@@ -66,7 +66,7 @@ internal data class ConversationSearchHit(
 )
 
 internal data class ConversationSearchDay(val date: LocalDate, val hits: List<ConversationSearchHit>)
-internal data class ParticipantNameHit(val line: Int, val name: String, val display: String)
+internal data class ParticipantNameHit(val line: Int, val name: String, val display: String, val publicRevision: String?)
 
 internal data class PhoneConversationSearch(
     val rows: List<AudioConversationRow>,
@@ -134,7 +134,20 @@ internal data class PhoneConversationSearch(
                 val quote = AskContract.oneLine(paragraphs.joinToString(" ") { line ->
                     if (line.speaker.isBlank()) line.text else "${line.speaker}：${line.text}"
                 })
-                if (quote.isEmpty() || words.any { !quote.contains(it, ignoreCase = true) }) return@mapNotNull null
+                if (quote.isEmpty()) return@mapNotNull null
+                val missing = words.filterNot { quote.contains(it, ignoreCase = true) }
+                if (missing.isNotEmpty()) {
+                    // Like hub search, all missing words must belong to one public participant.
+                    // Never expand the model's search with a locally assigned name.
+                    if (statisticKind == null) return@mapNotNull null
+                    val named = names[record.id].orEmpty().firstOrNull { alias ->
+                        alias.publicRevision != null && missing.all { alias.name.contains(it, ignoreCase = true) }
+                    } ?: return@mapNotNull null
+                    return@mapNotNull AskEvidence(0, record.id, versions.getValue(record.id), record.source, start,
+                        if (crossing) "" else clipAskText(AskContract.oneLine(record.title), 120),
+                        if (crossing) "" else clipAskText(AskContract.oneLine(named.display), AskContract.quoteChars),
+                        record.end, participantRevision = named.publicRevision)
+                }
                 // A crossing contributes time locally, never pre-window text to a citation or model.
                 if (crossing) return@mapNotNull AskEvidence(0, record.id, versions.getValue(record.id),
                     record.source, start, "", "", record.end)
@@ -213,7 +226,9 @@ internal suspend fun loadPhoneConversationSearch(vault: Vault, audio: AudioContr
         val private = record.sensitivity == "private" || version.sensitivity == "private"
         val transcript = ConversationTranscript(record, version, vault.participantAliases(record.id, version.body, allowPrivate = private))
         record.id to transcript.lines.indices.mapNotNull { line ->
-            transcript.alias(line)?.name?.let { ParticipantNameHit(line, it, transcript.displayLine(line)) }
+            val alias = transcript.alias(line) ?: return@mapNotNull null
+            alias.name?.let { ParticipantNameHit(line, it, transcript.displayLine(line),
+                alias.revision.takeUnless { private || alias.private }) }
         }
     }
     return PhoneConversationSearch(phoneConversationRows(scenes, records).filter { it.records.isNotEmpty() },

@@ -11,6 +11,7 @@ import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.ui.AudioConversationRow
+import top.jinso.tacit.ui.ParticipantNameHit
 import top.jinso.tacit.ui.PhoneConversationSearch
 import top.jinso.tacit.ui.configuredAskModel
 import java.io.File
@@ -190,11 +191,12 @@ class PhoneAskTest {
             record("r$i", if (i == 0 || i == 30) "竹篮" else "纸样").copy(start = ms, end = ms + 30_000)
         }
         val index = searchIndex(records + listOf(record("omitted", "竹篮"), record("private", "竹篮", "private")),
-            excluded = setOf("omitted"))
+            excluded = setOf("omitted")).copy(names = mapOf(records[30].id to
+                listOf(ParticipantNameHit(0, "乔小弦", "乔小弦：竹篮", "named"))))
         val fixtures = JSONArray(File("../../schema/fixtures/ask-statistics.json").readText())
         for (example in fixtures.askObjects()) {
             val question = example.getString("question")
-            val request = statisticQuery(question, now.toLocalDate(), false)
+            val request = statisticQuery(question, now.toLocalDate(), example.has("history"))
             if (example.optBoolean("fallback")) {
                 assertNull(question, request)
                 continue
@@ -228,6 +230,35 @@ class PhoneAskTest {
         for (kind in listOf("count", "first", "last")) {
             assertTrue(index.askEvidence(request.query, zone, statisticKind = kind).none())
         }
+    }
+
+    @Test fun participantNamesAreLocalAndAnUncitedRenameInvalidatesTheTotal() = runBlocking {
+        val now = start.atZone(zone)
+        val rows = listOf("a", "b", "c", "hidden", "excluded", "private").map { id ->
+            record(id, "纸鸢装好了。", if (id == "private") "private" else "normal")
+        }
+        val names = rows.associate { row ->
+            val revision = if (row.id == "hidden") null else "named-" + row.id
+            row.id to listOf(ParticipantNameHit(0, "乔小弦", "乔小弦：纸鸢装好了。", revision))
+        }
+        val index = searchIndex(rows, setOf("excluded")).copy(names = names)
+        val request = checkNotNull(statisticQuery("关于“乔小弦 纸鸢”的录音有几条？", now.toLocalDate(), false))
+        val matches = index.askEvidence(request.query, zone, statisticKind = request.kind)
+        assertTrue(index.askEvidence(request.query, zone).none())
+        val original = rows.associate { it.id to listOf("named-" + it.id) }
+        fun readable(inputs: List<AskInputVersion>, aliases: Map<String, List<String>>) =
+            inputs.all { it.current(index.versions, aliases) }
+        val reply = phoneStatistics(request, AppLang.ZH, now, matches) { readable(it, original) }
+        assertTrue(reply.answer.sentences.single().text.contains("共 3 条"))
+        assertEquals(listOf("a", "c"), reply.evidence.map { it.recordId })
+        val changed = original + ("b" to listOf("renamed"))
+        for (citation in reply.evidence) {
+            assertFalse(readable(checkNotNull(citation.statisticInputs), changed))
+        }
+        try {
+            phoneStatistics(request, AppLang.ZH, now, matches) { readable(it, original - "b") }
+            fail("A removed name from an uncited recording must withdraw the answer")
+        } catch (_: AskEvidenceChanged) { }
     }
 
     @Test fun statisticsRevalidateAllRootsAndRefuseToGuessMissingDurations() = runBlocking {

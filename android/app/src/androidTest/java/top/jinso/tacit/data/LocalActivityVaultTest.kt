@@ -9,6 +9,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import top.jinso.tacit.ask.AskEvidence
 import top.jinso.tacit.core.Draft
 import top.jinso.tacit.core.Ids
 import top.jinso.tacit.core.ParticipantAlias
@@ -20,7 +21,9 @@ import top.jinso.tacit.core.iso
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.sync.applyUploadReceipt
 import top.jinso.tacit.sync.uploadBatch
+import top.jinso.tacit.ui.hasAskVersions
 import java.io.File
+import java.time.Instant
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -44,6 +47,9 @@ class LocalActivityVaultTest {
         assertEquals(line, vault.get(anchor)?.body)
         val local = requireNotNull(vault.participantAliases(sibling, line)["1"])
         assertEquals("乔小弦", local.name)
+        val citation = AskEvidence(1, sibling, sibling, Sources.AUDIO, Instant.EPOCH, "", "",
+            participantRevision = local.revision)
+        assertTrue(vault.hasAskVersions(listOf(citation)))
         assertTrue(vault.participantAliases(other, line).isEmpty())
         pair()
         confirmUploads()
@@ -53,10 +59,14 @@ class LocalActivityVaultTest {
         val remote = ParticipantAlias("1", "杭纸舟", Ids.next())
         vault.applyChanges(destination, listOf(RecordChange.ParticipantName(AliasChange(sibling, 0, remote))))
         assertEquals(remote, vault.participantAliases(anchor, line)["1"])
+        assertFalse(vault.hasAskVersions(listOf(citation)))
+        val renamed = citation.copy(participantRevision = remote.revision)
+        assertTrue(vault.hasAskVersions(listOf(renamed)))
         vault.delete(anchor)
         assertEquals(remote, vault.participantAliases(sibling, line)["1"])
         vault.setParticipantAlias(sibling, sibling, 0, remote.revision, "", emptySet())
         assertNull(vault.participantAliases(sibling, line)["1"]?.name)
+        assertFalse(vault.hasAskVersions(listOf(renamed)))
         vault.delete(sibling)
         assertTrue(vault.participantAliases(sibling, line).isEmpty())
     }
