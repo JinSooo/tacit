@@ -2,7 +2,8 @@ package top.jinso.tacit.sync
 
 import top.jinso.tacit.core.optionalString
 import top.jinso.tacit.core.TranscriptLineCorrection
-import top.jinso.tacit.core.changedTranscriptText
+import top.jinso.tacit.core.TranscriptVersion
+import top.jinso.tacit.core.previousTranscriptEdits
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -123,6 +124,8 @@ internal class TimelineSync(private val cache: TimelineCache, private val now: (
 internal data class TimelineOriginal(
     val id: String, val source: String, val title: String, val body: String, val start: Instant,
     val previousLines: Map<Int, String> = emptyMap(),
+    /** The earliest speaker of lines whose speaker the user changed. */
+    val previousSpeakers: Map<Int, String> = emptyMap(),
     // A present line index with a null value is collapsed.
     val relisten: Map<Int, String?> = emptyMap(),
     val bodyExpired: Boolean = false,
@@ -192,20 +195,11 @@ internal suspend fun readTimelineOriginals(
                 val available = versions.getValue(record.id)
                 val current = if (pinnedVersion == null) available.maxWith(compareBy({ it.key.first }, { it.key.second }))
                     else available.entries.firstOrNull { it.key.second == pinnedVersion } ?: return@mapNotNull null
-                val byId = available.entries.associate { it.key.second to it.value }
-                val previous = buildMap {
-                    val seen = mutableSetOf<String>()
-                    var version = current.value
-                    while (version.parent == record.id) {
-                        val edit = version.edit ?: break
-                        if (!seen.add(edit.expectedRevisionId)) break
-                        val prior = byId[edit.expectedRevisionId] ?: break
-                        if (changedTranscriptText(prior.body.toString(), version.body.toString(), edit) == null) break
-                        if (edit.lineIndex !in this) put(edit.lineIndex, edit.originalText)
-                        version = prior
-                    }
+                val byId = available.entries.associate { (key, version) ->
+                    key.second to TranscriptVersion(key.second, version.body.toString(), version.edit, version.parent)
                 }
-                record.copy(body = current.value.body.toString(), previousLines = previous,
+                val previous = previousTranscriptEdits(record.id, byId.getValue(current.key.second), byId::get)
+                record.copy(body = current.value.body.toString(), previousLines = previous.texts, previousSpeakers = previous.speakers,
                     relisten = current.value.relisten.toMap(), bodyExpired = current.value.bodyExpired)
             }
         } catch (error: DeviceStatus) {

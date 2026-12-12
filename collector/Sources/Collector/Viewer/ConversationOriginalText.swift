@@ -10,6 +10,17 @@ struct ConversationOriginalText: View, Animatable {
     let before: String?
     let editable: Bool
     var nameable = false
+    /// Display name of the speaker this line had before it was changed.
+    var speakerBefore: String? = nil
+    /// Speakers this line can be changed to, with their display names, and the way back.
+    var speakers: [Speaker] = []
+    var restore: Speaker? = nil
+
+    struct Speaker: Equatable {
+      let label: String
+      let title: String
+    }
+    var corrected: Bool { before != nil || speakerBefore != nil }
   }
   struct Editor {
     let row: Int
@@ -26,6 +37,7 @@ struct ConversationOriginalText: View, Animatable {
   var editor: Editor?
   var edit: (Int) -> Void = { _ in }
   var name: (Int) -> Void = { _ in }
+  var speak: (Int, String) -> Void = { _, _ in }
 
   var animatableData: Double {
     get { intensity }
@@ -36,7 +48,7 @@ struct ConversationOriginalText: View, Animatable {
     OriginalTextRepresentable(text: text, highlights: intensity > 0 ? highlights : [], reference: reference,
                               highlightColor: NSColor(accent).withAlphaComponent(0.13 * intensity),
                               fontSize: TextSize.scaled(TextSize.reading, readingScale),
-                              lines: lines, editor: editor, edit: edit, name: name)
+                              lines: lines, editor: editor, edit: edit, name: name, speak: speak)
   }
 
   /// Citations count literal LF boundaries, even when the stored line is blank or ends with CR.
@@ -69,6 +81,7 @@ private struct OriginalTextRepresentable: NSViewRepresentable {
   let editor: ConversationOriginalText.Editor?
   let edit: (Int) -> Void
   let name: (Int) -> Void
+  let speak: (Int, String) -> Void
 
   func makeNSView(context: Context) -> ConversationOriginalTextContainer {
     let view = ConversationOriginalTextContainer()
@@ -77,14 +90,14 @@ private struct OriginalTextRepresentable: NSViewRepresentable {
   }
 
   func updateNSView(_ view: ConversationOriginalTextContainer, context: Context) {
-    view.text.configure(text, fontSize: fontSize, lines: lines, editor: editor, edit: edit, name: name)
+    view.text.configure(text, fontSize: fontSize, lines: lines, editor: editor, edit: edit, name: name, speak: speak)
     view.text.setHighlights(highlights, color: highlightColor)
     view.needsLayout = true
   }
 
   func sizeThatFits(_ proposal: ProposedViewSize, nsView: ConversationOriginalTextContainer, context: Context) -> CGSize? {
     guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-    nsView.text.configure(text, fontSize: fontSize, lines: lines, editor: editor, edit: edit, name: name)
+    nsView.text.configure(text, fontSize: fontSize, lines: lines, editor: editor, edit: edit, name: name, speak: speak)
     return nsView.text.transcriptSize(width: width)
   }
 }
@@ -137,6 +150,7 @@ final class ConversationOriginalTextView: NSTextView {
   private var editorHeight: CGFloat = 0
   private var edit: (Int) -> Void = { _ in }
   private var name: (Int) -> Void = { _ in }
+  private var speak: (Int, String) -> Void = { _, _ in }
   private var hovered: Int?
   private var tracking: NSTrackingArea?
   private let pencil = NSButton()
@@ -178,9 +192,11 @@ final class ConversationOriginalTextView: NSTextView {
 
   func configure(_ text: String, fontSize: CGFloat = TextSize.reading, lines: [ConversationOriginalText.Line],
                  editor: ConversationOriginalText.Editor?,
-                 edit: @escaping (Int) -> Void, name: @escaping (Int) -> Void = { _ in }) {
+                 edit: @escaping (Int) -> Void, name: @escaping (Int) -> Void = { _ in },
+                 speak: @escaping (Int, String) -> Void = { _, _ in }) {
     self.edit = edit
     self.name = name
+    self.speak = speak
     let newRow = editor?.row
     let newHeight = editor?.height ?? 0
     let needsTextLayout = !ConversationLine.exactly(currentText, text) || currentFontSize != fontSize ||
@@ -300,7 +316,7 @@ final class ConversationOriginalTextView: NSTextView {
   private func updateMarkers() {
     for marker in markers.values { marker.removeFromSuperview() }
     markers = [:]
-    for line in lines where line.before != nil {
+    for line in lines where line.corrected {
       let marker = NSButton(title: L10n.conversationLineCorrected, target: self, action: #selector(showOriginal(_:)))
       marker.font = .systemFont(ofSize: TextSize.meta)
       marker.contentTintColor = NSColor(Palette.muted)
@@ -308,7 +324,7 @@ final class ConversationOriginalTextView: NSTextView {
       marker.alignment = .right
       marker.clipsToBounds = true
       marker.tag = line.row
-      marker.toolTip = L10n.conversationLineBefore
+      marker.toolTip = line.before == nil ? L10n.conversationSpeakerBefore : L10n.conversationLineBefore
       markers[line.row] = marker
       accessories.addSubview(marker)
     }
@@ -375,11 +391,30 @@ final class ConversationOriginalTextView: NSTextView {
   override func menu(for event: NSEvent) -> NSMenu? {
     let menu = super.menu(for: event) ?? NSMenu()
     guard editorRow == nil, let line = line(at: convert(event.locationInWindow, from: nil)),
-          line.editable || line.nameable else { return menu }
+          line.editable || line.nameable || !line.speakers.isEmpty || line.restore != nil else { return menu }
     if !menu.items.isEmpty { menu.addItem(.separator()) }
     if line.editable { addAction(L10n.editConversationLine, selector: #selector(editLine(_:))) }
+    if !line.speakers.isEmpty || line.restore != nil {
+      let item = NSMenuItem(title: L10n.changeConversationSpeaker, action: nil, keyEquivalent: "")
+      let speakers = NSMenu(title: L10n.changeConversationSpeaker)
+      for speaker in line.speakers { speakers.addItem(speakerItem(speaker.title, label: speaker.label)) }
+      if let restore = line.restore {
+        if !line.speakers.isEmpty { speakers.addItem(.separator()) }
+        speakers.addItem(speakerItem(L10n.restoreConversationSpeaker(restore.title), label: restore.label))
+      }
+      item.submenu = speakers
+      menu.addItem(item)
+    }
     if line.nameable { addAction(L10n.nameConversationParticipant, selector: #selector(nameParticipant(_:))) }
     return menu
+
+    func speakerItem(_ title: String, label: String) -> NSMenuItem {
+      let item = NSMenuItem(title: title, action: #selector(changeSpeaker(_:)), keyEquivalent: "")
+      item.target = self
+      item.tag = line.row
+      item.representedObject = label
+      return item
+    }
 
     func addAction(_ title: String, selector: Selector) {
       let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
@@ -391,20 +426,30 @@ final class ConversationOriginalTextView: NSTextView {
 
   @objc private func editLine(_ sender: NSControl) { edit(sender.tag) }
   @objc private func nameParticipant(_ sender: NSMenuItem) { name(sender.tag) }
+  @objc private func changeSpeaker(_ sender: NSMenuItem) {
+    guard let label = sender.representedObject as? String else { return }
+    speak(sender.tag, label)
+  }
 
   @objc private func showOriginal(_ marker: NSButton) {
-    guard let text = byRow[marker.tag]?.before else { return }
+    guard let line = byRow[marker.tag], line.corrected else { return }
     beforePopover?.close()
     let popover = NSPopover()
     popover.behavior = .transient
     popover.contentViewController = NSHostingController(rootView:
       VStack(alignment: .leading, spacing: 8) {
-        Text(L10n.conversationLineBefore).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
-        ScrollView {
-          Text(text).font(.system(size: TextSize.body)).textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        if let speaker = line.speakerBefore {
+          Text(L10n.conversationSpeakerBefore).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
+          Text(speaker).font(.system(size: TextSize.body)).textSelection(.enabled)
         }
-        .frame(height: text.count < 50 ? 24 : 100)
+        if let text = line.before {
+          Text(L10n.conversationLineBefore).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
+          ScrollView {
+            Text(text).font(.system(size: TextSize.body)).textSelection(.enabled)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          .frame(height: text.count < 50 ? 24 : 100)
+        }
       }
       .padding(12)
       .frame(width: 280, alignment: .leading))
