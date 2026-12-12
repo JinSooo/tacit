@@ -166,8 +166,8 @@ class SegmentDeleteAudioDeviceTest {
 
         fun blocked() {
             assertThrows(IllegalStateException::class.java) { store.pcm(blocks.first().id) }
-            assertThrows(IllegalStateException::class.java) { store.prune(1, Long.MAX_VALUE) }
-            assertThrows(IllegalStateException::class.java) { store.sweep() }
+            assertFalse(store.exists(blocks.first().id))
+            assertTrue(vault.list("薄荷蜜罐").isEmpty())
             assertThrows(IllegalStateException::class.java) { vault.get(roots.first().id) }
             assertThrows(IllegalStateException::class.java) { vault.uploadableWire(roots.last().id) }
             assertThrows(IllegalStateException::class.java) { vault.phoneExportSnapshot() }
@@ -213,6 +213,31 @@ class SegmentDeleteAudioDeviceTest {
 
     private fun lab(test: Lab.() -> Unit) = isolated { context -> Lab(context).use { it.test() } }
 
+    @Test fun SegmentDeleteSync_captureWhilePrepared() = lab {
+        val earlier = store.add(shortArrayOf(42), 90000)
+        val prepared = engine().prepare(plan)
+        reopen()
+        val next = store.add(shortArrayOf(33, 55), 200000)
+        val id = checkNotNull(vault.ingest(Draft(Sources.AUDIO, "合成", "新场", 200000, 200001,
+            sourceRef = "audio:$next", method = "asr")))
+        store.index.getJSONArray("transcripts").put(JSONObject().put("recordId", id).put("clipId", next))
+        store.save()
+        fun verifyOther() {
+            assertEquals("新场", vault.get(id)?.body)
+            assertArrayEquals(floatArrayOf(42 / 32768f), store.pcm(earlier), 0f)
+            assertArrayEquals(floatArrayOf(33 / 32768f, 55 / 32768f), store.pcm(next), 0f)
+            assertTrue(store.transcripts().any { it.getString("recordId") == id })
+        }
+        reopen()
+        assertTrue(vault.list("薄荷蜜罐").isEmpty())
+        assertThrows(IllegalStateException::class.java) { store.pcm(blocks.first().id) }
+        verifyOther()
+        engine().decide(prepared, SegmentDecision.Commit(1))
+        reopen()
+        verifyOther()
+        assertEquals(5, store.transcripts().size)
+    }
+
     @Test fun A03_prepareAndAbort() {
         val names = recovery.getJSONArray("abortAt")
         repeat(names.length()) { index -> lab {
@@ -220,6 +245,9 @@ class SegmentDeleteAudioDeviceTest {
             val crash = engine { if (it == stop) throw Interruption() }
             if (stop == "beforeHubCommit") {
                 val prepared = crash.prepare(plan)
+                store.prune(1, Long.MAX_VALUE)
+                store.sweep()
+                assertTrue(store.transcripts().isEmpty())
                 assertEquals(prepared, engine().prepare(plan))
                 assertTrue(stopped.containsAll(blocks.map { it.id }))
                 blocked()

@@ -93,12 +93,12 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         try { SecretKeySpec(raw, "AES") } finally { raw.fill(0) }
     }
     private val indexFile = File(dir, "index.enc")
-    private val indexLoadLock = Any()
     private val cutGate = SegmentGate.forDirectory(dir)
+    private val indexLoadLock = cutGate
     private var cutEpoch = cutGate.epoch
 
-    private fun checkReadable() {
-        check(!cutGate.blocked) { "Audio replacement pending" }
+    private fun checkReadable(id: String? = null) {
+        check(!cutGate.unknown && id !in cutGate.ids) { "Audio replacement pending" }
         if (cutEpoch != cutGate.epoch) synchronized(indexLoadLock) {
             loaded = null
             preparedIndex = null
@@ -109,13 +109,8 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     internal fun <T> segmentExclusive(action: () -> T): T = synchronized(indexLoadLock) { action() }
 
     internal fun segmentFence(ids: List<String>, blocked: Boolean) {
-        if (blocked) {
-            cutGate.blocked = true
-            ids.forEach(beforeRemoveClip)
-        } else {
-            cutGate.epoch++
-            cutGate.blocked = false
-        }
+        cutGate.fence(if (blocked) ids.toSet() else emptySet())
+        if (blocked) ids.forEach(beforeRemoveClip)
         loaded = null
         preparedIndex = null
     }
@@ -168,6 +163,11 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         } else JSONObject()
         // Older layouts kept clips and voices inside index.enc. Item files are written before the head,
         // so a crash in between replays the migration.
+        if (cutGate.ids.isNotEmpty()) {
+            val visible = head.optJSONArray("transcripts")?.objects().orEmpty()
+                .filterNot { it.getString("clipId") in cutGate.ids }
+            head.put("transcripts", JSONArray(visible))
+        }
         val legacyClips = head.optJSONArray("clips")
         val legacySpeakers = head.optJSONArray("speakers")?.objects()
         if (legacyClips != null) for (n in 0 until legacyClips.length()) {
@@ -186,6 +186,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         if (legacyClips != null || legacySpeakers != null) writeHead(head)
         unreadableClipIds.clear()
         val clips = items(META) { unreadableClipIds += it }.filter { clip ->
+            if (clip.audioClipId() in cutGate.ids) return@filter false
             exists(clip.getString("id")).also { if (!it) removeMeta(clip.getString("id")) }
         }.sortedBy { it.getLong("start") }
         // Restore in memory only. The next ordinary metadata save will persist the new interval.
@@ -197,7 +198,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         return head.put("clips", JSONArray(clips)).put("speakers", JSONArray(speakers))
     }
     private fun items(suffix: String, onCorrupt: (String) -> Unit = {}): List<JSONObject> =
-        readAudioItems(checkNotNull(dir.listFiles()), suffix, { read(it, migrate = true) }) { id, error ->
+        readAudioItems(checkNotNull(dir.listFiles()).filterNot { it.name.substringBefore('.') in cutGate.ids }.toTypedArray(), suffix, { read(it, migrate = true) }) { id, error ->
             onCorrupt(id)
             logCorruptAudioItem(id, error)
         }
@@ -212,11 +213,19 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     override fun saveSpeakers(speakers: Collection<JSONObject>) = speakers.forEach { writeItem(SPEAKER, it) }
     private fun writeHead(source: JSONObject) {
         val names = source.keys().asSequence().filter { it != "clips" && it != "speakers" }.toList().toTypedArray()
-        val plain = JSONObject(source, names).toString().toByteArray(Charsets.UTF_8)
+        val head = JSONObject(source, names)
+        if (cutGate.ids.isNotEmpty()) {
+            val hidden = segmentFiles().json(indexFile).getJSONArray("transcripts").objects()
+                .filter { it.getString("clipId") in cutGate.ids }
+            val visible = head.optJSONArray("transcripts")?.objects().orEmpty()
+            check(visible.none { it.getString("clipId") in cutGate.ids })
+            head.put("transcripts", JSONArray(visible + hidden))
+        }
+        val plain = head.toString().toByteArray(Charsets.UTF_8)
         try { write(indexFile, plain) } finally { plain.fill(0) }
     }
     private fun writeItem(suffix: String, item: JSONObject) {
-        checkReadable()
+        checkReadable(item.getString("id"))
         val plain = item.toString().toByteArray(Charsets.UTF_8)
         try { write(itemFile(item.getString("id"), suffix), plain) } finally { plain.fill(0) }
     }
@@ -231,6 +240,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         require(samples.isNotEmpty() && samples.size <= SAMPLE_RATE * AUDIO_CLIP_SECONDS)
         // Load first: the load-time orphan scan must never see this PCM before its metadata exists.
         val clips = index.getJSONArray("clips")
+        checkReadable(id)
         check(!exists(id)) { "Audio clip already exists" }
         val bytes = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
         samples.forEach { bytes.putShort(it) }
@@ -250,7 +260,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     /** A microphone clip without any voice has nothing to keep; remove its audio and metadata right away. */
     override fun discard(clipId: String) = erase(setOf(clipId), { false }, { false })
     override fun pcm(id: String): FloatArray {
-        checkReadable()
+        checkReadable(id)
         val bytes = read(file(id))
         try {
             if (bytes.isEmpty() || bytes.size > SAMPLE_RATE * 31 * 2 || bytes.size % 2 != 0) {
@@ -260,7 +270,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             return FloatArray(bytes.size / 2) { buf.short / 32768f }
         } finally { bytes.fill(0) }
     }
-    override fun exists(id: String) = !cutGate.blocked && file(id).isFile
+    override fun exists(id: String) = !cutGate.unknown && id !in cutGate.ids && file(id).isFile
 
     /** Read the committed files directly. Normal index loading also migrates files and sweeps orphans. */
     private fun publishedClipIds(protection: AudioCleanupProtection,
@@ -272,7 +282,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         // The normal migration prefers the legacy head if the migration was interrupted.
         head.optJSONArray("clips")?.objects()?.forEach { clips[it.getString("id")] = it }
         val published = clips.values.filter { clip ->
-            !protection.blocks(clip) && publishedAudioClip(clip, transcripts[clip.getString("id")].orEmpty(), hasLocalRecord)
+            clip.audioClipId() !in cutGate.ids && !protection.blocks(clip) && publishedAudioClip(clip, transcripts[clip.getString("id")].orEmpty(), hasLocalRecord)
         }.mapTo(HashSet()) { it.getString("id") }
         for (clip in clips.values) {
             val ownerId = clip.audioContinuation("previousAudio")?.clipId ?: continue
@@ -384,7 +394,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     /** Deletes voices [unusedVoices] no longer needs; returns how many. Transcripts keep their "对方 N" numbers. */
     private fun dropUnusedSpeakers(now: Long = System.currentTimeMillis()): Int {
         // A skipped clip may still refer to otherwise unreferenced voices.
-        if (unreadableClipIds.isNotEmpty() || !voiceSweepAllowed()) return 0
+        if (cutGate.ids.isNotEmpty() || unreadableClipIds.isNotEmpty() || !voiceSweepAllowed()) return 0
         voicesSweptAt = now
         val drop = unusedVoices(speakers(), clips(), localVoiceprint(), now)
         if (drop.isEmpty()) return 0
@@ -421,7 +431,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
 
     /** Overwrite only the selected PCM bytes, preserving exact sample positions and the file's length. */
     override fun silenceSamples(id: String, ranges: List<IntRange>): Boolean {
-        checkReadable()
+        checkReadable(id)
         val target = file(id)
         val bytes = read(target)
         try {
@@ -439,7 +449,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     )
 
     private fun removeUnindexedPcm(retained: Set<String>) {
-        unindexedAudioFiles(checkNotNull(dir.listFiles()), retained)
+        unindexedAudioFiles(checkNotNull(dir.listFiles()), retained + cutGate.ids)
             .forEach { check(it.delete()) { "Audio cleanup failed" } }
     }
 
@@ -484,12 +494,13 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
     private fun removeMeta(id: String) = removeAtomic(itemFile(id, META))
     internal fun removeAtomic(target: File) {
-        checkReadable()
+        checkReadable(target.name.substringBefore('.'))
         listOf(target, File(target.path + ".bak"), File(target.path + ".new")).forEach {
             if (it.exists()) check(it.delete()) { "Audio cleanup failed" }
         }
     }
     fun clear() {
+        check(cutGate.ids.isEmpty())
         // Save durable text/labels first; failed PCM deletion must not erase already saved History metadata.
         val text = JSONArray(transcripts())
         val groups = index.optJSONArray("conversations") ?: JSONArray()

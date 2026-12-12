@@ -8,6 +8,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import net.zetetic.database.sqlcipher.SQLiteDatabase
+import top.jinso.tacit.audio.SegmentGate
 import top.jinso.tacit.audio.SegmentDeleteJournal
 import top.jinso.tacit.audio.SegmentDeletePlan
 import top.jinso.tacit.audio.SegmentPhase
@@ -46,20 +47,43 @@ class Vault(
         check(!segmentBlocked || segmentWriter === Thread.currentThread()) { "Audio replacement pending" }
         return storage
     }
-    // The existing audio head is a single file. Keep History behind the same barrier until that head
-    // and its SQL transaction agree. Authentication and decision lookup must still work offline/restart.
     internal val segmentJournal: SegmentDeleteJournal
+    private val audioGate = SegmentGate.forDirectory(File(context.noBackupFilesDir, "audio"))
     @Volatile private var segmentBlocked = false
     private var segmentWriter: Thread? = null
+    private var fencedRecords = emptySet<String>()
+
+    // The Vault uses one connection (DELETE journal mode). Shadow reads, including recursive
+    // queries and joins, while the replacement writer alone works against the complete table.
+    private fun restoreFence() {
+        segmentBlocked = true
+        val plan = segmentJournal.status()?.let { segmentJournal.plan(it.opId) }
+        fencedRecords = plan?.roots.orEmpty().flatMap { r -> listOf(r.id) + r.fragments.map { it.id } }.toSet()
+        if (plan != null) {
+            val ids = fencedRecords.joinToString(",") { "'$it'" } // validated ULIDs
+            storage.execSQL("""CREATE TEMP VIEW records AS WITH RECURSIVE hidden(id) AS (
+                SELECT id FROM main.records WHERE id IN ($ids)
+                UNION SELECT r.id FROM main.records r JOIN hidden h ON h.id=r.corrects
+            ) SELECT rowid AS rowid,* FROM main.records WHERE id NOT IN ($ids) AND id NOT IN (SELECT id FROM hidden)""")
+            audioGate.fence(plan.blocks.map { it.id }.toSet())
+            exportRevision++
+        }
+        segmentBlocked = false
+    }
 
     @Synchronized internal fun <T> segmentWrite(action: () -> T): T {
         check(segmentWriter == null)
+        storage.execSQL("DROP VIEW IF EXISTS temp.records")
         segmentWriter = Thread.currentThread()
         try { return action() } finally {
             segmentWriter = null
-            segmentBlocked = true
-            segmentBlocked = segmentJournal.status() != null
+            restoreFence()
         }
+    }
+
+    private fun accessible(id: String): String {
+        check(segmentWriter === Thread.currentThread() || id !in fencedRecords) { "Audio replacement pending" }
+        return id
     }
 
     internal fun validateSegment(plan: SegmentDeletePlan, oldHead: JSONObject) {
@@ -245,7 +269,7 @@ class Vault(
         withOperationJournal { }
         clearPreviousRecentDeliveries()
         segmentJournal = SegmentDeleteJournal(storage)
-        segmentBlocked = segmentJournal.status() != null
+        restoreFence()
     }
 
     private fun migrateDeliveryScope() {
@@ -862,7 +886,7 @@ class Vault(
             put("sync_hub", connection.liveDestination()?.hub)
             put("export_received", received)
         }
-        fun insert() = db.insertWithOnConflict("records", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+        fun insert() = db.insertWithOnConflict("main.records", null, values, SQLiteDatabase.CONFLICT_IGNORE)
         val row = if (localOnlyAudio || parent != null) transaction {
             if (edit != null) {
                 val root = checkNotNull(parent)
@@ -929,12 +953,12 @@ class Vault(
 
     internal data class ExportSnapshot(val lastRow: Long, val revision: Long)
 
-    @Synchronized internal fun phoneExportSnapshot(): ExportSnapshot = db.rawQuery(
+    @Synchronized internal fun phoneExportSnapshot(): ExportSnapshot = db.also { check(fencedRecords.isEmpty()) }.rawQuery(
         "SELECT coalesce(max(rowid),0) FROM records", emptyArray<String>(),
     ).use { c -> c.moveToFirst(); ExportSnapshot(c.getLong(0), exportRevision) }
 
     @Synchronized internal fun verifyPhoneExport(snapshot: ExportSnapshot) {
-        if (snapshot.revision != exportRevision) throw PhoneArchiveChanged()
+        if (fencedRecords.isNotEmpty() || snapshot.revision != exportRevision) throw PhoneArchiveChanged()
     }
 
     private data class ExportPosition(val row: Long, val start: Long)
@@ -1010,7 +1034,7 @@ class Vault(
             buildList { while(cursor.moveToNext()) add(cursor.historyRecord()) }
         }
     }
-    @Synchronized fun get(id: String): HistoryRecord? = db.rawQuery("SELECT id,source,title,body,start,end,app,sensitivity,corrects,redactions,chat,extra FROM records WHERE id=?", arrayOf(id)).use { c ->
+    @Synchronized fun get(id: String): HistoryRecord? = db.rawQuery("SELECT id,source,title,body,start,end,app,sensitivity,corrects,redactions,chat,extra FROM records WHERE id=?", arrayOf(accessible(id))).use { c ->
         if(!c.moveToFirst()) null else c.historyRecord()
     }
 
@@ -1204,7 +1228,7 @@ class Vault(
     @Synchronized fun count(): Long = db.rawQuery("SELECT count(*) FROM records", emptyArray<String>()).use { it.moveToFirst(); it.getLong(0) }
     @Synchronized fun wire(id: String): String? = db.rawQuery("SELECT wire FROM records WHERE id=?", arrayOf(id)).use { if(it.moveToFirst()) it.getString(0) else null }
     /** Wire payload for sync. Raw local records remain available through list/get/wire. */
-    @Synchronized fun uploadableWire(id: String): String? = uploadableWire(id, null, false)
+    @Synchronized fun uploadableWire(id: String): String? = uploadableWire(accessible(id), null, false)
 
     private fun uploadableWire(id: String, destination: SyncDestination?, replayLegacy: Boolean): String? {
         var current: String? = id
@@ -1388,7 +1412,7 @@ class Vault(
             if (destination == null) db.delete("sync_deletes", "id=?", arrayOf(target))
             // A summary of a conversation that lost a record is wrong now; the phone rewrites it from what is left.
             deleteSummariesForRecord(target)
-            count += db.delete("records", "id=?", arrayOf(target))
+            count += db.delete("main.records", "id=?", arrayOf(accessible(target)))
         }
         if (aliasScope != null) for (participant in conversationAliases.forScope(aliasScope).keys) {
             if (aliasRoots(aliasScope).none { (_, version) -> aliasLine(version.body, participant) >= 0 }) {
@@ -1567,7 +1591,7 @@ class Vault(
                 SELECT w.id,coalesce(p.sync_hub,?) FROM waiting w LEFT JOIN records p ON p.id=w.corrects
                 WHERE w.corrects IS NULL OR p.sync_hub IS NOT NULL
                 UNION ALL SELECT w.id,a.hub FROM waiting w JOIN assigned a ON w.corrects=a.id
-            ) UPDATE records SET sync_hub=a.hub FROM assigned a WHERE records.id=a.id""", arrayOf(hub))
+            ) UPDATE main.records SET sync_hub=a.hub FROM assigned a WHERE records.id=a.id""", arrayOf(hub))
     }
 
     @Synchronized internal fun isActive(destination: SyncDestination): Boolean = syncConnection().liveDestination() == destination
@@ -1797,7 +1821,7 @@ class Vault(
                     val head = conflicts[position]?.takeIf { lineConflict }
                     val savedReason = if (head == null) reason else "$LINE_CORRECTION_CONFLICT|${head.revisionId.orEmpty()}"
                     setDeliveryState(destination, id, if (reason == null) "confirmed" else "rejected", savedReason)
-                    if (reason == null) db.execSQL("UPDATE records SET sync_hub=? WHERE id=? AND sync_hub IS NULL",
+                    if (reason == null) db.execSQL("UPDATE main.records SET sync_hub=? WHERE id=? AND sync_hub IS NULL",
                         arrayOf(destination.hub, id))
                     if (lineConflict) {
                         if (head != null) receivedConflicts[id] = head
@@ -1910,7 +1934,7 @@ class Vault(
             put("wire", record.toString())
             put("sync_hub", destination.hub)
         }
-        db.insertOrThrow("records", null, values)
+        db.insertOrThrow("main.records", null, values)
         onTranscriptInvalidated(parent)
         setSyncState(id, "remote")
         val root = rootOf(parent)
