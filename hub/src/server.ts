@@ -13,6 +13,9 @@ import { ulid } from "../../packages/record/index.ts";
 import { timingSafeEqual } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { segmentCutKeys } from "./segment-cut-keys.ts";
+import { mirrorCutLedger } from "./segment-cut-ledger-mirror.ts";
+import { cutLedgerDirectory } from "./incremental-backup.ts";
+import { readSecretFile } from "./backup.ts";
 import { realpath, stat } from "node:fs/promises";
 import { resolve, extname, sep, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -510,6 +513,13 @@ function startListeners(options: StartServerOptions): RunningServer {
   const devices = new DeviceService(options.db, lanPort, {
     ...options.deviceDeps,
     segmentDeletePreview: previewDir ? segmentCutKeys(options.db, previewDir, env) : undefined,
+    // Mirror the deletion watermark next to the backups after each committed cut.
+    // A failure stays pending and the next scheduled backup retries it.
+    onCommitted: previewDir ? seq => {
+      try { const key = readSecretFile(previewDir); mirrorCutLedger(options.db.db, cutLedgerDirectory(previewDir, key), key); }
+      catch { /* retried after the next backup */ }
+      options.deviceDeps?.onCommitted?.(seq);
+    } : options.deviceDeps?.onCommitted,
     alwaysListen: mode === "server",
   });
   const startLocal = (port: number) => {

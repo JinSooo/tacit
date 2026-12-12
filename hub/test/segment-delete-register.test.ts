@@ -201,6 +201,8 @@ test("SegmentDeleteSync registered segment survives restart, cuts across blocks 
     const result = await l.local("commit",payload);
     expect(result.body).toMatchObject({state:"committed",seq:1,deleted_count:1});
     expect(l.notified).toEqual([[1,false]]);
+    // The commit itself records the watermark that the backup mirror must catch up to.
+    expect(l.db.db.prepare("SELECT v FROM distill_state WHERE k='cut_mirror_pending'").pluck().get()).toBe("1");
     expect(l.db.stored(a.root)).toBeNull();
     expect(l.db.stored(b.root)?.body).toBe(recording(phone).body);
     expect(l.db.stored(other.root)?.body).toBe(recording(mac).body);

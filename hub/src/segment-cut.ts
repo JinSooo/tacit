@@ -8,6 +8,7 @@ import { iso, mac, markVersions, writingKey, type CutKeys } from "./segment-cut-
 import { makePlan, type CutPlan, type CutRequest, type VerifiedScene } from "./segment-cut-plan.ts";
 import { bindCutVerifier, type CutVerifier } from "./segment-cut-replay.ts";
 import { check, type Span } from "./segment-cut-range.ts";
+import { markCutMirrorPending } from "./segment-cut-ledger-mirror.ts";
 
 export type CutHooks = {
   resolve?: CutVerifier["resolve"];
@@ -161,6 +162,8 @@ export class SegmentCut {
       this.replace(req.op,plan,now);
       sql.prepare(`UPDATE cut_ops SET state='committed',seq=(SELECT coalesce(max(seq),0)+1 FROM cut_ops),
         deleted_count=?,commit_mac=?,plan_mac=NULL WHERE op=?`).run(plan.deleted.length,commitMac,req.op);
+      // Same transaction: a restore must never see this cut without a pending mirror.
+      markCutMirrorPending(sql,(sql.prepare("SELECT seq FROM cut_ops WHERE op=?").get(req.op) as {seq:number}).seq);
       sql.prepare("DELETE FROM cut_locks WHERE op=?").run(req.op);
       committed = true;
       return this.receipt(this.read(actor,req.op)!);
