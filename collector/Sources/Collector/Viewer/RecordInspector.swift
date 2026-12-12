@@ -1029,20 +1029,28 @@ struct ConversationBody: View {
   private func originalReading(_ original: String) -> ConversationOriginalText {
     let rows = transcript?.detail == detail ? transcript?.rawRows ?? [] : []
     let ranges = ConversationOriginalText.ranges(in: original, for: Set(rows.indices).union(rawHighlightRows))
+    // Each version's speakers are scanned once; a long transcript otherwise rescans itself for every line.
+    var labels: [String: Set<String>] = [:]
+    var names: [String: [String: String]] = [:]
     let lines = rows.enumerated().compactMap { index, row -> ConversationOriginalText.Line? in
       guard let range = ranges[index], range.length > 0 else { return nil }
       let editable = store.canManageBackend && !ConversationLine.trimmed(ConversationLine(row.text).text).isEmpty
-      let names = Self.participantNames(row.record)
+      let version = row.record.revisionId ?? row.record.id
+      let named = names[version] ?? Self.participantNames(row.record)
+      names[version] = named
+      var choices: (candidates: [ConversationSpeaker.Choice], restore: ConversationSpeaker.Choice?) = ([], nil)
+      if editable, ConversationSpeaker(row.text) != nil {
+        let seen = labels[version] ?? ConversationSpeaker.labels(in: row.record.body)
+        labels[version] = seen
+        choices = ConversationSpeaker.choices(labels: seen, line: row.text, names: named, original: row.speakerBefore)
+      }
       let title = { (choice: ConversationSpeaker.Choice) in
         ConversationOriginalText.Line.Speaker(label: choice.speaker, title: choice.name ?? L10n.speaker(choice.speaker))
       }
-      let choices = editable
-        ? ConversationSpeaker.choices(body: row.record.body, index: row.index, names: names, original: row.speakerBefore)
-        : (candidates: [], restore: nil)
       let before = row.speakerBefore.map(ConversationSpeaker.canonical)
       return .init(row: index, range: range, before: row.before, editable: editable,
                    nameable: store.canManageBackend && ConversationParticipantAlias.number(in: row.text) != nil,
-                   speakerBefore: before.map { names[String($0.dropFirst(3))] ?? L10n.speaker($0) },
+                   speakerBefore: before.map { named[String($0.dropFirst(3))] ?? L10n.speaker($0) },
                    speakers: choices.candidates.map(title), restore: choices.restore.map(title))
     }
     let editor: ConversationOriginalText.Editor? = if let lineEdit, lineEdit.binding == store.api.currentBinding,

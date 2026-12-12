@@ -100,11 +100,17 @@ internal data class SpeakerChoice(val speaker: String, val name: String?)
 /** This recording's speakers plus "我", named where the conversation gave a name. The current speaker is left out. */
 internal fun speakerChoices(body: String, lineIndex: Int, names: Map<String, String>, original: String?):
     Pair<List<SpeakerChoice>, SpeakerChoice?> {
-    val lines = body.split('\n')
-    val current = lines.getOrNull(lineIndex)?.let(::transcriptSpeaker)?.label?.let(::canonicalSpeaker)
-        ?: return emptyList<SpeakerChoice>() to null
-    val seen = linkedSetOf("我")
-    lines.forEach { line -> transcriptSpeaker(line)?.let { seen += canonicalSpeaker(it.label) } }
+    val line = body.split('\n').getOrNull(lineIndex) ?: return emptyList<SpeakerChoice>() to null
+    return speakerChoices(transcriptSpeakerLabels(body), line, names, original)
+}
+
+/** The speakers of one version, plus "我". Scan a version once, not once per line. */
+internal fun transcriptSpeakerLabels(body: String): Set<String> =
+    body.split('\n').mapNotNullTo(linkedSetOf("我")) { line -> transcriptSpeaker(line)?.label?.let(::canonicalSpeaker) }
+
+internal fun speakerChoices(seen: Set<String>, line: String, names: Map<String, String>, original: String?):
+    Pair<List<SpeakerChoice>, SpeakerChoice?> {
+    val current = transcriptSpeaker(line)?.label?.let(::canonicalSpeaker) ?: return emptyList<SpeakerChoice>() to null
     fun rank(label: String) = when (label) { "我" -> -1L; "对方" -> Long.MAX_VALUE; else -> label.drop(3).toLongOrNull() ?: Long.MAX_VALUE }
     fun choice(label: String) = SpeakerChoice(label, names[label.drop(3)])
     val restore = original?.let(::canonicalSpeaker)?.takeIf { it != current && canonicalSpeakerLabel.matches(it) }?.let(::choice)

@@ -58,6 +58,7 @@ import top.jinso.tacit.core.editableTranscriptLine
 import top.jinso.tacit.core.trimLineText
 import top.jinso.tacit.core.SpeakerChoice
 import top.jinso.tacit.core.speakerChoices
+import top.jinso.tacit.core.transcriptSpeakerLabels
 import top.jinso.tacit.core.transcriptSpeaker
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.data.ConversationSummary
@@ -438,6 +439,8 @@ private fun ConversationReading(
     val spellings = remember(content.summary, currentVersion) {
         if (currentVersion) content.summary?.nameSpellings.orEmpty().groupBy { it.source } else emptyMap()
     }
+    // Each version's speakers are scanned once, not once per line shown.
+    val speakerLabels = remember(content) { content.sourceTranscripts.mapValues { transcriptSpeakerLabels(it.value.revision.body) } }
     val originalLines = remember(content, showRaw, extraRoots) {
         if (!showRaw) emptyList() else (transcripts + extraRoots.mapNotNull(content.sourceTranscripts::get))
             .distinctBy { it.record.id }.sortedWith(compareBy({ it.record.start }, { it.record.id }))
@@ -684,7 +687,7 @@ private fun ConversationReading(
                     val speakerBefore = content.speakerOriginals[root]?.get(row.lineIndex)
                     val speaker = transcriptSpeaker(row.text)
                     val choices = if (!canEdit || !currentVersion || speaker == null || savingSpeaker) null
-                        else speakerChoices(row.transcript.revision.body, row.lineIndex, names, speakerBefore)
+                        else speakerChoices(speakerLabels[root] ?: emptySet(), row.text, names, speakerBefore)
                             .takeIf { it.first.isNotEmpty() || it.second != null }
                     ConversationOriginalLine(text, Modifier.padding(top = if (startsRecord) 20.dp else 0.dp), matches,
                         private = row.transcript.sensitive || row.transcript.alias(row.lineIndex)?.private == true,

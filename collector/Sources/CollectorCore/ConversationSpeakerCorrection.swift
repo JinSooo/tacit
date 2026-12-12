@@ -62,10 +62,23 @@ public struct ConversationSpeaker: Equatable, Sendable {
   public static func choices(body: String, index: Int, names: [String: String], original: String?)
     -> (candidates: [Choice], restore: Choice?) {
     let lines = (body as NSString).components(separatedBy: "\n")
-    guard lines.indices.contains(index), let parts = Self(lines[index]) else { return ([], nil) }
-    let current = canonical(parts.label)
+    guard lines.indices.contains(index) else { return ([], nil) }
+    return choices(labels: labels(in: body), line: lines[index], names: names, original: original)
+  }
+
+  /// The speakers of one version, plus "我". Scan a version once, not once per line.
+  public static func labels(in body: String) -> Set<String> {
     var seen: Set<String> = ["我"]
-    for line in lines { if let label = Self(line)?.label { seen.insert(canonical(label)) } }
+    for line in (body as NSString).components(separatedBy: "\n") {
+      if let label = Self(line)?.label { seen.insert(canonical(label)) }
+    }
+    return seen
+  }
+
+  public static func choices(labels seen: Set<String>, line: String, names: [String: String], original: String?)
+    -> (candidates: [Choice], restore: Choice?) {
+    guard let parts = Self(line) else { return ([], nil) }
+    let current = canonical(parts.label)
     func rank(_ label: String) -> Int {
       label == "我" ? -1 : label == "对方" ? Int.max : Int(label.dropFirst(3)) ?? Int.max
     }
