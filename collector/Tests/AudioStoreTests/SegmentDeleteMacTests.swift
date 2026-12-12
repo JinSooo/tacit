@@ -13,10 +13,32 @@ import Testing
         let leading, trailing, decodedFrames, zeroPerTrack, sameBitsPerTrack: Int
         let decodedCut: [Int]
       }
+      struct Mapping: Decodable {
+        let anchors: [[Int]]
+        let span: [Int64]
+        let frames: [Int]
+      }
+      let mapping: [Mapping]
       let validFrames: Int
       let cutFrames: [Int]
       let mac: Mac
     }
+    struct Scene: Decodable {
+      struct Line: Decodable { let id, root: String; let line: Int; let span: [Int64] }
+      struct Selection: Decodable { let span: [Int64]; let linkedRoots: [String] }
+      struct Expected: Decodable { let cut: [Int64]; let removedLines, unmodified: [String] }
+      let lines: [Line]
+      let selection: Selection
+      let expected: Expected
+    }
+    struct Boundary: Decodable {
+      let id: String
+      let selection: [Int64]
+      let lines: [[Int64?]]
+      let root, expected: [Int64]?
+    }
+    let scene: Scene
+    let boundaries: [Boundary]
     let audio: Audio
     static func load() throws -> Self {
       var path = URL(fileURLWithPath: #filePath)
@@ -117,5 +139,54 @@ import Testing
       #expect(throws: SegmentCutError.needsReview) { try t.validSamples(frames, priming: unknown) }
     }
     #expect(throws: SegmentCutError.needsReview) { try t.validSamples(frames + [0], priming: 3) }
+  }
+}
+
+extension SegmentDeleteMacTests {
+  @Test(arguments: [false, true])
+  func m01FrozenScopeAndAnchors(reverse: Bool) throws {
+    let fixture = try Fixture.load(), scene = fixture.scene
+    let linked = Set(scene.selection.linkedRoots)
+    func range(_ pair: [Int64]) -> Range<Int64> { pair[0]..<pair[1] }
+    func order<T>(_ values: [T]) -> [T] { reverse ? values.reversed() : values }
+    let lines = order(scene.lines).map { SegmentRange.Line(root: $0.root, index: $0.line, startUs: $0.span[0], endUs: $0.span[1]) }
+    let cut = try SegmentRange.expand(range(scene.selection.span), lines: lines, linkedRoots: linked, scene: 0..<6000000)
+    #expect(cut == range(scene.expected.cut))
+    let removed = scene.lines.filter { linked.contains($0.root) && range($0.span).overlaps(cut) }
+    #expect(removed.map(\.id) == scene.expected.removedLines)
+    #expect(Set(removed.map(\.root)).isDisjoint(with: scene.expected.unmodified))
+    let local = try SegmentRange.expand(range(scene.selection.span), lines: lines, linkedRoots: ["m"], scene: 0..<6000000)
+    #expect(local == 2450000..<3450000)
+    for b in order(fixture.boundaries) {
+      let candidates = order(b.lines.enumerated().map { SegmentRange.Line(root: "x", index: $0.offset, startUs: $0.element[0], endUs: $0.element[1]) })
+      func calculate() throws -> Range<Int64> {
+        try SegmentRange.expand(range(b.selection), lines: candidates, linkedRoots: ["x"], scene: range(b.root ?? [0, 40]))
+      }
+      if let expected = b.expected {
+        #expect(try calculate() == range(expected))
+      } else {
+        let errors: [String: SegmentCutError] = ["empty": .invalidRange, "unknownEnd": .needsReview, "whole": .wholePreviewRequired]
+        let wanted = try #require(errors[b.id])
+        #expect(throws: wanted) { try calculate() }
+      }
+    }
+    for m in order(fixture.audio.mapping) {
+      let anchors = m.anchors.map { SegmentRange.Anchor(Int64($0[0]), $0[1]) }
+      #expect(try SegmentRange.frames(range(m.span), anchors: anchors) == m.frames[0]..<m.frames[1])
+    }
+  }
+
+  @Test func m01NoExtrapolationAndRepeatExpansionAfterRounding() throws {
+    let anchors: [SegmentRange.Anchor] = [.init(0, 0), .init(100, 10), .init(200, 30)]
+    #expect(try SegmentRange.frames(91..<109, anchors: anchors) == 9..<12)
+    #expect(throws: SegmentCutError.needsReview) { try SegmentRange.frames(-1..<10, anchors: anchors) }
+    #expect(throws: SegmentCutError.needsReview) {
+      try SegmentRange.frames(10..<20, anchors: anchors, otherBound: [.init(0, 0), .init(200, 21)])
+    }
+    let lines: [SegmentRange.Line] = [.init(root: "x", index: 1, startUs: 20, endUs: 44),
+                                      .init(root: "x", index: 2, startUs: 45, endUs: 61)]
+    #expect(try SegmentRange.expand(22..<23, lines: lines, linkedRoots: ["x"], scene: 0..<200, clocks: [anchors]) == 20..<61)
+    let large: [SegmentRange.Anchor] = [.init(0, 0), .init(10_000_000_000, 10_000_000_000)]
+    #expect(try SegmentRange.frames(1..<9_000_000_000, anchors: large) == 1..<9_000_000_000)
   }
 }

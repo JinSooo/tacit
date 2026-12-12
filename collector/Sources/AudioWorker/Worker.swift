@@ -241,6 +241,7 @@ final class Worker {
                        start: AudioPolicy.date(original.t_start)!, end: AudioPolicy.date(original.t_end),
                        context: RecordContext(app: app), title: record["title"] as! String,
                        body: record["body"] as! String, capture: Capture(method: "asr"))
+    let originalBody = plain.body
     plain = RecordRedaction.record(plain)
     record["title"] = plain.title; record["body"] = plain.body
     record["sensitivity"] = plain.sensitivity; record["redactions"] = plain.redactions
@@ -254,6 +255,9 @@ final class Worker {
     guard receipt.accepted == 1 || receipt.verified_duplicates == 1 else { throw RecordingRecoveryError.unconfirmedSelection }
     var completed = original
     try completed.finishRecovery(at: Date())
+    if receipt.accepted == 1, plain.body == originalBody {
+      try? store.saveSegmentLocators(speech, for: completed, rootID: original.id)
+    }
     try store.updateMetadata(completed)
   }
 
@@ -358,7 +362,10 @@ final class Worker {
             }
             let response = try await post("/v1/ingest", ["device": device, "records": [record]], trace: trace)
             guard let receipt = DeliveryReceipt.decode(response, batchCount: 1), receipt.rejected.isEmpty else { throw WorkerError.response }
-            if let recordID = record["id"] as? String { saved = (recordID, receipt, !speech.isEmpty) }
+            if let recordID = record["id"] as? String {
+              saved = (recordID, receipt, !speech.isEmpty)
+              if receipt.accepted == 1 { try? store.saveSegmentLocators(ordered, for: meta, rootID: recordID) }
+            }
           }
         }
         guard try conversationExists(meta) else { continue }
