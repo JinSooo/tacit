@@ -231,13 +231,27 @@ internal class OperationJournal(
         return JSONObject().put("trace_key", trace.payload.getString("key")).put("operation", op.wire).put("seq", seq)
     }
 
-    fun uploadQueued(id: String) {
-        begin(Operation.UPLOAD, id, JSONObject().put("record_count", 1))
+    fun uploadQueued(id: String, audio: Boolean = false) {
+        val trace = begin(Operation.UPLOAD, id, JSONObject().put("record_count", 1)) ?: return
+        // Counters live only on the local encrypted trace, not in published event attributes.
+        if (audio && !trace.payload.has("audioQueued")) trace.payload.put("audioQueued", now)
     }
+
+    fun audioUploadTimes(): List<Pair<Long, Long>> = traces.keys().asSequence().mapNotNull { key ->
+        val t = traces.getJSONObject(key)
+        if (!t.optBoolean("audioReceived") || !t.has("audioFirstSend")) return@mapNotNull null
+        val sent = t.getLong("audioFirstSend")
+        val wait = sent - t.getLong("audioQueued")
+        val delivery = t.getLong("at") - sent
+        (wait to delivery).takeIf { wait >= 0 && delivery >= 0 }
+    }.toList()
 
     fun uploadAttempts(ids: List<String>): Map<String, JSONObject> = buildMap {
         for (id in ids) {
             val trace = begin(Operation.UPLOAD, id, JSONObject().put("record_count", 1)) ?: continue
+            if (trace.payload.has("audioQueued") && !trace.payload.has("audioFirstSend")) {
+                trace.payload.put("audioFirstSend", now)
+            }
             put(id, attempt(Operation.UPLOAD, trace, "sending"))
         }
     }
@@ -263,6 +277,7 @@ internal class OperationJournal(
             val attrs = JSONObject().put("record_count", 1).put("rejected", if (refused) 1 else 0)
             if (refused) attrs.put("accepted", 0).put("duplicates", 0)
             else {
+                if (trace.payload.has("audioQueued")) trace.payload.put("audioReceived", true)
                 attrs.put("status", "acknowledged")
                 // The hub returns aggregate accepted/duplicate counts. Mixed receipts cannot attribute these per record.
                 if (accepted == acknowledged) attrs.put("accepted", 1).put("duplicates", 0)
