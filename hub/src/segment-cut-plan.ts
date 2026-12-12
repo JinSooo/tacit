@@ -1,4 +1,6 @@
 import type { HubDB, StoredRecord } from "./db.ts";
+import { AudioStore } from "./audio.ts";
+import { InputError } from "./input-error.ts";
 import { DistillStore } from "./distill/store.ts";
 import { segmentTarget } from "./distill/segment-target.ts";
 import { excludedDistillRoot, validSegmentExclusionDate } from "./distill/segment-exclusion.ts";
@@ -87,7 +89,6 @@ export function makePlan(db: HubDB, req: CutRequest, actor: string, scene: Verif
     if (old) check(old.owner === r.owner && old.origin === r.origin &&
       old.lines === JSON.stringify(r.lines.map(({line,span}) => ({line,span})).sort((a,b) => a.line-b.line)));
     const versions = all.filter(v => db.rootId(v.id) === root.id);
-
     const body = db.effective(root.id)!.body.split("\n");
     const lines = [...r.lines].sort((a,b) => a.line-b.line);
     const nonempty = body.flatMap((text,i) => text.trim() ? [i] : []);
@@ -105,6 +106,13 @@ export function makePlan(db: HubDB, req: CutRequest, actor: string, scene: Verif
   const cut = expand(selection,mapped.flatMap(m => m.lines.map(l => ({span:l.span,tracks:m.r.tracks}))),scene.span);
   const targets = mapped.filter(m => intersects(m.r.span,cut)).map(m => {
     const {r,lines,body} = m;
+    // Records key a ref by source. The voice tables key it globally, so a
+    // legacy collision must not withdraw another recorder's audio metadata.
+    try { new AudioStore(db).assertDeviceConversation(m.root.source_ref!,m.root.device,true); }
+    catch (error) {
+      if (!(error instanceof InputError)) throw error;
+      check(false);
+    }
     versionsFor(db,m.root,r.revision,m.versions);
     const removed = lines.filter(l => intersects(l.span,cut));
     const samples = r.tracks.map(track => ({id:track.id,range:frames(track,cut)}));

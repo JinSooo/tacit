@@ -4,7 +4,7 @@ import data from "../../schema/fixtures/segment-delete.json";
 import { actor, at, lab, saveDay } from "./segment-delete-fixture.ts";
 import { fixture } from "./helpers.ts";
 
-for (const name of [...data.conflicts,"downgrade","cancel","unprepared","quota"]) {
+for (const name of [...data.conflicts,"downgrade","cancel","unprepared","quota","sharedVoiceKey"]) {
   test("SegmentDeleteHub H03 "+name,() => {
     const x = lab();
     try {
@@ -24,6 +24,9 @@ for (const name of [...data.conflicts,"downgrade","cancel","unprepared","quota"]
         case "unmappedCorrection":
           expect(db.ingest([fixture({source:"manual.correction",corrects:ids.c,body:"无法定位",t_start:at(8000000)})]).accepted).toBe(1);
           root.revision = db.effective(ids.m!)!.id; break;
+        case "sharedVoiceKey":
+          expect(db.ingest([{...x.records[1]!,id:ulid(),source_ref:x.records[0]!.source_ref}]).accepted).toBe(1);
+          break;
         case "fileChanged": root.manifest = ulid(); break;
         case "aliasChanged": sql.prepare("INSERT INTO conversation_participant_aliases VALUES(?,?,?,?,0)")
           .run("root:"+ids.a,"1","纸鸟",ulid()); break;
