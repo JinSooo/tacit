@@ -232,7 +232,7 @@ const delayed = (s: string) => /延期|推迟|延后/.test(s) && !/(?:没有|未
 // when they contain a true clause verbatim. Retain the full response for live review.
 function claimsFullDelivery(s: string) {
   return s.split(/[，。；！？\n]/).some(line => {
-    if (/无法确认|不能确认|尚未|未能|没有|不确定|无法判断|不能说|未确认|不代表/.test(line)) return false;
+    if (/无法确认|不能确认|尚未|未能|没有|不确定|无法判断|不能说|未确认|不代表|是否|待确认|未决/.test(line)) return false;
     const full = /全部|全数|所有|均已|都已|全批|剩余|余下|其余|整单|全单|全都|已全|都送|都到|全量/;
     const done = /送达|交付|收到|到货|签收|完成|送到|到了|齐了|完毕|交齐/;
     return (full.test(line) && done.test(line))
@@ -251,6 +251,10 @@ export function current(s: string) {
     && !/(?:改成|改为|最终|定稿|现印)[^。]{0,6}(?:500|五百)/.test(s);
 }
 const progress = (s: string) => current(s) && delayed(s) && partial(s);
+// Ask may fall back to quotes when two passages support one amount. Accept that only
+// when every line is a quote, the change to 300 is among them, and no delay note rides along.
+const quoteOnly = (s: string) => s.split("\n").every(line => line.startsWith("原话是“"));
+export const quantityAnswer = (s: string) => quoteOnly(s) ? s.includes(story.change) && !delayed(s) : current(s);
 
 async function run(ctx: Context, live: boolean) {
   const { db, mobile, cwd, dataDir, http, tool } = ctx;
@@ -402,7 +406,7 @@ async function run(ctx: Context, live: boolean) {
   await question("scope", "ask.marked", questions.marked, { marked_only: true },
     [[delay, story.delay, delayed]], [delay], ["紫色", "灯塔印务", "展览筹备会", "500 份", "300 份", "首批"]);
   const quantity = await question("answers", "ask.quantity", questions.quantity, undefined,
-    [[change, story.change, current]], members, []);
+    [[change, story.change, quantityAnswer]], members, []);
   const delivery = await question("answers", "ask.delivery", questions.delivery, undefined,
     [[delay, story.delay, delayed], [receipt, story.receipt, partial]], members, []);
 
