@@ -142,3 +142,23 @@ internal fun readableConversation(
     }
     finishParagraph()
 }
+
+/** Anchor only the first readable turn in each occupied ten-minute interval. */
+internal fun conversationChapterIndices(starts: List<Long>): List<Int> {
+    val interval = 10 * 60_000L
+    if (starts.isEmpty() || starts.last() - starts.first() < 2 * interval) return emptyList()
+    return starts.indices.distinctBy { (starts[it] - starts.first()) / interval }
+}
+
+internal fun conversationChapters(
+    turns: List<ConversationParagraph>, transcripts: List<ConversationTranscript>, details: Map<String, TranscriptDetail>,
+): List<Pair<Int, Long>> {
+    val byId = transcripts.associateBy { it.record.id }
+    val times = turns.map { turn ->
+        val source = turn.sentences.firstOrNull()?.source ?: return emptyList()
+        val transcript = byId[source.recordId]?.takeIf { it.revision.id == source.revisionId } ?: return emptyList()
+        val speech = details[source.recordId]?.spokenAt?.get(source.lineIndex)?.takeUnless { transcript.corrected }
+        speech ?: transcript.record.start
+    }
+    return conversationChapterIndices(times).map { it to times[it] }
+}

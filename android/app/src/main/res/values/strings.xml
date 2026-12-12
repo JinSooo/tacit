@@ -635,6 +635,7 @@
     <string name="copy_conversation">Copy entire conversation</string>
     <string name="share_conversation">Share conversation</string>
     <string name="share_preview">Share preview</string>
+    <string name="conversation_jump_time">Jump to a time</string>
     <string name="share_summary_only">Summary only</string>
     <string name="share_first_only">First paragraph only</string>
     <string name="share_readable_all">Share the full conversation instead</string>

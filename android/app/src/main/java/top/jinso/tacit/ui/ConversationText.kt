@@ -388,6 +388,11 @@ private fun ConversationReading(
     }
 
     val turns = reading?.paragraphs.orEmpty()
+    val chapters = remember(reading, content.summary, showRaw) {
+        if (showRaw || reading == null || content.summary != null) emptyList()
+        else conversationChapters(turns, transcripts, reading.details)
+    }
+    val jumpScope = rememberCoroutineScope()
     val hasEditableLine = remember(content) {
         transcripts.any { transcript ->
             transcript.record.id in content.editable &&
@@ -527,6 +532,26 @@ private fun ConversationReading(
                 if (reading == null) ProgressLine()
                 else if (transcripts.any { it.revision.body.isNotBlank() }) {
                     DisableSelection {
+                        if (chapters.isNotEmpty() && currentVersion && !edits.active) {
+                            var choosing by remember(chapters) { mutableStateOf(false) }
+                            Box {
+                                DetailLink(strings.text(R.string.conversation_jump_time)) { choosing = true }
+                                TacitMenu(choosing && active, onDismissRequest = { choosing = false }) {
+                                    for ((index, at) in chapters) {
+                                        DropdownMenuItem(text = {
+                                            Text(format.clock(at) + "  " + turns[index].line.text, maxLines = 1,
+                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                        }, onClick = {
+                                            choosing = false
+                                            if (vault.changes.value == content.vaultVersion) {
+                                                player.stop()
+                                                jumpScope.launch { listState.scrollToItem(1 + index) }
+                                            } else onRefresh()
+                                        })
+                                    }
+                                }
+                            }
+                        }
                         DetailLink(strings.text(if (showRaw) R.string.conversation_show_readable else R.string.conversation_show_original)) {
                             if (savingName) return@DetailLink
                             nameDraft = null
