@@ -30,6 +30,8 @@ import top.jinso.tacit.ask.AskTurn
 import top.jinso.tacit.ask.askComputer
 import top.jinso.tacit.ask.askViewer
 import top.jinso.tacit.audio.AudioRecordDeletion
+import top.jinso.tacit.BuildConfig
+import top.jinso.tacit.audio.SegmentRecordings
 import top.jinso.tacit.audio.AudioRuntime
 import top.jinso.tacit.audio.PENDING_AUDIO_SEED
 import top.jinso.tacit.audio.PHONE_RELISTEN_ENABLED
@@ -229,6 +231,54 @@ internal class SyncCoordinator(
         }
     }
 
+    private fun segmentChannel(data: JSONObject, send: TimelineRequest): SegmentChannel {
+        check(BuildConfig.SEGMENT_DELETE_PREVIEW)
+        val destination = checkNotNull(data.liveDestination())
+        val runtime = audio
+        runtime.requireInitialized()
+        return SegmentChannel(destination, vault, runtime.segmentDelete,
+            SegmentRecordings(runtime.store, vault, runtime.lock) { runtime.activeCaptureRun }, { ids ->
+                // The sync mutex serializes projection writes. Invalidate late original reads even on an empty day.
+                if (ids.isEmpty()) {
+                    if (RelayTimeline.invalidateAfterDiscard(data)) vault.saveSyncConnection(data)
+                } else RelayJournal(data, { vault.saveSyncConnection(data) }).withdrawSegmentVersions(ids)
+                timeline.clear()
+                timelineCache.clearForSegment()
+            }, runtime::changed, send)
+    }
+
+    private fun segmentViewer(data: JSONObject) =
+        (data.optJSONObject("relayTimeline")?.optionalString("role") ?: data.optString("role")) in setOf("view", "admin")
+
+    private suspend fun pollSegments(data: JSONObject, send: TimelineRequest) {
+        try {
+            segmentChannel(data, send).poll(segmentViewer(data))
+        } catch (error: DeviceStatus) {
+            if (error.status !in setOf(400, 404) || audio.segmentDelete.pending() != null) throw error
+        }
+    }
+
+    private suspend fun registerSegments(data: JSONObject, send: TimelineRequest) {
+        try { segmentChannel(data, send).register() }
+        catch (error: Exception) {
+            if (error is CancellationException || error is DeviceRemoved) throw error
+            // Registration is independent of the already accepted upload. The next round retries it.
+        }
+    }
+
+    suspend fun <T> segmentRequest(expected: SyncDestination, action: suspend (SegmentChannel, TimelineRequest) -> T): T =
+        withContext(Dispatchers.IO) {
+            check(BuildConfig.SEGMENT_DELETE_PREVIEW)
+            mutex.withLock {
+                val data = checkNotNull(vault.syncConnection())
+                check(data.liveDestination() == expected)
+                val journal = RelayJournal(data, {})
+                withTimelineTransport(data, journal.active?.takeUnless { journal.disabled }) { send ->
+                    action(segmentChannel(data, send), send)
+                }
+            }
+        }
+
     suspend fun run(retry: Boolean, periodic: Boolean = false, fromForeground: Boolean = false) = mutex.withLock {
         val data = try {
             vault.syncConnection()
@@ -273,6 +323,7 @@ internal class SyncCoordinator(
                 // A full round just finished; only the direct timeline is worth refreshing, no mailbox traffic.
                 if (origin != null) {
                     val client = deviceClient(data, origin, networkBudget())
+                    if (BuildConfig.SEGMENT_DELETE_PREVIEW) pollSegments(data, client::send)
                     refreshDirectTimeline(client, refreshRelay(data, client, journal))
                 }
                 return@withLock
@@ -297,6 +348,21 @@ internal class SyncCoordinator(
                     if (delivery.op == "ingest") uploadFailed(destination, delivery.ids, error)
                 })
             val startingRelay = journal.active
+            // A recorder cannot be committed until it has durably prepared. An idle collector can therefore
+            // deposit new audio while the Mac sleeps. Viewers and pending recorders must check before replay.
+            val checkedCuts = if (!BuildConfig.SEGMENT_DELETE_PREVIEW) false else when {
+                origin != null -> {
+                    pollSegments(data, deviceClient(data, origin)::send)
+                    true
+                }
+                startingRelay != null && !journal.disabled && wait <= 0 &&
+                    (segmentViewer(data) || vault.segmentCursors(destination.hub).any { it.pending != null }) -> {
+                    val relay = exchange(RelayMailbox(startingRelay, rateLimit = relayBackoff))
+                    pollSegments(data) { op, body -> relay.sendTransient(op, body, originalRequests) }
+                    true
+                }
+                else -> false
+            }
             if (!foregroundRecovery) {
                 for (retired in journal.retired().filter { it != startingRelay }) {
                     drainRetired(data, journal, retired, protocol)
@@ -328,7 +394,9 @@ internal class SyncCoordinator(
                     deviceHttp(origin, request)
                 }, device)
                 journal.finishRound()
+                val wasViewer = BuildConfig.SEGMENT_DELETE_PREVIEW && segmentViewer(data)
                 val role = refreshRelay(data, client, journal)
+                if (BuildConfig.SEGMENT_DELETE_PREVIEW && !wasViewer && role == "view") pollSegments(data, client::send)
                 if (foregroundRecovery) {
                     directSyncRecovered(data, origin, vault::saveSyncConnection)
                     recovered = true
@@ -344,6 +412,7 @@ internal class SyncCoordinator(
                 data.put("last", origin)
                 val capabilities = pullFromMac(data, destination, client::send)
                 sendDirect(destination, client, journal)
+                if (BuildConfig.SEGMENT_DELETE_PREVIEW) registerSegments(data, client::send)
                 if (capabilities.aliases) sendParticipantAliases(destination, client::send)
                 sendRelisten(destination, capabilities.relisten, client::send)
                 syncSummaries(data, destination, System.currentTimeMillis(), client::send)
@@ -365,6 +434,12 @@ internal class SyncCoordinator(
                     // Deposit queued writes before making a pull that needs the Mac to be awake.
                     relay.resumeWrites()
                     sendThroughRelay(destination, protocol, journal, mailbox, relay)
+                    if (BuildConfig.SEGMENT_DELETE_PREVIEW) {
+                        // Different cut pages and roles share the operation name. Never reuse the regular op-only journal.
+                        val cutSend: TimelineRequest = { op, body -> relay.sendTransient(op, body, originalRequests) }
+                        if (!checkedCuts || config != startingRelay) pollSegments(data, cutSend)
+                        registerSegments(data, cutSend)
+                    }
                     val capabilities = pullFromMac(data, destination, relay::send)
                     if (capabilities.aliases) sendParticipantAliases(destination, relay::send, limit = 1)
                     sendRelisten(destination, capabilities.relisten, relay::send, limit = 1)
@@ -436,6 +511,7 @@ internal class SyncCoordinator(
                 val budget = networkBudget()
                 if (origin != null) {
                     val client = deviceClient(data, origin, budget)
+                    if (BuildConfig.SEGMENT_DELETE_PREVIEW) pollSegments(data, client::send)
                     refreshDirectTimeline(client, refreshRelay(data, client, journal))
                 } else if (journal.disabled) {
                     timeline.clear()
@@ -443,6 +519,11 @@ internal class SyncCoordinator(
                     timelineCache.refreshFailed()
                     if (config != null) {
                         val protocol = DeviceMessages(data.getString("hubKey"), restoreKeys(data), data.getString("device"))
+                        if (BuildConfig.SEGMENT_DELETE_PREVIEW && segmentViewer(data)) {
+                            val relay = RelayExchange(protocol, journal,
+                                RelayMailbox(config, remainingMillis = budget, rateLimit = relayBackoff), { _, _ -> })
+                            pollSegments(data) { op, body -> relay.sendTransient(op, body, originalRequests) }
+                        }
                         pollRelayTimeline(data, journal, config, protocol, postDue = true, budget = budget)
                     }
                 }

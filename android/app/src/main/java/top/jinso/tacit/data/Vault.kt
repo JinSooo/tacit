@@ -52,6 +52,7 @@ class Vault(
     @Volatile private var segmentBlocked = false
     private var segmentWriter: Thread? = null
     private var fencedRecords = emptySet<String>()
+    internal val segmentFences = MutableStateFlow(emptySet<String>())
 
     // The Vault uses one connection (DELETE journal mode). Shadow reads, including recursive
     // queries and joins, while the replacement writer alone works against the complete table.
@@ -68,6 +69,7 @@ class Vault(
             audioGate.fence(plan.blocks.map { it.id }.toSet())
             exportRevision++
         }
+        if (top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW) segmentFences.value = fencedRecords
         segmentBlocked = false
     }
 
@@ -90,7 +92,10 @@ class Vault(
         check(Thread.holdsLock(this))
         val ids = plan.roots.mapTo(mutableSetOf()) { it.id }
         requireLocalActivityRecords(ids)
-        check(deletionTargets(ids).values.flatten().toSet() == ids) // Never guess how to split an edit.
+        // A rejected line is a local draft, never a version to split. Only withdraw it on commit.
+        check((deletionTargets(ids).values.flatten().toSet() - ids).all {
+            top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW && hasRejectedLineBase(it)
+        })
         db.rawQuery("SELECT 1 FROM sync_deletes WHERE id IN (SELECT value FROM json_each(?))",
             arrayOf(JSONArray(ids).toString())).use { check(!it.moveToFirst()) }
         val transcripts = oldHead.getJSONArray("transcripts")
@@ -125,7 +130,9 @@ class Vault(
                 val scope = participantScope(id)
                 for (participant in conversationAliases.forScope(scope).keys) conversationAliases.remove(scope, participant)
             }
-            check(deleteTrees(roots, null, false).second == roots.toSet())
+            val expected = deletionTargets(roots).values.flatten().toSet()
+            check((expected - roots.toSet()).all { hasRejectedLineBase(it) })
+            check(deleteTrees(roots, null, false).second == expected)
             for (root in plan.roots) for (fragment in root.fragments) {
                 val source = old.getValue(root.id)
                 val lines = source.getString("body").split('\n')
@@ -151,6 +158,8 @@ class Vault(
             }
             segmentJournal.advance(plan.opId, SegmentPhase.SWITCHED)
         }
+        if (top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW)
+            segmentWithdrawals.value = segmentWithdrawals.value + plan.roots.map { it.id }
         changes.value++
     }
 
@@ -183,6 +192,7 @@ class Vault(
         )
     }
     @Volatile private var operationDestination: SyncDestination? = null
+    internal val segmentWithdrawals = MutableStateFlow(emptySet<String>())
     val changes = MutableStateFlow(0L)
     /**
      * Sync bookkeeping (cursors, last sync, relay journal) is saved several times per round. Only pages that show
@@ -268,6 +278,14 @@ class Vault(
         operationDestination = syncConnection().liveDestination()
         withOperationJournal { }
         clearPreviousRecentDeliveries()
+        if (top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW) {
+            db.execSQL("""CREATE TABLE IF NOT EXISTS segment_registered(
+                hub TEXT, device TEXT, root TEXT, manifest TEXT, PRIMARY KEY(hub, device, root))""")
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS remove_segment_registration AFTER DELETE ON records
+                BEGIN DELETE FROM segment_registered WHERE root=OLD.id; END""")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS segment_cursor(
+                hub TEXT, device TEXT, role TEXT, seq INTEGER, pending TEXT, PRIMARY KEY(hub, device, role))""")
+        }
         segmentJournal = SegmentDeleteJournal(storage)
         restoreFence()
     }
@@ -1797,6 +1815,29 @@ class Vault(
         db.execSQL("INSERT OR REPLACE INTO sync_records VALUES(?,?,?)", arrayOf(id, state, reason))
     }
 
+    @Synchronized internal fun registeredCuts(destination: SyncDestination) = storage.rawQuery(
+        "SELECT root,manifest FROM segment_registered WHERE hub=? AND device=?", arrayOf(destination.hub, destination.device)
+    ).use { cursor -> buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1)) } }
+
+    @Synchronized internal fun registeredCut(destination: SyncDestination, root: String, manifest: String) {
+        if (isActive(destination) && confirmedCutRoot(destination, root)) storage.execSQL(
+            "INSERT OR IGNORE INTO segment_registered VALUES(?,?,?,?)", arrayOf(destination.hub, destination.device, root, manifest))
+    }
+
+    @Synchronized internal fun segmentCursors(hub: String): List<SegmentCursor> = storage.rawQuery(
+        "SELECT device,role,seq,pending FROM segment_cursor WHERE hub=?", arrayOf(hub)
+    ).use { cursor -> buildList {
+        while (cursor.moveToNext()) add(SegmentCursor(cursor.getString(0), cursor.getString(1), cursor.getLong(2), cursor.getString(3)))
+    } }
+
+    @Synchronized internal fun saveSegmentCursor(hub: String, cursor: SegmentCursor) {
+        storage.execSQL("INSERT OR REPLACE INTO segment_cursor VALUES(?,?,?,?,?)",
+            arrayOf<Any?>(hub, cursor.device, cursor.role, cursor.seq, cursor.pending))
+    }
+
+    @Synchronized internal fun confirmedCutRoot(destination: SyncDestination, id: String) =
+        deliveryState(destination, id) == "confirmed" && latestCorrection(id) == null && canCorrectConversationLine(id)
+
     private fun deliveryState(destination: SyncDestination, id: String): String? = db.rawQuery(
         "SELECT state FROM record_deliveries WHERE hub=? AND device=? AND id=?", arrayOf(destination.hub, destination.device, id),
     ).use { if (it.moveToFirst()) it.getString(0) else null }
@@ -2127,3 +2168,5 @@ internal const val RECORD_DELETION_TARGETS = """WITH RECURSIVE
         UNION SELECT t.root,r.id FROM targets t CROSS JOIN revisions r ON r.expected=t.id
     )
     SELECT root,id FROM targets"""
+
+internal data class SegmentCursor(val device: String, val role: String, val seq: Long = 0, val pending: String? = null)

@@ -236,7 +236,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     override fun transcripts(): List<JSONObject> = index.optJSONArray("transcripts")?.objects().orEmpty()
     fun add(samples: ShortArray, start: Long, operationScope: String? = null,
         captureRun: String? = null, captureElapsed: Long? = null, id: String = UUID.randomUUID().toString(),
-        initialStage: AudioStage? = null): String {
+        initialStage: AudioStage? = null, firstFrame: Long? = null): String {
         require(samples.isNotEmpty() && samples.size <= SAMPLE_RATE * AUDIO_CLIP_SECONDS)
         // Load first: the load-time orphan scan must never see this PCM before its metadata exists.
         val clips = index.getJSONArray("clips")
@@ -247,6 +247,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         try { write(file(id), bytes.array()) } finally { bytes.array().fill(0) }
         val clip = JSONObject().put("id", id).put("start", start)
             .put("samples", samples.size).put("analyzed", false).put("utterances", JSONArray())
+        if (top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW && firstFrame != null) clip.put("cutFirst", firstFrame)
         if (captureRun != null) clip.put("captureRun", captureRun)
         if (captureElapsed != null) clip.put("captureElapsed", captureElapsed)
         val capturedAt = System.currentTimeMillis()

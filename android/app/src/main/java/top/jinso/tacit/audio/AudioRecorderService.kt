@@ -186,6 +186,7 @@ class AudioRecorderService : Service() {
         var used = 0; var start = System.currentTimeMillis()
         var needsTimestamp = true
         var captureRun: String? = null
+        var firstFrame = 0L
         var hasPreviousFull = false
         var started = false
         var samplesRead = 0
@@ -295,6 +296,7 @@ class AudioRecorderService : Service() {
                 }
                 if (needsTimestamp) {
                     start = System.currentTimeMillis() - n * 1000L / SAMPLE_RATE
+                    firstFrame = 0L
                     captureRun = UUID.randomUUID().toString()
                     synchronized(runtime.control) { runtime.activeCaptureRun = captureRun }
                     hasPreviousFull = false
@@ -302,7 +304,8 @@ class AudioRecorderService : Service() {
                 }
                 block.copyInto(segment, used, 0, n); used += n; block.fill(0)
                 if (used == segment.size) {
-                    runtime.captured(segment, start, token, checkNotNull(captureRun))
+                    runtime.captured(segment, start, token, checkNotNull(captureRun), firstFrame = firstFrame)
+                    firstFrame += segment.size
                     hasPreviousFull = true
                     start += segment.size * 1000L / SAMPLE_RATE
                     segment.fill(0); used = 0
@@ -327,7 +330,7 @@ class AudioRecorderService : Service() {
                 (used >= MIN_VOICE_SAMPLES || hasPreviousFull)) {
                 val tail = segment.copyOf(used)
                 try {
-                    runtime.captured(tail, start, token, checkNotNull(captureRun), final = true)
+                    runtime.captured(tail, start, token, checkNotNull(captureRun), final = true, firstFrame = firstFrame)
                 } catch (_: Exception) {
                     runtime.report(R.string.recording_tail_failed)
                 } finally { tail.fill(0) }

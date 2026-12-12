@@ -63,7 +63,9 @@ internal fun SegmentDeleteFiles.stageIndex(plan: SegmentDeletePlan): List<Segmen
             }
             val published = saved.indices.filter { publishedUtteranceText(saved[it]) != null }
             val deleted = published.indices.filter { originalRows[published[it]] in removed }
-            check(deleted.isNotEmpty())
+            // A preceding utterance can end inside this block before its first LF line.
+            check(deleted.isNotEmpty() || plan.cut.first < block.first && plan.cut.last >= block.first &&
+                originalRows.all { block.first + it.getInt("start") > plan.cut.last })
             val expected = published.indices.filterNot { it in deleted }
             check(root.fragments.flatMap { it.lines } == expected)
             val groups = if (expected.isEmpty()) 0 else 1 + expected.zipWithNext().count { (a, b) -> b != a + 1 }

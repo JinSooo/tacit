@@ -153,6 +153,7 @@ internal fun ConversationDetail(
     records: List<HistoryRecord>, app: TacitApp, vault: Vault, onBack: () -> Unit, notify: (String) -> Unit,
     target: ConversationSearchTarget?,
     edits: TranscriptEdits,
+    mixed: Boolean = false, onCut: ((SegmentSelection) -> Unit)? = null,
     onSelect: (HistoryRecord) -> Unit,
 ) {
     val format = uiFormat()
@@ -282,7 +283,7 @@ internal fun ConversationDetail(
                     })
                 }
                 else -> ConversationReading(current, reading, player, target, vault, audio, onSelect, notify, edits,
-                    current.vaultVersion == changes, app.prefs.editHints, scope, onRefresh = { refresh++ }) { excluding = it }
+                    current.vaultVersion == changes, app.prefs.editHints, scope, mixed, onCut, onRefresh = { refresh++ }) { excluding = it }
             }
         }
     }
@@ -302,6 +303,8 @@ private fun ConversationReading(
     currentVersion: Boolean,
     editHints: EditHints,
     saveScope: CoroutineScope,
+    mixed: Boolean,
+    onCut: ((SegmentSelection) -> Unit)?,
     onRefresh: () -> Unit,
     onExclude: (Set<String>) -> Unit,
 ) {
@@ -322,6 +325,8 @@ private fun ConversationReading(
     val reduceMotion by rememberUpdatedState(LocalReduceMotion.current)
     val listState = rememberLazyListState()
     var showRaw by rememberSaveable(conversationId) { mutableStateOf(false) }
+    val selection = if (top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW && showRaw && onCut != null)
+        remember(transcripts) { SegmentLineSelection() } else null
     var extraRoots by remember(conversationId) { mutableStateOf(emptySet<String>()) }
     var jump by remember(conversationId) { mutableStateOf<ConversationJump?>(null) }
     var highlight by remember(conversationId) { mutableStateOf<ConversationHighlight?>(null) }
@@ -542,6 +547,13 @@ private fun ConversationReading(
     // The scaffold consumes the IME inset. Keep the edit bar out of the scrolling transcript.
     BackHandler(active && edits.active) { if (!savingLine && !savingName) edits.cancel() }
     TranscriptEditorLayout(actions = {
+        if (selection?.first != null) {
+            BackHandler { selection.clear() }
+            SegmentSelectionBar(selection, mixed) { first, last ->
+                onCut?.invoke(SegmentSelection(transcripts.mapTo(mutableSetOf()) { it.record.id }, first, last))
+                selection.clear()
+            }
+        }
         val editingName = nameDraft
         val editingLine = draft
         if (editingName != null || editingLine != null) {
@@ -697,7 +709,13 @@ private fun ConversationReading(
                     val choices = if (!canEdit || !currentVersion || speaker == null || savingSpeaker) null
                         else speakerChoices(speakerLabels[root] ?: emptySet(), row.text, names, speakerBefore)
                             .takeIf { it.first.isNotEmpty() || it.second != null }
-                    ConversationOriginalLine(text, Modifier.padding(top = if (startsRecord) 20.dp else 0.dp), matches,
+                    val point = selection?.let { Point(root, row.transcript.revision.id, row.lineIndex) }
+                    val selectable = selection != null && point != null && currentVersion && !edits.active && !savingSpeaker
+                    val selected = selection?.range?.contains(index) == true
+                    ConversationOriginalLine(text, Modifier.padding(top = if (startsRecord) 20.dp else 0.dp)
+                        .then(if (selected) Modifier.background(tacitColors.accentContainer) else Modifier), matches,
+                        onCutStart = if (!selectable) null else ({ selection.begin(point, index) }),
+                        onCutEnd = if (!selectable || selection.first == null) null else ({ selection.end(point, index) }),
                         private = row.transcript.sensitive || row.transcript.alias(row.lineIndex)?.private == true,
                         before = content.originals[root]?.get(row.lineIndex),
                         speakerBefore = speakerBefore?.let { label ->
