@@ -2,7 +2,13 @@ package top.jinso.tacit.audio
 
 import org.json.JSONObject
 import top.jinso.tacit.core.Ids
-import top.jinso.tacit.sync.integer
+
+/** Storage may not depend on the sync package (scripts/architecture.test.ts), so parse integers here. */
+private fun JSONObject.wholeNumber(key: String): Long = when (val value = get(key)) {
+    is Int -> value.toLong()
+    is Long -> value
+    else -> error("Expected integer: $key")
+}
 
 /** Only accepts the local evidence and an already authenticated response. No network registration. */
 internal class SegmentDeleteSync(private val engine: SegmentDeleteAudio, private val hub: String) {
@@ -11,7 +17,7 @@ internal class SegmentDeleteSync(private val engine: SegmentDeleteAudio, private
         val task = decision.getJSONArray("prepare").objects().single()
         check(decision.getString("state") == "preview" && task.getString("owner") == owner &&
             task.getString("origin") == origin && task.getString("root") == root && task.getString("revision") == root &&
-            task.getString("manifest") == manifest && task.integer("generation") == generation)
+            task.getString("manifest") == manifest && task.wholeNumber("generation") == generation)
         val samples = task.getJSONArray("samples").objects().single().getJSONArray("range")
         check(samples.length() == 2 && samples.getLong(0) == frames.first && samples.getLong(1) == frames.last + 1)
         val keep = task.getJSONArray("keep")
@@ -36,7 +42,7 @@ internal class SegmentDeleteSync(private val engine: SegmentDeleteAudio, private
             val id = source.record.id
             val task = tasks.single { it.getString("root") == id }
             check(task.getString("owner") == owner && task.getString("origin") == recording.origin &&
-                task.getString("revision") == id && task.integer("generation") == 0L &&
+                task.getString("revision") == id && task.wholeNumber("generation") == 0L &&
                 task.getString("manifest") == recording.manifest && task.getString("audio") == "mapped" &&
                 task.getJSONArray("cut").toString() == first.getJSONArray("cut").toString())
             val samples = task.getJSONArray("samples").objects().single()
@@ -60,14 +66,14 @@ internal class SegmentDeleteSync(private val engine: SegmentDeleteAudio, private
     fun apply(entry: JSONObject, owner: String, prepared: SegmentProgress): SegmentProgress {
         check(entry.getString("target") == owner && entry.getString("role") == "recorder" &&
             entry.getString("op") == prepared.opId && prepared.hub == hub && prepared.phase == SegmentPhase.PREPARED)
-        val seq = entry.integer("seq")
+        val seq = entry.wholeNumber("seq")
         check(seq > 0)
         val roots = entry.getJSONArray("roots").objects()
         val assignment = roots.associate { r ->
-            check(r.getString("origin") == prepared.origin && r.integer("generation") == prepared.generation - 1 &&
+            check(r.getString("origin") == prepared.origin && r.wholeNumber("generation") == prepared.generation - 1 &&
                 r.getString("proof") == prepared.manifestVersion)
             r.getString("root") to r.getJSONArray("fragments").objects().mapIndexed { n, part ->
-                check(part.integer("ordinal") == n.toLong())
+                check(part.wholeNumber("ordinal") == n.toLong())
                 part.getString("new_id") to part.getString("new_ref")
             }
         }
