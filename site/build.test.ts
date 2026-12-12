@@ -98,7 +98,7 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     expect(rootHtml).toContain("location.replace(target + location.search + location.hash)");
     // 静态无 JS 回落（纯静态 HTML 仅跳转至默认英文首页，不拼接 query/hash）
     expect(rootHtml).toContain('<html lang="zh-CN">');
-    expect(rootHtml).toContain('<title>Tacit | AI 对话、聊天和录音，自动放进一条时间线 | Your AI sessions, chats and recordings, on one timeline</title>');
+    expect(rootHtml).toContain('<title>Tacit | 在时间线上，找回当时的原话 | Find the conversation behind a decision</title>');
     expect(rootHtml).toContain('<meta property="og:image" content="https://tacit.jinso.top/assets/og-cover.png">');
     expect(rootHtml).toContain('<meta http-equiv="refresh" content="0; url=en/">');
     expect(rootHtml).toContain('<link rel="canonical" href="https://tacit.jinso.top/en/">');
@@ -595,17 +595,55 @@ describe("--serve 路由解析", () => {
   });
 });
 
-describe("AI 区示例", () => {
-  test("和产品截图用同一份虚构数据，文字取自演示后台的真实返回", () => {
-    const demo = JSON.parse(readFileSync(join(import.meta.dir, "../schema/fixtures/docs-demo/day.json"), "utf8"));
-    const project = demo.projects[0];
-    const session = demo.activities.find((activity: { recordIds: string[] }) => activity.recordIds.includes(project.thread.open.record));
-    for (const language of ["zh", "en"] as const) {
-      const html = readFileSync(join(import.meta.dir, `src/${language}/sections/ai.html`), "utf8");
-      for (const text of [project.name[language], project.thread.title[language], project.thread.brief[language],
-        project.thread.open.text[language], session.lines[0].text[language], session.lines[1].text[language]]) {
-        expect(html).toContain(text);
+describe("发布页与文档的用户路径", () => {
+  for (const lang of ["zh", "en"] as const) {
+    const page = (path: string) => readFileSync(join(distDir, lang, path, "index.html"), "utf8");
+
+    test(`${lang} — 首页、原话和 AI 回答使用同一场录音`, () => {
+      const demo = JSON.parse(readFileSync(join(repoRoot, "schema/fixtures/docs-demo/day.json"), "utf8"));
+      const call = demo.activities.find((item: { id: string }) => item.id === demo.expandedActivity);
+      const home = page("");
+      const hero = home.split('id="hero-sheet"')[1]!.split("</figure>")[0]!;
+      const answer = home.split('id="ai-title"')[1]!.split("</section>")[0]!;
+      expect(hero).toContain('aria-expanded="true"');
+      expect(answer).toContain(call.summary[lang]);
+      for (const text of [call.start, ...call.lines.map((line: {text: Record<string, string>}) => line.text[lang])]) {
+        expect(hero).toContain(text);
+        expect(answer).toContain(text);
       }
-    }
-  });
+    });
+
+    test(`${lang} — 升级操作不能跳到维护者发布流程`, () => {
+      const anchor = lang === "zh" ? "如何升级" : "how-to-update";
+      const download = page("download");
+      for (const device of ["mac", "android"]) {
+        const section = download.split(`id="download-${device}"`)[1]!.split("</article>")[0]!;
+        expect(section).toContain(`href="../docs/changelog/#${anchor}"`);
+      }
+      expect(page("docs/trial-guide")).toContain(`href="../changelog/#${encodeURIComponent(anchor)}"`);
+      const readme = readFileSync(join(repoRoot, lang === "zh" ? "README.md" : "README.en.md"), "utf8");
+      expect(readme).toContain(`changelog.md#${anchor}`);
+      expect(readme).not.toContain("installation.md#mac)");
+    });
+
+    test(`${lang} — 安装被拦能直接搜到解决步骤`, () => {
+      const entries: SearchIndexEntry[] = JSON.parse(
+        readFileSync(join(distDir, lang, "docs/search-index.json"), "utf8"),
+      );
+      const query = lang === "zh" ? "安装被拦" : "installation blocked";
+      const article = entries.find(entry => entry.slug === "troubleshooting" &&
+        entry.anchor && entry.text.toLowerCase().includes(query));
+      expect(article?.text).toContain("Android");
+      expect(article?.text).toContain("Mac");
+      expect(article?.text).toContain("Windows");
+    });
+
+    test(`${lang} — 复制查询示例不会夹带写入请求`, () => {
+      const guide = page("docs/ai-tools-and-models");
+      const samples = [...guide.matchAll(/<code class="language-text">([\s\S]*?)<\/code>/g)].map(m => m[1]!.trim());
+      expect(samples.some(s => s.includes(lang === "zh" ? "按省" : "province"))).toBe(true);
+      const write = samples.find(s => s.includes(lang === "zh" ? "存到我的 Tacit" : "Save the key conclusions"));
+      expect(write?.split("\n")).toHaveLength(1);
+    });
+  }
 });

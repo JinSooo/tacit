@@ -2,7 +2,7 @@ English | [简体中文](zh/timeline-and-projects.md)
 
 # Timeline & projects
 
-Tacit turns raw records from across your day into a readable Timeline and per-project progress pages. This guide explains how activities, drafts, projects, tasks, search, and desktop widgets work.
+[Open an activity](#find-the-original-words-in-an-activity) to check a summary, [search](#search) for a phrase, or visit the [project page](#project-page) to follow a decision over time.
 
 ## Simple and Detailed views
 
@@ -91,6 +91,16 @@ For a decision that replaced an earlier one in the same project, open **Previous
 - **Auto-archiving**: Tasks are not automatically marked complete. A task with no new activity for 7 active usage days archives automatically.
 - On Mac, right-click a project in the sidebar or open the project page's **…** menu. Choose **Rename…** to change its name. Choose **Move into another project…** to move its tasks and records into a project you select. After you confirm, the original project disappears from the list. The move is permanent.
 - **Removing a project**: Right-click a project in the sidebar or open the `…` menu on the project page and choose **Remove project**. Original records are never deleted; tasks are unbound, the directory stops being auto-detected as a project, and AI tools no longer return it in project progress.
+
+## Mac keyboard shortcuts
+
+| Where | Keys | Action |
+| --- | --- | --- |
+| Timeline | `⌘N` | Add a note |
+| Timeline | `↑` / `↓` | Select the previous or next activity |
+| Timeline | Return or Space, `Esc` | Expand or collapse the selection |
+| Search field | `⌘↩` | Ask the question in the field |
+| Main window | `⌃⌘S` | Toggle the sidebar |
 
 ## Search
 

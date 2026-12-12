@@ -1,7 +1,6 @@
 // Home page motion and the small working demos. Every animation plays once, when its result is in view;
 // with reduced motion everything is simply there.
 const motion = !matchMedia("(prefers-reduced-motion: reduce)").matches && "IntersectionObserver" in window;
-const later = (ms, fn) => setTimeout(fn, ms);
 
 function onceInView(el, fn, options = { rootMargin: "0px 0px -18% 0px", threshold: 0.2 }) {
   if (!el) return;
@@ -35,11 +34,6 @@ const sheet = document.getElementById("hero-sheet");
 if (sheet) {
   const rows = [...sheet.querySelectorAll("[data-row]")];
   const segments = [...sheet.querySelectorAll(".sheet-track i")];
-  let touched = false;
-
-  rows.forEach((row, i) => row.style.setProperty("--i", String(i)));
-  segments.forEach((seg, i) => seg.style.setProperty("--n", String(i)));
-
   const setOpen = (row, open) => {
     row.toggleAttribute("data-open", open);
     row.querySelector(".row-head")?.setAttribute("aria-expanded", String(open));
@@ -49,51 +43,12 @@ if (sheet) {
 
   for (const row of rows) {
     row.querySelector(".row-head")?.addEventListener("click", () => {
-      touched = true;
       const open = !row.hasAttribute("data-open");
       for (const other of rows) if (other !== row) setOpen(other, false);
       setOpen(row, open);
     });
   }
 
-  const auto = sheet.querySelector("[data-autoopen]");
-  const finish = () => { if (!touched && auto) setOpen(auto, true); };
-
-  const summary = sheet.querySelector("[data-write]");
-  let writeTime = 0;
-  if (motion && summary) {
-    // Write the overview out character by character (word by word in English), the way the app does.
-    const text = summary.textContent;
-    const parts = document.documentElement.lang.startsWith("zh") ? [...text] : text.split(/(\s+)/);
-    const step = document.documentElement.lang.startsWith("zh") ? 22 : 55;
-    summary.setAttribute("aria-label", text);
-    summary.textContent = "";
-    let d = 0;
-    for (const part of parts) {
-      if (/^\s+$/.test(part)) { summary.append(part); continue; }
-      const span = document.createElement("span");
-      span.className = "ch";
-      span.setAttribute("aria-hidden", "true");
-      span.style.setProperty("--d", `${d}ms`);
-      span.textContent = part;
-      summary.append(span);
-      d += step;
-    }
-    writeTime = d + 320;
-  }
-
-  if (!motion) {
-    sheet.classList.add("is-ready", "is-date", "is-write", "is-bar", "is-rows");
-    finish();
-  } else {
-    requestAnimationFrame(() => sheet.classList.add("is-ready"));
-    later(260, () => sheet.classList.add("is-date"));
-    later(560, () => sheet.classList.add("is-write"));
-    const barAt = 560 + Math.min(writeTime, 1300);
-    later(barAt, () => sheet.classList.add("is-bar"));
-    later(barAt + 260, () => sheet.classList.add("is-rows"));
-    later(barAt + 260 + rows.length * 90 + 900, finish);
-  }
 }
 
 // ---------- Chapters: the dot on the axis takes ink when the reader arrives ----------
@@ -102,11 +57,7 @@ for (const chapter of document.querySelectorAll(".chapter")) {
     { rootMargin: "0px 0px -38% 0px", threshold: 0 });
 }
 
-// ---------- Sources: each line settles into its ink tone ----------
-const ink = document.querySelector("[data-ink]");
-onceInView(ink, () => ink.classList.add("is-in"), { rootMargin: "0px 0px -20% 0px", threshold: 0.08 });
-
-// ---------- Mini app: tabs, and a search that types itself once ----------
+// ---------- Search and project views ----------
 const app = document.querySelector("[data-app]");
 if (app) {
   const tabs = [...app.querySelectorAll("[role='tab']")];
@@ -132,43 +83,10 @@ if (app) {
     });
   });
 
-  const query = app.querySelector("[data-type]");
-  const hits = [...app.querySelectorAll("#app-search .hit, #app-search .app-day")];
-  hits.forEach((hit, i) => hit.style.setProperty("--i", String(i)));
-  if (motion && query) {
-    const word = query.dataset.type;
-    app.setAttribute("data-typing", "");
-    query.textContent = "";
-    query.classList.add("is-typing");
-    onceInView(app, () => {
-      const chars = [...word];
-      let n = 0;
-      const type = () => {
-        n += 1;
-        query.textContent = chars.slice(0, n).join("");
-        if (n < chars.length) later(document.documentElement.lang.startsWith("zh") ? 220 : 110, type);
-        else later(380, () => { app.removeAttribute("data-typing"); later(900, () => query.classList.remove("is-typing")); });
-      };
-      later(500, type);
-    }, { rootMargin: "0px 0px -30% 0px", threshold: 0.3 });
-  }
-}
-
-// ---------- Terminal: the conversation arrives line by line ----------
-const term = document.querySelector("[data-term]");
-if (term && motion) {
-  const lines = [...term.querySelectorAll(".term-line:not(.term-cmd)")];
-  term.setAttribute("data-play", "");
-  onceInView(term, () => {
-    let t = 300;
-    for (const line of lines) {
-      later(t, () => line.classList.add("is-in"));
-      t += line.classList.contains("term-context") ? 620
-        : line.classList.contains("term-tool") ? 520
-        : line.querySelector("b[lang]") ? 700
-        : 460;
-    }
-  }, { rootMargin: "0px 0px -12% 0px", threshold: 0 });
+  const narrow = matchMedia("(max-width: 760px)");
+  const syncTabs = () => app.querySelector("[role=tablist]").setAttribute("aria-orientation", narrow.matches ? "horizontal" : "vertical");
+  syncTabs();
+  narrow.addEventListener("change", syncTabs);
 }
 
 // ---------- Closing: the ensō is written in one stroke ----------

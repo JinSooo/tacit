@@ -13,10 +13,10 @@ Tacit is designed to keep your personal history under your own control while bei
 | --- | --- | --- |
 | **Database (`history.db`)** | Yes | Encrypted locally with SQLCipher. |
 | **Screenshots** | Memory only | Used transiently in memory for Screen text extraction and never written to disk. |
-| **Screen text** | Yes | Searchable for 48 hours after the activity ends, then cleared from the active database and search index while the app, title, URL, duration, and capture method remain. |
-| **Original audio** | Yes (by default) | Encrypted locally on the recording device; retained for 7 days by default (configurable to custom days or **Don't auto-delete**). |
+| **Screen text** | Yes | Mac 0.17.0 has no 48-hour expiry. In the development branch, text is searchable for 48 hours after the activity ends, then cleared from the active database and search index while the app, title, URL, duration, and capture method remain. |
+| **Original audio** | Yes (by default) | Cloud transcription sends speech clips to your chosen provider. Encrypted locally on the recording device; retained for 7 days by default (configurable to custom days or **Don't auto-delete**). |
 | **Summary model requests** | Depends on model | Sent to the provider you configure in **Settings › AI › Summary model** on Mac or **Settings › AI models** on Windows (Anthropic, OpenAI-compatible API, the model service used by your signed-in Claude Code / Codex account, or a self-hosted OpenAI-compatible endpoint). |
-| **Android conversation search and sharing** | Search stays on the phone | **Search** uses transcripts saved on this phone. **Share** hands the conversation text to the Android app you choose. **Copy** puts the same text on the clipboard. |
+| **Android conversation search and sharing** | Search stays on the phone | **Search** uses local transcripts and computer timelines already saved on the phone. **Share** hands the conversation text to the Android app you choose. **Copy** puts the same text on the clipboard. |
 | **AI tool queries (MCP)** | Depends on tool | Records returned by `project`, `search`, `timeline`, or `get` enter that AI tool's conversation context. |
 | **Relay mailbox (optional)** | Encrypted in transit | Carries only HPKE end-to-end encrypted envelopes and deletes them after pickup. The relay can observe timing and size, never plaintext. Can be self-hosted or disabled. |
 | **Daily update check** | Metadata only | Mac, Windows, and Android fetch `https://tacit.jinso.top/latest.json` once a day with no cookies or device info (Windows also fetches `windows-update.json` when installing a signed update). The hosting provider can see the requesting IP address. |
@@ -81,6 +81,8 @@ On Android, open **Settings › Advanced › Export and import**. The phone expo
 - **No custom exclusion list yet**: Built-in filters are documented here; custom per-app exclusion rules are not exposed in settings in the current release.
 
 ### Secret redaction
+
+A fragment without the beginning or end of a private key can go undetected. Exclude sensitive apps before recording.
 
 Before any record is written to disk or appended by an AI tool, Tacit scans for known API key, token, and credential patterns and blocks them so they are never stored. Pattern matching cannot recognize every secret format, so avoid pasting credentials into tracked chats or notes.
 

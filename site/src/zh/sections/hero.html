@@ -1,21 +1,26 @@
 <section class="hero" id="hero" aria-labelledby="hero-title">
   <div class="home-wrap hero-grid">
     <header class="hero-copy">
-      <h1 class="hero-name" id="hero-title" data-hero-name><svg class="hero-mark" aria-hidden="true"><use href="assets/sources.svg#enso"/></svg><span class="hero-word">Tacit</span></h1>
-      <p class="hero-title"><span>AI 对话、聊天和录音，</span><span>自动放进一条时间线。</span></p>
-      <p class="hero-lead">每天做了什么，在时间线上一眼看完，点开任何一段就能读到当时的原话。通过标准 MCP 接入后，任意 AI 工具都能查到你上次定了什么、做到哪儿。记录加密存在你自己的设备上。</p>
+      <p class="hero-name" data-hero-name><svg class="hero-mark" aria-hidden="true"><use href="assets/sources.svg#enso"/></svg><span class="hero-word">Tacit</span></p>
+      <h1 class="hero-title" id="hero-title"><span>在时间线上，</span><span>找回当时的原话。</span></h1>
+      <p class="hero-lead">AI 对话、聊天和录音按天排好，加密存在你的设备上。接入 AI 工具后，还能请它查上次的决定。</p>
+      <p class="hero-lead" data-platform-req="android">手机录音在本机转写，配好模型后能生成总结。配对 Mac 后，还能一起回看电脑上的 AI 对话。</p>
       <div class="hero-download">
         <div class="platform-actions" data-platform-single>
           <a class="btn btn-primary" data-platform-cta="mac" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>下载 Mac 版</a>
           <a class="btn btn-primary" data-platform-cta="android" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg>下载 Android 版</a>
           <a class="btn btn-primary" data-platform-cta="other" href="download/">全部下载</a>
-          <a class="link" data-platform-more href="download/">全部下载</a>
+          <a class="link" data-platform-more href="download/">其他下载</a>
         </div>
-        <p class="caption" data-platform-req="mac">Apple 芯片 Mac，macOS 14 或更高版本。也有 Android 版，开源免费。</p>
-        <p class="caption" data-platform-req="android">arm64，Android 9 或更高版本。也有 Mac 版，开源免费。</p>
+        <p class="caption" data-platform-req="mac">Apple 芯片 Mac，macOS 14 或更高版本。免费开源。</p>
+        <p class="caption" data-platform-req="android">arm64，Android 9 或更高版本。无需电脑。</p>
       </div>
     </header>
 
+    <picture class="mobile-proof">
+      <source media="not all" data-dark-screenshot srcset="assets/product/android-map-zh-dark.png">
+      <img src="assets/product/android-map-zh-light.png" width="1080" height="2400" alt="手机录音转写。我说“离线下载先按省做，一个省一个包。”">
+    </picture>
     <figure class="sheet" id="hero-sheet" aria-label="示例：12 月 2 日的时间线，点开一段可以读到原话">
       <div class="sheet-chrome" aria-hidden="true">
         <span class="sheet-lights"><i></i><i></i><i></i></span>
@@ -23,35 +28,23 @@
       </div>
       <div class="sheet-page">
         <header class="sheet-head">
-          <p class="sheet-date" data-step="date"><span class="sheet-day"><b>12</b>月<b>2</b>日</span><span class="sheet-week">星期三</span></p>
-          <p class="sheet-summary" data-write>潮声计划把码头访谈按话题分段，修好了 PDF 页码。灯塔决定先做按省下载的离线地图。</p>
-          <div class="sheet-bar" data-step="bar" aria-hidden="true">
+          <p class="sheet-date"><span class="sheet-day"><b>12</b>月<b>2</b>日</span><span class="sheet-week">星期三</span></p>
+          <p class="sheet-summary">潮声计划把码头访谈按话题分段，修好了 PDF 页码。灯塔决定先做按省下载的离线地图。</p>
+          <div class="sheet-bar" aria-hidden="true">
             <span class="num">09:05</span>
             <span class="sheet-track">
               <i style="--from: 0; --to: 7.5"></i>
               <i style="--from: 26.9; --to: 30.1"></i>
               <i style="--from: 47.2; --to: 59.5"></i>
-              <i style="--from: 97.2; --to: 100"></i>
+              <i class="is-on" style="--from: 97.2; --to: 100"></i>
             </span>
             <span class="num">13:17</span>
           </div>
         </header>
 
         <ol class="rows" role="list">
-          <li class="row" data-row data-draft>
-            <button class="row-head" type="button" aria-expanded="false" aria-controls="hero-src-1">
-              <span class="row-time num"><span>14:02</span></span>
-              <span class="row-dot" aria-hidden="true"></span>
-              <span class="row-text"><b>打印两种照片版式</b><span>把码头照片的两种版式都打印一份。</span></span>
-              <span class="row-meta"><svg aria-hidden="true"><use href="assets/sources.svg#note"/></svg></span>
-            </button>
-            <div class="row-source" id="hero-src-1"><div>
-              <p class="source-line"><span>补写</span><span class="num">14:02</span></p>
-              <p class="say"><b class="me">我</b>把码头照片的两种版式都打印一份。</p>
-            </div></div>
-          </li>
-          <li class="row" data-row data-seg="3" data-autoopen>
-            <button class="row-head" type="button" aria-expanded="false" aria-controls="hero-src-2">
+          <li class="row" data-row data-seg="3" data-open>
+            <button class="row-head" type="button" aria-expanded="true" aria-controls="hero-src-2">
               <span class="row-time num"><span>13:10</span><span>13:17</span></span>
               <span class="row-dot" aria-hidden="true"></span>
               <span class="row-text"><b>定下先按省下载离线地图</b><span>先做省级地图包，下载前显示大小。城市级地图包留到下个版本。</span></span>
@@ -89,19 +82,6 @@
               <p class="source-line"><span>微信</span><span class="num">8 分钟</span></p>
               <p class="say"><b>地图组同事</b>安卓版内测包准备好了，周五发可以吗？</p>
               <p class="say"><b class="me">我</b>周五可以，请测试者用移动数据试一次地图下载。</p>
-            </div></div>
-          </li>
-          <li class="row" data-row data-seg="0">
-            <button class="row-head" type="button" aria-expanded="false" aria-controls="hero-src-5">
-              <span class="row-time num"><span>09:05</span><span>09:24</span></span>
-              <span class="row-dot" aria-hidden="true"></span>
-              <span class="row-text"><b>把码头访谈按话题分段</b><span>保留转写稿里的停顿，把三处拿不准的地名标给档案组核对。</span></span>
-              <span class="row-meta"><em>潮声计划</em><svg aria-hidden="true"><use href="assets/sources.svg#ai"/></svg></span>
-            </button>
-            <div class="row-source" id="hero-src-5"><div>
-              <p class="source-line"><span>AI 对话</span><span class="num">19 分钟</span></p>
-              <p class="say"><b class="me">我</b>把码头访谈按话题分段。保留原来的停顿。</p>
-              <p class="say"><b>AI</b>转写稿已分段，三处地名已标出，等档案组核对。</p>
             </div></div>
           </li>
         </ol>

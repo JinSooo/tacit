@@ -40,36 +40,20 @@ The live site at [tacit.jinso.top](https://tacit.jinso.top/) directs visitors to
 
 For manual deployment with `wrangler pages deploy`, copy `site/dist/` into a temporary directory outside the repository first. This keeps Wrangler from generating configuration files at the repository root.
 
-## Homepage sections
+## Home and guides
 
-| Order | ID | Content |
-| --- | --- | --- |
-| 1 | `hero` | The Tacit icon and name, a one-line title, a short description, device-matched download, and a drawn December 2 page that writes its overview on load, opens one recording to its original words, and lets every activity open |
-| 2 | `ai` | An AI tool terminal that checks project progress and finds original words over MCP, with an expandable source |
-| 3 | `sources` | What Tacit records: AI sessions, WeChat and recordings in full ink, the screen and web in a lighter tone |
-| 4 | `find` | A clickable mini Mac window: search types “photo” on its own, and the sidebar switches to the Timeline and two project pages |
-| 5 | `devices` | Mac only, Android only, or one timeline on both, next to a drawn Android home screen |
-| 6 | `privacy` | Where records live, plus three common questions |
-| 7 | `download` | The axis ends in the ensō, with a device-matched download |
+- The homepage follows a recording through an AI lookup, sources, search, devices, privacy and download. The desktop timeline opens at 13:10. Phones show the same transcript on Android. Search for “province” and switch to the Lighthouse project.
+- The guides start with Mac, Android and pairing. Keep the heading order and levels aligned between languages. The build pairs translated sections by outline and retains each public anchor. Update navigation and search when adding guides.
+- Readers’ language choices override browser preferences. Pages start in light mode and remember the selected theme. Follow the app’s paper, ink, patina, serif headings and brush mark. Use 4px spacing, 18px symbols with a 1.5px stroke in 24px boxes, and tabular numerals.
+- Use the same positioning across the website, share cards and README. Suggested bilingual GitHub description below.
 
-## Visual direction
+  在时间线上回看 AI 对话、聊天与录音，支持 MCP 查询。 | Revisit conversations and recordings on a daily timeline. Connect an assistant over MCP.
 
-The site looks like the app: paper, ink, serif headings, and copper green only where it matters. Homepage styles live in `styles/home.css` and interactions in `scripts/home.js`.
+## Refresh the artwork
 
-- One thin axis runs down the page below the hero, like the app’s Timeline. Each section puts its name to the left of the axis and a dot on it. When the reader arrives, the dot fills with ink and sends out one ring, once. The axis ends in the ensō, drawn in one stroke.
-- Draw the product in HTML instead of using screenshots. The hero’s day page, the mini Mac window, and the Android home screen copy the real interface, stay sharp, follow language and theme, and respond to clicks. Their content comes from the fictional day in `schema/fixtures/docs-demo/day.json`, and `site/build.test.ts` checks the project, task, open question, and quoted lines in the AI section. Update them when the app’s interface changes.
-- In the sources section, conversations are set in full ink and the screen and web in a lighter tone, because the screen only marks time. The lighter tone keeps at least 3:1 contrast against the paper.
-- The terminal in the `ai` section is the only dark surface, in warm charcoal. Everything else stays on paper.
-- Use serif type for the hero title, section titles, the Day overview, and the closing title (New York or Georgia in English). Use sans serif for body copy, buttons, and the lists inside the drawn interface. Set commands and code in monospace.
-- The download buttons in the hero and closing use `--accent`. The header Download button is outlined so it doesn’t compete with the hero.
-- Every logo on the page is the app icon’s brush stroke from `assets/enso.svg`, without the icon’s paper tile, in the ink colour of the current theme. `scripts/export-icons.sh` generates it from the same drawing as the app icon, and the build adds it to the symbol sheet as `assets/sources.svg#enso`. Only the favicon and touch icon keep the tile.
-- On the homepage the header leaves out the icon and name while the hero name is visible. Once the hero name scrolls under the header, the ensō writes itself in the top-left corner and the name fades in. The hero ensō writes itself on load, and the closing one when it comes into view.
-- Follow the reader's language and theme. Every page under `/en/` and `/zh/` opens in the reader's language: an explicit language switch (saved as `tacit-lang`) wins, otherwise the browser language decides the same way as `/`. The redirect goes to the same path in the other language, keeps the query and fragment, and skips crawlers so each language is still indexed. Pages follow the system light or dark theme. The theme button overrides it only until the system theme changes, and the browser bar color follows the chosen theme. `site/platform.test.ts` covers these rules.
-- Use the 24 × 24 monochrome symbols from `assets/sources.svg` with a 1.6 px stroke and `currentColor`. The header uses `lang` for language and `sun` / `moon` for theme.
-- Keep the page flat. Separate sections with whitespace instead of alternating backgrounds, and avoid glows, background gradients, and frosted glass. Only the three drawn windows carry a soft shadow, like real windows.
-- Motion explains a change. The day page writing itself, the dots taking ink, the search typing, the terminal lines arriving, and the ensō stroke each play once when they enter the viewport. The ensō opens clockwise from the gap in the ring, the way the brush moves. Under `prefers-reduced-motion: reduce` or without JavaScript, the final state shows immediately.
-- The share cards `assets/og-cover.png` and `assets/og-cover-en.png` (also the GitHub social preview) and the README images come from the built homepage: `bun scripts/render-readme-images.ts` builds the site and renders `assets/readme/card.html` in headless Chrome. Render again after changing the hero or the drawn interface.
-- Use at most four type sizes per homepage section. Avoid italics and all caps. Chinese text keeps default spacing, and large English headings are tightened slightly. Wrap times and numbers in `.num` for tabular digits.
+1. Prepare the Mac build dependencies in an isolated copy of the release tag. On a Retina desktop with screen recording permission and room for a 1200×820 window, run `scripts/export-product-screenshots.sh --out <temporary-directory>`. Use only the fictional records in `schema/fixtures/docs-demo/day.json`. Check the manifest, dimensions, transcript and labels before copying PNGs into `site/src/assets/product/`.
+2. Seed the same map conversation with `android/scripts/seed-docs-demo.sh <emulator-serial> en` or `zh` on an unpaired Android emulator. Capture the home screen, map transcript and harbor conversation in both themes. Never run the fixture on a personal phone.
+3. Run `bun scripts/docs-demo-seed.ts --check` to verify bilingual search and quotations. Run `bun scripts/render-readme-images.ts` to render the wordmark and 1200×630 share cards from the site and crop the desktop and phone README views from the native Mac window. Review each crop after layout changes and rebuild the site.
 
 ## Copy
 

@@ -2,6 +2,8 @@ English | [简体中文](zh/android-and-sync.md)
 
 # Get started on Android and connect your devices
 
+To record a conversation, [turn on recording](#2-turn-on-recording) and [confirm your voice](#4-confirm-your-voice). Already have a transcript? [Find a line you remember](#6-find-a-line-you-remember).
+
 You can record, transcribe, search, and share conversations on your phone without a computer. Pair it with Tacit on a computer if you want a shared timeline. Original audio stays on the phone.
 
 ## Use Android on its own
@@ -10,7 +12,7 @@ These steps describe the current development build. See the [changelog](changelo
 
 ### 1. Install Tacit
 
-On an arm64 phone running Android 9 or later, [download the Android APK](https://tacit.jinso.top/en/download/#download-android). Open the APK and follow the installation prompt. If Android asks whether your browser or file manager can install apps, allow it, then return to the installer. Open Tacit when installation finishes.
+On an arm64 phone running Android 9 or later, [download the Android APK](https://tacit.jinso.top/en/download/#download-android). If GitHub is slow, use the ModelScope mirror. Open the APK and follow the installation prompt. If Android asks whether your browser or file manager can install apps, allow it, then return to the installer. Open Tacit when installation finishes.
 
 ### 2. Turn on recording
 
@@ -30,11 +32,10 @@ After the conversation ends, wait for Tacit to transcribe it on the phone. For a
 
 <img src="../site/src/assets/product/android-home-en-light.png" width="280" alt="The Android home screen lists two conversations for the day"> <img src="../site/src/assets/product/android-conversation-en-light.png" width="280" alt="A conversation opened on Android with its summary and transcript by speaker">
 
-*The home screen and one conversation.*
 
 ### 6. Find a line you remember
 
-Tap **Search** in the top bar and enter a word or phrase from the conversation. Results are grouped by day. Tap a result to jump to the matching line. Search covers conversation text saved on this phone, including when the phone is paired with a computer.
+Tap **Search** in the top bar and enter a word or phrase from the conversation. Results are grouped by day. Tap a result to jump to the matching line. Search covers local conversations and any computer timeline already saved on this phone.
 
 To ask a question such as “Which cover did we pick for the booklet?”, type it and tap **Ask** at the right of the search field. When the phone is connected to a computer, Tacit answers from all your records there, as on Mac. Otherwise it answers from this phone's conversations with the model set in [conversation summaries](#8-summarize-a-conversation-optional). Tap a number in the answer to open the line it came from. Private conversations are not used. Without a computer or a phone model, **Ask** doesn't appear.
 

@@ -10,10 +10,11 @@ type Visit = {
   userAgent?: string;
   dark?: boolean;
   stored?: Record<string, string>;
+  translatedIds?: Record<string, string>;
 };
 
 /** Runs the head script against a fake page and reports where it went and what it set. */
-function visit({ path, languages = ["en-US"], userAgent = "Mozilla/5.0 (Macintosh)", dark = false, stored = {} }: Visit) {
+function visit({ path, languages = ["en-US"], userAgent = "Mozilla/5.0 (Macintosh)", dark = false, stored = {}, translatedIds = {} }: Visit) {
   const storage = new Map(Object.entries(stored));
   const attributes = new Map<string, string>();
   let replaced = null as string | null;
@@ -21,6 +22,7 @@ function visit({ path, languages = ["en-US"], userAgent = "Mozilla/5.0 (Macintos
   const document = {
     documentElement: {
       classList: { add() {} },
+      dataset: { translatedIds: JSON.stringify(translatedIds) },
       setAttribute: (name: string, value: string) => attributes.set(name, value),
     },
   };
@@ -48,6 +50,12 @@ describe("language follows the reader", () => {
       .toBe("/zh/docs/android-and-sync/?ref=x#pairing");
   });
 
+  test("a cross-language link keeps the intended section even when the heading changes", () => {
+    const path = "/zh/docs/trial-guide/?from=readme#" + encodeURIComponent("打开第一条记录");
+    const translatedIds = { "打开第一条记录": "open-your-first-record" };
+    expect(visit({ path, translatedIds }).replaced).toBe("/en/docs/trial-guide/?from=readme#open-your-first-record");
+  });
+
   test("a Chinese link opens in English for other browsers", () => {
     expect(visit({ path: "/zh/download/", languages: ["ja-JP"] }).replaced).toBe("/en/download/");
   });
@@ -71,25 +79,13 @@ describe("language follows the reader", () => {
   });
 });
 
-describe("theme follows the system", () => {
-  test("no choice follows the system stylesheet", () => {
-    expect(visit({ path: "/en/", dark: true }).theme).toBeNull();
+describe("appearance", () => {
+  test("first visit uses paper even on a dark desktop", () => {
+    expect(visit({ path: "/en/", dark: true }).theme).toBe("light");
   });
 
-  test("a manual theme holds while the system is unchanged", () => {
-    const stored = { "tacit-theme": "light", "tacit-theme-system": "dark" };
-    expect(visit({ path: "/en/", dark: true, stored }).theme).toBe("light");
-  });
-
-  test("a manual theme is dropped once the system switched since it was made", () => {
-    const result = visit({ path: "/en/", dark: false, stored: { "tacit-theme": "dark", "tacit-theme-system": "dark" } });
-    expect(result.theme).toBeNull();
-    expect(result.storage.has("tacit-theme")).toBe(false);
-  });
-
-  test("a choice saved before the system was recorded follows the system again", () => {
-    const result = visit({ path: "/en/", dark: true, stored: { "tacit-theme": "light" } });
-    expect(result.theme).toBeNull();
-    expect(result.storage.has("tacit-theme")).toBe(false);
+  test("an explicit dark choice survives a change of system appearance", () => {
+    const stored = { "tacit-theme": "dark", "tacit-theme-system": "dark" };
+    expect(visit({ path: "/zh/", languages: ["zh"], dark: false, stored }).theme).toBe("dark");
   });
 });

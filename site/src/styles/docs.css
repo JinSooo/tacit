@@ -1,13 +1,13 @@
 /* Documentation index & article layout — Tacit paper-and-ink aesthetic. */
 
 .docs-page {
-  padding-block: clamp(32px, 4vw, 52px) clamp(64px, 8vw, 112px);
+  padding-block: 40px 88px;
 }
 
 .docs-shell {
   display: grid;
   grid-template-columns: 236px minmax(0, 1fr);
-  gap: clamp(28px, 4vw, 56px);
+  gap: 40px;
   align-items: start;
 }
 
@@ -97,7 +97,7 @@
   pointer-events: none;
 }
 
-@media (hover: none), (pointer: coarse) {
+@media (hover: none), (pointer: coarse), (max-width: 600px) {
   .doc-search-kbd { display: none; }
 }
 
@@ -125,11 +125,6 @@
   box-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .doc-search-results {
-    box-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
-  }
-}
 
 .doc-search-results[hidden] {
   display: none;
@@ -143,14 +138,14 @@
 
 .doc-search-item {
   display: grid;
-  gap: 3px;
+  gap: 4px;
   padding: 8px 12px;
   border-radius: var(--r-control);
   transition: background-color var(--t-quick) var(--ease);
 }
 
 .doc-search-item + .doc-search-item {
-  margin-top: 2px;
+  margin-top: 4px;
 }
 
 .doc-search-item:hover,
@@ -186,7 +181,7 @@
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
-  padding: 0 2px;
+  padding: 0 4px;
   border-radius: 3px;
 }
 
@@ -262,7 +257,7 @@
 
 .doc-nav-list {
   display: grid;
-  gap: 2px;
+  gap: 4px;
 }
 
 .doc-nav-link {
@@ -325,8 +320,23 @@
   font-weight: 600;
 }
 
-.doc-toc li[data-level="3"] a {
+.doc-toc-list li[data-level="4"] a { padding-left: 24px; }
+.doc-toc-list li[data-level="3"] a {
   padding-left: 12px;
+}
+
+.doc-tablet-toc { display: none; }
+:is(.doc-mobile-nav, .doc-tablet-toc) .doc-toc-list {
+  gap: 0; max-height: 40svh; overflow: auto;
+}
+:is(.doc-mobile-nav, .doc-tablet-toc) .doc-toc-list a {
+  display: block; font-size: 14px; color: var(--reading); padding-block: 12px;
+}
+@media (min-width: 861px) and (max-width: 1179px) {
+  .doc-tablet-toc { display: block; }
+  .doc-tablet-toc summary { cursor: pointer; }
+  .doc-rail { max-height: calc(100svh - 112px); overflow: auto; }
+  .doc-rail:has(.doc-tablet-toc[open]) .doc-sidebar { display: none; }
 }
 
 @media (max-width: 1179px) {
@@ -376,81 +386,28 @@
   font-size: clamp(32px, 4.4vw, 48px);
 }
 
+.doc-index-head p { color: var(--reading); line-height: 1.75; }
+.doc-index-head .link { white-space: nowrap; }
+.doc-start { display: grid; gap: 24px; }
+.doc-start a { display: block; padding-right: 32px; position: relative; }
+.doc-start a::after {
+  content: ""; position: absolute; top: 8px; right: 8px; width: 8px; height: 8px;
+  transform: rotate(45deg); border: solid var(--muted); border-width: 1.5px 1.5px 0 0;
+  transition: transform var(--t-quick) var(--ease);
+}
+.doc-start a:hover::after { transform: translateX(4px) rotate(45deg); }
+.doc-start h2 { font-size: 20px; font-weight: 600; line-height: 1.4; }
+.doc-start p { max-width: var(--reading-width); color: var(--reading); line-height: 1.75; margin-top: 8px; }
 .doc-index-groups {
-  display: grid;
-  gap: 36px;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px 48px;
+  padding-top: 32px; border-top: 1px solid var(--line);
 }
-
-.doc-index-group {
-  display: grid;
-  gap: 16px;
-}
-
-.doc-index-group-head {
-  display: grid;
-  gap: 4px;
-}
-
-.doc-index-group-head h2 {
-  font-family: var(--serif);
-  font-size: 22px;
-  font-weight: 600;
-  line-height: 1.3;
-  color: var(--ink);
-}
-
-.doc-index-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-
-.doc-index-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 20px 24px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-float);
-  background: var(--raised);
-  transition: border-color var(--t-quick) var(--ease), background-color var(--t-quick) var(--ease);
-}
-
-.doc-index-card:hover {
-  border-color: var(--accent);
-}
-
-.doc-index-card h3 {
-  font-family: var(--serif);
-  font-size: 19px;
-  font-weight: 600;
-  line-height: 1.35;
-  color: var(--ink);
-}
-
-.doc-index-card:hover h3 {
-  color: var(--accent);
-}
-
-.doc-index-card p {
-  text-wrap: pretty;
-  font-size: 15px;
-  line-height: 1.6;
-  color: var(--reading);
-}
-
-.doc-index-foot {
-  padding-top: 20px;
-  border-top: 1px solid var(--line);
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 24px;
-}
-
-@media (max-width: 680px) {
-  .doc-index-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
+.doc-index-group h2 { font: 600 20px/1.4 var(--serif); margin-bottom: 8px; }
+.doc-index-group a { display: block; color: var(--reading); padding-block: 4px; }
+.doc-index-group a:hover, .doc-start a:hover h2 { color: var(--accent); }
+@media (max-width: 540px) {
+  .doc-index-groups { grid-template-columns: minmax(0, 1fr); }
+  .doc-index-group a { padding-block: 12px; }
 }
 
 /* ---------- Doc article reading column ---------- */
@@ -515,7 +472,7 @@
   font-weight: 600;
   line-height: 1.35;
   color: var(--ink);
-  scroll-margin-top: calc(var(--nav-h) + 20px);
+  scroll-margin-top: 20px;
 }
 
 .doc-prose h2:first-child {
@@ -530,10 +487,11 @@
   font-weight: 600;
   line-height: 1.4;
   color: var(--ink);
-  scroll-margin-top: calc(var(--nav-h) + 20px);
+  scroll-margin-top: 20px;
 }
 
 .doc-prose h4 {
+  scroll-margin-top: 20px;
   margin-top: 24px;
   margin-bottom: 8px;
   font-size: var(--fs-body);
@@ -550,7 +508,7 @@
   transition: opacity var(--t-quick) var(--ease), color var(--t-quick) var(--ease);
 }
 
-.doc-prose :is(h2, h3):hover .doc-heading-anchor,
+.doc-prose :is(h2, h3, h4):hover .doc-heading-anchor,
 .doc-heading-anchor:focus-visible {
   opacity: 1;
 }
@@ -568,7 +526,7 @@
   display: block;
   max-width: 100%;
   height: auto;
-  margin-block: 1.25rem;
+  margin-block: 20px;
 }
 
 .doc-prose strong {
@@ -592,6 +550,7 @@
   margin-top: 16px;
   padding-inline-start: 24px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -603,6 +562,8 @@
   list-style: decimal;
 }
 
+.doc-prose li { min-width: 0; overflow-wrap: anywhere; }
+.doc-prose picture { display: contents; }
 .doc-prose li::marker {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -634,7 +595,8 @@
   max-width: 100%;
   vertical-align: baseline;
   line-height: 1.45;
-  padding: 2px 8px;
+  padding: 4px 12px;
+  min-height: 32px;
   border-radius: 4px;
   background: var(--fill);
   color: var(--ink);
@@ -686,13 +648,13 @@
 
 .doc-alert-warning,
 .doc-alert-caution {
-  border-left-color: var(--attention);
-  background: color-mix(in srgb, var(--attention) 8%, transparent);
+  border-left-color: var(--reading);
+  background: color-mix(in srgb, var(--reading) 8%, transparent);
 }
 
 .doc-alert-warning .doc-alert-title,
 .doc-alert-caution .doc-alert-title {
-  color: var(--attention);
+  color: var(--reading);
 }
 
 /* ---------- Code blocks with copy button ---------- */
@@ -722,9 +684,11 @@
   color: var(--muted);
 }
 
+.doc-code-block [data-copy-status]:not(.visually-hidden) { display: block; padding: 12px; }
 .code-copy {
   margin-left: auto;
-  padding: 2px 8px;
+  padding: 4px 12px;
+  min-height: 32px;
   border-radius: 4px;
   font-size: 12px;
   font-weight: 600;
@@ -753,6 +717,11 @@
 .doc-code-block code {
   font-size: inherit;
   white-space: pre;
+}
+
+.doc-code-block .language-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* ---------- Responsive tables ---------- */
@@ -796,6 +765,24 @@
 .doc-prose .doc-table-wrap code {
   overflow-wrap: normal;
   white-space: nowrap;
+}
+
+/* Keep paths and explanations side by side on phones. Wider matrices can pan. */
+@media (max-width: 600px) {
+  .doc-table-wrap table:has(th:nth-child(2):last-child) {
+    table-layout: fixed;
+    overflow-wrap: anywhere;
+  }
+  .doc-table-wrap :is(th, td) { padding: 12px 8px; }
+  .doc-table-wrap table:has(th:nth-child(2):last-child) th {
+    white-space: normal;
+  }
+  .doc-prose .doc-table-wrap table:has(th:nth-child(2):last-child) code {
+    padding: 4px;
+    min-height: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
 }
 
 /* ---------- Prev / Next article pager ---------- */
@@ -856,7 +843,7 @@
 @media (prefers-reduced-motion: reduce) {
   .doc-nav-link,
   .doc-toc a,
-  .doc-index-card,
+  .doc-start a::after,
   .doc-heading-anchor,
   .code-copy,
   .doc-pager a {

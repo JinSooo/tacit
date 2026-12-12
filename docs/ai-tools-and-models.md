@@ -23,7 +23,9 @@ Open **Settings › AI** on Mac or **Settings › AI tools** on Windows to conne
 - **Claude Desktop** (Mac & Windows)
 - **Antigravity** (Mac)
 
-Connecting registers Tacit's MCP server only (and removes any legacy session-start hooks left by older Tacit versions without touching your other hooks). Every config edit keeps one rollback backup.
+Connecting registers Tacit’s MCP service. On Mac, Claude Code and Codex also get a Tacit skill and access to six commands. Tacit removes its own legacy session hooks, leaves unrelated hooks alone and keeps a backup of the configuration.
+
+Ask the assistant to find a record you know exists. Check the read history under **Settings › Privacy** on Mac. The assistant decides whether to query Tacit. Return to **Settings › AI** and click **Disconnect** to remove the connection.
 
 ### Other MCP-compatible AI tools
 
@@ -43,9 +45,20 @@ Any AI tool that supports standard MCP—such as **Cursor**, **Kimi CLI**, **Ope
 If a search returns no matches, try different words, a wider date range, or fewer filters. If Tacit reports that the library is empty, open Tacit and start recording. If the service is unreachable, open Tacit or check the direct connection to the remote service before retrying. Once connected, try asking your AI tool:
 
 ```text
-Check this project's current progress and open questions.
-What was I working on yesterday afternoon?
-Find the decision we made about authentication and show the original conversation.
+Check this project’s progress and open questions.
+```
+
+```text
+What did I work on yesterday afternoon?
+```
+
+```text
+Search for “province” and show me the original conversation about offline map downloads.
+```
+
+The next request **adds a new record**. Use it only when you want to save the discussion.
+
+```text
 Save the key conclusions from this discussion to my Tacit history.
 ```
 

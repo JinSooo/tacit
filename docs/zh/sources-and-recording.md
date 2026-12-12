@@ -1,8 +1,10 @@
-<!-- source: docs/sources-and-recording.md @ 8afa055ff6db19e9bcd00a0108303b36d39d8851 -->
+<!-- source: docs/sources-and-recording.md @ 61801c942bc437308396d81ef70de6a90fb5b24f -->
 
 [English](../sources-and-recording.md) | 简体中文
 
 # 数据源与录音
+
+先确认[哪些 AI 会话可以记录](#ai-编程会话)，或查看[什么情况下会转写](#什么情况下会转写)。某个来源没有记录时，先看[排查步骤](troubleshooting.md#没有记录或某个来源缺失)。
 
 Tacit 在 Mac、Windows 和 Android 上内置多种数据源。你可以在 Mac 的 **设置 › 记录**（屏幕文字、截图识字和浏览器在“屏幕和网页”里）或 Windows 的 **设置 › 数据源** 单独开启或关闭每一个来源；停用后，Tacit 不会读取它，也不会申请它对应的系统权限。
 

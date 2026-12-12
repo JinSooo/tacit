@@ -22,6 +22,12 @@
     {"id": "04", "page": "project", "language": "en", "theme": "dark", "file": "mac-project-en-dark.png"},
     {"id": "04", "page": "project", "language": "zh", "theme": "dark", "file": "mac-project-zh-dark.png"},
     {"id": "03", "page": "details", "language": "en", "theme": "dark", "file": "mac-day-records-en-dark.png"},
-    {"id": "03", "page": "details", "language": "zh", "theme": "dark", "file": "mac-day-records-zh-dark.png"}
+    {"id": "03", "page": "details", "language": "zh", "theme": "dark", "file": "mac-day-records-zh-dark.png"},
+    {"id": "10", "page": "setup", "language": "zh", "theme": "light", "file": "mac-setup-zh-light.png"},
+    {"id": "10", "page": "setup", "language": "zh", "theme": "dark", "file": "mac-setup-zh-dark.png"},
+    {"id": "10", "page": "setup", "language": "en", "theme": "dark", "file": "mac-setup-en-dark.png"},
+    {"id": "15", "page": "ai", "language": "zh", "theme": "light", "file": "mac-ai-settings-zh-light.png"},
+    {"id": "15", "page": "ai", "language": "zh", "theme": "dark", "file": "mac-ai-settings-zh-dark.png"},
+    {"id": "15", "page": "ai", "language": "en", "theme": "dark", "file": "mac-ai-settings-en-dark.png"}
   ]
 }

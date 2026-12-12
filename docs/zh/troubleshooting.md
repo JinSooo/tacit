@@ -1,8 +1,10 @@
-<!-- source: docs/troubleshooting.md @ d8574a5bcb6462ffe11ef050a04c708f9f23cb54 -->
+<!-- source: docs/troubleshooting.md @ 457cc809be5680aa5745fb092df67385602e8f17 -->
 
 [English](../troubleshooting.md) | 简体中文
 
 # 出错了怎么办
+
+安装或打开应用时遇到拦截，先核对[首次打开步骤](#打不开或被系统拦截)。如果已经打开 Tacit，按症状排查 [没有记录](#没有记录或某个来源缺失)、[整理没更新](#整理一直没更新) 或 [录音没转写](#录音没转写)。
 
 Mac 的时间线加载、整理或转写出错时，点出错行旁边的**报告**。确认预览后，选**在 GitHub 打开**或**复制**。没联网也能预览，问题由你在 GitHub 提交。
 
@@ -20,7 +22,11 @@ Mac 打开 **设置 › 高级 › 诊断信息 › 报告问题**，Windows 打
 
 ## 打不开或被系统拦截
 
-在 Mac 上，把 Tacit 从安装盘拖进“应用程序”，从那里打开。若首次打开时系统提示无法验证开发者，确认安装包来自项目发布页后，打开 **系统设置 › 隐私与安全性**，在“安全性”下点“仍要打开”，按系统提示确认。反馈时附上系统提示和 Tacit 版本。 [Apple 的打开方式说明](https://support.apple.com/en-us/102445)
+安装被拦时，先确认安装包来自 [Tacit 下载页](https://tacit.jinso.top/zh/download/) 列出的渠道。来源不明时请重新下载。
+
+在 Android 上，如果系统询问是否允许浏览器或文件管理器安装应用，确认来源后按提示授权，返回安装界面继续。见 [APK 安装步骤](android-and-sync.md#1-安装-tacit)。
+
+在 Mac 上，把 Tacit 从安装盘拖进“应用程序”，从那里打开。若首次打开时系统提示无法验证开发者，打开 **系统设置 › 隐私与安全性**，在“安全性”下点“仍要打开”，按系统提示确认。反馈时附上系统提示和 Tacit 版本。 [Apple 的打开方式说明](https://support.apple.com/en-us/102445)
 
 在 Windows 上，运行 `Tacit-<版本号>-setup.exe`。若 Windows SmartScreen 提示无法识别的应用，确认安装包来自项目发布页后，点 **更多信息**，再点 **仍要运行**。Windows 端还需要 Microsoft Edge WebView2 运行时（Windows 11 和更新后的 Windows 10 通常已自带）。更多说明见 [Windows 使用说明](windows.md)。
 

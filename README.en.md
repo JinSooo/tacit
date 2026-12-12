@@ -1,89 +1,67 @@
-<!-- source: README.md @ 5ce3e53048928bc93ea4f36cfd83daee05aa8100 -->
+<!-- source: README.md @ f48f0eef8c8dc58158322e00fe4e3e0a7b85f31b -->
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/mark-dark.png">
-    <img src="assets/readme/mark-light.png" width="160" alt="Tacit">
+    <img src="assets/readme/mark-light.png" width="168" alt="Tacit">
   </picture>
 </p>
 
-<h3 align="center">Your AI sessions, chats and recordings, on one timeline.</h3>
+<p align="center"><a href="README.md">简体中文</a> · <b>English</b></p>
 
-<p align="center">Open any moment to read the original words, and let any AI tool look up where you left off over MCP.</p>
+<h3 align="center">Find the conversation behind a decision.</h3>
+
+<p align="center">Your AI conversations, chats and recordings in one daily timeline, encrypted on your devices.</p>
 
 <p align="center">
   <a href="https://tacit.jinso.top/en/download/"><b>Download</b></a> ·
   <a href="https://tacit.jinso.top/en/">Website</a> ·
-  <a href="https://tacit.jinso.top/en/docs/">Docs</a> ·
-  <a href="docs/changelog.md">Changelog</a>
+  <a href="https://tacit.jinso.top/en/docs/">Quick start</a>
 </p>
-
-<p align="center"><sub>macOS 14+ on Apple silicon · Android 9+ (arm64) · MIT License · <a href="README.md">简体中文</a></sub></p>
 
 <p align="center">
   <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/readme/excerpt-en-dark.png">
+    <source media="(max-width: 600px)" srcset="assets/readme/excerpt-en-light.png">
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-en-dark.png">
-    <img src="assets/readme/hero-en-light.png" width="100%" alt="The December 2 timeline with a recording opened to its original words, next to an AI tool looking up the same day through MCP">
+    <img src="assets/readme/hero-en-light.png" width="752" alt="The 1:10 pm recording on the Mac timeline. “Let’s start with one offline download per province.”">
   </picture>
 </p>
 
-## Let AI tools look up your records
+## Why Tacit
 
-Recording and reading back work without AI. Tacit provides a local MCP server: use **Settings › AI** on Mac for one-click setup with common tools, or copy the config for any MCP client. Then ask in your own words:
+You settled on a plan in a meeting and worked through the details in several AI chats. A week later, you remember a phrase, but where did you say it?
 
-> What did I work on yesterday afternoon?
->
-> What did we decide last time, and what’s still open?
->
-> Save the decisions from this conversation.
+- **Browse by day.** On Mac, Tacit can read sessions from ten tools including Claude Code and Codex. WeChat capture is off by default and covers the open chat on Mac when enabled.
+- **Check the original.** Search for a phrase and open the matching activity to read the conversation or transcript.
+- **Resume the work.** Ask a connected assistant to look up the last decision and its source in a new chat.
 
-AI tools read your records and add one only when you ask. They can’t change or delete existing records, and every lookup appears under **Settings › Privacy › What AI has read**. [Connect AI tools](docs/ai-tools-and-models.md)
+## Get started
 
-## What Tacit records
+| Device | Install and try it |
+| --- | --- |
+| [Download for Mac](https://tacit.jinso.top/en/download/#download-mac) · Apple silicon, macOS 14+ | Open the DMG, drag Tacit to Applications, launch it and click **Start recording**. Grant permissions for the sources you want. If macOS blocks the app, follow the [Mac guide](docs/trial-guide.md). |
+| [Download for Android](https://tacit.jinso.top/en/download/#download-android) · arm64, Android 9+ | Install the APK, enable recording, download the speech models and confirm your voice. [Record and transcribe on your phone](docs/android-and-sync.md#use-android-on-its-own) without a computer. |
 
-Open it once and it keeps recording. Each day the model you choose sorts it out: an overview of the day, related records grouped together, and the original words kept with each part.
+On Mac, select an activity on today’s timeline to read the original. If it’s empty, press **⌘N**, write a note, save it and open it. [Pair your phone](docs/android-and-sync.md#pair-your-phone) for a shared timeline.
 
-- **AI sessions**: what you say and the AI’s final replies in Claude Code, Codex and 8 more local AI tools.
-- **WeChat**: the chat open on your Mac. Off until you turn it on.
-- **Recordings**: conversations recorded on your Mac or phone, transcribed on the device.
-- **Screen and web**: searchable, but only used to mark time when Tacit sorts your day.
+[Download mirrors](https://tacit.jinso.top/en/download/) · [Updates and changelog](docs/changelog.md#how-to-update) · [FAQ](docs/faq.md) · [Troubleshooting](docs/troubleshooting.md)
 
-[Sources and recording](docs/sources-and-recording.md)
+## Ask an AI assistant to check your records
 
-## Read the original words
+On Mac, connect an MCP-compatible tool in **Settings › AI**. For the recording above, try this question.
 
-Open an activity to read the AI session, chat, or conversation it came from. Search for a phrase you remember, view every record for a day, or open a project to see its progress and what’s still open. Summaries can miss details, so the original is always one click away. [Timeline, search, and projects](docs/timeline-and-projects.md)
+> Search Tacit for “province”. Did we decide to offer offline maps by province or by city in the first release? Show me the original conversation.
 
-## Start with one device
+The 1:10 pm recording reads, “Let’s start with one offline download per province.” The assistant decides whether to query Tacit. Check its read history in **Settings › Privacy**. Tools can append records on explicit request but cannot change or delete existing ones. [Connection guide](docs/ai-tools-and-models.md)
 
-- **Mac only.** Follow your AI sessions, chats, and recordings in a daily timeline. [Get started on Mac](docs/trial-guide.md)
-- **Android only.** Record and transcribe conversations on your phone without a computer. [Use Android on its own](docs/android-and-sync.md#use-android-on-its-own)
-- **One timeline on both.** Pair your Mac and Android phone to see records from both devices in one timeline. [Connect your devices](docs/android-and-sync.md#pair-your-phone)
+## Where your records go
 
-## Where your data lives
+- Records and audio are encrypted on your devices. Screenshots stay in memory for text recognition. Tacit masks recognized secrets before saving, but it can miss some.
+- Transcription runs on your device by default. Cloud transcription sends speech clips to your provider. Cloud summaries send relevant text. Retrieved records enter the assistant’s conversation. Model providers may charge for usage.
+- Sync is end-to-end encrypted. The optional relay handles encrypted messages only. Tacit collects no telemetry. Update checks send no device information, though the hosting provider sees the request’s IP address.
 
-Records and audio are encrypted on your devices. Tacit reads screen text in memory and discards the screenshot right away.
-
-- **Audio**: transcribed on the device by default. You choose how many days the encrypted original is kept.
-- **Private keys**: replaced with a placeholder before anything is written, so they never reach disk.
-- **Sync**: end-to-end encrypted between your devices. The optional relay mailbox only carries encrypted messages.
-- **Models and AI tools**: if you choose a cloud model for summaries, it receives the relevant text. Records an AI tool retrieves enter that tool’s session.
-
-Tacit collects no telemetry. Update checks carry no device information, but the website host can see their IP address. [Privacy and data](docs/privacy-and-data.md)
-
-## Download and install
-
-On a Mac with Apple silicon and macOS 14 or later:
-
-1. Download the DMG from the [download page](https://tacit.jinso.top/en/download/) and drag Tacit to Applications.
-2. Open Tacit. It is signed with its own certificate, so macOS may block the first launch. Click **Open Anyway** under **System Settings › Privacy & Security**.
-3. Click **Start recording** and grant Accessibility and Microphone access from the setup checklist.
-
-See [Get started](docs/trial-guide.md) for the full steps. On an arm64 phone with Android 9 or later, install the APK from the same download page. The phone records and transcribes without a computer. See [Android & sync](docs/android-and-sync.md).
-
-- Updating: [Mac upgrade instructions](docs/installation.md#mac) and [Android updates](android/README.md).
-- Current development focuses on Mac and Android. The [existing Windows version](https://tacit.jinso.top/en/download/#download-windows) and a [self-hosted server with Docker](docs/server-deployment.md) remain available.
-- Need help? See the [FAQ](docs/faq.md) and [troubleshooting](docs/troubleshooting.md).
+[Data and privacy](docs/privacy-and-data.md) · [Self-hosting](docs/server-deployment.md) · [Existing Windows releases](docs/windows.md)
 
 ## Development
 
@@ -97,7 +75,7 @@ See [Get started](docs/trial-guide.md) for the full steps. On an arm64 phone wit
 | [`windows/`](windows/) | The existing Windows app in Tauri |
 | `packages/`, `plugins/`, `schema/` | Shared record types, built-in sources, and cross-platform fixtures |
 
-To install from source on your Mac, you need [Bun](https://bun.sh) and the Xcode command-line tools:
+On an Apple silicon Mac, install [Bun](https://bun.sh) and the Xcode command-line tools first. The installer replaces the local app and restarts its services.
 
 ```sh
 git clone https://github.com/JinSooo/tacit.git
@@ -105,7 +83,7 @@ cd tacit
 ./install.sh
 ```
 
-Run `./install.sh` again to upgrade. See [Install from source](docs/installation.md#install-from-source) for details. Run the shared checks with `bun run verify`. Repository rules are in [AGENTS.md](AGENTS.md).
+Pull the new version and rerun `./install.sh` to upgrade. See [Install from source](docs/installation.md#install-from-source) for details. Run the shared checks with `bun run verify`. Repository rules are in [AGENTS.md](AGENTS.md).
 
 ## License
 

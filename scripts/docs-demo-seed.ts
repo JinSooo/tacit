@@ -182,7 +182,11 @@ async function withDemo(language: Language, setup: boolean, run: (server: MacRun
     mkdirSync(home, { mode: 0o700 });
     const env = { RA_DATA_DIR: dataDir, RA_PORT: String(port), RA_DB_KEY: randomBytes(32).toString("hex"), TZ: demo.timeZone };
     const config = loadConfig(env);
-    db = new HubDB(join(dataDir, "history.db"), config.dbKey);
+    // The archive is a snapshot of the fictional day. Keep its screen excerpts the
+    // same age on every run without changing production retention or the host clock.
+    db = new HubDB(join(dataDir, "history.db"), config.dbKey, {
+      screenTextClock: setup ? Date.now : () => Date.parse(instant("14:30")),
+    });
     const now = Date.now(), date = setup ? localDateString(now) : demo.date;
     updateGeneral(db, { language });
     if (setup) seedSetup(db, language, now);
@@ -194,7 +198,7 @@ async function withDemo(language: Language, setup: boolean, run: (server: MacRun
       }), { mode: 0o600 });
     }
     server = startServer({
-      db, port, token: config.token, agentToken: config.agentToken,
+      db, port: mode === "--check" ? 0 : port, token: config.token, agentToken: config.agentToken,
       settings: { dataDir, env, mode: "mac",
         keychain: { has: async () => false, set: async () => { throw new Error("Demo keys are disabled"); }, remove: async () => false },
         agents: { home, repo: root, variables: {}, which: cmd => ["claude", "codex"].includes(cmd) ? `/demo/bin/${cmd}` : null,
@@ -239,6 +243,16 @@ async function check(language: Language) {
       console.log(`[${language}] project ${context.project_id}: ${project.thread.id}`);
     }
 
+    const call = demo.activities.find(activity => activity.id === demo.expandedActivity)!;
+    const query = language === "zh" ? "按省" : "province";
+    const results = await get<{ records: { id: string }[] }>("/v1/agent/search", { q: query, tool: "docs-demo" }, true);
+    const handle = results.records.find(record => record.id.replace(/^v:/, "") === call.recordIds[0]);
+    requireDemo(handle, "The homepage question did not find the recording");
+    const answer = await get<{ item: { record_id: string; body: string } }>("/v1/agent/get",
+      { id: handle.id, level: "detail", tool: "docs-demo" }, true);
+    requireDemo(answer.item.record_id === call.recordIds[0] && call.lines.every(line =>
+      answer.item.body.includes(line.text[language])), "The homepage source differs from the recording");
+    console.log(`[${language}] search "${query}" → get: verified ${call.id} transcript`);
     const q = demo.search.query[language], id = demo.search.record;
     const search = await get<{ records: { id: string }[] }>("/v1/agent/search", { q, tool: "docs-demo" }, true);
     // Search hits carry a version handle ("v:<record version>").
