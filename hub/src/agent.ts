@@ -124,19 +124,47 @@ function truncateOpen(text: string, lang: Lang) {
 
 const recordTier = (source: string) => SKELETON_SOURCES.has(source) ? 1 : 0;
 
-// Corrections withdraw cached prose, but user-edited facts survive. A summary can repeat a
-// fact or a quote anywhere in its text. Only its individual public sources can then be shared.
-function shareableSummary(table: "threads" | "projects") {
+// A digest may retain earlier frames, superseded facts and quotes. We only need to
+// distinguish none, some and all, so repeated IDs need no sort or deduplication.
+export function threadInputCountsSQL(hub: HubDB, id: "?" | "child.id") {
+  // A read-only v19 snapshot can predate the sparse visibility index.
+  const visible = hub.frozen ? publicRecord : publicThreadInput;
+  return `
+    WITH inputs(id) AS (
+      SELECT fr.record_id FROM assignments a JOIN frame_records fr ON fr.frame_id=a.frame_id WHERE a.thread_id=${id}
+      UNION ALL SELECT e.value FROM facts f JOIN json_each(f.evidence) e WHERE f.thread_id=${id}
+      UNION ALL SELECT fr.record_id FROM distill_state s JOIN json_each(s.v,'$.frames') f
+        JOIN frame_records fr ON fr.frame_id=f.value WHERE s.k='digest:' || ${id}
+      UNION ALL SELECT json_extract(q.value,'$.record_id') FROM threads t JOIN json_each(t.detail,'$.quotes') q WHERE t.id=${id}
+    )
+    SELECT count(*) AS total, coalesce(sum(${visible}),0) AS allowed
+    FROM inputs LEFT JOIN records r ON r.id=inputs.id`;
+}
+
+// A project digest can quote a child task even when its facts have no project_id.
+// Apply the viewer's all-public test before LIMIT so withheld hits cannot consume a page.
+function shareableSummary(table: "threads" | "projects", hub: HubDB) {
   const thread = table === "threads";
-  const owner = thread ? "a.thread_id=threads.id" : "a.thread_id IN (SELECT id FROM threads WHERE project_id=projects.id)";
-  const field = thread ? "thread_id" : "project_id";
-  return `(NOT EXISTS (SELECT 1 FROM assignments a WHERE ${owner})
+  const inputs = thread ? `(NOT EXISTS (SELECT 1 FROM assignments a WHERE a.thread_id=threads.id)
       OR EXISTS (SELECT 1 FROM assignments a JOIN frame_records fr ON fr.frame_id=a.frame_id
-        JOIN records r ON r.id=fr.record_id WHERE ${owner} AND ${publicRecord}))
+        JOIN records r ON r.id=fr.record_id WHERE a.thread_id=threads.id AND ${publicRecord}))`
+    : `EXISTS (SELECT 1 FROM threads WHERE project_id=projects.id)
+      AND NOT EXISTS (SELECT 1 FROM threads child WHERE child.project_id=projects.id
+        AND (SELECT allowed=0 OR allowed<>total FROM (${threadInputCountsSQL(hub, "child.id")})))`;
+  return `${inputs}
     AND NOT EXISTS (SELECT 1 FROM derived_record_refs ref LEFT JOIN records r ON r.id=ref.record_id
       WHERE ref.kind='${thread ? "thread" : "project"}' AND ref.owner_id=${table}.id AND NOT ${publicRecord})
-    AND NOT EXISTS (SELECT 1 FROM facts f JOIN json_each(f.evidence) e LEFT JOIN records r ON r.id=e.value
-      WHERE f.${field}=${table}.id AND f.invalid_at IS NULL AND NOT ${publicRecord})`;
+    AND NOT EXISTS (SELECT 1 FROM facts f LEFT JOIN json_each(f.evidence) e LEFT JOIN records r ON r.id=e.value
+      WHERE ${thread ? "f.thread_id=threads.id AND f.invalid_at IS NULL" : "f.project_id=projects.id"} AND NOT ${publicRecord})`;
+}
+
+// A review tracks omitted records for bookkeeping. Only the model inputs and any
+// removed activity can invalidate its overview. Legacy reviews have one input list.
+export function shareableDayOverview(original: ReviewDetail | null, visible: number, retained: number,
+  isPublic: (id: string) => boolean) {
+  const inputs = original?.polished_segments?.flatMap(segment => segment.model_dependencies ?? segment.dependencies)
+    ?? original?.record_ids ?? [];
+  return visible === retained && inputs.length > 0 && inputs.every(isPublic);
 }
 
 function compactContext(value: unknown) {
@@ -255,7 +283,7 @@ export class AgentReads {
 
   private readableThreads() {
     // Historical now snapshots may name a task no longer in the live list. Check its sources by ID.
-    const query = this.hub.db.prepare(`SELECT 1 FROM (SELECT ? AS id) threads WHERE ${shareableSummary("threads")}`);
+    const query = this.hub.db.prepare(`SELECT 1 FROM (SELECT ? AS id) threads WHERE ${shareableSummary("threads", this.hub)}`);
     return (id: string) => !!query.get(id);
   }
 
@@ -466,7 +494,7 @@ export class AgentReads {
 
   private summaryView(table: "threads" | "projects", id: string, level: string) {
     const item = this.store.view(table, id, level);
-    if (!item || this.hub.db.prepare(`SELECT 1 FROM ${table} WHERE id=? AND ${shareableSummary(table)}`).get(id)) return item;
+    if (!item || this.hub.db.prepare(`SELECT 1 FROM ${table} WHERE id=? AND ${shareableSummary(table, this.hub)}`).get(id)) return item;
     // store.view already checks historical facts and filters the evidence records in SQL.
     const facts = item.facts as Fact[] | undefined;
     const refs = versionReferences(this.hub.db, facts?.flatMap(f => f.evidence) ?? []);
@@ -478,8 +506,8 @@ export class AgentReads {
   // here because the date get deliberately omits member IDs from its response.
   private hiddenDayRecords(date: string) {
     const visible = this.hub.frozen ? publicRecord : publicThreadInput;
-    return new Set(this.hub.db.prepare<[string], string>(`SELECT r.id FROM derived_record_refs ref
-      CROSS JOIN records r ON r.id=ref.record_id WHERE ref.kind='day' AND ref.owner_id=? AND NOT (${visible})`)
+    return new Set(this.hub.db.prepare<[string], string>(`SELECT ref.record_id FROM derived_record_refs ref
+      LEFT JOIN records r ON r.id=ref.record_id WHERE ref.kind='day' AND ref.owner_id=? AND NOT (${visible})`)
       .pluck().all(date));
   }
 
@@ -487,14 +515,23 @@ export class AgentReads {
     const row = this.store.dayView(date, options);
     if (!row?.detail) return row;
     const hidden = this.hiddenDayRecords(date);
-    if (!hidden.size) return row;
     const original = this.store.day(date)?.detail as ReviewDetail;
-    const allowed = new Set(original.items?.filter(item => !hidden.has(item.id.split(":")[0]!) &&
-      canShareTimelineItem(item, original, id => !hidden.has(id))).map(item => item.id));
-    row.brief = null;
-    row.detail.summary = null;
-    delete row.detail.timeline;
-    row.detail.items = row.detail.items?.filter((item: ReviewItem) => item.kind === "focus" || allowed.has(item.id));
+    const isPublic = (id: string) => !hidden.has(id);
+    const visible = (row.detail.items ?? []) as ReviewItem[];
+    const members = new Map(original.items?.map(item => [item.id, item]));
+    const items = visible.filter(item => {
+      if (item.kind === "focus") return true;
+      const full = members.get(item.id);
+      return full && isPublic(item.id.split(":")[0]!) &&
+        canShareTimelineItem({ ...item, record_ids: full.record_ids }, original, isPublic);
+    });
+    if (!shareableDayOverview(original, visible.length, items.length, isPublic)) {
+      row.brief = null;
+      row.detail.summary = null;
+      delete row.detail.timeline;
+    }
+    if (row.detail.items) row.detail.items = items;
+    if (row.detail.omitted_record_ids) row.detail.omitted_record_ids = row.detail.omitted_record_ids.filter(isPublic);
     return row;
   }
 
@@ -568,7 +605,7 @@ export class AgentReads {
     const shareText = !hidden.size || "excerpt" in item || canShareTimelineItem(item, this.store.day(date)?.detail, rid => !hidden.has(rid));
     const value = { notice: this.notice, kind: "segment", item: shareText ? timelineSegment(date, item) : { id: handle },
       evidence, next_cursor: null as string | null };
-    const excerpt = recordSearchExcerpt(this.hub, []);
+    const excerpt = recordSearchExcerpt(this.hub, [], "public");
     const members = this.hub.db.prepare<[string], { id: string; t_start_ms: number; t_start: string; source: string }>(`
       SELECT r.id,r.t_start_ms,r.t_start,r.source FROM records r WHERE r.id IN (SELECT value FROM json_each(?))
       AND ${publicRecord} ORDER BY r.t_start_ms,r.id`).all(JSON.stringify(item.record_ids ?? []));
@@ -628,7 +665,7 @@ export class AgentReads {
     };
     const records = this.hub.list(rp, recordOptions);
     const strictPage = records.records.slice(0, limit);
-    const excerptFor = strictPage.length ? recordSearchExcerpt(this.hub, terms) : undefined;
+    const excerptFor = strictPage.length ? recordSearchExcerpt(this.hub, terms, "public") : undefined;
     for (const record of strictPage) {
       const { body, participant_match, ...r } = record, excerpt = participant_match?.text ?? excerptFor!(r.title!, body ?? "");
       const item = participant_match ? {
@@ -641,7 +678,7 @@ export class AgentReads {
     const includeSummaries = !!q && source === null && device === null;
     for (const kind of includeSummaries ? ["threads","projects"] as const : []) {
       const { where, args } = summaryMatches(kind, terms);
-      where.push(shareableSummary(kind));
+      where.push(shareableSummary(kind, this.hub));
       if (project) { where.push(kind === "threads" ? "project_id=?" : "id=?"); args.push(project); }
       if (times.from !== null) { where.push("COALESCE(last_ms,0)>=?"); args.push(times.from); }
       if (times.to !== null) { where.push("COALESCE(last_ms,0)<=?"); args.push(times.to); }
@@ -672,7 +709,7 @@ export class AgentReads {
     const page = candidates.slice(0,limit), result: Record<keyof SearchCursor, Item[]> = { threads: [],projects: [],records: [] };
     let notice = this.notice;
     if (!candidates.length) {
-      const hasRecords = this.hub.db.prepare("SELECT 1 FROM records LIMIT 1").get();
+      const hasRecords = this.hub.db.prepare(`SELECT 1 FROM records r WHERE ${publicRecord} LIMIT 1`).get();
       notice = hasRecords
         ? "Tacit has saved records. This search returned no matches. Try fewer or different keywords, a wider date range, or fewer filters."
         : "Tacit has no saved records yet. Open Tacit, start recording, and retry after a record has been saved.";
@@ -706,7 +743,7 @@ export class AgentReads {
         const record = this.hub.stored(match.id);
         if (!record) continue;
         const { id, match_mode, matched_terms, missing_terms } = match;
-        const item = { ...searchRecord(record, approximateRecordExcerpt(this.hub, match, record.title, record.body)),
+        const item = { ...searchRecord(record, approximateRecordExcerpt(this.hub, match, record.title, record.body, "public")),
           match_mode, matched_terms, missing_terms };
         approximate_records.push(item);
         if (!fitsResponse({ ...value, approximate_records, hint })) { approximate_records.pop(); continue; }

@@ -143,6 +143,7 @@ test("context 精确、子目录和最长仓库匹配，路径前缀不误配", 
   // MCP 的 project 主动查询不带 event。
   expect((await read("/v1/agent/context?tool=codex&cwd=/synthetic/foo")).project_id).toBe("p");
   thread();
+  assigned("t", false);
   expect(await context("/synthetic/foobar")).toEqual({ text: "", project_id: null, tokens_est: 0 });
   const search = await read("/v1/agent/search?tool=codex&cwd=/synthetic/foobar&q=合成项目p");
   expect(search.projects).toEqual([]);
@@ -548,6 +549,7 @@ test("非参数错误失败仍写审计，参数错误不写，鉴权和 Host �
 
 test("search 跨种类统一分页、时间范围及私密原文过滤", async () => {
   project("p","/synthetic/foo","needle 摘要"); thread("t",{ brief: "needle 摘要",last_ms: 2000 });
+  assigned("t", false);
   const records = [fixture({ title: "needle",sensitivity: "private",t_start: new Date(3000).toISOString() }),fixture({ title: "needle",device: "other",t_start: new Date(1000).toISOString() })];
   ctx.db.ingest(records);
   let cursor: string | null = null; const ids: string[] = [];
@@ -620,7 +622,7 @@ test("timeline 显示 App 当天概述和活动，往日草稿也能沿编号续
   expect(ctx.db.ingest([first, screen, draft]).accepted).toBe(3);
   const reviewed = first.t_start.slice(0, 10), unreviewed = draft.t_start.slice(0, 10);
   const summary = "The test lamp was checked.";
-  store.upsertDay({ date: reviewed, brief: summary, detail: { summary, items: [savedActivity(first)] } });
+  store.upsertDay({ date: reviewed, brief: summary, detail: { summary, record_ids: [first.id], items: [savedActivity(first)] } });
   const response = await call(`/v1/agent/timeline?tool=codex&from=${reviewed}&to=${unreviewed}`);
   const json = await response.text(), { days, next_cursor } = JSON.parse(json);
   expect(days.map((day: any) => day.date)).toEqual([unreviewed, reviewed]);
@@ -732,6 +734,7 @@ test("timeline 和 search 保留有效 JSON 和游标，分页不遗漏也不重
 test("Agent 搜索为同一屏幕上下文选代表，翻页不会重新出现短片段", async () => {
   project("p", "/synthetic", "needle 项目");
   thread("t", { brief: "needle 事项" });
+  assigned("t", false);
   const base = Date.parse("2026-11-08T10:00:00+09:00");
   const window = { app: "synthetic.screen", window: "合成文档", url: "https://example.invalid/one" };
   const screen = (start: number, duration: number, overrides: Parameters<typeof fixture>[0] = {}) => fixture({
@@ -864,6 +867,7 @@ test("append：新增、同内容去重、内容变化挂修正、拦密钥、�
 test("Agent 搜索主体优先、层内时间和 id 倒序，跨层分页不重不漏且普通列表不变", async () => {
   project("p", "/synthetic/foo", "layerneedle 项目");
   thread("t", { brief: "layerneedle 事项" });
+  assigned("t", false);
   const sources = ["mac.screen", "mac.browser", "mac.app", "manual.note", "codex.session", "wechat.chat"];
   const records = sources.map((source, i) => fixture({ source, source_ref: `synthetic-layer-${i}`, title: "layerneedle", body: "正文", t_start: new Date(i < 3 ? 9000 : i === 3 ? 2000 : 1000).toISOString() }));
   expect(ctx.db.ingest(records).accepted).toBe(records.length);
