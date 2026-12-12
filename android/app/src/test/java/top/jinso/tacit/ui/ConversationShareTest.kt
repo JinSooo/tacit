@@ -2,6 +2,9 @@ package top.jinso.tacit.ui
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.io.File
+import org.json.JSONArray
+import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.core.HistoryRecord
 
 class ConversationShareTest {
@@ -35,5 +38,29 @@ class ConversationShareTest {
             "2026 年 12 月 6 日 09:00\n\n我\n蓝纸放在窗边。\n\n准备检查。",
             conversationShareText(null, "2026 年 12 月 6 日 09:00", null, emptyList(), paragraphs) { it },
         )
+    }
+
+    @Test fun minimalShareMatchesDesktopAndContainsNoHeaderOrAttribution() {
+        val cases = JSONArray(File("../../schema/fixtures/conversation-share.json").readText())
+        for (index in 0 until cases.length()) {
+            val row = cases.getJSONObject(index)
+            val turns = row.getJSONArray("turns")
+            val blocks = List(turns.length()) { i ->
+                val turn = turns.getJSONObject(i)
+                ConversationParagraph(TranscriptLine(turn.getString("speaker"), turn.getString("text")), emptyList())
+            }
+            val preview = conversationPreview(if (row.isNull("summary")) null else row.getString("summary"), blocks) { it }
+            assertEquals(if (row.isNull("preview")) null else row.getString("preview"), preview?.text(false))
+        }
+    }
+
+    @Test fun readableShareDoesNotIncludeTheSummaryOrEmptyTurns() {
+        val preview = conversationPreview("Only the brief", listOf(
+            ConversationParagraph(TranscriptLine("对方 1", " "), emptyList()),
+            ConversationParagraph(TranscriptLine("我", "First."), emptyList()),
+            ConversationParagraph(TranscriptLine("Lark", "Second."), emptyList(), named = true),
+        )) { "Me" }!!
+        assertEquals("Only the brief", preview.text(false))
+        assertEquals("Me\nFirst.\n\nLark\nSecond.", preview.text(true))
     }
 }

@@ -220,6 +220,25 @@ internal fun ConversationDetail(
     }
     val canExport = LocalContentActive.current && currentReading != null && dateTime != null &&
         currentReading.transcripts.any { it.revision.body.isNotBlank() }
+    var preview by remember(transcripts, summary, format.lang) { mutableStateOf<ConversationPreview?>(null) }
+    fun sharePreview(): ConversationPreview? {
+        if (!canExport || currentContent == null ||
+            vault.changes.value != currentContent.vaultVersion || audio.changes.value != currentReading.audioVersion) return null
+        val spellings = summary?.nameSpellings.orEmpty().groupBy { it.source }
+        val shown = if (spellings.isEmpty()) currentReading.paragraphs else currentReading.paragraphs.map { paragraph ->
+            val (words, _) = spellConversationParagraph(paragraph, spellings)
+            paragraph.copy(line = paragraph.line.copy(text = words))
+        }
+        return conversationPreview(summary?.summary, shown) { speakerDisplayName(it, format.lang, strings) }
+    }
+    val active = LocalContentActive.current
+    preview?.takeIf { currentContent != null && active }?.let { shown ->
+        ConversationShareDialog(shown, hasPrivate, dismiss = { preview = null }, enabled = canExport) { body ->
+            preview = null
+            // A correction, removal or relisten can arrive between opening the dialog and tapping Share.
+            if (sharePreview() != shown || !shareRecordText(context, body)) notify(strings.text(R.string.operation_failed))
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         // One bar at a time. In landscape the IME can leave room for just a field and a bar.
         if (!edits.active || transcripts.isNullOrEmpty()) PageBar("", onBack) {
@@ -232,7 +251,8 @@ internal fun ConversationDetail(
                 copied = true
             }) { CopyCheckIcon(copied, strings.text(R.string.copy_conversation)) }
             IconButton(enabled = canExport, onClick = {
-                exportText()?.let { if (!shareRecordText(context, it)) notify(strings.text(R.string.operation_failed)) }
+                preview = sharePreview()
+                if (preview == null) notify(strings.text(R.string.conversation_unavailable))
             }) { Icon(PhIcons.Share, strings.text(R.string.share_conversation)) }
         }
         // Loading → the conversation as a cross-fade; the loading line itself only shows after a noticeable wait.

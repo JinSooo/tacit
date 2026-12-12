@@ -55,6 +55,8 @@ class AudioRecorderService : Service() {
             val log = { line: String -> android.util.Log.i("TacitVoiceStats", line); Unit }
             Thread {
                 VoiceDiagnostics.report(runtime).lines().forEach(log)
+                val uploads = runtime.app.vault.withOperationJournal { audioUploadTimes() }.orEmpty()
+                log(audioUploadReport(uploads))
             }.start()
             writer.println("voice-stats: see logcat tag TacitVoiceStats")
         } else super.dump(fd, writer, args)

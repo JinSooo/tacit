@@ -561,8 +561,28 @@ internal class AudioRuntime private constructor(val context: Context) {
         preparation.value = preparation.value.finished(error)
         modelCancellation = null
     }
+    // Use the recording worker so a download never races an ASR write or resurrects a removed clip.
+    private fun trackModelWait(started: Boolean) {
+        val at = System.currentTimeMillis()
+        submit {
+            requireInitialized()
+            val next = when {
+                models.current() != null -> AudioStage.QUEUE
+                started -> AudioStage.MODEL_PREPARATION
+                else -> AudioStage.NO_MODEL
+            }
+            val clips = synchronized(lock) { store.clips() }
+            for (clip in clips) synchronized(lock) {
+                val stage = clip.audioStage()
+                if (stage == AudioStage.NO_MODEL || stage == AudioStage.MODEL_PREPARATION) {
+                    if (clip.moveAudioStage(next, at) && store.exists(clip.audioClipId())) store.saveClip(clip)
+                }
+            }
+        }
+    }
     fun downloadModels(): CompletableFuture<Unit> {
         val cancellation = beginModelPreparation(SpeechPreparationPhase.DOWNLOADING)
+        trackModelWait(started = true)
         return CompletableFuture.supplyAsync({
             val stage = models.download(cancellation) { bytes, _ ->
                 val label = if (bytes == 0L) R.string.model_connecting_download else R.string.model_downloading
@@ -584,6 +604,7 @@ internal class AudioRuntime private constructor(val context: Context) {
             Unit
         }, modelWorker).whenComplete { _, error ->
             modelFinished(error)
+            trackModelWait(started = false)
             if (error == null) runCatching { AudioMaintenanceWorker.scheduleTagging(app) }
         }
     }
@@ -612,11 +633,13 @@ internal class AudioRuntime private constructor(val context: Context) {
     }
     fun importModels(install: () -> java.io.File): CompletableFuture<Unit> {
         beginModelPreparation(SpeechPreparationPhase.IMPORTING)
+        trackModelWait(started = true)
         return prepareModel {
             updateModelPreparation(SpeechPreparationPhase.IMPORTING, 0, UiMessage(R.string.model_importing))
             replaceSpeechEngine(::closeEngine, ::schedule, install)
         }.whenComplete { _, error ->
             modelFinished(error)
+            trackModelWait(started = false)
             if (error == null) runCatching { AudioMaintenanceWorker.scheduleTagging(app) }
         }
     }
@@ -686,7 +709,12 @@ internal class AudioRuntime private constructor(val context: Context) {
                 store.preloadIndex()
                 val clip = synchronized(lock) {
                     if (token == generation && allowed() && !isForgotten(start, start + copy.size * 1000L / SAMPLE_RATE)) {
-                        store.add(copy, start, scope, captureRun, captureElapsed)
+                        store.add(copy, start, scope, captureRun, captureElapsed,
+                            initialStage = when {
+                                models.current() != null -> AudioStage.QUEUE
+                                preparation.value.busy -> AudioStage.MODEL_PREPARATION
+                                else -> AudioStage.NO_MODEL
+                            })
                     } else null
                 }
                 if (clip != null && destination != null && scope != null) {
