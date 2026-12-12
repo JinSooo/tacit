@@ -220,11 +220,11 @@ test("Android Ask contract matches the shared registration", () => {
 
 for (const sample of askAnswers) {
   test(`shared Ask answers: ${sample.name}`, () => {
-    const evidence = sample.evidence.map((item: { n: number; quote: string; root?: string; at?: string }) => ({
-      ...item, id: `fixture-${item.n}`, record_id: item.root ?? `fixture-${item.n}`, version_id: `fixture-${item.n}`,
+    const evidence = sample.evidence.map((item: { n: number; quote: string; root?: string; version?: string; at?: string }) => ({
+      ...item, id: `fixture-${item.n}`, record_id: item.root ?? `fixture-${item.n}`, version_id: item.version ?? `fixture-${item.n}`,
       title: "Fixture", source: "android.audio", t_start: item.at ?? "2026-12-10T16:00:00+08:00",
     }));
-    const queries = [{ keywords: "灯塔", from: null, to: null, source: null }];
+    const queries = (sample.keywords ?? ["灯塔"]).map(keywords => ({ keywords, from: null, to: null, source: null }));
     const result = checkAskAnswer(sample.output.sentences, evidence, queries,
       { question: sample.question ?? "", language: sample.language === "en" ? "en" : "zh" }, sample.partial);
     expect(result.queries).toEqual(queries);
@@ -272,17 +272,22 @@ for (const sample of askLookups) {
     }
     const query = (keywords: string) => ({ keywords, from: null, to: null, source: null });
     const { calls, deps } = fakeModel([
-      ...(sample.more.length ? [answer([], "need_more", sample.more.map(query))] : []),
+      ...(sample.more.length ? [answer([], "need_more", sample.more.map(query))]
+        : sample.decisionLookup ? [answer([{ text: "折页用蓝色。", cites: [1] }])] : []),
       answer([{ text: "黛青色", cites: [sample.count] }]),
     ], { queries: sample.queries.map(query), date_range: null });
     const result = await ask(ctx.db, { question: "折页用什么颜色？" }, deps);
-    expect(calls).toHaveLength(sample.more.length ? 3 : 2);
+    expect(calls).toHaveLength(sample.more.length || sample.decisionLookup ? 3 : 2);
+    if (sample.decisionLookup) {
+      expect(calls[1]!.prompt).not.toContain("黛青色");
+      expect(result.queries.map(q => q.keywords)).toEqual([...sample.queries, ...sample.more, sample.decisionLookup]);
+    }
     const prompt = calls.at(-1)!.prompt;
     expect(prompt).not.toContain("私密内容");
     for (const term of sample.expected) expect(prompt).toContain(term);
     expect(prompt.match(/^\[\d+\] /gm)).toHaveLength(sample.count);
     expect(result).toMatchObject({ status: "answered", evidence: [{ n: sample.count, quote: expect.stringContaining("黛青色") }] });
-    if (sample.count === 2) {
+    if (sample.count === 2 && !sample.decisionLookup) {
       const row = ctx.db.db.prepare("SELECT args FROM agent_reads WHERE kind='ask'").get() as { args: string };
       expect(JSON.parse(row.args).record_result_count).toBe(1);
     }
