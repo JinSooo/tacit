@@ -115,13 +115,86 @@ private val sensitive = AskContract.guard("sensitive")
 private val intro = AskContract.guard("intro")
 private val trailing = AskContract.guard("trailing")
 
+private val pair = AskContract.guard("pair")
+private val proposal = AskContract.guard("proposal")
+private val decision = AskContract.guard("decision")
+private val heading = AskContract.guard("heading")
+private val clause = AskContract.guard("clause")
+private val all = AskContract.guard("all")
+private val recordScope = AskContract.guard("recordScope")
+private val generic = AskContract.guard("generic")
+private val protectedPair = AskContract.guard("protectedCompound")
+
+private fun AskEvidence.preliminary() = proposal.containsMatchIn(quote) && !decision.containsMatchIn(quote)
+private fun AskEvidence.content() = quote.replace(speechMarker, "").trim().lowercase()
+
+private fun separated(word: String, text: String): Boolean {
+    if (!pair.matches(word) || protectedPair.containsMatchIn(word) || generic.matches(word)) return false
+    val index = text.indexOf(word[0])
+    return index >= 0 && word[1] in text.drop(index + 1).take(9)
+}
+
+/** The heading is shared by a whole project. Match the particular matter even in the same version. */
+private fun sameMatter(old: AskEvidence, other: AskEvidence, keywords: List<String>, wording: String): Boolean {
+    val a = old.content()
+    val b = other.content()
+    val prefix = heading.find(a)?.value
+    val offset = if (prefix != null && b.startsWith(prefix)) prefix.length else 0
+    val left = a.drop(offset)
+    val right = b.drop(offset)
+    return keywords.any { word ->
+        if (word.length < 2 || generic.matches(word) || change.containsMatchIn(word) || proposal.containsMatchIn(word)) return@any false
+        if (offset > 0 && word in left && separated(word, wording) && separated(word, right)) return@any true
+        if (word !in wording || word !in left || word !in right) return@any false
+        if (offset == 0 && a.startsWith(word) && b.startsWith(word)) {
+            val next = a.drop(word.length).take(2)
+            listOf(a, b).any {
+                val tail = it.drop(word.length).trim()
+                change.find(tail)?.range?.first == 0 || decision.find(tail)?.range?.first == 0
+            } || next.trim().length == 2 && b.drop(word.length).startsWith(next)
+        } else true
+    }
+}
+
+/** Use one available second-round slot. Keep the exact same date and source filters. */
+internal fun decisionLookup(
+    question: String, language: AppLang, queries: List<AskQuery>, evidence: List<AskEvidence>, raw: JSONArray,
+): AskQuery? {
+    val cited = checkCitations(raw, evidence.map(AskEvidence::n)).cited
+    val refs = if (cited.isEmpty()) evidence else evidence.filter { it.n in cited }
+    if (refs.isEmpty() || !refs.all(AskEvidence::preliminary)) return null
+    val draft = refs.first().content()
+    val title = heading.find(draft)?.groupValues?.get(1).orEmpty()
+    val wording = question.lowercase()
+    fun tried(words: String) = queries.any { it.keywords.equals(words, ignoreCase = true) }
+    var fallback: AskQuery? = null
+    for (query in queries) {
+        val words = query.keywords.split(' ').filter { it.isNotEmpty() && it.lowercase() in draft && !proposal.containsMatchIn(it) }
+        if (words.isEmpty()) continue
+        val shared = words.filter { it.lowercase() in wording && !generic.matches(it) }
+        val subject = shared.firstOrNull { it.lowercase() in title && it.length >= 2 }
+        val split = words.firstOrNull { it !in wording && separated(it, wording) && it !in title }
+        if (subject != null && split != null) {
+            val keywords = "$subject ${split[0]} ${split[1]}"
+            if (!tried(keywords) && keywords.length <= AskContract.maxKeywordLength) return query.copy(keywords = keywords)
+        }
+        var keywords = shared.ifEmpty { words }.joinToString(" ")
+        val headingOnly = keywords.lowercase() in title
+        if (headingOnly || tried(keywords)) keywords += " " + AskContract.prompts(language).getString("decisionKeyword")
+        if (keywords.length > AskContract.maxKeywordLength || tried(keywords)) continue
+        if (!headingOnly) return query.copy(keywords = keywords)
+        if (fallback == null) fallback = query.copy(keywords = keywords)
+    }
+    return fallback
+}
+
 private fun states(quote: String, claim: String): Boolean {
     val source = quote.replace(trailing, "")
     val text = claim.replace(trailing, "")
     if (text.isEmpty() || !source.endsWith(text)) return false
     if (source == text) return true
     val prefix = source.dropLast(text.length)
-    return intro.containsMatchIn(prefix) && !negative.containsMatchIn(prefix)
+    return intro.containsMatchIn(prefix) && !negative.containsMatchIn(prefix) && !proposal.containsMatchIn(prefix)
 }
 
 /** Applies only to local model output. The computer already checked against its full set of passages. */
@@ -132,45 +205,60 @@ internal fun checkAskAnswer(
     val known = evidence.associateBy(AskEvidence::n)
     val lines = checkCitations(raw, known.keys.toList()).sentences
     val p = AskContract.prompts(language)
-    val sample = known.keys.take(AskContract.maxCitations)
-    val wording = (listOf(question) + lines.map(AskSentence::text)).map { it.replace(calendar, " ") }
-    val aggregate = wording.any(counts::containsMatchIn)
-    val total = aggregate || wording.any(quantityQuestion::containsMatchIn)
-    val extremes = wording.any(whole::containsMatchIn)
-    val keywords = queries.flatMap { it.keywords.split(' ') }.filter(String::isNotEmpty)
+    val request = question.replace(calendar, " ")
+    val keywords = queries.flatMap { it.keywords.lowercase().split(' ') }.filter(String::isNotEmpty)
     val quoted = mutableSetOf<Int>()
     val sentences = mutableListOf<AskSentence>()
-    fun statedAmount(line: AskSentence) = line.cites.any { n ->
-        val quote = known.getValue(n).quote
-        ((!aggregate && evidence.size == 1) || counts.containsMatchIn(quote)) && states(quote, line.text) &&
-            quantity.containsMatchIn(line.text.replace(speechMarker, "").replace(calendar, " "))
-    }
-    if (sample.isNotEmpty() && total && (partial || lines.isEmpty() || !lines.all(::statedAmount))) {
-        val count = evidence.distinctBy(AskEvidence::recordId).size
-        sentences += AskSentence(p.getString("recordCount").replace("{count}", count.toString()), sample)
-    } else if (sample.isNotEmpty() && partial && extremes) {
-        sentences += AskSentence(p.getString("incomplete"), sample)
-    } else for (line in lines) {
+    val onlyDrafts = lines.all { line -> line.cites.all { known.getValue(it).preliminary() } }
+    for (line in lines) {
         val refs = line.cites.map(known::getValue)
+        val wording = (question + " " + line.text).lowercase()
+        fun related(item: AskEvidence) = refs.any { sameMatter(it, item, keywords, wording) }
         val newer = evidence.filter { item ->
-            change.containsMatchIn(item.quote) && item.n !in line.cites && refs.any { old ->
-                item.versionId == old.versionId || (item.start > old.start && keywords.any { word ->
-                    old.quote.contains(word, ignoreCase = true) && item.quote.contains(word, ignoreCase = true)
-                })
+            item.n !in line.cites && refs.any { old ->
+                (change.containsMatchIn(item.quote) || old.preliminary() && decision.containsMatchIn(item.quote)) &&
+                    (item.versionId == old.versionId || item.start > old.start) && sameMatter(old, item, keywords, wording)
             }
         }.maxByOrNull(AskEvidence::start)
-        val risky = sensitive.containsMatchIn(question) || (listOf(line.text) + refs.map { it.quote.replace(speechMarker, "") }).any {
-            sensitive.containsMatchIn(it) || negative.containsMatchIn(it) || change.containsMatchIn(it)
+
+        // A copied instruction can contain “全部” without claiming complete search coverage.
+        val text = line.text.replace(calendar, " ")
+        val direct = refs.size == 1 && states(refs.single().quote, line.text)
+        val aggregate = counts.containsMatchIn(request) || !direct && counts.containsMatchIn(text)
+        val total = aggregate || quantityQuestion.containsMatchIn(request) || !direct && quantityQuestion.containsMatchIn(text)
+        val extremes = whole.containsMatchIn(request) || text.split(clause).any { part ->
+            whole.containsMatchIn(part) && (recordScope.containsMatchIn(part) || whole.containsMatchIn(all.replaceFirst(part, "")) ||
+                refs.none { part.trim() in it.quote })
         }
-        if (newer == null && refs.none { it.n <= quoteOnlyThrough } &&
-            (!risky || (refs.size == 1 && states(refs.single().quote, line.text)))) {
+        val first = refs.first()
+        val singleDecision = evidence.size == 1 || decision.containsMatchIn(first.quote) && !first.preliminary() &&
+            evidence.all { it == first || it.preliminary() && it.start < first.start && related(it) }
+        val amount = direct && ((!aggregate && singleDecision) || counts.containsMatchIn(first.quote)) &&
+            quantity.containsMatchIn(line.text.replace(speechMarker, "").replace(calendar, " "))
+        val warnCount = total && (partial || !amount) && (aggregate || newer == null && !onlyDrafts)
+        if (warnCount || partial && extremes) {
+            val count = evidence.distinctBy(AskEvidence::recordId).size
+            val warning = if (warnCount) p.getString("recordCount").replace("{count}", count.toString()) else p.getString("incomplete")
+            val cites = line.cites.toMutableList()
+            if (warnCount) for (item in evidence) {
+                if (cites.size >= AskContract.maxCitations) break
+                if (item.n !in cites && (refs.any { it.recordId == item.recordId || it.quote == item.quote } || related(item))) cites += item.n
+            }
+            if (sentences.none { it.text == warning }) sentences += AskSentence(warning, cites)
+            continue
+        }
+        val risky = sensitive.containsMatchIn(question) || (listOf(line.text) + refs.map { it.quote.replace(speechMarker, "") }).any {
+            sensitive.containsMatchIn(it) || negative.containsMatchIn(it) || change.containsMatchIn(it) || proposal.containsMatchIn(it)
+        }
+        if (newer == null && !onlyDrafts && refs.none { it.n <= quoteOnlyThrough } && (!risky || direct)) {
             sentences += line
             continue
         }
         for (item in listOfNotNull(newer) + refs) {
             if (!quoted.add(item.n)) continue
-            val text = if (item.quote.isNotEmpty()) p.getString("quoted").replace("{quote}", item.quote) else p.getString("uncertain")
-            sentences += AskSentence(text, listOf(item.n))
+            val quote = if (item.quote.isNotEmpty()) p.getString("quoted").replace("{quote}", item.quote) else p.getString("uncertain")
+            val prefix = if (onlyDrafts && (newer == null || newer.preliminary()) && quoted.size == 1) p.getString("preliminary") else ""
+            sentences += AskSentence(prefix + quote, listOf(item.n))
         }
     }
     val bounded = sentences.take(AskContract.maxSentences)
