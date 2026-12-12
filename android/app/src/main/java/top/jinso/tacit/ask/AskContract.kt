@@ -7,6 +7,8 @@ import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.data.liveDestination
 import top.jinso.tacit.i18n.AppLang
 import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 
 internal object AskContract {
     private val contract = JSONObject(ASK_CONTRACT_JSON)
@@ -237,9 +239,10 @@ internal fun validAskQuestion(question: String) =
 
 internal typealias AskSender = suspend (String, JSONObject) -> JSONObject
 
-internal suspend fun askComputer(question: String, history: List<AskTurn>, language: AppLang, send: AskSender): AskReply {
+internal suspend fun askComputer(question: String, history: List<AskTurn>, language: AppLang, zone: ZoneId, send: AskSender): AskReply {
     val body = JSONObject().put("question", question).put("language", language.code)
         .put("history", JSONArray(history.takeLast(AskContract.maxHistory).map(AskTurn::json)))
+        .put("scope", JSONObject().put("time_zone", if (zone == ZoneOffset.UTC) "UTC" else zone.id))
     return AskReply.read(send("ask", body))
 }
 

@@ -169,9 +169,10 @@ class PhoneAskTest {
         assertTrue(session.history(AskScope.Computer(viewer.copy(device = "new-phone"))).isEmpty())
         val before = session.history(computer)
         suspend fun send(history: List<AskTurn>, expected: List<String>) {
-            askComputer("包装用什么颜色？", history, AppLang.ZH) { op, body ->
+            askComputer("包装用什么颜色？", history, AppLang.ZH, zone) { op, body ->
                 assertEquals("ask", op)
-                assertEquals(setOf("question", "language", "history"), body.keys().asSequence().toSet())
+                assertEquals(setOf("question", "language", "history", "scope"), body.keys().asSequence().toSet())
+                assertEquals("Asia/Taipei", body.getJSONObject("scope").getString("time_zone"))
                 assertEquals("zh", body.getString("language"))
                 assertEquals("包装用什么颜色？", body.getString("question"))
                 assertEquals(expected, body.getJSONArray("history").askObjects().map { it.getString("question") })
