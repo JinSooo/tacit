@@ -373,7 +373,7 @@ test("search appends labeled partial results only below three strict hits and au
     if (count < 3) {
       expect(page.approximate_records.map((record: any) => record.id)).toEqual([hitId(strong.id), hitId(weak.id)]);
       expect(page.approximate_records[1]).toEqual({
-        id: hitId(weak.id), title: weak.title, source: weak.source, t_start: weak.t_start, snippet: partial.weak,
+        id: hitId(weak.id), title: weak.title, source: weak.source, t_start: weak.t_start, snippet: partial.weak, private: true,
         match_mode: "partial_terms", matched_terms: partial.matched_terms, missing_terms: partial.missing_terms,
       });
       expect(page.hint).toContain("verify the original with get");

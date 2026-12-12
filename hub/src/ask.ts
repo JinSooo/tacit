@@ -407,10 +407,15 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
   const base = askLLM(hub, deps);
   // 只有真的发给了模型（没被冷却或内容审核缓存挡下）才算读过，审计据此记账。
   const sent: AskEvidence[] = [];
+  // 一篇原文只记一次读取，但同一版本的每处重点都能单独撤下。
+  const sentMarks = new Set<string>();
   let pending: AskEvidence[] = [], delivered = false;
   const llm = withModelCooldown({ complete: req => {
     delivered = pending.length > 0;
-    for (const item of pending) if (!sent.some(old => old.version_id === item.version_id)) sent.push(item);
+    for (const item of pending) {
+      if (item.mark_id) sentMarks.add(item.mark_id);
+      if (!sent.some(old => old.version_id === item.version_id)) sent.push(item);
+    }
     pending = [];
     return base.complete(req);
   } }, store, now);
@@ -427,7 +432,7 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
     const result = await llm.complete<T>(req);
     pending = [];
     if (delivered && (result.ok || READ_BY_SERVICE.has(modelErrorCategory(classifyModelError(result.error))))) reached = true;
-    if (revision !== contentRevision(hub) || input.scope?.marked_only && withdrawnAskMark(hub, sent)) {
+    if (revision !== contentRevision(hub) || withdrawnAskMark(hub, sentMarks)) {
       discardedCall(hub, result.call_id);
       return { ok: false, error: "unknown" };
     }

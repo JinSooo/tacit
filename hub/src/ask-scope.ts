@@ -46,10 +46,10 @@ export function applyAskScope(query: AskQuery, scope?: AskScope): AskQuery | nul
 }
 
 /** Removing a mark while the model is working does not change the underlying record's revision. */
-export function withdrawnAskMark(hub: HubDB, sent: AskEvidence[]) {
-  if (!sent.length) return false;
+export function withdrawnAskMark(hub: HubDB, marks: ReadonlySet<string>) {
+  if (!marks.size) return false;
   return !!hub.db.prepare("SELECT 1 FROM json_each(?) m WHERE NOT EXISTS (SELECT 1 FROM quote_marks WHERE id=m.value) LIMIT 1")
-    .get(JSON.stringify(sent.map(item => item.mark_id)));
+    .get(JSON.stringify([...marks]));
 }
 
 /** A mark authorizes its selected characters only, never the surrounding body, title or segment summary. */
