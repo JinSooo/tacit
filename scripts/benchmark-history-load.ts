@@ -1,5 +1,6 @@
 // bun scripts/benchmark-history-load.ts [--runs 100 --rows 100000 --linked 20000]
 // A fresh connection clears SQLite's per-connection caches, not the OS file cache.
+import { once } from "node:events";
 import { parseArgs } from "node:util";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { HubDB } from "../hub/src/db.ts";
@@ -11,6 +12,13 @@ import { clock, seed } from "./benchmark-sync-fixture.ts";
 
 const timeout = 3000;
 type Probe = { elapsed: number; timedOut: boolean };
+type Write = { started: number; ended: number };
+const instant = () => performance.timeOrigin + performance.now();
+function ingest(db: HubDB) {
+  const note = fixture({ source: "manual.note", t_start: new Date(clock).toISOString(), body: "虚构的标签校对" });
+  if (db.ingest([note]).accepted !== 1) throw new Error("Ingest failed");
+}
+
 function stats(values: number[]) {
   const sorted = values.slice().sort((a, b) => a - b);
   const p = (n: number) => +sorted[Math.ceil(n * sorted.length) - 1]!.toFixed(2);
@@ -49,37 +57,53 @@ async function run() {
         const groups = [
           { name: "first-pull", fresh: true, op: pull },
           { name: "unchanged", op: pull },
-          { name: "ingest-and-pull", op: (db: HubDB) => {
-            const note = fixture({ source: "manual.note", t_start: new Date(clock).toISOString(), body: "虚构的标签校对" });
-            if (db.ingest([note]).accepted !== 1) throw new Error("Ingest failed");
-            pull(db);
-          } },
+          { name: "ingest-and-pull", op: (db: HubDB) => { ingest(db); pull(db); } },
           { name: "first-search", fresh: true, op: (db: HubDB) => search(db, "织物样本", 30) },
           { name: "single-character-miss", op: (db: HubDB) => search(db, "龘", 0) },
+          // Separate a preceding write from a second connection writing during a pull.
+          { name: "overlapping-ingest", concurrent: true, op: pull },
         ];
         for (const group of groups) {
-          const samples: number[] = [], health: Probe[] = [], opens: number[] = [];
-          for (let i = 0; i < runs; i++) {
-            const openAt = performance.now();
-            const db = group.fresh ? new HubDB(ctx.file, ctx.config.dbKey, {fileMustExist: true}) : ctx.db;
-            if (group.fresh) opens.push(performance.now() - openAt);
-            try {
-              health.push(await new Promise<Probe>((resolve, reject) => {
-                worker.once("error", reject);
-                worker.once("message", () => {
-                  worker.once("message", (result: Probe) => { worker.off("error", reject); resolve(result); });
-                  try {
-                    const start = performance.now();
-                    group.op(db);
-                    samples.push(performance.now() - start);
-                  } catch (e) { reject(e); }
-                });
+          const samples: number[] = [], health: Probe[] = [], opens: number[] = [], writes: number[] = [];
+          let overlaps = 0;
+          const writer = group.concurrent
+            ? new Worker(import.meta.path, { workerData: { file: ctx.file, key: ctx.config.dbKey } }) : null;
+          try {
+            if (writer) await once(writer, "message");
+            for (let i = 0; i < runs; i++) {
+              const openAt = performance.now();
+              const db = group.fresh ? new HubDB(ctx.file, ctx.config.dbKey, {fileMustExist: true}) : ctx.db;
+              if (group.fresh) opens.push(performance.now() - openAt);
+              try {
                 worker.postMessage("start");
-              }));
-            } finally { if (group.fresh) db.close(); }
+                await once(worker, "message");
+                const probe = once(worker, "message");
+                const written = writer ? once(writer, "message") : null;
+                writer?.postMessage("write");
+                const started = instant();
+                group.op(db);
+                const ended = instant();
+                samples.push(ended - started);
+                const [[result], response] = await Promise.all([probe, written]);
+                health.push(result as Probe);
+                if (response) {
+                  const event = response[0] as Write;
+                  writes.push(event.ended - event.started);
+                  if (event.started < ended && event.ended > started) overlaps++;
+                }
+              } finally { if (group.fresh) db.close(); }
+            }
+            if (writer) {
+              writer.postMessage("close");
+              await once(writer, "message");
+              pull(ctx.db);
+            }
+          } finally {
+            if (writer) await writer.terminate();
           }
           console.log(JSON.stringify({ group: group.name, rows, linked, runs, operation: stats(samples),
             open: opens.length ? stats(opens) : undefined, health: stats(health.map(h => h.elapsed)),
+            writer: writes.length ? { ...stats(writes), overlaps } : undefined,
             timeouts: health.filter(h => h.timedOut).length }));
         }
       } finally { await worker.terminate(); }
@@ -88,7 +112,20 @@ async function run() {
 }
 
 if (isMainThread) await run();
-else parentPort!.on("message", async () => {
+else if (workerData.file) {
+  const db = new HubDB(workerData.file, workerData.key, { fileMustExist: true });
+  parentPort!.on("message", action => {
+    if (action === "close") {
+      db.close();
+      parentPort!.postMessage("closed");
+      return;
+    }
+    const started = instant();
+    ingest(db);
+    parentPort!.postMessage({ started, ended: instant() });
+  });
+  parentPort!.postMessage("ready");
+} else parentPort!.on("message", async () => {
   parentPort!.postMessage("ready");
   await Bun.sleep(1);
   const signal = AbortSignal.timeout(timeout);
