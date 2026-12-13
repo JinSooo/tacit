@@ -1,11 +1,19 @@
 <section class="hero" id="hero" aria-labelledby="hero-title">
   <canvas class="grain" aria-hidden="true"></canvas>
   <header class="intro">
-    <h1 id="hero-title" class="hero-title">给你和 <span class="latin">Agent</span> 的个人上下文</h1>
-    <p><span>从聊天、录音和 AI 对话里找回原话。</span><span>接入的 Agent 也能按需查阅。</span></p>
-    <div class="buttons">
-      <a class="action" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}" title="Apple 芯片，macOS 14 或更高版本"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg><span class="full">下载 Mac 版</span><span class="short">Mac 版</span><svg class="down" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v19m-7-7 7 7 7-7"/></svg></a>
-      <a class="action" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}" title="arm64，Android 9 或更高版本"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg><span class="full">下载 Android 版</span><span class="short">Android 版</span><svg class="down" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v19m-7-7 7 7 7-7"/></svg></a>
+    <div class="promise">
+      <h1 id="hero-title" class="hero-title">换个对话，<span>也能接着做。</span></h1>
+      <p><span>Tacit 保存聊天和录音，</span><span>接入的 Agent 可以按需查阅。</span></p>
+      <div class="buttons">
+        <a class="action" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}" title="Apple 芯片，macOS 14 或更高版本"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg><span class="full">下载 Mac 版</span><span class="short">Mac 版</span><svg class="down" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v19m-7-7 7 7 7-7"/></svg></a>
+        <a class="action" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}" title="arm64，Android 9 或更高版本"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg><span class="full">下载 Android 版</span><span class="short">Android 版</span><svg class="down" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v19m-7-7 7 7 7-7"/></svg></a>
+      </div>
+    </div>
+    <div class="exchange">
+      <p class="example-label">新对话</p>
+      <p class="question">帮我写条离线地图的内测通知。</p>
+      <p class="reply"><a href="#beta-date">周五</a>发安卓版内测包。<span>离线地图</span><a href="#beta-pack">一个省一个包</a>，<span>请用<a href="#beta-network">移动数据</a></span>试一次下载。</p>
+      <a class="check" href="#ai">核对三条原话 <span aria-hidden="true">↓</span></a>
     </div>
   </header>
 
@@ -23,14 +31,14 @@
         <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="when-1020" aria-describedby="quote-1020"></button>
         <div class="excerpt">
           <div class="source" id="when-1020"><svg aria-hidden="true"><use href="assets/sources.svg#chat"/></svg>聊天<time datetime="2026-12-02T10:20">12 月 2 日　10:20</time></div>
-          <blockquote id="quote-1020"><span>周五可以，请测试者</span><span>用<em>移动数据</em>试一次地图下载。</span></blockquote>
+          <blockquote id="quote-1020"><span><em>周五</em>可以，请测试者</span><span>用<em>移动数据</em>试一次地图下载。</span></blockquote>
         </div>
       </li>
       <li>
         <button class="thread" type="button" disabled aria-pressed="true" aria-labelledby="when-1310" aria-describedby="quote-1310"></button>
         <div class="excerpt">
           <div class="source" id="when-1310"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg>手机录音<time datetime="2026-12-02T13:10">12 月 2 日　13:10</time></div>
-          <blockquote id="quote-1310"><span>离线下载先<em>按省</em>做，</span><span>一个省一个包。</span></blockquote>
+          <blockquote id="quote-1310"><span>离线下载先按省做，</span><span><em>一个省一个包</em>。</span></blockquote>
         </div>
       </li>
       <li>

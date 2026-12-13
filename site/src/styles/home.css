@@ -36,13 +36,21 @@
 .chapter .link:hover, .closing .link:hover { text-decoration: underline; }
 .chapter svg { width: 24px; height: 24px; flex: none; color: var(--highlight); }
 
-/* Each answer can be checked in place. */
-.exchange .question { font: 600 20px/1.55 var(--serif); color: var(--highlight); text-wrap: balance; }
-.exchange .question + p { margin-top: 16px; color: var(--ink); }
-.exchange .aside, .records span, .answer-source blockquote span, .answer-source time {
+/* The first message proposes a date. Keep its confirmation in view too. */
+.chapter .aside, .records span, .answer-source span {
   display: block; font: 400 14px/1.75 var(--sans); color: var(--muted);
 }
-.exchange .aside { margin-top: 20px; }
+.answer-source { align-self: center; color: var(--ink); }
+.answer-source p + p { margin-top: 24px; }
+.answer-source [id] { scroll-margin-top: min(28svh, 232px); }
+.answer-source #beta-pack { scroll-margin-top: min(40svh, 320px); }
+.answer-source em { font-style: normal; }
+#beta-date:target em, #beta-date:target + p em:first-of-type, .answer-source em:target {
+  color: var(--highlight);
+  font-weight: 600;
+  background: var(--accent-soft);
+}
+
 .home summary {
   display: flex; align-items: center; gap: 16px; cursor: pointer; list-style: none;
   padding-block: 20px; line-height: 1.55; color: var(--ink); font-weight: 500;
@@ -55,11 +63,6 @@
 .home details[open] summary::after { transform: translate(-4px,2px) rotate(225deg); }
 .home summary:hover, .home details[open] summary { color: var(--highlight); }
 .home details { border-bottom: 1px solid var(--line); }
-.answer-source { margin-top: 16px; }
-.answer-source summary { font-size: .94em; color: var(--highlight); padding-block: 12px; }
-.answer-source blockquote { margin: 8px 0 24px; padding-left: 20px; border-left: 2px solid var(--line); }
-.answer-source blockquote p + p { margin-top: 16px; }
-.answer-source time { white-space: nowrap; }
 .answers details:first-child summary { padding-top: 8px; }
 .answers details p { padding: 0 24px 20px 0; }
 .answers p .link { display: inline; margin: 0; font-size: 1em; text-decoration: underline; }

@@ -1,20 +1,13 @@
 <section class="chapter" id="ai" aria-labelledby="ai-title">
   <header>
-    <h2 id="ai-title">换个对话，也能接着做</h2>
-    <p>内测时间在群聊里，地图怎么分包在手机录音里。接入 Tacit 后，Agent 可以查到两边的原话，帮你写通知。</p>
+    <h2 id="ai-title">通知里的细节从哪来？</h2>
+    <p>群里先提议周五发，八分钟后才确认，还说了要用什么网络测试。地图怎么分包，是下午在手机录音里定的。</p>
     <a class="link" href="docs/ai-tools-and-models/">连接 Codex、Claude Code 等工具</a>
-  </header>
-  <div class="exchange">
-    <p class="question">帮我写条离线地图的内测通知。</p>
-    <p>大家好，周五会发安卓版内测包。这版离线地图一个省一个包，麻烦大家用移动数据下载一个，看看能不能顺利下完。</p>
-    <details class="answer-source">
-      <summary>核对三条原话 <time datetime="2026-12-02">12 月 2 日</time></summary>
-      <blockquote>
-        <p><span>10:12　聊天</span>安卓版内测包准备好了，周五发可以吗？</p>
-        <p><span>10:20　聊天</span>周五可以，请测试者用移动数据试一次地图下载。</p>
-        <p><span>13:10　手机录音</span>离线下载先按省做，一个省一个包。</p>
-      </blockquote>
-    </details>
     <p class="aside">在 Mac 的「设置 › AI」里连接支持 MCP 的 Agent。它会自行决定何时查询，你可以在「设置 › 隐私」里查看它读过什么。</p>
-  </div>
+  </header>
+  <blockquote class="answer-source">
+    <p id="beta-date"><span>12 月 2 日　10:12　聊天</span>安卓版内测包准备好了，<em>周五发可以吗？</em></p>
+    <p><span>10:20　聊天</span><em>周五可以</em>，请测试者用<em id="beta-network">移动数据</em>试一次地图下载。</p>
+    <p><span>13:10　手机录音</span>离线下载先按省做，<em id="beta-pack">一个省一个包</em>。</p>
+  </blockquote>
 </section>

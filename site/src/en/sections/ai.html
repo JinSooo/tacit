@@ -1,20 +1,13 @@
 <section class="chapter" id="ai" aria-labelledby="ai-title">
   <header>
-    <h2 id="ai-title">Pick up in a new chat</h2>
-    <p>Your team picked a beta date in the group chat. A phone recording explains how maps are bundled by province. A connected agent can use both records to draft a note to testers.</p>
+    <h2 id="ai-title">Where did the details come from?</h2>
+    <p>It took two messages to confirm Friday and agree on a mobile data test. A phone recording from that afternoon explains how the maps are bundled.</p>
     <a class="link" href="docs/ai-tools-and-models/">Connect Codex, Claude Code or another tool</a>
-  </header>
-  <div class="exchange">
-    <p class="question">Write a quick note to our beta group about what to test on Friday.</p>
-    <p>We’ll send you the Android beta on Friday. Offline maps come in one download per province. Please try downloading a map on mobile data and let us know if it finishes.</p>
-    <details class="answer-source">
-      <summary>Check all three sources <time datetime="2026-12-02">Dec 2</time></summary>
-      <blockquote>
-        <p><span>10:12　Chat</span>The Android beta is ready. Can we send it on Friday?</p>
-        <p><span>10:20　Chat</span>Friday works. Let's ask testers to try a map download on mobile data.</p>
-        <p><span>13:10　Phone recording</span>Let's start with one offline download per province.</p>
-      </blockquote>
-    </details>
     <p class="aside">Connect an agent that supports MCP in Settings › AI on Mac. The agent decides when to look things up. See what it read in Settings › Privacy.</p>
-  </div>
+  </header>
+  <blockquote class="answer-source">
+    <p id="beta-date"><span>Dec 2　10:12　Chat</span>The Android beta is ready. <em>Can we send it on Friday?</em></p>
+    <p><span>10:20　Chat</span><em>Friday works.</em> Let's ask testers to try a map download on <em id="beta-network">mobile data</em>.</p>
+    <p><span>13:10　Phone recording</span>Let's start with <em id="beta-pack">one offline download per province</em>.</p>
+  </blockquote>
 </section>

@@ -465,6 +465,7 @@
         <item quantity="other">%1$s more recordings not transcribed</item>
     </plurals>
     <string name="conversation_spelling_original">Original: %1$s</string>
+    <string name="conversation_original_title">Original transcript</string>
     <string name="conversation_show_original">Show original transcript</string>
     <string name="conversation_show_readable">Show readable transcript</string>
     <string name="conversation_show_source">Show original lines</string>

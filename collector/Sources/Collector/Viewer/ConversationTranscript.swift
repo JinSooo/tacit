@@ -274,6 +274,14 @@ struct ConversationTranscript: Sendable {
 
 
 extension ConversationDetail.Turn {
+  /// The Hub can return either the stored speaker token or its localized label.
+  /// A name assigned to a participant is literal, even when it happens to be “Me”.
+  func displaySpeaker(lang: AppLanguage = .current) -> (name: String, me: Bool) {
+    guard namedParticipant != true else { return (speaker, false) }
+    let name = L10n.speaker(speaker, lang: lang)
+    return (name, name == L10n.speaker("我", lang: lang))
+  }
+
   var validSpellings: [ConversationDetail.ReadingSpelling] {
     var end = 0
     return (spellings ?? []).sorted { $0.start < $1.start }.filter { spelling in

@@ -69,7 +69,8 @@ function recordsFor(activity: Activity, language: Language, timestamp = instant)
           extra: { sender: line.name, from_me: Number(line.speaker === "self"), group: 1 } },
       }));
     case "audio":
-      return [make(id, activity.start, lines.map(line => `[${line.time}:00] ${line.name}：${line.text}`).join("\n"), {
+      // Keep the stored speaker marker in both languages. The reading view translates it to "Me".
+      return [make(id, activity.start, lines.map(line => `[${line.time}:00] ${line.speaker === "self" ? "我" : line.name}：${line.text}`).join("\n"), {
         ...span, source_ref: `conv:${activity.id}`, capture: { method: "asr", confidence: 0.96 },
       })];
     case "screen":

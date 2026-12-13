@@ -14,7 +14,7 @@ struct ConversationShare {
     let turns = detail.turns.compactMap { turn -> (String, String)? in
       let text = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !text.isEmpty else { return nil }
-      return (turn.namedParticipant == true ? turn.speaker : L10n.speaker(turn.speaker), text)
+      return (turn.displaySpeaker().name, text)
     }
     guard let preview = summary.isEmpty ? turns.first?.1 : summary else { return nil }
     brief = preview

@@ -65,6 +65,7 @@
   };
   if (kind === "card") {
     const hero = take(".hero");
+    hero.querySelector(".exchange").remove();
     hero.querySelector(".intro").prepend(take(".nav .brand"));
     hero.querySelector(".buttons").remove();
     hero.querySelector(".stage").dataset.still = "";

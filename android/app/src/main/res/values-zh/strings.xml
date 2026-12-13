@@ -455,6 +455,7 @@
         <item quantity="other">另有 %1$s 段录音未转写</item>
     </plurals>
     <string name="conversation_spelling_original">原字：%1$s</string>
+    <string name="conversation_original_title">转写原文</string>
     <string name="conversation_show_original">查看转写原文</string>
     <string name="conversation_show_readable">查看可读版</string>
     <string name="conversation_show_source">查看原句</string>

@@ -1322,7 +1322,8 @@ struct ConversationBody: View {
     let nameRow = editableParticipant(in: index)
     return VStack(alignment: .leading, spacing: 4) {
       HStack(alignment: .firstTextBaseline, spacing: 8) {
-        SpeakerName(t.namedParticipant == true ? t.speaker : L10n.speaker(t.speaker), me: t.speaker == "我")
+        let speaker = t.displaySpeaker()
+        SpeakerName(speaker.name, me: speaker.me)
         if let d = ViewerTime.parse(t.at) {
           Text(ViewerFormat.clock(d)).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit().foregroundStyle(Palette.muted)
         }

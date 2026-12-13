@@ -617,8 +617,8 @@ private fun ConversationReading(
                                 }
                             }
                         }
-                        DetailLink(strings.text(if (showRaw) R.string.conversation_show_readable else R.string.conversation_show_original)) {
-                            if (savingName) return@DetailLink
+                        TranscriptHeading(showRaw) {
+                            if (savingName) return@TranscriptHeading
                             nameDraft = null
                             jump = null
                             highlight = null

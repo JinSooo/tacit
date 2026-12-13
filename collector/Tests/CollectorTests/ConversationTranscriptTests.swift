@@ -5,6 +5,21 @@ import XCTest
 import CollectorCore
 
 final class ConversationTranscriptTests: XCTestCase {
+  func testLocalizedSpeakerKeepsSelfEmphasisWithoutClaimingANamesake() throws {
+    func display(_ speaker: String, named: Bool = false, lang: AppLanguage = .en) throws -> (name: String, me: Bool) {
+      let wire = try JSONSerialization.data(withJSONObject: [
+        "at": "2026-12-02T13:10:00Z", "speaker": speaker, "text": "Try the map.", "named_participant": named,
+      ])
+      return try HubJSON.decoder().decode(ConversationDetail.Turn.self, from: wire).displaySpeaker(lang: lang)
+    }
+    XCTAssertEqual(try display("我").name, "Me")
+    XCTAssertTrue(try display("我").me)
+    XCTAssertTrue(try display("Me").me)
+    XCTAssertFalse(try display("Me", named: true).me)
+    XCTAssertFalse(try display("我", named: true, lang: .zh).me)
+    XCTAssertEqual(try display("对方 1", named: true).name, "对方 1")
+  }
+
   @MainActor func testSharedNameSpellingDisplay() throws {
     let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .appendingPathComponent("../../../schema/fixtures/conversation-name-spelling.json").standardizedFileURL

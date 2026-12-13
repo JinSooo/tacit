@@ -13,6 +13,14 @@
   width: var(--measure);
   margin-inline: auto;
 }
+.landing .nav-inner, .landing .hero .intro, .landing .hero .memories {
+  width: min(100% - 2 * var(--gutter), 1360px);
+}
+@media (min-width: 761px) {
+  .landing .nav-inner, .landing .hero { --gutter: 6vw; }
+  .landing .nav .brand { font-size: clamp(26px, 2.1vw, 32px); }
+  .landing .nav-actions { font-size: clamp(14px, 1.05vw, 16px); }
+}
 .grain {
   position: absolute;
   inset: 0;
@@ -23,11 +31,11 @@
   mask-image: linear-gradient(transparent, black 9%, black 84%, transparent);
   pointer-events: none;
 }
-.hero .intro {
-  position: relative;
-  z-index: 1;
+.landing .hero .intro {
+  display: grid;
+  grid-template-columns: minmax(0, 41fr) minmax(0, 56fr);
+  gap: 3%;
   padding-top: clamp(48px, 8svh, 96px);
-  pointer-events: none;
 }
 .hero :is(.buttons, .action, .source) {
   display: flex;
@@ -49,29 +57,21 @@ html:not(.has-js) .hero canvas {
   display: none;
 }
 .hero h1 {
-  font: 600 var(--fs-display)/1.35 var(--serif);
+  font: 600 min(5.95cqw, clamp(60px, 9svh, 92px))/1.3 var(--serif);
   text-wrap: balance;
 }
-.latin {
-  font: 500 1.08em/0.8 "Times New Roman", serif;
-  vertical-align: -.02em;
-}
-.hero .intro p {
-  font: 400 var(--fs-body)/1.75 var(--sans);
+.landing .hero h1 span { display: block; }
+.hero .promise p {
+  font: 400 clamp(16px, 1.25cqw, 20px)/1.75 var(--sans);
   color: var(--reading);
-  margin-top: 16px;
-  text-wrap: pretty;
+  margin-top: 20px;
+  text-wrap: balance;
 }
-.hero h1,
-.hero .intro p,
-.hero .action {
-  width: fit-content;
-  pointer-events: auto;
-}
+.hero .promise p span { display: inline-block; }
 .hero .buttons {
   margin-top: 32px;
   gap: 28px;
-  font-size: 15px;
+  font-size: clamp(15px, 1.25cqw, 20px);
 }
 .hero .action {
   min-height: 44px;
@@ -79,11 +79,12 @@ html:not(.has-js) .hero canvas {
   line-height: 1.4;
   gap: 8px;
 }
+.hero .action svg { flex-shrink: 0; }
 .hero .action:first-child {
   background: var(--accent);
   color: var(--on-accent);
   border-radius: 99px;
-  padding: 8px 24px 8px 20px;
+  padding: 12px 1.5em 12px 1.25em;
   font-weight: 500;
   transition: filter var(--t-quick);
 }
@@ -107,11 +108,40 @@ html:not(.has-js) .hero canvas {
   height: 1.15em;
   width: 1.15em;
 }
+.exchange { align-self: center; }
+.example-label { font-size: clamp(14px, 1.25cqw, 20px); color: var(--muted); }
+.exchange .question {
+  font: 500 clamp(18px, 1.85cqw, 28px)/1.55 var(--serif);
+  margin-top: 12px;
+}
+.exchange .reply {
+  font: 600 clamp(20px, 2.55cqw, 39px)/1.65 var(--serif);
+  margin-top: 28px;
+  text-wrap: balance;
+}
+.exchange a { color: var(--highlight); }
+.exchange .reply a {
+  text-decoration: underline color-mix(in srgb, currentColor 45%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: .25em;
+}
+.exchange .reply:lang(zh) :is(a, span) { white-space: nowrap; }
+.exchange .reply a:hover { text-decoration-color: currentColor; }
+.exchange .check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-top: 24px;
+  font-weight: 500;
+  font-size: clamp(15px, 1.25cqw, 20px);
+}
+.exchange .check:hover { text-decoration: underline; text-underline-offset: 4px; }
 /* The ink extends edge to edge. All excerpts share one row so a longer quote
    can't move the rest of the page when a different strand comes forward. */
 .hero .stage {
-  --wave-height: clamp(216px, 70svh - 304px, min(32cqw, 372px));
-  margin-top: -20px;
+  --wave-height: clamp(152px, 46svh - 184px, min(18cqw, 264px));
+  margin-top: 24px;
   position: relative;
 }
 .hero .wave {
@@ -169,18 +199,22 @@ html:not(.has-js) .hero canvas {
   pointer-events: auto;
 }
 .hero .source {
-  font: 400 14px/24px var(--sans);
+  font: 400 clamp(14px, 1.1cqw, 17px)/24px var(--sans);
   gap: 8px;
   color: var(--reading);
 }
 .hero .source svg { width: 20px; height: 20px; color: var(--highlight); }
 .hero .source time { margin-left: 4px; color: var(--muted); }
 .hero blockquote {
-  font: 500 clamp(20px, 1.8cqw, 24px)/1.6 var(--serif);
+  font: 500 clamp(20px, 1.9cqw, 28px)/1.6 var(--serif);
   margin-top: 12px;
   text-wrap: balance;
 }
-.hero blockquote span { display: block; }
+@container (max-width: 1080px) {
+  .hero blockquote span { display: block; }
+  .hero .stage { margin-top: 16px; }
+  .has-js .hero .memories li { padding-top: 28px; }
+}
 .hero blockquote em {
   font-style: normal;
   color: var(--highlight);
@@ -207,29 +241,36 @@ html:not(.has-js) .hero canvas {
 html:not(.has-js) .hero .thread { display: none; }
 html:not(.has-js) .hero .memories li + li { margin-top: 32px; }
 html[lang="en"] .hero h1 {
+  font-size: min(5.2cqw, 80px);
+  line-height: 1.12;
   letter-spacing: -.025em;
   font-weight: 500;
 }
-html[lang="en"] .hero .intro p { max-width: 34em; }
-html[lang="en"] .hero blockquote { font-size: clamp(18px, 1.7cqw, 23px); line-height: 1.5; }
-@container (max-width: 960px) {
-  .hero .stage { margin-top: 0; }
+html[lang="en"] .exchange .reply { font-weight: 500; line-height: 1.4; }
+html[lang="en"] .hero blockquote { font-size: clamp(18px, 1.7cqw, 25px); line-height: 1.5; }
+@container (min-width: 761px) and (max-width: 900px) {
+  .hero .buttons { gap: 16px; font-size: 14px; }
+  .hero .action:first-child { padding-inline: 12px 16px; }
 }
 @container (max-width: 760px) {
   .hero { padding-bottom: 32px; }
-  .hero .intro { padding-top: 44px; }
-  .hero h1 { font-size: clamp(22px, 6.7cqw, 32px); }
-  .hero .intro p { font-size: 15px; }
-  .hero .intro p span { display: block; }
+  .landing .hero .intro { display: block; padding-top: 24px; }
+  .hero h1 { font-size: min(7.5cqw, 44px); }
+  .landing .hero h1 span { display: inline; }
+  .hero .promise p { margin-top: 12px; font-size: 15px; }
   .hero .buttons {
-    margin-top: 28px;
+    margin-top: 20px;
     gap: 24px;
     font-size: 14px;
   }
-  .hero .action:first-child { padding-inline: 16px 20px; }
+  .hero .action:first-child { padding: 8px 20px 8px 16px; }
+  .exchange { margin-top: 36px; }
+  .exchange .question { margin-top: 4px; }
+  .exchange .reply { margin-top: 12px; font-size: clamp(20px, 5.6cqw, 26px); }
+  .exchange .check { margin-top: 8px; }
   .hero .stage {
-    --wave-height: min(44cqw, 232px);
-    margin-top: 20px;
+    --wave-height: min(32cqw, clamp(92px, 30svh - 136px, 184px));
+    margin-top: 4px;
   }
   .hero .source { font-size: 13px; }
   .hero blockquote { font-size: clamp(19px, 5.1cqw, 22px); }
@@ -237,12 +278,14 @@ html[lang="en"] .hero blockquote { font-size: clamp(18px, 1.7cqw, 23px); line-he
     font-size: clamp(28px, 8.5cqw, 36px);
     line-height: 1.18;
   }
-  html[lang="en"] .hero .intro p span { display: inline; }
   html[lang="en"] .hero blockquote { font-size: clamp(17px, 4.6cqw, 21px); }
 }
 @container (max-width: 359px) {
   .hero .action:first-child { padding-inline: 12px 16px; }
-  .hero .buttons { gap: 16px; }
+  .hero .buttons { gap: 16px; margin-top: 12px; }
+  .landing .hero .intro { padding-top: 16px; }
+  .exchange { margin-top: 24px; }
+  .has-js .hero .memories li { padding-top: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .hero .action:first-child { transition: none; }

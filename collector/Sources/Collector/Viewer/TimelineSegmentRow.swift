@@ -68,8 +68,19 @@ struct TimelineSegmentRow: View {
          description: item.description)
   }
 
+  private var expandedRecords: TimelineSegmentRecords? {
+    guard expanded else { return nil }
+    let recordLocation = location.child("records/\(location.subpage ?? "")/\(item.key(on: TimelineDay.key(day)))/\(item.timelineRowKey)")
+    let state = store.session(in: location.stack).state(recordLocation) { TimelineSegmentRecordsReading() }
+    let key = TimelineSegmentRecords.LoadKey(ids: item.recordIds, draft: isDraft, revision: store.revision)
+    let recording = state.loadedKey == key ? TimelineSegmentRecords.InlineRecording(item: item, state: state) : nil
+    return TimelineSegmentRecords(day: day, item: item, dayRecords: records, offersThreadStory: offersThreadStory,
+                                  loadKey: key, recordsState: state, inlineRecording: recording)
+  }
+
   var body: some View {
     let copy = self.copy
+    let detail = expandedRecords
     let previous = polish?.previous
     let textMoment = previous == nil ? nil : polish?.moment
     VStack(alignment: .leading, spacing: 0) {
@@ -82,7 +93,7 @@ struct TimelineSegmentRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
               InkCrossfadeText(current: title(copy), previous: previous.map(title),
                                moment: textMoment, delay: InkMoments.titleDelay)
-              sources.padding(.leading, 20)
+              sources(recording: detail?.inlineRecording?.label).padding(.leading, 20)
             }
             if !copy.description.isEmpty || previous?.description.isEmpty == false {
               InkCrossfadeText(current: description(copy), previous: previous.map(description),
@@ -119,13 +130,8 @@ struct TimelineSegmentRow: View {
           .padding(.trailing, TimelineReadingLayout.edge)
           .padding(.bottom, 12)
       }
-      if expanded {
-        let recordLocation = location.child("records/\(location.subpage ?? "")/\(item.key(on: TimelineDay.key(day)))/\(item.timelineRowKey)")
-        let state = store.session(in: location.stack).state(recordLocation) { TimelineSegmentRecordsReading() }
-        TimelineSegmentRecords(day: day, item: item, dayRecords: records,
-                               offersThreadStory: offersThreadStory, isDraft: isDraft, recordsState: state)
-          .padding(.bottom, 16)
-          .transition(.reveal)
+      if let detail {
+        detail.padding(.bottom, 16).transition(.reveal)
       }
     }
     .background(alignment: .leading) {
@@ -195,17 +201,23 @@ struct TimelineSegmentRow: View {
     }
   }
 
-  private var sources: some View {
+  private func sources(recording: String?) -> some View {
     HStack(spacing: 8) {
       if isOrganizing {
         ProgressView().controlSize(.mini).accessibilityHidden(true).transition(.opacity)
       }
       if let projectName {
-        Text(projectName).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted).lineLimit(1)
-          .help(projectName)
+        // 和录音来源并排时先给常用的短项目名留足空间，长名字仍截断，避免挤走标题。
+        Text(projectName).lineLimit(1).help(projectName)
+          .frame(maxWidth: recording == nil ? nil : TextSize.scaled(8 * TextSize.meta, readingScale), alignment: .trailing)
+          .fixedSize(horizontal: recording != nil, vertical: false)
+      }
+      if let recording {
+        Text((projectName == nil ? "" : "· ") + recording).fixedSize()
       }
       TimelineSourceIcons(item: item, size: 16).fixedSize()
     }
+    .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
     // 图标的中线对准标题第一行的字心。
     .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + TextSize.scaled(6, readingScale) }
   }
@@ -277,8 +289,9 @@ struct TimelineSegmentRecords: View {
   let item: DayDiary.Item
   let dayRecords: [HistoryRecord]?
   var offersThreadStory = false
-  var isDraft = false
+  let loadKey: LoadKey
   @Bindable var recordsState: TimelineSegmentRecordsReading
+  let inlineRecording: InlineRecording?
 
   @Environment(ViewerStore.self) private var store
 
@@ -288,13 +301,42 @@ struct TimelineSegmentRecords: View {
     let revision: Int
   }
 
+  /// 只有整段就是这一场录音时才共用时间列和标题。另有标题、警示或不同起止时刻的原文仍单列。
+  struct InlineRecording {
+    let id: String
+    let label: String
+    let turns: [SpeechExcerpt.Turn]
+
+    @MainActor init?(item: DayDiary.Item, state: TimelineSegmentRecordsReading) {
+      guard let rows = state.records.value, let first = rows.first, rows.count == item.recordIds?.count,
+            state.conversations.count == 1, let scene = state.conversations.first,
+            SpeechExcerpt.repeatsTitle(scene, in: item),
+            rows.allSatisfy({ $0.source == first.source && scene.recordIds.contains($0.id)
+              && $0.sensitivity != "private" && $0.sensitivity != "redacted" && ($0.redactions ?? 0) == 0 }),
+            let start = item.start, let end = item.end, start == first.start, end == rows.map({ $0.end ?? $0.start }).max(),
+            TimelinePresence.hasDuration(activeSeconds: item.activeSeconds, start: start, end: end)
+      else { return nil }
+      turns = SpeechExcerpt.turns(scene, within: rows)
+      guard !turns.isEmpty else { return nil }
+      id = first.id
+      let duration = end.timeIntervalSince(start)
+      label = [TimelineSourceIdentity(record: first).label, duration >= 60 ? Fmt.duration(duration) : nil]
+        .compactMap { $0 }.joined(separator: " · ")
+    }
+  }
+
   private var records: Loader<[HistoryRecord]> { recordsState.records }
-  private var loadKey: LoadKey { LoadKey(ids: item.recordIds, draft: isDraft, revision: store.revision) }
   private var contentInset: CGFloat { TimelineReadingLayout.contentInset(readingScale) }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      if recordsState.loadedKey == loadKey, let rows = records.value {
+      if let inlineRecording {
+        SpeechExcerpt(turns: inlineRecording.turns, more: L10n.text(zh: "读完这场对话", en: "Read the whole conversation"),
+                      opensFromText: true) {
+          store.path.append(.reviewRecord(inlineRecording.id))
+        }
+        .padding(.leading, contentInset).padding(.trailing, TimelineReadingLayout.edge).padding(.bottom, 8)
+      } else if recordsState.loadedKey == loadKey, let rows = records.value {
         let groups = ReviewActivity.segmentRecords(rows)
         entryRows(SegmentEntry.list(groups.visible), total: rows.count)
         if !groups.collapsed.isEmpty {
@@ -344,7 +386,7 @@ struct TimelineSegmentRecords: View {
       if members.first?.id == record.id {
         let turns = SpeechExcerpt.turns(scene, within: members)
         // 这场的标题和段的标题一样时只写来源，免得同一句话上下各写一遍。
-        let repeats = scene.title.map { $0.trimmingCharacters(in: .whitespaces) == item.title.trimmingCharacters(in: .whitespaces) } ?? true
+        let repeats = SpeechExcerpt.repeatsTitle(scene, in: item)
         VStack(alignment: .leading, spacing: 8) {
           RecordRow(record: record, run: SpeechExcerpt.run(scene, members: members), selected: false, expanded: false,
                     nested: true, titleOverride: repeats ? TimelineSourceIdentity(record: record).label : nil,
@@ -402,7 +444,7 @@ struct TimelineSegmentRecords: View {
       }
       try Task.checkCancellation()
       // 一段之内按先后读。
-      let sorted = rows.filter { !isDraft || $0.sensitivity != "private" }
+      let sorted = rows.filter { !key.draft || $0.sensitivity != "private" }
         .sorted { ($0.start, $0.id) < ($1.start, $1.id) }
       // 录音按场读整理过的原文，和记录页同一个接口；同一场只读一次，私密的不读，读不到就只列来源行。
       var scenes: [ConversationDetail] = []
@@ -547,9 +589,11 @@ struct TimelineRecordDisclosureStyle: DisclosureGroupStyle {
   }
 }
 
-/// 展开一段时列出的人说的话：谁说的单独一行小字，同一方接着说的不重复写名字；只列开头几段，读完整段去记录页。
+/// 说话人和原话按首行对齐，连续发言只标一次名字。合并了录音行时由原话承接打开记录的动作。
 struct SpeechExcerpt: View {
   @Environment(\.readingScale) private var readingScale
+  @Environment(\.viewerAccent) private var accent
+  @State private var hovering = false
   struct Turn: Hashable {
     let speaker: String?
     let text: String
@@ -558,27 +602,58 @@ struct SpeechExcerpt: View {
   }
   let turns: [Turn]
   let more: String
+  var opensFromText = false
   let open: () -> Void
   static let limit = 6
 
   var body: some View {
-    let shown = Array(turns.prefix(Self.limit))
     VStack(alignment: .leading, spacing: 12) {
-      ForEach(Array(shown.enumerated()), id: \.offset) { index, turn in
-        VStack(alignment: .leading, spacing: 4) {
-          if let speaker = turn.speaker, index == 0 || shown[index - 1].speaker != speaker {
-            SpeakerName(speaker, me: turn.me)
-          }
-          (turn.reply ? Text(ReplyText.attributed(turn.text)) : Text(turn.text))
-            .readingText().lineLimit(6)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+      if opensFromText {
+        Button(action: open) {
+          dialogue.contentShape(Rectangle()).background(hovering ? Palette.fill.opacity(0.7) : .clear)
         }
+        .buttonStyle(.plain).hoverState($hovering).help(more).accessibilityHint(more)
+      } else {
+        // Keep links in formatted AI replies interactive.
+        dialogue
       }
       if turns.count > Self.limit {
         Button(more, action: open).buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
       }
     }
+  }
+
+  private var dialogue: some View {
+    let shown = Array(turns.prefix(Self.limit))
+    let hasSpeakers = shown.contains { $0.speaker != nil }
+    return Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 12) {
+      ForEach(Array(shown.enumerated()), id: \.offset) { index, turn in
+        GridRow(alignment: .firstTextBaseline) {
+          if hasSpeakers {
+            if let speaker = turn.speaker,
+               index == 0 || shown[index - 1].speaker != speaker || shown[index - 1].me != turn.me {
+              SpeakerName(speaker, me: turn.me).lineLimit(2).fixedSize(horizontal: false, vertical: true).help(speaker)
+                .frame(maxWidth: TextSize.scaled(AppLanguage.current == .zh ? 72 : 104, readingScale), alignment: .leading)
+            } else {
+              Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+            }
+          }
+          (turn.reply ? Text(ReplyText.attributed(turn.text)) : Text(turn.text))
+            .readingText(Palette.ink).lineLimit(6)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+      }
+    }
+    .multilineTextAlignment(.leading)
+    .padding(.leading, 16).padding(.vertical, 4)
+    .overlay(alignment: .leading) {
+      Rectangle().fill(accent.opacity(hovering ? 1 : 0.5)).frame(width: 1).accessibilityHidden(true)
+    }
+  }
+
+  static func repeatsTitle(_ scene: ConversationDetail, in item: DayDiary.Item) -> Bool {
+    scene.title.map { $0.trimmingCharacters(in: .whitespaces) == item.title.trimmingCharacters(in: .whitespaces) } ?? true
   }
 
   /// 一场对话里落在这一段的话。整场可能跨好几段，只取这几条录音的时间之内的。
@@ -588,7 +663,8 @@ struct SpeechExcerpt: View {
       if let at = ViewerTime.parse(turn.at), let start, let end,
          at < start.addingTimeInterval(-1) || at > end.addingTimeInterval(1) { return nil }
       let text = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
-      return text.isEmpty ? nil : Turn(speaker: L10n.speaker(turn.speaker), text: text, me: turn.speaker == "我")
+      let speaker = turn.displaySpeaker()
+      return text.isEmpty ? nil : Turn(speaker: speaker.name, text: text, me: speaker.me)
     }
   }
 

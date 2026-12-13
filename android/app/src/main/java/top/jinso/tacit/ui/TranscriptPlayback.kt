@@ -21,6 +21,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -199,7 +200,12 @@ private fun TranscriptAudioLine(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        TranscriptWords(text, Modifier.weight(1f), matches, onLocated)
+        // Keep spelling links and search hits above the playback mark, at their original offsets.
+        val words = if (playing) {
+            val mark = SpanStyle(background = tacitColors.accentContainer)
+            buildAnnotatedString { withStyle(mark) { append(text) } }
+        } else text
+        TranscriptWords(words, Modifier.weight(1f), matches, onLocated)
         Icon(if (playing) PhIcons.Stop else PhIcons.Play, label, Modifier.size(20.dp),
             tint = if (playing) tacitColors.accent else tacitColors.muted)
     }

@@ -28,6 +28,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -263,6 +265,32 @@ internal fun ReplyBody(text: String) {
         }
     }
     SelectionContainer { Text(body, color = tacitColors.readingBody, style = readingTextStyle) }
+}
+
+@Composable
+internal fun TranscriptHeading(showRaw: Boolean, onSwitch: () -> Unit) {
+    val strings = uiStrings()
+    DisableSelection {
+        FlowRow(
+            Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                strings.text(if (showRaw) R.string.conversation_original_title else R.string.source_conversation),
+                Modifier.padding(end = 12.dp).semantics { heading() },
+                style = MaterialTheme.typography.titleMedium, color = tacitColors.ink,
+            )
+            TextButton(
+                onClick = onSwitch, enabled = LocalContentActive.current,
+                modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(0.dp),
+            ) {
+                Text(
+                    strings.text(if (showRaw) R.string.conversation_show_readable else R.string.conversation_show_original),
+                    style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = tacitColors.accent,
+                )
+            }
+        }
+    }
 }
 
 @Composable

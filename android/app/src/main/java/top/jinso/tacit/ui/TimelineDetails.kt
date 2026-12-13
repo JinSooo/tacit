@@ -455,9 +455,7 @@ internal fun OriginalRecord(record: TimelineOriginal, modifier: Modifier, citati
                 else recordTitle(record.title, record.source, strings).ifBlank { format.sourceName(record.source) })
         }
         if (!record.bodyExpired && isConversation(record.source)) {
-            DetailLink(strings.text(if (showRaw) R.string.conversation_show_readable else R.string.conversation_show_original)) {
-                showRaw = !showRaw
-            }
+            TranscriptHeading(showRaw) { showRaw = !showRaw }
         }
         if (record.bodyExpired) {
             Caption(strings.text(R.string.screen_text_expired))
