@@ -362,6 +362,10 @@ struct AgentReadCountText: View {
 
 struct Sidebar: View {
   static let minimumWidth: CGFloat = 200
+  // 行高 28，列表在行与行之间另加约 8pt，一行约 36pt。选中底上下各多铺 3pt 到这段空隙里，
+  // 文字上下留白够、行距又不被撑开（2026-12-13 用户反馈）。
+  static let rowHeight: CGFloat = 28
+  static let selectionOverhang: CGFloat = 3
   @Environment(ViewerStore.self) private var store
   @AppStorage("viewer.projectsExpanded") private var projectsExpanded = true
   @State private var olderExpanded = false
@@ -456,7 +460,7 @@ private extension View {
   // 行本身提供留白，选中、悬停和点击都用同一块区域。较长的两行标题可以继续长高。
   func sidebarRow() -> some View {
     padding(.horizontal, 4)
-      .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+      .frame(maxWidth: .infinity, minHeight: Sidebar.rowHeight, alignment: .leading)
       .contentShape(Rectangle())
   }
 }
@@ -480,6 +484,7 @@ struct SidebarLabel: View {
       SidebarSelectionStyle(native: contrast == .increased)
       if selected && contrast == .standard {
         RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(Palette.ink.opacity(0.10))
+          .padding(.vertical, -Sidebar.selectionOverhang)
       }
     }
   }

@@ -5,7 +5,7 @@ import Testing
 @testable import CollectorCore
 
 @MainActor struct SidebarLayoutTests {
-  @Test func navigationTargetsLeaveSpaceAboveAndBelowTheirLabels() {
+  @Test func navigationTargetsLeaveSpaceAroundLabelsWithoutLooseRows() {
     let group = SettingsGroup.advanced
     let rows = [(L10n.timeline, "clock-counter-clockwise"), ("Tide Atlas", "folder"), (group.title, group.icon)]
     for (title, icon) in rows {
@@ -16,7 +16,9 @@ import Testing
       let selected = height(selected: true)
       let label = NSFont.systemFont(ofSize: TextSize.body)
       let line = NSLayoutManager().defaultLineHeight(for: label)
-      #expect(selected >= line + 16, "Keep a full line of space around \(title) in the narrow sidebar")
+      // The list adds its own gap between rows: a 36pt row made the sidebar look loose (2026-12-13 report).
+      #expect(selected >= line + 8, "Keep the selection fill clear of \(title)")
+      #expect(selected <= line + 14, "Keep \(title) close to native sidebar density")
       #expect(selected == height(selected: false))
     }
   }
