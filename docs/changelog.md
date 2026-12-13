@@ -11,6 +11,14 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.21.0 (2026-12-13)
+
+- When you ask what to do next on a project, Tacit prompts your AI tool to check what you said before it asks you to repeat your goals. Project search can now find earlier decisions and take the tool back to your own words.
+- After a project lookup, searches and timeline requests on the same MCP connection stay in that project even if the tool leaves out the folder. Ask explicitly for a review across projects when you need one.
+- Tacit saves completed Codex and Claude Code exchanges on the next scan. After 10 quiet minutes, Tacit can assign the conversation to an existing task before the next summary. Smaller batches can use more model requests.
+- Tacit skips Codex sessions marked as subtasks or automated approval reviews, including any still waiting to be sent. Previously saved originals stay in your history. Regular conversations are still recorded.
+- When you ask if a delivery is complete, Ask can use the item name and batch number to find a receipt that arrived after a delay notice.
+
 ### 0.20.0 (2026-12-13)
 
 - Delete part of a recording: open it, choose **Show original transcript**, select the lines, right-click and choose **Delete this part…**. The lines and their audio are deleted for good, and the rest keeps its times. Works for recordings made after this update.
@@ -158,6 +166,10 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.18.1 (2026-12-13)
+
+- When you ask if a delivery is complete, Ask can use the item name and batch number to find a later receipt even if the first result only mentions a delay. Your date, source and highlights filters still apply.
 
 ### 0.18.0 (2026-12-13)
 
