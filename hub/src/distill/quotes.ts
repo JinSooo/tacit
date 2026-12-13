@@ -1,8 +1,10 @@
 import type { RecordContext } from "../../../packages/record/index.ts";
 import { isAgentSessionRecord } from "../record-sources.ts";
 import { parseAndroidTranscript } from "../conversations.ts";
+import { approvalReview } from "./session-purpose.ts";
 
 export function sessionDialogue(body: string) {
+  if (approvalReview(body)) return [];
   const markers = [...body.matchAll(/(?:^|\n\n)\[(我|AI)\] /g)];
   return markers.map((m, i) => ({ role: m[1], text: body.slice(m.index + m[0].length, markers[i + 1]?.index ?? body.length).trim() }));
 }

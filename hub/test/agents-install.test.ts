@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { agentSkillPath, agentStatus, connectAgent, runAgents, type InstallEnvironment } from "../src/agents-install.ts";
+import { agentSkillPath, agentStatus, connectAgent, refreshAgentSkill, runAgents, type InstallEnvironment } from "../src/agents-install.ts";
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 function setup() {
@@ -76,6 +76,20 @@ test("Tacit skill previews, installs idempotently, and backs up updates and remo
   for (const config of [claude, codex]) {
     expect(existsSync(join(config, "skills"))).toBe(false);
     expect(backups(config)).toEqual([skill]);
+  }
+});
+
+test("An MCP-only client stays skill-free on upgrade and gets the advice workflow on explicit reconnect", () => {
+  const ctx = setup();
+  for (const tool of ["codex", "claude-code"] as const) {
+    const file = agentSkillPath(tool, ctx.home, ctx.env);
+    runAgents(["install", "--tool", tool, "--yes"], ctx.env);
+    rmSync(file);
+    expect(refreshAgentSkill(tool, ctx.home, ctx.env)).toBeUndefined();
+    expect(existsSync(file)).toBe(false);
+    runAgents(["install", "--tool", tool, "--yes"], ctx.env);
+    const skill = readFileSync(file, "utf8");
+    expect(Bun.YAML.parse(skill.split("---\n")[1]!)).toMatchObject({ description: expect.stringContaining("goals") });
   }
 });
 

@@ -117,6 +117,7 @@ private val intro = AskContract.guard("intro")
 private val trailing = AskContract.guard("trailing")
 
 private val pair = AskContract.guard("pair")
+internal val askTopic = AskContract.guard("topic")
 private val proposal = AskContract.guard("proposal")
 private val decision = AskContract.guard("decision")
 private val heading = AskContract.guard("heading")
@@ -233,6 +234,30 @@ internal fun decisionLookup(
     return fallback
 }
 
+private fun subjectTerms(queries: List<AskQuery>) = queries.flatMap { it.keywords.lowercase().split(' ') }.filter {
+    it.length >= 2 && !generic.matches(it) && !change.containsMatchIn(it) && !proposal.containsMatchIn(it)
+}
+
+/** As in the hub, try the specific name in the sole status update. Keep the
+ * follow-up's filters and only trade away already known, unrequested wording. */
+internal fun progressLookup(question: String, queries: List<AskQuery>, evidence: List<AskEvidence>, more: MutableList<AskQuery>) {
+    if (!all.containsMatchIn(question) || !whole.containsMatchIn(question) || evidence.size != 1 || more.isEmpty()) return
+    val quote = evidence.single().content()
+    val subjects = subjectTerms(queries).filter { it in question }
+    for ((index, query) in more.withIndex()) {
+        val words = query.keywords.split(' ')
+        val name = words.first()
+        if (words.size < 2 || !askTopic.matches(name) || !quote.startsWith(name) ||
+            subjects.none { name.length >= it.length + 2 && name.endsWith(it) }) continue
+        if ((queries + more).any { it.keywords == name }) continue
+        val exact = query.copy(keywords = name)
+        if (more.size < AskContract.maxQueries) more += exact
+        else if (words.drop(1).all { change.matches(it) && it in quote && it !in question }) more[index] = exact
+        else continue
+        return
+    }
+}
+
 private fun states(quote: String, claim: String): Boolean {
     val source = quote.replace(trailing, "")
     val text = claim.replace(trailing, "")
@@ -251,9 +276,7 @@ internal fun checkAskAnswer(
     val lines = checkCitations(raw, known.keys.toList()).sentences.toMutableList()
     val p = AskContract.prompts(language)
     val request = question.replace(calendar, " ")
-    val keywords = queries.flatMap { it.keywords.lowercase().split(' ') }.filter {
-        it.length >= 2 && !generic.matches(it) && !change.containsMatchIn(it) && !proposal.containsMatchIn(it)
-    }
+    val keywords = subjectTerms(queries)
     // An invalid citation is not an abstention. A shared heading alone is insufficient.
     if (raw.length() == 0 && evidence.size == 1 && evidence.single().preliminary()) {
         val item = evidence.single()

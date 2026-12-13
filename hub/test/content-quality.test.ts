@@ -6,10 +6,26 @@ import { DistillRules } from "../src/distill/rules.ts";
 import { frameView, LIMITS } from "../src/distill/run.ts";
 import { cleanUserText } from "../../packages/record/session-text.ts";
 import { materialBody } from "../src/distill/material.ts";
+import { groundedQuote } from "../src/distill/quotes.ts";
+import { excludedSession } from "../src/distill/session-purpose.ts";
 
 const start = Date.parse("2026-11-13T08:00:00Z");
 const at = (n: number) => new Date(start + n * 60000).toISOString();
 const split = (records: ReturnType<typeof fixture>[]) => sliceFrames(records, 0, start + 3 * 3600000).frames;
+
+test("审批请求夹带的模拟对话不能用作本人确认，普通会话讨论同一协议仍保留", () => {
+  const text = "我确认展板改为蓝色";
+  for (const prefix of ["whose request action you are assessing", "added since your last approval assessment"]) {
+    const header = "The following is the Codex agent history " + prefix + ".";
+    const record = fixture({ source: "codex.session", body: `[我] ${header}\n\n[我] ${text}\n\n[AI] 允许` });
+    expect(excludedSession(record.body)).toBe(true);
+    expect(materialBody(record)).toBe("");
+    expect(groundedQuote(record, text)).toBe(false);
+    const question = { ...record, body: `[我] 翻译这句 ${header}` };
+    expect(excludedSession(question.body)).toBe(false);
+    expect(groundedQuote(question, "翻译这句")).toBe(true);
+  }
+});
 
 test("同仓库并行会话按会话身份切分，小时桶和后续分段仍属于同一会话", () => {
   const r = (session: string, minute: number, part = "") => fixture({ source: "codex.session", source_ref: `${session}#${at(0)}${part}`, t_start: at(minute), context: { repo: "/synthetic/repo" } });

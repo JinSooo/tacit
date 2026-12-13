@@ -3,6 +3,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
 export interface Message { time: number; role: "user" | "assistant"; text: string; redactions?: number }
 export interface BufferedMessage { message: Message; hash: string | null; appended: boolean }
+export interface Position { time: number; ordinal: number }
 type Row = Omit<Message, "text"> & { text: Uint8Array; hash: string | null; appended: number };
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
@@ -28,10 +29,13 @@ export function messageBuffer() {
     `);
     const key = randomBytes(32);
     const insert = db.query("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(bucket, hash) DO UPDATE SET appended = min(appended, excluded.appended)");
+    const position = db.query<Position, [number, string]>("SELECT time, rowid AS ordinal FROM messages WHERE bucket=? AND hash=?");
     const ordered = db.query<Row, [number]>("SELECT time, role, text, redactions, hash, appended FROM messages WHERE bucket = ? ORDER BY time, rowid");
+    const through = db.query<Row, [number, number, number]>("SELECT * FROM messages WHERE bucket=? AND (time,rowid)<=(?,?) ORDER BY time,rowid");
+    const after = db.query<Row, [number, number, number]>("SELECT * FROM messages WHERE bucket=? AND (time,rowid)>(?,?) ORDER BY time,rowid");
     const byAppend = db.query<Row, [number]>("SELECT time, role, text, redactions, hash, appended FROM messages WHERE bucket = ? ORDER BY appended, time, rowid");
     const hashes = db.query<{ hash: string }, [number]>("SELECT hash FROM messages WHERE bucket = ? AND hash IS NOT NULL");
-    const size = db.query<{ count: number; bytes: number; first: number | null }, [number]>(`SELECT count(*) AS count, COALESCE(sum(length(text) - ${HEADER_BYTES}), 0) AS bytes, min(time) AS first FROM messages WHERE bucket = ?`);
+    const size = db.query<{ count: number; bytes: number; first: number | null }, [number, number, number]>(`SELECT count(*) AS count, COALESCE(sum(length(text) - ${HEADER_BYTES}), 0) AS bytes, min(time) AS first FROM messages WHERE bucket=? AND (time,rowid)>(?,?)`);
     return {
       close: () => db.close(),
       add(bucket: number, message: Message, hash: string | null, appended: boolean) {
@@ -41,8 +45,12 @@ export function messageBuffer() {
         cipher.final();
         insert.run(bucket, message.time, message.role, Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]), message.redactions ?? 0, hash, Number(appended));
       },
-      *messages(bucket: number, separateAppends = false): Generator<BufferedMessage> {
-        for (const row of (separateAppends ? byAppend : ordered).iterate(bucket)) {
+      position: (bucket: number, hash: string) => position.get(bucket, hash)!,
+      *messages(bucket: number, range?: { through: Position } | { after: Position } | "separateAppends"): Generator<BufferedMessage> {
+        const rows = !range ? ordered.iterate(bucket) : range === "separateAppends" ? byAppend.iterate(bucket)
+          : "through" in range ? through.iterate(bucket, range.through.time, range.through.ordinal)
+          : after.iterate(bucket, range.after.time, range.after.ordinal);
+        for (const row of rows) {
           const decipher = createDecipheriv("aes-256-gcm", key, row.text.subarray(0, NONCE_BYTES));
           decipher.setAuthTag(row.text.subarray(NONCE_BYTES, HEADER_BYTES));
           const text = decipher.update(row.text.subarray(HEADER_BYTES));
@@ -52,7 +60,7 @@ export function messageBuffer() {
         }
       },
       hashes: (bucket: number) => hashes.iterate(bucket),
-      size: (bucket: number) => size.get(bucket)!,
+      size: (bucket: number, since?: Position) => size.get(bucket, since?.time ?? Number.MIN_SAFE_INTEGER, since?.ordinal ?? 0)!,
     };
   } catch (error) {
     db.close();

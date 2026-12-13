@@ -15,7 +15,7 @@ import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
 import { dayDisplayName, readDayEvidence, sampleDayEvidence, sessionOpening, showTitleReferences, type DayReference, type UnnumberedEvidence } from "./day-evidence.ts";
 import { agentSessionSql, AUDIO_SOURCES, SKELETON_SOURCES, WECHAT_SOURCES, audioDeviceGroup, isAgentSessionRecord, isWeChatSource, pluginSessionName, sourceList } from "../record-sources.ts";
-import { excludedSession, requestOnly } from "./session-purpose.ts";
+import { excludedSession, notApprovalReviewSql, requestOnly } from "./session-purpose.ts";
 import { frameKey } from "./frames.ts";
 import { daySchema, fitSummary, MAX_DAY_SUMMARY_CHARS, MAX_REVIEW_CANDIDATES, MAX_REVIEW_SEGMENTS, summarySentences, type DayOutput } from "./prompts.ts";
 import { DAY_DESCRIPTION_WORDS } from "./prompts/en.ts";
@@ -347,7 +347,7 @@ function loadRecords(hub: HubDB, start: number, end: number, lang: Lang, ownersh
     LEFT JOIN projects p ON p.id=t.project_id
     LEFT JOIN records c ON c.id=${newestCorrection("r.id")}
     WHERE ${reviewWindowFilter}
-      AND r.sensitivity<>'private' AND NOT ${privateLineage('c.id')} AND ${eligibleDistillRoot}
+      AND r.sensitivity<>'private' AND NOT ${privateLineage('c.id')} AND ${eligibleDistillRoot} AND ${notApprovalReviewSql}
       ${draft?.excludeIgnored ? "AND COALESCE(f.status,'')<>'ignored'" : ""}
       ${only ? "AND r.id IN (SELECT value FROM json_each(?))" : ""}
     ORDER BY r.t_start_ms,r.id`).iterate(...reviewWindowArgs(queryStart, end), ...only ?? []);

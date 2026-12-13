@@ -23,6 +23,7 @@ import type { DecisionCitation } from "./decision-evidence.ts";
 import { startMergedDecisionReview } from "./project-decisions.ts";
 import { timelineApps } from "./timeline-apps.ts";
 import { ensureEvidenceIndex, legacyDayFilter, referencedOwners, type EvidenceOwner } from "./evidence-index.ts";
+import { contextFactSql, notApprovalReviewSql } from "./session-purpose.ts";
 import { eligibleDistillRoot, excludedDistillRecord } from "./segment-exclusion.ts";
 import { MAX_REVIEW_SEGMENTS } from "./prompts.ts";
 import { focusBlocks } from "./focus-blocks.ts";
@@ -120,11 +121,9 @@ export class DistillStore {
       const lastIngest = this.getState<number>("last_ingest_seq") ?? 0;
       // The ingest sequence survives deletion of the highest rowid. Recheck recent unfinished activities by event time.
       const rows = (before !== undefined
-        ? this.sql.prepare(`SELECT id FROM records r WHERE t_start_ms>? AND t_start_ms<? AND ${eligibleDistillRoot} AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(cursor,before)
-        : this.sql.prepare(`SELECT id FROM records r WHERE (r.id IN (SELECT record_id FROM record_ingest_seq WHERE seq>?) OR r.id IN (SELECT record_id FROM pending_frame_records) OR t_start_ms>?) AND r.source<>'manual.correction' AND (t_start_ms>=? OR source GLOB 'manual.*') AND ${eligibleDistillRoot} AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(lastIngest,Math.max(enabled-1,now-48*3600000),enabled)) as { id: string }[];
-      const result = sliceFrames(rows.map(r => this.hub.stored(r.id)!),cursor,now,chatAliases(this.hub, "distill"));
-      const frames = result.frames.map(f => ({ ...f,id: ulid() }));
-      for (const frame of frames) this.createFrame(frame);
+        ? this.sql.prepare(`SELECT id FROM records r WHERE t_start_ms>? AND t_start_ms<? AND ${eligibleDistillRoot} AND ${notApprovalReviewSql} AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(cursor,before)
+        : this.sql.prepare(`SELECT id FROM records r WHERE (r.id IN (SELECT record_id FROM record_ingest_seq WHERE seq>?) OR r.id IN (SELECT record_id FROM pending_frame_records) OR t_start_ms>?) AND r.source<>'manual.correction' AND (t_start_ms>=? OR source GLOB 'manual.*') AND ${eligibleDistillRoot} AND ${notApprovalReviewSql} AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(lastIngest,Math.max(enabled-1,now-48*3600000),enabled)) as { id: string }[];
+      const result = this.frameRecords(rows, cursor, now);
       if (before === undefined) {
         // A machine can sleep longer than the recent-time window while a frame is still open.
         // Keep these IDs across restarts and retire them in the same transaction as the completed frame.
@@ -134,8 +133,15 @@ export class DistillStore {
         const row = this.sql.prepare("SELECT MAX(seq) AS n FROM record_ingest_seq").get() as { n: number | null };
         this.setState("last_ingest_seq",Math.max(lastIngest,row.n ?? 0));
       }
-      return { frames, cursor_ms: result.cursor_ms };
-    })();
+      return result;
+    }).immediate();
+  }
+  /** Call within the write transaction that selected these unframed rows. Only persistFrames advances the scan cursor. */
+  frameRecords(rows: { id: string }[], cursor: number, now: number) {
+    const result = sliceFrames(rows.map(r => this.hub.stored(r.id)!), cursor, now, chatAliases(this.hub, "distill"));
+    const frames = result.frames.map(f => ({ ...f, id: ulid() }));
+    for (const frame of frames) this.createFrame(frame);
+    return { frames, cursor_ms: result.cursor_ms };
   }
   createFrame(frame: Frame) {
     if (!frame.record_ids.length || new Set(frame.record_ids).size !== frame.record_ids.length) throw new InputError("片段记录不能为空或重复");
@@ -422,7 +428,10 @@ export class DistillStore {
       ...(drafts ? { drafts } : {}),
       ...(this.getState<boolean>(`day_failed:${date}`) ? { failed: true } : {}) };
   }
-  facts(field: "thread_id" | "project_id", id: string): Fact[] { return this.sql.prepare(`SELECT * FROM facts WHERE ${field}=? AND invalid_at IS NULL ORDER BY created_at,id`).all(id).map(r => decode<Fact>(r as Row)); }
+  facts(field: "thread_id" | "project_id", id: string, usage?: "context"): Fact[] {
+    return this.sql.prepare(`SELECT * FROM facts f WHERE ${field}=? AND invalid_at IS NULL
+      ${usage === "context" ? "AND " + contextFactSql : ""} ORDER BY created_at,id`).all(id).map(r => decode<Fact>(r as Row));
+  }
   fact(id: string): Fact | null {
     const row = this.sql.prepare("SELECT * FROM facts WHERE id=?").get(id) as Row | undefined;
     return row ? decode<Fact>(row) : null;
@@ -508,7 +517,7 @@ export class DistillStore {
         this.sql.prepare("UPDATE threads SET needs_regen=1 WHERE id=?").run(fact.thread_id ?? null);
         this.sql.prepare("UPDATE projects SET needs_regen=1 WHERE id=? OR id=(SELECT project_id FROM threads WHERE id=?)").run(fact.project_id ?? null, fact.thread_id ?? null);
       }
-    })();
+    }).immediate();
   }
   activeMinutes(threadId: string): number {
     const frames = this.sql.prepare<[string], FrameSpans>(`SELECT a.frame_id,c.spans FROM assignments a

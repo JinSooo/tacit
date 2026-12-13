@@ -3,6 +3,7 @@ import { isAgentSessionRecord, SKELETON_SOURCES } from "../record-sources.ts";
 import type { RecordV1 } from "../../../packages/record/index.ts";
 import { spokenByUser } from "../../../packages/record/session-text.ts";
 import { redactString } from "../redact.ts";
+import { approvalReview } from "./session-purpose.ts";
 
 export function skeletonMaterial(source: string, effectiveSource?: string) {
   return SKELETON_SOURCES.has(source) && (effectiveSource !== "manual.correction" || source === "android.usage");
@@ -16,6 +17,7 @@ export function materialBody(record: Pick<RecordV1, "source" | "body" | "context
     if (conversation) body = body.slice(conversation.index);
   }
   if (isAgentSessionRecord(record.source, record.context)) {
+    if (approvalReview(body)) return "";
     body = body.replace(/(^|\n\n)\[我\] ([\s\S]*?)(?=\n\n\[(?:我|AI)\] |$)/g, (_all, prefix: string, value: string) => {
       const cleaned = spokenByUser(value);
       return cleaned ? `${prefix}[我] ${cleaned}` : "";

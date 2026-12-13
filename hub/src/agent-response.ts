@@ -1,6 +1,7 @@
 /** Budget for the text inside an MCP content item, including JSON escapes and continuation cursors. */
 export const AGENT_TEXT_LIMIT = 40_000;
 const AGENT_TOKEN_BUDGET = 12_000;
+export const NO_PROJECT = "No Tacit project matches this directory. Check the repository's absolute working directory. Only search outside the project if the user requested a broader review.";
 
 export function estimateTokens(text: string) {
   let ascii = 0, other = 0;

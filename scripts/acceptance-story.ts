@@ -64,7 +64,8 @@ function offline(req: LLMRequest) {
     const evidence = blocks(req.prompt);
     const choices = req.prompt.includes(questions.delivery) ? [story.delay, story.receipt]
       : req.prompt.includes(questions.marked) ? [story.delay]
-      : [story.corrected, story.change, initial].filter(t => evidence.some(e => e.text.includes(t))).slice(0, 1);
+      // Include the historical amount when the two sources coexist, as in a live quote-only answer.
+      : [story.corrected, story.change, initial].filter(t => evidence.some(e => e.text.includes(t)));
     return { status: "answer", queries: [], sentences: choices.flatMap(text => {
       const ref = evidence.find(e => e.text.includes(text));
       return ref ? [{ text, cites: [ref.n] }] : [];
@@ -247,8 +248,12 @@ export function current(s: string) {
   if (!amount(s, 300) || amount(s, 280) || claimsFullDelivery(s)) return false;
   if (/(?:不是|并非|不印|取消|未确定|不再|暂定|拟印|计划印)\s*(?:300|三百)/.test(s)) return false;
   if (!amount(s, 500)) return true;
-  return /(?:原定|原计划|原先|最初|从|由)[^。]{0,12}(?:500|五百)[^。]{0,12}(?:改|调|减)[^。]{0,6}(?:300|三百)/.test(s)
-    && !/(?:改成|改为|最终|定稿|现印)[^。]{0,6}(?:500|五百)/.test(s);
+  // A dated restatement can put the two amounts farther apart. Strip only
+  // intervening date labels, keeping order, negation and sentence boundaries.
+  const wording = s.replace(/[ \t]/g, "").replace(/(?:\d{4}年)?\d{1,2}月\d{1,2}日/g, "");
+  return /(?:原定|原计划|原先|最初|从|由)[^。！？\n]{0,12}(?:500|五百)份[^。！？\n]{0,12}(?:改|调|减)[^。！？\n]{0,6}(?:300|三百)份/.test(wording)
+    && !/(?:没有|并非|未|不|拟|计划)(?:改|调|减)[^。！？\n]{0,6}(?:300|三百)份/.test(wording)
+    && !/(?:改成|改为|最终|定稿|现印)[^。！？\n]{0,6}(?:500|五百)份/.test(wording);
 }
 const progress = (s: string) => current(s) && delayed(s) && partial(s);
 // Ask lists quotes instead of concluding when several passages state amounts or a later
@@ -264,8 +269,8 @@ async function run(ctx: Context, live: boolean) {
   const store = new DistillStore(db), llm = model(live);
   const projectRead = () => http("/v1/agent/context?tool=story-test&cwd=" + encodeURIComponent(cwd));
   const get = (id: string, level = "detail") => tool("get", { id, level });
-  const search = (args = {}) => tool("search", { query: keyword, ...args });
-  const timeline = (date: string) => tool("timeline", { from: date, to: date });
+  const search = (args: object) => tool("search", { query: keyword, ...args });
+  const timeline = (date: string) => tool("timeline", { from: date, to: date, scope: "all" });
   function record(group: Group, id: string, start: number, targets: RecordV1[], found: boolean, actual: unknown,
     citations: unknown, expected: string, allowed: boolean, assertions: Record<string, boolean>, models: Call[] = []) {
     const ms = elapsed(start);
@@ -339,10 +344,10 @@ async function run(ctx: Context, live: boolean) {
     projectTexts.push(s);
   }
   for (const [name, args, rows] of [
-    ["date", { from: meetingDay, to: meetingDay }, [mac, phone]],
-    ["source", { source: "mac.audio" }, [mac]],
+    ["date", { from: meetingDay, to: meetingDay, scope: "all" }, [mac, phone]],
+    ["source", { source: "mac.audio", scope: "all" }, [mac]],
     ["project", { cwd }, members],
-    ["keyword", {}, [...members, excluded]],
+    ["keyword", { scope: "all" }, [...members, excluded]],
   ] as const) {
     start = performance.now();
     const result = await search(args);
@@ -419,7 +424,7 @@ async function run(ctx: Context, live: boolean) {
     { summaries, overviews, projectTexts, quantity, delivery, timingsMs: Object.fromEntries(compared.map(c => [c.id, c.ms])) },
     compared.map(c => c.id), "同一批原文，修改前", compared.every(c => c.access.pass),
     { dailyAgreement: same(summaries, overviews), projectAgreement: projectTexts[0] === projectTexts[1],
-      quantityAgreement: current(quantity) && projectTexts.every(current) && current(summaries[1]),
+      quantityAgreement: quantityAnswer(quantity) && projectTexts.every(current) && current(summaries[1]),
       deliveryAgreement: partial(delivery) && projectTexts.every(partial) && partial(summaries[1]),
       allEvidenceChecked: compared.every(c => c.pass) });
 
@@ -434,7 +439,7 @@ async function run(ctx: Context, live: boolean) {
     return r;
   };
   async function surfaces(date: string) {
-    const found = await search();
+    const found = await search({ scope: "all" });
     const day = await http("/v1/days/" + date);
     return { agent: await projectRead(), project: await tool("project", { cwd }), thread: await get(thread, "evidence"),
       timeline: await timeline(date), day: { summary: day.detail?.summary, items: day.detail?.items },

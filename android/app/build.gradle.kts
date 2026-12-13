@@ -43,6 +43,15 @@ android {
         jniLibs.keepDebugSymbols += "**/libQnn*.so"
     }
 }
+
+// These are read directly from disk by JVM tests, outside the Android source sets.
+// A changed shared example must invalidate a previously successful test run.
+tasks.withType<Test>().configureEach {
+    inputs.dir("../../schema/fixtures").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files("../../hub/src/data/mandarin-readings.tsv", "../../packages/diagnostics/button-ids.json",
+        "../../packages/model-settings/openai-presets.json").withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
 dependencies {
     implementation(files("libs/sherpa-onnx-2.0.1-qnn-arm64.aar"))
     implementation("org.apache.commons:commons-compress:1.28.0")

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { DistillStore, type Thread } from "../src/distill/store.ts";
-import { lifecycleStep } from "../src/distill/run.ts";
+import { lifecycleStep, sliceStep } from "../src/distill/run.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { createHandler } from "../src/server.ts";
 import { fixture, reviewEvidence, setup } from "./helpers.ts";
@@ -26,6 +26,41 @@ function runInLocalTimezones(name: string): boolean {
 function recordAt(ms: number) {
   expect(ctx.db.ingest([fixture({ t_start: new Date(ms).toISOString() })]).accepted).toBe(1);
 }
+
+// A separate writer must be able to commit while the synchronous SQLite operation waits.
+async function duringHubWrite(run: () => void) {
+  const writer = Bun.spawn([process.execPath, "-e", `
+    import { HubDB } from "./hub/src/db.ts";
+    import { DistillStore } from "./hub/src/distill/store.ts";
+    const hub = new HubDB(process.env.TEST_DB, process.env.TEST_KEY);
+    const store = new DistillStore(hub);
+    hub.db.exec("BEGIN IMMEDIATE");
+    store.upsertThread({ id: "empty", title: "正在重新整理", status: "active", sessions: 0, active_minutes: 0 });
+    store.setState("enabled_ms", ${now - DAY});
+    console.log("locked");
+    await Bun.sleep(180);
+    hub.db.exec("COMMIT");
+    hub.close();
+  `], { cwd: import.meta.dir + "/../..", env: { TEST_DB: ctx.file, TEST_KEY: ctx.config.dbKey }, stdout: "pipe", stderr: "pipe" });
+  try {
+    const signal = await writer.stdout.getReader().read();
+    expect(new TextDecoder().decode(signal.value).trim()).toBe("locked");
+    run();
+  } finally {
+    expect(await writer.exited, await new Response(writer.stderr).text()).toBe(0);
+  }
+}
+
+test("归档等并发写入完成，在同一轮处理刚撤空的事项", async () => {
+  await duringHubWrite(() => expect(lifecycleStep(store, now).archived).toBe(1));
+  expect(store.thread("empty")?.status).toBe("archived");
+});
+
+test("切片等并发写入完成，按最新启用时间处理记录", async () => {
+  recordAt(now - 3_600_000);
+  await duringHubWrite(() => expect(sliceStep(ctx.db, false, now).frames).toBe(1));
+  expect(sliceStep(ctx.db, false, now).frames).toBe(0);
+});
 
 test("an old withdrawn thread without any remaining evidence leaves active work on the next round", () => {
   store.upsertThread({ id: "withdrawn", title: "正在重新整理", status: "active", sessions: 0, active_minutes: 0, needs_regen: 0 });

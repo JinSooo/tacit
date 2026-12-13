@@ -454,14 +454,17 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 | GET | `/v1/agent/context?cwd&event&tool` | `{ text, project_id, tokens_est }`。MCP `project` 调用时不带 `event`；旧版会话开始钩子带 startup / resume / clear / compact，其他值拒绝。cwd 按路径边界匹配 `keys.repos`，再用 git 归到主仓库（见 4.7）。显示匹配项目进行中或 3 天内活跃的暂停工作事项。已有明确工作归属且简略版还未覆盖时，优先给最多 3 条公开主体记录的 ID、活动时刻和来源，提示回答现状前用 `get` 的 `detail` 读取。返回文字最多估算 800 token，预算不足时先舍弃最旧的事项摘要。未匹配项目或无合格内容时 `text` 为空 |
 | GET | `/v1/agent/now?tool` | `{ notice, now }` |
 | GET | `/v1/agent/get?tool&id&level&version_id&cursor` | `{ notice, kind, item, next_cursor?, truncated? }`。可读取事项、项目、日期、活动段和公开原文。原文支持固定版本并按 Unicode 码点续读。私密记录只返回 `{ "kind": "private_record" }` |
-| GET | `/v1/agent/search?tool&q&from&to&source&device&limit&cursor` | `{ notice, threads, projects, records, next_cursor }`，三类合计受 `limit` 限制，线程、项目排在记录前面（各自按时间倒序，2026-11-12 起），`records` 不带正文，不列私密记录 |
-| GET | `/v1/agent/timeline?tool&from&to&device&source&limit&cursor` | `{ notice, days: [{ date, summary?, segments }], next_cursor }` |
+| GET | `/v1/agent/search?tool&q&from&to&source&device&limit&cursor&scope&cwd&remote` | `{ notice, threads, projects, records, next_cursor }`，三类合计受 `limit` 限制，线程、项目排在记录前面（各自按时间倒序，2026-11-12 起），`records` 不带正文，不列私密记录 |
+| GET | `/v1/agent/timeline?tool&from&to&device&source&limit&cursor&scope&cwd&remote` | `{ notice, days: [{ date, summary?, segments }], next_cursor }` |
 | POST | `/v1/agent/append?tool` | 正文 `{ title, body, source_ref?, occurred_at?, url?, project?, tags?, sensitivity? }`，返回 `{ result, id, … }`，见下 |
 | GET | `/v1/audit?limit&cursor&tool` | `{ reads: [{ id, at, tool, kind, args, result_ids, result_versions?, bytes, ok }], next_cursor }` |
 
 - 用 `--tool mcp` 启动的服务在 MCP `initialize` 时读取客户端自报的 `clientInfo.name`。去掉首尾空白、转小写、把连续的非 `[a-z0-9]` 字符换成一个 `-`，然后截到 32 个字符。若匹配工具清单中的 id 或同样规范化后的 label，使用该工具 id。缺少名称或结果为空时记录 `mcp`。其他 `--tool` 值直接沿用启动参数。
 
 - `limit` 默认 20，最大 100。`notice` 提醒调用方把内容当作数据。空结果给出查询建议。限定项目的搜索和时间线说明未归类的记录可能尚未出现，不返回这些记录的数量或内容。
+- 从 2026-12-13 起，stdio MCP 在进程内记住最近一次 `project` 或限定项目的 `search`、`timeline` 使用的绝对目录。后两者省略 `cwd` 时沿用它，向中枢发送 `scope=project`、`cwd` 及可用的 `remote`。目录未匹配、查询失败也保留这个限制。显式 `scope="project"` 且尚无目录时用进程的工作目录。新进程未指定过项目且不传范围时沿用全库查询。
+- 跨项目请求要在 MCP 的每次查询（含翻页）传 `scope="all"`，不能同时传 `cwd`，不改变记住的项目。MCP 向中枢发送普通全库请求，审计用的进程目录本身不代表查项目。直接 HTTP 请求不继承其他请求的范围。按编号读取和 `now` 不受目录继承影响。
+- 限定项目搜索时，关键词也可匹配同一条仍有效、有项目内依据的决定或否决。带时间筛选时，事项按最后活动时间过滤，决定摘录还要在生效时间范围内。事项时间不是决定时间。核对时用 `get` 的 `detail` 读取 `facts[].valid_at` 和 `evidence`，再打开依据。已移出、属于生活或其他项目的依据不能靠旧引用重新加入。
 - 2026-12-12 起，`search`、`get`、`timeline`、`now` 和 `project`（`context`）都不提供私密记录的标题、片段和正文。时间线不列私密活动。事项、项目、日期和活动段读取时复核依据，含私密依据的摘要不返回。混合活动段的旧编号仍可用于分页读取公开原文，编号本身指向私密记录时不返回该段。
 - `get` 按原始 ID、固定版本或续读游标读取私密记录，均返回 HTTP 200 和唯一字段 `{ "kind": "private_record" }`。MCP 返回固定英文错误 “This record is private. Tacit does not share private records with AI tools.”，不附原文元数据。记录不存在或已删除仍返回 404。私密原文的修正、私密修正及其后续版本继承限制，当前有效版本转私密后，旧公开版本也不能读取。
 - MCP 的 `search` 至少提供关键词、起止时间、来源、设备之一。无关键词或指定来源、设备时仅返回符合条件的原始记录。日期按中枢本地自然日包含首尾，带时区的时间保留精确到毫秒的边界。
@@ -472,7 +475,7 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 - MCP 的 `get` 返回原文正文时，`citation_ref` 为本次 MCP 会话内的页编号，如 `p3`。引用时同时选择该页正文中的连续原话。长期定位沿用 `record_id`、`version_id` 和按 Unicode 码点计的原文范围。检索片段和摘要不发页编号。旧中枢返回的满页若没有页编号，评测接受 `version_id@body_range.start`。
 - 成功返回原文版本的查询把本页的结果 ID、版本 ID 和内容指纹写入读取审计。被拦截的私密记录不进入本次审计的 `result_ids` 和 `result_versions`。删除记录或修正时撤下对应版本索引。旧审计保留原有证明范围，索引升级不会猜测旧请求读了哪个版本。
 - 主动查询项目进展时，返回当前项目进行中的事项，以及近 3 天内有活动的暂停事项。排除生活事项和全私密事项，只给可公开核对的未决事实和原文入口。优先保留最近活动，逐项标注摘要截至时间及待整理状态。在预算内附可核对的待整理原文 ID，并说明未归类的变化可能尚未收录。预算沿用 `inject_tokens`（默认 800 估算 token，2026-11-27 起不在设置页开放）。找不到项目或没有合适内容时留空，AI 仍可用 `search` 和 `get` 查询公开记录。审计的 `result_ids` 对应给出的事项和原文 ID。
-- 未识别出项目时返回 `text: ""`、`project_id: null` 和 `tokens_est: 0`，Agent 可照常主动查询。
+- 未识别出项目时返回 `text: ""`、`project_id: null` 和 `tokens_est: 0`，MCP 提醒核对项目目录。限定项目的查询不回退到全库。
 - Agent 搜索先按可见性和时间范围筛选，再从命中的公开屏幕记录里按设备、应用、窗口、页面和标题选最新一条，选完再分页。
 - `bun hub/src/cli.ts search-index check` 核对原文、摘要与全文索引。维护时可运行 `search-index rebuild` 从权威表重建两个索引，校验通过后一起提交。两项操作会占用写锁，耗时随库大小增长。
 - **追加（`append`）**：写一条 `source=manual.agent`、`kind=event` 的记录，旧令牌接口的 `device=mac`，设备操作的 `device` 为调用方的设备 ID，`source_ref` 取 Agent 给的外部标识（如 Notion 页面 URL / ID），没给就用脱敏后标题和正文的 `sha256:<hex>`；`t_start` 取 `occurred_at`（须带时区），默认现在；`context.app` = `tool`，`context.url` 取 `url`（没给且 `source_ref` 是 http(s) 链接时用它），`project`、`tags` 进 `context.extra`；`sensitivity` 只能是 `normal` / `private`。同一事务里按 `(manual.agent, source_ref)` 判断：

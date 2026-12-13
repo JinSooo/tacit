@@ -23,6 +23,9 @@ const sample = (minute: number, fields: Partial<RecordV1> = {}) => fixture({
   title: `Synthetic orchard ${minute}`, body: `${query} lantern sample-${minute}-end`, ...fields,
 });
 const first = sample(1), second = sample(3);
+const otherDate = "2026-04-05";
+const unassigned = fixture({ source: "mac.audio", t_start: otherDate + "T09:00:00+08:00",
+  title: "Synthetic family meal", body: "Family picnic at the lake." });
 const hidden = sample(2, { sensitivity: "private" });
 const recording = sample(4, { source: "mac.audio", sensitivity: "private" });
 const chat = sample(5, { source: "mac.wechat", sensitivity: "private" });
@@ -44,7 +47,7 @@ function seed(key: string) {
   const db = new HubDB(join(dataDir, "history.db"), key);
   try {
     const store = new DistillStore(db);
-    const records = [first, second, hidden, recording, chat, inherited, long];
+    const records = [first, second, hidden, recording, chat, inherited, long, unassigned];
     assert.equal(db.ingest(records).accepted, records.length);
     store.upsertProject({ id: factProject, name: "Synthetic garden", keys: { repos: [], hosts: [], chats: [] } });
     store.upsertThread({ id: factTask, project_id: factProject, title: "Planting", status: "active" });
@@ -131,6 +134,8 @@ try {
     store.upsertProject({ ...store.project(factProject)!, brief: factText, detail: { goal: factText } });
     store.upsertDay({ date, brief: hidden.body, detail: { summary: hidden.body,
       items: [activity(first), activity(hidden), activity(second)] } });
+    store.upsertDay({ date: otherDate, brief: unassigned.body, detail: { summary: unassigned.body,
+      items: [{ ...activity(unassigned), project_id: null }] } });
   } finally { db.close(); }
 
   const ok = async (name: string, args = {}) => {
@@ -161,7 +166,7 @@ try {
   console.log(privateMessage);
 
   const expected = [second, first].map(row => "v:" + row.id);
-  for (const args of [{ query }, { query, cwd }, { from: date, to: date }, { source: first.source }]) {
+  for (const args of [{ query }, { query, cwd }, { from: date, to: date, scope: "all" }, { source: first.source, scope: "all" }]) {
     const page = await ok("search", { ...args, limit: 1 });
     assert.ok(page.next_cursor);
     const next = await ok("search", { ...args, limit: 1, cursor: page.next_cursor });
@@ -174,7 +179,7 @@ try {
   assert.equal((await ok("get", { id: expected[0], level: "detail" })).item.body, second.body);
   console.log("search: strict, approximate, date, source, project and pagination returned only the 2 public records.");
 
-  for (const scope of [{}, { cwd }]) {
+  for (const scope of [{ scope: "all" }, { cwd }]) {
     const timeline = await ok("timeline", { from: date, to: date, ...scope });
     assert.equal(timeline.days[0].segments.length, 2);
     for (const segment of timeline.days[0].segments) {
@@ -191,6 +196,13 @@ try {
   assert.equal((await ok("now")).now.brief.includes("Lanterns checked."), true);
   assert.ok((await ok("project", { cwd })).includes("Lanterns checked."));
   console.log("timeline, segment, day, task, project and now returned public content without private titles, passages or IDs.");
+  const range = { from: otherDate, to: otherDate };
+  assert.deepEqual((await ok("timeline", range)).days, []);
+  assert.equal((await ok("timeline", { ...range, scope: "all" })).days[0].segments.length, 1);
+  assert.deepEqual((await ok("search", { query: "picnic" })).records, []);
+  assert.equal((await ok("search", { query: "picnic", scope: "all" })).records[0].id, "v:" + unassigned.id);
+  assert.deepEqual((await ok("timeline", range)).days, []);
+  console.log("Omitting cwd kept the unassigned activity out of search and timeline, even after an explicit library-wide read.");
   await mcp.stdin.end();
   assert.equal(await mcp.exited, 0);
 

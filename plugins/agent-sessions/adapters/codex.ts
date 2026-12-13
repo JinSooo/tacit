@@ -17,13 +17,18 @@ function parseCodexEvent(event: Json | null, hasSession: boolean): Parsed {
   const message = event.payload;
   if (message.role === "assistant" && (message.phase === "commentary" || message.channel === "analysis"
     || (message.recipient && message.recipient !== "all"))) return ignored;
-  return parseMessage(event, message, hasSession, cleanLegacyUserText);
+  const result = parseMessage(event, message, hasSession, cleanLegacyUserText);
+  if (result.message?.role === "assistant" && message.phase === "final_answer") result.turnComplete = true;
+  return result;
 }
 
 export const codex: SessionAdapter = {
   id: "codex",
   additionalMessageFields: new Set(["phase", "thread_source"]),
-  skipFileHeader(event) { return event.type === "session_meta" && event.payload?.thread_source === "subagent"; },
+  skipFileHeader(event) {
+    const source = event.payload?.thread_source;
+    return event.type === "session_meta" && (source === "subagent" || source === "guardian_review");
+  },
   *files({ codexDir }) {
     const root = codexDir ?? process.env.RA_CODEX_DIR ?? path.join(os.homedir(), ".codex");
     yield* walkJsonl(path.join(root, "sessions"));

@@ -25,6 +25,10 @@ Open **Settings › AI** on Mac or **Settings › AI tools** on Windows to conne
 
 Connecting registers Tacit’s MCP service. On Mac, Claude Code and Codex also get a Tacit skill and access to six commands. Tacit removes its own legacy session hooks, leaves unrelated hooks alone and keeps a backup of the configuration.
 
+When your goals or constraints could change a recommendation, Tacit prompts the assistant to check your own words before asking you to repeat them. This guidance travels with MCP even without the skill. After a project lookup or a search or timeline request with a project directory, subsequent searches and timeline requests on the same MCP connection reuse the latest directory. Unassigned records can be missed. For a review across projects, ask for it explicitly. The assistant can then use `scope="all"` without a directory for that request. This leaves the project for later requests unchanged.
+
+**When will a new conversation show up?** On Mac, Tacit saves each completed exchange on the next scan when Claude Code or Codex marks a reply as final. Project lookup also needs the conversation to be quiet for 10 minutes and the summary model to assign it to a task. Once it joins an existing work task, the assistant can read the source before the summary updates. New tasks may take longer. Smaller batches can increase model requests. Daily limits and cooldowns still apply.
+
 Ask the assistant to find a record you know exists. Check the read history under **Settings › Privacy** on Mac. The assistant decides whether to query Tacit. Return to **Settings › AI** and click **Disconnect** to remove the connection.
 
 ### Other MCP-compatible AI tools
@@ -37,12 +41,12 @@ Any AI tool that supports standard MCP—such as **Cursor**, **Kimi CLI**, **Ope
 | --- | --- |
 | `project` | Returns the current project's progress for a working directory: active tasks, tasks paused within 3 days, and up to two open questions per task (within an 800-token budget; excludes personal life content). AI tools are prompted to call this once when starting work in a repository. |
 | `now` | Returns your recent activity status. |
-| `search` | Searches tasks, projects, and raw records by whitespace-separated keywords (all terms must match). Tasks and projects rank first, followed by primary records (AI sessions, chats, recordings) before screen and browser records. Query in the language the records were written in. |
+| `search` | Searches tasks, projects, and raw records by whitespace-separated keywords (all terms must match). Within a project, a current decision can also lead to its task. Verify it against the linked source. Tasks and projects rank first, followed by primary records (AI sessions, chats, recordings) before screen and browser records. Query in the language the records were written in. |
 | `timeline` | Lists recent activity from newest to oldest, with optional time range and device filters. |
 | `get` | Reads a specific task, project, day, or raw record by ID at `brief`, `detail`, or `evidence` level, with cursor pagination for long records. |
 | `history_append` | Appends a new record to History **only when you explicitly ask** (for example, "save this discussion to my history"). Deduplicates repeated imports, attaches corrections when content changes, and blocks detected secrets before writing. |
 
-If a search returns no matches, try different words, a wider date range, or fewer filters. If Tacit reports that the library is empty, open Tacit and start recording. If the service is unreachable, open Tacit or check the direct connection to the remote service before retrying. Once connected, try asking your AI tool:
+If a search returns no matches, try a shorter phrase or a known date within the same scope. If Tacit reports that the library is empty, open Tacit and start recording. If the service is unreachable, open Tacit or check the direct connection to the remote service before retrying. Once connected, try asking your AI tool:
 
 ```text
 Check this project’s progress and open questions.

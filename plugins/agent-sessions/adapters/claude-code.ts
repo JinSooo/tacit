@@ -15,7 +15,9 @@ function parseClaudeEvent(event: Json | null, hasSession: boolean): Parsed {
   // Claude Code 2.x writes the stop reason on every JSONL block of the API message, text blocks included.
   // A block written without it is kept: the rule only drops explicitly marked process talk.
   if (event.type === "assistant" && event.message?.stop_reason === "tool_use") return ignored;
-  return parseMessage(event, event.message ?? {}, hasSession, cleanLegacyUserText);
+  const result = parseMessage(event, event.message ?? {}, hasSession, cleanLegacyUserText);
+  if (result.message?.role === "assistant" && event.message?.stop_reason === "end_turn") result.turnComplete = true;
+  return result;
 }
 
 export const claudeCode: SessionAdapter = {

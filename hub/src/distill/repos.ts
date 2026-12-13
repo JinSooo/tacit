@@ -27,7 +27,7 @@ export function resolveRepository(path: string, projects: { keys: { repos: strin
     if (cache.size >= 2048) cache.delete(cache.keys().next().value!);
     cached = { value, at: now }; cache.set(key, cached);
   }
-  const home = process.platform === "win32" ? repositoryPathKey(homedir()) : homedir();
+  const home = repositoryPathKey(homedir());
   if (cached.value) return repositoryPathKey(cached.value.root) === home ? null : cached.value;
   const project = projectForPath(absolute, projects);
   const root = project?.keys.repos.find(repo => repositoryPathKey(repo) !== home);
@@ -43,7 +43,7 @@ const remoteCache = new Map<string, { value: string | null; at: number }>();
 
 export function repositoryRemote(cwd: string): string | null {
   const now = Date.now();
-  const key = process.platform === "win32" ? repositoryPathKey(cwd) : cwd;
+  const key = repositoryPathKey(cwd);
   const cached = remoteCache.get(key);
   if (cached && now - cached.at < 60_000) return cached.value;
   const git = backgroundGitReady() ? spawnSync("git", originArgs(cwd), { encoding: "utf8", timeout: 250, maxBuffer: 8192, windowsHide: true }) : null;

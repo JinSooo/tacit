@@ -8,12 +8,12 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { readEvents } from "./json-lines.ts";
 import { clampTitle, parsePluginArgs, toLocalIso, ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
-import { messageBuffer, type BufferedMessage, type Message } from "./message-buffer.ts";
+import { messageBuffer, type BufferedMessage, type Message, type Position } from "./message-buffer.ts";
 import { adapters, adaptersByCheckpointKey } from "./adapters/index.ts";
 import type { DatabaseProgress, SessionDirectories } from "./adapters/types.ts";
 
 const HOUR = 3_600_000;
-// 会话安静满 3 分钟，或一批最早的消息已等了 15 分钟，就先输出这一批；同一小时后续内容用 #2、#3 接着编号。
+// 有明确的最终回复就输出，否则等安静满 3 分钟或最早的消息等满 15 分钟。
 const QUIET = 3 * 60_000;
 const BATCH = 15 * 60_000;
 const RETENTION = 8 * 86400_000;
@@ -161,13 +161,15 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   const confirmed = new Set(options.confirmed);
   const wasConfirmed = (key: string, hash: string) => confirmed.size > 0 && confirmed.has(receiptHash(key, hash));
   const seen = new Map<string, Set<string>>();
+  const completedThrough = new Map<Session, Position>();
   const bucketIds = new Map<Bucket, number>();
   const add = (bucket: Bucket, message: Message, hash: string | null, appended = false) => {
     let id = bucketIds.get(bucket);
     if (id === undefined) { id = bucketIds.size; bucketIds.set(bucket, id); }
     getBuffer().add(id, message, hash, appended);
+    return id;
   };
-  const queueMessage = (key: string, session: Session, message: Message | undefined, appended = false) => {
+  const queueMessage = (key: string, session: Session, message: Message | undefined, appended = false, turnComplete = false) => {
     if (!message || message.time < floor) return;
     session.lastActivity = Math.max(session.lastActivity ?? session.mtime, message.time);
     const hash = messageHash(message);
@@ -177,7 +179,13 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     if (known.has(hash)) return;
     const hour = String(Math.floor(message.time / HOUR) * HOUR);
     const bucket = session.buckets[hour] ??= { part: 0, messages: [] };
-    add(bucket, message, hash, appended);
+    const id = add(bucket, message, hash, appended);
+    // Only a new reply can close a batch. A re-read of an old reply must not
+    // flush a later unfinished turn. Include earlier hours for overnight turns.
+    if (turnComplete) {
+      const end = getBuffer().position(id, hash), last = completedThrough.get(session);
+      if (!last || end.time > last.time || end.time === last.time && end.ordinal > last.ordinal) completedThrough.set(session, end);
+    }
   };
   // A deferred session keeps its original checkpoint, so only replace waiting
   // arrays when processing the corresponding buckets below.
@@ -205,6 +213,17 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     const reset = staleSkip || (rescan && stat.mtimeMs >= floor) || (file.endsWith(".zst") && (stat.size !== old?.size || stat.mtimeMs !== old?.mtime)) || !old || old.identity !== identity || stat.size < old.size || (stat.size === old.size && stat.mtimeMs !== old.mtime);
     const fallback = sessionFile.fallbackSessionId;
     const progress: FileProgress = reset ? { offset: 0, mtime: stat.mtimeMs, size: stat.size, identity, session: old?.session ?? (fallback ? `${provider}:${fallback}` : null), cwd: old?.cwd ?? null } : { ...old };
+    // An older reader may have queued a machine conversation that is now excluded.
+    // Check its header even if the log stopped growing before the upgrade.
+    if (adapter.skipFileHeader && old?.session && Object.values(state.sessions[old.session]?.buckets ?? {}).some(b => b.messages.length)) {
+      for await (const { event } of readEvents(file, 0, stat.size, adapter.additionalRootFields, adapter.additionalMessageFields)) {
+        if (event && adapter.skipFileHeader(event) && old.session === `${provider}:${adapter.sessionId?.(event, sessionFile)}`) {
+          delete state.sessions[old.session];
+          progress.session = null;
+        }
+        break;
+      }
+    }
     if (!progress.skipped && metadata && sessionKey) {
       progress.session = sessionKey;
       if (metadata.cwd !== undefined) {
@@ -244,7 +263,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
         if (typeof cwd === "string") session.cwd = cwd;
         progress.cwd = session.cwd;
         const appended = rescan && !!old && old.identity === identity && stat.size > old.size && line.end > old.offset;
-        queueMessage(progress.session, session, result.message, appended);
+        queueMessage(progress.session, session, result.message, appended, result.turnComplete);
       }
       parsed += fileParsed;
       unrecognized += fileUnknown;
@@ -284,7 +303,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
       session.cwd = cwd;
       if (providerInstance) session.providerInstance = providerInstance;
       session.mtime = Math.max(session.mtime, mtime);
-      queueMessage(key, session, result.message);
+      queueMessage(key, session, result.message, false, result.turnComplete);
     }
     parsed += scan.rows.length;
     unrecognized += databaseUnknown;
@@ -309,8 +328,9 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   const windows = (options.platform ?? process.platform) === "win32";
   const isExcluded = (cwd: string | null) => !!cwd && excluded.some(dir => windows
     ? windowsPathContains(dir, cwd) : cwd === dir || cwd.startsWith(dir + path.sep));
-  const isClosed = (hour: string, session: Session, id: number) => now > Number(hour) + HOUR + 10 * 60_000
-    || now - session.mtime >= QUIET || now - (getBuffer().size(id).first ?? now) >= BATCH;
+  // A reply may be immediately followed by the next question, even at the same
+  // timestamp. Bound the pending suffix and its wait independently of the reply.
+  const waiting = new Map<number, Position | undefined>();
   // 活动桶要随 checkpoint 保留。超限时在发送任何记录前结束本轮，
   // runner 保留旧游标，等桶关闭后重读；中途输出会改变分条边界。
   let pendingBytes = 0, pendingMessages = 0;
@@ -318,8 +338,13 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     if (deferredSessions.has(key) || isExcluded(session.cwd)) continue;
     for (const [hour, bucket] of Object.entries(session.buckets)) {
       const id = bucketIds.get(bucket);
-      if (id === undefined || isClosed(hour, session, id)) continue;
-      const size = getBuffer().size(id);
+      if (id === undefined || now > Number(hour) + HOUR + 10 * 60_000 || now - session.mtime >= QUIET) continue;
+      const last = completedThrough.get(session);
+      if (last && last.time >= Number(hour) + HOUR) continue;
+      const end = last && last.time >= Number(hour) ? last : undefined;
+      const size = getBuffer().size(id, end);
+      if (!size.count || now - size.first! >= BATCH) continue;
+      waiting.set(id, end);
       pendingBytes += size.bytes;
       pendingMessages += size.count;
       if (pendingBytes > PENDING_BYTES || pendingMessages > PENDING_MESSAGES) throw new Error(PENDING_LIMIT);
@@ -338,18 +363,20 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
       }
       bucket.messages = [];
       delete bucket.hashes;
-      const closed = isClosed(hour, session, id);
+      const end = waiting.get(id);
       const buffer = getBuffer();
       if (!excluded) {
-        if (closed) {
+        if (!waiting.has(id) || end) {
           const active = state.recovering && inRecoveryWindow(Number(hour), state.recovering);
           const recovered = !!active || !bucket.legacyRecoveryNamespace
             && (state.recoveryWindows?.some(window => inRecoveryWindow(Number(hour), window)) ?? false);
           const expired = Number(hour) + HOUR <= cutoff;
-          await emitBucket(options, session, hour, bucket, buffer.messages(id, recovered && expired), recovered, expired);
-        } else {
+          const range = end ? { through: end } : recovered && expired ? "separateAppends" : undefined;
+          await emitBucket(options, session, hour, bucket, buffer.messages(id, range), recovered, expired);
+        }
+        if (waiting.has(id)) {
           bucket.hashes = [];
-          for (const { message, hash } of buffer.messages(id)) {
+          for (const { message, hash } of buffer.messages(id, end ? { after: end } : undefined)) {
             bucket.messages.push(message);
             bucket.hashes.push(hash);
           }

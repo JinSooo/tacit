@@ -4,6 +4,7 @@ import { DistillStore, type Thread } from "./distill/store.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
 import { eligibleDistillRoot, eligibleDistillVersion } from "./distill/segment-exclusion.ts";
 import { localDayStartAt } from "./local-date.ts";
+import { notApprovalReviewSql } from "./distill/session-purpose.ts";
 import { publicRecord } from "./record-catalog.ts";
 
 const day = 24 * 3600_000;
@@ -44,7 +45,7 @@ function pendingActivity(store: DistillStore, clock: number) {
     LEFT JOIN frames f ON f.id=fr.frame_id
     LEFT JOIN assignments a ON a.frame_id=f.id
     LEFT JOIN threads t ON t.id=a.thread_id
-    WHERE r.t_start_ms>? AND r.t_start_ms<=? AND ${publicRecord} AND r.source!='manual.correction' AND ${eligibleDistillRoot}
+    WHERE r.t_start_ms>? AND r.t_start_ms<=? AND ${publicRecord} AND r.source!='manual.correction' AND ${eligibleDistillRoot} AND ${notApprovalReviewSql}
     AND ((fr.frame_id IS NULL AND (r.t_start_ms>=? OR r.source GLOB 'manual.*')) OR f.status='new'
       OR (t.status IN ('active','paused') AND t.last_ms>? AND t.needs_regen=1 AND COALESCE(trim(t.brief),'')='')) LIMIT 1`)
     .get(clock - day, clock, enabled, clock - day);
@@ -55,7 +56,7 @@ function latestAgentActivity(hub: HubDB, after: number, clock: number) {
   return hub.db.prepare<[number, number], { t_start_ms: number }>(`SELECT r.t_start_ms FROM records r
     LEFT JOIN frame_records fr ON fr.record_id=r.id LEFT JOIN frames f ON f.id=fr.frame_id
     WHERE r.t_start_ms>? AND r.t_start_ms<=? AND r.source<>'manual.correction' AND ${publicRecord}
-      AND COALESCE(f.status,'')<>'ignored' AND ${eligibleDistillRoot}
+      AND COALESCE(f.status,'')<>'ignored' AND ${eligibleDistillRoot} AND ${notApprovalReviewSql}
     ORDER BY r.t_start_ms DESC LIMIT 1`).get(after, clock)?.t_start_ms;
 }
 

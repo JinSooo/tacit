@@ -31,11 +31,11 @@ test("Agent search explains how to get started when there are no records", async
   });
 });
 
-test("Agent search suggests relaxing filters when existing records do not match", async () => {
+test("Agent search keeps the requested scope when suggesting a retry", async () => {
   const record = fixture({ title: "Synthetic lantern" });
   expect(ctx.db.ingest([record]).accepted).toBe(1);
   expect(await read("/v1/agent/search?tool=codex&q=lantern&from=2026-11-10")).toEqual({
-    notice: "Tacit has saved records. This search returned no matches. Try fewer or different keywords, a wider date range, or fewer filters.",
+    notice: "Tacit has saved records. This search returned no matches. Try a shorter term or a known date within the requested scope.",
     threads: [], projects: [], records: [], next_cursor: null,
   });
   expect(await read("/v1/agent/search?tool=codex&q=lantern")).toMatchObject({
@@ -594,6 +594,216 @@ test("主动查项目时提示归属边界，不能从目录猜测尚未归类�
   expect((await scoped()).records[0].id).toBe(hitId(note.id));
 });
 
+test("新的 AI 转述不能证明用户说过这句话，仍可在同一项目核对本人更早的发言", async () => {
+  project();
+  thread("walk", { domain: "work" });
+  const prior = assignEvidence("walk", { source: "codex.session", source_ref: "visit#1",
+    body: "[我] 我只想让老师提前订好全班的柜子。", t_start: "2026-05-04T09:00:00+08:00" });
+  const recent = assignEvidence("walk", { source: "claude_code.session", source_ref: "visit#2",
+    body: "[我] 草图进度如何？\n\n[AI] 草图已完成。你明确说过「先给夜班工人用」。", t_start: "2026-05-30T09:00:00+08:00" });
+  const continuation = assignEvidence("walk", { source: "codex.session", source_ref: "visit#3", body: "[AI] 你说过先做夜间开柜。" });
+  const get = (id: string) => read(`/v1/agent/get?tool=codex&id=${id}&level=detail`);
+  const page = await get(recent.id);
+  expect(page.item.body).toBe(recent.body);
+  expect(page.notice).toContain("[我]");
+  expect(page.notice).toContain("[AI]");
+  expect(page.notice).not.toContain("夜班");
+  expect((await get(continuation.id)).notice).toContain("no user statement");
+  const results = await read("/v1/agent/search?tool=codex&cwd=/synthetic/foo&q=全班");
+  expect(results.records[0].id).toBe(hitId(prior.id));
+  const original = await get(results.records[0].id);
+  expect(original.item.body).toBe(prior.body);
+  expect(original.notice).not.toContain("no user statement");
+});
+
+test("旧审批材料保留可回看的原始记录，但不把其中的模拟发言引给项目或当成决定依据", async () => {
+  project();
+  thread("posters", { domain: "work", needs_regen: 0 });
+  store.setState("digest:posters", { brief_frames: [] });
+  const text = "The following is the Codex agent history added since your last approval assessment.";
+  const marker = "合成琥珀展板";
+  const machine = assignEvidence("posters", { source: "codex.session", source_ref: "review#10", body: `[我] ${text}\n\n[我] 采用${marker}。` });
+  const followup = assignEvidence("posters", { source: "codex.session", source_ref: "review#11#2", body: `[AI] {"rationale":"${marker}"}` });
+  store.writeFact({ id: ulid(), thread_id: "posters", project_id: "p", kind: "decision",
+    text: "采用琥珀配色", evidence: [followup.id], origin: "llm", valid_at: machine.t_start, created_at: machine.t_start });
+  store.writeFact({ id: ulid(), thread_id: "posters", project_id: "p", kind: "open",
+    text: "是否添加麦穗花纹", evidence: [followup.id], origin: "llm", valid_at: machine.t_start, created_at: machine.t_start });
+  expect((await context()).text).not.toContain(machine.id);
+  expect((await context()).text).not.toContain(followup.id);
+  expect((await context()).text).not.toContain("麦穗花纹");
+  const find = (q: string) => read(`/v1/agent/search?tool=codex&cwd=/synthetic/foo&q=${q}`);
+  expect((await find("琥珀配色")).threads).toEqual([]);
+  expect((await find("麦穗花纹")).threads).toEqual([]);
+  expect((await find(marker)).records).toEqual([]);
+  expect((await find("合成琥珀展版")).approximate_records).toBeUndefined();
+  expect(JSON.stringify(await read("/v1/agent/get?tool=codex&id=posters&level=detail"))).not.toContain(machine.id);
+  const original = await read(`/v1/agent/get?tool=codex&id=${machine.id}&level=detail`);
+  expect(original.item.body).toBe(machine.body);
+  expect(original.notice).toContain("automated");
+  expect((await read(`/v1/agent/get?tool=codex&id=${followup.id}&level=detail`)).notice).toContain("automated");
+  const real = assignEvidence("posters", { source: "codex.session", source_ref: "review-2#11", body: `[我] ${marker}的日志里写着 ${text}` });
+  expect((await find(marker)).records.map((r: any) => r.id)).toEqual([hitId(real.id)]);
+  const correction = fixture({ source: "manual.correction", corrects: followup.id, body: "合成椭圆图案" });
+  expect(store.hub.ingest([correction]).accepted).toBe(1);
+  expect((await find("椭圆图案")).records).toEqual([]);
+  expect((await read(`/v1/agent/get?tool=codex&id=${followup.id}&level=detail`)).notice).toContain("automated");
+});
+
+test("项目检索能沿较早事项的有效决定找到不同措辞的原话，摘要仍只作线索", async () => {
+  project();
+  thread("old", { status: "done", domain: "work", title: "试用反馈", brief: "讨论服务对象。" });
+  const note = assignEvidence("old", { title: "走访", body: "[我] 让新队员在没人看时也敢试唱。" });
+  const at = note.t_start;
+  store.writeFact({ id: ulid(), thread_id: "old", project_id: "p", kind: "decision",
+    text: "河畔合唱的目标是降低首次练习的心理压力", evidence: [note.id], origin: "llm", valid_at: at, created_at: at });
+  const path = "/v1/agent/search?tool=codex&q=河畔合唱%20目标";
+  const scoped = path + "&cwd=/synthetic/foo";
+  expect((await context()).text).not.toContain("河畔合唱");
+  expect((await read(path)).threads).toEqual([]);
+  expect((await read(scoped + "&source=manual.note")).threads).toEqual([]);
+  expect((await read(scoped + "&to=1970-01-01")).threads).toEqual([]);
+  expect((await read(scoped.replace("目标", "目标%20虚构"))).threads).toEqual([]);
+  const hits = await read(scoped);
+  expect(hits.records).toEqual([]);
+  expect(hits.threads).toMatchObject([{ id: "old", snippet: expect.stringContaining("降低首次练习") }]);
+  const summary = await read("/v1/agent/get?tool=codex&level=detail&id=" + hits.threads[0].id);
+  expect(summary.notice).toContain("facts[].evidence");
+  const evidence = summary.item.facts[0].evidence[0];
+  const original = await read("/v1/agent/get?tool=codex&level=detail&id=" + evidence);
+  expect(original.item.body).toBe(note.body);
+  expect(JSON.stringify(hits)).not.toContain(note.body);
+  // Even a still-live decision loses its search lead while the source is being corrected.
+  const correction = fixture({ source: "manual.correction", corrects: note.id, body: "[我] 改成预备队面试。" });
+  expect(ctx.db.ingest([correction]).accepted).toBe(1);
+  expect((await read(scoped)).threads).toEqual([]);
+});
+
+test("项目决定检索拒绝失效、含私密、未归类、跨项目或被移出的依据，游标不被这些事项占用", async () => {
+  project(); project("q", "/synthetic/other");
+  const path = "/v1/agent/search?tool=codex&q=石桥画室&cwd=/synthetic/foo&limit=1";
+  const add = (owner: string, ids: string[], invalid = false) => {
+    const at = new Date().toISOString(), id = ulid();
+    store.writeFact({ id, thread_id: owner, project_id: "p", kind: "decision",
+      text: "石桥画室为夜班人员开放", evidence: ids, origin: "user", valid_at: at, created_at: at });
+    if (invalid) ctx.db.db.prepare("UPDATE facts SET invalid_at=? WHERE id=?").run(at, id);
+  };
+  thread("other", { project_id: "q" });
+  const outside = assignEvidence("other");
+  const unassigned = fixture({ source: "manual.note", body: "未归类" });
+  ctx.db.ingest([unassigned]);
+  thread("recipient", { domain: "work" });
+  for (const name of ["expired", "screen", "hidden", "moved", "reassigned", "unassigned", "mixed", "first", "second"]) {
+    thread(name, { domain: "work" });
+    const note = assignEvidence(name, name === "screen" ? { source: "mac.screen" } : {});
+    const ids = [note.id];
+    if (name === "hidden") ids.push(assignEvidence(name, { sensitivity: "private" }).id);
+    if (name === "mixed") ids.push(outside.id);
+    if (name === "unassigned") ids.push(unassigned.id);
+    add(name, ids, name === "expired");
+    if (name === "moved" || name === "reassigned") {
+      const { frame_id } = ctx.db.db.prepare<[string], { frame_id: string }>("SELECT frame_id FROM frame_records WHERE record_id=?").get(note.id)!;
+      expect(store.detachRecord(note.id).frames).toBe(1);
+      if (name === "reassigned") store.assign(frame_id, "recipient", "user", 1);
+    }
+    if (name === "first") add(name, ids);
+  }
+  const a = await read(path);
+  expect(a.threads).toHaveLength(1);
+  expect(a.next_cursor).toBeTruthy();
+  const b = await read(path + "&cursor=" + a.next_cursor);
+  expect([...a.threads, ...b.threads].map(t => t.id).sort()).toEqual(["first", "second"]);
+  expect(b.next_cursor).toBeNull();
+  for (const id of ["mixed", "unassigned", "reassigned", "moved"]) {
+    const summary = await read("/v1/agent/get?tool=codex&level=detail&id=" + id);
+    expect(summary.item.facts).toEqual([]);
+    expect(summary.notice).not.toContain("facts[].evidence");
+  }
+  const projectEvidence = await read("/v1/agent/get?tool=codex&level=evidence&id=p");
+  expect(JSON.stringify(projectEvidence)).not.toContain(outside.id);
+  expect(JSON.stringify(projectEvidence)).not.toContain(unassigned.id);
+});
+
+test("用户写的决定可沿原记录读到修正，私密修正、改归生活或离开指定日期后不推荐", async () => {
+  project(); thread("library", { domain: "work" });
+  const original = assignEvidence("library", { body: "周四读诗。" });
+  const at = original.t_start, path = "/v1/agent/search?tool=codex&q=林间书屋&cwd=/synthetic/foo";
+  store.writeFact({ id: ulid(), thread_id: "library", project_id: "p", kind: "decision",
+    text: "林间书屋的诗会安排", evidence: [original.id], origin: "user", valid_at: new Date(at).toUTCString(), created_at: at });
+  const correction = fixture({ source: "manual.correction", corrects: original.id, body: "周五读诗。" });
+  expect(ctx.db.ingest([correction]).accepted).toBe(1);
+  store.correctRecord(correction.id);
+  expect((await read(path)).threads).toMatchObject([{ id: "library" }]);
+  const item = () => read("/v1/agent/get?tool=codex&level=detail&id=library");
+  const evidence = (await item()).item.facts[0].evidence[0];
+  expect((await read("/v1/agent/get?tool=codex&level=detail&id=" + evidence)).item.body).toBe(correction.body);
+  store.upsertThread({ ...store.thread("library")!, last_ms: Date.parse(at) + 10 * 86400000 });
+  expect((await read(path + "&from=2026-11-10")).threads).toEqual([]);
+  store.upsertThread({ ...store.thread("library")!, domain: "life" });
+  expect((await item()).item.facts).toEqual([]);
+  expect((await read(path)).threads).toEqual([]);
+  expect((await read(path.replace("林间书屋", "读诗"))).records).toEqual([]);
+  expect((await read(path.replace("林间书屋", "合成线程library"))).threads).toEqual([]);
+  store.upsertThread({ ...store.thread("library")!, domain: "work" });
+  expect(ctx.db.ingest([fixture({ source: "manual.correction", sensitivity: "private", corrects: correction.id,
+    t_start: toLocalIso(Date.parse(at) + 10000), body: "下次再约。" })]).accepted).toBe(1);
+  expect((await read(path)).threads).toEqual([]);
+  expect((await item()).item.facts).toEqual([]);
+});
+
+test("原话与决定都没提项目名时，项目命中本身能通往原话，同项目的其他事项仍可提供依据", async () => {
+  project(); thread("walk", { status: "done", domain: "work" }); thread("question", { status: "done", domain: "work" });
+  const note = assignEvidence("walk", { body: "[我] 没带手机的人也要能借到书。" });
+  const at = note.t_start;
+  store.writeFact({ id: ulid(), thread_id: "question", project_id: "p", kind: "rejected",
+    text: "限制读者必须扫码", evidence: [note.id], origin: "llm", valid_at: at, created_at: at });
+  const search = (q: string) => read("/v1/agent/search?tool=codex&cwd=/synthetic/foo&q=" + q);
+  const hits = await search("合成项目p");
+  expect(hits).toMatchObject({ threads: [], projects: [{ id: "p" }], records: [] });
+  const summary = await read("/v1/agent/get?tool=codex&level=detail&id=" + hits.projects[0].id);
+  const fact = summary.item.facts[0];
+  expect(fact.kind).toBe("rejected");
+  expect((await read("/v1/agent/get?tool=codex&level=detail&id=" + fact.evidence[0])).item.body).toBe(note.body);
+  expect((await search("必须扫码")).threads).toMatchObject([{ id: "question", snippet: "[rejected] 限制读者必须扫码" }]);
+  // An unverified child withholds the project digest, even when another task still has usable evidence.
+  thread("draft", { domain: "work", brief: "准备发布" });
+  const missing = await search("合成项目p");
+  expect(missing).toMatchObject({ threads: [], projects: [], records: [] });
+  expect(missing.notice).toContain('{"id":"p","level":"detail"}');
+  const filtered = await read("/v1/agent/get?tool=codex&level=detail&id=p");
+  expect(filtered.item).not.toHaveProperty("brief");
+  expect(filtered.item.facts[0].evidence).toEqual([note.id]);
+  expect((await search("合成项目p&source=manual.note")).notice).not.toContain('"id":"p"');
+});
+
+test("长事项先省去重复信息，保留靠后决定的依据、来源和时间，仍可读原话", async () => {
+  project(); thread("long");
+  const note = assignEvidence("long", { body: "[我] 预留座位给晚班队员。" });
+  const last = ulid();
+  ctx.db.db.transaction(() => {
+    for (let i = 0; i < 135; i++) {
+      const at = toLocalIso(Date.parse(note.t_start) + i * 1000);
+      store.writeFact({ id: i === 134 ? last : ulid(), thread_id: "long", project_id: "p", kind: "decision",
+        text: i === 134 ? "保留夜场名额" : "小礼堂排练安排第" + i + "项", reason: "出勤时段不同，分批次安排座位和排练。",
+        evidence: [note.id], origin: "llm", valid_at: at, created_at: at });
+    }
+  })();
+  const hits = await read("/v1/agent/search?tool=codex&q=夜场名额&cwd=/synthetic/foo");
+  const page = await read("/v1/agent/get?tool=codex&level=detail&id=" + hits.threads[0].id);
+  expect(page.truncated).toBe(true);
+  expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(40_000);
+  expect(estimateTokens(JSON.stringify(page))).toBeLessThanOrEqual(12_000);
+  const decision = page.item.facts.find((f: { id: string }) => f.id === last);
+  expect(decision).toMatchObject({ kind: "decision", text: "保留夜场名额", origin: "llm", valid_at: expect.any(String), evidence: [note.id] });
+  expect((await read("/v1/agent/get?tool=codex&level=detail&id=" + decision.evidence[0])).item.body).toBe(note.body);
+  ctx.db.db.prepare("UPDATE facts SET text=text || ? WHERE id<>?").run("长段说明".repeat(30), last);
+  for (const id of ["long", "p"]) {
+    const large = await read("/v1/agent/get?tool=codex&level=detail&id=" + id);
+    expect(large.truncated).toBe(true);
+    expect(large.item.facts.length).toBeLessThan(135);
+    expect(large.item.facts[0]).toMatchObject({ id: last, text: "保留夜场名额", evidence: [note.id] });
+  }
+});
+
 test("私密修正后，严格和近似搜索都找不到历史版本", async () => {
   const record = fixture({ source: "manual.note", title: "合成指示灯", body: "lighthouse prism" });
   ctx.db.ingest([record]);
@@ -1046,4 +1256,39 @@ test("十天前的原文能沿当前归属找到改口和首批回执，撤回�
   markDistillExclusions(store, new Set([first.id]), Date.now());
   expect((await read(path(first.id))).thread_id).toBeUndefined();
   expect((await read(path(partial.id))).thread_id).toBe("receipt");
+});
+
+test("未挂项目的事项移出依据后，原话和修正版都不再充当该事项的待办或命中依据", async () => {
+  thread("loose", { project_id: null });
+  const note = assignEvidence("loose", { body: "核对玻璃尺寸" });
+  const edit = fixture({ source: "manual.correction", corrects: note.id, body: "核对云母尺寸" });
+  expect(ctx.db.ingest([edit]).accepted).toBe(1);
+  for (const item of [note, edit]) store.writeFact({ id: ulid(), thread_id: "loose", kind: "open",
+    text: "待核对薄片尺寸", origin: "user", evidence: [item.id], valid_at: item.t_start, created_at: item.t_start });
+  const lookup = "/v1/agent/search?tool=codex&q=" + encodeURIComponent("薄片尺寸");
+  expect((await read(lookup)).threads.map((t: { id: string }) => t.id)).toEqual(["loose"]);
+  expect(store.detachRecord(note.id).frames).toBe(1);
+  expect(store.facts("thread_id", "loose")).toHaveLength(2);
+  const { item } = await read("/v1/agent/get?tool=codex&id=loose&level=evidence");
+  expect(item.facts).toEqual([]);
+  expect(item.records).toEqual([]);
+  expect((await read(lookup)).threads).toEqual([]);
+  expect(store.facts("thread_id", "loose", "context")).toEqual([]);
+});
+
+test("未挂项目的事项也不能用旧审批会话当作待办依据，正常依据仍能打开", async () => {
+  thread("loose", { project_id: null });
+  assignEvidence("loose", { source: "codex.session", source_ref: "machine#10", body: "[我] The following is the Codex agent history whose request action you are assessing." });
+  const replay = assignEvidence("loose", { source: "codex.session", source_ref: "machine#11", body: '[AI] {"outcome":"allow"}' });
+  const human = assignEvidence("loose", { body: "是否订购亚麻画布" });
+  for (const [item, text] of [[replay, "是否绘制稻田"], [human, "是否订购亚麻画布"]] as const) {
+    store.writeFact({ id: ulid(), thread_id: "loose", kind: "open", text, origin: "llm", evidence: [item.id],
+      valid_at: item.t_start, created_at: item.t_start });
+  }
+  for (const level of ["detail", "evidence"]) {
+    const { item } = await read("/v1/agent/get?tool=codex&id=loose&level=" + level);
+    expect(item.facts.map((f: { text: string }) => f.text)).toEqual(["是否订购亚麻画布"]);
+    expect(JSON.stringify(item)).not.toContain(replay.id);
+    if (level === "evidence") expect(item.records.map((r: { id: string }) => r.id)).toEqual([human.id]);
+  }
 });

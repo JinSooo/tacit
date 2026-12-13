@@ -42,6 +42,7 @@ test("同一条折页故事能从实际回答核对到两端原文，改权限�
     expect(quantity.raw.at(-1).sentences[0].text).toBe(story.change);
     expect(quantity.citations).toContainEqual(expect.objectContaining({ version_id: change.id }));
     expect(quantity.actual.result.sentences).toContainEqual(expect.objectContaining({ text: expect.stringContaining(story.change) }));
+    expect(quantity.actual.result.sentences).toContainEqual(expect.objectContaining({ text: expect.stringContaining(story.meeting[1]) }));
     for (const name of ["agent.project", "mcp.project"]) {
       expect(byId[name].actual.text).toContain(story.change);
       expect(byId[name].actual.text).toContain(story.receipt);
@@ -59,6 +60,9 @@ test("同一条折页故事能从实际回答核对到两端原文，改权限�
 
 test("不能靠提到正确的数字或首批就通过验收", () => {
   expect(current("折页从 500 份改成 300 份。")).toBe(true);
+  expect(current("8月10日原定印500份灯塔折页，8月19日复核改为300份。")).toBe(true);
+  expect(current("原定印500份，8月19日没有改为300份。")).toBe(false);
+  expect(current("8月10日原定印300份灯塔折页，8月19日复核改为500份。")).toBe(false);
   expect(current("折页从 300 份改成 500 份。")).toBe(false);
   expect(current("最终不是 300 份。")).toBe(false);
   expect(current("是 1300 份。")).toBe(false);

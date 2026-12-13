@@ -447,6 +447,27 @@ function decisionLookup(input: AskInput, queries: AskQuery[], evidence: AskEvide
   return fallback;
 }
 
+/** A partial status can name the subject more precisely than the question.
+ * Try that exact name in the requested follow-up, keeping the query's filters.
+ * With no spare slot only replace a lookup that repeats the known wording. */
+function progressLookup(question: string, queries: AskQuery[], evidence: AskEvidence[], more: AskQuery[]) {
+  if (!all.test(question) || !whole.test(question) || evidence.length !== 1 || !more.length) return;
+  const quote = content(evidence[0]);
+  const subjects = subjectTerms(queries.flatMap(query => query.keywords.split(" "))).filter(word => question.includes(word));
+  for (const [i, query] of more.entries()) {
+    const [name, ...rest] = query.keywords.split(" ");
+    if (!rest.length || !topic.test(name) || !quote.startsWith(name) ||
+        !subjects.some(word => name.length >= word.length + 2 && name.endsWith(word))) continue;
+    if ([...queries, ...more].some(q => q.keywords === name)) continue;
+    const exact = { ...query, keywords: name };
+    if (more.length < MAX_QUERIES) more.push(exact);
+    // A batch number or person's name in that same sentence may still be decisive.
+    else if (rest.every(word => change.exec(word)?.[0] === word && quote.includes(word) && !question.includes(word))) more[i] = exact;
+    else continue;
+    return exact;
+  }
+}
+
 function states(quote: string, claim: string) {
   const source = quote.replace(trailing, ""), text = claim.replace(trailing, "");
   if (!text || !source.endsWith(text)) return false;
@@ -686,10 +707,11 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
       const retry = more.length < MAX_QUERIES
         ? decisionLookup(input, queries, evidence.items, (answer.data.sentences ?? []).flatMap(line => line.cites)) : undefined;
       if (retry && !more.some(q => JSON.stringify(q) === JSON.stringify(retry))) more.push(retry);
+      const strict = retry ?? progressLookup(input.question, queries, evidence.items, more);
       if (!more.length) break;
       final = true;
       queries.push(...more);
-      evidence.finishRound(more, retry);
+      evidence.finishRound(more, strict);
       // A local check that finds nothing new need not send the same prompt twice.
       if (!requested && evidence.items.every(item => current.includes(item))) break;
       recoverIfEmpty(more.length);

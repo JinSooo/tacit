@@ -122,7 +122,7 @@ export class Projection {
   }
 
   private facts(field: "thread_id" | "project_id", id: string) {
-    const facts = this.store.facts(field, id);
+    const facts = this.store.facts(field, id, "context");
     this.checkVisibility(facts.flatMap(fact => fact.evidence));
     return facts.filter(fact => this.publicEvidence(fact.evidence));
   }

@@ -186,6 +186,25 @@ test("家目录别名不吸收零散会话", () => {
   expect(projectForPath(join(homedir(), "synthetic-unrelated"), [home])).toBeNull();
 });
 
+test.if(process.platform === "darwin")("Mac 客户端用 /private 路径也能找到同一项目，忽略、家目录和相邻项目仍各自生效", async () => {
+  const root = "/var/folders/" + ulid() + "/paper", physical = "/private" + root;
+  store.upsertProject({ id: "paper", name: "纸桥", confirmed: 1, keys: { repos: [root], hosts: [], chats: [] } });
+  expect((await context(physical)).project_id).toBe("paper");
+  expect((await context(physical + "-other")).project_id).toBeNull();
+  store.setState("ignored_project_keys", { repos: [root], hosts: [], chats: [] });
+  expect((await context(physical)).project_id).toBeNull();
+  expect(repoContainsPath(physical, root + "/docs", "darwin", root)).toBe(false);
+  expect(repoContainsPath(root, physical, "linux")).toBe(false);
+  expect(repoContainsPath("/various/paper", "/private/various/paper", "darwin")).toBe(false);
+  const parent = { keys: { repos: ["/private/tmp/booth"] } };
+  const child = { keys: { repos: ["/tmp/booth/a"] } };
+  expect(projectForPath("/private/tmp/booth/a/page", [parent, child])).toBe(child);
+  expect(projectForPath("/tmp/booth/b", [parent, child])).toBe(parent);
+  const other = { keys: { repos: ["/tmp/booth"] } };
+  expect(projectForPath("/tmp/booth/b", [parent, other])).toBe(other);
+  expect(projectForPath("/private/tmp/booth/b", [other, parent])).toBe(parent);
+});
+
 async function verifyProjectRemoval(call: (token: string) => Promise<Response>, agentToken: string) {
   const rules = new DistillRules(store);
   rules.projectForRepo(worktree);

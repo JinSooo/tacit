@@ -104,10 +104,11 @@ internal suspend fun askPhone(
                 .filter { query -> queries.none { it.lookupKey() == query.lookupKey() } }.toMutableList()
                 else mutableListOf()
             val requested = more.isNotEmpty()
-            if (more.size < AskContract.maxQueries) {
-                val retry = decisionLookup(question, language, queries, current, output.optJSONArray("sentences") ?: JSONArray())
-                if (retry != null && more.none { it.lookupKey() == retry.lookupKey() }) more += retry
-            }
+            val retry = if (more.size < AskContract.maxQueries)
+                decisionLookup(question, language, queries, current, output.optJSONArray("sentences") ?: JSONArray()) else null
+            if (retry != null) {
+                if (more.none { it.lookupKey() == retry.lookupKey() }) more += retry
+            } else progressLookup(question, queries, current, more)
             if (more.isNotEmpty()) {
                 queries += more
                 lookup(more, followUp = true)
@@ -129,7 +130,6 @@ internal suspend fun askPhone(
 
 internal class AskEvidenceChanged : Exception()
 
-private val topic = AskContract.guard("topic")
 private val compound = AskContract.guard("compound")
 private val protectedCompound = AskContract.guard("protectedCompound")
 
@@ -139,7 +139,7 @@ private fun shorterLookup(question: String, queries: List<AskQuery>): AskQuery? 
     if (queries.any { it.source != first.source || it.from != first.from || it.to != first.to }) return null
     for (query in queries) {
         val words = query.keywords.split(' ')
-        if (words.size !in 2..3 || words.none { topic.matches(it) && it in question }) continue
+        if (words.size !in 2..3 || words.none { askTopic.matches(it) && it in question }) continue
         for ((index, word) in words.withIndex()) {
             if (!compound.matches(word) || word in question || protectedCompound.containsMatchIn(word)) continue
             val prefix = word.take(2)

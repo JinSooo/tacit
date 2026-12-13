@@ -16,7 +16,7 @@ const dates = { from: "2026-12-09T00:00:00.000-05:00", to: "2026-12-09T23:59:59.
 const day = { from: "2026-12-08", to: "2026-12-11" };
 const q = (keywords: string, extra: Partial<AskQuery> = {}): AskQuery => ({ keywords, from: null, to: null, source: null, ...extra });
 
-async function run(scope: unknown, queries: AskQuery[], more: AskQuery[] = [], date_range: typeof day | null = null) {
+async function run(scope: unknown, queries: AskQuery[], more: AskQuery[] = [], date_range: typeof day | null = null, question = "灯塔选色？") {
   const prompts: string[] = [];
   const model: LLM = { async complete<T>(req: LLMRequest) {
     const plan = req.schema === PLAN_SCHEMA;
@@ -26,7 +26,7 @@ async function run(scope: unknown, queries: AskQuery[], more: AskQuery[] = [], d
       : { status: "answer", sentences: [{ text: "灯塔选用青色。", cites: [1] }], queries: [] };
     return { ok: true as const, data: data as T, ms: 1 };
   } };
-  const input = { question: "灯塔选色？", language: "zh", scope };
+  const input = { question, language: "zh", scope };
   const op = viewerOperation("ask", input);
   const result = await ask(ctx.db, op!.input, { dataDir: ctx.dir, model });
   return { result, prompts };
@@ -221,6 +221,28 @@ test("按查看设备的零点解释相对日、指定日和出处，日期筛�
   expect(prompts[0]).toContain("2026-11-01 00:30");
   expect(prompts[0]).not.toContain("灯塔越界");
   expect(() => parseAskInput({ question: "灯塔", scope: { time_zone: "Mars/Ocean" } }, "zh")).toThrow(InputError);
+});
+
+test("按进度原话里的名称补查仍只读指定来源和时间内的重点选区", async () => {
+  const receipt = "白鹭徽章首批已取走。";
+  const notes = [
+    fixture({ source: "manual.note", t_start: dates.from, body: "白鹭徽章开始领用。" }),
+    fixture({ source: "manual.note", t_start: dates.to, body: receipt + "越界正文" }),
+    fixture({ source: "manual.note", t_start: dates.to, body: "白鹭徽章越界未标记。" }),
+    fixture({ source: "manual.note", t_start: "2026-12-10T05:00:00Z", body: "白鹭徽章越界日期。" }),
+    weChatMessage({ at: dates.to, body: "白鹭徽章越界来源。" }),
+  ];
+  expect(ctx.db.ingest(notes).accepted).toBe(notes.length);
+  const marks = new QuoteMarks(ctx.db);
+  for (const [i, row] of notes.entries()) if (i !== 2) marks.set({ record_id: row.id, version_id: row.id,
+    start: 0, end: i === 1 ? receipt.length : row.body.length, marked: true });
+  const { result, prompts } = await run({ ...dates, source: "manual.note", marked_only: true },
+    [q("徽章 领用")], [q("白鹭徽章 收齐")], null, "徽章全部领完了吗？");
+  expect(result.queries.map(x => x.keywords)).toEqual(["徽章 领用", "白鹭徽章 收齐", "白鹭徽章"]);
+  expect(prompts).toHaveLength(2);
+  expect(prompts[0]).not.toContain(receipt);
+  expect(prompts[1]).toContain(receipt);
+  expect(prompts.join("")).not.toContain("越界");
 });
 
 test("只查到提议也会补查，同一天同一来源只用重点里的定稿", async () => {

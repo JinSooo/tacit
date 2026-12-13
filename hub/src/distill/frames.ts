@@ -5,7 +5,8 @@ import { isAgentSessionRecord, AUDIO_SOURCES, SCREEN_SOURCES } from "../record-s
 
 export interface Frame { id: string; t_start_ms: number; t_end_ms: number; key: string; record_ids: string[]; chars: number; private: number; status: "new" | "assigned" | "ignored" | "candidate" | "candidate_expired" }
 
-const gap = 10 * 60_000, maxDuration = 2 * 60 * 60_000;
+export const FRAME_GAP_MS = 10 * 60_000;
+const maxDuration = 2 * 60 * 60_000;
 /** aliases：同一微信聊天被识字读成的几种名字按一种分组。 */
 export function frameKey(record: RecordV1, aliases?: ChatAliases): string {
   if (AUDIO_SOURCES.has(record.source)) return `audio:${record.source_ref ?? record.id}`;
@@ -40,14 +41,14 @@ export function sliceFrames(records: RecordV1[], cursor_ms: number, now = Date.n
   const add = (r: RecordV1, key: string) => {
     const start = Date.parse(r.t_start), end = Math.max(start,Date.parse(r.t_end ?? r.t_start));
     let g = current.get(key);
-    if (!g || start < g.start || start - g.last > gap || end - g.start > maxDuration) {
+    if (!g || start < g.start || start - g.last > FRAME_GAP_MS || end - g.start > maxDuration) {
       g = { key, records: [], start, end: Math.min(end,start+maxDuration), last: end };
       groups.push(g); current.set(key,g);
     }
     g.records.push(r); g.end = Math.min(Math.max(g.end,end),g.start+maxDuration); g.last = end;
   };
   for (const r of sorted) add(r,frameKey(r, aliases));
-  const open = groups.filter(g => now-g.last < gap);
+  const open = groups.filter(g => now - g.last < FRAME_GAP_MS);
   const next = Math.max(cursor_ms, open.length ? open.reduce((first, g) => Math.min(first, g.start), Infinity) - 1
     : sorted.length ? Date.parse(sorted[sorted.length - 1]!.t_start) : cursor_ms);
   return {

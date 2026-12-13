@@ -141,6 +141,13 @@ class PhoneAskTest {
                     else -> JSONObject().put("status", "answer").put("sentences", JSONArray().put(AskSentence(answer, listOf(count)).json()))
                 }
             }, search = { data.askEvidence(it, zone) }, stillReadable = { true })
+            if (fixture.has("checkedMore")) {
+                val checked = fixture.getJSONArray("checkedMore")
+                assertEquals(queries("queries").length() + checked.length(), result.queries.size)
+                assertEquals((0 until checked.length()).map { checked.getString(it) },
+                    result.queries.drop(queries("queries").length()).map { it.keywords })
+                assertTrue(result.queries.all { it.source == Sources.AUDIO && it.from == "2026-12-06" && it.to == it.from })
+            }
             if (decision) {
                 assertEquals(3, prompts.size)
                 assertFalse(prompts[1].contains(answer))

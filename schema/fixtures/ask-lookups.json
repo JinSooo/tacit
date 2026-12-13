@@ -1,5 +1,46 @@
 [
   {
+    "name": "retain a batch number even when it occurs in the earlier notice",
+    "question": "折页全部送到了吗？", "answer": "今天到了",
+    "groups": [{"text": "灯塔折页配色讨论", "count": 6}, {"text": "灯塔折页第二批今天到了。", "count": 1}, {"text": "灯塔折页第二批延期，没送到。", "count": 1}],
+    "queries": ["折页 送到"], "more": ["灯塔折页 到货", "折页 收齐", "灯塔印务 签收", "灯塔折页 第二批"],
+    "checkedMore": ["灯塔折页 到货", "折页 收齐", "灯塔印务 签收", "灯塔折页 第二批"],
+    "expected": ["没送到", "今天到了"], "count": 2
+  },
+  {
+    "name": "a full follow-up can trade an already known status for the specific name in the quote",
+    "question": "折页交付进展怎么样，全部送到了吗？", "answer": "首批已送达",
+    "groups": [{"text": "灯塔折页首批已送达。", "count": 1}, {"text": "灯塔折页确认交付延期。外箱贴紫色标签。", "count": 1}, {"text": "别馆折页还没印。", "count": 1}, {"text": "灯塔折页私密内容。", "count": 1, "private": true}],
+    "queries": ["折页 交付", "折页 送到", "折页 签收", "折页 发货"],
+    "more": ["灯塔印务 到货", "灯塔折页 收齐", "紫色标签 收到", "灯塔折页 延期"],
+    "checkedMore": ["灯塔印务 到货", "灯塔折页 收齐", "紫色标签 收到", "灯塔折页"],
+    "expected": ["交付延期", "首批已送达"], "count": 2
+  },
+  {
+    "name": "use a spare follow-up to find the rest of the progress under the evidenced name",
+    "question": "徽章全部领走了吗？", "answer": "还有两箱",
+    "groups": [{"text": "白鹭徽章开始领用。", "count": 1}, {"text": "白鹭徽章还有两箱未取。", "count": 1}, {"text": "其他徽章都拿走了。", "count": 1}],
+    "queries": ["徽章 领用", "徽章 领取"], "more": ["白鹭徽章 签收", "徽章 领完", "白鹭服务台 领走"],
+    "checkedMore": ["白鹭徽章 签收", "徽章 领完", "白鹭服务台 领走", "白鹭徽章"],
+    "expected": ["开始领用", "还有两箱"], "count": 2
+  },
+  {
+    "name": "do not infer a name from the model or broaden to a generic subject",
+    "question": "徽章全部领走了吗？", "answer": "开始领用",
+    "groups": [{"text": "白鹭徽章开始领用。", "count": 1}, {"text": "别馆徽章有结余。", "count": 1}],
+    "queries": ["徽章 领用"], "more": ["别馆徽章 签收", "徽章 领完"],
+    "checkedMore": ["别馆徽章 签收", "徽章 领完"],
+    "expected": ["开始领用"], "count": 1
+  },
+  {
+    "name": "never evict a new follow-up or one with wording requested by the user",
+    "question": "延期的折页全部送到了吗？", "answer": "确认延期",
+    "groups": [{"text": "灯塔折页确认延期。", "count": 1}, {"text": "灯塔折页还没到。", "count": 1}],
+    "queries": ["折页 延期"], "more": ["灯塔折页 签收", "折页 到货", "折页 领取", "灯塔折页 延期"],
+    "checkedMore": ["灯塔折页 签收", "折页 到货", "折页 领取", "灯塔折页 延期"],
+    "expected": ["确认延期"], "count": 1
+  },
+  {
     "name": "23 candidates leave room for the final wording",
     "groups": [{"text": "草稿甲", "count": 6}, {"text": "草稿乙", "count": 6}, {"text": "草稿丙", "count": 6}, {"text": "草稿丁", "count": 5}, {"text": "折页定稿采用黛青色", "count": 1}],
     "queries": ["草稿甲", "草稿乙", "草稿丙", "草稿丁"], "more": ["折页定稿"],

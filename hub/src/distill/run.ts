@@ -16,7 +16,7 @@ import type { HubMode } from "../hub-json.ts";
 import { activeCooldown, cachedContentRefusals, ModelCooldown, rememberContentRefusal, withModelCooldown } from "./cooldown.ts";
 import { conversationPausesForError, type LLMRequest, type LLMResult } from "../llm/index.ts";
 import { DistillStore, type Thread } from "./store.ts";
-import type { Frame } from "./frames.ts";
+import { FRAME_GAP_MS, type Frame } from "./frames.ts";
 import { DistillRules, projectByName } from "./rules.ts";
 import { DistillRequests } from "./requests.ts";
 import { watchFirstModelSuccess } from "./first-model-success.ts";
@@ -33,7 +33,9 @@ import { groundedQuote } from "./quotes.ts";
 import { materialBody, skeletonMaterial } from "./material.ts";
 import { conversationReview, type ConversationText } from "./conversation-review.ts";
 import { evidenceTime } from "./evidence-time.ts";
-import { AUDIO_SOURCES, isPluginAgentSessionRecord, localAudioInstallation, SKELETON_SOURCES, sourceList } from "../record-sources.ts";
+import { agentSessionSql, AUDIO_SOURCES, isPluginAgentSessionRecord, localAudioInstallation, SKELETON_SOURCES, sourceList } from "../record-sources.ts";
+import { publicRecord } from "../record-catalog.ts";
+import { isApprovalRecord, notApprovalReviewSql, sessionPartsSql } from "./session-purpose.ts";
 import type { Lang } from "../../../packages/i18n/language.ts";
 import { hasCjkLeakage } from "../i18n/units.ts";
 import { readGeneral, readTimelineSettings } from "../general-settings.ts";
@@ -125,6 +127,8 @@ function markFrameReviewDays(store: DistillStore, frames: Frame[], before: numbe
 /** enabledDefault：首次运行时增量处理的起点。用户 2026-11-08 选定\"今天之后\"，CLI 传当天 0 点；测试传 now。 */
 export function sliceStep(db: HubDB, backfill = false, now = Date.now(), enabledDefault = now) {
   const store = new DistillStore(db), rules = new DistillRules(store);
+  // Reserve the writer before reading the cursor. A deferred read cannot wait to
+  // upgrade its snapshot if the Hub is committing records at the same time.
   return db.db.transaction(() => {
     // 补处理先前版本已入库但未影响整理的修正，也去掉旧的独立修正片段。
     const high = db.db.prepare<[], { seq: number }>("SELECT coalesce(max(seq),0) AS seq FROM record_ingest_seq").get()!.seq;
@@ -171,7 +175,7 @@ export function sliceStep(db: HubDB, backfill = false, now = Date.now(), enabled
       created += r.frames.length;
       markFrameReviewDays(store, r.frames, now + 1);
       const unframed = db.db.prepare(`SELECT 1 FROM records r WHERE t_start_ms>=? AND t_start_ms<?
-          AND source<>'manual.correction' AND ${eligibleDistillRoot}
+          AND source<>'manual.correction' AND ${eligibleDistillRoot} AND ${notApprovalReviewSql}
           AND NOT EXISTS(SELECT 1 FROM frame_records f WHERE f.record_id=r.id) LIMIT 1`);
       for (const q of queued) {
         // 结束时刻异常（晚于现在很多）的记录闭合不了：日终满 48 小时就出队，留在“未入时间线”。
@@ -189,7 +193,7 @@ export function sliceStep(db: HubDB, backfill = false, now = Date.now(), enabled
       if (r.status === "assigned") { assigned++; touchThread(store, r.thread_id, frame); }
     }
     return { frames: created, assigned, unassigned: pending.length - assigned };
-  })();
+  }).immediate();
 }
 
 /** 片段归入线程后更新线程的时间统计，并标记需要重新提炼。 */
@@ -291,7 +295,10 @@ export function frameView(store: DistillStore, frame: Frame, opts: { maxRecords:
     return r ?? null;
   };
   // 保留原活动 ID 供后续查 effective；修正记录本身不能误当成独立活动再被过滤掉。
-  const materialIDs = f.record_ids.filter(id => load(id) !== null && !excludedDistillRoot(store.hub, id));
+  const materialIDs = f.record_ids.filter(id => {
+    const r = load(id);
+    return r && !(r.source === "codex.session" && isApprovalRecord(store.hub, id)) && !excludedDistillRoot(store.hub, id);
+  });
   const ids = materialIDs.length <= opts.maxRecords ? materialIDs
     : Array.from({ length: opts.maxRecords }, (_, i) => materialIDs[Math.round(i * (materialIDs.length - 1) / (opts.maxRecords - 1))]!);
   let hidden = 0;
@@ -353,7 +360,7 @@ function batches<T>(items: T[], size: (item: T) => number, budget: number, maxCo
 
 // ---------------- 2. 归线程（minute 档） ----------------
 
-export async function assignStep(d: Deps, store: DistillStore, now: number) {
+export async function assignStep(d: Deps, store: DistillStore, now: number, earlySessions?: string[]) {
   const lang = readGeneral(d.db).language;
   const log = d.log ?? (() => {});
   let assigned = 0, created = 0, ignored = 0, calls = 0, failed = 0;
@@ -376,13 +383,21 @@ export async function assignStep(d: Deps, store: DistillStore, now: number) {
     return true;
   }).immediate();
   if (!prepared) return { calls, assigned, created_threads: created, ignored, failed, candidates: 0 };
-  const pending = loadFrames(store, "WHERE status='new' ORDER BY t_start_ms,id");
+  const pending = earlySessions
+    ? loadFrames(store, "WHERE status='new' AND id IN (SELECT value FROM json_each(?)) ORDER BY t_start_ms,id", JSON.stringify(earlySessions))
+    : loadFrames(store, "WHERE status='new' ORDER BY t_start_ms,id");
   // 用户说过"不属于"某些线程的片段按拒绝的线程分组单独成批：候选里直接去掉这些线程（只在提示里写不能选，
   // 模型仍会被片段里的字样带回原线程，2026-11-10 实测），片段带上被拒线程的标题，避免另起同名线程。
   const groups = new Map<string, { rejected: string[]; views: { f: Frame; v: P.FrameView }[] }>();
   const audioSummary = audioSummaryLookup(store.hub, pending);
   for (const f of pending) {
     const v = frameView(store, f, { maxRecords: LIMITS.assignRecords, excerpt: () => LIMITS.assignExcerpt, audioSummary });
+    // A legacy review frame may have lost every usable record. Never send its
+    // bare session key to the model or create a candidate from an empty view.
+    if (!v.records.length) {
+      ignored += store.hub.db.prepare("UPDATE frames SET status='ignored' WHERE id=? AND status='new'").run(f.id).changes;
+      continue;
+    }
     const rejected = store.rejectedThreads(f.id).sort();
     const titles = rejected.map(id => store.thread(id)?.title).filter((t): t is string => !!t);
     const key = rejected.join(",");
@@ -390,6 +405,7 @@ export async function assignStep(d: Deps, store: DistillStore, now: number) {
     groups.get(key)!.views.push({ f, v: titles.length ? { ...v, not_threads: titles } : v });
   }
   for (const group of groups.values()) for (const batch of batches(group.views, x => JSON.stringify(x.v).length, LIMITS.assignChars, LIMITS.assignBatch)) {
+    if (earlySessions && calls) break;
     if (revision !== contentRevision(d.db)) break;
     const excluded = new Set(group.rejected);
     const open = (store.hub.db.prepare("SELECT * FROM threads WHERE status IN ('active','paused') ORDER BY last_ms DESC LIMIT ?").all(LIMITS.assignThreads + excluded.size) as (Thread & { project_id: string | null })[])
@@ -482,7 +498,7 @@ function skeletonOnly(store: DistillStore, f: Frame, respectCorrections = false)
 // ---------------- 3. 线程详细版 + 简略版 ----------------
 
 function factViews(store: DistillStore, field: "thread_id" | "project_id", id: string): P.FactView[] {
-  return store.facts(field, id).map(f => ({ id: f.id, kind: f.kind, text: f.text, origin: f.origin, at: f.valid_at, scope: { thread_id: f.thread_id ?? null, project_id: f.project_id ?? null } }));
+  return store.facts(field, id, "context").map(f => ({ id: f.id, kind: f.kind, text: f.text, origin: f.origin, at: f.valid_at, scope: { thread_id: f.thread_id ?? null, project_id: f.project_id ?? null } }));
 }
 
 function threadFrames(store: DistillStore, threadId: string): Frame[] {
@@ -1144,7 +1160,7 @@ export function lifecycleStep(store: DistillStore, now: number) {
     const paused = sql.prepare("UPDATE threads SET status='paused' WHERE status='active' AND last_ms<?")
       .run(now - LIMITS.pauseAfter).changes;
     return { paused, asked: 0, archived: empty + inactive, expired };
-  })();
+  }).immediate();
 }
 
 // ---------------- 7. 日记 ----------------
@@ -1667,6 +1683,67 @@ export interface LoopState {
   lastRound: number; enabledDefault: number; unfinished?: { id: string; error?: string; at: number; requeue?: boolean };
   /** 每台设备已经触发过总结的最后一段录音结束时刻，以及上次检查时刻（见 conversationsDue）。 */
   conversationEnds?: Record<string, number>; conversationCheckAt?: number;
+  sessionCheckAt?: number; sessionBatchAt?: number;
+}
+
+/** Move one batch of fresh sessions forward. Never move the regular ingest cursor,
+ * consume other pending work, or retry failed calls between regular rounds. */
+function freshSessionFrames(store: DistillStore, state: LoopState, now: number): string[] {
+  if (now - (state.sessionCheckAt ?? 0) < MIN || now - (state.sessionBatchAt ?? 0) < 5 * MIN) return [];
+  state.sessionCheckAt = now;
+  const sql = store.hub.db;
+  // The regular pass may already have advanced past an open session. Always
+  // consider its pending parts together with new arrivals, including after sleep.
+  const cursor = store.getState<number>("last_ingest_seq") ?? 0;
+  const latest = sql.prepare<[], { n: number }>("SELECT coalesce(max(seq),0) AS n FROM record_ingest_seq");
+  const high = latest.get()!.n;
+  const outstanding = Math.max(0, high - cursor);
+  if (outstanding > 512 || sql.prepare("SELECT 1 FROM pending_frame_records LIMIT 1 OFFSET ?").get(512 - outstanding)) return [];
+  if (!outstanding && !sql.prepare("SELECT 1 FROM pending_frame_records LIMIT 1").get()) return [];
+  const enabled = store.getState<number>("enabled_ms") ?? state.enabledDefault;
+  const since = Math.max(enabled, now - 2 * HOUR);
+  const pending = sql.prepare<[number, number, number, number], { id: string; t_end: string; source: string; session: string }>(`
+    WITH inputs AS (SELECT record_id FROM record_ingest_seq WHERE seq>?
+      UNION SELECT record_id FROM pending_frame_records)
+    SELECT r.id,r.t_end,r.source,substr(r.source_ref,1,instr(r.source_ref||'#','#')-1) AS session
+    FROM inputs s CROSS JOIN records r ON r.id=s.record_id
+    WHERE r.t_start_ms BETWEEN ? AND ?
+      AND r.kind='span' AND r.t_end IS NOT NULL AND r.source_ref IS NOT NULL AND ${agentSessionSql("r")}
+      AND NOT EXISTS(SELECT 1 FROM frame_records f WHERE f.record_id=r.id)
+      AND ${eligibleDistillRoot} AND ${publicRecord} AND ${notApprovalReviewSql}
+    LIMIT ?`);
+  const args = [cursor, since, now, LIMITS.assignBatch + 1] as const;
+  const preview = pending.all(...args);
+  if (preview.length > LIMITS.assignBatch || !preview.some(r => Date.parse(r.t_end) <= now - FRAME_GAP_MS)) return [];
+  return sql.transaction(() => {
+    // Skip a concurrent import. Recheck visibility and use sliceFrames for the
+    // normal inactivity and duration rules. No model call holds the lock.
+    if (high !== latest.get()!.n) return [];
+    const rows = pending.all(...args);
+    if (!rows.length || rows.length > LIMITS.assignBatch) return [];
+    // A private, older or unfinished part can bridge two public turns. Let
+    // the regular pass group the entire session rather than cutting around it.
+    const missing = sql.prepare(`SELECT 1 FROM records r WHERE r.source=@source AND ${sessionPartsSql("r", "@session")}
+      AND r.t_start_ms>=@enabled AND ${agentSessionSql("r")}
+      AND NOT EXISTS(SELECT 1 FROM frame_records f WHERE f.record_id=r.id)
+      AND ${eligibleDistillRoot} AND r.id NOT IN (SELECT value FROM json_each(@picked)) LIMIT 1`);
+    const picked = JSON.stringify(rows.map(row => row.id)), complete = new Map<string, boolean>();
+    const ready = rows.filter(({ source, session }) => {
+      if (!session) return false;
+      const key = source + ":" + session;
+      if (!complete.has(key)) complete.set(key, !missing.get({ source, session, enabled, picked }));
+      return complete.get(key);
+    });
+    if (!ready.length) return [];
+    const { frames } = store.frameRecords(ready, 0, now);
+    if (!frames.length) return [];
+    sql.prepare("DELETE FROM pending_frame_records WHERE record_id IN (SELECT value FROM json_each(?))")
+      .run(JSON.stringify(frames.flatMap(f => f.record_ids)));
+    markFrameReviewDays(store, frames, now + 1);
+    const rules = new DistillRules(store);
+    for (const frame of frames) rules.projectForFrame(frame);
+    return frames.map(f => f.id);
+  }).immediate();
 }
 
 /**
@@ -1795,10 +1872,21 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
     return "request";
   }
   if (now - state.lastRound < 15 * MIN) {
-    // 两轮之间只补写刚满 10 分钟的对话总结；其余整理仍等常规轮次。
-    if (configError || activeCooldown(store, now) || !conversationsDue(d.db, state, now)) return "idle";
-    try { log(JSON.stringify({ at: toLocalIso(now), conversations: await conversationStep(d, now) })); }
-    catch (error) { if (!(error instanceof ModelCooldown)) log(JSON.stringify(roundFailure(error, "conversations"))); }
+    if (configError || activeCooldown(store, now)) return "idle";
+    try {
+      if (conversationsDue(d.db, state, now)) {
+        progress.step = "conversations";
+        log(JSON.stringify({ at: toLocalIso(now), conversations: await conversationStep(d, now) }));
+      } else {
+        progress.step = "slice";
+        const frames = freshSessionFrames(store, state, now);
+        if (!frames.length) return "idle";
+        state.sessionBatchAt = now;
+        progress.step = "assign";
+        const assign = await assignStep({ ...d, llm: withModelCooldown(d.llm, store, clock) }, store, now, frames);
+        log(JSON.stringify({ at: toLocalIso(now), session_frames: frames.length, assign }));
+      }
+    } catch (error) { if (!(error instanceof ModelCooldown)) log(JSON.stringify(roundFailure(error, progress.step))); }
     return "round";
   }
   try { await regularRound(d, state, progress); }
@@ -1850,6 +1938,7 @@ export async function runDistill({ db, llm, once, backfill, range, log = console
 /** 一次性使旧算法的派生结果失效；保留详细版和增量检查点，由现有有界队列重写。 */
 export function refreshDerivedState(store: DistillStore, now = Date.now()) {
   const key = "derived_correctness_v1";
+  if (store.getState<boolean>(key)) return false;
   return store.hub.db.transaction(() => {
     if (store.getState<boolean>(key)) return false;
     const rows = store.hub.db.prepare("SELECT id FROM threads").all() as { id: string }[];
@@ -1862,7 +1951,7 @@ export function refreshDerivedState(store: DistillStore, now = Date.now()) {
     nowStep(store, now);
     store.setState(key, true);
     return true;
-  })();
+  }).immediate();
 }
 
 /**

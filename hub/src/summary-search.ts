@@ -1,4 +1,5 @@
 import type { HubDB } from "./db.ts";
+import { contextFactSql } from "./distill/session-purpose.ts";
 
 const sources = [
   { table: "threads", owner: "id", fields: ["title", "brief"], predicate: "", watched: ["id", "title", "brief"] },
@@ -73,8 +74,13 @@ export function summaryMatches(kind: "threads" | "projects", terms: string[]) {
       candidates = "seq IN (SELECT doc FROM summary_terms WHERE term>=? AND term<?) AND ";
       args.push(term, points.slice(0, -1).join("") + String.fromCodePoint(points.at(-1)!.codePointAt(0)! + 1));
     }
-    const origin = kind === "threads" ? "origin IN ('threads','facts')" : "origin='projects'";
-    where.push(`id IN (SELECT owner_id FROM summary_documents WHERE ${candidates}${origin} AND instr(lower(text),lower(?))>0)`);
+    // Keep the index intact for human review. An open question must not bring
+    // back a machine approval or a source removed from this task.
+    const origin = kind === "threads"
+      ? `(origin='threads' OR (origin='facts' AND EXISTS(
+          SELECT 1 FROM facts f WHERE f.id=summary_documents.source_id AND ${contextFactSql})))`
+      : "origin='projects'";
+    where.push(`id IN (SELECT owner_id FROM summary_documents WHERE ${candidates}instr(lower(text),lower(?))>0 AND ${origin})`);
     args.push(term);
   }
   return { where, args: args as (string | number)[] };

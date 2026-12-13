@@ -303,6 +303,7 @@ for (const sample of askLookups) {
     ], { queries: sample.queries.map(query), date_range: null });
     const result = await ask(ctx.db, { question: sample.question ?? "折页用什么颜色？" }, deps);
     expect(calls).toHaveLength(sample.more.length || sample.decisionLookup ? 3 : 2);
+    if (sample.checkedMore) expect(result.queries.map(q => q.keywords)).toEqual([...sample.queries, ...sample.checkedMore]);
     if (sample.decisionLookup) {
       expect(calls[1]!.prompt).not.toContain(sample.answer ?? "黛青色");
       expect(result.queries.map(q => q.keywords)).toEqual([...sample.queries, ...sample.more, sample.decisionLookup]);
@@ -312,7 +313,7 @@ for (const sample of askLookups) {
     for (const term of sample.expected) expect(prompt).toContain(term);
     expect(prompt.match(/^\[\d+\] /gm)).toHaveLength(sample.count);
     expect(result).toMatchObject({ status: "answered", evidence: [{ n: sample.count, quote: expect.stringContaining(sample.answer ?? "黛青色") }] });
-    if (sample.count === 2 && !sample.decisionLookup) {
+    if (sample.groups.some(group => group.text.includes("【长段】"))) {
       const row = ctx.db.db.prepare("SELECT args FROM agent_reads WHERE kind='ask'").get() as { args: string };
       expect(JSON.parse(row.args).record_result_count).toBe(1);
     }

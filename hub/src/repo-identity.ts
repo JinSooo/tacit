@@ -1,4 +1,5 @@
 import { dlopen } from "bun:ffi";
+import { readlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, resolve, sep, win32 } from "node:path";
 import { repositoryPath as absolutePath, windowsPathContains } from "../../packages/platform/paths.ts";
@@ -41,8 +42,19 @@ export function repositoryPath(path: string, platform = process.platform): strin
   return absolute;
 }
 
+// macOS shells may report /var and /tmp while a client gets /private/… from
+// getcwd(). Only compare known OS aliases, never follow a user's project links.
+const systemAliases = process.platform === "darwin" ? ["/var", "/tmp", "/etc"].filter(dir => {
+  try { return resolve("/", readlinkSync(dir)) === "/private" + dir; }
+  catch { return false; }
+}) : [];
+
 export function repositoryPathKey(path: string, platform = process.platform): string {
   const absolute = repositoryPath(path, platform);
+  if (platform === "darwin" && absolute.startsWith("/private/")) {
+    const alias = absolute.slice("/private".length);
+    if (systemAliases.some(dir => alias === dir || alias.startsWith(dir + "/"))) return alias;
+  }
   return platform === "win32" ? windowsComparisonPath(absolute).toLowerCase() : absolute;
 }
 
@@ -61,8 +73,8 @@ export function repoContainsPath(repo: string, path: string, platform = process.
       && repositoryPathKey(repo, platform) === repositoryPathKey(home, platform)) return false;
     return windowsPathContains(root, target) || windowsPathContains(repositoryPathKey(repo, platform), repositoryPathKey(path, platform));
   }
-  const root = resolve(repo), absolute = resolve(path);
-  return root !== home && (absolute === root || absolute.startsWith(root.endsWith(sep) ? root : root + sep));
+  const root = repositoryPathKey(repo, platform), absolute = repositoryPathKey(path, platform);
+  return root !== repositoryPathKey(home, platform) && (absolute === root || absolute.startsWith(root.endsWith(sep) ? root : root + sep));
 }
 
 /** 按路径边界取最长别名，不能把 foo 和 foobar 当成同一仓库。 */
@@ -72,8 +84,10 @@ export function projectForPath<T extends { keys: { repos: string[] } }>(path: st
     if (!repoContainsPath(repo, absolute, platform)) return [];
     const root = absolutePath(repo, platform);
     // 长短名的字符数不同，Windows 按目录层数选最具体的仓库。
-    return [{ project, length: platform === "win32" ? windowsDepth(windowsComparisonPath(root)) : root.length }];
-  })).sort((a,b) => b.length - a.length)[0]?.project ?? null;
+    const length = platform === "win32" ? windowsDepth(windowsComparisonPath(root)) : repositoryPathKey(root, platform).length;
+    const literal = platform === "darwin" && (absolute === root || absolute.startsWith(root + sep));
+    return [{ project, length, literal }];
+  })).sort((a,b) => b.length - a.length || Number(b.literal) - Number(a.literal))[0]?.project ?? null;
 }
 
 /** Collapse HTTPS, SSH and SCP-style origin URLs without keeping credentials or query strings. */

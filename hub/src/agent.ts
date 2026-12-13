@@ -1,6 +1,8 @@
 import { receiptTransaction } from "./history-durability.ts";
 import { retentionMs } from "./operation-events.ts";
-import { DEFAULT_EXCLUDED_TOOLS, excludedSession } from "./distill/session-purpose.ts";
+import { DEFAULT_EXCLUDED_TOOLS, isApprovalRecord, excludedSession, acceptedByThreadSql, contextFactSql, notApprovalReviewSql, notApprovalVersionSql } from "./distill/session-purpose.ts";
+import { sessionDialogue } from "./distill/quotes.ts";
+import { spokenByUser } from "../../packages/record/session-text.ts";
 import { currentNow, nowSummary } from "./now-status.ts";
 import { logFailure } from "./diagnostics.ts";
 import { isDatabaseBusy } from "./db-busy.ts";
@@ -9,12 +11,12 @@ import { isAbsolute, resolve, win32 } from "node:path";
 import { toLocalIso, ulid, type RecordV1 } from "../../packages/record/index.ts";
 import type { HubDB } from "./db.ts";
 import { approximateQueryTerms, approximateRecordExcerpt, recordSearchExcerpt, selectApproximateRecordMatches } from "./record-search.ts";
-import { publicRecord, publicThreadInput, recordRoot, versionReferences, type VersionReference } from "./record-catalog.ts";
+import { newestCorrection, publicRecord, publicThreadInput, recordRoot, versionReferences, type VersionReference } from "./record-catalog.ts";
 import { localDayBounds, localDayStart, localDayStartAt } from "./local-date.ts";
 import { overviewFromDayItems, type DraftItem, type ReviewDetail, type ReviewItem } from "./distill/day-review.ts";
 import { timelineDayDates } from "./timeline.ts";
 import { summaryMatches } from "./summary-search.ts";
-import { estimateTokens, fitItem, fitsResponse, sourceVersionId } from "./agent-response.ts";
+import { estimateTokens, fitItem, fitsResponse, NO_PROJECT, sourceVersionId } from "./agent-response.ts";
 export { estimateTokens, AGENT_TEXT_LIMIT } from "./agent-response.ts";
 import { InputError } from "./input-error.ts";
 import { redactString } from "./redact.ts";
@@ -25,7 +27,7 @@ import { GENERAL_DEFAULTS, readGeneral } from "./general-settings.ts";
 import { auditQueryExpiry, enqueueAgentAudit, flushAgentAudit, insertAgentAudit, type AgentAuditRow, type AgentAuditVersion } from "./agent-audit.ts";
 import { RuntimeLog, contentRevision } from "./runtime-log.ts";
 import { OperationLog, httpError } from "./operation-log.ts";
-import { agentSessionSql, AUDIO_SOURCES, pluginSessionName, recordDeviceFamily, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
+import { agentSessionSql, AUDIO_SOURCES, isAgentSessionRecord, pluginSessionName, recordDeviceFamily, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
 import { ANDROID_WECHAT_SOURCE, MAC_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
 import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
 import { framing } from "../../packages/record/context-framing.ts";
@@ -40,8 +42,8 @@ export const AGENT_SOURCE = "manual.agent";
 const projectEvidenceSources = sourceList([...AUDIO_SOURCES, MAC_WECHAT_SOURCE, ANDROID_WECHAT_SOURCE, "manual.note", AGENT_SOURCE]);
 // 旧令牌接口仍用历史 Mac 身份。
 const LEGACY_AGENT_DEVICE = "mac";
-const NO_PROJECT = "No Tacit project matches this directory. Pass the repository's absolute working directory as cwd, or use search with a project keyword to find source records.";
 const PROJECT_SCOPE = "Only records already assigned to this project are included. Recent changes may still be missing. Verify decisions and completion against source records.";
+const SUMMARY_GUIDE = "This is a summary. For a decision, call get with level detail on a relevant facts[].evidence record ID. Check the user's own words and later changes before citing.";
 type Item = Record<string, any>;
 type Position = [number, string] | null;
 type RecordPosition = [number, number, string] | null;
@@ -168,6 +170,32 @@ export function shareableDayOverview(original: ReviewDetail | null, visible: num
   return visible === retained && inputs.length > 0 && inputs.every(isPublic);
 }
 
+// Follow correction chains to the frame that owns the original. A stored evidence ID
+// alone does not imply membership: the user may have detached the frame since then.
+const assignedSource = `records r JOIN frame_records fr ON fr.record_id=r.id
+  JOIN assignments a ON a.frame_id=fr.frame_id JOIN threads t ON t.id=a.thread_id
+  AND t.domain IS NOT 'life' AND ${eligibleDistillRoot} AND ${notApprovalReviewSql}`;
+const evidenceRoot = `r.id=(SELECT ${recordRoot("v")} FROM records v WHERE v.id=e.value)`;
+
+// No new global index. A user's explicit decision survives transcript edits. An
+// inferred decision must still cite the current version. shareableSummary checks
+// the visibility of all versions, including later privacy changes, before LIMIT.
+const projectDecisionHits = `WITH decision_hits AS MATERIALIZED (
+  SELECT f.thread_id, f.text, f.kind, f.valid_at, f.id FROM facts f
+  WHERE f.project_id=? AND f.thread_id IS NOT NULL AND f.kind IN ('decision','rejected')
+    AND f.invalid_at IS NULL AND f.superseded_by IS NULL AND json_array_length(f.evidence)>0
+    AND NOT EXISTS (SELECT 1 FROM json_each(?) term WHERE instr(lower(f.text),lower(term.value))=0)
+    AND (? OR round(unixepoch(f.valid_at,'subsec')*1000) BETWEEN ? AND ?)
+    AND NOT EXISTS (
+      SELECT 1 FROM json_each(f.evidence) e WHERE NOT EXISTS (
+        SELECT 1 FROM ${assignedSource} WHERE ${evidenceRoot} AND t.project_id=f.project_id
+          AND r.source NOT IN (${sourceList(SKELETON_SOURCES)})
+          AND NOT EXISTS (SELECT 1 FROM frame_rejections x WHERE x.frame_id=fr.frame_id AND x.thread_id=f.thread_id)
+          AND (f.origin='user' OR coalesce(${newestCorrection("r.id")},r.id)=e.value)
+      )
+    )
+)`;
+
 function compactContext(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const input = value as Record<string, unknown>, output: Record<string, unknown> = {};
@@ -289,7 +317,7 @@ export class AgentReads {
   }
 
   private openFacts(threadId: string, limit: number): string[] {
-    return (this.hub.db.prepare(`SELECT text FROM facts WHERE thread_id=? AND kind='open' AND invalid_at IS NULL
+    return (this.hub.db.prepare(`SELECT text FROM facts f WHERE thread_id=? AND kind='open' AND invalid_at IS NULL AND ${contextFactSql}
       ORDER BY created_at DESC,id DESC LIMIT ?`).all(threadId, limit) as { text: string }[]).map(f => f.text);
   }
 
@@ -303,7 +331,7 @@ export class AgentReads {
       LEFT JOIN distill_state d ON d.k='digest:' || t.id
       WHERE t.project_id=? AND t.domain='work'
         AND (t.status='active' OR (t.status='paused' AND t.last_ms>=?))
-        AND ${publicRecord} AND ${eligibleDistillRoot}
+        AND ${publicRecord} AND ${eligibleDistillRoot} AND ${notApprovalReviewSql}
         AND (r.source IN (${projectEvidenceSources})
           OR ${agentSessionSql("r")}
           OR (r.source NOT IN (${sourceList(SKELETON_SOURCES)},'mac.shell','mac.git','mac.file','mac.clipboard','android.notification','manual.correction')
@@ -482,9 +510,21 @@ export class AgentReads {
     // 评测和发布检查的读取不算真实使用，不触发按需重写。
     if (kind === "thread" && level !== "brief" && !DEFAULT_EXCLUDED_TOOLS.has(params.get("tool") ?? "")) this.store.wantDigest(id);
     if (kind === "day" && level === "brief") { item = { ...item }; delete item.detail; }
-    const value: Item = { notice: this.notice, kind, item };
+    const notice = kind !== "day" && item.facts?.some((f: Fact) => f.evidence.length)
+      ? `${this.notice} ${SUMMARY_GUIDE}` : this.notice;
+    const value: Item = { notice, kind, item };
     if (!fitsResponse(value)) {
       value.truncated = true;
+      // fitItem trims arrays from the end. Drop redundant metadata first, then
+      // retain the latest live facts ahead of old or superseded ones.
+      if (kind !== "day" && item.facts?.length) {
+        item.truncated = true;
+        item.facts = (item.facts as Fact[]).sort((a, b) => Number(!!a.invalid_at) - Number(!!b.invalid_at)
+          || Date.parse(b.valid_at) - Date.parse(a.valid_at) || b.id.localeCompare(a.id))
+          .map(f => ({ id: f.id, kind: f.kind, text: f.text, evidence: f.evidence, origin: f.origin, valid_at: f.valid_at,
+            ...(kind === "project" && { thread_id: f.thread_id }),
+            ...(f.invalid_at && { invalid_at: f.invalid_at, superseded_by: f.superseded_by }) }));
+      }
       fitItem(item, () => fitsResponse(value));
     }
     const ids = new Set<string>([id]);
@@ -494,12 +534,47 @@ export class AgentReads {
   }
 
   private summaryView(table: "threads" | "projects", id: string, level: string) {
-    const item = this.store.view(table, id, level);
-    if (!item || this.hub.db.prepare(`SELECT 1 FROM ${table} WHERE id=? AND ${shareableSummary(table, this.hub)}`).get(id)) return item;
-    // store.view already checks historical facts and filters the evidence records in SQL.
-    const facts = item.facts as Fact[] | undefined;
-    const refs = versionReferences(this.hub.db, facts?.flatMap(f => f.evidence) ?? []);
-    return { id, records: item.records, facts: facts?.filter(f => f.evidence.every(rid => refs.get(rid)?.private === false)) };
+    let item = this.store.view(table, id, level);
+    if (!item) return null;
+    const project = table === "projects" ? id : item.project_id;
+    if (!this.hub.db.prepare(`SELECT 1 FROM ${table} WHERE id=? AND ${shareableSummary(table, this.hub)}`).get(id)) {
+      // store.view already checks historical facts and filters the evidence records in SQL.
+      const facts = item.facts as Fact[] | undefined;
+      const refs = versionReferences(this.hub.db, facts?.flatMap(f => f.evidence) ?? []);
+      item = { id, records: item.records, facts: facts?.filter(f => f.evidence.every(rid => refs.get(rid)?.private === false)) };
+    }
+    if (level !== "brief") this.filterSummaryLinks(item, project, table === "threads" ? id : undefined);
+    return item;
+  }
+
+  private filterSummaryLinks(item: Item, project?: string | null, thread?: string) {
+    const ids = new Set<string>(item.facts?.flatMap((f: Fact) => f.evidence));
+    for (const r of item.records ?? []) ids.add(r.id);
+    const quotes = item.detail?.quotes;
+    if (Array.isArray(quotes)) for (const q of quotes) if (q?.record_id) ids.add(q.record_id);
+    if (!ids.size) return;
+    const allowed = new Set<string>(), rejected = new Map<string, Set<string>>();
+    const input = JSON.stringify([...ids]);
+    type Link = { id: string; denied: string | null };
+    const rows = project
+      ? this.hub.db.prepare<[string, string], Link>(`
+        SELECT e.value id, x.thread_id denied FROM json_each(?) e CROSS JOIN ${assignedSource}
+        LEFT JOIN frame_rejections x ON x.frame_id=fr.frame_id WHERE ${evidenceRoot} AND t.project_id=?`).iterate(input, project)
+      : this.hub.db.prepare<[string, string], Link>(`SELECT r.id, NULL denied FROM json_each(?) e
+        CROSS JOIN records r ON r.id=e.value WHERE ${publicRecord} AND (${notApprovalVersionSql})
+          AND ${acceptedByThreadSql("?")}`).iterate(input, thread!);
+    for (const { id, denied } of rows) {
+      allowed.add(id);
+      if (denied) {
+        if (!rejected.has(id)) rejected.set(id, new Set());
+        rejected.get(id)!.add(denied);
+      }
+    }
+    const belongs = (id: string, owner?: string | null) => allowed.has(id) && (!owner || !rejected.get(id)?.has(owner));
+    if (item.facts) item.facts = item.facts.filter((f: Fact) => (!project || !f.project_id || f.project_id === project)
+      && f.evidence.every(rid => belongs(rid, f.thread_id)));
+    if (item.records) item.records = item.records.filter((r: Item) => belongs(r.id, thread));
+    if (Array.isArray(quotes)) item.detail.quotes = quotes.filter(q => belongs(q?.record_id, thread));
   }
 
   // Recheck stored reviews before creating segments, headings, cursors or audit IDs. Live
@@ -508,7 +583,7 @@ export class AgentReads {
   private hiddenDayRecords(date: string) {
     const visible = this.hub.frozen ? publicRecord : publicThreadInput;
     return new Set(this.hub.db.prepare<[string], string>(`SELECT ref.record_id FROM derived_record_refs ref
-      LEFT JOIN records r ON r.id=ref.record_id WHERE ref.kind='day' AND ref.owner_id=? AND NOT (${visible})`)
+      LEFT JOIN records r ON r.id=ref.record_id WHERE ref.kind='day' AND ref.owner_id=? AND NOT (${visible} AND (${notApprovalVersionSql}))`)
       .pluck().all(date));
   }
 
@@ -549,6 +624,19 @@ export class AgentReads {
     if (ref.private || refs.get(id)!.private) return { value: { kind: "private_record" }, ids: [] };
     const item = compactRecord(r, ref, { id, ...(r.corrects ? { corrects: r.corrects } : {}) });
     const value: Item = { notice: this.notice, kind: "record", item, next_cursor: null };
+    if ((r.source === "codex.session" || r.corrects) && isApprovalRecord(this.hub, ref.record_id)) {
+      value.notice += " This automated approval review replays older messages. It cannot establish what the user decided.";
+    } else if (level !== "brief" && isAgentSessionRecord(r.source, r.context)) {
+      // A real conversation may put a quoted goal in the assistant's reply to
+      // an unrelated user question. Preserve the original text and page offsets.
+      const turns = sessionDialogue(r.body);
+      if (turns.some(t => t.role === "AI")) {
+        value.notice += turns.some(t => t.role === "我" && spokenByUser(t.text))
+          ? " Check the exact [我] user turn before attributing a goal."
+          : " This session record contains no user statement.";
+        value.notice += ' Even “you said” quotes in [AI] are assistant reports. For goals found only there, search the same scope by project name or quoted phrase and open an earlier [我] turn with get detail. Cite that page or say the goal is unverified.';
+      }
+    }
     if (level === "brief") {
       if (params.has("cursor")) throw new InputError("cursor 需要 detail 或 evidence");
       fitItem(item, () => fitsResponse(value));
@@ -659,9 +747,9 @@ export class AgentReads {
     if (cursor.records) rp.set("cursor",encode(cursor.records));
     const recordOptions = {
       collapseScreenMatches: !!q, prioritizeContent: true, publicAliasesOnly: true,
-      recordFilter: project ? `${publicRecord} AND EXISTS (
+      recordFilter: project ? `${publicRecord} AND (${notApprovalVersionSql}) AND EXISTS (
         SELECT 1 FROM frame_records f JOIN assignments a ON a.frame_id=f.frame_id
-        JOIN threads t ON t.id=a.thread_id WHERE f.record_id=(${recordRoot("r")}) AND t.project_id=?)` : publicRecord,
+        JOIN threads t ON t.id=a.thread_id WHERE f.record_id=(${recordRoot("r")}) AND t.project_id=? AND t.domain IS NOT 'life')` : publicRecord,
       recordFilterArgs: project ? [project] : [],
     };
     const records = this.hub.list(rp, recordOptions);
@@ -682,20 +770,30 @@ export class AgentReads {
     let more = records.next_cursor !== null || records.records.length > limit;
     const includeSummaries = !!q && source === null && device === null;
     for (const kind of includeSummaries ? ["threads","projects"] as const : []) {
-      const { where, args } = summaryMatches(kind, terms);
+      const { where: matches, args } = summaryMatches(kind, terms);
+      const decisions = kind === "threads" && project;
+      const where = decisions
+        ? [`((${matches.join(" AND ")}) OR id IN (SELECT thread_id FROM decision_hits))`, "domain IS NOT 'life'"]
+        : matches;
+      if (decisions) args.unshift(decisions, JSON.stringify(terms), Number(times.from === null && times.to === null),
+        times.from ?? Number.MIN_SAFE_INTEGER, times.to ?? Number.MAX_SAFE_INTEGER);
       where.push(shareableSummary(kind, this.hub));
       if (project) { where.push(kind === "threads" ? "project_id=?" : "id=?"); args.push(project); }
       if (times.from !== null) { where.push("COALESCE(last_ms,0)>=?"); args.push(times.from); }
       if (times.to !== null) { where.push("COALESCE(last_ms,0)<=?"); args.push(times.to); }
       const pos = cursor[kind];
       if (pos) { where.push("(COALESCE(last_ms,0)<? OR (COALESCE(last_ms,0)=? AND id<?))"); args.push(pos[0],pos[0],pos[1]); }
-      const rows = this.hub.db.prepare(`SELECT * FROM ${kind} WHERE ${where.join(" AND ")} ORDER BY COALESCE(last_ms,0) DESC,id DESC LIMIT ?`).all(...args,limit+1) as Item[];
+      const select = decisions ? `${projectDecisionHits}
+        SELECT threads.*, (SELECT CASE WHEN kind='rejected' THEN '[rejected] ' || text ELSE text END
+          FROM decision_hits WHERE thread_id=threads.id
+          ORDER BY julianday(valid_at) DESC,id DESC LIMIT 1) AS decision` : "SELECT *";
+      const rows = this.hub.db.prepare(`${select} FROM ${kind} WHERE ${where.join(" AND ")} ORDER BY COALESCE(last_ms,0) DESC,id DESC LIMIT ?`).all(...args,limit+1) as Item[];
       more ||= rows.length > limit;
       for (const row of rows.slice(0,limit)) {
         const title = kind === "threads" ? row.title : row.name;
         // Thread hits keep the latest three open facts (2026-11-18 rule); everything else stays one line.
         const open = kind === "threads" ? this.openFacts(row.id, 3) : [];
-        const snippets = [row.brief, ...open]
+        const snippets = [row.decision, row.brief, ...open]
           .filter((text): text is string => typeof text === "string" && !!text.trim());
         const snippet = snippets.find(text => terms.some(term => text.toLowerCase().includes(term.toLowerCase()))) ?? snippets[0];
         const start = row.first_ms ?? row.last_ms;
@@ -713,13 +811,19 @@ export class AgentReads {
     candidates.sort((a,b) => rank[a.kind]-rank[b.kind] || (a.kind === "records" && b.kind === "records" ? recordTier(a.item.source)-recordTier(b.item.source) : 0) || b.ms-a.ms || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
     const page = candidates.slice(0,limit), result: Record<keyof SearchCursor, Item[]> = { threads: [],projects: [],records: [] };
     let notice = this.notice;
+    // A withheld digest is not a hit. Project detail can still expose facts
+    // verified individually. Don't offer a wider read under a date or source filter.
+    const projectDetail = project && firstWithKeywords && !source && !device && times.from === null && times.to === null
+      && /^[\w-]{1,128}$/.test(project)
+      ? `For missing goals, open the project's earlier decisions with get ${JSON.stringify({ id: project, level: "detail" })} before retrying.`
+      : null;
     if (!candidates.length) {
       const hasRecords = this.hub.db.prepare(`SELECT 1 FROM records r WHERE ${publicRecord} LIMIT 1`).get();
       notice = hasRecords
-        ? "Tacit has saved records. This search returned no matches. Try fewer or different keywords, a wider date range, or fewer filters."
+        ? `Tacit has saved records. This search returned no matches. ${projectDetail ?? "Try a shorter term or a known date within the requested scope."}`
         : "Tacit has no saved records yet. Open Tacit, start recording, and retry after a record has been saved.";
-    }
-    if (project) notice = `${notice} ${PROJECT_SCOPE}`;
+    } else if (projectDetail && page[0]?.kind === "projects") notice += " " + projectDetail;
+    if (project) notice = `${notice} ${PROJECT_SCOPE} If a choice hinges on a missing fact, ask for it before recommending either option.`;
     let taken = 0;
     for (const entry of page) {
       const next = { ...cursor };

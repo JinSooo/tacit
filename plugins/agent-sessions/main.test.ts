@@ -198,7 +198,7 @@ test("Claude Code 跳过 sidechain 的双向消息与未知行，推进偏移且
   expect(warnings).toEqual([]);
 });
 
-test.each([".jsonl", ".jsonl.zst"])("Codex 跳过整个 subagent 文件 %s，保留普通会话且不告警", async extension => {
+test.each([".jsonl", ".jsonl.zst"])("Codex 跳过后台审批和子会话文件 %s，保留普通会话且不告警", async extension => {
   const s = setup();
   const header = meta(s.cwd);
   const file = s.file("codex", "child" + extension);
@@ -211,6 +211,10 @@ test.each([".jsonl", ".jsonl.zst"])("Codex 跳过整个 subagent 文件 %s，保
   const text = events.map(event => JSON.stringify(event)).join("\n") + (extension === ".jsonl" ? "\n" : "");
   fs.writeFileSync(file, extension === ".jsonl" ? text : zstdCompressSync(Buffer.from(text)));
   fs.utimesSync(file, base / 1000, base / 1000);
+  const review = s.file("codex", "review" + extension);
+  const reviewText = text.replace('"thread_source":"subagent"', '"thread_source":"guardian_review"').replace('"id":"child"', '"id":"review"');
+  fs.writeFileSync(review, extension === ".jsonl" ? reviewText : zstdCompressSync(Buffer.from(reviewText)));
+  fs.utimesSync(review, base / 1000, base / 1000);
   s.write(s.file("codex", "parent.jsonl"), [
     { ...header, payload: { ...header.payload, thread_source: "user" } },
     codex("user", "检查育苗灯"),
@@ -218,16 +222,17 @@ test.each([".jsonl", ".jsonl.zst"])("Codex 跳过整个 subagent 文件 %s，保
   const { records, state, warnings } = await s.run();
   expect(records.map(record => record.body)).toEqual(["[我] 检查育苗灯"]);
   expect(state.files[file]?.offset).toBe(Buffer.byteLength(text));
+  expect(state.files[review]?.offset).toBe(Buffer.byteLength(reviewText));
   expect(warnings).toEqual([]);
 });
 
-test("Codex 恢复旧游标时只核对文件头，仍跳过新追加的子任务消息", async () => {
+test.each(["subagent", "guardian_review"])("Codex 恢复旧游标时只核对文件头，仍跳过新追加的 %s 消息", async thread_source => {
   const s = setup();
   const { state } = await s.run();
   const file = s.file("codex");
   const header = meta(s.cwd);
   s.write(file, [
-    { ...header, payload: { ...header.payload, thread_source: "subagent" } },
+    { ...header, payload: { ...header.payload, thread_source } },
     codex("user", "旧游标已读过的子任务输入"),
   ]);
   const stat = fs.statSync(file);
@@ -241,6 +246,19 @@ test("Codex 恢复旧游标时只核对文件头，仍跳过新追加的子任�
   expect(next.records).toEqual([]);
   expect(next.state.files[file]?.offset).toBe(fs.statSync(file).size);
   expect(next.warnings).toEqual([]);
+});
+
+test("升级时只丢弃日志头明确标记的待发审批批次，即使文件已经不再写入", async () => {
+  const s = setup(), file = s.file("codex"), header = meta(s.cwd);
+  s.write(file, [{ ...header, payload: { ...header.payload, thread_source: "guardian_review" } }, codex("user", "机器审批")]);
+  const { state } = await s.run();
+  const key = "codex:codex-session";
+  state.files[file]!.session = key;
+  state.sessions[key] = { id: "codex-session", provider: "codex", cwd: s.cwd, mtime: base, seen: {},
+    buckets: { [base]: { part: 0, messages: [{ time: base, role: "user", text: "机器审批" }] } } };
+  const next = await s.run(base + 2 * 3_600_000, state);
+  expect(next.records).toEqual([]);
+  expect(next.state.sessions[key]).toBeUndefined();
 });
 
 test("只有过程话的中断回合只记录用户输入", async () => {
@@ -298,6 +316,42 @@ test("整点分桶：结束十分钟后关闭，未改三十分钟也关闭，�
   expect(second.records[0]!.body).toContain("前一小时");
   const idle = (await s.run(base + 99 * 60_000, second.state)); expect(idle.records).toHaveLength(1); expect(idle.records[0]!.body).toContain("当前小时");
   expect((await s.run(base + 100 * 60_000, idle.state)).records).toHaveLength(0);
+});
+
+test("明确写完的回复在本轮输出，文件继续写入也不重复，进度消息不会催发", async () => {
+  const s = setup(), file = s.file("codex"), other = s.file("claude");
+  const at = (n: number) => base + n * 60_000;
+  const first = [meta(s.cwd), codex("user", "核对场地", at(59)), codex("assistant", "还在核对", at(60), { phase: "commentary" })];
+  s.write(file, first, at(60));
+  s.write(other, [claude("user", "核对桌号", at(60)), claudeText("a", "tool_use", "正在核对", at(60))], at(60));
+  const waiting = await s.run(at(60));
+  expect(waiting.records).toEqual([]);
+  const append = (path: string, event: unknown, t: number) => {
+    fs.appendFileSync(path, JSON.stringify(event) + "\n");
+    fs.utimesSync(path, at(t) / 1000, at(t) / 1000);
+  };
+  append(file, codex("assistant", "场地是西厅", at(61), { phase: "final_answer" }), 61);
+  append(file, codex("user", "再核对时间", at(62)), 62);
+  append(other, claudeText("b", "end_turn", "只需五桌", at(62)), 62);
+  const done = await s.run(at(62), waiting.state);
+  expect(done.records.map(r => r.body).sort()).toEqual(["[我] 核对场地", "[AI] 场地是西厅", "[我] 核对桌号\n\n[AI] 只需五桌"].sort());
+  append(file, codex("assistant", "上午九点", at(63), { phase: "final_answer" }), 63);
+  const next = await s.run(at(63), done.state);
+  expect(next.records.map(r => [r.source_ref, r.body])).toEqual([[`codex-session#${new Date(at(60)).toISOString()}#2`, "[我] 再核对时间\n\n[AI] 上午九点"]]);
+  expect((await s.run(at(67), next.state)).records).toEqual([]);
+});
+
+test("同一毫秒的新提问不被上一轮带走，未完成部分独立计算最长等待时间", async () => {
+  const s = setup(), file = s.file("codex");
+  const at = (n: number) => base + n * 60_000;
+  s.write(file, [meta(s.cwd), codex("user", "核对场地", at(1)),
+    codex("assistant", "西厅", at(21), { phase: "final_answer" }), codex("user", "还有座位吗", at(21))], at(21));
+  const first = await s.run(at(21));
+  expect(first.records.map(r => r.body)).toEqual(["[我] 核对场地\n\n[AI] 西厅"]);
+  const replay = await s.run(at(22), first.state);
+  expect(replay.records).toEqual([]);
+  const idle = await s.run(at(25), replay.state);
+  expect(idle.records.map(r => r.body)).toEqual(["[我] 还有座位吗"]);
 });
 
 test("会话安静三分钟就输出，一直有新内容时一批最多等十五分钟，同小时后续用 #2", async () => {
