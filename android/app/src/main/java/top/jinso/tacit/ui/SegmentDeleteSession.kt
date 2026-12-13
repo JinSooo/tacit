@@ -1,6 +1,9 @@
 package top.jinso.tacit.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -190,46 +193,44 @@ internal class SegmentDeleteSession(private val selection: SegmentSelection, val
 }
 
 internal class SegmentLineSelection(private val registered: List<Boolean>) {
-    var first by mutableStateOf<Point?>(null)
+    var start by mutableStateOf<Int?>(null)
         private set
-    var last by mutableStateOf<Point?>(null)
-        private set
-    var range by mutableStateOf(IntRange.EMPTY)
-        private set
-    private var limit = 0
-    fun clear() { first = null; last = null; range = IntRange.EMPTY }
-    fun startAction(point: Point, index: Int): (() -> Unit)? {
+    private var selectable = IntRange.EMPTY
+
+    fun clear() { start = null }
+
+    fun startAction(index: Int): (() -> Unit)? {
         if (!registered[index]) return null
         return {
-            // A selection cannot jump over a transcript that has no registration.
-            limit = (index until registered.size).firstOrNull { !registered[it] } ?: registered.size
-            first = point
-            last = null
-            range = index..index
+            // Tapping either side is allowed, but never jump over an unregistered transcript.
+            val before = (index - 1 downTo 0).firstOrNull { !registered[it] } ?: -1
+            val after = (index + 1 until registered.size).firstOrNull { !registered[it] } ?: registered.size
+            selectable = before + 1 until after
+            start = index
         }
     }
 
-    fun endAction(point: Point, index: Int): (() -> Unit)? {
-        if (first == null || index !in range.first until limit) return null
-        val start = range.first
+    fun endAction(index: Int, preview: (Int, Int) -> Unit): (() -> Unit)? {
+        val anchor = start ?: return null
+        if (index !in selectable) return null
         return {
-            if (first != null && range.first == start) {
-                last = point
-                range = start..index
+            if (start == anchor) {
+                clear()
+                preview(minOf(anchor, index), maxOf(anchor, index))
             }
         }
     }
 }
 
-@Composable internal fun SegmentSelectionBar(selection: SegmentLineSelection, mixed: Boolean = false, onCut: (Point, Point) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween,
+// Child taps and scrolling consume the gesture first. Only an unhandled tap cancels selection.
+internal fun Modifier.cancelOnBlank(selection: SegmentLineSelection?): Modifier =
+    if (selection?.start == null) this else pointerInput(selection) { detectTapGestures { selection.clear() } }
+
+@Composable internal fun SegmentSelectionBar(selection: SegmentLineSelection, mixed: Boolean) {
+    BackHandler(enabled = LocalContentActive.current) { selection.clear() }
+    Row(Modifier.fillMaxWidth().cancelOnBlank(selection).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
         TextButton(onClick = selection::clear) { Text("取消", color = tacitColors.ink) }
-        val last = selection.last
-        if (mixed) Text("请在有管理权限的电脑上删除", color = tacitColors.muted)
-        else if (last == null) Text("选择最后一句", color = tacitColors.muted)
-        else TextButton(onClick = { selection.first?.let { onCut(it, last) } }) {
-            Text("删除这一段…", color = tacitColors.attention)
-        }
+        Text(if (mixed) "请在有管理权限的电脑上删除" else "选择最后一句", color = tacitColors.muted)
     }
 }

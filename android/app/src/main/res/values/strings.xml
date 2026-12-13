@@ -552,6 +552,7 @@
     <string name="conversation_speaker_before">Original speaker</string>
     <string name="conversation_speaker_changed">This line changed. Choose the speaker again.</string>
     <string name="conversation_copy_line">Copy this line</string>
+    <string name="conversation_delete_part">Delete this part…</string>
     <string name="conversation_line_corrected">Corrected</string>
     <string name="conversation_line_before">Before correction</string>
     <string name="conversation_edit_hint">Touch and hold a speaker’s words to name them. Open the transcript to edit text.</string>

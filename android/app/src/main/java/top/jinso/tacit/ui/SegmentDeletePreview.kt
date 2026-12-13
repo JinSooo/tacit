@@ -1,8 +1,7 @@
 package top.jinso.tacit.ui
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -208,7 +207,6 @@ internal class SegmentDeleteHost(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun SegmentDeleteSheet(host: SegmentDeleteHost, close: (() -> Unit)? = null) {
     val colors = tacitColors
     val type = MaterialTheme.typography
@@ -220,10 +218,9 @@ internal class SegmentDeleteHost(
             host.phase == SegmentDeleteHost.Phase.SELECT -> {
                 Text(if (host.first == null) "转写原文" else "选择最后一句", style = type.titleLarge, color = colors.ink)
                 for (line in host.lines) {
-                    Text(line.text, Modifier.fillMaxWidth().background(
-                        if (line == host.first) colors.accentContainer else Color.Transparent)
-                        .combinedClickable(onLongClick = { host.begin(line) }, onClick = { host.end(line) })
-                        .padding(12.dp), color = colors.readingBody)
+                    ConversationOriginalLine(AnnotatedString(line.text), Modifier.fillMaxWidth().background(
+                        if (line == host.first) colors.accentContainer else Color.Transparent).padding(12.dp),
+                        onCutStart = { host.begin(line) }, onCutEnd = if (host.first == null) null else ({ host.end(line) }))
                 }
             }
             host.phase == SegmentDeleteHost.Phase.LOADING -> Text("正在重新读取原文…", color = colors.muted)

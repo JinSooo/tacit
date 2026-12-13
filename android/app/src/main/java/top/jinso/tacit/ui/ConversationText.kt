@@ -458,7 +458,8 @@ private fun ConversationReading(
             .distinctBy { it.record.id }.sortedWith(compareBy({ it.record.start }, { it.record.id }))
             .flatMap { transcript -> transcript.lines.indices.map { OriginalLineRow(transcript, it) } }
     }
-    val selection = if (currentVersion && onCut != null && originalLines.isNotEmpty() && content.cutRoots.isNotEmpty()) {
+    val selection = if (currentVersion && onCut != null && !edits.active && !savingSpeaker && speakerPick == null &&
+        originalLines.isNotEmpty() && content.cutRoots.isNotEmpty()) {
         remember(originalLines, content.cutRoots) {
             SegmentLineSelection(originalLines.map { it.transcript.record.id in content.cutRoots })
         }
@@ -551,13 +552,7 @@ private fun ConversationReading(
     // The scaffold consumes the IME inset. Keep the edit bar out of the scrolling transcript.
     BackHandler(active && edits.active) { if (!savingLine && !savingName) edits.cancel() }
     TranscriptEditorLayout(actions = {
-        if (selection?.first != null) {
-            BackHandler { selection.clear() }
-            SegmentSelectionBar(selection, mixed) { first, last ->
-                onCut?.invoke(SegmentSelection(transcripts.mapTo(mutableSetOf()) { it.record.id }, first, last))
-                selection.clear()
-            }
-        }
+        if (selection?.start != null) SegmentSelectionBar(selection, mixed)
         val editingName = nameDraft
         val editingLine = draft
         if (editingName != null || editingLine != null) {
@@ -573,7 +568,7 @@ private fun ConversationReading(
         }
     }) { viewportHeight ->
         LazyColumn(
-            Modifier.fillMaxSize(), state = listState,
+            Modifier.fillMaxSize().cancelOnBlank(selection), state = listState,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
         ) {
             item("summary") {
@@ -713,13 +708,16 @@ private fun ConversationReading(
                     val choices = if (!canEdit || !currentVersion || speaker == null || savingSpeaker) null
                         else speakerChoices(speakerLabels[root] ?: emptySet(), row.text, names, speakerBefore)
                             .takeIf { it.first.isNotEmpty() || it.second != null }
-                    val selectable = selection?.takeUnless { edits.active || savingSpeaker }
-                    val point = Point(root, row.transcript.revision.id, row.lineIndex)
-                    val selected = selection?.range?.contains(index) == true
+                    val selected = selection?.start == index
                     ConversationOriginalLine(text, Modifier.padding(top = if (startsRecord) 20.dp else 0.dp)
                         .then(if (selected) Modifier.background(tacitColors.accentContainer) else Modifier), matches,
-                        onCutStart = selectable?.startAction(point, index),
-                        onCutEnd = selectable?.endAction(point, index),
+                        onCutStart = selection?.startAction(index),
+                        onCutEnd = if (mixed) null else selection?.endAction(index) { first, last ->
+                            fun point(i: Int) = originalLines[i].let {
+                                Point(it.transcript.record.id, it.transcript.revision.id, it.lineIndex)
+                            }
+                            onCut?.invoke(SegmentSelection(transcripts.mapTo(mutableSetOf()) { it.record.id }, point(first), point(last)))
+                        },
                         private = row.transcript.sensitive || row.transcript.alias(row.lineIndex)?.private == true,
                         before = content.originals[root]?.get(row.lineIndex),
                         speakerBefore = speakerBefore?.let { label ->

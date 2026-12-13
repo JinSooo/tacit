@@ -536,6 +536,7 @@
     <string name="conversation_speaker_before">原来的说话人</string>
     <string name="conversation_speaker_changed">这句已经更新，请再选一次说话人</string>
     <string name="conversation_copy_line">复制这句</string>
+    <string name="conversation_delete_part">删除这一段…</string>
     <string name="conversation_line_corrected">已修正</string>
     <string name="conversation_line_before">改前原句</string>
     <string name="conversation_edit_hint">长按对方的话可起名，改字请先看转写原文。</string>

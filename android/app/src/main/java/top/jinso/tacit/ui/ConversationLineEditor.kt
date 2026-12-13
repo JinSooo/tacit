@@ -75,15 +75,13 @@ internal fun ConversationOriginalLine(
     val haptic = LocalHapticFeedback.current
     DisableSelection {
         Box(modifier.fillMaxWidth()) {
-            val hold = if (active && onCutStart != null) {
-                Modifier.combinedClickable(
-                    onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onCutStart() },
-                    onClick = { if (onCutEnd == null) menu = true else onCutEnd() },
-                )
-            } else if (active) Modifier
-                .pointerInput(Unit) { detectTapGestures(onLongPress = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }) }
+            val openMenu = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }
+            val hold = if (!active) Modifier
+            else if (onCutEnd != null) Modifier.combinedClickable(
+                onLongClickLabel = menuLabel, onLongClick = openMenu, onClick = onCutEnd,
+            ) else Modifier
+                .pointerInput(Unit) { detectTapGestures(onLongPress = { openMenu() }) }
                 .semantics { onLongClick(menuLabel) { menu = true; true } }
-                else Modifier
             Row(hold.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TranscriptWords(text, Modifier.weight(1f), matches)
                 if (rejected && onEdit != null) {
@@ -115,6 +113,13 @@ internal fun ConversationOriginalLine(
                     menu = false
                     if (canCopy()) copyRecordText(context, text.text, private)
                 })
+                if (onCutStart != null) {
+                    DropdownMenuItem(text = { Text(strings.text(R.string.conversation_delete_part), color = tacitColors.attention) },
+                        onClick = {
+                            menu = false
+                            onCutStart()
+                        })
+                }
             }
         }
     }

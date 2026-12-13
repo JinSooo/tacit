@@ -1,6 +1,13 @@
 package top.jinso.tacit.ui
 
 import android.graphics.Bitmap
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
@@ -75,11 +82,18 @@ class SegmentDeleteUIDeviceTest {
         }, { sent.add(it) })
 
     private fun show(host: SegmentDeleteHost) {
-        compose.setContent { TacitTheme(Appearance(mode, ThemeAccent.JADE)) { SegmentDeleteSheet(host) } }
+        compose.setContent { ProvideUiLocalization { TacitTheme(Appearance(mode, ThemeAccent.JADE)) { SegmentDeleteSheet(host) } } }
+    }
+
+    private val deleteItem = hasText("删除这一段…") or hasText("Delete this part…")
+
+    private fun startAt(line: String) {
+        compose.onNodeWithText(line).performTouchInput { longClick() }
+        compose.onNode(deleteItem).performClick()
     }
 
     private fun select() {
-        compose.onNodeWithText("蓝色纸船").performTouchInput { longClick() }
+        startAt("蓝色纸船")
         compose.onNodeWithText("选择最后一句").assertIsDisplayed()
         compose.onNodeWithText("蓝色纸船").performClick()
     }
@@ -176,7 +190,7 @@ class SegmentDeleteUIDeviceTest {
     @Test fun distinctEndpointsAndWholeSceneRejection() {
         val host = host()
         show(host)
-        compose.onNodeWithText("薄荷蜜罐").performTouchInput { longClick() }
+        startAt("薄荷蜜罐")
         compose.onNodeWithText("蓝色纸船").performClick()
         compose.onNodeWithText(confirm).assertIsEnabled()
         val request = previews.single().commit.request
@@ -215,7 +229,7 @@ class SegmentDeleteUIDeviceTest {
         assertTrue(previews.isEmpty() && sent.isEmpty())
     }
 
-    @Test fun productionMenuStillOnlyOffersEditingNamingSpeakerAndCopy() {
+    @Test fun unregisteredLineKeepsEditingNamingSpeakerAndCopy() {
         lateinit var expected: List<String>
         var changed = false
         compose.setContent {
@@ -228,7 +242,10 @@ class SegmentDeleteUIDeviceTest {
                 }
             }
         }
+        compose.onNodeWithText("纸船").performTouchInput { click() }
+        compose.onNode(isPopup()).assertDoesNotExist()
         compose.onNodeWithText("纸船").performTouchInput { longClick() }
+        compose.onNode(deleteItem).assertDoesNotExist()
         for (title in expected) compose.onNodeWithText(title).assertIsDisplayed()
         compose.onAllNodes(hasAnyAncestor(isPopup()) and hasClickAction()).assertCountEquals(4)
         compose.onNodeWithText(expected[1]).performClick()
@@ -263,65 +280,87 @@ class SegmentDeleteUIDeviceTest {
 
     @Test fun mixedSelectionCannotSubmitFromTheOriginalPage() {
         val selection = SegmentLineSelection(listOf(true))
-        val point = Point(root, root, 0)
-        checkNotNull(selection.startAction(point, 0)).invoke()
-        checkNotNull(selection.endAction(point, 0)).invoke()
+        checkNotNull(selection.startAction(0)).invoke()
         compose.setContent {
-            TacitTheme(Appearance(mode, ThemeAccent.JADE)) {
-                SegmentSelectionBar(selection, mixed = true) { _, _ -> fail() }
-            }
+            TacitTheme(Appearance(mode, ThemeAccent.JADE)) { SegmentSelectionBar(selection, mixed = true) }
         }
         compose.onNodeWithText("请在有管理权限的电脑上删除").assertIsDisplayed()
-        compose.onNodeWithText("删除这一段…").assertDoesNotExist()
+        compose.onNode(deleteItem).assertDoesNotExist()
     }
 
     @Test fun unregisteredLinesKeepTheirMenuAndCannotBeCrossed() {
         val selection = SegmentLineSelection(listOf(true, false, true))
-        val points = listOf(root, firstOp, nextOp).map { Point(it, it, 0) }
         compose.setContent {
             ProvideUiLocalization {
                 TacitTheme(Appearance(mode, ThemeAccent.JADE)) {
-                    androidx.compose.foundation.layout.Column {
-                        points.forEachIndexed { index, point ->
+                    Column {
+                        repeat(3) { index ->
                             ConversationOriginalLine(AnnotatedString("纸船$index"),
-                                onCutStart = selection.startAction(point, index), onCutEnd = selection.endAction(point, index))
+                                onCutStart = selection.startAction(index), onCutEnd = selection.endAction(index) { _, _ -> fail() })
                         }
-                        if (selection.first != null) SegmentSelectionBar(selection) { _, _ -> fail() }
+                        if (selection.start != null) SegmentSelectionBar(selection, mixed = false)
                     }
                 }
             }
         }
         compose.onNodeWithText("纸船1").performTouchInput { longClick() }
-        compose.onNodeWithText("选择最后一句").assertDoesNotExist()
+        compose.onNode(deleteItem).assertDoesNotExist()
         compose.onAllNodes(hasAnyAncestor(isPopup()) and hasClickAction()).assertCountEquals(1)
         compose.runOnIdle {
-            assertNull(selection.first)
-            checkNotNull(selection.startAction(points.first(), 0)).invoke()
-            assertNull(selection.endAction(points.last(), 2))
+            assertNull(selection.start)
+            checkNotNull(selection.startAction(0)).invoke()
+            assertNull(selection.endAction(2) { _, _ -> fail() })
         }
     }
 
-    @Test fun longPressStartsSelectionOnOriginalLines() {
+    @Test fun registeredMenuStartsSelectionAndTappingAnEndpointPreviewsImmediately() {
         val selection = SegmentLineSelection(listOf(true, true))
-        val points = listOf(Point(root, root, 0), Point(root, root, 1))
-        var chosen: Pair<Point, Point>? = null
+        val chosen = mutableListOf<Pair<Int, Int>>()
+        lateinit var back: OnBackPressedDispatcher
+        lateinit var expected: List<String>
         compose.setContent {
             ProvideUiLocalization {
-                TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.JADE)) {
-                    androidx.compose.foundation.layout.Column {
-                        points.forEachIndexed { index, point ->
-                            ConversationOriginalLine(AnnotatedString("原文$index"),
-                                onCutStart = selection.startAction(point, index), onCutEnd = selection.endAction(point, index))
+                TacitTheme(Appearance(mode, ThemeAccent.JADE)) {
+                    back = checkNotNull(LocalOnBackPressedDispatcherOwner.current).onBackPressedDispatcher
+                    val strings = uiStrings()
+                    expected = listOf(R.string.conversation_edit_line, R.string.conversation_change_speaker,
+                        R.string.conversation_copy_line, R.string.conversation_delete_part).map { strings.text(it) }
+                    TranscriptEditorLayout(actions = {
+                        if (selection.start != null) SegmentSelectionBar(selection, mixed = false)
+                    }) {
+                        LazyColumn(Modifier.fillMaxSize().testTag("transcript").cancelOnBlank(selection)) {
+                            items(2) { index ->
+                                ConversationOriginalLine(AnnotatedString("原文$index"), onEdit = {}, onSpeaker = {},
+                                    onCutStart = selection.startAction(index),
+                                    onCutEnd = selection.endAction(index) { a, b -> chosen.add(a to b) })
+                            }
                         }
-                        if (selection.first != null) SegmentSelectionBar(selection) { a, b -> chosen = a to b }
                     }
                 }
             }
         }
+        compose.onNodeWithText("原文0").performTouchInput { click() }
+        compose.onNode(isPopup()).assertDoesNotExist()
         compose.onNodeWithText("原文0").performTouchInput { longClick() }
+        val items = compose.onAllNodes(hasAnyAncestor(isPopup()) and hasClickAction()).assertCountEquals(4)
+        expected.forEachIndexed { i, label -> items[i].assertTextEquals(label) }
+        compose.onNodeWithText("选择最后一句").assertDoesNotExist()
+        compose.onNode(deleteItem).performClick()
         compose.onNodeWithText("选择最后一句").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(0, selection.start) }
+        compose.onNodeWithTag("transcript").performTouchInput { click(bottomCenter) }
+        compose.onNodeWithText("选择最后一句").assertDoesNotExist()
+        startAt("原文0")
+        compose.runOnIdle { back.onBackPressed() }
+        compose.onNodeWithText("选择最后一句").assertDoesNotExist()
+        compose.runOnIdle { assertTrue(chosen.isEmpty()) }
+        startAt("原文0")
+        compose.onNodeWithText("原文1").performTouchInput { click() }
+        compose.onNodeWithText("选择最后一句").assertDoesNotExist()
+        startAt("原文1")
         compose.onNodeWithText("原文1").performClick()
-        compose.onNodeWithText("删除这一段…").performClick()
-        compose.runOnIdle { assertEquals(points.first() to points.last(), chosen) }
+        startAt("原文1")
+        compose.onNodeWithText("原文0").performClick()
+        compose.runOnIdle { assertEquals(listOf(0 to 1, 1 to 1, 0 to 1), chosen) }
     }
 }
