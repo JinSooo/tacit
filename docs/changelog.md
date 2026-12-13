@@ -11,6 +11,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.21.1 (2026-12-13)
+
+- Selected rows have more space in the main sidebar and in Settings. Click the daily count below the recording controls to see what your AI tools read.
+- Choose a language from the menu in **Settings › General**. The automatic backup row shows whether backups are on, when the last one finished or what went wrong. Text size and theme color no longer appear in Settings. Your existing choices are kept, and the **View** menu still resizes reading text.
+- In **Settings › Advanced › Data management**, you can sync missing records, free up space, create and verify backups, import or export text records, and open the data folder.
+- Expand a recording or AI session on the timeline to see who said what. When the activity and the recording share a title and time range, click the excerpt to open the full recording.
+
 ### 0.21.0 (2026-12-13)
 
 - When you ask what to do next on a project, Tacit prompts your AI tool to check what you said before it asks you to repeat your goals. Project search can now find earlier decisions and take the tool back to your own words.
@@ -166,6 +173,10 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.18.2 (2026-12-13)
+
+- In a conversation, use the switch beside the heading to choose the readable transcript or the original. During playback, the current sentence stays highlighted until you stop or move to the next sentence.
 
 ### 0.18.1 (2026-12-13)
 

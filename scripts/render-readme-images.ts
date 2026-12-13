@@ -14,7 +14,7 @@ if (build.exitCode !== 0) throw new Error(`官网构建失败：${build.stderr.t
 
 const page = pathToFileURL(join(root, "assets/readme/card.html")).href;
 type Kind = "card" | "hero" | "excerpt" | "mark";
-const size: Record<Kind, [number, number]> = { card: [1200, 630], hero: [752, 276], excerpt: [352, 196], mark: [320, 88] };
+const size: Record<Kind, [number, number]> = { card: [1200, 630], hero: [752, 184], excerpt: [368, 124], mark: [320, 88] };
 const targets: [Kind, "zh" | "en", "light" | "dark", string][] = [
   // 分享卡只出浅色，不透明直角：聊天软件和社交平台会给透明圆角填黑。
   ["card", "zh", "light", "site/src/assets/og-cover.png"],
@@ -32,8 +32,8 @@ const targets: [Kind, "zh" | "en", "light" | "dark", string][] = [
 ];
 
 for (const [kind, lang, theme, out] of targets) {
-  const [width, height] = lang === "en" && kind === "excerpt" ? [524, 196]
-    : lang === "en" && kind === "hero" ? [752, 292] : size[kind];
+  const [width, height] = lang === "en" && kind === "excerpt" ? [556, 124]
+    : lang === "en" && kind === "hero" ? [752, 212] : size[kind];
   if (kind === "hero" || kind === "excerpt") {
     const source = Bun.file(join(root, `site/src/assets/product/mac-timeline-expanded-${lang}-${theme}.png`));
     const header = new DataView(await source.slice(0, 24).arrayBuffer());
