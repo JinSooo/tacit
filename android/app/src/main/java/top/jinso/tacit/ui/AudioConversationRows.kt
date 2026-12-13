@@ -5,6 +5,7 @@ import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.sync.LocalTimelineDay
 import top.jinso.tacit.sync.LocalTimelineItem
+import top.jinso.tacit.sync.deviceKind
 import top.jinso.tacit.sync.matchesDevice
 import java.time.Instant
 import java.time.LocalDate
@@ -141,6 +142,12 @@ internal fun phoneTimelineEntries(
     val standalone = rows.filter { it.key !in embedded }.map(PhoneTimelineEntry::Local)
     return (shared + standalone).sortedByDescending(PhoneTimelineEntry::start)
 }
+
+internal fun phoneTimelineDevices(rows: List<AudioConversationRow>, day: LocalTimelineDay?, phone: String): List<String> =
+    buildSet {
+        day?.entries?.forEach { it.item.devices.mapTo(this, ::deviceKind) }
+        if (rows.any { it.records.isNotEmpty() }) add(phone)
+    }.sorted()
 
 internal fun visiblePhoneTimelineEntries(
     rows: List<AudioConversationRow>, day: LocalTimelineDay?, localRootIds: Set<String>,

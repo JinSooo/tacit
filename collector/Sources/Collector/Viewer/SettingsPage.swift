@@ -176,6 +176,7 @@ struct SettingsLinkRow: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(SettingsRowButtonStyle())
+    .padding(-SettingsRowHighlight.formInset)
     .accessibilityLabel([title, value, message].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: L10n.Settings.listSeparator))
   }
 }

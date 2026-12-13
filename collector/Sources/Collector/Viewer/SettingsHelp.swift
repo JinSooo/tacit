@@ -41,18 +41,7 @@ struct SettingsHelp: View {
     }
     .background {
       HelpBubble(isPresented: presented, onDismiss: close) {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-          Text(text).fixedSize(horizontal: false, vertical: true)
-          Button(action: close) {
-            Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel(L10n.Settings.close)
-        }
-        .font(.system(size: TextSize.body))
-        .padding(12)
-        .frame(width: 265, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        SettingsHelpContent(text: text, close: close)
       }
       .allowsHitTesting(false)
     }
@@ -62,6 +51,26 @@ struct SettingsHelp: View {
     pinned = false
     if hover != .outside { hover = .dismissed }
     dismissedWhileFocused = focused
+  }
+}
+
+struct SettingsHelpContent: View {
+  let text: String
+  let close: () -> Void
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 12) {
+      Text(text).fixedSize(horizontal: false, vertical: true)
+      Button(action: close) {
+        Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+          .frame(width: 16, height: 16).contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(L10n.Settings.close)
+    }
+    .font(.system(size: TextSize.body))
+    .padding(12)
+    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
   }
 }
 
@@ -99,7 +108,7 @@ final class HelpBubbleAnchor: NSView {
     self.content = content
     self.onDismiss = onDismiss
     guard let content else { hide(); return }
-    if let host = panel?.contentView as? NSHostingView<AnyView> { host.rootView = content }
+    if let host = panel?.contentViewController as? NSHostingController<AnyView> { host.rootView = content }
     position()
   }
 
@@ -140,8 +149,10 @@ final class HelpBubbleAnchor: NSView {
     }
     let panel = self.panel ?? makePanel(content: content, in: window)
     if panel.appearance !== effectiveAppearance { panel.appearance = effectiveAppearance }
-    guard let host = panel.contentView else { return }
-    let size = host.fittingSize
+    guard let host = panel.contentViewController as? NSHostingController<AnyView> else { return }
+    // 先给出可用宽度再量高度。直接取 fittingSize 会按未换行的文字计算高度。
+    let fit = host.sizeThatFits(in: NSSize(width: 265, height: CGFloat.greatestFiniteMagnitude))
+    let size = NSSize(width: ceil(fit.width), height: ceil(fit.height))
     let anchor = anchorRect(in: window)
     let screen = (window.screen ?? NSScreen.main)?.visibleFrame
     let below = anchor.minY - size.height - 4
@@ -157,7 +168,9 @@ final class HelpBubbleAnchor: NSView {
   private func makePanel(content: AnyView, in parent: NSWindow) -> Panel {
     let panel = Panel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                       backing: .buffered, defer: true)
-    panel.contentView = NSHostingView(rootView: content)
+    let host = NSHostingController(rootView: content)
+    host.sizingOptions = []
+    panel.contentViewController = host
     panel.backgroundColor = .clear
     panel.isOpaque = false
     panel.hasShadow = true

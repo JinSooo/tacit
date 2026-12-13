@@ -1,6 +1,10 @@
 package top.jinso.tacit.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,6 +18,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import java.time.LocalDate
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -25,6 +30,76 @@ import top.jinso.tacit.data.ThemeAccent
 /** Isolated composables. No microphone, device data, real deletion callbacks or service connections. */
 class ReaderActionsTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun narrowDateBarFiltersWithoutChangingWhichDraftsTheActionOrganizes() {
+        val today = LocalDate.of(2026, 12, 13)
+        var devices by mutableStateOf(listOf("android"))
+        var selected by mutableStateOf<String?>(null)
+        var requests = 0
+        val action = OrganizeNowAction(OrganizeNowStatus.Ready, 3) { requests++ }
+        lateinit var filter: String
+        lateinit var all: String
+        lateinit var now: String
+        lateinit var organizeAll: String
+        lateinit var count: String
+        lateinit var search: String
+        render {
+            val strings = uiStrings()
+            filter = strings.text(R.string.device_filter)
+            all = strings.text(R.string.all_devices)
+            now = strings.text(R.string.organize_now)
+            organizeAll = strings.text(R.string.organize_all_drafts)
+            count = strings.quantity(R.plurals.organize_day_draft_count, 3, countLabel(3))
+            search = strings.text(R.string.search)
+            Column(Modifier.safeDrawingPadding().padding(start = 20.dp, top = 8.dp).width(292.dp)) {
+                TimelineDateBar(today, today, devices, selected, { selected = it }, {}, {}, {})
+                selected?.let { SelectedTimelineDevice(it) { selected = null } }
+                OrganizeNowLine(action, filtered = selected != null)
+            }
+        }
+        compose.onNodeWithContentDescription(filter).assertDoesNotExist()
+        compose.onNodeWithText(now).assertIsDisplayed()
+        devices = listOf("android", "mac")
+        val button = compose.onNodeWithContentDescription(filter)
+        button.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        assertTrue(button.getUnclippedBoundsInRoot().right <= compose.onNodeWithContentDescription(search).getUnclippedBoundsInRoot().left)
+        button.performClick()
+        compose.onNodeWithText("Mac").performClick()
+        compose.onNodeWithText(count).assertIsDisplayed()
+        compose.onNodeWithText(now).assertDoesNotExist()
+        compose.onNodeWithText(organizeAll).assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals("mac", selected); assertEquals(1, requests) }
+        compose.onNodeWithText("Mac").performClick()
+        compose.onNodeWithText(now).assertIsDisplayed()
+        compose.onNodeWithText(organizeAll).assertDoesNotExist()
+        button.performClick()
+        compose.onNodeWithText("Mac").performClick()
+        button.performClick()
+        compose.onNodeWithText(all).performClick()
+        compose.onNodeWithText(now).assertIsDisplayed()
+        compose.runOnIdle { assertNull(selected) }
+    }
+
+    @Test fun changingDaysDoesNotApplyTheIncomingDeviceFilterToTheOutgoingList() {
+        val today = LocalDate.of(2026, 12, 13)
+        var day by mutableStateOf(today)
+        render {
+            TimelineDayContent(day, if (day == today) "mac" else null) { date, device ->
+                Text("${date.dayOfMonth} ${device ?: "all"}")
+            }
+        }
+        compose.onNodeWithText("13 mac").assertIsDisplayed()
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.runOnIdle { day = today.minusDays(1) }
+            compose.mainClock.advanceTimeBy(50)
+            compose.onNodeWithText("13 mac").assertExists()
+            compose.onNodeWithText("12 all").assertExists()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.onNodeWithText("13 mac").assertDoesNotExist()
+    }
 
     private fun render(content: @Composable () -> Unit) {
         compose.setContent {

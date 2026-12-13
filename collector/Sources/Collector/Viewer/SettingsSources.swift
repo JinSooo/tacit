@@ -141,6 +141,7 @@ struct SourceListRow: View {
       }.buttonStyle(.plain).accessibilityHidden(true)
     }
     .modifier(SettingsRowHighlight())
+    .padding(-SettingsRowHighlight.formInset)
   }
 }
 

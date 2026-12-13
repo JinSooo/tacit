@@ -33,6 +33,7 @@ public enum PhosphorGlyphs {
     ("database", 0xE1DE),
     ("device-mobile", 0xE1E0),
     ("device-mobile-speaker", 0xE1E4),
+    ("devices", 0xEBA4),
     ("dots-three", 0xE1FE),
     ("eye", 0xE220),
     ("eye-slash", 0xE224),

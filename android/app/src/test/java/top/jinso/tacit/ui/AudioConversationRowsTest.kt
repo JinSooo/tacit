@@ -21,6 +21,17 @@ class AudioConversationRowsTest {
     private fun scene(id: String, start: Long, vararg recordIds: String) =
         AudioConversation(id, start, start + 5000, listOf("clip-$id"), recordIds.toList())
 
+    @Test fun deviceMenuCountsTheLocalPhoneOnceAndIncludesDevicesOnMixedDrafts() {
+        val rows = audioConversationRows(listOf(scene("s", 1000, "a")), mapOf("a" to record("a", 1000)))
+        fun projection(vararg devices: String): LocalTimelineDay {
+            val item = TimelineItem("draft", Instant.EPOCH, "展览", "", emptyList(), devices.toSet(), emptySet(), draft = true)
+            return LocalTimelineDay(null, listOf(LocalTimelineItem(LocalDate.of(2026, 4, 8), item)))
+        }
+        assertEquals(listOf("android"), phoneTimelineDevices(rows, projection("android-paired"), "android"))
+        assertEquals(listOf("android", "mac"), phoneTimelineDevices(rows, projection("mac-one"), "android"))
+        assertEquals(listOf("android", "mac"), phoneTimelineDevices(emptyList(), projection("android-paired", "mac-one"), "android"))
+    }
+
     @Test fun aPrivateCorrectionMovesOnlyItsRecordToThePrivateRow() {
         val a = record("a", 1000)
         val b = record("b", 2000)

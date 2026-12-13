@@ -58,6 +58,20 @@ func setupChecklistExposesCompletionValuesAndKeepsItsActionSeparate() async thro
   #expect(elements.contains { $0.role == kAXButtonRole && $0.label == "Open samples" })
 }
 
+// Render the same background as hover, using the stronger pressed tint so the test needs no pointer.
+@MainActor @Test func settingsRowHighlightReachesBothEdgesOfTheGroupedFormRow() throws {
+  _ = NSApplication.shared
+  let row = Color.clear.frame(width: 140, height: 32)
+    .modifier(SettingsRowHighlight(pressed: true))
+    .background(Color.white).environment(\.colorScheme, .light)
+  let bitmap = NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: row).cgImage))
+  #expect(bitmap.pixelsHigh == 52)
+  for y in [2, bitmap.pixelsHigh - 3] {
+    let color = try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: y)?.usingColorSpace(.sRGB))
+    #expect(color.redComponent < 0.98)
+  }
+}
+
 @MainActor @Test(.enabled(if: AXIsProcessTrusted(), "Requires Accessibility access to inspect the settings controls"))
 func generalSettingsExposeOneLanguageMenuAndTheBackupState() async throws {
   let suite = "test.tacit.general.\(UUID().uuidString)"

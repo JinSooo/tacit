@@ -290,11 +290,12 @@ public extension L10n {
   static var correctThisRecord: String { text(zh: "修正这条记录", en: "Correct this record") }
   static var recordCorrectionExplanation: String { text(zh: "原文会保留，以后显示和整理都用你改的版本。", en: "The original is saved. Your version will be shown and used in future summaries.") }
   static var start: String { text(zh: "开始", en: "Start") }
-  static var setAnEndTime: String { text(zh: "持续了一段时间", en: "Set an end time") }
+  static var setAnEndTime: String { text(zh: "添加结束时间", en: "Add end time") }
+  static var removeEndTime: String { text(zh: "移除结束时间", en: "Remove end time") }
   static var end: String { text(zh: "结束", en: "End") }
   static var title: String { text(zh: "标题", en: "Title") }
   static var whatDidYouDo: String { text(zh: "做了什么", en: "What did you do?") }
-  static var addMoreDetailHere: String { text(zh: "想多写点可以写在这里", en: "Add more detail here") }
+  static var addMoreDetailHere: String { text(zh: "补充细节", en: "More details") }
   static var noReadableTranscript: String { text(zh: "没有转出能读的内容", en: "No readable transcript") }
   static var conversationContent: String { text(zh: "对话内容", en: "Conversation") }
   static var playConversationPart: String { text(zh: "听这段", en: "Play this part") }

@@ -313,16 +313,16 @@ struct SettingsRowHighlight: ViewModifier {
   var pressed = false
   @Environment(\.isEnabled) private var enabled
   @State private var hovering = false
+  // 分组 Form 已给行的四边留了 10pt。抵消布局留白要放在 Button 外面，放在样式里会缩小点击范围。
+  static let formInset: CGFloat = 10
 
   func body(content: Content) -> some View {
     content
       .frame(minHeight: 32)
+      .padding(Self.formInset)
       .contentShape(Rectangle())
-      .background {
-        RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-          .fill(Palette.ink.opacity(pressed ? 0.08 : hovering ? 0.05 : 0))
-          .padding(.horizontal, -8)
-      }
+      .background(Palette.ink.opacity(pressed ? 0.08 : hovering ? 0.05 : 0),
+                  in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
       .pressFeedback(pressed)
       .hoverState($hovering, enabled: enabled)
   }

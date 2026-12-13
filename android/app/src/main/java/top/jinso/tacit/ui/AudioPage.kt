@@ -15,6 +15,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentScope
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.animateColorAsState
@@ -52,6 +53,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.activity.compose.LocalActivity
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
@@ -222,33 +225,23 @@ import java.util.concurrent.CompletableFuture
     val later = availableDays.filter { it > day }.minOrNull()
     val reduceMotion = LocalReduceMotion.current
     val pageVisible = rememberMomentPageVisible()
-    val (shiftIn, shiftOut) = with(LocalDensity.current) { 24.dp.roundToPx() to 16.dp.roundToPx() }
     var showDatePicker by rememberSaveable { mutableStateOf(false) }
     var selectedDevice by rememberSaveable { mutableStateOf<String?>(null) }
+    val phone = deviceKind(app.prefs.device)
+    val devices = remember(timeline[day], local[day], phone) {
+        phoneTimelineDevices(local[day].orEmpty(), timeline[day], phone)
+    }
+    // Keep the choice across days, but never apply a filter the reader cannot see or clear.
+    val activeDevice = selectedDevice?.takeIf { devices.size > 1 && it in devices }
 
     var listScrolled by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         // The date bar stays put while the day below changes, so the arrows never move under a finger.
-        // Row one: the date (tap for the month) with search and settings. Row two: which day it is, and the day
+        // Row one: the date, device filter, search and settings. Row two: which day it is, and the day
         // arrows on the same line, so the arrows sit beside the words they change instead of hanging below them.
         Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp)) {
-            Row(Modifier.fillMaxWidth().zIndex(1f), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.weight(1f).heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
-                        .clickable(role = Role.Button, onClickLabel = strings.text(R.string.select_date)) {
-                            showDatePicker = true
-                        },
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    Crossfade(day, animationSpec = Motion.quick(), label = "day-title") { DayTitle(it, today) }
-                }
-                IconButton(onClick = onOpenSearch) {
-                    Icon(PhIcons.Search, strings.text(R.string.search), tint = tacitColors.muted)
-                }
-                IconButton(onClick = { onOpenSettings(null) }) {
-                    Icon(PhIcons.Settings, strings.text(R.string.settings), tint = tacitColors.muted)
-                }
-            }
+            TimelineDateBar(day, today, devices, activeDevice, onDevice = { selectedDevice = it },
+                onDate = { showDatePicker = true }, onSearch = onOpenSearch, onSettings = { onOpenSettings(null) })
             // Keep search/settings and the day arrows in separate, full-height touch targets.
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Crossfade(day, Modifier.weight(1f), animationSpec = Motion.quick(), label = "day-note") {
@@ -292,9 +285,7 @@ import java.util.concurrent.CompletableFuture
                 size = Size(size.width, fade), alpha = fadeAlpha,
             )
         }) {
-        AnimatedContent(day, transitionSpec = {
-            dayTransform(later = targetState > initialState, shiftIn, shiftOut, reduceMotion)
-        }, label = "day") { day ->
+        TimelineDayContent(day, activeDevice) { day, visibleDevice ->
             val dayVisible = pageVisible && transition.targetState == EnterExitState.Visible
             val listState = rememberLazyListState()
             val entering = transition.targetState == EnterExitState.Visible
@@ -303,12 +294,6 @@ import java.util.concurrent.CompletableFuture
             }
             val dayTimeline = timeline[day]
             val scenes = local[day].orEmpty()
-            val projected = dayTimeline?.entries.orEmpty()
-            val phone = deviceKind(app.prefs.device)
-            val devices = (projected.flatMap { it.item.devices.map(::deviceKind) } +
-                scenes.takeIf { it.any { scene -> scene.records.isNotEmpty() } }?.let { listOf(phone) }.orEmpty())
-                .distinct().sorted()
-            val visibleDevice = selectedDevice?.takeIf { it in devices }
             val overview = dayTimeline?.overview?.takeIf { it.isNotBlank() }
             val overviewInViewport by remember(listState) {
                 derivedStateOf {
@@ -326,11 +311,8 @@ import java.util.concurrent.CompletableFuture
                 contentPadding = PaddingValues(start = 20.dp, end = 8.dp, bottom = 32.dp)) {
         // The list holds on to its first row, so without this the overview would arrive out of sight above a notice.
         item(key = "top") { Spacer(Modifier.height(1.dp)) }
-        if (visibleDevice != null && devices.size > 1) item(key = "device") {
-            TextButton({ selectedDevice = null }, Modifier.itemMotion(this).offset(x = (-12).dp)) {
-                Text(format.deviceName(visibleDevice))
-                Icon(PhIcons.Close, strings.text(R.string.all_devices), Modifier.padding(start = 8.dp).size(16.dp))
-            }
+        if (visibleDevice != null) item(key = "device") {
+            SelectedTimelineDevice(visibleDevice, Modifier.itemMotion(this)) { selectedDevice = null }
         }
         // Recording problems are about now, so they lead today's page and stay out of the way of past days.
         val notice = if (day != today) null else recordingNotice(
@@ -400,7 +382,7 @@ import java.util.concurrent.CompletableFuture
         }
         if (day == today && organizeNow != null) {
             item(key = "organize-now") {
-                OrganizeNowLine(organizeNow, Modifier.itemMotion(this).padding(end = 12.dp))
+                OrganizeNowLine(organizeNow, filtered = visibleDevice != null, Modifier.itemMotion(this).padding(end = 12.dp))
             }
         } else if (visibleDevice == null && overview != null) {
             item(key = "overview") {
@@ -526,9 +508,6 @@ import java.util.concurrent.CompletableFuture
                 showUntranscribed = true
             }
         }
-        if (devices.size > 1 && visibleDevice == null) item(key = "device-filter") {
-            DeviceFilter(devices, { selectedDevice = it }, Modifier.itemMotion(this).padding(start = (format.timelineInset - 12).dp))
-        }
         staleSync?.takeIf { day == today }?.let { instant ->
             val synced = if (instant.atZone(zone).toLocalDate() == day) format.clock(instant.toEpochMilli())
                 else format.dateAndClock(instant.toEpochMilli())
@@ -648,7 +627,7 @@ import java.util.concurrent.CompletableFuture
         )
     }
     if (showDatePicker) {
-        val week = if (selectedDevice == null) weekDates(day, today).mapNotNull { date ->
+        val week = if (activeDevice == null) weekDates(day, today).mapNotNull { date ->
             val cached = timeline[date]
             val titles = cached?.entries.orEmpty().map { it.item }
                 .filterNot { it.draft || it.quiet || it.focus }.map { it.title }
@@ -670,18 +649,71 @@ import java.util.concurrent.CompletableFuture
 }
 
 @Composable
-private fun DeviceFilter(devices: List<String>, onChange: (String) -> Unit, modifier: Modifier) {
+internal fun TimelineDayContent(
+    day: LocalDate, device: String?,
+    content: @Composable AnimatedContentScope.(LocalDate, String?) -> Unit,
+) {
+    val (shiftIn, shiftOut) = with(LocalDensity.current) { 24.dp.roundToPx() to 16.dp.roundToPx() }
+    val reduceMotion = LocalReduceMotion.current
+    // Keep the outgoing day’s filter while it slides out. Changing only the filter keeps the same list.
+    AnimatedContent(day to device, contentKey = { it.first }, transitionSpec = {
+        dayTransform(later = targetState.first > initialState.first, shiftIn, shiftOut, reduceMotion)
+    }, label = "day") { (date, filter) -> content(date, filter) }
+}
+
+@Composable
+internal fun TimelineDateBar(
+    day: LocalDate, today: LocalDate, devices: List<String>, selected: String?,
+    onDevice: (String?) -> Unit, onDate: () -> Unit, onSearch: () -> Unit, onSettings: () -> Unit,
+) {
+    val strings = uiStrings()
+    Row(Modifier.fillMaxWidth().zIndex(1f), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.weight(1f).heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
+                .clickable(role = Role.Button, onClickLabel = strings.text(R.string.select_date), onClick = onDate),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Crossfade(day, animationSpec = Motion.quick(), label = "day-title") { DayTitle(it, today) }
+        }
+        if (devices.size > 1) DeviceFilter(devices, selected, onDevice)
+        IconButton(onClick = onSearch) {
+            Icon(PhIcons.Search, strings.text(R.string.search), tint = tacitColors.muted)
+        }
+        IconButton(onClick = onSettings) {
+            Icon(PhIcons.Settings, strings.text(R.string.settings), tint = tacitColors.muted)
+        }
+    }
+}
+
+@Composable
+internal fun SelectedTimelineDevice(device: String, modifier: Modifier = Modifier, onClear: () -> Unit) {
+    TextButton(onClear, modifier.offset(x = (-12).dp)) {
+        Text(uiFormat().deviceName(device))
+        Icon(PhIcons.Close, uiStrings().text(R.string.all_devices), Modifier.padding(start = 8.dp).size(16.dp))
+    }
+}
+
+@Composable
+private fun DeviceFilter(devices: List<String>, selected: String?, onChange: (String?) -> Unit) {
     val format = uiFormat()
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    Box(modifier) {
-        // A chevron says this opens a choice; without it the line read as a footnote.
-        TextButton({ expanded = true }, colors = ButtonDefaults.textButtonColors(contentColor = tacitColors.muted)) {
-            Text(uiStrings().text(R.string.device_filter))
-            Icon(PhIcons.Down, null, Modifier.padding(start = 4.dp).size(16.dp))
+    val strings = uiStrings()
+    val all = strings.text(R.string.all_devices)
+    var expanded by remember(devices) { mutableStateOf(false) }
+    Box {
+        IconButton({ expanded = true }, Modifier.size(48.dp).semantics { stateDescription = selected?.let(format::deviceName) ?: all }) {
+            Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                Icon(PhIcons.Devices, strings.text(R.string.device_filter),
+                    tint = if (selected != null) tacitColors.accent else tacitColors.muted)
+                if (selected != null) Box(Modifier.align(Alignment.TopEnd).size(6.dp).background(tacitColors.accent, CircleShape))
+            }
         }
         TacitMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            devices.forEach { device ->
-                DropdownMenuItem(text = { Text(format.deviceName(device)) }, onClick = { onChange(device); expanded = false })
+            (listOf(null) + devices).forEach { device ->
+                DropdownMenuItem(
+                    text = { Text(device?.let(format::deviceName) ?: all) },
+                    trailingIcon = { if (selected == device) Icon(PhIcons.Check, null, tint = tacitColors.accent) },
+                    onClick = { expanded = false; onChange(device) },
+                )
             }
         }
     }

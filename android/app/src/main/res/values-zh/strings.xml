@@ -524,6 +524,10 @@
         <item quantity="other">还有 %1$s 段没整理</item>
     </plurals>
     <string name="organize_now">现在整理</string>
+    <plurals name="organize_day_draft_count">
+        <item quantity="other">全天有 %1$s 段草稿</item>
+    </plurals>
+    <string name="organize_all_drafts">整理全部草稿</string>
     <string name="organizing_now">正在整理…</string>
     <string name="organize_daily_limit">今天的模型用量已达上限。</string>
     <string name="organize_cooldown">模型服务暂时不可用。</string>

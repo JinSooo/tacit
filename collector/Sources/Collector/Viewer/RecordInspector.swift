@@ -756,9 +756,7 @@ struct NoteSheet: View {
   let onSaved: () -> Void
   @Environment(ViewerStore.self) private var store
   @Environment(\.dismiss) private var dismiss
-  @State private var start = Date()
-  @State private var hasEnd = false
-  @State private var end = Date()
+  @State private var times = NoteTimes()
   @State private var title = ""
   @State private var text = ""
   @State private var busy = false
@@ -770,36 +768,38 @@ struct NoteSheet: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       Text(L10n.addANote).font(.system(size: TextSize.title, weight: .semibold))
-      // 13 不是 4 的倍数：和下面 TextEditor 自带的 5pt 文字内边距加 8pt 外边距对齐，标题和正文的字落在同一条左边线上。
-      TextField(L10n.title, text: $title, prompt: Text(L10n.whatDidYouDo))
-        .textFieldStyle(.plain).font(.system(size: TextSize.body)).focused($titleFocused)
-        .padding(.horizontal, 12).padding(.vertical, 8).card(Radius.control)
-      TextEditor(text: $text)
-        .font(.system(size: TextSize.body))
-        .scrollContentBackground(.hidden)
-        .padding(8)
-        .card(Radius.control)
-        .frame(minHeight: 140)
-        .overlay(alignment: .topLeading) {
-          if text.isEmpty {
-            Text(L10n.addMoreDetailHere).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
-              .padding(.horizontal, 12).padding(.vertical, 8).allowsHitTesting(false)
+      VStack(alignment: .leading, spacing: 0) {
+        TextField(L10n.title, text: $title, prompt: Text(L10n.whatDidYouDo))
+          .textFieldStyle(.plain).font(.system(size: TextSize.body, weight: .semibold)).focused($titleFocused)
+          .padding(12)
+        Rectangle().fill(Palette.hairline).frame(height: 1).padding(.horizontal, 12)
+        TextEditor(text: $text)
+          .font(.system(size: TextSize.body))
+          .scrollContentBackground(.hidden)
+          .accessibilityLabel(L10n.addMoreDetailHere)
+          // TextEditor 的文字自带 5pt 内缩。
+          .padding(.horizontal, 7).padding(.vertical, 12)
+          .frame(height: 120)
+          .overlay(alignment: .topLeading) {
+            if text.isEmpty {
+              Text(L10n.addMoreDetailHere).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
+                .padding(12).allowsHitTesting(false).accessibilityHidden(true)
+            }
           }
-        }
-      Form {
-        DatePicker(L10n.start, selection: $start, in: ...Date())
-        Toggle(L10n.setAnEndTime, isOn: $hasEnd.animation(Motion.standard))
-        if hasEnd { DatePicker(L10n.end, selection: $end, in: start...) }
       }
-      .formStyle(.columns)
+      .card(Radius.control)
+      NoteTimeFields(times: $times)
       if let error { Text(error).font(.system(size: TextSize.body)).foregroundStyle(Palette.attention) }
       HStack {
+        if let problem = times.problem, !times.incomplete {
+          Text(problem).font(.system(size: TextSize.body)).foregroundStyle(Palette.attention)
+        }
         Spacer()
         Button(L10n.cancel) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
         Button(busy ? L10n.saving : L10n.save) { Task { await save() } }
           .buttonStyle(.accent)
           .keyboardShortcut(.defaultAction)
-          .disabled(busy || trimmed.isEmpty || trimmed.count > 200 || (hasEnd && end < start))
+          .disabled(busy || trimmed.isEmpty || trimmed.count > 200 || times.problem != nil)
       }
     }
     .padding(24)
@@ -807,25 +807,110 @@ struct NoteSheet: View {
     .onAppear {
       titleFocused = true
       // 在看以前的某天时补写的就是那天的事，时刻先取现在这个钟点。
-      let calendar = Calendar.current, clock = calendar.dateComponents([.hour, .minute], from: start)
+      let calendar = Calendar.current, clock = calendar.dateComponents([.hour, .minute], from: times.start.date)
       if store.section == .review, let day = store.reviewDay,
-         let then = calendar.date(bySettingHour: clock.hour ?? 12, minute: clock.minute ?? 0, second: 0, of: day) { (start, end) = (then, then) }
+         let then = calendar.date(bySettingHour: clock.hour ?? 12, minute: clock.minute ?? 0, second: 0, of: day) {
+        times = NoteTimes(start: then)
+      }
     }
   }
 
   func save() async {
+    guard times.problem == nil, let start = times.start.value else { return }
     busy = true; defer { busy = false }
     let id = ULID.make()
     var record: [String: Any] = [
-      "id": id, "schema": 1, "device": store.device, "source": "manual.note", "kind": hasEnd ? "span" : "event",
+      "id": id, "schema": 1, "device": store.device, "source": "manual.note", "kind": times.hasEnd ? "span" : "event",
       "t_start": LocalTime.iso(start), "title": trimmed, "body": text, "capture": ["method": "manual"], "sensitivity": "normal",
     ]
-    if hasEnd { record["t_end"] = LocalTime.iso(end) }
+    if times.hasEnd, let end = times.end.value { record["t_end"] = LocalTime.iso(end) }
     do {
       try await store.api.saveManual(record)
       onSaved()
       dismiss()
     } catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
+  }
+}
+
+struct NoteTimeFields: View {
+  @Binding var times: NoteTimes
+
+  var body: some View {
+    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+      GridRow {
+        Text(L10n.start)
+        NoteDayButton(label: L10n.start, date: $times.start.selection, range: .distantPast...Date())
+        NoteClockField(label: L10n.start, time: $times.start)
+        Spacer(minLength: 0)
+        if !times.hasEnd {
+          Button { Motion.animate { times.hasEnd = true } } label: {
+            HStack(spacing: 4) {
+              PhIcon("plus", size: 14)
+              Text(L10n.setAnEndTime)
+            }.frame(minHeight: 24)
+          }.buttonStyle(.quiet)
+        }
+      }
+      if times.hasEnd {
+        GridRow {
+          Text(L10n.end)
+          NoteDayButton(label: L10n.end, date: $times.end.selection, range: times.start.selection...Date.distantFuture)
+          NoteClockField(label: L10n.end, time: $times.end)
+          Spacer(minLength: 0)
+          Button { Motion.animate { times.hasEnd = false } } label: {
+            PhIcon("x", size: 12).frame(width: 24, height: 24)
+          }
+          .buttonStyle(.quiet).help(L10n.removeEndTime).accessibilityLabel(L10n.removeEndTime)
+        }
+      }
+    }
+    .font(.system(size: TextSize.body))
+    .monospacedDigit()
+    .environment(\.locale, AppLanguage.current.locale())
+    .environment(\.calendar, TimelineCalendar.protocolCalendar(from: ViewerCalendar.formatting))
+  }
+
+  /// 换日期时沿用原来的时刻。换回今天或开始当天时，时刻也必须在允许范围内。
+  static func moving(_ time: Date, to day: Date, in range: ClosedRange<Date>, calendar: Calendar) -> Date {
+    if calendar.isDate(time, inSameDayAs: day) { return time }
+    let clock = calendar.dateComponents([.hour, .minute, .second], from: time)
+    let moved = calendar.date(bySettingHour: clock.hour ?? 0, minute: clock.minute ?? 0,
+                              second: clock.second ?? 0, of: day) ?? day
+    return min(max(range.lowerBound, moved), range.upperBound)
+  }
+}
+
+/// 系统日期输入框的月历跟随系统语言。复用时间线的月历，让月份和星期跟随应用语言。
+private struct NoteDayButton: View {
+  @Environment(\.calendar) private var calendar
+  let label: String
+  @Binding var date: Date
+  let range: ClosedRange<Date>
+  @State private var picking = false
+  @State private var month = TimelineCalendar.Month(containing: .now)
+
+  var body: some View {
+    Button {
+      month = TimelineCalendar.Month(containing: date, calendar: calendar)
+      picking = true
+    } label: {
+      HStack(spacing: 8) {
+        PhIcon("calendar-blank", size: 14).foregroundStyle(Palette.muted)
+        Text(Fmt.date(date))
+      }
+      .frame(minWidth: 92, minHeight: 32, alignment: .leading)
+    }
+    .buttonStyle(.neutral)
+    .accessibilityLabel(label + " " + Fmt.date(date))
+    .popover(isPresented: $picking, arrowEdge: .bottom) {
+      CalendarMonthGrid(displayedMonth: $month, selectedDay: date, today: .now,
+                        allowedDays: calendar.startOfDay(for: range.lowerBound)...range.upperBound,
+                        calendar: calendar, lang: AppLanguage.current) { day in
+        date = NoteTimeFields.moving(date, to: day, in: range, calendar: calendar)
+        picking = false
+      }
+      .padding(16).frame(width: 294).background(Palette.paper)
+    }
   }
 }
 

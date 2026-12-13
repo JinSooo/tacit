@@ -101,8 +101,6 @@ struct TimelineCalendarPopover: View {
     let revision: Int
   }
 
-  private let columns = Array(repeating: GridItem(.fixed(34), spacing: 4), count: 7)
-
   init(
     selectedDay: Binding<Date>,
     today: Date,
@@ -127,7 +125,6 @@ struct TimelineCalendarPopover: View {
 
   private var calendar: Calendar { TimelineCalendar.protocolCalendar(from: ViewerCalendar.formatting) }
   private var monthKey: String { displayedMonth.key }
-  private var canAdvance: Bool { TimelineCalendar.canAdvance(from: displayedMonth, today: today, calendar: calendar) }
   private var showsTodayShortcut: Bool {
     TimelineCalendar.showsJumpToToday(selectedDay: selectedDay, displayedMonth: displayedMonth, today: today, calendar: calendar)
   }
@@ -138,34 +135,12 @@ struct TimelineCalendarPopover: View {
 
   var body: some View {
     let cal = calendar
-    let lang = language.resolved
-    let headers = TimelineCalendar.weekdayHeaders(calendar: cal, lang: lang)
-    let cells = TimelineCalendar.cells(
-      for: displayedMonth,
-      selectedDay: selectedDay,
-      today: today,
-      activeDayKeys: activeDayKeys,
-      calendar: cal
-    )
-
     VStack(alignment: .leading, spacing: 12) {
-      header(calendar: cal, lang: lang)
-
-      LazyVGrid(columns: columns, spacing: 4) {
-        ForEach(Array(headers.enumerated()), id: \.offset) { _, symbol in
-          Text(symbol)
-            .font(.system(size: TextSize.caption, weight: .medium))
-            .foregroundStyle(Palette.muted)
-            .frame(width: 34, height: 20)
-            .accessibilityHidden(true)
-        }
-
-        ForEach(cells) { cell in
-          CalendarDayCell(cell: cell, calendar: cal, lang: lang) { date in
-            selectedDay = date
-            isPresented = false
-          }
-        }
+      CalendarMonthGrid(displayedMonth: $displayedMonth, selectedDay: selectedDay, today: today,
+                        allowedDays: .distantPast...today, activeDayKeys: activeDayKeys,
+                        calendar: cal, lang: language.resolved) { date in
+        selectedDay = date
+        isPresented = false
       }
 
       if showsTodayShortcut {
@@ -216,16 +191,61 @@ struct TimelineCalendarPopover: View {
       }
     }
   }
+}
 
-  private func header(calendar: Calendar, lang: AppLanguage) -> some View {
-    HStack(spacing: 8) {
+/// 月份导航和日期格共用。只有时间线查询哪些天有记录，补写只需要可选日期。
+struct CalendarMonthGrid: View {
+  @Binding var displayedMonth: TimelineCalendar.Month
+  let selectedDay: Date
+  let today: Date
+  let allowedDays: ClosedRange<Date>
+  var activeDayKeys: Set<String> = []
+  let calendar: Calendar
+  let lang: AppLanguage
+  let select: (Date) -> Void
+  private let columns = Array(repeating: GridItem(.fixed(34), spacing: 4), count: 7)
+
+  var body: some View {
+    let headers = TimelineCalendar.weekdayHeaders(calendar: calendar, lang: lang)
+    let cells = TimelineCalendar.cells(
+      for: displayedMonth,
+      selectedDay: selectedDay,
+      today: today,
+      activeDayKeys: activeDayKeys,
+      calendar: calendar
+    )
+
+    VStack(alignment: .leading, spacing: 12) {
+      header
+
+      LazyVGrid(columns: columns, spacing: 4) {
+        ForEach(Array(headers.enumerated()), id: \.offset) { _, symbol in
+          Text(symbol)
+            .font(.system(size: TextSize.caption, weight: .medium))
+            .foregroundStyle(Palette.muted)
+            .frame(width: 34, height: 20)
+            .accessibilityHidden(true)
+        }
+
+        ForEach(cells) { cell in
+          CalendarDayCell(cell: cell, calendar: calendar, lang: lang,
+                          selectable: cell.date.map(allowedDays.contains) ?? false, select: select)
+        }
+      }
+    }
+  }
+
+  private var header: some View {
+    let canGoBack = displayedMonth > TimelineCalendar.Month(containing: allowedDays.lowerBound, calendar: calendar)
+    let canAdvance = TimelineCalendar.canAdvance(from: displayedMonth, today: allowedDays.upperBound, calendar: calendar)
+    return HStack(spacing: 8) {
       Text(TimelineCalendar.monthTitle(displayedMonth, calendar: calendar, lang: lang))
         .font(.serif(TextSize.title))
         .foregroundStyle(Palette.ink)
         .accessibilityAddTraits(.isHeader)
       Spacer(minLength: 0)
       HStack(spacing: 4) {
-        CalendarMonthButton(icon: "caret-left", label: L10n.previousMonth, enabled: true) {
+        CalendarMonthButton(icon: "caret-left", label: L10n.previousMonth, enabled: canGoBack) {
           displayedMonth = displayedMonth.shifted(byMonths: -1, calendar: calendar)
         }
         CalendarMonthButton(icon: "caret-right", label: L10n.nextMonth, enabled: canAdvance) {
@@ -267,6 +287,7 @@ private struct CalendarDayCell: View {
   let cell: TimelineCalendar.Cell
   let calendar: Calendar
   let lang: AppLanguage
+  let selectable: Bool
   let select: (Date) -> Void
   @State private var hovering = false
 
@@ -278,7 +299,7 @@ private struct CalendarDayCell: View {
             if cell.isSelected {
               Circle().fill(accent)
             } else {
-              if hovering && cell.isSelectable {
+              if hovering && selectable {
                 Circle().fill(Palette.fill)
               }
               if cell.isToday {
@@ -300,8 +321,8 @@ private struct CalendarDayCell: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .disabled(!cell.isSelectable)
-      .hoverState($hovering, enabled: cell.isSelectable)
+      .disabled(!selectable)
+      .hoverState($hovering, enabled: selectable)
       .accessibilityLabel(TimelineCalendar.dayAccessibilityLabel(
         date,
         isToday: cell.isToday,
@@ -319,7 +340,7 @@ private struct CalendarDayCell: View {
 
   private var numberColor: Color {
     if cell.isSelected { return Palette.onAccent }
-    if cell.isFuture { return Palette.muted.opacity(0.42) }
+    if !selectable { return Palette.muted.opacity(0.42) }
     if cell.isToday { return accent }
     return Palette.ink
   }

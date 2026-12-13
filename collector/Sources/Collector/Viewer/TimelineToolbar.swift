@@ -1,13 +1,23 @@
 import SwiftUI
 import CollectorCore
 
-/// 时间线的标题栏只留换天和“…”，滚到哪都够得着（docs/rules/reading-ui.md，2026-12-05）。
-/// 只在部分时候出现的（筛选标记）放在它们左边，不挤动它们；详细档在左上角多一个返回，回到简约。
-struct TimelineToolbar<Leading: View, More: View>: ToolbarContent {
+/// 换天时标题栏先换日期，正文稍后才到。昨天的草稿不能让今天的整理按钮提前出现。
+enum TimelineOrganizePlacement {
+  case hidden, menu, toolbar
+
+  init(selectedDay: Date, loadedDay: Date, today: Date, canManage: Bool, hasDrafts: Bool) {
+    guard selectedDay == today, canManage else { self = .hidden; return }
+    self = loadedDay == today && hasDrafts ? .toolbar : .menu
+  }
+}
+
+/// 筛选靠左，整理在换天控件之前，换天和“…”始终靠右。
+struct TimelineToolbar<Filters: View, Organize: View, More: View>: ToolbarContent {
   @Environment(ViewerStore.self) private var store
   @Binding var day: Date
   let today: Date
-  @ViewBuilder let leading: Leading
+  @ViewBuilder let filters: Filters
+  @ViewBuilder let organize: Organize
   @ViewBuilder let more: More
 
   var body: some ToolbarContent {
@@ -19,12 +29,13 @@ struct TimelineToolbar<Leading: View, More: View>: ToolbarContent {
     }
     // Keep the controls for changing days and opening the menu out of overflow on
     // small windows, even with both a source and a long device name selected.
-    ToolbarItemGroup(placement: .navigation) { leading }
+    ToolbarItemGroup(placement: .navigation) { filters }
+    ToolbarItem(placement: .primaryAction) { organize }
     ToolbarItem(placement: .primaryAction) {
       ControlGroup {
         Button { $day.shiftDay(by: -1, through: today) } label: { PhIcon("caret-left", size: PhIcon.toolbar) }
           .help(L10n.previousDay).accessibilityLabel(L10n.previousDay)
-        Button(L10n.today) { day = today }.disabled(day >= today)
+        Button { day = today } label: { Text(L10n.today).fixedSize() }.disabled(day >= today)
         Button { $day.shiftDay(by: 1, through: today) } label: { PhIcon("caret-right", size: PhIcon.toolbar) }
           .help(L10n.nextDay).accessibilityLabel(L10n.nextDay).disabled(day >= today)
       }
@@ -35,6 +46,62 @@ struct TimelineToolbar<Leading: View, More: View>: ToolbarContent {
         .menuIndicator(.hidden)
         .help(L10n.more)
     }
+  }
+}
+
+/// 未筛选时只放图标，选中后显示当前值。菜单可直接换一项，清除只影响这一项。
+struct TimelineFilterMenu<Value: Hashable>: View {
+  @Environment(\.viewerAccent) private var accent
+  let icon: String
+  let title: String
+  let all: String
+  let options: [Value]
+  var labelWidth: CGFloat = 112
+  @Binding var selection: Value?
+  let name: (Value) -> String
+  let clear: () -> Void
+
+  var body: some View {
+    let label = selection.map(name) ?? title
+    HStack(spacing: 0) {
+      if options.count > 1 {
+        Menu {
+          Picker(title, selection: $selection) {
+            Text(all).tag(Value?.none)
+            ForEach(options, id: \.self) { value in Text(name(value)).tag(Value?.some(value)) }
+          }
+          .pickerStyle(.inline).labelsHidden()
+        } label: {
+          filterLabel
+        }
+        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
+        .accessibilityLabel(title).accessibilityValue(selection == nil ? all : label)
+        .help(selection == nil ? title : L10n.onlyShowing(label))
+      } else if selection != nil {
+        filterLabel
+      }
+      if selection != nil {
+        Button { Motion.animate { clear() } } label: {
+          PhIcon("x", size: 12).frame(width: 24, height: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(.quiet)
+        .help(L10n.onlyShowing(label) + "\n" + L10n.clearThisFilter)
+        .accessibilityLabel(L10n.clearThisFilter + " " + label)
+      }
+    }
+    .foregroundStyle(selection == nil ? Palette.ink : accent)
+    .padding(.horizontal, 3)
+  }
+
+  private var filterLabel: some View {
+    HStack(spacing: 4) {
+      PhIcon(icon, size: PhIcon.toolbar, label: selection == nil ? title : nil)
+      if let selection {
+        Text(name(selection)).lineLimit(1).truncationMode(.middle).frame(maxWidth: labelWidth)
+      }
+    }
+    .frame(minWidth: 30, minHeight: 30)
+    .contentShape(Rectangle())
   }
 }
 

@@ -101,6 +101,100 @@ import Testing
   #expect(state.hasFilter)
 }
 
+@Test func timelineOffersDirectOrganizationOnlyForTodaysLoadedDrafts() throws {
+  let today = try #require(TimelineDay.date("2026-04-08"))
+  let yesterday = try #require(TimelineDay.date("2026-04-07"))
+  func placement(_ selected: Date, _ loaded: Date, canManage: Bool = true, drafts: Bool = true) -> TimelineOrganizePlacement {
+    TimelineOrganizePlacement(selectedDay: selected, loadedDay: loaded, today: today, canManage: canManage, hasDrafts: drafts)
+  }
+  #expect(placement(today, today) == .toolbar)
+  #expect(placement(today, today, drafts: false) == .menu)
+  #expect(placement(today, yesterday) == .menu)
+  #expect(placement(yesterday, today) == .hidden)
+  #expect(placement(today, today, canManage: false) == .hidden)
+}
+
+@Test func noteDateChangesPreserveTheClockAcrossMidnightAndRespectBothBounds() throws {
+  var calendar = Calendar(identifier: .gregorian)
+  calendar.timeZone = try #require(TimeZone(identifier: "Asia/Shanghai"))
+  let day = try #require(calendar.date(from: DateComponents(year: 2026, month: 4, day: 8)))
+  let nextDay = try #require(calendar.date(byAdding: .day, value: 1, to: day))
+  let start = day.addingTimeInterval(23 * 3600 + 40 * 60)
+  let end = nextDay.addingTimeInterval(10 * 60)
+  #expect(NoteTimeFields.moving(start, to: nextDay, in: .distantPast ... .distantFuture, calendar: calendar)
+          == nextDay.addingTimeInterval(23 * 3600 + 40 * 60))
+  #expect(NoteTimeFields.moving(start, to: nextDay, in: .distantPast...end, calendar: calendar) == end)
+  #expect(NoteTimeFields.moving(end, to: day, in: start ... .distantFuture, calendar: calendar) == start)
+}
+
+@Test func noteClockAcceptsWholeTimesAndNeverSavesAStaleMinute() throws {
+  let day = try #require(TimelineDay.date("2025-09-30"))
+  var times = NoteTimes(start: day.addingTimeInterval(16 * 3600 + 45 * 60))
+  for text in ["0930", "9:30", "09:30", "9：30"] {
+    times.start.draft = text
+    #expect(times.start.value == day.addingTimeInterval(9 * 3600 + 30 * 60))
+    #expect(times.problem == nil)
+  }
+  for text in ["", "9", "09:", "09:3", "9:60", "2400", "9::30", "12:34:56", "-100"] {
+    times.start.draft = text
+    #expect(times.start.value == nil)
+    #expect(times.problem != nil)
+  }
+  times.start.draft = "23:59"
+  times.hasEnd = true
+  times.end.draft = "0000"
+  #expect(times.problem != nil)
+  times.end.date = try #require(TimelineDay.date("2025-10-01"))
+  #expect(times.problem == nil)
+  times.end.draft = "12:"
+  #expect(times.problem != nil)
+  times.hasEnd = false
+  #expect(times.problem == nil)
+  times.start.selection = Date().addingTimeInterval(3600)
+  #expect(times.problem != nil)
+}
+
+@MainActor @Test func noteTimeFieldsKeepClocksAlignedWhenTheEndIsAdded() throws {
+  _ = NSApplication.shared
+  let start = try #require(TimelineDay.date("2025-09-30")).addingTimeInterval(23 * 3600)
+  func clocks(hasEnd: Bool) throws -> [NSRect] {
+    var times = NoteTimes(start: start)
+    times.end.selection = start.addingTimeInterval(7200)
+    times.hasEnd = hasEnd
+    let binding = Binding(get: { times }, set: { times = $0 })
+    let host = NSHostingView(rootView: NoteTimeFields(times: binding).frame(width: 472))
+    let window = NSWindow(contentRect: NSRect(origin: .init(x: -4000, y: -4000), size: host.fittingSize),
+                          styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.layoutSubtreeIfNeeded()
+    func editors(in view: NSView) -> [NSTextField] {
+      if let field = view as? NSTextField, field.isEditable { return [field] }
+      return view.subviews.flatMap { editors(in: $0) }
+    }
+    let fields = editors(in: host)
+    try #require(fields.count == (hasEnd ? 2 : 1))
+    for field in fields {
+      #expect(field.bounds.width >= field.intrinsicContentSize.width)
+      #expect(!field.stringValue.isEmpty)
+      // Type into the actual AppKit field editor, without clearing the old value first.
+      try #require(window.makeFirstResponder(field))
+      let editor = try #require(field.currentEditor() as? NSTextView)
+      #expect(editor.selectedRange() == NSRange(location: 0, length: editor.string.utf16.count))
+      editor.insertText("0930", replacementRange: editor.selectedRange())
+      #expect(editor.string == "09:30")
+      editor.doCommand(by: #selector(NSResponder.moveUp(_:)))
+      #expect(editor.string == "09:31")
+      window.makeFirstResponder(nil)
+    }
+    return fields.map { $0.convert($0.bounds, to: host) }.sorted { $0.minY < $1.minY }
+  }
+  _ = try clocks(hasEnd: false)
+  let expanded = try clocks(hasEnd: true)
+  #expect(expanded[0].minX == expanded[1].minX)
+  #expect(expanded[1].minY - expanded[0].maxY >= 8)
+}
+
 /// Opt-in live AppKit/SwiftUI fixture. Launch from a disposable CFFIXED_USER_HOME.
 /// With TACIT_VIEWER_FIXTURE_INVALIDATION=1, the test menu can simulate
 /// invalidations and DELETE is accepted only for the selected fictional original.
@@ -209,6 +303,19 @@ import Testing
     let toolbar = try #require(window.toolbar)
     let visibleItems = try #require(toolbar.visibleItems)
     #expect(visibleItems.count == toolbar.items.count)
+    if detail == "check" {
+      // The title takes up space once the big date scrolls out. Neither filter
+      // may push day navigation or the menu into the overflow area.
+      let scroll = try #require(list(in: content))
+      scroll.contentView.scroll(to: NSPoint(x: 0, y: 110))
+      scroll.reflectScrolledClipView(scroll.contentView)
+      for _ in 0..<20 where !state.position.isPastTitle {
+        try await Task.sleep(for: .milliseconds(50))
+      }
+      #expect(state.position.isPastTitle)
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(toolbar.visibleItems?.count == toolbar.items.count)
+    }
   }
 
   // SwiftPM's helper does not start AppKit. Run its event loop outside the
@@ -367,7 +474,7 @@ class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
         "id": "s-\(key)-\(index)", "title": "\(name) · \(title) \(index + 1)",
         "description": overview, "t_start": row["t_start"]!, "t_end": row["t_end"]!,
         "active_seconds": index == 8 ? 0 : (index == 5 ? 400 : 1400),
-        "sources": [row["source"]!], "record_ids": [row["id"]!],
+        "sources": [row["source"]!], "devices": [row["device"]!], "record_ids": [row["id"]!],
         "evidence": [], "project_id": "tide", "thread_id": "interview"
       ]
       if let fixture = icon(index) {

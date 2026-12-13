@@ -32,6 +32,21 @@ import Testing
   }
 }
 
+@MainActor @Test func settingsHelpFitsShortHintsAndWrapsLongOnes() throws {
+  let (window, anchor) = makeHelpWindow()
+  defer { anchor.hide() }
+  func size(_ text: String) throws -> NSSize {
+    anchor.update(content: AnyView(SettingsHelpContent(text: text, close: {})), onDismiss: {})
+    return try #require(window.childWindows?.first).frame.size
+  }
+  let short = try size("关闭后，本次记录会继续。")
+  let long = try size("The current recording will continue until you stop it. You can change this setting again later.")
+  #expect(short.width < 215)
+  #expect(long.width > short.width && long.width <= 265)
+  #expect(long.height > short.height)
+  #expect(try size("更短的提示。").width < short.width)
+}
+
 @MainActor @Test(arguments: [true, false]) func clippingHelpFinishesTheViewUpdateBeforeDismissing(clipsToBounds: Bool) async throws {
   let (window, anchor) = makeHelpWindow()
   defer { anchor.hide() }

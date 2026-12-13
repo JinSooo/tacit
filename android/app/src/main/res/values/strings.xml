@@ -540,6 +540,11 @@
         <item quantity="other">%1$s segments not organized yet</item>
     </plurals>
     <string name="organize_now">Organize now</string>
+    <plurals name="organize_day_draft_count">
+        <item quantity="one">%1$s draft today</item>
+        <item quantity="other">%1$s drafts today</item>
+    </plurals>
+    <string name="organize_all_drafts">Organize all drafts</string>
     <string name="organizing_now">Organizing…</string>
     <string name="organize_daily_limit">Today’s model usage limit has been reached.</string>
     <string name="organize_cooldown">The model service is temporarily unavailable.</string>

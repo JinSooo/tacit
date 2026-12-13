@@ -20,11 +20,18 @@ struct ReviewPage: View {
     }
     .background(Palette.paper)
     .navigationTitle("")
+    .toolbar(removing: defaultTitle)
     // 页面每 30 秒、窗口重新露出和数据变化时都会自己刷新，不放刷新按钮；⌘R 留给想立刻重读的人。
     .background {
       Button(L10n.refresh) { reading.refresh += 1 }.keyboardShortcut("r", modifiers: .command)
         .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
     }
+  }
+
+  // 日期占用居中的标题位，不再为系统的空标题另外留出一栏。
+  private var defaultTitle: ToolbarDefaultItemKind? {
+    if #available(macOS 15.0, *) { return .title }
+    return nil
   }
 }
 
@@ -58,6 +65,7 @@ private struct ReviewDayContent: View {
   @State private var organizingEmptyDay: Date?
   @State private var requestingOrganization = false
   @State private var organizeNotice: OrganizeNotice?
+  @State private var wideToolbar = false
   private enum OrganizeNotice {
     case info(String)
     case failure(String)
@@ -161,13 +169,25 @@ private struct ReviewDayContent: View {
         .id(day)
       }
     }
+    .onGeometryChange(for: Bool.self) { $0.size.width >= 980 } action: { wideToolbar = $0 }
     .toolbar {
-      PrincipalSlot { toolbarDate }
+      PrincipalSlot {
+        if position.isPastTitle {
+          toolbarDate
+        } else {
+          // An invisible full-size date would still displace the day controls.
+          Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
+        }
+      }
       // 后台还没装好时没有可翻的天，也没有可筛的内容。
       if localSetup == nil {
+        let placement = TimelineOrganizePlacement(selectedDay: selectedDay, loadedDay: day, today: today,
+                                                   canManage: store.canManageBackend, hasDrafts: !selection.drafts.isEmpty)
         TimelineToolbar(day: $selectedDay, today: today) {
-          filterToken
-        } more: { moreItems }
+          filterMenus
+        } organize: {
+          if placement == .toolbar { organizeButton(inToolbar: true) }
+        } more: { moreItems(showOrganize: placement == .menu) }
       }
     }
     // 只有一台设备时没有筛选，用不着名字。
@@ -429,77 +449,55 @@ private struct ReviewDayContent: View {
     density == .compact ? compactDevices : Set(dayRecords.map { HistoryDeviceFilter.group($0.device) }).sorted()
   }
 
-  /// Show remembered filters even when the chart is out of view. In compact mode the
-  /// detailed source is dormant, so clearing the device must not discard that source.
-  private var filterSource: String? { density == .detailed ? reading.detailed.lane?.name : nil }
-  private var filterDevice: String? { density == .compact ? compactDevice : reading.detailed.device }
-
-  @ViewBuilder private var filterToken: some View {
-    if let source = filterSource {
-      removeFilter(.source, label: filterDevice == nil ? L10n.onlyShowing(source) : source)
-    }
-    if let device = filterDevice.map(store.deviceName) {
-      removeFilter(.device, label: filterSource == nil ? L10n.onlyShowing(device) : device)
-    }
+  // At the minimum width only two active filters compete with the scrolling date.
+  private var compactToolbarDate: Bool {
+    !wideToolbar && density == .detailed && reading.detailed.lane != nil && reading.detailed.device != nil
   }
 
-  private func removeFilter(_ filter: HistoryPageReading.ToolbarFilter, label: String) -> some View {
-    Button {
-      Motion.animate { reading.detailed.clearToolbarFilter(filter) }
-    } label: {
-      HStack(spacing: 8) {
-        // With two filters the English day control needs the remaining toolbar width at 1080 pt.
-        Text(label).lineLimit(1).truncationMode(.middle)
-          .frame(maxWidth: filterSource == nil || filterDevice == nil ? 144 : 96)
-        PhIcon("x", size: 12).foregroundStyle(Palette.muted)
-      }
-    }
-    .help(label + "\n" + L10n.clearThisFilter)
-    .accessibilityLabel(label)
-    .accessibilityHint(L10n.clearThisFilter)
-  }
-
-  /// 工具栏“…”：补写；这一天的全部记录；按来源、设备筛选（只有一种时不放）。详细档用左上角的返回回到简约，这里不再放。
-  @ViewBuilder private var moreItems: some View {
+  @ViewBuilder private var filterMenus: some View {
     @Bindable var filter = reading.detailed
-    let lanes = self.lanes, devices = self.devices
+    let devices = self.devices, lanes = self.lanes
+    if density == .detailed && (lanes.count > 1 || filter.lane != nil) {
+      TimelineFilterMenu(icon: "funnel-simple", title: L10n.source, all: L10n.allSources, options: lanes,
+                         selection: $filter.lane, name: \.name) { filter.clearToolbarFilter(.source) }
+    }
+    if devices.count > 1 || (density == .detailed && filter.device != nil) {
+      // 简约档只应用当天有的设备，保留从其他日期记住的选择。
+      let selection = Binding(get: { density == .compact ? compactDevice : filter.device }, set: { filter.device = $0 })
+      TimelineFilterMenu(icon: "devices", title: L10n.device, all: L10n.allDevices, options: devices,
+                         labelWidth: wideToolbar ? 240 : (position.isPastTitle && compactToolbarDate ? 100 : 144),
+                         selection: selection, name: store.deviceName) { filter.clearToolbarFilter(.device) }
+    }
+  }
+
+  private func organizeButton(inToolbar: Bool) -> some View {
+    // 整理请求覆盖今天全部草稿，设备、来源和框选时段只改变当前视图。
+    let filtered = density == .compact ? compactDevice != nil : reading.detailed.hasFilter
+    let title = filtered ? L10n.text(zh: "整理全部草稿", en: "Organize all drafts")
+                         : L10n.text(zh: "现在整理", en: "Organize now")
+    return Button {
+      store.noteDiagnosticButton(.organizeNow)
+      Task { await organizeNow() }
+    } label: {
+      Text(title).fixedSize().padding(.horizontal, inToolbar ? 10 : 0)
+    }
+    .disabled(requestingOrganization || TimelineCatchUp.isRunning(store.catchUpRequest))
+  }
+
+  @ViewBuilder private func moreItems(showOrganize: Bool) -> some View {
     Section {
       Button(L10n.addTimelineNote) { store.addingNote = true }.keyboardShortcut("n")
-      if selectedDay == today, store.canManageBackend {
-        Button(L10n.text(zh: "现在整理", en: "Organize now")) {
-          store.noteDiagnosticButton(.organizeNow)
-          Task { await organizeNow() }
-        }
-          .disabled(requestingOrganization || TimelineCatchUp.isRunning(store.catchUpRequest))
-      }
+      if showOrganize { organizeButton(inToolbar: false) }
     }
     if density == .compact || !reading.recovery.recordings.isEmpty {
       Section {
         if density == .compact { Button(L10n.allRecordsForThisDay) { store.showDayRecords(day) } }
-        if density == .compact, filter.device == nil {
+        if density == .compact, reading.detailed.device == nil {
           Button(L10n.text(zh: "这一周…", en: "Week in review…")) { showingWeek = true }
         }
         // 没认出声音的录音由系统自己消化（到保留期自动删除），想找回时才从这里打开。
         if !reading.recovery.recordings.isEmpty {
           Button(L10n.text(zh: "没转写的录音…", en: "Recordings not transcribed…")) { showingRecovery = true }
-        }
-      }
-    }
-    if lanes.count > 1 || devices.count > 1 {
-      Section {
-        if lanes.count > 1 {
-          Picker(L10n.source, selection: $filter.lane) {
-            Text(L10n.allSources).tag(Lane?.none)
-            ForEach(lanes, id: \.self) { Text($0.name).tag(Lane?.some($0)) }
-          }
-          .pickerStyle(.menu)
-        }
-        if devices.count > 1 {
-          Picker(L10n.device, selection: $filter.device) {
-            Text(L10n.allDevices).tag(String?.none)
-            ForEach(devices, id: \.self) { Text(store.deviceName($0)).tag(String?.some($0)) }
-          }
-          .pickerStyle(.menu)
         }
       }
     }
@@ -533,17 +531,13 @@ private struct ReviewDayContent: View {
 
   /// 页首的日期滚走以后，由标题栏接着说明在看哪一天。
   private var toolbarDate: some View {
-    let shown = position.isPastTitle
-    return TimelineDateButton(day: $selectedDay, today: today, chevronSize: 10) {
-      Text(ReviewDateStamp.short(selectedDay, today: today)).monospacedDigit()
+    TimelineDateButton(day: $selectedDay, today: today, chevronSize: 10) {
+      Text(compactToolbarDate ? ViewerFormat.date(selectedDay, now: today)
+                              : ReviewDateStamp.short(selectedDay, today: today)).monospacedDigit()
         .font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(Palette.ink)
         .contentTransition(Motion.reduced ? .opacity : .numericText(countsDown: dateEdge == .leading))
     }
     .animation(Motion.standard, value: selectedDay)
-    .opacity(shown ? 1 : 0)
-    .animation(Motion.quick, value: shown)
-    .allowsHitTesting(shown)
-    .accessibilityHidden(!shown)
   }
 
   private var dateStamp: SwiftUI.Text {

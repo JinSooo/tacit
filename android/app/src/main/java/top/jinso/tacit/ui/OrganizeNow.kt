@@ -7,7 +7,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.Alignment
@@ -118,16 +120,19 @@ internal fun rememberOrganizeNowAction(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun OrganizeNowLine(action: OrganizeNowAction, modifier: Modifier) {
+internal fun OrganizeNowLine(action: OrganizeNowAction, filtered: Boolean, modifier: Modifier = Modifier) {
     val strings = uiStrings()
     val text = when (val status = action.status) {
-        // The count and its button sit side by side; the button keeps a full touch target instead of a link in the text.
+        // The request and count always span the whole day. Wrap the action as a unit at large font sizes.
         OrganizeNowStatus.Ready -> {
-            Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(strings.quantity(R.plurals.organize_draft_count, action.drafts, countLabel(action.drafts)),
-                    Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = tacitColors.muted)
-                TextAction(strings.text(R.string.organize_now), action.request, color = tacitColors.accent)
+            val count = if (filtered) R.plurals.organize_day_draft_count else R.plurals.organize_draft_count
+            val label = if (filtered) R.string.organize_all_drafts else R.string.organize_now
+            FlowRow(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(strings.quantity(count, action.drafts, countLabel(action.drafts)),
+                    Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.bodyMedium, color = tacitColors.muted)
+                TextAction(strings.text(label), action.request, color = tacitColors.accent)
             }
             return
         }
