@@ -11,6 +11,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.20.0 (2026-12-13)
+
+- Delete part of a recording: open it, choose **Show original transcript**, select the lines, right-click and choose **Delete this part…**. The lines and their audio are deleted for good, and the rest keeps its times. Works for recordings made after this update.
+- A sudden power loss no longer corrupts your history or loses records that were already saved.
+- Without an AI model, **Is this your voice?** shows before the prompt to set up a model.
+
 ### 0.19.0 (2026-12-12)
 
 - Change who said a line: right-click it in a recording's original text and choose **Change speaker**. Summaries, search and AI tools follow, and **Restore original speaker** undoes it.
@@ -152,6 +158,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.18.0 (2026-12-13)
+
+- Delete part of a recording made on this phone: in **Show original transcript**, long-press the first line, choose **Delete this part…**, tap the last line and confirm. Needs Tacit 0.20.0 or later on the Mac, for recordings made after both are updated.
+- Records saved on the phone are kept through a sudden power-off.
 
 ### 0.17.0 (2026-12-12)
 
