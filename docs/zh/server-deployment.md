@@ -174,7 +174,7 @@ docker exec -it tacit-hub bun hub/src/cli.ts devices remove <device_id> [--force
    - 将旧 Mac 的 `~/Library/Application Support/tacit/history.db` 拷贝到服务器的 `/srv/tacit-data/history.db`，并确保权限为 `0600`、属主为 `1000:1000`。
    - 如果此前已在 Mac 上配置过 API 模型，也可以按需把 `models.json` 拷过去（确保其中只使用 `anthropic` 或 `openai-compatible`，不含 `claude-cli`/`codex-cli`）。
 
-   这一步也可以使用整库备份包。在旧 Mac 的「设置 › 高级 › 整库备份与核验 › 整库备份」创建备份包，复制到服务器。确保容器用户（UID 1000）可读备份包、可写空的数据目录。在下面的 Bash 提示中输入第 1 步导出的数据库密钥。
+   这一步也可以使用整库备份包。在旧 Mac 的「设置 › 高级 › 完整备份与验证 › 完整备份」创建备份包，复制到服务器。确保容器用户（UID 1000）可读备份包、可写空的数据目录。在下面的 Bash 提示中输入第 1 步导出的数据库密钥。
 
    ```bash
    read -rs -p '旧 Mac 数据库密钥: ' tacit_db_key

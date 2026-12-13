@@ -11,7 +11,7 @@ struct DataBackupSettingsRow: View {
     SettingsRow {
       Button(L10n.text(zh: "备份…", en: "Back up…")) { showing = true }
     } label: {
-      Text(L10n.text(zh: "整库备份", en: "Full data backup"))
+      Text(L10n.text(zh: "完整备份", en: "Full data backup"))
       Text(L10n.text(zh: "另存完整的一份，搬到服务器时用。", en: "Saves one complete copy, for moving to a server."))
         .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
     }
@@ -28,7 +28,7 @@ private struct DataBackupSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      Text(L10n.text(zh: "整库备份", en: "Full data backup")).font(.system(size: TextSize.title, weight: .semibold))
+      Text(L10n.text(zh: "完整备份", en: "Full data backup")).font(.system(size: TextSize.title, weight: .semibold))
       Text(L10n.text(
         zh: "包含全部文字记录和整理设置，已加密。录音和密钥不在里面，请分开保存。",
         en: "Includes all text records and summary settings, encrypted. Audio and keys aren’t included. Keep them separately."

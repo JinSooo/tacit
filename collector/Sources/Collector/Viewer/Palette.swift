@@ -29,7 +29,7 @@ enum Palette {
 }
 
 /// 用户选的主题色。桌面小组件也编译这份文件，按主程序发布的主题名上色。
-enum ViewerTheme: String, CaseIterable {
+enum ViewerTheme: String {
   case jade, blue, plum
 
   init(preference: String?) { self = preference.flatMap(Self.init(rawValue:)) ?? .jade }

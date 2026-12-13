@@ -18,7 +18,7 @@ struct RootView: View {
   var body: some View {
     NavigationSplitView(columnVisibility: columnVisibility) {
       Sidebar()
-        .navigationSplitViewColumnWidth(min: 200, ideal: 228, max: 300)
+        .navigationSplitViewColumnWidth(min: Sidebar.minimumWidth, ideal: 228, max: 300)
     } detail: {
       // 标题栏是透明的，阅读页和设置页的纸面一直铺到窗口顶端，标题栏下沿用渐隐代替分隔线。
       Group {
@@ -32,6 +32,7 @@ struct RootView: View {
                   .toolbar { sidebarToggle; compactSettingsNavigation }
               }
           }
+          .id(store.settingsGroup)
         } else {
           NavigationStack(path: store.pathBinding(for: .reading)) {
             // Remount view-local loaders, sheets and inspectors with the new session.
@@ -360,6 +361,7 @@ struct AgentReadCountText: View {
 }
 
 struct Sidebar: View {
+  static let minimumWidth: CGFloat = 200
   @Environment(ViewerStore.self) private var store
   @AppStorage("viewer.projectsExpanded") private var projectsExpanded = true
   @State private var olderExpanded = false
@@ -384,7 +386,7 @@ struct Sidebar: View {
   }
 
   private var settingsNavigation: some View {
-    List(selection: Binding(get: { store.settingsGroup }, set: { if let group = $0 { store.selectSettingsGroup(group) } })) {
+    List(selection: store.settingsListSelection) {
       Section { SettingsReturnButton() }
       Section {
         ForEach(SettingsGroup.allCases) { group in
@@ -414,7 +416,7 @@ struct Sidebar: View {
               } icon: {
                 DisclosureChevron(expanded: open, size: 16, sideways: true).foregroundStyle(Palette.muted).frame(width: 16)
               }
-                .foregroundStyle(Palette.muted).contentShape(Rectangle())
+                .foregroundStyle(Palette.muted).sidebarRow()
             }
             .buttonStyle(.plain)
             if open { ForEach(older) { projectRow($0).transition(.reveal) } }
@@ -450,6 +452,15 @@ private struct SettingsReturnButton: View {
   }
 }
 
+private extension View {
+  // 行本身提供留白，选中、悬停和点击都用同一块区域。较长的两行标题可以继续长高。
+  func sidebarRow() -> some View {
+    padding(.horizontal, 4)
+      .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+      .contentShape(Rectangle())
+  }
+}
+
 /// 侧栏默认图标偏大，压到和正文差不多的视觉重量。
 struct SidebarLabel: View {
   let title: String
@@ -464,13 +475,11 @@ struct SidebarLabel: View {
     } icon: {
       PhIcon(icon, size: 16).foregroundStyle(IconStyle()).frame(width: 16)
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .contentShape(Rectangle())
+    .sidebarRow()
     .background {
       SidebarSelectionStyle(native: contrast == .increased)
       if selected && contrast == .standard {
-        RoundedRectangle(cornerRadius: Radius.control).fill(Palette.ink.opacity(0.10))
-          .padding(.horizontal, -8).padding(.vertical, -4)
+        RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(Palette.ink.opacity(0.10))
       }
     }
   }
@@ -511,70 +520,53 @@ struct CaptureFooter: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
 
+  // 圆点和标题分别与导航图标、名称对齐。第二行使用整行宽度，不与右侧的操作争空间。
+  private let textInset: CGFloat = 26
+
   var body: some View {
     let c = store.capture
-    Group {
-      if c.state == .noPermission {
-        VStack(alignment: .leading, spacing: 4) {
-          statusLabel
-          HStack(spacing: 8) {
-            control
-            Spacer(minLength: 0)
-            settingsButton
-          }.padding(.leading, 32)  // 和标题同一条左边线（4 + 16 + 12）
-        }
-      } else {
-        // 文字和按钮之间最少留 8：外层间距为 0，免得 Spacer 两边各算一次间距、白白吃掉标题的宽度。
-        HStack(spacing: 0) {
-          statusLabel
-          Spacer(minLength: 8)
-          HStack(spacing: 8) {
-            control
-            settingsButton
-          }
-        }
-      }
-    }
-    // 状态区贴在侧栏底部，不再画一条线和上面的项目列表隔开。
-    .padding(.horizontal, 8).padding(.vertical, 12)
-    .padding(.horizontal, 8)
-    // 暂停、继续、出错：圆点、标题和按钮一起淡过去，不一下子全换掉。
-    .animation(Motion.standard, value: c.state)
-    .animation(Motion.standard, value: title)
-    .animation(Motion.standard, value: subtitle)
-    .animation(Motion.quick, value: store.settingsPresented)
-  }
-
-  private var statusLabel: some View {
-    let c = store.capture
-    // 圆点占一列和上面侧栏行图标一样宽的位置：圆点对准图标的中线，标题对准行文字的左边；
-    // 圆点跟着标题那一行走，小字折成两行时也不往下沉。
-    return HStack(alignment: .firstTextBaseline, spacing: 12) {
-      Circle().fill(dot).frame(width: 8, height: 8).frame(width: 16).padding(.leading, 4)
-        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
-      VStack(alignment: .leading, spacing: 4) {
-        // 英文在窄侧栏里（如 Not recording）宁可折成两行，也不截成省略号。
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 0) {
+        Circle().fill(dot).frame(width: 8, height: 8).frame(width: 16)
+          .accessibilityHidden(true)
         Text(title).font(.system(size: TextSize.body, weight: .semibold))
           .foregroundStyle(c.state == .noPermission ? Palette.attention : Palette.ink)
           .lineLimit(c.state == .noPermission ? nil : 2)
           .fixedSize(horizontal: false, vertical: true)
-        Group {
-          if c.canShowAgentReads, let display = store.sidebarReadCounter.display {
-            Button { store.showSettings(.privacy, page: .audit) } label: {
-              AgentReadCountText(display: display).contentShape(Rectangle())
-            }
-              .buttonStyle(.plain)
-              .help(L10n.Settings.seeWhatAIHasRead)
-          } else if let subtitle {
-            Text(subtitle)
+          .padding(.leading, textInset - 16)
+        Spacer(minLength: 4)
+        if c.state != .noPermission { control.padding(.trailing, 4) }
+        settingsButton
+      }
+      Group {
+        if c.canShowAgentReads, let display = store.sidebarReadCounter.display {
+          Button { store.showSettings(.privacy, page: .audit) } label: {
+            AgentReadCountText(display: display).contentShape(Rectangle())
           }
+          .buttonStyle(.plain)
+          .help(L10n.Settings.seeWhatAIHasRead)
+        } else if let subtitle {
+          Text(subtitle)
         }
-        .font(.system(size: TextSize.caption))
-        .foregroundStyle(c.saveIssue?.needsAttention == true ? Palette.attention : Palette.muted)
-        .lineLimit(c.state == .noPermission || c.saveIssue != nil ? nil : 2)
-        .fixedSize(horizontal: false, vertical: true)
+      }
+      .font(.system(size: TextSize.caption))
+      .foregroundStyle(c.saveIssue?.needsAttention == true ? Palette.attention : Palette.muted)
+      .lineLimit(c.state == .noPermission || c.saveIssue != nil ? nil : 2)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.leading, textInset)
+
+      if c.state == .noPermission {
+        control.padding(.leading, textInset).padding(.top, 8)
       }
     }
+    .padding(.leading, 24).padding(.trailing, 16).padding(.vertical, 12)
+    // Split view probes at zero width. Measure long warnings at the narrowest real column
+    // so a character per line cannot inflate the minimum height beyond the window.
+    .frame(minWidth: Sidebar.minimumWidth)
+    .animation(Motion.standard, value: c.state)
+    .animation(Motion.standard, value: title)
+    .animation(Motion.standard, value: subtitle)
+    .animation(Motion.quick, value: store.settingsPresented)
   }
 
   private var settingsAction: String {

@@ -42,7 +42,7 @@ Closing the main window leaves Tacit recording in the menu bar. Open Tacit from 
 
 ## Appearance
 
-On Mac, open **Settings › General** to choose Follow system, Light, or Dark and a theme color. On a phone, open **Settings › Advanced**. Each device remembers its own choices.
+On Mac, open **Settings › General** to pick a language from the menu and choose Follow system, Light, or Dark. Use the **View** menu to resize text on reading pages. On a phone, open **Settings › Advanced** to choose the appearance and theme color. Each device remembers its own choices.
 
 ## If something goes wrong
 

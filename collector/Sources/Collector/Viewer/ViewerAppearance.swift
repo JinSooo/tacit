@@ -29,14 +29,6 @@ enum ViewerAppearance: String, CaseIterable {
 
 extension ViewerTheme {
   static let preferenceKey = "viewer.theme"
-
-  var title: String {
-    switch self {
-    case .jade: L10n.text(zh: "铜绿", en: "Jade")
-    case .blue: L10n.text(zh: "雾蓝", en: "Mist blue")
-    case .plum: L10n.text(zh: "梅紫", en: "Plum")
-    }
-  }
 }
 
 private struct ViewerAccentKey: EnvironmentKey {
@@ -108,30 +100,6 @@ struct AppearanceSettingsRow: View {
         .foregroundStyle(selected ? Palette.ink : Palette.muted)
     }
     .contentShape(Rectangle())
-  }
-}
-
-/// 设置 › 通用的主题色一行：三枚色点，选中的外圈一道同色细环；名字只在悬停提示和旁白里。
-struct ThemeColorSettingsRow: View {
-  @AppStorage(ViewerTheme.preferenceKey) private var theme = ViewerTheme.jade
-
-  var body: some View {
-    SettingsRow(L10n.Settings.themeColor) {
-      HStack(spacing: 8) {
-        ForEach(ViewerTheme.allCases, id: \.self) { option in
-          Button { theme = option } label: {
-            Circle().fill(option.accent).frame(width: 18, height: 18)
-              .padding(4)
-              .overlay { Circle().strokeBorder(theme == option ? option.accent : .clear, lineWidth: 2) }
-              .contentShape(Circle())
-          }
-          .buttonStyle(.plain)
-          .help(option.title)
-          .accessibilityLabel(option.title)
-          .accessibilityAddTraits(theme == option ? .isSelected : [])
-        }
-      }
-    }
   }
 }
 

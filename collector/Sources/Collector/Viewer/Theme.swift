@@ -308,7 +308,7 @@ struct SettingsRowButtonStyle: ButtonStyle {
   }
 }
 
-/// 设置行的悬停底色。底色向四周多铺一圈，不挪动行里的内容；开关和箭头分开点的行也整行亮起。
+/// 单行链接也留出足够的点击高度，开关和箭头分开点的行也整行亮起。
 struct SettingsRowHighlight: ViewModifier {
   var pressed = false
   @Environment(\.isEnabled) private var enabled
@@ -316,10 +316,12 @@ struct SettingsRowHighlight: ViewModifier {
 
   func body(content: Content) -> some View {
     content
+      .frame(minHeight: 32)
+      .contentShape(Rectangle())
       .background {
         RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
           .fill(Palette.ink.opacity(pressed ? 0.08 : hovering ? 0.05 : 0))
-          .padding(.horizontal, -8).padding(.vertical, -4)
+          .padding(.horizontal, -8)
       }
       .pressFeedback(pressed)
       .hoverState($hovering, enabled: enabled)

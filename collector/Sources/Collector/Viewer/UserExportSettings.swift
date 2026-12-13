@@ -13,7 +13,7 @@ struct UserExportSettingsRow: View {
 
   var body: some View {
     Group {
-      SettingsRow(L10n.Settings.exportAndImport) {
+      SettingsRow(L10n.Settings.textRecords) {
         if let busy {
           ProgressView().controlSize(.small)
             .accessibilityLabel(busy == .exporting ? L10n.Settings.exportInProgress : L10n.Settings.importInProgress)

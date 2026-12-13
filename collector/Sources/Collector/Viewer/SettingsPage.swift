@@ -272,7 +272,7 @@ struct GeneralSettingsView: View {
   @Environment(ViewerStore.self) private var store
 
   var body: some View {
-    // 三组：让它一直在跑、数据有备份；看起来什么样（语言、外观、主题色、文字大小）；版本（docs/rules/settings-ui.md）。
+    // 三组：让它一直在跑、数据有备份；看起来什么样（语言、外观）；版本（docs/rules/settings-ui.md）。
     SettingsForm {
       Section {
         if !store.isRemoteBackend, let app = store.controls as? AppDelegate {
@@ -287,10 +287,10 @@ struct GeneralSettingsView: View {
               Text(L10n.Settings.languageOption(preference)).tag(preference)
             }
           }
-          .pickerStyle(.segmented)
+          .pickerStyle(.menu)
           .labelsHidden()
           .fixedSize()
-          .accessibilityLabel(L10n.Settings.displayLanguage)
+          .valueMenuTint()
         } label: {
           HStack(spacing: 4) {
             Text(L10n.Settings.language)
@@ -298,8 +298,6 @@ struct GeneralSettingsView: View {
           }
         }
         AppearanceSettingsRow()
-        ThemeColorSettingsRow()
-        TextSizeSettingsRow()
       }
       Section {
         SettingsVersionRow(notice: store.update)
@@ -614,7 +612,7 @@ struct AdvancedSettingsView: View {
   }
 }
 
-/// 高级 › 补记录：每项写明做什么、读哪些来源、是否去重、是否整理（docs/rules/settings-ui.md）。
+/// 高级 › 同步与补全记录：每项写明做什么、读哪些来源、是否去重、是否整理（docs/rules/settings-ui.md）。
 struct CatchUpSettingsView: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
@@ -701,7 +699,7 @@ struct CatchUpSettingsView: View {
   }
 }
 
-/// 高级 › 整库备份与核验。连着远端后台时，这台 Mac 的密钥备份也在这里（自动备份只管本机后台）。
+/// 高级 › 完整备份与验证。连着远端后台时，这台 Mac 的密钥备份也在这里（自动备份只管本机后台）。
 struct FullBackupSettingsView: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store

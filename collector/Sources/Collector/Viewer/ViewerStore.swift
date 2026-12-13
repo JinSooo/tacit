@@ -320,8 +320,11 @@ struct HistoryRecordFocus: Equatable {
   }
 
   func pathBinding(for stack: ViewerStack) -> Binding<[Route]> {
-    Binding(get: { self.path(in: stack) }, set: { path in
+    // 切换设置分类时，旧导航栈会回写空路径。不要让它关闭新分类刚打开的子页。
+    let group = stack == .settings ? settingsGroup : nil
+    return Binding(get: { self.path(in: stack) }, set: { path in
       guard self.activeStack == stack else { return }
+      if let group, self.settingsGroup != group { return }
       self.setPath(path, in: stack)
     })
   }
@@ -841,6 +844,15 @@ struct HistoryRecordFocus: Equatable {
     if let group { selectSettingsGroup(group) }
     else { resetSettingsDetail() }
     settingsPresented = true
+  }
+
+  /// List 挂载时会把已选中的分类写回来。只有切换分类才回到根页，
+  /// 否则从侧栏计数、准备清单或备份提醒打开的子页会立刻被关掉。
+  var settingsListSelection: Binding<SettingsGroup?> {
+    Binding(get: { self.settingsGroup }, set: { group in
+      guard self.settingsPresented, let group, group != self.settingsGroup else { return }
+      self.selectSettingsGroup(group)
+    })
   }
 
   func selectSettingsGroup(_ group: SettingsGroup) {

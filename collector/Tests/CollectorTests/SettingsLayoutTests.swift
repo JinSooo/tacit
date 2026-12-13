@@ -44,22 +44,74 @@ import Testing
 
 @MainActor @Test(.enabled(if: AXIsProcessTrusted(), "Requires Accessibility access to inspect the hosted checklist"))
 func setupChecklistExposesCompletionValuesAndKeepsItsActionSeparate() async throws {
+  let elements = try await inspectSettings(width: 480, height: 140) {
+    VStack {
+      SetupStepLabel(done: true, title: "Prepare a sketch", detail: nil)
+      HStack {
+        SetupStepLabel(done: false, title: "Check the samples", detail: "Samples are ready to review.")
+        Button("Open samples") {}
+      }
+    }
+  }
+  #expect(elements.contains { $0.label == "Prepare a sketch" && $0.value == L10n.Settings.setupStepStatus(true) })
+  #expect(elements.contains { $0.label?.contains("Check the samples") == true && $0.value == L10n.Settings.setupStepStatus(false) })
+  #expect(elements.contains { $0.role == kAXButtonRole && $0.label == "Open samples" })
+}
+
+@MainActor @Test(.enabled(if: AXIsProcessTrusted(), "Requires Accessibility access to inspect the settings controls"))
+func generalSettingsExposeOneLanguageMenuAndTheBackupState() async throws {
+  let suite = "test.tacit.general.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  let config = Config(dataDir: FileManager.default.temporaryDirectory.appendingPathComponent(suite), bun: "")
+  let controller = AppDelegate(config: config)
+  defer { withExtendedLifetime(controller) {} }
+  let store = ViewerStore(api: ViewerFixtureProtocol.api(), device: "fixture", controls: controller, preferences: preferences)
+  let language = LanguageStore(defaults: preferences)
+  language.preference = .en
+  store.autoBackup = .off
+  let elements = try await inspectSettings(width: 700, height: 540) {
+    GeneralSettingsView().environment(store).environmentObject(language)
+  }
+  let menus = elements.filter { $0.role == kAXPopUpButtonRole }
+  #expect(menus.count == 1)
+  #expect(menus.first?.label == L10n.Settings.displayLanguage)
+  #expect(menus.first?.value == "English")
+  let backup = try #require(elements.first {
+    $0.role == kAXButtonRole && $0.label?.contains(L10n.Settings.automaticBackup) == true
+  })
+  #expect(backup.label?.contains(L10n.text(zh: "未开启", en: "Off")) == true)
+  let removed = ["文字大小", "主题色", "Text size", "Theme color"]
+  #expect(!elements.contains { removed.contains($0.value ?? "") || removed.contains($0.label ?? "") })
+}
+
+@MainActor @Test(.enabled(if: AXIsProcessTrusted(), "Requires Accessibility access to inspect the data actions"))
+func textRecordImportAndExportRemainSeparateActions() async throws {
+  let config = Config(dataDir: FileManager.default.temporaryDirectory, bun: "")
+  let elements = try await inspectSettings(width: 600, height: 160) {
+    SettingsForm { Section { UserExportSettingsRow(config: config) } }
+  }
+  #expect(elements.contains { $0.value == L10n.Settings.textRecords })
+  for action in [L10n.Settings.importAction, L10n.Settings.exportAction] {
+    #expect(elements.contains { $0.role == kAXButtonRole && $0.label == action })
+  }
+}
+
+private typealias SettingsElement = (role: String?, label: String?, value: String?)
+
+@MainActor private func inspectSettings<Content: View>(
+  width: CGFloat, height: CGFloat, @ViewBuilder content: () -> Content
+) async throws -> [SettingsElement] {
   NSApplication.shared.finishLaunching()
-  let frame = NSRect(x: -4000, y: -4000, width: 480, height: 140)
+  let frame = NSRect(x: -4000, y: -4000, width: width, height: height)
   let window = NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
-  let title = "Checklist accessibility fixture \(UUID())"
+  let title = "Settings accessibility fixture \(UUID())"
   window.title = title
   defer {
     window.orderOut(nil)
     window.contentView = nil
   }
-  let host = NSHostingView(rootView: VStack {
-    SetupStepLabel(done: true, title: "Prepare a sketch", detail: nil)
-    HStack {
-      SetupStepLabel(done: false, title: "Check the samples", detail: "Samples are ready to review.")
-      Button("Open samples") {}
-    }
-  })
+  let host = NSHostingView(rootView: content())
   window.contentView = host
   host.frame.size = frame.size
   window.orderBack(nil)
@@ -72,7 +124,7 @@ func setupChecklistExposesCompletionValuesAndKeepsItsActionSeparate() async thro
       AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
       return value
     }
-    func elements(_ element: AXUIElement, depth: Int = 0) -> [(role: String?, label: String?, value: String?)] {
+    func elements(_ element: AXUIElement, depth: Int = 0) -> [SettingsElement] {
       guard depth < 12 else { return [] }
       let role = read(element, kAXRoleAttribute) as? String
       let label = read(element, kAXDescriptionAttribute) as? String ?? read(element, kAXTitleAttribute) as? String
@@ -84,8 +136,5 @@ func setupChecklistExposesCompletionValuesAndKeepsItsActionSeparate() async thro
     let windows = read(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
     return windows.first { read($0, kAXTitleAttribute) as? String == title }.map { elements($0) }
   }.value
-  let elements = try #require(tree)
-  #expect(elements.contains { $0.label == "Prepare a sketch" && $0.value == L10n.Settings.setupStepStatus(true) })
-  #expect(elements.contains { $0.label?.contains("Check the samples") == true && $0.value == L10n.Settings.setupStepStatus(false) })
-  #expect(elements.contains { $0.role == kAXButtonRole && $0.label == "Open samples" })
+  return try #require(tree)
 }

@@ -7,7 +7,7 @@ struct HistoryVerificationSettingsRow: View {
   @State private var showing = false
 
   var body: some View {
-    SettingsRow(L10n.text(zh: "核验文字备份", en: "Verify text backup")) {
+    SettingsRow(L10n.text(zh: "验证文字备份", en: "Verify text backup")) {
       Button(L10n.text(zh: "核验…", en: "Verify…")) { showing = true }
     }
     .sheet(isPresented: $showing) { HistoryVerificationSheet(config: config) }
@@ -25,7 +25,7 @@ private struct HistoryVerificationSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      Text(L10n.text(zh: "核验文字备份", en: "Verify text backup")).font(.system(size: TextSize.title, weight: .semibold))
+      Text(L10n.text(zh: "验证文字备份", en: "Verify text backup")).font(.system(size: TextSize.title, weight: .semibold))
       Text(L10n.text(
         zh: "请选择停止旧后台后拷出的 history.db。只在本机核验库里的文字记录，原始音频需另外备份。",
         en: "Choose the history.db copy made after stopping the old background service. This checks the text records on this computer. Back up original audio separately."

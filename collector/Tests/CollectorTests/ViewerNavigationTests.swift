@@ -56,6 +56,30 @@ import Testing
   #expect(search.expanded == "matching-segment")
 }
 
+@MainActor @Test func sidebarSelectionWriteBackKeepsDirectSettingsDestinationsOpen() throws {
+  let suite = "test.tacit.settings-links.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  let store = ViewerStore(api: ViewerFixtureProtocol.api(), device: "fixture", controls: nil, preferences: preferences)
+  store.path = [.reviewRecord("tide-note")]
+  let links: [(SettingsGroup, SettingsSubpage)] = [(.privacy, .audit), (.ai, .models), (.advanced, .backend), (.general, .backup)]
+  for (group, page) in links {
+    store.showSettings(.sources)
+    let previousPath = store.pathBinding(for: .settings)
+    store.showSettings(group, page: page)
+    previousPath.wrappedValue = []
+    let selection = store.settingsListSelection
+    selection.wrappedValue = group
+    #expect(store.path == [.settings(page)])
+    selection.wrappedValue = .sources
+    #expect(store.settingsGroup == .sources && store.atSettingsRoot)
+    store.closeSettings()
+    selection.wrappedValue = group
+    #expect(store.settingsGroup == .sources)
+    #expect(store.path == [.reviewRecord("tide-note")])
+  }
+}
+
 @MainActor @Test func timelineFilterRemovalPreservesTheOtherScopes() {
   let state = HistoryPageReading(device: "orchard")
   let start = Date(timeIntervalSince1970: 3600)

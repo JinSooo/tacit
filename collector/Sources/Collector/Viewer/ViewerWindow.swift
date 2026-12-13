@@ -196,7 +196,7 @@ private final class ReaderWindow: NSWindow {
     }
   }
   @objc func closeWindow() { window?.performClose(nil) }
-  /// 显示菜单的文字大小：0 回到标准，1 大一档，-1 小一档。写进和设置页同一个偏好，设置里那一行跟着变。
+  /// 显示菜单的文字大小：0 回到标准，1 大一档，-1 小一档。只改变阅读页，记住上次的选择。
   @objc func textSize(_ sender: NSMenuItem) {
     let current = ReadingTextSize(preference: store.preferences.string(forKey: ReadingTextSize.preferenceKey))
     let next: ReadingTextSize? = switch sender.tag {

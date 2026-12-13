@@ -30,8 +30,6 @@ public extension L10n {
     public static var mixedStartup: String { L10n.text(zh: "部分启动项的设置不一致，重新打开这个开关可统一。", en: "Turn this on again to apply the same setting to all startup items.") }
     public static var startupIncomplete: String { L10n.text(zh: "启动配置不完整，请重新安装应用。", en: "Reinstall Tacit to complete the startup configuration.") }
     public static var appearance: String { L10n.text(zh: "外观", en: "Appearance") }
-    public static var themeColor: String { L10n.text(zh: "主题色", en: "Theme color") }
-    public static var textSize: String { L10n.text(zh: "文字大小", en: "Text size") }
     public static func aboutSetting(_ topic: String) -> String { L10n.text(zh: "了解\(topic)", en: "About \(topic)") }
     public static var startupNote: String { L10n.text(zh: "关闭后，本次记录会继续。", en: "Recording continues for this session if you turn this off.") }
     public static var revertChanges: String { L10n.text(zh: "撤销修改", en: "Revert changes") }
@@ -79,12 +77,12 @@ public extension L10n {
     public static var to: String { L10n.text(zh: "至", en: "to") }
     public static var backfillDirectNotice: String { L10n.text(zh: "整理远端后台的历史记录需要直连。", en: "Connect directly to the remote background service to summarize earlier history.") }
     public static var backfillNote: String { L10n.text(zh: "把所选日期里还没整理过的记录交给 AI 模型整理。", en: "Sends unsummarized records from the selected dates to your AI model.") }
-    public static var catchUp: String { L10n.text(zh: "补记录", en: "Catch up") }
+    public static var catchUp: String { L10n.text(zh: "同步与补全记录", en: "Sync and fill gaps in history") }
     public static var loading: String { L10n.text(zh: "正在读取…", en: "Loading…") }
     public static var copied: String { L10n.text(zh: "已复制", en: "Copied") }
     public static var copy: String { L10n.text(zh: "复制", en: "Copy") }
     public static var showInFinder: String { L10n.text(zh: "在访达中显示", en: "Show in Finder") }
-    public static var exportAndImport: String { L10n.text(zh: "导出与导入", en: "Export and import") }
+    public static var textRecords: String { L10n.text(zh: "文字记录", en: "Text records") }
     public static var importAction: String { L10n.text(zh: "导入…", en: "Import…") }
     public static var importPrompt: String { L10n.text(zh: "导入", en: "Import") }
     public static var importMessage: String {
@@ -628,8 +626,8 @@ public extension L10n {
     }
 
     public static func dataFolder(onThisMac: Bool) -> String {
-      L10n.text(zh: onThisMac ? "这台 Mac 的记录与音频的数据目录" : "记录与音频的数据目录",
-                en: onThisMac ? "Folder for records and audio on this Mac" : "Folder for records and audio")
+      L10n.text(zh: onThisMac ? "本机数据存储位置" : "数据存储位置",
+                en: onThisMac ? "Data folder on this Mac" : "Data folder")
     }
 
     public static func summaryStatus(_ status: String) -> String {
@@ -1162,8 +1160,8 @@ public extension L10n {
     public static var ai: String { "AI" }
     public static var advanced: String { L10n.text(zh: "高级", en: "Advanced") }
     public static var automaticBackup: String { L10n.text(zh: "自动备份", en: "Automatic backup") }
-    public static var backupOff: String { L10n.text(zh: "没开", en: "Off") }
-    public static var backupOn: String { L10n.text(zh: "已开", en: "On") }
+    public static var backupOff: String { L10n.text(zh: "未开启", en: "Off") }
+    public static var backupOn: String { L10n.text(zh: "已开启", en: "On") }
     public static var screenAndWeb: String { L10n.text(zh: "屏幕和网页", en: "Screen and web") }
     public static func sourcesOn(_ n: Int) -> String { L10n.text(zh: "已开 \(n) 项", en: "\(n) on") }
     public static var allOff: String { L10n.text(zh: "都关着", en: "All off") }
@@ -1179,10 +1177,10 @@ public extension L10n {
     public static var whatAIHasRead: String { L10n.text(zh: "AI 读过什么", en: "What AI has read") }
     public static var seeWhatAIHasRead: String { L10n.text(zh: "查看 AI 读过什么", en: "See what AI has read") }
     public static var passwordsAndPrivateContent: String { L10n.text(zh: "密码和私密内容", en: "Passwords and private content") }
-    public static var data: String { L10n.text(zh: "数据", en: "Data") }
+    public static var data: String { L10n.text(zh: "数据管理", en: "Data management") }
     public static var other: String { L10n.text(zh: "其他", en: "Other") }
-    public static var freeUpSpace: String { L10n.text(zh: "腾空间", en: "Free up space") }
-    public static var fullBackupAndVerification: String { L10n.text(zh: "整库备份与核验", en: "Full backup and verification") }
+    public static var freeUpSpace: String { L10n.text(zh: "清理空间", en: "Free up space") }
+    public static var fullBackupAndVerification: String { L10n.text(zh: "完整备份与验证", en: "Full backup and verification") }
     public static var remoteBackendRow: String { L10n.text(zh: "远端后台", en: "Remote service") }
     public static var keyBackupStorageNote: String {
       L10n.text(zh: "只含密钥，不含记录和录音。换电脑时，用它打开自动备份或数据目录。存进密码管理器。",
@@ -1192,7 +1190,7 @@ public extension L10n {
       L10n.text(zh: "下一步：复制密钥备份，存进密码管理器。换电脑时要用它打开备份。",
                 en: "Next: copy the key backup and save it in a password manager. You’ll need it to open the backup on a new computer.")
     }
-    /// 英文要短：侧栏底部这行只有约 94pt 宽，原来的“AI read your records N times today”要折三行，会被截成省略号；“45 AI reads today”正好一行。
+    /// 侧栏和菜单栏共用。最窄的侧栏里，三位数的查询次数也要能在一行显示。
     public static func agentReadsToday(_ n: Int) -> String {
       L10n.count(n, one: "%@ AI read today", other: "%@ AI reads today", zh: "AI 今天查了 \(n) 次")
     }

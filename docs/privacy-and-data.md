@@ -65,7 +65,7 @@ Restoring a backup carries over a configured Hub timezone. If the old Hub follow
 
 ## Export and import your text records
 
-To take your records elsewhere, open **Settings › Advanced › Data › Export and import** on Mac and click **Export…**. Tacit writes a folder with one Markdown file per day (overview, activities and original passages), a `records.jsonl` file with every text record, a manifest and a short readme. Private records are left out unless you tick **Include private content**. Deleted records, audio, keys and settings are never exported. The export is not encrypted, so keep it somewhere private.
+To take your records elsewhere, open **Settings › Advanced › Data management › Text records** on Mac and click **Export…**. Tacit writes a folder with one Markdown file per day (overview, activities and original passages), a `records.jsonl` file with every text record, a manifest and a short readme. Private records are left out unless you tick **Include private content**. Deleted records, audio, keys and settings are never exported. The export is not encrypted, so keep it somewhere private.
 
 **Import…** on the same row reads a Tacit export folder back. Records you already have, or have deleted, are skipped.
 
