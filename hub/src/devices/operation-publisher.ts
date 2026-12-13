@@ -1,3 +1,4 @@
+import { changedBatch } from "../history-durability.ts";
 import { createHash } from "node:crypto";
 import eventSchema from "../../../packages/diagnostics/operation-event.schema.json";
 import type { HubDB } from "../db.ts";
@@ -159,7 +160,7 @@ export function publishOperations(hub: HubDB, publisher: Publisher, input: unkno
     return {id:digest("gap",publisher.owner,g.id), from:Math.min(g.from_ms,now), to:g.to_ms, dropped:g.dropped};
   });
   // The receipt and a paired request's nonce commit together. A busy database cannot acknowledge a lost batch.
-  return hub.db.transaction(() => {
+  return changedBatch(hub.db, () => {
     const lookup = hub.db.prepare("SELECT phase,outcome,event_ms,attrs_json FROM operation_events WHERE event_id=?");
     const conflicts = hub.db.prepare(`SELECT 1 FROM operation_events WHERE trace_id=? AND span_id=? AND
       ((phase='result' AND producer_seq<=?) OR (?='result' AND producer_seq>=?)) LIMIT 1`);
@@ -180,5 +181,5 @@ export function publishOperations(hub: HubDB, publisher: Publisher, input: unkno
       ON CONFLICT(owner_host,id) DO UPDATE SET from_ms=MIN(from_ms,excluded.from_ms),to_ms=MAX(to_ms,excluded.to_ms),dropped=MAX(dropped,excluded.dropped)`);
     for (const gap of gaps) if (gap.to > cutoff) saveGap.run(publisher.owner,gap.id,Math.max(cutoff+1,gap.from),gap.to,gap.dropped);
     return {accepted:events.length, gaps:gaps.length};
-  }).immediate();
+  });
 }

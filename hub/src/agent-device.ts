@@ -1,3 +1,4 @@
+import { changedBatch } from "./history-durability.ts";
 import { isAbsolute } from "node:path";
 import { AgentReads } from "./agent.ts";
 import { InputError } from "./input-error.ts";
@@ -31,7 +32,7 @@ function syncAudit(reads: AgentReads, actor: string, body: Record<string, unknow
 }
 
 export function agentOperation(reads: AgentReads, actor: string, kind: string, body: Record<string, unknown>) {
-  if (kind === "audit_sync") return syncAudit(reads, actor, body);
+  if (kind === "audit_sync") return changedBatch(reads.hub.db, () => syncAudit(reads, actor, body));
   const { cache, remote, ...input } = body;
   const params = new URLSearchParams();
   if (kind === "append") {

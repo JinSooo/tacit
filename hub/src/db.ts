@@ -1,11 +1,12 @@
+import { receiptTransaction, receiptWritten } from "./history-durability.ts";
 import { acquireHistoryAccess, recoverHistoryRestore } from "./history-access.ts";
 import { InputError } from "./input-error.ts";
 // 依赖包的 exports 漏了 types 条目；仅类型走文件路径，运行时仍按包名加载。
 import type DatabaseTypes from "../../node_modules/better-sqlite3-multiple-ciphers/index.d.ts";
 import { createRequire } from "node:module";
 const Database: typeof DatabaseTypes = createRequire(import.meta.url)("better-sqlite3-multiple-ciphers");
-import { chmodSync, openSync, closeSync, fsyncSync, readdirSync, lstatSync } from "node:fs";
-import { copyLockedHistory, replaceFile, removeFile, unlinkFile, syncDirectory, retryFileOperation } from "./file-operations.ts";
+import { chmodSync, openSync, closeSync, readdirSync, lstatSync } from "node:fs";
+import { copyLockedHistory, replaceFile, removeFile, unlinkFile, fullSync, syncDirectory, retryFileOperation } from "./file-operations.ts";
 import { basename, dirname, join } from "node:path";
 import { AudioStore, audioSchema } from "./audio.ts";
 import { distillSchema, projectDecisionReviewsSchema, usageTaskSchema } from "./distill/schema.ts";
@@ -59,6 +60,7 @@ export function ingestStatus(result: IngestResult, count: number): number {
 export { bigram, recordListCursor };
 
 function setCipher(db: DatabaseTypes.Database, key: string): void {
+  db.pragma("fullfsync=ON");
   db.pragma("cipher='sqlcipher'");
   db.pragma("legacy=4");
   db.pragma(`key='${key.replaceAll("'", "''")}'`);
@@ -68,7 +70,7 @@ function setCipher(db: DatabaseTypes.Database, key: string): void {
 export function openExistingHistory(file: string, key: string | null, readonly: boolean) {
   if (key !== null && !key) throw new Error("数据库密钥不能为空");
   const db = new Database(file, { readonly, fileMustExist: true });
-  try { if (key !== null) setCipher(db, key); return db; }
+  try { if (key !== null) setCipher(db, key); else db.pragma("fullfsync=ON"); return db; }
   catch (error) { db.close(); throw error; }
 }
 
@@ -125,7 +127,7 @@ function ensureMigrationBackup(file: string, key: string, version: number): void
     retryFileOperation(() => copyLockedHistory(file, temp));
     if (process.platform !== "win32") chmodSync(temp, 0o600);
     const fd = openSync(temp, process.platform === "win32" ? "r+" : "r");
-    try { fsyncSync(fd); } finally { closeSync(fd); }
+    try { fullSync(fd); } finally { closeSync(fd); }
     replaceFile(temp, backup);
     syncDirectory(dirname(file));
   } finally { removeFile(temp, { force: true }); }
@@ -304,6 +306,7 @@ export class HubDB {
         ensureAgentAuditSchema(this);
         this.withdrawLegacyNestedCorrections();
       }).immediate();
+      if (migrating) receiptWritten(this.db);
       this.recordHashStmt = this.db.prepare("UPDATE record_ingest_seq SET text_hash=? WHERE record_id=?");
       migrating = false;
       const backups = file === ":memory:" ? [] : readdirSync(dirname(file)).filter(name =>
@@ -386,7 +389,7 @@ export class HubDB {
     crossDeviceCorrections?: boolean; verifyAudioDuplicate?: boolean; publicLineCorrections?: boolean; fromRelay?: boolean;
     importedScreenDigest?: Buffer;
   } = {}): IngestResult {
-    return this.db.transaction(() => {
+    return receiptTransaction(this.db, () => {
       const result: IngestResult = { accepted: 0, duplicates: 0, rejected: [] };
       const exists = this.db.prepare(`SELECT 1 FROM records WHERE id=? OR (source=? AND source_ref=?)
         UNION ALL SELECT 1 FROM tombstones WHERE id=? OR (source=? AND source_ref=?) LIMIT 1`);
@@ -602,8 +605,9 @@ export class HubDB {
         scheduleProjectionDraft(this.db, Date.now());
         for (const date of lateDays) touchProjectionDay(this.db, date);
       }
+      if (result.accepted) receiptWritten(this.db);
       return result;
-    }).immediate();
+    });
   }
 
   private insertStoredRecord(record: StoredRecord, digest: Buffer | null = recordTextHash(record.title, record.body)) {
@@ -635,6 +639,7 @@ export class HubDB {
       t_received: now.toISOString(),
     });
     projectionWithdrawal(this.db, () => new DistillStore(this).correctRecord(root));
+    receiptWritten(this.db);
   }
 
   private withdrawChangedConversationRelisten(root: string, revision: string) {
@@ -766,11 +771,11 @@ export class HubDB {
     if (!Number.isFinite(end) || end < 0 || end > now || typeof selection !== "string" || !/^[0-9a-f]{64}$/.test(selection)) {
       throw new InputError("需要先预览删除范围");
     }
-    return this.db.transaction(() => {
+    return receiptTransaction(this.db, () => {
       const { roots, preview } = this.recentDeletion(minutes, end);
       if (selection !== preview.selection) throw new WireError(409, "预览已失效，请重新核对删除范围");
       return { deleted: roots.length ? remove(roots) : 0 };
-    }).immediate();
+    });
   }
 
   /** 有界批次共享一次引用清理和事务，包含原记录的所有修正。 */
@@ -786,10 +791,11 @@ export class HubDB {
       if (device !== undefined) {
         // 设备删的记录可能还在信箱里没送到（经信箱投出后，手机回家直连发了删除）。
         // 先留一个不含内容的墓碑，那封旧信之后到达时按重复处理，删掉的不会复活。
-        this.db.prepare(`INSERT INTO tombstones(id,source,source_ref,content_hash,deleted_at)
+        const added = this.db.prepare(`INSERT INTO tombstones(id,source,source_ref,content_hash,deleted_at)
           SELECT value,'device.deleted',NULL,'',? FROM json_each(?)
           WHERE value NOT IN (SELECT id FROM records) AND value NOT IN (SELECT id FROM tombstones)`)
-          .run(new Date().toISOString(), input);
+          .run(new Date().toISOString(), input).changes;
+        if (added) receiptWritten(this.db);
       }
       if (!rows.length) return 0;
       this.recordFtsMaintenance?.markActivity(true);
@@ -834,6 +840,7 @@ export class HubDB {
         if (remaining && remaining.sensitivity !== "private") this.withdrawHistoryPrivacy(id, remaining);
         else store.correctRecord(id);
       }
+      receiptWritten(this.db);
       return rows.length;
     });
   }

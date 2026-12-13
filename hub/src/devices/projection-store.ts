@@ -1,3 +1,4 @@
+import { receiptTransaction } from "../history-durability.ts";
 import type { HubDB } from "../db.ts";
 import { localDateString, localDayStartAt } from "../local-date.ts";
 
@@ -152,7 +153,7 @@ export function ensureDraftCorrectionProjections(sql: SQL) {
 
 /** The marker and affected rows share the enclosing write transaction. */
 export function projectionWithdrawal<T>(sql: SQL, write: () => T): T {
-  return sql.transaction(() => {
+  return receiptTransaction(sql, () => {
     const outermost = sql.prepare("INSERT OR IGNORE INTO distill_state(k,v) VALUES ('projection_withdrawal','1')").run().changes > 0;
     const before = outermost && projectionHead(sql).urgent;
     const result = write();
@@ -162,7 +163,7 @@ export function projectionWithdrawal<T>(sql: SQL, write: () => T): T {
         SELECT 1 FROM relay_mailboxes b WHERE b.space=relay_receipts.space AND b.up=relay_receipts.up AND b.state='pair_reply')`).run();
     }
     return result;
-  }).immediate();
+  });
 }
 
 export function touchProjectionDay(sql: SQL, date: string) {

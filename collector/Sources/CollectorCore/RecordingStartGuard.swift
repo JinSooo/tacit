@@ -30,9 +30,12 @@ public final class RecordingStartGuard {
   public func begin() throws {
     guard !blocked else { throw CocoaError(.userCancelled) }
     try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try Data("starting\n".utf8).write(to: marker, options: .atomic)
+    try DurableFile.write(Data("starting\n".utf8), to: marker)
   }
   public func clear() throws {
-    if FileManager.default.fileExists(atPath: marker.path) { try FileManager.default.removeItem(at: marker) }
+    if FileManager.default.fileExists(atPath: marker.path) {
+      try FileManager.default.removeItem(at: marker)
+      try DurableFile.syncDirectory(marker.deletingLastPathComponent())
+    }
   }
 }

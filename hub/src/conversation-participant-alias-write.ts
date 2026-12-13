@@ -1,3 +1,4 @@
+import { receiptWritten } from "./history-durability.ts";
 import type { HubDB } from "./db.ts";
 import { object, WireError } from "./devices/envelope.ts";
 import { projectionWithdrawal } from "./devices/projection-store.ts";
@@ -74,6 +75,7 @@ export function setParticipantAlias(hub: HubDB, input: unknown, actor?: AliasAct
         if (device !== actor?.device) queue.run(device, alias_revision, now);
       }
     }
+    receiptWritten(hub.db);
     return { status: 200, body };
   });
 }

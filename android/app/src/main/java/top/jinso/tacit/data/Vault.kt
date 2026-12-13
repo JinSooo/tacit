@@ -74,6 +74,9 @@ class Vault(
         finally { key.fill(0) }
         db.rawQuery("PRAGMA secure_delete=ON", emptyArray<String>()).use { check(it.moveToFirst() && it.getInt(0)==1) }
         db.rawQuery("PRAGMA journal_mode=DELETE", emptyArray<String>()).use { check(it.moveToFirst() && it.getString(0).equals("delete",ignoreCase=true)) }
+        // Persist the journal unlink too, or a power loss can resurrect it and undo the last commit.
+        db.execSQL("PRAGMA synchronous=EXTRA")
+        db.rawQuery("PRAGMA synchronous", emptyArray<String>()).use { check(it.moveToFirst() && it.getInt(0) == 3) }
         db.execSQL("CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY, source TEXT NOT NULL, ref TEXT, title TEXT NOT NULL, body TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER, app TEXT, sensitivity TEXT NOT NULL, corrects TEXT, redactions INTEGER NOT NULL, wire TEXT NOT NULL, UNIQUE(source,ref))")
         db.execSQL("CREATE INDEX IF NOT EXISTS by_time ON records(start DESC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS corrections ON records(corrects)")

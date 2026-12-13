@@ -1,8 +1,8 @@
 // 服务端后端：32 字节根密钥来自数据目录之外的只读文件，其余密钥合并成一份 AES-256-GCM 密文放在 <数据目录>/secrets.enc。
 // 设计见 docs/contracts.md 6.11.3。硬规则：根密钥缺失、位置或权限不对、secrets.enc 解不开，一律失败；绝不自动生成任何密钥。
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
-import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, realpathSync, statSync, writeSync } from "node:fs";
-import { replaceFile, removeFile, syncDirectory } from "../file-operations.ts";
+import { chmodSync, closeSync, existsSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { replaceFile, removeFile, fullSync, syncDirectory } from "../file-operations.ts";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { SecretError } from "./errors.ts";
 import { checkAccount, checkValue } from "./accounts.ts";
@@ -116,13 +116,13 @@ export function sealedFileStore(o: SealedFileOptions, rootKey?: Buffer): SecretS
     let fd: number | undefined;
     try {
       fd = openSync(temp, "wx", 0o600);
-      writeSync(fd, blob);
-      fsyncSync(fd);
+      writeFileSync(fd, blob);
+      fullSync(fd);
       closeSync(fd); fd = undefined;
       o.beforeCommit?.();
       replaceFile(temp, file);
       if (process.platform !== "win32") chmodSync(file, 0o600);
-      try { syncDirectory(o.dataDir); } catch { /* 目录同步尽力而为 */ }
+      syncDirectory(o.dataDir);
     } catch (error) {
       if (fd !== undefined) try { closeSync(fd); } catch { /* 忽略 */ }
       removeFile(temp, { force: true });

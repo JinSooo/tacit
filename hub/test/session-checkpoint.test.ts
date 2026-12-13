@@ -742,3 +742,22 @@ test("Windows built-in stdio runner reopens the checkpoint with the DPAPI-backed
   expect(unprotectedKeys).toBe(1);
   expect(s.stored()).toEqual([expect.objectContaining({ device: "win-abcd2345", body: `[我] ${pendingText}` })]);
 });
+
+test("session receipts use fullfsync on the live delivery connection", async () => {
+  const s = setup();
+  s.append(pendingText, 1);
+  const flags: number[] = [];
+  const execute = Database.prototype.exec;
+  const spy = spyOn(Database.prototype, "exec").mockImplementation(function (this: Database, ...args: Parameters<typeof execute>) {
+    const result = execute.apply(this, args);
+    if (this.filename === join(s.stateDir, "delivery.sqlite")) {
+      flags.push(this.query<{ fullfsync: number }, []>("PRAGMA fullfsync").get()!.fullfsync);
+    }
+    return result;
+  });
+  try {
+    expect(await s.run(5)).toMatchObject({ accepted: 1 });
+    expect(flags.length).toBeGreaterThan(0);
+    expect(new Set(flags)).toEqual(new Set([1]));
+  } finally { spy.mockRestore(); }
+});

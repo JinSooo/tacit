@@ -147,7 +147,7 @@ public struct LocalDeviceLink: Codable, Equatable, Sendable {
           let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
           guard fchmod(fd, 0o600) == 0 else { throw Failure.fileIO }
           try handle.write(contentsOf: data)
-          guard fsync(fd) == 0 else { throw Failure.fileIO }
+          guard DurableFile.sync(fd) else { throw Failure.fileIO }
           _ = try safeEntry(dir, file)
           if file == .collector {
             // 登记完成标记只新建。并发完成时保留先写入的配置。
@@ -157,6 +157,7 @@ public struct LocalDeviceLink: Codable, Equatable, Sendable {
           } else {
             guard renameat(dir, temp, dir, file.rawValue) == 0 else { throw Failure.fileIO }
           }
+          guard DurableFile.sync(dir) else { throw Failure.fileIO }
           return true
         }
         guard written else { throw Failure.fileIO }
@@ -165,6 +166,7 @@ public struct LocalDeviceLink: Codable, Equatable, Sendable {
         try withDirectory(missing: ()) { dir in
           guard try safeEntry(dir, .collector) else { return }
           if unlinkat(dir, File.collector.rawValue, 0) != 0 && errno != ENOENT { throw Failure.fileIO }
+          guard DurableFile.sync(dir) else { throw Failure.fileIO }
         }
       }
     }

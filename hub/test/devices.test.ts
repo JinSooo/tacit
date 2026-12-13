@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as files from "../src/file-operations.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -3019,4 +3020,27 @@ test("手机问微信转发来自哪个群：查看设备拿到群名，只采�
     const collector = await h.pair("collect", "android");
     expect((await collector.send("wechat.forward.match", { messages })).status).toBe(403);
   } finally { await h.dispose(); }
+});
+
+test.skipIf(process.platform !== "darwin")("paired device receipts flush changed records only after the nonce transaction commits", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair();
+    const records = [1, 2].map(() => fixture({ source: "android.audio", capture: { method: "asr" },
+      device: phone.device!, source_ref: ulid() }));
+    const committed: number[] = [];
+    const sync = files.syncDirectory;
+    const spy = spyOn(files, "syncDirectory").mockImplementation(path => {
+      if (path === hub.dir && !hub.db.db.inTransaction) {
+        committed.push(records.filter(record => hub.db.stored(record.id)).length);
+      }
+      sync(path);
+    });
+    try {
+      expect((await phone.send("ingest", { records })).body).toMatchObject({ accepted: 2 });
+      expect((await phone.send("ingest", { records })).body).toMatchObject({ duplicates: 2 });
+      expect((await phone.send("delete", { ids: records.map(r => r.id) })).body).toMatchObject({ deleted: 2 });
+      expect(committed).toEqual([2, 0]);
+    } finally { spy.mockRestore(); }
+  } finally { await hub.dispose(); }
 });

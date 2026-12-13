@@ -1,3 +1,4 @@
+import { receiptWritten } from "../history-durability.ts";
 import type { HubDB } from "../db.ts";
 import { WireError } from "../devices/envelope.ts";
 import { projectionHead, projectionInvalidationSince, projectionWithdrawal } from "../devices/projection-store.ts";
@@ -30,7 +31,10 @@ export function markDistillExclusions(store: DistillStore, roots: ReadonlySet<st
   const mark = store.hub.db.prepare("INSERT OR IGNORE INTO distill_state(k,v) VALUES (?, 'true')");
   const added = new Set<string>();
   for (const root of roots) if (mark.run(distillExclusionPrefix + root).changes) added.add(root);
-  if (added.size) store.withdrawExcludedEvidence(added, date, now);
+  if (added.size) {
+    store.withdrawExcludedEvidence(added, date, now);
+    receiptWritten(store.hub.db);
+  }
   return added.size;
 }
 

@@ -1,6 +1,7 @@
+import { dlopen } from "bun:ffi";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, copyFileSync, fsyncSync, linkSync, lstatSync, openSync, readSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 const delay = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 
@@ -16,7 +17,20 @@ export function retryFileOperation<T>(operation: () => T, platform = process.pla
   }
 }
 
-export function syncDirectory(path: string, platform = process.platform, fs = { openSync, fsyncSync, closeSync }): void {
+// Bun's fsyncSync on macOS does not flush the drive cache. F_FULLFSYNC takes
+// no variadic argument, including on Apple arm64.
+const F_FULLFSYNC = 51;
+const system = process.platform === "darwin" ? dlopen("/usr/lib/libSystem.B.dylib", {
+  fcntl: { args: ["i32", "i32"], returns: "i32" },
+}) : null;
+
+export function fullSync(fd: number, platform = process.platform,
+  fcntl: ((fd: number, command: number) => number) | undefined = system?.symbols.fcntl, fallback = fsyncSync): void {
+  if (platform === "darwin" && fcntl?.(fd, F_FULLFSYNC) === 0) return;
+  fallback(fd);
+}
+
+export function syncDirectory(path: string, platform = process.platform, fs = { openSync, fsyncSync: fullSync, closeSync }): void {
   if (platform === "win32") return;
   const fd = fs.openSync(path, "r");
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
@@ -85,12 +99,13 @@ export function publishPrivateFile(path: string, contents: Buffer | string): boo
   const temp = `${path}.${randomUUID()}.tmp`;
   const fd = openSync(temp, "wx", 0o600);
   try {
-    try { writeFileSync(fd, contents); fsyncSync(fd); } finally { closeSync(fd); }
+    try { writeFileSync(fd, contents); fullSync(fd); } finally { closeSync(fd); }
     try { retryFileOperation(() => linkSync(temp, path)); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
       throw error;
     }
-    return true;
   } finally { removeFile(temp, { force: true }); }
+  syncDirectory(dirname(path));
+  return true;
 }

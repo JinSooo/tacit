@@ -197,7 +197,9 @@ test("批量展开大量手机录音片段不触发 O(N²) 窗口重查与内存
   expect(assignPrompts[0]).toContain("苗圃浇水讨论");
 
   store.upsertThread({ id: "t-audio", title: "苗圃浇水", status: "active", needs_regen: 1, last_ms: base + 600 * MIN });
-  for (const frame of persisted.frames) store.assign(frame.id, "t-audio", "rule", 1);
+  ctx.db.db.transaction(() => {
+    for (const frame of persisted.frames) store.assign(frame.id, "t-audio", "rule", 1);
+  }).immediate();
   const digest = await digestStep({ db: ctx.db, llm }, store, base + 700 * MIN, "all");
   expect(digest.updated).toBe(1);
   const rssDeltaMB = (process.memoryUsage().rss - rssBefore) / 1048576;

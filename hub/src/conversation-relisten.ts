@@ -1,3 +1,4 @@
+import { receiptTransaction, receiptWritten } from "./history-durability.ts";
 import type { HubDB } from "./db.ts";
 import { splitLine } from "./conversation-line-correction.ts";
 import { object, WireError } from "./devices/envelope.ts";
@@ -84,7 +85,7 @@ export function setConversationRelisten(hub: HubDB, input: unknown, actor: Actor
   const { record_id, revision_id, batch_id } = body;
   const lines = relistenLines(body.lines);
   if (hub.frozen) throw new WireError(409, "当前只能查看记录");
-  return hub.db.transaction(() => {
+  return receiptTransaction(hub.db, () => {
     const record = relistenRoot(hub, record_id, actor);
     const conflict = { status: 409, body: { error: "转写版本或原句已更新", current_revision_id: record?.version.id ?? null } };
     if (!record || record.version.id !== revision_id || revision_id !== record_id) return conflict;
@@ -107,8 +108,9 @@ export function setConversationRelisten(hub: HubDB, input: unknown, actor: Actor
     if (record.version.sensitivity !== "private") {
       touchProjectionDay(hub.db, localDateString(Date.parse(record.root.t_start)));
     }
+    receiptWritten(hub.db);
     return { status: 200, body: { duplicate: false } };
-  }).immediate();
+  });
 }
 
 export function conversationRelistenReading(hub: HubDB, root: string, version: { id: string; body: string },

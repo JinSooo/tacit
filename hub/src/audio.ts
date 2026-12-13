@@ -1,3 +1,4 @@
+import { changedBatch, receiptWritten } from "./history-durability.ts";
 import { tryWriteWithoutWaiting } from "./db-busy.ts";
 import { ulid } from "../../packages/record/index.ts";
 import type { HubDB } from "./db.ts";
@@ -100,10 +101,18 @@ export class AudioStore {
   updateSettings(value: unknown) {
     const b = object(value);
     if (!Number.isInteger(b.retention_days) || Number(b.retention_days) < 0 || Number(b.retention_days) > 365) throw new InputError("retention_days 必须是 0–365 的整数（0 表示不自动清除）");
-    this.set("retention_days", b.retention_days);
+    if (this.settings().retention_days !== b.retention_days) {
+      this.set("retention_days", b.retention_days);
+      receiptWritten(this.sql);
+    }
     return this.settings();
   }
-  purge() { const purge_before = new Date().toISOString(); this.set("purge_before", purge_before); return { purge_before }; }
+  purge() {
+    const purge_before = new Date().toISOString();
+    this.set("purge_before", purge_before);
+    receiptWritten(this.sql);
+    return { purge_before };
+  }
   private voiceprint(): Voiceprint | null {
     const me = this.activeSpeakers().filter(s => s.is_me);
     return me.length ? { vector: weighted(me), threshold: this.setting("me_threshold", DEFAULT_ME_THRESHOLD) } : null;
@@ -182,7 +191,7 @@ export class AudioStore {
       return { local, track: s.track as string, seconds: s.seconds, centroid: pack(vector(s.centroid)) };
     });
     if (new Set(input.map(s => s.local)).size !== input.length) throw new InputError("local 不能重复");
-    return this.sql.transaction(() => {
+    return changedBatch(this.sql, () => {
       if (caller) this.assertDeviceConversation(ref, caller);
       if (this.sql.prepare(`SELECT 1 FROM tombstones WHERE source IN (${sourceList(AUDIO_SOURCES)}) AND source_ref=?`).get(ref)) throw new InputError("对话已删除");
       const old = this.sql.prepare("SELECT * FROM voice_embeddings WHERE conversation_ref=?").all(ref) as Embedding[];
@@ -228,7 +237,7 @@ export class AudioStore {
       this.consolidateConversation(ref);
       // 认出"我"以后别人的声音在下次同步时删掉（forgetOthers）：采集端拿到的 speaker_id 还要紧接着用来存每句是谁（lines）。
       return { speakers: input.map(s => this.mapping(s.local, (this.sql.prepare("SELECT speaker_id FROM voice_embeddings WHERE conversation_ref=? AND local=?").get(ref, s.local) as { speaker_id: string }).speaker_id)) };
-    }).immediate();
+    });
   }
   /** 编号只增不减：空壳说话人删掉以后，新编号不能和还在的人重名（转写正文里按编号认人）。 */
   private labelSeq(): number {
@@ -440,11 +449,11 @@ export class AudioStore {
   }
   skipped(value: unknown, caller?: string) {
     const ref = text(value,"conversation_ref");
-    this.sql.transaction(() => {
+    changedBatch(this.sql, () => {
       if (caller) this.assertDeviceConversation(ref, caller);
       this.sql.prepare("DELETE FROM voice_embeddings WHERE conversation_ref=?").run(ref);
       this.pruneOrphans();
-    }).immediate();
+    });
     return { skipped: true };
   }
   uploadSamples(value: unknown, caller?: string) {
@@ -458,7 +467,7 @@ export class AudioStore {
       if (!data.length || data.length > MAX_CLIP_BYTES || data.toString("base64") !== c.data) throw new InputError("样本 base64 无效或超过 2MB");
       return { mime: c.mime, data };
     });
-    return this.sql.transaction(() => {
+    return changedBatch(this.sql, () => {
       const request = this.sql.prepare("SELECT * FROM sample_requests WHERE id=?").get(requestId) as SampleRequest | undefined;
       if (!request || (caller && audioIdentity(this.hub, request.device) !== audioIdentity(this.hub, caller)) || this.speaker(request.speaker_id)?.status !== "asked") throw new InputError("样本请求不存在或已处理");
       const existing = (this.sql.prepare("SELECT COUNT(*) AS n FROM voice_samples WHERE speaker_id=? AND request_id!=?").get(request.speaker_id,requestId) as { n: number }).n;
@@ -468,7 +477,7 @@ export class AudioStore {
       for (const c of clips) this.sql.prepare("INSERT INTO voice_samples VALUES(?,?,?,?,?,?)").run(ulid(),request.speaker_id,requestId,c.mime,c.data,now);
       this.sql.prepare("UPDATE sample_requests SET fulfilled_at=? WHERE id=?").run(now,requestId);
       return { uploaded: clips.length };
-    }).immediate();
+    });
   }
   sample(id: string) { return this.sql.prepare("SELECT mime,data FROM voice_samples WHERE id=?").get(id) as { mime: string; data: Buffer } | undefined; }
   speakers() { return { speakers: this.activeSpeakers().map(s => ({ id: s.id, label: s.label, name: s.name, is_me: Boolean(s.is_me), confirmed: s.status === "confirmed", conversations: s.conversations, seconds: s.seconds })) }; }
@@ -488,7 +497,7 @@ export class AudioStore {
         return { at: l.at, line_index: l.line_index as number, role: l.role as LineRole };
       });
       if (new Set(lines.map(l => l.line_index)).size !== lines.length) throw new InputError("line_index 不能重复");
-      return this.sql.transaction(() => {
+      return changedBatch(this.sql, () => {
         this.assertDeviceConversation(ref, caller ?? device, true);
         const record = this.sql.prepare("SELECT device,body FROM records WHERE id=? AND source='mac.audio' AND source_ref=?")
           .get(recordId, ref) as { device: string; body: string } | undefined;
@@ -496,7 +505,7 @@ export class AudioStore {
         const raw = record.body.split("\n");
         if (lines.some(line => !raw[line.line_index]?.startsWith(`[${line.at}] `))) throw new InputError("line_index 与原文不符");
         return { stored: saveLineRoles(this.hub, ref, recordId, lines) };
-      }).immediate();
+      });
     }
     const lines = b.lines.map(raw => {
       const l = object(raw);
@@ -504,13 +513,13 @@ export class AudioStore {
       if (l.speaker_id !== null && (typeof l.speaker_id !== "string" || !this.speaker(l.speaker_id))) throw new InputError("speaker_id 无效");
       return { at: l.at, speaker_id: l.speaker_id as string | null, hidden: l.hidden };
     });
-    return this.sql.transaction(() => {
+    return changedBatch(this.sql, () => {
       if (caller) this.assertDeviceConversation(ref, caller, true);
       const owner = this.sql.prepare("SELECT device FROM voice_embeddings WHERE conversation_ref=? LIMIT 1").get(ref) as { device: string } | undefined;
       if (owner && audioIdentity(this.hub, owner.device) !== audioIdentity(this.hub, device)) throw new InputError("对话属于其他设备");
       if (this.sql.prepare(`SELECT 1 FROM tombstones WHERE source IN (${sourceList(AUDIO_SOURCES)}) AND source_ref=?`).get(ref)) throw new InputError("对话已删除");
       return { stored: saveLines(this.hub, ref, lines) };
-    }).immediate();
+    });
   }
   /** 语音表的对话键全局共享。设备通道必须先核对归属，再更新共享表。 */
   assertDeviceConversation(ref: string, device: string, requireOwner = false) {

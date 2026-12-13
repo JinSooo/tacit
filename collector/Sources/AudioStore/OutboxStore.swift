@@ -36,7 +36,7 @@ public final class OutboxStore {
     root = base.appendingPathComponent("outbox", isDirectory: true)
     try Self.rejectLink(root)
     guard mkdirat(parent, "outbox", 0o700) == 0 || errno == EEXIST else { throw Failure.storage }
-    guard fsync(parent) == 0 else { throw Failure.storage }
+    guard DurableFile.sync(parent) else { throw Failure.storage }
     directory = openat(parent, "outbox", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
     guard directory >= 0 else { throw Failure.unsafePath }
     guard fchmod(directory, 0o700) == 0 else { close(directory); throw Failure.storage }
@@ -118,7 +118,7 @@ public final class OutboxStore {
     bytes -= sizes.removeValue(forKey: id) ?? 0
     unreadable.remove(id)
     _ = unlinkat(directory, ".submitted-" + id, 0)
-    guard fsync(target) == 0, fsync(directory) == 0 else { throw Failure.storage }
+    guard DurableFile.sync(target), DurableFile.sync(directory) else { throw Failure.storage }
   }
 
   /// 返回实际持久化版本。相同 id 永不覆盖，以便网络响应丢失时安全重放。
@@ -139,12 +139,12 @@ public final class OutboxStore {
     let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
     try trim(reserving: Int64(contents.count))
     try handle.write(contentsOf: contents)
-    guard fsync(fd) == 0 else { throw Failure.storage }
+    guard DurableFile.sync(fd) else { throw Failure.storage }
     // linkat 不替换已经存在的文件（包括链接）；只有完整 fsync 后的密文才可见。
     guard linkat(directory, name, directory, clean.id + ".enc", 0) == 0 else { throw Failure.storage }
     sizes[clean.id] = Int64(contents.count)
     bytes += Int64(contents.count)
-    guard fsync(directory) == 0 else { throw Failure.storage }
+    guard DurableFile.sync(directory) else { throw Failure.storage }
     return clean
   }
   /// Preserve unreadable ciphertext in quarantine and continue restoring healthy records.
@@ -171,7 +171,7 @@ public final class OutboxStore {
       guard fd >= 0 else { throw Failure.storage }
       close(fd)
     }
-    guard fsync(directory) == 0 else { throw Failure.storage }
+    guard DurableFile.sync(directory) else { throw Failure.storage }
   }
 
   private func wasSubmitted(_ id: String) throws -> Bool {
@@ -211,7 +211,7 @@ public final class OutboxStore {
       destination.bytes += size
       if submitted { try destination.markSubmitted([id]) }
     }
-    guard fsync(destination.directory) == 0 else { throw Failure.storage }
+    guard DurableFile.sync(destination.directory) else { throw Failure.storage }
   }
 
   public func removeSwitchCopies(in destination: OutboxStore, onlyUnsubmitted: Bool) throws {
@@ -237,7 +237,7 @@ public final class OutboxStore {
     for id in sizes.keys.sorted() {
       if try readOrQuarantine(id) != nil { try remove(id) }
     }
-    guard fsync(directory) == 0 else { throw Failure.storage }
+    guard DurableFile.sync(directory) else { throw Failure.storage }
   }
 
   /// 只在中枢确认接收（或明确拒收）后调用。失败保留队列，重复发送由记录 id 去重。
@@ -248,7 +248,7 @@ public final class OutboxStore {
       guard !unreadable.contains(id) else { throw Failure.invalidFile }
       try remove(id)
     }
-    guard fsync(directory) == 0 else { throw Failure.storage }
+    guard DurableFile.sync(directory) else { throw Failure.storage }
   }
 
   /// ULID 的字典序即记录时间序。只在超过预算时遍历旧项。
@@ -261,7 +261,7 @@ public final class OutboxStore {
       }
       if bytes <= byteLimit - incoming { break }
     }
-    guard fsync(directory) == 0 else { throw Failure.storage }
+    guard DurableFile.sync(directory) else { throw Failure.storage }
   }
 
   private func remove(_ id: String) throws {

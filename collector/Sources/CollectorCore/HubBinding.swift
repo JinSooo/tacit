@@ -167,7 +167,7 @@ enum BindingFile {
       defer { close(fd); _ = unlinkat(dir, tmp, 0) }
       guard fchmod(fd, 0o600) == 0 else { throw LocalDeviceLink.Failure.fileIO }
       try FileHandle(fileDescriptor: fd, closeOnDealloc: false).write(contentsOf: data)
-      guard fsync(fd) == 0 else { throw LocalDeviceLink.Failure.fileIO }
+      guard DurableFile.sync(fd) else { throw LocalDeviceLink.Failure.fileIO }
       var info = stat()
       if fstatat(dir, name, &info, AT_SYMLINK_NOFOLLOW) == 0 {
         guard safe(info, allowOwnerOnly: name == HubBinding.fileName) else { throw LocalDeviceLink.Failure.unsafeFile }
@@ -176,7 +176,7 @@ enum BindingFile {
       }
       guard renameat(dir, tmp, dir, name) == 0 else { throw LocalDeviceLink.Failure.fileIO }
       // Publication has already happened. A sync error cannot undo the rename.
-      _ = fsync(dir)
+      guard DurableFile.sync(dir) else { throw LocalDeviceLink.Failure.fileIO }
       return true
     }
     guard written else { throw LocalDeviceLink.Failure.fileIO }
@@ -185,7 +185,7 @@ enum BindingFile {
   static func remove(_ name: String, in directory: URL) throws {
     _ = try withDirectory(directory, missing: false) { dir in
       guard unlinkat(dir, name, 0) == 0 || errno == ENOENT else { throw LocalDeviceLink.Failure.fileIO }
-      _ = fsync(dir)
+      guard DurableFile.sync(dir) else { throw LocalDeviceLink.Failure.fileIO }
       return true
     }
   }

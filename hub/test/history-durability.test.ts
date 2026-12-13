@@ -1,0 +1,148 @@
+import { AgentReads } from "../src/agent.ts";
+import { agentOperation } from "../src/agent-device.ts";
+import { expect, spyOn, test } from "bun:test";
+import { closeSync, openSync } from "node:fs";
+import { createRequire } from "node:module";
+import { type HubDB, openExistingHistory } from "../src/db.ts";
+import * as files from "../src/file-operations.ts";
+import { receiptTransaction, receiptWritten } from "../src/history-durability.ts";
+import { reconcileHistory } from "../src/history-reconcile.ts";
+import { fixture, ingestMacCapture, setup } from "./helpers.ts";
+
+test("history writers enable fullfsync without changing DELETE journaling", () => {
+  const ctx = setup();
+  try {
+    const other = openExistingHistory(ctx.file, ctx.config.dbKey, false);
+    try {
+      for (const db of [ctx.db.db, other]) {
+        expect(db.pragma("fullfsync", { simple: true })).toBe(1);
+        expect(db.pragma("journal_mode", { simple: true })).toBe("delete");
+      }
+    } finally { other.close(); }
+  } finally { ctx.cleanup(); }
+});
+
+test("fullSync requests Darwin F_FULLFSYNC and falls back only when needed", () => {
+  const calls: number[][] = [];
+  const fallback = (fd: number) => { calls.push([fd]); };
+  const sync = (fd: number, command: number) => { calls.push([fd, command]); return fd === 1 ? 0 : -1; };
+  files.fullSync(1, "darwin", sync, fallback);
+  files.fullSync(2, "darwin", sync, fallback);
+  files.fullSync(3, "linux", sync, fallback);
+  expect(calls).toEqual([[1, 51], [2, 51], [2], [3]]);
+});
+
+const mac = test.skipIf(process.platform !== "darwin");
+
+mac("Darwin binds the real two-argument fcntl for a directory", () => {
+  const fd = openSync(import.meta.dir, "r");
+  try { files.fullSync(fd, "darwin", undefined, () => { throw Error("unexpected fallback"); }); }
+  finally { closeSync(fd); }
+});
+
+mac("ingest flushes one committed batch, never duplicate, rejected or rolled-back records", () => {
+  const ctx = setup();
+  const sync = files.syncDirectory;
+  const calls: [string, boolean][] = [];
+  const spy = spyOn(files, "syncDirectory").mockImplementation(path => {
+    calls.push([path, ctx.db.db.inTransaction]);
+    sync(path);
+  });
+  try {
+    const batch = [fixture(), fixture()];
+    expect(ingestMacCapture(ctx.db, batch).accepted).toBe(2);
+    expect(calls).toEqual([[ctx.dir, false]]);
+    expect(ingestMacCapture(ctx.db, batch).duplicates).toBe(2);
+    expect(ctx.db.ingest([null]).rejected).toHaveLength(1);
+    expect(() => receiptTransaction(ctx.db.db, () => {
+      ctx.db.ingest([fixture()]);
+      throw Error("abort");
+    })).toThrow("abort");
+    expect(ctx.db.ingest([]).accepted).toBe(0);
+    expect(calls).toHaveLength(1);
+    receiptTransaction(ctx.db.db, () => {
+      for (const row of batch) ctx.db.ingest([fixture({ source: "manual.correction", corrects: row.id,
+        sensitivity: "private", capture: { method: "manual" } })]);
+      expect(calls).toHaveLength(1);
+    });
+    expect(calls).toEqual([[ctx.dir, false], [ctx.dir, false]]);
+    expect(ctx.db.effective(batch[0]!.id)?.sensitivity).toBe("private");
+  } finally { spy.mockRestore(); ctx.cleanup(); }
+});
+
+mac("deletion flushes once for actual removals or new device tombstones", () => {
+  const ctx = setup();
+  const rows = [fixture(), fixture()];
+  const ids = rows.map(r => r.id);
+  const spy = spyOn(files, "syncDirectory");
+  try {
+    ctx.db.ingest(rows);
+    spy.mockClear();
+    expect(ctx.db.deleteMany(ids)).toBe(2);
+    expect(ctx.db.deleteMany(ids)).toBe(0);
+    expect(spy.mock.calls).toEqual([[ctx.dir]]);
+    const late = fixture();
+    expect(ctx.db.deleteMany([late.id], late.device)).toBe(0);
+    expect(ctx.db.deleteMany([late.id], late.device)).toBe(0);
+    expect(ctx.db.ingest([late]).duplicates).toBe(1);
+    expect(spy.mock.calls).toEqual([[ctx.dir], [ctx.dir]]);
+  } finally { spy.mockRestore(); ctx.cleanup(); }
+});
+
+mac("a frozen privacy reconciliation flushes the whole page before acknowledgement", () => {
+  const ctx = setup();
+  const rows = [fixture(), fixture()];
+  ctx.db.ingest(rows);
+  ctx.db.close();
+  const spy = spyOn(files, "syncDirectory");
+  try {
+    const changes = rows.map(({ id }) => ({ id, kind: "private" as const }));
+    const run = () => reconcileHistory(ctx.file, ctx.config.dbKey, changes).items.map(i => i.status);
+    expect(run()).toEqual(["applied", "applied"]);
+    expect(run()).toEqual(["already", "already"]);
+    expect(spy.mock.calls).toEqual([[ctx.dir]]);
+  } finally { spy.mockRestore(); ctx.cleanup(); }
+});
+
+mac("failed post-commit sync is retried before acknowledging a duplicate, memory databases skip it", () => {
+  const ctx = setup();
+  const Database = createRequire(import.meta.url)("better-sqlite3-multiple-ciphers");
+  const memory: HubDB["db"] = new Database(":memory:");
+  const spy = spyOn(files, "syncDirectory").mockImplementationOnce(() => { throw Error("sync failed"); });
+  try {
+    const row = fixture();
+    receiptTransaction(memory, () => { memory.exec("CREATE TABLE notes(id INTEGER)"); receiptWritten(memory); });
+    expect(() => ctx.db.ingest([row])).toThrow("sync failed");
+    expect(ctx.db.ingest([row]).duplicates).toBe(1);
+    expect(ctx.db.ingest([row]).duplicates).toBe(1);
+    expect(spy.mock.calls).toEqual([[ctx.dir], [ctx.dir]]);
+  } finally { spy.mockRestore(); memory.close(); ctx.cleanup(); }
+});
+
+mac("offline audit batches flush before the sender can discard them, and skip replays", () => {
+  const ctx = setup();
+  const spy = spyOn(files, "syncDirectory");
+  try {
+    const entries = [1, 2].map(() => ({ id: fixture().id, at: new Date().toISOString(), tool: "synthetic",
+      cwd: "/synthetic/project", project_id: fixture().id, result_ids: [], cached: true }));
+    const send = () => agentOperation(new AgentReads(ctx.db), "synthetic-device", "audit_sync", { entries });
+    expect(send().body).toEqual({ accepted: 2 });
+    expect(send().body).toEqual({ accepted: 2 });
+    expect(spy.mock.calls).toEqual([[ctx.dir]]);
+  } finally { spy.mockRestore(); ctx.cleanup(); }
+});
+
+mac("duplicate recordings flush a newly received summary exclusion just once", () => {
+  const ctx = setup();
+  const spy = spyOn(files, "syncDirectory");
+  try {
+    const record = fixture({ device: "android-synthetic", source: "android.audio", source_ref: fixture().id,
+      capture: { method: "asr" } });
+    expect(ctx.db.ingest([record], record.device).accepted).toBe(1);
+    spy.mockClear();
+    for (let i = 0; i < 2; i++) {
+      expect(ctx.db.ingest([{ ...record, distill_excluded: true }], record.device).duplicates).toBe(1);
+    }
+    expect(spy.mock.calls).toEqual([[ctx.dir]]);
+  } finally { spy.mockRestore(); ctx.cleanup(); }
+});

@@ -846,7 +846,7 @@ final class AudioCoordinator: @unchecked Sendable {
         }
         let started = performMaintenance(operation: {
           let lease = try storage.lockWorker()
-          defer { try? lease.close() }
+          defer { lease.releaseWorkerLock() }
           let (meta, clip) = try storage.resolveRecoveryPlayback(request)
           try policy.check(meta)
           let input = try storage.readRecoveryClip(clip, in: meta)
@@ -937,7 +937,8 @@ final class AudioCoordinator: @unchecked Sendable {
     var state: [String: Any] = ["last_worker": LocalTime.iso(lastWorker), "voice_changed": voiceChanged]
     if let retentionDays { state["retention_days"] = retentionDays }
     if let voiceHash { state["voice_hash"] = voiceHash }
-    tryOperation { try JSONSerialization.data(withJSONObject: state).write(to: audioDirectory(for: audioRoute).appendingPathComponent("collector-audio-state.json"), options: .atomic) }
+    let url = audioDirectory(for: audioRoute).appendingPathComponent("collector-audio-state.json")
+    tryOperation { try DurableFile.write(JSONSerialization.data(withJSONObject: state), to: url) }
   }
   private func acceptInventory(_ all: [AudioMetadata], revision: Int) {
     if revision == inventoryRevision { inventory = all; closedScan.invalidate(); pendingScan.invalidate() }
@@ -1106,7 +1107,7 @@ final class AudioCoordinator: @unchecked Sendable {
     let revision = inventoryRevision, keepPending = audioRoute?.remote != nil
     return performMaintenance(operation: {
       if !store.allowsRelisten, let lease = try? store.lockWorker() {
-        defer { try? lease.close() }
+        defer { lease.releaseWorkerLock() }
         do { try store.clearRelistenIndices() } catch { fputs("relisten_index_clear_failed\n", stderr) }
       }
       if let retentionDays {

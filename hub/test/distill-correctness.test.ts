@@ -93,7 +93,9 @@ test("线程与项目简略版只读详细版，不额外带入数百条事实",
   store.upsertProject({ id: "p", name: "项目", keys: { repos: [], hosts: [], chats: [] }, needs_regen: 1 }); thread();
   const f = frame("f", [[0,20]]);
   store.setState("digest:t", { frames: [f.id], records: 1 });
-  for (let i = 0; i < 300; i++) store.writeFact({ id: `fact-${i}`, thread_id: "t", project_id: "p", kind: "decision", text: `详细版之外的事实 ${i}`, evidence: f.record_ids, origin: "llm", valid_at: iso(base), created_at: iso(base) });
+  ctx.db.db.transaction(() => {
+    for (let i = 0; i < 300; i++) store.writeFact({ id: `fact-${i}`, thread_id: "t", project_id: "p", kind: "decision", text: `详细版之外的事实 ${i}`, evidence: f.record_ids, origin: "llm", valid_at: iso(base), created_at: iso(base) });
+  }).immediate();
   store.upsertThread({ ...store.thread("t")!, needs_regen: 1 });
   const m = model(); await digestStep({ db: ctx.db, llm: m.llm }, store, base + MIN); await projectStep({ db: ctx.db, llm: m.llm }, store, base + MIN);
   const briefCalls = m.calls.filter(c => c.system === P.BRIEF_SYSTEM);

@@ -1,3 +1,4 @@
+import { receiptTransaction } from "../history-durability.ts";
 import { createHash } from "node:crypto";
 import { closeSync, constants, createReadStream, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -111,7 +112,7 @@ async function importVerified(hub: HubDB, file: string, manifest: ExportManifest
     WHERE r.id=? OR (r.source=? AND r.source_ref=?)`);
   const duplicate = db.prepare(`SELECT 1 FROM records WHERE id=? OR (source='manual.correction' AND source_ref=?)
     UNION ALL SELECT 1 FROM tombstones WHERE id=? OR (source='manual.correction' AND source_ref=?) LIMIT 1`);
-  const write = db.transaction((records: (ImportedRecord | null)[]) => {
+  const write = (records: (ImportedRecord | null)[]) => receiptTransaction(db, () => {
     const counts: Counts = { imported: 0, skipped: 0, rejected: 0 };
     for (const entry of records) {
       if (!entry) { counts.rejected++; continue; }
@@ -152,7 +153,7 @@ async function importVerified(hub: HubDB, file: string, manifest: ExportManifest
   async function flush(batch: (ImportedRecord | null)[]) {
     for (let attempt = 0; ; attempt++) {
       try {
-        const result = write.immediate(batch);
+        const result = write(batch);
         totals.imported += result.imported;
         totals.skipped += result.skipped;
         totals.rejected += result.rejected;
