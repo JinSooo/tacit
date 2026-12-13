@@ -69,22 +69,6 @@ private final class ProjectRemovalStub: URLProtocol, @unchecked Sendable {
   #expect(shown.expanded == "segment")
 }
 
-/// 2026-12-07 审查发现：项目在别的设备或 AI 工具里被移除，同步过来后开着的项目页也回到时间线。
-@MainActor @Test func aProjectRemovedElsewhereClosesItsPage() async throws {
-  let suite = "test.tacit.project-removed-elsewhere.\(UUID().uuidString)"
-  let preferences = try #require(UserDefaults(suiteName: suite))
-  defer { preferences.removePersistentDomain(forName: suite) }
-  let store = ViewerStore(api: ProjectRemovalStub.api(), device: "fictional-mac", controls: nil, preferences: preferences)
-  store.section = .project("tide")
-  ViewerStore.projectRecheckDelay = .milliseconds(100)
-  defer { ViewerStore.projectRecheckDelay = .seconds(3) }
-
-  store.applyRemoteSync(dropContent: false, contentChanged: false)
-  let deadline = ContinuousClock.now + .seconds(5)
-  while store.section != .review, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
-  #expect(store.section == .review)
-}
-
 private final class FlickeringProjectsStub: URLProtocol, @unchecked Sendable {
   private static let lock = NSLock()
   nonisolated(unsafe) private static var reads = 0
@@ -115,23 +99,6 @@ private final class FlickeringProjectsStub: URLProtocol, @unchecked Sendable {
     client?.urlProtocol(self, didLoad: Data(body.utf8))
     client?.urlProtocolDidFinishLoading(self)
   }
-}
-
-/// 2026-12-07 审查发现：同步中途项目列表一时缺了正在看的项目，不能就此退出项目页。
-@MainActor @Test func aProjectMissingForAMomentKeepsItsPage() async throws {
-  let suite = "test.tacit.project-flicker.\(UUID().uuidString)"
-  let preferences = try #require(UserDefaults(suiteName: suite))
-  defer { preferences.removePersistentDomain(forName: suite) }
-  let store = ViewerStore(api: FlickeringProjectsStub.api(), device: "fictional-mac", controls: nil, preferences: preferences)
-  store.section = .project("tide")
-  ViewerStore.projectRecheckDelay = .milliseconds(100)
-  defer { ViewerStore.projectRecheckDelay = .seconds(3) }
-
-  store.applyRemoteSync(dropContent: false, contentChanged: false)
-  let deadline = ContinuousClock.now + .seconds(5)
-  while store.projects.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
-  #expect(store.projects.map(\.id) == ["tide"])
-  #expect(store.section == .project("tide"))
 }
 
 /// 2026-12-07：同步来的只是整理结果的增删时，原地重读，不清空正在看的内容；原始记录被删时照旧立即撤下。
@@ -243,25 +210,6 @@ private final class SequencedProjectsStub: URLProtocol, @unchecked Sendable {
   }
 }
 
-/// 2026-12-08 审查发现：两次读取缺的是不同项目，不能就此关掉正在看的项目页；两次都缺同一个才算移除。
-@MainActor @Test func projectPagesCloseOnlyWhenTheSameProjectIsMissingTwice() async throws {
-  let suite = "test.tacit.project-twice.\(UUID().uuidString)"
-  let preferences = try #require(UserDefaults(suiteName: suite))
-  defer { preferences.removePersistentDomain(forName: suite) }
-  let store = ViewerStore(api: SequencedProjectsStub.api([["harbor"], ["meadow"], ["meadow", "harbor"]]),
-                          device: "fictional-mac", controls: nil, preferences: preferences)
-  store.section = .project("meadow")
-  store.section = .project("harbor")
-  ViewerStore.projectRecheckDelay = .milliseconds(100)
-  defer { ViewerStore.projectRecheckDelay = .seconds(3) }
-
-  store.applyRemoteSync(dropContent: false, contentChanged: false)
-  let deadline = ContinuousClock.now + .seconds(5)
-  while store.projects.count < 2, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
-  #expect(Set(store.projects.map(\.id)) == ["meadow", "harbor"])
-  #expect(store.section == .project("harbor"))
-}
-
 /// 2026-12-08 审查发现：整份缓存清掉后，侧栏的项目名也要马上撤下，不等之后的读取成功。
 @MainActor @Test func wipingTheCacheClearsProjectNamesAtOnce() async throws {
   let suite = "test.tacit.wipe-projects.\(UUID().uuidString)"
@@ -293,4 +241,60 @@ private final class SequencedProjectsStub: URLProtocol, @unchecked Sendable {
   // 内容没变时照常报错。
   await loader.run { try await store.whileCurrent { throw HubError(message: "fictional timeout", status: 0) } }
   #expect(loader.error != nil)
+}
+
+/// 这三个测试共用 ViewerStore.projectRecheckDelay。并行时一个测试结束就把它改回 3 秒，
+/// 另一个还在等两次复查，会超过 5 秒的期限，所以依次跑。
+@Suite(.serialized) @MainActor struct ProjectRecheckTests {
+  /// 2026-12-07 审查发现：项目在别的设备或 AI 工具里被移除，同步过来后开着的项目页也回到时间线。
+  @Test func aProjectRemovedElsewhereClosesItsPage() async throws {
+    let suite = "test.tacit.project-removed-elsewhere.\(UUID().uuidString)"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let store = ViewerStore(api: ProjectRemovalStub.api(), device: "fictional-mac", controls: nil, preferences: preferences)
+    store.section = .project("tide")
+    ViewerStore.projectRecheckDelay = .milliseconds(100)
+    defer { ViewerStore.projectRecheckDelay = .seconds(3) }
+
+    store.applyRemoteSync(dropContent: false, contentChanged: false)
+    let deadline = ContinuousClock.now + .seconds(5)
+    while store.section != .review, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(store.section == .review)
+  }
+
+  /// 2026-12-07 审查发现：同步中途项目列表一时缺了正在看的项目，不能就此退出项目页。
+  @Test func aProjectMissingForAMomentKeepsItsPage() async throws {
+    let suite = "test.tacit.project-flicker.\(UUID().uuidString)"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let store = ViewerStore(api: FlickeringProjectsStub.api(), device: "fictional-mac", controls: nil, preferences: preferences)
+    store.section = .project("tide")
+    ViewerStore.projectRecheckDelay = .milliseconds(100)
+    defer { ViewerStore.projectRecheckDelay = .seconds(3) }
+
+    store.applyRemoteSync(dropContent: false, contentChanged: false)
+    let deadline = ContinuousClock.now + .seconds(5)
+    while store.projects.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(store.projects.map(\.id) == ["tide"])
+    #expect(store.section == .project("tide"))
+  }
+
+  /// 2026-12-08 审查发现：两次读取缺的是不同项目，不能就此关掉正在看的项目页；两次都缺同一个才算移除。
+  @Test func projectPagesCloseOnlyWhenTheSameProjectIsMissingTwice() async throws {
+    let suite = "test.tacit.project-twice.\(UUID().uuidString)"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let store = ViewerStore(api: SequencedProjectsStub.api([["harbor"], ["meadow"], ["meadow", "harbor"]]),
+                            device: "fictional-mac", controls: nil, preferences: preferences)
+    store.section = .project("meadow")
+    store.section = .project("harbor")
+    ViewerStore.projectRecheckDelay = .milliseconds(100)
+    defer { ViewerStore.projectRecheckDelay = .seconds(3) }
+
+    store.applyRemoteSync(dropContent: false, contentChanged: false)
+    let deadline = ContinuousClock.now + .seconds(5)
+    while store.projects.count < 2, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(Set(store.projects.map(\.id)) == ["meadow", "harbor"])
+    #expect(store.section == .project("harbor"))
+  }
 }

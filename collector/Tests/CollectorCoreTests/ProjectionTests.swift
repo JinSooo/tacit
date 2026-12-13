@@ -1098,7 +1098,11 @@ private func decodeClientRequest(
     backgroundPollInterval: 0.2
   )
   await sync.start()
-  try await Task.sleep(nanoseconds: 150_000_000)
+  // 并行跑满时一次加密拉取可能超过 150 ms：等到拉取完成，最多 3 秒。
+  let deadline = ContinuousClock.now + .seconds(3)
+  while counter.pulls < 1 || (try? cache.get(kind: .now, id: "current")) == nil, ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(20))
+  }
   await sync.stop()
 
   #expect(await failingStream.receivedAuthEnvelopes.count >= 1)
