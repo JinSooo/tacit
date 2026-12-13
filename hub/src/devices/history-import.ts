@@ -21,7 +21,7 @@ const pageSize = 200;
 const statuses = ["added", "exists", "deleted", "conflict", "rejected"] as const;
 type ItemStatus = typeof statuses[number];
 type ItemError = "invalid_record" | "out_of_scope" | "private_record" | "media_not_allowed" |
-  "device_collision" | "correction_target" | "unsafe_source_ref" | "record_conflict";
+  "device_collision" | "correction_target" | "unsafe_source_ref" | "record_conflict" | "reject_replay" | "needs_review";
 type Item = { id: string | null; status: ItemStatus; remote_id?: string; code?: ItemError };
 type Counts = Record<ItemStatus, number>;
 type SQL = HubDB["db"];
@@ -233,6 +233,11 @@ class HistoryImport {
       SELECT s.* FROM history_import_sessions s WHERE s.id=? AND s.hub_id=?
         AND (s.actor=? OR ?=1)`).get(body.session_id, this.hubID, this.actor, Number(withdrawalRead));
     if (!session) return fail(404, "session_unknown");
+    // The legacy change feed can only erase a complete recording. Do not acknowledge
+    // an affected snapshot as current or replay an old batch until S reconciles it.
+    if (this.sql.prepare("SELECT 1 FROM cut_history WHERE session_id=? LIMIT 1").get(session.id)) {
+      return fail(409, "needs_review");
+    }
     switch (op) {
       case "history.import.batch": return this.batch(session, body);
       case "history.import.status": return ok(this.progress(session));
@@ -336,6 +341,9 @@ class HistoryImport {
       const previous = mapped.get(session.id, record.id);
       const removed = tombstone.get(record.id, record.source, record.source_ref ?? null);
       if (removed) {
+        if (this.sql.prepare("SELECT 1 FROM cut_targets t, json_each(t.versions) v WHERE v.value=? LIMIT 1").get(removed.id)) {
+          return reject("needs_review");
+        }
         if (!previous || previous.remote_id === removed.id) {
           map.run(session.id, record.id, removed.id);
           deleted.run(session.id, record.id);
@@ -369,7 +377,9 @@ class HistoryImport {
         if (distill_excluded) excluded.add(found);
         return { id, status: "exists", remote_id: found };
       }
-      const result = this.hub.ingest([record], undefined, undefined, { importedScreenDigest: importedDigest });
+      const result = this.hub.ingest([record], undefined, undefined, { importedScreenDigest: importedDigest, cutImport: "history" });
+      const reason = result.rejected[0]?.errors[0];
+      if (reason === "reject_replay" || reason === "needs_review") return reject(reason);
       // A WeChat copy from another source can match without being the same record for migration.
       if (result.duplicates) return conflict();
       if (result.accepted !== 1) throw new Error("history_import_insert_invariant");

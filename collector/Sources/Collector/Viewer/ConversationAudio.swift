@@ -60,6 +60,7 @@ struct ConversationAudio {
     let recordingStart: Date
     let range: Range<Date>
     let present: Bool
+    let generation: Int
   }
 
   private struct Recording {
@@ -89,20 +90,30 @@ struct ConversationAudio {
     recordings = records.compactMap { record in
       guard let end = record.end, record.start < end else { return nil }
       let range = record.start..<end
+      #if SEGMENT_DELETE_PREVIEW
+      // Viewer dates lose sub-millisecond digits. Both the playback journal and the
+      // sample boundaries require the original microseconds on replacement records.
+      let start = AudioPolicy.date(record.tStart) ?? record.start
+      let preciseEnd = AudioPolicy.date(record.tEnd) ?? end
+      guard start < preciseEnd else { return (range, nil) }
+      let playbackRange = start..<preciseEnd
+      #else
+      let playbackRange = range
+      #endif
       let original = record.body ?? ""
       guard record.source == "mac.audio", devices.contains(record.device), let ref = record.sourceRef,
             let current = raw[record.id], !original.isEmpty,
             let originalRedactions = ConversationTranscript.redactedClocks(in: record, body: original),
             let currentRedactions = ConversationTranscript.redactedClocks(in: record, body: current),
-            let meta = try? storage.transcriptMetadata(reference: ref, start: record.tStart),
+            let (meta, generation) = try? storage.playbackRecording(reference: ref, recordID: record.id,
+                                                                   start: record.tStart, end: playbackRange.upperBound),
             meta.status == .done, meta.removing_original_audio != true,
-            meta.saved_transcript_id.map({ $0 == record.id }) ?? true,
-            AudioPolicy.date(meta.t_start) == record.start, AudioPolicy.date(meta.t_end) == end,
             !AudioPolicy.shouldDelete(meta, now: now, retentionDays: retentionDays)
       else { return (range, nil) }
       let clips = meta.segments.flatMap { segment -> [Clip] in
         guard let start = AudioPolicy.date(segment.t_start), let end = AudioPolicy.date(segment.t_end), start < end else { return [] }
-        let captured = start..<end
+        let captured = (start..<end).clamped(to: playbackRange)
+        guard !captured.isEmpty else { return [] }
         let present = storage.containsSegment(segment, in: meta)
         let intervals: [Range<Date>]
         if segment.track == .mic {
@@ -112,9 +123,9 @@ struct ConversationAudio {
         } else {
           intervals = meta.isMeeting(segment) ? [captured] : []
         }
-        return intervals.map { Clip(segment: segment, meta: meta, recordingStart: start, range: $0, present: present) }
+        return intervals.map { Clip(segment: segment, meta: meta, recordingStart: start, range: $0, present: present, generation: generation) }
       }
-      return (range, Recording(clips: clips, redactions: originalRedactions + currentRedactions))
+      return (playbackRange, Recording(clips: clips, redactions: originalRedactions + currentRedactions))
     }
   }
 
@@ -153,7 +164,7 @@ struct ConversationAudio {
       let overlap = clip.range.clamped(to: range)
       let destination = Self.frames(overlap.lowerBound.timeIntervalSince(range.lowerBound))
       let first = Self.frames(overlap.lowerBound.timeIntervalSince(clip.recordingStart))
-      let samples = WorkerLogic.trimPadding(try AudioCodec.decode(storage.readSegment(clip.segment.file, meta: clip.meta)))
+      let samples = try storage.readSamples(clip.segment.file, meta: clip.meta)
       let count = min(Self.frames(overlap.upperBound.timeIntervalSince(overlap.lowerBound)),
                       max(0, samples.count - first), max(0, mixed.count - destination))
       guard count > 0 else { return nil }
@@ -163,7 +174,7 @@ struct ConversationAudio {
     }
     try Task.checkCancellation()
     // Metadata or segment deletion can race with an explicit playback request.
-    guard clips.allSatisfy({ storage.containsSegment($0.segment, in: $0.meta) }) else { return nil }
+    guard clips.allSatisfy({ storage.containsSegment($0.segment, in: $0.meta) && (try? storage.audioGeneration($0.meta)) == $0.generation }) else { return nil }
     return WorkerLogic.wav(mixed)
   }
 

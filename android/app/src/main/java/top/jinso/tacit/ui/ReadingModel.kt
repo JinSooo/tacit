@@ -12,6 +12,17 @@ import top.jinso.tacit.data.ConversationSummary
 class ReadingModel : ViewModel() {
     var detail by mutableStateOf<HistoryRecord?>(null)
     private var openConversation by mutableStateOf<List<HistoryRecord>>(emptyList())
+    internal var segmentSession by mutableStateOf<SegmentDeleteSession?>(null)
+    internal fun withdrawSegment(ids: Set<String>) {
+        if (detail?.id in ids) detail = null
+        if (conversation.any { it.id in ids }) {
+            transcriptEdits.cancel()
+            conversation = emptyList()
+            searchTarget = null
+        }
+        recorded = recorded?.withoutActivityRecords(ids)
+    }
+
     internal var transcriptEdits = TranscriptEdits()
         private set
     var conversation: List<HistoryRecord>

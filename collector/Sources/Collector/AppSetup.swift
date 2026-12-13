@@ -212,6 +212,10 @@ enum AppSetup {
     p.currentDirectoryURL = URL(fileURLWithPath: bundled.runtime)
     var environment = ProcessInfo.processInfo.environment
     environment["RA_DATA_DIR"] = config.dataDir.path
+    #if SEGMENT_DELETE_PREVIEW
+    // The bundled backend opens its side only with this and a non-default data directory (6.15).
+    environment["TACIT_SEGMENT_DELETE_PREVIEW"] = "1"
+    #endif
     p.environment = environment
     return SetupStatus.run(p, dataDirectory: config.dataDir)
   }

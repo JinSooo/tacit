@@ -115,7 +115,8 @@ export interface ServiceLayout { app: string; runtime: string; bun: string; data
 
 export function plist(job: Job, l: ServiceLayout): string {
   const cli = join(l.runtime, "hub/src/cli.ts");
-  const program = job === "collector" ? [join(l.app, "Contents/MacOS/Tacit")] : [l.bun, cli, job === "hub" ? "serve" : "distill"];
+  const program = job === "collector" ? [join(l.app, "Contents/MacOS/Tacit"), "--data-dir", l.data]
+    : [l.bun, cli, job === "hub" ? "serve" : "distill"];
   const path = job === "collector" ? [dirname(l.bun), ...SYSTEM_BIN_DIRS].join(":") : l.path;
   const body: string[] = [
     `  <key>Label</key><string>${label(job)}</string>`,
@@ -490,7 +491,9 @@ export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted
       if (existsSync(file)) { rmSync(file); changed.add(job); }
       continue;
     }
-    const text = plist(job, layout);
+    const text = job === "hub" && env.TACIT_SEGMENT_DELETE_PREVIEW === "1"
+      ? plist(job, { ...layout, hubEnv: { ...hubEnv, TACIT_SEGMENT_DELETE_PREVIEW: "1" } })
+      : plist(job, layout);
     let before: string | null = null;
     try { before = readFileSync(file, "utf8"); } catch {}
     if (before !== text) { writeFileSync(file, text); changed.add(job); }

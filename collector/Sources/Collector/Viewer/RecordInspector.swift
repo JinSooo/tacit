@@ -1019,6 +1019,13 @@ struct ConversationBody: View {
       highlighted = nil
       rawHighlightRows = []
     }
+    #if SEGMENT_DELETE_PREVIEW
+    .segmentCutHold(.draft, roots: Set([lineEdit?.target.root, nameEdit?.root].compactMap { $0 })) {
+      lineEdit = nil
+      nameEdit = nil
+    }
+    .segmentCutHold(.share, roots: sharing ? Set(c.recordIds) : []) { sharing = false }
+    #endif
   }
 
   private var hasEditableLine: Bool {
@@ -1063,7 +1070,7 @@ struct ConversationBody: View {
               let row = rows.firstIndex(where: { $0.record.id == nameEdit.root && $0.index == nameEdit.index }) {
       .init(row: row, height: 68 + (nameEdit.error == nil ? 0 : 18), view: AnyView(aliasEditor(nameEdit)))
     } else { nil }
-    return ConversationOriginalText(text: original, highlights: rawHighlightRows.sorted().compactMap { ranges[$0] },
+    var view = ConversationOriginalText(text: original, highlights: rawHighlightRows.sorted().compactMap { ranges[$0] },
                                     accent: accent, reference: originalView,
                                     intensity: highlighted?.needsOriginal == true ? 1 : 0,
                                     lines: lines, editor: editor, edit: { index in
@@ -1076,6 +1083,17 @@ struct ConversationBody: View {
       guard lineEdit == nil, nameEdit == nil, rows.indices.contains(index) else { return }
       Task { await saveSpeaker(rows[index], speaker: speaker) }
     })
+    #if SEGMENT_DELETE_PREVIEW
+    if let binding = store.segmentActionBinding, record.sensitivity != "private" {
+      view.cut = { selection in
+        guard store.segmentCutFlow == nil, lineEdit == nil, nameEdit == nil,
+              let points = SegmentCutFlow.points(selection, rows: rows, ranges: ranges) else { return }
+        playback.stop()
+        store.segmentCutFlow = SegmentCutFlow(api: store.api, binding: binding, rows: rows, first: points.first, last: points.last)
+      }
+    }
+    #endif
+    return view
   }
 
   private static func participantNames(_ record: ConversationDetail.Raw) -> [String: String] {

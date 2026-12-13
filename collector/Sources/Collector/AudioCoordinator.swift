@@ -195,7 +195,18 @@ final class AudioCoordinator: @unchecked Sendable {
       .appendingPathComponent("audio-generation-\(route.generation)", isDirectory: true)
   }
 
+  #if SEGMENT_DELETE_PREVIEW
+  /// The app clears read caches of a replaced root through this.
+  var segmentCutInstalled: @Sendable (String) -> Void = { _ in }
+  /// The storage of the current route, for the cut sync. Never call it on the audio queue.
+  func segmentCutStore() -> AudioStore? { queue.sync { store } }
+  #endif
   private func adopt(_ route: HubBinding.Route, storage: AudioStore) {
+    #if SEGMENT_DELETE_PREVIEW
+    // Ahead of every scan, upload and worker launch that the queue runs after this block.
+    let installed = segmentCutInstalled
+    queue.async { SegmentCutSync.recover(storage, installed: installed) }
+    #endif
     store = storage
     audioRoute = route
     audioRecorder = nil
@@ -471,7 +482,7 @@ final class AudioCoordinator: @unchecked Sendable {
       current = meta
     }
     let file = String(format: "%@-%04d.enc", track.rawValue, meta.segments.filter { $0.track == track }.count + 1)
-    try store.writeSegment(AudioCodec.encode(samples), file: file, meta: meta)
+    try store.capture(samples, file: file, meta: meta, start: start, end: end)
     meta.segments.append(AudioSegment(file: file, track: track, start: start, end: end, dbfs: AudioPipeline.dbfs(samples)))
     let now = time ?? Date()
     let read = readMeetingMicrophone ?? (enabled && !startGuard.blocked ? microphoneInputBundles : nil)
@@ -849,8 +860,7 @@ final class AudioCoordinator: @unchecked Sendable {
           defer { lease.releaseWorkerLock() }
           let (meta, clip) = try storage.resolveRecoveryPlayback(request)
           try policy.check(meta)
-          let input = try storage.readRecoveryClip(clip, in: meta)
-          return WorkerLogic.wav(WorkerLogic.trimPadding(try AudioCodec.decode(input)))
+          return try WorkerLogic.wav(storage.readSamples(clip.id, meta: meta, selected: clip))
         }, completion: { result in
           guard (try? self.config.hubRoute()) == route else {
             continuation.resume(throwing: RecordingRecoveryError.expired); return

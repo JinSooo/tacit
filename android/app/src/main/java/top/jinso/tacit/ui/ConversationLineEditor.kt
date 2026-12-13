@@ -6,6 +6,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 
 import top.jinso.tacit.ui.components.TacitMenu
 
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -48,6 +49,7 @@ internal data class ConversationLineDraft(
     val awaiting: TranscriptLineConflict? = null,
 )
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun ConversationOriginalLine(
     text: AnnotatedString,
@@ -61,6 +63,8 @@ internal fun ConversationOriginalLine(
     onEdit: (() -> Unit)? = null,
     onName: (() -> Unit)? = null,
     onSpeaker: (() -> Unit)? = null,
+    onCutStart: (() -> Unit)? = null,
+    onCutEnd: (() -> Unit)? = null,
 ) {
     val strings = uiStrings()
     val context = LocalContext.current
@@ -71,7 +75,12 @@ internal fun ConversationOriginalLine(
     val haptic = LocalHapticFeedback.current
     DisableSelection {
         Box(modifier.fillMaxWidth()) {
-            val hold = if (active) Modifier
+            val hold = if (top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW && active && onCutStart != null) {
+                Modifier.combinedClickable(
+                    onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onCutStart() },
+                    onClick = { if (onCutEnd == null) menu = true else onCutEnd() },
+                )
+            } else if (active) Modifier
                 .pointerInput(Unit) { detectTapGestures(onLongPress = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }) }
                 .semantics { onLongClick(menuLabel) { menu = true; true } }
                 else Modifier

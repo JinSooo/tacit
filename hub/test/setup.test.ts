@@ -37,6 +37,32 @@ function fixture() {
     agents: join(home, "Library/LaunchAgents"), cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
+test.skipIf(process.platform === "win32")("collector launch agent reopens the configured data directory", async () => {
+  const f = fixture();
+  try {
+    const data = join(f.root, "Test & Audio");
+    await f.run({ env: { RA_DATA_DIR: data } });
+    const file = join(f.agents, "top.jinso.tacit.collector.plist");
+    const args = spawnSync("/usr/bin/plutil", ["-extract", "ProgramArguments", "json", "-o", "-", file]);
+    expect(JSON.parse(args.stdout.toString())).toEqual([join(f.app, "Contents/MacOS/Tacit"), "--data-dir", data]);
+  } finally { f.cleanup(); }
+});
+
+test.skipIf(process.platform === "win32")("SegmentDeleteHub setup forwards only an explicit preview=1 to the hub agent", async () => {
+  const f = fixture();
+  try {
+    const key = "TACIT_SEGMENT_DELETE_PREVIEW";
+    const read = (job: string) => readFileSync(join(f.agents, `top.jinso.tacit.${job}.plist`), "utf8");
+    for (const value of ["1", undefined, "0", "true", " 1", ""]) {
+      await f.run({ env: { RA_DATA_DIR: f.data, ...(value === undefined ? {} : { [key]: value }) },
+        shellEnv: () => ({ [key]: "1" }) });
+      if (value === "1") expect(read("hub")).toContain(`<key>${key}</key><string>1</string>`);
+      else expect(read("hub")).not.toContain(key);
+      for (const job of ["collector","distill"]) expect(read(job)).not.toContain(key);
+    }
+  } finally { f.cleanup(); }
+});
+
 // 回归：中枢的 launchd 任务没有 PATH，设置页“测试连接”调 codex 时报“无法启动 codex”，整理进程却正常。2026-11-10 在真实界面上发现。
 test.skipIf(process.platform === "win32")("中枢和整理进程带同一个 PATH，采集端由应用包启动", () => {
   const layout = { app: "/Applications/Tacit.app", runtime: "/Applications/Tacit.app/Contents/Resources/runtime",

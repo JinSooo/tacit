@@ -59,6 +59,9 @@ struct RootView: View {
     .sheet(item: Binding(get: { store.recentDeletionRequest }, set: { store.recentDeletionRequest = $0 })) { request in
       RecentDeletionSheet(binding: request.binding)
     }
+    #if SEGMENT_DELETE_PREVIEW
+    .segmentCutPresentation(store)
+    #endif
     .sheet(item: Binding(get: { store.segmentActionRequest }, set: { store.segmentActionRequest = $0 }), onDismiss: {
       segmentActionMessage = store.segmentActionNotice
       store.segmentActionNotice = nil

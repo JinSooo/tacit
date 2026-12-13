@@ -1,12 +1,15 @@
 import { receiptTransaction } from "./history-durability.ts";
 import { lstatSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { DistillStore } from "./distill/store.ts";
 import { excludedDistillRoot, markDistillExclusions } from "./distill/segment-exclusion.ts";
 import { HubDB } from "./db.ts";
 import type { HistoryChange } from "./devices/history-import.ts";
 import { projectionWithdrawal } from "./devices/projection-store.ts";
+import { replaceFile, syncDirectory } from "./file-operations.ts";
+import { cutLedgerDirectory } from "./incremental-backup.ts";
+import { cutRestoreBlocked, withCutRestore, type CutRestore, type RestoreNotice } from "./segment-cut-ledger-mirror.ts";
 import { openSecretStore } from "./secrets/index.ts";
 
 type Item = { id: string; status: "applied" | "already" | "missing" };
@@ -27,11 +30,31 @@ function page(input: string): HistoryChange[] {
   throw new ReconcileError("invalid_changes");
 }
 
-export function reconcileHistory(file: string, key: string, changes: HistoryChange[]): { items: Item[] } {
+export function reconcileHistory(file: string, key: string, changes: HistoryChange[], options: CutRestore = { liveDir: process.env.RA_DATA_DIR }): { items: Item[] } & RestoreNotice {
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw new ReconcileError("history_reconcile_missing");
   for (const suffix of ["-wal", "-shm", "-journal"]) {
     if (lstatSync(file + suffix, { throwIfNoEntry: false })) throw new ReconcileError("snapshot_not_frozen");
   }
+  const stat = lstatSync(file, { bigint: true });
+  const keyDir = dirname(file);
+  const directory = cutLedgerDirectory(keyDir, key) ?? keyDir;
+  return withCutRestore({ file, key, directory, keyDir, frozen: true }, options, ready => {
+    const result = applyHistory(ready.file, key, changes, ready.recheck);
+    if (ready.file !== file) {
+      const current = lstatSync(file, { bigint: true });
+      if (current.dev !== stat.dev || current.ino !== stat.ino || current.ctimeNs !== stat.ctimeNs ||
+          current.nlink !== 1n || ["-wal", "-shm", "-journal"].some(s => lstatSync(file+s, {throwIfNoEntry:false}))) {
+        throw new ReconcileError("snapshot_not_frozen");
+      }
+      ready.recheck();
+      replaceFile(ready.file, file);
+      syncDirectory(keyDir);
+    }
+    return ready.warning ? { ...result, warning: ready.warning } : result;
+  });
+}
+
+function applyHistory(file: string, key: string, changes: HistoryChange[], recheck: () => void) {
   let hub: HubDB;
   try { hub = new HubDB(file, key, { fileMustExist: true, frozen: true }); }
   catch (error) {
@@ -99,6 +122,7 @@ export function reconcileHistory(file: string, key: string, changes: HistoryChan
         prepareWithdrawal();
         projectionWithdrawal(hub.db, () => markDistillExclusions(store, excluded, Date.now()));
       }
+      recheck();
       return { items };
     });
   } finally {
@@ -132,13 +156,13 @@ export async function runHistoryReconcile(
   try { key = readKey ? readKey(directory) : openSecretStore({ dataDir: directory }).read("db-key"); }
   catch { throw new ReconcileError("history_reconcile_key_unavailable"); }
   if (!key) throw new ReconcileError("history_reconcile_key_unavailable");
-  output(JSON.stringify(reconcileHistory(join(directory, "history.db"), key, changes)));
+  output(JSON.stringify(reconcileHistory(join(directory, "history.db"), key, changes, {liveDir: process.env.RA_DATA_DIR})));
 }
 
 export async function historyReconcileCommand(argv: string[]) {
   try { await runHistoryReconcile(argv); }
   catch (error) {
-    process.stderr.write((error instanceof ReconcileError ? error.message : "history_reconcile_failed") + "\n");
+    process.stderr.write((error instanceof ReconcileError || error instanceof Error && error.message === cutRestoreBlocked ? error.message : "history_reconcile_failed") + "\n");
     process.exitCode = 1;
   }
 }

@@ -40,7 +40,7 @@ extension AudioStore {
                                     purgeBefore: Date?, deleting: [String]) throws -> [RecoverableRecording] {
     try withRecoveryListing { listingFingerprint in
       try recoveryMetadata(from: from, to: to).compactMap { meta in
-        guard let start = AudioPolicy.date(meta.t_start), start >= from, start < to,
+        guard try isLegacy(directory(for: meta)), let start = AudioPolicy.date(meta.t_start), start >= from, start < to,
               let end = meta.t_end, meta.canRecoverRecording, !deleting.contains(meta.id),
               !AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: retentionDays, purgeBefore: purgeBefore) else { return nil }
         let retained = try recoveryFingerprints(in: meta, read: listingFingerprint)
@@ -58,7 +58,7 @@ extension AudioStore {
   /// Checks the confirmed metadata before model preparation. Clip bytes are verified in resolveRecovery.
   public func recoveryMetadata(for request: RecordingRecoveryRequest) throws -> AudioMetadata {
     let directory = try recoveryDirectory(day: String(request.start.prefix(10)), id: request.id)
-    guard let meta = try? readMetadata(at: directory, readOnly: true), meta.canRecoverRecording,
+    guard try isLegacy(directory), let meta = try? readMetadata(at: directory, readOnly: true), meta.canRecoverRecording,
           Self.fingerprint(try meta.encoded()) == request.version, !request.clips.isEmpty,
           Set(request.clips.map(\.id)).count == request.clips.count else { throw RecordingRecoveryError.expired }
     return meta

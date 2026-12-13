@@ -241,6 +241,7 @@ final class Worker {
                        start: AudioPolicy.date(original.t_start)!, end: AudioPolicy.date(original.t_end),
                        context: RecordContext(app: app), title: record["title"] as! String,
                        body: record["body"] as! String, capture: Capture(method: "asr"))
+    let originalBody = plain.body
     plain = RecordRedaction.record(plain)
     record["title"] = plain.title; record["body"] = plain.body
     record["sensitivity"] = plain.sensitivity; record["redactions"] = plain.redactions
@@ -254,7 +255,13 @@ final class Worker {
     guard receipt.accepted == 1 || receipt.verified_duplicates == 1 else { throw RecordingRecoveryError.unconfirmedSelection }
     var completed = original
     try completed.finishRecovery(at: Date())
+    if receipt.accepted == 1, plain.body == originalBody {
+      try? store.saveSegmentLocators(speech, for: completed, rootID: original.id)
+    }
     try store.updateMetadata(completed)
+    #if SEGMENT_DELETE_PREVIEW
+    if receipt.accepted == 1 { await registerSegmentCut(completed) }
+    #endif
   }
 
   func run() async throws -> Int {
@@ -358,7 +365,10 @@ final class Worker {
             }
             let response = try await post("/v1/ingest", ["device": device, "records": [record]], trace: trace)
             guard let receipt = DeliveryReceipt.decode(response, batchCount: 1), receipt.rejected.isEmpty else { throw WorkerError.response }
-            if let recordID = record["id"] as? String { saved = (recordID, receipt, !speech.isEmpty) }
+            if let recordID = record["id"] as? String {
+              saved = (recordID, receipt, !speech.isEmpty)
+              if receipt.accepted == 1 { try? store.saveSegmentLocators(ordered, for: meta, rootID: recordID) }
+            }
           }
         }
         guard try conversationExists(meta) else { continue }
@@ -369,6 +379,9 @@ final class Worker {
           completed.confirmSavedTranscript(saved.recordID, receipt: saved.receipt, hasSpeech: saved.hasSpeech)
         }
         try store.updateMetadata(completed)
+        #if SEGMENT_DELETE_PREVIEW
+        if completed.status == .done, saved?.receipt.accepted == 1 { await registerSegmentCut(completed) }
+        #endif
         if completed.status == .done, let index = transientIndex ?? completed.relisten, !index.initiallyCollapsed.isEmpty {
           await publishInitialRelisten(&completed, transient: transientIndex)
         }
@@ -411,10 +424,14 @@ final class Worker {
       var usage = rusage(); getrusage(RUSAGE_SELF, &usage)
       fputs("\(meta.id) \(meta.status.rawValue) segments=\(meta.segments.count) seconds=\(String(format: "%.3f", Date().timeIntervalSince(start))) peak_rss_bytes=\(usage.ru_maxrss)\n", stderr)
     }
+    #if SEGMENT_DELETE_PREVIEW
+    await registerPendingSegmentCuts()
+    #endif
     // 旧版写进历史的对话按新规则重认，每次最多花 5 分钟，剩下的下次接着做。
     let relabelUntil = Date().addingTimeInterval(300)
     var relabelLeft = false
     for meta in (all.reversed() + newlySavedMeetings) where meta.status == .done && meta.manually_recovered != true {
+      guard (try? store.audioGeneration(meta)) == 0 else { continue }
       guard Date() < relabelUntil else { relabelLeft = true; break }
       if sync.delete_conversations.contains(meta.id) || AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: sync.retention_days, purgeBefore: AudioPolicy.date(sync.purge_before)) { continue }
       let current = (try? cacheURL(meta)).flatMap { try? store.readPrivateData(at: $0) }.flatMap { try? JSONDecoder().decode(SpeakerCache.self, from: $0) }
@@ -442,7 +459,7 @@ final class Worker {
       FileManager.default.createFile(atPath: marker.path, contents: Data(), attributes: [.posixPermissions: 0o600])
     }
     for request in sync.sample_requests {
-      guard var meta = all.first(where: { $0.id == request.conversation_ref }), meta.status != .open, meta.removing_original_audio != true, meta.manually_recovered != true,
+      guard var meta = all.first(where: { $0.id == request.conversation_ref }), (try? store.audioGeneration(meta)) == 0, meta.status != .open, meta.removing_original_audio != true, meta.manually_recovered != true,
         !sync.delete_conversations.contains(meta.id), !AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: sync.retention_days, purgeBefore: AudioPolicy.date(sync.purge_before)) else { continue }
       do {
         meta.segments.sort { AudioPolicy.date($0.t_start)! == AudioPolicy.date($1.t_start)! ? $0.file < $1.file : AudioPolicy.date($0.t_start)! < AudioPolicy.date($1.t_start)! }
@@ -481,3 +498,43 @@ final class Worker {
     return failures
   }
 }
+
+#if SEGMENT_DELETE_PREVIEW
+extension Worker {
+  enum SegmentRegistrationResult: Equatable { case registered, rejected, retry, skipped }
+
+  /// 6.15 `audio.cut.register`. Log only a fixed category for terminal rejections.
+  @discardableResult
+  func registerSegmentCut(_ meta: AudioMetadata, log: (String) -> Void = { fputs($0 + "\n", stderr) }) async -> SegmentRegistrationResult {
+    guard store.segmentRegistrationPending(meta) else { return .skipped }
+    let body: Data
+    do { body = try store.segmentRegistration(for: meta).json() }
+    catch SegmentCutError.blocked { return .retry }
+    catch AudioError.busy { return .retry }
+    catch {
+      // Missing proofs do not appear later; mark them so each run does not rebuild them.
+      log("segment registration rejected: needs_review")
+      try? store.markSegmentRegistered(meta)
+      return .rejected
+    }
+    do {
+      _ = try await hub.request("/v1/audio/cut/register", body: body)
+      try? store.markSegmentRegistered(meta)
+      return .registered
+    } catch let refused as AudioRequestRefused where [400, 404, 409].contains(refused.status) {
+      log("segment registration rejected: refused")
+      try? store.markSegmentRegistered(meta)
+      return .rejected
+    } catch {
+      return .retry
+    }
+  }
+
+  func registerPendingSegmentCuts(limit: Int = 20) async {
+    guard let all = try? store.conversations() else { return }
+    for meta in all.filter(store.segmentRegistrationPending).prefix(limit) {
+      if await registerSegmentCut(meta) == .retry { return }
+    }
+  }
+}
+#endif

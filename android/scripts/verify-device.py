@@ -72,6 +72,7 @@ def adb_path():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--class', dest='test_class', help='Fully qualified test class, optionally followed by #method')
+    parser.add_argument('--powercut', help='SegmentDeletePowerLossDeviceTest only: seed|stopAt|verify:N:PHASE:abort|commit|unknown')
     args = parser.parse_args()
     if args.test_class and not re.fullmatch(r'[A-Za-z0-9_.]+(?:#[A-Za-z0-9_]+)?', args.test_class):
         parser.error('Expected one fully qualified class or class#method')
@@ -87,9 +88,17 @@ def main():
     else:
         raise RuntimeError('Connect exactly one device, or select the intended device with ANDROID_SERIAL')
     command = [adb, '-s', serial]
+    if args.powercut is not None:
+        if (args.test_class != 'top.jinso.tacit.audio.SegmentDeletePowerLossDeviceTest'
+                or not re.fullmatch(r'(seed|stopAt|verify):[1-9][0-9]*:[A-Z]+:(abort|commit|unknown)', args.powercut)
+                or serial != 'emulator-5556'
+                or subprocess.check_output(command + ['emu', 'avd', 'name'], text=True).splitlines()[0] != 'tacit-e2e-1210'):
+            parser.error('Expected a power cut test on the dedicated tacit-e2e-1210 emulator')
     for relative in ['app/build/outputs/apk/debug/app-debug.apk', 'app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk']:
         subprocess.run(command + ['install', '-r', str(BASE / relative)], check=True)
     selector = ['-e', 'class', args.test_class] if args.test_class else []
+    if args.powercut:
+        selector += ['-e', 'powercut', args.powercut]
     run = subprocess.run(command + ['shell', 'am', 'instrument', '-w', '-r'] + selector +
                          ['top.jinso.tacit.test/androidx.test.runner.AndroidJUnitRunner'],
                          text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

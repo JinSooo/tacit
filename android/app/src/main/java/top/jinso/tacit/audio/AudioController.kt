@@ -311,7 +311,11 @@ internal class AudioRuntime private constructor(val context: Context) {
     val control = Any()
     val playback = SamplePlayback()
     private val barrier = LocalAudioBarrier(lock, ::initializeLocked)
-    val store = EncryptedAudioStore(context, playback::stopClip) { barrier.done }
+    val store = EncryptedAudioStore(context, { id ->
+        playback.stopClip(id)
+        if (top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW) playback.stopTranscript { it.continuation?.clipId == id }
+    }) { barrier.done }
+    internal val segmentDelete by lazy { SegmentDeleteAudio(store, app.vault, lock) }
     val ledger = AudioLedger(store)
     val queries = AudioQueries(store, ledger, ::retentionDays, ::voiceprint)
     @Volatile private var activityAudioPending = false
@@ -695,7 +699,7 @@ internal class AudioRuntime private constructor(val context: Context) {
      * Called on the microphone thread. Encryption and disk writes happen on the worker so a slow write
      * can never stall AudioRecord and drop audio; the caller may reuse [pcm] as soon as this returns.
      */
-    fun captured(pcm: ShortArray, start: Long, token: Long, captureRun: String, final: Boolean = false) {
+    fun captured(pcm: ShortArray, start: Long, token: Long, captureRun: String, final: Boolean = false, firstFrame: Long? = null) {
         if (token != generation || (!requested && !final) || !allowed()) return
         val copy = pcm.copyOf()
         val captureElapsed = SystemClock.elapsedRealtime().takeUnless { final }
@@ -708,6 +712,7 @@ internal class AudioRuntime private constructor(val context: Context) {
                 val clip = synchronized(lock) {
                     if (token == generation && allowed() && !isForgotten(start, start + copy.size * 1000L / SAMPLE_RATE)) {
                         store.add(copy, start, scope, captureRun, captureElapsed,
+                            firstFrame = firstFrame,
                             initialStage = when {
                                 models.current() != null -> AudioStage.QUEUE
                                 preparation.value.busy -> AudioStage.MODEL_PREPARATION

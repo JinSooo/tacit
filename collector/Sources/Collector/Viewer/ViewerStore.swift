@@ -406,6 +406,9 @@ struct HistoryRecordFocus: Equatable {
   private var showsDayRecords = false
   /// 删除最近的记录的确认框挂在主窗口根上：侧栏暂停菜单和菜单栏面板都从这里弹，侧栏收起时也弹得出来。
   var recentDeletionRequest: RecentDeletionSheet.Request?
+  #if SEGMENT_DELETE_PREVIEW
+  var segmentCutFlow: SegmentCutFlow?
+  #endif
   var segmentActionRequest: SegmentActionRequest?
   var segmentActionNotice: String?
   var issueReportRequest: IssueReportRequest?
@@ -562,6 +565,10 @@ struct HistoryRecordFocus: Equatable {
   }
 
   func resetForBindingChange() {
+    #if SEGMENT_DELETE_PREVIEW
+    segmentCutFlow?.close()
+    segmentCutFlow = nil
+    #endif
     closeSegmentAction(notice: L10n.segmentConnectionChanged)
     bindingRevision += 1
     stopProjectCheck()

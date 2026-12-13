@@ -312,6 +312,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     widgetPublisher?.refresh()
   }
 
+  #if SEGMENT_DELETE_PREVIEW
+  /// docs/contracts.md 6.14 and 6.15, test builds only.
+  lazy var segmentCuts = SegmentCutSync(.init(
+    link: { [deviceSession] in
+      guard let connection = try? await deviceSession.connection() else { return nil }
+      let route = connection.route
+      let hubID = await connection.client.hubID
+      return .init(device: connection.deviceID, hub: hubID, send: { op, body in
+        do {
+          guard let reply = try await deviceSession.send(op: op, body: body, on: route) else {
+            throw SegmentCutSync.Refusal(status: 0, code: nil)
+          }
+          return reply.bodyData
+        } catch DeviceClientError.operationError(_, let status, let message) {
+          throw SegmentCutSync.Refusal(status: status, code: message)
+        }
+      })
+    },
+    store: { [audio, config] in
+      audio.segmentCutStore() ?? (try? config.hubRoute()).flatMap { try? ConversationAudioSource(config: config, route: $0).scope().storage }
+    },
+    withdrawUploads: { [hub] ids in try hub.withdrawQueuedVersions(ids) },
+    withdrawViewer: { [weak self] in try await self?.withdrawViewerForSegmentCut() },
+    installed: { [weak self] _ in
+      Task { @MainActor in self?.viewerDataSource.notifyLocalWrite() }
+    },
+    stateFile: config.dataDir.appendingPathComponent("segment-cut-sync.json")))
+
+  /// A viewer reset: everything on screen from the old projection, then the cache and widget.
+  @MainActor func withdrawViewerForSegmentCut() async throws {
+    SegmentCutWithdrawal.shared.withdraw(all: true)
+    _ = try await clearLocalViewerCache()
+  }
+
+  /// Before the viewer, background services, sharing, backup, scans and uploads.
+  @MainActor private func recoverSegmentCutsAtLaunch() {
+    audio.segmentCutInstalled = { [weak self] _ in
+      Task { @MainActor in self?.viewerDataSource.notifyLocalWrite() }
+    }
+    segmentCuts.startPolling { [config] in
+      // A one-second poll would exhaust the remote mailbox's daily request budget.
+      let visible = await MainActor.run { WindowVisibility.visible }
+      let remote = (try? config.hubRoute())?.remote != nil
+      return .seconds(remote ? (visible ? 15 : 60) : (visible ? 1 : 15))
+    }
+  }
+  #endif
+
   @MainActor func clearLocalViewerCache() async throws -> Int64 {
     try switchWriteGate.begin()
     defer { switchWriteGate.end() }
@@ -430,6 +478,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   @MainActor private func finishLaunchingAfterRecovery(recoveryMessage: String?) {
+    #if SEGMENT_DELETE_PREVIEW
+    recoverSegmentCutsAtLaunch()
+    #endif
     let firstPreparedAt = AppSetup.firstPreparationDate(in: config.dataDir)
     let initialChoice = AppSetup.awaitInitialHistoryChoice(in: config.dataDir) {
       let alert = NSAlert()

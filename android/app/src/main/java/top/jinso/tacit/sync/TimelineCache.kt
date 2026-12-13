@@ -228,7 +228,24 @@ internal class TimelineCache(
     private val mutable = MutableStateFlow(TimelineSnapshot())
     val snapshots = mutable.asStateFlow()
 
+    private var retired = false
+
+    /** A new generation must use a new cache instance. Never let an in-flight old page fill it. */
+    @Synchronized fun retireForSegmentDelete() {
+        retired = true
+        clearMemory()
+        check(!disk.discard().incomplete && disk.storedBytes() == 0L)
+    }
+
+    /** The coordinator holds its sync mutex until all pages of the reset have been acknowledged. */
+    @Synchronized fun clearForSegment() {
+        clearMemory()
+        publish(true)
+        check(!disk.discard().incomplete && disk.storedBytes() == 0L)
+    }
+
     @Synchronized fun bind(device: String?) {
+        check(!retired)
         if (bound && owner == device) {
             prune()
             return
@@ -281,11 +298,13 @@ internal class TimelineCache(
     }
 
     @Synchronized fun reset(epoch: Long) {
+        check(!retired)
         clear()
         cursor = ProjectionCursor(epoch)
     }
 
     @Synchronized fun apply(epoch: Long, seq: Long, changes: JSONArray, syncedAt: Long? = null) {
+        check(!retired)
         val changedEpoch = cursor.epoch != 0L && epoch != cursor.epoch
         val previous = if (changedEpoch) ProjectionCursor() else cursor
         val next = if (changedEpoch) mutableMapOf() else days.toMutableMap()
@@ -318,6 +337,7 @@ internal class TimelineCache(
     }
 
     @Synchronized fun invalidate(epoch: Long, toSeq: Long, items: JSONArray) {
+        check(!retired)
         if (cursor.epoch != 0L && cursor.epoch != epoch) {
             reset(epoch)
             return

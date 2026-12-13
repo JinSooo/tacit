@@ -37,3 +37,10 @@ let package = Package(
     .testTarget(name: "CollectorCoreTests", dependencies: ["CollectorCore"], swiftSettings: v5),
   ]
 )
+
+// build.sh builds every product. Only register the fault injector for an
+// explicit debug build (it needs @testable access to AudioStore).
+// SEGMENT_CUT_POWER_LOSS=1 ./swift.sh build --product SegmentCutPowerLoss
+if ProcessInfo.processInfo.environment["SEGMENT_CUT_POWER_LOSS"] == "1" {
+  package.targets.append(.executableTarget(name: "SegmentCutPowerLoss", dependencies: ["AudioStore"], swiftSettings: v5))
+}

@@ -3,7 +3,7 @@ import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync,
   readdirSync, readSync, realpathSync, writeFileSync, writeSync,
 } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { parseArgs } from "node:util";
 import { backupError, copyPrivate, inspectDatabase, readManifest, readSecretFile, readStdinSecret, resolveBackupDbKey, verifyBackup } from "./backup.ts";
@@ -14,6 +14,7 @@ import { acquireBackupWork, acquireHistoryAccess, finishHistoryRestore, makeBack
 import { isValidTimeZone, resolveTimezone } from "./hub-json.ts";
 import { readHubBinding } from "./hub-binding.ts";
 import { parseHistoryBackupKey, sealHistoryBackupDbKey } from "./keys.ts";
+import { mirrorCutLedger, withCutRestore, type CutRestore, type RestoreNotice } from "./segment-cut-ledger-mirror.ts";
 import { SECRETS_FILE } from "./secrets/index.ts";
 
 const format = "tacit-incremental";
@@ -145,6 +146,16 @@ export function backupStatus(dataDir: string): BackupState | null {
     if (readStore(state.path).id !== state.store) throw fail("backup_destination_unavailable");
     return state;
   } catch { return { ...state, error: "backup_destination_unavailable" }; }
+}
+
+/** Resolve a configured volume only if it still belongs to this library. */
+export function cutLedgerDirectory(dataDir: string, key: string): string | null {
+  try {
+    const state = readState(dataDir);
+    if (!state) return null;
+    const store = readStore(state.path);
+    return store.id === state.store && storeKeyMatches(store, key) ? state.path : null;
+  } catch { return null; }
 }
 
 function configureBackup(dataDir: string, parent: string, key: string): BackupState {
@@ -310,6 +321,13 @@ export function saveIncrementalBackup(dataDir: string, parent?: string, schedule
       const dbKey = key ?? readSecretFile(dataDir);
       if (!storeKeyMatches(store, dbKey)) throw fail("backup_destination_other_library");
       state.last = publishPoint(dataDir, state.path, store, dbKey, now);
+      // Use the current database, not the earlier snapshot. A cut may have committed during the copy.
+      const releaseHistory = acquireHistoryAccess(dataDir);
+      try {
+        const db = openExistingHistory(join(dataDir, "history.db"), dbKey, false);
+        try { mirrorCutLedger(db, cutLedgerDirectory(dataDir, dbKey), dbKey); }
+        finally { db.close(); }
+      } finally { releaseHistory(); }
       delete state.error;
     } catch (error) {
       const code = (error as { code?: string }).code ?? "";
@@ -375,7 +393,7 @@ function reconstruct(path: string, point: StoredPoint, file: string): void {
   } finally { closeSync(fd); }
 }
 
-function materializePoint(path: string, id: string | undefined, scratch: string, secret: string, keyFormat: KeyFormat): { key: string; metadata: Metadata } {
+export function materializePoint(path: string, id: string | undefined, scratch: string, secret: string, keyFormat: KeyFormat): { key: string; metadata: Metadata } {
   const target = join(scratch, "history.db");
   if (id === undefined) {
     const manifest = readManifest(path);
@@ -445,17 +463,19 @@ function prepareDesktopHistory(file: string, key: string, destination: string, d
   try { fullSync(fd); } finally { closeSync(fd); }
 }
 
-export function restoreDesktopBackup(selection: string, dataDir: string, id: string | undefined, secret: string, keyFormat: KeyFormat): DatabaseSummary {
+export function restoreDesktopBackup(selection: string, dataDir: string, id: string | undefined, secret: string, keyFormat: KeyFormat,
+  options: CutRestore = {}): DatabaseSummary & RestoreNotice {
   requireLocal(dataDir);
   reapBackupWork(dataDir);
   const path = backupSource(selection);
   detached(realpathSync(path), realpathSync(dataDir));
   const releaseWork = acquireBackupWork(dataDir, "restore");
-  try { return installDesktopBackup(path, dataDir, id, secret, keyFormat); }
+  try { return installDesktopBackup(path, dataDir, id, secret, keyFormat, options); }
   finally { releaseWork(); }
 }
 
-function installDesktopBackup(path: string, dataDir: string, id: string | undefined, secret: string, keyFormat: KeyFormat): DatabaseSummary {
+function installDesktopBackup(path: string, dataDir: string, id: string | undefined, secret: string, keyFormat: KeyFormat,
+  options: CutRestore = {}): DatabaseSummary & RestoreNotice {
   const { path: scratch, close } = makeBackupWork(dataDir, "restore");
   try {
     const { key, metadata } = materializePoint(path, id, scratch, secret, keyFormat);
@@ -473,33 +493,39 @@ function installDesktopBackup(path: string, dataDir: string, id: string | undefi
       }
       const destinationKey = exists(destination) ? readSecretFile(dataDir) : loadConfig({ ...process.env, RA_DATA_DIR: dataDir }).dbKey;
       const file = join(scratch, "history.db");
-      prepareDesktopHistory(file, key, destination, destinationKey);
-      const install = join(scratch, "install");
-      mkdirSync(install, { mode: 0o700 });
-      const configPath = join(dataDir, "hub.json");
-      const config = exists(configPath) ? readJSON(configPath, 1024 * 1024) : {};
-      if (!config || typeof config !== "object" || Array.isArray(config)) throw backupError("backup_bundle_invalid");
-      const hub = { ...config } as Record<string, unknown>;
-      if (metadata.timezone === null) delete hub.timezone;
-      else hub.timezone = metadata.timezone;
-      writeSynced(join(install, "hub.json"), asJson(hub));
-      if (metadata.models !== null) {
-        const models = JSON.parse(metadata.models);
-        if (!models || typeof models !== "object" || Array.isArray(models)) throw backupError("backup_bundle_invalid");
-        writeSynced(join(install, "models.json"), metadata.models);
-      }
-      replaceFile(file, join(install, "history.db"));
-      syncDirectory(install);
-      const pending = join(dataDir, restoreDirectory);
-      replaceFile(install, pending);
-      syncDirectory(dataDir);
-      try { replaceFile(join(pending, "history.db"), destination); }
-      finally {
+      return withCutRestore({ file, key, keyDir: dataDir, directory: id ? path : dirname(path),
+        original: id ? undefined : join(path, "history.db") }, {
+        liveDir: process.env.RA_DATA_DIR ?? dataDir, ...options,
+      }, ({ recheck, warning, reconciled }) => {
+        if (reconciled) metadata.database = inspectDatabase(file, key);
+        prepareDesktopHistory(file, key, destination, destinationKey);
+        const install = join(scratch, "install");
+        mkdirSync(install, { mode: 0o700 });
+        const configPath = join(dataDir, "hub.json");
+        const config = exists(configPath) ? readJSON(configPath, 1024 * 1024) : {};
+        if (!config || typeof config !== "object" || Array.isArray(config)) throw backupError("backup_bundle_invalid");
+        const hub = { ...config } as Record<string, unknown>;
+        if (metadata.timezone === null) delete hub.timezone;
+        else hub.timezone = metadata.timezone;
+        writeSynced(join(install, "hub.json"), asJson(hub));
+        if (metadata.models !== null) {
+          const models = JSON.parse(metadata.models);
+          if (!models || typeof models !== "object" || Array.isArray(models)) throw backupError("backup_bundle_invalid");
+          writeSynced(join(install, "models.json"), metadata.models);
+        }
+        replaceFile(file, join(install, "history.db"));
+        syncDirectory(install);
+        const pending = join(dataDir, restoreDirectory);
+        replaceFile(install, pending);
         syncDirectory(dataDir);
-        syncDirectory(pending);
-        finishHistoryRestore(dataDir);
-      }
-      return metadata.database;
+        try { recheck(); replaceFile(join(pending, "history.db"), destination); }
+        finally {
+          syncDirectory(dataDir);
+          syncDirectory(pending);
+          finishHistoryRestore(dataDir);
+        }
+        return warning ? { ...metadata.database, warning } : metadata.database;
+      });
     } finally { release(); }
   } finally { close(); }
 }

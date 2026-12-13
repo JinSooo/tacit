@@ -1458,3 +1458,80 @@ Mac 和 Windows 均可在「设置 › 后台服务」粘贴服务器或另一�
 
 - **修改本机 `port`**：Mac 设置「保存并重启」写入 `hub.json.port` 后重启后台（`RA_PORT` 锁定时不可改）。默认未固定 `--port` / `collector.json.port` 时，Mac 采集端、查看窗口新会话与本机 Claude Code / Codex CLI 会随 `hub.json` 切到新端口；已配对 Android 不受本机 `port` 影响。
 - **修改设备 `lan_port` 或外部端口**：同网段同 `hub_id` 下 Mac 刷新 Bonjour 广播，已配对 Android 探测失败后按 `hub_id` 发现新端口并经 `hello` 校验；跨网段或独立服务器手填地址变更时需更新为同身份的新地址或改走中转信箱。
+
+### 6.13 单段删除的后台存储（隔离验证，未开放）
+
+`SegmentCut` 由隔离测试直接调用或通过下述测试适配器调用。按库隔离，一库一个后台身份，独立的计划密钥和指纹密钥由适配层提供。新增表通过 `segment-cut-schema.ts` 幂等创建，不回填旧数据，不改 `user_version=19`。冻结库导入不执行迁移。**已有删除账本的库不能交给不认识它的旧程序写入**。
+
+| 表 | 持久内容 |
+| --- | --- |
+| `cut_ops`、`cut_locks` | 全库唯一操作 ULID、认证发起者和范围、5 分钟期限、请求与计划认证值、终态、幂等提交认证值、全库序号及计数。每个录制者和来源只能有一份有效准备。取消、过期或提交释放锁，保留终态 |
+| `cut_origins`、`cut_roots` | 录制者和来源对应的当前代、场起点和已删区间并集。保留根关联原时间轴和从零开始的 LF 行位置，原文仍只存记录表 |
+| `cut_targets`、`cut_fragments` | 旧根、版本集合、来源、清单标识、原代次、确认区间。新代次为原代次加一。每段按原时间分配独立 ULID 和不透明来源键，重试不再分配 |
+| `cut_delivery`、`cut_history` | 每个目标和角色有独立的连续序号、阶段、错误和确认水位。旧冻结库映射单列，阻断旧整场清理，等待专用核对 |
+| `cut_keys`、`cut_refs`、`cut_marks` | 密钥版本、后台身份及验证值，旧来源键的带密钥等值索引，按录制者、来源、绝对微秒区间和版本保存的全文与逐句 HMAC。库里不保存指纹密钥。单段路径的旧编号墓碑将来源键置空，内容摘要改用独立用途 HMAC |
+
+`preview` 和 `commit` 按同一全量段快照核对。预览只保存认证值、期限和锁，提交在最外层立即写事务内重算并核对录制端证明、额度、依赖和代次，再替换原文、撤下派生结果、登记通知和收据。状态为 `preview`、`committed`、`cancelled` 或 `expired`。已提交只代表后台事务完成。操作的发起者每次都要重新通过授权，包括查询和同号重试。已有数据缺少可靠定位、整条修正无法还原成可核实的逐行修改或声纹贡献不完整时阻止替换。
+
+- 内部错误为 400 `invalid_request` / `invalid_selection`，403 `forbidden`，404 `not_found`，409 `changed` / `expired` / `busy` / `not_prepared` / `stale_generation` / `unmapped_correction` / `whole_preview_required` / `needs_review` / `replacement_failed` / `outer_transaction`，429 `quota`。身份认证、失败审计、设备协议和展示由接入层处理。
+- 上传与补转沿用逐项结果。旧 ID 或已删来源键计重复，`reject_replay` 和 `needs_review` 记为逐项拒收（409），不计入已验证重复。两者均不保存来件，后者须由来源端保留待核对。指纹使用 [设计第 4 节](segment-delete-design.md#4-同时换掉两个编号的重放) 的规范化、强弱阈值和长期保留规则。第一笔提交才请求创建指纹密钥，轮换后仍须能核验所有旧版本。
+- 有标记的库缺少校验能力或迁入没有可信身份时，音频不入库。文件导入沿用拒收总数，历史迁入逐项返回固定类别。已关联旧根的冻结库会话返回 409 `needs_review`，不能通过旧协议确认切回。测试环境的恢复核对与专用投递见下节。
+
+### 6.14 单段删除的设备操作（仅隔离测试）
+
+隔离测试可在构造设备服务时显式传入 `segmentDeleteTestOnly`，提供可信场清单、独立计划密钥和指纹密钥提供者。测试构建按 6.15 启用。默认和未知操作同响应。产品不注册、不声明能力、不触发请求。测试适配器采用设备信封的直连和信箱身份，AI 身份一律禁止。本机管理令牌可 POST `/v1/audio/cut/{preview,commit,status,cancel}`。所有请求正文均带数字 `v:1`。操作号与根编号用 ULID，区间为相对场起点的整数微秒，左闭右开。
+
+| 操作 | 其余请求字段 | 结果和约束 |
+| --- | --- | --- |
+| `audio.cut.preview` | `request={op,scope,date,segment,start,members,first,last,selection?}`，首尾各为 `{root,revision,line}`，行从零起，选区为二元数组 | 返回 `op,state,expires,planMac,cut,deleted_count,copies,targets,ready,devices`。过期时刻为 Unix 毫秒。共享范围 `shared` 限本机或非 Android 管理员。Android `own` 限有独立归属证明的自有完整场。私密场只允许本机或直连管理端预览和提交 |
+| `audio.cut.commit` | 原 `request`、`planMac` 和确认的 `cut` | 等所有目标已准备或原声已核实过期。返回 `op,state,seq,deleted_count,expires,fragments,delivery,devices`。全库操作序号与各目标序号独立。丢回复用相同身份、原请求和新信封重试。远程沿用全库真删配额 |
+| `audio.cut.status`、`audio.cut.cancel` | `op` | 发起者重新鉴权后返回收据字段和 `ready`。只有 preview 可转 cancelled。取消不会撤销已提交的替换 |
+| `audio.cut.pull` | `capability="audio_cut_v1",role,after,pending?,target?` | 返回 `head,more,entry`，一页最多一项，按目标和角色连续处理。录制端可用 pending 查询本机持久锁的 `decision={op,state,prepare}`。仅已证实连续性的 Android 录制端可指定旧身份领取其清理。查看端仅取 reset，备份角色限管理端，私密录制任务禁止走信箱 |
+| `audio.cut.progress` | 同样的 capability、role、可选 target 和 `op,phase` | `prepared` 须带 `ticket` 及本端完整 `proofs=[{root,generation,manifest,proof}]`。提交后带该页的 `seq,receipt`，按 pending → blocked → switched → cleaned 推进。重复确认返回当前阶段。报告故障须保持当前未完成阶段，`error_code` 只接受 storage、key_unavailable、needs_review、busy |
+
+预览、提交和状态（含取消收据）里的 `devices` 是 `{"<设备 id>":"<显示名>"}`。只查本次响应中 `targets[].owner`、`copies[].target`、`delivery[].target` 涉及的设备，只返回设备表里有非空显示名的项，没有则返回空对象。名称不参与计划签名和进度匹配，进度仍按设备编号和角色对应。两端缺名时显示“另一台设备”。
+
+`cut_prepare` 留存分配给录制端的无正文任务和准备证明，`cut_private` 记不可走信箱的操作号。设备 pull 领取准备任务，无单独的 prepare 操作。投递凭据绑定后台、目标、角色、序号和不可变映射。普通同步确认不能推进专用序号。除 6.13 的错误，失效身份返回 401，能力缺失、非法游标、跨页、跳阶段分别返回 409 `upgrade_required`、`invalid_cursor`、`gap`、`invalid_phase`。适配器 409 带 `repreview:true`，录制端仍须先查原操作决定，不能据冲突自行解锁。
+
+`restoreSegmentSnapshot` 仅供隔离恢复测试。在同身份、可信在线账本、独立最新水位与校验密钥齐备时，于临时目录重建整库、增量或可写冻结库。核对历史映射与水位、替换旧版本并复扫，末次核对后原子发布。水位、身份、密钥或版本不符则不发布。正式备份、恢复和导出入口维持原行为。外部已复制的包不在可撤回范围内。
+
+### 6.15 单段删除的测试构建、录音登记与恢复水位（未开放）
+
+2026-12-12 用户确认“全部补上再验证”，以下用于在测试构建里接通真实录音、真实窗口和真实恢复。正式构建仍没有入口，行为不变。
+
+**测试开关 `segmentDeletePreview`**。三端各自只在测试构建打开，正式构建无法在运行时打开：
+
+| 端 | 打开方式 | 正式构建 |
+| --- | --- | --- |
+| 后台 | 环境变量 `TACIT_SEGMENT_DELETE_PREVIEW=1`，且数据目录不是默认的正式数据目录（`dataDirOf()` 在未设置 `RA_DATA_DIR` 时给出的目录）。Mac 的 setup 只在自身环境中该变量恰为 `1` 时写入后台 LaunchAgent。两条同时满足才构造 `SegmentDeleteSync`、注册 6.14 的操作和本节的 `audio.cut.register` | 默认目录一律关闭，日志不输出开关状态以外的内容 |
+| Mac | Swift 编译条件 `SEGMENT_DELETE_PREVIEW`，只由 `TACIT_SEGMENT_DELETE_PREVIEW=1 collector/build.sh` 加入 | `scripts/release-dmg.sh` 看到该变量直接失败；正式包里不含入口代码 |
+| Android | `BuildConfig.SEGMENT_DELETE_PREVIEW`，只有 debug 构建加 Gradle 属性 `-Ptacit.segmentDeletePreview=true` 时为 true | release 构建恒为 false，设置该属性时构建失败 |
+
+开关关闭时：不登记录音、不声明 `audio_cut_v1`、不显示入口、不发起任何 `audio.cut.*` 请求，后台对这些操作按未知操作回应（同 6.14）。
+
+**录音登记 `audio.cut.register`**。录制端在原始转写被后台接收（逐项结果 accepted）之后，为每条原始根发一次，内容不含正文、名字或文件路径：
+
+```json
+{"v":1,"capability":"audio_cut_v1","origin":"<ULID>","root":"<ULID>","generation":0,
+ "manifest":"<录制端文件清单版本，base64url，≤128 字节>","start":"<场起点 UTC 微秒十进制串>",
+ "span":[0,8000000],"lines":[{"line":0,"span":[0,2400000]}],
+ "tracks":[{"id":"<不透明轨道编号>","anchors":[[0,0],[8000000,128000]]}]}
+```
+
+- `origin` 是录制端在采集时生成、重传不变的录音编号（Mac 用录音目录 ULID，Android 用本机录音场编号）。`root` 必须是该设备上传、尚未被改正替换的原始音频转写记录。身份只取认证上下文，请求里没有 owner 字段。本机 Mac 已有设备链接时，上传和登记使用同一设备身份的信封。没有设备链接时才用本机管理通道 `POST /v1/audio/cut/register`，后台另核对本机采集凭证。
+- `span`、`lines[].span` 与锚点时间都是相对 `start` 的整数微秒，左闭右开。`lines` 按零基 LF 行号覆盖原始正文每一个非空行，空行不出现。各行起点按行号不递减，同一音轨内顺序排列且不重叠，麦克风与系统声等不同音轨的行可以重叠。`anchors` 为 `[场内微秒, 有效采样序号]`，两项都严格递增；Mac 每个物理块各自给出，Android 给出连续轨。
+- Mac 的 `manifest` 由解密后的录音编号、原始根、状态、起止时间、按登记顺序排列的文件与轨道、块时钟、密文摘要、代次和行定位计算。重听进度和元数据加密随机数不参与。旧测试构建用整份元数据密文计算的登记不会自动迁移。请在新的隔离测试目录重新录制并登记，同根换清单仍拒绝。预览准备冲突只在本机记固定类别，不发送提交后的错误回执。
+- 保留片段沿用原根起止时间的时区偏移，保留微秒精度。预览只显示到十分之一秒，提交仍用原始整数微秒。
+- Mac 原始录音的 `t_end` 保持整秒。登记的 `span[1]` 取它和所有块最晚结束时刻（向上取整到微秒）中较晚者，再减去 `start`。登记和生成删除计划时，后台只允许 Mac 第 0 代整秒记录由最后一个块的结束锚点补足尾秒，最多 1,000,000 微秒（向上取整可能恰好到下一秒）。其他记录仍须精确相等。
+- Mac 在登记前按原始音轨核对行区间。`lines` 不带轨道编号，后台逐时段核对同时发言的行数不超过覆盖该时段的轨道数。句间静音可以没有块。每行只用与它相交的块，在交集内换算采样，跨相接块时按 6.13 扩到整行、逐块取帧。行内任何一段缺少覆盖都返回 `needs_review`，不跨空隙外推。
+- 后台核对：设备拥有该根；行号、行数与原始正文一致；所有区间落在 `span` 内；同一 `(owner, origin, root)` 重复登记且内容相同返回 200，内容不同返回 409 `changed`；根已被单段删除替换或整条删除返回 409 `stale_generation` / 404。成功写入 `cut_origins` / `cut_roots`（及轨道锚点），返回 `{"registered":true}`。
+- 后台据登记生成 6.14 所需的可信场（替代测试注入的 `scene`）：同一段里同一录制者、同一 `origin` 的根进入 `linked`；其他设备在时间上重叠的音频根没有可核实的同场锚点，一律列为“待核对”副本，**不进入删除集合**，预览的 `copies` 里按设备列为 `{target:"<设备 id>",role:"unverified"}`，不为此分配准备或清理任务。没有登记的根（旧录音、登记失败）不能被单段删除，预览返回 `needs_review`。
+- 计划密钥和指纹密钥由后台现有的密钥设施（钥匙串或 sealed-file）保存，首次预览或提交时才创建，不写进数据库和日志。
+
+**恢复时的删除水位**。正式的整库、增量恢复和可写冻结库切回，在库里或恢复包里出现任何单段删除记录（`cut_ops` 有已提交项）时，必须先取得独立的最新删除水位，按 6.14 的 `restoreSegmentSnapshot` 规则核对后才发布：
+
+1. 本机当前在用、同一后台身份的库：直接用它的删除账本。
+2. 否则用备份目标目录里的水位镜像 `tacit-cut-ledger.json`：每次单段删除提交后、每次自动备份完成后由后台写入，只含后台身份、全库序号、已提交操作号、密钥版本和用备份密钥派生的认证值；写入失败记入待镜像序号并在下次备份重试。镜像落后于恢复包里的序号时视为无效。
+3. 两者都没有：恢复包里**没有**任何单段删除记录时照常恢复，并在恢复结果里注明“无法确认备份之后是否删除过对话片段”；恢复包里**有**单段删除记录时保持隔离，不发布。
+
+外置只读包、已复制或已分享的副本仍不在可撤回范围内。
