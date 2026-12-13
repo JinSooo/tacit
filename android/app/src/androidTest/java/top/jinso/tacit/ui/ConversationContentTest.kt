@@ -12,7 +12,9 @@ import top.jinso.tacit.core.TranscriptLineCorrection
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.Preferences
+import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.data.Vault
+import top.jinso.tacit.sync.uploadBatch
 import top.jinso.tacit.sources.Sources
 import java.io.File
 import java.util.UUID
@@ -38,6 +40,27 @@ class ConversationContentTest {
         assertEquals(change, reached.revision.id)
         assertEquals(mapOf(1 to "对方 1"), content.speakerOriginals[cited])
         assertEquals("小海", reached.aliases["1"]?.name)
+    }
+
+    @Test fun cutRequiresRegistrationOnThisHubAndDevice() = isolated { vault ->
+        fun pair(hub: String, device: String) = vault.pairSyncConnection(JSONObject().put("hub", hub).put("device", device))
+        val destination = SyncDestination("fixture-hub", "android-abcdefgh")
+        pair(destination.hub, destination.device)
+        val root = transcript(vault, "[10:10:01] 我：折纸船。")
+        val other = transcript(vault, "[10:10:04] 我：画风筝。")
+        val records = listOf(root, other).map { requireNotNull(vault.get(it)) }
+        fun eligible() = loadConversationContent(vault, records, vault.changes.value).cutRoots
+        vault.applyReceipt(destination, vault.uploadBatch(destination).map { it.first }, emptyMap())
+        assertEquals(emptySet<String>(), eligible())
+        vault.registeredCut(destination, root, "fixture-manifest")
+        assertEquals(setOf(root), eligible())
+        vault.saveSyncConnection(null)
+        assertEquals(emptySet<String>(), eligible())
+        pair(destination.hub, "android-bcdefghi")
+        assertEquals(emptySet<String>(), eligible())
+        vault.saveSyncConnection(null)
+        pair("another-hub", destination.device)
+        assertEquals(emptySet<String>(), eligible())
     }
 
     private fun transcript(vault: Vault, body: String) = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "Fixture", body,

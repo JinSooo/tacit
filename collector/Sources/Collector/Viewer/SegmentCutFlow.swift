@@ -85,11 +85,16 @@ extension CutSnapshot {
   /// The rows a selection touches, by LF line of the original text.
   static func points(_ selection: NSRange, rows: [ConversationTranscript.RawLine],
                      ranges: [Int: NSRange]) -> (first: CutPoint, last: CutPoint)? {
-    let hit = rows.indices.filter { index in
-      guard let range = ranges[index], !ConversationLine.trimmed(ConversationLine(rows[index].text).text).isEmpty else { return false }
-      return NSIntersectionRange(selection, range).length > 0 || (selection.length == 0 && NSLocationInRange(selection.location, range))
+    guard selection.length > 0 else { return nil }
+    var first: Int?, last: Int?
+    for index in rows.indices {
+      guard let range = ranges[index], NSIntersectionRange(selection, range).length > 0 else { continue }
+      guard rows[index].record.segmentCut == true else { return nil }
+      guard !ConversationLine.trimmed(ConversationLine(rows[index].text).text).isEmpty else { continue }
+      if first == nil { first = index }
+      last = index
     }
-    guard let first = hit.first, let last = hit.last, selection.length > 0 else { return nil }
+    guard let first, let last else { return nil }
     func point(_ row: ConversationTranscript.RawLine) -> CutPoint {
       CutPoint(root: row.record.id, revision: row.record.revisionId ?? row.record.id, line: row.index)
     }

@@ -369,6 +369,8 @@ function complete<T>(req: LLMRequest): Promise<LLMResult<T>>;   // 每次调用�
 
 `turns[].spellings` 可选。每项为 `{ start, end, original }`，指向这段 `text` 中已经替换的词。区间与 `sources` 一样使用从 0 起的 UTF-16 单元，含起点、不含终点。校对前后等长，逐句来源范围不移动。点击词可查看 `original`。原文视图、复制原文、导出、搜索和 Agent 原文接口继续用原始文字。旧客户端可以忽略标记，旧回复没有标记时照常显示。
 
+`GET /v1/conversations/:id` 与设备操作 `conversations.detail` 仅在原始转写编号已登记于 `cut_roots` 时返回 `records[].segment_cut: true`。旧客户端忽略此字段。Mac 只在选区涉及的原始转写都有标记时提供单段删除，旧后台省略字段时不显示。预览和提交仍须核对权限、版本与录音映射（6.14）。
+
 原文的 `records[].line_corrections?` 携带 `[{ line_index, original_text }]`。只沿当前版本连续、已核对的逐句修正回溯，每行提供最近一次修改前的正文。旧整条修正中断回溯。既有原文读取权限和私密规则同样适用。
 
 原文的 `records[].speaker_corrections?` 携带 `[{ line_index, original_speaker }]`。沿当前版本连续、已核对的逐句修正和说话人修正回溯（两种可以交错，`line_corrections` 的回溯也穿过说话人修正），每行取链上最早的原说话人，按规范写法给出；只有当前标记与它不同时才列出。改回原说话人即为撤销，是又一条说话人修正。可读版、单场总结输入、当天整理、问一问和 Agent 的 get（按原始 ID）都读有效版本的正文，因此用改后的说话人；Agent 的 search 按命中版本返回，旧版命中带 `superseded: true`（见 4.6）；Mac 录音按逐句说话人编号（`conversation_lines`）换称呼时，被改过说话人的行改按正文标记：改成某个“对方 N”时沿用这份原文里未改过的同一标记那句的说话人，没有就直接用标记。

@@ -528,6 +528,7 @@ public struct ConversationDetail: Decodable, Equatable, Sendable {
       public let lineIndex: Int
       public let originalSpeaker: String
     }
+    public let segmentCut: Bool?
     public let lineCorrections: [LineCorrection]?
     /// Lines whose speaker label differs from the earliest one in the checked edit chain.
     public let speakerCorrections: [SpeakerCorrection]?

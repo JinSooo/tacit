@@ -165,13 +165,13 @@ async function isolated(l:Lab) {
   const stop = async (signal:"SIGKILL"|"SIGTERM"="SIGTERM") => {
     if (child && child.exitCode === null) { child.kill(signal); await child.exited; }
   };
-  const start = async (enabled=true) => {
+  const start = async (injectScene=true) => {
     const server = Bun.spawn([process.execPath,join(import.meta.dir,"segment-delete-sync-server.ts")],{
       env:{PATH:process.env.PATH,HOME:l.dir,CFFIXED_USER_HOME:l.dir,BUN_INSTALL_AUTO:"disable"},
       stdin:"pipe",stdout:"pipe",stderr:"inherit",
     });
     child = server;
-    server.stdin.write(JSON.stringify({...options,enabled})); server.stdin.end();
+    server.stdin.write(JSON.stringify({...options,injectScene})); server.stdin.end();
     const data = await server.stdout.getReader().read();
     if (data.done) throw Error("isolated hub did not start");
     origin = JSON.parse(new TextDecoder().decode(data.value)).origin;
@@ -207,8 +207,9 @@ if (process.env.TACIT_CUT_ISOLATED === "1") test("SegmentDeleteSync S02 S03 dire
   const request = l.req, path = "/v1/audio/cut/preview";
   try {
     await h.start(false);
-    expect(await send(mac,"preview",{request})).toEqual(await send(mac,"unknown",{request}));
-    expect((await local(path,{v:1,request})).status).toBe(404);
+    // Without a trusted scene, the production registry rejects these unregistered roots.
+    expect(await send(mac,"preview",{request})).toMatchObject({status:409,body:{error:"needs_review"}});
+    expect((await local(path,{v:1,request})).status).toBe(409);
     await h.stop();
     await h.start();
     expect((await local(path,{},"wrong")).status).toBe(401);

@@ -39,7 +39,8 @@ struct ConversationOriginalText: View, Animatable {
   var name: (Int) -> Void = { _ in }
   var speak: (Int, String) -> Void = { _, _ in }
   /// Delete the selected part of the original (docs/contracts.md 6.15).
-  var cut: ((NSRange) -> Void)? = nil
+  typealias CutAction = (NSRange) -> (() -> Void)?
+  var cut: CutAction?
 
   var animatableData: Double {
     get { intensity }
@@ -50,8 +51,7 @@ struct ConversationOriginalText: View, Animatable {
     OriginalTextRepresentable(text: text, highlights: intensity > 0 ? highlights : [], reference: reference,
                               highlightColor: NSColor(accent).withAlphaComponent(0.13 * intensity),
                               fontSize: TextSize.scaled(TextSize.reading, readingScale),
-                              lines: lines, editor: editor, edit: edit, name: name, speak: speak)
-      .cutting(cut)
+                              lines: lines, editor: editor, edit: edit, name: name, speak: speak, cut: cut)
   }
 
   /// Citations count literal LF boundaries, even when the stored line is blank or ends with CR.
@@ -85,12 +85,7 @@ private struct OriginalTextRepresentable: NSViewRepresentable {
   let edit: (Int) -> Void
   let name: (Int) -> Void
   let speak: (Int, String) -> Void
-  private var cut: ((NSRange) -> Void)?
-  func cutting(_ action: ((NSRange) -> Void)?) -> Self {
-    var copy = self
-    copy.cut = action
-    return copy
-  }
+  let cut: ConversationOriginalText.CutAction?
 
   func makeNSView(context: Context) -> ConversationOriginalTextContainer {
     let view = ConversationOriginalTextContainer()
@@ -161,7 +156,7 @@ final class ConversationOriginalTextView: NSTextView {
   private var edit: (Int) -> Void = { _ in }
   private var name: (Int) -> Void = { _ in }
   private var speak: (Int, String) -> Void = { _, _ in }
-  var cutSelection: ((NSRange) -> Void)?
+  var cutSelection: ConversationOriginalText.CutAction?
   private var hovered: Int?
   private var tracking: NSTrackingArea?
   private let pencil = NSButton()
@@ -402,7 +397,7 @@ final class ConversationOriginalTextView: NSTextView {
   override func menu(for event: NSEvent) -> NSMenu? {
     let menu = baseMenu(for: event)
     // Destructive, so last and apart. Only a real selection, never the line under the pointer.
-    if editorRow == nil, cutSelection != nil, selectedRange().length > 0 {
+    if editorRow == nil, selectedRange().length > 0, cutSelection?(selectedRange()) != nil {
       if !menu.items.isEmpty { menu.addItem(.separator()) }
       let item = NSMenuItem(title: CutText.menu, action: #selector(cutSelected(_:)), keyEquivalent: "")
       item.target = self
@@ -411,7 +406,7 @@ final class ConversationOriginalTextView: NSTextView {
     return menu
   }
 
-  @objc private func cutSelected(_ sender: NSMenuItem) { cutSelection?(selectedRange()) }
+  @objc private func cutSelected(_ sender: NSMenuItem) { cutSelection?(selectedRange())?() }
 
   private func baseMenu(for event: NSEvent) -> NSMenu {
     let menu = super.menu(for: event) ?? NSMenu()

@@ -189,19 +189,35 @@ internal class SegmentDeleteSession(private val selection: SegmentSelection, val
     }
 }
 
-internal class SegmentLineSelection {
+internal class SegmentLineSelection(private val registered: List<Boolean>) {
     var first by mutableStateOf<Point?>(null)
         private set
     var last by mutableStateOf<Point?>(null)
         private set
     var range by mutableStateOf(IntRange.EMPTY)
         private set
+    private var limit = 0
     fun clear() { first = null; last = null; range = IntRange.EMPTY }
-    fun begin(point: Point, index: Int) { first = point; last = null; range = index..index }
-    fun end(point: Point, index: Int) {
-        if (first == null || index < range.first) return
-        last = point
-        range = range.first..index
+    fun startAction(point: Point, index: Int): (() -> Unit)? {
+        if (!registered[index]) return null
+        return {
+            // A selection cannot jump over a transcript that has no registration.
+            limit = (index until registered.size).firstOrNull { !registered[it] } ?: registered.size
+            first = point
+            last = null
+            range = index..index
+        }
+    }
+
+    fun endAction(point: Point, index: Int): (() -> Unit)? {
+        if (first == null || index !in range.first until limit) return null
+        val start = range.first
+        return {
+            if (first != null && range.first == start) {
+                last = point
+                range = start..index
+            }
+        }
     }
 }
 

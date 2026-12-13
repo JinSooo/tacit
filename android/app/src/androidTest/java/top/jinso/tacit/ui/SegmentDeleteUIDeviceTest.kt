@@ -262,10 +262,10 @@ class SegmentDeleteUIDeviceTest {
     }
 
     @Test fun mixedSelectionCannotSubmitFromTheOriginalPage() {
-        val selection = SegmentLineSelection()
+        val selection = SegmentLineSelection(listOf(true))
         val point = Point(root, root, 0)
-        selection.begin(point, 0)
-        selection.end(point, 0)
+        checkNotNull(selection.startAction(point, 0)).invoke()
+        checkNotNull(selection.endAction(point, 0)).invoke()
         compose.setContent {
             TacitTheme(Appearance(mode, ThemeAccent.JADE)) {
                 SegmentSelectionBar(selection, mixed = true) { _, _ -> fail() }
@@ -275,8 +275,34 @@ class SegmentDeleteUIDeviceTest {
         compose.onNodeWithText("删除这一段…").assertDoesNotExist()
     }
 
+    @Test fun unregisteredLinesKeepTheirMenuAndCannotBeCrossed() {
+        val selection = SegmentLineSelection(listOf(true, false, true))
+        val points = listOf(root, firstOp, nextOp).map { Point(it, it, 0) }
+        compose.setContent {
+            ProvideUiLocalization {
+                TacitTheme(Appearance(mode, ThemeAccent.JADE)) {
+                    androidx.compose.foundation.layout.Column {
+                        points.forEachIndexed { index, point ->
+                            ConversationOriginalLine(AnnotatedString("纸船$index"),
+                                onCutStart = selection.startAction(point, index), onCutEnd = selection.endAction(point, index))
+                        }
+                        if (selection.first != null) SegmentSelectionBar(selection) { _, _ -> fail() }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("纸船1").performTouchInput { longClick() }
+        compose.onNodeWithText("选择最后一句").assertDoesNotExist()
+        compose.onAllNodes(hasAnyAncestor(isPopup()) and hasClickAction()).assertCountEquals(1)
+        compose.runOnIdle {
+            assertNull(selection.first)
+            checkNotNull(selection.startAction(points.first(), 0)).invoke()
+            assertNull(selection.endAction(points.last(), 2))
+        }
+    }
+
     @Test fun longPressStartsSelectionOnOriginalLines() {
-        val selection = SegmentLineSelection()
+        val selection = SegmentLineSelection(listOf(true, true))
         val points = listOf(Point(root, root, 0), Point(root, root, 1))
         var chosen: Pair<Point, Point>? = null
         compose.setContent {
@@ -285,8 +311,7 @@ class SegmentDeleteUIDeviceTest {
                     androidx.compose.foundation.layout.Column {
                         points.forEachIndexed { index, point ->
                             ConversationOriginalLine(AnnotatedString("原文$index"),
-                                onCutStart = { selection.begin(point, index) },
-                                onCutEnd = if (selection.first == null) null else ({ selection.end(point, index) }))
+                                onCutStart = selection.startAction(point, index), onCutEnd = selection.endAction(point, index))
                         }
                         if (selection.first != null) SegmentSelectionBar(selection) { a, b -> chosen = a to b }
                     }

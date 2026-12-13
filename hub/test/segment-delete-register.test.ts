@@ -145,7 +145,14 @@ test("SegmentDeleteHub registration binds the authenticated recorder, local capt
     expect((await send({...b,manifest:"local/file"})).status).toBe(400);
     expect((await send({...b,start:"0"})).status).toBe(409);
     expect(l.db.db.prepare("SELECT count(*) FROM cut_origins").pluck().get()).toBe(0);
+    expect(conversationDetail(l.db,a.root).records.some(row => "segment_cut" in row)).toBe(false);
     expect(await local(a)).toEqual({status:200,body:{registered:true}});
+    const detail = await l.client(mac).send("conversations.detail",{record_id:a.root});
+    expect(detail.status).toBe(200);
+    const records = conversationDetail(l.db,a.root).records;
+    expect(detail.body).toMatchObject({records});
+    expect(records.filter(row => row.segment_cut).map(row => row.id)).toEqual([a.root]);
+    expect(records.find(row => row.id === copied.id)).not.toHaveProperty("segment_cut");
     expect(await send(b)).toEqual({status:200,body:{registered:true}});
     expect((await send({...b,lines:b.lines.map(({line,span})=>({span,line}))})).status).toBe(200);
     expect((await send({...b,manifest:random()})).body).toMatchObject({error:"changed"});

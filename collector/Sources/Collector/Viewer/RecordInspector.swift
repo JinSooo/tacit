@@ -1081,12 +1081,15 @@ struct ConversationBody: View {
       guard lineEdit == nil, nameEdit == nil, rows.indices.contains(index) else { return }
       Task { await saveSpeaker(rows[index], speaker: speaker) }
     })
-    if let binding = store.segmentActionBinding, record.sensitivity != "private" {
+    if let binding = store.segmentActionBinding, record.sensitivity != "private",
+       rows.contains(where: { $0.record.segmentCut == true }) {
       view.cut = { selection in
         guard store.segmentCutFlow == nil, lineEdit == nil, nameEdit == nil,
-              let points = SegmentCutFlow.points(selection, rows: rows, ranges: ranges) else { return }
-        playback.stop()
-        store.segmentCutFlow = SegmentCutFlow(api: store.api, binding: binding, rows: rows, first: points.first, last: points.last)
+              let points = SegmentCutFlow.points(selection, rows: rows, ranges: ranges) else { return nil }
+        return {
+          playback.stop()
+          store.segmentCutFlow = SegmentCutFlow(api: store.api, binding: binding, rows: rows, first: points.first, last: points.last)
+        }
       }
     }
     return view

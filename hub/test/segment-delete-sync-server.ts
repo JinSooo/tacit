@@ -16,14 +16,14 @@ const server = startServer({db,port:0,lanPort:input.port,token:input.token,agent
     name:"isolated",addresses:()=>["127.0.0.1"],
     keys:{read:()=>input.identity,write:()=>{throw Error("unexpected key change");}},
     relayKeys:{read:s=>credentials.get(s)??null,write:(s,v)=>{credentials.set(s,v);save();},remove:s=>{credentials.delete(s);save();}},
-    segmentDeleteTestOnly:input.enabled ? {
+    segmentDeleteTestOnly:{
       planKey:Buffer.from(input.plan,"hex"),
       keys:{hub:input.hub,current:()=>({version:1,key}),read:v=>v===1 ? key : undefined},
-      scene:(date,segment):VerifiedScene|undefined => {
+      scene:input.injectScene ? (date,segment):VerifiedScene|undefined => {
         if (date !== input.date || segment !== input.segment) return;
         return input.mapping;
-      },
-    } : undefined,
+      } : undefined,
+    },
   }});
 console.log(JSON.stringify({origin:server.url.origin,pid:process.pid}));
 process.on("SIGTERM",async () => {await server.stop(true);db.close();process.exit(0);});

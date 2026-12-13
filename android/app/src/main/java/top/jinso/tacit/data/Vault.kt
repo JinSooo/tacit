@@ -1819,9 +1819,19 @@ class Vault(
         "SELECT root,manifest FROM segment_registered WHERE hub=? AND device=?", arrayOf(destination.hub, destination.device)
     ).use { cursor -> buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1)) } }
 
+    @Synchronized internal fun registeredCutRoots(roots: Set<String>): Set<String> {
+        val destination = syncConnection().liveDestination() ?: return emptySet()
+        return storage.rawQuery(
+            "SELECT root FROM segment_registered WHERE hub=? AND device=? AND root IN (SELECT value FROM json_each(?))",
+            arrayOf(destination.hub, destination.device, JSONArray(roots).toString()),
+        ).use { cursor -> buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+    }
+
     @Synchronized internal fun registeredCut(destination: SyncDestination, root: String, manifest: String) {
-        if (isActive(destination) && confirmedCutRoot(destination, root)) storage.execSQL(
-            "INSERT OR IGNORE INTO segment_registered VALUES(?,?,?,?)", arrayOf(destination.hub, destination.device, root, manifest))
+        if (!isActive(destination) || !confirmedCutRoot(destination, root)) return
+        storage.execSQL("INSERT OR IGNORE INTO segment_registered VALUES(?,?,?,?)",
+            arrayOf(destination.hub, destination.device, root, manifest))
+        changes.value++
     }
 
     @Synchronized internal fun segmentCursors(hub: String): List<SegmentCursor> = storage.rawQuery(

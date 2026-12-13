@@ -211,10 +211,40 @@ private struct Example: Decodable {
     let wire: [String: Any] = [
       "id": "fixture", "record_ids": [Self.rootA], "state": "short", "start": "2027-01-15T08:00:00Z",
       "end": "2027-01-15T08:00:06Z", "points": [], "turns": [],
-      "records": [["id": Self.rootA, "revision_id": Self.revisionA, "t_start": "2027-01-15T08:00:00Z",
+      "records": [["id": Self.rootA, "revision_id": Self.revisionA, "segment_cut": true, "t_start": "2027-01-15T08:00:00Z",
                    "body": "[08:00:00] 我：蓝色纸船\n\n[08:00:02] 对方 1：薄荷蜜罐\n[08:00:04] 我：纸鹤"]],
     ]
     return try HubJSON.decoder().decode(ConversationDetail.self, from: JSONSerialization.data(withJSONObject: wire))
+  }
+
+  @Test func menuRequiresRegistrationForEverySelectedTranscript() throws {
+    let records = """
+      [{"id":"a","t_start":"2027-01-15T08:00:00Z","body":"我：纸船","segment_cut":true},
+       {"id":"b","t_start":"2027-01-15T08:00:02Z","body":"我：风筝"},
+       {"id":"c","t_start":"2027-01-15T08:00:04Z","body":"我：花灯","segment_cut":true}]
+      """
+    let rows = try HubJSON.decoder().decode([ConversationDetail.Raw].self, from: Data(records.utf8)).map {
+      ConversationTranscript.RawLine(record: $0, index: 0, text: $0.body, before: nil)
+    }
+    let text = rows.map(\.text).joined(separator: "\n")
+    let ranges = ConversationOriginalText.ranges(in: text, for: Set(rows.indices))
+    let view = ConversationOriginalTextView()
+    view.configure(text, lines: [], editor: nil, edit: { _ in })
+    view.cutSelection = { range in
+      guard SegmentCutFlow.points(range, rows: rows, ranges: ranges) != nil else { return nil }
+      return {}
+    }
+    view.setFrameSize(view.transcriptSize(width: 400))
+    let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = view
+    func offersCut(_ range: NSRange) throws -> Bool {
+      view.setSelectedRange(range)
+      return try #require(view.menu(for: rightClick(view, window, range))).items.contains { $0.title == CutText.menu }
+    }
+    let first = try #require(ranges[0]), middle = try #require(ranges[1]), last = try #require(ranges[2])
+    #expect(try offersCut(first))
+    #expect(try !offersCut(middle))
+    #expect(try !offersCut(NSUnionRange(first, last)))
   }
 
   @Test func menuOffersDeleteOnlyForASelectionAndLast() throws {
@@ -225,7 +255,7 @@ private struct Example: Decodable {
     let hit = try #require(ranges[2])
     view.configure(text, lines: [.init(row: 2, range: hit, before: nil, editable: true)], editor: nil, edit: { _ in })
     var asked: [NSRange] = []
-    view.cutSelection = { asked.append($0) }
+    view.cutSelection = { range in { asked.append(range) } }
     view.setFrameSize(view.transcriptSize(width: 400))
     let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
     window.contentView = view

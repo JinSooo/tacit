@@ -916,6 +916,7 @@ export function conversationDetail(db: HubDB, recordId: string, now = Date.now()
   const turns = groupTurns(db, g, true);
   const summary = storedSummary(db, g);
   // 原文：每条记录现在的正文（有修正时用修正），给"查看原文"用。
+  const registered = db.frozen ? undefined : db.db.prepare("SELECT 1 FROM cut_roots WHERE root=?");
   const records = g.record_ids.flatMap(id => {
     const row = db.db.prepare("SELECT id,t_start,t_start_ms,t_end,context,sensitivity,body FROM records WHERE id=?").get(id) as RecordRow | undefined;
     const version = row && db.effective(row.id);
@@ -925,6 +926,7 @@ export function conversationDetail(db: HubDB, recordId: string, now = Date.now()
     const aliases = participantAliases(db, row.id, version.body, g.private,
       new Set(speakers.flatMap(s => s.original_speaker.startsWith("对方 ") ? [s.original_speaker.slice(3)] : [])));
     return [{ id: row.id, revision_id: version.id, t_start: row.t_start, t_end: row.t_end, body: version.body,
+      ...(registered?.get(row.id) ? { segment_cut: true } : {}),
       ...(edits.length ? { line_corrections: edits } : {}), ...(speakers.length ? { speaker_corrections: speakers } : {}),
       ...(aliases.length ? { participant_aliases: aliases } : {}) }];
   });

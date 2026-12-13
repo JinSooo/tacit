@@ -263,11 +263,8 @@ internal fun TacitRoot(
                                 }
                             }
                             ConversationDetail(shownConversation, app, store, ::back, ::notify, shownTarget,
-                                reading.transcriptEdits, mixed, onCut = { selection ->
-                                    when {
-                                        destination == null -> notify("等待连接")
-                                        reading.segmentSession == null -> reading.segmentSession = SegmentDeleteSession(selection, destination)
-                                    }
+                                reading.transcriptEdits, mixed, onCut = if (destination == null) null else { selection ->
+                                    if (reading.segmentSession == null) reading.segmentSession = SegmentDeleteSession(selection, destination)
                                 }) { reading.detail = it }
                 }
                         page.kind == PageKind.SEARCH -> if (shownSearch != null) {
