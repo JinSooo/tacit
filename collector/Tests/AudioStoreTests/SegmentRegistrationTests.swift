@@ -1,4 +1,3 @@
-#if SEGMENT_DELETE_PREVIEW
 import CollectorCore
 import Foundation
 import Testing
@@ -156,4 +155,3 @@ import Testing
     #expect(plan.lineIndices == [1] && plan.cutUs.count == 1_200_000)
   }
 }
-#endif

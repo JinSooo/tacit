@@ -12,7 +12,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
-import top.jinso.tacit.BuildConfig
 import top.jinso.tacit.core.*
 import top.jinso.tacit.data.*
 import top.jinso.tacit.sources.Sources
@@ -56,10 +55,6 @@ class SegmentWireDeviceTest {
             vault.pairSyncConnection(connection)
             val a = store.add(ShortArray(480000) { 42 }, start, captureRun = run, firstFrame = 960000)
             val b = store.add(ShortArray(96000) { 37 }, start + 30000, captureRun = run, firstFrame = 1440000)
-            if (!BuildConfig.SEGMENT_DELETE_PREVIEW) {
-                assertFalse(store.clips().any { it.has("cutFirst") })
-                return@isolated
-            }
             fun row(from: Int, length: Int, text: String) = JSONObject().put("speaker", "voice")
                 .put("start", from).put("length", length).put("text", text)
             fun publish(id: String, rows: List<JSONObject>): String {

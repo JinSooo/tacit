@@ -313,7 +313,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     private val barrier = LocalAudioBarrier(lock, ::initializeLocked)
     val store = EncryptedAudioStore(context, { id ->
         playback.stopClip(id)
-        if (top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW) playback.stopTranscript { it.continuation?.clipId == id }
+        playback.stopTranscript { it.continuation?.clipId == id }
     }) { barrier.done }
     internal val segmentDelete by lazy { SegmentDeleteAudio(store, app.vault, lock) }
     val ledger = AudioLedger(store)

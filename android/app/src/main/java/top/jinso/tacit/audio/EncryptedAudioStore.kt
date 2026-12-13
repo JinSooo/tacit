@@ -247,7 +247,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         try { write(file(id), bytes.array()) } finally { bytes.array().fill(0) }
         val clip = JSONObject().put("id", id).put("start", start)
             .put("samples", samples.size).put("analyzed", false).put("utterances", JSONArray())
-        if (top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW && firstFrame != null) clip.put("cutFirst", firstFrame)
+        if (firstFrame != null) clip.put("cutFirst", firstFrame)
         if (captureRun != null) clip.put("captureRun", captureRun)
         if (captureElapsed != null) clip.put("captureElapsed", captureElapsed)
         val capturedAt = System.currentTimeMillis()

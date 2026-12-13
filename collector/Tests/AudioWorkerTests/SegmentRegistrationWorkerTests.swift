@@ -1,4 +1,3 @@
-#if SEGMENT_DELETE_PREVIEW
 import AudioStore
 import CollectorCore
 import CryptoKit
@@ -132,4 +131,3 @@ import Testing
     #expect(throws: StdioChannelError.invalidRequest) { try AudioProxy.sanitizeBody(op: op, body: extra, deviceID: "mac-test") }
   }
 }
-#endif

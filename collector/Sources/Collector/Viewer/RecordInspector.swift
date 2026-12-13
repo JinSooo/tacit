@@ -1019,13 +1019,11 @@ struct ConversationBody: View {
       highlighted = nil
       rawHighlightRows = []
     }
-    #if SEGMENT_DELETE_PREVIEW
     .segmentCutHold(.draft, roots: Set([lineEdit?.target.root, nameEdit?.root].compactMap { $0 })) {
       lineEdit = nil
       nameEdit = nil
     }
     .segmentCutHold(.share, roots: sharing ? Set(c.recordIds) : []) { sharing = false }
-    #endif
   }
 
   private var hasEditableLine: Bool {
@@ -1083,7 +1081,6 @@ struct ConversationBody: View {
       guard lineEdit == nil, nameEdit == nil, rows.indices.contains(index) else { return }
       Task { await saveSpeaker(rows[index], speaker: speaker) }
     })
-    #if SEGMENT_DELETE_PREVIEW
     if let binding = store.segmentActionBinding, record.sensitivity != "private" {
       view.cut = { selection in
         guard store.segmentCutFlow == nil, lineEdit == nil, nameEdit == nil,
@@ -1092,7 +1089,6 @@ struct ConversationBody: View {
         store.segmentCutFlow = SegmentCutFlow(api: store.api, binding: binding, rows: rows, first: points.first, last: points.last)
       }
     }
-    #endif
     return view
   }
 

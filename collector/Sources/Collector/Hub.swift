@@ -829,7 +829,6 @@ final class PluginScheduler {
   func status() -> [String: String] { lock.lock(); defer { lock.unlock() }; return last.mapValues(\.text) }
 }
 
-#if SEGMENT_DELETE_PREVIEW
 extension HubClient {
   /// A committed segment cut withdraws queued uploads of the replaced versions.
   func withdrawQueuedVersions(_ ids: Set<String>) throws {
@@ -839,4 +838,3 @@ extension HubClient {
     }
   }
 }
-#endif

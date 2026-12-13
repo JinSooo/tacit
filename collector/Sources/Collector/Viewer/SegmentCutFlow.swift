@@ -1,4 +1,3 @@
-#if SEGMENT_DELETE_PREVIEW
 import CollectorCore
 import Foundation
 import SwiftUI
@@ -333,4 +332,3 @@ private struct SegmentCutResult: View {
     }
   }
 }
-#endif

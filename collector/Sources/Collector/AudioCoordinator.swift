@@ -195,18 +195,14 @@ final class AudioCoordinator: @unchecked Sendable {
       .appendingPathComponent("audio-generation-\(route.generation)", isDirectory: true)
   }
 
-  #if SEGMENT_DELETE_PREVIEW
   /// The app clears read caches of a replaced root through this.
   var segmentCutInstalled: @Sendable (String) -> Void = { _ in }
   /// The storage of the current route, for the cut sync. Never call it on the audio queue.
   func segmentCutStore() -> AudioStore? { queue.sync { store } }
-  #endif
   private func adopt(_ route: HubBinding.Route, storage: AudioStore) {
-    #if SEGMENT_DELETE_PREVIEW
     // Ahead of every scan, upload and worker launch that the queue runs after this block.
     let installed = segmentCutInstalled
     queue.async { SegmentCutSync.recover(storage, installed: installed) }
-    #endif
     store = storage
     audioRoute = route
     audioRecorder = nil

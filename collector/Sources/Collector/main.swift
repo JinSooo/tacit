@@ -312,8 +312,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     widgetPublisher?.refresh()
   }
 
-  #if SEGMENT_DELETE_PREVIEW
-  /// docs/contracts.md 6.14 and 6.15, test builds only.
+  /// docs/contracts.md 6.14 and 6.15.
   lazy var segmentCuts = SegmentCutSync(.init(
     link: { [deviceSession] in
       guard let connection = try? await deviceSession.connection() else { return nil }
@@ -358,7 +357,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       return .seconds(remote ? (visible ? 15 : 60) : (visible ? 1 : 15))
     }
   }
-  #endif
 
   @MainActor func clearLocalViewerCache() async throws -> Int64 {
     try switchWriteGate.begin()
@@ -478,9 +476,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   @MainActor private func finishLaunchingAfterRecovery(recoveryMessage: String?) {
-    #if SEGMENT_DELETE_PREVIEW
     recoverSegmentCutsAtLaunch()
-    #endif
     let firstPreparedAt = AppSetup.firstPreparationDate(in: config.dataDir)
     let initialChoice = AppSetup.awaitInitialHistoryChoice(in: config.dataDir) {
       let alert = NSAlert()

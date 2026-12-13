@@ -7,32 +7,7 @@ import Testing
 private let rootURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
   .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
-/// Runs in both builds. A release build has no route to segment deletion at all.
 @Suite @MainActor struct SegmentDeleteEntryTests {
-  /// Every mention of the feature in app, worker and proxy sources sits inside the compile condition.
-  @Test func releaseBuildCompilesNoCutRoute() throws {
-    let tokens = ["audio.cut.", "CutSheet(", "CutHost(", "SegmentCutSync", "SegmentCutFlow", "SegmentCutWithdrawal",
-                  "永久删除这", "删除这一段", "TACIT_SEGMENT_DELETE_PREVIEW", "registerSegmentCut", "segmentCutHold"]
-    var checked = 0
-    for folder in ["collector/Sources/Collector", "collector/Sources/AudioWorker", "collector/Sources/CollectorCore",
-                   "collector/Sources/AudioStore"] {
-      let files = try #require(FileManager.default.enumerator(at: rootURL.appendingPathComponent(folder), includingPropertiesForKeys: nil))
-      for case let file as URL in files where file.pathExtension == "swift" {
-        var depth: [Bool] = []
-        for (number, line) in try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n").enumerated() {
-          let code = line.trimmingCharacters(in: .whitespaces)
-          if code.hasPrefix("#if ") { depth.append(code == "#if SEGMENT_DELETE_PREVIEW"); continue }
-          if code.hasPrefix("#else") || code.hasPrefix("#elseif") { _ = depth.popLast(); depth.append(false); continue }
-          if code.hasPrefix("#endif") { _ = depth.popLast(); continue }
-          guard tokens.contains(where: line.contains) else { continue }
-          checked += 1
-          #expect(depth.contains(true), "\(file.lastPathComponent):\(number + 1) is compiled into release builds")
-        }
-      }
-    }
-    #expect(checked > 20)
-  }
-
   @Test func originalMenuKeepsLineActionsWithoutACutAction() throws {
     let text = "我：蓝色纸船\n对方 1：薄荷蜜罐\n我：纸鹤"
     let ranges = ConversationOriginalText.ranges(in: text, for: [0, 1, 2])
@@ -59,7 +34,6 @@ private let rootURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent(
     timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
 }
 
-#if SEGMENT_DELETE_PREVIEW
 private func fixtureID(_ alias: String) -> String {
   String(repeating: "0", count: 25) + alias.uppercased()
 }
@@ -467,4 +441,3 @@ private struct Example: Decodable {
     flow.close()
   }
 }
-#endif

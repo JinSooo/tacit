@@ -10,9 +10,7 @@ import Observation
   private(set) var available: Set<Int> = []
   private(set) var hovered: Int?
   @ObservationIgnored private var read: ((Int) async throws -> Data?)?
-  #if SEGMENT_DELETE_PREVIEW
   @ObservationIgnored private var cutHold: SegmentCutWithdrawal.Hold?
-  #endif
   var selection: Int? { player.selection }
 
   func load(_ transcript: ConversationTranscript, opening: HistoryRecord, source: ConversationAudioSource,
@@ -29,11 +27,9 @@ import Observation
       records.append(record)
     }
     guard !Task.isCancelled, store.api.currentBinding == route else { return }
-    #if SEGMENT_DELETE_PREVIEW
     cutHold?.cancel()
     cutHold = SegmentCutWithdrawal.shared.hold(.playback, roots: Set(records.map(\.id)),
                                                origins: Set(records.compactMap(\.sourceRef))) { [weak self] in self?.stop() }
-    #endif
     let api = store.api
     func checkBinding() throws {
       try Task.checkCancellation()
@@ -76,10 +72,8 @@ import Observation
   func stop() { player.stop() }
 
   func reset() {
-    #if SEGMENT_DELETE_PREVIEW
     cutHold?.cancel()
     cutHold = nil
-    #endif
     stop()
     available = []
     hovered = nil

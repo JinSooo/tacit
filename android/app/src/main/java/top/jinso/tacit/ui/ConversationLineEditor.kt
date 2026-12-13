@@ -75,7 +75,7 @@ internal fun ConversationOriginalLine(
     val haptic = LocalHapticFeedback.current
     DisableSelection {
         Box(modifier.fillMaxWidth()) {
-            val hold = if (top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW && active && onCutStart != null) {
+            val hold = if (active && onCutStart != null) {
                 Modifier.combinedClickable(
                     onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onCutStart() },
                     onClick = { if (onCutEnd == null) menu = true else onCutEnd() },

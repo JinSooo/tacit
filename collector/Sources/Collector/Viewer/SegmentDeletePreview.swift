@@ -1,4 +1,3 @@
-#if SEGMENT_DELETE_PREVIEW
 import AppKit
 import CollectorCore
 import SwiftUI
@@ -76,7 +75,7 @@ enum CutFailure: String {
   }
 }
 
-// Test builds only (docs/contracts.md 6.15). Text is resolved locally by
+// Text is resolved locally by
 // (root, revision, LF line), never included in a command or receipt.
 struct CutPoint: Codable, Hashable {
   let root, revision: String
@@ -366,4 +365,3 @@ extension CutSnapshot.Recording {
     return (first.id, last.id)
   }
 }
-#endif

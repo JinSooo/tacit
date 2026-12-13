@@ -90,16 +90,12 @@ struct ConversationAudio {
     recordings = records.compactMap { record in
       guard let end = record.end, record.start < end else { return nil }
       let range = record.start..<end
-      #if SEGMENT_DELETE_PREVIEW
       // Viewer dates lose sub-millisecond digits. Both the playback journal and the
       // sample boundaries require the original microseconds on replacement records.
       let start = AudioPolicy.date(record.tStart) ?? record.start
       let preciseEnd = AudioPolicy.date(record.tEnd) ?? end
       guard start < preciseEnd else { return (range, nil) }
       let playbackRange = start..<preciseEnd
-      #else
-      let playbackRange = range
-      #endif
       let original = record.body ?? ""
       guard record.source == "mac.audio", devices.contains(record.device), let ref = record.sourceRef,
             let current = raw[record.id], !original.isEmpty,

@@ -163,14 +163,12 @@ internal fun TacitRoot(
             locked = true
         }
     }
-    val hidden = if (top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW) {
-        LaunchedEffect(vault) { vault?.segmentWithdrawals?.collect { reading.withdrawSegment(it) } }
-        reading.segmentSession?.let { session ->
-            if (destination == session.destination) SegmentDialog(session, app) { reading.segmentSession = null }
-            else if (mac != null) LaunchedEffect(session) { reading.segmentSession = null }
-        }
-        vault?.segmentFences?.collectAsState()?.value.orEmpty() + vault?.segmentWithdrawals?.collectAsState()?.value.orEmpty()
-    } else emptySet()
+    LaunchedEffect(vault) { vault?.segmentWithdrawals?.collect { reading.withdrawSegment(it) } }
+    reading.segmentSession?.let { session ->
+        if (destination == session.destination) SegmentDialog(session, app) { reading.segmentSession = null }
+        else if (mac != null) LaunchedEffect(session) { reading.segmentSession = null }
+    }
+    val hidden = vault?.segmentFences?.collectAsState()?.value.orEmpty() + vault?.segmentWithdrawals?.collectAsState()?.value.orEmpty()
     val open = detail != null || conversation.isNotEmpty() || timelineItem != null || askOriginal != null || search != null
     BackHandler(open) { back() }
     if (openAttempt == 0 && vault == null && !locked && waitingForFirstContent()) return@TacitTheme
@@ -258,15 +256,14 @@ internal fun TacitRoot(
                     },
                 )
                         page.kind == PageKind.CONVERSATION -> if (shownConversation != null) {
-                            val mixed = top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW &&
-                                (timelineItem?.remoteRoots?.isNotEmpty() == true || timelineDays.values.any { day ->
-                                    day.entries.any { entry ->
-                                        val ids = entry.item.recordIds
-                                        shownConversation.any { it.id in ids } && ids.any { it !in recorded?.localRootIds.orEmpty() }
-                                    }
-                                })
+                            val mixed = timelineItem?.remoteRoots?.isNotEmpty() == true || timelineDays.values.any { day ->
+                                day.entries.any { entry ->
+                                    val ids = entry.item.recordIds
+                                    shownConversation.any { it.id in ids } && ids.any { it !in recorded?.localRootIds.orEmpty() }
+                                }
+                            }
                             ConversationDetail(shownConversation, app, store, ::back, ::notify, shownTarget,
-                                reading.transcriptEdits, mixed, onCut = if (!top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW) null else { selection ->
+                                reading.transcriptEdits, mixed, onCut = { selection ->
                                     when {
                                         destination == null -> notify("等待连接")
                                         reading.segmentSession == null -> reading.segmentSession = SegmentDeleteSession(selection, destination)

@@ -5,12 +5,10 @@ val releaseKeystore = file("${System.getProperty("user.home")}/.config/tacit/and
 val releasePassword: String? = if (releaseKeystore.isFile) providers.exec {
     commandLine("/usr/bin/security", "find-generic-password", "-a", "tacit", "-s", "tacit-android-release", "-w")
 }.standardOutput.asText.get().trim() else null
-val segmentPreview = providers.gradleProperty("tacit.segmentDeletePreview")
 android {
     namespace = "top.jinso.tacit"
     compileSdk = 35
     defaultConfig {
-        buildConfigField("boolean", "SEGMENT_DELETE_PREVIEW", "false")
         applicationId = "top.jinso.tacit"
         minSdk = 28
         targetSdk = 35
@@ -27,7 +25,6 @@ android {
     buildTypes {
         getByName("release") { signingConfig = signingConfigs.findByName("release") }
         getByName("debug") {
-            buildConfigField("boolean", "SEGMENT_DELETE_PREVIEW", (segmentPreview.orNull == "true").toString())
             signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
@@ -44,11 +41,6 @@ android {
         // FastRPC needs the Hexagon skeleton as a real file in nativeLibraryDir.
         jniLibs.useLegacyPackaging = true
         jniLibs.keepDebugSymbols += "**/libQnn*.so"
-    }
-}
-if (segmentPreview.isPresent) {
-    tasks.matching { it.name == "preReleaseBuild" }.configureEach {
-        doFirst { error("Remove -Ptacit.segmentDeletePreview before building release") }
     }
 }
 dependencies {

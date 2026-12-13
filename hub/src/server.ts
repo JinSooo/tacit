@@ -11,7 +11,6 @@ import { DistillRequests } from "./distill/requests.ts";
 import { organizeNowCooldown } from "./distill/cooldown.ts";
 import { ulid } from "../../packages/record/index.ts";
 import { timingSafeEqual } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
 import { segmentCutKeys } from "./segment-cut-keys.ts";
 import { mirrorCutLedger } from "./segment-cut-ledger-mirror.ts";
 import { cutLedgerDirectory } from "./incremental-backup.ts";
@@ -487,21 +486,6 @@ export function startServer(options: StartServerOptions): RunningServer {
   }
 }
 
-// Compare the opened database as well as the configured directory. Aliases
-// (including a symlink to history.db) must not opt a normal installation in.
-function previewDataDir(env: NodeJS.ProcessEnv, dataDir: string | null, file: string) {
-  if (env.TACIT_SEGMENT_DELETE_PREVIEW !== "1" || !dataDir || file === ":memory:") return;
-  const normal = dataDirOf({ ...env, RA_DATA_DIR: undefined });
-  try {
-    const dir = realpathSync.native(dataDir);
-    if (dirname(realpathSync.native(file)) !== dir || resolve(dataDir) === resolve(normal)) return;
-    const ordinary = statSync(normal, { throwIfNoEntry: false });
-    const actual = statSync(dir);
-    if (ordinary && ordinary.dev === actual.dev && ordinary.ino === actual.ino) return;
-    return dir;
-  } catch { return; }
-}
-
 function startListeners(options: StartServerOptions): RunningServer {
   const env = options.env ?? options.settings?.env ?? process.env;
   const mode = options.mode ?? options.settings?.mode ?? hubModeOf(env);
@@ -509,14 +493,14 @@ function startListeners(options: StartServerOptions): RunningServer {
   const dataDir = options.settings?.dataDir ?? (databaseFile === ":memory:" ? null : dirname(databaseFile));
   const lanPort = options.lanPort ?? (dataDir === null ? DEFAULT_LAN_PORT : resolveLanPort(dataDir, env));
   let localServer: Bun.Server<unknown> | undefined;
-  const previewDir = previewDataDir(env, dataDir, databaseFile);
+  const cutDir = databaseFile === ":memory:" ? null : dataDir;
   const devices = new DeviceService(options.db, lanPort, {
     ...options.deviceDeps,
-    segmentDeletePreview: previewDir ? segmentCutKeys(options.db, previewDir, env) : undefined,
+    segmentDelete: cutDir ? segmentCutKeys(options.db, cutDir, env) : undefined,
     // Mirror the deletion watermark next to the backups after each committed cut.
     // A failure stays pending and the next scheduled backup retries it.
-    onCommitted: previewDir ? seq => {
-      try { const key = readSecretFile(previewDir); mirrorCutLedger(options.db.db, cutLedgerDirectory(previewDir, key), key); }
+    onCommitted: cutDir ? seq => {
+      try { const key = readSecretFile(cutDir); mirrorCutLedger(options.db.db, cutLedgerDirectory(cutDir, key), key); }
       catch { /* retried after the next backup */ }
       options.deviceDeps?.onCommitted?.(seq);
     } : options.deviceDeps?.onCommitted,

@@ -1,4 +1,3 @@
-#if SEGMENT_DELETE_PREVIEW
 import CollectorCore
 import Foundation
 
@@ -178,4 +177,3 @@ extension AudioStore {
     return try conversations(readOnly: true).first { $0.id == origin }
   }
 }
-#endif

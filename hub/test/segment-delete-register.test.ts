@@ -42,15 +42,14 @@ function request(db:HubDB, root:string, ...others:string[]):CutRequest {
   return r;
 }
 
-async function serverLab(enabled = true) {
+async function serverLab() {
   const dir = mkdtempSync(join(tmpdir(),"cut-register-"));
   const dataDir = join(dir,"data"), master = join(dir,"master");
   mkdirSync(dataDir);
   writeFileSync(master,randomBytes(32),{mode:0o600});
   const token = random(), secret = random(), deviceKey = random();
   writeFileSync(join(dataDir,"token"),token,{mode:0o600});
-  const env = { RA_HUB_MODE:"mac", RA_DATA_DIR:dataDir, RA_SECRET_BACKEND:"sealed-file", RA_MASTER_KEY_FILE:master,
-    TACIT_SEGMENT_DELETE_PREVIEW:enabled ? "1" : "0" };
+  const env = { RA_HUB_MODE:"mac", RA_DATA_DIR:dataDir, RA_SECRET_BACKEND:"sealed-file", RA_MASTER_KEY_FILE:master };
   const store = openSecretStore({env});
   const identity = await identityFromRaw(deviceKey);
   const file = join(dataDir,"history.db");
@@ -88,20 +87,7 @@ async function serverLab(enabled = true) {
     async cleanup() { await server.stop(true); db.close(); rmSync(dir,{recursive:true,force:true}); } };
 }
 
-test("SegmentDeleteHub disabled service treats register and preview as unknown on both transports",async () => {
-  const l = await serverLab(false);
-  try {
-    const device = l.client(mac);
-    for (const op of ["register","preview"]) {
-      expect(await device.send("audio.cut."+op,{})).toEqual(await device.send("audio.cut.unknown",{}));
-      expect(await l.local(op,{})).toEqual(await l.local("unknown",{}));
-    }
-    expect(l.db.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='cut_tracks'").get()).toBeUndefined();
-    expect(l.store.has("cut-plan")).toBe(false);
-  } finally { await l.cleanup(); }
-});
-
-test("SegmentDeleteHub default production directory and symlink stay disabled even with preview=1",() => {
+test("SegmentDeleteHub local and server modes enable cuts in the default directory and its alias",() => {
   const home = mkdtempSync(join(tmpdir(),"cut-default-"));
   try {
     // os.homedir() is cached. A fresh process uses a disposable default directory.
@@ -116,20 +102,20 @@ test("SegmentDeleteHub default production directory and symlink stay disabled ev
       mkdirSync(normal,{recursive:true});
       const alias=join(process.env.HOME,"alias");
       symlinkSync(normal,alias);
-      for(const dataDir of [normal,alias]){
+      for(const [dataDir,mode] of [[normal,"mac"],[alias,"server"]]){
         const db=new HubDB(join(dataDir,"history.db"),process.env.TEST_SUFFIX);
         const token=crypto.randomUUID();
-        const server=startServer({db,token,mode:"mac",port:0,lanPort:0,settings:{dataDir},
+        const server=startServer({db,token,mode,port:0,localStatusPort:0,lanPort:0,settings:{dataDir},
           deviceDeps:{keys:{read:()=>null,write:()=>{}},relayKeys:{read:()=>null,write:()=>{},remove:()=>{}}}});
         for(const op of ["register","preview"]){
           const res=await fetch(new URL("/v1/audio/cut/"+op,server.url),{method:"POST",headers:{authorization:"Bearer "+token},body:"{}"});
-          if(res.status!==404) throw Error(op+" "+res.status);
+          if(res.status!==400) throw Error(op+" "+res.status);
         }
-        if(db.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='cut_prepare'").get()) throw Error("unexpected registration");
+        if(!db.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='cut_prepare'").get()) throw Error("missing registration");
         await server.stop(true);db.close();
       }
     `],{cwd:join(import.meta.dir,"../.."),env:{HOME:home,CFFIXED_USER_HOME:home,PATH:process.env.PATH,
-      RA_SECRET_BACKEND:"sealed-file",TEST_SUFFIX:random(),TACIT_SEGMENT_DELETE_PREVIEW:"1"}});
+      RA_SECRET_BACKEND:"sealed-file",TEST_SUFFIX:random()}});
     expect(child.stderr.toString()).toBe("");
     expect(child.exitCode).toBe(0);
   } finally { rmSync(home,{recursive:true,force:true}); }

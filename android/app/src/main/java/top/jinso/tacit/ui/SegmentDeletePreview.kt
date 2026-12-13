@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.dp
 import java.util.Locale
 import top.jinso.tacit.audio.SegmentSpan
 
-// Test builds only. The transport supplies verified positions, never rendered row offsets.
+// The transport supplies verified positions, never rendered row offsets.
 internal data class Point(val root: String, val revision: String, val line: Int)
 internal data class Utterance(val id: Point, val speaker: String, val text: String, val span: SegmentSpan)
 internal data class PreviewRequest(

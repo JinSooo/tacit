@@ -275,7 +275,7 @@ class SegmentDeleteUIDeviceTest {
         compose.onNodeWithText("删除这一段…").assertDoesNotExist()
     }
 
-    @Test fun selectionOnOriginalLinesRequiresTheBuildFlag() {
+    @Test fun longPressStartsSelectionOnOriginalLines() {
         val selection = SegmentLineSelection()
         val points = listOf(Point(root, root, 0), Point(root, root, 1))
         var chosen: Pair<Point, Point>? = null
@@ -294,16 +294,9 @@ class SegmentDeleteUIDeviceTest {
             }
         }
         compose.onNodeWithText("原文0").performTouchInput { longClick() }
-        if (top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW) {
-            compose.onNodeWithText("选择最后一句").assertIsDisplayed()
-            compose.onNodeWithText("原文1").performClick()
-            compose.onNodeWithText("删除这一段…").performClick()
-            compose.runOnIdle { assertEquals(points.first() to points.last(), chosen) }
-        } else {
-            compose.onNodeWithText("选择最后一句").assertDoesNotExist()
-            compose.onNodeWithText("删除这一段…").assertDoesNotExist()
-            compose.onAllNodes(hasAnyAncestor(isPopup()) and hasClickAction()).assertCountEquals(1)
-            assertNull(chosen)
-        }
+        compose.onNodeWithText("选择最后一句").assertIsDisplayed()
+        compose.onNodeWithText("原文1").performClick()
+        compose.onNodeWithText("删除这一段…").performClick()
+        compose.runOnIdle { assertEquals(points.first() to points.last(), chosen) }
     }
 }

@@ -69,7 +69,7 @@ class Vault(
             audioGate.fence(plan.blocks.map { it.id }.toSet())
             exportRevision++
         }
-        if (top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW) segmentFences.value = fencedRecords
+        segmentFences.value = fencedRecords
         segmentBlocked = false
     }
 
@@ -94,7 +94,7 @@ class Vault(
         requireLocalActivityRecords(ids)
         // A rejected line is a local draft, never a version to split. Only withdraw it on commit.
         check((deletionTargets(ids).values.flatten().toSet() - ids).all {
-            top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW && hasRejectedLineBase(it)
+            hasRejectedLineBase(it)
         })
         db.rawQuery("SELECT 1 FROM sync_deletes WHERE id IN (SELECT value FROM json_each(?))",
             arrayOf(JSONArray(ids).toString())).use { check(!it.moveToFirst()) }
@@ -158,8 +158,7 @@ class Vault(
             }
             segmentJournal.advance(plan.opId, SegmentPhase.SWITCHED)
         }
-        if (top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW)
-            segmentWithdrawals.value = segmentWithdrawals.value + plan.roots.map { it.id }
+        segmentWithdrawals.value = segmentWithdrawals.value + plan.roots.map { it.id }
         changes.value++
     }
 
@@ -281,14 +280,12 @@ class Vault(
         operationDestination = syncConnection().liveDestination()
         withOperationJournal { }
         clearPreviousRecentDeliveries()
-        if (top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW) {
-            db.execSQL("""CREATE TABLE IF NOT EXISTS segment_registered(
-                hub TEXT, device TEXT, root TEXT, manifest TEXT, PRIMARY KEY(hub, device, root))""")
-            db.execSQL("""CREATE TRIGGER IF NOT EXISTS remove_segment_registration AFTER DELETE ON records
-                BEGIN DELETE FROM segment_registered WHERE root=OLD.id; END""")
-            db.execSQL("""CREATE TABLE IF NOT EXISTS segment_cursor(
-                hub TEXT, device TEXT, role TEXT, seq INTEGER, pending TEXT, PRIMARY KEY(hub, device, role))""")
-        }
+        db.execSQL("""CREATE TABLE IF NOT EXISTS segment_registered(
+            hub TEXT, device TEXT, root TEXT, manifest TEXT, PRIMARY KEY(hub, device, root))""")
+        db.execSQL("""CREATE TRIGGER IF NOT EXISTS remove_segment_registration AFTER DELETE ON records
+            BEGIN DELETE FROM segment_registered WHERE root=OLD.id; END""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS segment_cursor(
+            hub TEXT, device TEXT, role TEXT, seq INTEGER, pending TEXT, PRIMARY KEY(hub, device, role))""")
         segmentJournal = SegmentDeleteJournal(storage)
         restoreFence()
     }

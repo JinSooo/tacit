@@ -491,9 +491,7 @@ export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted
       if (existsSync(file)) { rmSync(file); changed.add(job); }
       continue;
     }
-    const text = job === "hub" && env.TACIT_SEGMENT_DELETE_PREVIEW === "1"
-      ? plist(job, { ...layout, hubEnv: { ...hubEnv, TACIT_SEGMENT_DELETE_PREVIEW: "1" } })
-      : plist(job, layout);
+    const text = plist(job, layout);
     let before: string | null = null;
     try { before = readFileSync(file, "utf8"); } catch {}
     if (before !== text) { writeFileSync(file, text); changed.add(job); }

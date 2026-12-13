@@ -259,9 +259,7 @@ final class Worker {
       try? store.saveSegmentLocators(speech, for: completed, rootID: original.id)
     }
     try store.updateMetadata(completed)
-    #if SEGMENT_DELETE_PREVIEW
     if receipt.accepted == 1 { await registerSegmentCut(completed) }
-    #endif
   }
 
   func run() async throws -> Int {
@@ -379,9 +377,7 @@ final class Worker {
           completed.confirmSavedTranscript(saved.recordID, receipt: saved.receipt, hasSpeech: saved.hasSpeech)
         }
         try store.updateMetadata(completed)
-        #if SEGMENT_DELETE_PREVIEW
         if completed.status == .done, saved?.receipt.accepted == 1 { await registerSegmentCut(completed) }
-        #endif
         if completed.status == .done, let index = transientIndex ?? completed.relisten, !index.initiallyCollapsed.isEmpty {
           await publishInitialRelisten(&completed, transient: transientIndex)
         }
@@ -424,9 +420,7 @@ final class Worker {
       var usage = rusage(); getrusage(RUSAGE_SELF, &usage)
       fputs("\(meta.id) \(meta.status.rawValue) segments=\(meta.segments.count) seconds=\(String(format: "%.3f", Date().timeIntervalSince(start))) peak_rss_bytes=\(usage.ru_maxrss)\n", stderr)
     }
-    #if SEGMENT_DELETE_PREVIEW
     await registerPendingSegmentCuts()
-    #endif
     // 旧版写进历史的对话按新规则重认，每次最多花 5 分钟，剩下的下次接着做。
     let relabelUntil = Date().addingTimeInterval(300)
     var relabelLeft = false
@@ -499,7 +493,6 @@ final class Worker {
   }
 }
 
-#if SEGMENT_DELETE_PREVIEW
 extension Worker {
   enum SegmentRegistrationResult: Equatable { case registered, rejected, retry, skipped }
 
@@ -537,4 +530,3 @@ extension Worker {
     }
   }
 }
-#endif

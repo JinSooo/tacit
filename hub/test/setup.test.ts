@@ -48,18 +48,17 @@ test.skipIf(process.platform === "win32")("collector launch agent reopens the co
   } finally { f.cleanup(); }
 });
 
-test.skipIf(process.platform === "win32")("SegmentDeleteHub setup forwards only an explicit preview=1 to the hub agent", async () => {
+test.skipIf(process.platform === "win32")("setup removes obsolete hub environment entries on upgrade", async () => {
   const f = fixture();
   try {
-    const key = "TACIT_SEGMENT_DELETE_PREVIEW";
-    const read = (job: string) => readFileSync(join(f.agents, `top.jinso.tacit.${job}.plist`), "utf8");
-    for (const value of ["1", undefined, "0", "true", " 1", ""]) {
-      await f.run({ env: { RA_DATA_DIR: f.data, ...(value === undefined ? {} : { [key]: value }) },
-        shellEnv: () => ({ [key]: "1" }) });
-      if (value === "1") expect(read("hub")).toContain(`<key>${key}</key><string>1</string>`);
-      else expect(read("hub")).not.toContain(key);
-      for (const job of ["collector","distill"]) expect(read(job)).not.toContain(key);
-    }
+    await f.run();
+    const file = join(f.agents, "top.jinso.tacit.hub.plist");
+    const clean = readFileSync(file, "utf8");
+    const stale = clean.replace("<key>RA_DATA_DIR</key>", "<key>OBSOLETE_OPTION</key><string>1</string><key>RA_DATA_DIR</key>");
+    expect(stale).not.toBe(clean);
+    writeFileSync(file, stale);
+    await f.run();
+    expect(readFileSync(file, "utf8")).toBe(clean);
   } finally { f.cleanup(); }
 });
 

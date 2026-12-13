@@ -15,7 +15,6 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
-import top.jinso.tacit.BuildConfig
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.SegmentRecording
 import top.jinso.tacit.audio.SegmentSpan
@@ -133,7 +132,6 @@ internal class SegmentDeleteSession(private val selection: SegmentSelection, val
     }
 
     suspend fun run(app: TacitApp) {
-        check(BuildConfig.SEGMENT_DELETE_PREVIEW)
         try {
             if (op == null) preview(app)
             while (host.phase !in setOf(SegmentDeleteHost.Phase.CLOSED, SegmentDeleteHost.Phase.FAILED)) {

@@ -46,7 +46,7 @@ class TacitApp : Application() {
         AppLocale.initialize(this)
         prefs = Preferences(this)
         // Unknown decisions keep their durable fences. Local commits must finish before other readers start.
-        if (BuildConfig.SEGMENT_DELETE_PREVIEW) AudioRuntime.get(this).segmentDelete.recover { null }
+        AudioRuntime.get(this).segmentDelete.recover { null }
         prefs.dropRemovedSettings()
         top.jinso.tacit.sources.Sources.retireRemovedCollectors(this)
         // Before maintenance or models: the one-time move to phone-owned retention and "me". Every audio query,

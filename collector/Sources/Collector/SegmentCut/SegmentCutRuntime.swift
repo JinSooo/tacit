@@ -1,4 +1,3 @@
-#if SEGMENT_DELETE_PREVIEW
 import AudioStore
 import CollectorCore
 import Foundation
@@ -60,8 +59,7 @@ import Foundation
 }
 
 /// docs/contracts.md 6.14 and 6.15 on this Mac: recorder preparation and replacement,
-/// viewer withdrawal. Requests carry `capability: "audio_cut_v1"`; nothing runs in a
-/// release build because this file is compiled only with SEGMENT_DELETE_PREVIEW.
+/// viewer withdrawal. Requests carry `capability: "audio_cut_v1"`.
 final class SegmentCutSync: @unchecked Sendable {
   struct Link: Sendable {
     let device: String
@@ -372,4 +370,3 @@ final class SegmentCutSync: @unchecked Sendable {
     }
   }
 }
-#endif

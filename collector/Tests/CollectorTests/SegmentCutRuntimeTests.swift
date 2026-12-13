@@ -1,4 +1,3 @@
-#if SEGMENT_DELETE_PREVIEW
 import AudioStore
 import CollectorCore
 import CryptoKit
@@ -368,4 +367,3 @@ final class ScriptedHub: @unchecked Sendable {
     }
   }
 }
-#endif

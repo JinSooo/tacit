@@ -120,12 +120,8 @@ extension AudioStore {
       let dir = try directory(for: meta)
       let disk = CutDisk(directory: dir, key: key)
       let encrypted = try disk.bytes(dir.appendingPathComponent(file))
-      #if SEGMENT_DELETE_PREVIEW
       // Round a shared boundary the same way on both blocks, without shortening the final block.
       let rounding: FloatingPointRoundingRule = .up
-      #else
-      let rounding: FloatingPointRoundingRule = .toNearestOrAwayFromZero
-      #endif
       let info = CutTiming(configuration: AudioCodec.configuration, input: samples.count, leading: p,
                            trailing: d - samples.count - p, decoded: d,
                            startUs: Int64((start.timeIntervalSince1970 * 1e6).rounded(rounding)),

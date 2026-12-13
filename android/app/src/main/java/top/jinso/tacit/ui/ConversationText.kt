@@ -325,7 +325,7 @@ private fun ConversationReading(
     val reduceMotion by rememberUpdatedState(LocalReduceMotion.current)
     val listState = rememberLazyListState()
     var showRaw by rememberSaveable(conversationId) { mutableStateOf(false) }
-    val selection = if (top.jinso.tacit.BuildConfig.SEGMENT_DELETE_PREVIEW && showRaw && onCut != null)
+    val selection = if (showRaw && onCut != null)
         remember(transcripts) { SegmentLineSelection() } else null
     var extraRoots by remember(conversationId) { mutableStateOf(emptySet<String>()) }
     var jump by remember(conversationId) { mutableStateOf<ConversationJump?>(null) }
