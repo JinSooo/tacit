@@ -10,6 +10,12 @@ paths:
   - "collector/Sources/CollectorCore/ModelUsage.swift"
   - "windows/src/SettingsModels.tsx"
   - "windows/src/model*.ts"
+  - "collector/Sources/CollectorCore/CloudTranscription*.swift"
+  - "collector/Sources/Collector/Viewer/SettingsTranscription.swift"
+  - "android/app/src/main/java/top/jinso/tacit/audio/CloudTranscription.kt"
+  - "android/app/src/main/java/top/jinso/tacit/ui/TranscriptionSettingsPanel.kt"
+  - "hub/src/model-test-state.ts"
+  - "schema/fixtures/transcription-requests.json"
 ---
 
 # 整理、事项与模型
@@ -43,3 +49,5 @@ paths:
 - 内容审核（2026-12-05 Claude 决定，用户同意一起修，起因是手机上 MiniMax 拦下一场对话后一直显示“请检查模型名和地址”）：模型服务按内容审核拒绝某一段（识别样例在 `schema/fixtures/model-content-refusal.json`，手机对话总结用同一份），这一项跳过，别的照常整理；同一档、同样的提示和正文 7 天内不再发，保存模型设置时清空、再试一次。它说明地址、模型和 key 都能用，所以不显示成“整理没能完成”，还算同类调用已恢复。
 - 候选活动与模型明确忽略的活动分开保存状态，候选过期后保留“未形成事项”的原因，不改变归属、过期和日记规则。（2026-11-13 确认）
 - 只有屏幕、浏览器等骨架记录的新片段，不改写事项的一句话，只更新最后活动时间。（2026-12-10 用户确认）
+
+- 事实上有两种纠错：文案写错用"这条不对"改写（新写一条用户事实替掉旧的，证据和归属不变）；内容根本不是这件事的，用"不属于这里"：证据所在的活动从这条线程移走、不再分回来，下一轮交给模型重新归属，不让用户手选目标。入口在事实行的悬停按钮和右键菜单。（2026-11-10 确认）

@@ -21,6 +21,10 @@ paths:
   - "windows/src/SettingsDevices.tsx"
   - "windows/src/SettingsRelay.tsx"
   - "windows/src/SettingsRemoteBackend.tsx"
+  - "hub/src/settings-copy.ts"
+  - "hub/src/segment-delete-sync-backup.ts"
+  - "collector/Sources/AudioStore/SegmentDeleteSync.swift"
+  - "android/app/src/main/java/top/jinso/tacit/audio/SegmentDeleteSync.kt"
 ---
 
 # 设备、配对、同步与信箱

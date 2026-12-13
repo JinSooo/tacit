@@ -18,6 +18,11 @@ paths:
   - "assets/icons/**"
   - "scripts/export-icons.*"
   - "scripts/export-widget-previews.*"
+  - "collector/Sources/Collector/Viewer/ScreenExclusionSettings.swift"
+  - "collector/Sources/Collector/Viewer/EnsoMark.swift"
+  - "collector/Sources/Collector/Viewer/UserExportSettings.swift"
+  - "collector/Sources/Collector/Viewer/ExtensionPlugins.swift"
+  - "collector/Sources/Collector/Viewer/FirstAgentReadLine.swift"
 ---
 
 # 设置页、菜单栏、图标与小组件

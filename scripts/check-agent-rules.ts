@@ -13,6 +13,23 @@ const files = Bun.spawnSync(["git", "ls-files", "-z", "--cached", "--others", "-
 const rules = files.filter(path => /^docs\/rules\/[^/]+\.md$/.test(path));
 const index = readFileSync(join(root, "AGENTS.md"), "utf8");
 
+// A glob can still match a sibling after the actual entry point moves. Keep
+// representative callers here so the check works in both directions.
+const viewer = "collector/Sources/Collector/Viewer";
+const phone = "android/app/src/main/java/top/jinso/tacit";
+const entryPoints: Record<string, string[]> = {
+  "product-scope": ["docs/design.md"],
+  "ui-common": [`${viewer}/SettingsPage.swift`, `${phone}/ui/SettingsPage.kt`],
+  "agent-access": ["hub/src/ask.ts", `${viewer}/AskSession.swift`, `${phone}/ask/PhoneAsk.kt`],
+  capture: ["hub/src/screen-text-retention.ts", "hub/src/source-health.ts"],
+  "wechat-import": ["hub/src/wechat-match.ts", `${phone}/wechat/WeChatForward.kt`, "collector/Sources/Collector/WeChatImport.swift"],
+  "conversation-summary": ["hub/src/distill/prompts/conversation-summary.json", `${phone}/summary/PhoneSummaries.kt`, "scripts/summary-eval.ts"],
+  "conversation-ui": [`${viewer}/ConversationShare.swift`, `${viewer}/ConversationPartPlayback.swift`, `${phone}/ui/ConversationLineEditor.kt`],
+  "segment-delete": ["hub/src/segment-cut.ts", "collector/Sources/AudioStore/SegmentCut.swift", `${viewer}/SegmentCutFlow.swift`, `${phone}/audio/SegmentDeleteSync.kt`],
+  operations: ["hub/src/db.ts", "collector/Sources/CollectorCore/DurableFile.swift", "hub/src/user-export.ts", `${viewer}/UserExportSettings.swift`],
+};
+const selectors = new Map<string, Bun.Glob[]>();
+
 for (const path of ["AGENTS.md", ...rules]) {
   const text = readFileSync(join(root, path), "utf8");
   const bytes = Buffer.byteLength(text);
@@ -24,9 +41,20 @@ for (const path of ["AGENTS.md", ...rules]) {
   }
   const { paths = [] } = Bun.YAML.parse(text.split("---\n")[1] ?? "") as { paths?: string[] };
   if (!paths.length) errors.push(`${path}: no paths, so Claude Code loads it in every session`);
+  const topic: Bun.Glob[] = [];
+  selectors.set(path, topic);
   for (const pattern of paths) {
     const glob = new Bun.Glob(pattern);
+    topic.push(glob);
     if (!files.some(file => glob.match(file))) errors.push(`${path}: "${pattern}" matches no file`);
+  }
+}
+
+for (const [name, entries] of Object.entries(entryPoints)) {
+  const rule = `docs/rules/${name}.md`;
+  for (const file of entries) {
+    if (!files.includes(file)) errors.push(`${rule}: missing entry point ${file}`);
+    else if (!selectors.get(rule)?.some(glob => glob.match(file))) errors.push(`${rule}: does not cover ${file}`);
   }
 }
 

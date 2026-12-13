@@ -15,6 +15,19 @@ paths:
   - "collector/Sources/Collector/Viewer/AuditPage.swift"
   - "collector/Sources/CollectorCore/AgentTools*.swift"
   - "windows/src/SearchPage.tsx"
+  - "hub/src/ask*"
+  - "hub/src/now-status.ts"
+  - "hub/test/ask*.ts"
+  - "hub/test/agent*.ts"
+  - "collector/Sources/Collector/Viewer/Ask*.swift"
+  - "collector/Sources/Collector/Viewer/DecisionHistory.swift"
+  - "collector/Sources/Collector/Viewer/CitationFocus.swift"
+  - "android/app/src/main/java/top/jinso/tacit/ask/**"
+  - "android/app/src/main/java/top/jinso/tacit/ui/*Ask*.kt"
+  - "schema/fixtures/ask-*.json"
+  - "scripts/benchmark-ask-*.ts"
+  - "scripts/benchmark-agent-*.ts"
+  - "android/scripts/generate-ask-contract.py"
 ---
 
 # AI 工具接入、搜索与验收
@@ -50,3 +63,6 @@ paths:
 - 问答可信度（2026-12-12 用户确认首批范围，Codex 定细节）。选中的日期、来源和重点是本次提问、追问和补查的上限。只看重点时只用选中的原话，切换范围撤下旧回答。手机说明本次查的是电脑记录还是手机对话。已查记录的数量和实际发生次数要分开。出现改口、否定、日期、金额或责任人等高风险信息且无法支持结论时，优先给原话或明确说证据不足。只有提议或估算时，在原筛选和补查额度内找同一事项的定稿，找不到就明说并给原话；改口和覆盖范围提示只挂相关出处。（2026-12-12 Codex 按问题 01–04 修订）问题里的日期只是所问事情的时间（“周三的例汤”）时不当作记录时间去筛，见 `scripts/benchmark-ask-dates.ts`；同一场录音两台设备都录到的同一句只作一条证据、两处出处都保留，原文不合并（2026-12-12 Claude 按问题 05、06 修订）。数量或范围核对不过时，先列出相关原话（含同一事项的其他数量，去重后最多 3 条），问总数时再附“核对了几条记录”，只查了部分原文时再附“无法确认完整结果”，其余情况只给原话（2026-12-12 用户确认）。两端回归见 `schema/fixtures/ask-lookups.json`、`schema/fixtures/ask-answers.json`。
 - 项目进展与隐私（2026-12-12 用户授权 Codex 决定）。目录只提供匹配线索，尚未归类的内容不能推定属于项目。限定项目时应说明覆盖边界，对仍在生效的决定和完成情况要求核对。保留录音、云端整理默认值。问一问排除私密依据。外部 AI 的私密读取权限同日另行改定，见下一条。
 - 私密记录不给 AI 工具（2026-12-12 用户确认，Claude 提出，替代 2026-11-10 的“Agent 用 search / get 主动查询时可以拿到”和上一条原有的“搜索命中标为私密”；起因是两份审视报告都指出“私密”的直觉是 AI 读不到，而搜索片段在标记出现前就把内容给了 AI）。已连接的 AI 工具用任何查询（search、get、timeline、now、project）都拿不到私密记录的正文、片段和标题，搜索和时间线里不列出；按编号读取时只回答“这条是私密记录”，不带内容，避免被当成已删除。用户自己在 App 里照常能看、能搜。不加“允许 AI 读私密”的开关：要给 AI 看，就把那条取消私密。以后会少的内容：AI 工具查不到标成私密的记录，也不能用它们回答。2026-12-12 已实现，回归用例见 `hub/test/agent-private.test.ts`，真实后台和 MCP 进程验证见 `hub/test/agent-private-e2e.ts`。
+
+- 从产出出发：一层整理结果（每天发生的事、用户的决定、可点回的原文），两个出口。每日回顾给用户；MCP 给 Agent（项目进展由 Agent 主动查，见 `docs/rules/agent-access.md`），按利用率、命中率、准确率验收。（2026-11-16 确认）
+- App 内不做 AI 聊天（2026-12-10 Claude 决定，用户把取舍交给产品负责人）：用户不会为一次提问离开自己在用的 AI 工具，模型写的答案又难以逐句核对。问答主要交给用户已在用的 AI 工具（经 MCP、命令和技能）。App 里只有搜索页的“问一问”（2026-12-10 用户确认，替代同日“整句提问只做搜索”；2026-12-12 改正本条，此前没跟着改）：随手问一句，每句挂出处，不存历史，不做对话列表和提示词设置，细则见 `docs/rules/agent-access.md`“问问”。“谁答应了什么”不另建清单，并入按需查询的“我还欠谁什么”命令。“这一周”只用已有的当天概述和事项拼出，不额外调用模型，排在本轮之后。

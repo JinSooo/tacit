@@ -37,6 +37,8 @@ paths:
   - "windows/src-tauri/windows/**"
   - "windows/src-tauri/src/updater.rs"
   - "windows/src-tauri/src/autostart.rs"
+  - "README*.md"
+  - "docs/mac-developer-id.md"
 ---
 
 # 安装、更新、发版与官网

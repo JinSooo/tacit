@@ -33,13 +33,24 @@ paths:
   - "windows/src/SettingsHistoryBackup.tsx"
   - "windows/src/SettingsRunLog.tsx"
   - "web/src/status-view.tsx"
+  - "hub/src/user-export.ts"
+  - "hub/src/db.ts"
+  - "hub/src/keys.ts"
+  - "hub/src/history.ts"
+  - "hub/src/file-operations.ts"
+  - "hub/src/recent-operation-events.ts"
+  - "hub/src/server.ts"
+  - "collector/Sources/Collector/Viewer/RecentDeletionAccess.swift"
+  - "collector/Sources/Collector/Viewer/UserExportSettings.swift"
+  - "collector/Sources/Collector/Viewer/IssueReportSheet.swift"
+  - "collector/Sources/Collector/History*.swift"
+  - "collector/Sources/CollectorCore/DurableFile.swift"
+  - "collector/Sources/CollectorCore/HistoryImport*.swift"
 ---
 
 # 备份、删除、密钥、日志与诊断
 
-- 单段谈话删除正式开放，Mac 和 Android 默认可用（2026-12-13 用户确认）。选中的句子涉及未登记的原始转写时不显示入口、不提示，手机长按保留原菜单（2026-12-13 Claude 决定）。验证只用隔离环境和虚构素材，不能把隐藏播放、删除一份文本或一次同步成功当作所有副本均已删除。
-- 单段谈话删除按 `docs/segment-delete-design.md` 实现，第 10 节的取舍按推荐定（2026-12-12 Claude 决定，用户同意方案）：缺可靠行尾、轨道延迟或采样映射的旧录音不能删其中一段；Mac 受影响块的保留部分改存加密无损样本，空间不够时不动旧文件；首版手机只处理整场都属于自己的内容，跨设备由管理电脑确认，未配对或离线发起暂不支持；换号副本按强匹配拒收，弱证据挂在来源端待核对，带密钥的墓碑随库长期保留；无法证明是最新的旧备份先隔离，不直接恢复上线；受影响场的场内名字和试听全部撤下，拆不开的人工修正阻止提交。
-- 单段谈话删除接通真实录音（2026-12-12 用户选“全部补上再验证”，细节 Claude 定，见 `docs/contracts.md` 6.15）：只有后台已登记的录音能删其中一段，其他设备同时录的副本没有同场证据，列为待核对、不删，远端模式下已发出但未送达的上传不撤回；恢复备份时先找最新删除记录，本机库优先、其次备份目录里的水位镜像，都没有时，备份里从没删过片段就照常恢复并提示无法确认之后有没有删过，删过就不让它上线。起因：原设计要求“原后台和账本都丢失时旧备份不能恢复”，会让从没用过这项功能的人也没法在换机后恢复备份。
+单段谈话删除和旧备份恢复查 `docs/rules/segment-delete.md`，正式开放范围和隔离验证见 `AGENTS.md`。
 
 - 后续产品工作按这个顺序排（2026-12-03）：一是事后隐私止损，支持按时间范围删除最近记录或让一段内容退出整理，并连带撤下受影响的摘要和缓存；二是给重要原话留下可检索的重点标记并能回到原始记录；三是完成加密增量备份和一键换机恢复。第一批先交付隐私入口和检索观测。备份独立实施，范围以本节后续确认的换机规则为准。
 - 第一批一起做最近时间段的事后删除和 Agent 搜索漏找观测。保留关键词查询的筛选条件供本机核对，查到当时已入库的目标原文才计漏找。（2026-12-03 用户选择第一批）

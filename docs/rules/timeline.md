@@ -7,6 +7,9 @@ paths:
   - "packages/record/session-text.ts"
   - "packages/record/context-framing.ts"
   - "packages/record/timeline-apps.json"
+  - "collector/Sources/CollectorCore/LocalTimelineDay.swift"
+  - "collector/Sources/Collector/Viewer/ViewerLocalDates.swift"
+  - "schema/fixtures/timeline-*.json"
 ---
 
 # 时间线切段与整理

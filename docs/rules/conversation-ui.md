@@ -1,0 +1,27 @@
+---
+paths:
+  - "collector/Sources/Collector/Viewer/Conversation*.swift"
+  - "collector/Sources/Collector/Viewer/LocalAudioPlayback.swift"
+  - "collector/Sources/Collector/Viewer/CitationFocus.swift"
+  - "collector/Sources/Collector/Viewer/History*.swift"
+  - "collector/Sources/Collector/Viewer/Record*.swift"
+  - "collector/Sources/CollectorCore/Conversation*.swift"
+  - "android/app/src/main/java/top/jinso/tacit/ui/Conversation*.kt"
+  - "android/app/src/main/java/top/jinso/tacit/ui/AudioConversationRows.kt"
+  - "android/app/src/main/java/top/jinso/tacit/core/Conversation*.kt"
+  - "hub/src/conversation-*.ts"
+  - "schema/fixtures/conversation-*.json"
+  - "collector/Tests/CollectorTests/Conversation*.swift"
+---
+
+# 谈话分享、原文、纠错与回听
+
+涉及整段改写或删除时，同时查 `docs/rules/reading-ui.md`。
+
+- 分享谈话先预览，默认只选摘要，没有摘要时只选第一段。用户明确选整场才分享全文。预览不附原声、文件路径和内部编号。（2026-12-12 用户确认）
+- Mac 对话详情中，点有依据的总结要点文字，滚到第一句依据所在的段落并用主题色浅底标出对应原话，约 1.5 秒后淡出；整理过的原文里找不到就展开并定位转写原文。展开的转写原文可以跨行选择复制。无可用依据的要点照常显示，有效点击等原文可用且滚动结束后只定位一次，系统开启“减少动态效果”时直接定位并静态标出再移除。（2026-12-06 用户确认）
+- 对话默认看可读版（2026-12-10 Claude 决定）：去掉口头禅和重复，同一人接着说的并成一段，同一场的录音碎片连起来读，原来的记录和时间照存；点一次在可读版和原文之间切换，总结的依据跳到对应原句；每段的“查看原句”在 Mac 上悬停才出现，手机只在并了几句的段上出现。可读版只校对能确认的项目名和人名同音错字，不改意思，点改过的词能看原字。
+- 场内起名（2026-12-10 Claude 决定）：在带编号的“对方 N”原句或可读段上，Mac 右键、手机长按选“这是谁…”，原位填名字，清空保存即恢复编号。名字在能确认属于同一人的原文视图、可读版、复制分享、总结和搜索中使用，两人同名仍各自分段。权限沿用逐句修正。原始转写、Agent 原文读取和原文导出保留编号。
+- 改一句转写（2026-12-10 Claude 决定，细化“改写和删除不用先点开”里的改字）：在原文里改，Mac 悬停这一句出现编辑按钮、右键有“改这句…”，手机长按这一句出“改这句…”和“复制这句”；手机只改本机录的，电脑能改所有看得到的。保存后这句标“已修正”，能打开原句，时间和说话人不变。
+- 改一句的说话人（2026-12-12 用户确认，Claude 定细节）：在原文里，Mac 右键一句有“改说话人”，手机长按一句有“改说话人…”，和“改这句…”并列。候选是这一句所在录音里出现过的说话人加上“我”，起过名的显示名字；改过的句子多一项“恢复原来的说话人”。保存后这句标“已修正”，能看到原来的说话人，时间和文字不变。只改显示和搜索、总结、复制分享、AI 工具里的归属，用过旧归属的总结撤下重写。不当作认声依据：声纹、“我”的认定、聚类和阈值不变，本人在场 20 秒门槛和要不要转写仍只按声音判断。权限同改一句转写。同场另一台设备才有的“对方 N”不在候选里。样例见 `schema/fixtures/conversation-speaker-correction.json`。
+- Mac 读一场对话时，整理过的原文每段悬停出现“听这段”，播放这段的原声（2026-12-10 用户确认方向，Claude 定细节，起因是看不懂、识别错的话只能靠原声核对）：只在录音的这台 Mac 上、保留期内原声还在时出现；手机或别的设备录的、已过保留期或删除的、含脱敏句或时间无法定位的段只显示文字。同一时间只播一段，播放不改记录、不上传。
