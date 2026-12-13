@@ -115,6 +115,11 @@ private final class ReaderWindow: NSWindow {
     if let window { WindowVisibility.update(window) }
   }
 
+  func windowDidBecomeKey(_ notification: Notification) {
+    // 从系统设置返回时没有授权回调，设置和准备清单共用这份状态。
+    store.refreshCapture()
+  }
+
   // MARK: 菜单
 
   private func makeMenu() -> NSMenu {

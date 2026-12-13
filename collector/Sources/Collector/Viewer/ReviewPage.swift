@@ -334,8 +334,9 @@ private struct ReviewDayContent: View {
 
   private func dayHeader(stats: HistoryDayStats? = nil, filteredDevice: String? = nil) -> some View {
     let activeDevice = density == .compact ? compactDevice : filteredDevice
+    let slot = setupSlot
     return VStack(alignment: .leading, spacing: 16) {
-      FirstAgentReadLine(day: day, showingToday: isToday && selectedDay == day, yields: setupSlot != .none || setupPlaying || !store.pending.isEmpty) {
+      FirstAgentReadLine(day: day, showingToday: isToday && selectedDay == day, yields: slot != .none || setupPlaying) {
         dateLine(stats)
         if localSetup == nil || hasSegments {
           headline(filteredDevice: activeDevice)
@@ -387,14 +388,14 @@ private struct ReviewDayContent: View {
                      readiness: localSetup == nil ? reading.setup.map {
                        SetupReadiness(health: $0.health, tools: store.isRemoteBackend ? nil : reading.setupTools)
                      } : nil,
-                     minuteModel: reading.setup?.minuteModel, yields: !store.pending.isEmpty, playing: $setupPlaying)
+                     minuteModel: reading.setup?.minuteModel, slot: slot, playing: $setupPlaying)
         .transition(.notice)
       BackupReminderLine()
       if localSetup == nil {
         if let update = store.update.available {
           TimelineUpdateLine(notice: store.update, update: update).id(update.version).transition(.notice)
         }
-        if !store.pending.isEmpty, setupSlot != .needsYou { TimelinePendingLine().transition(.notice) }
+        if slot == .pending { TimelinePendingLine().transition(.notice) }
         if reading.recovery.failedCount > 0 {
           RecordingRecoveryNotice(report: { dayIssue(.recordingRecovery) }, failed: reading.recovery.failedCount) {
             showingRecovery = true
@@ -404,7 +405,7 @@ private struct ReviewDayContent: View {
     }
   }
 
-  /// 页首只留一个提示位：要你动手的准备步骤 > 待确认 > 等第一次整理 > AI 第一次来查（2026-12-11 用户确认）。
+  /// 页首只留一个提示位：后台、必要权限或整理失败 > 待确认 > 配置模型 > 等第一次整理 > AI 第一次来查（2026-12-12 Claude 决定）。
   private var setupSlot: SetupChecklist.Slot {
     let health = localSetup == nil ? reading.setup?.health : nil
     let tools = store.isRemoteBackend ? nil : reading.setupTools
@@ -413,7 +414,8 @@ private struct ReviewDayContent: View {
       missingPermissions: !TimelineSetup.missingPermissions(in: store.capture.sources).required.isEmpty,
       health: health,
       modelMissing: SetupChecklist.modelMissing(health: health, remote: store.isRemoteBackend,
-                                                minuteModel: reading.setup?.minuteModel, tools: tools))
+                                                minuteModel: reading.setup?.minuteModel, tools: tools),
+      hasPending: !store.pending.isEmpty)
   }
 
   /// 当天能筛的来源和设备。简约档只按设备筛，详细档两样都有。

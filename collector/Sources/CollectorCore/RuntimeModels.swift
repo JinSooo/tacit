@@ -40,6 +40,9 @@ public struct DistillHealth: Decodable, Equatable, Sendable {
     return lastError?.tier
   }
 
+  /// 首次整理尝试过后，尚未安装的默认工具也会留下失败记录。
+  package var missingCLI: Bool { lastError?.error == "cli_missing" && lastError?.recovered == false }
+
   /// 用户能处理的错误马上说；格式不对、超时这类下一轮会自己重试的，整理连续 1 小时都没成功才说（2026-11-25）。
   static func problem(_ code: String, lastOk: Date?, now: Date) -> String? {
     if !ModelErrorText.needsUser(code), let lastOk, now.timeIntervalSince(lastOk) < 3600 { return nil }

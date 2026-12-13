@@ -318,8 +318,7 @@ struct SetupChecklist: View {
   let backendChecked: Bool
   let readiness: SetupReadiness?
   let minuteModel: ModelTierConfig?
-  /// 页首有待确认时让位：只剩等第一次整理、没有要你做的事时不占那一行。
-  var yields = false
+  let slot: Slot
   /// “准备好了”正在亮时为真，页首同一格的其他提示先等它收起。
   var playing: Binding<Bool>? = nil
   @Environment(ViewerStore.self) private var store
@@ -389,23 +388,17 @@ struct SetupChecklist: View {
     return tools.contains { $0.id == tool && !$0.installed }
   }
 
-  /// 页首只留一个提示位（2026-12-11 用户确认）：要你动手的准备步骤最先，然后是待确认，
-  /// 然后是“只剩等第一次整理”这一句，最后才是 AI 第一次来查。
-  enum Slot: Equatable { case none, needsYou, waiting }
+  enum Slot: Equatable { case none, needsYou, pending, configureModel, waiting }
 
   static func slot(backend: AppSetup.ChecklistStep?, backendChecked: Bool, missingPermissions: Bool,
-                   health: DistillHealth?, modelMissing: Bool) -> Slot {
-    if (backend != nil && backendChecked) || missingPermissions || modelMissing { return .needsYou }
-    switch health?.state {
-    case .failing: return .needsYou
-    case .waiting: return backend == nil && backendChecked ? .waiting : .none
-    case .working, nil: return .none
-    }
-  }
-
-  private var slot: Slot {
-    Self.slot(backend: backend, backendChecked: backendChecked, missingPermissions: !permissions.required.isEmpty,
-              health: health, modelMissing: modelMissing)
+                   health: DistillHealth?, modelMissing: Bool, hasPending: Bool = false) -> Slot {
+    if (backend != nil && backendChecked) || missingPermissions { return .needsYou }
+    // 缺默认命令行工具时，第一次整理报的 cli_missing 仍是同一个配置提示。
+    if let health, case .failing = health.state, !(modelMissing && health.missingCLI) { return .needsYou }
+    if hasPending && backend == nil { return .pending }
+    if modelMissing { return .configureModel }
+    if health?.state == .waiting && backend == nil && backendChecked { return .waiting }
+    return .none
   }
 
   var body: some View {
@@ -420,7 +413,7 @@ struct SetupChecklist: View {
     let permissions = permissions
     let currentSteps = Steps(backend: backend, required: permissions.required, optionalSafari: permissions.optionalSafari)
     Group {
-      if waiting && yields {
+      if slot == .pending {
         EmptyView()
       } else if backend != nil || !unfinished.isEmpty || phase != .checklist || (sawUnfinished && hadUnfinished) {
         VStack(alignment: .leading, spacing: 0) {
@@ -530,7 +523,7 @@ struct SetupChecklist: View {
       collapsedWith = TimelineSetup.rememberedCollapse(unfinished: unfinished, completed: completed, collapsedWith: remembered)
         .sorted().joined(separator: "|")
     }
-    .onChange(of: waiting && yields) { _, hidden in if hidden { inViewport = false } }
+    .onChange(of: slot == .pending) { _, hidden in if hidden { inViewport = false } }
     .onChange(of: minuteModel) { testResult = nil }
     .onChange(of: backend) { retryError = nil }
   }

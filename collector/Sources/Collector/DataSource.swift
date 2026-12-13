@@ -57,9 +57,14 @@ enum SystemPermissions {
     @unknown default: return .unknown
     }
   }
-  static func requestMicrophone() {
-    if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined { AVCaptureDevice.requestAccess(for: .audio) { _ in } }
-    else { openPrivacyPane("Privacy_Microphone") }
+  static func requestMicrophone(openSettingsIfDenied: Bool, completed: @escaping @MainActor () -> Void) {
+    switch microphoneAccess() {
+    case .undetermined:
+      AVCaptureDevice.requestAccess(for: .audio) { _ in DispatchQueue.main.async { completed() } }
+    case .denied where openSettingsIfDenied:
+      openPrivacyPane("Privacy_Microphone")
+    default: break
+    }
   }
 
   /// 没有公开的完全磁盘访问查询接口：尝试打开 Safari 历史库（不读内容，立刻关闭）。没装 Safari 历史时视为不需要。
