@@ -656,3 +656,18 @@ internal class AudioLedger(private val store: AudioStore) {
         }.sortedByDescending { it.start }
     }
 }
+
+/**
+ * The grouping [AudioLedger.listConversations] gives the same transcripts, without anything only clip files know
+ * (playback, untranscribed clips, pending work), so the first screen's rows keep their keys when those arrive.
+ */
+internal fun transcriptConversations(transcripts: List<JSONObject>): List<AudioConversation> =
+    transcripts.groupBy { it.getString("conversationId") }.map { (id, rows) ->
+        AudioConversation(
+            id = id,
+            start = rows.minOf { it.getLong("start") },
+            end = rows.maxOf { it.getLong("end") },
+            clipIds = rows.map { it.getString("clipId") }.distinct(),
+            recordIds = rows.map { it.getString("recordId") }.distinct(),
+        )
+    }.sortedByDescending { it.start }

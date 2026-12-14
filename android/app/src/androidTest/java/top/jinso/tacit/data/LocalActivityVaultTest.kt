@@ -194,6 +194,15 @@ class LocalActivityVaultTest {
         assertTrue(vault.pendingActivityAudio().isEmpty())
     }
 
+    // Regression: a plain JOIN let SQLite walk every recording per call; a long conversation then took ~9 s to open.
+    @Test fun checkingWhetherALineCanBeEditedLooksUpOnlyTheGivenRecords() = isolated {
+        val roots = (1..40).map { record("kite-$it") }
+        assertTrue(vault.canCorrectConversationLine(roots.first()))
+        val plan = vault.localActivityRecordsPlan()
+        assertTrue(plan.toString(), plan.first().contains("members"))
+        assertTrue(plan.toString(), plan.none { it.startsWith("SCAN r") || it.contains("(source=?)") })
+    }
+
     private class Fixture(val context: Context) {
         val destination = SyncDestination("fixture-hub", "android-fixture")
         private val prefs = Preferences(context).apply { setEnabled(Sources.AUDIO, true) }

@@ -145,6 +145,24 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         }
     }
 
+    /**
+     * The published transcript rows from index.enc alone, without the runtime or index lock. Each clip's metadata
+     * lives in its own file, and decrypting all of them took ~6 s on a phone with 60 days kept (2026-12-14); a
+     * first screen only needs which records belong to which conversation. Null once the full index is in memory,
+     * while a segment cut is unresolved, or when this file alone cannot answer (old layout, unreadable).
+     */
+    fun transcriptsBeforeIndex(): List<JSONObject>? {
+        if (loaded != null || cutGate.unknown) return null
+        if (!indexFile.exists() && !File(dir, "index.enc.bak").exists()) return emptyList()
+        val head = try {
+            val plain = read(indexFile)
+            try { JSONObject(String(plain, Charsets.UTF_8)) } finally { plain.fill(0) }
+        } catch (_: Exception) { return null }
+        if (head.has("clips") || head.has("speakers")) return null
+        val hidden = cutGate.ids
+        return head.optJSONArray("transcripts")?.objects().orEmpty().filterNot { it.optString("clipId") in hidden }
+    }
+
     private fun readIndex(): Pair<JSONObject, Long> {
         checkReadable()
         val started = System.nanoTime()

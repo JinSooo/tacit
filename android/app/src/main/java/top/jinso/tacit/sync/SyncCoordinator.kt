@@ -724,6 +724,12 @@ internal class SyncCoordinator(
 
     fun withdrawTimelineRecords(ids: Set<String>) = timelineCache.withdrawRecords(ids)
 
+    /** Puts the saved timeline in memory, so a first screen shows it together with the phone's own rows. */
+    internal fun loadSavedTimeline() {
+        val data = vault.syncConnection()?.takeUnless { it.optBoolean("removed") } ?: return
+        timelineCache.bind(timelineOwner(data))
+    }
+
     private fun relayTimeline(data: JSONObject, config: RelayConfig) =
         RelayTimeline(data, config.down, timelineCache, timeline, { vault.saveSyncConnection(data) })
 

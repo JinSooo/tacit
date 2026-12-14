@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioController
+import top.jinso.tacit.audio.AudioConversation
+import top.jinso.tacit.audio.AudioSpeaker
 import top.jinso.tacit.data.Vault
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
@@ -62,22 +64,28 @@ internal fun rememberRecordedConversations(
         if (vault == null || !active) return@LaunchedEffect
         owner?.lifecycle?.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             merge(audio.changes, vault.changes).collectLatest {
+                // A cold process decrypts every clip file before the full read returns (~6 s on a real phone).
+                // Until then show the text grouped by conversation; voice prompts wait for the full read.
+                if (reading.recorded == null) {
+                    val early = try {
+                        withContext(Dispatchers.IO) {
+                            audio.conversationsBeforeIndex()?.let { scenes ->
+                                // Otherwise a phone row shows alone for a moment, then moves into the computer's segment.
+                                app.sync.loadSavedTimeline()
+                                recordedConversations(vault, emptyList(), hasLocalVoice = false, scenes, hasRecordedSpeech = false)
+                            }
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) { null }
+                    if (early != null && reading.recorded == null) reading.recorded = early
+                }
                 reading.recorded = retryAudioPageRead(onFailure = { failed = true }, wait = retry::await) {
                     withContext(Dispatchers.IO) {
                         val voices = audio.listSpeakers(includeIgnored = false).get()
                         val localVoice = audio.hasLocalVoice().get()
                         val scenes = audio.listConversations().get()
-                        synchronized(vault) {
-                            val text = vault.localActivityText()
-                            val rows = phoneConversationRows(scenes, text)
-                            val written = vault.summaries().indexByConversationRoot()
-                            val excluded = vault.summaryExclusions(text.keys)
-                            val summaries = rows.mapNotNull { row ->
-                                row.phoneSummary(written, excluded)?.let { row.key to it }
-                            }.toMap()
-                            val descriptions = localActivityDescriptions(rows, vault.localActivityDescriptions())
-                            RecordedConversations(voices, localVoice, rows, summaries, scenes.any { it.audioAvailable }, text.keys, descriptions)
-                        }
+                        recordedConversations(vault, voices, localVoice, scenes, scenes.any { it.audioAvailable })
                     }
                 }
                 failed = false
@@ -85,4 +93,19 @@ internal fun rememberRecordedConversations(
         }
     }
     return failed to retry::request
+}
+
+private fun recordedConversations(
+    vault: Vault, speakers: List<AudioSpeaker>, hasLocalVoice: Boolean, scenes: List<AudioConversation>,
+    hasRecordedSpeech: Boolean,
+): RecordedConversations = synchronized(vault) {
+    val text = vault.localActivityText()
+    val rows = phoneConversationRows(scenes, text)
+    val written = vault.summaries().indexByConversationRoot()
+    val excluded = vault.summaryExclusions(text.keys)
+    val summaries = rows.mapNotNull { row ->
+        row.phoneSummary(written, excluded)?.let { row.key to it }
+    }.toMap()
+    val descriptions = localActivityDescriptions(rows, vault.localActivityDescriptions())
+    RecordedConversations(speakers, hasLocalVoice, rows, summaries, hasRecordedSpeech, text.keys, descriptions)
 }

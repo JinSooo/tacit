@@ -116,6 +116,12 @@ class AudioController internal constructor(
             runtime.queries.listConversations().also { runtime.reconcileManualStatusesLocked(preserveRunning = true) }
         }
     }
+    /**
+     * Conversations from the transcript list alone, read on the caller's thread so it never queues behind a
+     * cold index load. Null once the full index is loaded: [listConversations] is then as quick and complete.
+     */
+    internal fun conversationsBeforeIndex(): List<AudioConversation>? =
+        runtime.store.transcriptsBeforeIndex()?.let(::transcriptConversations)
     fun conversationAudioAvailable(conversationId: String): CompletableFuture<Boolean> = runtime.read {
         synchronized(runtime.lock) { runtime.queries.conversationAudioAvailable(conversationId) }
     }

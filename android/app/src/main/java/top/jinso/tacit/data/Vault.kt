@@ -1358,16 +1358,17 @@ class Vault(
 
     private fun requireLocalActivityRecords(ids: Set<String>): Map<String, String?> {
         require(ids.isNotEmpty())
-        val records = db.rawQuery(
-            """SELECT r.id,r.ref FROM json_each(?) members JOIN records r ON r.id=members.value
-               WHERE r.source=? AND r.corrects IS NULL AND json_extract(r.wire,'$.device')=?
-                 AND json_extract(r.wire,'$.capture.method')='asr'
-                 AND NOT EXISTS (SELECT 1 FROM sync_records s WHERE s.id=r.id AND s.state='remote')""",
-            arrayOf(JSONArray(ids).toString(), Sources.AUDIO, prefs.device),
-        ).use { cursor -> buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1)) } }
+        val records = db.rawQuery(LOCAL_ACTIVITY_RECORDS, arrayOf(JSONArray(ids).toString(), Sources.AUDIO, prefs.device))
+            .use { cursor -> buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1)) } }
         check(records.keys == ids && deletedRecordIds(ids).isEmpty())
         return records
     }
+
+    @androidx.annotation.VisibleForTesting
+    @Synchronized internal fun localActivityRecordsPlan(): List<String> =
+        db.rawQuery("EXPLAIN QUERY PLAN $LOCAL_ACTIVITY_RECORDS", arrayOf("[\"probe\"]", Sources.AUDIO, prefs.device)).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(c.getColumnIndexOrThrow("detail"))) }
+        }
 
     /** Deletes every recording transcript that touches the period, with its corrections. Returns the deleted IDs. */
     @Synchronized internal fun deleteRecordings(from: Long, until: Long): Set<String> {
@@ -2017,6 +2018,14 @@ class Vault(
             SELECT id FROM records WHERE id=?
             UNION SELECT r.id FROM records r JOIN tree t ON r.corrects=t.id
         )"""
+        /**
+         * CROSS JOIN keeps the given IDs as the outer loop. With a plain JOIN SQLite walks every recording by source
+         * and parses its wire JSON, once per call; the conversation page calls this per record (2026-12-14: ~9 s).
+         */
+        const val LOCAL_ACTIVITY_RECORDS = """SELECT r.id,r.ref FROM json_each(?) members CROSS JOIN records r ON r.id=members.value
+               WHERE r.source=? AND r.corrects IS NULL AND json_extract(r.wire,'$.device')=?
+                 AND json_extract(r.wire,'$.capture.method')='asr'
+                 AND NOT EXISTS (SELECT 1 FROM sync_records s WHERE s.id=r.id AND s.state='remote')"""
     }
 
     private fun hash(text: String, digest: MessageDigest = MessageDigest.getInstance("SHA-256")) =
