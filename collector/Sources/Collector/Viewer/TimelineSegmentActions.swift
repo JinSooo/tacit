@@ -19,6 +19,12 @@ struct SegmentActionTarget: Equatable {
   }
 
   var path: String { "/v1/days/\(date)/segments/\(item.id)" }
+  /// The same segment, with the same members, wherever it is listed. A reorganized segment that reuses
+  /// the id with other records is not hidden by an earlier deletion.
+  var deletionKey: String { Self.deletionKey(date: date, item: item) }
+  static func deletionKey(date: String, item: DayDiary.Item) -> String {
+    "\(date)|\(item.id)|\(item.tStart)|\((item.recordIds ?? []).joined(separator: ","))"
+  }
   var body: [String: Any] { ["t_start": item.tStart, "record_ids": recordIDs] }
   func operation(_ name: String) -> HubAPI.DeviceOperation {
     .init(name, ["date": .string(date), "id": .string(item.id)])
@@ -63,6 +69,8 @@ struct SegmentActionRequest: Identifiable {
   let id = UUID()
   let action: Action
   let target: SegmentActionTarget
+  /// Reopened because the segment changed while it was being deleted: confirm the new one.
+  var changed = false
 }
 
 extension ViewerStore {
@@ -89,6 +97,63 @@ extension ViewerStore {
     segmentActionRequest = nil
   }
 
+  /// Deleting waits on the backend's write lock, which can take seconds while it organizes. The sheet
+  /// closes at once and the segment leaves every list; a failure brings it back with the reason, and a
+  /// segment that changed meanwhile reopens the sheet for a fresh confirmation (2026-12-14).
+  func startSegmentDeletion(_ target: SegmentActionTarget) {
+    let key = target.deletionKey
+    deletingSegments.insert(key)
+    closeSegmentAction()
+    Task { @MainActor in
+      do {
+        try await api.deleteSegment(target)
+        editHints.recordCompletion(.timeline)
+        // Keep it hidden: the reread keeps the old page on screen until the new one arrives.
+        revision += 1
+      } catch {
+        deletingSegments.remove(key)
+        await segmentDeletionFailed(target, error: error)
+      }
+    }
+  }
+
+  func isDeletingSegment(_ item: DayDiary.Item, on day: Date) -> Bool {
+    !deletingSegments.isEmpty
+      && deletingSegments.contains(SegmentActionTarget.deletionKey(date: item.canonicalDate ?? TimelineDay.key(day), item: item))
+  }
+
+  private func segmentDeletionFailed(_ target: SegmentActionTarget, error: Error) async {
+    guard target.binding == api.currentBinding else {
+      segmentActionNotice = L10n.segmentConnectionChanged
+      return
+    }
+    switch (error as? HubError)?.status {
+    case 409:
+      do {
+        let diary = try await reloadSegmentDay(target)
+        refreshContentSoon()
+        guard target.binding == api.currentBinding else {
+          segmentActionNotice = L10n.segmentConnectionChanged
+          return
+        }
+        if let updated = target.updated(in: diary), segmentActionRequest == nil {
+          segmentActionRequest = .init(action: .delete, target: updated, changed: true)
+        } else {
+          segmentActionNotice = L10n.segmentChangedAndClosed
+        }
+      } catch {
+        segmentActionNotice = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
+      }
+    case 404:
+      // The old row is stale even if the follow-up read cannot complete.
+      revision += 1
+      segmentActionNotice = L10n.segmentGone
+    case 403: segmentActionNotice = L10n.segmentAccessDenied
+    case 429: segmentActionNotice = L10n.segmentDeleteLimit
+    default: segmentActionNotice = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
+    }
+  }
+
   func reloadSegmentDay(_ target: SegmentActionTarget) async throws -> DayDiary? {
     if let adaptive = dataSource as? AdaptiveViewerDataSource {
       return try await adaptive.reloadSegmentDay(target.date, on: target.binding)
@@ -113,6 +178,7 @@ struct SegmentActionSheet: View {
     self.request = request
     _target = State(initialValue: request.target)
     _text = State(initialValue: request.target.item.description)
+    _changed = State(initialValue: request.changed)
   }
 
   private var isRewrite: Bool { request.action == .rewrite }
@@ -186,6 +252,10 @@ struct SegmentActionSheet: View {
       return
     }
     if let event = request.action.confirmEvent { store.noteDiagnosticButton(event) }
+    if request.action == .delete {
+      store.startSegmentDeletion(target)
+      return
+    }
     let confirmed = target, description = trimmed
     error = nil
     busy = true
@@ -202,7 +272,7 @@ struct SegmentActionSheet: View {
         guard let day = TimelineDay.date(confirmed.date) else { throw HubError(status: 0, kind: .badResponse) }
         try await store.api.excludeSegment(confirmed.item, on: day, recordIds: confirmed.recordIDs, binding: confirmed.binding)
       case .delete:
-        try await store.api.deleteSegment(confirmed)
+        return  // startSegmentDeletion
       }
       store.editHints.recordCompletion(.timeline)
       guard current else { return }
@@ -224,8 +294,6 @@ struct SegmentActionSheet: View {
         store.closeSegmentAction(notice: L10n.segmentGone)
       case 403:
         self.error = L10n.segmentAccessDenied
-      case 429 where request.action == .delete:
-        self.error = L10n.segmentDeleteLimit
       default:
         self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
       }

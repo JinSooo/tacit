@@ -212,7 +212,7 @@ struct SegmentInspector: View {
       VStack(alignment: .leading, spacing: 28) {
         header
         if !items.isEmpty {
-          VStack(alignment: .leading, spacing: 24) { ForEach(items, id: \.timelineRowKey) { summary($0) } }
+          VStack(alignment: .leading, spacing: 24) { ForEach(items.filter { !store.isDeletingSegment($0, on: day) }, id: \.timelineRowKey) { summary($0) } }
         } else if segment.thread == nil, let windows = SegmentText.windows(block, limit: 6) {
           text(windows)
         }

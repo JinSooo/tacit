@@ -67,6 +67,12 @@ struct RootView: View {
     }) { request in
       SegmentActionSheet(request: request)
     }
+    // A deletion that finishes after its sheet closed reports here.
+    .onChange(of: store.segmentActionNotice) { _, notice in
+      guard let notice, store.segmentActionRequest == nil else { return }
+      segmentActionMessage = notice
+      store.segmentActionNotice = nil
+    }
     .alert(segmentActionMessage ?? "", isPresented: Binding(
       get: { segmentActionMessage != nil }, set: { if !$0 { segmentActionMessage = nil } }
     )) { Button(L10n.gotIt) { segmentActionMessage = nil } }

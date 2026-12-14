@@ -38,7 +38,7 @@ import { ensureHistoryExclusionChanges } from "./devices/history-import.ts";
 import { deviceSchema } from "./devices/store.ts";
 import { androidAudioOwners, summaryExclusionSyncSchema } from "./devices/summary-exclusions.ts";
 import { excludedDistillRoot, markDistillExclusions } from "./distill/segment-exclusion.ts";
-import { runtimeSchema, expireSnapshots, eraseSnapshots, sanitizeStoredModelErrors } from "./runtime-log.ts";
+import { runtimeSchema, runtimeBodySchema, expireSnapshots, eraseSnapshots, purgeSnapshotBodies, sanitizeStoredModelErrors } from "./runtime-log.ts";
 import { initializeGeneralLanguage } from "./general-settings.ts";
 import { currentOperation, OperationLog } from "./operation-log.ts";
 import { operationSchema, pruneOperationLog } from "./operation-events.ts";
@@ -163,6 +163,7 @@ export class HubDB {
   readonly frozen: boolean;
   private releaseHistoryAccess?: () => void;
   private snapshotTimer?: ReturnType<typeof setInterval>;
+  private bodyPurgeTimer?: ReturnType<typeof setInterval>;
   private recordHashStmt?: DatabaseTypes.Statement;
   private recordRootStmt?: DatabaseTypes.Statement<[string], { id: string | null }>;
   private effectiveStmt?: DatabaseTypes.Statement<[string], Row>;
@@ -293,6 +294,7 @@ export class HubDB {
         this.db.exec(recordSearchIndexes);
         this.db.exec(screenTextRetentionIndex);
         // Every model and project read expires snapshots. Keep already cleared rows off that path.
+        this.db.exec(runtimeBodySchema);
         this.db.exec(`CREATE INDEX IF NOT EXISTS runtime_calls_expiry ON runtime_calls(at_ms)
           WHERE content_state='available' OR error IS NOT NULL`);
         this.db.exec(`CREATE INDEX IF NOT EXISTS records_span_end ON records(julianday(t_end),t_start_ms,id)
@@ -348,6 +350,11 @@ export class HubDB {
         try { expireSnapshots(this); pruneOperationLog(this.db); pruneSecurityAudit(this.db); } catch { console.error(JSON.stringify({ location: "runtime.expire", category: "storage" })); }
       }, 30 * 60_000);
       this.snapshotTimer.unref();
+      // Dead snapshot bodies left by deletions and expiry go a small batch at a time, never waiting for the lock.
+      this.bodyPurgeTimer = setInterval(() => {
+        try { for (let i = 0; i < 8 && purgeSnapshotBodies(this); i++); } catch { console.error(JSON.stringify({ location: "runtime.purge", category: "storage" })); }
+      }, 5_000);
+      this.bodyPurgeTimer.unref();
       this.recordFtsMaintenance = startRecordFtsMaintenance(this);
     } catch (e) {
       this.db.close();
@@ -358,6 +365,7 @@ export class HubDB {
   }
   close(): void {
     clearInterval(this.snapshotTimer);
+    clearInterval(this.bodyPurgeTimer);
     this.recordFtsMaintenance?.close();
     try {
       if (this.db.open) { stopAgentAudit(this); closeOperationOutbox(this); this.db.close(); }

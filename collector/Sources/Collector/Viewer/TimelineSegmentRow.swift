@@ -79,6 +79,10 @@ struct TimelineSegmentRow: View {
   }
 
   var body: some View {
+    if !store.isDeletingSegment(item, on: day) { row }
+  }
+
+  @ViewBuilder private var row: some View {
     let copy = self.copy
     let detail = expandedRecords
     let previous = polish?.previous

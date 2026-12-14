@@ -1,4 +1,5 @@
 import { type ModelConfig, type Tier } from "../../packages/model-settings/index.ts";
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { constants, openSync, closeSync, fstatSync, lstatSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { isSafeWindowsChild } from "./file-operations.ts";
@@ -6,6 +7,7 @@ import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
 import { redactString } from "./redact.ts";
 import { eraseAuditQueries, expireAuditQueries } from "./agent-audit.ts";
+import { tryWriteWithoutWaiting } from "./db-busy.ts";
 import { classifyModelError, ModelError } from "./llm/error-category.ts";
 import type { LLMRequest, UsageRow, CallObserver } from "./llm/types.ts";
 import { OperationLog, type OperationContext } from "./operation-log.ts";
@@ -28,6 +30,80 @@ CREATE TABLE runtime_calls (
 );
 CREATE INDEX runtime_calls_time ON runtime_calls(kind,at_ms DESC,id DESC);
 PRAGMA user_version=11;`;
+
+/**
+ * Snapshot bodies live apart from the call rows, sealed with the current snapshot key. Deleting a record
+ * marks the small call rows deleted and replaces the key in the same transaction, so every earlier body
+ * becomes unreadable at once. A background pass removes the dead ciphertext in small batches; rewriting
+ * megabytes of bodies inside the deletion made it wait on the other process's reads (2026-12-14).
+ */
+export const runtimeBodySchema = `CREATE TABLE IF NOT EXISTS runtime_call_bodies(
+  id TEXT PRIMARY KEY, epoch INTEGER NOT NULL, request TEXT, response TEXT)`;
+const SNAPSHOT_KEY = "runtime_snapshot_key";
+const PURGE_BATCH = 16;
+type SnapshotKey = { epoch: number; key: Buffer };
+type Body = { request: string | null; response: string | null };
+
+function storedKey(hub: HubDB): SnapshotKey | null {
+  const row = hub.db.prepare("SELECT v FROM distill_state WHERE k=?").get(SNAPSHOT_KEY) as { v: string } | undefined;
+  if (!row) return null;
+  const { epoch, key } = JSON.parse(row.v) as { epoch: number; key: string };
+  return { epoch, key: Buffer.from(key, "base64") };
+}
+function replaceKey(hub: HubDB, epoch: number): SnapshotKey {
+  const key = randomBytes(32);
+  hub.db.prepare("INSERT INTO distill_state(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
+    .run(SNAPSHOT_KEY, JSON.stringify({ epoch, key: key.toString("base64") }));
+  return { epoch, key };
+}
+function seal({ key }: SnapshotKey, text: string | null): string | null {
+  if (text === null) return null;
+  const iv = randomBytes(12), cipher = createCipheriv("aes-256-gcm", key, iv);
+  const data = Buffer.concat([cipher.update(text, "utf8"), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), data]).toString("base64");
+}
+function unseal({ key }: SnapshotKey, sealed: string | null): string | null {
+  if (sealed === null) return null;
+  const raw = Buffer.from(sealed, "base64"), decipher = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
+  decipher.setAuthTag(raw.subarray(12, 28));
+  return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8");
+}
+/** Must run inside the write transaction that stores the body. */
+function writeBody(hub: HubDB, id: string, body: Partial<Body>) {
+  const key = storedKey(hub) ?? replaceKey(hub, 1);
+  const current = readBody(hub, id) ?? { request: null, response: null };
+  const next = { ...current, ...body };
+  hub.db.prepare(`INSERT INTO runtime_call_bodies(id,epoch,request,response) VALUES(?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET epoch=excluded.epoch,request=excluded.request,response=excluded.response`)
+    .run(id, key.epoch, seal(key, next.request), seal(key, next.response));
+}
+/** A body sealed under an earlier key was erased with it. Legacy rows keep their inline columns. */
+export function readBody(hub: HubDB, id: string): Body | null {
+  const row = hub.db.prepare("SELECT epoch,request,response FROM runtime_call_bodies WHERE id=?").get(id) as
+    { epoch: number; request: string | null; response: string | null } | undefined;
+  const key = row && storedKey(hub);
+  if (!row || !key || row.epoch !== key.epoch) return null;
+  return { request: unseal(key, row.request), response: unseal(key, row.response) };
+}
+function snapshotOf(hub: HubDB, row: Row): Body {
+  if (row.content_state !== "available") return { request: null, response: null };
+  return readBody(hub, row.id) ?? { request: row.request_json ?? null, response: row.response_text ?? null };
+}
+
+/** Removes bodies whose key is gone or whose call is no longer available. Never waits for the lock. */
+export function purgeSnapshotBodies(hub: HubDB): boolean {
+  const dead = `SELECT b.rowid FROM runtime_call_bodies b LEFT JOIN runtime_calls r ON r.id=b.id
+    WHERE b.epoch<>? OR r.content_state IS NOT 'available' LIMIT ?`;
+  // Look first without a write lock: an empty pass must not add a synced commit every few seconds.
+  if (!hub.db.prepare(dead).get(storedKey(hub)?.epoch ?? -1, 1)) return false;
+  let more = false;
+  const written = tryWriteWithoutWaiting(hub, () => {
+    const removed = hub.db.prepare(`DELETE FROM runtime_call_bodies WHERE rowid IN (${dead})`)
+      .run(storedKey(hub)?.epoch ?? -1, PURGE_BATCH).changes;
+    more = removed === PURGE_BATCH;
+  });
+  return written && more;
+}
 
 type Row = Record<string, any>;
 type FailureSnapshot = { response_text: string | null; transport: string | null; error: string | null };
@@ -80,9 +156,12 @@ export function expireSnapshots(hub: HubDB, now = Date.now()) {
 }
 /** 与记录删除共用事务。暂不假设摘要具备完整来源链，保守清除所有正文。 */
 export function eraseSnapshots(hub: HubDB) {
+  // Call rows are small; only rows written before the bodies moved still carry inline text.
   hub.db.prepare(`UPDATE runtime_calls SET request_json=NULL,response_text=NULL,error=NULL,
     content_state=CASE WHEN content_state='available' THEN 'deleted' ELSE content_state END
     WHERE content_state='available' OR error IS NOT NULL`).run();
+  const key = storedKey(hub);
+  if (key) replaceKey(hub, key.epoch + 1);
   eraseAuditQueries(hub);
 }
 
@@ -96,8 +175,9 @@ export class RuntimeLog {
     const operation = this.hub.db.transaction(() => {
       expireSnapshots(this.hub, now);
       if (revision !== contentRevision(this.hub)) throw new ModelError("unknown");
-      this.hub.db.prepare(`INSERT INTO runtime_calls(id,at,at_ms,kind,task,tier,provider,model,revision,request_json,redactions)
-        VALUES(?,?,?,'model',?,?,?,?,?,?,?)`).run(id,new Date(now).toISOString(),now,req.task ?? null,req.tier,config.provider,config.model,revision,safe.text,safe.count);
+      this.hub.db.prepare(`INSERT INTO runtime_calls(id,at,at_ms,kind,task,tier,provider,model,revision,redactions)
+        VALUES(?,?,?,'model',?,?,?,?,?,?)`).run(id,new Date(now).toISOString(),now,req.task ?? null,req.tier,config.provider,config.model,revision,safe.count);
+      writeBody(this.hub, id, { request: safe.text });
       return this.operations.start("model.call", { task:req.task, tier:req.tier, provider:config.provider },
         { component:"distill", parent:req.operation, link:{type:"runtime_call", id} });
     }).immediate();
@@ -108,8 +188,9 @@ export class RuntimeLog {
         const row = this.hub.db.prepare("SELECT content_state FROM runtime_calls WHERE id=?").get(id) as Row | undefined;
         if (!row || row.content_state !== "available" || revision !== contentRevision(this.hub)) throw new ModelError("unknown");
         // 出队后、真正发送前再检查一次；API 的钥匙串读取、CLI 的初始化也可能耗时。
-        this.hub.db.prepare("UPDATE runtime_calls SET transport=?,request_json=?,redactions=?,provider_state='sending' WHERE id=?")
-          .run(transport,encoded.text,encoded.count,id);
+        this.hub.db.prepare("UPDATE runtime_calls SET transport=?,redactions=?,provider_state='sending' WHERE id=?")
+          .run(transport,encoded.count,id);
+        writeBody(this.hub, id, { request: encoded.text });
       }).immediate();
       operation.event("attempt", "running", { transport, attempt: ++attempt });
     };
@@ -127,10 +208,12 @@ export class RuntimeLog {
       const body = safe.text.replaceAll(FAILURE_MARKER, ESCAPED_FAILURE_MARKER);
       this.hub.db.transaction(() => {
         expireSnapshots(this.hub);
+        const current = this.hub.db.prepare("SELECT 1 FROM runtime_calls WHERE id=? AND content_state='available' AND revision=?")
+          .get(id,contentRevision(this.hub));
         this.hub.db.prepare(`UPDATE runtime_calls SET provider_state='returned',
-          response_text=CASE WHEN content_state='available' AND revision=? THEN ? ELSE NULL END,
           response_truncated=?,redactions=redactions+? WHERE id=?`)
-          .run(contentRevision(this.hub),body.slice(0,OUTPUT_LIMIT),Number(body.length > OUTPUT_LIMIT),safe.count + keyRedactions,id);
+          .run(Number(body.length > OUTPUT_LIMIT),safe.count + keyRedactions,id);
+        if (current) writeBody(this.hub, id, { response: body.slice(0,OUTPUT_LIMIT) });
       }).immediate();
       operation.event("state", "running", { status: "returned", bytes: Buffer.byteLength(body), redactions: safe.count + keyRedactions });
     };
@@ -140,11 +223,11 @@ export class RuntimeLog {
       if (!detail) return;
       this.hub.db.transaction(() => {
         expireSnapshots(this.hub);
-        const row = this.hub.db.prepare("SELECT response_text FROM runtime_calls WHERE id=? AND content_state='available' AND revision=?")
-          .get(id, contentRevision(this.hub)) as Pick<FailureSnapshot, "response_text"> | undefined;
+        const row = this.hub.db.prepare("SELECT * FROM runtime_calls WHERE id=? AND content_state='available' AND revision=?")
+          .get(id, contentRevision(this.hub)) as Row | undefined;
         if (!row) return;
-        this.hub.db.prepare("UPDATE runtime_calls SET response_text=?,redactions=redactions+? WHERE id=?")
-          .run((snapshotResponse(row.response_text) ?? "") + FAILURE_MARKER + detail, safe.count, id);
+        this.hub.db.prepare("UPDATE runtime_calls SET redactions=redactions+? WHERE id=?").run(safe.count, id);
+        writeBody(this.hub, id, { response: (snapshotResponse(snapshotOf(this.hub, row).response) ?? "") + FAILURE_MARKER + detail });
       }).immediate();
       operation.event("error", "failed");
     };
@@ -176,8 +259,9 @@ export class RuntimeLog {
     this.hub.db.transaction(() => {
       expireSnapshots(this.hub, now);
       if (revision !== contentRevision(this.hub)) throw new Error("记录已变化");
-      this.hub.db.prepare(`INSERT INTO runtime_calls(id,at,at_ms,kind,revision,request_json,redactions,provider_state,validation_state,application_state)
-        VALUES(?,?,?,'context',?,?,?,'not_applicable','not_applicable','returned')`).run(id,new Date(now).toISOString(),now,revision,safe.text,safe.count);
+      this.hub.db.prepare(`INSERT INTO runtime_calls(id,at,at_ms,kind,revision,redactions,provider_state,validation_state,application_state)
+        VALUES(?,?,?,'context',?,?,'not_applicable','not_applicable','returned')`).run(id,new Date(now).toISOString(),now,revision,safe.count);
+      writeBody(this.hub, id, { request: safe.text });
       const context = this.operations.start("agent.context", { record_count: ids.length },
         { component: "agent", parent, link: {type:"runtime_call", id} });
       context.finish("succeeded");
@@ -210,24 +294,28 @@ export class RuntimeLog {
   failureDetail(id: string | undefined): string | null {
     if (!id) return null;
     expireSnapshots(this.hub);
-    const row = this.hub.db.prepare("SELECT response_text,transport,error FROM runtime_calls WHERE id=? AND content_state='available'").get(id);
-    return failureDetailFrom(row as FailureSnapshot | undefined);
+    const row = this.hub.db.prepare("SELECT * FROM runtime_calls WHERE id=? AND content_state='available'").get(id) as Row | undefined;
+    return row ? failureDetailFrom({ ...row, response_text: snapshotOf(this.hub, row).response } as FailureSnapshot) : null;
   }
 
   lastFailureDetails(tiers: readonly Tier[]): Record<string, string | null> {
     expireSnapshots(this.hub);
     // 以用量表最后一次整理失败为准，测试连接和没有快照的失败都不能串用旧原因。
-    const query = this.hub.db.prepare(`SELECT response_text,transport,error FROM runtime_calls WHERE content_state='available'
+    const query = this.hub.db.prepare(`SELECT * FROM runtime_calls WHERE content_state='available'
       AND id=(SELECT id FROM llm_usage WHERE tier=? AND ok=0 ORDER BY id DESC LIMIT 1)`);
-    return Object.fromEntries(tiers.map(tier => [tier, failureDetailFrom(query.get(tier) as FailureSnapshot | undefined)]));
+    return Object.fromEntries(tiers.map(tier => {
+      const row = query.get(tier) as Row | undefined;
+      return [tier, row ? failureDetailFrom({ ...row, response_text: snapshotOf(this.hub, row).response } as FailureSnapshot) : null];
+    }));
   }
 
   detail(id: string): (Row & { request: any; response: string | null }) | null {
     expireSnapshots(this.hub);
     const row = this.hub.db.prepare("SELECT * FROM runtime_calls WHERE id=?").get(id) as Row | undefined;
     if (!row) return null;
-    const { request_json, response_text, ...meta } = row;
-    return { ...meta, trace_id: this.operations.linked("runtime_call", id)?.span.trace_id ?? null, request: request_json ? JSON.parse(request_json) : null, response: snapshotResponse(response_text) };
+    const { request_json: _request, response_text: _response, ...meta } = row;
+    const body = snapshotOf(this.hub, row);
+    return { ...meta, trace_id: this.operations.linked("runtime_call", id)?.span.trace_id ?? null, request: body.request ? JSON.parse(body.request) : null, response: snapshotResponse(body.response) };
   }
 }
 

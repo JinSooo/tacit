@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from
 import { join } from "node:path";
 import { createLLM } from "../src/llm/index.ts";
 import type { LLMRequest } from "../src/llm/types.ts";
-import { RuntimeLog, appliedCall, backgroundLog, contentRevision, expireSnapshots } from "../src/runtime-log.ts";
+import { RuntimeLog, appliedCall, backgroundLog, contentRevision, expireSnapshots, purgeSnapshotBodies, readBody } from "../src/runtime-log.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { HubDB } from "../src/db.ts";
 import { createHandler } from "../src/server.ts";
@@ -251,6 +251,30 @@ test("打开旧库时三个错误字段改写为固定类别，可重复打开",
   }
 });
 
+// 2026-12-14 用户报告：Mac 删除一段要等 5–10 秒。删除在同一事务里改写所有攒下的快照正文（几十 MB），
+// 改动超过缓存后要中途等另一个进程读完。现在删除只换钥匙，旧正文当场读不出来，之后分批清掉。
+test("删除记录不在事务里重写快照正文，旧正文立即读不出，后台分批清除", () => {
+  const record = fixture(); ctx.db.ingest([record]);
+  const ids = Array.from({ length: 20 }, () => ulid());
+  for (const id of ids) { log.begin(id, req, config).response("合成回复".repeat(200)); log.finish(usage(id), true); }
+  expect(readBody(ctx.db, ids[0]!)?.response).toContain("合成回复");
+  const sealed = () => (ctx.db.db.prepare("SELECT group_concat(request || response) v FROM runtime_call_bodies").get() as { v: string }).v;
+  const before = sealed();
+  ctx.db.deleteMany([record.id]);
+  // 删除不碰正文表，正文却已经解不开、也不再展示。
+  expect(sealed()).toBe(before);
+  for (const id of ids) {
+    expect(readBody(ctx.db, id)).toBeNull();
+    expect(log.detail(id)).toMatchObject({ content_state: "deleted", request: null, response: null });
+  }
+  while (purgeSnapshotBodies(ctx.db));
+  expect(ctx.db.db.prepare("SELECT count(*) n FROM runtime_call_bodies").get()).toEqual({ n: 0 });
+  // 删除之后的新调用照常可读，清理不会误删。
+  const fresh = ulid(); log.begin(fresh, req, config).response("新的合成回复");
+  expect(purgeSnapshotBodies(ctx.db)).toBe(false);
+  expect(log.detail(fresh)?.response).toBe("新的合成回复");
+});
+
 test("运行日志错误字段跟随过期和真删，迟到结果也不回填", () => {
   const record = fixture(); ctx.db.ingest([record]);
   const legacy = "合成私密正文 sk-SyntheticExample0123456789abcdef";
@@ -281,7 +305,7 @@ test("失败原因先脱敏再截断，只供设置读取，随快照过期和�
     log.finish({ ...usage(id), ok: 0, error: "cli_failed" }, false);
     return observer;
   });
-  const stored = (id: string) => (ctx.db.db.prepare("SELECT response_text FROM runtime_calls WHERE id=?").get(id) as { response_text: string | null }).response_text;
+  const stored = (id: string) => readBody(ctx.db, id)?.response ?? null;
   expect(stored(ids[0]!)?.startsWith("existing stdout\n--- failure detail ---\n")).toBe(true);
   expect(stored(ids[0]!)?.split("\n").at(-1)).toHaveLength(500);
   expect(stored(ids[1]!)).not.toContain(secret);
