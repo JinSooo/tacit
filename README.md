@@ -98,4 +98,4 @@ cd tacit
 
 ## 许可证
 
-Tacit 采用 [MIT 许可证](LICENSE)。第三方依赖、字体和下载的模型遵循各自的许可证；内置 Phosphor 图标的许可证见[资源目录](collector/Resources/Phosphor/LICENSE)。
+Tacit 采用 [FSL-1.1-MIT 许可证](LICENSE)：个人和公司都可以免费使用、修改和自己部署，但不能拿它做成与 Tacit 竞争的商业产品或服务。每个版本发布满两年后自动转为 MIT 许可证。此前已发布的版本仍按 MIT 许可证。第三方依赖、字体和下载的模型遵循各自的许可证；内置 Phosphor 图标的许可证见[资源目录](collector/Resources/Phosphor/LICENSE)。

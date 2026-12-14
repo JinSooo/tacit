@@ -1106,7 +1106,7 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
         "> Tacit 把聊天、录音转写和 AI 对话放在同一条时间线上。无需配置整理模型，就能搜索和核对原话。接入的 Agent 可以通过 MCP 按需查询，读不到私密记录的内容。",
         "",
         `支持平台：Apple 芯片 Mac（macOS 14 及以上）、Windows 10 / 11（x64）、arm64 Android（Android 9 及以上），以及 Docker 独立部署后台服务（linux/amd64、linux/arm64）。Intel Mac 暂不支持，iOS 仍在调研中。`,
-        `当前版本：Mac v${versions.mac.version}、Windows v${versions.windows.version}、Android v${versions.android.version}、Docker 后台服务 v${versions.hub.version}。采用 MIT 开源协议，不收集遥测。`,
+        `当前版本：Mac v${versions.mac.version}、Windows v${versions.windows.version}、Android v${versions.android.version}、Docker 后台服务 v${versions.hub.version}。免费、源码公开，采用 FSL-1.1-MIT 许可证（每个版本满两年转为 MIT），不收集遥测。`,
         "MCP 工具：`project`、`now`、`search`、`timeline`、`get`、`history_append`。",
         `完整单文件中文文档：${SITE_ORIGIN}/zh/llms-full.txt · 英文版索引：${SITE_ORIGIN}/llms.txt`,
       ]
@@ -1116,7 +1116,7 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
         "> Tacit brings chats, transcripts and AI conversations together on one timeline. You can search and check the original words without a summary model. Connected agents can look up records over MCP but cannot read private content.",
         "",
         "Platforms: Apple silicon Mac (macOS 14+), Windows 10 or 11 (x64), Android arm64 (Android 9+), and a self-hosted Docker background service (linux/amd64, linux/arm64). Intel Macs are unsupported; iOS is under exploration.",
-        `Current releases: Mac v${versions.mac.version}, Windows v${versions.windows.version}, Android v${versions.android.version}, Docker service v${versions.hub.version}. Free and open source under the MIT license, with no telemetry.`,
+        `Current releases: Mac v${versions.mac.version}, Windows v${versions.windows.version}, Android v${versions.android.version}, Docker service v${versions.hub.version}. Free, with public source code under the FSL-1.1-MIT license (each version becomes MIT two years after release), and no telemetry.`,
         "MCP tools: `project`, `now`, `search`, `timeline`, `get`, `history_append`.",
         `Full single-file documentation: ${SITE_ORIGIN}/llms-full.txt · Chinese index: ${SITE_ORIGIN}/zh/llms.txt`,
       ];
@@ -1137,7 +1137,7 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
       `- [中文官网首页](${SITE_ORIGIN}/zh/): 产品介绍与交互示例。`,
       `- [下载页](${SITE_ORIGIN}/zh/download/): Mac DMG、Windows 安装包、Android APK 与 Docker 安装说明。`,
       `- [网页版文档中心](${SITE_ORIGIN}/zh/docs/): 带站内搜索的 HTML 文档站。`,
-      `- [GitHub 仓库](https://github.com/JinSooo/tacit): 源代码、Issue 与 MIT 许可证。`,
+      `- [GitHub 仓库](https://github.com/JinSooo/tacit): 源代码、Issue 与许可证。`,
       `- [发布记录](https://github.com/JinSooo/tacit/releases): 历史版本与安装包。`,
     );
   } else {
@@ -1148,7 +1148,7 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
       `- [Homepage](${SITE_ORIGIN}/en/): Product overview and interactive examples.`,
       `- [Download page](${SITE_ORIGIN}/en/download/): Direct Mac DMG, Windows installer, Android APK, and Docker setup instructions.`,
       `- [Web documentation](${SITE_ORIGIN}/en/docs/): HTML documentation site with client-side search.`,
-      `- [GitHub repository](https://github.com/JinSooo/tacit): Source code, issue tracker, and MIT license.`,
+      `- [GitHub repository](https://github.com/JinSooo/tacit): Source code, issue tracker, and license.`,
       `- [Releases](https://github.com/JinSooo/tacit/releases): Version history and release artifacts.`,
     );
   }
