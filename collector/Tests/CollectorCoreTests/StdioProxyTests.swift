@@ -8,6 +8,9 @@ import Testing
     let (syncOp, syncBody) = try AudioProxy.translateHTTPPath("/v1/audio/sync?device=mac", body: nil)
     #expect(syncOp == "audio.sync")
     #expect(syncBody.isEmpty)
+    let (_, flags) = try AudioProxy.translateHTTPPath(
+      "/v1/audio/sync?device=mac&conversation_relisten=1&local_terms=1&ignored=1", body: nil)
+    #expect(flags == ["conversation_relisten": .int(1), "local_terms": .int(1)])
 
     let (skipOp, skipBody) = try AudioProxy.translateHTTPPath("/v1/audio/conversations/conv%2042/skipped", body: Data("{}".utf8))
     #expect(skipOp == "audio.skipped")

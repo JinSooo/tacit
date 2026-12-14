@@ -12,6 +12,7 @@ struct Sync: Decodable {
   let purge_before: String?
   let delete_conversations: [String]
   let conversation_relisten: Int?
+  var transcription_terms: [String]?
 }
 struct AudioRequestRefused: Error { let status: Int }
 struct EmbeddingsResponse: Decodable { let speakers: [HubSpeaker] }
@@ -75,11 +76,13 @@ final class Worker {
   private let recorder: OperationRecorder?
   private let launch: OperationTrace?
   private let cloud: CloudTranscription?
+  let modelsDirectory: URL?
   init(store: AudioStore, hub: any HubTransport, device: String, remoteDelivery: Bool = false,
        decode: @escaping (Data) throws -> [Float] = AudioCodec.decode, recorder: OperationRecorder? = nil,
-       launch: OperationTrace? = nil, cloud: CloudTranscription? = nil,
+       launch: OperationTrace? = nil, cloud: CloudTranscription? = nil, modelsDirectory: URL? = nil,
        loadMusicTagger: @escaping () throws -> (any MusicTagging)? = { nil },
        loadModels: @escaping () throws -> any Inference) {
+    self.modelsDirectory = modelsDirectory
     self.store = store; self.hub = hub; self.device = device; self.remoteDelivery = remoteDelivery
     self.recorder = recorder; self.launch = launch; self.cloud = cloud
     analyzer = AudioAnalyzer(store: store, decode: decode, loadMusicTagger: loadMusicTagger, loadModels: loadModels)
@@ -197,8 +200,9 @@ final class Worker {
     completed.meetingRelabel = nil
     try save(completed, meta)
   }
-  private func syncAudio() async throws -> Sync {
-    let sync = try JSONDecoder().decode(Sync.self, from: await hub.request("/v1/audio/sync?device=\(device)&conversation_relisten=1", body: nil))
+  func syncAudio(terms: Bool = false) async throws -> Sync {
+    let suffix = terms ? "&local_terms=1" : ""
+    let sync = try JSONDecoder().decode(Sync.self, from: await hub.request("/v1/audio/sync?device=\(device)&conversation_relisten=1\(suffix)", body: nil))
     guard (0...365).contains(sync.retention_days), sync.voiceprint.map({ $0.vector.count == 512 && $0.vector.allSatisfy(\.isFinite) && WorkerLogic.unit($0.vector).count == 512 && $0.threshold.isFinite && (0...1).contains($0.threshold) }) ?? true else { throw WorkerError.response }
     return sync
   }
@@ -268,9 +272,14 @@ final class Worker {
     if !store.allowsRelisten {
       do { try store.clearRelistenIndices() } catch { fputs("relisten_index_clear_failed\n", stderr) }
     }
-    let sync = try await syncAudio()
+    let sync = try await syncAudio(terms: !remoteDelivery && (cloud?.localQuality ?? .fast) != .fast)
     let supportsRelisten = sync.conversation_relisten == 1
-    let transcription = cloud.map { CloudRecordingTranscription(cloud: $0, local: analyzer.localTranscription) }
+    let transcription = cloud.map { cloud in
+      CloudRecordingTranscription(cloud: cloud, terms: sync.transcription_terms ?? [], local: analyzer.localTranscription) { [modelsDirectory] quality in
+        guard let modelsDirectory else { throw WorkerError.models }
+        return try Qwen(models: modelsDirectory, quality: quality)
+      }
+    }
     defer { transcription?.logFailures() }
     let all = try store.conversations().sorted { AudioPolicy.date($0.t_start)! < AudioPolicy.date($1.t_start)! }
     var failures = 0

@@ -347,7 +347,7 @@ class Vault(
     @Synchronized internal fun saveCopiedModelSettings(summary: JSONObject?, transcription: TranscriptionSettings?) {
         transaction {
             if (summary != null) writeSummaryModel(summary)
-            if (transcription != null) saveTranscriptionSettings(transcription)
+            if (transcription != null) saveTranscriptionSettings(transcription.copy(quality = transcriptionSettings().quality))
         }
         if (summary != null) changes.value++
     }
@@ -1131,20 +1131,24 @@ class Vault(
         roots.matching("SELECT id FROM records WHERE id IN (SELECT value FROM json_each(?)) " +
             "AND id NOT IN (SELECT root FROM phone_relisten)")
 
-    @Synchronized internal fun savePhoneRelisten(roots: Set<String>, lines: Map<String, Map<Int, String?>>): Boolean {
+    @Synchronized internal fun savePhoneRelisten(
+        roots: Set<String>, lines: Map<String, Map<Int, String?>>, manual: Boolean = false,
+    ): Boolean {
         var changed = false
         transaction {
             for (root in roots) {
                 if (get(root)?.source != Sources.AUDIO) continue
-                val batch = RelistenBatch(root, Ids.next(), lines[root].orEmpty().takeIf {
-                    latestCorrection(root) == null
-                }.orEmpty())
+                val edits = lines[root].orEmpty().takeIf { latestCorrection(root) == null }.orEmpty()
+                if (manual && edits.isEmpty()) continue
+                val batch = RelistenBatch(root, Ids.next(), if (manual) phoneRelistenLines(root) + edits else edits)
                 val values = ContentValues().apply {
                     put("root", root)
                     put("batch", batch.id)
                     put("lines", batch.storedLines().toString())
                 }
-                val inserted = db.insertWithOnConflict("phone_relisten", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+                // A new manual batch must sync again. Delivery acks are scoped to the previous batch ID.
+                val conflict = if (manual) SQLiteDatabase.CONFLICT_REPLACE else SQLiteDatabase.CONFLICT_IGNORE
+                val inserted = db.insertWithOnConflict("phone_relisten", null, values, conflict)
                 changed = changed || (inserted != -1L && batch.lines.isNotEmpty())
             }
         }

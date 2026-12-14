@@ -1,3 +1,4 @@
+import { localTranscriptionTerms } from "./distill/known-terms.ts";
 import { QuoteMarks, quoteMarkQuery } from "./quote-marks.ts";
 import { object, WireError } from "./devices/envelope.ts";
 import { currentNow } from "./now-status.ts";
@@ -190,6 +191,8 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
       const audio = new AudioStore(db);
       if (method === "GET" && url.pathname === "/v1/audio/sync") return Response.json({
         ...audio.sync(url.searchParams.get("device")),
+        ...(!actor && mode === "mac" && !db.frozen && url.searchParams.get("device") === "mac" &&
+          url.searchParams.get("local_terms") === "1" ? { transcription_terms: localTranscriptionTerms(db, Date.now()) } : {}),
         ...(mode === "mac" && !db.frozen && url.searchParams.get("device") === "mac" &&
           url.searchParams.get("conversation_relisten") === "1" ? relistenCapability : {}),
       });

@@ -117,7 +117,7 @@ struct SettingsSubpageView: View {
     case .audioRetention: SettingsForm { AudioRetentionSettings() }.tint(accent)
     case .transcription:
       if let app = store.controls as? AppDelegate {
-        TranscriptionSettingsView(directory: app.config.dataDir)
+        TranscriptionSettingsView(config: app.config)
       }
     case .catchUp: CatchUpSettingsView()
     case .spaceCleanup:

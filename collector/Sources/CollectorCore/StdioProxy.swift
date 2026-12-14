@@ -159,8 +159,11 @@ public enum AudioProxy {
     }
     switch cleanPath {
     case "/v1/audio/sync":
-      let probe = URLComponents(string: path)?.queryItems?.contains { $0.name == "conversation_relisten" && $0.value == "1" } == true
-      return ("audio.sync", probe ? ["conversation_relisten": .int(1)] : [:])
+      var flags: [String: DeviceJSON] = [:]
+      for item in URLComponents(string: path)?.queryItems ?? [] where item.value == "1" {
+        if item.name == "conversation_relisten" || item.name == "local_terms" { flags[item.name] = .int(1) }
+      }
+      return ("audio.sync", flags)
     case "/v1/audio/conversation-relisten/members":
       return ("conversation.relisten.members", try decodeBody())
     case "/v1/audio/conversation-relisten":

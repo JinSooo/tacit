@@ -1,4 +1,5 @@
 // 录音用的本机语音模型：第一次开启录音时下载到数据目录，逐个校验 sha256 后原子替换。
+import localTranscription from "../../packages/model-settings/local-transcription.json";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, statSync } from "node:fs";
 import { replaceFile, removeFile } from "./file-operations.ts";
@@ -310,6 +311,16 @@ function clearOldDownloads(dir: string, prefix = ".download-") {
       removeFile(path, { recursive: true, force: true });
     } catch { /* Another process may have finished or still hold the file. */ }
   }
+}
+
+export async function ensureLocalTranscription(dir: string, quality: string, options: Options = {}): Promise<void> {
+  const entry = localTranscription.find(m => m.quality === quality);
+  if (!entry) throw new Error("Unknown transcription quality");
+  const models = entry.files.map(f => ({
+    file: f.file, bytes: f.bytes, sha256: [f.sha256], urls: entry.sources.map(base => base + "/" + f.file),
+  }));
+  clearOldDownloads(join(dir, entry.directory));
+  await ensureModels(join(dir, entry.directory), options, models, "语音识别模型校验失败");
 }
 
 export async function ensureRecoveryModels(dir: string, options: Options = {}): Promise<void> {

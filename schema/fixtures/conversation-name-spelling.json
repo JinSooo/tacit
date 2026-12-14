@@ -406,7 +406,87 @@
         }
       ],
       "expected_ranges": 16
-    }
+    },
+    {
+      "name": "another line corroborates a known term",
+      "rows": [
+        "介绍一下纸鸢档案。",
+        "📐 打开纸园档案，核对纸园档案。"
+      ],
+      "terms": [
+        "纸鸢档案"
+      ],
+      "proposals": [],
+      "expected_ranges": 2
+    },
+    {
+      "name": "two known terms share a reading",
+      "rows": [
+        "介绍一下纸鸢档案和纸源档案。",
+        "打开纸园档案。"
+      ],
+      "terms": [
+        "纸鸢档案",
+        "纸源档案"
+      ],
+      "proposals": [],
+      "expected_ranges": 0
+    },
+    {
+      "name": "no occurrence of the known term",
+      "rows": [
+        "打开纸园档案。",
+        "复核纸园档案。"
+      ],
+      "terms": [
+        "纸鸢档案"
+      ],
+      "proposals": [],
+      "expected_ranges": 0
+    },
+    {
+      "name": "short homophones are ambiguous",
+      "rows": [
+        "展示纸鸢。",
+        "参观纸园。"
+      ],
+      "terms": [
+        "纸鸢"
+      ],
+      "proposals": [],
+      "expected_ranges": 0
+    },
+    {
+      "name": "do not extend corrections to more distant sounds",
+      "rows": [
+        "介绍一下纸鸢档案。",
+        "打开指园档案。",
+        "打开纸架档案。"
+      ],
+      "terms": [
+        "纸鸢档案"
+      ],
+      "proposals": [],
+      "expected_ranges": 0
+    },
+    {
+      "name": "same line may contrast different spellings",
+      "rows": [
+        "对比纸鸢档案和纸园档案。"
+      ],
+      "terms": [
+        "纸鸢档案"
+      ],
+      "proposals": [],
+      "expected_ranges": 0
+    },
+    {"name": "model cannot guess between homophones", "rows": ["打开纸园档案。"], "terms": ["纸鸢档案", "纸源档案"], "proposals": [{"line": 1, "original": "纸园档案", "term": "纸鸢档案"}], "expected_ranges": 0},
+    {"name": "model cannot replace an existing known name", "rows": ["打开纸园档案。"], "terms": ["纸鸢档案", "纸园档案"], "proposals": [{"line": 1, "original": "纸园档案", "term": "纸鸢档案"}], "expected_ranges": 0},
+    {"name": "model cannot override a deliberate correction", "rows": ["打开纸园档案。"], "terms": ["纸鸢档案"], "proposals": [{"line": 1, "original": "纸园档案", "term": "纸鸢档案"}], "expected_ranges": 0, "edited": true, "recheck_cached": true},
+    {"name": "model cannot conflate a contrast", "rows": ["对比纸园档案和纸鸢档案。"], "terms": ["纸鸢档案"], "proposals": [{"line": 1, "original": "纸园档案", "term": "纸鸢档案"}], "expected_ranges": 0, "recheck_cached": true},
+    {"name": "model cannot change negation", "rows": ["打开不署图。"], "terms": ["布署图"], "proposals": [{"line": 1, "original": "不署图", "term": "布署图"}], "expected_ranges": 0, "recheck_cached": true},
+    {"name": "model cannot change a number", "rows": ["打开四季展馆。"], "terms": ["似季展馆"], "proposals": [{"line": 1, "original": "四季展馆", "term": "似季展馆"}], "expected_ranges": 0, "recheck_cached": true},
+    {"name": "model cannot change a single syllable", "rows": ["打开元。"], "terms": ["鸢"], "proposals": [{"line": 1, "original": "元", "term": "鸢"}], "expected_ranges": 0, "recheck_cached": true}
   ],
   "display": {
     "wire": {

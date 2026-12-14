@@ -13,6 +13,7 @@ import Observation
   @ObservationIgnored private var loading: Task<Void, Never>?
 
   var isPlaying: Bool { player?.isPlaying == true }
+  var elapsed: TimeInterval { player?.currentTime ?? 0 }
   @ObservationIgnored private var total = 0
   @ObservationIgnored private var skipped = 0
   @ObservationIgnored private var lastError: Error?

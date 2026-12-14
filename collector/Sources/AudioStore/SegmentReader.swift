@@ -91,3 +91,39 @@ extension AudioStore {
     return found
   }
 }
+
+extension AudioStore {
+  /// Only use authenticated, original sentence coordinates. An earlier recording may
+  /// still be playable by time, without safe sentence boundaries for transcription.
+  package func refinementIndex(_ meta: AudioMetadata, root: String, body: String) throws -> AudioRelistenIndex? {
+    guard meta.status == .done, meta.saved_transcript_id == root, meta.removing_original_audio != true,
+          AudioPolicy.validID(root), RecordRedaction.screenMarkerCount(body) == 0 else { return nil }
+    let disk = try disk(for: meta)
+    return try disk.locked {
+      guard try disk.readable() == nil else { return nil }
+      let index: AudioRelistenIndex
+      if let existing = meta.relisten, existing.rootID == root {
+        index = existing
+      } else {
+        let locators = try locators(on: disk, rootID: root)
+        let raw = body.components(separatedBy: "\n")
+        guard raw.count == locators.count else { return nil }
+        var lines: [AudioRelistenIndex.Line] = []
+        for (position, locator) in locators.enumerated() {
+          guard locator.index == position, !locator.frames.isEmpty else { return nil }
+          let clock = String(raw[position].dropFirst().prefix(8))
+          lines.append(.init(index: position, file: locator.file, clock: clock, startMs: 0,
+                             firstFrame: locator.frames.lowerBound, endFrame: locator.frames.upperBound,
+                             language: nil, speaker: nil))
+        }
+        index = AudioRelistenIndex(rootID: root, lines: lines, initiallyCollapsed: [])
+      }
+      guard !index.lines.isEmpty, index.originalTexts(in: body) != nil,
+            index.lines.enumerated().allSatisfy({ i, line in
+              line.index == i && line.firstFrame >= 0 && line.endFrame > line.firstFrame &&
+                meta.segments.contains(where: { $0.file == line.file })
+            }) else { return nil }
+      return index
+    }
+  }
+}

@@ -12,7 +12,8 @@ struct ConversationShare {
     guard !["private", "excluded"].contains(detail.state) else { return nil }
     let summary = detail.state == "ready" ? detail.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" : ""
     let turns = detail.turns.compactMap { turn -> (String, String)? in
-      let text = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+      let words = ConversationReading.readable(AttributedString(turn.text), turn: turn)
+      let text = String(words.characters).trimmingCharacters(in: .whitespacesAndNewlines)
       guard !text.isEmpty else { return nil }
       return (turn.displaySpeaker().name, text)
     }

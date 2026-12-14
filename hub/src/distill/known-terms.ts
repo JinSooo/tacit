@@ -231,3 +231,9 @@ export function deviceKnownTerms(hub: HubDB, now: number): string[] {
     return result.terms.slice();
   })();
 }
+
+/** Optional spelling context must never block audio retention/deletion sync. Local Mac only. */
+export function localTranscriptionTerms(hub: HubDB, now: number): string[] {
+  try { return deviceKnownTerms(hub, now).slice(0, 24); }
+  catch { return []; }
+}

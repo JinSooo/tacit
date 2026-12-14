@@ -29,6 +29,11 @@ package struct CloudTranscriptionPreset: Decodable, Identifiable, Sendable {
 package struct CloudTranscriptionSettings: Codable, Equatable, Sendable {
   package enum Mode: String, Codable, Sendable { case local, cloud }
 
+  // Stored per installation. A missing quality keeps pre-existing installations on SenseVoice.
+  package var quality: String?
+  package var localQuality: TranscriptionQuality {
+    mode == .local ? quality.flatMap(TranscriptionQuality.init(rawValue:)) ?? .fast : .fast
+  }
   package var mode: Mode
   package var preset: String
   package var workspaceID, baseURL, model: String
@@ -193,6 +198,7 @@ package struct CloudTranscriptionClient {
 
 package struct CloudTranscription {
   let settings: () -> CloudTranscriptionSettings
+  package var localQuality: TranscriptionQuality { settings().localQuality }
   let readKey: (String) throws -> String?
   let client: CloudTranscriptionClient
 

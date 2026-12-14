@@ -5,6 +5,43 @@ import XCTest
 import CollectorCore
 
 final class ConversationTranscriptTests: XCTestCase {
+  func testSummaryOpensOnACompleteSentenceAndKeepsTheRestForExpansion() {
+    let first = "样纸改到明天下午交付。"
+    let long = first + String(repeating: "展厅要等施工结束才能开门。", count: 12)
+    XCTAssertEqual(ConversationReading.preview(long), first)
+    XCTAssertEqual(ConversationReading.preview(first), first)
+    XCTAssertTrue(ConversationReading.preview(String(repeating: "展板", count: 90)).hasSuffix("…"))
+  }
+
+  @MainActor func testFalseStartsOnlyChangeReadableWordsAndKeepOriginalCoordinates() throws {
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../schema/fixtures/conversation-reading-repeats.json")
+    func makeTurn(_ words: String, revision: String, spellings: [[String: Any]] = []) throws -> ConversationDetail.Turn {
+      let source: [String: Any] = ["record_id": "paper", "revision_id": revision, "line_index": 0,
+                                   "start": 0, "end": words.utf16.count]
+      let wire: [String: Any] = ["at": "2026-12-02T13:10:00Z", "speaker": "我", "text": words,
+                                  "sources": [source], "spellings": spellings]
+      return try HubJSON.decoder().decode(ConversationDetail.Turn.self, from: JSONSerialization.data(withJSONObject: wire))
+    }
+    let pauses = fixture.deletingLastPathComponent().appendingPathComponent("conversation-reading-pauses.json")
+    for sample in try [fixture, pauses].flatMap({ try JSONDecoder().decode([[String]].self, from: Data(contentsOf: $0)) }) {
+      let turn = try makeTurn(sample[0], revision: "paper")
+      XCTAssertEqual(String(ConversationSpellingText.annotated(turn).characters), sample[1])
+      XCTAssertEqual(turn.text, sample[0])
+      let edited = try makeTurn(sample[0], revision: "corrected")
+      XCTAssertEqual(String(ConversationSpellingText.annotated(edited).characters), sample[0])
+    }
+    let words = "📐 先看样件。呃，我们我们看下纸鸢档案。"
+    let range = (words as NSString).range(of: "纸鸢档案")
+    let turn = try makeTurn(words, revision: "paper", spellings: [
+      ["start": range.location, "end": NSMaxRange(range), "original": "纸园档案"],
+    ])
+    let shown = ConversationSpellingText.annotated(turn, ranges: [range], accent: .orange)
+    let run = try XCTUnwrap(shown.runs.first(where: { $0.link != nil && $0.backgroundColor != nil }))
+    XCTAssertEqual(String(shown[run.range].characters), "纸鸢档案")
+    XCTAssertEqual(turn.unspelledText, "📐 先看样件。呃，我们我们看下纸园档案。")
+  }
+
   func testLocalizedSpeakerKeepsSelfEmphasisWithoutClaimingANamesake() throws {
     func display(_ speaker: String, named: Bool = false, lang: AppLanguage = .en) throws -> (name: String, me: Bool) {
       let wire = try JSONSerialization.data(withJSONObject: [
@@ -68,6 +105,19 @@ final class ConversationTranscriptTests: XCTestCase {
         let secondHomonym = detail.turns[2].text
         XCTAssertEqual(transcript.pointLocations[1].first, .turn(2, NSRange(location: 0, length: secondHomonym.utf16.count)))
         XCTAssertEqual(transcript.pointLocations[2], [.raw(3)])
+        XCTAssertEqual(transcript.supportingLocations(1, original: false), transcript.pointLocations[1])
+        XCTAssertEqual(transcript.supportingLocations(1, original: true), expected[1].map(ConversationTranscript.Location.raw))
+        XCTAssertEqual(transcript.supportingLocations(2, original: false), [.raw(3)])
+        XCTAssertNil(transcript.playingRange(turn: 0, elapsed: 1))
+      }
+      if name.hasPrefix("continuous speech") {
+        let part = try XCTUnwrap(transcript.playbackParts[0])
+        XCTAssertEqual(part.upperBound.timeIntervalSince(part.lowerBound), 12)
+        for (elapsed, words) in [(0.0, "先准备底板。"), (1.95, "先准备底板。"), (2.0, "再检查刻度。"), (10.0, "还要核对日期。")] {
+          let range = try XCTUnwrap(transcript.playingRange(turn: 0, elapsed: elapsed))
+          XCTAssertEqual((detail.turns[0].text as NSString).substring(with: range), words)
+        }
+        XCTAssertNil(transcript.playingRange(turn: 1, elapsed: 0))
       }
     }
   }

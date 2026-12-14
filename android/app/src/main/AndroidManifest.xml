@@ -47,6 +47,7 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+        <service android:name=".audio.PreciseService" android:exported="false" android:process=":qwen" />
         <service android:name=".audio.QnnService" android:exported="false" android:process=":qnn" />
         <provider
             android:name="androidx.core.content.FileProvider"

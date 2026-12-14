@@ -243,7 +243,8 @@ test("要点原话准确回到合并、去重前的记录行，错号或缺号�
   expect(await conversationStep({ db: ctx.db, llm }, now)).toEqual({ calls: 1, done: 1, pending: 0 });
   expect(calls[0]!.prompt.match(/核对接线图。/g)).toHaveLength(1);
   const detail = conversationDetail(ctx.db, first.id);
-  expect(detail.turns).toHaveLength(1);
+  expect(detail.turns).toHaveLength(2);
+  expect(detail.turns[1]!.text).toBe("核对接线图。原样带回标签。周六带展示底座。");
   expect(detail.points).toEqual(["检查图纸并带展示底座", "标签照旧", "核对尺寸", "安排车辆"]);
   const link = (id: string, line_index: number) => ({ record_id: id, revision_id: id, line_index });
   const sources = [[link(first.id, 1), link(second.id, 1)], [link(first.id, 2)], [], []];

@@ -1,5 +1,7 @@
 package top.jinso.tacit.ui
 
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.buildAnnotatedString
 import top.jinso.tacit.audio.RetainedUtterance
 import top.jinso.tacit.audio.TranscriptDetail
 import top.jinso.tacit.audio.TranscriptParticipant
@@ -47,6 +49,34 @@ internal data class ConversationSentence(
 )
 
 internal data class ConversationParagraph(val line: TranscriptLine, val sentences: List<ConversationSentence>, val named: Boolean = false)
+
+// Keep a repeated start once (groups 1 and 2), or omit an isolated pause before longer speech.
+private val falseStart = Regex("""(理论上就是|实际上就是|也就是说|我们|你们|他们|这个|那个|然后|就是|所以|其实|因为|如果|比如)\1+(?=[\p{IsHan}A-Za-z0-9])|([我你他她])(?:\2{2,}(?=[\p{IsHan}A-Za-z0-9])|\2(?=觉得|认为|打算|刚才|已经|需要|准备|先|想|要|把|们))|(?:^|(?<=[。！？；]))(?:呃+[，,、 ]*|嗯+[，, ]+(?![不没未无]))(?=[\p{IsHan}A-Za-z0-9]{4})|(?<=[\p{IsHan}])呃+(?!逆)(?=[\p{IsHan}]{4})""")
+
+internal fun ConversationParagraph.readingText(text: AnnotatedString, marks: List<ReadingSpelling> = emptyList()): AnnotatedString {
+    val removals = mutableListOf<IntRange>()
+    for (sentence in sentences) {
+        val source = sentence.source ?: continue
+        if (source.recordId != source.revisionId || sentence.range.first < 0 || sentence.range.last >= text.length) continue
+        val offset = sentence.range.first
+        for (match in falseStart.findAll(text.text.substring(sentence.range))) {
+            val start = offset + match.range.first
+            val end = offset + match.range.last + 1
+            if (marks.any { it.start < end && it.end > start }) continue
+            val kept = match.groups[1]?.value?.length ?: match.groups[2]?.value?.length ?: 0
+            removals.add(start until end - kept)
+        }
+    }
+    if (removals.isEmpty()) return text
+    return buildAnnotatedString {
+        var start = 0
+        for (range in removals) {
+            append(text, start, range.first)
+            start = range.last + 1
+        }
+        append(text, start, text.length)
+    }
+}
 
 /** Apply versioned ranges at display time, keeping the paragraph used by search and export intact. */
 internal fun spellConversationParagraph(paragraph: ConversationParagraph,
@@ -151,12 +181,16 @@ internal fun readableConversation(
                 displaySpeaker == speaker && gap <= PARAGRAPH_GAP_MS
             // An identical, overlapping clock at a fragment boundary is a duplicate. Untimed repeats remain readable.
             if (continues && !sameRoot && at != null && gap == 0L && sentences.last().line.text == line.text) continue
-            if (!continues) {
+            // Break only between source lines, so a new paragraph always retains
+            // its own first sentence, clock and playback identity.
+            val separator = if (continues) transcriptSeparator(sentences.last().line.text, line.text) else ""
+            if (!continues || sentences.size >= 6 || words.length + separator.length + line.text.length > 120) {
                 finishParagraph()
                 speaker = displaySpeaker
                 named = alias != null
+            } else {
+                words.append(separator)
             }
-            if (words.isNotEmpty()) words.append(transcriptSeparator(sentences.last().line.text, line.text))
             val start = words.length
             words.append(line.text)
             sentences += ConversationSentence(line, fragment.source(index).takeIf { sourceMatches },

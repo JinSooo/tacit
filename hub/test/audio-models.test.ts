@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { AUDIO_MODELS, MIRROR, OCR_MIRROR, OCR_MODELS, RECOVERY_MODELS, TAGGING_ARCHIVE, TAGGING_MODELS, audioModelsErrorCategory, ensureAudioModels, ensureMusicTaggingModels, ensureOcrModels, ensureRecoveryModels, rankDownloadSources, systemTar, type Model } from "../src/audio-models.ts";
+import { AUDIO_MODELS, MIRROR, OCR_MIRROR, OCR_MODELS, RECOVERY_MODELS, TAGGING_ARCHIVE, TAGGING_MODELS, audioModelsErrorCategory, ensureAudioModels, ensureLocalTranscription, ensureMusicTaggingModels, ensureOcrModels, ensureRecoveryModels, rankDownloadSources, systemTar, type Model } from "../src/audio-models.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
@@ -479,4 +479,23 @@ test("optional CED fallback verifies the archive and each extracted member", asy
     }, fetcher });
     for (const model of models) expect(readFileSync(join(target, model.file), "utf8")).toBe(model.file);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("optional ASR levels stay separate and a bad download never replaces a verified model", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ra-asr-"));
+  try {
+    const file = "model.safetensors";
+    const model = { file, sha256: [sha("intact")], urls: ["https://fixture.invalid/model"] };
+    const options = { models: [model], wait: async () => {}, fetcher: async () => new Response("intact") };
+    await ensureLocalTranscription(dir, "precise", options);
+    const cached = join(dir, "qwen3-asr-0.6b", file);
+    expect(readFileSync(cached, "utf8")).toBe("intact");
+    await ensureLocalTranscription(dir, "precise", { ...options, fetcher: async () => { throw Error("offline"); } });
+    const broken = { ...options, fetcher: async () => new Response("corrupted") };
+    expect(await ensureLocalTranscription(dir, "high", broken).catch(audioModelsErrorCategory)).toBe("checksum");
+    expect(existsSync(join(dir, "qwen3-asr-1.7b", file))).toBe(false);
+    expect(readFileSync(cached, "utf8")).toBe("intact");
+    expect(AUDIO_MODELS.some(m => m.file.endsWith(".safetensors"))).toBe(false);
+    await expect(ensureLocalTranscription(dir, "unknown", options)).rejects.toThrow("Unknown transcription quality");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

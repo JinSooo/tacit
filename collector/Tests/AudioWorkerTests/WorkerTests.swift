@@ -47,6 +47,7 @@ final class FakeHub: HubTransport {
   var uploads: [[String: Any]] = []
   var lineUploads: [[String: Any]] = []
   var supportsRelisten = false
+  var transcriptionTerms: [String] = []
   var relistenBatches: [[String: Any]] = []
   func request(_ path: String, body: Data?) async throws -> Data {
     paths.append(path)
@@ -56,6 +57,7 @@ final class FakeHub: HubTransport {
       let vector: [Float] = hit ? [1] + Array(repeating: 0, count: 511) : [0, 1] + Array(repeating: 0, count: 510)
       reply = ["retention_days": 7, "voiceprint": voice ? ["vector": vector, "threshold": voiceThreshold] : NSNull(), "sample_requests": requests, "delete_conversations": deleted, "purge_before": purgeBefore as Any? ?? NSNull()]
       if supportsRelisten { reply["conversation_relisten"] = 1 }
+      if path.contains("local_terms=1") { reply["transcription_terms"] = transcriptionTerms }
     } else if path == "/v1/audio/embeddings" {
       let speakers = json["speakers"] as! [[String: Any]]
       uploads.append(json)

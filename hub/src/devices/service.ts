@@ -10,7 +10,7 @@ import { conversationRelistenMembers, conversationsIn, saveSummary, selfSummariz
 import { relistenCapability, relistenMembersOp, relistenSetOp, setConversationRelisten } from "../conversation-relisten.ts";
 import { ingestLocalMacAudio } from "../record-sources.ts";
 import { ingestStatus } from "../db.ts";
-import { deviceKnownTerms } from "../distill/known-terms.ts";
+import { deviceKnownTerms, localTranscriptionTerms } from "../distill/known-terms.ts";
 import type { HubDB } from "../db.ts";
 import { InputError } from "../input-error.ts";
 import { setParticipantAlias } from "../conversation-participant-alias-write.ts";
@@ -1215,6 +1215,8 @@ export class DeviceService {
       case "audio.sync": return ok(access.platform === "android" && body.device_local_audio === true
         ? this.audio.explicitCleanup(device) : {
           ...this.audio.sync(device),
+          ...(local && local_only && access.platform === "mac" && !this.hub.frozen && body.local_terms === 1
+            ? { transcription_terms: localTranscriptionTerms(this.hub, this.clock()) } : {}),
           ...(access.platform === "mac" && !this.hub.frozen && body.conversation_relisten === 1 ? relistenCapability : {}),
         });
       case "audio.sync.ack": return ok(this.audio.ack({ ...body, device }));

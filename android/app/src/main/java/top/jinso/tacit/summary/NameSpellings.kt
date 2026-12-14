@@ -1,5 +1,6 @@
 package top.jinso.tacit.summary
 
+import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import top.jinso.tacit.data.ConversationPointSource
@@ -13,9 +14,21 @@ internal class MandarinReadings(private val rows: List<String>) {
         }
     }
 
+    fun safeMatch(original: String, term: String) = term.length >= 2 && matches(original, term) &&
+        preservesMeaning(original, term)
+
     companion object {
+        private const val PROTECTED = "不没未无别否非勿莫零〇一二三四五六七八九十百千万亿两"
+        fun preservesMeaning(original: String, term: String) = original.length == term.length && term.indices.all {
+            term[it] == original[it] || (term[it] !in PROTECTED && original[it] !in PROTECTED)
+        }
+
         private const val FIRST_HAN = '\u4e00'
         const val FILE = "mandarin-readings.tsv"
+
+        fun load(context: Context): MandarinReadings? = runCatching {
+            context.assets.open(FILE).bufferedReader().use { MandarinReadings(it.readLines()) }
+        }.getOrNull()
     }
 }
 
@@ -40,15 +53,42 @@ internal fun nameSpellingProposals(value: JSONArray?, allowed: Set<Int>): List<N
     }
 }
 
+/** Only a unique, one-character homophone of a known name spoken verbatim in
+ * another line is safe to propose without a model suggestion. */
+private fun corroboratedNames(terms: List<String>, lines: Map<Int, SpellingLine>, table: MandarinReadings) = sequence {
+    val names = terms.filter { term ->
+        term.length in 4..SummaryRules.MAX_NAME_LENGTH && term.all { it in '\u4e00'..'\u9fff' } &&
+            terms.none { table.matches(term, it) } && lines.values.any { term in it.promptText }
+    }
+    for ((line, row) in lines) {
+        if (row.source.recordId != row.source.revisionId) continue
+        val text = row.promptText
+        for (term in names) {
+            if (term in row.text) continue
+            val seen = mutableSetOf<String>()
+            for (i in 0..text.length - term.length) {
+                if (text[i] != term[0] && text[i + 1] != term[1]) continue
+                val original = text.substring(i, i + term.length)
+                if (original in seen || !table.matches(original, term)) continue
+                if (term.indices.count { term[it] != original[it] } != 1) continue
+                seen += original
+                yield(NameSpellingProposal(line, original, term))
+            }
+        }
+    }
+}
+
 internal fun resolveNameSpellings(proposals: List<NameSpellingProposal>, terms: List<String>, lines: Map<Int, SpellingLine>,
     eligible: Boolean = true, readings: () -> MandarinReadings?,
 ): List<NameSpelling> {
-    if (!eligible || terms.isEmpty() || proposals.isEmpty()) return emptyList()
+    if (!eligible || terms.isEmpty()) return emptyList()
     val table = readings() ?: return emptyList()
     val result = mutableListOf<NameSpelling>()
-    for ((line, original, term) in proposals.take(SummaryRules.MAX_NAME_SPELLINGS)) {
+    val candidates = proposals.asSequence() + corroboratedNames(terms, lines, table)
+    for ((line, original, term) in candidates.take(SummaryRules.MAX_NAME_SPELLINGS)) {
         val row = lines[line] ?: continue
-        if (term !in terms || !row.promptText.contains(original) || !table.matches(original, term)) continue
+        if (row.source.recordId != row.source.revisionId || term in row.text || term !in terms ||
+            original !in row.promptText || !table.safeMatch(original, term) || terms.any { table.matches(term, it) }) continue
         val matches = buildList {
             var start = row.text.indexOf(original)
             while (start >= 0) {
@@ -103,10 +143,11 @@ internal fun spellReadableLine(text: String, spellings: List<NameSpelling>): Pai
     if (spellings.isEmpty()) return text to emptyList()
     val result = StringBuilder(text)
     val marks = mutableListOf<ReadingSpelling>()
-    for ((_, start, end, term) in spellings.sortedBy(NameSpelling::start)) {
+    for ((source, start, end, term) in spellings.sortedBy(NameSpelling::start)) {
+        if (source.recordId != source.revisionId || term.length < 2 || term in text) continue
         if (start < (marks.lastOrNull()?.end ?: 0) || end > text.length || end <= start || term.length != end - start) continue
         val original = text.substring(start, end)
-        if (original == term || original.any { it !in '\u4e00'..'\u9fff' }) continue
+        if (!MandarinReadings.preservesMeaning(original, term) || original.any { it !in '\u4e00'..'\u9fff' }) continue
         result.replace(start, end, term)
         marks += ReadingSpelling(start, end, original)
     }

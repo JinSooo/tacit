@@ -49,6 +49,8 @@ struct RecordInspector: View {
   /// 展开了“记录时的情况”的那条记录；换一条记录时自然又是收起的。
   @State private var contextOpen: String?
   @State private var conversationShowsOriginal = false
+  @State private var compactConversation = false
+  @State private var sharingConversation = false
   @State private var conversationLineEdit: ConversationLineEdit?
   @State private var lineGoneNotice: UUID?
 
@@ -192,6 +194,7 @@ struct RecordInspector: View {
 
   func content(_ d: RecordDetail, scroll: ScrollViewProxy) -> some View {
     let r = d.record, cur = d.current
+    let conversation = reading.conversation
     let version = (verifiedMark?.versionId ?? search?.version).flatMap { id in id == r.id ? r : d.corrections.first { $0.id == id } }
     let text = version?.body ?? ""
     let range = verifiedMark?.range ?? search?.matchRange(in: text)
@@ -215,8 +218,8 @@ struct RecordInspector: View {
           .buttonStyle(.accentLink).font(.system(size: TextSize.body))
           .padding(.bottom, -16)
         }
-        VStack(alignment: .leading, spacing: 12) {
-          header(d)
+        VStack(alignment: .leading, spacing: conversation == nil ? 12 : 8) {
+          if conversation == nil || docked || compactConversation { header(d) }
           actions(d, quoting: version?.id ?? (shown == r.id ? cur.id : shown))
           if !docked, verifiedMark == nil, r.sensitivity != "private", cur.sensitivity != "private" {
             RecordTaskLinks(record: r.id).id(r.id)
@@ -236,7 +239,7 @@ struct RecordInspector: View {
           .foregroundStyle(Palette.muted)
         }
         if let conversation {
-          ConversationBody(detail: conversation, record: r, scroll: scroll, userScrolling: $userScrolling,
+          ConversationBody(detail: conversation, record: r, compact: compactConversation, scroll: scroll, userScrolling: $userScrolling,
                            showRaw: $conversationShowsOriginal, lineEdit: $conversationLineEdit,
                            onLineRefreshed: { reading.conversation = $0 },
                            onLineGone: { finishMissingLine($0); reload += 1 },
@@ -271,6 +274,7 @@ struct RecordInspector: View {
       }
       // 原文一行约 40 个汉字；右侧栏本来就窄，占满它。
       .frame(maxWidth: docked ? 680 : Self.measure, alignment: .leading)
+      .onGeometryChange(for: Bool.self) { conversation != nil && $0.size.width < 440 * readingScale } action: { compactConversation = $0 }
       .padding(.horizontal, docked ? 0 : TimelineReadingLayout.edge)
       .modifier(ReviewWidth(maxWidth: docked ? 680 : TimelineReadingLayout.width))
       .rememberReadingPosition(reading.position, onUserScrollChanged: conversation == nil ? nil : { userScrolling = $0 })
@@ -424,11 +428,11 @@ struct RecordInspector: View {
       if let binding = reading.loadedBinding, store.canReadLiveProjectEvidence {
         RecordLiveActions(detail: d, preferredVersion: version, project: pendingProject, binding: binding, initialRange: verifiedMark?.range,
                           hasOwnItems: pendingProject == nil) {
-          copyButton(d)
+          headerActions(d)
         } leading: { correctItem } trailing: { unlinkItem(lookup); deleteItem }
           .id([d.record.id, version, String(binding.generation), String(reload), String(store.revision)])
       } else {
-        RecordActionRow(showsMenu: pendingProject == nil) { copyButton(d) } menu: { correctItem; unlinkItem(lookup); deleteItem }
+        RecordActionRow(showsMenu: pendingProject == nil) { headerActions(d) } menu: { correctItem; unlinkItem(lookup); deleteItem }
       }
       if let actionError {
         Text(actionError).font(.system(size: TextSize.meta)).foregroundStyle(Palette.attention).textSelection(.enabled)
@@ -437,6 +441,7 @@ struct RecordInspector: View {
     }
     .animation(Motion.standard, value: actionError)
     .task(id: lookup) { await loadChatLink(lookup) }
+    .segmentCutHold(.share, roots: sharingConversation ? Set(conversation?.recordIds ?? []) : []) { sharingConversation = false }
     .confirmationDialog(L10n.deleteThisRecord, isPresented: $confirmDelete) {
       Button(L10n.delete, role: .destructive) { Task { await delete(d) } }
       Button(L10n.cancel, role: .cancel) {}
@@ -450,6 +455,24 @@ struct RecordInspector: View {
       let link = selection.link
       Text(L10n.text(zh: "转发存下的“\(link.chat)”不再算作“\(link.target)”，记录不删。",
                     en: "Forwards saved as “\(link.chat)” will be separated from “\(link.target)”. All records are kept."))
+    }
+  }
+
+  @ViewBuilder private func headerActions(_ d: RecordDetail) -> some View {
+    if let conversation {
+      if !docked, !compactConversation { header(d).frame(maxWidth: .infinity, alignment: .leading) }
+      copyButton(d).fixedSize().help(L10n.text(zh: "复制转写原文", en: "Copy original transcript"))
+      if store.canReadLiveProjectEvidence, d.record.sensitivity != "private",
+         conversation.state != "private", conversation.state != "excluded",
+         !conversation.turns.isEmpty || conversation.summary?.isEmpty == false {
+        Button(L10n.text(zh: "分享…", en: "Share…")) { sharingConversation = true }
+          .fixedSize()
+          .sheet(isPresented: $sharingConversation) {
+            ConversationSharePreview(recordID: d.record.id, detail: conversation)
+          }
+      }
+    } else {
+      copyButton(d)
     }
   }
 
@@ -921,6 +944,7 @@ struct ConversationBody: View {
   @Environment(\.readingScale) private var readingScale
   let detail: ConversationDetail
   let record: HistoryRecord
+  let compact: Bool
   let scroll: ScrollViewProxy
   @Binding var userScrolling: Bool
   @Binding var showRaw: Bool
@@ -942,7 +966,7 @@ struct ConversationBody: View {
   @State private var nameEdit: ConversationAliasEdit?
   @State private var speakerError: String?
   @State private var locatedFocus: RecordSearchFocus?
-  @State private var sharing = false
+  @State private var summaryExpanded = false
   @Environment(ViewerStore.self) private var store
 
   private static let previewTurnCount = 80
@@ -981,10 +1005,26 @@ struct ConversationBody: View {
     let hasSummary = ["ready", "waiting", "private"].contains(c.state)
     LazyVStack(alignment: .leading, spacing: 0) {
       summary(c)
-      HStack(alignment: .firstTextBaseline) {
-        Text(L10n.conversationContent).sectionTitle(readingScale: readingScale)
+      HStack(spacing: 12) {
+        if detail.records?.isEmpty == false {
+          Picker(L10n.conversationContent, selection: Binding(get: { showRaw }, set: changeTranscript)) {
+            Text(L10n.text(zh: "对话", en: "Conversation")).tag(false)
+            Text(L10n.text(zh: "转写原文", en: "Transcript")).tag(true)
+          }
+          .pickerStyle(.segmented).labelsHidden().fixedSize()
+          .disabled(lineEdit?.busy == true || nameEdit?.busy == true)
+        } else {
+          Text(L10n.conversationContent).sectionTitle(readingScale: readingScale)
+        }
         Spacer()
-        if let transcript, transcript.detail == c, !transcript.chapters.isEmpty {
+        if !showRaw, !playback.refinable.isEmpty, let route = store.api.currentBinding,
+           let audio = store.recordingRecovery as? AudioCoordinator {
+          RefineRecordingMenu(roots: playback.refinable, route: route, coordinator: audio,
+                              stop: playback.stop, refresh: onLineRefreshed)
+            .disabled(lineEdit != nil || nameEdit != nil)
+            .id(c.id)
+        }
+        if !showRaw, let transcript, transcript.detail == c, !transcript.chapters.isEmpty {
           Menu(L10n.text(zh: "跳到…", en: "Jump to…")) {
             ForEach(transcript.chapters, id: \.self) { index in
               let turn = c.turns[index]
@@ -997,24 +1037,6 @@ struct ConversationBody: View {
             }
           }
           .menuStyle(.borderlessButton).fixedSize().font(.system(size: TextSize.meta))
-        }
-        if store.canReadLiveProjectEvidence, record.sensitivity != "private",
-           c.state != "private", c.state != "excluded", !c.turns.isEmpty || c.summary?.isEmpty == false {
-          Button(L10n.text(zh: "分享…", en: "Share…")) { sharing = true }
-            .buttonStyle(.quiet).font(.system(size: TextSize.scaled(TextSize.body, readingScale)))
-            .sheet(isPresented: $sharing) { ConversationSharePreview(recordID: record.id, detail: c) }
-        }
-        if detail.records?.isEmpty == false {
-          Button(showRaw ? L10n.showReadableTranscript : L10n.showOriginalTranscript) {
-            pending = nil
-            highlighted = nil
-            guard lineEdit?.busy != true, nameEdit?.busy != true else { return }
-            nameEdit = nil
-            showRaw.toggle()
-            if !showRaw { lineEdit = nil }
-            if showRaw { playback.stop() }
-          }
-          .buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.body, readingScale)))
         }
       }
       .padding(.top, hasSummary ? 32 : 0)
@@ -1043,7 +1065,10 @@ struct ConversationBody: View {
           anchoredTurn(c.turns[index], index: index)
         }
         if c.turns.count > Self.previewTurnCount {
-          Button(showAll ? L10n.collapse : L10n.showTurns(c.turns.count)) { showAll.toggle() }
+          Button(showAll ? L10n.collapse : L10n.showTurns(c.turns.count)) {
+            if showAll, let index = playback.selection, index >= Self.previewTurnCount { playback.stop() }
+            showAll.toggle()
+          }
             .buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.body, readingScale))).padding(.top, 20)
         }
       }
@@ -1108,7 +1133,17 @@ struct ConversationBody: View {
       lineEdit = nil
       nameEdit = nil
     }
-    .segmentCutHold(.share, roots: sharing ? Set(c.recordIds) : []) { sharing = false }
+  }
+
+  private func changeTranscript(_ original: Bool) {
+    guard original != showRaw, lineEdit?.busy != true, nameEdit?.busy != true else { return }
+    pending = nil
+    highlighted = nil
+    rawHighlightRows = []
+    nameEdit = nil
+    showRaw = original
+    if !original { lineEdit = nil }
+    if original { playback.stop() }
   }
 
   private var hasEditableLine: Bool {
@@ -1324,39 +1359,44 @@ struct ConversationBody: View {
   }
 
   @ViewBuilder private func summary(_ c: ConversationDetail) -> some View {
-    let locationsByPoint: [[ConversationTranscript.Location]]? = if let transcript, transcript.detail == c {
-      if c.turns.contains(where: { $0.sources != nil }) || showRaw {
-        transcript.pointRawRows.map { $0.map { .raw($0) } }
-      } else {
-        transcript.pointLocations.map { locations in
-          guard let first = locations.first else { return [] }
-          return locations.filter { location in
-            switch (first, location) {
-            case (.raw, .raw), (.turn, .turn): true
-            default: false
-            }
-          }
-        }
-      }
-    } else { nil }
     switch c.state {
     case "ready":
-      VStack(alignment: .leading, spacing: 8) {
-        if let s = c.summary {
-          Text(s).recordReadingStyle()
+      let full = c.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let preview = ConversationReading.preview(full, compact: compact)
+      let more = full != preview
+      VStack(alignment: .leading, spacing: 12) {
+        if !full.isEmpty {
+          Text(summaryExpanded ? full : preview).recordReadingStyle()
         }
-        ForEach(c.points.indices, id: \.self) { index in
-          let point = c.points[index]
-          let locations = locationsByPoint?[index] ?? []
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            let diameter = TextSize.scaled(4, readingScale)
-            Circle().fill(Palette.faint).frame(width: diameter, height: diameter)
-              .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + TextSize.scaled(5, readingScale) }
-              .accessibilityHidden(true)
-            if locations.isEmpty {
-              Text(point).recordReadingStyle()
-            } else {
-              ConversationPointButton(point: point) { pending = Jump(locations: locations) }
+        if more || !c.points.isEmpty {
+          Button {
+            Motion.animate { summaryExpanded.toggle() }
+          } label: {
+            HStack(spacing: 6) {
+              PhIcon("caret-right", size: TextSize.scaled(12, readingScale))
+                .rotationEffect(.degrees(summaryExpanded ? 90 : 0))
+              Text(summaryToggleTitle(more: more, count: c.points.count))
+                .font(.system(size: TextSize.scaled(TextSize.meta, readingScale), weight: .medium))
+                .monospacedDigit()
+            }
+            .frame(minHeight: 24).contentShape(Rectangle())
+          }
+          .buttonStyle(.accentLink)
+          .accessibilityValue(summaryExpanded ? L10n.text(zh: "已展开", en: "Expanded") : L10n.text(zh: "已收起", en: "Collapsed"))
+        }
+        if summaryExpanded {
+          ForEach(c.points.indices, id: \.self) { index in
+            let point = c.points[index]
+            let locations = transcript?.detail == c ? transcript?.supportingLocations(index, original: showRaw) ?? [] : []
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+              Text(Fmt.count(index + 1))
+                .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit()
+                .foregroundStyle(Palette.muted).frame(minWidth: 16, alignment: .leading)
+              if locations.isEmpty {
+                Text(point).recordReadingStyle()
+              } else {
+                ConversationPointButton(point: point) { pending = Jump(locations: locations) }
+              }
             }
           }
         }
@@ -1365,6 +1405,13 @@ struct ConversationBody: View {
     case "private": ReadingNote(readingScale: readingScale, text: L10n.privateConversation)
     default: EmptyView()
     }
+  }
+
+  private func summaryToggleTitle(more: Bool, count: Int) -> String {
+    if summaryExpanded { return L10n.collapse }
+    if count == 0 { return L10n.text(zh: "展开摘要", en: "Full summary") }
+    let points = L10n.text(zh: "\(Fmt.count(count)) 条要点", en: count == 1 ? "1 key point" : "\(Fmt.count(count)) key points")
+    return more ? L10n.text(zh: "完整摘要与 \(points)", en: "Full summary and \(points)") : points
   }
 
   static func originalTranscript(_ conversation: ConversationDetail, localized: Bool = false) -> String? {
@@ -1405,28 +1452,53 @@ struct ConversationBody: View {
       return range
     }
     let nameRow = editableParticipant(in: index)
-    return VStack(alignment: .leading, spacing: 4) {
-      HStack(alignment: .firstTextBaseline, spacing: 8) {
-        let speaker = t.displaySpeaker()
-        SpeakerName(speaker.name, me: speaker.me)
-        if let d = ViewerTime.parse(t.at) {
-          Text(ViewerFormat.clock(d)).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit().foregroundStyle(Palette.muted)
+    let playing = playback.selection == index
+    let speaker = t.displaySpeaker()
+    let layout = compact
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+      : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 16))
+    let label = compact
+      ? AnyLayout(HStackLayout(spacing: 12))
+      : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+    return layout {
+      label {
+        SpeakerName(speaker.name, me: speaker.me).lineLimit(2)
+        if let date = ViewerTime.parse(t.at) {
+          ConversationTime(date: date, playable: playback.available.contains(index), playing: playing) {
+            playback.toggle(index)
+          }
         }
-        if playback.available.contains(index) {
-          ConversationPartButton(playing: playback.selection == index, hovered: playback.hovered == index) { playback.toggle(index) }
+        if compact {
+          Spacer(minLength: 0)
+          originalSourceAction(index, hovered: playback.hovered == index)
         }
-        originalSourceAction(index, hovered: playback.hovered == index).font(.system(size: TextSize.meta))
       }
-      if t.validSpellings.isEmpty {
-        transcriptText(t.text, ranges: ranges)
-      } else {
-        ConversationSpellingText(turn: t, ranges: ranges, accent: accent)
+      .frame(width: compact ? nil : 84 * readingScale, alignment: .leading)
+      VStack(alignment: .leading, spacing: 4) {
+        if playing {
+          TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+            let cue = transcript?.playingRange(turn: index, elapsed: playback.elapsed)
+            ConversationSpellingText(turn: t, ranges: cue.map { [$0] } ?? ranges, accent: accent)
+          }
+        } else {
+          ConversationSpellingText(turn: t, ranges: ranges, accent: accent)
+        }
+        if let nameEdit, let nameRow, nameEdit.root == nameRow.record.id, nameEdit.index == nameRow.index {
+          aliasEditor(nameEdit)
+        }
       }
-      if let nameEdit, let nameRow, nameEdit.root == nameRow.record.id, nameEdit.index == nameRow.index {
-        aliasEditor(nameEdit)
+      if !compact {
+        originalSourceAction(index, hovered: playback.hovered == index)
+          .frame(width: 24)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+    .background {
+      if playing {
+        RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+          .fill(accent.opacity(0.09)).padding(-8)
+      }
+    }
     .contentShape(Rectangle())
     .overlay {
       if let nameRow, nameEdit == nil, lineEdit == nil {
@@ -1459,29 +1531,6 @@ struct ConversationBody: View {
       }
     }
   }
-
-  private func transcriptText(_ text: String, ranges: [NSRange]) -> some View {
-    Text(text).recordReadingStyle()
-      .overlay(alignment: .topLeading) {
-        if !ranges.isEmpty {
-          Text(markedText(text, ranges: ranges)).recordReadingStyle()
-            .textSelection(.disabled)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .transition(.opacity)
-        }
-      }
-  }
-
-  private func markedText(_ text: String, ranges: [NSRange]) -> AttributedString {
-    var marked = AttributedString(text)
-    for range in ranges {
-      if let indices = Range(range, in: text), let attributed = Range(indices, in: marked) {
-        marked[attributed].backgroundColor = accent.opacity(0.13)
-      }
-    }
-    return marked
-  }
 }
 
 struct ConversationSpellingText: View {
@@ -1504,7 +1553,7 @@ struct ConversationSpellingText: View {
         text[target].backgroundColor = accent.opacity(0.13)
       }
     }
-    return text
+    return ConversationReading.readable(text, turn: turn)
   }
 
   var body: some View {
@@ -1543,7 +1592,7 @@ struct ConversationSpellingText: View {
   }
 }
 
-/// Like the play button, the jump to a turn's original lines only shows while the turn is hovered or the link has focus.
+/// Reserve the space so hovering a turn doesn't reflow it.
 private struct OriginalSourceAction: View {
   let rows: [Int]
   let lines: [String]
@@ -1554,55 +1603,26 @@ private struct OriginalSourceAction: View {
   var body: some View {
     Group {
       if rows.count == 1 {
-        Button(L10n.showTranscriptSource) { show(rows[0]) }
-          .buttonStyle(.accentLink)
+        Button { show(rows[0]) } label: { icon }
+          .buttonStyle(.quiet)
       } else {
-        Menu(L10n.showTranscriptSource) {
+        Menu {
           ForEach(Array(zip(rows, lines)), id: \.0) { row, line in
             Button(line) { show(row) }
           }
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
+        } label: { icon }
+        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.quiet).fixedSize()
       }
     }
     .focused($focused)
+    .help(L10n.showTranscriptSource)
+    .accessibilityLabel(L10n.showTranscriptSource)
     .opacity(hovered || focused ? 1 : 0)
   }
-}
 
-private struct ConversationPartButton: View {
-  let playing: Bool
-  let hovered: Bool
-  let action: () -> Void
-  @Environment(\.viewerAccent) private var accent
-  @FocusState private var focused: Bool
-
-  private var visible: Bool { playing || hovered || focused }
-  private var label: String { playing ? L10n.stopConversationPart : L10n.playConversationPart }
-
-  var body: some View {
-    Button(action: action) {
-      Group {
-        if playing {
-          RoundedRectangle(cornerRadius: 1).frame(width: 9, height: 9)
-            .frame(width: 12, height: 12)
-            .alignmentGuide(.firstTextBaseline) { $0.height * 0.9375 }
-            .accessibilityHidden(true)
-        } else {
-          PhIcon("play", fill: true, size: 12)
-        }
-      }
-      .opacity(visible ? 1 : 0)
-      .frame(width: 22, height: 20)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .foregroundStyle(playing ? accent : Palette.muted)
-    .accessibilityLabel(label)
-    .help(label)
-    .focused($focused)
-    .allowsHitTesting(visible)
+  private var icon: some View {
+    PhIcon("quotes", size: 16, label: L10n.showTranscriptSource)
+      .frame(width: 24, height: 24).contentShape(Rectangle())
   }
 }
 

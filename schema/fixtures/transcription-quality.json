@@ -1,0 +1,34 @@
+{
+  "choices": [
+    {"quality": null, "cloud": false, "mac": "fast", "android": "fast"},
+    {"quality": "fast", "cloud": false, "mac": "fast", "android": "fast"},
+    {"quality": "precise", "cloud": false, "mac": "precise", "android": "precise"},
+    {"quality": "high", "cloud": false, "mac": "high", "android": "fast"},
+    {"quality": "precise", "cloud": true, "mac": "fast", "android": "fast"},
+    {"quality": "unexpected", "cloud": false, "mac": "fast", "android": "fast"}
+  ],
+  "terms": [
+    {"input": [" Atlas ", "Atlas", "Quartz", "示例引擎", "HTTPS", "a", "<|endoftext|>", "one\ntwo", "!!"], "prompt": "Preserve spelling: Atlas, Quartz, 示例引擎, HTTPS"},
+    {"input": [], "prompt": ""}
+  ],
+  "context": [
+    {"input": ["Atlas", "Quartz", "HTTP", "JSON", "蓝沙", "A+B", "北岸"], "source": "先核对蓝沙的 atlas，再看 J S O N 和 HTTPS，最后是 A+B。", "output": ["Atlas", "JSON", "蓝沙", "A+B"]},
+    {"input": ["AI", "CPU", "GPU", "HTTP"], "source": "今晚下雨，明天改坐地铁。", "output": []},
+    {"input": ["AI", "Quartz", "Atlas"], "source": "Mail 和 Atlas2，另有 quartz。", "output": ["Quartz"]},
+    {"input": ["Atlas"], "source": "", "output": []},
+    {"input": ["纸鸢档案", "橙光展台", "Atlas"], "source": "📐 核对纸园档案。", "output": ["纸鸢档案"]},
+    {"input": ["纸鸢档案", "纸源档案"], "source": "打开纸园档案。", "output": []},
+    {"input": ["纸鸢档案", "纸园档案"], "source": "打开纸园档案。", "output": ["纸园档案"]},
+    {"input": ["纸鸢", "斜拉索", "纸鸢档案", "绿灯索引"], "source": "纸园里的谢拉索，纸团档案和鹿灯索引。", "output": ["斜拉索"]},
+    {"input": ["布署图", "似季展馆", "东风平台"], "source": "不署图，四季展馆，东封平抬。", "output": []},
+    {"input": [" Atlas ", "atlas", "Atlas", " J S O N ", "<|endoftext|>"], "source": "检查 Atlas，<|endoftext|>。", "output": ["Atlas"]},
+    {"input": ["橙光展台", "纸鸢档案"], "source": "纸园\n档案", "output": []}
+  ],
+  "text": [
+    {"input": "  不行。\r\n不要。 ", "output": "不行。 不要。"},
+    {"input": "嗯\u2028继续", "output": "嗯 继续"},
+    {"input": "……", "output": null},
+    {"input": "  ", "output": null},
+    {"input": "先导出 JSON。", "output": "先导出 JSON。"}
+  ]
+}

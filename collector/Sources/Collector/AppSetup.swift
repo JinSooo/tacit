@@ -306,6 +306,17 @@ final class AudioModelDownload {
     return true
   }
 
+  static func prepareTranscription(_ quality: TranscriptionQuality, config: Config) async throws {
+    guard quality != .fast else { return }
+    guard let repo = config.repo, FileManager.default.isExecutableFile(atPath: config.bun),
+          FileManager.default.isReadableFile(atPath: qwenLibraryURL(for: Bundle.main.executableURL).path)
+    else { throw RecoveryModelDownloadError.installation }
+    try await Task.detached(priority: .utility) {
+      let result = try run(config: config, repo: repo, command: quality.rawValue + "-models")
+      guard result.status == 0 else { throw RecoveryModelDownloadError(stderr: result.stderr) }
+    }.value
+  }
+
   /// Invoked only for a confirmed recording recovery, including when a cached model needs verification.
   static func prepareRecovery(config: Config, workerURL: URL, store: AudioStore, request: RecordingRecoveryRequest) async throws {
     let library = whisperLibraryURL(for: workerURL).resolvingSymlinksInPath()

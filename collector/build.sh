@@ -4,6 +4,7 @@ set -e
 cd "$(dirname "$0")"
 ../scripts/fetch-sparkle.sh
 bun ../scripts/build-whisper.ts
+sh ../scripts/build-qwen.sh
 ./swift.sh build -c release
 BIN="$(./swift.sh build -c release --show-bin-path)"
 APP="build/Tacit.app"
@@ -117,9 +118,11 @@ mkdir -p "$APP/Contents/Frameworks"
 LIB="vendor/sherpa-onnx-v2.0.1-osx-arm64-shared-no-tts-lib/lib"
 for lib in "$LIB"/*.dylib; do cp -L "$lib" "$APP/Contents/Frameworks/"; done
 cp vendor/whisper/libtacit_whisper.dylib "$APP/Contents/Frameworks/"
+cp vendor/qwen/libtacit_qwen.dylib "$APP/Contents/Frameworks/"
 mkdir -p "$APP/Contents/Resources/licenses"
 cp vendor/whisper/whisper-cpp-LICENSE.txt "$APP/Contents/Resources/licenses/"
 cp ../native/whisper/whisper-model-LICENSE.txt "$APP/Contents/Resources/licenses/"
+cp ../native/qwen/licenses/*.txt "$APP/Contents/Resources/licenses/"
 # 应用内更新。Tacit 不在沙盒里，用不到 Sparkle 的两个 XPC 服务，删掉免得多签两个程序。
 SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
 ditto vendor/Sparkle-2.10.1/Sparkle.framework "$SPARKLE"

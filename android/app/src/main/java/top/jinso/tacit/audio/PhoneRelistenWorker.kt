@@ -5,6 +5,8 @@ import android.os.Process
 import android.os.SystemClock
 import org.json.JSONObject
 import top.jinso.tacit.core.editableTranscriptLine
+import top.jinso.tacit.core.Secrets
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
@@ -94,6 +96,50 @@ internal class PhoneRelistenWorker(private val runtime: AudioRuntime) {
             if (changed) runtime.changed()
         }
     }
+
+    /** One-shot local pass. Recheck retention and edits after inference, before publishing. */
+    fun refine(roots: Set<String>): CompletableFuture<Int> = CompletableFuture.supplyAsync({
+        runtime.requireInitialized()
+        runtime.store.preloadIndex()
+        val (lines, targets) = synchronized(runtime.lock) {
+            val rows = runtime.store.transcripts().filter { it.getString("recordId") in roots }
+            candidates(Scene(roots, rows, 0))
+        }
+        if (targets.isEmpty()) return@supplyAsync 0
+        var updated = 0
+        val vocabulary = runtime.transcriptionVocabulary()
+        PreciseSession.open(runtime.context).use { decoder ->
+            for ((root, group) in lines.groupBy { it.root }) {
+                val originals = vault.get(root)?.body?.lines() ?: continue
+                val edits = mutableMapOf<Int, String?>()
+                for (line in group) {
+                    val target = targets[line.segment.id] ?: continue
+                    val kept = synchronized(runtime.lock) {
+                        runtime.ledger.retainedUtterance(target, runtime.retentionDays(), vault::hasLocalAudioTranscript)
+                    } ?: continue
+                    val pcm = try { readSamples(kept.audio) } catch (_: Exception) { continue }
+                    try {
+                        val original = originals.getOrNull(line.lineIndex)?.let { editableTranscriptLine(it).text }.orEmpty()
+                        edits[line.lineIndex] = Secrets.redact(decoder.transcribe(pcm, vocabulary.supported(original))).text
+                    } catch (_: Exception) {
+                        // Keep the previous reading for this line, including a previous manual pass.
+                    } finally { pcm.fill(0f) }
+                }
+                val changed = synchronized(runtime.lock) {
+                    val retained = edits.filterKeys { index ->
+                        val target = targets["$root:$index"] ?: return@filterKeys false
+                        runtime.ledger.retainedUtterance(target, runtime.retentionDays(), vault::hasLocalAudioTranscript) != null
+                    }
+                    vault.savePhoneRelisten(setOf(root), mapOf(root to retained), manual = true)
+                }
+                if (changed) {
+                    updated++
+                    runtime.changed()
+                }
+            }
+        }
+        updated
+    }, executor)
 
     private data class Scene(val roots: Set<String>, val rows: List<JSONObject>, val closedAt: Long)
 

@@ -21,8 +21,9 @@ class NameSpellingsTest {
             val row = checks.getJSONObject(i)
             val label = row.getString("name")
             val bodies = row.getJSONArray("rows")
+            val revision = if (row.optBoolean("edited")) "edited" else "kite"
             val lines = (0 until bodies.length()).associate { index ->
-                index + 1 to SpellingLine(ConversationPointSource("kite", "kite", index), bodies.getString(index))
+                index + 1 to SpellingLine(ConversationPointSource("kite", revision, index), bodies.getString(index))
             }
             val rawTerms = row.getJSONArray("terms")
             val terms = List(rawTerms.length(), rawTerms::getString)
@@ -33,6 +34,13 @@ class NameSpellingsTest {
             val result = resolveNameSpellings(requireNotNull(parsed.first).nameSpellings, terms, lines,
                 eligible = !row.optBoolean("private") && !row.optBoolean("excluded")) { readings }
             assertEquals(label, row.getInt("expected_ranges"), result.size)
+            if (row.optBoolean("recheck_cached")) {
+                val proposal = parsed.first!!.nameSpellings.first()
+                val line = lines.getValue(1)
+                val start = line.text.indexOf(proposal.original)
+                val cached = NameSpelling(line.source, start, start + proposal.original.length, proposal.term)
+                assertEquals(label, line.text to emptyList<ReadingSpelling>(), spellReadableLine(line.text, listOf(cached)))
+            }
             if (row.optBoolean("stale")) {
                 val record = record(bodies.getString(0))
                 val updated = record.copy(id = "edited")

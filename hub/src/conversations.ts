@@ -246,6 +246,17 @@ export function parseTranscript(body: string, t_start: string, source?: string):
 
 const FILLER = /^(嗯|啊|哦|噢|呃|额|唉|哎|诶|欸|嘿|喂|哈|呀|yeah|yes|yep|oh|ok|okay|hello|hi|hey|wei|uh|um|hmm|mm|bye)+$/i;
 const EN_HESITATION = /^(?:uh+|um+|hmm+|mm+)$/i;
+// A reply can reverse the preceding speaker's proposal. Preserve it in both the
+// readable conversation and the evidence fed to the summary.
+const shortReply = /^(?:[不没沒无無别別否行好对是能要错]|可以|同意|反对|拒绝|确认|确定|取消|暂停|等等|明天|今天|现在|[不没沒別别未无無]\p{Script=Han}|[零〇一二两三四五六七八九十百千万]+|[+-]?\d+(?:[.,]\d+)?%?|yes|no|not|ok|okay)$/iu;
+function isShortReply(line: Line, previous?: Line) {
+  const reply = line.text.trim().replace(/[。！？!?.,，、；;]+$/u, "");
+  if (shortReply.test(reply) || /^[A-Z]{2,5}$/.test(reply)) return true;
+  // An answer such as “周六” or “六箱” has meaning only in the preceding question.
+  return previous !== undefined && line.at_ms - previous.at_ms <= 60_000 &&
+    (previous.label !== line.label || previous.speaker_id !== line.speaker_id) &&
+    /[?？]\s*$/u.test(previous.text) && /^\p{Script=Han}{1,2}$/u.test(reply) && !FILLER.test(reply);
+}
 /** 识别噪声：语气词、一两个字的碎片、夹在中文里的假名（背景声被认成日语）。 */
 export function isNoise(text: string, { cjkMajority = true }: { cjkMajority?: boolean } = {}): boolean {
   const t = text.replace(/[\s\p{P}\p{S}]/gu, "");
@@ -275,11 +286,25 @@ function readableLines<T extends Line & { alias?: string; participant?: string; 
   }
   const cjkMajority = cjk > letters / 2;
   for (const l of lines.slice().sort((a, b) => a.at_ms - b.at_ms)) {
-    if (!l.relistened && isNoise(l.text, { cjkMajority }) && !keepShortMeaning?.(l.text)) continue;
+    // Cross-device matching has its own short-line policy and echo tolerance.
+    const reply = !keepShortMeaning && isShortReply(l, kept.at(-1));
+    if (!l.relistened && !reply && isNoise(l.text, { cjkMajority }) && !keepShortMeaning?.(l.text)) continue;
     const n = norm(l.text);
-    if (kept.some(k => l.at_ms - k.at_ms <= 10_000 && norm(k.text) === n &&
-        (!l.participant || !k.participant || l.participant === k.participant))) continue;
-    kept.push({ ...l, speaker: l.alias ?? name(l.label, l.speaker_id) });
+    const speaker = reply ? l.alias ?? name(l.label, l.speaker_id) : undefined;
+    // Two people can both say "no". Even one person can answer two different
+    // questions within ten seconds. Only suppress an immediate duplicate reply.
+    let duplicate = false;
+    for (let i = kept.length - 1; i >= 0; --i) {
+      const k = kept[i]!;
+      if (l.at_ms - k.at_ms > 10_000) break;
+      if (reply && (k.speaker !== speaker || k.at_ms !== l.at_ms)) break;
+      if (norm(k.text) === n && (!l.participant || !k.participant || l.participant === k.participant)) {
+        duplicate = true;
+        break;
+      }
+      if (reply) break;
+    }
+    if (!duplicate) kept.push({ ...l, speaker: speaker ?? l.alias ?? name(l.label, l.speaker_id) });
   }
   return { kept, cjkMajority };
 }
@@ -315,25 +340,29 @@ export function readableTurns(
   participant?: (line: ReadingLine & { speaker: string }) => string | undefined,
 ): Turn[] {
   const { kept, cjkMajority } = readableLines(lines, name);
-  const out: (Turn & { last: number; participant: string | undefined })[] = [];
+  const out: (Turn & { last: number; participant: string | undefined; count: number })[] = [];
   for (const k of kept) {
     const key = participant ? participant(k) : k.speaker;
     const prev = out.at(-1);
-    if (prev && key !== undefined && prev.participant === key && sameSpeakerTurn(prev.speaker, prev.last, k)) {
-      const separator = cjkMajority
-        ? (/[。！？!?…,，、；;：:]$/.test(prev.text) ? "" : "，")
-        : (/[.!?…,;:]$/.test(prev.text) ? " " : ", ");
+    // Limit the reading unit, never truncate or split an utterance. Its source and
+    // audio clock must still refer to the beginning of a real line.
+    const separator = !prev ? "" : cjkMajority
+      ? (/[。！？!?…,，、；;：:]$/.test(prev.text) ? "" : "，")
+      : (/[.!?…,;:]$/.test(prev.text) ? " " : ", ");
+    if (prev && key !== undefined && prev.participant === key && sameSpeakerTurn(prev.speaker, prev.last, k)
+        && prev.count < 6 && prev.text.length + separator.length + k.text.length <= 120) {
       prev.sources?.push(...readingSources(k, prev.text.length + separator.length));
       prev.text += separator + k.text;
       prev.last = k.at_ms;
+      prev.count++;
     } else {
       const sources = k.source ? readingSources(k, 0) : undefined;
       out.push({ at: new Date(k.at_ms).toISOString(), speaker: k.speaker, text: k.text,
         ...(sources === undefined ? {} : { sources }), ...(k.alias ? { named_participant: true } : {}),
-        last: k.at_ms, participant: key });
+        last: k.at_ms, participant: key, count: 1 });
     }
   }
-  return out.map(({ last: _, participant: _key, ...t }) => t);
+  return out.map(({ last: _, participant: _key, count: _count, ...t }) => t);
 }
 
 interface SpeakerRow { id: string; label: string; name: string | null; is_me: number; status: string; merged_into: string | null }

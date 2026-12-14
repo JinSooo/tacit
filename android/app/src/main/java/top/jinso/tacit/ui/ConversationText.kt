@@ -28,6 +28,7 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -242,9 +243,9 @@ internal fun ConversationDetail(
         if (!canExport || currentContent == null ||
             vault.changes.value != currentContent.vaultVersion || audio.changes.value != currentReading.audioVersion) return null
         val spellings = summary?.nameSpellings.orEmpty().groupBy { it.source }
-        val shown = if (spellings.isEmpty()) currentReading.paragraphs else currentReading.paragraphs.map { paragraph ->
-            val (words, _) = spellConversationParagraph(paragraph, spellings)
-            paragraph.copy(line = paragraph.line.copy(text = words))
+        val shown = currentReading.paragraphs.map { paragraph ->
+            val (words, marks) = spellConversationParagraph(paragraph, spellings)
+            paragraph.copy(line = paragraph.line.copy(text = paragraph.readingText(AnnotatedString(words), marks).text))
         }
         return conversationPreview(summary?.summary, shown) { speakerDisplayName(it, format.lang, strings) }
     }
@@ -259,6 +260,11 @@ internal fun ConversationDetail(
     Column(Modifier.fillMaxSize()) {
         // One bar at a time. In landscape the IME can leave room for just a field and a bar.
         if (!edits.active || transcripts.isNullOrEmpty()) PageBar("", onBack) {
+            val roots = currentReading?.transcripts.orEmpty().mapNotNullTo(linkedSetOf()) { item ->
+                item.record.id.takeIf { id -> item.revision.id == id &&
+                    currentReading?.details?.get(id)?.audio?.values?.any(player::available) == true }
+            }
+            RefineRecordingAction(app, audio, roots, player.stop, notify)
             var copied by remember { mutableStateOf(false) }
             LaunchedEffect(copied) { if (copied) { delay(Motion.COPY_REVERT_MS); copied = false } }
             IconButton(enabled = canExport, onClick = {
@@ -653,12 +659,14 @@ private fun ConversationReading(
                 }
                 val (text, marks) = remember(paragraph, spellings) { spellConversationParagraph(paragraph, spellings) }
                 val linkStyle = TextLinkStyles(style = SpanStyle(textDecoration = TextDecoration.Underline))
-                val display = buildAnnotatedString {
+                val annotated = buildAnnotatedString {
                     append(text)
                     for (mark in marks) addLink(LinkAnnotation.Clickable("original:${mark.start}", linkStyle) {
                         notify(strings.text(R.string.conversation_spelling_original, mark.original))
                     }, mark.start, mark.end)
                 }
+                // Keep search offsets on the complete phrase, even for a repeated start.
+                val display = if (matches.isEmpty()) paragraph.readingText(annotated, marks) else annotated
                 Box(Modifier.padding(top = if (index == 0) 0.dp else 20.dp)) {
                     val offer = sources.firstNotNullOfOrNull { nameTarget(it.first) }
                     val open = offer?.let { edit -> { nameError = false; nameDraft = edit } }

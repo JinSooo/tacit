@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 internal class QnnRequestInterrupted : IOException("加速执行中断，将改用普通转写")
 
 /** Called only by the serialized audio worker; Binder callbacks never wait on that worker. */
-internal class QnnClient(context: Context, private val models: File) : AutoCloseable {
+internal class QnnClient(context: Context, private val models: File, private val precise: Boolean = false) : AutoCloseable {
     private val context = context.applicationContext
     private val connected = CountDownLatch(1)
     @Volatile private var remote: Messenger? = null
@@ -32,16 +32,16 @@ internal class QnnClient(context: Context, private val models: File) : AutoClose
     fun validate() {
         check(Looper.myLooper() != Looper.getMainLooper()) { "请在后台准备语音模型" }
         if (!bound) {
-            bound = context.bindService(Intent(context, QnnService::class.java), connection, Context.BIND_AUTO_CREATE)
+            bound = context.bindService(Intent(context, if (precise) PreciseService::class.java else QnnService::class.java), connection, Context.BIND_AUTO_CREATE)
             check(bound) { "无法启动本地加速服务" }
         }
         check(connected.await(20,TimeUnit.SECONDS) && !dead && remote != null) { "加速服务未就绪" }
         check(request(QnnService.LOAD, Bundle().apply { putString("model", models.path) }).getBoolean("ready")) { "加速模型尚未加载" }
         ready = true
     }
-    fun transcribe(pcm: FloatArray): String = recognize(pcm).text
+    fun transcribe(pcm: FloatArray, prompt: String = ""): String = recognize(pcm, prompt).text
 
-    fun recognize(pcm: FloatArray): SpeechRecognition {
+    fun recognize(pcm: FloatArray, prompt: String = ""): SpeechRecognition {
         check(ready && !dead)
         require(pcm.size in 1..QnnPolicy.maxSamples)
         val memory = SharedMemory.create("tacit-speech", pcm.size * 4)
@@ -50,7 +50,11 @@ internal class QnnClient(context: Context, private val models: File) : AutoClose
             try { buffer.order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer().put(pcm) }
             finally { SharedMemory.unmap(buffer) }
             check(memory.setProtect(OsConstants.PROT_READ))
-            val reply = request(QnnService.DECODE, Bundle().apply { putParcelable("pcm", memory);putInt("count",pcm.size) })
+            val reply = request(QnnService.DECODE, Bundle().apply {
+                putParcelable("pcm", memory)
+                putInt("count", pcm.size)
+                if (precise) putString("prompt", prompt)
+            })
             return SpeechRecognition(reply.getString("text").orEmpty(), reply.getString("language"))
         } finally { memory.close() }
     }

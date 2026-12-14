@@ -12,11 +12,18 @@ import { fixture, ingestMacCapture, setup } from "./helpers.ts";
 for (const sample of samples.checks) {
   test(`name spelling: ${sample.name}`, () => {
     const lines = new Map(sample.rows.map((text, line_index) => [line_index + 1,
-      { text, source: { record_id: "kite", revision_id: "kite", line_index } }] as const));
+      { text, source: { record_id: "kite", revision_id: sample.edited ? "edited" : "kite", line_index } }] as const));
     const proposals = nameSpellingProposals(sample.proposals, new Set(lines.keys()));
     const result = resolveNameSpellings(proposals, sample.terms, lines, !sample.private && !sample.excluded);
     expect(result).toHaveLength(sample.expected_ranges);
     if (sample.stale) expect(currentNameSpellings(result, () => undefined)).toEqual([]);
+    if (sample.recheck_cached) {
+      const { original, term } = proposals[0]!;
+      const { text, source } = lines.get(1)!;
+      const start = text.indexOf(original);
+      const cached = { ...source, start, end: start + original.length, term };
+      expect(currentNameSpellings([cached], () => text)).toEqual([]);
+    }
   });
 }
 

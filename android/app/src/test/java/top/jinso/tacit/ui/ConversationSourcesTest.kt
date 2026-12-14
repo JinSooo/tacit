@@ -1,5 +1,8 @@
 package top.jinso.tacit.ui
 
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.buildAnnotatedString
 import org.junit.Assert.*
 import org.junit.Test
 import org.json.JSONArray
@@ -9,6 +12,7 @@ import java.io.File
 import java.time.Instant
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.data.ConversationPointSource
+import top.jinso.tacit.summary.ReadingSpelling
 
 class ConversationSourcesTest {
     private val first = "Open the blue door."
@@ -26,6 +30,40 @@ class ConversationSourcesTest {
 
     private fun reading(transcript: ConversationTranscript, body: String) =
         readableConversation(listOf(transcript), mapOf(transcript.record.id to TranscriptDetail(body)))
+
+    @Test fun cleanedStartsKeepSpellingLinksAttachedToTheRightWord() {
+        val words = "我们我们看下纸鸢档案。"
+        val root = record.copy(body = "我：$words")
+        val paragraph = reading(ConversationTranscript(root, root), root.body).single()
+        val mark = ReadingSpelling(6, 10, "纸园档案")
+        val linked = buildAnnotatedString {
+            append(words)
+            addLink(LinkAnnotation.Clickable("original", null, null), mark.start, mark.end)
+        }
+        val shown = paragraph.readingText(linked, listOf(mark))
+        val link = shown.getLinkAnnotations(0, shown.length).single()
+        assertEquals("我们看下纸鸢档案。", shown.text)
+        assertEquals("纸鸢档案", shown.text.substring(link.start, link.end))
+        assertEquals(words, paragraph.readingText(linked, listOf(mark.copy(start = 0, end = 4))).text)
+    }
+
+    @Test fun repeatedStartsAreOnlyHiddenInTheReadingCopy() {
+        for (group in listOf("repeats", "pauses")) checkReadingCopy(group)
+    }
+
+    private fun checkReadingCopy(group: String) {
+        val cases = JSONArray(File("../../schema/fixtures/conversation-reading-$group.json").readText())
+        for (i in 0 until cases.length()) {
+            val sample = cases.getJSONArray(i)
+            val words = sample.getString(0)
+            val root = record.copy(body = "我：$words")
+            val paragraph = reading(ConversationTranscript(root, root), root.body).single()
+            assertEquals(words, paragraph.sentences.single().line.text)
+            assertEquals(sample.getString(1), paragraph.readingText(AnnotatedString(words)).text)
+            val corrected = reading(ConversationTranscript(root, root.copy(id = "revision")), root.body).single()
+            assertEquals(words, corrected.readingText(AnnotatedString(words)).text)
+        }
+    }
 
     @Test fun sharedReadableConversationFixtures() {
         val cases = JSONArray(File("../../schema/fixtures/conversation-readable.json").readText())

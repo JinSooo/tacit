@@ -40,6 +40,10 @@ import top.jinso.tacit.sync.CopySetting
 import top.jinso.tacit.audio.CloudTranscriptionClient
 import top.jinso.tacit.audio.CloudTranscriptionError
 import top.jinso.tacit.audio.CloudTranscriptionResult
+import top.jinso.tacit.audio.LocalTranscription
+import top.jinso.tacit.audio.ModelDownloadCancellation
+import top.jinso.tacit.audio.SpeechModelProblem
+import top.jinso.tacit.audio.PreciseSession
 import top.jinso.tacit.audio.TranscriptionSettings
 import top.jinso.tacit.audio.transcriptionPresets
 import top.jinso.tacit.data.Appearance
@@ -54,6 +58,19 @@ import top.jinso.tacit.ui.components.ProgressLine
 import top.jinso.tacit.ui.components.SettingsRow
 import top.jinso.tacit.ui.components.TextAction
 import top.jinso.tacit.ui.components.TonalButton
+
+internal suspend fun preparePrecise(app: TacitApp, progress: (Int) -> Unit) {
+    val cancellation = ModelDownloadCancellation()
+    try {
+        runInterruptible(Dispatchers.IO) {
+            if (!LocalTranscription.hasMemory(app)) throw SpeechModelProblem(R.string.asr_memory)
+            LocalTranscription.prepare(app, cancellation) {
+                if (Thread.currentThread().isInterrupted) cancellation.cancel()
+                progress((it * 100 / LocalTranscription.bytes).toInt().coerceIn(0, 100))
+            }
+        }
+    } finally { cancellation.cancel() }
+}
 
 @Composable
 internal fun TranscriptionSettingsPanel(app: TacitApp, notify: (String) -> Unit) {
@@ -70,6 +87,7 @@ internal fun TranscriptionSettingsPanel(app: TacitApp, notify: (String) -> Unit)
     val client = remember { CloudTranscriptionClient() }
     TranscriptionForm(
         saved = settings,
+        app = app,
         onSave = { value ->
             withContext(Dispatchers.IO) { app.vault.saveTranscriptionSettings(value) }
             saved = value
@@ -91,6 +109,7 @@ private fun TranscriptionForm(
     onSave: suspend (TranscriptionSettings) -> Unit,
     onTest: suspend (TranscriptionSettings) -> CloudTranscriptionResult,
     notify: (String) -> Unit,
+    app: TacitApp? = null,
     copyRow: @Composable (Boolean, (suspend () -> Unit) -> Unit) -> Unit = { _, _ -> },
 ) {
     val strings = uiStrings()
@@ -101,6 +120,8 @@ private fun TranscriptionForm(
     var busy by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
+    var confirmDownload by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf<Int?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     val preset = draft.preset
     val hasSavedKey = saved.key.isNotBlank() && draft.provider == saved.provider &&
@@ -133,6 +154,29 @@ private fun TranscriptionForm(
         }
     }
 
+    suspend fun choosePrecise() {
+        if (app == null) return
+        try {
+            preparePrecise(app) { progress = it }
+            withContext(Dispatchers.IO) { PreciseSession.open(app).use { } }
+            onSave(saved.copy(quality = "precise"))
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            result = ((error as? SpeechModelProblem)?.label ?: R.string.asr_unavailable) to true
+        } finally { progress = null }
+    }
+
+    if (confirmDownload) TacitDialog(
+        onDismissRequest = { confirmDownload = false },
+        title = { Text(strings.text(R.string.asr_download_title)) },
+        text = { Text(strings.text(R.string.asr_download_text)) },
+        confirmButton = { TextAction(strings.text(R.string.asr_download), {
+            confirmDownload = false
+            act { choosePrecise() }
+        }) },
+        dismissButton = { TextAction(strings.text(R.string.cancel), { confirmDownload = false }) },
+    )
     GroupCard {
         TranscriptionChoice(
             title = strings.text(R.string.transcription),
@@ -141,6 +185,19 @@ private fun TranscriptionForm(
             enabled = !busy,
         ) { index ->
             if (saved.cloud != (index == 1)) act { onSave(saved.copy(cloud = index == 1)) }
+        }
+        if (!saved.cloud) {
+            GroupDivider()
+            TranscriptionChoice(strings.text(R.string.asr_quality),
+                listOf(strings.text(R.string.asr_fast), strings.text(R.string.asr_precise)),
+                if (saved.precise) 1 else 0, !busy) { choice ->
+                if (choice == 0 && saved.precise) act { onSave(saved.copy(quality = "fast")) }
+                if (choice == 1 && !saved.precise && app != null) {
+                    if (LocalTranscription.ready(app)) act { choosePrecise() }
+                    else confirmDownload = true
+                }
+            }
+            progress?.let { Caption(strings.text(R.string.asr_progress, it), Modifier.padding(horizontal = 12.dp)) }
         }
         copyRow(!busy) { act(block = it) }
         if (saved.cloud) {
@@ -154,7 +211,7 @@ private fun TranscriptionForm(
                 val provider = transcriptionPresets[index].id
                 if (provider != draft.provider) {
                     edit(if (provider == saved.provider) saved.copy(key = "")
-                        else TranscriptionSettings(cloud = true, provider = provider))
+                        else TranscriptionSettings(cloud = true, provider = provider, quality = saved.quality))
                 }
             }
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

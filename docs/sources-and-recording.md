@@ -78,9 +78,9 @@ By default, Mac recording locks to the **built-in microphone** rather than follo
 
 Adjacent speech segments separated by no more than 10 minutes within the same meeting context (or all outside meetings) are grouped into a single **Conversation**:
 
-- Opening a conversation shows its summary and key points first, followed by a cleaned transcript (filler noise removed, consecutive lines by the same speaker merged), with the raw transcript expandable below.
-- On Mac and Android, select a key point with transcript sources to jump to the supporting words and briefly highlight them. On Mac, you can drag across lines in the expanded raw transcript to copy several passages together.
-- To check what was said on Mac, hover over a paragraph in the cleaned transcript and click the play icon labeled **Play this part**. The control appears on the Mac that made the recording while it still has the original audio within its retention period. Paragraphs with redacted text or a clip Tacit can't locate are available as text only.
+- On Mac, open a conversation for a short summary and select the key point count to expand it. **Conversation** groups speech by speaker, keeps short answers and removes obvious repeated starts. Click a corrected name to see its original spelling. Switch to **Transcript** to check the wording or select and copy several lines together.
+- On Mac and Android, select a key point with transcript sources to jump to the supporting words and briefly highlight them.
+- On Mac, click a timestamp with a play icon to listen to the paragraph. Click again to stop. The highlight follows the speaker when individual lines have reliable timestamps. Playback is available on the Mac that made the recording while it still has the original audio within its retention period. Paragraphs with redacted text or a clip Tacit can't locate are available as text only.
 - On Mac, once a non-private conversation with enough spoken content has been over for ten minutes, Tacit can use the Live summary model to write a title and a two- to four-sentence summary. The conversation length sets the limit for key points, from two to seven.
 - Android writes summaries for its own recordings when you [set up and turn on a model on the phone](android-and-sync.md#8-summarize-a-conversation-optional). Those summaries follow the phone's app language, including when it's paired.
 
@@ -89,6 +89,16 @@ Adjacent speech segments separated by no more than 10 minutes within the same me
 On Mac, Tacit downloads the basic local speech models for voice activity detection, speaker recognition, and SenseVoice transcription (about 280 MB in total) on first use and verifies every file with SHA-256. Before downloading, Tacit checks the speed of ModelScope, the project's GitHub Release mirror (`models-v1`), and upstream sources, then picks the fastest one.
 
 On Android, [download the speech models from the home screen](android-and-sync.md#3-download-the-speech-models). The download is about 280 MB.
+
+Choose local transcription in **Settings › Sources › Recording › Transcription** on Mac or **Settings › Advanced › Speech transcription › Transcription** on Android to pick a quality level.
+
+- **Fast** uses SenseVoice from the basic download. This is the default for everyday recording.
+- **Precise** uses Qwen3-ASR 0.6B for Mandarin and mixed Chinese and English. The first download is about 1.88 GB.
+- **High accuracy** is available on Mac for group discussions and technical terms. It uses Qwen3-ASR 1.7B, needs more memory and downloads about 4.70 GB on first use.
+
+Confirm the download to start using a new model. The choice applies to future local transcriptions on this device. If the model becomes unavailable, automatic transcription falls back to Fast and keeps the audio on the device.
+
+For one conversation, open it on the device that recorded it and choose **Transcribe again**. Only unedited parts with retained audio and reliable sentence timings are eligible. This updates the reading view. You can still switch back to the original transcript.
 
 By default, transcription runs on the device that recorded the audio. To use a cloud service instead, open **Settings › Sources › Recording › Transcription** on Mac or **Settings › Advanced › Speech transcription › Transcription** on Android, choose **Cloud**, then pick Alibaba Cloud Model Studio, SiliconFlow, or an OpenAI-compatible service and enter its API key. Click **Test connection** to check it. Only the speech clips that need transcribing are uploaded to that provider; recognizing your voice and telling speakers apart still happen on the device, and the computer's background service never receives audio. If the provider can't be reached or returns an error, that clip is transcribed with the local model.
 

@@ -42,7 +42,7 @@ class TacitApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        if (getProcessName().endsWith(":qnn")) return
+        if (getProcessName().endsWith(":qnn") || getProcessName().endsWith(":qwen")) return
         AppLocale.initialize(this)
         prefs = Preferences(this)
         // Unknown decisions keep their durable fences. Local commits must finish before other readers start.

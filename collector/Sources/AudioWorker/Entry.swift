@@ -14,7 +14,7 @@ import CollectorCore
       var flags: [String: String] = [:]
       guard args.count % 2 == 0 else { throw WorkerError.arguments }
       for i in stride(from: 0, to: args.count, by: 2) {
-        guard ["--data-dir", "--device", "--hub", "--models", "--transport", "--remote-delivery", "--retry"].contains(args[i]), flags[args[i]] == nil else { throw WorkerError.arguments }
+        guard ["--data-dir", "--device", "--hub", "--models", "--transport", "--remote-delivery", "--retry", "--refine"].contains(args[i]), flags[args[i]] == nil else { throw WorkerError.arguments }
         flags[args[i]] = args[i+1]
       }
       guard let path = flags["--data-dir"] ?? ProcessInfo.processInfo.environment["RA_DATA_DIR"],
@@ -50,10 +50,23 @@ import CollectorCore
       let cloud = CloudTranscription(settings: { CloudTranscriptionSettings.load(in: settingsDirectory) },
                                      readKey: CloudTranscriptionSecrets().read)
       let worker = Worker(store: store, hub: transport, device: device, remoteDelivery: remoteDelivery,
-                          recorder: recorder, launch: launch, cloud: cloud, loadMusicTagger: {
+                          recorder: recorder, launch: launch, cloud: cloud, modelsDirectory: models, loadMusicTagger: {
         try MusicTaggerProcess.load(directory: models.appendingPathComponent("audio-tagging", isDirectory: true),
                                     executable: URL(fileURLWithPath: CommandLine.arguments[0]))
       }) { try Models(directory: models) }
+      if let request = flags["--refine"] {
+        let parts = request.components(separatedBy: ",")
+        guard flags["--retry"] == nil, let quality = TranscriptionQuality(rawValue: parts[0]),
+              quality != .fast else { throw WorkerError.arguments }
+        let roots = Array(parts.dropFirst())
+        do {
+          let count = try await worker.refine(roots: roots) { try Qwen(models: models, quality: quality) }
+          await worker.flushDiagnostics()
+          if count != roots.count { exit(count == 0 ? 10 : 15) }
+        } catch AudioError.busy { exit(13) }
+          catch WorkerError.deliveryPaused { exit(12) }
+        return
+      }
       await run(worker, retry: flags["--retry"], models: models)
     } catch WorkerError.deliveryPaused { return }
     catch { fputs("转写进程失败（参数、同步或本机资源不可用）\n", stderr); exit(1) }

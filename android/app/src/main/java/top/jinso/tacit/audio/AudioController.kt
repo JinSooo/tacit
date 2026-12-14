@@ -132,6 +132,7 @@ class AudioController internal constructor(
     fun renderTranscript(recordId: String, fallbackBody: String): CompletableFuture<String> = runtime.read {
         synchronized(runtime.lock) { runtime.ledger.render(recordId, fallbackBody, runtime.voiceprint()) }
     }
+    internal fun refineRecording(roots: Set<String>) = runtime.relistenWorker.refine(roots)
     internal fun transcriptDetails(records: Map<String, String>, includeAudio: Boolean = true) = runtime.read {
         synchronized(runtime.lock) {
             runtime.ledger.renderDetails(records, runtime.voiceprint(), runtime.retentionDays(),
@@ -149,24 +150,8 @@ class AudioController internal constructor(
         runtime.store.preloadIndex()
         runtime.queries.listSpeakers(includeIgnored, runtime.lock)
     }
-    internal fun namedSpeakerEvidence(): CompletableFuture<Map<String, Set<String>>> = runtime.read {
-        synchronized(runtime.lock) {
-            val names = runtime.store.speakers().filterNot { it.optBoolean("ignored") || isMeSpeaker(it, null) }
-                .mapNotNull { voice ->
-                    voice.optString("name").takeIf(String::isNotBlank)?.let { voice.getString("id") to it }
-                }.toMap()
-            val evidence = mutableMapOf<String, MutableSet<String>>()
-            if (names.isNotEmpty()) for (row in runtime.store.transcripts()) {
-                val utterances = row.getJSONArray("utterances")
-                for (i in 0 until utterances.length()) {
-                    val utterance = utterances.getJSONObject(i)
-                    val name = names[utterance.optString("speaker")] ?: continue
-                    if (publishedUtteranceText(utterance) != null) evidence.getOrPut(name, ::mutableSetOf).add(row.getString("recordId"))
-                }
-            }
-            evidence
-        }
-    }
+    internal fun namedSpeakerEvidence(): CompletableFuture<Map<String, Set<String>>> =
+        runtime.read { runtime.namedSpeakerEvidence() }
     fun markMe(id: String): CompletableFuture<Unit> {
         runtime.invalidatePolicy()
         return runtime.change {
@@ -318,6 +303,38 @@ internal class AudioRuntime private constructor(val context: Context) {
     internal val segmentDelete by lazy { SegmentDeleteAudio(store, app.vault, lock) }
     val ledger = AudioLedger(store)
     val queries = AudioQueries(store, ledger, ::retentionDays, ::voiceprint)
+    fun namedSpeakerEvidence(): Map<String, Set<String>> =
+        synchronized(lock) {
+            val names = store.speakers().filterNot { it.optBoolean("ignored") || isMeSpeaker(it, null) }
+                .mapNotNull { voice ->
+                    voice.optString("name").takeIf(String::isNotBlank)?.let { voice.getString("id") to it }
+                }.toMap()
+            val evidence = mutableMapOf<String, MutableSet<String>>()
+            if (names.isNotEmpty()) for (row in store.transcripts()) {
+                val utterances = row.getJSONArray("utterances")
+                for (i in 0 until utterances.length()) {
+                    val utterance = utterances.getJSONObject(i)
+                    val name = names[utterance.optString("speaker")] ?: continue
+                    if (publishedUtteranceText(utterance) != null) evidence.getOrPut(name, ::mutableSetOf).add(row.getString("recordId"))
+                }
+            }
+            evidence
+        }
+
+    private val readings by lazy { top.jinso.tacit.summary.MandarinReadings.load(context) }
+
+    fun transcriptionVocabulary(): TranscriptionVocabulary {
+        val terms = transcriptionTerms()
+        return TranscriptionVocabulary(terms, if (terms.isEmpty()) null else readings)
+    }
+
+    private fun transcriptionTerms(): List<String> = try {
+        val evidence = namedSpeakerEvidence()
+        val local = top.jinso.tacit.summary.localSummaryKnownTerms(evidence,
+            app.vault.localSummaryTermTimes(evidence.values.flatten().toSet()), System.currentTimeMillis())
+        local + app.vault.summaryKnownTerms()
+    } catch (_: Exception) { emptyList() }
+
     @Volatile private var activityAudioPending = false
 
     /** Only this phone's setting decides automatic expiry; a computer's value never does. */
@@ -656,7 +673,7 @@ internal class AudioRuntime private constructor(val context: Context) {
 
     private val drains = AudioDrainQueue()
     @Volatile private var firstPassActive = false
-    private val relistenWorker by lazy { PhoneRelistenWorker(this) }
+    val relistenWorker by lazy { PhoneRelistenWorker(this) }
     // Monitoring usually stays on all day, so relisten runs beside capture (measured: no missed blocks) and
     // only yields to the first pass; the worker checks this before every line and closes its model when busy.
     fun relistenBusy() = firstPassActive || drains.busy || !allowed()
@@ -824,8 +841,11 @@ internal class AudioRuntime private constructor(val context: Context) {
         val local = engine ?: AcceleratedSpeechEngine(LocalSpeechEngine(dir), context, qnnModels.current()) { status ->
             accelerationFallback = status == QNN_UNAVAILABLE || status == QNN_INTERRUPTED
         }.also { engine = it }
+        val quality = LocalQualityEngine(local,
+            selected = { app.vault.transcriptionSettings().precise },
+            open = { PreciseSession.open(context) }, vocabulary = ::transcriptionVocabulary)
         val speech = CloudSpeechEngine(
-            local,
+            quality,
             target = { runCatching { app.vault.transcriptionSettings().target() }.getOrNull() },
             client = cloudTranscription,
             logFailure = { android.util.Log.w("TacitCloudTranscription", it) },
@@ -852,6 +872,7 @@ internal class AudioRuntime private constructor(val context: Context) {
                     sourceRef = "audio:${p.clipId}", method = "asr", conversationScene = p.conversationScene), offset = p.offset)
             }
         } finally {
+            quality.close()
             synchronized(lock) { reconcileManualStatusesLocked() }
             changed()
         }

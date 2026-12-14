@@ -3,7 +3,10 @@ import SwiftUI
 
 struct TranscriptionSettingsView: View {
   @Environment(\.viewerAccent) private var accent
-  private let directory: URL
+  private let config: Config
+  private var directory: URL { config.dataDir }
+  @State private var pendingQuality: TranscriptionQuality?
+  @State private var preparing: TranscriptionQuality?
   private let secrets: CloudTranscriptionSecrets
 
   @State private var saved: CloudTranscriptionSettings
@@ -17,10 +20,10 @@ struct TranscriptionSettingsView: View {
   @State private var testing = false
   @State private var feedback: (text: String, warning: Bool)?
 
-  init(directory: URL, secrets: CloudTranscriptionSecrets = .init()) {
-    self.directory = directory
+  init(config: Config, secrets: CloudTranscriptionSecrets = .init()) {
+    self.config = config
     self.secrets = secrets
-    let settings = CloudTranscriptionSettings.load(in: directory)
+    let settings = CloudTranscriptionSettings.load(in: config.dataDir)
     _saved = State(initialValue: settings)
     _draft = State(initialValue: settings)
   }
@@ -50,7 +53,52 @@ struct TranscriptionSettingsView: View {
         }
         .disabled(working).valueMenuTint()
       }
-      if saved.mode == .cloud {
+      if saved.mode == .local {
+        Section {
+          ForEach(TranscriptionQuality.allCases, id: \.self) { quality in
+            let selected = saved.localQuality == quality
+            let ready = quality == .fast || quality.isInstalled(config)
+            Button {
+              if !ready { pendingQuality = quality }
+              else if !selected { select(quality) }
+            } label: {
+              HStack(spacing: 12) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                  .foregroundStyle(selected ? accent : Color.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(quality.title)
+                  Text(quality.explanation).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if preparing == quality {
+                  ProgressView().controlSize(.small)
+                  Text(L10n.text(zh: "正在准备…", en: "Preparing…")).font(.caption)
+                } else {
+                  VStack(alignment: .trailing, spacing: 4) {
+                    Text(quality.model?.name ?? "SenseVoice")
+                    if !ready {
+                      Label(quality.size, systemImage: "arrow.down.circle")
+                    }
+                  }.font(.caption).foregroundStyle(.secondary)
+                }
+              }
+              .contentShape(Rectangle()).padding(.vertical, 4)
+            }
+            .buttonStyle(.plain).disabled(busy)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+          }
+        } header: {
+          Text(L10n.text(zh: "转写质量", en: "Transcription quality"))
+        } footer: {
+          Note(L10n.text(zh: "只影响这台 Mac 之后的本机转写，录音不会上传。", en: "Applies to future local transcriptions on this Mac. Audio stays on this Mac."))
+        }
+        .confirmationDialog(pendingQuality?.downloadTitle ?? "", isPresented: Binding(
+          get: { pendingQuality != nil }, set: { if !$0 { pendingQuality = nil } }
+        ), titleVisibility: .visible, presenting: pendingQuality) { quality in
+          Button(L10n.text(zh: "下载并使用", en: "Download and use")) { select(quality) }
+          Button(L10n.Settings.cancel, role: .cancel) {}
+        }
+      } else {
         Section {
           Picker(L10n.Settings.provider, selection: Binding(get: { saved.preset }, set: { preset in
             var settings = saved
@@ -140,6 +188,25 @@ struct TranscriptionSettingsView: View {
     }
   }
 
+  private func select(_ quality: TranscriptionQuality) {
+    guard !busy else { return }
+    preparing = quality
+    working = true
+    feedback = nil
+    Task {
+      defer { preparing = nil; working = false }
+      do {
+        try await AudioModelDownload.prepareTranscription(quality, config: config)
+        guard CloudTranscriptionSettings.load(in: directory) == saved else { throw CancellationError() }
+        var next = saved
+        next.quality = quality.rawValue
+        apply(next)
+      } catch {
+        feedback = (L10n.text(zh: "模型未就绪，已保留原设置。请检查网络和磁盘空间。", en: "The model could not be prepared. Check network and disk space. Your settings are unchanged."), true)
+      }
+    }
+  }
+
   private func apply(_ settings: CloudTranscriptionSettings) {
     do {
       try settings.save(in: directory)
@@ -221,5 +288,27 @@ struct TranscriptionSettingsView: View {
     case .response: return L10n.text(zh: "服务商的响应无法识别，请检查服务地址和模型。", en: "Unexpected response. Check the service URL and model.")
     case .network: return L10n.text(zh: "连不上服务商，请检查网络。", en: "Can’t reach the provider. Check your network connection.")
     }
+  }
+}
+
+extension TranscriptionQuality {
+  var title: String {
+    switch self {
+    case .fast: return L10n.text(zh: "快速", en: "Fast")
+    case .precise: return L10n.text(zh: "精细", en: "Precise")
+    case .high: return L10n.text(zh: "高精度", en: "High accuracy")
+    }
+  }
+  var explanation: String {
+    switch self {
+    case .fast: return L10n.text(zh: "日常记录，占用更少", en: "Low resource use for everyday conversations")
+    case .precise: return L10n.text(zh: "适合普通话和中英混合", en: "For Mandarin and mixed Chinese and English")
+    case .high: return L10n.text(zh: "适合多人讨论和专业术语，内存占用较高", en: "For group discussions and terminology. Uses more memory.")
+    }
+  }
+  var size: String { String(format: "%.2f GB", Double(model?.files.reduce(Int64(0)) { $0 + $1.bytes } ?? 0) / 1e9) }
+  func isInstalled(_ config: Config) -> Bool { installed(in: config.dataDir.appendingPathComponent("models")) != nil }
+  var downloadTitle: String {
+    L10n.text(zh: "下载 \(model?.name ?? "")（\(size)）？", en: "Download \(model?.name ?? "") (\(size))?")
   }
 }

@@ -266,3 +266,61 @@ extension Worker {
     String(format: "%.3f", Date().timeIntervalSince(date))
   }
 }
+
+extension Worker {
+  /// A manual pass never goes through the cloud/fast fallback or the ingest path.
+  /// Publish a complete root at a time, leaving a previous reading intact on failure.
+  func refine(roots: [String], load: () throws -> any PreciseTranscription) async throws -> Int {
+    guard !roots.isEmpty, Set(roots).count == roots.count, roots.allSatisfy(AudioPolicy.validID) else {
+      throw WorkerError.arguments
+    }
+    let lease = try store.lockWorker()
+    defer { lease.releaseWorkerLock() }
+    let initial = try await syncAudio(terms: !remoteDelivery)
+    guard initial.conversation_relisten == 1 else { throw WorkerError.response }
+    let recordings = try store.conversations(readOnly: true)
+    let vocabulary = TranscriptionVocabulary(initial.transcription_terms ?? [])
+    var decoder: (any PreciseTranscription)?
+    var completed = 0
+    func retained(_ meta: AudioMetadata, _ sync: Sync) throws -> Bool {
+      let purge = AudioPolicy.date(sync.purge_before)
+      guard sync.conversation_relisten == 1, sync.purge_before == nil || purge != nil,
+            !sync.delete_conversations.contains(meta.id), meta.removing_original_audio != true,
+            !AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: sync.retention_days, purgeBefore: purge)
+      else { return false }
+      return try store.audioGeneration(meta) == 0
+    }
+    for root in roots {
+      do {
+        guard var meta = recordings.first(where: { $0.saved_transcript_id == root }),
+              try retained(meta, initial) else { continue }
+        let detail = try await relistenMembers(root)
+        guard detail.eligible, detail.revision_id == root, let body = detail.body,
+              let index = try store.refinementIndex(meta, root: root, body: body),
+              let originals = index.originalTexts(in: body) else { continue }
+        if decoder == nil { decoder = try load() }
+        guard let decoder else { throw WorkerError.models }
+        var outcomes: [Int: RelistenOutcome] = [:]
+        for (line, original) in zip(index.lines, originals) {
+          let samples = try analyzer.relistenAudio(line, in: meta)
+          let result = try decoder.transcribe(samples, terms: vocabulary.supported(in: original))
+          guard let text = TranscriptionQuality.line(result.text) else {
+            throw WorkerError.transcription
+          }
+          outcomes[line.index] = .replace(RecordRedaction.string(text).text)
+        }
+        let fresh = try await relistenMembers(root)
+        guard fresh.body == body, try await retained(meta, syncAudio()) else { continue }
+        try await uploadRelisten(index, batch: ULID.make(), outcomes: outcomes, detail: fresh)
+        completed += 1
+        if meta.relisten != nil {
+          meta.relisten = nil
+          persistRelistenIndex(meta)
+        }
+      } catch WorkerError.models { throw WorkerError.models }
+        catch WorkerError.deliveryPaused { break }
+        catch { fputs("manual_transcription_skipped\n", stderr) }
+    }
+    return completed
+  }
+}

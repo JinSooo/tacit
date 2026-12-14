@@ -22,7 +22,7 @@ Audio stays on the phone. If the background service has a confirmed voiceprint f
 
 ## Build and verify
 
-You'll need Android SDK 35, JDK 17, cached Gradle dependencies, and both sherpa-onnx AARs in `app/libs/`. The app packages the QNN-compatible `arm64-v8a` AAR. The CPU AAR is the upstream dependency used to produce it.
+You'll need Android SDK 35, NDK 28.2.13676358, CMake 3.22.1, Git, JDK 17, cached Gradle dependencies, and both sherpa-onnx AARs in `app/libs/`. The app packages the QNN-compatible `arm64-v8a` AAR. The CPU AAR is the upstream dependency used to produce it. The first native build fetches the pinned qwen-asr source from GitHub. Model weights are downloaded only when requested in the app.
 
 ```sh
 export JAVA_HOME=/opt/homebrew/opt/openjdk@17
@@ -30,4 +30,4 @@ export ANDROID_HOME="$HOME/Library/Android/sdk"
 ./scripts/verify.sh
 ```
 
-Verification runs offline when both AARs are present. If either is missing, `scripts/prepare-speech.sh` prepares and verifies the pinned upstream artifacts. That step needs a network connection or a populated artifact cache. The app prepares the speech models separately.
+Offline verification needs both AARs and a cached qwen-asr checkout for the selected build variant. If either is missing, `scripts/prepare-speech.sh` prepares and verifies the pinned upstream artifacts. That step needs a network connection or a populated artifact cache. The app prepares the speech models separately.

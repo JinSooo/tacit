@@ -3047,3 +3047,19 @@ test.skipIf(process.platform !== "darwin")("paired device receipts flush changed
     } finally { spy.mockRestore(); }
   } finally { await hub.dispose(); }
 });
+
+test("audio.sync sends optional transcription terms only to the registered local Mac", async () => {
+  const hub = await runningHub();
+  try {
+    const { admin } = await localClients(hub);
+    const remote = await hub.pair("admin", "mac");
+    const phone = await hub.pair("collect", "android");
+    expect((await admin.send("audio.sync", {})).body).not.toHaveProperty("transcription_terms");
+    expect((await admin.send("audio.sync", { local_terms: 1 })).body).toMatchObject({ transcription_terms: [] });
+    for (const client of [remote, phone]) {
+      const response = await client.send("audio.sync", { local_terms: 1 });
+      expect(response.status).toBe(200);
+      expect(response.body).not.toHaveProperty("transcription_terms");
+    }
+  } finally { await hub.dispose(); }
+});

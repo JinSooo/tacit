@@ -8,6 +8,12 @@ val releasePassword: String? = if (releaseKeystore.isFile) providers.exec {
 android {
     namespace = "top.jinso.tacit"
     compileSdk = 35
+    ndkVersion = "28.2.13676358"
+    externalNativeBuild.cmake {
+        path = file("../../native/qwen/CMakeLists.txt")
+        version = "3.22.1"
+    }
+    sourceSets.getByName("main").assets.srcDir("../../native/qwen/licenses")
     defaultConfig {
         applicationId = "top.jinso.tacit"
         minSdk = 28

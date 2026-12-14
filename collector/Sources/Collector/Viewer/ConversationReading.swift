@@ -1,0 +1,82 @@
+import CollectorCore
+import SwiftUI
+
+enum ConversationReading {
+  // Drop a repeated start only inside one unedited utterance. Do this *after*
+  // attaching links and highlights, leaving search, audio and raw offsets intact.
+  private static let falseStart = try! NSRegularExpression(
+    pattern: #"(理论上就是|实际上就是|也就是说|我们|你们|他们|这个|那个|然后|就是|所以|其实|因为|如果|比如)\1+(?=[\p{Han}A-Za-z0-9])|([我你他她])(?:\2{2,}(?=[\p{Han}A-Za-z0-9])|\2(?=觉得|认为|打算|刚才|已经|需要|准备|先|想|要|把|们))|(?:^|(?<=[。！？；]))(?:呃+[，,、 ]*|嗯+[，, ]+(?![不没未无]))(?=[\p{Han}A-Za-z0-9]{4})|(?<=[\p{Han}])呃+(?!逆)(?=[\p{Han}]{4})"#
+  )
+
+  static func readable(_ value: AttributedString, turn: ConversationDetail.Turn) -> AttributedString {
+    guard let sources = turn.sources, !sources.isEmpty else { return value }
+    var result = value
+    let marks = turn.validSpellings
+    // Match within each sentence, so a following speaker or sentence cannot
+    // turn a short answer into a removable pause. Remove from the end for UTF-16.
+    for source in sources.reversed() where source.recordId == source.revisionId {
+      guard source.start >= 0, source.end > source.start, source.end <= turn.text.utf16.count else { continue }
+      let span = NSRange(location: source.start, length: source.end - source.start)
+      for match in falseStart.matches(in: turn.text, range: span).reversed() {
+        guard !marks.contains(where: { $0.start < NSMaxRange(match.range) && match.range.location < $0.end }) else { continue }
+        let kept = max(match.range(at: 1).length, match.range(at: 2).length)
+        let removal = NSRange(location: match.range.location, length: match.range.length - kept)
+        guard let range = Range(removal, in: turn.text), let target = Range(range, in: result) else { continue }
+        result.removeSubrange(target)
+      }
+    }
+    return result
+  }
+
+  static func preview(_ summary: String, compact: Bool = false) -> String {
+    guard summary.count > (compact ? 38 : 72) else { return summary }
+    let head = summary.prefix(compact ? 52 : 96)
+    if let stop = head.firstIndex(where: { "。！？!?\n".contains($0) }) {
+      return String(head[...stop]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    if let stop = head.range(of: ". ") { return String(head[...stop.lowerBound]) }
+    return head.count == summary.count ? summary : String(head) + "…"
+  }
+}
+
+/// A stable time column, with a single hit target when audio is available.
+struct ConversationTime: View {
+  let date: Date
+  let playable: Bool
+  let playing: Bool
+  let toggle: () -> Void
+  @Environment(\.readingScale) private var scale
+  @Environment(\.viewerAccent) private var accent
+  @State private var hovered = false
+
+  private var clock: String {
+    let parts = Calendar.current.dateComponents([.hour, .minute, .second], from: date)
+    return String(format: "%02d:%02d:%02d", parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
+  }
+
+  var body: some View {
+    let time = Text(clock).font(.system(size: TextSize.scaled(TextSize.meta, scale))).monospacedDigit()
+    if playable {
+      let action = playing ? L10n.stopConversationPart : L10n.playConversationPart
+      Button(action: toggle) {
+        HStack(spacing: 4) {
+          if playing {
+            RoundedRectangle(cornerRadius: 1).frame(width: 8 * scale, height: 8 * scale)
+              .frame(width: 10 * scale)
+          } else {
+            PhIcon("play", fill: true, size: 10 * scale)
+          }
+          time
+        }
+        .frame(minHeight: 24 * scale).contentShape(Rectangle())
+        .foregroundStyle(playing || hovered ? accent : Palette.muted)
+      }
+      .buttonStyle(.plain)
+      .hoverState($hovered)
+      .accessibilityLabel("\(action) \(clock)")
+      .help(action)
+    } else {
+      time.foregroundStyle(Palette.muted).frame(minHeight: 24 * scale)
+    }
+  }
+}

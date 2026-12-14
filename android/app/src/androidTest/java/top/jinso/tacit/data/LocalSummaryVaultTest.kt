@@ -41,6 +41,28 @@ class LocalSummaryVaultTest {
         List(list.length()) { list.getJSONObject(it) }.single { it.getString("id") == id }
     }
 
+    @Test fun manualTranscriptionKeepsTheOriginalAndIgnoresLateReceiptsOrCorrections() = isolated {
+        pair(hub)
+        val id = transcript("检查日志")
+        val before = vault.get(id)?.body
+        confirm(hub, id)
+        fun save(text: String, manual: Boolean) = vault.savePhoneRelisten(setOf(id),
+            mapOf(id to mapOf(0 to text)), manual)
+        assertTrue(save("检查日止", false))
+        val old = vault.pendingPhoneRelisten(hub, 10).single().first
+        assertTrue(save("检查日志。", true))
+        vault.finishPhoneRelistenDelivery(hub, old)
+        assertFalse(save("自动重听", false))
+        assertEquals("检查日志。", vault.pendingPhoneRelisten(hub, 10).single().first.lines[0])
+        assertEquals("检查日志。", vault.phoneRelistenLines(id)[0])
+        assertEquals(before, vault.get(id)?.body)
+        val edit = remoteCorrection(id, null, "改查接口。")
+        vault.applyChanges(hub, listOf(RecordChange.Correction(edit)))
+        assertFalse(save("覆盖手改", true))
+        assertTrue(vault.phoneRelistenLines(id).isEmpty())
+        assertEquals("改查接口。", vault.latestCorrection(id)?.body)
+    }
+
     @Test fun anEditWithdrawsTheOldSummaryAndOnlyTheNewVersionSavesAndSends() = isolated {
         val case = freshness("ordinary-local-or-synced")
         val expect = case.getJSONObject("expect")

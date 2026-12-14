@@ -32,6 +32,14 @@ export function homophoneSpelling(original: string, term: string): boolean {
   return true;
 }
 
+// Check sound separately from safety: an unsafe alternative still makes a
+// proposed name ambiguous. Never let a homophone flip a denial or a quantity.
+const protectedCharacters = /[不没未无别否非勿莫零〇一二三四五六七八九十百千万亿两]/u;
+function safeSpelling(original: string, term: string): boolean {
+  return term.length >= 2 && homophoneSpelling(original, term) && [...term].every((character, i) =>
+    original[i] === character || (!protectedCharacters.test(character) && !protectedCharacters.test(original[i]!)));
+}
+
 export function nameSpellingProposals(value: unknown, allowed: ReadonlySet<number>): NameSpellingProposal[] {
   if (!Array.isArray(value)) return [];
   return value.slice(0, contract.rules.maxNameSpellings).flatMap(item => {
@@ -47,13 +55,48 @@ const sameLine = (a: PointSource, b: PointSource) =>
   a.record_id === b.record_id && a.revision_id === b.revision_id && a.line_index === b.line_index;
 const overlaps = (a: NameSpelling, b: NameSpelling) => sameLine(a, b) && a.start < b.end && b.start < a.end;
 
+/** The vocabulary alone is not evidence. Require the exact name elsewhere in
+ * this conversation, one misheard character, and only one possible spelling. */
+function* corroboratedNames(terms: readonly string[], lines: ReadonlyMap<number, SpellingLine>) {
+  const rows = [...lines.values()];
+  const names = terms.filter(term => term.length >= 4 && term.length <= maxTermLength && han.test(term) &&
+    !terms.some(other => homophoneSpelling(term, other)) &&
+    rows.some(row => (row.promptText ?? row.text).includes(term)));
+  if (!names.length) return;
+  for (const [line, row] of lines) {
+    if (row.source.record_id !== row.source.revision_id) continue;
+    const text = row.promptText ?? row.text;
+    for (const term of names) {
+      if (row.text.includes(term)) continue; // A speaker may be contrasting two spellings.
+      const seen = new Set<string>();
+      for (let i = 0; i <= text.length - term.length; i++) {
+        if (text[i] !== term[0] && text[i + 1] !== term[1]) continue;
+        const original = text.slice(i, i + term.length);
+        if (seen.has(original) || !homophoneSpelling(original, term)) continue;
+        if ([...term].filter((char, j) => original[j] !== char).length !== 1) continue;
+        seen.add(original);
+        yield { line, original, term };
+      }
+    }
+  }
+}
+
 export function resolveNameSpellings(proposals: readonly NameSpellingProposal[], terms: readonly string[],
   lines: ReadonlyMap<number, SpellingLine>, eligible = true): NameSpelling[] {
   if (!eligible || !terms.length) return [];
   const result: NameSpelling[] = [];
-  for (const { line, original, term } of proposals.slice(0, contract.rules.maxNameSpellings)) {
+  const candidates = proposals.slice(0, contract.rules.maxNameSpellings);
+  if (candidates.length < contract.rules.maxNameSpellings) {
+    for (const candidate of corroboratedNames(terms, lines)) {
+      candidates.push(candidate);
+      if (candidates.length >= contract.rules.maxNameSpellings) break;
+    }
+  }
+  for (const { line, original, term } of candidates) {
     const row = lines.get(line);
-    if (!row || !terms.includes(term) || !(row.promptText ?? row.text).includes(original) || !homophoneSpelling(original, term)) continue;
+    if (!row || row.source.record_id !== row.source.revision_id || row.text.includes(term) ||
+        !terms.includes(term) || !(row.promptText ?? row.text).includes(original) || !safeSpelling(original, term) ||
+        terms.some(other => homophoneSpelling(term, other))) continue;
     const matches: NameSpelling[] = [];
     for (let start = row.text.indexOf(original); start !== -1; start = row.text.indexOf(original, start + original.length)) {
       matches.push({ ...row.source, start, end: start + original.length, term });
@@ -98,7 +141,8 @@ export function currentNameSpellings(value: unknown, line: (anchor: PointSource)
         end - start !== term.length || term.length > maxTermLength) continue;
     const anchor = { record_id, revision_id, line_index };
     const text = line(anchor);
-    if (text === undefined || end > text.length || !homophoneSpelling(text.slice(start, end), term)) continue;
+    if (record_id !== revision_id || text === undefined || end > text.length || text.includes(term) ||
+        !safeSpelling(text.slice(start, end), term)) continue;
     const key = JSON.stringify([record_id, revision_id, line_index]);
     const used = occupied.get(key) ?? new Set<number>();
     const offsets = Array.from({ length: term.length }, (_, i) => start + i);
@@ -113,14 +157,15 @@ export function currentNameSpellings(value: unknown, line: (anchor: PointSource)
 export function spellReadableTurn(turn: Turn, spellings: readonly NameSpelling[]): Turn {
   if (!turn.sources?.length || !spellings.length) return turn;
   const marks = turn.sources.flatMap(source => spellings
-    .filter(spelling => sameLine(source, spelling) && source.start + spelling.end <= source.end)
+    .filter(spelling => source.record_id === source.revision_id && sameLine(source, spelling) &&
+      source.start + spelling.end <= source.end && !turn.text.slice(source.start, source.end).includes(spelling.term))
     .map(({ start, end, term }) => ({ start: source.start + start, end: source.start + end, term })))
     .sort((a, b) => a.start - b.start);
   const applied: ReadingSpelling[] = [];
   let text = turn.text;
   for (const { start, end, term } of marks) {
     const original = turn.text.slice(start, end);
-    if (!homophoneSpelling(original, term) || start < (applied.at(-1)?.end ?? 0)) continue;
+    if (!safeSpelling(original, term) || start < (applied.at(-1)?.end ?? 0)) continue;
     text = text.slice(0, start) + term + text.slice(end);
     applied.push({ start, end, original });
   }

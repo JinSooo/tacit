@@ -38,7 +38,7 @@ struct ConversationAudioSource {
       if let part {
         return ConversationAudio.Result(available: [], audio: try audio.bytes(for: part))
       }
-      return ConversationAudio.Result(available: audio.available, audio: nil)
+      return ConversationAudio.Result(available: audio.available, audio: nil, refinable: audio.refinable)
     }
     return try await withTaskCancellationHandler {
       try await read.value
@@ -52,6 +52,7 @@ struct ConversationAudio {
   struct Result: Sendable {
     let available: Set<Int>
     let audio: Data?
+    var refinable: [String] = []
   }
 
   private struct Clip {
@@ -68,6 +69,7 @@ struct ConversationAudio {
     let redactions: [Date]
   }
 
+  private(set) var refinable: [String] = []
   private let storage: AudioStore
   private let parts: [Int: Range<Date>]
   private let recordings: [(range: Range<Date>, audio: Recording?)]
@@ -87,6 +89,7 @@ struct ConversationAudio {
       recordings = []
       return
     }
+    var candidates: [String] = []
     recordings = records.compactMap { record in
       guard let end = record.end, record.start < end else { return nil }
       let range = record.start..<end
@@ -121,8 +124,14 @@ struct ConversationAudio {
         }
         return intervals.map { Clip(segment: segment, meta: meta, recordingStart: start, range: $0, present: present, generation: generation) }
       }
+      if generation == 0, current == original, !clips.isEmpty, clips.allSatisfy(\.present),
+         transcript.detail.records?.contains(where: { $0.id == record.id && $0.revisionId == record.id }) == true,
+         (try? storage.refinementIndex(meta, root: record.id, body: original)) != nil {
+        candidates.append(record.id)
+      }
       return (playbackRange, Recording(clips: clips, redactions: originalRedactions + currentRedactions))
     }
+    refinable = candidates
   }
 
   var available: Set<Int> { Set(parts.keys.filter { clips(for: $0) != nil }) }

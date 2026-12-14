@@ -1,4 +1,4 @@
-// Generated from packages/model-settings/transcription-presets.json.
+// Generated from packages/model-settings/{transcription-presets,local-transcription}.json.
 // Regenerate with bun packages/model-settings/generate-transcription-presets.ts.
 package top.jinso.tacit.audio
 
@@ -38,4 +38,33 @@ internal const val TRANSCRIPTION_PRESETS_JSON = """
     "max_bytes": 26214400
   }
 ]
+"""
+
+internal const val LOCAL_TRANSCRIPTION_JSON = """
+{
+  "quality": "precise",
+  "directory": "qwen3-asr-0.6b",
+  "name": "Qwen3-ASR 0.6B",
+  "sources": [
+    "https://modelscope.cn/models/Qwen/Qwen3-ASR-0.6B/resolve/3b885f72b1733a6a50dc17a597fb4135c3d656a0",
+    "https://huggingface.co/Qwen/Qwen3-ASR-0.6B/resolve/5eb144179a02acc5e5ba31e748d22b0cf3e303b0"
+  ],
+  "files": [
+    {
+      "file": "model.safetensors",
+      "bytes": 1876091704,
+      "sha256": "79d6cbd4c98c7bbffe9db2edac07f56cd6637d0d5944b27f6c2b8353840323ea"
+    },
+    {
+      "file": "vocab.json",
+      "bytes": 2776833,
+      "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+    },
+    {
+      "file": "merges.txt",
+      "bytes": 1671853,
+      "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"
+    }
+  ]
+}
 """

@@ -1,4 +1,4 @@
-<!-- source: android/README.md @ ada4f2edd4f64968cdb028ee09889e5828b9185f -->
+<!-- source: android/README.md @ 13e55902a49c9ba6a02a34e0d5c46ed3aa002f3c -->
 
 [English](README.md) | 简体中文
 
@@ -22,7 +22,7 @@ Tacit Android 端用于在离开电脑时录下包含你声音的对话，在本
 
 ## 构建与验证
 
-Android SDK 35、JDK 17、已缓存的 Gradle 依赖，以及 `app/libs/` 下的两份 sherpa-onnx AAR。应用打包 arm64-v8a 的 QNN 兼容 AAR。CPU AAR 是生成它时使用的上游依赖。
+Android SDK 35、NDK 28.2.13676358、CMake 3.22.1、Git、JDK 17、已缓存的 Gradle 依赖，以及 `app/libs/` 下的两份 sherpa-onnx AAR。应用打包 arm64-v8a 的 QNN 兼容 AAR。CPU AAR 是生成它时使用的上游依赖。首次构建原生库会从 GitHub 拉取固定版本的 qwen-asr 源码。只有在应用里主动选择后才下载相应权重。
 
 ```sh
 export JAVA_HOME=/opt/homebrew/opt/openjdk@17
@@ -30,4 +30,4 @@ export ANDROID_HOME="$HOME/Library/Android/sdk"
 ./scripts/verify.sh
 ```
 
-两份 AAR 已在本地时，上述验证不联网。缺少 AAR 时，`scripts/prepare-speech.sh` 从固定的上游产物准备并校验依赖，这一步需要网络或已填充的产物缓存。语音模型在应用内单独准备。
+离线验证需要本地已有两份 AAR，且所选构建变体已缓存 qwen-asr 源码。缺少 AAR 时，`scripts/prepare-speech.sh` 从固定的上游产物准备并校验依赖，这一步需要网络或已填充的产物缓存。语音模型在应用内单独准备。

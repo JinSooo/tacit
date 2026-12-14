@@ -36,10 +36,15 @@ struct ConversationTranscript: Sendable {
   let pointRawRows: [[Int]]
   let turnRawRows: [[Int]]
   let playbackParts: [Int: Range<Date>]
+  private struct Cue: Sendable {
+    let offset: TimeInterval
+    let range: NSRange
+  }
+  private let playbackCues: [Int: [Cue]]
   let chapters: [Int]
 
   /// Ten-minute intervals, measured from speech rather than midnight. Keep the
-  /// first turn in each occupied interval. Summary points already provide links.
+  /// first turn in each occupied interval even when the summary is collapsed.
   static func chapterStarts(_ starts: [Int64]) -> [Int] {
     guard let start = starts.first, let end = starts.last, end - start >= 1_200_000 else { return [] }
     var last: Int64 = -1
@@ -64,7 +69,7 @@ struct ConversationTranscript: Sendable {
     var rows: [RawLine] = []
     var utterances: [Utterance?] = []
     let times = detail.turns.map { ViewerTime.parse($0.at) }
-    if detail.state != "ready", times.allSatisfy({ $0 != nil }) {
+    if times.allSatisfy({ $0 != nil }) {
       chapters = Self.chapterStarts(times.compactMap { $0.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) } })
     } else {
       chapters = []
@@ -110,6 +115,28 @@ struct ConversationTranscript: Sendable {
       }
     }
     sourceLocations = mapped
+    // A paragraph may contain multiple original clocks. Never guess a per-line
+    // position from word count, or from two sentences with the same timestamp.
+    var cues: [Int: [Cue]] = [:]
+    for (index, part) in playbackParts {
+      let turn = detail.turns[index]
+      let originals = turnRawRows[index]
+      guard let anchors = turn.sources, anchors.count > 1, anchors.count == originals.count else { continue }
+      let words = turn.unspelledText as NSString
+      var sequence: [Cue] = []
+      for (anchor, row) in zip(anchors, originals) {
+        let range = NSRange(location: anchor.start, length: anchor.end - anchor.start)
+        guard let line = utterances[row], line.timed, line.time < part.upperBound,
+              words.substring(with: range) == line.text else { break }
+        let offset = max(0, line.time.timeIntervalSince(part.lowerBound))
+        if let previous = sequence.last {
+          guard offset > previous.offset, NSMaxRange(previous.range) <= range.location else { break }
+        } else if line.time != times[index] { break }
+        sequence.append(Cue(offset: offset, range: range))
+      }
+      if sequence.count == originals.count { cues[index] = sequence }
+    }
+    playbackCues = cues
     pointRawRows = hasSources ? sources.map { point in
       point.compactMap { rawRow($0.recordId, $0.revisionId, $0.lineIndex) }
     } : detail.points.map { _ in [] }
@@ -124,6 +151,18 @@ struct ConversationTranscript: Sendable {
         return .raw(row)
       }
     }
+  }
+
+  func playingRange(turn: Int, elapsed: TimeInterval) -> NSRange? {
+    playbackCues[turn]?.last(where: { $0.offset <= elapsed })?.range
+  }
+
+  /// Keep all supporting words together. Fall back if any cited line was filtered out.
+  func supportingLocations(_ index: Int, original: Bool) -> [Location] {
+    guard pointLocations.indices.contains(index) else { return [] }
+    let locations = pointLocations[index]
+    if !original, locations.allSatisfy({ if case .turn = $0 { true } else { false } }) { return locations }
+    return pointRawRows[index].map(Location.raw)
   }
 
   /// Resolve only within the version we actually searched. Prefer the paragraph with a

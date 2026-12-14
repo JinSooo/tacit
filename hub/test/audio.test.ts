@@ -498,3 +498,10 @@ test("repeated skipped notices do not prevent a recovered transcript or defeat i
   expect(await (await ingest()).json()).toEqual({ accepted: 0, duplicates: 1, rejected: [] });
   expect(ctx.db.get(id)?.body).toBe(record.body);
 });
+
+test("转写术语只随 Mac 本机的显式请求返回", async () => {
+  handler = createHandler({ db: ctx.db, token: ctx.config.token, mode: "mac" });
+  expect(await (await call("/v1/audio/sync?device=mac")).json()).not.toHaveProperty("transcription_terms");
+  expect(await (await call("/v1/audio/sync?device=mac&local_terms=1")).json()).toMatchObject({ transcription_terms: [] });
+  expect(await (await call("/v1/audio/sync?device=other&local_terms=1")).json()).not.toHaveProperty("transcription_terms");
+});

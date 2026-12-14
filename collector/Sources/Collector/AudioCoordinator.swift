@@ -684,7 +684,7 @@ final class AudioCoordinator: @unchecked Sendable {
     }
   }
   private func launchWorker(deviceID: String? = nil, on route: HubBinding.Route,
-                            recovery: RecordingRecoveryRequest? = nil, storage: AudioStore? = nil,
+                            refinement: String? = nil, recovery: RecordingRecoveryRequest? = nil, storage: AudioStore? = nil,
                             completion: ((Result<Void, Error>) -> Void)? = nil) {
     guard (try? config.hubRoute()) == route, let store = storage ?? store,
           route.remote == nil || deviceID != nil else {
@@ -710,6 +710,7 @@ final class AudioCoordinator: @unchecked Sendable {
       // 系统库也能往这个流输出，转写退出原因和积压量通过诊断日志及状态文件记录。
       process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.standardError  // worker 只写固定标签和计数，跟随主进程进 collector.log
     }
+    if let refinement { process.arguments? += ["--refine", refinement] }
     if let recovery { process.arguments? += ["--retry", recovery.locator] }
     let recorder = diagnostics ? OperationPublishing.audioRecorder(config: config, route: route, deviceID: deviceID, store: store) : nil
     let subject = OperationRecorder.id()
@@ -738,7 +739,7 @@ final class AudioCoordinator: @unchecked Sendable {
         self.worker = nil
         self.snapshotLock.withLock { if self.trackedWorker === p { self.trackedWorker = nil } }
         self.inventoryRevision += 1; self.lastMaintenance = .distantPast; self.lastSync = .distantPast; self.closedScan.invalidate(); self.pendingScan.invalidate()
-        if crashed, recovery == nil { self.workerCrashedAt = Date() }
+        if crashed, recovery == nil, refinement == nil { self.workerCrashedAt = Date() }
         completion?(Self.recoveryResult(reason: p.terminationReason, status: p.terminationStatus))
       }
     }
@@ -756,7 +757,7 @@ final class AudioCoordinator: @unchecked Sendable {
       try process.run(); worker = process
       launch?.record(.state, .running, .init(status: .processing))
       snapshotLock.withLock { trackedWorker = process }
-      if recovery == nil { lastWorker = Date(); voiceChanged = false }
+      if refinement == nil, recovery == nil { lastWorker = Date(); voiceChanged = false }
       if let proxy = proxyPipes {
         try? proxy.input.fileHandleForReading.close()
         try? proxy.output.fileHandleForWriting.close()
@@ -798,6 +799,7 @@ final class AudioCoordinator: @unchecked Sendable {
     case 12: return .failure(RecordingRecoveryError.pending)
     case 13: return .failure(AudioError.busy)
     case 14: return .failure(RecordingRecoveryError.unconfirmedSelection)
+    case 15: return .failure(RefinementError.partial)
     default: return .failure(RecordingRecoveryError.unavailable)
     }
   }
@@ -864,6 +866,34 @@ final class AudioCoordinator: @unchecked Sendable {
           continuation.resume(with: result)
         })
         if !started { continuation.resume(throwing: AudioError.busy) }
+      }
+    }
+  }
+
+  enum RefinementError: Error { case partial }
+
+  func refineRecording(_ roots: [String], quality: TranscriptionQuality, on route: HubBinding.Route) async throws {
+    guard quality != .fast, !roots.isEmpty, roots.allSatisfy(AudioPolicy.validID),
+          (try? config.hubRoute()) == route else { throw RecordingRecoveryError.unavailable }
+    try snapshotLock.withLock {
+      guard !shuttingDownState else { throw RecordingRecoveryError.unavailable }
+      guard !recoveringRecording else { throw AudioError.busy }
+      recoveringRecording = true
+    }
+    defer { snapshotLock.withLock { recoveringRecording = false } }
+
+    try await AudioModelDownload.prepareTranscription(quality, config: config)
+    let policy = try await recoveryPolicy(on: route)
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      queue.async { [self] in
+        guard !shuttingDown, !isShuttingDown, (try? config.hubRoute()) == route,
+              let storage = cleanupStore(on: route) else {
+          continuation.resume(throwing: RecordingRecoveryError.unavailable)
+          return
+        }
+        guard worker == nil, !maintenance.isRunning else { continuation.resume(throwing: AudioError.busy); return }
+        let request = ([quality.rawValue] + roots).joined(separator: ",")
+        launchWorker(deviceID: policy.device, on: route, refinement: request, storage: storage) { continuation.resume(with: $0) }
       }
     }
   }

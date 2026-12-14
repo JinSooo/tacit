@@ -54,7 +54,9 @@ internal data class TranscriptionSettings(
     val base: String = "",
     val model: String = "",
     val key: String = "",
+    val quality: String = "fast",
 ) {
+    val precise get() = !cloud && quality == "precise"
     val preset get() = transcriptionPresets.firstOrNull { it.id == provider }
 
     // For a registered service, settings can only supply the registered address's workspace placeholder.
@@ -83,7 +85,7 @@ internal data class TranscriptionSettings(
     }
 
     // Only Vault writes this value, to its encrypted database.
-    fun vaultJson(): JSONObject = JSONObject().put("cloud", cloud).put("provider", provider)
+    fun vaultJson(): JSONObject = JSONObject().put("cloud", cloud).put("provider", provider).put("quality", quality)
         .put("workspace", workspace).put("base", base).put("model", model)
         .apply { if (key.isNotBlank()) put("key", key) }
 
@@ -92,7 +94,7 @@ internal data class TranscriptionSettings(
     companion object {
         fun fromVault(data: JSONObject) = TranscriptionSettings(
             data.optBoolean("cloud"), data.optString("provider", transcriptionPresets.first().id),
-            data.optString("workspace"), data.optString("base"), data.optString("model"), data.optString("key"),
+            data.optString("workspace"), data.optString("base"), data.optString("model"), data.optString("key"), data.optString("quality", "fast"),
         )
     }
 }

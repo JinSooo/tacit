@@ -33,11 +33,7 @@ import java.util.concurrent.TimeUnit.MINUTES
 /** Writes a summary for each finished conversation, like the Mac does, when the user turned on "AI 总结". */
 internal class PhoneSummarizer(private val app: TacitApp) {
     private val vault get() = app.vault
-    private val readings by lazy {
-        runCatching {
-            app.assets.open(MandarinReadings.FILE).bufferedReader().use { MandarinReadings(it.readLines()) }
-        }.getOrNull()
-    }
+    private val readings by lazy { MandarinReadings.load(app) }
 
     suspend fun run(now: Long = System.currentTimeMillis()): Int = lock.withLock {
         val state = vault.summaryModel()?.takeIf { it.optBoolean("enabled") } ?: return@withLock 0

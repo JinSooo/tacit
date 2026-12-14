@@ -7,11 +7,13 @@ import Observation
   private struct Part: Identifiable { let id: Int }
 
   private let player = LocalAudioPlayback<Int, Part>()
+  private(set) var refinable: [String] = []
   private(set) var available: Set<Int> = []
   private(set) var hovered: Int?
   @ObservationIgnored private var read: ((Int) async throws -> Data?)?
   @ObservationIgnored private var cutHold: SegmentCutWithdrawal.Hold?
   var selection: Int? { player.selection }
+  var elapsed: TimeInterval { player.elapsed }
 
   func load(_ transcript: ConversationTranscript, opening: HistoryRecord, source: ConversationAudioSource,
             on route: HubBinding.Route, store: ViewerStore) async {
@@ -45,9 +47,11 @@ import Observation
 
     read = { try await loadAudio(part: $0).audio }
     while !Task.isCancelled {
-      let latest = (try? await loadAudio())?.available ?? []
+      let state = try? await loadAudio()
+      let latest = state?.available ?? []
       guard !Task.isCancelled else { return }
       if let selection, !latest.contains(selection) { stop() }
+      if refinable != state?.refinable { refinable = state?.refinable ?? [] }
       if available != latest { available = latest }
       await WindowVisibility.pause(.seconds(30))
     }
@@ -75,6 +79,7 @@ import Observation
     cutHold?.cancel()
     cutHold = nil
     stop()
+    refinable = []
     available = []
     hovered = nil
     read = nil
