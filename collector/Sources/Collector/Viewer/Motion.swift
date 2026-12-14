@@ -8,8 +8,12 @@ import CollectorCore
 enum Motion {
   /// 光标进出一行。滚动进行中只熄不亮，熄灭也不做动画。
   @MainActor static func hover(_ inside: Bool, enabled: Bool, hovering: Binding<Bool>) {
+    hover(inside, enabled: enabled, hovering: hovering, scrolling: LiveScroll.active)
+  }
+
+  @MainActor static func hover(_ inside: Bool, enabled: Bool, hovering: Binding<Bool>, scrolling: Bool) {
     guard enabled || !inside else { return }
-    if LiveScroll.active {
+    if scrolling {
       guard !inside, hovering.wrappedValue else { return }
       var still = Transaction()
       still.disablesAnimations = true
@@ -140,35 +144,45 @@ struct DelayedProgress: View {
 /// 一天几十段时这些动画首尾相接，120Hz 下约三成的帧超时（2026-12-14 实测）。滚动期间悬停只熄不亮，
 /// 停下后鼠标一动照常，和系统列表一样。触控板和带惯性的滚动有开始和结束通知；
 /// 老式滚轮只发滚动中的通知，安静 150 毫秒算停下。
-@MainActor enum LiveScroll {
-  static var active: Bool {
-    install()
-    return gesture || wheel
-  }
-  private static var gesture = false
-  private static var wheel = false
-  private static var quiet: Task<Void, Never>?
-  private static var tokens: [NSObjectProtocol] = []
+@MainActor final class LiveScroll {
+  static let shared = LiveScroll(center: .default)
+  static var active: Bool { shared.active }
+  static func install() { _ = shared }
 
-  static func install() {
-    guard tokens.isEmpty else { return }
-    let center = NotificationCenter.default
-    func on(_ name: Notification.Name, _ change: @escaping @MainActor () -> Void) -> NSObjectProtocol {
-      center.addObserver(forName: name, object: nil, queue: .main) { _ in MainActor.assumeIsolated { change() } }
+  var active: Bool { gesture || wheel }
+  private var gesture = false
+  private var wheel = false
+  private var quiet: Task<Void, Never>?
+  private var tokens: [NSObjectProtocol] = []
+  private let center: NotificationCenter
+
+  /// 测试用自己的通知中心，不和并行跑的其他滚动测试互相干扰。
+  init(center: NotificationCenter) {
+    self.center = center
+    func on(_ name: Notification.Name, _ change: @escaping @MainActor (LiveScroll) -> Void) -> NSObjectProtocol {
+      center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { if let self { change(self) } }
+      }
     }
     tokens = [
-      on(NSScrollView.willStartLiveScrollNotification) { gesture = true },
-      on(NSScrollView.didLiveScrollNotification) {
-        if !gesture { wheel = true }
-        // 结束通知万一没来（滚动中视图被换掉），一秒没动静也算停下，悬停不会一直点不亮。
-        let delay: Duration = gesture ? .seconds(1) : .milliseconds(150)
-        quiet?.cancel()
-        quiet = Task {
-          try? await Task.sleep(for: delay)
-          if !Task.isCancelled { wheel = false; gesture = false }
-        }
-      },
-      on(NSScrollView.didEndLiveScrollNotification) { gesture = false },
+      on(NSScrollView.willStartLiveScrollNotification) { $0.gesture = true },
+      on(NSScrollView.didLiveScrollNotification) { $0.scrolled() },
+      on(NSScrollView.didEndLiveScrollNotification) { $0.gesture = false },
     ]
+  }
+
+  isolated deinit { tokens.forEach(center.removeObserver) }
+
+  private func scrolled() {
+    if !gesture { wheel = true }
+    // 结束通知万一没来（滚动中视图被换掉），一秒没动静也算停下，悬停不会一直点不亮。
+    let delay: Duration = gesture ? .seconds(1) : .milliseconds(150)
+    quiet?.cancel()
+    quiet = Task { [weak self] in
+      try? await Task.sleep(for: delay)
+      guard !Task.isCancelled, let self else { return }
+      self.wheel = false
+      self.gesture = false
+    }
   }
 }
