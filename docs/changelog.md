@@ -184,6 +184,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Android
 
+### 0.19.1 (2026-12-14)
+
+- Speech settings now show the size and download progress under the right model or hardware acceleration option. The progress bar and controls have room to wrap on small screens.
+- You can leave the page while the **Precise** model downloads, even when you choose **Transcribe again** for a single recording. Return to check progress, cancel the download or retry after a failure.
+- The timeline and Settings show the same app update download. If it finishes while you’re on another screen, tap **Install** when you’re ready.
+
 ### 0.19.0 (2026-12-14)
 
 - Local transcription still defaults to **Fast**. Choose **Precise** for Mandarin and mixed Chinese and English. The 1.88 GB model downloads only after you confirm. It can use familiar terms that match the sentence. Changing modes does not reprocess old recordings.
