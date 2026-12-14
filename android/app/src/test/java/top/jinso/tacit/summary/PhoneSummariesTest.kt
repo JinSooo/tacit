@@ -1,5 +1,7 @@
 package top.jinso.tacit.summary
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.TestStrings
@@ -17,8 +19,14 @@ import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.data.decodeConversationSummary
 import java.io.File
 import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.concurrent.atomic.AtomicInteger
 
 class PhoneSummariesTest {
     private val chinese = TestStrings(AppLang.ZH)
@@ -419,13 +427,112 @@ class PhoneSummariesTest {
         assertTrue(ready(changed, 421))
     }
 
-    @Test fun aRateLimitOnTheRetrySavesTheFirstSummaryAndPausesTheRound() = runBlocking {
+    @Test fun serviceCooldownMatchesTheHubAndSurvivesRestart() = runBlocking {
+        val cases = JSONArray(File("../../schema/fixtures/model-service-cooldown.json").readText())
+        val now = Instant.parse("2026-02-01T15:55:00Z").toEpochMilli()
+        val zone = ZoneOffset.ofHours(8)
+        for (index in 0 until cases.length()) {
+            val sample = cases.getJSONObject(index)
+            val statuses = sample.getJSONArray("statuses")
+            val calls = AtomicInteger()
+            val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+            val serving = launch(Dispatchers.IO) {
+                while (!server.isClosed) {
+                    val socket = try { server.accept() } catch (e: SocketException) { if (server.isClosed) break else throw e }
+                    socket.use {
+                        it.soTimeout = 3_000
+                        // ISO-8859-1 counts each byte once, including in the UTF-8 request body.
+                        val input = it.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                        val headers = generateSequence(input::readLine).takeWhile(String::isNotEmpty).toList()
+                        val size = headers.first { line -> line.startsWith("Content-Length:", true) }.substringAfter(':').trim().toLong()
+                        check(input.skip(size) == size)
+                        val status = statuses.optInt(calls.getAndIncrement(), 200)
+                        val retry = if (status == 529 && sample.has("retryAfter")) "Retry-After: ${sample.getString("retryAfter")}\r\n" else ""
+                        val bytes = (if (status == 200) reply("约定周五盘点。").second else "busy").toByteArray()
+                        val head = "HTTP/1.1 $status Fixture\r\n${retry}Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                        it.getOutputStream().write(head.toByteArray() + bytes)
+                    }
+                }
+            }
+            try {
+                val model = SummaryModel("http://127.0.0.1:${server.localPort}/v1", "fixture", "")
+                val client = SummaryClient(model)
+                var state = summaryModelJson(true, model)
+                val backoff = SummaryBackoff()
+                val items = listOf("甲", "乙", "丙").map { SummaryAttempt(it, it) }
+                val saved = mutableListOf<String>()
+                suspend fun run(at: Long, until: Long = 0) {
+                    if (!state.canStartSummary(at, until)) return
+                    runPhoneRound(if (sample.isNull("pause")) items.take(statuses.length()) else items, backoff, at,
+                        write = { (id), onPause ->
+                            client.summarize(0, minute, "假设${id}场", onRetryPause = onPause)
+                            saved += id
+                            state.clearSummaryFailure()
+                            true
+                        }, onFailure = { _, error -> state.recordSummaryFailure(error, at) })
+                }
+                run(now)
+                assertEquals(sample.toString(), statuses.length(), calls.get())
+                if (sample.isNull("pause")) {
+                    assertFalse(state.has("pausedUntil"))
+                    assertNull(state.summaryProblem()?.messageAt(now, chinese, zone))
+                    continue
+                }
+                state = JSONObject(state.toString())
+                val until = now + sample.getLong("minutes") * minute
+                assertEquals(until, state.getLong("pausedUntil"))
+                val problem = requireNotNull(state.summaryProblem())
+                val busy = sample.getString("pause") == "server_error"
+                assertEquals(if (busy) SummaryError.SERVER else SummaryError.TIMEOUT, problem.error)
+                val message = requireNotNull(problem.messageAt(now, chinese, zone))
+                assertTrue(message.contains(if (busy) "模型服务繁忙" else "连续超时"))
+                if (until == now + 15 * minute) assertTrue(message.contains("00:10"))
+                assertNull(problem.messageAt(until, chinese, zone))
+                run(until - 1)
+                assertEquals(statuses.length(), calls.get())
+                run(until, until)
+                assertEquals(if (busy) listOf("甲", "乙", "丙") else listOf("丙"), saved)
+                assertNull(state.summaryProblem())
+                assertFalse(state.canStartSummary(until, until))
+            } finally {
+                server.close()
+                serving.join()
+            }
+        }
+    }
+
+    @Test fun retryAfterDateAndConcurrentFailuresCannotShortenAnOverloadPause() {
+        val now = Instant.parse("2026-02-01T12:00:00Z").toEpochMilli()
+        val delay = overloadDelay("Sun, 01 Feb 2026 12:45:00 GMT", now)
+        assertEquals(45 * minute, delay)
+        assertEquals(15 * minute, overloadDelay("invalid", now))
+        val model = SummaryModel("https://api.example.com/v1", "fixture", "")
+        val state = summaryModelJson(true, model)
+        state.recordSummaryFailure(SummaryFailure(SummaryError.SERVER, delay), now)
+        state.recordSummaryFailure(SummaryFailure(SummaryError.TIMEOUT), now + minute)
+        state.recordRefusal("another-conversation", now + minute)
+        assertEquals("The model service is busy. Tacit will retry after 12:45.",
+            state.summaryProblem()?.messageAt(now, TestStrings(AppLang.EN), ZoneOffset.UTC))
+        assertFalse(state.canStartSummary(now + delay, now + 15 * minute))
+        val replacement = savedSummaryModel(state, model.copy(model = "other"), turnOn = true)
+        assertTrue(replacement.canStartSummary(now))
+        assertFalse(replacement.canStartSummary(now + delay, now + delay))
+        assertFalse(state.put("enabled", false).canStartSummary(now + delay, now + delay))
+    }
+
+    @Test fun aPauseOnTheRetrySavesTheFirstSummaryAndStopsTheRound() = runBlocking {
+        for ((status, category, minutes) in listOf(Triple(429, SummaryError.RATE_LIMIT, 30), Triple(529, SummaryError.SERVER, 15))) {
+            checkPauseOnRetry(status, category, minutes)
+        }
+    }
+
+    private suspend fun checkPauseOnRetry(status: Int, category: SummaryError, minutes: Int) {
         val sent = mutableListOf<String>()
         val client = SummaryClient(SummaryModel("https://api.example.com/v1", "m", "")) { _, _, body ->
             sent += body
             val content = """{"title":"展柜盘点","summary":"核对宽度。确认图纸。改用红色。周六盘点。周五复查。","points":[]}"""
             if (sent.size == 1) 200 to """{"choices":[{"finish_reason":"stop","message":{"content":${JSONObject.quote(content)}}}]}"""
-            else 429 to "{}"
+            else status to "{}"
         }
         val state = JSONObject()
         val saved = mutableListOf<WrittenSummary>()
@@ -434,12 +541,12 @@ class PhoneSummariesTest {
             saved += client.summarize(0, minute, "假设${id}场", onRetryPause = onPause)
             true
         }, onFailure = { _, failure ->
-            assertEquals(SummaryError.RATE_LIMIT, failure.error)
+            assertEquals(category, failure.error)
             state.recordSummaryFailure(failure, minute)
         }))
         assertEquals(listOf(WrittenSummary("展柜盘点", "核对宽度。确认图纸。改用红色。周六盘点。", emptyList())), saved)
         assertEquals(2, sent.size)
-        assertEquals(31 * minute, state.optLong("pausedUntil"))
+        assertEquals((1 + minutes) * minute, state.optLong("pausedUntil"))
         assertTrue(backoff.isEmpty())
     }
 

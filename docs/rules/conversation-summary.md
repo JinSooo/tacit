@@ -7,6 +7,7 @@ paths:
   - "android/app/src/main/java/top/jinso/tacit/summary/**"
   - "android/app/src/main/java/top/jinso/tacit/ui/SummarySettings.kt"
   - "schema/fixtures/conversation-summary-*"
+  - "schema/fixtures/model-service-cooldown.json"
   - "scripts/summary-eval*.ts"
   - "scripts/fixtures/summary-eval/**"
   - "android/scripts/generate-summary-contract.py"
@@ -17,6 +18,7 @@ paths:
 
 成场与生成条件见 `docs/rules/audio.md`「对话（录音）按"场"看」。
 
+- 手机独立总结也要在模型过载时暂停整轮、显示原因和恢复时间，到期自动继续。过载不算单场失败，连续超时仍保留单场的等待顺序。手机和后台共用 `schema/fixtures/model-service-cooldown.json` 核对暂停规则。（2026-12-14 用户确认）
 - 改单场总结的提示词、分块或编号前后，各用 `bun scripts/summary-eval.ts --backend claude` 或 `--backend openai` 跑一遍真实模型并对比结果，评测数据全部虚构。（2026-12-06 Claude 决定）
 - 每端负责自己录音的单场总结，后台只有能证实整场录在同一台电脑上才写，开始和保存时都要确认归属，以免异机重复付费。跨来源切段、当天概述、事项和项目仍由后台整理。后台保留作者未知的旧总结；手机的生成、修正和上传见 `android.md`。（2026-12-10 用户确认方向，Claude 定细节）
 - 手机和中枢写单场总结时，转写按原话编号，每条要点附 1–2 个直接支持它的行号，拿不准可留空；分块沿用整场编号，合成只用候选总结附带的有效行号，找不到的行号去掉、要点照留。保存和同步原始记录、正文版本与行偏移，原话不可用或版本已换时引用失效。真删或修正撤下旧总结。仍有效的旧总结不补写引用。两端用 `schema/fixtures/conversation-summary-input.json` 核对转写编号与原文行偏移。新手机向旧后台同步时要点文字照常保存，丢掉的依据在后台升级后不补传。（2026-12-06 用户确认）

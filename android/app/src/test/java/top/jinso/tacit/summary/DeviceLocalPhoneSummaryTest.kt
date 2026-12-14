@@ -139,6 +139,25 @@ class DeviceLocalPhoneSummaryTest {
         assertEquals(2, requests)
     }
 
+    @Test fun anOverloadSurvivesWithdrawnTermsWithoutRetryingOrSavingAnObsoleteDraft() = runBlocking {
+        for (busyOn in 1..2) {
+            val state = Attempt().apply { terms = wireTerms }
+            var requests = 0
+            val failure = runCatching {
+                state.write(save = { _, _ -> error("Obsolete draft") }) {
+                    if (++requests < busyOn) response("已核对。选白纸。改蓝纸。周五送样。周一复查。")
+                    else {
+                        state.terms = emptyList()
+                        529 to "{}"
+                    }
+                }
+            }.exceptionOrNull() as? SummaryFailure
+            assertEquals(SummaryError.SERVER, failure?.error)
+            assertEquals(15 * 60_000L, failure?.retryAfterMs)
+            assertEquals(busyOn, requests)
+        }
+    }
+
     @Test fun switchingBackendsDoesNotDiscardARequestUsingOnlyLocalNames() = runBlocking {
         val case = freshness("terms-withdrawn")
         val expect = case.getJSONObject("expect")

@@ -23,6 +23,8 @@ import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.text.SimpleDateFormat
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 
@@ -342,6 +344,21 @@ internal class SummaryFailure(
     val pausesRound: Boolean get() = error.needsUser || error == SummaryError.RATE_LIMIT || retryAfterMs > 0
 }
 
+internal const val SERVICE_PAUSE_MS = 15 * 60_000L
+
+/** The provider can ask us to wait longer than the default, up to the same six hours as the hub. */
+internal fun overloadDelay(header: String?, now: Long): Long {
+    val value = header?.trim()?.takeIf { it.isNotEmpty() } ?: return SERVICE_PAUSE_MS
+    val cap = 6 * 3_600_000L
+    val delay = if (value.all { it in '0'..'9' }) {
+        minOf(value.toLongOrNull() ?: Long.MAX_VALUE, cap / 1000) * 1000
+    } else {
+        runCatching { ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - now }
+            .getOrDefault(0L)
+    }
+    return delay.coerceIn(SERVICE_PAUSE_MS, cap)
+}
+
 /** A service is free to echo prompt text in any error field. */
 internal fun summaryFailureLog(status: Int, reply: JSONObject?, hasTerms: Boolean): String {
     if (hasTerms) return "HTTP $status"
@@ -353,7 +370,22 @@ internal fun summaryFailureLog(status: Int, reply: JSONObject?, hasTerms: Boolea
 }
 
 /** An OpenAI-compatible chat completions service: a cloud API, a relay, or a model server on this phone or the home network. */
-internal class SummaryClient(private val model: SummaryModel, private val lang: AppLang = AppLang.ZH, private val http: (String, Map<String, String>, String) -> Pair<Int, String> = ::post) {
+internal class SummaryClient private constructor(private val model: SummaryModel, private val lang: AppLang, private val transport: Transport) {
+    private data class Reply(val status: Int, val text: String, val retryAfter: String? = null)
+    private fun interface Transport {
+        fun post(url: String, headers: Map<String, String>, body: String): Reply
+    }
+
+    constructor(model: SummaryModel, lang: AppLang = AppLang.ZH) : this(model, lang, Transport { url, headers, body ->
+        request(url, headers, body, 120_000, 15_000) {}
+    })
+
+    constructor(model: SummaryModel, lang: AppLang = AppLang.ZH, http: (String, Map<String, String>, String) -> Pair<Int, String>) :
+        this(model, lang, Transport { url, headers, body ->
+            val (status, text) = http(url, headers, body)
+            Reply(status, text)
+        })
+
     val endpoint: String = endpointOf(model.base)
 
     init { if (model.model.isBlank()) throw SummaryFailure(SummaryError.CONFIG) }
@@ -434,14 +466,14 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
             put("Content-Type", "application/json")
             if (model.key.isNotBlank()) put("Authorization", "Bearer ${model.key.trim()}")
         }
-        val (status, text) = try {
-            http(endpoint, headers, body.toString())
+        val (status, text, retryAfter) = try {
+            transport.post(endpoint, headers, body.toString())
         } catch (_: SocketTimeoutException) {
             throw SummaryFailure(SummaryError.TIMEOUT)
         } catch (_: IOException) {
             throw SummaryFailure(SummaryError.NETWORK)
         }
-        val reply = runCatching { JSONObject(text) }.getOrNull()
+        val reply = if (status == 529) null else runCatching { JSONObject(text) }.getOrNull()
         // MiniMax reports some errors with HTTP 200.
         val code = reply?.optJSONObject("base_resp")?.optInt("status_code", 0) ?: 0
         if (status != 200 || code != 0) {
@@ -449,6 +481,7 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
         }
         if (refusedForContent(reply)) throw SummaryFailure(SummaryError.REFUSED)
         when {
+            status == 529 -> throw SummaryFailure(SummaryError.SERVER, overloadDelay(retryAfter, System.currentTimeMillis()))
             status == 401 || status == 403 -> throw SummaryFailure(SummaryError.AUTH)
             status == 402 -> throw SummaryFailure(SummaryError.QUOTA)
             status == 408 -> throw SummaryFailure(SummaryError.TIMEOUT)
@@ -529,14 +562,14 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
                 Dispatchers.IO.dispatch(continuation.context, Runnable {
                     if (!continuation.isActive) return@Runnable
                     try {
-                        val client = SummaryClient(model, lang) { url, headers, body ->
-                            post(url, headers, body, timeout) { connection ->
+                        val client = SummaryClient(model, lang, Transport { url, headers, body ->
+                            request(url, headers, body, timeout, 15_000) { connection ->
                                 continuation.invokeOnCancellation {
                                     Dispatchers.IO.dispatch(continuation.context, Runnable { connection.disconnect() })
                                 }
                                 if (!continuation.isActive) throw kotlinx.coroutines.CancellationException()
                             }
-                        }
+                        })
                         continuation.resume(client.complete())
                     } catch (error: Exception) {
                         continuation.resumeWithException(error)
@@ -545,18 +578,11 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
             }
         } ?: throw SummaryFailure(SummaryError.TIMEOUT)
 
-        private fun post(url: String, headers: Map<String, String>, body: String): Pair<Int, String> =
-            post(url, headers, body, 120_000) {}
-
-        private fun post(url: String, headers: Map<String, String>, body: String, timeout: Int,
-            onConnection: (HttpURLConnection) -> Unit): Pair<Int, String> =
-            request(url, headers, body, timeout, 15_000, onConnection)
-
         fun getModels(url: String, key: String): Pair<Int, String> =
-            request(url, mapOf("Authorization" to "Bearer $key"), null, 5_000, 5_000) {}
+            request(url, mapOf("Authorization" to "Bearer $key"), null, 5_000, 5_000) {}.let { it.status to it.text }
 
         private fun request(url: String, headers: Map<String, String>, body: String?, timeout: Int, connectTimeout: Int,
-            onConnection: (HttpURLConnection) -> Unit): Pair<Int, String> {
+            onConnection: (HttpURLConnection) -> Unit): Reply {
             val connection = URI(url).toURL().openConnection() as HttpURLConnection
             try {
                 connection.instanceFollowRedirects = false
@@ -573,6 +599,8 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
                     connection.outputStream.use { it.write(bytes) }
                 }
                 val status = connection.responseCode
+                // An overloaded server may never finish sending its error page.
+                if (body != null && status == 529) return Reply(status, "", connection.getHeaderField("Retry-After"))
                 val stream = if (status in 200..299) connection.inputStream else connection.errorStream
                 val text = stream?.use { input ->
                     val out = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192)
@@ -583,7 +611,7 @@ internal class SummaryClient(private val model: SummaryModel, private val lang: 
                     }
                     out.toString(Charsets.UTF_8.name())
                 }.orEmpty()
-                return status to text
+                return Reply(status, text)
             } finally { connection.disconnect() }
         }
     }

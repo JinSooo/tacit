@@ -183,6 +183,8 @@
     <string name="model_error_rate_limit">请求太频繁，模型服务暂时限流，稍后会自动重试。</string>
     <string name="model_error_rejected">模型服务拒绝了请求，请检查模型名和地址。</string>
     <string name="model_error_server">模型服务暂时出错，稍后会自动重试。</string>
+    <string name="summary_waiting_busy">模型服务繁忙，%1$s 后自动重试。</string>
+    <string name="summary_waiting_timeout">模型服务连续超时，暂停总结至 %1$s。</string>
     <string name="model_error_timeout">模型服务一直没有回应，请检查网络或稍后再试。</string>
     <string name="model_folder_incomplete">请选择包含 sense-voice 和 silero_vad.onnx 的上一级文件夹，当前所选文件夹缺少 %1$s。</string>
     <string name="model_folder_required">请选择模型文件夹</string>

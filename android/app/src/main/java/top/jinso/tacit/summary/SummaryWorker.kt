@@ -10,6 +10,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -18,6 +19,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import top.jinso.tacit.R
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.data.ConversationSummary
@@ -28,6 +30,10 @@ import top.jinso.tacit.i18n.AppLocale
 import top.jinso.tacit.i18n.UiStrings
 import top.jinso.tacit.sources.Sources
 import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.TimeUnit.MINUTES
 
 /** Writes a summary for each finished conversation, like the Mac does, when the user turned on "AI 总结". */
@@ -35,9 +41,9 @@ internal class PhoneSummarizer(private val app: TacitApp) {
     private val vault get() = app.vault
     private val readings by lazy { MandarinReadings.load(app) }
 
-    suspend fun run(now: Long = System.currentTimeMillis()): Int = lock.withLock {
-        val state = vault.summaryModel()?.takeIf { it.optBoolean("enabled") } ?: return@withLock 0
-        if (state.optLong("pausedUntil") > now) return@withLock 0
+    suspend fun run(resumeAt: Long = 0): Int = lock.withLock {
+        val now = System.currentTimeMillis()
+        val state = vault.summaryModel()?.takeIf { it.canStartSummary(now, resumeAt) } ?: return@withLock 0
         val model = state.summaryModelConfig()
         val lang = AppLocale.language(app)
         backoff.prepare(model, lang, now)
@@ -57,7 +63,9 @@ internal class PhoneSummarizer(private val app: TacitApp) {
         val evidence by lazy { audio.namedSpeakerEvidence().get() }
         fun localTerms(): List<String> =
             localSummaryKnownTerms(evidence, vault.localSummaryTermTimes(evidence.values.flatten().toSet()), now)
-        val active = { vault.usesSummaryModel(model) }
+        val active = {
+            vault.summaryModel()?.let { it.canStartSummary(System.currentTimeMillis()) && it.summaryModelConfig() == model } == true
+        }
         writePhoneSummaries(pending, backoff, Pending::attempt, active = active, write = { (group, input, _, revisions, aliases), onRetryPause ->
             // A newly arrived record can change which records make up this conversation.
             fun sameGroup() = groups(now).firstOrNull { it.id == group.id }
@@ -197,6 +205,8 @@ internal suspend fun writeVersionedPhoneSummary(
                     }
                 } catch (error: SummaryFailure) {
                     synchronized(lock) {
+                        // A service-wide pause still applies if the transcript or its vocabulary just changed.
+                        if (error.retryAfterMs > 0 && active()) throw error
                         if (!currentInput()) throw StaleSummaryInput()
                         checkTerms()
                         throw error
@@ -212,12 +222,13 @@ internal suspend fun writeVersionedPhoneSummary(
                     written.points.map { spellSummaryText(it.text, spelled) }, input.pointSources(written.points), nameSpellings = spellings)
                 save(summary, expectedRevisions)
             }
-            if (saved) pause?.let(onRetryPause)
+            pause?.let { if (saved || active()) onRetryPause(it) }
             return saved
         } catch (_: StaleSummaryInput) {
             return false
         } catch (_: WithdrawnSummaryTerms) {
-            // The result or error belongs to an obsolete prompt, including any earlier chunks.
+            // Discard the obsolete draft. A pause during the rewrite still precludes an immediate retry.
+            pause?.let { throw it }
         }
     }
     return false
@@ -306,6 +317,7 @@ internal suspend fun <T> writePhoneSummaries(
 ): Int {
     var written = 0
     var consecutiveServiceFailures = 0
+    var consecutiveTimeouts = 0
     for (item in pending) {
         currentCoroutineContext().ensureActive()
         if (!active()) break
@@ -317,8 +329,12 @@ internal suspend fun <T> writePhoneSummaries(
                 backoff.saved(attempt, clock())
             } else backoff.clearTail(attempt)
             consecutiveServiceFailures = 0
+            consecutiveTimeouts = 0
         } catch (error: SummaryFailure) {
-            onFailure(item, error)
+            consecutiveTimeouts = if (error.error == SummaryError.TIMEOUT) consecutiveTimeouts + 1 else 0
+            // Keep each timed-out conversation's backoff so a pair of slow inputs cannot starve the queue.
+            val pause = consecutiveTimeouts >= SummaryRules.CONSECUTIVE_SERVICE_FAILURES
+            onFailure(item, if (pause) SummaryFailure(SummaryError.TIMEOUT, SERVICE_PAUSE_MS) else error)
             if (error.pausesRound) {
                 backoff.clearTail(attempt)
                 break
@@ -353,23 +369,33 @@ internal suspend fun writePhoneSummary(
 internal class SummaryWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val app = applicationContext as TacitApp
-        if (PhoneSummarizer(app).run() > 0 && app.vault.syncConnection()?.optBoolean("removed") == false) top.jinso.tacit.sync.SyncWorker.enqueue(app)
+        val written = PhoneSummarizer(app).run(inputData.getLong(RESUME_AT, 0))
+        val until = app.vault.summaryModel()?.takeIf { it.optBoolean("enabled") }?.optLong("pausedUntil") ?: 0L
+        val remaining = until - System.currentTimeMillis()
+        // A periodic run can fall just before the deadline. Schedule a network-constrained wake-up as well.
+        if (remaining > 0) {
+            WorkManager.getInstance(app).enqueueUniqueWork("$TAG-resume-$until", ExistingWorkPolicy.KEEP,
+                OneTimeWorkRequestBuilder<SummaryWorker>().setInitialDelay(remaining, MILLISECONDS)
+                    .setInputData(workDataOf(RESUME_AT to until)).setConstraints(networkConstraints).addTag(TAG).build())
+        }
+        if (written > 0 && app.vault.syncConnection()?.optBoolean("removed") == false) top.jinso.tacit.sync.SyncWorker.enqueue(app)
         Result.success()
     }
 
     companion object {
         private const val PERIODIC = "tacit-summary-periodic"
         private const val TAG = "tacit-summary"
-        private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+        private const val RESUME_AT = "resumeAt"
+        private val networkConstraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
         /** On while "AI 总结" is on: every 15 minutes, plus once now. */
         fun apply(context: Context, on: Boolean) {
             val work = WorkManager.getInstance(context)
             if (!on) { work.cancelAllWorkByTag(TAG); return }
             work.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP,
-                PeriodicWorkRequestBuilder<SummaryWorker>(15, MINUTES).setConstraints(network).addTag(TAG).build())
+                PeriodicWorkRequestBuilder<SummaryWorker>(15, MINUTES).setConstraints(networkConstraints).addTag(TAG).build())
             work.enqueueUniqueWork("$TAG-now", ExistingWorkPolicy.KEEP,
-                OneTimeWorkRequestBuilder<SummaryWorker>().setConstraints(network).addTag(TAG).build())
+                OneTimeWorkRequestBuilder<SummaryWorker>().setConstraints(networkConstraints).addTag(TAG).build())
         }
     }
 }
@@ -393,12 +419,31 @@ internal fun JSONObject.summaryModelConfig(): SummaryModel =
 private fun JSONObject.usesSummaryModel(model: SummaryModel): Boolean =
     optBoolean("enabled") && summaryModelConfig() == model
 
-private fun Vault.usesSummaryModel(model: SummaryModel): Boolean =
-    summaryModel()?.usesSummaryModel(model) == true
+/** A delayed wake-up belongs only to the pause that scheduled it. */
+internal fun JSONObject.canStartSummary(now: Long, resumeAt: Long = 0): Boolean {
+    val until = optLong("pausedUntil")
+    return optBoolean("enabled") && until <= now && (resumeAt == 0L || resumeAt == until)
+}
 
-internal data class SummaryProblem(val error: SummaryError, val firstFailureAt: Long) {
+internal data class SummaryProblem(val error: SummaryError, val firstFailureAt: Long, val pausedUntil: Long) {
     val showAt: Long get() = if (error.needsUser) firstFailureAt else firstFailureAt + 60 * 60_000L
-    fun messageAt(now: Long, strings: UiStrings): String? = if (now >= showAt) error.reason(strings) else null
+    fun messageAt(now: Long, strings: UiStrings, zone: ZoneId = ZoneId.systemDefault()): String? {
+        if (pausedUntil > 0L && now >= pausedUntil && !error.needsUser) return null
+        if (pausedUntil > now) {
+            val label = when (error) {
+                SummaryError.SERVER -> R.string.summary_waiting_busy
+                SummaryError.TIMEOUT -> R.string.summary_waiting_timeout
+                SummaryError.RATE_LIMIT -> R.string.organize_waiting_rate_limit
+                SummaryError.QUOTA -> R.string.organize_waiting_quota
+                else -> null
+            }
+            if (label != null) {
+                val time = Instant.ofEpochMilli(pausedUntil).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm"))
+                return strings.text(label, time)
+            }
+        }
+        return if (now >= showAt) error.reason(strings) else null
+    }
 }
 
 internal fun JSONObject.summaryProblem(): SummaryProblem? {
@@ -406,15 +451,17 @@ internal fun JSONObject.summaryProblem(): SummaryProblem? {
     val firstFailureAt = optLong("firstFailureAt")
     return SummaryError.entries.firstOrNull { it.name == kind }
         ?.takeIf { has("firstFailureAt") }
-        ?.let { SummaryProblem(it, firstFailureAt) }
+        ?.let { SummaryProblem(it, firstFailureAt, optLong("pausedUntil")) }
 }
 
 internal fun JSONObject.recordSummaryFailure(failure: SummaryFailure, now: Long) {
+    // Another request using this model may have started before the pause was recorded.
+    if (optLong("pausedUntil") > now + failure.retryAfterMs) return
     val firstFailureAt = summaryProblem()?.firstFailureAt ?: now
     remove("error") // Upgrades may still have a legacy message containing an HTTP status.
     put("errorCategory", failure.error.name)
     put("firstFailureAt", firstFailureAt)
-    if (failure.retryAfterMs > 0) put("pausedUntil", now + failure.retryAfterMs)
+    if (failure.retryAfterMs > 0) put("pausedUntil", now + failure.retryAfterMs) else remove("pausedUntil")
 }
 
 /** Same records with the same corrections: a conversation edited afterwards is tried again. */
@@ -428,8 +475,8 @@ internal fun JSONObject.refusedSummaries(): Set<String> = refusedList().toSet()
 private fun JSONObject.refusedList(): List<String> = optJSONArray("refused")?.let { a -> (0 until a.length()).map(a::optString) }.orEmpty()
 
 /** A refusal shows the address, model and key work, so it also clears an earlier failure. */
-internal fun JSONObject.recordRefusal(key: String) {
-    clearSummaryFailure()
+internal fun JSONObject.recordRefusal(key: String, now: Long = System.currentTimeMillis()) {
+    if (optLong("pausedUntil") <= now) clearSummaryFailure()
     put("refused", JSONArray((refusedList() - key + key).takeLast(100)))
 }
 
@@ -448,6 +495,7 @@ internal fun JSONObject.clearSummaryFailure(): Boolean {
 
 internal fun Vault.clearSummaryFailure(model: SummaryModel, requireEnabled: Boolean = false, onlyRetryable: Boolean = false) = synchronized(this) {
     val state = summaryModel() ?: return@synchronized
+    if (requireEnabled && state.optLong("pausedUntil") > System.currentTimeMillis()) return@synchronized
     val needsUser = runCatching { SummaryError.valueOf(state.optString("errorCategory")).needsUser }.getOrDefault(false)
     if (onlyRetryable && needsUser) return@synchronized
     if (state.summaryModelConfig() == model && (!requireEnabled || state.optBoolean("enabled")) &&

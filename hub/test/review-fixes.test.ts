@@ -5,6 +5,8 @@ import { HubDB } from "../src/db.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { assignStep, type LLM } from "../src/distill/run.ts";
 import { withModelCooldown } from "../src/distill/cooldown.ts";
+import { httpModelError } from "../src/llm/error-category.ts";
+import cooldownCases from "../../schema/fixtures/model-service-cooldown.json";
 import { localDateString, localDayStartAt } from "../src/local-date.ts";
 import { fixture, setup } from "./helpers.ts";
 
@@ -59,6 +61,27 @@ for (const [error, kind] of [
     expect(store.getState("llm_cooldown")).toBeNull();
   }
   expect(calls).toBe(kind === "quota" || kind === "rate_limited" || kind === "server_error" ? 1 : 2);
+});
+
+for (const sample of cooldownCases) test(`手机和后台的模型暂停规则：${sample.statuses} / ${sample.retryAfter ?? "-"}`, async () => {
+  const store = new DistillStore(context().db);
+  const now = Date.UTC(2026, 1, 1, 12);
+  let calls = 0;
+  const model = withModelCooldown({ async complete() {
+    const failure = httpModelError(sample.statuses[calls++], [], sample.retryAfter ?? null);
+    return { ok: false, error: failure.code, retryAfterMs: failure.retryAfterMs, ms: 1 };
+  } }, store, () => now);
+  const request = { tier: "minute" as const, system: "", prompt: "", schema: {} };
+  for (let i = 0; i < sample.statuses.length; i++) {
+    if (sample.pause && i === sample.statuses.length - 1) await expect(model.complete(request)).rejects.toThrow(sample.pause);
+    else await model.complete(request);
+  }
+  const state = store.getState<{ kind: string; until: string }>("llm_cooldown");
+  if (!sample.pause) expect(state).toBeNull();
+  else {
+    expect(state?.kind).toBe(sample.pause);
+    expect(Date.parse(state!.until)).toBe(now + sample.minutes * 60_000);
+  }
 });
 
 test("HTTP 500 记录诊断位置和代码，不记录正文、检索词或令牌", async () => {
