@@ -11,6 +11,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.24.0 (2026-12-14)
+
+- Confirming **Delete this activity…** now closes the dialog at once, and the activity leaves the timeline, project pages and search while Tacit finishes in the background. If the deletion fails, the activity comes back with the reason. Deleting records also no longer stalls for several seconds while Tacit is organizing.
+- On macOS 15 and earlier, the toolbar, the setup checklist and the menu bar panel now look as tidy as on macOS 26.
+- A paired phone no longer waits several seconds for this Mac when it opens conversations.
+
 ### 0.23.0 (2026-12-14)
 
 - Phones with Tacit 0.21.0 can now keep this Mac's originals, so a segment you have opened once stays readable when the phone is away from the Mac or offline. When the phone reaches this Mac on the same network, it also fills in the last 30 days in the background. Screen and browser records keep only the app, title and time on the phone.
@@ -195,6 +201,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.22.0 (2026-12-14)
+
+- At home, syncing with the computer starts about 2 seconds sooner. On mobile data alone, the phone no longer tries home network addresses first, which saved about 7 seconds of waiting before it reached the computer.
+- With Tacit 0.24.0 on the computer, opening conversations no longer waits several seconds.
 
 ### 0.21.0 (2026-12-14)
 
