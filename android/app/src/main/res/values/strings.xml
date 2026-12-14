@@ -588,6 +588,14 @@
     <string name="organize_cooldown">The model service is temporarily unavailable.</string>
     <string name="organize_request_failed">Couldn’t ask your computer to organize right now.</string>
     <string name="organize_computer_unavailable">Couldn’t reach your computer.</string>
+    <string name="organize_waiting_busy">The model service is busy right now. Tacit will continue at %1$s.</string>
+    <string name="organize_waiting_network">The model service can\'t be reached right now. Tacit will continue at %1$s.</string>
+    <string name="organize_waiting_rate_limit">The model service is limiting requests. Tacit will continue at %1$s.</string>
+    <string name="organize_waiting_quota">The model service quota ran out. Tacit will continue at %1$s.</string>
+    <plurals name="organize_unfinished">
+        <item quantity="one">%1$s draft wasn\'t organized. Tacit will try again soon.</item>
+        <item quantity="other">%1$s drafts weren\'t organized. Tacit will try again soon.</item>
+    </plurals>
     <string name="conversation_line_actions">Line actions</string>
     <string name="conversation_name_participant">Who is this…</string>
     <string name="conversation_edit_line">Edit this line…</string>

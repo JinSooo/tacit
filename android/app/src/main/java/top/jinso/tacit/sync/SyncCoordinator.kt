@@ -620,6 +620,24 @@ internal class SyncCoordinator(
         }
     }
 
+    /**
+     * Follows an "organize now" request until the computer finishes it. Null when this computer cannot report it
+     * (an older hub answers 400), so the caller falls back to waiting for the drafts to change.
+     */
+    suspend fun organizeTimelineStatus(request: String): JSONObject? = withContext(Dispatchers.IO) {
+        originalReads.withLock {
+            val data = vault.syncConnection()
+            data.liveDestination() ?: return@withLock null
+            checkNotNull(data)
+            val config = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
+            try {
+                withTimelineTransport(data, config) { send -> send(ORGANIZE_STATUS_OP, JSONObject().put("request", request)) }
+            } catch (error: DeviceStatus) {
+                if (error.status in setOf(400, 403, 404)) null else throw error
+            }
+        }
+    }
+
     /** Best effort: the share screen only uses the answer to fill in a chat name it would otherwise ask for. */
     suspend fun matchWeChatChat(messages: List<WeChatMessage>, destination: SyncDestination): WeChatChatMatch? = withContext(Dispatchers.IO) {
         matchForwardedWeChat(originalReads, vault::syncConnection, messages, destination) { data, request, remainingMillis ->

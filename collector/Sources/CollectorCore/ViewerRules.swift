@@ -127,6 +127,31 @@ public enum TimelineCatchUp {
   }
 }
 
+/// “现在整理”点下去以后页首那一行（docs/rules/timeline.md「现在整理」）。模型暂停时写原因和几点自动接着整理；
+/// 做完后只在有段没整理成时说一句，其余时候草稿原地变成正式段就是回应。
+public enum OrganizeNowNotice {
+  /// 只管后台会自己接着做的暂停；用量上限、设置有误要另说，返回 nil。
+  public static func waiting(kind: String?, until: Date, lang: AppLanguage = .current, calendar: Calendar = .current) -> String? {
+    let reason: String
+    switch kind {
+    case "server_error", "timeout": reason = L10n.text(zh: "模型服务这会儿太忙", en: "The model service is busy right now", lang: lang)
+    case "network": reason = L10n.text(zh: "暂时连不上模型服务", en: "The model service can't be reached right now", lang: lang)
+    case "rate_limited": reason = L10n.text(zh: "模型服务暂时限流", en: "The model service is limiting requests", lang: lang)
+    case "quota": reason = L10n.text(zh: "模型服务的额度用完了", en: "The model service quota ran out", lang: lang)
+    default: return nil
+    }
+    let time = L10n.clock(until, lang: lang, calendar: calendar)
+    return L10n.text(zh: "\(reason)，\(time) 自动接着整理。", en: "\(reason). Tacit will continue at \(time).", lang: lang)
+  }
+
+  public static func unfinished(_ count: Int?, lang: AppLanguage = .current) -> String? {
+    guard let count, count > 0 else { return nil }
+    return L10n.text(zh: "\(count) 段没整理成，下一轮自动再试。",
+                     en: count == 1 ? "1 draft wasn't organized. Tacit will try again soon." : "\(count) drafts weren't organized. Tacit will try again soon.",
+                     lang: lang)
+  }
+}
+
 /// 展开一段活动后列出的内容：同一个聊天的消息合在一起，像在聊天窗口里那样从头读到尾；其他记录各占一行。
 public enum SegmentEntry: Identifiable, Equatable, Sendable {
   case record(HistoryRecord)

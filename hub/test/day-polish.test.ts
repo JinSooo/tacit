@@ -766,7 +766,8 @@ test("现在整理只润色点击前的草稿；同一会话继续成新段，�
   const { request } = requests.organizeNow(at(540), "test-mac");
   save(next);
   expect(await distillTick(deps(at(545)), state)).toBe("request");
-  expect(requests.get(request!.id)?.status).toBe("done");
+  // 点击后才开始的部分另成新段，不算“没整理成”。
+  expect(requests.get(request!.id)).toMatchObject({ status: "done", unfinished_drafts: 0 });
   expect(polishCalls()).toHaveLength(1);
   expect(polishCalls()[0]!.prompt).toContain("确认花架左侧要留出一米。");
   expect(polishCalls()[0]!.prompt).not.toContain("已经在同一花架上标记间距。");
@@ -782,6 +783,25 @@ test("现在整理只润色点击前的草稿；同一会话继续成新段，�
 
   await round(1500, true);
   expect(view(1500).detail.items).toMatchObject([{ record_ids: [first.id, next.id] }]);
+});
+
+// 2026-12-14 用户报告：点了现在整理，提示一消失分不清是整理好了还是没整理成。
+test("现在整理做完时记下模型漏写、下一轮会再试的草稿数", async () => {
+  setModes("nightly", "nightly");
+  const kept = session(500, "synthetic-kept", "[我] 已校对花架尺寸。");
+  const dropped = session(520, "synthetic-dropped", "[我] 决定把水桶放到东门。");
+  save(kept, dropped);
+  dayResponse = (req, output) => {
+    const skip = materials(req).find(a => a.evidence.some(e => e.text.includes("东门")))?.key;
+    output.items = output.items.filter(item => item.activity !== skip);
+    return output;
+  };
+  const requests = new DistillRequests(ctx.db), state = { lastRound: at(539), enabledDefault: at(540) };
+  const { request } = requests.organizeNow(at(540), "test-mac");
+  expect(await distillTick(deps(at(545)), state)).toBe("request");
+  expect(requests.get(request!.id)).toMatchObject({ status: "done", unfinished_drafts: 1 });
+  expect(itemIds(view(545))).toEqual([kept.id]);
+  expect(draftIds(view(545))).toEqual([dropped.id]);
 });
 
 test("现在整理用同一个请求接着润色超过单批上限的草稿", async () => {

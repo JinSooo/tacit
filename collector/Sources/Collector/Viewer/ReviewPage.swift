@@ -69,6 +69,8 @@ private struct ReviewDayContent: View {
   private enum OrganizeNotice {
     case info(String)
     case failure(String)
+    /// 做完时还有草稿没整理成；点击前开始的草稿都整理好后自己收起。
+    case unfinished(String, before: Date)
   }
   @State private var showingRecovery = false
   @State private var showingWeek = false
@@ -379,7 +381,7 @@ private struct ReviewDayContent: View {
       }
       if isToday, let organizeNotice {
         switch organizeNotice {
-        case .info(let message):
+        case .info(let message), .unfinished(let message, _):
           SettingsMessage(text: message, warning: false).transition(.notice)
         case .failure(let message):
           TimelineFailureLine(text: message, request: { .init(.summary) }).transition(.notice)
@@ -693,10 +695,15 @@ private struct ReviewDayContent: View {
       if request.kind == "organize_now" {
         if let cooldown = distillStatus?.distill.activeCooldown(at: Date()) {
           organizeNotice = .info(cooldown.message)
+        } else if latest?.status == "running" {
+          // 暂停结束、开始整理了：草稿行上的“正在整理”接手，撤下“几点接着整理”。
+          organizeNotice = nil
         } else if latest?.status == "failed" {
           organizeNotice = .failure(latest?.error.map(ModelErrorText.plain) ?? L10n.Settings.summaryFailure)
         } else if latest?.status == "done" {
-          organizeNotice = nil
+          organizeNotice = OrganizeNowNotice.unfinished(latest?.unfinishedDrafts).flatMap { text in
+            ViewerTime.parse(request.createdAt).map { .unfinished(text, before: $0) }
+          }
         }
       }
       if TimelineCatchUp.isRunning(latest) { return false }
@@ -770,6 +777,10 @@ private struct ReviewDayContent: View {
     if settled {
       distillStatus = status
       organizingEmptyDay = activeRequest ? target : nil
+      if case .unfinished(_, let before)? = organizeNotice,
+         !selection.drafts.contains(where: { ViewerTime.parse($0.tStart).map { $0 < before } ?? false }) {
+        organizeNotice = nil
+      }
     }
     let intervals = TimelineActivity.confirmedIntervals(for: (selection.reviewedItems ?? []) + selection.drafts, on: target)
     if switching {
@@ -881,6 +892,7 @@ struct TimelineDistillStatus: Decodable {
 private extension HubAPI.OrganizeNowResult.Cooldown {
   var message: String {
     if kind == "budget" { return L10n.Settings.dailyUsageLimitNote }
+    if let end = ViewerTime.parse(until), let waiting = OrganizeNowNotice.waiting(kind: kind, until: end) { return waiting }
     return kind.map(ModelErrorText.plain) ?? L10n.Settings.summaryFailure
   }
 }

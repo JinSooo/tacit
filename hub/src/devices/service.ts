@@ -1064,6 +1064,19 @@ export class DeviceService {
       body: { request, already_organizing, cooldown: organizeNowCooldown(new DistillStore(this.hub), now) } };
   }
 
+  /**
+   * The phone follows its "organize now" request until it finishes, so a queue held by a model pause does not look
+   * like it quietly gave up. Only organize_now requests are visible here.
+   */
+  private organizeStatus(body: Record<string, unknown>) {
+    if (typeof body.request !== "string" || !body.request) throw new InputError("request 必须是请求编号");
+    const request = new DistillRequests(this.hub).get(body.request);
+    if (!request || request.kind !== "organize_now") return { request: null };
+    const { id, status, created_at, error, unfinished_drafts } = request;
+    return { request: { id, status, created_at, ...(error ? { error } : {}), ...(unfinished_drafts !== undefined ? { unfinished_drafts } : {}) },
+      cooldown: organizeNowCooldown(new DistillStore(this.hub), this.clock()) };
+  }
+
   private async runViewerOperation(route: ViewerOperation, actor: ViewerActor): Promise<Result> {
     const response = await this.viewerHandler!(route, actor);
     if (route.binary && response.ok) {
@@ -1230,6 +1243,7 @@ export class DeviceService {
       case "collector.status": return ok(this.saveCollectorStatus(device, body));
       case "timeline.catch-up": return ok(this.catchUpToday(device, body));
       case "timeline.organize-now": return this.organizeToday(device);
+      case "timeline.organize-status": return ok(this.organizeStatus(body));
       case "status.get": {
         if (this.deps.getStatus) return ok(this.deps.getStatus(role));
         const snapshot = this.viewerStatus?.(device) ?? hubStatus(this.hub, { sourceDevice: device, port: null, lanPort: this.open ? this.lanPort : null, now: this.clock(), relay: this.relay.status() });

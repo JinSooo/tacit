@@ -571,6 +571,13 @@
     <string name="organize_cooldown">模型服务暂时不可用。</string>
     <string name="organize_request_failed">没能请电脑开始整理，请稍后再试。</string>
     <string name="organize_computer_unavailable">暂时连不上电脑。</string>
+    <string name="organize_waiting_busy">模型服务这会儿太忙，%1$s 自动接着整理。</string>
+    <string name="organize_waiting_network">暂时连不上模型服务，%1$s 自动接着整理。</string>
+    <string name="organize_waiting_rate_limit">模型服务暂时限流，%1$s 自动接着整理。</string>
+    <string name="organize_waiting_quota">模型服务的额度用完了，%1$s 自动接着整理。</string>
+    <plurals name="organize_unfinished">
+        <item quantity="other">%1$s 段没整理成，下一轮自动再试。</item>
+    </plurals>
     <string name="conversation_line_actions">这句的操作</string>
     <string name="conversation_name_participant">这是谁…</string>
     <string name="conversation_edit_line">改这句…</string>

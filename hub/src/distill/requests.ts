@@ -18,11 +18,14 @@ export type RequestStatus = "queued" | "running" | "done" | "failed";
 export interface DistillRequest {
   id: string; kind: RequestKind; from?: string; to?: string; status: RequestStatus;
   created_at: string; started_at?: string; finished_at?: string; error?: string; progress?: { done: number; total: number };
+  /** 只有“现在整理”：做完时仍是草稿、下一轮会再试的段数。 */
+  unfinished_drafts?: number;
 }
 interface Row {
   id: string; kind: RequestKind; date_from: string | null; date_to: string | null; status: RequestStatus; created_at: string;
   started_at: string | null; finished_at: string | null; error: string | null; progress_done: number | null; progress_total: number | null;
   organize_now: number;
+  unfinished_drafts: string | null;
 }
 
 /** 默认范围：含今天在内的最近 30 天。 */
@@ -38,6 +41,7 @@ function decode(row: Row): DistillRequest {
   if (row.finished_at !== null) r.finished_at = row.finished_at;
   if (row.error !== null) r.error = row.error;
   if (row.progress_total !== null) r.progress = { done: row.progress_done ?? 0, total: row.progress_total };
+  if (row.organize_now && row.unfinished_drafts !== null) r.unfinished_drafts = Number(row.unfinished_drafts);
   return r;
 }
 
@@ -47,7 +51,9 @@ type RegenProgress = { dates: string[]; error?: ModelErrorCode };
 
 // This mode is local queue metadata. Keep the existing on-disk request kinds readable by older backups.
 const organizeMode = "EXISTS (SELECT 1 FROM distill_state WHERE k='organize_now_request:' || distill_requests.id)";
-const requestRows = `SELECT *, ${organizeMode} AS organize_now FROM distill_requests`;
+const unfinishedKey = (id: string) => `organize_now_unfinished:${id}`;
+const requestRows = `SELECT *, ${organizeMode} AS organize_now,
+  (SELECT v FROM distill_state WHERE k='organize_now_unfinished:' || distill_requests.id) AS unfinished_drafts FROM distill_requests`;
 const openRequests = "status IN ('queued','running')";
 
 export class DistillRequests {
@@ -143,6 +149,10 @@ export class DistillRequests {
 
   progress(id: string, done: number, total: number) {
     this.sql.prepare("UPDATE distill_requests SET progress_done=?,progress_total=? WHERE id=?").run(done, total, id);
+  }
+
+  noteUnfinishedDrafts(id: string, count: number) {
+    this.sql.prepare("INSERT INTO distill_state(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(unfinishedKey(id), String(count));
   }
 
   regenProgress(id: string): RegenProgress | null {

@@ -1804,6 +1804,13 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
           : { calls: 0, ok: true }; // Today's drafts now belong to the normal day-closing path.
         if (!result.ok) error = result.error ?? "unknown";
         requeue = result.more === true;
+        // 做完时还能重试的草稿（模型漏写、引用不对等）告诉点按钮的人，免得提示一消失就以为都整理好了。
+        if (result.ok && !requeue && req.from === today) {
+          const at = clock();
+          const left = incrementalReview(d.db, localDayStartAt(at), at, (store.day(today)?.detail ?? null) as ReviewDetail | null,
+            undefined, false, Date.parse(req.created_at) + 1).eligibleCount;
+          requests.noteUnfinishedDrafts(req.id, left);
+        }
         log(JSON.stringify({ request: req.id, organize_now: result }));
       // 打开时间线排的补整理，若排队后常规轮次已写过今天就跳过。
       } else if (req.kind === "regen_days" && req.from === today && req.to === today && !requests.regenProgress(req.id)

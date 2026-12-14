@@ -1685,7 +1685,7 @@ test("角色矩阵覆盖设备写入、投影、原文、AI、状态、编辑、
   const groups: [string[], DeviceRole[]][] = [
     [["ingest", "delete", "sync.ack", "audio.lines", "conversations.put", "collector.status", "relay", "operations.publish", "leave"], ["collect", "view", "admin"]],
     [["projection.pull", "projection.ack", "events.subscribe"], ["view", "admin", "agent"]],
-    [["records.get", "records.list", "history.segments", "conversations.detail", "timeline.query", "days.active", "timeline.catch-up", "timeline.organize-now"], ["view", "admin"]],
+    [["records.get", "records.list", "history.segments", "conversations.detail", "timeline.query", "days.active", "timeline.catch-up", "timeline.organize-now", "timeline.organize-status"], ["view", "admin"]],
     // 回归（2026-11-24）：查看设备经 agent.* 能读到私密原文。
     [["agent.now", "agent.get", "agent.search", "agent.append", "agent.audit_sync"], ["admin", "agent"]],
     [["status.get", "diagnostics.get"], ["view", "admin"]],
@@ -1738,7 +1738,7 @@ test("查看设备能发现在整理：和 Mac 按钮同一个请求，重复点
   const hub = await runningHub();
   try {
     const viewer = await hub.pair("view"), second = await hub.pair("view"), phone = await hub.pair();
-    type Reply = { request: { id: string; kind: string; status: string }; already_organizing: boolean; cooldown: unknown };
+    type Reply = { request: { id: string; kind: string; status: string; created_at: string }; already_organizing: boolean; cooldown: unknown };
     const organize = (client: typeof viewer, body: Record<string, unknown> = {}) =>
       client.send<Reply>("timeline.organize-now", body, { ts: new Date(hub.time()).toISOString() });
     const requests = () => new DistillRequests(hub.db).list();
@@ -1753,6 +1753,19 @@ test("查看设备能发现在整理：和 Mac 按钮同一个请求，重复点
     expect(await organize(second, { extra: true })).toMatchObject({ status: 200, body: { request: { id }, already_organizing: true } });
     expect(requests()).toHaveLength(1);
     expect((await organize(phone)).status).toBe(403);
+
+    // 2026-12-14 用户报告：手机上点了只转两分钟就回到原样。手机按编号跟着这次请求，直到做完。
+    const status = (client: typeof viewer, request: unknown) =>
+      client.send<{ request: Record<string, unknown> | null; cooldown?: unknown }>("timeline.organize-status", { request }, { ts: new Date(hub.time()).toISOString() });
+    expect(await status(viewer, id)).toMatchObject({ status: 200, body: { request: { id, status: "queued" }, cooldown: null } });
+    const queue = new DistillRequests(hub.db);
+    queue.noteUnfinishedDrafts(id, 2);
+    queue.finish(id, undefined, hub.time());
+    expect((await status(second, id)).body.request).toEqual({ id, status: "done", created_at: first.body.request.created_at, unfinished_drafts: 2 });
+    const other = queue.create({ kind: "regen_days", from: today, to: today }, hub.time()).request.id;
+    expect((await status(viewer, other)).body).toEqual({ request: null });
+    expect((await status(viewer, 7)).status).toBe(400);
+    expect((await status(phone, id)).status).toBe(403);
   } finally { await hub.dispose(); }
 });
 

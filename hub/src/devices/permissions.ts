@@ -23,7 +23,7 @@ export const projectionReads = new Set(["records.get", "records.list", "records.
 const agentOps = new Set(["agent.now", "agent.get", "agent.search", "agent.timeline", "agent.context", "agent.append", "agent.audit_sync"]);
 const statusOps = new Set(["status.get", "diagnostics.get"]);
 /** A view device may ask the hub to catch up or organize today's timeline, as the Mac window does; other distill requests stay admin-only. */
-export const projectionRequests = new Set(["timeline.catch-up", "timeline.organize-now"]);
+export const projectionRequests = new Set(["timeline.catch-up", "timeline.organize-now", "timeline.organize-status"]);
 /** 问问只读非私密原文、不写记录，查看及以上权限可用。 */
 const viewOps = new Set(["ask", "settings.copy"]);
 export const historyImportOps = new Set([

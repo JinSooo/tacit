@@ -34,7 +34,7 @@ export interface HubStatus {
     last_error: { at: string; tier: string | null; error: string; recovered: boolean; tier_last_ok_at?: string | null } | null;
     last_ok_at: string | null;
     config_error?: string | null;
-    cooldown: { until: string; kind: "rate_limited" | "quota" | "network" | "budget" } | null;
+    cooldown: { until: string; kind: "rate_limited" | "quota" | "network" | "timeout" | "server_error" | "budget" } | null;
   };
   collector: (CollectorUpdate & { outbox_bytes: number; outbox_dropped: number; outbox_degraded: boolean; hub_busy?: number; queue_peak?: number }) | null;
   llm_today: { date: string; total: Omit<TierUsage, "tier" | "models">; by_tier: TierUsage[]; used_tokens: number; token_limit: number | null };
@@ -62,7 +62,7 @@ export const englishStatusNames = {
   pending: { project: "New project", merge: "Possible duplicate project", thread_done: "Task completion", voice: "New voice" },
   request: { queued: "Queued", running: "In progress", done: "Completed", failed: "Failed" },
   speaker: { new: "New", asked: "To confirm", confirmed: "Confirmed", ignored: "Ignored", merged: "Merged" },
-  cooldown: { rate_limited: "too many requests", quota: "model quota reached", network: "model service is unreachable" },
+  cooldown: { rate_limited: "too many requests", quota: "model quota reached", network: "model service is unreachable", timeout: "model service is busy", server_error: "model service is busy" },
   source: {
     "mac.audio": "Conversation", "mac.screen": "Screen", "mac.app": "App", "mac.clipboard": "Clipboard", "mac.file": "File", "mac.calendar": "Calendar", "mac.wechat": "WeChat",
     "mac.shell": "Terminal", "mac.git": "Git", "mac.browser": "Browser", ...AGENT_SESSION_NAMES,
@@ -115,7 +115,7 @@ export function errorName(error: string | null, lang: Lang = "zh"): string {
   return Object.hasOwn(names, code) ? names[code]! : names.unknown!;
 }
 /** 冷却原因的短说法，接在“因……”后面。 */
-export const cooldownNames: Record<string, string> = { rate_limited: "请求太频繁", quota: "额度用完", network: "连不上模型服务" };
+export const cooldownNames: Record<string, string> = { rate_limited: "请求太频繁", quota: "额度用完", network: "连不上模型服务", timeout: "模型服务太忙", server_error: "模型服务太忙" };
 /**
  * 和 Mac 同一条规则判断要不要标红：要用户处理的立即标红；会自动重试的，出错那一档连续 1 小时没成功才标红。
  * 其余照样列出（状态页兼作排障），用灰字。

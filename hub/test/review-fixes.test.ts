@@ -40,14 +40,16 @@ test("归属坏批次保留待重试，后续批次仍能处理，日志不带�
 
 for (const [error, kind] of [
   ["Usage: codex exec [OPTIONS]", null], ["context length exceeded", null], ["output token limit exceeded", null],
-  ["request time limit exceeded", "network"], ["cli_network", "network"], ["HTTP 429", "rate_limited"], ["rate_limit_exceeded", "rate_limited"],
+  ["request time limit exceeded", "timeout"], ["cli_network", "network"], ["HTTP 429", "rate_limited"], ["rate_limit_exceeded", "rate_limited"],
   ["You've hit your 5-hour limit", "quota"], ["insufficient_quota", "quota"],
-] as const) test(`冷却识别额度、限流和超时：${error}`, async () => {
+  // 2026-12-14 用户报告：MiniMax 过载时每轮照发，一小时失败 38 次。529 一次就暂停，其他 5xx 仍只算单次失败。
+  ["HTTP 529: overloaded", "server_error"], ["HTTP 503: proxy service unavailable", null],
+] as const) test(`冷却识别额度、限流、过载和超时：${error}`, async () => {
   const store = new DistillStore(context().db);
   let calls = 0;
   const llm = withModelCooldown({ async complete() { calls++; return { ok: false, error, ms: 1 }; } }, store, Date.now);
   const request = { tier: "minute" as const, system: "", prompt: "", schema: {} };
-  if (kind === "network") await llm.complete(request);
+  if (kind === "network" || kind === "timeout") await llm.complete(request);
   if (kind) {
     await expect(llm.complete(request)).rejects.toThrow(kind);
     await expect(llm.complete(request)).rejects.toThrow(kind);
@@ -56,7 +58,7 @@ for (const [error, kind] of [
     await llm.complete(request); await llm.complete(request);
     expect(store.getState("llm_cooldown")).toBeNull();
   }
-  expect(calls).toBe(kind === "quota" || kind === "rate_limited" ? 1 : 2);
+  expect(calls).toBe(kind === "quota" || kind === "rate_limited" || kind === "server_error" ? 1 : 2);
 });
 
 test("HTTP 500 记录诊断位置和代码，不记录正文、检索词或令牌", async () => {

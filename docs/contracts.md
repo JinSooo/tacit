@@ -511,7 +511,8 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 - 表 `distill_requests(id, kind, date_from, date_to, status, created_at, started_at, finished_at, error, progress_done, progress_total)`。
 - **领取**：常驻循环每 5 秒在一个 immediate 事务里取最早的 `queued` 置为 `running`，执行完置 `done`，出错置 `failed` 并写 `error`。执行完一条立刻再看队列。进程启动时把遗留的 `running` 标为 `failed`（`error=提炼进程中断`），用户可以重新提交。常驻进程没在跑时请求一直是 `queued`。
 - **regen_days**：请求体 `{"kind":"regen_days","from":"YYYY-MM-DD","to":"YYYY-MM-DD"}`，必须提供合法本地日期，from ≤ to，闭区间最多 31 天。把范围内有原始记录的日期（含尚无 days 行的日期）标为 needs_regen=1，依次只调用日整理；不切片、不归属、不更新事项、项目和原始记录。历史日期用原全天流程。请求中的本地今天立即润色已安静满 30 分钟的段，再按变化检查当天概述，尊重各自的 `nightly` 设置。progress 为已尝试天数 / 有记录的总天数。单日失败继续下一天，失败日期保持 needs_regen=1 供常规轮次重试；有失败时请求为 failed，error 保存固定错误类别，否则 done。只含今天的请求开始执行时，若排队后今天已被整理过，直接以 done 结束、不调用模型。
-- **organize_now**（2026-12-10）：请求体只有 `{"kind":"organize_now"}`，带日期范围 400。按中枢时钟取今天，把今天到现在为止的草稿段都当作已结束，立即润色，不等安静 30 分钟。同一设备 5 分钟内重复请求返回上一次的请求；今天已有未结束的 organize_now 时合并进去。返回 `{ request, already_organizing, cooldown }`，新入队 202，否则 200；`cooldown` 是当前生效的模型冷却或用量上限（`{ kind, until }`）；都没有、但整理模型还没配好时为 `{ kind: "config_error", until: 1 分钟后 }`，由整理循环每几秒复查的 `llm_config_error` 决定；其余情况为 `null`。执行时若日期已不是今天，直接以 done 结束，由当天收尾负责。
+- **organize_now**（2026-12-10）：请求体只有 `{"kind":"organize_now"}`，带日期范围 400。按中枢时钟取今天，把今天到现在为止的草稿段都当作已结束，立即润色，不等安静 30 分钟。同一设备 5 分钟内重复请求返回上一次的请求；今天已有未结束的 organize_now 时合并进去。返回 `{ request, already_organizing, cooldown }`，新入队 202，否则 200；`cooldown` 是当前生效的模型冷却或用量上限（`{ kind, until }`）；都没有、但整理模型还没配好时为 `{ kind: "config_error", until: 1 分钟后 }`，由整理循环每几秒复查的 `llm_config_error` 决定；其余情况为 `null`。执行时若日期已不是今天，直接以 done 结束，由当天收尾负责。做完时请求带 `unfinished_drafts`：点击前开始、这次没整理成、下一轮会再试的草稿段数（2026-12-14）。
+- 模型冷却的 `kind`（2026-12-14）：`rate_limited` 30 分钟、`quota` 2 小时（两者从 Retry-After，最多 6 小时）；`server_error` 只由 HTTP 529 过载触发，15 分钟，从 Retry-After；一轮内连续两次超时或连不上分别为 `timeout`、`network`，15 分钟。
 - 查看设备不能直接放请求，只能经设备 op `timeline.catch-up` 为中枢的今天入一条 `regen_days`，或经 `timeline.organize-now` 入一条 organize_now（见 6.9「Android 查看端」）。
 - **round**：立即跑一轮常规增量（快慢档判断与定时轮次相同），并把下一次定时轮次顺延 15 分钟。
 - **backfill**：范围取 `[from 当天 0 点, to 次日 0 点)` 与 `enabled_ms` 之前的交集，按天切片（与 `--backfill` 同一套逻辑），`progress` 是已切的天数 / 范围内有记录的天数；已在片段里的记录由 `frame_records` 排除，所以重复整理同一范围不会重复切。切完接着跑一轮慢档（归线程、线程、项目、日记），处理不完的由后续常规轮次继续。启用之后的记录归增量处理，范围外的历史（例如"导入全部历史"导入的旧记录）不提炼。
@@ -1157,7 +1158,8 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 - 时间线按天显示概述、已整理段落和当天草稿，按手机本地日和私密分组先建立本机对话行，音频索引过期但有本机转写也建行。逐段用 record_ids 对照这部手机实际录制的根 ID；全部为本机的重复投影仅保留相应本机行。混合段保留一次标题、描述及远端原文入口，内嵌每场匹配的本机对话入口，离线可读，不再另列同场。按手机本地日去重。同一场命中当天多个混合段时，按该日列表既定顺序仅在第一个匹配段放本机入口，其余段仍保留共享内容。跨日不移动本机行，也不把不同段或日期的 ID 汇总成覆盖证明。根 ID 缺失或无法可靠归属的旧段独立保留，不按时刻、标题或设备类别推断。多台设备出现在当天时间线时，简约档提供设备筛选，默认显示全部设备，筛选后只显示所选设备的段和本机录音，概述也随之收起；没有 `devices` 的旧缓存段继续显示以保持兼容。点开中枢段按需调用 `records.get`，带 `include_corrections` 以显示最新的修正，不传 `include_private`，原文只存在当前详情页内存，离页或失效时清除。经信箱的投影和原文读取回复不进入手机持久同步日志。
 - 补整理今天（2026-12-05）：今天的时间线在前台显示时，手机按 Mac、Windows 同一条规则判断（样例 `schema/fixtures/timeline-catch-up.json`：有草稿、`detail.cutoff` 落后至少 30 分钟、这台手机 30 分钟内没请求过），发 `timeline.catch-up { date }`，`date` 是草稿所在 `day` 实体的日期（中枢的今天）。中枢只受理自己的今天，每台设备 30 分钟最多一次（记在内存，重启后可提前一次），按 4.8 入一条 `regen_days`（from = to = 今天），同类请求在排队或执行时合并。返回 `{ request: { id, status } | null }`，`null` 表示不是今天或未到间隔；日期格式非法 400。直连收到请求对象后前台每 10 秒刷新一次，直到当天的已整理部分（`cutoff`、概述、已整理段）变化或满 3 分钟；经信箱只投递不等回复，结果随下一次下推到达，回复由下一次扫信箱删除。旧中枢不认识这个 op，回 400，手机忽略。
 - 认群名（2026-12-11）：手机导入微信转发、本机没记住这个群时，发 `wechat.forward.match { messages: [{ sender, t, body }] }`（1–200 条，`t` 为毫秒，只送纯图片、纯视频以外的消息）。中枢把消息按相邻间隔超过 60 分钟切段，在每段前后 60 分钟内的非私密微信记录里按聊天分组，用上文“微信导入去重”的对齐逐个比较（按其中“手机问群名”的放宽条件）；覆盖率（同上文归并）至少一半的段按聊天累加对数，合计最多、至少 2 条（只有 1 条时 1 条）、且不和第二名并列的聊天胜出。聊天名的别名也只用非私密记录，转发名或归并目标里有私密记录的归并不用，回 `{ chat, speakers }`；`chat` 为归并别名后最常见的写法，没有可信答案时为 null；`speakers` 只列对上的发言人，值为 `me` 或 `other`，同一人两种都有时不列。只读，`view`、`admin` 可用，只采集的设备回 403，旧中枢回 400。手机只在 `view`、`admin` 角色时发，只送时间最近的 200 条，发言人截到 512、正文截到 20000 个 UTF-16 码元；从排队到收到回答一共最多等 5 秒，等待期间配对换了电脑就不发，失败或超时照旧请用户填写。
-- 现在整理（2026-12-10）：手机首页看今天、有草稿时，草稿数量后面带“现在整理”。点按发 `timeline.organize-now {}`，中枢按 4.8 的 organize_now 处理（设备键是这台手机），回 202 或 200 和 `{ request, already_organizing, cooldown }`；请求体里的其他字段忽略。手机按 `cooldown.kind` 显示冷却原因，直到 `until`。旧中枢不认识这个 op 回 400，只采集的设备回 403，手机收到 400、403、404 时隐藏入口。
+- 现在整理（2026-12-10）：手机首页看今天、有草稿时，草稿数量后面带“现在整理”。点按发 `timeline.organize-now {}`，中枢按 4.8 的 organize_now 处理（设备键是这台手机），回 202 或 200 和 `{ request, already_organizing, cooldown }`；请求体里的其他字段忽略。手机按 `cooldown.kind` 显示冷却原因和 `until` 的钟点，直到 `until`。旧中枢不认识这个 op 回 400，只采集的设备回 403，手机收到 400、403、404 时隐藏入口。
+- 跟着现在整理（2026-12-14）：手机每 10 秒发 `timeline.organize-status { request }`，直到请求结束。回 `{ request: { id, status, created_at, error?, unfinished_drafts? }, cooldown }`；编号不是 organize_now 时 `{ request: null }`，`request` 不是字符串 400。旧中枢回 400，手机改回等草稿变化。
 
 #### 6.9.7 实现说明与边界
 
@@ -1340,6 +1342,7 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 | 跨设备编辑与纠错（`records.create`、`segment.correct`、`facts.*`、`pending.*`、`distill.request/list`） | 禁止 | 禁止 | 允许 | 禁止 |
 | 补整理今天（`timeline.catch-up`，见 6.9「Android 查看端」） | 禁止 | 允许（只限中枢的今天，每台 30 分钟一次） | 允许 | 禁止 |
 | 现在整理（`timeline.organize-now`，见 6.9「Android 查看端」） | 禁止 | 允许（只限中枢的今天，每台 5 分钟一次） | 允许 | 禁止 |
+| 跟着现在整理（`timeline.organize-status`） | 禁止 | 允许（只读 organize_now 请求） | 允许 | 禁止 |
 | 跨设备删除与移除项目（`delete` 任意设备、`segment.delete`、`project.remove`） | 禁止 | 禁止 | 允许（真删按 6.11.4 限流） | 禁止 |
 | 状态查看（`status.get`、`diagnostics.get`） | 禁止 | 允许（只读概况） | 允许（完整） | 禁止 |
 | 设置、密钥、审计、设备管理（`settings.*`、`devices.*`、`runtime.*`、`audit.list`、`settings.security-events.*`、`audio.settings.*`、`audio.purge`、`speakers.list`、`audio.sample.get`） | 禁止 | 禁止 | 允许 | 禁止 |

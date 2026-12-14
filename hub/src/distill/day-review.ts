@@ -1313,6 +1313,7 @@ export function incrementalReview(hub: HubDB, start: number, now: number, detail
 
   return {
     items, ready, preserved, pending, omittedIds, boundaries, refreshed: kept.refreshed, moreReady: eligible.length > ready.length,
+    eligibleCount: eligible.length,
     drafts: () => pending.map(({ candidate, snapshot }) => draftItem(candidate, snapshot.id, snapshot.record_ids)),
     segments: () => windows.flatMap(({ rows, candidates }) => {
       const selected = candidates.filter(candidate => readyByCandidate.has(candidate));

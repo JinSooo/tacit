@@ -363,10 +363,31 @@ test("常规轮次连续两次超时后停止，下一轮仍遵守冷却", async
   await tick(now);
   expect(calls).toBe(2);
   const cooldown = store.getState<{ until: string; kind: string }>("llm_cooldown")!;
-  expect(cooldown.kind).toBe("network");
+  expect(cooldown.kind).toBe("timeout");
   expect(Date.parse(cooldown.until)).toBe(now + HOUR / 4);
   await tick(now + HOUR / 4 - 1000);
   expect(calls).toBe(2);
+});
+
+// 2026-12-14 用户报告：MiniMax 过载的一小时里每轮还把剩下的请求一个个发出去，失败数堆到 43 次。
+test("常规轮次遇到 529 过载只发一次就暂停 15 分钟", async () => {
+  const now = day("2026-11-09", 12);
+  for (const date of ["2026-11-03", "2026-11-04", "2026-11-05"]) {
+    ctx.db.ingest([fixture({ source: "codex.session", source_ref: date, t_start: new Date(day(date)).toISOString(), body: "[我] 核对合成图例。" })]);
+    store.upsertDay({ date, needs_regen: 1 });
+  }
+  store.setState("cursor_ms", now);
+  let calls = 0;
+  const llm: LLM = { async complete() { calls++; return { ok: false, error: "HTTP 529: overloaded", ms: 5 }; } };
+  const state: LoopState = { lastRound: 0, enabledDefault: now };
+  const tick = (at: number) => distillTick({ ...deps(at), llm }, state, at);
+  await tick(now);
+  expect(calls).toBe(1);
+  const cooldown = store.getState<{ until: string; kind: string }>("llm_cooldown")!;
+  expect(cooldown.kind).toBe("server_error");
+  expect(Date.parse(cooldown.until)).toBe(now + HOUR / 4);
+  await tick(now + HOUR / 4 - 1000);
+  expect(calls).toBe(1);
 });
 
 test("已有一天完成时额度冷却保留进度，进程恢复后只重跑剩余日期", async () => {

@@ -11,7 +11,8 @@ import type { DistillStore } from "./store.ts";
 const KEY = "llm_cooldown";
 const MIN = 60_000;
 const MAX_COOLDOWN = 6 * 60 * MIN;
-const duration = { rate_limited: 30 * MIN, quota: 120 * MIN, network: 15 * MIN };
+// server_error 只由过载（529）触发；timeout、network 是一轮内连续两次没回应或连不上。
+const duration = { rate_limited: 30 * MIN, quota: 120 * MIN, network: 15 * MIN, timeout: 15 * MIN, server_error: 15 * MIN };
 export type CooldownKind = keyof typeof duration | "budget" | "config_error";
 type Cooldown = { until: string; kind: CooldownKind };
 
@@ -114,10 +115,15 @@ export function withModelCooldown(llm: LLM, store: DistillStore, now: () => numb
       }
       if (category === "config_error") throw new ModelCooldown("config_error");
       networkFailures = category === "network" || category === "timeout" ? networkFailures + 1 : 0;
-      const kind = category === "quota" || category === "rate_limited" ? category : networkFailures >= 2 ? "network" : null;
+      // 529 是服务明说自己过载，这一轮剩下的请求只会一个个被拒（2026-12-14 MiniMax 一小时 529 了 38 次）。
+      // 503 等其他 5xx 常是中转站对单个请求出错，照旧只算这一次失败。
+      const overloaded = error === "server_error:529";
+      const kind: keyof typeof duration | null = category === "quota" || category === "rate_limited" ? category
+        : overloaded ? "server_error"
+        : networkFailures >= 2 ? category === "timeout" ? "timeout" : "network" : null;
       if (kind) {
         const clock = now();
-        const retry = kind !== "network" && result.retryAfterMs ? result.retryAfterMs : 0;
+        const retry = kind !== "network" && kind !== "timeout" && result.retryAfterMs ? result.retryAfterMs : 0;
         const delay = Math.max(duration[kind], Math.min(retry, MAX_COOLDOWN));
         // 本地 ISO 字符串的精度是秒。通常向上取整，且严格遵守 6 小时上限。
         const until = Math.min(Math.ceil((clock + delay) / 1000), Math.floor((clock + MAX_COOLDOWN) / 1000)) * 1000;

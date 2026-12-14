@@ -225,6 +225,8 @@ public struct DistillRequestInfo: Decodable, Equatable, Identifiable, Sendable {
   public let finishedAt: String?
   public let error: String?
   public let progress: Progress?
+  /// 只有“现在整理”：做完时仍是草稿、下一轮会再试的段数。
+  public let unfinishedDrafts: Int?
 
   public var finished: Bool { status == "done" || status == "failed" }
   /// 界面上的一行状态。常驻提炼进程没在跑时请求会一直排队，如实显示。
