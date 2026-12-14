@@ -1487,6 +1487,37 @@ test("originals are cacheable for viewers and each kind of source change withdra
   } finally { await hub.dispose(); }
 });
 
+test("a corrected or excluded record's day is pushed after its withdrawal, so a viewer keeps the day", async () => {
+  const hub = await runningHub();
+  try {
+    const viewer = await hub.pair("view", "android");
+    const at = hub.time() - minute;
+    const roots = ["correct", "exclude"].map((scenario, i) => fixture({ source: "mac.audio", kind: "span", capture: { method: "asr" },
+      t_start: new Date(at + i * 1000).toISOString(), t_end: new Date(at + (i + 1) * 1000).toISOString(),
+      body: `[10:00:00] 我：检查${scenario}样件。` }));
+    expect(hub.db.ingest(roots).accepted).toBe(roots.length);
+    let cursor = (await viewer.send<ProjectionPage>("projection.pull", { cursor: 0 })).body;
+    const date = localDateString(at);
+    for (const [i, root] of roots.entries()) {
+      if (i === 0) {
+        const correction = fixture({ source: "manual.correction", corrects: root.id, capture: { method: "manual" },
+          t_start: new Date(hub.time()).toISOString(), body: "[10:00:00] 我：检查新版样件。" });
+        expect(hub.db.ingest([correction]).accepted).toBe(1);
+      } else {
+        expect(projectionWithdrawal(hub.db.db, () =>
+          markDistillExclusions(new DistillStore(hub.db), new Set([root.id]), hub.time()))).toBe(1);
+      }
+      const next = (await viewer.send<ProjectionPage>("projection.pull", { cursor: cursor.cursor, epoch: cursor.epoch })).body;
+      const gone = next.changes.findIndex(change => change.kind === "record_gone" && change.id === root.id);
+      const day = next.changes.findLastIndex(change => change.kind === "day" && change.id === date);
+      // A viewer drops every day that references a withdrawn record; the day must arrive again afterwards.
+      expect(gone).toBeGreaterThanOrEqual(0);
+      expect(day).toBeGreaterThan(gone);
+      cursor = next;
+    }
+  } finally { await hub.dispose(); }
+});
+
 test("records.get can omit a root's source and limit each body's code points across pages", () => {
   const ctx = setup();
   try {

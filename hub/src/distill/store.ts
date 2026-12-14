@@ -1002,9 +1002,10 @@ export class DistillStore {
     removeSummariesOf(this.hub, root);
     const date = localDateString(Date.parse(original.t_start));
     this.sql.prepare("UPDATE days SET needs_regen=1 WHERE date=?").run(date);
+    // Withdraw first: a viewer drops every day that references a withdrawn record, so the day must follow.
+    for (const recordId of ids) withdrawProjectionRecord(this.sql, recordId);
     touchProjectionDay(this.sql, date);
     this.touchSpanningProjectionDrafts(original, Date.now());
-    for (const recordId of ids) withdrawProjectionRecord(this.sql, recordId);
   }
 
   private touchSpanningProjectionDrafts(record: Pick<StoredRecord, "t_start" | "t_end">, now: number) {
@@ -1182,11 +1183,16 @@ export class DistillStore {
     for (const id of frameThreads) this.refreshThreadFrameStats(id);
     if (frameThreads.size) this.archiveEmptyWithdrawnThreads();
     for (const id of projects) this.setState(`project_evidence_at:${id}`, null);
-    for (const day of new Set([date, ...times.map(at => localDateString(Date.parse(at))), localDateString(now)])) {
+    for (const summary of summaries) for (const id of JSON.parse(summary.record_ids) as string[]) ids.add(id);
+    // Withdraw first: a viewer drops every day that references a withdrawn record, so those days must follow.
+    for (const id of ids) withdrawProjectionRecord(this.sql, id);
+    const summarized = [...ids].flatMap(id => {
+      const record = this.hub.stored(id);
+      return record ? [localDateString(Date.parse(record.t_start))] : [];
+    });
+    for (const day of new Set([date, ...times.map(at => localDateString(Date.parse(at))), ...summarized, localDateString(now)])) {
       touchProjectionDay(this.sql, day);
     }
-    for (const summary of summaries) for (const id of JSON.parse(summary.record_ids) as string[]) ids.add(id);
-    for (const id of ids) withdrawProjectionRecord(this.sql, id);
   }
 
   removeRecords(records: { id: string; time: string }[], replacingAudio = false) {
