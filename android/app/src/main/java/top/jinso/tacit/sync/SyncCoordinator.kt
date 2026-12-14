@@ -70,7 +70,8 @@ internal class SyncCoordinator(
     private data class PendingPair(val invite: Invitation, val keys: AsymmetricCipherKeyPair, val relay: RelayPairRequest)
     private var pendingPair: PendingPair? = null
     private val vault get() = openVault()
-    private val timelineCache = TimelineCache(timelineDisk, deletedRecords = { vault.deletedRecordIds(it) })
+    private val timelineCache = TimelineCache(timelineDisk, deletedRecords = { vault.deletedRecordIds(it) },
+        originals = EncryptedTimelineOriginalDisk(app))
     private val timeline = TimelineSync(timelineCache)
     private val relayBackoff = RelayRateLimit(SystemClock::elapsedRealtime)
     private val recentPublisher = RecentOperationPublisher()
@@ -566,13 +567,19 @@ internal class SyncCoordinator(
         }
     }
 
+    suspend fun cachedTimelineOriginals(ids: Set<String>, access: TimelineOriginalAccess): List<TimelineOriginal> = withContext(Dispatchers.IO) {
+        val data = vault.syncConnection()?.takeUnless { it.optBoolean("removed") } ?: return@withContext emptyList()
+        timelineCache.readOriginals(timelineOwner(data), ids, access)
+    }
+
     suspend fun timelineOriginals(
-        ids: Set<String>, pinnedVersion: String? = null, expectedViewer: SyncDestination? = null,
+        ids: Set<String>, access: TimelineOriginalAccess, pinnedVersion: String? = null, expectedViewer: SyncDestination? = null,
     ): List<TimelineOriginal> = withContext(Dispatchers.IO) {
         originalReads.withLock {
             val data = vault.syncConnection()?.takeUnless { it.optBoolean("removed") } ?: throw DeviceRemoved()
             if (expectedViewer != null && data.askViewer() != expectedViewer) throw DeviceRemoved()
             val lastInvalidation = timelineSnapshots.value.invalidation
+            val snapshot = timelineCache.originalSnapshot(timelineOwner(data), access, pinnedVersion)
             val config = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
             try {
                 val originals = withTimelineTransport(data, config) { send -> readTimelineOriginals(ids, pinnedVersion, send) }
@@ -580,6 +587,7 @@ internal class SyncCoordinator(
                 if (current == null || current.optBoolean("removed") || timelineOwner(current) != timelineOwner(data) ||
                     timelineSnapshots.value.invalidation != lastInvalidation ||
                     (expectedViewer != null && current.askViewer() != expectedViewer)) throw RelayWaiting()
+                if (snapshot != null) timelineCache.saveOriginals(snapshot, ids, originals)
                 originals
             } catch (error: DeviceRemoved) {
                 updateAfterOriginalFailure(data) { markRemoved(it) }

@@ -69,6 +69,7 @@ import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.localizeTranscriptLines
 import top.jinso.tacit.sync.TimelineItem
 import top.jinso.tacit.sync.TimelineOriginal
+import top.jinso.tacit.sync.TimelineOriginalAccess
 import top.jinso.tacit.ui.components.Caption
 import top.jinso.tacit.ui.components.PageBar
 import top.jinso.tacit.ui.components.ProgressLine
@@ -283,10 +284,9 @@ internal fun TimelineDetails(
     val item = entry.segment.item
     val local = entry.localRows
     val remoteIds = entry.remoteRoots
-    // The previous result stays on screen while a sync change is refetched; rows are keyed by record ID,
-    // so a retracted original leaves and the rest move up. A failed refetch clears it, like the Mac.
-    var fetched by remember(item.id) { mutableStateOf<List<TimelineOriginal>?>(null) }
-    val originals = fetched?.filter { it.id in remoteIds }
+    // A withdrawal invalidates live results as well as the disk copy. Reload any unaffected originals from disk.
+    var fetched by remember(item.id, remoteIds, invalidation) { mutableStateOf<List<TimelineOriginal>?>(null) }
+    val originals = fetched
     var offline by remember(remoteIds, invalidation) { mutableStateOf(false) }
     // Why the originals could not be read, and how many tries failed: a known lack of network is said at once.
     var noNetwork by remember(remoteIds, invalidation) { mutableStateOf(false) }
@@ -306,35 +306,43 @@ internal fun TimelineDetails(
             retries.tryReceive()
             connectivity.registerDefaultNetworkCallback(callback)
             try {
+                fetched = try {
+                    app.sync.cachedTimelineOriginals(remoteIds, TimelineOriginalAccess.DETAIL).takeIf { it.isNotEmpty() }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    null
+                }
                 while (true) {
                     offline = false
                     noNetwork = activeNetwork.get() == null
                     if (noNetwork) {
                         // No network at all: waiting out every address and the mailbox would only keep a spinner up.
-                        fetched = null
-                        offline = true
-                        failures++
+                        if (fetched == null) {
+                            offline = true
+                            failures++
+                        }
                         retries.receive()
                         continue
                     }
                     try {
-                        fetched = app.sync.timelineOriginals(remoteIds)
+                        fetched = app.sync.timelineOriginals(remoteIds, TimelineOriginalAccess.DETAIL)
                         failures = 0
                         break
                     } catch (error: CancellationException) {
                         throw error
                     } catch (_: Exception) {
-                        fetched = null
-                        offline = true
-                        failures++
+                        if (fetched == null) {
+                            offline = true
+                            failures++
+                        }
                         retries.receive()
                     }
                 }
-                // Keep the result only while this detail page is visible.
+                // Keep the live result only while this detail page is visible.
                 awaitCancellation()
             } finally {
                 connectivity.unregisterNetworkCallback(callback)
-                // Leaving the screen drops the result; a restart for a sync change keeps it until the refetch lands.
                 if (owner?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != true) fetched = null
                 offline = false
             }

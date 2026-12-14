@@ -631,6 +631,7 @@ export class Projection {
   private recordsGet(body: Record<string, unknown>, max: number, includePrivate: boolean, publicCorrectionsOnly = false) {
     if (!Array.isArray(body.ids) || !body.ids.length || body.ids.length > 50) throw new InputError("ids 必须是 1–50 个记录 ID");
     const ids = [...new Set(body.ids.map(recordID))];
+    this.visibility.clear();
     const corrections = body.include_corrections === true;
     const missing: string[] = [];
     const records: object[] = [];
@@ -661,6 +662,9 @@ export class Projection {
     for (; index < ids.length; index++, part = 0, offset = 0) {
       const id = ids[index]!, record = this.hub.get(id);
       if (!record) { missing.push(id); continue; }
+      const family = [id, ...record.corrections.map(entry => entry.id)];
+      if (!publicCorrectionsOnly) this.checkVisibility(family);
+      const cacheable = !publicCorrectionsOnly && family.every(version => this.public(version));
       const versions = (includePrivate || this.public(id)) && corrections
         ? [record, ...record.corrections.filter(entry => !publicCorrectionsOnly || this.public(entry.id))]
         : [record];
@@ -673,7 +677,8 @@ export class Projection {
         const visible = includePrivate || this.public(entry.id);
         const { id: version, device, source, kind, t_start, t_end, title, source_ref, context, people, capture, sensitivity, redactions, corrects, t_received } = entry;
         const meta = visible ? { id: version, device, source, kind, t_start, t_end, title, source_ref, context, people, capture,
-          sensitivity, redactions, corrects, t_received, schema: entry.schema, body_expired: entry.body_expired }
+          sensitivity, redactions, corrects, t_received, schema: entry.schema, body_expired: entry.body_expired,
+          ...(cacheable ? { cacheable: true } : {}) }
           : { id: version, redacted_private: true };
         const points = visible ? Array.from(entry.body) : [];
         const edits = visible && relisten?.revision_id === version && relisten.lines.length

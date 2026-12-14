@@ -129,6 +129,9 @@ internal data class TimelineOriginal(
     // A present line index with a null value is collapsed.
     val relisten: Map<Int, String?> = emptyMap(),
     val bodyExpired: Boolean = false,
+    val app: String? = null,
+    val end: Instant? = null,
+    val cacheable: Boolean = false,
 )
 
 private data class TimelineOriginalVersion(
@@ -153,8 +156,7 @@ private data class TimelineOriginalVersion(
 }
 
 /**
- * Results belong to the requesting detail page. This reader has no storage or relay journal.
- * A corrected record shows its latest correction, as on the computer.
+ * Assemble complete versions before handing them to the caller. A corrected record shows its latest correction.
  */
 internal suspend fun readTimelineOriginals(
     ids: Set<String>, pinnedVersion: String? = null, send: TimelineRequest,
@@ -164,6 +166,7 @@ internal suspend fun readTimelineOriginals(
     while (true) {
         val records = linkedMapOf<String, TimelineOriginal>()
         val versions = mutableMapOf<String, MutableMap<Pair<Instant, String>, TimelineOriginalVersion>>()
+        val uncacheable = mutableSetOf<String>()
         try {
             for (batch in ids.chunked(50)) {
                 val body = JSONObject().put("ids", JSONArray(batch)).put("include_corrections", true)
@@ -175,9 +178,12 @@ internal suspend fun readTimelineOriginals(
                         // Corrections follow in rows of their own that carry only the record's ID.
                         val corrections = record.optJSONArray("corrections")?.objects()
                         for (version in corrections ?: listOf(record)) {
+                            if (version.opt("cacheable") != true) uncacheable.add(id)
                             if (version.optBoolean("redacted_private")) continue
                             if (corrections == null) records.getOrPut(id) {
-                                TimelineOriginal(id, record.getString("source"), record.optionalString("title").orEmpty(), "", start(record))
+                                TimelineOriginal(id, record.getString("source"), record.optionalString("title").orEmpty(), "", start(record),
+                                    app = record.optJSONObject("context")?.optionalString("app"),
+                                    end = record.optionalString("t_end")?.let { OffsetDateTime.parse(it).toInstant() })
                             }
                             val key = if (corrections == null) Instant.MIN to id else start(version) to version.getString("id")
                             versions.getOrPut(id, ::mutableMapOf).getOrPut(key) {
@@ -200,7 +206,8 @@ internal suspend fun readTimelineOriginals(
                 }
                 val previous = previousTranscriptEdits(record.id, byId.getValue(current.key.second), byId::get)
                 record.copy(body = current.value.body.toString(), previousLines = previous.texts, previousSpeakers = previous.speakers,
-                    relisten = current.value.relisten.toMap(), bodyExpired = current.value.bodyExpired)
+                    relisten = current.value.relisten.toMap(), bodyExpired = current.value.bodyExpired,
+                    cacheable = record.id !in uncacheable)
             }
         } catch (error: DeviceStatus) {
             if (error.status != 409 || retries++ >= 2) throw error

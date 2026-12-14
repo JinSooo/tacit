@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { HubDB } from "../src/db.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { conversationDetail, conversationsIn, localSummaryInput, saveSummary, selfSummarizingDevices, storedSummary } from "../src/conversations.ts";
+import { setConversationRelisten } from "../src/conversation-relisten.ts";
 import { DistillStore, type Fact } from "../src/distill/store.ts";
 import { DistillRequests } from "../src/distill/requests.ts";
 import { projectDecisions } from "../src/distill/project-decisions.ts";
@@ -1427,6 +1428,61 @@ test("手机自己写的总结：组成一致才采用，模型开关不改变�
     expect((await put([], false)).body).toEqual({ summary_max_points: 7, saved: [], stale: [] });
     expect((await conversationStep({ db: hub.db, llm: llm as never }, now)).calls).toBe(0);
     expect(storedSummary(hub.db, g)).toBeNull();
+  } finally { await hub.dispose(); }
+});
+
+test("originals are cacheable for viewers and each kind of source change withdraws the old copy", async () => {
+  const hub = await runningHub();
+  try {
+    const viewer = await hub.pair("view"), admin = await hub.pair("admin");
+    const at = hub.time() - minute;
+    const scenarios = ["delete", "private", "correct", "exclude", "relisten"] as const;
+    const roots = scenarios.map((scenario, i) => fixture({ source: "mac.audio", kind: "span", capture: { method: "asr" },
+      t_start: new Date(at + i * 1000).toISOString(), t_end: new Date(at + (i + 1) * 1000).toISOString(),
+      body: `[10:00:00] 我：检查${scenario}样件。` }));
+    expect(hub.db.ingest(roots).accepted).toBe(roots.length);
+    const originals = (client: DeviceClient, id: string) => client.send<{ records: Record<string, unknown>[] }>(
+      "records.get", { ids: [id], include_corrections: true });
+    let cursor = (await viewer.send<ProjectionPage>("projection.pull", { cursor: 0 })).body;
+    for (const [i, scenario] of scenarios.entries()) {
+      const root = roots[i]!;
+      expect(await originals(viewer, root.id)).toMatchObject({ status: 200, body: { records: [{ cacheable: true }] } });
+      switch (scenario) {
+        case "delete": expect(hub.db.delete(root.id)).toBe(true); break;
+        case "private":
+          hub.db.db.transaction(() => hub.db.withdrawHistoryPrivacy(root.id, hub.db.effective(root.id)!)).immediate();
+          expect((await originals(viewer, root.id)).body.records).toEqual([{ id: root.id, redacted_private: true }]);
+          break;
+        case "correct": {
+          const correction = fixture({ source: "manual.correction", corrects: root.id, capture: { method: "manual" },
+            t_start: new Date(hub.time()).toISOString(), body: "[10:00:00] 我：检查新版样件。" });
+          expect(hub.db.ingest([correction]).accepted).toBe(1);
+          expect((await originals(viewer, root.id)).body.records).toMatchObject([
+            { cacheable: true }, { corrections: [{ cacheable: true, id: correction.id }] },
+          ]);
+          break;
+        }
+        case "exclude":
+          expect(projectionWithdrawal(hub.db.db, () =>
+            markDistillExclusions(new DistillStore(hub.db), new Set([root.id]), hub.time()))).toBe(1);
+          break;
+        case "relisten":
+          expect(setConversationRelisten(hub.db, { record_id: root.id, revision_id: root.id, batch_id: ulid(),
+            lines: [{ line_index: 0, original_text: "检查relisten样件。", replacement: "检查重听样件。" }],
+          }, { device: root.device, platform: "mac" }).status).toBe(200);
+          break;
+      }
+      const next = await viewer.send<ProjectionPage>("projection.pull", { cursor: cursor.cursor, epoch: cursor.epoch });
+      expect(next.status).toBe(200);
+      expect(next.body.changes, scenario).toContainEqual(expect.objectContaining({ kind: "record_gone", id: root.id, op: "delete" }));
+      cursor = next.body;
+    }
+    const privateRows = await admin.send<{ records: object[] }>("records.get", {
+      ids: [roots[1]!.id], include_corrections: true, include_private: true,
+    });
+    expect(privateRows.status).toBe(200);
+    expect(privateRows.body.records).toHaveLength(2);
+    expect(JSON.stringify(privateRows.body)).not.toContain('"cacheable"');
   } finally { await hub.dispose(); }
 });
 

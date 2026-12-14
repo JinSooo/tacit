@@ -133,7 +133,8 @@ private class CachedDay(private val date: LocalDate, val data: JSONObject) {
             items.items(), drafts.items(draft = true), range, draftRange, detail?.offsetTime("cutoff")?.toInstant(),
             overviewClosed = detail?.optBoolean("overview_closed") == true)
     }
-    val references = (day.items + day.drafts).flatMap { it.recordIds }.toSet() +
+    val originalIds = (day.items + day.drafts).flatMap { it.recordIds }.toSet()
+    val references = originalIds +
         detail?.optJSONArray("omitted_record_ids")?.strings().orEmpty()
 
     fun withdraw(ids: Set<String>): CachedDay {
@@ -171,14 +172,14 @@ internal class EncryptedTimelineDisk(context: Context) : TimelineDisk {
     override fun read(owner: String): JSONObject? {
         val data = try { file.readFully() } catch (_: FileNotFoundException) { return null }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(create = false), GCMParameterSpec(128, data.copyOfRange(0, 12)))
+        cipher.init(Cipher.DECRYPT_MODE, timelineKey("tacit.timeline.v1", create = false), GCMParameterSpec(128, data.copyOfRange(0, 12)))
         cipher.updateAAD(owner.toByteArray())
         return JSONObject(cipher.doFinal(data, 12, data.size - 12).toString(Charsets.UTF_8))
     }
 
     override fun write(owner: String, state: JSONObject) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
+        cipher.init(Cipher.ENCRYPT_MODE, timelineKey("tacit.timeline.v1", create = true))
         cipher.updateAAD(owner.toByteArray())
         val data = cipher.iv + cipher.doFinal(state.toString().toByteArray())
         val output = file.startWrite()
@@ -197,17 +198,17 @@ internal class EncryptedTimelineDisk(context: Context) : TimelineDisk {
 
     override fun discard(): ReclaimedSpace = reclaimFiles(atomicCopyPaths(file.baseFile))
 
-    private fun key(create: Boolean): SecretKey {
-        val alias = "tacit.timeline.v1"
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(alias, null) as? SecretKey)?.let { return it }
-        check(create)
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build())
-            generateKey()
-        }
+}
+
+internal fun timelineKey(alias: String, create: Boolean): SecretKey {
+    val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    (store.getKey(alias, null) as? SecretKey)?.let { return it }
+    check(create)
+    return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+        init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build())
+        generateKey()
     }
 }
 
@@ -216,6 +217,7 @@ internal class TimelineCache(
     private val disk: TimelineDisk,
     private val deletedRecords: (Set<String>) -> Set<String> = { emptySet() },
     private val zone: () -> ZoneId = ZoneId::systemDefault,
+    private val originals: TimelineOriginalDisk? = null,
     private val today: () -> LocalDate = { LocalDate.now(zone()) },
 ) {
     private var owner: String? = null
@@ -229,19 +231,72 @@ internal class TimelineCache(
     val snapshots = mutable.asStateFlow()
 
     private var retired = false
+    private var originalsBlocked = false
+
+    @Synchronized fun originalSnapshot(device: String, access: TimelineOriginalAccess, pinnedVersion: String? = null): TimelineOriginalSnapshot? =
+        if (access == TimelineOriginalAccess.DETAIL && pinnedVersion == null && !retired && !originalsBlocked &&
+            owner == device && cursor.epoch != 0L) TimelineOriginalSnapshot(device, cursor.epoch, snapshots.value.invalidation)
+        else null
+
+    @Synchronized fun readOriginals(device: String, ids: Set<String>, access: TimelineOriginalAccess): List<TimelineOriginal> {
+        if (originalSnapshot(device, access) == null) return emptyList()
+        val window = oldest()
+        val referenced = referencedOriginals(ids)
+        return try {
+            originals?.read(device, referenced).orEmpty().filter { it.retentionTime() >= window }
+        } catch (_: Exception) {
+            discardOriginals()
+            emptyList()
+        }
+    }
+
+    @Synchronized fun saveOriginals(snapshot: TimelineOriginalSnapshot, ids: Set<String>, records: List<TimelineOriginal>) {
+        if (snapshot != originalSnapshot(snapshot.owner, TimelineOriginalAccess.DETAIL)) return
+        val window = oldest()
+        val referenced = referencedOriginals(ids)
+        val eligible = records.filter { it.id in referenced && it.cacheable && it.retentionTime() >= window }
+        try {
+            originals?.replace(snapshot.owner, ids, eligible.map(TimelineOriginal::forCache))
+        } catch (_: Exception) {
+            discardOriginals()
+        }
+    }
+
+    private fun referencedOriginals(ids: Set<String>): Set<String> =
+        days.values.flatMapTo(mutableSetOf()) { day -> day.originalIds.filter { it in ids } }
+
+    private fun discardOriginals(): ReclaimedSpace {
+        originalsBlocked = true
+        val reclaimed = originals?.discard() ?: ReclaimedSpace(0)
+        val incomplete = reclaimed.incomplete || (originals?.storedBytes() ?: 0) > 0
+        originalsBlocked = incomplete
+        return reclaimed.copy(incomplete = incomplete)
+    }
+
+    private fun removeOriginals(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        owner?.let { device ->
+            try {
+                if (originalsBlocked) check(!discardOriginals().incomplete)
+                originals?.remove(device, ids)
+            } catch (_: Exception) {
+                check(!discardOriginals().incomplete)
+            }
+        }
+    }
 
     /** A new generation must use a new cache instance. Never let an in-flight old page fill it. */
     @Synchronized fun retireForSegmentDelete() {
         retired = true
         clearMemory()
-        check(!disk.discard().incomplete && disk.storedBytes() == 0L)
+        check(!discardFiles().incomplete && disk.storedBytes() == 0L)
     }
 
     /** The coordinator holds its sync mutex until all pages of the reset have been acknowledged. */
     @Synchronized fun clearForSegment() {
         clearMemory()
         publish(true)
-        check(!disk.discard().incomplete && disk.storedBytes() == 0L)
+        check(!discardFiles().incomplete && disk.storedBytes() == 0L)
     }
 
     @Synchronized fun bind(device: String?) {
@@ -277,15 +332,23 @@ internal class TimelineCache(
     @Synchronized fun clear() {
         clearMemory()
         disk.clear()
+        check(!discardOriginals().incomplete)
     }
 
     @Synchronized fun usage(): TimelineCacheUsage {
-        val bytes = disk.storedBytes()
+        val bytes = disk.storedBytes() + (originals?.storedBytes() ?: 0)
         return TimelineCacheUsage(bytes, bytes > 0 || cursor != ProjectionCursor() || days.isNotEmpty())
     }
 
-    @Synchronized fun discard(): ReclaimedSpace = disk.discard().also {
-        if (!it.incomplete) clearMemory()
+    @Synchronized fun discard(): ReclaimedSpace {
+        clearMemory()
+        return discardFiles()
+    }
+
+    private fun discardFiles(): ReclaimedSpace {
+        val timeline = disk.discard()
+        val records = discardOriginals()
+        return ReclaimedSpace(timeline.bytes + records.bytes, timeline.incomplete || records.incomplete)
     }
 
     private fun clearMemory() {
@@ -310,6 +373,7 @@ internal class TimelineCache(
         val next = if (changedEpoch) mutableMapOf() else days.toMutableMap()
         val oldest = oldest()
         var invalidate = changedEpoch
+        val gone = mutableSetOf<String>()
         for (change in changes.objects()) {
             val changeSeq = change.integer("seq")
             if (changeSeq <= previous.seq) continue
@@ -329,11 +393,16 @@ internal class TimelineCache(
                 }
                 "record_gone" -> {
                     next.entries.removeAll { id in it.value.references }
+                    gone.add(id)
                     invalidate = true
                 }
             }
         }
-        if (seq >= previous.seq) commit(next, ProjectionCursor(epoch, seq), invalidate, syncedAt)
+        if (seq >= previous.seq) {
+            if (changedEpoch) check(!discardOriginals().incomplete) else removeOriginals(gone)
+            pruneOriginals(oldest)
+            commit(next, ProjectionCursor(epoch, seq), invalidate, syncedAt)
+        }
     }
 
     @Synchronized fun invalidate(epoch: Long, toSeq: Long, items: JSONArray) {
@@ -344,18 +413,24 @@ internal class TimelineCache(
         }
         if (cursor.epoch == epoch && toSeq <= cursor.seq) return
         val next = days.toMutableMap()
+        val gone = mutableSetOf<String>()
         for (item in items.objects()) {
             val id = item.getString("id")
             when (item.getString("kind")) {
                 "day" -> next.remove(LocalDate.parse(id))
-                "record_gone" -> next.entries.removeAll { id in it.value.references }
+                "record_gone" -> {
+                    next.entries.removeAll { id in it.value.references }
+                    gone.add(id)
+                }
             }
         }
+        removeOriginals(gone)
         commit(next, cursor, invalidate = true)
     }
 
     @Synchronized fun withdrawRecords(ids: Set<String>) {
         if (ids.isEmpty()) return
+        removeOriginals(ids)
         val next = days.mapValues { (_, value) -> value.withdraw(ids) }
         commit(next, cursor, invalidate = next != days)
     }
@@ -375,8 +450,19 @@ internal class TimelineCache(
 
     private fun prune() {
         val oldest = oldest()
+        pruneOriginals(oldest)
         val retained = days.filter { (date, cached) -> cached.retained(date, oldest) }
         if (retained != days) commit(retained, cursor)
+    }
+
+    private fun pruneOriginals(oldest: Instant) {
+        owner?.let { device ->
+            try {
+                originals?.prune(device, oldest)
+            } catch (_: Exception) {
+                check(!discardOriginals().incomplete)
+            }
+        }
     }
 
     private fun commit(
