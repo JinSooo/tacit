@@ -87,7 +87,7 @@ class AudioQueriesDeviceTest {
         assertEquals(2, reloaded.transcripts().size)
         assertTrue(AudioLedger(reloaded).render(conversation.recordIds.first(), "missing").contains("保留的文字"))
     }
-    @Test fun pageReadsNeverScanTheDirectoryAndTheBackgroundPassOrSweepRemovesOrphans() = isolated { context, store ->
+    @Test fun pageReadsNeverScanTheDirectoryAndOrphansFollowTheRetentionPeriod() = isolated { context, store ->
         legacyFixture(store)
         val file = indexFile(context)
         val retained = store.clips().first().getString("id")
@@ -101,9 +101,14 @@ class AudioQueriesDeviceTest {
         val reloaded = EncryptedAudioStore(context)
         stable(file) { assertEquals(2, reloaded.clips().size) }
         assertTrue(first.exists())
+        // An orphan is never deleted for being unindexed (2026-12-14); it expires by its file time.
         reloaded.reconcileFiles()
-        assertFalse(first.exists())
+        assertTrue(first.exists())
         val second = orphan(); store.sweep()
-        assertFalse(second.exists()); assertTrue(store.exists(retained))
+        assertTrue(second.exists())
+        val now = System.currentTimeMillis()
+        assertTrue(first.setLastModified(now - 3 * 86_400_000L))
+        reloaded.prune(1, now)
+        assertFalse(first.exists()); assertTrue(second.exists()); assertTrue(reloaded.exists(retained))
     }
 }

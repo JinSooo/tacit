@@ -174,21 +174,17 @@ class AudioIndexMigrationTest {
         assertEquals("record-new", reopened.transcripts().last().getString("recordId"))
     }
 
-    /** The first screen's path never checks each clip's PCM; the background pass reconciles both directions. */
-    @Test fun missingAndOrphanPcmWaitForTheBackgroundPass() {
+    /** The first screen's path never checks each clip's PCM; the background pass forgets clips without one. */
+    @Test fun missingPcmWaitsForTheBackgroundPass() {
         val dir = temp.newFolder()
         val store = jvmAudioStore(dir, key)
         val kept = store.add(ShortArray(SAMPLE_RATE) { 1 }, 1_000)
         val lost = store.add(ShortArray(SAMPLE_RATE) { 2 }, 31_000)
         assertTrue(File(dir, "$lost.pcm.enc").delete())
-        val orphan = UUID.randomUUID().toString()
-        store.writeLegacy("$orphan.pcm.enc", pcm(4))
         val reopened = jvmAudioStore(dir, key)
         assertEquals(setOf(kept, lost), reopened.clips().map { it.audioClipId() }.toSet())
-        assertTrue(File(dir, "$orphan.pcm.enc").exists())
         reopened.reconcileFiles()
         assertEquals(listOf(kept), reopened.clips().map { it.audioClipId() })
-        assertFalse(File(dir, "$orphan.pcm.enc").exists())
         assertEquals(listOf(kept), jvmAudioStore(dir, key).clips().map { it.audioClipId() })
     }
 
@@ -247,28 +243,29 @@ class AudioIndexMigrationTest {
         assertTrue(File(dir, "$id.pcm.enc.bak").exists())
     }
 
-    /** Review 2026-12-14: with the database lost after migration, an empty index swept every PCM as an orphan. */
-    @Test fun aLostDatabaseKeepsEveryRecordingInsteadOfSweepingIt() {
+    /**
+     * Review 2026-12-14 (decision): PCM no index refers to is never deleted for that alone. A lost database starts
+     * empty with no bookkeeping; the PCM left beside it, like a crash's orphan, waits for retention or a cleanup.
+     */
+    @Test fun aLostDatabaseStartsEmptyAndKeepsEveryRecording() {
         val dir = temp.newFolder()
         val store = jvmAudioStore(dir, key)
         val old = List(3) { store.add(ShortArray(SAMPLE_RATE) { 1 }, 1_000L + it * 31_000) }
         dir.listFiles()!!.filter { it.name.startsWith(AUDIO_INDEX_DB) }.forEach { assertTrue(it.delete()) }
         val reopened = jvmAudioStore(dir, key)
+        assertTrue(reopened.usesIndexDb())
         assertEquals(emptyList<JSONObject>(), reopened.clips())
         reopened.reconcileFiles()
         reopened.sweep()
-        // New recordings work as before, and a later orphan is still swept.
         val fresh = reopened.add(ShortArray(SAMPLE_RATE) { 2 }, 200_000L)
-        val orphan = UUID.randomUUID().toString()
-        reopened.writeLegacy("$orphan.pcm.enc", pcm(4))
         val later = jvmAudioStore(dir, key)
         later.reconcileFiles()
+        later.sweep()
         assertEquals(listOf(fresh), later.clips().map { it.audioClipId() })
         assertTrue((old + fresh).all { File(dir, "$it.pcm.enc").exists() })
-        assertFalse(File(dir, "$orphan.pcm.enc").exists())
-        // Only an explicit clear removes them.
+        assertEquals(emptySet<String>(), JsonFileAudioIndex(File(dir, AUDIO_INDEX_DB)).read().state.keys)
         later.clear()
-        assertTrue(old.none { File(dir, "$it.pcm.enc").exists() })
+        assertTrue((old + fresh).none { File(dir, "$it.pcm.enc").exists() })
     }
 
     /** Review 2026-12-14: voice files were all deleted, even those the migration skipped as unreadable. */
@@ -448,28 +445,138 @@ class AudioIndexMigrationTest {
         assertFalse(record.exists())
     }
 
-    /** Decision 2026-12-14: PCM kept without metadata follows the retention period by its file time. */
-    @Test fun pcmKeptWithoutMetadataFollowsTheRetentionPeriod() {
-        val dir = temp.newFolder()
-        val store = jvmAudioStore(dir, key)
-        val old = store.add(ShortArray(SAMPLE_RATE) { 1 }, 1_000L)
-        val recent = store.add(ShortArray(SAMPLE_RATE) { 2 }, 40_000L)
-        dir.listFiles()!!.filter { it.name.startsWith(AUDIO_INDEX_DB) }.forEach { assertTrue(it.delete()) }
+    /** Decision 2026-12-14: unindexed PCM follows the retention period by its file time, in both layouts. */
+    private fun unindexedPcmFollowsRetention(dir: File, open: () -> EncryptedAudioStore) {
+        val writer = open()
+        val indexed = writer.add(ShortArray(SAMPLE_RATE) { 1 }, 200 * 86_400_000L)
+        val old = UUID.randomUUID().toString()
+        val recent = UUID.randomUUID().toString()
+        writer.writeLegacy("$old.pcm.enc", pcm(4))
+        writer.writeLegacy("$recent.pcm.enc.bak", pcm(5))
         val day = 86_400_000L
         val now = 100 * day
         assertTrue(File(dir, "$old.pcm.enc").setLastModified(now - 10 * day))
-        assertTrue(File(dir, "$recent.pcm.enc").setLastModified(now - day))
-        val reopened = jvmAudioStore(dir, key)
-        reopened.prune(0, now)
+        assertTrue(File(dir, "$recent.pcm.enc.bak").setLastModified(now - day))
+        val store = open()
+        store.sweep()
         assertTrue(File(dir, "$old.pcm.enc").exists())
-        reopened.prune(7, now)
+        // The settings confirmation counts what a shorter period would delete.
+        assertEquals(1, AudioPolicy.shorteningDeletionCount(0, 7, now, store.retentionTimes().asSequence()))
+        store.prune(0, now)
+        assertTrue(File(dir, "$old.pcm.enc").exists())
+        store.prune(7, now)
         assertFalse(File(dir, "$old.pcm.enc").exists())
-        assertTrue(File(dir, "$recent.pcm.enc").exists())
-        // Still kept after a restart, and a manual cleanup of its period removes it.
-        val later = jvmAudioStore(dir, key)
-        later.reconcileFiles()
-        assertTrue(File(dir, "$recent.pcm.enc").exists())
-        later.deleteBetween(now - 2 * day, now)
-        assertFalse(File(dir, "$recent.pcm.enc").exists())
+        assertTrue(File(dir, "$recent.pcm.enc.bak").exists())
+        // A period cleanup lists the directory itself, even before any background pass.
+        open().deleteBetween(now - 2 * day, now)
+        assertFalse(File(dir, "$recent.pcm.enc.bak").exists())
+        assertTrue(File(dir, "$indexed.pcm.enc").exists())
+    }
+
+    @Test fun unindexedPcmFollowsTheRetentionPeriodWithTheDatabase() {
+        val dir = temp.newFolder()
+        unindexedPcmFollowsRetention(dir) { jvmAudioStore(dir, key) }
+    }
+
+    @Test fun unindexedPcmFollowsTheRetentionPeriodWithTheOldFiles() {
+        val dir = temp.newFolder()
+        legacyLayout(dir, 2)
+        unindexedPcmFollowsRetention(dir) { jvmAudioStore(dir, key, segmentIdle = { false }).also { assertFalse(it.usesIndexDb()) } }
+    }
+
+    /** Review 2026-12-14: a voice file the migration skipped made a lost database look like the old layout. */
+    @Test fun aLeftoverVoiceFileIsNotTheOldLayout() {
+        val dir = temp.newFolder()
+        val legacy = legacyLayout(dir, 3)
+        jvmAudioStore(dir, key).writeLegacy("voice-x.speaker.enc", JSONObject().put("id", "voice-y").toString().toByteArray())
+        assertTrue(jvmAudioStore(dir, key).usesIndexDb())
+        assertEquals(listOf("voice-x.speaker.enc"), legacyFiles(dir))
+        dir.listFiles()!!.filter { it.name.startsWith(AUDIO_INDEX_DB) }.forEach { assertTrue(it.delete()) }
+        val reopened = jvmAudioStore(dir, key)
+        assertTrue(reopened.usesIndexDb())
+        reopened.sweep()
+        // Taken for the old layout, the load used to delete every PCM it could not find in the (empty) old index.
+        assertTrue(legacy.clips.all { File(dir, "$it.pcm.enc").exists() })
+    }
+
+    /** Review 2026-12-14: the first recording after a start failed when the voice sweep could not clean up. */
+    @Test fun theFirstRecordingNeverWaitsOnOptionalMaintenance() {
+        val p = pendingCleanup()
+        JsonFileAudioIndex(File(p.dir, AUDIO_INDEX_DB)).write(AudioIndexChange().apply {
+            speaker(SpeakerRow(JSONObject().put("id", "voice-unused").put("order", 9).putVector("vector", FloatArray(4) { 1f })))
+        })
+        val store = store(p.dir, { if (p.syncFails) throw java.io.IOException("fsync failed") })
+        val id = store.add(ShortArray(SAMPLE_RATE) { 3 }, 1_900_000_000_000L)
+        assertTrue(File(p.dir, "$id.pcm.enc").exists())
+        assertTrue(JsonFileAudioIndex(File(p.dir, AUDIO_INDEX_DB)).clips(listOf(id)).containsKey(id))
+        // The sweep runs again once the cleanup can.
+        p.syncFails = false
+        store.sweep()
+        assertFalse(store.speakers().any { it.getString("id") == "voice-unused" })
+    }
+
+    /** Review 2026-12-14: a deletion that started the migration deleted PCM before the cleanup failed. */
+    @Test fun aDeletionThatStartsTheMigrationTouchesNothingUntilTheCleanupRan() {
+        val dir = temp.newFolder()
+        val legacy = legacyLayout(dir, 5)
+        var syncFails = true
+        val store = store(dir, { if (syncFails) throw java.io.IOException("fsync failed") })
+        assertThrows(java.io.IOException::class.java) { store.deleteRecord("record-2") }
+        assertTrue(File(dir, "${legacy.clips[2]}.pcm.enc").exists())
+        assertTrue(JsonFileAudioIndex(File(dir, AUDIO_INDEX_DB)).read().transcripts.any { it.recordId == "record-2" })
+        syncFails = false
+        store.deleteRecord("record-2")
+        assertFalse(File(dir, "${legacy.clips[2]}.pcm.enc").exists())
+        assertEquals(emptyList<String>(), legacyFiles(dir))
+    }
+
+    /** Review 2026-12-14: a failed log flush left reclaimed recordings in the in-memory list. */
+    @Test fun freeingSpaceUpdatesTheListEvenWhenTheLogFlushWaits() {
+        val dir = temp.newFolder()
+        legacyLayout(dir, 5)
+        jvmAudioStore(dir, key).clips()
+        val db = JsonFileAudioIndex(File(dir, AUDIO_INDEX_DB))
+        val store = EncryptedAudioStore(dir, key, openIndex = { _, _, _ -> db }, syncDirectory = {})
+        val protection = AudioCleanupProtection()
+        store.clips()
+        val preview = store.publishedAudioPreview(protection) { _, _ -> true }
+        assertTrue(preview.clipIds.isNotEmpty())
+        db.checkpoints = false
+        assertThrows(IllegalStateException::class.java) { store.reclaimPublishedAudio(preview, protection) { _, _ -> true } }
+        assertTrue(store.clips().none { it.audioClipId() in preview.clipIds })
+        assertThrows(IllegalStateException::class.java) { store.reclaimPublishedAudio(preview, protection) { _, _ -> true } }
+        db.checkpoints = true
+        store.reclaimPublishedAudio(preview, protection) { _, _ -> true }
+        assertTrue(store.clips().none { it.audioClipId() in preview.clipIds })
+    }
+
+    /** Review 2026-12-14: a local activity deletion only logged a failed log flush and then counted as done. */
+    @Test fun anActivityDeletionFailsUntilTheLogIsEmptied() {
+        val dir = temp.newFolder()
+        legacyLayout(dir, 5)
+        jvmAudioStore(dir, key).clips()
+        val db = JsonFileAudioIndex(File(dir, AUDIO_INDEX_DB))
+        val store = EncryptedAudioStore(dir, key, openIndex = { _, _, _ -> db }, syncDirectory = {})
+        db.checkpoints = false
+        assertThrows(IllegalStateException::class.java) { store.deleteRecords(setOf("record-1", "record-3")) { false } }
+        assertThrows(IllegalStateException::class.java) { store.deleteRecords(setOf("record-1", "record-3")) { false } }
+        db.checkpoints = true
+        store.deleteRecords(setOf("record-1", "record-3")) { false }
+        assertTrue(store.transcripts().none { it.getString("recordId") in setOf("record-1", "record-3") })
+    }
+
+    /** Review 2026-12-14: a failed final rename did not count toward the daily retry limit. */
+    @Test fun aFailedRenameCountsAsAFailedMigration() {
+        val dir = temp.newFolder()
+        legacyLayout(dir, 3)
+        // The built file vanishing right before the rename makes renameTo fail.
+        var attempts = 0
+        fun failing() = jvmAudioStore(dir, key, migrationProbe = {
+            if (it == "before rename") { attempts++; assertTrue(File(dir, AUDIO_INDEX_MIGRATING).delete()) }
+        })
+        repeat(3) { assertFalse(failing().usesIndexDb()) }
+        assertEquals(3, JSONObject(File(dir, "audio-index-migration.json").readText()).getInt("failures"))
+        assertFalse(failing().usesIndexDb())
+        assertEquals(3, attempts)
     }
 }
