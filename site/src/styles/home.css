@@ -87,6 +87,8 @@
 .views [aria-selected=true] { color: var(--highlight); box-shadow: inset 0 -2px var(--highlight); font-weight: 600; }
 .views [role=tab]:hover { color: var(--highlight); }
 .views [role=tabpanel] { padding-top: 28px; }
+.views h3 { text-wrap: balance; }
+.views [role=tabpanel] > p { margin-top: 20px; }
 .views h3, .screens h3 { display: flex; align-items: center; gap: 12px; color: var(--ink); font: 600 20px/1.4 var(--serif); }
 .records li, .day-list li { margin-top: 20px; }
 .records span { margin-bottom: 4px; }

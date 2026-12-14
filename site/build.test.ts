@@ -99,7 +99,11 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     expect(rootHtml).toContain("location.replace(target + location.search + location.hash)");
     // 静态无 JS 回落（纯静态 HTML 仅跳转至默认英文首页，不拼接 query/hash）
     expect(rootHtml).toContain('<html lang="zh-CN">');
-    expect(rootHtml).toContain('<title>Tacit | 给你和 Agent 的个人上下文 | Personal context for you and your agents</title>');
+    const titles = ["zh", "en"].map(lang => {
+      const home = readFileSync(join(distDir, lang, "index.html"), "utf8");
+      return home.match(/<title>Tacit \| ([^<]+)<\/title>/)![1];
+    });
+    expect(rootHtml).toContain(`<title>Tacit | ${titles.join(" | ")}</title>`);
     expect(rootHtml).toContain('<meta property="og:image" content="https://tacit.jinso.top/assets/og-cover.png">');
     expect(rootHtml).toContain('<meta http-equiv="refresh" content="0; url=en/">');
     expect(rootHtml).toContain('<link rel="canonical" href="https://tacit.jinso.top/en/">');
@@ -632,13 +636,16 @@ describe("发布页与文档的用户路径", () => {
 
       const keyword = text("#app-search h3")[0]!;
       const hits = text("#app-search li");
-      const evidence = text("#ai blockquote p");
+      const evidence = [...text("#ai blockquote p"), ...text("#agents blockquote p")];
       expect(keyword).toBeTruthy();
       expect(hits).toHaveLength(quotes.filter(quote => quote.includes(keyword)).length);
-      expect(evidence).toHaveLength(records.length);
+      expect(evidence).toHaveLength(lines.length);
+      for (const [i, line] of lines.entries()) {
+        expect(evidence[i]).toContain(line.time);
+        expect(evidence[i]).toEndWith(line.text[lang].replace(/\s/g, ""));
+      }
       for (const [i, quote] of quotes.entries()) {
         const atTime = (item: string) => item.includes(times[i]!);
-        expect(evidence.find(atTime)).toEndWith(quote);
         if (quote.includes(keyword)) expect(hits.find(atTime)).toEndWith(quote);
       }
     });

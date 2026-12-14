@@ -1,13 +1,14 @@
 <section class="chapter" id="find" aria-labelledby="find-title">
   <header>
-    <h2 id="find-title">Start with a word</h2>
+    <h2 id="find-title">A few words can bring it back</h2>
     <p>Search for “download” to find the morning chat and the afternoon recording. If you remember the date, jump to that day.</p>
-    <p>Record, search and read the originals without a model. Connect one for daily summaries and project updates.</p>
+    <p>Can’t remember the exact words? With a model connected, try Ask. Open the cited record to check the answer.</p>
     <a class="link" href="docs/timeline-and-projects/">Explore the timeline and projects</a>
   </header>
   <div class="views" data-app>
     <div role="tablist" aria-label="Browse sample records">
       <button type="button" role="tab" id="app-tab-search" aria-controls="app-search" aria-selected="true">Search</button>
+      <button type="button" role="tab" id="app-tab-ask" aria-controls="app-ask" aria-selected="false" tabindex="-1">Ask</button>
       <button type="button" role="tab" id="app-tab-timeline" aria-controls="app-timeline" aria-selected="false" tabindex="-1">Timeline</button>
       <button type="button" role="tab" id="app-tab-tide" aria-controls="app-tide" aria-selected="false" tabindex="-1">Projects</button>
     </div>
@@ -17,6 +18,11 @@
         <li><span>Dec 2　13:10　Phone recording</span>Let's start with one offline <mark>download</mark> per province.</li>
         <li><span>Dec 2　10:20　Chat</span>Friday works. Let's ask testers to try a map <mark>download</mark> on mobile data.</li>
       </ol>
+    </section>
+    <section role="tabpanel" id="app-ask" aria-labelledby="app-tab-ask" tabindex="0" hidden>
+      <h3>Does the first release offer downloads by province or by city?</h3>
+      <p>The first release has one download per province.</p>
+      <a class="link" href="#beta-pack">Check the transcript at 13:10</a>
     </section>
     <section role="tabpanel" id="app-timeline" aria-labelledby="app-tab-timeline" tabindex="0" hidden>
       <h3>Wednesday, December 2</h3>

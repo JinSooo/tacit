@@ -1,13 +1,14 @@
 <section class="chapter" id="find" aria-labelledby="find-title">
   <header>
-    <h2 id="find-title">从一个词找回原话</h2>
+    <h2 id="find-title">只记得几个字，也能找回来</h2>
     <p>搜「下载」，就能翻出上午的聊天和下午的录音。记得日期，也可以直接翻到那一天。</p>
-    <p>记录、搜索和回看原文都不用配模型。配好后，还能看当天概述和项目进展。</p>
+    <p>想不起关键词？配好模型后，试试「问一问」。点开答案里的出处，就能核对原话。</p>
     <a class="link" href="docs/timeline-and-projects/">了解时间线与项目</a>
   </header>
   <div class="views" data-app>
     <div role="tablist" aria-label="浏览示例记录">
       <button type="button" role="tab" id="app-tab-search" aria-controls="app-search" aria-selected="true">搜索</button>
+      <button type="button" role="tab" id="app-tab-ask" aria-controls="app-ask" aria-selected="false" tabindex="-1">问一问</button>
       <button type="button" role="tab" id="app-tab-timeline" aria-controls="app-timeline" aria-selected="false" tabindex="-1">时间线</button>
       <button type="button" role="tab" id="app-tab-tide" aria-controls="app-tide" aria-selected="false" tabindex="-1">项目</button>
     </div>
@@ -17,6 +18,11 @@
         <li><span>12 月 2 日　13:10　手机录音</span>离线<mark>下载</mark>先按省做，一个省一个包。</li>
         <li><span>12 月 2 日　10:20　聊天</span>周五可以，请测试者用移动数据试一次地图<mark>下载</mark>。</li>
       </ol>
+    </section>
+    <section role="tabpanel" id="app-ask" aria-labelledby="app-tab-ask" tabindex="0" hidden>
+      <h3>首版离线地图按省还是按城市下载？</h3>
+      <p>第一版按省下载，一个省一个包。</p>
+      <a class="link" href="#beta-pack">核对 13:10 的转写原文</a>
     </section>
     <section role="tabpanel" id="app-timeline" aria-labelledby="app-tab-timeline" tabindex="0" hidden>
       <h3>12 月 2 日　星期三</h3>
