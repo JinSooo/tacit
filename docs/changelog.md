@@ -189,6 +189,10 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Android
 
+### 0.20.1 (2026-12-14)
+
+- When your phone summarizes conversations on its own, Tacit now pauses the queue if the model service is overloaded or times out repeatedly. **Settings › Advanced › Phone conversation summaries** shows why the queue paused and when it can resume. Tacit retries automatically.
+
 ### 0.20.0 (2026-12-14)
 
 - **Settings › Advanced › Phone conversation summaries** now shows your current service and model first. Search by service or model name, pick a preset such as DeepSeek, Alibaba Cloud Model Studio or OpenRouter, or enter a custom OpenAI-compatible address.

@@ -1,4 +1,4 @@
-<!-- source: docs/changelog.md @ cdec5d607df01f467667e9d04f82c472dfc7d247 -->
+<!-- source: docs/changelog.md @ 7d2f3f8e95ac6da419ef3b2c246b36dace597b5f -->
 
 [English](../changelog.md) | 简体中文
 
@@ -190,6 +190,10 @@
 [GitHub 发布详情](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.20.1 (2026-12-14)
+
+- 手机独立总结对话时，遇到模型服务过载或连续超时，Tacit 会暂停整轮总结。打开**设置 › 高级 › 手机对话总结**就能看到暂停原因和预计恢复时间。等待结束后，Tacit 会自动重试。
 
 ### 0.20.0 (2026-12-14)
 

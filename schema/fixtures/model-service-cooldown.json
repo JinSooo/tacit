@@ -1,0 +1,10 @@
+[
+  { "statuses": [529], "pause": "server_error", "minutes": 15 },
+  { "statuses": [529], "retryAfter": "60", "pause": "server_error", "minutes": 15 },
+  { "statuses": [529], "retryAfter": "2700", "pause": "server_error", "minutes": 45 },
+  { "statuses": [529], "retryAfter": "86400", "pause": "server_error", "minutes": 360 },
+  { "statuses": [408], "pause": null, "minutes": 0 },
+  { "statuses": [408, 408], "pause": "timeout", "minutes": 15 },
+  { "statuses": [408, 503], "pause": null, "minutes": 0 },
+  { "statuses": [503, 503], "pause": null, "minutes": 0 }
+]

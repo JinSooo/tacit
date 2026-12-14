@@ -48,10 +48,11 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
     var now by remember(problem) { mutableLongStateOf(System.currentTimeMillis()) }
     // 休眠时 delay 会停表：每次最多等一分钟就按墙上时间重算，醒来后最晚一分钟内显示。
     LaunchedEffect(problem) {
+        val next = problem.pausedUntil.takeIf { it > 0 } ?: problem.showAt
         while (true) {
             now = System.currentTimeMillis()
-            if (now >= problem.showAt) break
-            delay((problem.showAt - now).coerceAtMost(60_000L))
+            if (now >= next) break
+            delay((next - now).coerceAtMost(60_000L))
         }
     }
     return problem.messageAt(now, uiStrings())
