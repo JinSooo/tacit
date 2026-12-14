@@ -1103,7 +1103,7 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
     ? [
         "# Tacit",
         "",
-        "> Tacit 在你的设备上记录 AI 会话、聊天与本机录音转写，整理成每天发生的事和项目进展。接入的 Agent 可以通过 MCP 按需查询记录。",
+        "> Tacit 把聊天、录音转写和 AI 对话放在同一条时间线上。无需配置整理模型，就能搜索和核对原话。接入的 Agent 可以通过 MCP 按需查询，读不到私密记录的内容。",
         "",
         `支持平台：Apple 芯片 Mac（macOS 14 及以上）、Windows 10 / 11（x64）、arm64 Android（Android 9 及以上），以及 Docker 独立部署后台服务（linux/amd64、linux/arm64）。Intel Mac 暂不支持，iOS 仍在调研中。`,
         `当前版本：Mac v${versions.mac.version}、Windows v${versions.windows.version}、Android v${versions.android.version}、Docker 后台服务 v${versions.hub.version}。采用 MIT 开源协议，不收集遥测。`,
@@ -1113,7 +1113,7 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
     : [
         "# Tacit",
         "",
-        "> Tacit records your AI sessions, chats, and local voice recordings on your own device, summarizes them into a daily timeline and project progress, and lets connected agents look up your records over MCP.",
+        "> Tacit brings chats, transcripts and AI conversations together on one timeline. You can search and check the original words without a summary model. Connected agents can look up records over MCP but cannot read private content.",
         "",
         "Platforms: Apple silicon Mac (macOS 14+), Windows 10 or 11 (x64), Android arm64 (Android 9+), and a self-hosted Docker background service (linux/amd64, linux/arm64). Intel Macs are unsupported; iOS is under exploration.",
         `Current releases: Mac v${versions.mac.version}, Windows v${versions.windows.version}, Android v${versions.android.version}, Docker service v${versions.hub.version}. Free and open source under the MIT license, with no telemetry.`,
@@ -1214,8 +1214,8 @@ export function renderRobotsTxt(): string {
 }
 
 function renderRootRedirectPage(): string {
-  const title = "Tacit | 给你和 Agent 的个人上下文 | Personal context for you and your agents";
-  const description = "从聊天、录音和 AI 对话里找回原话。接入的 Agent 也能按需查阅。 | Find the original words in chats, recordings and AI conversations. Connected agents can look them up too.";
+  const title = "Tacit | 从聊天、录音和 AI 对话里找回原话 | Find what was said in chats, recordings and AI conversations";
+  const description = "把散落在不同设备上的记录汇成一条时间线，随时搜索、回看原话，也能让接入的 Agent 查阅。 | Search one timeline across your devices, check the original words and let connected agents look them up.";
   return `<!doctype html>
 <html lang="zh-CN">
 <head>

@@ -35,7 +35,7 @@
   display: grid;
   grid-template-columns: minmax(0, 41fr) minmax(0, 56fr);
   gap: 3%;
-  padding-top: clamp(48px, 8svh, 96px);
+  padding-top: clamp(32px, 16svh - 92px, 96px);
 }
 .hero :is(.buttons, .action, .source) {
   display: flex;
@@ -241,11 +241,11 @@ html:not(.has-js) .hero canvas {
 html:not(.has-js) .hero .thread { display: none; }
 html:not(.has-js) .hero .memories li + li { margin-top: 32px; }
 html[lang="en"] .hero h1 {
-  font-size: min(5.2cqw, 80px);
-  line-height: 1.12;
+  line-height: 1.2;
   letter-spacing: -.025em;
   font-weight: 500;
 }
+html[lang="en"] .landing .hero h1 { font-size: min(3.15cqw, 48px); }
 html[lang="en"] .exchange .reply { font-weight: 500; line-height: 1.4; }
 html[lang="en"] .hero blockquote { font-size: clamp(18px, 1.7cqw, 25px); line-height: 1.5; }
 @container (min-width: 761px) and (max-width: 900px) {
@@ -256,7 +256,7 @@ html[lang="en"] .hero blockquote { font-size: clamp(18px, 1.7cqw, 25px); line-he
   .hero { padding-bottom: 32px; }
   .landing .hero .intro { display: block; padding-top: 24px; }
   .hero h1 { font-size: min(7.5cqw, 44px); }
-  .landing .hero h1 span { display: inline; }
+  .landing .hero h1:lang(zh) span { display: inline; }
   .hero .promise p { margin-top: 12px; font-size: 15px; }
   .hero .buttons {
     margin-top: 20px;
@@ -274,8 +274,8 @@ html[lang="en"] .hero blockquote { font-size: clamp(18px, 1.7cqw, 25px); line-he
   }
   .hero .source { font-size: 13px; }
   .hero blockquote { font-size: clamp(19px, 5.1cqw, 22px); }
-  html[lang="en"] .hero h1 {
-    font-size: clamp(28px, 8.5cqw, 36px);
+  html[lang="en"] .landing .hero h1 {
+    font-size: min(7.5cqw, 36px);
     line-height: 1.18;
   }
   html[lang="en"] .hero blockquote { font-size: clamp(17px, 4.6cqw, 21px); }
