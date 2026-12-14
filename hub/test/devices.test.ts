@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { HubDB } from "../src/db.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { conversationDetail, conversationsIn, localSummaryInput, saveSummary, selfSummarizingDevices, storedSummary } from "../src/conversations.ts";
+import { setConversationRelisten } from "../src/conversation-relisten.ts";
 import { DistillStore, type Fact } from "../src/distill/store.ts";
 import { DistillRequests } from "../src/distill/requests.ts";
 import { projectDecisions } from "../src/distill/project-decisions.ts";
@@ -1428,6 +1429,108 @@ test("手机自己写的总结：组成一致才采用，模型开关不改变�
     expect((await conversationStep({ db: hub.db, llm: llm as never }, now)).calls).toBe(0);
     expect(storedSummary(hub.db, g)).toBeNull();
   } finally { await hub.dispose(); }
+});
+
+test("originals are cacheable for viewers and each kind of source change withdraws the old copy", async () => {
+  const hub = await runningHub();
+  try {
+    const viewer = await hub.pair("view", "android"), admin = await hub.pair("admin");
+    const at = hub.time() - minute;
+    const scenarios = ["delete", "private", "correct", "exclude", "relisten"] as const;
+    const roots = scenarios.map((scenario, i) => fixture({ source: "mac.audio", kind: "span", capture: { method: "asr" },
+      t_start: new Date(at + i * 1000).toISOString(), t_end: new Date(at + (i + 1) * 1000).toISOString(),
+      body: `[10:00:00] 我：检查${scenario}样件。` }));
+    expect(hub.db.ingest(roots).accepted).toBe(roots.length);
+    const originals = (client: DeviceClient, id: string) => client.send<{ records: Record<string, unknown>[] }>(
+      "records.get", { ids: [id], include_corrections: true });
+    let cursor = (await viewer.send<ProjectionPage>("projection.pull", { cursor: 0 })).body;
+    expect(cursor).toMatchObject({ original_prefetch: true });
+    for (const [i, scenario] of scenarios.entries()) {
+      const root = roots[i]!;
+      expect(await originals(viewer, root.id)).toMatchObject({ status: 200, body: { records: [{ cacheable: true }] } });
+      switch (scenario) {
+        case "delete": expect(hub.db.delete(root.id)).toBe(true); break;
+        case "private":
+          hub.db.db.transaction(() => hub.db.withdrawHistoryPrivacy(root.id, hub.db.effective(root.id)!)).immediate();
+          expect((await originals(viewer, root.id)).body.records).toEqual([{ id: root.id, redacted_private: true }]);
+          break;
+        case "correct": {
+          const correction = fixture({ source: "manual.correction", corrects: root.id, capture: { method: "manual" },
+            t_start: new Date(hub.time()).toISOString(), body: "[10:00:00] 我：检查新版样件。" });
+          expect(hub.db.ingest([correction]).accepted).toBe(1);
+          expect((await originals(viewer, root.id)).body.records).toMatchObject([
+            { cacheable: true }, { corrections: [{ cacheable: true, id: correction.id }] },
+          ]);
+          break;
+        }
+        case "exclude":
+          expect(projectionWithdrawal(hub.db.db, () =>
+            markDistillExclusions(new DistillStore(hub.db), new Set([root.id]), hub.time()))).toBe(1);
+          break;
+        case "relisten":
+          expect(setConversationRelisten(hub.db, { record_id: root.id, revision_id: root.id, batch_id: ulid(),
+            lines: [{ line_index: 0, original_text: "检查relisten样件。", replacement: "检查重听样件。" }],
+          }, { device: root.device, platform: "mac" }).status).toBe(200);
+          break;
+      }
+      const next = await viewer.send<ProjectionPage>("projection.pull", { cursor: cursor.cursor, epoch: cursor.epoch });
+      expect(next.status).toBe(200);
+      expect(next.body.changes, scenario).toContainEqual(expect.objectContaining({ kind: "record_gone", id: root.id, op: "delete" }));
+      cursor = next.body;
+    }
+    const privateRows = await admin.send<{ records: object[] }>("records.get", {
+      ids: [roots[1]!.id], include_corrections: true, include_private: true,
+    });
+    expect(privateRows.status).toBe(200);
+    expect(privateRows.body.records).toHaveLength(2);
+    expect(JSON.stringify(privateRows.body)).not.toContain('"cacheable"');
+  } finally { await hub.dispose(); }
+});
+
+test("records.get can omit a root's source and limit each body's code points across pages", () => {
+  const ctx = setup();
+  try {
+    const screen = fixture({ body: "Sample editor contents" });
+    const browser = fixture({ source: "mac.browser", source_ref: "https://fixture.invalid/review", body: "Sample browser contents" });
+    const correction = fixture({ corrects: screen.id, source: "manual.correction", capture: { method: "manual" },
+      t_start: "2026-11-08T10:00:01+08:00", body: "Sample corrected editor contents" });
+    const note = fixture({ source: "manual.note", body: "🪴青".repeat(6500) });
+    expect(ctx.db.ingest([screen, browser, correction, note]).accepted).toBe(4);
+    type Row = { id: string; body: string; body_omitted?: boolean; body_truncated?: boolean; corrections?: Row[] };
+    type Page = { records: Row[]; next_cursor: string | null };
+    const projection = new Projection(ctx.db, Date.now());
+    const input = { ids: [screen.id, browser.id, note.id], include_corrections: true };
+    const options = { exclude_body_sources: ["mac.screen", "mac.browser"], max_body_chars: 5001 };
+    const read = (args: Record<string, unknown>) => projection.read("records.get", args, 8000) as Page;
+    const first = read({ ...input, ...options });
+    expect(first.records.slice(0, 3)).toMatchObject([
+      { id: screen.id, body: "", body_omitted: true },
+      { id: screen.id, corrections: [{ id: correction.id, body: "", body_omitted: true }] },
+      { id: browser.id, body: "", body_omitted: true },
+    ]);
+    expect(first.next_cursor).toBeTruthy();
+    expect(() => read({ ...input, ...options, max_body_chars: 5002, cursor: first.next_cursor })).toThrow("cursor 无效");
+    expect(() => read({ ...input, ...options, exclude_body_sources: ["mac.screen"], cursor: first.next_cursor })).toThrow("cursor 无效");
+    for (const invalid of [{ exclude_body_sources: "mac.screen" }, { exclude_body_sources: [false] }, { max_body_chars: -1 }]) {
+      expect(() => read({ ...input, ...invalid })).toThrow();
+    }
+    function notePages(args: Record<string, unknown>) {
+      const rows: Row[] = [];
+      let page = read(args);
+      while (true) {
+        rows.push(...page.records.filter(row => row.id === note.id));
+        if (!page.next_cursor) return rows;
+        page = read({ ...args, cursor: page.next_cursor });
+      }
+    }
+    const truncated = notePages({ ...input, ...options });
+    expect(truncated.length).toBeGreaterThan(1);
+    expect(truncated.every(row => row.body_truncated === true)).toBe(true);
+    expect(truncated.map(row => row.body).join("")).toBe("🪴青".repeat(2500) + "🪴");
+    const full = notePages(input);
+    expect(full.map(row => row.body).join("")).toBe(note.body);
+    expect(full.every(row => row.body_truncated === undefined && row.body_omitted === undefined)).toBe(true);
+  } finally { ctx.cleanup(); }
 });
 
 test("desktop admin exclusion withdraws the viewer's older projection and rejects an uploaded conversation summary replay", async () => {
