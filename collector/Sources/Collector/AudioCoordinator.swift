@@ -363,6 +363,7 @@ final class AudioCoordinator: @unchecked Sendable {
         self.inputFailure("音频处理跟不上，已停止该路录音", track: track, session: session); return
       }
       self.queue.async {
+        let cpu = CPUMeter.now(); defer { CPUMeter.add("audio.pipeline", since: cpu) }
         defer { self.slots.signal() }
         guard self.enabled, self.isCurrent(track, session: session) else { return }
         do { try self.pipelines[track]?.accept(samples, rate: rate, host: host) }

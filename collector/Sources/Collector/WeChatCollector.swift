@@ -71,6 +71,7 @@ final class WeChatCollector {
   func poll(pid: pid_t, front: Bool) {
     let generation = activityLock.withLock { self.generation }
     queue.async { [self] in
+      let cpu = CPUMeter.now(); defer { CPUMeter.add("wechat", since: cpu) }
       let now = Date()
       frontSince = front ? frontSince ?? now : nil
       guard isCurrent(generation), front || now.timeIntervalSince(lastRead) >= Self.backgroundInterval else { return }

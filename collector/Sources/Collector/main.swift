@@ -540,6 +540,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.tick() },
       Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.updateAudio() },
       Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+        let cpu = CPUMeter.now(); defer { CPUMeter.add("timer.5s", since: cpu) }
         Task { await source.refreshBinding() }
         self?.hub.flush()
         Task { @MainActor [weak self] in
@@ -550,10 +551,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task { @MainActor [weak self] in await self?.historyImporter.tick() }
       },
       Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+        let cpu = CPUMeter.now(); defer { CPUMeter.add("status", since: cpu) }
         self?.observeCaptureState()
         self?.writeStatus()
       },
-      Timer.scheduledTimer(withTimeInterval: config.pluginInterval, repeats: true) { [weak self] _ in self?.plugins.runAll() },
+      Timer.scheduledTimer(withTimeInterval: config.pluginInterval, repeats: true) { [weak self] _ in
+        let cpu = CPUMeter.now(); defer { CPUMeter.add("plugins.launch", since: cpu) }
+        self?.plugins.runAll()
+      },
     ]
     DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.plugins.runAll() }
 
@@ -748,6 +753,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   func tick() {
     guard !terminating else { return }
+    let cpu = CPUMeter.now(); defer { CPUMeter.add("screen.tick", since: cpu) }
     // 微信对话不依赖屏幕文字：只要开着、没锁屏就读正打开的聊天，微信不在最前面时也读。
     if !paused, enabled("wechat"), !IsSecureEventInputEnabled(), WeChatAXElement.sessionIsActive,
        !CapturePolicy.shouldSkip(bundleID: WeChatCollector.bundleID, window: ""),
@@ -779,6 +785,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     guard shouldQueue else { return }
 
     captureQueue.async { [self] in
+      let cpu = CPUMeter.now(); defer { CPUMeter.add("screen.capture", since: cpu) }
       defer { lifecycleLock.withLock { captureInFlight = false } }
       guard !isTerminating else { return }
       guard let exclusions = screenExclusions.snapshot, !exclusions.blocks(app: bundle),
@@ -852,6 +859,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   func updateAudio() {
     guard !terminating else { return }
+    let cpu = CPUMeter.now(); defer { CPUMeter.add("audio.control", since: cpu) }
     let recording = enabled("audio")
     audio.update(enabled: recording && !paused, authorized: recording && SystemPermissions.microphoneAccess() != .denied)
   }
@@ -1133,7 +1141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       s["axTrusted"] = AXIsProcessTrusted(); s["ocrEnabled"] = enabledSources["ocr"] ?? false; s["ocrGranted"] = ocr.granted
       s["sources"] = enabledSources
       s["paused"] = pausedUntil != nil; s["plugins"] = plugins.status()
-      s["footprintMB"] = Int(footprintMB()); s["cpuSeconds"] = Int(cpuSeconds())
+      s["footprintMB"] = Int(footprintMB()); s["cpuSeconds"] = Int(cpuSeconds()); s["cpuMs"] = CPUMeter.snapshot()
       s["time"] = timeText
       if enabledSources["audio"] == true { s["micQuietLevels"] = audio.microphoneQuietLevels().json }
       CollectorStatus.write(s, transcription: transcription,
