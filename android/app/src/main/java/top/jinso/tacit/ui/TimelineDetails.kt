@@ -284,9 +284,8 @@ internal fun TimelineDetails(
     val item = entry.segment.item
     val local = entry.localRows
     val remoteIds = entry.remoteRoots
-    // A withdrawal invalidates live results as well as the disk copy. Reload any unaffected originals from disk.
-    var fetched by remember(item.id, remoteIds, invalidation) { mutableStateOf<List<TimelineOriginal>?>(null) }
-    val originals = fetched
+    var fetched by remember(item.id) { mutableStateOf<List<TimelineOriginal>?>(null) }
+    val originals = fetched?.filter { it.id in remoteIds }
     var offline by remember(remoteIds, invalidation) { mutableStateOf(false) }
     // Why the originals could not be read, and how many tries failed: a known lack of network is said at once.
     var noNetwork by remember(remoteIds, invalidation) { mutableStateOf(false) }
@@ -306,19 +305,21 @@ internal fun TimelineDetails(
             retries.tryReceive()
             connectivity.registerDefaultNetworkCallback(callback)
             try {
-                fetched = try {
-                    app.sync.cachedTimelineOriginals(remoteIds, TimelineOriginalAccess.DETAIL).takeIf { it.isNotEmpty() }
+                val cached = try {
+                    app.sync.cachedTimelineOriginals(remoteIds, TimelineOriginalAccess.DETAIL)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
-                    null
+                    emptyList()
                 }
+                // Replace the visible list in one update. Withdrawn rows are absent from the cache.
+                if (fetched != null || cached.isNotEmpty()) fetched = cached
                 while (true) {
                     offline = false
                     noNetwork = activeNetwork.get() == null
                     if (noNetwork) {
                         // No network at all: waiting out every address and the mailbox would only keep a spinner up.
-                        if (fetched == null) {
+                        if (fetched.isNullOrEmpty()) {
                             offline = true
                             failures++
                         }
@@ -332,7 +333,7 @@ internal fun TimelineDetails(
                     } catch (error: CancellationException) {
                         throw error
                     } catch (_: Exception) {
-                        if (fetched == null) {
+                        if (fetched.isNullOrEmpty()) {
                             offline = true
                             failures++
                         }
@@ -441,7 +442,7 @@ private fun ChatLine(record: TimelineOriginal, modifier: Modifier) {
             Text(buildAnnotatedString {
                 withStyle(SpanStyle(color = if (speaker == SPEAKER_ME) tacitColors.accent else tacitColors.muted)) { append(name) }
                 append("　")
-                append(record.body)
+                append(record.withBodyEllipsis(record.body))
             }, color = tacitColors.readingBody, style = readingTextStyle)
         }
     }
@@ -482,24 +483,28 @@ internal fun OriginalRecord(record: TimelineOriginal, modifier: Modifier, citati
                 }
             }
             var located by remember(record.id, citation) { mutableStateOf(false) }
-            TranscriptWords(text, matches = listOf(highlight), onLocated = if (!located) ({ located = true }) else null)
+            TranscriptWords(record.withBodyEllipsis(text), matches = listOf(highlight), onLocated = if (!located) ({ located = true }) else null)
         } else if (turns.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            turns.forEach { turn ->
+            turns.forEachIndexed { index, turn ->
+                val text = if (index == turns.lastIndex) record.withBodyEllipsis(turn.text) else turn.text
                 Column {
                     TranscriptSpeaker(if (turn.speaker == "AI") format.sourceName(record.source) else turn.speaker)
-                    if (turn.speaker == "AI") ReplyBody(turn.text) else ReadingBody(turn.text)
+                    if (turn.speaker == "AI") ReplyBody(text) else ReadingBody(text)
                 }
             }
         } else if (isConversation(record.source)) {
             if (showRaw) {
-                record.body.split('\n').forEachIndexed { index, line ->
+                record.withBodyEllipsis(record.body).split('\n').forEachIndexed { index, line ->
                     if (line.isBlank()) Spacer(Modifier.height(12.dp))
                     else ConversationOriginalLine(AnnotatedString(localizeTranscriptLines(line, format.lang, strings)),
                         before = record.previousLines[index],
                         speakerBefore = record.previousSpeakers[index]?.let { speakerDisplayName(it, format.lang, strings) })
                 }
-            } else ReadingBody(readableTranscript(record.body, record.relisten), transcript = true)
+            } else ReadingBody(record.withBodyEllipsis(readableTranscript(record.body, record.relisten)), transcript = true)
         }
-        else ReadingBody(readingText(record.body, record.source))
+        else ReadingBody(record.withBodyEllipsis(readingText(record.body, record.source)))
     }
 }
+
+internal fun TimelineOriginal.withBodyEllipsis(text: String): String =
+    if (bodyTruncated && !text.endsWith('…')) "$text…" else text
