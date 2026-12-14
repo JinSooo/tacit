@@ -114,8 +114,9 @@ private final class FlickeringProjectsStub: URLProtocol, @unchecked Sendable {
 
   store.applyRemoteSync(dropContent: false, contentChanged: true)
   #expect(store.reading.state { ReviewDayReading(day: day) }.diary.value != nil)
-  // 合并成一次重读（约 0.8 秒后）；测试机忙时多等一会儿。
-  let deadline = ContinuousClock.now + .seconds(5)
+  // 合并成一次重读（约 0.8 秒后）。全量测试里主线程会被别的测试占住好几秒（实测 0.8 秒的等待 5.1 秒才醒），
+  // 这里的检查和重读排在同一个主线程上，上限放宽到 20 秒，免得在重读轮到之前就判失败。
+  let deadline = ContinuousClock.now + .seconds(20)
   while store.contentRefresh == refresh, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
   #expect(store.contentRefresh == refresh + 1)
 
