@@ -6,7 +6,9 @@
   "license": "FSL-1.1-MIT",
   "scripts": {
     "test": "bun test",
-    "verify": "bun scripts/check-agent-rules.ts && tsc --noEmit && bun test --path-ignore-patterns 'windows/**' --path-ignore-patterns 'web/**' && bun scripts/check-i18n-docs.ts --strict"
+    "test:all": "bun test --parallel=6 --timeout=20000 --timings=scripts/test-timings.json --path-ignore-patterns 'windows/**' --path-ignore-patterns 'web/**'",
+    "test:affected": "bun scripts/test-affected.ts --run",
+    "verify": "bun scripts/check-agent-rules.ts && tsc --noEmit && bun run test:all && bun scripts/check-i18n-docs.ts --strict"
   },
   "dependencies": {
     "@hpke/core": "1.9.0",

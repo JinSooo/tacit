@@ -4,7 +4,7 @@ build/
 *.db
 *.db-*
 .DS_Store
-web/dist/
+web/dist
 web/.vite/
 collector/.build/
 collector/build/
@@ -40,3 +40,4 @@ __pycache__/
 /.codex-tasks/
 /.claude/*
 !/.claude/rules/
+/.agents

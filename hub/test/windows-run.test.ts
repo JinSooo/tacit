@@ -11,6 +11,7 @@ import { SUPERVISED_STDIN_ENV, defaultSupervisorSpawn, runSupervisor, type Super
 import { exitAfterClosing } from "../src/cli.ts";
 import { repositoryRemote, resolveRepository } from "../src/distill/repos.ts";
 import { systemProxyReader } from "../src/net/system-proxy.ts";
+import { backgroundGitReady } from "../src/git-ready.ts";
 import { gitRevision, PluginManager } from "../src/plugin-manager.ts";
 import { runPlugin } from "../src/run-plugin.ts";
 import { setup } from "./helpers.ts";
@@ -24,6 +25,8 @@ test("distill exits on supervisor EOF even when closing its database throws", ()
 
 test("background git, registry and plugin children request hidden Windows consoles", async () => {
   const ctx = setup();
+  // Settle the cached macOS developer-tools probe before mocking, so the call count does not depend on file order.
+  backgroundGitReady();
   const sync = spyOn(childProcess, "spawnSync").mockReturnValue({ status: 1, stdout: "", stderr: "", pid: 0, signal: null, output: [] });
   const child = spyOn(childProcess, "spawn");
   const refresh = spyOn(childProcess, "execFile").mockReturnValue(new childProcess.ChildProcess());

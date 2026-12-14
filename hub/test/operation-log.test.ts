@@ -224,7 +224,8 @@ test("an overflowing durable queue reports the lost result without inventing a f
     if (blocker.db.inTransaction) blocker.db.exec("ROLLBACK");
     blocker.close();
   }
-}, 20_000);
+// 1,024 spooled writes each end in F_FULLFSYNC, so the disk sets the pace; other suites running in parallel slow it further.
+}, 60_000);
 
 test("loopback receipt survives reopening the encrypted file and leaves a failed earlier attempt out of a new failure", async () => {
   const trace_key = "cd".repeat(16), device = "mac", operation = "audio.transcribe", at = Date.now()-1000;
