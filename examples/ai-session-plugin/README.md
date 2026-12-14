@@ -12,7 +12,7 @@ bun --no-env-file examples/ai-session-plugin/sample.mjs > "$sample_dir/sessions.
 printf '%s\n' "$sample_dir/sessions.jsonl"
 ```
 
-Install the `examples/ai-session-plugin` folder from Settings and select the printed file. Enable **Paper Kite AI export** and click **Run**. Search for `蓝莓探针` or expand `月球温室种植计划` on today's Timeline. See the [plugin guide](../../docs/plugins.md) for installation steps.
+On Mac, Settings temporarily hides new local plugin installs. If you already have **Paper Kite AI export**, open it under **Settings › Sources › Source plugins**, choose the printed file, save, enable it and click **Run**. Search for `蓝莓探针` or expand `月球温室种植计划` on today's Timeline. See the [plugin guide](../../docs/plugins.md) for installation steps.
 
 You can run the example directly to inspect the record and checkpoint.
 

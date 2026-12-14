@@ -2,89 +2,105 @@ import CollectorCore
 import AppKit
 import SwiftUI
 
-struct ExtensionInstallView: View {
+/// 只从已安装插件的原来源检查更新。预览本身不运行插件。
+private struct ExtensionUpdateView: View {
   @Environment(ViewerStore.self) private var store
   @Environment(\.dismiss) private var dismiss
-  @State private var values: [String: PluginValue] = [:]
-  @State private var invalidNumbers = Set<String>()
-  let updating: ExtensionPlugin?
-  var onInstall: ((String) -> Void)? = nil
-  /// 看过清单之后内容可能很长，要滚动；在那之前弹窗跟着内容的高度。
-  private var sheetHeight: CGFloat? {
-    guard let preview = store.extensions.preview else { return nil }
-    let fields = preview.manifest.config.count
-    let permissions = preview.manifest.permissions.count
-    return CGFloat(min(620, 360 + fields * 60 + permissions * 30))
-  }
+  @State private var preview: ExtensionPreview?
+  @State private var draft = PluginDraft()
+  @State private var contentHeight: CGFloat = 320
+  @State private var attempt = 0
+  let plugin: ExtensionPlugin
 
   var body: some View {
     let model = store.extensions
     VStack(alignment: .leading, spacing: 16) {
-      Text(updating == nil ? L10n.Settings.installSource : L10n.Settings.updateSource).font(.system(size: TextSize.title, weight: .semibold))
-      if let preview = model.preview {
+      Text(L10n.text(zh: "更新数据源插件", en: "Update source plugin"))
+        .font(.system(size: TextSize.title, weight: .semibold))
+      if let preview {
         ScrollView {
-          VStack(alignment: .leading, spacing: 16) {
-            Text("\(preview.manifest.name)  \(preview.manifest.version)").font(.system(size: TextSize.body, weight: .semibold))
-            Text(preview.manifest.description)
-            if let revision = preview.revision {
-              Text(L10n.Settings.revision(revision, previous: false)).textSelection(.enabled).font(.system(size: TextSize.caption))
-              if let previous = preview.previousRevision { Text(L10n.Settings.revision(previous, previous: true)).textSelection(.enabled).font(.system(size: TextSize.caption)) }
-            }
-            PluginPermissions(manifest: preview.manifest, values: values)
-            PluginFields(manifest: preview.manifest, values: $values, invalidNumbers: $invalidNumbers).id(preview.ticket)
-            Note(L10n.Settings.pluginPermissionNote)
-          }.frame(maxWidth: .infinity, alignment: .leading)
+          review(preview)
+            .padding(4)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
-      } else if let updating {
-        SettingsRow(L10n.Settings.installOrigin) { Text(updating.origin).textSelection(.enabled) }
+        .frame(height: min(380, contentHeight))
+        .disabled(model.busy)
+        .id(preview.ticket)
       } else {
-        Text(L10n.Settings.pluginManifestNote).foregroundStyle(Palette.muted)
+        Text(plugin.origin).font(.system(size: TextSize.caption, design: .monospaced))
+          .foregroundStyle(Palette.muted).lineLimit(3).truncationMode(.middle).textSelection(.enabled)
       }
-      if model.busy { ProgressView(L10n.Settings.processing).controlSize(.small) }
       if let error = model.error { SettingsMessage(text: error) }
-      HStack {
-        if updating == nil {
-          if let preview = model.preview {
-            Button(L10n.Settings.chooseAgain) { Task { _ = await model.send(PluginRequest(action: "discard", ticket: preview.ticket), store: store) } }.disabled(model.busy)
-          } else {
-            Link(L10n.text(zh: "插件开发文档", en: "Plugin developer guide"),
-                 destination: URL(string: "https://tacit.jinso.top/\(AppLanguage.current.rawValue)/docs/plugins/")!)
-              .buttonStyle(.accentLink)
-          }
-        }
+      HStack(spacing: 8) {
+        if model.busy { DelayedProgress() }
         Spacer()
-        Button(L10n.Settings.cancel) { Task { if let p = model.preview { _ = await model.send(PluginRequest(action: "discard", ticket: p.ticket), store: store) }; dismiss() } }
-          .keyboardShortcut(.cancelAction).disabled(model.busy)
-        if let preview = model.preview {
-          Button(preview.updating ? L10n.Settings.confirmPluginUpdate : L10n.Settings.confirmPluginInstall) {
+        Button(L10n.Settings.cancel) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
+        if let preview {
+          let values = draft.submission(for: preview.manifest)
+          Button(L10n.Settings.confirmPluginUpdate) {
+            guard let values else { return }
             Task {
-              let request = PluginRequest(action: "install", id: preview.manifest.id, ticket: preview.ticket, values: values)
-              if let plugin = await model.send(request, store: store)?.plugin {
-                onInstall?(plugin.id)
+              let request = PluginRequest(action: "install", id: plugin.id, ticket: preview.ticket, values: values)
+              if await model.send(request, store: store)?.plugin != nil {
+                self.preview = nil
                 dismiss()
               }
             }
-          }.buttonStyle(.borderedProminent).disabled(model.busy || !invalidNumbers.isEmpty)
-        } else if let updating {
-          Button(L10n.Settings.previewPermissions) { prepare(updating.origin) }
-            .buttonStyle(.borderedProminent).disabled(model.busy)
-        } else {
-          Button(L10n.Settings.chooseLocalFolder) {
-            PluginPathPicker.choose(directory: true) { prepare($0.path) }
-          }.buttonStyle(.borderedProminent).disabled(model.busy)
+          }.buttonStyle(.accent).disabled(values == nil)
+        } else if !model.busy {
+          Button(L10n.Settings.retry) { attempt += 1 }.buttonStyle(.accent)
         }
-      }
+      }.disabled(model.busy)
     }
-    .padding(24).frame(width: 520, height: sheetHeight)
+    .padding(24).frame(width: 560)
     .interactiveDismissDisabled(model.busy)
+    .task(id: attempt) { await prepare() }
     .onDisappear {
-      if let p = model.preview, !model.busy { Task { _ = await model.send(PluginRequest(action: "discard", ticket: p.ticket), store: store) } }
+      guard let preview, let controls = store.controls else { return }
+      Task { _ = try? await controls.pluginCommand(PluginRequest(action: "discard", ticket: preview.ticket)) }
     }
-    .onChange(of: model.preview?.ticket) { _, _ in values = model.preview?.values ?? [:]; invalidNumbers = [] }
   }
 
-  private func prepare(_ source: String) {
-    Task { _ = await store.extensions.send(PluginRequest(action: "prepare", source: source, id: updating?.id), store: store) }
+  private func review(_ preview: ExtensionPreview) -> some View {
+    let manifest = preview.manifest
+    return VStack(alignment: .leading, spacing: 16) {
+      HStack(spacing: 12) {
+        SourceBadge(id: manifest.id, size: 32)
+        VStack(alignment: .leading, spacing: 4) {
+          Text(manifest.name).fontWeight(.semibold)
+          Text(manifest.description).foregroundStyle(Palette.muted)
+        }
+        Spacer(minLength: 0)
+        if plugin.manifest.version != manifest.version {
+          Text(plugin.manifest.version).foregroundStyle(Palette.muted)
+          PhIcon("arrow-right", size: 14).foregroundStyle(Palette.muted)
+        }
+        Text(manifest.version)
+      }
+      if let hash = preview.contentHash, hash == plugin.contentHash {
+        Note(L10n.text(zh: "插件代码没有变化，重新安装仍会关闭插件。",
+                       en: "The code is unchanged. Reinstalling will still turn off the plugin."))
+      }
+      PluginOrigin(origin: preview.origin, revision: preview.revision, previousRevision: preview.previousRevision)
+      Divider()
+      PluginFields(manifest: manifest, draft: $draft, installed: plugin, previewing: true)
+      HStack(alignment: .top, spacing: 8) {
+        PhIcon("shield-check", size: 16)
+        Text(L10n.text(zh: "更新后保留读取进度，需手动重新开启。", en: "Updates keep your progress. Turn the plugin back on when ready."))
+      }.foregroundStyle(Palette.muted)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .fixedSize(horizontal: false, vertical: true)
+  }
+
+  private func prepare() async {
+    let model = store.extensions
+    guard preview == nil, !Task.isCancelled else { return }
+    let request = PluginRequest(action: "prepare", source: plugin.origin, id: plugin.id)
+    if let result = await model.send(request, store: store)?.preview {
+      draft = PluginDraft(preview: result, replacing: plugin)
+      preview = result
+    }
   }
 }
 
@@ -105,104 +121,188 @@ struct ExtensionInstallView: View {
   }
 }
 
-struct PluginPermissions: View {
-  let manifest: ExtensionManifest
-  var values: [String: PluginValue] = [:]
+private struct PluginOrigin: View {
+  let origin: String
+  let revision: String?
+  var previousRevision: String? = nil
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text(L10n.Settings.pluginPurpose).fontWeight(.semibold)
-      if manifest.permissions.isEmpty { Text(L10n.Settings.noExtraPermissions).foregroundStyle(Palette.muted) }
-      ForEach(manifest.permissions, id: \.self) { Text("• " + $0) }
-      Text(L10n.Settings.allowedReadScope).fontWeight(.semibold)
-      let files = manifest.access?.readFiles ?? []
-      let directories = manifest.access?.readDirectories ?? []
-      if files.isEmpty && directories.isEmpty {
-        Text(L10n.Settings.legacyPluginNote).foregroundStyle(Palette.muted)
-      }
-      ForEach(files + directories, id: \.self) { key in
-        let label = manifest.config.first(where: { $0.key == key })?.label ?? key
-        let path = values[key]?.text ?? manifest.config.first(where: { $0.key == key })?.default?.text ?? ""
-        Text(L10n.Settings.readPath(label, path: path, includesSubfolders: directories.contains(key))).textSelection(.enabled)
-      }
+    VStack(alignment: .leading, spacing: 4) {
+      Text(L10n.Settings.installOrigin).foregroundStyle(Palette.muted)
+      Text(origin).font(.system(size: TextSize.caption, design: .monospaced))
+      if let revision { Text(L10n.Settings.revision(revision, previous: false)) }
+      if let previousRevision { Text(L10n.Settings.revision(previousRevision, previous: true)) }
     }
+    .font(.system(size: TextSize.caption))
+    .textSelection(.enabled)
+    .fixedSize(horizontal: false, vertical: true)
   }
 }
-struct PluginFields: View {
+
+/// 插件写的用途说明不决定授权范围。文件、目录与普通配置按清单的 access 分开。
+private struct PluginFields: View {
   let manifest: ExtensionManifest
-  @Binding var values: [String: PluginValue]
-  @Binding var invalidNumbers: Set<String>
-  @State private var numberText: [String: String] = [:]
+  @Binding var draft: PluginDraft
+  let installed: ExtensionPlugin
+  var previewing = false
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      ForEach(manifest.config) { field in
+    let paths = manifest.config.filter { manifest.scope(of: $0) != nil }
+    let options = manifest.config.filter { manifest.scope(of: $0) == nil }
+    VStack(alignment: .leading, spacing: 16) {
+      if !manifest.permissions.isEmpty {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(L10n.Settings.pluginPurpose).fontWeight(.medium)
+          ForEach(manifest.permissions.indices, id: \.self) { index in
+            Text(manifest.permissions[index]).foregroundStyle(Palette.muted)
+          }
+        }
+      }
+      if paths.isEmpty {
+        Note(L10n.Settings.legacyPluginNote)
+      } else {
+        ForEach(paths) { field in
+          if let scope = manifest.scope(of: field) { pathField(field, scope: scope) }
+        }
+      }
+      ForEach(options) { field in
         VStack(alignment: .leading, spacing: 4) {
           if field.type == "boolean" {
-            Toggle(field.label, isOn: Binding(get: { (values[field.key] ?? field.default)?.bool ?? false }, set: { values[field.key] = .boolean($0) }))
+            Toggle(field.label, isOn: Binding(get: { draft.values[field.key]?.bool ?? false },
+                                              set: { draft.values[field.key] = .boolean($0) }))
           } else {
-            HStack {
-              Text(field.label + (field.required == true ? L10n.Settings.requiredSuffix : ""))
-              Spacer()
-              TextField(field.label, text: Binding(get: { numberText[field.key] ?? (values[field.key] ?? field.default)?.text ?? "" }, set: { text in
-                if field.type == "number" {
-                  numberText[field.key] = text
-                  if text.isEmpty { values[field.key] = nil; invalidNumbers.remove(field.key) }
-                  else if let n = Double(text), n.isFinite { values[field.key] = .number(n); invalidNumbers.remove(field.key) }
-                  else { invalidNumbers.insert(field.key) }
-                } else { values[field.key] = .string(text) }
-              })).textFieldStyle(.roundedBorder).labelsHidden().accessibilityLabel(field.label).frame(maxWidth: 280)
-              let directory = manifest.access?.readDirectories?.contains(field.key) == true
-              if directory || manifest.access?.readFiles?.contains(field.key) == true {
-                Button(L10n.Settings.choosePluginReadPath(directory: directory)) {
-                  PluginPathPicker.choose(directory: directory) { values[field.key] = .string($0.path) }
-                }.accessibilityLabel(L10n.Settings.choosePluginReadPath(directory: directory, label: field.label))
-              }
-            }
-            if invalidNumbers.contains(field.key) { Text(L10n.Settings.invalidNumber).foregroundStyle(Palette.attention) }
+            Text(label(field)).fontWeight(.medium)
+            TextField("", text: binding(field), prompt: Text(field.label))
+              .accessibilityLabel(label(field)).textFieldStyle(.roundedBorder)
           }
-          if let description = field.description { Note(description) }
+          hint(field)
         }
       }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .fixedSize(horizontal: false, vertical: true)
+  }
+
+  private func pathField(_ field: ExtensionManifest.Field, scope: ExtensionManifest.ReadScope) -> some View {
+    let directory = scope == .directory
+    let oldScope = installed.manifest.scope(of: field)
+    let saved = oldScope == nil ? "" : installed.values[field.key]?.text ?? ""
+    let newScope = oldScope != scope
+    let edited = draft.text(field) != saved
+    return VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 8) {
+        PhIcon(directory ? "folder" : "file", size: 16)
+        Text(label(field)).fontWeight(.medium)
+        if newScope {
+          Text(L10n.text(zh: "新版新增", en: "New in this version")).font(.system(size: TextSize.caption))
+        } else if edited, !previewing {
+          Text(L10n.text(zh: "待保存", en: "Unsaved")).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+        }
+        Spacer(minLength: 0)
+        Text(directory ? L10n.text(zh: "只读，含子文件夹", en: "Read only, including subfolders")
+                       : L10n.text(zh: "只读此文件", en: "Read only this file"))
+          .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+      }
+      if edited {
+        Text(L10n.Settings.readPath(L10n.text(zh: "当前允许读取", en: "Currently allowed"), path: saved, includesSubfolders: oldScope == .directory))
+          .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).textSelection(.enabled)
+      }
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        TextField("", text: binding(field), prompt: Text(L10n.Settings.unspecified), axis: .vertical)
+          .font(.system(size: TextSize.caption, design: .monospaced))
+          .accessibilityLabel(label(field)).textFieldStyle(.roundedBorder)
+        Button(L10n.Settings.choosePluginReadPath(directory: directory)) {
+          PluginPathPicker.choose(directory: directory) { draft.set($0.path, for: field) }
+        }.buttonStyle(.neutral)
+          .accessibilityLabel(L10n.Settings.choosePluginReadPath(directory: directory, label: field.label))
+      }
+      hint(field)
+    }
+  }
+
+  private func binding(_ field: ExtensionManifest.Field) -> Binding<String> {
+    Binding(get: { draft.text(field) }, set: { draft.set($0, for: field) })
+  }
+
+  private func label(_ field: ExtensionManifest.Field) -> String {
+    field.label + (field.required == true ? L10n.Settings.requiredSuffix : "")
+  }
+
+  @ViewBuilder private func hint(_ field: ExtensionManifest.Field) -> some View {
+    if let description = field.description { Note(description).font(.system(size: TextSize.caption)) }
+    if let issue = draft.issue(field), !draft.text(field).isEmpty || !previewing {
+      SettingsMessage(text: issue).font(.system(size: TextSize.caption))
+    }
   }
 }
+
 struct ExtensionDetailSettings: View {
   @Environment(ViewerStore.self) private var store
   let plugin: ExtensionPlugin
-  @State private var values: [String: PluginValue] = [:]
-  @State private var invalidNumbers = Set<String>()
-  @State private var formRevision = 0
+  @State private var draft: PluginDraft
   @State private var update = false
   @State private var uninstall = false
+  @State private var showOrigin = false
+
+  init(plugin: ExtensionPlugin) {
+    self.plugin = plugin
+    _draft = State(initialValue: PluginDraft(plugin.values))
+  }
+
   var body: some View {
     let model = store.extensions
-    Section(L10n.Settings.pluginInfo) {
-      Text(plugin.manifest.description)
-      SettingsRow(L10n.Settings.version, value: plugin.manifest.version)
-      SettingsRow(L10n.Settings.installOrigin) { Text(plugin.origin).textSelection(.enabled).lineLimit(nil) }
-      if let revision = plugin.revision { SettingsRow(L10n.Settings.pinnedRevision) { Text(revision).textSelection(.enabled).lineLimit(nil) } }
-      PluginPermissions(manifest: plugin.manifest, values: values)
-      Button(L10n.Settings.openSystemPrivacy) { if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy") { NSWorkspace.shared.open(url) } }
-      Note(L10n.Settings.pluginScopeNote)
-    }
-    if !plugin.manifest.config.isEmpty {
-      Section(L10n.Settings.configuration) {
-        PluginFields(manifest: plugin.manifest, values: $values, invalidNumbers: $invalidNumbers).id(formRevision)
-        Button(L10n.Settings.confirmScopeSave) { Task { _ = await model.send(PluginRequest(action: "configure", id: plugin.id, values: values), store: store) } }
-          .disabled(model.busy || values == plugin.values || !invalidNumbers.isEmpty)
+    let changed = draft != PluginDraft(plugin.values)
+    let values = draft.submission(for: plugin.manifest)
+    Section {
+      PluginFields(manifest: plugin.manifest, draft: $draft, installed: plugin).disabled(model.busy)
+      if changed {
+        HStack {
+          Spacer()
+          Button(L10n.Settings.revertChanges) { draft = PluginDraft(plugin.values) }.buttonStyle(.neutral)
+          Button(L10n.Settings.confirmScopeSave) {
+            guard let values else { return }
+            Task {
+              let request = PluginRequest(action: "configure", id: plugin.id, values: values)
+              if let saved = await model.send(request, store: store)?.plugin { draft = PluginDraft(saved.values) }
+            }
+          }.buttonStyle(.neutral).disabled(values == nil)
+        }.disabled(model.busy)
       }
+      if model.feedbackID == plugin.id, !update {
+        if model.busy { DelayedProgress(label: L10n.Settings.processing) }
+        else if let error = model.error { SettingsMessage(text: error) }
+        else if !changed, let message = model.message { SettingsMessage(text: message, warning: false) }
+      }
+    } header: {
+      Text(L10n.text(zh: "读取范围与配置", en: "Read access and settings"))
+    } footer: {
+      Note(L10n.text(zh: "插件只能读取获准的内容，不能联网、改写文件或启动其他程序。",
+                     en: "Plugins can only read approved content and can’t go online, change files or launch other apps."))
+        .font(.system(size: TextSize.caption))
     }
-    Section(L10n.Settings.manage) {
+    Section {
+      SettingsRow(L10n.Settings.version) {
+        Text(plugin.manifest.version).foregroundStyle(Palette.muted)
+        Button(L10n.Settings.checkPluginUpdate) { update = true }.disabled(model.busy || changed)
+      }
+      DisclosureGroup(L10n.Settings.pluginInfo, isExpanded: $showOrigin) {
+        PluginOrigin(origin: plugin.origin, revision: plugin.revision)
+          .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
+      }.disclosureGroupStyle(SettingsDisclosureStyle())
       HStack {
-        Button(L10n.Settings.checkPluginUpdate) { model.preview = nil; model.error = nil; update = true }.disabled(model.busy)
-        Button(L10n.Settings.uninstall, role: .destructive) { uninstall = true }.disabled(model.busy)
+        Button(L10n.Settings.openSystemPrivacy) {
+          if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy") { NSWorkspace.shared.open(url) }
+        }.buttonStyle(.neutral)
+        Spacer()
+        Button(L10n.Settings.uninstall, role: .destructive) { uninstall = true }
+          .buttonStyle(.borderless).foregroundStyle(Palette.attention).disabled(model.busy)
       }
-      if model.busy { ProgressView().controlSize(.small) }
-      if let message = model.message { SettingsMessage(text: message, warning: false) }
-      if let error = model.error { SettingsMessage(text: error) }
     }
-    .onAppear { values = plugin.values }
-    .onChange(of: plugin) { _, next in values = next.values; invalidNumbers = []; formRevision += 1 }
-    .sheet(isPresented: $update) { ExtensionInstallView(updating: plugin).environment(store) }
+    .onChange(of: plugin) { _, next in draft = PluginDraft(next.values) }
+    .onChange(of: store.capture.source(plugin.id)?.enabled) { model.message = nil }
+    .onChange(of: store.capture.source(plugin.id)?.lastRun) { model.message = nil }
+    .onDisappear { if model.feedbackID == plugin.id { model.message = nil } }
+    .sheet(isPresented: $update) { ExtensionUpdateView(plugin: plugin).environment(store) }
     .confirmationDialog(L10n.Settings.uninstallQuestion(plugin.manifest.name), isPresented: $uninstall) {
       Button(L10n.Settings.uninstallKeepRecords) { remove(false) }
       if store.capture.canDeleteExtensionRecords {
@@ -213,5 +313,8 @@ struct ExtensionDetailSettings: View {
       Text(store.capture.canDeleteExtensionRecords ? L10n.Settings.pluginDeleteNote : L10n.Settings.pluginDeletionNeedsLocalBackend)
     }
   }
-  func remove(_ records: Bool) { Task { _ = await store.extensions.send(PluginRequest(action: "uninstall", id: plugin.id, deleteRecords: records), store: store) } }
+
+  private func remove(_ records: Bool) {
+    Task { _ = await store.extensions.send(PluginRequest(action: "uninstall", id: plugin.id, deleteRecords: records), store: store) }
+  }
 }

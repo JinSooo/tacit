@@ -2,6 +2,32 @@ import AppKit
 import SwiftUI
 import CollectorCore
 
+/// 设置按添加方式分组。来源本身的角色不变，微信依然是对话，AI 会话和浏览器仍随应用启用。
+private struct RecordingSources {
+  var standard: [DataSourceStatus] = []
+  var activity: [DataSourceStatus] = []
+  var plugins: [DataSourceStatus] = []
+
+  init(_ sources: [DataSourceStatus]) {
+    for source in sources {
+      if source.id == "wechat" || source.category == .extensions { plugins.append(source) }
+      else if source.category == .activity { activity.append(source) }
+      else { standard.append(source) }
+    }
+  }
+
+  var availableWeChat: DataSourceDescriptor? {
+    plugins.contains { $0.id == "wechat" } ? nil : DataSourceCatalog.descriptor("wechat")
+  }
+}
+
+private extension CaptureSnapshot {
+  var isPaused: Bool {
+    if case .paused = state { return true }
+    return false
+  }
+}
+
 /// 数据源列表，点一行进它的设置（docs/rules/settings-ui.md：不平铺）。
 /// 屏幕文字、截图识字、浏览器只当时间骨架，合成“屏幕和网页”一行，点进去再分别开关。
 struct SourcesSettingsView: View {
@@ -10,23 +36,32 @@ struct SourcesSettingsView: View {
   @State private var sourceHealth: HubAPI.SourceHealthStatus.Health?
 
   var body: some View {
-    let sources = store.capture.sources
-    let categories = SourceCategory.allCases.filter { category in sources.contains { $0.category == category } }
+    let sources = RecordingSources(store.capture.sources)
     SettingsForm {
-      // 数据源只有几个，一眼能看完：不放计数和筛选，出问题的行自己标红。
-      ForEach(categories, id: \.self) { category in
-        Section {
-          if category == .activity {
-            ScreenSourcesRow(sources: sources.filter { $0.category == .activity })
-          } else {
-            ForEach(sources.filter { $0.category == category }) { source in
-              SourceListRow(source: source, sourceHealth: sourceHealth)
+      Section(L10n.text(zh: "基础记录", en: "Standard sources")) {
+        ForEach(sources.standard) { source in
+          SourceListRow(source: source, sourceHealth: sourceHealth)
+        }
+        if !sources.activity.isEmpty { ScreenSourcesRow(sources: sources.activity) }
+      }
+      if !sources.plugins.isEmpty || store.controls != nil {
+        Section(L10n.text(zh: "数据源插件", en: "Source plugins")) {
+          ForEach(sources.plugins) { source in
+            SourceListRow(source: source, sourceHealth: sourceHealth)
+          }
+          if store.controls != nil, let wechat = sources.availableWeChat {
+            SettingsRow {
+              Button(L10n.text(zh: "添加并开启", en: "Add and enable")) {
+                store.perform(.setSource(wechat.id, true))
+                if store.capture.source(wechat.id) != nil { store.path.append(.source(wechat.id)) }
+              }
+              .accessibilityLabel(L10n.text(zh: "添加并开启微信对话", en: "Add and enable WeChat conversations"))
+            } label: {
+              SourceLabel(id: wechat.id, title: wechat.title,
+                          status: L10n.text(zh: "只记录微信窗口里打开的聊天，需要录屏权限。",
+                                            en: "Records the open chat in WeChat and needs Screen Recording access."))
             }
           }
-        } header: {
-          if category != .activity { Text(category.title) }
-        } footer: {
-          if category == categories.last { HStack { Spacer(); addSource } }
         }
       }
     }
@@ -42,18 +77,40 @@ struct SourcesSettingsView: View {
       }
     }
   }
+}
 
-  /// 还没加微信时才有；本地插件从高级里装。
-  @ViewBuilder private var addSource: some View {
-    if store.capture.source("wechat") == nil, let wechat = DataSourceCatalog.descriptor("wechat") {
-      Menu(L10n.Settings.addSource) {
-        Button(wechat.title) {
-          store.perform(.setSource(wechat.id, true))
-          store.path.append(.source(wechat.id))
-        }
-      }
-      .fixedSize()
-      .disabled(store.controls == nil || store.extensions.busy)
+private struct SourceLabel: View {
+  let id: String
+  let title: String
+  var status = ""
+  var warning = false
+  var hint: String?
+
+  var body: some View {
+    HStack(spacing: 12) {
+      SourceBadge(id: id)
+      VStack(alignment: .leading, spacing: 4) {
+        Text(title).foregroundStyle(Palette.ink)
+        if !status.isEmpty { Text(status).foregroundStyle(warning ? Palette.attention : Palette.muted).font(.system(size: TextSize.caption)) }
+        if let hint { Text(hint).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted) }
+      }.fixedSize(horizontal: false, vertical: true)
+    }
+  }
+}
+
+struct SourceBadge: View {
+  let id: String
+  var size: CGFloat = 28
+
+  var body: some View {
+    switch id {
+    case "wechat": SourceGlyph(source: "mac.wechat", size: size)
+    case "audio": SourceMark(glyph: "wave", size: size)
+    case "agent-sessions": SourceMark(glyph: "sparkle", size: size)
+    case "screen": SourceMark(glyph: "app-window", size: size)
+    case "browser": SourceMark(glyph: "globe", size: size)
+    case "ocr": SourceMark(glyph: "file-text", size: size)
+    default: SourceMark(glyph: "plugs-connected", size: size)
     }
   }
 }
@@ -84,11 +141,16 @@ private struct ScreenSourcesRow: View {
   var body: some View {
     let needsPermission = sources.contains(where: \.needsPermission)
     let on = sources.filter(\.enabled).count
-    SettingsLinkRow(title: L10n.Settings.screenAndWeb,
-                    value: needsPermission ? L10n.Settings.needsPermission : on == 0 ? L10n.Settings.allOff : L10n.Settings.sourcesOn(on),
-                    warning: needsPermission) {
-      store.path.append(.settings(.screenSources))
-    }
+    let status = needsPermission ? L10n.Settings.needsPermission : on == 0 ? L10n.Settings.allOff : L10n.Settings.sourcesOn(on)
+    Button { store.path.append(.settings(.screenSources)) } label: {
+      HStack(spacing: 12) {
+        SourceLabel(id: "screen", title: L10n.Settings.screenAndWeb)
+        Spacer()
+        Text(status).foregroundStyle(needsPermission ? Palette.attention : Palette.muted)
+        PhIcon("caret-right", size: 14).foregroundStyle(Palette.muted)
+      }
+    }.buttonStyle(SettingsRowButtonStyle()).padding(-SettingsRowHighlight.formInset)
+      .accessibilityLabel([L10n.Settings.screenAndWeb, status].joined(separator: L10n.Settings.listSeparator))
   }
 }
 
@@ -107,35 +169,50 @@ struct ScreenSourcesSettingsView: View {
   }
 }
 
+private struct SourceToggle: View {
+  @Environment(ViewerStore.self) private var store
+  let source: DataSourceStatus
+
+  var body: some View {
+    Toggle(source.title, isOn: Binding(get: { source.enabled }, set: { store.perform(.setSource(source.id, $0)) }))
+      .labelsHidden().toggleStyle(.switch).accessibilityLabel(L10n.Settings.enableSource(source.title))
+      .disabled(source.category == .extensions && store.extensions.busy)
+  }
+}
+
 struct SourceListRow: View {
   @Environment(ViewerStore.self) private var store
   let source: DataSourceStatus
   var sourceHealth: HubAPI.SourceHealthStatus.Health? = nil
-  private var paused: Bool { if case .paused = store.capture.state { return true }; return false }
+  private var pluginInfo: (origin: String, summary: String)? {
+    if source.id == "wechat" {
+      return (L10n.text(zh: "内置", en: "Built in"),
+              L10n.text(zh: "微信窗口里打开的聊天", en: "The open chat in WeChat"))
+    }
+    guard let plugin = store.capture.installedExtensions.first(where: { $0.id == source.id }) else { return nil }
+    return (plugin.revision == nil ? L10n.text(zh: "本地", en: "Local") : "Git", plugin.manifest.description)
+  }
 
   var body: some View {
     let s = source
+    let plugin = pluginInfo
+    let paused = store.capture.isPaused
     let download = s.id == "audio" && !s.enabled && store.capture.needsSpeechModel
-    let status = download ? L10n.Settings.firstSpeechModelDownload : s.overviewStatus(paused: paused)
+    let overview = download ? L10n.Settings.firstSpeechModelDownload : s.overviewStatus(paused: paused)
     let hint = sourceHealth?.hint(for: s, paused: paused)
+    let status = overview.isEmpty && hint == nil ? plugin?.summary ?? "" : overview
     // 开关只管开关；点其余地方进详情。箭头和别的下一级行一样排在最右边，整页的箭头落在同一条线上。
     HStack(spacing: 12) {
       Button { store.path.append(.source(s.id)) } label: {
-        VStack(alignment: .leading, spacing: 4) {
-          Text(s.title).foregroundStyle(Palette.ink)
-          if !status.isEmpty {
-            Text(status).font(.system(size: TextSize.caption))
-              .foregroundStyle(s.needsAttention ? Palette.attention : Palette.muted)
-          }
-          if let hint {
-            Text(hint).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
-          }
+        HStack(spacing: 12) {
+          SourceLabel(id: s.id, title: s.title, status: status, warning: s.needsAttention, hint: hint)
+            .lineLimit(overview.isEmpty && hint == nil ? 2 : nil)
+          Spacer(minLength: 0)
+          if let plugin { Text(plugin.origin).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).fixedSize() }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
-      }.buttonStyle(.plain).accessibilityLabel([s.title, status, hint ?? "", L10n.Settings.viewDetails].filter { !$0.isEmpty }.joined(separator: L10n.Settings.listSeparator))
-      Toggle(s.title, isOn: Binding(get: { s.enabled }, set: { store.perform(.setSource(s.id, $0)) }))
-        .labelsHidden().toggleStyle(.switch).accessibilityLabel(L10n.Settings.enableSource(s.title)).disabled(store.extensions.busy)
+      }.buttonStyle(.plain).accessibilityLabel([s.title, plugin?.origin ?? "", status, hint ?? "", L10n.Settings.viewDetails].filter { !$0.isEmpty }.joined(separator: L10n.Settings.listSeparator))
+      SourceToggle(source: s)
       Button { store.path.append(.source(s.id)) } label: {
         PhIcon("caret-right", size: 14).foregroundStyle(Palette.muted).frame(height: 24).contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityHidden(true)
@@ -181,15 +258,20 @@ struct SourceDetail: View {
   var body: some View {
     let s = source
     let ran = s.running || s.lastRun != nil || s.canRunNow
+    let plugin = store.capture.installedExtensions.first { $0.id == s.id }
     SettingsForm {
       Section {
-        Toggle(isOn: Binding(get: { s.enabled }, set: { store.perform(.setSource(s.id, $0)) })) {
-          Text(s.title).font(.system(size: TextSize.body, weight: .semibold))
-          if s.id == "audio", !s.enabled, store.capture.needsSpeechModel {
-            Text(L10n.Settings.firstSpeechModelDownload).foregroundStyle(Palette.muted)
-          } else if let text = Self.summaries[s.id] { Text(text).foregroundStyle(Palette.muted) }
+        let download = s.id == "audio" && !s.enabled && store.capture.needsSpeechModel
+        let summary = download ? L10n.Settings.firstSpeechModelDownload : plugin?.manifest.description ?? Self.summaries[s.id] ?? ""
+        HStack(spacing: 16) {
+          SourceLabel(id: s.id, title: s.title, status: summary)
+          Spacer(minLength: 0)
+          SourceToggle(source: s)
         }
-        .toggleStyle(.switch).disabled(store.extensions.busy)
+        if s.id == "wechat" {
+          Note(L10n.text(zh: "即使关闭自动记录，仍可在微信里多选消息，合并转发给 Tacit。",
+                         en: "Even with automatic recording off, you can still select messages in WeChat and forward them together to Tacit."))
+        }
       }
       if s.enabled, !s.permission.satisfied || !s.detail.isEmpty || ran {
         Section {
@@ -208,8 +290,16 @@ struct SourceDetail: View {
           if ran {
             SettingsRow(L10n.Settings.lastRun) {
               HStack(spacing: 8) {
-                Text(s.running ? L10n.Settings.running : s.lastRun.map { ViewerFormat.clock($0) } ?? L10n.Settings.neverRun).foregroundStyle(Palette.muted)
-                if s.canRunNow { Button(L10n.Settings.run) { store.perform(.runSource(s.id)) }.disabled(s.running) }
+                let paused = s.canRunNow && store.capture.isPaused
+                let lastRun = s.lastRun.map(Fmt.dateTime)
+                if paused {
+                  Text([lastRun, L10n.recordingPaused].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(Palette.muted)
+                } else {
+                  Text(s.running ? L10n.Settings.running : lastRun ?? L10n.Settings.neverRun).foregroundStyle(Palette.muted)
+                  if s.canRunNow {
+                    Button(L10n.Settings.run) { store.perform(.runSource(s.id)) }.disabled(s.running || store.extensions.busy)
+                  }
+                }
               }
             }
           }
@@ -223,7 +313,7 @@ struct SourceDetail: View {
           }
         }
       }
-      if let plugin = store.capture.installedExtensions.first(where: { $0.id == s.id }) { ExtensionDetailSettings(plugin: plugin) }
+      if let plugin { ExtensionDetailSettings(plugin: plugin) }
       // 先配置、再启用；查看或修改配置不读取来源，也不申请系统权限。
       if s.id == "audio" { AudioSourceSettings() }
     }

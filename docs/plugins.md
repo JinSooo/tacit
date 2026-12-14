@@ -2,19 +2,19 @@ English | [简体中文](zh/plugins.md)
 
 # Source plugins
 
-On Mac or Windows, a local file plugin can import text and chat exports. Check the files it can access before installing. To build a plugin, start with the [minimal manifest](#minimal-manifest).
+On Mac, Settings temporarily hides the option to install new local plugins. You can still manage existing plugins under **Settings › Sources › Source plugins**. Your saved records and reading progress are unchanged. When you edit a path, the current grant remains visible until you confirm and save the change. To build a plugin, start with the [minimal manifest](#minimal-manifest).
 
 ## Install and run a plugin
 
-1. On Mac, open **Settings › Advanced › Install plugin from a folder…**. On Windows, open **Settings › Sources › Add data source** and select **Choose plugin folder…**.
+1. On Windows, open **Settings › Sources › Add data source** and select **Choose plugin folder…**.
 2. Choose a local folder containing `plugin.json`. Tacit reads the manifest and takes a code snapshot without running the plugin.
-3. Review the plugin's declared permissions and configuration. For file or directory fields declared under `access`, use the native file or folder picker to choose the input path.
+3. Check the stated purpose and choose which files or folders the plugin can read. A folder grant includes its subfolders.
 4. Confirm permissions and install. Installed plugins start **disabled**.
 5. Open the plugin's source details, verify its settings, turn it on, and click **Run** to test immediately (or let Tacit run it on its normal schedule).
 
 - Pausing all capture or disabling the source stops a running plugin.
 - **Updates.** Open the plugin’s source details and click **Check for updates…** to review its permissions and file selections. The new version starts disabled and keeps your reading position and compatible settings. On Windows, an expired preview or an invalid file selection leaves the old version’s on/off setting and reading position intact. Existing Git installs still show their pinned commit and update from their original repository. Updating Tacit keeps your installed plugins.
-- **Remote vs. local Background service**: You can install, configure, update, run, and uninstall local plugins on your computer even when connected to a remote Background service.
+- **Remote vs. local Background service**: You can configure, update, run, and uninstall existing plugins with either type of background service.
   - With a **remote** Background service, uninstalling removes the local plugin, its configuration, and its cursor, while keeping records already saved on the remote service.
   - With a **local (same-machine)** Background service, uninstalling lets you choose whether to keep saved records or permanently delete them. Deleting disables the plugin, waits for it to exit, and deletes its records in batches through the Background service; affected summaries regenerate from the remaining records. An interruption leaves the plugin installed so you can retry, and tombstones prevent a reinstall from importing deleted records again.
 
@@ -49,7 +49,7 @@ A plugin folder contains `plugin.json` and an entry file. See the runnable [text
 - Begin `id` with `ext-` and use lowercase letters, digits, and hyphens. To form the record's `source`, prefix the ID with `plugin.` and replace hyphens with underscores, as in `plugin.ext_text_file`. Provide a stable `source_ref`. Tacit rejects output claiming a different source.
 - `entry` points to a `.ts`, `.js`, or `.mjs` file inside the directory. Absolute paths, `..`, and symlinks are disallowed. The directory may contain up to 25 MB and 2,000 files. The snapshot excludes `.git`.
 - `permissions` describes the plugin's purpose. `access.readFiles` and `access.readDirectories` grant read access through named string fields in `config`, which desktop Settings renders with native file/folder pickers. Directory access includes subdirectories. Tacit validates access at installation, configuration, and runtime, shows the proposed paths, and saves the resolved paths so later symlink changes cannot widen access. Users grant system privacy permissions separately.
-- Without `access`, legacy plugins can read only their own code and cursor. To read files, update the manifest and confirm installation again. Free-text permission descriptions grant no access. Tacit disallows network access, writes, and subprocesses and refuses to run without those restrictions.
+- Without `access`, legacy plugins can read only their own code and cursor. To read files, update the manifest and confirm the new permissions when updating the plugin. Free-text permission descriptions grant no access. Tacit disallows network access, writes, and subprocesses and refuses to run without those restrictions.
 - `config` supports `string`, `number`, and `boolean`, with optional `description`, `required`, and `default` fields. Tacit builds the form from the manifest. The form rejects values that look like secrets. Keep passwords and tokens out of manifests and default values.
 - The entry receives configuration JSON through `RA_PLUGIN_CONFIG` and takes `--device`, `--state`, and `--since` as described in [section 2 of the API contracts](contracts.md#2-插件协议) (Chinese). It emits newline-delimited JSON to stdout. Tacit uses stderr for logging and excludes it from saved records.
 - On Mac, Bun runs the entry without installing dependencies or loading `.env`. On Windows, the supported QuickJS APIs are listed above. Bundle additional JavaScript modules with the plugin. Both platforms block network access.
@@ -68,7 +68,7 @@ Each message is an event. Use your own plugin source and a stable `source_ref`, 
 
 Read the saved position from `--state` if the file exists. The initial run covers the past seven days by default. When `--since` is supplied, replay from that time using the same message keys. Emit a final checkpoint so the host can save it after successful ingestion. Keep message text out of the checkpoint.
 
-Try the [sample generator](../examples/chat-export-plugin/sample.mjs) and install the plugin in Tacit. Select today's fictional export and click **Run** twice. Append a message and run it again. Only the new message should be added. Search for a phrase from the export, then expand its conversation on today's Timeline. Both speakers' original messages should open from that activity.
+With the chat plugin installed, try the [sample generator](../examples/chat-export-plugin/sample.mjs). Select today's fictional export and click **Run** twice. Append a message and run it again. Only the new message should be added. Search for a phrase from the export, then expand its conversation on today's Timeline. Both speakers' original messages should open from that activity.
 
 ## Write an AI conversation source
 
@@ -83,7 +83,7 @@ Give your AI this guide and a fictional export in your tool's format. You can co
 - In `body`, keep only user input and final AI replies in order. Start each message with `[我] ` or `[AI] ` and leave a blank line between messages. Omit tool calls, internal reasoning, and system messages.
 - Provide a stable `source_ref`. Use the same session ID before `#` for every batch of that session, followed by a suffix unique to the batch, such as `moon-garden#b1`. Keep that key on replay. Use `--state` and `--since` as in the chat example.
 
-Generate a fictional export, install the example, and run it once. Open its draft on today's Timeline or search for one of the original messages. [Standalone AI conversation plugin](../examples/ai-session-plugin/README.md)
+If you already have the example plugin, generate a fictional export and run the plugin once. Open its draft on today's Timeline or search for one of the original messages. [Standalone AI conversation plugin](../examples/ai-session-plugin/README.md)
 
 ## Local CLI (optional, for debugging)
 

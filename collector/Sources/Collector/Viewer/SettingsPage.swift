@@ -569,7 +569,6 @@ struct PrivacyRulesView: View {
 struct AdvancedSettingsView: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
-  @State private var installExtension = false
 
   var body: some View {
     let remote = store.isRemoteBackend
@@ -590,27 +589,11 @@ struct AdvancedSettingsView: View {
       }
       Section(L10n.Settings.other) {
         SettingsLinkRow(title: L10n.Settings.backgroundService) { store.path.append(.settings(.backend)) }
-        if store.controls != nil {
-          // 一整行裸文字看不出能点：名字放左边，动作做成按钮放右边，和其他行一样。
-          SettingsRow(L10n.Settings.plugins) {
-            Button(L10n.Settings.installFromFolder) {
-              store.extensions.preview = nil
-              store.extensions.error = nil
-              installExtension = true
-            }
-            .accessibilityLabel(L10n.Settings.addLocalPlugin)
-            .disabled(!store.capture.pluginsAvailable || store.extensions.busy)
-          }
-        }
         SettingsLinkRow(title: L10n.Settings.runLog) { store.path.append(.runtime) }
         DiagnosticSettingsRow()
       }
     }
     .tint(accent)
-    .onAppear { store.perform(.refreshExtensions) }
-    .sheet(isPresented: $installExtension) {
-      ExtensionInstallView(updating: nil, onInstall: { store.path.append(.source($0)) }).environment(store)
-    }
   }
 }
 

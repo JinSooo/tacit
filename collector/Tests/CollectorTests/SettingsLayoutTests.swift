@@ -99,6 +99,44 @@ func generalSettingsExposeOneLanguageMenuAndTheBackupState() async throws {
   #expect(!elements.contains { removed.contains($0.value ?? "") || removed.contains($0.label ?? "") })
 }
 
+@MainActor @Test(.enabled(if: AXIsProcessTrusted(), "Requires Accessibility access to inspect source actions"),
+                 arguments: [false, true])
+func sourcesKeepWeChatAndExistingPluginsWithoutOfferingLocalInstallation(alreadyAdded: Bool) async throws {
+  final class Fixture: CaptureControlling {
+    var alreadyAdded = false
+    func captureSnapshot() -> CaptureSnapshot {
+      var snapshot = CaptureSnapshot()
+      snapshot.pluginsAvailable = true
+      let ids = alreadyAdded ? ["agent-sessions", "wechat", "ext-notes"] : ["agent-sessions"]
+      snapshot.sources = ids.map {
+        DataSourceStatus(id: $0, title: $0, kind: .plugin, enabled: $0 != "wechat", permission: .notNeeded,
+                         permissionName: nil, lastRun: nil, detail: "", ok: true, canRunNow: false)
+      }
+      return snapshot
+    }
+    func perform(_ action: CaptureAction) {
+      if case .setSource = action { Issue.record("Opening Sources must not activate a source") }
+    }
+    func pluginCommand(_ request: PluginRequest) async throws -> PluginResponse { throw CancellationError() }
+  }
+  let controls = Fixture()
+  controls.alreadyAdded = alreadyAdded
+  defer { withExtendedLifetime(controls) {} }
+  let store = ViewerStore(api: ViewerFixtureProtocol.api(), device: "fixture", controls: controls)
+  store.refreshCapture()
+  let elements = try await inspectSettings(width: 700, height: 540) { SourcesSettingsView().environment(store) }
+  let buttons = elements.filter { $0.role == kAXButtonRole }
+  let hidden = [L10n.Settings.addSource, L10n.Settings.addLocalPlugin, L10n.Settings.installFromFolder,
+                L10n.text(zh: "插件开发文档", en: "Plugin developer guide")]
+  #expect(!elements.contains { hidden.contains($0.label ?? "") || hidden.contains($0.value ?? "") })
+  let addWeChat = L10n.text(zh: "添加并开启微信对话", en: "Add and enable WeChat conversations")
+  #expect(buttons.contains { $0.label == addWeChat } == !alreadyAdded)
+  if alreadyAdded {
+    #expect(buttons.filter { $0.label?.contains("wechat") == true }.count == 1)
+    #expect(buttons.contains { $0.label?.contains("ext-notes") == true })
+  }
+}
+
 @MainActor @Test(.enabled(if: AXIsProcessTrusted(), "Requires Accessibility access to inspect the data actions"))
 func textRecordImportAndExportRemainSeparateActions() async throws {
   let config = Config(dataDir: FileManager.default.temporaryDirectory, bun: "")

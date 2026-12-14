@@ -107,7 +107,7 @@ ZIP 里取 `聊天记录.txt`、`Chat History.txt` 或 `聊天記錄.txt`，优�
 
 ## 2. 插件协议
 
-第三方数据源的清单、安装、更新和卸载规范见 [plugins.md](plugins.md)。内置插件保留原来的来源名；扩展插件使用 `ext-…` id 和 `plugin.ext_…` source 命名空间。Mac 和 Windows 设置页通过 **添加数据源** 从清单生成配置表单（`access.readFiles` / `access.readDirectories` 对应原生文件/文件夹选择器），安装和更新确认后均停用，由用户开启。
+第三方数据源的清单、安装、更新和卸载规范见 [plugins.md](plugins.md)。内置插件保留原来的来源名；扩展插件使用 `ext-…` id 和 `plugin.ext_…` source 命名空间。Mac 设置页暂时收起新插件安装入口。Mac 已安装插件和 Windows 插件都从清单生成配置表单（`access.readFiles` / `access.readDirectories` 对应原生文件/文件夹选择器），安装和更新确认后均停用，由用户开启。
 
 `source` 以 `plugin.ext_` 开头且 `context.extra.ai_session` 为数字 `1` 的记录按 AI 会话处理，写入时须提供稳定的 `source_ref`，来源名由运行器从插件清单的 `name` 写入 `context.extra.plugin_name`。
 

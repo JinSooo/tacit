@@ -12,7 +12,7 @@ bun --no-env-file examples/chat-export-plugin/sample.mjs > "$sample_dir/chat.jso
 printf '%s\n' "$sample_dir/chat.jsonl"
 ```
 
-On Mac, open **Settings › Sources › Add Source › Install Plugin from a Folder…**. Choose `examples/chat-export-plugin`, then select the printed export file in the permissions preview. Install the source, enable it and click **Run**. Search for `蓝莓探针` or expand the conversation named `月球菜园` on today's Timeline. The manifest ID is `ext-chat-export` and the record source is `plugin.ext_chat_export`. See the [plugin guide](../../docs/plugins.md) for updates and replay commands.
+On Mac, Settings temporarily hides new local plugin installs. If you already have **Paper Kite Chat export**, open it under **Settings › Sources › Source plugins**, choose the printed export file, save, enable it and click **Run**. Search for `蓝莓探针` or expand the conversation named `月球菜园` on today's Timeline. The manifest ID is `ext-chat-export` and the record source is `plugin.ext_chat_export`. See the [plugin guide](../../docs/plugins.md) for updates and replay commands.
 
 You can also run the example directly to see its output. The last line contains the checkpoint that Tacit would save.
 

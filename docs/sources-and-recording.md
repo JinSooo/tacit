@@ -96,7 +96,7 @@ When a few lines in a conversation come out in another language (say, a stray En
 
 ## WeChat conversations (Mac & Windows, optional)
 
-**WeChat conversations** is an optional source on Mac and Windows. It is not enabled by default—add it on demand from **Settings › Sources › Add source › WeChat conversations** on Mac or **Settings › Sources › Add data source › WeChat conversations** on Windows:
+**WeChat conversations** is an optional source on Mac and Windows. It starts off by default. On Mac, open **Settings › Sources › Source plugins** and select **Add and enable** next to **WeChat conversations**. On Windows, open **Settings › Sources › Add data source › WeChat conversations**.
 
 - Adding **WeChat conversations** enables it immediately and places it in your Sources list. If you turn it off later, it stays in the list so you can re-enable it anytime.
 - Existing installs that already had WeChat enabled stay active after upgrading and keep their existing record source identifier and history.
@@ -120,7 +120,7 @@ After that:
 
 ## Local file plugins
 
-Choose a plugin folder under **Settings › Advanced › Install plugin from a folder…** on Mac, or **Settings › Sources › Add data source** on Windows. Review the files it can read, confirm the install, then turn it on. On Windows, choose inputs on local drives and use the API supported by the two official examples. [Installation and examples](plugins.md)
+On Mac, new local plugin installs are temporarily unavailable in Settings. Existing plugins continue to run on schedule when enabled. Manage them under **Settings › Sources › Source plugins**. On Windows, choose a plugin folder under **Settings › Sources › Add data source**, review the requested files, then install and enable the plugin. Windows supports local drives and the file APIs used by the two official examples. [Installation and examples](plugins.md)
 
 ## Screen, Screen text & Browser
 

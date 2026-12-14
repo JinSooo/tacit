@@ -39,8 +39,10 @@ import Testing
     let id = "ext-collector-fixture"
     try Data("""
       {"schema":1,"id":"\(id)","name":"Fixture","version":"1.0","description":"Synthetic input",
-       "entry":"main.js","permissions":[],"access":{"readFiles":["path"]},
-       "config":[{"key":"path","label":"Notes","type":"string","required":true}]}
+       "entry":"main.js","permissions":[],"access":{"readFiles":["path"],"readDirectories":["extra"]},
+       "config":[{"key":"path","label":"Notes","type":"string","required":true},
+                 {"key":"extra","label":"Archive","type":"string","default":"\(folder.path)"},
+                 {"key":"limit","label":"Limit","type":"number","default":10}]}
       """.utf8).write(to: folder.appendingPathComponent("plugin.json"))
     // A checkpoint proves the scheduler exercised the file grant without contacting a backend.
     try Data("""
@@ -56,8 +58,15 @@ import Testing
     let proposal = try await scheduler.manage(PluginRequest(action: "prepare", source: folder.path))
     let preview = try #require(proposal.preview)
     #expect(scheduler.installedExtensions().isEmpty)
-    let result = try await scheduler.manage(PluginRequest(action: "install", id: id, ticket: preview.ticket, values: ["path": .string(input.path)]))
+    var draft = PluginDraft(preview.values)
+    let fields = preview.manifest.config
+    #expect(draft.submission(for: preview.manifest) == nil) // Required input is missing.
+    draft.set(input.path, for: fields[0])
+    draft.set("", for: fields[1])
+    let grants = try #require(draft.submission(for: preview.manifest))
+    let result = try await scheduler.manage(PluginRequest(action: "install", id: id, ticket: preview.ticket, values: grants))
     let plugin = try #require(result.plugin)
+    #expect(plugin.values["extra"] == nil)
     #expect(scheduler.installedExtensions() == [plugin])
     #expect(scheduler.plugins.contains(id))
 
@@ -96,12 +105,27 @@ import Testing
 
     let alias = root.appendingPathComponent("alias.txt")
     try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: input)
-    let reconfigured = try await scheduler.manage(PluginRequest(action: "configure", id: id, values: ["path": .string(alias.path)]))
+    // Editing a different setting must not grant the previously cleared default folder.
+    var edits = PluginDraft(plugin.values)
+    edits.set(alias.path, for: fields[0])
+    edits.set("nan", for: fields[2])
+    #expect(edits.submission(for: plugin.manifest) == nil)
+    #expect(scheduler.installedExtensions().first?.values == plugin.values)
+    edits.set("12", for: fields[2])
+    let changed = try #require(edits.submission(for: plugin.manifest))
+    let reconfigured = try await scheduler.manage(PluginRequest(action: "configure", id: id, values: changed))
     #expect(reconfigured.plugin?.values["path"] == plugin.values["path"])
+    #expect(reconfigured.plugin?.values["limit"] == .number(12))
+    #expect(reconfigured.plugin?.values["extra"] == nil)
     let update = try await scheduler.manage(PluginRequest(action: "prepare", source: plugin.origin, id: id))
     let updatePreview = try #require(update.preview)
     #expect(updatePreview.updating)
+    let updateDraft = PluginDraft(preview: updatePreview, replacing: reconfigured.plugin)
+    #expect(.string(updateDraft.text(fields[0])) == plugin.values["path"])
+    #expect(updateDraft.text(fields[1]).isEmpty)
     _ = try await scheduler.manage(PluginRequest(action: "discard", ticket: updatePreview.ticket))
+    #expect(scheduler.installedExtensions().first == reconfigured.plugin)
+    #expect(!FileManager.default.fileExists(atPath: data.appendingPathComponent("extensions/.preview-\(updatePreview.ticket)").path))
 
     let removal = try await scheduler.manage(PluginRequest(action: "uninstall", id: id, deleteRecords: false))
     #expect(removal.error == nil)
