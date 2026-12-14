@@ -6,6 +6,19 @@ import CollectorCore
 /// 只有三档节奏，同一类变化只用其中一档；曲线都是不回弹的临界阻尼弹簧，动画进行中再次操作会从当前速度接上。
 /// 打开“减少动态效果”后，位移、旋转、缩放一律退化成短淡入淡出，数字不滚动。
 enum Motion {
+  /// 光标进出一行。滚动进行中只熄不亮，熄灭也不做动画。
+  @MainActor static func hover(_ inside: Bool, enabled: Bool, hovering: Binding<Bool>) {
+    guard enabled || !inside else { return }
+    if LiveScroll.active {
+      guard !inside, hovering.wrappedValue else { return }
+      var still = Transaction()
+      still.disablesAnimations = true
+      withTransaction(still) { hovering.wrappedValue = false }
+      return
+    }
+    withAnimation(quick) { hovering.wrappedValue = inside }
+  }
+
   /// 悬停、松手、图标和文字小换、数字滚动。用户反复做的操作都在这一档。
   static var quick: Animation { reduced ? fade : .smooth(duration: 0.15) }
   // 减少动态效果时，展开、换天、面板这类会挪动位置的变化直接切换；只有悬停、颜色、数字这类原地变化保留短淡换。
@@ -71,11 +84,9 @@ extension AnyTransition {
 
 extension View {
   /// 悬停状态：进出都用 quick 淡入淡出，鼠标快速划过时从当前位置接上。
+  /// 滚动进行中不点亮新悬停的行，离开的直接熄灭，见 `LiveScroll`。
   func hoverState(_ hovering: Binding<Bool>, enabled: Bool = true) -> some View {
-    onHover { inside in
-      guard enabled || !inside else { return }
-      withAnimation(Motion.quick) { hovering.wrappedValue = inside }
-    }
+    onHover { Motion.hover($0, enabled: enabled, hovering: hovering) }
   }
 
   /// 按下反馈：按下即时（不拖手），松手淡出。
@@ -121,5 +132,43 @@ struct DelayedProgress: View {
         try? await Task.sleep(for: Motion.loadingDelay)
         withAnimation(Motion.quick) { visible = true }
       }
+  }
+}
+
+
+/// 应用里有滚动正在进行。内容从光标下滑过时，每一行进出悬停都会带一次动画重画；
+/// 一天几十段时这些动画首尾相接，120Hz 下约三成的帧超时（2026-12-14 实测）。滚动期间悬停只熄不亮，
+/// 停下后鼠标一动照常，和系统列表一样。触控板和带惯性的滚动有开始和结束通知；
+/// 老式滚轮只发滚动中的通知，安静 150 毫秒算停下。
+@MainActor enum LiveScroll {
+  static var active: Bool {
+    install()
+    return gesture || wheel
+  }
+  private static var gesture = false
+  private static var wheel = false
+  private static var quiet: Task<Void, Never>?
+  private static var tokens: [NSObjectProtocol] = []
+
+  static func install() {
+    guard tokens.isEmpty else { return }
+    let center = NotificationCenter.default
+    func on(_ name: Notification.Name, _ change: @escaping @MainActor () -> Void) -> NSObjectProtocol {
+      center.addObserver(forName: name, object: nil, queue: .main) { _ in MainActor.assumeIsolated { change() } }
+    }
+    tokens = [
+      on(NSScrollView.willStartLiveScrollNotification) { gesture = true },
+      on(NSScrollView.didLiveScrollNotification) {
+        if !gesture { wheel = true }
+        // 结束通知万一没来（滚动中视图被换掉），一秒没动静也算停下，悬停不会一直点不亮。
+        let delay: Duration = gesture ? .seconds(1) : .milliseconds(150)
+        quiet?.cancel()
+        quiet = Task {
+          try? await Task.sleep(for: delay)
+          if !Task.isCancelled { wheel = false; gesture = false }
+        }
+      },
+      on(NSScrollView.didEndLiveScrollNotification) { gesture = false },
+    ]
   }
 }

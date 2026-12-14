@@ -15,7 +15,7 @@ struct ReviewPage: View {
   var body: some View {
     TimelineView(.everyMinute) { clock in
       let today = Calendar.current.startOfDay(for: clock.date)
-      ReviewDayContent(reading: reading, selectedDay: store.shownDay(today: today), today: today, now: clock.date,
+      ReviewDayContent(reading: reading, today: today, now: clock.date,
                        refresh: reading.refresh &+ store.contentRefresh)
     }
     .background(Palette.paper)
@@ -50,14 +50,20 @@ struct TimelineReadingWidth: ViewModifier {
   }
 }
 
-private struct ReviewDayContent: View {
+struct ReviewDayContent: View {
   @Environment(\.readingScale) private var readingScale
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
   let reading: ReviewDayReading
   private var securityEvents: TimelineSecurityEventState { reading.securityEvents }
   /// 日期栏上选中的那天；读取完成后才替换正在显示的内容。
-  @Binding var selectedDay: Date
+  /// 直接读 store，不收 `@Binding`：闭包做的 Binding 无法比较，滚动时整页会被反复判成“变了”、
+  /// 连带详细档每一行重算，一天几十段时掉帧明显（2026-12-14 实测，用例 ScrollPerformanceTests）。
+  var selectedDay: Date {
+    get { store.reviewDay ?? today }
+    nonmutating set { store.shownDay(today: today).wrappedValue = newValue }
+  }
+  private var selectedDayBinding: Binding<Date> { store.shownDay(today: today) }
   @State private var dateEdge: HorizontalEdge = .trailing
   @State private var stale = false
   @State private var staleTimer: Task<Void, Never>?
@@ -81,6 +87,13 @@ private struct ReviewDayContent: View {
   let today: Date
   let now: Date
   let refresh: Int
+
+  init(reading: ReviewDayReading, today: Date, now: Date, refresh: Int) {
+    self.reading = reading
+    self.today = today
+    self.now = now
+    self.refresh = refresh
+  }
 
   private var day: Date { reading.day }
   private var diary: Loader<DayDiary?> { reading.diary }
@@ -185,7 +198,7 @@ private struct ReviewDayContent: View {
       if localSetup == nil {
         let placement = TimelineOrganizePlacement(selectedDay: selectedDay, loadedDay: day, today: today,
                                                    canManage: store.canManageBackend, hasDrafts: !selection.drafts.isEmpty)
-        TimelineToolbar(day: $selectedDay, today: today) {
+        TimelineToolbar(day: selectedDayBinding, today: today) {
           filterMenus
         } organize: {
           if placement == .toolbar { organizeButton(inToolbar: true) }
@@ -520,7 +533,7 @@ private struct ReviewDayContent: View {
   }
 
   private var dateTitle: some View {
-    TimelineDateButton(day: $selectedDay, today: today) {
+    TimelineDateButton(day: selectedDayBinding, today: today) {
       // 换天时只有日期数字朝翻页方向滚过去。
       dateStamp.foregroundStyle(Palette.ink)
         .contentTransition(Motion.reduced ? .opacity : .numericText(countsDown: dateEdge == .leading))
@@ -533,7 +546,7 @@ private struct ReviewDayContent: View {
 
   /// 页首的日期滚走以后，由标题栏接着说明在看哪一天。
   private var toolbarDate: some View {
-    TimelineDateButton(day: $selectedDay, today: today, chevronSize: 10) {
+    TimelineDateButton(day: selectedDayBinding, today: today, chevronSize: 10) {
       Text(compactToolbarDate ? ViewerFormat.date(selectedDay, now: today)
                               : ReviewDateStamp.short(selectedDay, today: today)).monospacedDigit()
         .font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(Palette.ink)

@@ -20,6 +20,7 @@ private final class ReaderWindow: NSWindow {
     // "开始听写"的标题每次校验都会被 AppKit 按"开始/停止"重写成英文，改不住；不在编辑菜单里列出，
     // 听写仍可用系统快捷键启动。
     UserDefaults.standard.register(defaults: ["NSDisabledDictationMenuItem": true])
+    LiveScroll.install()
   }
 
   func show(_ entry: ViewerEntry? = nil) {

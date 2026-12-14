@@ -9,7 +9,6 @@ import Observation
   private let player = LocalAudioPlayback<Int, Part>()
   private(set) var refinable: [String] = []
   private(set) var available: Set<Int> = []
-  private(set) var hovered: Int?
   @ObservationIgnored private var read: ((Int) async throws -> Data?)?
   @ObservationIgnored private var cutHold: SegmentCutWithdrawal.Hold?
   var selection: Int? { player.selection }
@@ -68,11 +67,6 @@ import Observation
     }
   }
 
-  func hover(_ index: Int, entered: Bool) {
-    if entered { hovered = index }
-    else if hovered == index { hovered = nil }
-  }
-
   func stop() { player.stop() }
 
   func reset() {
@@ -81,7 +75,6 @@ import Observation
     stop()
     refinable = []
     available = []
-    hovered = nil
     read = nil
   }
 }

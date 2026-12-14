@@ -1470,7 +1470,7 @@ struct ConversationBody: View {
         }
         if compact {
           Spacer(minLength: 0)
-          originalSourceAction(index, hovered: playback.hovered == index)
+          originalSourceAction(index)
         }
       }
       .frame(width: compact ? nil : 84 * readingScale, alignment: .leading)
@@ -1488,7 +1488,7 @@ struct ConversationBody: View {
         }
       }
       if !compact {
-        originalSourceAction(index, hovered: playback.hovered == index)
+        originalSourceAction(index)
           .frame(width: 24)
       }
     }
@@ -1508,7 +1508,7 @@ struct ConversationBody: View {
         .accessibilityHidden(true)
       }
     }
-    .onHover { entered in playback.hover(index, entered: entered) }
+    .modifier(TurnHover())
   }
 
   private func editableParticipant(in index: Int) -> ConversationTranscript.RawLine? {
@@ -1522,12 +1522,11 @@ struct ConversationBody: View {
     pending = Jump(locations: rows.map { .raw($0) })
   }
 
-  @ViewBuilder private func originalSourceAction(_ index: Int, hovered: Bool) -> some View {
+  @ViewBuilder private func originalSourceAction(_ index: Int) -> some View {
     if let transcript, transcript.detail == detail {
       let rows = transcript.turnRawRows[index]
       if !rows.isEmpty {
-        OriginalSourceAction(rows: rows, lines: rows.map { L10n.transcript(transcript.rawLines[$0]) },
-                             hovered: hovered) { showOriginal(rows: [$0]) }
+        OriginalSourceAction(rows: rows, lines: rows.map { L10n.transcript(transcript.rawLines[$0]) }) { showOriginal(rows: [$0]) }
       }
     }
   }
@@ -1592,12 +1591,28 @@ struct ConversationSpellingText: View {
   }
 }
 
+/// 光标在不在这一句上，每句自己记。原来整场共用一个值，光标换一句，铺开的几十句全部重算；
+/// 长谈话滚过光标时约四成的帧超时（2026-12-14 实测，用例 transcriptHoverIsNotSharedAcrossTurns）。
+private struct TurnHover: ViewModifier {
+  @State private var hovered = false
+
+  func body(content: Content) -> some View {
+    content
+      .environment(\.turnHovered, hovered)
+      .onHover { hovered = $0 }
+  }
+}
+
+extension EnvironmentValues {
+  @Entry var turnHovered = false
+}
+
 /// Reserve the space so hovering a turn doesn't reflow it.
 private struct OriginalSourceAction: View {
   let rows: [Int]
   let lines: [String]
-  let hovered: Bool
   let show: (Int) -> Void
+  @Environment(\.turnHovered) private var hovered
   @FocusState private var focused: Bool
 
   var body: some View {
