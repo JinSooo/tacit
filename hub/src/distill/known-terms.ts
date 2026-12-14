@@ -1,7 +1,7 @@
 import { posix, win32 } from "node:path";
 import { chatKey } from "../chat.ts";
 import type { HubDB } from "../db.ts";
-import { publicRecord } from "../record-catalog.ts";
+import { projectPathsWhere, publicRecord } from "../record-catalog.ts";
 import { agentSessionSql, AUDIO_SOURCES, audioDeviceGroup, sourceList } from "../record-sources.ts";
 import { redactString } from "../redact.ts";
 import { publicEvidenceRecord } from "./decision-evidence.ts";
@@ -61,21 +61,31 @@ function addRepositoryTerms(hub: HubDB, now: number, projects: Project[], add: A
   const rejected = hub.db.prepare<[string, string, string], { denied: number }>(`SELECT 1 denied
     FROM frame_rejections x JOIN threads t ON t.id=x.thread_id
     WHERE x.frame_id=? AND (t.project_id=? OR t.project_hint=?) LIMIT 1`);
+  // The narrow path list comes from records_project_paths ("+rowid" keeps SQLite from preferring a
+  // full table walk that merely avoids the sort). Matching and the recent-project skip
+  // run first, so only rows that can still add a term pay for the agent, frame and visibility
+  // checks. Those are the same checks, in the same row order, as one fully filtered scan.
+  const agentSession = hub.db.prepare<[number], { agent: number }>(`SELECT ${agentSessionSql("r")} agent FROM records r WHERE r.rowid=?`);
+  const frameOf = hub.db.prepare<[string], { frame: string }>("SELECT frame_id frame FROM frame_records WHERE record_id=?");
+  const visible = hub.db.prepare<[number], { ok: number }>(`SELECT 1 ok FROM records r
+    WHERE r.rowid=? AND ${eligibleDistillRoot} AND ${publicRecord}`);
   // A recent main-repository hit supplies both possible spellings at the highest
   // rank. Walk in reverse insertion order for locality, never assuming event order.
   const projectCount = new Set(repos.map(repo => repo.project.id)).size;
-  const paths = hub.db.prepare<[], { frame: string | null; at: number; repo: string | null; cwd: string | null }>(`SELECT
-      fr.frame_id frame,r.t_start_ms at,json_extract(r.context,'$.repo') repo,
-      CASE WHEN ${agentSessionSql("r")} THEN json_extract(r.context,'$.cwd') END cwd
-    FROM records r LEFT JOIN frame_records fr ON fr.record_id=r.id
-    WHERE r.source<>'manual.correction' AND (repo IS NOT NULL OR cwd IS NOT NULL)
-    AND ${eligibleDistillRoot} AND ${publicRecord} ORDER BY r.rowid DESC`).iterate();
-  for (const { frame, at, repo, cwd } of paths) {
-    const path = repo ?? cwd;
+  const paths = hub.db.prepare<[], { rowid: number; id: string; at: number; repo: string | null; cwd: string | null }>(`SELECT
+      rowid,id,t_start_ms at,json_extract(context,'$.repo') repo,json_extract(context,'$.cwd') cwd
+    FROM records WHERE ${projectPathsWhere} ORDER BY +rowid DESC`).iterate();
+  for (const { rowid, id, at, repo, cwd: anyCwd } of paths) {
+    const path = repo ?? anyCwd;
     if (!path) continue;
     const identity = pathIdentity(path);
     const match = repos.find(alias => identity === alias.identity || (!repo && identity.startsWith(alias.identity + "/")));
-    if (!match || recent.has(match.project.id) || (frame && rejected.get(frame, match.project.id, match.project.id))) continue;
+    if (!match || recent.has(match.project.id)) continue;
+    // Only an AI session's working directory names a project.
+    if (repo === null && !agentSession.get(rowid)?.agent) continue;
+    if (!visible.get(rowid)) continue;
+    const frame = frameOf.get(id)?.frame;
+    if (frame && rejected.get(frame, match.project.id, match.project.id)) continue;
     add(match.project.name, at);
     // The first stored path is the main repo. Later aliases can be worktree directories.
     const main = match.project.keys.repos[0]!;

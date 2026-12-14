@@ -360,3 +360,22 @@ for (const failure of ["schema_mismatch", "content_refused"] as const) {
     }
   });
 }
+
+// 2026-12-14: phones waited 3–5 s for conversation summaries because every new record forced the
+// known-names list to walk every record's JSON context. The repository lookup must stay on the
+// narrow path index; no statement the list runs may scan the whole records table.
+test("the known-names list never walks the whole records table", () => {
+  project("Xeran");
+  const plans: string[] = [];
+  const sql = ctx.db.db, prepare = sql.prepare.bind(sql);
+  sql.prepare = ((source: string) => {
+    const params = Array<null>(source.split("?").length - 1).fill(null);
+    if (!source.startsWith("EXPLAIN")) plans.push(...prepare("EXPLAIN QUERY PLAN " + source).all(...params)
+      .map(row => (row as { detail: string }).detail));
+    return prepare(source);
+  }) as typeof sql.prepare;
+  try { expect(knownTerms(ctx.db, now)).toEqual(["Xeran"]); }
+  finally { sql.prepare = prepare; }
+  expect(plans.some(plan => plan.includes("records_project_paths"))).toBe(true);
+  expect(plans.filter(plan => /^SCAN (?:records|r)\b(?! USING)/.test(plan))).toEqual([]);
+});
