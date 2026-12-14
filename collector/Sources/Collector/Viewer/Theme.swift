@@ -132,7 +132,7 @@ struct SourceGlyph: View {
       Image(nsImage: image).resizable().interpolation(.high)
         .frame(width: glyphSize + 2 * bleed, height: glyphSize + 2 * bleed).padding(-bleed)
     } else {
-      // 没有应用图标时画来源标记，和真实应用图标露出来的方块一样大（SourceMark.swift）。
+      // 没有应用图标时画无框来源图标（SourceMark.swift）。
       SourceMark(glyph: SourceMarks.glyph(source: source, symbol: symbol ?? identity.symbol), size: glyphSize)
     }
   }

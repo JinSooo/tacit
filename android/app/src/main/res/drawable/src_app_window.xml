@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Phosphor Icons (MIT), bold weight. Source marks only; see SourceIcon.kt. -->
+<!-- Tacit source mark, sculpted on a 24 grid with transparent header dots. Mac draws the same shapes in SourceMark.swift. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
-    android:viewportWidth="256" android:viewportHeight="256">
-    <path android:fillColor="#FF000000" android:pathData="M216,36H40A20,20,0,0,0,20,56V200a20,20,0,0,0,20,20H216a20,20,0,0,0,20-20V56A20,20,0,0,0,216,36Zm-4,160H44V60H212ZM60,92a16,16,0,1,1,16,16A16,16,0,0,1,60,92Zm48,0a16,16,0,1,1,16,16A16,16,0,0,1,108,92Z" />
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF000000" android:fillAlpha="0.16"
+        android:pathData="M5.8,4 H18.2 A3.2,3.2 0 0,1 21.4,7.2 V16.8 A3.2,3.2 0 0,1 18.2,20 H5.8 A3.2,3.2 0 0,1 2.6,16.8 V7.2 A3.2,3.2 0 0,1 5.8,4 Z" />
+    <path android:fillColor="#FF000000" android:fillType="evenOdd"
+        android:pathData="M2.6,7.2 Q2.6,4 5.8,4 H18.2 Q21.4,4 21.4,7.2 V9.6 H2.6 Z M6.4,5.95 a0.95,0.95 0 1,1 0,1.9 a0.95,0.95 0 1,1 0,-1.9 Z M9.6,5.95 a0.95,0.95 0 1,1 0,1.9 a0.95,0.95 0 1,1 0,-1.9 Z" />
+    <path android:strokeColor="#FF000000" android:strokeWidth="1.9" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M5.8,4 H18.2 A3.2,3.2 0 0,1 21.4,7.2 V16.8 A3.2,3.2 0 0,1 18.2,20 H5.8 A3.2,3.2 0 0,1 2.6,16.8 V7.2 A3.2,3.2 0 0,1 5.8,4 Z" />
 </vector>

@@ -54,7 +54,7 @@ internal fun SummaryServiceIcon(preset: OpenAIPreset?) {
     }
     val tint = when (mark) {
         R.drawable.ai_deepseek, R.drawable.ai_minimax -> Color.Unspecified
-        R.drawable.ai_qwen -> if (tacitColors.ink.luminance() < .5f) Color.Unspecified else tacitColors.ink
+        R.drawable.ai_qwen -> if (tacitColors.ink.luminance() < .5f) Color.Unspecified else Color(0xFF7394FF)
         else -> tacitColors.ink
     }
     Icon(painterResource(mark), null, Modifier.size(24.dp), tint = tint)

@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Tacit source mark, drawn on a 24 grid with round strokes. Mac draws the same shapes in SourceMark.swift. -->
+<!-- Tacit source mark, sculpted on a 24 grid. Mac draws the same shapes in SourceMark.swift. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24">
-    <path android:strokeColor="#FF000000" android:strokeWidth="2.2" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M4,10v4M8,6.5v11M12,4v16M16,8.5v7M20,10.5v3" />
+    <path android:fillColor="#FF000000" android:fillAlpha="0.54" android:pathData="M2.4,10.6 a1.4,1.4 0 0,1 2.8,0 v2.8 a1.4,1.4 0 0,1 -2.8,0 Z" />
+    <path android:fillColor="#FF000000" android:fillAlpha="0.80" android:pathData="M6.5,7.2 a1.4,1.4 0 0,1 2.8,0 v9.6 a1.4,1.4 0 0,1 -2.8,0 Z" />
+    <path android:fillColor="#FF000000" android:pathData="M10.6,4.4 a1.4,1.4 0 0,1 2.8,0 v15.2 a1.4,1.4 0 0,1 -2.8,0 Z" />
+    <path android:fillColor="#FF000000" android:fillAlpha="0.80" android:pathData="M14.7,8.4 a1.4,1.4 0 0,1 2.8,0 v7.2 a1.4,1.4 0 0,1 -2.8,0 Z" />
+    <path android:fillColor="#FF000000" android:fillAlpha="0.54" android:pathData="M18.8,11.0 a1.4,1.4 0 0,1 2.8,0 v2.0 a1.4,1.4 0 0,1 -2.8,0 Z" />
 </vector>

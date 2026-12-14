@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Phosphor Icons (MIT), bold weight. Source marks only; see SourceIcon.kt. -->
+<!-- Tacit source mark, sculpted on a 24 grid. Mac draws the same shapes in SourceMark.swift. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
-    android:viewportWidth="256" android:viewportHeight="256">
-    <path android:fillColor="#FF000000" android:pathData="M100,36H56A20,20,0,0,0,36,56v44a20,20,0,0,0,20,20h44a20,20,0,0,0,20-20V56A20,20,0,0,0,100,36ZM96,96H60V60H96ZM200,36H156a20,20,0,0,0-20,20v44a20,20,0,0,0,20,20h44a20,20,0,0,0,20-20V56A20,20,0,0,0,200,36Zm-4,60H160V60h36Zm-96,40H56a20,20,0,0,0-20,20v44a20,20,0,0,0,20,20h44a20,20,0,0,0,20-20V156A20,20,0,0,0,100,136Zm-4,60H60V160H96Zm104-60H156a20,20,0,0,0-20,20v44a20,20,0,0,0,20,20h44a20,20,0,0,0,20-20V156A20,20,0,0,0,200,136Zm-4,60H160V160h36Z" />
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF000000"
+        android:pathData="M5.4,3.4 h3.4 a2,2 0 0,1 2,2 v3.4 a2,2 0 0,1 -2,2 h-3.4 a2,2 0 0,1 -2,-2 v-3.4 a2,2 0 0,1 2,-2 Z M15.2,13.2 h3.4 a2,2 0 0,1 2,2 v3.4 a2,2 0 0,1 -2,2 h-3.4 a2,2 0 0,1 -2,-2 v-3.4 a2,2 0 0,1 2,-2 Z" />
+    <path android:fillColor="#FF000000" android:fillAlpha="0.52"
+        android:pathData="M15.2,3.4 h3.4 a2,2 0 0,1 2,2 v3.4 a2,2 0 0,1 -2,2 h-3.4 a2,2 0 0,1 -2,-2 v-3.4 a2,2 0 0,1 2,-2 Z M5.4,13.2 h3.4 a2,2 0 0,1 2,2 v3.4 a2,2 0 0,1 -2,2 h-3.4 a2,2 0 0,1 -2,-2 v-3.4 a2,2 0 0,1 2,-2 Z" />
 </vector>

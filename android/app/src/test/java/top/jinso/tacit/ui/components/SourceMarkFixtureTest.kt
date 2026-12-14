@@ -25,6 +25,7 @@ class SourceMarkFixtureTest {
             val source = case.getString("source")
             val mark = sourceMark(source)
             assertEquals(source, case.getString("family"), mark.family.name.lowercase().replace('_', '-'))
+            assertEquals(source, case.getString("tone"), mark.tone.name.lowercase())
             assertEquals(source, drawables.getValue(case.getString("glyph")), mark.glyph)
         }
     }

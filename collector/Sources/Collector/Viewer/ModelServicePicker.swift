@@ -99,11 +99,13 @@ extension ModelSettingsInfo {
 struct ServiceIcon: View {
   let id: String
   var size: CGFloat = 22
+  @Environment(\.colorScheme) private var colorScheme
   private static let files = ["dashscope": "qwen", "ark": "volcengine", "bigmodel": "zhipu",
     "siliconflow": "siliconcloud", "qianfan": "baiducloud", "claude-code": "claudecode",
     "claude-cli": "claudecode", "claude-desktop": "claude", "codex-cli": "codex"]
   private static let monochrome: Set<String> = ["anthropic", "kimi", "openrouter", "bigmodel", "ark",
     "siliconflow", "hunyuan", "qianfan", "stepfun", "mcp"]
+  private static let darkQwenBlue = Color(red: 0x73 / 255, green: 0x94 / 255, blue: 1.0)
   private static var images: [String: NSImage] = [:]
 
   private var icon: NSImage? {
@@ -123,13 +125,19 @@ struct ServiceIcon: View {
     return image
   }
 
+  private var brightQwenInDark: Bool {
+    colorScheme == .dark && (id == "dashscope" || id == "qwen")
+  }
+
   var body: some View {
     Group {
       if let icon {
-        Image(nsImage: icon).renderingMode(Self.monochrome.contains(id) ? .template : .original).resizable().scaledToFit()
+        let template = Self.monochrome.contains(id) || brightQwenInDark
+        Image(nsImage: icon).renderingMode(template ? .template : .original).resizable().scaledToFit()
       } else { PhIcon("globe", size: size) }
     }
-    .foregroundStyle(Palette.ink).frame(width: size, height: size).accessibilityHidden(true)
+    .foregroundStyle(brightQwenInDark ? Self.darkQwenBlue : Palette.ink)
+    .frame(width: size, height: size).accessibilityHidden(true)
   }
 }
 

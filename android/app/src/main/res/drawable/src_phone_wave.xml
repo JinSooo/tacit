@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Tacit source mark, drawn on a 24 grid with round strokes. Mac draws the same shapes in SourceMark.swift. -->
+<!-- Tacit source mark, sculpted on a 24 grid with even-odd transparent waveform cutouts. Mac draws the same shapes in SourceMark.swift. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24">
-    <path android:strokeColor="#FF000000" android:strokeWidth="1.9" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M9,2.25H15A3,3 0,0 1,18 5.25V18.75A3,3 0,0 1,15 21.75H9A3,3 0,0 1,6 18.75V5.25A3,3 0,0 1,9 2.25Z" />
-    <path android:strokeColor="#FF000000" android:strokeWidth="1.9" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M9.25,10.25v3.5M12,8.25v7.5M14.75,10.25v3.5" />
+    <path android:fillColor="#FF000000" android:fillType="evenOdd"
+        android:pathData="M8.8,2 H15.2 A3.6,3.6 0 0,1 18.8,5.6 V18.4 A3.6,3.6 0 0,1 15.2,22 H8.8 A3.6,3.6 0 0,1 5.2,18.4 V5.6 A3.6,3.6 0 0,1 8.8,2 Z M8.5,10.775 a0.875,0.875 0 0,1 1.75,0 v2.45 a0.875,0.875 0 0,1 -1.75,0 Z M11.125,8.275 a0.875,0.875 0 0,1 1.75,0 v7.45 a0.875,0.875 0 0,1 -1.75,0 Z M13.75,10.775 a0.875,0.875 0 0,1 1.75,0 v2.45 a0.875,0.875 0 0,1 -1.75,0 Z" />
 </vector>
