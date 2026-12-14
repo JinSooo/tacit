@@ -86,6 +86,8 @@ internal class OfflineSearchHub(private val clock: TimelineClock) : Closeable {
         "sync" -> JSONObject("""{"cursor":0,"more":false,"changes":[]}""")
         "audio.sync" -> JSONObject().put("delete_conversations", JSONArray())
         "audio.sync.ack" -> JSONObject().put("acknowledged", true)
+        // No segment deletion is pending on this computer.
+        "audio.cut.pull" -> JSONObject().put("head", body.optLong("after")).put("more", false)
         "ingest" -> {
             val batch = body.getJSONArray("records").objects()
             uploads.addAll(batch)

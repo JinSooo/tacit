@@ -174,8 +174,9 @@ class SpeakerCorrectionVaultTest {
         val store = EncryptedAudioStore(context)
         store.saveSpeakers(listOf(JSONObject().put("id", "voice-me").put("me", true).put("seconds", 42.0),
             JSONObject().put("id", "voice-other").put("seconds", 8.0)))
-        store.saveClip(JSONObject().put("id", "clip-1").put("conversation", "scene-1").put("analyzed", true))
-        val before = snapshot(store)
+        store.saveClip(JSONObject().put("id", "clip-1").put("start", 1_700_000_000_000L).put("samples", 16_000).put("conversation", "scene-1").put("analyzed", true))
+        // saveClip and saveSpeakers persist; a fresh store reads them back, like the check below.
+        val before = snapshot(EncryptedAudioStore(context))
         val root = transcript()
         val change = vault.correctConversationSpeaker(root,
             TranscriptLineCorrection(root, 1, "Bring the blue paper.", "对方 1"), "我")
@@ -185,7 +186,9 @@ class SpeakerCorrectionVaultTest {
 
     private fun Fixture.snapshot(store: EncryptedAudioStore): List<String> {
         val dir = File(context.noBackupFilesDir, "audio")
-        val files = dir.walkTopDown().filter(File::isFile).sortedBy { it.path }.map { file ->
+        // The index database is compared by what it reads back below; its pages and log change on every open.
+        val files = dir.walkTopDown().filter(File::isFile).filterNot { it.name.startsWith("audio-index.db") }
+            .sortedBy { it.path }.map { file ->
             file.relativeTo(dir).path + " " + MessageDigest.getInstance("SHA-256").digest(file.readBytes())
                 .joinToString("") { "%02x".format(it) }
         }.toList()
