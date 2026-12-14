@@ -11,6 +11,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.22.1 (2026-12-14)
+
+- When the model service reports that it’s overloaded, Tacit pauses organizing for at least 15 minutes. If the service repeatedly times out, Tacit shows when it will try again.
+- Choose **Organize now** to see why a request is waiting and when it will resume. If some drafts remain unfinished, Tacit shows how many it will retry in the next round.
+
 ### 0.22.0 (2026-12-14)
 
 - Open a recording to see a short summary, expandable key points and the conversation by speaker. Click a timestamp with a play icon to hear the audio kept on this Mac. Tacit highlights the current passage and follows individual sentences when timing is available.
@@ -183,6 +188,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.20.0 (2026-12-14)
+
+- **Settings › Advanced › Phone conversation summaries** now shows your current service and model first. Search by service or model name, pick a preset such as DeepSeek, Alibaba Cloud Model Studio or OpenRouter, or enter a custom OpenAI-compatible address.
+- Tacit tests manual changes before saving them. If the test fails, your previous settings stay in place. Tacit won’t reuse your API key for a different service address or workspace.
+- With Mac 0.22.1 or later, **Organize now** keeps showing progress even after two minutes. You can see when a paused request will resume and how many drafts still need another attempt.
 
 ### 0.19.1 (2026-12-14)
 

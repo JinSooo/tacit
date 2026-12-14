@@ -1,5 +1,5 @@
 {
-  "mac": { "version": "0.22.0", "url": "https://github.com/JinSooo/tacit/releases/tag/mac-v0.22.0", "mirrors": ["https://www.modelscope.cn/models/JinSoo/tacit-releases/resolve/master/mac/Tacit-0.22.0.dmg"] },
-  "android": { "version": "0.19.1", "url": "https://github.com/JinSooo/tacit/releases/tag/android-v0.19.1", "apk": "https://github.com/JinSooo/tacit/releases/download/android-v0.19.1/Tacit-0.19.1.apk", "sha256": "d3c8916dc009fa4cc770c4a7965a5b512281cd6e0c97046df5a1f9073e9f2130", "mirrors": ["https://www.modelscope.cn/models/JinSoo/tacit-releases/resolve/master/android/Tacit-0.19.1.apk"] },
+  "mac": { "version": "0.22.1", "url": "https://github.com/JinSooo/tacit/releases/tag/mac-v0.22.1", "mirrors": ["https://www.modelscope.cn/models/JinSoo/tacit-releases/resolve/master/mac/Tacit-0.22.1.dmg"] },
+  "android": { "version": "0.20.0", "url": "https://github.com/JinSooo/tacit/releases/tag/android-v0.20.0", "apk": "https://github.com/JinSooo/tacit/releases/download/android-v0.20.0/Tacit-0.20.0.apk", "sha256": "f9170a2d298b438886768b916b7b35e4a2a69aa9a4f153dfd031753bbbabcb9f", "mirrors": ["https://www.modelscope.cn/models/JinSoo/tacit-releases/resolve/master/android/Tacit-0.20.0.apk"] },
   "windows": { "version": "0.4.0", "url": "https://github.com/JinSooo/tacit/releases/tag/windows-v0.4.0" }
 }
