@@ -1,13 +1,14 @@
 import { DEFAULT_MODELS, PROVIDERS, REASONING_EFFORTS, TIERS, type ModelConfig, type Provider, type ReasoningEffort, type Tier } from "../../../packages/model-settings/index.ts";
 import { hasWorkspacePlaceholder } from "../../../packages/model-settings/openai-presets.ts";
-import { readFileSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
-import { publishPrivateFile, removeFile, replaceFile } from "../file-operations.ts";
+import { fullSync, publishPrivateFile, removeFile, replaceFile, syncDirectory } from "../file-operations.ts";
 import { hubModeOf, type HubMode } from "../hub-json.ts";
 import { defaultSecretStore, providerAccount, secretBackendOf } from "../secrets/index.ts";
+import { ModelDirectorySyncError, validateBindings, type ModelFile, type KeySlot } from "./credentials.ts";
 
 const defaultTiers = (provider: "claude-cli" | "codex-cli") =>
   Object.fromEntries(TIERS.map(tier => [tier, { provider, model: DEFAULT_MODELS[provider]![tier] }])) as Record<Tier, ModelConfig>;
@@ -80,7 +81,7 @@ export function validateTier(item: unknown, prefix: string, opts?: ModelModeOpti
     try {
       if (typeof item.base_url !== "string" || item.base_url.length > 2000) throw new Error();
       const url = new URL(item.base_url);
-      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error();
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || /[?#]/.test(item.base_url)) throw new Error();
     } catch { throw new ModelConfigError(`${prefix}.base_url 必须是无凭证、查询参数和片段的 HTTP(S) URL`); }
   }
   return { provider: item.provider as Provider, model: item.model, ...(item.base_url === undefined ? {} : { base_url: item.base_url as string }), ...(item.reasoning_effort === undefined ? {} : { reasoning_effort: item.reasoning_effort as ReasoningEffort }) };
@@ -95,14 +96,24 @@ export function validateTiers(value: unknown, prefix = "tiers", opts?: ModelMode
   return result;
 }
 
-function parseModelsFile(source: string, opts?: ModelModeOptions): Record<Tier, ModelConfig> {
+function parseModelsFile(source: string, opts?: ModelModeOptions): ModelFile {
   let value: unknown;
   try { value = JSON.parse(source); } catch { throw new ModelConfigError("models.json：不是合法 JSON"); }
-  if (!object(value) || Object.keys(value).some(k => k !== "tiers") || !object(value.tiers)) throw new ModelConfigError("models.json：只接受 tiers 对象");
-  return validateTiers(value.tiers, "models.json：tiers", opts);
+  if (!object(value) || Object.keys(value).some(k => k !== "tiers" && k !== "bindings") || !object(value.tiers)) throw new ModelConfigError("models.json：只接受 tiers 对象及密钥引用");
+  // Legacy files accepted empty query and fragment markers. Drop only those empty delimiters.
+  for (const item of Object.values(value.tiers)) {
+    if (object(item) && typeof item.base_url === "string") item.base_url = item.base_url.replace(/(?:\?#?|\#)$/, "");
+  }
+  const tiers = validateTiers(value.tiers, "models.json：tiers", opts);
+  try { return value.bindings === undefined ? { tiers } : { tiers, bindings: validateBindings(value.bindings) }; }
+  catch { throw new ModelConfigError("models.json：密钥引用无效"); }
 }
 
 export async function loadConfig(dataDir: string, opts?: ModelModeOptions): Promise<Record<Tier, ModelConfig>> {
+  return (await loadModelFile(dataDir, opts)).tiers;
+}
+
+export async function loadModelFile(dataDir: string, opts?: ModelModeOptions): Promise<ModelFile> {
   const mode = resolveMode(opts);
   const file = join(dataDir, "models.json");
   let source: string;
@@ -110,7 +121,7 @@ export async function loadConfig(dataDir: string, opts?: ModelModeOptions): Prom
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new ModelConfigError("无法读取 models.json");
     if (mode === "server") throw new ModelConfigError(SERVER_NO_MODELS_ERROR);
-    return structuredClone(DEFAULT_TIERS);
+    return { tiers: structuredClone(DEFAULT_TIERS) };
   }
   return parseModelsFile(source, { mode });
 }
@@ -125,7 +136,7 @@ export function loadConfigSync(dataDir: string, opts?: ModelModeOptions): Record
     if (mode === "server") throw new ModelConfigError(SERVER_NO_MODELS_ERROR);
     return structuredClone(DEFAULT_TIERS);
   }
-  return parseModelsFile(source, { mode });
+  return parseModelsFile(source, { mode }).tiers;
 }
 
 export function inspectModelConfig(dataDir: string, opts?: ModelModeOptions): { ok: true; tiers: Record<Tier, ModelConfig> } | { ok: false; error: string } {
@@ -134,13 +145,23 @@ export function inspectModelConfig(dataDir: string, opts?: ModelModeOptions): { 
 }
 
 /** 校验后原子写回 models.json（同目录临时文件 + rename），下一次模型调用即生效。 */
-export async function saveConfig(dataDir: string, tiers: unknown, opts?: ModelModeOptions): Promise<Record<Tier, ModelConfig>> {
+export async function saveConfig(dataDir: string, tiers: unknown, opts?: ModelModeOptions & { bindings?: ModelFile["bindings"] }): Promise<Record<Tier, ModelConfig>> {
   const valid = validateTiers(tiers, "tiers", opts);
   const file = join(dataDir, "models.json"), temp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   try {
-    await writeFile(temp, JSON.stringify({ tiers: valid }, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    const bindings = opts?.bindings && validateBindings(opts.bindings);
+    const fd = openSync(temp, "wx", 0o600);
+    try {
+      writeFileSync(fd, JSON.stringify({ tiers: valid, bindings }, null, 2) + "\n");
+      fullSync(fd);
+    } finally { closeSync(fd); }
     replaceFile(temp, file);
-  } finally { removeFile(temp, { force: true }); }
+  } catch (error) {
+    removeFile(temp, { force: true });
+    throw error;
+  }
+  try { syncDirectory(dataDir); }
+  catch { throw new ModelDirectorySyncError(); }
   return valid;
 }
 
@@ -150,7 +171,7 @@ export async function initializeCodexConfig(dataDir: string): Promise<void> {
   publishPrivateFile(file, JSON.stringify({ tiers: defaultTiers("codex-cli") }, null, 2) + "\n");
 }
 
-export function readKey(provider: Provider): Promise<string> {
+export function readKey(provider: KeySlot): Promise<string> {
   const account = providerAccount(provider);
   // sealed-file（服务端）直接读 secrets.enc；Mac 默认后端仍异步调用 /usr/bin/security，不阻塞中枢事件循环。
   if (secretBackendOf() !== "keychain") {

@@ -11,7 +11,9 @@ import { DistillStore } from "../src/distill/store.ts";
 import { DistillRequests } from "../src/distill/requests.ts";
 import { toLocalIso } from "../../packages/record/index.ts";
 import { AgentReads } from "../src/agent.ts";
-import { securityKeychain, type Keychain } from "../src/llm/keychain.ts";
+import { providerAccount, sealedFileStore } from "../src/secrets/index.ts";
+import { commitModels, ModelDirectorySyncError, slotFor, type ModelFile } from "../src/llm/credentials.ts";
+import { securityKeychain, storeKeychain, type Keychain } from "../src/llm/keychain.ts";
 import { createSettings, type SettingsDeps } from "../src/settings.ts";
 import { createLLM, type Spawn } from "../src/llm/index.ts";
 import { RuntimeLog } from "../src/runtime-log.ts";
@@ -77,6 +79,16 @@ test("设置接口只列自带工具，通用 MCP 配置与自动连接使用同
   expect(status.body.other_mcp).toEqual({
     command: resolve("/synthetic/bun"), args: [join(resolve("/synthetic/Tacit"), "hub/src/cli.ts"), "mcp", "--tool", "mcp"],
   });
+  const audit = ctx.db.db.prepare("INSERT INTO agent_reads VALUES (?,?,?,?,?,?,?,?)");
+  const at = new Date().toISOString();
+  audit.run("A", at, "codex", "search", JSON.stringify({ q: SECRET }), '["private-id"]', 10, 1);
+  audit.run("B", at, "codex", "append", "{}", "[]", 10, 1);
+  audit.run("C", at, "antigravity", "get", "{}", "[]", 10, 0);
+  const reads = (await call(h, "GET", path)).body.tools;
+  expect(reads[1].latest_query).toEqual({ at, ok: true, returned: true });
+  expect(reads[3].latest_query).toEqual({ at, ok: false, returned: false });
+  expect(reads[0].latest_query).toBeUndefined();
+  expect(JSON.stringify(reads)).not.toContain("private-id");
   for (const id of ["cursor", "gemini-cli", "opencode", "qwen-code", "droid", "copilot-cli", "codebuddy", "workbuddy", "kimi-cli"]) for (const connected of [true, false]) {
     expect((await call(h, "PUT", `${path}/${id}`, { connected })).status).toBe(400);
   }
@@ -525,8 +537,15 @@ test("AI 工具接入：连接只登记 MCP、不写钩子，状态随之变化�
   });
   expect(existsSync(join(home, ".codex"))).toBe(false);
 
+  const at = new Date().toISOString();
+  ctx.db.db.prepare("INSERT INTO agent_reads VALUES (?,?,?,?,?,?,?,?)")
+    .run("last", at, "claude-code", "search", JSON.stringify({ q: SECRET }), "[]", 12, 0);
   const disconnected = await call(h, "PUT", "/v1/settings/agents/claude-code", { connected: false });
-  expect(disconnected.body.tools[0]).toMatchObject({ connected: false, partial: false });
+  const latest_query = { at, ok: false, returned: false };
+  expect(disconnected.body.tools[0]).toMatchObject({ connected: false, partial: false, latest_query });
+  const reconnected = await call(h, "PUT", "/v1/settings/agents/claude-code", { connected: true });
+  expect(reconnected.body.tools[0]).toMatchObject({ connected: true, partial: false, latest_query });
+  expect(JSON.stringify(reconnected.body)).not.toContain(SECRET);
   expect((await call(h, "PUT", "/v1/settings/agents/claude-code", { connected: "yes" })).status).toBe(400);
 });
 
@@ -588,7 +607,164 @@ test("模型预设通过已有设置接口发布；百炼占位地址不能保�
   expect((await call(h, "PUT", base, { tiers: filled })).body.tiers).toEqual(filled);
 });
 
+test("选另一家服务、切换工作空间、试填新密钥都不沿用或覆盖原来的凭据", async () => {
+  const path = "/v1/settings/models";
+  const model = (base_url: string) => ({ provider: "openai-compatible" as const, model: "synthetic", base_url });
+  const original = model("https://api.deepseek.com");
+  const kimi = model("https://api.moonshot.cn/v1");
+  const other = model("https://api.moonshot.cn/v1/tenant");
+  const next = "synthetic-replacement-key";
+  const tiers = { minute: original, hour: original, day: original };
+  writeFileSync(join(ctx.dir, "models.json"), JSON.stringify({ tiers }));
+  const store = sealedFileStore({ dataDir: ctx.dir, masterKey: "56".repeat(32), warn: () => {} });
+  const keychain = storeKeychain(store);
+  await keychain.set("openai-compatible", SECRET);
+  const readKey = (slot: string) => store.read(providerAccount(slot)) ?? "";
+  const h = handler({ keychain, llm: { readKey } });
+  const before = (await call(h, "GET", path)).body;
+  expect(before.model_keys[0]).toMatchObject({ set: true, base_url: original.base_url });
+  const sent: [string, string | null][] = [];
+  const fetch = globalThis.fetch;
+  globalThis.fetch = (async (url: URL, options: RequestInit) => {
+    const auth = new Headers(options.headers).get("authorization");
+    sent.push([String(url), auth]);
+    if (auth === "Bearer rejected-key") return new Response("{}", { status: 401 });
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: '{"ok":true}' } }] });
+  }) as unknown as typeof fetch;
+  try {
+    const probe = (config: typeof original, key?: string) => call(h, "POST", path + "/test", { tier: "minute", config, key });
+    for (const c of [kimi, model(original.base_url + "/v1"), model(original.base_url + ":8443"), model("http://api.deepseek.com")]) {
+      expect((await probe(c)).body.ok).toBe(false);
+    }
+    await call(h, "POST", path + "/catalog", { preset: "kimi" });
+    expect(sent).toEqual([]);
+    expect((await probe(kimi, "rejected-key")).body.ok).toBe(false);
+    expect((await probe(kimi, next)).body.ok).toBe(true);
+    expect(readKey("openai-compatible")).toBe(SECRET);
+    expect((await call(h, "GET", path)).body.revision).toBe(before.revision);
+    expect(sent).toEqual([[kimi.base_url + "/chat/completions", "Bearer rejected-key"], [kimi.base_url + "/chat/completions", "Bearer " + next]]);
+
+    const replacement = { tiers: { minute: kimi, hour: original, day: other },
+      credentials: { minute: next, day: "synthetic-third-key" }, revision: before.revision };
+    const saved = await call(h, "PUT", path, replacement);
+    expect(saved.status).toBe(200);
+    expect(saved.body.model_keys).toHaveLength(3);
+    expect(saved.body.tested_at.minute).toBeString();
+    expect(saved.body.tested_at.day).toBeNull();
+    expect(JSON.stringify(saved.body)).not.toContain(next);
+    expect((await call(h, "PUT", path, replacement)).status).toBe(409);
+    for (const file of ["models.json","secrets.enc"]) for (const key of [SECRET, next]) {
+      expect(readFileSync(join(ctx.dir, file), "utf8")).not.toContain(key);
+    }
+    const llm = createLLM({ dataDir: ctx.dir, readKey, recordUsage: () => {} });
+    sent.length = 0;
+    for (const tier of ["minute","hour","day"] as const) {
+      expect((await llm.complete({ tier, prompt: "synthetic", system: "test", schema: { type: "object" } })).ok).toBe(true);
+    }
+    expect(sent).toEqual([[kimi.base_url + "/chat/completions", "Bearer " + next],
+      [original.base_url + "/chat/completions", "Bearer " + SECRET], [other.base_url + "/chat/completions", "Bearer synthetic-third-key"]]);
+    const slot = saved.body.model_keys.find((k: any) => k.base_url === kimi.base_url).slot;
+    expect((await call(h, "DELETE", "/v1/settings/keys/" + slot)).body.deleted).toBe(true);
+    expect(readKey(slot)).toBe("");
+    expect(readKey("openai-compatible")).toBe(SECRET);
+    expect((await probe(kimi)).body.ok).toBe(false);
+    expect((await probe(model("https://API.DEEPSEEK.COM:443/chat/completions/"))).body.ok).toBe(true);
+    expect((await call(h, "PUT", path, { tiers, credentials: { minute: next, day: SECRET } })).status).toBe(400);
+    expect((await call(h, "PUT", path, { tiers, credentials: { minute: next } })).status).toBe(200);
+    expect(readKey("openai-compatible")).toBe("");
+    expect((await probe(original)).body.ok).toBe(true);
+    expect(sent.at(-1)?.[1]).toBe("Bearer " + next);
+
+    // Pause a lookup between reading models.json and looking up its account. A concurrent
+    // replacement may retry with the new account only for this exact destination.
+    const reads: string[] = [];
+    const racing = createLLM({ dataDir: ctx.dir, recordUsage: () => {}, readKey: async slot => {
+      reads.push(slot);
+      if (reads.length === 1) {
+        await call(h, "PUT", path, { tiers, credentials: { minute: "synthetic-rotated" } });
+        throw new Error("retired account");
+      }
+      return readKey(slot);
+    } });
+    expect((await racing.complete({ tier: "minute", prompt: "synthetic", system: "test", schema: { type: "object" } })).ok).toBe(true);
+    expect(new Set(reads).size).toBe(2);
+    expect(sent.at(-1)).toEqual([original.base_url + "/chat/completions", "Bearer synthetic-rotated"]);
+  } finally { globalThis.fetch = fetch; }
+});
+
+test("混用多个业务空间的旧密钥保持未绑定；写入中断不替换任何一档", async () => {
+  const model = (name: string) => ({ provider: "openai-compatible" as const, model: "synthetic",
+    base_url: "https://" + name + ".cn-beijing.maas.aliyuncs.com/compatible-mode/v1" });
+  const a = model("a"), b = model("b");
+  const old: ModelFile = { tiers: { minute: a, hour: b, day: b } };
+  keys.set("openai-compatible", SECRET);
+  const all = { minute: a, hour: a, day: a };
+  expect(() => slotFor(old, a)).toThrow("key_unbound");
+  writeFileSync(join(ctx.dir, "models.json"), JSON.stringify(old));
+  let lookups = 0;
+  const llm = createLLM({ dataDir: ctx.dir, readKey: () => { lookups++; return ""; }, recordUsage: () => {} });
+  const result = await llm.complete({ tier: "minute", prompt: "synthetic", system: "test", schema: { type: "object" } });
+  expect(result).toMatchObject({ ok: false, error: "key_unbound" });
+  expect(lookups).toBe(0);
+  await commitModels(fakeKeychain(), old, all, [], async file => {
+    expect(() => slotFor(file, a)).toThrow();
+  });
+  const updates = [{ config: a, key: "replacement-a" }, { config: b, key: "replacement-b" }];
+  await expect(commitModels(fakeKeychain(), old, old.tiers, updates, async () => { throw new Error("failed"); })).rejects.toThrow("failed");
+  expect([...keys.entries()]).toEqual([["openai-compatible", SECRET]]);
+});
+
+test("已损坏的配置不会被写回或删除其关联密钥，旧版空参数地址仍可读", async () => {
+  const h = handler(), path = "/v1/settings/models", file = join(ctx.dir, "models.json");
+  const base = "https://tide.invalid/v1";
+  const model = (tail: string) => ({ provider: "openai-compatible" as const, model: "demo", base_url: base + tail });
+  const tiers = { minute: model("?"), hour: model("#"), day: model("?#") };
+  writeFileSync(file, JSON.stringify({ tiers }));
+  keys.set("openai-compatible", SECRET);
+  const response = await call(h, "GET", path);
+  expect(response.body.config_error).toBeNull();
+  expect(response.body.model_keys).toEqual([{ provider: "openai-compatible", base_url: base, slot: "openai-compatible", set: true }]);
+  expect((await call(h, "PUT", path, { tiers })).status).toBe(400);
+  writeFileSync(file, '{"tiers":');
+  expect((await call(h, "GET", path)).body.revision).toBeNull();
+  expect((await call(h, "PUT", path, { tiers: response.body.tiers, credentials: { hour: "synthetic-test-key" } })).status).toBe(409);
+  expect((await call(h, "DELETE", "/v1/settings/keys/openai-compatible")).status).toBe(409);
+  expect(readFileSync(file, "utf8")).toBe('{"tiers":');
+  expect([...keys.values()]).toEqual([SECRET]);
+});
+
+test("未设置密钥时在 API 和本机账号之间切换，旧版仍可为唯一地址初次写入", async () => {
+  const h = handler(), path = "/v1/settings/models";
+  const original = (await call(h, "GET", path)).body.tiers;
+  const model = { provider: "openai-compatible", model: "synthetic", base_url: "https://example.invalid/v1" };
+  const api = { minute: model, hour: model, day: model };
+  for (const tiers of [api, original, api]) expect((await call(h, "PUT", path, { tiers })).status).toBe(200);
+  expect((await call(h, "PUT", "/v1/settings/keys/openai-compatible", { key: SECRET })).status).toBe(200);
+  expect((await call(h, "GET", path)).body.model_keys).toMatchObject([{ base_url: model.base_url, set: true }]);
+});
+
+test("换密钥时保留正在使用的地址，目录刷盘失败时两组密钥都能恢复", async () => {
+  const model = { provider: "openai-compatible" as const, model: "demo", base_url: "https://tide.invalid/v1" };
+  const file: ModelFile = { tiers: { minute: model, hour: model, day: model } };
+  keys.set(model.provider, SECRET);
+  let nextSlot = "";
+  const rotation = commitModels(fakeKeychain(), file, file.tiers, [{ config: model, key: "replacement-synthetic" }], async published => {
+    nextSlot = slotFor(published, model);
+    throw new ModelDirectorySyncError();
+  });
+  await expect(rotation).rejects.toThrow(ModelDirectorySyncError);
+  expect(keys.get(nextSlot)).toBe("replacement-synthetic");
+  expect(keys.get(slotFor(file, model))).toBe(SECRET);
+  const cli = { provider: "codex-cli" as const, model: "demo" };
+  await commitModels({ ...fakeKeychain(), async has() { throw new Error("locked"); } }, file,
+    { minute: cli, hour: cli, day: cli }, [], async published => {
+      expect(slotFor(published, model)).toBe(model.provider);
+    });
+});
+
 test("预设模型列表先显示推荐；请求失败时退回推荐且不访问自定义地址", async () => {
+  const saved = tier("openai-compatible", "synthetic", { base_url: "https://api.deepseek.com" });
+  writeFileSync(join(ctx.dir, "models.json"), JSON.stringify({ tiers: { minute: saved, hour: saved, day: saved } }));
   let expected: "success" | "http-error" | "network-error" = "success";
   let gets = 0;
   const h = handler({ llm: { readKey: () => SECRET } });

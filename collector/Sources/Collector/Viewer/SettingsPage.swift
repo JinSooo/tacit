@@ -42,12 +42,13 @@ enum SettingsGroup: String, CaseIterable, Identifiable {
 }
 
 /// 设置里点进去的下一级页面。
-enum SettingsSubpage: String, Hashable {
+enum SettingsSubpage: Hashable {
   case models, screenSources, backup, privacyRules, audioRetention, transcription, catchUp, spaceCleanup, fullBackup, backend, audit
+  case changeModel, modelTask(String)
 
   var title: String {
     switch self {
-    case .models: return L10n.Settings.summaryModelRow
+    case .models, .changeModel, .modelTask: return L10n.Settings.summaryModelRow
     case .screenSources: return L10n.Settings.screenAndWeb
     case .backup: return L10n.Settings.automaticBackup
     case .privacyRules: return L10n.Settings.passwordsAndPrivateContent
@@ -104,9 +105,9 @@ struct SettingsSubpageView: View {
 
   @ViewBuilder private var content: some View {
     switch page {
-    case .models:
+    case .models, .changeModel, .modelTask:
       if store.canManageBackend {
-        ModelSettingsView().id(store.remoteBackend?.context.binding.route)
+        ModelSettingsView(page: page).id(store.remoteBackend?.context.binding.route)
       } else {
         DirectConnectionNotice(message: RemoteBackendSettingsModel.modelsNotice)
       }

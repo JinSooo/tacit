@@ -1,6 +1,13 @@
 import AppKit
 import SwiftUI
-import CollectorCore
+import Observation
+import enum CollectorCore.BackupReminder
+import enum CollectorCore.L10n
+import enum CollectorCore.TimelineSetup
+import enum CollectorCore.UserFacingError
+import enum CollectorCore.ViewerTime
+import struct CollectorCore.DataSourceStatus
+import struct CollectorCore.DistillHealth
 
 // 新用户不靠命令行也能走完主链路：设置里接入 AI 工具，今天的回顾在没准备好时给出清单。
 
@@ -11,7 +18,37 @@ struct AgentToolState: Decodable, Identifiable, Equatable {
   let connected: Bool
   let partial: Bool
 
+  struct Query: Decodable, Equatable {
+    let at: String
+    let ok: Bool
+    let returned: Bool
+  }
+  var latestQuery: Query? = nil
   var shouldConnect: Bool { installed && !connected }
+  var includesSkill: Bool { ["codex", "claude-code"].contains(id) }
+
+  var action: String {
+    if !installed { return L10n.text(zh: "管理", en: "Manage") }
+    return partial ? L10n.text(zh: "修复连接", en: "Repair") : L10n.Settings.connect
+  }
+
+  var queryColor: Color { latestQuery?.ok == false ? Palette.attention : Palette.muted }
+
+  var queryStatus: String {
+    guard let query = latestQuery else { return L10n.Settings.agentConfigured }
+    let when = ViewerTime.parse(query.at).map { " " + Fmt.dateTime($0) } ?? ""
+    if !query.ok { return L10n.text(zh: "上次查询失败", en: "Last query failed") + when }
+    if query.returned { return L10n.text(zh: "上次读取", en: "Last read") + when }
+    return L10n.text(zh: "上次查询", en: "Last query") + when
+  }
+
+  var nextStep: String {
+    switch id {
+    case "claude-desktop": return L10n.text(zh: "完全退出并重新打开 Claude Desktop，再试问一句。", en: "Quit and reopen Claude Desktop, then ask a question.")
+    case "antigravity": return L10n.text(zh: "重开 Antigravity，确认启用 Tacit 后再试问一句。", en: "Reopen Antigravity, enable Tacit, then ask a question.")
+    default: return L10n.text(zh: "在 \(label) 里新开一个会话，试问一句。", en: "Start a new session in \(label) and try this question.")
+    }
+  }
 }
 
 struct AgentMCPConfig: Codable {
@@ -72,19 +109,71 @@ extension HubAPI {
 
 // MARK: 设置 → AI
 
+/// A refresh can update query history, but cannot overwrite a connection error or a newer edit.
+@MainActor @Observable final class AgentConnections {
+  private(set) var tools: [AgentToolState]?
+  private(set) var otherMCP: AgentMCPConfig?
+  private(set) var busy: String?
+  private(set) var loadError: String?
+  private(set) var actionError: String?
+  private(set) var note: String?
+  var selected: AgentToolState?
+  private var refresh: UUID?
+
+  func select(_ tool: AgentToolState?) {
+    note = nil
+    actionError = nil
+    selected = tool
+  }
+
+  func load(_ fetch: () async throws -> AgentSettingsData) async {
+    guard busy == nil else { return }
+    let id = UUID()
+    refresh = id
+    do {
+      let settings = try await fetch()
+      guard refresh == id, !Task.isCancelled else { return }
+      tools = settings.tools
+      otherMCP = settings.otherMcp
+      loadError = nil
+    } catch is CancellationError {} catch {
+      guard refresh == id, !Task.isCancelled else { return }
+      loadError = UserFacingError.message(for: error, fallback: L10n.Settings.agentOperationFailed)
+    }
+  }
+
+  func set(_ tool: AgentToolState, _ on: Bool, _ update: () async throws -> (tools: [AgentToolState], note: String?)) async {
+    guard busy == nil, selected?.id == tool.id else { return }
+    refresh = nil
+    busy = tool.id
+    note = nil
+    actionError = nil
+    defer { busy = nil }
+    do {
+      let result = try await update()
+      tools = result.tools.map { item in
+        var entry = item
+        if entry.latestQuery == nil { entry.latestQuery = tools?.first { $0.id == item.id }?.latestQuery }
+        return entry
+      }
+      loadError = nil
+      if !on { select(nil) }
+      else { note = result.note.map(L10n.Settings.agentNote).flatMap { $0.isEmpty ? nil : $0 } }
+    } catch {
+      actionError = L10n.Settings.agentConnectionError(error, tool: tool.label, connecting: on)
+    }
+  }
+}
+
 struct AgentSettingsView: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
-  @State private var tools: [AgentToolState]?
-  @State private var otherMCP: AgentMCPConfig?
-  @State private var busy: String?
-  @State private var note: String?
-  @State private var error: String?
+  @State private var connections = AgentConnections()
   @State private var showInstructions = false
 
   var body: some View {
     SettingsForm {
-      Section(L10n.Settings.summaries) {
+      Section(L10n.Settings.summaryModelRow) {
         if store.canManageBackend {
           SummaryModelRow()
         } else {
@@ -95,65 +184,64 @@ struct AgentSettingsView: View {
         if !store.canManageBackend {
           SettingsMessage(text: L10n.Settings.agentDirectNotice, warning: false)
           Button(L10n.Settings.openBackendSettings) { store.openBackendSettings() }
-        } else if let tools {
-          AgentToolRows(tools: tools, busy: busy, connect: { tool in
-            Task { await set(tool, tool.shouldConnect) }
+        } else if let tools = connections.tools {
+          AgentToolRows(tools: tools, busy: connections.busy, connect: { tool in
+            connections.select(tool)
           }, showInstructions: { showInstructions = true })
-        } else if error == nil {
+        } else if connections.loadError == nil {
           ProgressView().frame(maxWidth: .infinity)
         }
-        if let note { SettingsMessage(text: note, warning: false) }
-        if let error { SettingsMessage(text: error) }
+        if let error = connections.loadError { SettingsMessage(text: error) }
       } header: {
-        HStack(spacing: 4) {
-          Text(L10n.Settings.connectAITools)
-          SettingsHelp(topic: L10n.Settings.connectAITools, text: L10n.Settings.toolsNote)
-        }
+        AgentToolsHeader()
       }
     }
     .tint(accent)
     .task(id: store.canManageBackend) { if store.canManageBackend { await load() } }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-      guard store.canManageBackend, busy == nil else { return }
+      guard store.canManageBackend, connections.busy == nil else { return }
       Task { await load() }
     }
     .sheet(isPresented: $showInstructions) {
-      if let otherMCP { AgentConnectionInstructions(config: otherMCP) }
+      if let otherMCP = connections.otherMCP { AgentConnectionInstructions(config: otherMCP, local: !store.isRemoteBackend) }
+    }
+    .sheet(item: $connections.selected, onDismiss: { connections.select(nil) }) { entry in
+      let tool = connections.tools?.first { $0.id == entry.id } ?? entry
+      AgentToolDetail(tool: tool, busy: connections.busy != nil, note: connections.note, error: connections.actionError, set: { on in
+        guard store.canManageBackend else { return }
+        Task { await connections.set(tool, on) { try await store.api.setAgent(tool.id, connected: on) } }
+      }, log: {
+        connections.select(nil)
+        store.path.append(.settings(.audit))
+      })
+      .task(id: tool.connected) {
+        guard tool.connected else { return }
+        while !Task.isCancelled {
+          await WindowVisibility.pause(.seconds(10))
+          if !Task.isCancelled, connections.busy == nil { await load() }
+        }
+      }
     }
   }
 
-  func load() async {
-    do {
-      let settings = try await store.api.agentSettings()
-      guard busy == nil else { return }
-      tools = settings.tools
-      otherMCP = settings.otherMcp
-      error = nil
-    }
-    catch is CancellationError {}
-    catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.agentOperationFailed) }
-  }
-
-  func set(_ t: AgentToolState, _ on: Bool) async {
-    busy = t.id; note = nil; error = nil
-    defer { busy = nil }
-    do {
-      let result = try await store.api.setAgent(t.id, connected: on)
-      tools = result.tools
-      note = result.note.map(L10n.Settings.agentNote).flatMap { $0.isEmpty ? nil : $0 }
-    } catch { self.error = L10n.Settings.agentConnectionError(error, tool: t.label, connecting: on) }
+  private func load() async {
+    await connections.load { try await store.api.agentSettings() }
   }
 }
 
-/// AI › 整理用的模型：写提供商；整理出错、要用户处理时写一句原因。
+/// The summary model and tools that can query history are independent.
 struct SummaryModelRow: View {
   @Environment(ViewerStore.self) private var store
   @State private var info: ModelSettingsInfo?
   @State private var health: DistillHealth?
 
   var body: some View {
-    SettingsLinkRow(title: L10n.Settings.summaryModelRow, value: provider, message: problem) {
-      store.path.append(.settings(.models))
+    Group {
+      if let info {
+        SummaryModelOverview(info: info, health: health, remote: store.isRemoteBackend) { store.path.append(.settings($0)) }
+      } else {
+        SettingsLinkRow(title: L10n.Settings.summaryModelRow) { store.path.append(.settings(.models)) }
+      }
     }
     .task(id: store.path.count) {
       while !Task.isCancelled {
@@ -163,22 +251,86 @@ struct SummaryModelRow: View {
       }
     }
   }
+}
 
-  private var provider: String? {
-    guard let info else { return nil }
-    var names: [String] = []
-    for tier in ModelSettingsView.tiers {
-      guard let id = info.tiers[tier]?.provider, !id.isEmpty else { continue }
-      let name = L10n.Settings.providerName(id, fallback: info.providers.first { $0.id == id }?.label ?? id)
-      if !names.contains(name) { names.append(name) }
-    }
-    return names.isEmpty ? nil : names.joined(separator: L10n.listSeparator)
-  }
+struct SummaryModelOverview: View {
+  let info: ModelSettingsInfo
+  let health: DistillHealth?
+  let remote: Bool
+  let open: (SettingsSubpage) -> Void
+  @State private var expanded = false
 
   private var problem: String? {
-    if info?.configError != nil { return store.isRemoteBackend ? L10n.Settings.remoteModelRequired : L10n.Settings.invalidModelSettings }
+    if info.configError != nil { return remote ? L10n.Settings.remoteModelRequired : L10n.Settings.invalidModelSettings }
+    if let c = ModelSettingsView.tiers.compactMap({ info.tiers[$0] }).first(where: {
+      info.modelKeys != nil && ModelDestination($0) != nil && (info.savedKey($0) == nil || info.savedKey($0)?.set == false)
+    }) {
+      return L10n.text(zh: "\(info.serviceName(c)) 需要设置密钥", en: "Enter a key for \(info.serviceName(c))")
+    }
     if case .failing(let reason)? = health?.state { return L10n.Settings.modelFailure(reason, fallback: L10n.Settings.summaryFailure) }
     return nil
+  }
+
+  var body: some View {
+    if info.needsModelFileRecovery {
+      SettingsMessage(text: L10n.Settings.restoreModelSettings)
+    } else if let first = info.tiers["minute"] {
+      let services = ModelSettingsView.tiers.compactMap { info.tiers[$0].map(info.serviceName) }
+      let names = services.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+      let shared = info.tiers.values.allSatisfy { $0 == first }
+      HStack(spacing: 16) {
+        Button { open(.models) } label: {
+          HStack(spacing: 14) {
+            if names.count > 1 { PhIcon("sliders-horizontal", size: 26).foregroundStyle(Palette.ink) }
+            else { ServiceIcon(id: info.preset(first)?.id ?? first.provider, size: 30) }
+            VStack(alignment: .leading, spacing: 4) {
+              Text(names.joined(separator: L10n.listSeparator)).fontWeight(.medium).foregroundStyle(Palette.ink).lineLimit(1)
+              Text(shared ? first.model : L10n.text(zh: "按任务使用不同模型", en: "Different models by task"))
+                .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).lineLimit(1)
+              if let problem { Text(problem).foregroundStyle(Palette.attention).fixedSize(horizontal: false, vertical: true) }
+            }
+            Spacer(minLength: 0)
+            PhIcon("caret-right", size: 14).foregroundStyle(Palette.muted)
+          }.padding(.vertical, 4)
+        }
+        .buttonStyle(SettingsRowButtonStyle()).padding(-SettingsRowHighlight.formInset)
+        if info.modelKeys != nil {
+          Button(L10n.text(zh: "更换服务…", en: "Change service…")) { open(.changeModel) }
+            .accessibilityLabel(L10n.text(zh: "更换全部任务的服务", en: "Change the service for all tasks")).buttonStyle(.neutral)
+        }
+      }
+      Button { Motion.animate { expanded.toggle() } } label: {
+        HStack(spacing: 10) {
+          Text(L10n.text(zh: "按任务设置", en: "Set up by task")).foregroundStyle(Palette.ink)
+          Spacer()
+          if problem == nil, let last = health?.lastOkAt.flatMap(ViewerTime.parse) {
+            Text(L10n.Settings.latestSummary + " " + Fmt.dateTime(last)).foregroundStyle(Palette.muted).lineLimit(1)
+          }
+          DisclosureChevron(expanded: expanded, sideways: true).foregroundStyle(Palette.muted)
+        }
+      }.buttonStyle(SettingsRowButtonStyle()).padding(-SettingsRowHighlight.formInset)
+        .accessibilityValue(expanded ? L10n.Settings.expanded : L10n.Settings.collapsed)
+      if expanded {
+        ForEach(ModelSettingsView.tiers, id: \.self) { tier in
+          if let c = info.tiers[tier] {
+            SettingsLinkRow(title: L10n.Settings.tierName(tier, fallback: info.tierInfo[tier]?.label ?? tier),
+                            value: info.serviceName(c) + " · " + c.model) { open(.modelTask(tier)) }
+          }
+        }
+      }
+    } else {
+      SettingsLinkRow(title: L10n.text(zh: "选择整理模型", en: "Choose a summary model"), message: problem) { open(.changeModel) }
+      Note(L10n.text(zh: "不设置也可以记录、搜索和查看原文。", en: "Recording, search, and original records work without a model."))
+    }
+  }
+}
+
+struct AgentToolsHeader: View {
+  var body: some View {
+    HStack(spacing: 4) {
+      Text(L10n.text(zh: "用 AI 工具查记录", en: "Query records with AI tools"))
+      SettingsHelp(topic: L10n.Settings.connectAITools, text: L10n.Settings.toolsNote)
+    }
   }
 }
 
@@ -194,30 +346,134 @@ struct AgentToolRows: View {
   }
 
   var body: some View {
-    ForEach(Self.listed(tools), content: row)
-    SettingsRow(L10n.Settings.otherAgentTools) {
-      Button(L10n.Settings.agentInstructions, action: showInstructions)
-        .accessibilityLabel(L10n.Settings.otherAgentInstructionsTitle)
-    }
-  }
-
-  private func row(_ tool: AgentToolState) -> some View {
-    SettingsRow(tool.label) {
-      HStack(spacing: 8) {
-        // 连好了不写“已连接”：右边的“断开”已经说明了（docs/ui.md 第 5 节）。只有出问题才写。
-        if !tool.connected, tool.partial {
-          Text(L10n.Settings.toolPartiallyConnected)
-            .foregroundStyle(Palette.attention)
+    ForEach(Self.listed(tools)) { tool in
+      Button { connect(tool) } label: {
+        HStack(spacing: 12) {
+          ServiceIcon(id: tool.id)
+          Text(tool.label).foregroundStyle(Palette.ink)
+          Spacer(minLength: 12)
+          if busy == tool.id { ProgressView().controlSize(.small) }
+          else if tool.connected {
+            Text(tool.queryStatus).foregroundStyle(tool.queryColor)
+              .lineLimit(1).help(tool.queryStatus)
+            PhIcon("caret-right", size: 14).foregroundStyle(Palette.muted)
+          } else {
+            Text(tool.action).foregroundStyle(tool.partial ? Palette.attention : Palette.ink)
+              .padding(.horizontal, 12).frame(minHeight: 24).background(Palette.fill, in: .rect(cornerRadius: Radius.control))
+          }
         }
-        Button(connectionAction(tool)) { connect(tool) }
-          .disabled(busy != nil)
       }
+      .buttonStyle(SettingsRowButtonStyle()).padding(-SettingsRowHighlight.formInset).disabled(busy != nil)
+    }
+    Button(action: showInstructions) {
+      HStack(spacing: 12) {
+        PhIcon("plus", size: 18).frame(width: 22)
+        Text(L10n.Settings.otherAgentTools)
+        Spacer()
+        PhIcon("caret-right", size: 14).foregroundStyle(Palette.muted)
+      }.foregroundStyle(Palette.ink)
+    }
+    .buttonStyle(SettingsRowButtonStyle()).padding(-SettingsRowHighlight.formInset)
+    .accessibilityLabel(L10n.Settings.otherAgentInstructionsTitle)
+  }
+}
+
+private struct AgentAccessNote: View {
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(L10n.text(zh: "可查询非私密记录，也可以追加记录。不能修改或删除已有记录。",
+                     en: "Can search non-private records and add entries. Cannot edit or delete existing records."))
+      Text(L10n.text(zh: "查到的内容可能发给这个工具使用的模型服务商。", en: "Results may be sent to the tool’s model provider."))
+        .foregroundStyle(Palette.muted)
+    }.fixedSize(horizontal: false, vertical: true)
+  }
+}
+
+struct AgentToolDetail: View {
+  @Environment(\.dismiss) private var dismiss
+  let tool: AgentToolState
+  let busy: Bool
+  let note: String?
+  let error: String?
+  let set: (Bool) -> Void
+  let log: () -> Void
+  @State private var confirm = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 18) {
+      HStack(spacing: 12) {
+        ServiceIcon(id: tool.id, size: 32)
+        VStack(alignment: .leading, spacing: 4) {
+          Text(tool.label).font(.system(size: TextSize.title, weight: .semibold))
+          if tool.connected { Text(tool.queryStatus).foregroundStyle(tool.queryColor) }
+          else if tool.partial { Text(L10n.Settings.toolPartiallyConnected).foregroundStyle(Palette.attention) }
+        }
+        Spacer()
+        if tool.connected { Button(L10n.Settings.whatAIHasRead, action: log).buttonStyle(.neutral) }
+      }
+      if tool.connected {
+        Text(tool.nextStep).fixedSize(horizontal: false, vertical: true)
+        let question = L10n.text(zh: "请用 Tacit 查一下我今天做了什么，附上原文出处。", en: "Use Tacit to check what I did today and cite the original records.")
+        HStack(spacing: 12) {
+          Text(question).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+          Spacer()
+          AgentCopyButton(code: question)
+        }.padding(14).settingsGroup()
+      } else {
+        if tool.installed {
+          Text(tool.includesSkill ? L10n.text(zh: "添加 Tacit 的 MCP 连接和配套技能。", en: "Add the Tacit MCP connection and skill.")
+               : L10n.text(zh: "添加 Tacit 的 MCP 连接。", en: "Add the Tacit MCP connection."))
+        }
+        AgentAccessNote()
+      }
+      if let note { SettingsMessage(text: note, warning: false) }
+      if let error { SettingsMessage(text: error) }
+      HStack {
+        if tool.connected || tool.partial {
+          Button(L10n.Settings.disconnect, role: .destructive) { confirm = true }.buttonStyle(.neutral)
+        }
+        Spacer()
+        if busy { ProgressView().controlSize(.small) }
+        Button(tool.connected ? L10n.Settings.close : L10n.Settings.cancel) { dismiss() }
+          .buttonStyle(.neutral).keyboardShortcut(.cancelAction)
+        if tool.shouldConnect {
+          Button(tool.action) { set(true) }.buttonStyle(.accent).keyboardShortcut(.defaultAction)
+        }
+      }.disabled(busy)
+    }
+    .onChange(of: tool.connected || tool.partial) { before, after in if before && !after { dismiss() } }
+    .padding(24).frame(width: 500).fixedSize(horizontal: false, vertical: true).background(Palette.paper)
+    .interactiveDismissDisabled(busy)
+    .confirmationDialog(L10n.text(zh: "断开与 \(tool.label) 的连接？", en: "Disconnect \(tool.label)?"), isPresented: $confirm) {
+      Button(L10n.Settings.disconnect, role: .destructive) { set(false) }
+      Button(L10n.Settings.cancel, role: .cancel) {}
+    } message: {
+      Text(L10n.text(zh: "重开工具后生效。已有记录和读取历史都会保留。", en: "Reopen the tool to apply this. Your records and read history are kept."))
     }
   }
+}
 
-  private func connectionAction(_ tool: AgentToolState) -> String {
-    if busy == tool.id { return tool.shouldConnect ? L10n.Settings.connecting : L10n.Settings.disconnecting }
-    return tool.shouldConnect ? L10n.Settings.connect : L10n.Settings.disconnect
+/// Only hand off the local, bundled runtime. An arbitrary MCP command supplied by a remote
+/// backend or copied from another machine must never be launched by an install link.
+enum AgentInstaller: CaseIterable {
+  case trae, vscode
+
+  var title: String { self == .trae ? L10n.text(zh: "TRAE 中国版", en: "TRAE China") : "VS Code" }
+
+  func link(_ config: AgentMCPConfig, bundle: URL) -> URL? {
+    guard bundle.pathExtension == "app", config.command == bundle.appendingPathComponent("Contents/Helpers/Tacit").path,
+          config.args == [bundle.appendingPathComponent("Contents/Resources/runtime/hub/src/cli.ts").path, "mcp", "--tool", "mcp"]
+    else { return nil }
+    let allowed = CharacterSet.alphanumerics.union(.init(charactersIn: "-._~"))
+    var object: [String: Any] = ["command": config.command, "args": config.args]
+    if self == .vscode { object["name"] = "tacit" }
+    guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else { return nil }
+    let value = self == .trae ? data.base64EncodedString() : String(decoding: data, as: UTF8.self)
+    guard let encoded = value.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+    switch self {
+    case .trae: return URL(string: "trae-cn://trae.ai-ide/mcp-import?type=stdio&name=tacit&config=" + encoded)
+    case .vscode: return URL(string: "vscode:mcp/install?" + encoded)
+    }
   }
 }
 
@@ -225,53 +481,70 @@ struct AgentConnectionInstructions: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(\.dismiss) private var dismiss
   let config: AgentMCPConfig
+  var local = false
+  var bundleURL = Bundle.main.bundleURL
+  @State private var separate = false
+  @State private var message: String?
+
+  private var installers: [AgentInstaller] {
+    guard local else { return [] }
+    return AgentInstaller.allCases.filter { $0.link(config, bundle: bundleURL) != nil }
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      Text(L10n.Settings.otherAgentInstructionsTitle)
-        .font(.system(size: TextSize.title, weight: .semibold))
-        .accessibilityAddTraits(.isHeader)
+      HStack {
+        Text(L10n.Settings.otherAgentInstructionsTitle)
+          .font(.system(size: TextSize.title, weight: .semibold)).accessibilityAddTraits(.isHeader)
+        Spacer()
+        Button(L10n.Settings.close) { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.neutral)
+      }
       ViewThatFits(in: .vertical) {
         snippets
         ScrollView { snippets }
       }
-      HStack(spacing: 12) {
-        Text(L10n.Settings.reopenOtherAgent).foregroundStyle(Palette.muted)
-          .fixedSize(horizontal: false, vertical: true)
-        Spacer()
-        Button(L10n.Settings.close) { dismiss() }.keyboardShortcut(.cancelAction)
-      }
     }
     .font(.system(size: TextSize.body))
-    .padding(24)
-    .frame(width: 560)
-    .frame(maxHeight: 600)
-    .tint(accent)
+    .padding(24).frame(width: 564).frame(maxHeight: 628)
+    .background(Palette.paper).tint(accent)
+  }
+
+  private func open(_ installer: AgentInstaller) {
+    guard local, let link = installer.link(config, bundle: bundleURL) else { return }
+    let opened = NSWorkspace.shared.urlForApplication(toOpen: link) != nil && NSWorkspace.shared.open(link)
+    message = opened
+      ? L10n.text(zh: "在 \(installer.title) 里核对并确认添加，再新开一个会话试问。", en: "Review and confirm in \(installer.title), then try a new chat.")
+      : L10n.text(zh: "打不开 \(installer.title)，可以用下面的配置手动添加。", en: "Could not open \(installer.title). Add the configuration below manually.")
   }
 
   private var snippets: some View {
     VStack(alignment: .leading, spacing: 16) {
-      VStack(alignment: .leading, spacing: 8) {
-        HStack(alignment: .top, spacing: 12) {
-          Text(L10n.Settings.otherAgentMCPInstructions)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-          AgentCopyButton(code: config.json)
-            .accessibilityHint(L10n.Settings.otherAgentMCPInstructions)
+      AgentAccessNote()
+      if !installers.isEmpty {
+        HStack(spacing: 12) {
+          ForEach(installers, id: \.self) { installer in
+            Button(L10n.text(zh: "在 \(installer.title) 中打开", en: "Open in \(installer.title)")) { open(installer) }
+              .buttonStyle(.neutral)
+          }
         }
-        codeText(config.json)
-          .padding(12)
-          .background(Palette.fill, in: RoundedRectangle(cornerRadius: Radius.control))
+        if let message { Note(message) }
       }
-      VStack(alignment: .leading, spacing: 8) {
-        Text(L10n.Settings.otherAgentCommandInstructions).fixedSize(horizontal: false, vertical: true)
-        VStack(alignment: .leading, spacing: 8) {
+      Picker(L10n.Settings.agentInstructions, selection: $separate) {
+        Text("MCP JSON").tag(false)
+        Text(L10n.text(zh: "命令和参数", en: "Command and arguments")).tag(true)
+      }.pickerStyle(.segmented).labelsHidden()
+      if separate {
+        VStack(alignment: .leading, spacing: 10) {
           commandRow(L10n.Settings.agentCommand, config.command)
           commandRow(L10n.Settings.agentArguments, config.arguments)
-        }
-        .padding(12)
-        .background(Palette.fill, in: RoundedRectangle(cornerRadius: Radius.control))
+        }.padding(12).settingsGroup()
+      } else {
+        HStack(alignment: .top, spacing: 12) {
+          codeText(config.json)
+          AgentCopyButton(code: config.json, field: "MCP JSON")
+        }.padding(12).settingsGroup()
       }
+      Note(L10n.Settings.reopenOtherAgent)
     }
   }
 
@@ -279,7 +552,7 @@ struct AgentConnectionInstructions: View {
     HStack(alignment: .top, spacing: 12) {
       Text(label).foregroundStyle(Palette.muted).frame(width: 64, alignment: .leading)
       codeText(value)
-      AgentCopyButton(code: value).accessibilityHint(label)
+      AgentCopyButton(code: value, field: label)
     }
   }
 
@@ -293,6 +566,7 @@ struct AgentConnectionInstructions: View {
 
 private struct AgentCopyButton: View {
   let code: String
+  var field = ""
   @State private var copied = false
   @State private var copyCount = 0
 
@@ -302,6 +576,7 @@ private struct AgentCopyButton: View {
       copied = NSPasteboard.general.setString(code, forType: .string)
       copyCount += 1
     }
+    .accessibilityLabel((copied ? L10n.Settings.copied : L10n.Settings.copy) + " " + field)
     .task(id: copyCount) {
       guard copied else { return }
       try? await Task.sleep(for: .seconds(1.5))

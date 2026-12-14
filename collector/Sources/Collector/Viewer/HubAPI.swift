@@ -180,9 +180,10 @@ final class HubAPI: @unchecked Sendable {
     try decode(type, from: await request(path, query: query, device: device))
   }
 
-  private func send(_ method: String, _ path: String, _ json: Any? = nil, device: DeviceOperation? = nil) async throws {
+  private func send(_ method: String, _ path: String, _ json: Any? = nil, device: DeviceOperation? = nil,
+                    expectedBinding: HubBinding.Route? = nil) async throws {
     let body = try json.map { try JSONSerialization.data(withJSONObject: $0) }
-    _ = try await request(path, method: method, body: body, device: device)
+    _ = try await request(path, method: method, body: body, device: device, expectedBinding: expectedBinding)
   }
 
   // MARK: History
@@ -756,17 +757,28 @@ struct ModelSettingsInfo: Decodable {
   let tiers: [String: ModelTierConfig]
   let configError: String?
   let keys: [String: Bool?]
+  struct SavedKey: Decodable, Identifiable {
+    let provider: String
+    let baseUrl: String
+    let slot: String
+    let set: Bool?
+    var id: String { slot }
+  }
+  let modelKeys: [SavedKey]?
+  let revision: String?
   let providers: [ProviderInfo]
   let openaiPresets: [OpenAIPreset]
   let tierInfo: [String: TierInfo]
 
-  private enum CodingKeys: String, CodingKey { case tiers, configError, keys, providers, openaiPresets, tierInfo }
+  private enum CodingKeys: String, CodingKey { case tiers, configError, keys, modelKeys, revision, providers, openaiPresets, tierInfo }
 
   init(from decoder: Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
     tiers = try values.decodeIfPresent([String: ModelTierConfig].self, forKey: .tiers) ?? [:]
     configError = try values.decodeIfPresent(String.self, forKey: .configError)
     keys = try values.decode([String: Bool?].self, forKey: .keys)
+    modelKeys = try values.decodeIfPresent([SavedKey].self, forKey: .modelKeys)
+    revision = try values.decodeIfPresent(String.self, forKey: .revision)
     providers = try values.decode([ProviderInfo].self, forKey: .providers)
     openaiPresets = try values.decodeIfPresent([OpenAIPreset].self, forKey: .openaiPresets) ?? []
     tierInfo = try values.decode([String: TierInfo].self, forKey: .tierInfo)
@@ -864,9 +876,13 @@ extension HubAPI {
     return try await call(R.self, "PUT", "/v1/settings/hub", ["port": port]).restarting
   }
   func modelSettings() async throws -> ModelSettingsInfo { try await get(ModelSettingsInfo.self, "/v1/settings/models", device: .init("settings.models.get")) }
-  func saveModels(_ tiers: [String: ModelTierConfig]) async throws -> ModelSettingsInfo {
-    try await call(ModelSettingsInfo.self, "PUT", "/v1/settings/models", ["tiers": tiers.mapValues(Self.tierJSON)],
-                   device: .init("settings.models.put"))
+  func saveModels(_ tiers: [String: ModelTierConfig], credentials: [String: String] = [:], revision: String? = nil,
+                  expectedBinding: HubBinding.Route? = nil) async throws -> ModelSettingsInfo {
+    var body: [String: Any] = ["tiers": tiers.mapValues(Self.tierJSON)]
+    if !credentials.isEmpty { body["credentials"] = credentials }
+    if let revision { body["revision"] = revision }
+    return try await call(ModelSettingsInfo.self, "PUT", "/v1/settings/models", body,
+                          device: .init("settings.models.put"), expectedBinding: expectedBinding)
   }
   func testModel(tier: String, config: ModelTierConfig) async throws -> ModelTestResult {
     try await call(ModelTestResult.self, "POST", "/v1/settings/models/test", ["tier": tier, "config": Self.tierJSON(config)], timeout: 75,
@@ -874,8 +890,8 @@ extension HubAPI {
   }
   func setKey(provider: String, key: String) async throws { try await send("PUT", "/v1/settings/keys/\(provider)", ["key": key],
                    device: .init("settings.keys.put", ["provider": .string(provider)])) }
-  func deleteKey(provider: String) async throws { try await send("DELETE", "/v1/settings/keys/\(provider)",
-                   device: .init("settings.keys.delete", ["provider": .string(provider)])) }
+  func deleteKey(provider: String, expectedBinding: HubBinding.Route? = nil) async throws { try await send("DELETE", "/v1/settings/keys/\(provider)",
+                   device: .init("settings.keys.delete", ["provider": .string(provider)]), expectedBinding: expectedBinding) }
   func generalSettings() async throws -> GeneralSettingsInfo { try await get(GeneralSettingsInfo.self, "/v1/settings/general", device: .init("settings.general.get")) }
   func saveGeneral(_ values: [String: Any]) async throws -> GeneralSettingsInfo {
     try await call(GeneralSettingsInfo.self, "PUT", "/v1/settings/general", values, device: .init("settings.general.put"))

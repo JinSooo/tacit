@@ -7,7 +7,8 @@ import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { ulid, toLocalIso } from "../../../packages/record/index.ts";
 import { hubModeOf, type HubMode } from "../hub-json.ts";
-import { isCliProvider, loadConfig, ModelConfigError, readKey as defaultReadKey, SERVER_CLI_ERROR } from "./config.ts";
+import { isCliProvider, loadModelFile, ModelConfigError, readKey as defaultReadKey, SERVER_CLI_ERROR } from "./config.ts";
+import { slotFor } from "./credentials.ts";
 import { claudeCLI } from "./claude-cli.ts";
 import { codexCLI } from "./codex-cli.ts";
 import { httpComplete } from "./http.ts";
@@ -22,7 +23,7 @@ type RetryFailure = { error: ModelErrorCode; retryAfterMs?: number };
 export type LLMResult<T> = BaseLLMResult<T> & { conversationRetryFailure?: RetryFailure };
 
 const conversationGlobalErrors = new Set([
-  "auth", "config_error", "rate_limited", "quota",
+  "auth", "key_unbound", "config_error", "rate_limited", "quota",
   "cli_missing", "cli_not_logged_in", "cli_outdated", "cli_model_unavailable", "cli_runtime_missing",
 ]);
 
@@ -69,7 +70,7 @@ function conversationFormatProblem(error: unknown, prompt: typeof conversationCo
 /** configs：不传时每次调用都重新读 models.json（改完下一次调用即生效）；设置页"测试连接"用它传入未保存的配置。 */
 export function createLLM(options: { dataDir: string; recordUsage: (row: UsageRow) => void | Promise<void>; journal?: RuntimeLog; readKey?: ReadKey; spawn?: Spawn; configs?: () => Promise<Record<Tier, ModelConfig>>; mode?: HubMode }) {
   const mode = () => options.mode ?? hubModeOf();
-  const configs = () => (options.configs ?? (() => loadConfig(options.dataDir, { mode: mode() })))();
+  const getFile = async () => options.configs ? { tiers: await options.configs() } : loadModelFile(options.dataDir, { mode: mode() });
   async function execute<T>(req: LLMRequest): Promise<LLMResult<T>> {
     const start = performance.now();
     const row: UsageRow = { id: ulid(), at: toLocalIso(Date.now()), tier: req.tier, task: req.task ?? null, provider: "", model: "", input_chars: Array.from(req.system).length + Array.from(req.prompt).length, output_chars: 0, input_tokens: null, output_tokens: null, ms: 0, ok: 0, error: null };
@@ -78,7 +79,8 @@ export function createLLM(options: { dataDir: string; recordUsage: (row: UsageRo
     let conversationRetryFailure: RetryFailure | undefined;
     const identity = options.journal ? { call_id: row.id } : {};
     try {
-      const config = (await configs())[req.tier];
+      const file = await getFile();
+      const config = file.tiers[req.tier];
       if (!config) throw new Error("不支持的模型档位");
       if (mode() === "server" && isCliProvider(config.provider)) throw new ModelConfigError(SERVER_CLI_ERROR);
       row.provider = config.provider; row.model = config.model;
@@ -96,7 +98,23 @@ export function createLLM(options: { dataDir: string; recordUsage: (row: UsageRo
       const ctx: BackendContext = { req, config, cwd, timeoutMs, metrics, observer, spawn: options.spawn ?? ((cmd, args, opts) => nodeSpawn(cmd, args, opts)) };
       const http = config.provider === "anthropic" || config.provider === "openai-compatible";
       const call = async (c: BackendContext) => {
-        const raw = config.provider === "claude-cli" ? await claudeCLI(c) : config.provider === "codex-cli" ? await codexCLI(c) : await httpComplete(c, options.readKey ?? defaultReadKey);
+        const raw = config.provider === "claude-cli" ? await claudeCLI(c) : config.provider === "codex-cli" ? await codexCLI(c) :
+          await httpComplete(c, async () => {
+            // Injected drafts provide their own key resolver. Resolve every production retry
+            // against the latest bindings, always using the request's original destination.
+            const injected = options.configs && options.readKey;
+            const stored = injected ? file : await loadModelFile(options.dataDir, { mode: mode() });
+            const slot = slotFor(stored, config);
+            const read = options.readKey ?? defaultReadKey;
+            try { return await read(slot); }
+            catch (error) {
+              if (injected || options.configs) throw error;
+              // Key rotation may have retired this account between the file and Keychain reads.
+              const latest = slotFor(await loadModelFile(options.dataDir, { mode: mode() }), config);
+              if (slot === latest) throw error;
+              return read(latest);
+            }
+          });
         // 先按任务规整（会把旧字段转成 schema 里的字段），再按 schema 修补。
         const out = req.normalizeOutput ? req.normalizeOutput(raw) : raw;
         return http ? repairToSchema(out, req.schema) : out;
@@ -177,7 +195,7 @@ export function createLLM(options: { dataDir: string; recordUsage: (row: UsageRo
   }
   return {
     async conversationModelKey(): Promise<string | null> {
-      try { return JSON.stringify((await configs()).minute); }
+      try { return JSON.stringify((await getFile()).tiers.minute); }
       catch { return null; } // Let the normal model call report the configuration failure.
     },
     complete<T>(req: LLMRequest): Promise<LLMResult<T>> {

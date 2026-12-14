@@ -12,11 +12,11 @@ English | [简体中文](zh/ai-tools-and-models.md)
 
 Recording and reading your own history work by themselves, including when Tacit records your AI sessions. Connect an AI tool only if you want it to look up your history or project progress. Tacit uses Model Context Protocol (MCP) for this connection.
 
-![Mac AI settings with a separate Summary model row above Connect AI tools](../site/src/assets/product/mac-ai-settings-en-light.png)
+![Mac AI settings with the summary model above the tools that can query records](../site/src/assets/product/mac-ai-settings-en-light.png)
 
-### One-click connection
+### Built-in connections
 
-Open **Settings › AI** on Mac or **Settings › AI tools** on Windows to connect or disconnect the following tools with one click:
+Open **Settings › AI** on Mac or **Settings › AI tools** on Windows to manage these tools. On Mac, select a tool to review its permissions, connect it, or remove a connection. A configured tool may still need to restart. Try the sample question in a new session and check the most recent query under **Settings › AI**.
 
 - **Claude Code** (Mac & Windows)
 - **Codex** (Mac & Windows)
@@ -29,9 +29,13 @@ When your goals or constraints could change a recommendation, Tacit prompts the 
 
 **When will a new conversation show up?** On Mac, Tacit saves each completed exchange on the next scan when Claude Code or Codex marks a reply as final. Project lookup also needs the conversation to be quiet for 10 minutes and the summary model to assign it to a task. Once it joins an existing work task, the assistant can read the source before the summary updates. New tasks may take longer. Smaller batches can increase model requests. Daily limits and cooldowns still apply.
 
-Ask the assistant to find a record you know exists. Check the read history under **Settings › Privacy** on Mac. The assistant decides whether to query Tacit. Return to **Settings › AI** and click **Disconnect** to remove the connection.
+Ask the assistant to find a record you know exists. Check the read history under **Settings › Privacy** on Mac. The assistant decides whether to query Tacit. To disconnect, open the tool in **Settings › AI**, click **Disconnect**, and confirm.
 
 ### Other MCP-compatible AI tools
+
+On Mac, connected tools can look up non-private records and add entries. Their model providers may receive query results.
+
+On Mac, **Other AI tools** can open the official install prompt in [TRAE China](https://docs.trae.cn/ide_mcp-server-install-links) or [VS Code](https://code.visualstudio.com/api/extension-guides/ai/mcp) for the bundled local runtime. Review the paths and confirm in the client. Opening a link does not confirm installation. For manual setup, choose **MCP JSON** or **Command and arguments**.
 
 Any AI tool that supports standard MCP—such as **Cursor**, **Kimi CLI**, **OpenCode**, **Gemini CLI**, or custom clients—can connect using the configuration shown under **Settings › AI › Other AI tools** on Mac or **Settings › AI tools › Other AI tools** on Windows. Copy the snippet into that tool's MCP config; Tacit logs reads under the client name reported by the tool.
 
@@ -84,7 +88,7 @@ Open **Settings › AI › Summary model** on Mac or **Settings › AI models** 
 - **Anthropic API**: Direct Anthropic API key (stored in macOS Keychain on Mac or protected with Windows DPAPI on Windows; never echoed back in the UI).
 - **OpenAI-compatible API / custom base URL**: Works with OpenAI, third-party relays, or your own self-hosted OpenAI-compatible server (including Ollama or LM Studio).
 
-On Mac, choose a preset in **Settings › AI › Summary model**. On Android, look in **Settings › Advanced › Phone conversation summaries**. Presets include DeepSeek, Alibaba Cloud Model Studio, Kimi, Zhipu AI, Volcano Ark (Doubao), MiniMax, SiliconFlow, Tencent Hunyuan, Baidu Qianfan, StepFun, and OpenRouter. Tacit fills in the service address and suggests a model. Enter your API key, and for Alibaba Cloud Model Studio, enter your workspace ID too.
+On Mac, choose a preset in **Settings › AI › Summary model**. On Android, look in **Settings › Advanced › Phone conversation summaries**. Presets include DeepSeek, Alibaba Cloud Model Studio, Kimi, Zhipu AI, Volcano Ark (Doubao), MiniMax, SiliconFlow, Tencent Hunyuan, Baidu Qianfan, StepFun, and OpenRouter. Tacit fills in the service address and suggests a model. Enter your API key or, on Mac, authorize OpenRouter in a browser. Alibaba Cloud Model Studio also requires a workspace ID.
 
 On first launch, if no model is configured yet, Tacit automatically checks your computer and defaults to Claude Code if installed, or Codex if only Codex is installed. If neither is present, the Setup checklist tells you right away so you can enter an API key or install a CLI.
 
@@ -92,9 +96,14 @@ On first launch, if no model is configured yet, Tacit automatically checks your 
 
 Tacit runs three summary tasks: **Live** (polishing individual activities and conversation summaries), **Hourly roundup** (updating tasks and project overviews), and **Daily timeline** (Day overview and daily wrap-up).
 
-- On Mac, tasks with the same provider, endpoint, and thinking effort share one **Summary model** card. You can select a different model for each task in that card.
-- To separate settings by task, click **Set up each task separately** if they share one model, or **Use different providers** if they already use different models.
-- After editing any model setting, click **Test connection** and then **Save**. Changes take effect only after saving.
+- On Mac, **Change service** sets up all three tasks. **Set up by task** lets you change one. Search across providers and model names, or use **Custom** for your own endpoint. You can also type a model name directly.
+- For [OpenRouter](https://openrouter.ai/docs/guides/overview/auth/oauth), authorize in your browser or enter an API key. The browser returns to this Mac. OpenRouter manages the key and billing. To revoke access there, delete the key in OpenRouter.
+- **Test and apply** tests each changed model before switching. If a test fails, your saved setup stays active.
+- Keys are specific to an API and address, including the port, path, and workspace. Switching services keeps your previous key for that address. If several addresses shared an old key, enter a key for each address. You can remove unused keys separately.
+
+**Going back to an older version**
+
+Older versions cannot open a `models.json` that contains `bindings`. Before downgrading, keep a copy of your current configuration. Restore a pre-upgrade file or create one containing only `tiers`. In the older app, use a single service address per API type and re-enter the corresponding key. Never put keys in the file.
 
 ### Frequency, daily token limit, and cooldowns
 

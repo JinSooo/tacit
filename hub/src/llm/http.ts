@@ -2,7 +2,8 @@ import { isLoopback } from "../../../packages/model-settings/index.ts";
 import { openAIRequestRule } from "../../../packages/model-settings/openai-presets.ts";
 import { observeRequest, parseModelOutput, stripLeadingThinking, tokens, TruncatedModelResponse } from "./process.ts";
 import { contentRefused, httpModelError, ModelError, modelErrorCategory } from "./error-category.ts";
-import type { BackendContext, ReadKey } from "./types.ts";
+import type { BackendContext } from "./types.ts";
+import { modelBase } from "./credentials.ts";
 import { proxiedFetch, proxyFor } from "../net/system-proxy.ts";
 
 // 思考型模型（如经 Anthropic 兼容接口接入的 MiniMax）的思考 token 也算在输出里，8192 对当天整理偏紧（2026-11-18）。
@@ -15,7 +16,7 @@ function errorHints(body: any): unknown[] {
   return [body?.error?.type, body?.error?.code, body?.type, body?.base_resp?.status_msg];
 }
 
-export async function httpComplete(ctx: BackendContext, readKey: ReadKey): Promise<unknown> {
+export async function httpComplete(ctx: BackendContext, readKey: () => string | Promise<string>): Promise<unknown> {
   const anthropic = ctx.config.provider === "anthropic";
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -26,12 +27,14 @@ export async function httpComplete(ctx: BackendContext, readKey: ReadKey): Promi
   try {
     return await Promise.race([deadline, (async () => {
       const local = isLoopback(ctx.config.base_url);
-      const key = local ? "" : await Promise.resolve().then(() => readKey(ctx.config.provider)).catch(() => { throw new ModelError("auth"); });
+      const key = local ? "" : await Promise.resolve().then(readKey).catch(error => {
+        if (error instanceof ModelError && error.code === "key_unbound") throw error;
+        throw new ModelError("auth");
+      });
       if (controller.signal.aborted) throw new ModelError("timeout");
       if (!local && !key.trim()) throw new ModelError("auth");
       // 用户常把完整接口地址填进来（如 …/v1/chat/completions，2026-11-18 设置页 404），去掉末尾的接口路径再拼。
-      const base = (ctx.config.base_url ?? (anthropic ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1"))
-        .replace(/\/+$/, "").replace(anthropic ? /\/messages$/ : /\/chat\/completions$/, "");
+      const base = modelBase(ctx.config);
       const rule = anthropic || ctx.req.task === "connection_test" ? undefined : openAIRequestRule(base, ctx.config.model);
       const requestBody = anthropic ? {
           model: ctx.config.model, max_tokens: ANTHROPIC_MAX_TOKENS, system: ctx.req.system, messages: [{ role: "user", content: ctx.req.prompt }],

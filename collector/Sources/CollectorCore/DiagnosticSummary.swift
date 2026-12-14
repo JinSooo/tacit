@@ -240,6 +240,7 @@ public enum DiagnosticSummary {
   private static func modelError(_ value: Any?) -> String {
     let labels = [
       "timeout": L10n.text(zh: "超时", en: "Timed out"), "network": L10n.text(zh: "网络不可用", en: "Network unavailable"), "rate_limited": L10n.text(zh: "请求太频繁", en: "Rate limited"), "quota": L10n.text(zh: "额度用完", en: "Quota exhausted"),
+      "key_unbound": ModelErrorText.plain("key_unbound"),
       "auth": L10n.text(zh: "密钥无效", en: "Invalid API key"), "bad_request": L10n.text(zh: "请求被拒绝", en: "Request rejected"), "server_error": L10n.text(zh: "服务出错", en: "Service error"),
       "invalid_json": L10n.text(zh: "返回不是 JSON", en: "Response is not JSON"), "schema_mismatch": L10n.text(zh: "返回格式不对", en: "Unexpected response format"), "cli_missing": L10n.text(zh: "没找到命令行工具", en: "Command-line tool missing"),
       "cli_failed": L10n.text(zh: "命令行调用失败", en: "Command failed"), "usage_record_failed": L10n.text(zh: "用量记录失败", en: "Usage logging failed"), "config_error": L10n.text(zh: "模型配置无效", en: "Invalid model settings"), "unknown": L10n.text(zh: "未知错误", en: "Unknown error"),

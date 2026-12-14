@@ -111,10 +111,39 @@ func textRecordImportAndExportRemainSeparateActions() async throws {
   }
 }
 
+@MainActor @Test(.enabled(if: AXIsProcessTrusted(), "Requires Accessibility access to inspect the model editor"))
+func perTaskModelSettingsOnlyExposeOneEditorAndKeepTheProviderCatalogClosed() async throws {
+  let data = try modelFixture()
+  let api = HubAPI(base: { URL(string: "http://fixture.invalid")! }, token: { nil }, deviceAction: { action, _, _, _ in
+    let payload: Data
+    switch action {
+    case "settings.models.get": payload = data
+    case "settings.models.catalog": payload = Data(#"{"models":["deepseek-flash"]}"#.utf8)
+    case "status.get": payload = Data(#"{"distill":{"last_ok_at":"2026-01-05T10:00:00Z"}}"#.utf8)
+    default: throw CancellationError()
+    }
+    return DeviceResponsePayload(status: 200, body: [:], bodyData: payload)
+  })
+  let suite = "test.tacit.model-layout.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  let store = ViewerStore(api: api, device: "fixture", controls: nil, preferences: preferences)
+  let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().appendingPathComponent("Resources/Phosphor")
+  CTFontManagerRegisterFontsForURL(resources.appendingPathComponent("Phosphor.ttf") as CFURL, .process, nil)
+  let elements = try await inspectSettings(width: 580, height: 530, captureModelEditor: true) {
+    ModelSettingsView(page: .modelTask("hour")).environment(store).background(Palette.paper)
+      .environment(\.colorScheme, .light)
+  }
+  #expect(elements.filter { $0.role == kAXTextFieldRole && $0.value == "deepseek-flash" }.count == 1)
+  #expect(elements.filter { $0.role == kAXButtonRole && $0.label == L10n.Settings.testConnection }.count == 1)
+  #expect(!elements.contains { $0.label == "MiniMax" || $0.value == "MiniMax" })
+}
+
 private typealias SettingsElement = (role: String?, label: String?, value: String?)
 
 @MainActor private func inspectSettings<Content: View>(
-  width: CGFloat, height: CGFloat, @ViewBuilder content: () -> Content
+  width: CGFloat, height: CGFloat, captureModelEditor: Bool = false, @ViewBuilder content: () -> Content
 ) async throws -> [SettingsElement] {
   NSApplication.shared.finishLaunching()
   let frame = NSRect(x: -4000, y: -4000, width: width, height: height)
@@ -128,27 +157,48 @@ private typealias SettingsElement = (role: String?, label: String?, value: Strin
   let host = NSHostingView(rootView: content())
   window.contentView = host
   host.frame.size = frame.size
+  if captureModelEditor { window.appearance = NSAppearance(named: .aqua) }
   window.orderBack(nil)
   host.layoutSubtreeIfNeeded()
-
   // Query this process from a worker so AppKit can service the request on the main actor.
-  let tree = await Task.detached {
-    func read(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
-      var value: CFTypeRef?
-      AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
-      return value
+  func readTree() async -> [SettingsElement]? {
+    await Task.detached {
+      func read(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+        return value
+      }
+      func elements(_ element: AXUIElement, depth: Int = 0) -> [SettingsElement] {
+        guard depth < 12 else { return [] }
+        let role = read(element, kAXRoleAttribute) as? String
+        let label = read(element, kAXDescriptionAttribute) as? String ?? read(element, kAXTitleAttribute) as? String
+        let value = read(element, kAXValueAttribute) as? String
+        let children = read(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+        return [(role, label, value)] + children.flatMap { elements($0, depth: depth + 1) }
+      }
+      let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
+      let windows = read(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+      return windows.first { read($0, kAXTitleAttribute) as? String == title }.map { elements($0) }
+    }.value
+  }
+
+  var tree = await readTree()
+  if captureModelEditor {
+    // The hub reply and SwiftUI layout can land on different turns of the main run loop.
+    let deadline = ContinuousClock.now + .seconds(4)
+    while tree?.contains(where: { $0.role == kAXTextFieldRole }) != true && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(50))
+      host.layoutSubtreeIfNeeded()
+      tree = await readTree()
     }
-    func elements(_ element: AXUIElement, depth: Int = 0) -> [SettingsElement] {
-      guard depth < 12 else { return [] }
-      let role = read(element, kAXRoleAttribute) as? String
-      let label = read(element, kAXDescriptionAttribute) as? String ?? read(element, kAXTitleAttribute) as? String
-      let value = read(element, kAXValueAttribute) as? String
-      let children = read(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
-      return [(role, label, value)] + children.flatMap { elements($0, depth: depth + 1) }
-    }
-    let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-    let windows = read(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-    return windows.first { read($0, kAXTitleAttribute) as? String == title }.map { elements($0) }
-  }.value
+    host.layoutSubtreeIfNeeded()
+    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    window.effectiveAppearance.performAsCurrentDrawingAppearance { host.cacheDisplay(in: host.bounds, to: bitmap) }
+    let data = try #require(bitmap.representation(using: .png, properties: [:]))
+    let output = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().appendingPathComponent(".build/ui-snapshots")
+    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+    try data.write(to: output.appendingPathComponent("model-editor-task.png"))
+  }
   return try #require(tree)
 }

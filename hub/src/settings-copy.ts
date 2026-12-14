@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { isLoopback } from "../../packages/model-settings/index.ts";
 import { TRANSCRIPTION_PRESETS } from "../../packages/model-settings/transcription-presets.ts";
 import type { HubMode } from "./hub-json.ts";
-import { loadConfig, readKey } from "./llm/config.ts";
+import { loadModelFile, readKey } from "./llm/config.ts";
+import { slotFor } from "./llm/credentials.ts";
 import type { ReadKey } from "./llm/index.ts";
 
 /** Mac stores transcription keys as hex strings, under the current service only. */
@@ -16,9 +17,10 @@ function readMacKeychain(account: string): Promise<string | null> {
 
 async function summarySettings(dataDir: string, mode: HubMode, readModelKey: ReadKey) {
   // The single-conversation writer uses the minute tier (distill/run.ts).
-  const config = (await loadConfig(dataDir, { mode })).minute;
+  const file = await loadModelFile(dataDir, { mode });
+  const config = file.tiers.minute;
   if (config.provider !== "openai-compatible" || isLoopback(config.base_url)) return null;
-  const key = (await readModelKey(config.provider)).trim();
+  const key = (await readModelKey(slotFor(file, config))).trim();
   if (!key || /[^!-~]/.test(key)) return null;
   return {
     base_url: config.base_url ?? "https://api.openai.com/v1",

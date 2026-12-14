@@ -1757,6 +1757,19 @@ private func locateBun() -> String? {
       try await client.deleteKey(provider: provider)
       #expect(try await api.modelSettings().keys[provider] == .some(false))
     }
+    // An admin editing over the device channel must address the very same key as the local settings.
+    let connection = ModelTierConfig(provider: provider, model: model.model, baseUrl: "https://tide.invalid/v1")
+    let configured = tiers.mapValues { _ in connection }
+    let beforeChange = try await api.modelSettings()
+    let savedRevision = try #require(beforeChange.revision)
+    let committed = try await actions.saveModels(configured, credentials: ["minute": "synthetic-tide-key-4567"],
+                                                  revision: savedRevision)
+    let ref = try #require(committed.savedKey(connection))
+    #expect(ref.set == true && ref.slot.hasPrefix("model-"))
+    #expect(try await api.modelSettings().savedKey(connection)?.slot == ref.slot)
+    try await actions.deleteKey(provider: ref.slot)
+    #expect(try await api.modelSettings().savedKey(connection)?.set == false)
+    #expect(try await actions.modelSettings().savedKey(connection)?.set == false)
     let originalRetention = try await api.retentionDays()
     try await api.setRetentionDays(12)
     #expect(try await actions.retentionDays() == 12)

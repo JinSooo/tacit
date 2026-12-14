@@ -119,7 +119,10 @@ test("settings.copy reads only the conversation model and ready Mac transcriptio
     const summary = { provider: "openai-compatible", base_url: "https://model-copy.example/v1", model: "synthetic-minute", reasoning_effort: "low" };
     const other = { provider: "openai-compatible", model: "synthetic-other-tier" };
     await saveConfig(hub.dir, { minute: summary, hour: other, day: other });
-    expect((await hub.admin("/v1/settings/keys/openai-compatible", "PUT", { key: summaryKey })).status).toBe(200);
+    expect((await hub.admin("/v1/settings/keys/openai-compatible", "PUT", { key: summaryKey })).status).toBe(409);
+    expect((await hub.admin("/v1/settings/models", "PUT", {
+      tiers: { minute: summary, hour: other, day: other }, credentials: { minute: summaryKey },
+    })).status).toBe(200);
     const file = join(hub.dir, "transcription-settings.json");
     writeFileSync(file, JSON.stringify({ mode: "cloud", preset: "dashscope", workspaceID: "synthetic-workspace", baseURL: "", model: "" }));
     const view = await hub.pair("view", "android"), admin = await hub.pair("admin"), collect = await hub.pair("collect");

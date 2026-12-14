@@ -243,7 +243,7 @@ public enum ModelErrorText {
 
   /// 要用户动手才能好的错误；其余的下一轮会自己重试。
   public static func needsUser(_ code: String) -> Bool {
-    ["auth", "quota", "bad_request", "config_error", "cli_missing", "cli_failed",
+    ["auth", "key_unbound", "quota", "bad_request", "config_error", "cli_missing", "cli_failed",
      "cli_not_logged_in", "cli_outdated", "cli_model_unavailable", "cli_runtime_missing"].contains(category(code))
   }
 
@@ -257,6 +257,7 @@ public enum ModelErrorText {
   public static func plain(_ code: String, lang: AppLanguage) -> String {
     guard isCode(code) else { return code }
     switch category(code) {
+    case "key_unbound": return L10n.text(zh: "这个服务地址还没有对应的密钥。请到「设置 › AI」里填写。", en: "This service address has no matching key. Enter one in Settings › AI.", lang: lang)
     case "auth": return L10n.text(zh: "API key 没设置或无效；用账号登录的，请确认已登录。", en: "Check your API key or sign in if you connect with an account.", lang: lang)
     case "quota": return L10n.text(zh: "模型服务的额度用完了，充值或额度恢复后会自动继续。", en: "The model service quota ran out. Summarizing will resume when quota is available.", lang: lang)
     case "bad_request": return L10n.text(zh: "模型服务拒绝了请求，请检查模型名、地址和思考强度。", en: "The model service rejected the request. Check the model name, address, and reasoning effort.", lang: lang)

@@ -16,7 +16,16 @@ struct ModelSettingsView: View {
   @State private var localModelLoading: Set<String> = []
   @State private var editingKey: KeyTarget?
   @State private var catalogModels: [String: [String]] = [:]
-  @State private var catalogKeyPreset: String?
+  @Environment(\.viewerAccent) private var accent
+  let page: SettingsSubpage
+  @State private var pending: [ModelDestination: String] = [:]
+  @State private var selectedTask = "minute"
+  private struct ServiceSelection: Identifiable { let id: [String] }
+  @State private var choosingService: ServiceSelection?
+  @State private var customAddress: Set<String> = []
+  @State private var operation: Task<Void, Never>?
+  @State private var binding: HubBinding.Route?
+  init(page: SettingsSubpage = .models) { self.page = page }
   @State private var catalogRevision = 0
   @State private var workspaceInputs: [String: String] = [:]
   @State private var removingKey: String?
@@ -49,75 +58,118 @@ struct ModelSettingsView: View {
     ("lmstudio", L10n.Settings.localLMStudio, "http://127.0.0.1:1234/v1"),
   ] }
 
+  private var changed: [String] {
+    Self.tiers.filter { draft[$0] != saved[$0] || pendingKey(tierConfig($0)) != nil }
+  }
+
+  private var activeScope: [String] { sharesConnection ? Self.tiers : [selectedTask] }
+  private var working: Bool { saving || testingConnection }
+
   var body: some View {
     SettingsForm {
-      if let info {
+      if let info, info.needsModelFileRecovery {
+        SettingsMessage(text: L10n.Settings.restoreModelSettings)
+      } else if let info {
         if info.configError != nil {
           SettingsMessage(text: store.isRemoteBackend ? L10n.Settings.remoteModelRequired : L10n.Settings.invalidModelSettings)
         }
-        if sharesConnection {
-          tierSection(Self.tiers[0], info: info, together: true).disabled(saving)
-        } else {
-          ForEach(Self.tiers, id: \.self) { tier in tierSection(tier, info: info) }.disabled(saving)
+        if info.modelKeys == nil {
+          SettingsMessage(text: L10n.text(zh: "请先更新后台服务，再更换模型或密钥。", en: "Update the background service before changing models or keys."))
         }
-        otherKeysSection(info)
-        if draft != saved {
-          HStack {
-            Spacer()
-            Button(L10n.Settings.revertChanges) {
-              draft = saved
-              workspaceInputs = [:]
-              splitTiers = !Self.sameConnection(saved); modelPerTask = !Self.sameModel(saved)
-            }.disabled(saving)
-            Button(saving ? L10n.Settings.saving : L10n.Settings.save) { Task { await save() } }.keyboardShortcut(.defaultAction).disabled(saving || !canSaveModels)
+        if !sharesConnection {
+          Section {
+            ForEach(Self.tiers, id: \.self) { tier in
+              let c = tierConfig(tier)
+              Button { selectedTask = tier } label: {
+                HStack(spacing: 10) {
+                  ServiceIcon(id: choice(c), size: 18)
+                  Text(taskName(tier, info)).foregroundStyle(Palette.ink)
+                  Spacer(minLength: 12)
+                  if case .failed = tests[tier] { Text(L10n.Settings.connectionFailed).foregroundStyle(Palette.attention) }
+                  Text(verbatim: c.model).lineLimit(1).foregroundStyle(Palette.muted)
+                  PhIcon("check", size: 16).foregroundStyle(accent).opacity(tier == selectedTask ? 1 : 0)
+                }
+              }
+              .buttonStyle(SettingsRowButtonStyle()).padding(-SettingsRowHighlight.formInset)
+              .accessibilityAddTraits(tier == selectedTask ? .isSelected : [])
+            }
           }
         }
-      } else if error == nil {
-        ProgressView().frame(maxWidth: .infinity)
-      }
-      if let error { SettingsMessage(text: error) }
+        tierSection(activeScope[0], info: info, together: sharesConnection)
+        if !changed.isEmpty {
+          if let task = Self.tiers.first(where: { !activeScope.contains($0) && !ready(tierConfig($0)) }) {
+            Button(L10n.text(zh: "请补全「\(taskName(task, info))」的模型和密钥", en: "Complete the model and key for \(taskName(task, info))")) {
+              selectedTask = task
+            }.buttonStyle(.accentLink)
+          }
+          HStack {
+            if testingConnection { ProgressView().controlSize(.small) }
+            Spacer()
+            Button(L10n.Settings.revertChanges) { reset(info) }.buttonStyle(.neutral)
+            Button(testingConnection ? L10n.Settings.testing : saving ? L10n.Settings.saving :
+                   L10n.text(zh: "测试并使用", en: "Test and apply")) { begin(changed, apply: true) }
+              .buttonStyle(.accent).keyboardShortcut(.defaultAction)
+              .disabled(!canSaveModels)
+          }
+        }
+        if let error { SettingsMessage(text: error) }
+        otherKeysSection(info)
+      } else if let error {
+        SettingsMessage(text: error)
+      } else { ProgressView().frame(maxWidth: .infinity) }
     }
+    .disabled(working)
     .task {
-      // 整理状态和用量自己跟上，不让人点“刷新”；第一次没读到的设置也在这里重试。
       while !Task.isCancelled {
         if info == nil { await load() }
         await loadHealth()
         await WindowVisibility.pause(.seconds(30))
       }
     }
+    .onDisappear { operation?.cancel(); pending = [:] }
+    .onChange(of: draft) { old, new in
+      let active = Set(new.values.compactMap(ModelDestination.init))
+      pending = pending.filter { active.contains($0.key) }
+      for tier in Self.tiers where old[tier] != new[tier] { tests[tier] = nil }
+      error = nil
+    }
     .task(id: CatalogRequest(presets: catalogsToLoad, revision: catalogRevision)) { await loadCatalogs() }
-    .sheet(item: $editingKey) { target in
-      KeyEntrySheet(provider: target.id, label: target.name) {
-        if target.id == "openai-compatible" {
-          catalogKeyPreset = target.preset ?? ""
-          catalogRevision += 1
+    .sheet(item: $choosingService) { selection in
+      if let info {
+        let current = Self.sharedService(in: draft, scope: selection.id, info: info)
+        ModelServicePicker(services: ModelService.list(info, remote: store.isRemoteBackend), current: current) { id in
+          if id != current {
+            choose(id, for: selection.id, info: info)
+            if selection.id == Self.tiers { splitTiers = !Self.sameConnection(draft) }
+          } else if id == "openai-compatible" { customAddress.formUnion(selection.id) }
         }
-        await load()
+      }
+    }
+    .sheet(item: $editingKey) { target in
+      KeyEntrySheet(target: target.id, name: target.name, openRouter: target.openRouter, remote: store.isRemoteBackend) { value in
+        pending[target.id] = value
+        tests = [:]
+        error = nil
       }
     }
     .confirmationDialog(L10n.Settings.deleteAPIKeyQuestion, isPresented: Binding(get: { removingKey != nil }, set: { if !$0 { removingKey = nil } })) {
-      if let provider = removingKey { Button(L10n.Settings.delete, role: .destructive) { Task { await removeKey(provider); removingKey = nil } } }
+      if let slot = removingKey { Button(L10n.Settings.delete, role: .destructive) { operation = Task { await removeKey(slot) } } }
       Button(L10n.Settings.cancel, role: .cancel) { removingKey = nil }
     } message: {
-      if let provider = removingKey, !draft.values.contains(where: { $0.provider == provider && !Self.isLoopback($0.baseUrl) }) {
-        Text(L10n.Settings.unusedAPIKey)
-      } else {
+      if let slot = removingKey, saved.values.contains(where: { info?.savedKey($0)?.slot == slot }) {
         Text(L10n.Settings.apiKeyDeletionNote)
-      }
+      } else { Text(L10n.Settings.unusedAPIKey) }
     }
   }
 
-  private struct KeyTarget: Identifiable { let id: String; let name: String; let preset: String? }
+  private struct KeyTarget: Identifiable { let id: ModelDestination; let name: String; let openRouter: Bool }
   private struct CatalogRequest: Equatable { let presets: [String]; let revision: Int }
 
   private var catalogsToLoad: [String] {
-    guard let info, (info.keys["openai-compatible"] ?? nil) == true else { return [] }
-    // The existing key slot is shared. Only look up a saved service, or the one whose key was just entered.
-    let savedServices = Set(saved.values.filter { $0.provider == "openai-compatible" && !Self.isLoopback($0.baseUrl) }
-      .map { openAIPreset($0)?.id ?? "" })
-    let authorized = catalogKeyPreset ?? (savedServices.count == 1 ? savedServices.first : nil)
+    guard let info else { return [] }
     return Set(draft.values.compactMap { config -> String? in
-      guard let preset = openAIPreset(config), preset.supportsModels, preset.id == authorized else { return nil }
+      guard let preset = info.preset(config), preset.supportsModels, info.savedKey(config)?.set == true,
+            pendingKey(config) == nil else { return nil }
       return preset.id
     }).sorted()
   }
@@ -153,24 +205,23 @@ struct ModelSettingsView: View {
     let c = tierConfig(tier)
     let provider = info.providers.first { $0.id == c.provider }
     let local = Self.isLoopback(c.baseUrl)
-    let preset = openAIPreset(c)
+    let preset = customAddress.contains(tier) ? nil : openAIPreset(c)
     let localOptions = !remote && Self.showsLocalModelOptions && local
     Section {
-      Picker(L10n.Settings.provider, selection: Binding(get: { choice(c) }, set: { id in choose(id, for: scope, info: info) })) {
-        if remote && c.provider.isEmpty { Text(L10n.Settings.selectProvider).tag("") }
-        ForEach(info.openaiPresets) { Text($0.name).tag($0.id) }
-        let available = info.availableProviders(remote: remote)
-        ForEach(["anthropic", "openai-compatible", "claude-cli", "codex-cli"].compactMap { id in
-          available.first { $0.id == id }
-        }, id: \.id) { entry in
-          Text(entry.id == "openai-compatible" ? L10n.Settings.customOpenAIProvider : label(entry.id, info: info)).tag(entry.id)
-        }
-        if !remote && Self.showsLocalModelOptions {
-          Divider()
-          ForEach(Self.presets, id: \.id) { Text($0.label).tag($0.id) }
+      SettingsRow {
+        Button(L10n.text(zh: "更换服务…", en: "Change service…")) { choosingService = ServiceSelection(id: scope) }
+          .disabled(info.modelKeys == nil)
+      } label: {
+        HStack(spacing: 12) {
+          ServiceIcon(id: choice(c), size: 26)
+          VStack(alignment: .leading, spacing: 4) {
+            Text(c.provider.isEmpty ? L10n.Settings.selectProvider : info.serviceName(c)).fontWeight(.medium)
+            if let preset, !workspaceMissing(c), let host = URL(string: c.baseUrl ?? preset.baseUrl)?.host {
+              caption(L10n.text(zh: "整理时将记录发往 \(host)", en: "Sends records to \(host) for summaries"))
+            }
+          }
         }
       }
-      .valueMenuTint()
       if together, modelPerTask {
         ForEach(Self.tiers, id: \.self) { task in
           SettingsRow { modelField([task], localOptions: localOptions) } label: {
@@ -186,13 +237,15 @@ struct ModelSettingsView: View {
         if !workspaceMissing(c), let address = c.baseUrl {
           SettingsRow(L10n.Settings.address) { Text(verbatim: address).textSelection(.enabled) }
         }
-      } else if provider?.baseUrl == true {
+      } else if provider?.baseUrl == true, preset == nil {
         SettingsRow(L10n.Settings.address, alignment: .firstTextBaseline) {
           VStack(alignment: .trailing, spacing: 4) {
             TextField(L10n.Settings.address, text: Binding(get: { c.baseUrl ?? "" }, set: { url in update(scope) { $0.baseUrl = url.isEmpty ? nil : url } }),
                       prompt: Text(c.provider == "anthropic" ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1"))
               .labelsHidden().textFieldStyle(.roundedBorder).frame(maxWidth: 320)
-            if let note = addressNote(c.baseUrl, local: local, remote: remote) {
+            if c.baseUrl != nil, !local, ModelDestination(c) == nil {
+              caption(L10n.text(zh: "请填写完整的服务地址。", en: "Enter a complete service address."))
+            } else if let note = addressNote(c.baseUrl ?? ModelDestination(c)?.address, local: local, remote: remote) {
               Text(note).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
             }
@@ -208,8 +261,8 @@ struct ModelSettingsView: View {
           }
         }
       }
-      // key 跟着用它的模型放：同一个提供商共用一个 key，分开设置时每一档都显示同一个。
-      if let provider, provider.needsKey, !local { keyRow(provider, info: info, preset: preset) }
+      // A new workspace or custom address needs its own credential.
+      if let provider, provider.needsKey, !local { keyRow(c, info: info, preset: preset) }
       if c.provider == "openai-compatible", preset == nil {
         Picker(L10n.Settings.thinkingEffort, selection: Binding(get: { c.reasoningEffort ?? "" }, set: { effort in update(scope) { $0.reasoningEffort = effort.isEmpty ? nil : effort } })) {
           Text(L10n.Settings.modelDefault).tag("")
@@ -220,7 +273,7 @@ struct ModelSettingsView: View {
         }
         .valueMenuTint()
       }
-      statusRow(scope, info: info, first: together || tier == Self.tiers[0])
+      statusRow(scope, info: info, first: true)
     } header: {
       // 合成一组时页标题已经写着“整理用的模型”，不再重复一个组标题。
       if !together { Text(taskName(tier, info)) }
@@ -230,9 +283,9 @@ struct ModelSettingsView: View {
           // 三行模型各自写着用在哪里，不再重复。
           if !modelPerTask { Note(L10n.Settings.sharedModelNote) }
           Spacer()
-          Button(modelPerTask ? L10n.Settings.separateProviders : L10n.Settings.separateModels) { splitTiers = true }.buttonStyle(.neutral)
+          Button(modelPerTask ? L10n.Settings.separateProviders : L10n.Settings.separateModels) { selectedTask = tier; splitTiers = true }.buttonStyle(.neutral)
         }
-      } else if tier == Self.tiers[0] {
+      } else {
         HStack(alignment: .firstTextBaseline) {
           if let detail = L10n.Settings.tierDescription(tier, fallback: info.tierInfo[tier]?.description) { Note(detail) }
           Spacer()
@@ -240,15 +293,16 @@ struct ModelSettingsView: View {
           Button(L10n.Settings.shareModel) {
             for t in Self.tiers { draft[t] = c }
             workspaceInputs = [:]
+            customAddress = customAddress.contains(tier) ? Set(Self.tiers) : []
             tests = [:]
             splitTiers = false
             modelPerTask = false
           }.buttonStyle(.neutral)
         }
-      } else if let detail = L10n.Settings.tierDescription(tier, fallback: info.tierInfo[tier]?.description) { Note(detail) }
+      }
     }
     .task(id: c.baseUrl) { if localOptions, c.provider == "openai-compatible", let url = c.baseUrl { await loadLocalModels(url) } }
-    .onChange(of: scope.map(tierConfig)) { for t in scope { tests[t] = nil } }
+
   }
 
   private func workspaceRow(_ preset: ModelSettingsInfo.OpenAIPreset, scope: [String], config: ModelTierConfig) -> some View {
@@ -296,17 +350,15 @@ struct ModelSettingsView: View {
         // 带框的输入框：没框、靠右的字看着像只读的值，不知道能改。
         .labelsHidden().textFieldStyle(.roundedBorder)
       if let preset = openAIPreset(c) {
-        Menu(L10n.Settings.chooseModel) {
-          ForEach(catalogModels[preset.id] ?? preset.recommended, id: \.self) { model in
-            Button(model) { update(scope) { $0.model = model } }
-          }
-        }.fixedSize()
+        ModelNamePicker(models: catalogModels[preset.id] ?? preset.recommended, current: c.model) { name in
+          update(scope) { $0.model = name }
+        }
       } else if localOptions, let models = localModels[c.baseUrl ?? ""], !models.isEmpty {
         Menu(L10n.Settings.localModels) { ForEach(models, id: \.self) { m in Button(m) { update(scope) { $0.model = m } } } }
           .fixedSize()
       }
     }
-    .frame(maxWidth: 240)
+    .frame(maxWidth: 320)
   }
 
   private func caption(_ text: String) -> some View {
@@ -329,12 +381,13 @@ struct ModelSettingsView: View {
       return scope.contains(target) ? reason : nil
     }()
     let testing = scope.contains { tests[$0] == .running }
-    let button = Button(testing ? L10n.Settings.testing : L10n.Settings.testConnection) {
-      store.noteDiagnosticButton(.testModel)
-      Task { await test(scope) }
+    let button = Group {
+      if changed.isEmpty {
+        Button(testing ? L10n.Settings.testing : L10n.Settings.testConnection) { begin(scope) }
+          .disabled(testingConnection || !scope.map(tierConfig).allSatisfy(ready))
+      }
     }
-      .disabled(testingConnection || scope.map(tierConfig).contains { $0.provider.isEmpty || $0.model.isEmpty || workspaceMissing($0) })
-    if let failingHere {
+    if let failingHere, changed.isEmpty {
       SettingsMessage(text: L10n.Settings.modelFailure(failingHere, fallback: L10n.Settings.summaryFailure))
       if let summaryFailureDetail { ModelFailureDetail(text: summaryFailureDetail).id(summaryFailureDetail) }
     }
@@ -344,7 +397,7 @@ struct ModelSettingsView: View {
       SettingsRow(L10n.Settings.latestSummary) { HStack(spacing: 12) { Text(Fmt.dateTime(time)).foregroundStyle(Palette.muted); button } }
     } else if first, state == .waiting {
       SettingsRow(L10n.Settings.latestSummary) { HStack(spacing: 12) { Text(L10n.Settings.awaitingFirstSummary).foregroundStyle(Palette.muted); button } }
-    } else {
+    } else if changed.isEmpty {
       SettingsRow(L10n.Settings.connection) { button }
     }
     testResult(scope, info: info, testing: testing)
@@ -366,51 +419,64 @@ struct ModelSettingsView: View {
         if let detail = failure.detail { ModelFailureDetail(text: detail).id(detail) }
       }
     } else if passed.count == scope.count {
-      if scope.contains(where: { draft[$0] != saved[$0] }) {
-        HStack(spacing: 12) {
-          Text(L10n.Settings.connectionNeedsSave).foregroundStyle(Palette.muted)
-          Button(L10n.Settings.save) { Task { await save() } }.disabled(saving || !canSaveModels)
-        }
-      } else {
-        Text(passed.compactMap { $0 }.max().map { L10n.Settings.connectionDuration($0 / 1000) } ?? L10n.Settings.connectionOK).foregroundStyle(Palette.muted)
-      }
+      Text(passed.compactMap { $0 }.max().map { L10n.Settings.connectionDuration($0 / 1000) } ?? L10n.Settings.connectionOK).foregroundStyle(Palette.muted)
     }
   }
 
   // MARK: API key
 
-  @ViewBuilder private func keyRow(_ p: ModelSettingsInfo.ProviderInfo, info: ModelSettingsInfo, preset: ModelSettingsInfo.OpenAIPreset?) -> some View {
-    let remote = store.isRemoteBackend
+  private func pendingKey(_ config: ModelTierConfig) -> String? {
+    ModelDestination(config).flatMap { pending[$0] }
+  }
+
+  @ViewBuilder private func keyRow(_ c: ModelTierConfig, info: ModelSettingsInfo, preset: ModelSettingsInfo.OpenAIPreset?) -> some View {
+    let key = info.savedKey(c)
+    let ready = pendingKey(c) != nil
+    let router = preset?.id == "openrouter" && ModelDestination(c)?.address == OpenRouterAuthorization.endpoint
     SettingsRow("API key") {
-      HStack(spacing: 8) {
-        switch info.keys[p.id] ?? nil {
-        case true?: Text(L10n.Settings.configured).foregroundStyle(Palette.muted)
-        case false?: Text(L10n.Settings.notConfigured).foregroundStyle(Palette.attention)
-        case nil: Text(remote ? L10n.Settings.apiKeyStatusUnavailable : L10n.Settings.keychainUnavailable).foregroundStyle(Palette.attention)
+      HStack(spacing: 10) {
+        if ready {
+          Text(L10n.text(zh: "待测试", en: "Pending test")).foregroundStyle(Palette.muted)
+        } else if key?.set == true {
+          Text(L10n.Settings.configured).foregroundStyle(Palette.muted)
+        } else if key != nil && key?.set == nil {
+          Text(store.isRemoteBackend ? L10n.Settings.apiKeyStatusUnavailable : L10n.Settings.keychainUnavailable).foregroundStyle(Palette.attention)
         }
-        if let preset { Link(L10n.Settings.getAPIKey, destination: preset.keyUrl).buttonStyle(.accentLink) }
-        Button((info.keys[p.id] ?? nil) == true ? L10n.Settings.replaceEllipsis : L10n.Settings.setEllipsis) {
-          editingKey = KeyTarget(id: p.id, name: preset?.name ?? label(p.id, info: info), preset: preset?.id)
+        if let preset, preset.keyUrl.scheme == "https", !ready, key?.set != true {
+          Link(L10n.Settings.getAPIKey, destination: preset.keyUrl).buttonStyle(.accentLink)
         }
-        if (info.keys[p.id] ?? nil) == true { Button(L10n.Settings.deleteEllipsis, role: .destructive) { removingKey = p.id } }
+        Button(ready || key?.set == true ? L10n.Settings.replaceEllipsis : router
+               ? L10n.text(zh: "授权连接…", en: "Authorize…") : L10n.Settings.setEllipsis) {
+          if let dest = ModelDestination(c) {
+            editingKey = KeyTarget(id: dest, name: info.serviceName(c), openRouter: router)
+          }
+        }.disabled(info.modelKeys == nil || ModelDestination(c) == nil || workspaceMissing(c))
+        if let key, key.set == true, changed.isEmpty {
+          Button(L10n.Settings.deleteEllipsis, role: .destructive) { removingKey = key.slot }
+        }
       }
     }
   }
 
-  /// 存了 key、但现在没有哪一档在用的提供商，单独列出来方便删除；平时没有这一组。
   @ViewBuilder func otherKeysSection(_ info: ModelSettingsInfo) -> some View {
-    let used = Set(draft.values.filter { !Self.isLoopback($0.baseUrl) }.map(\.provider))
-    let others = info.availableProviders(remote: store.isRemoteBackend).filter {
-      $0.needsKey && !used.contains($0.id) && (info.keys[$0.id] ?? nil) == true
+    let refs = info.modelKeys ?? []
+    let used = Set(saved.values.compactMap { info.savedKey($0)?.slot })
+    let unused = refs.filter { $0.set == true && !used.contains($0.slot) }
+    let unknown = info.providers.filter { p in
+      p.needsKey && info.keys[p.id] == true && !refs.contains { $0.slot == p.id }
     }
-    if !others.isEmpty {
+    if info.modelKeys != nil, changed.isEmpty, !unused.isEmpty || !unknown.isEmpty {
       Section(L10n.Settings.otherAPIKeys) {
-        ForEach(others, id: \.id) { p in
-          SettingsRow(L10n.Settings.providerName(p.id, fallback: p.label)) {
-            HStack(spacing: 8) {
-              Button(L10n.Settings.deleteEllipsis, role: .destructive) { removingKey = p.id }
-            }
+        ForEach(unused) { key in
+          SettingsRow(key.baseUrl) {
+            Button(L10n.Settings.deleteEllipsis, role: .destructive) { removingKey = key.slot }
           }
+        }
+        ForEach(unknown, id: \.id) { p in
+          SettingsRow(L10n.Settings.providerName(p.id, fallback: p.label)) {
+            Button(L10n.Settings.deleteEllipsis, role: .destructive) { removingKey = p.id }
+          }
+          Note(L10n.text(zh: "旧密钥没有绑定服务地址。请为要用的服务重新填写密钥。", en: "This old key has no verified address. Enter a key for the service you want to use."))
         }
       }
     }
@@ -438,36 +504,49 @@ struct ModelSettingsView: View {
     }
   }
 
-  private func openAIPreset(_ config: ModelTierConfig) -> ModelSettingsInfo.OpenAIPreset? {
-    guard config.provider == "openai-compatible", let url = config.baseUrl else { return nil }
-    return info?.openaiPresets.first { $0.matches(url) }
+  private func openAIPreset(_ config: ModelTierConfig) -> ModelSettingsInfo.OpenAIPreset? { info?.preset(config) }
+
+  private static func serviceID(_ config: ModelTierConfig, info: ModelSettingsInfo?) -> String {
+    if let preset = info?.preset(config) { return preset.id }
+    if showsLocalModelOptions, config.provider == "openai-compatible", let p = presets.first(where: { $0.url == config.baseUrl }) { return p.id }
+    return config.provider
   }
 
-  func choice(_ c: ModelTierConfig) -> String {
-    if let preset = openAIPreset(c) { return preset.id }
-    if Self.showsLocalModelOptions, c.provider == "openai-compatible", let p = Self.presets.first(where: { $0.url == c.baseUrl }) { return p.id }
-    return c.provider
+  func choice(_ c: ModelTierConfig) -> String { Self.serviceID(c, info: info) }
+
+  // The same provider can serve several unrelated accounts, hosts or workspaces.
+  static func sharedService(in tiers: [String: ModelTierConfig], scope: [String], info: ModelSettingsInfo) -> String {
+    let selected = tiers.filter { scope.contains($0.key) }
+    guard selected.count == scope.count, sameConnection(selected), let first = selected.values.first else { return "" }
+    return serviceID(first, info: info)
   }
 
-  /// 换提供商：换回已保存的那个就恢复原来的设置，换成新的就填上推荐的模型。
-  private func choose(_ id: String, for scope: [String], info: ModelSettingsInfo) {
+  static func serviceDefaults(_ id: String, scope: [String], saved: [String: ModelTierConfig],
+                              info: ModelSettingsInfo) -> [String: ModelTierConfig] {
+    // Restore an earlier choice only if it was one connection for the entire requested scope.
+    // Otherwise start from the provider template without picking any one task's credentials.
+    if sharedService(in: saved, scope: scope, info: info) == id { return saved.filter { scope.contains($0.key) } }
     let preset = info.openaiPresets.first { $0.id == id }
-    let localPreset = Self.showsLocalModelOptions ? Self.presets.first { $0.id == id } : nil
+    let localPreset = showsLocalModelOptions ? presets.first { $0.id == id } : nil
     let provider = info.providers.first { $0.id == id }
+    var result: [String: ModelTierConfig] = [:]
     for tier in scope {
-      workspaceInputs[tier] = nil
-      if let kept = saved[tier], choice(kept) == id {
-        draft[tier] = kept
-      } else if let preset {
-        draft[tier] = ModelTierConfig(provider: "openai-compatible", model: preset.models[tier] ?? "", baseUrl: preset.baseUrl)
+      if let preset {
+        result[tier] = ModelTierConfig(provider: "openai-compatible", model: preset.models[tier] ?? "", baseUrl: preset.baseUrl)
       } else if let localPreset {
-        draft[tier] = ModelTierConfig(provider: "openai-compatible", model: "", baseUrl: localPreset.url)
+        result[tier] = ModelTierConfig(provider: "openai-compatible", model: "", baseUrl: localPreset.url)
       } else {
-        let current = tierConfig(tier)
-        let url = openAIPreset(current) == nil ? current.baseUrl : nil
-        draft[tier] = ModelTierConfig(provider: id, model: provider?.models?[tier] ?? "",
-                                      baseUrl: provider?.baseUrl == true && !Self.isLoopback(url) ? url : nil)
+        result[tier] = ModelTierConfig(provider: id, model: provider?.models?[tier] ?? "")
       }
+    }
+    return result
+  }
+
+  private func choose(_ id: String, for scope: [String], info: ModelSettingsInfo) {
+    for (tier, config) in Self.serviceDefaults(id, scope: scope, saved: saved, info: info) {
+      workspaceInputs[tier] = nil
+      if id == "openai-compatible" { customAddress.insert(tier) } else { customAddress.remove(tier) }
+      draft[tier] = config
     }
     modelPerTask = !Self.sameModel(draft)
     tests = [:]
@@ -482,25 +561,28 @@ struct ModelSettingsView: View {
     }
   }
 
-  func label(_ provider: String, info: ModelSettingsInfo?) -> String {
-    L10n.Settings.providerName(provider, fallback: info?.providers.first { $0.id == provider }?.label ?? provider)
+  private func reset(_ i: ModelSettingsInfo) {
+    info = i; saved = i.tiers; draft = i.tiers
+    workspaceInputs = [:]; customAddress = []; pending = [:]; tests = [:]; error = nil
+    splitTiers = !Self.sameConnection(i.tiers)
+    modelPerTask = !Self.sameModel(i.tiers)
   }
 
   func load() async {
-    guard store.canManageBackend, !Task.isCancelled else { return }
+    guard store.canManageBackend, !Task.isCancelled, let route = store.api.currentBinding else { return }
     do {
       let i = try await store.api.modelSettings()
-      info = i
-      // 只在没有未保存改动时刷新草稿，免得设置 key 后把正在改的内容冲掉。
-      if draft == saved {
-        draft = i.tiers
-        if !Self.sameConnection(i.tiers) { splitTiers = true }
-        if !Self.sameModel(i.tiers) { modelPerTask = true }
+      guard !Task.isCancelled, route == store.api.currentBinding else { return }
+      let initial = info == nil
+      binding = route
+      reset(i)
+      if initial {
+        if case let .modelTask(task) = page, Self.tiers.contains(task) { splitTiers = true; selectedTask = task }
+        if i.modelKeys != nil && !i.needsModelFileRecovery && (page == .changeModel || i.tiers.isEmpty) {
+          choosingService = ServiceSelection(id: Self.tiers)
+        }
       }
-      saved = i.tiers
-      error = nil
-    }
-    catch is CancellationError {}
+    } catch is CancellationError {}
     catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
   }
 
@@ -522,34 +604,59 @@ struct ModelSettingsView: View {
     }
   }
 
+  private func ready(_ c: ModelTierConfig) -> Bool {
+    guard !c.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !workspaceMissing(c),
+          let p = info?.availableProviders(remote: store.isRemoteBackend).first(where: { $0.id == c.provider }) else { return false }
+    return !p.needsKey || Self.isLoopback(c.baseUrl) || pendingKey(c) != nil || info?.savedKey(c)?.set == true
+  }
+
   private var canSaveModels: Bool {
-    guard !draft.values.contains(where: workspaceMissing) else { return false }
-    return !store.isRemoteBackend || draft == saved || Self.tiers.allSatisfy { tier in
-      guard let config = draft[tier], !config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-      return info?.availableProviders(remote: true).contains(where: { $0.id == config.provider }) == true
+    info?.revision != nil && info?.modelKeys != nil && Self.tiers.allSatisfy { ready(tierConfig($0)) }
+  }
+
+  private func begin(_ scope: [String], apply: Bool = false) {
+    guard !working else { return }
+    store.noteDiagnosticButton(.testModel)
+    operation = Task {
+      await test(scope)
+      guard !Task.isCancelled, apply, canSaveModels else { return }
+      for tier in scope {
+        guard case .ok = tests[tier] else { selectedTask = tier; return }
+      }
+      await save()
     }
   }
 
-  func save() async {
-    guard store.canManageBackend, canSaveModels else { return }
+  private func save() async {
+    guard store.canManageBackend, let binding, binding == store.api.currentBinding, canSaveModels else { return }
     saving = true; defer { saving = false }
-    error = nil
+    var credentials: [String: String] = [:]
+    var sent = Set<ModelDestination>()
+    for tier in Self.tiers {
+      if let dest = ModelDestination(tierConfig(tier)), let key = pending[dest], sent.insert(dest).inserted { credentials[tier] = key }
+    }
     do {
-      if draft != saved {
-        let i = try await store.api.saveModels(draft)
-        info = i; saved = i.tiers; draft = i.tiers; workspaceInputs = [:]
-      }
-    } catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
+      let i = try await store.api.saveModels(draft, credentials: credentials, revision: info?.revision, expectedBinding: binding)
+      try Task.checkCancellation()
+      info = i; saved = i.tiers; draft = i.tiers
+      pending = [:]; customAddress = []; workspaceInputs = [:]; catalogRevision += 1
+    } catch is CancellationError {} catch {
+      self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
+    }
   }
 
   /// 远端后台同一时间只接受一次连接测试，本页也只放行一个；几个任务用同一个模型时只测一次。
   func test(_ scope: [String]) async {
-    guard store.canManageBackend, !testingConnection else { return }
+    guard store.canManageBackend, !testingConnection, !Task.isCancelled else { return }
     testingConnection = true
-    defer { testingConnection = false }
+    defer {
+      testingConnection = false
+      for tier in scope where tests[tier] == .running { tests[tier] = nil }
+    }
     var tested: [(config: ModelTierConfig, tier: String)] = []
     for tier in scope { tests[tier] = .running }
     for tier in scope {
+      guard !Task.isCancelled else { return }
       let config = tierConfig(tier)
       if let same = tested.first(where: { $0.config == config }) { tests[tier] = tests[same.tier] }
       else {
@@ -563,8 +670,12 @@ struct ModelSettingsView: View {
     guard let c = draft[tier] else { tests[tier] = nil; return }
     defer { if tests[tier] == .running { tests[tier] = nil } }
     do {
+      guard let binding, binding == store.api.currentBinding else { return }
+      var payload: [String: Any] = ["tier": tier, "config": HubAPI.tierJSON(c)]
+      if let key = pendingKey(c) { payload["key"] = key }
       let r = try await store.api.call(ConnectionTestPayload.self, "POST", "/v1/settings/models/test",
-        ["tier": tier, "config": HubAPI.tierJSON(c)], timeout: 75, device: .init("settings.models.test"))
+        payload, timeout: 75, device: .init("settings.models.test"), expectedBinding: binding)
+      try Task.checkCancellation()
       guard draft[tier] == c else { return }
       let message = r.error.map { L10n.Settings.modelFailure($0, fallback: L10n.Settings.connectionFailed) } ?? L10n.Settings.connectionFailed
       tests[tier] = r.ok ? .ok(r.ms) : .failed(message, detail: store.isRemoteBackend ? nil : r.detail)
@@ -576,8 +687,11 @@ struct ModelSettingsView: View {
   }
 
   func removeKey(_ provider: String) async {
-    guard store.canManageBackend else { return }
-    do { try await store.api.deleteKey(provider: provider); await load() }
+    guard store.canManageBackend, let binding, binding == store.api.currentBinding else { return }
+    saving = true
+    defer { saving = false }
+    do { try await store.api.deleteKey(provider: provider, expectedBinding: binding); await load() }
+    catch is CancellationError {}
     catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
   }
 }
@@ -603,45 +717,58 @@ private struct ModelFailureDetail: View {
   }
 }
 
-/// 输入 API key：只写不读，输入框关掉就清空。
-private struct KeyEntrySheet: View {
-  @Environment(ViewerStore.self) private var store
+/// Keep a replacement in the editor until every changed model passes. Dismissal discards it.
+struct KeyEntrySheet: View {
   @Environment(\.dismiss) private var dismiss
-  let provider: String
-  let label: String
-  let done: () async -> Void
+  let target: ModelDestination
+  let name: String
+  let openRouter: Bool
+  let remote: Bool
+  let done: (String) -> Void
   @State private var key = ""
   @State private var error: String?
-  @State private var busy = false
+  @State private var authorizing = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      Text(L10n.Settings.setAPIKey(label)).font(.system(size: TextSize.title, weight: .semibold))
-      SecureField("API key", text: $key)
-      Text(store.isRemoteBackend ? L10n.Settings.remoteKeyNote : L10n.Settings.localKeyNote)
+      Text(L10n.Settings.setAPIKey(name)).font(.system(size: TextSize.title, weight: .semibold))
+      Text(verbatim: target.address).foregroundStyle(Palette.muted).textSelection(.enabled)
+      if openRouter {
+        Button(authorizing ? L10n.text(zh: "等待浏览器授权…", en: "Waiting for authorization…")
+                           : L10n.text(zh: "用 OpenRouter 账号授权", en: "Authorize with OpenRouter")) { authorizing = true }
+          .buttonStyle(.accent).disabled(authorizing)
+      }
+      SecureField("API key", text: $key).textFieldStyle(.roundedBorder).disabled(authorizing)
+      Text(remote ? L10n.Settings.remoteKeyNote : L10n.Settings.localKeyNote)
         .foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
       if let error { SettingsMessage(text: error) }
       HStack {
         Spacer()
-        Button(L10n.Settings.cancel, role: .cancel) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
-        Button(busy ? L10n.Settings.saving : L10n.Settings.save) { Task { await save() } }
-          .keyboardShortcut(.defaultAction).disabled(busy || key.trimmingCharacters(in: .whitespaces).isEmpty)
+        Button(L10n.Settings.cancel, role: .cancel) { authorizing = false; dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
+        Button(L10n.text(zh: "继续", en: "Continue")) {
+          done(key.trimmingCharacters(in: .whitespacesAndNewlines))
+          key = ""
+          dismiss()
+        }.buttonStyle(.accent).keyboardShortcut(.defaultAction)
+          .disabled(authorizing || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
     }
-    .padding(24)
-    .frame(width: 400)
-    .fixedSize(horizontal: false, vertical: true)
-  }
-
-  func save() async {
-    guard store.canManageBackend else { return }
-    busy = true; defer { busy = false }
-    do {
-      try await store.api.setKey(provider: provider, key: key.trimmingCharacters(in: .whitespaces))
-      key = ""
-      await done()
-      dismiss()
-    } catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
+    .padding(24).frame(width: 430).fixedSize(horizontal: false, vertical: true).background(Palette.paper)
+    .task(id: authorizing) {
+      guard authorizing else { return }
+      error = nil
+      do {
+        let result = try await OpenRouterAuthorization.authorize()
+        try Task.checkCancellation()
+        guard authorizing else { return }
+        done(result)
+        dismiss()
+      } catch {
+        guard !Task.isCancelled else { return }
+        self.error = L10n.text(zh: "授权未完成。请重试，或直接填写 API key。", en: "Authorization did not finish. Try again or enter an API key.")
+        authorizing = false
+      }
+    }
   }
 }
 

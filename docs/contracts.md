@@ -195,19 +195,21 @@ ZIP 里取 `聊天记录.txt`、`Chat History.txt` 或 `聊天記錄.txt`，优�
 |---|---|---|---|
 | GET | `/v1/settings/hub` | — | `{ port, listen: "127.0.0.1", lan, locked }`；`port` 是本机管理端口，`lan` 为局域网设备端口实际监听状态（见 6.3），`locked` 为 true 表示设了 `RA_PORT` |
 | PUT | `/v1/settings/hub` | `{ port }`，1024–65535 的整数 | `{ port, restarting }`。先在 127.0.0.1 试绑定新端口，再原子写 `hub.json`（保留其他字段），响应发出约 300ms 后中枢退出，launchd KeepAlive 用新端口拉起。和当前端口相同时只写文件，`restarting: false`。被占用 409「端口 N 已被占用，请换一个」；设了 `RA_PORT` 时 409「端口由环境变量 RA_PORT 固定…」 |
-| GET | `/v1/settings/models` | — | `{ tiers, config_error, keys, providers, tier_info }`，见下 |
-| PUT | `/v1/settings/models` | `{ tiers: { minute, hour, day } }`，每档 `{ provider, model, base_url?, reasoning_effort? }` | 同 GET。三档都要给，规则和读取 `models.json` 相同（`validateTiers`）；原子写回，下一次模型调用生效 |
+| GET | `/v1/settings/models` | — | `{ tiers, config_error, keys, model_keys, revision, providers, openai_presets, tier_info }`，见下 |
+| PUT | `/v1/settings/models` | `{ tiers: { minute, hour, day }, credentials?, revision? }`，每档 `{ provider, model, base_url?, reasoning_effort? }` | 同 GET。三档都要给，规则和读取 `models.json` 相同（`validateTiers`）；原子写回，下一次模型调用生效 |
 | POST | `/v1/settings/models/local` | `{ base_url }`，无凭证、查询参数和片段的本机 HTTP(S) 地址 | `{ models: string[] }`，通过兼容接口 `/models` 读取、去重和排序；空数组表示服务正常但没有模型。5 秒超时，不发送 key，不跟随重定向；连接或响应异常 503。需要与其他设置接口相同的鉴权 |
-| POST | `/v1/settings/models/test` | `{ tier, config? }`；`config` 是一档未保存的配置，不给就用已保存的 | `{ ok, ms, provider, model, error }`。最小提示调用一次，要求返回 `ok=true`，只验证连接与输出格式，超时 60 秒，`error` 已脱敏、≤300 字；不写 `llm_usage`。同一时间只跑一个，否则 409 |
+| POST | `/v1/settings/models/test` | `{ tier, config?, key? }`；`config` 是一档未保存的配置，不给就用已保存的 | `{ ok, ms, provider, model, error }`。最小提示调用一次，要求返回 `ok=true`，只验证连接与输出格式，超时 60 秒，`error` 已脱敏、≤300 字；不写 `llm_usage`。同一时间只跑一个，否则 409 |
 | PUT | `/v1/settings/keys/:provider` | `{ key }`，8–1024 个可见 ASCII，不含空格、`"`、`\` | `{ provider, set: true }`；写钥匙串 service `tacit`、account `provider:<provider>`（已有则覆盖；兼容读取旧 `record-anything`） |
 | DELETE | `/v1/settings/keys/:provider` | — | `{ provider, deleted }`；`deleted` 为删除前是否存在 |
 | GET | `/v1/settings/general` | — | `{ inject_tokens, ask_done_days, archive_days, timeline_polish, timeline_overview, daily_token_limit, language, defaults, ranges, model_usage }` |
 | PUT | `/v1/settings/general` | 七个设置字段中任意几项 | 同 GET。空请求、未知字段及非法值返回 400，整份不写 |
-| GET | `/v1/settings/agents` | — | `{ tools: [{ id, label, installed, connected, partial }], other_mcp: { command, args } }`。`tools` 只列 Claude Code、Codex、Claude Desktop 和 Antigravity。MCP 已登记时状态为 `connected`（2026-11-27 起不再写会话开始钩子）。`other_mcp` 是“其他 AI 工具”的标准 stdio 配置项，`command` 与 `args[0]` 为自动连接使用的 Bun 与 CLI 绝对路径，`args` 其余项为 `["mcp", "--tool", "mcp"]` |
-| PUT | `/v1/settings/agents/:id` | `{ connected }` | `{ tools, note }`。等同 `cli.ts agents install\|uninstall --tool <id> --yes`。不支持自动连接的工具返回 400，找不到要连接的工具时返回 409，写配置失败返回 500。Codex 连接后的 `note` 提醒首次批准。Desktop 和 Antigravity 的 `note` 提醒重开应用 |
+| GET | `/v1/settings/agents` | — | `{ tools: [{ id, label, installed, connected, partial, latest_query?: { at, ok, returned } }], other_mcp: { command, args } }`。`latest_query` 只给最近一次查询的时间、是否成功和是否有结果编号，排除追加，不含查询词或内容。`tools` 只列 Claude Code、Codex、Claude Desktop 和 Antigravity。MCP 已登记时状态为 `connected`（2026-11-27 起不再写会话开始钩子）。`other_mcp` 是“其他 AI 工具”的标准 stdio 配置项，`command` 与 `args[0]` 为自动连接使用的 Bun 与 CLI 绝对路径，`args` 其余项为 `["mcp", "--tool", "mcp"]` |
+| PUT | `/v1/settings/agents/:id` | `{ connected }` | `{ tools, note }`。每项和 GET 一样保留最近的查询状态，重连时不清空历史。等同 `cli.ts agents install\|uninstall --tool <id> --yes`。不支持自动连接的工具返回 400，找不到要连接的工具时返回 409，写配置失败返回 500。Codex 连接后的 `note` 提醒首次批准。Desktop 和 Antigravity 的 `note` 提醒重开应用 |
 
-- `:provider` 只能是 `anthropic`、`openai-compatible`。key 只进钥匙串：不出现在响应、错误信息、日志、文件和 `security` 的进程参数里（经 `security -i` 的 stdin 传入）。
-- models 的 GET 字段：`tiers` 当前三档（`models.json` 不存在时是代码默认值；文件无效时 `tiers` 是默认值、`config_error` 是原因，此时提炼会失败，应提示用户保存一份新的）；`keys` 形如 `{ "anthropic": true, "openai-compatible": false }`，查询钥匙串失败时为 `null`；`providers` 是 `[{ id, label, needs_key, base_url, models? }]`，`base_url` 为 true 表示该后端可填 `base_url`，`models` 是换到它时先填上的三档模型名（`openai-compatible` 没有）；`tier_info` 是 `{ minute: { label, description }, … }`。
+- `model_keys` 是按地址保存的 `[{provider, base_url, slot, set}]`。地址区分协议、主机、端口和路径，去掉结尾的斜杠和对应接口路径。`set` 为布尔值，查询失败为 `null`。`models.json` 的可选 `bindings` 只含前三项。旧文件没有此项时，只给同接口下唯一的非本机地址匹配旧密钥。显式空数组禁止推断。没有匹配地址的调用返回 `key_unbound` 并提示用户为该地址填写密钥。
+- 测试的 `key` 只供当次请求使用。保存时 `credentials` 按任务名传入要更换的密钥，同一地址只能给一种值。先分别写入随机的 `provider:model-<32 位十六进制>` 账号，再原子替换配置。提供 `revision` 时，若与当前配置的版本不符返回 409。测试、保存和删除密钥互斥。模型目录、后台整理和手机复制沿用相同地址匹配规则。写入时先同步新文件，替换后再同步所在目录，确认成功才移除被替换的旧密钥。
+- 旧入口的 `:provider` 可以是 `anthropic`、`openai-compatible`，不明确或已使用新绑定时写入会返回 409。删除也接受已登记的 `slot`。Mac 本机的 key 只进钥匙串：不出现在响应、错误信息、日志、文件和 `security` 的进程参数里（经 `security -i` 的 stdin 传入）。
+- models 的 GET 字段：`tiers` 当前三档（`models.json` 不存在时是代码默认值；文件不可读或无效时，`config_error` 给出原因，`revision` 为 `null`，更新模型与改动密钥都会返回 409。先恢复原文件，以免丢失密钥引用。服务端首次配置不受影响）；`keys` 形如 `{ "anthropic": true, "openai-compatible": false }`，查询钥匙串失败时为 `null`；`providers` 是 `[{ id, label, needs_key, base_url, models? }]`，`base_url` 为 true 表示该后端可填 `base_url`，`models` 是换到它时先填上的三档模型名（`openai-compatible` 没有）；`tier_info` 是 `{ minute: { label, description }, … }`。
 - `reasoning_effort` 仅适用于 `openai-compatible`，可选 `none`、`low`、`medium`、`high`；省略表示跟随模型，不发送此参数。连接测试与实际整理使用同一份配置；服务和模型可能不支持某个强度，客户端不承诺统一能力。旧配置无需迁移。
 - 本机地址只是连接位置，不保证推理不转发到云端；本次接入不改变 private 内容排除规则。Mac 和网页通过同一个列表接口读取，区分未连接、读取失败和空模型列表。本机连接不提示填写 API key。
 - 账号登录类后端（`claude-cli`、`codex-cli`）只调用本机已登录的命令，不需要 key，不接受 `base_url` 或 `reasoning_effort`。
@@ -1255,10 +1257,11 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 | `settings.copy` | GET `/v1/settings/copy`（仅配对查看或管理设备，可直连或经信箱） | `{}` | `{ summary, transcription }`，各项可为 `null`。总结取单场总结所用的 `minute` 档，仅 OpenAI 兼容且有可用 key 时返回 `{ base_url, model, reasoning_effort, key }`。云端转写仅同机 Mac 后台可返回已配置的 `{ preset, workspace_id, base_url, model, key }`。密钥只随加密回执发送，成功读取记入最近操作，日志和回执缓存不保存设置或密钥。 |
 | `settings.hub.get` | GET `/v1/settings/hub` | — | `{ port, listen, lan, locked }` |
 | `settings.hub.put`（Mac 暂用 HTTP） | PUT `/v1/settings/hub` | `{ port }` | `{ port, restarting }` |
-| `settings.models.get` | GET `/v1/settings/models` | — | `{ tiers, config_error, keys, providers, tier_info }` |
-| `settings.models.put` | PUT `/v1/settings/models` | `{ tiers }`（3.1） | 同 `settings.models.get` |
+| `settings.models.get` | GET `/v1/settings/models` | — | `{ tiers, config_error, keys, model_keys, revision, providers, openai_presets, tier_info }` |
+| `settings.models.put` | PUT `/v1/settings/models` | `{ tiers, credentials?, revision? }`（3.1） | 同 `settings.models.get` |
 | `settings.models.local` | POST `/v1/settings/models/local` | `{ base_url }` | `{ models }` |
-| `settings.models.test` | POST `/v1/settings/models/test` | `{ tier, config? }` | `{ ok, ms, provider, model, error }` |
+| `settings.models.catalog` | POST `/v1/settings/models/catalog` | `{ preset }` | `{ models }`，只向已绑定的内置服务取列表，失败时仍返回推荐项 |
+| `settings.models.test` | POST `/v1/settings/models/test` | `{ tier, config?, key? }` | `{ ok, ms, provider, model, error }` |
 | `settings.keys.put` | PUT `/v1/settings/keys/:provider` | `{ provider, key }` | `{ provider, set: true }` |
 | `settings.keys.delete` | DELETE `/v1/settings/keys/:provider` | `{ provider }` | `{ provider, deleted }` |
 | `settings.general.get` | GET `/v1/settings/general` | — | 当前值、`defaults`、`ranges` 和 `model_usage` |

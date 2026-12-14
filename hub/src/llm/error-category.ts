@@ -1,6 +1,6 @@
 export const MODEL_ERROR_LABELS = {
   timeout: "超时", network: "网络不可用", rate_limited: "请求太频繁", quota: "额度用完",
-  auth: "密钥无效", bad_request: "请求被拒绝", server_error: "服务出错", invalid_json: "返回不是 JSON",
+  auth: "密钥无效", key_unbound: "请在 AI 设置里为这个服务地址填写密钥", bad_request: "请求被拒绝", server_error: "服务出错", invalid_json: "返回不是 JSON",
   schema_mismatch: "返回格式不对", cli_missing: "没找到命令行工具", cli_failed: "命令行调用失败", usage_record_failed: "用量记录失败",
   cli_not_logged_in: "命令行工具未登录", cli_outdated: "命令行工具版本不兼容",
   cli_model_unavailable: "命令行模型不可用", cli_network: "命令行工具连不上模型服务", cli_runtime_missing: "找不到 Node.js",

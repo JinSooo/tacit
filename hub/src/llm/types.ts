@@ -1,4 +1,5 @@
-import type { ModelConfig, Provider, Tier } from "../../../packages/model-settings/index.ts";
+import type { ModelConfig, Tier } from "../../../packages/model-settings/index.ts";
+import type { KeySlot } from "./credentials.ts";
 import type { ChildProcessWithoutNullStreams, SpawnOptionsWithoutStdio } from "node:child_process";
 import type { OperationContext } from "../operation-log.ts";
 
@@ -18,7 +19,7 @@ export interface UsageRow {
   input_chars: number; output_chars: number; input_tokens: number | null; output_tokens: number | null;
   ms: number; ok: 0 | 1; error: string | null;
 }
-export type ReadKey = (provider: Provider) => string | Promise<string>;
+export type ReadKey = (slot: KeySlot) => string | Promise<string>;
 export type Spawn = (command: string, args: string[], options: SpawnOptionsWithoutStdio) => ChildProcessWithoutNullStreams;
 export interface Metrics { outputChars: number; inputTokens: number | null; outputTokens: number | null }
 export interface CallObserver {

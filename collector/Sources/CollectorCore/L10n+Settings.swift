@@ -158,6 +158,7 @@ public extension L10n {
     public static var disconnect: String { L10n.text(zh: "断开", en: "Disconnect") }
     public static var connect: String { L10n.text(zh: "连接", en: "Connect") }
     public static var turnOn: String { L10n.text(zh: "打开", en: "Turn on") }
+    public static var agentConfigured: String { L10n.text(zh: "已配置，暂无查询", en: "Configured, no queries yet") }
     public static var connectAITools: String { L10n.text(zh: "连接 AI 工具", en: "Connect AI tools") }
     public static var toolsNote: String { L10n.text(zh: "连接后，AI 工具可以查询历史，每次读取都记在运行记录里。", en: "Connected AI tools can query your history. Each read appears in the Run log.") }
     public static var toolPartiallyConnected: String { L10n.text(zh: "连接不完整，请重新连接。", en: "Reconnect to finish setting up this AI tool.") }
@@ -217,10 +218,14 @@ public extension L10n {
     public static var localOllama: String { L10n.text(zh: "本机 Ollama", en: "Local Ollama") }
     public static var localLMStudio: String { L10n.text(zh: "本机 LM Studio", en: "Local LM Studio") }
     public static var remoteModelRequired: String { L10n.text(zh: "请填写远端后台使用的 API 模型。", en: "Choose an API model for the remote background service.") }
+    public static var restoreModelSettings: String {
+      L10n.text(zh: "无法读取模型设置。请先修复或从备份恢复后台的 models.json，再重新打开此页。原来的密钥已保留。",
+                en: "Couldn’t read your model settings. Repair or restore models.json on the host, then reopen this page. Your keys are intact.")
+    }
     public static var invalidModelSettings: String { L10n.text(zh: "模型设置有问题，整理会失败，检查后保存一次就能修好。", en: "Check and save your model settings to resume summaries.") }
     public static var deleteAPIKeyQuestion: String { L10n.text(zh: "删除 API key？", en: "Delete API key?") }
     public static var unusedAPIKey: String { L10n.text(zh: "现在没有模型在用它。", en: "No models currently use this key.") }
-    public static var apiKeyDeletionNote: String { L10n.text(zh: "用这个提供商的模型会连不上，直到重新设置 API key。", en: "Models from this provider need a new API key to connect again.") }
+    public static var apiKeyDeletionNote: String { L10n.text(zh: "使用这个地址的任务会暂停整理，直到重新设置密钥。", en: "Summaries using this address will pause until you set a new key.") }
     public static var summarizeTimeline: String { L10n.text(zh: "整理时间线", en: "Summarize timeline") }
     public static var afterActivity: String { L10n.text(zh: "每段结束后", en: "After each activity") }
     public static var hourly: String { L10n.text(zh: "每小时", en: "Hourly") }
@@ -288,8 +293,8 @@ public extension L10n {
     public static var modelName: String { L10n.text(zh: "模型名", en: "Model name") }
     public static var invalidTokenLimit: String { L10n.text(zh: "用量上限请填大于 0 的数字，最多四位小数。", en: "Enter a limit greater than 0 with up to four decimal places.") }
     public static var connectionFailed: String { L10n.text(zh: "连接失败。", en: "Couldn't connect.") }
-    public static var remoteKeyNote: String { L10n.text(zh: "API key 加密保存在远端后台，设置后不再显示；同一个提供商共用一个。", en: "The remote background service stores the key encrypted and uses it for all models from this provider.") }
-    public static var localKeyNote: String { L10n.text(zh: "存在这台 Mac 的钥匙串里，设置后不再显示；同一个提供商共用一个。", en: "The key is stored in this Mac's Keychain and shared by all models from this provider.") }
+    public static var remoteKeyNote: String { L10n.text(zh: "测试会把密钥发给远端后台。应用后加密保存在那里，只用于上面的地址。", en: "Testing sends the key to your remote service. Applying saves it there encrypted for this address only.") }
+    public static var localKeyNote: String { L10n.text(zh: "测试通过并应用后，密钥保存在这台 Mac 的钥匙串里，只用于上面的地址。", en: "Once tested and applied, the key is saved in this Mac’s Keychain for this address only.") }
 
     // MARK: - Source extensions
 
