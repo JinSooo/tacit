@@ -191,4 +191,96 @@ class AudioIndexMigrationTest {
         assertFalse(File(dir, "$orphan.pcm.enc").exists())
         assertEquals(listOf(kept), jvmAudioStore(dir, key).clips().map { it.audioClipId() })
     }
+
+    /** Review 2026-12-14: a failure after the rename fell back to the old files, so later writes went there. */
+    @Test fun aFailureAfterTheRenameNeverFallsBackToTheOldFiles() {
+        val dir = temp.newFolder()
+        val legacy = legacyLayout(dir, 20)
+        var fail = true
+        val store = jvmAudioStore(dir, key, migrationProbe = {
+            if (it == "after rename" && fail) { fail = false; throw IllegalStateException("disk error") }
+        })
+        assertThrows(IllegalStateException::class.java) { store.clips() }
+        // The same store now reads the database, and its writes go there.
+        assertTrue(store.usesIndexDb())
+        val extra = store.add(ShortArray(SAMPLE_RATE) { 3 }, 1_900_000_000_000L)
+        assertFalse(File(dir, "$extra$META").exists())
+        assertComplete(dir, Legacy(legacy.clips + extra, legacy.transcripts, legacy.speakers, legacy.conversations))
+    }
+
+    @Test fun anUnsyncedRenameKeepsTheDatabaseAndPostponesTheOldFilesCleanup() {
+        val dir = temp.newFolder()
+        val legacy = legacyLayout(dir, 20)
+        val store = EncryptedAudioStore(dir, key, openIndex = { file, _, _ -> JsonFileAudioIndex(file) },
+            syncDirectory = { throw java.io.IOException("fsync failed") })
+        assertTrue(store.usesIndexDb())
+        assertEquals(20, store.clips().size)
+        // Nothing old is deleted while the rename may not be durable.
+        assertEquals(20 + 3 + 1, legacyFiles(dir).size)
+        assertComplete(dir, legacy)
+    }
+
+    /** Review 2026-12-14: an unreadable directory looked empty, so every clip was forgotten. */
+    @Test fun anUnreadableDirectorySkipsTheReconcile() {
+        val dir = temp.newFolder()
+        val store = jvmAudioStore(dir, key)
+        val ids = List(3) { store.add(ShortArray(SAMPLE_RATE) { 1 }, 1_000L + it * 31_000) }
+        store.clips()
+        assertTrue(dir.setReadable(false))
+        try {
+            assertNull(dir.list())
+            store.reconcileFiles()
+        } finally { assertTrue(dir.setReadable(true)) }
+        assertEquals(ids.toSet(), store.clips().map { it.audioClipId() }.toSet())
+        assertEquals(ids.toSet(), jvmAudioStore(dir, key).clips().map { it.audioClipId() }.toSet())
+        assertTrue(ids.all { File(dir, "$it.pcm.enc").exists() })
+    }
+
+    @Test fun aPcmBackupCountsAsThePcm() {
+        val dir = temp.newFolder()
+        val store = jvmAudioStore(dir, key)
+        val id = store.add(ShortArray(SAMPLE_RATE) { 1 }, 1_000L)
+        assertTrue(File(dir, "$id.pcm.enc").renameTo(File(dir, "$id.pcm.enc.bak")))
+        val reopened = jvmAudioStore(dir, key)
+        reopened.reconcileFiles()
+        assertEquals(listOf(id), reopened.clips().map { it.audioClipId() })
+        assertTrue(File(dir, "$id.pcm.enc.bak").exists())
+    }
+
+    /** Review 2026-12-14: with the database lost after migration, an empty index swept every PCM as an orphan. */
+    @Test fun aLostDatabaseKeepsEveryRecordingInsteadOfSweepingIt() {
+        val dir = temp.newFolder()
+        val store = jvmAudioStore(dir, key)
+        val old = List(3) { store.add(ShortArray(SAMPLE_RATE) { 1 }, 1_000L + it * 31_000) }
+        dir.listFiles()!!.filter { it.name.startsWith(AUDIO_INDEX_DB) }.forEach { assertTrue(it.delete()) }
+        val reopened = jvmAudioStore(dir, key)
+        assertEquals(emptyList<JSONObject>(), reopened.clips())
+        reopened.reconcileFiles()
+        reopened.sweep()
+        // New recordings work as before, and a later orphan is still swept.
+        val fresh = reopened.add(ShortArray(SAMPLE_RATE) { 2 }, 200_000L)
+        val orphan = UUID.randomUUID().toString()
+        reopened.writeLegacy("$orphan.pcm.enc", pcm(4))
+        val later = jvmAudioStore(dir, key)
+        later.reconcileFiles()
+        assertEquals(listOf(fresh), later.clips().map { it.audioClipId() })
+        assertTrue((old + fresh).all { File(dir, "$it.pcm.enc").exists() })
+        assertFalse(File(dir, "$orphan.pcm.enc").exists())
+        // Only an explicit clear removes them.
+        later.clear()
+        assertTrue(old.none { File(dir, "$it.pcm.enc").exists() })
+    }
+
+    /** Review 2026-12-14: voice files were all deleted, even those the migration skipped as unreadable. */
+    @Test fun aVoiceFileTheMigrationSkippedStays() {
+        val dir = temp.newFolder()
+        val legacy = legacyLayout(dir, 4)
+        val writer = jvmAudioStore(dir, key)
+        writer.writeLegacy("voice-x.speaker.enc", JSONObject().put("id", "voice-y").put("order", 9)
+            .putVector("vector", FloatArray(4) { 1f }).toString().toByteArray())
+        val store = jvmAudioStore(dir, key)
+        assertTrue(store.usesIndexDb())
+        assertEquals(legacy.speakers, store.speakers().map { it.getString("id") })
+        assertEquals(listOf("voice-x.speaker.enc"), legacyFiles(dir))
+    }
 }

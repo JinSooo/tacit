@@ -89,6 +89,10 @@ internal class JsonFileAudioIndex(private val file: File) : AudioIndexDb {
             "conversations" to it.conversations.size)
     }
 
+    /** What the next checkpoints report; a test sets false to act like a reader blocking the log. */
+    var checkpoints = true
+    override fun checkpoint() = checkpoints
+
     override fun close() = Unit
 }
 

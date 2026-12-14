@@ -1,5 +1,6 @@
 package top.jinso.tacit.audio
 
+import android.util.Log
 import net.zetetic.database.DatabaseErrorHandler
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import org.json.JSONObject
@@ -82,6 +83,11 @@ internal interface AudioIndexDb : Closeable {
     fun counts(): Map<String, Int>
     /** Structural check of a freshly built file before it replaces the old index. */
     fun quickCheck() {}
+    /**
+     * Copies the write-ahead log into the file and empties it, so removed rows do not linger there. False when a
+     * reader kept it from finishing; [write] then leaves it to the next removal, a segment cut retries.
+     */
+    fun checkpoint(): Boolean = true
 }
 
 internal const val AUDIO_INDEX_DB = "audio-index.db"
@@ -250,7 +256,12 @@ internal class SqlCipherAudioIndex private constructor(val db: SQLiteDatabase) :
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
         // Removed text and voices must not linger in the log until a later automatic checkpoint.
-        if (change.removes) db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", emptyArray<String>()).use { it.moveToFirst() }
+        if (change.removes && !checkpoint()) Log.w("TacitAudio", "Audio index log not emptied; the next removal retries")
+    }
+
+    // Row: busy (1 if blocked), frames in the log, frames copied back. -1/-1 when not in WAL mode.
+    override fun checkpoint(): Boolean = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", emptyArray<String>()).use {
+        it.moveToFirst() && it.getInt(0) == 0 && it.getInt(1) == it.getInt(2)
     }
 
     override fun counts(): Map<String, Int> = listOf("clips", "speakers", "transcripts", "conversations").associateWith { table ->

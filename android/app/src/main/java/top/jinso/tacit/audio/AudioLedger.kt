@@ -490,7 +490,7 @@ internal class AudioLedger(private val store: AudioStore) {
     private fun conversation(id: String) = store.conversation(id)
 
     fun persistTranscript(clip: JSONObject, record: String) {
-        if (store.transcript(record) != null) return
+        if (store.transcripts().any { it.getString("recordId") == record }) return
         val rows = utterances(clip).map { u -> JSONObject().put("start", u.getInt("start"))
             .put("length", u.getInt("length")).put("speaker", u.getString("speaker"))
             .put("label", label(clip, u.getString("speaker"))).apply {

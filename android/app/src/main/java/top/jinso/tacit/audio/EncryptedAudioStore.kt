@@ -35,7 +35,7 @@ import top.jinso.tacit.data.storedBytes
  *
  * The index (clip metadata, voices, transcripts, conversations, "me") lives in [AudioIndexDb], keyed from the
  * same data key. Older installs kept it in `index.enc` plus one `<id>.meta.enc` per clip and one
- * `<id>.speaker.enc` per voice; the first index load migrates them (see [migrateLegacy]).
+ * `<id>.speaker.enc` per voice; the first index load migrates them (see [buildMigration]).
  */
 internal interface AudioStore {
     /**
@@ -53,7 +53,8 @@ internal interface AudioStore {
     /** Holds a new voice in memory; [saveSpeakers] or [commit] persists it. */
     fun addSpeaker(speaker: JSONObject)
     fun transcripts(): List<JSONObject>
-    fun transcript(recordId: String): JSONObject? = transcripts().firstOrNull { it.getString("recordId") == recordId }
+    /** The transcript with this record ID, or null when there is none or more than one (callers then refuse). */
+    fun transcript(recordId: String): JSONObject? = transcripts().singleOrNull { it.getString("recordId") == recordId }
     fun transcriptsOf(conversationId: String): List<JSONObject> =
         transcripts().filter { it.getString("conversationId") == conversationId }
     /** Adds a published transcript; the next [save] or [commit] persists it. */
@@ -180,6 +181,8 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     @Volatile private var persisted: Persisted? = null
     private var preparedIndex: Prepared? = null
     private val unreadableClipIds = mutableSetOf<String>()
+    /** PCM found without any index ([keepPcmWithoutIndex]); never swept as orphans. */
+    private var keptPcm: Set<String> = emptySet()
     /**
      * In memory the index keeps every clip under "clips", every voice under "speakers", and transcripts,
      * conversations and "me" beside them. A save writes only the listed clips and voices plus what changed.
@@ -247,20 +250,56 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
 
     /** The database once it exists or nothing older needs moving; otherwise the legacy files, migrated if allowed. */
     private fun load(): Pair<JSONObject, Persisted?> {
-        if (dbFile.exists() || !legacyFilesPresent()) return loadDb()
+        if (dbFile.exists()) return loadDb()
+        if (!legacyFilesPresent()) {
+            keepPcmWithoutIndex()
+            return loadDb()
+        }
         val began = System.nanoTime()
         val head = loadLegacy()
         if (!migrationAllowed()) return head to null
-        return try {
-            migrateLegacy(head, began)
+        val writeStarted = System.nanoTime()
+        val built = try {
+            buildMigration(head)
         } catch (error: AudioIndexMigrationStopped) {
             throw error
         } catch (error: Exception) {
-            // The legacy files stay the only truth; the next load tries again.
+            // Nothing was renamed: the legacy files stay the only truth and the next load tries again.
             Log.w("TacitAudio", "Audio index migration failed: ${error.javaClass.simpleName}")
             runCatching { deleteDatabaseFiles(File(dir, AUDIO_INDEX_MIGRATING)) }
-            head to null
+            return head to null
         }
+        // From the rename on the database is the only truth: a later failure fails this load (the next one reads
+        // the database) and never falls back to, or writes, the legacy files.
+        if (!built.renameTo(dbFile)) {
+            Log.w("TacitAudio", "Audio index migration not renamed; staying on the legacy files")
+            runCatching { deleteDatabaseFiles(built) }
+            return head to null
+        }
+        try { syncDirectory(dir) } catch (error: Exception) {
+            // Legacy cleanup syncs again first and waits for a later load if that fails too.
+            Log.w("TacitAudio", "Audio index rename not yet synced: ${error.javaClass.simpleName}")
+        }
+        migrationProbe("after rename")
+        val result = loadDb()
+        Log.i("TacitAudio", "Audio index migrated: clips=${head.getJSONArray("clips").length()} " +
+            "transcripts=${head.optJSONArray("transcripts")?.length() ?: 0} " +
+            "voices=${head.getJSONArray("speakers").length()} writeMs=${(System.nanoTime() - writeStarted) / 1_000_000} " +
+            "totalMs=${(System.nanoTime() - began) / 1_000_000} (legacy read included)")
+        return result
+    }
+
+    /**
+     * No database and no legacy index, yet PCM on disk: the index was lost after migration (a fresh install has no
+     * PCM). Starting empty would let the orphan sweep delete every recording, so the new database first records
+     * those PCM IDs as kept; nothing removes them except an explicit clear.
+     */
+    private fun keepPcmWithoutIndex() {
+        val names = checkNotNull(dir.list()) { "录音目录无法读取" }
+        val kept = names.mapNotNullTo(sortedSetOf()) { name -> name.substringBefore(".pcm.enc", "").takeIf { it.isNotEmpty() } }
+        if (kept.isEmpty()) return
+        Log.w("TacitAudio", "Audio index missing: keeping ${kept.size} PCM files without metadata")
+        db().write(AudioIndexChange().apply { state[KEPT_PCM] = JSONArray(kept.toList()).toString() })
     }
 
     /** Never while a segment cut is unfinished: its staged files and digests refer to the legacy layout. */
@@ -268,13 +307,12 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         !File(dir, "segment-pending").exists() && !File(dir, "segment-ready").exists() && segmentIdle()
 
     /**
-     * Copies the loaded legacy head into a new database next to the old files, checks it, and only then renames it
-     * into place: until the rename the old files are the only truth, and an interrupted build is discarded and
+     * Copies the loaded legacy head into a new database next to the old files and checks it; [load] then renames it
+     * into place. Until the rename the old files are the only truth, and an interrupted build is discarded and
      * started again. Old per-line voiceprints are not copied (docs/rules/audio.md, 2026-12-14). After the rename
      * [loadDb] deletes the old files; a marker in the database repeats that if power is lost first.
      */
-    private fun migrateLegacy(head: JSONObject, began: Long = System.nanoTime()): Pair<JSONObject, Persisted?> {
-        val started = System.nanoTime()
+    private fun buildMigration(head: JSONObject): File {
         val building = File(dir, AUDIO_INDEX_MIGRATING)
         deleteDatabaseFiles(building)
         val clips = head.getJSONArray("clips").objects()
@@ -306,14 +344,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             }
         } finally { key.fill(0) }
         migrationProbe("before rename")
-        check(building.renameTo(dbFile)) { "录音索引保存失败" }
-        syncDirectory(dir)
-        migrationProbe("after rename")
-        val result = loadDb()
-        Log.i("TacitAudio", "Audio index migrated: clips=${clips.size} transcripts=${transcripts.size} " +
-            "voices=${speakers.size} writeMs=${(System.nanoTime() - started) / 1_000_000} " +
-            "totalMs=${(System.nanoTime() - began) / 1_000_000} (legacy read included)")
-        return result
+        return building
     }
 
     private fun dropLineVoiceprints(clip: JSONObject) {
@@ -339,10 +370,15 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         val db = db()
         val rows = db.read()
         val stored = rows.clips.mapTo(HashSet()) { it.id }
-        if (rows.state.containsKey(LEGACY_FILES)) {
-            removeLegacyFiles(stored)
+        if (rows.state.containsKey(LEGACY_FILES)) try {
+            removeLegacyFiles(stored, rows.speakers.mapTo(HashSet()) { it.id })
             db.write(AudioIndexChange().apply { state[LEGACY_FILES] = null })
+        } catch (error: Exception) {
+            // The marker stays, so a later load repeats the cleanup; the database is the truth either way.
+            Log.w("TacitAudio", "Legacy audio index cleanup postponed: ${error.javaClass.simpleName}")
         }
+        keptPcm = rows.state[KEPT_PCM]?.let { JSONArray(it).let { ids -> (0 until ids.length()).mapTo(HashSet()) { n -> ids.getString(n) } } }
+            .orEmpty()
         val hidden = cutGate.ids
         unreadableClipIds.clear()
         // Only metadata the migration could not read remains as files; keep the legacy retention rules for it.
@@ -371,12 +407,16 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         return head to persisted
     }
 
-    /** After the rename: the head, every voice file, and each clip file whose metadata the database now holds. */
-    private fun removeLegacyFiles(stored: Set<String>) {
-        for (name in dir.list().orEmpty()) {
+    /**
+     * After the rename: the head plus each clip and voice file whose row the database now holds. Files the
+     * migration could not read stay. The rename is synced first, so no deletion can outlive a lost rename.
+     */
+    private fun removeLegacyFiles(clips: Set<String>, speakers: Set<String>) {
+        syncDirectory(dir)
+        for (name in checkNotNull(dir.list()) { "录音目录无法读取" }) {
             val base = name.removeSuffix(".bak").removeSuffix(".new")
-            val remove = base == "index.enc" || base.endsWith(SPEAKER) ||
-                base.endsWith(META) && base.removeSuffix(META) in stored
+            val remove = base == "index.enc" || base.endsWith(SPEAKER) && base.removeSuffix(SPEAKER) in speakers ||
+                base.endsWith(META) && base.removeSuffix(META) in clips
             if (remove) File(dir, name).let { if (it.exists()) check(it.delete()) { "Audio cleanup failed" } }
         }
         syncDirectory(dir)
@@ -718,8 +758,13 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     fun reconcileFiles() {
         index
         if (persisted == null || cutGate.unknown) return
-        val names = dir.list().orEmpty().toHashSet()
-        val missing = clips().map { it.audioClipId() }.filter { "$it.pcm.enc" !in names }
+        // An unreadable directory is not an empty one: skip this pass rather than forget every clip.
+        val names = dir.list()?.toHashSet()
+        if (names == null) {
+            Log.w("TacitAudio", "Audio reconcile skipped: directory unreadable")
+            return
+        }
+        val missing = clips().map { it.audioClipId() }.filter { "$it.pcm.enc" !in names && "$it.pcm.enc.bak" !in names }
         if (missing.isNotEmpty()) {
             index.put("clips", JSONArray(clips().filterNot { it.audioClipId() in missing }))
             forgetClips(missing)
@@ -791,7 +836,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     )
 
     private fun removeUnindexedPcm(retained: Set<String>) {
-        unindexedAudioFiles(checkNotNull(dir.listFiles()), retained + cutGate.ids)
+        unindexedAudioFiles(checkNotNull(dir.listFiles()), retained + cutGate.ids + keptPcm)
             .forEach { check(it.delete()) { "Audio cleanup failed" } }
     }
 
@@ -860,7 +905,11 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             .put("transcripts", text).put("conversations", groups)
             .put(LOCAL_VOICE, JSONObject().put("seed", "settled"))
         loaded = cleared
-        if (persisted == null) save() else writeDb { clearClips = true; clearSpeakers = true; headChanges(cleared) }
+        if (persisted == null) save() else writeDb {
+            clearClips = true; clearSpeakers = true; headChanges(cleared)
+            if (keptPcm.isNotEmpty()) state[KEPT_PCM] = null
+        }
+        keptPcm = emptySet()
         dir.listFiles()?.filter { f -> listOf(".pcm.enc", META, SPEAKER).any { f.name.endsWith(it) || f.name.endsWith("$it.bak") } }
             ?.forEach { check(it.delete()) { "Audio cleanup failed" } }
         unreadableClipIds.clear()
@@ -956,6 +1005,8 @@ private const val WRAP = "data-key.wrap"
 private val INDEX_ARRAYS = setOf("clips", "speakers", "transcripts", "conversations")
 /** Set in the migrated database until the legacy files it replaced are deleted. */
 private const val LEGACY_FILES = "_legacyFiles"
+/** PCM IDs found on disk when the index was missing; kept until an explicit clear. */
+private const val KEPT_PCM = "_keptPcm"
 private const val MIGRATION_BATCH = 500
 
 /** A test stops a migration with this, as if power were lost at that step. */
