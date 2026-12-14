@@ -11,6 +11,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.23.0 (2026-12-14)
+
+- Phones with Tacit 0.21.0 can now keep this Mac's originals, so a segment you have opened once stays readable when the phone is away from the Mac or offline. When the phone reaches this Mac on the same network, it also fills in the last 30 days in the background. Screen and browser records keep only the app, title and time on the phone.
+- After you correct a record or take it out of organizing, the phone keeps showing that day instead of dropping it until the next update.
+- Scrolling a busy day or a long transcript is smoother.
+- Built-in source icons are redrawn without square backgrounds, and AI app icons read clearly in dark mode.
+
 ### 0.22.1 (2026-12-14)
 
 - When the model service reports that it’s overloaded, Tacit pauses organizing for at least 15 minutes. If the service repeatedly times out, Tacit shows when it will try again.
@@ -188,6 +195,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.21.0 (2026-12-14)
+
+- The timeline opens about as soon as you launch Tacit, instead of waiting several seconds for recordings to load. Phone conversations open faster too.
+- Computer segments you have opened stay readable when you are away from the Mac or offline. When the phone reaches the Mac on the same network, Tacit also fills in the last 30 days in the background. This needs Tacit 0.23.0 on the Mac; with an older Mac, originals are read on demand as before.
+- The first launch after this update reorganizes the recording index once, which can take several seconds. After that, do not install 0.20.1 or earlier on this phone: an older version would lose the recording audio (transcripts stay).
+- Built-in source icons are redrawn without square backgrounds, and AI app icons read clearly in dark mode.
 
 ### 0.20.1 (2026-12-14)
 
