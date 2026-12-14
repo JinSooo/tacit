@@ -11,6 +11,16 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.22.0 (2026-12-14)
+
+- Open a recording to see a short summary, expandable key points and the conversation by speaker. Click a timestamp with a play icon to hear the audio kept on this Mac. Tacit highlights the current passage and follows individual sentences when timing is available.
+- Local transcription still defaults to **Fast**. Choose **Precise** (1.88 GB) or **High accuracy** (4.70 GB) for future recordings on this Mac. Each model downloads only after you confirm. The new modes can use familiar terms that match the sentence.
+- Choose **Transcribe again** for a single conversation. Only unedited passages with retained audio and reliable timing are eligible. Your original transcript, manual edits and default model stay intact.
+- The reading view keeps short answers such as “no”, breaks up long turns and removes obvious stutters. It can correct names when the conversation supports the spelling.
+- In **Settings › AI**, search for a provider or model, authorize OpenRouter in your browser and test changes before applying them. Keys are now saved separately by API and address. If an old key was shared across addresses, you may need to enter it again.
+- Check AI tool permissions and recent queries in Settings, or start setup for TRAE China and VS Code. WeChat and installed plugins are grouped under **Sources**. Existing plugins still work, but installing new ones from a folder is hidden for now.
+- Type 0930 or 09:30 when adding a note. Sidebar rows take less space, and the filtered timeline makes it clear that **Organize all drafts** covers the whole day.
+
 ### 0.21.1 (2026-12-13)
 
 - Selected rows have more space in the main sidebar and in Settings. Click the daily count below the recording controls to see what your AI tools read.
@@ -173,6 +183,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.19.0 (2026-12-14)
+
+- Local transcription still defaults to **Fast**. Choose **Precise** for Mandarin and mixed Chinese and English. The 1.88 GB model downloads only after you confirm. It can use familiar terms that match the sentence. Changing modes does not reprocess old recordings.
+- Choose **Transcribe again** on the phone that recorded the conversation. Precise updates only unedited passages with retained audio and reliable timing. Your original transcript, manual edits and default model stay intact.
+- The reading view keeps short answers such as “no”, breaks up long turns and removes obvious stutters. It can correct names when the conversation supports the spelling.
+- The timeline keeps the device filter visible and easier to clear, even with larger text. **Organize all drafts** still covers the whole day when you filter by device.
 
 ### 0.18.2 (2026-12-13)
 
