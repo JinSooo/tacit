@@ -148,8 +148,7 @@ class SegmentDeleteAudioDeviceTest {
                 saved.put(JSONObject(row.toString()).put("text", line).put("label", 1))
                 clip.getJSONArray("utterances").put(row.put("record", id).put("done", true))
             }
-            val transcripts = store.index.optJSONArray("transcripts") ?: JSONArray().also { store.index.put("transcripts", it) }
-            transcripts.put(JSONObject().put("recordId", id).put("clipId", block.id).put("conversationId", "lab")
+            store.addTranscript(JSONObject().put("recordId", id).put("clipId", block.id).put("conversationId", "lab")
                 .put("start", 100000).put("end", 106000).put("utterances", saved))
             store.save(clip)
             SegmentRoot(id, block.id, listOf(0, 2).map { SegmentFragment(Ids.next(), Ids.next(), listOf(it)) })
@@ -186,7 +185,7 @@ class SegmentDeleteAudioDeviceTest {
             assertFalse(files.stage.exists())
             assertEquals(expected.getInt("newRoots").toLong(), vault.count())
             assertEquals(expected.getInt("newRoots"), store.transcripts().size)
-            assertFalse(store.index.toString().contains("薄荷蜜罐"))
+            assertFalse(store.indexText().contains("薄荷蜜罐"))
             assertEquals(expected.getInt("oldReadable"), vault.list("薄荷蜜罐").size)
             assertEquals(expected.getInt("oldFiles"), files.dir.listFiles()!!.count { f ->
                 f.isFile && blocks.any { it.ciphertext == f.cutDigest() }
@@ -220,7 +219,7 @@ class SegmentDeleteAudioDeviceTest {
         val next = store.add(shortArrayOf(33, 55), 200000)
         val id = checkNotNull(vault.ingest(Draft(Sources.AUDIO, "合成", "新场", 200000, 200001,
             sourceRef = "audio:$next", method = "asr")))
-        store.index.getJSONArray("transcripts").put(JSONObject().put("recordId", id).put("clipId", next))
+        store.addTranscript(JSONObject().put("recordId", id).put("clipId", next))
         store.save()
         fun verifyOther() {
             assertEquals("新场", vault.get(id)?.body)

@@ -27,7 +27,7 @@ class AudioQueriesDeviceTest {
                 .put("start", 0).put("length", SAMPLE_RATE).put("speaker", "voice").put("done", true)
                 .put("record", "record:$id").put("text", "保留的文字 $n")))
         }
-        store.index.getJSONArray("speakers").put(JSONObject().put("id", "voice").put("segments", 20)
+        store.addSpeaker(JSONObject().put("id", "voice").put("segments", 20)
             .put("seconds", 20.0).put("vector", JSONArray(listOf(1f, 0f))))
         store.commit(store.clips(), store.speakers())
     }

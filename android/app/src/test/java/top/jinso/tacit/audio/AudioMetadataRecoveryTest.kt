@@ -105,7 +105,7 @@ class AudioMetadataRecoveryTest {
 
     private fun EncryptedAudioStore.addUnconfirmedVoice() {
         val voice = JSONObject().put("id", "fictional-speaker")
-        index.getJSONArray("speakers").put(voice)
+        addSpeaker(voice)
         saveSpeakers(listOf(voice))
     }
 

@@ -71,9 +71,10 @@ class AudioStoreEncryptionDeviceTest {
         val kept = clip(now - 60_000, "kept", "voice-kept")
         val across = clip(now - 30_500, "kept", "voice-kept")
         val gone = clip(now - 10_000, "gone", "voice-gone")
-        for (voice in listOf("voice-kept", "voice-gone")) store.index.getJSONArray("speakers").put(JSONObject().put("id", voice))
-        store.index.put("conversations", JSONArray(listOf("kept", "gone").map { JSONObject().put("id", it) }))
-            .put("transcripts", JSONArray(listOf(transcript(kept, now - 60_000, "kept"), transcript(gone, now - 10_000, "gone"))))
+        for (voice in listOf("voice-kept", "voice-gone")) store.addSpeaker(JSONObject().put("id", voice))
+        listOf("kept", "gone").forEach { store.addConversation(JSONObject().put("id", it)) }
+        store.addTranscript(transcript(kept, now - 60_000, "kept"))
+        store.addTranscript(transcript(gone, now - 10_000, "gone"))
         store.commit(speakers = store.speakers())
 
         store.deleteBetween(now - 30_000, now)
@@ -81,7 +82,7 @@ class AudioStoreEncryptionDeviceTest {
             assertEquals(listOf(kept), view.clips().map { it.getString("id") })
             assertEquals(listOf(kept), view.transcripts().map { it.getString("clipId") })
             assertEquals(listOf("voice-kept"), view.speakers().map { it.getString("id") })
-            assertEquals(listOf("kept"), view.index.getJSONArray("conversations").objects().map { it.getString("id") })
+            assertEquals(listOf("kept"), view.conversations().map { it.getString("id") })
         }
         assertTrue(dir.list().orEmpty().none { across in it || gone in it || "voice-gone" in it })
     }

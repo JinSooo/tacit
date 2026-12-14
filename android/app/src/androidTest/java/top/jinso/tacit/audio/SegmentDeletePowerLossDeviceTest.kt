@@ -79,8 +79,7 @@ class SegmentDeletePowerLossDeviceTest {
                     saved.put(JSONObject(row.toString()).put("text", text).put("label", 1))
                     clip.getJSONArray("utterances").put(row.put("record", id).put("done", true))
                 }
-                val transcripts = store.index.optJSONArray("transcripts") ?: JSONArray().also { store.index.put("transcripts", it) }
-                transcripts.put(JSONObject().put("recordId", id).put("clipId", block.id).put("conversationId", "lab")
+                store.addTranscript(JSONObject().put("recordId", id).put("clipId", block.id).put("conversationId", "lab")
                     .put("start", start).put("end", end).put("utterances", saved))
                 store.save(clip)
                 SegmentRoot(id, block.id, listOf(SegmentFragment(Ids.next(), Ids.next(), listOf(i))))
@@ -198,7 +197,7 @@ class SegmentDeletePowerLossDeviceTest {
             val old = hashes.keys().asSequence().map { hashes.getString(it) }.toSet()
             if (commit) {
                 assertTrue(vault.list(lines.last()).isEmpty())
-                assertFalse(store.index.toString().contains(lines.last()))
+                assertFalse(store.indexText().contains(lines.last()))
                 assertFalse(files.dir.walkTopDown().any { it.isFile && it.cutDigest() in old })
             } else for (file in hashes.keys()) assertEquals(hashes.getString(file), files.original(file).cutDigest())
             val ids = plan.roots.map { if (commit) it.fragments.single().id else it.id }

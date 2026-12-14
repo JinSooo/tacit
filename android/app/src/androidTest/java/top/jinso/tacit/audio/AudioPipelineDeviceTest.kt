@@ -39,7 +39,7 @@ class AudioPipelineDeviceTest {
         it.vectorAt("vector")[1] > .9 }.getString("id")
 
     private fun seedMe(store: EncryptedAudioStore) {
-        store.index.getJSONArray("speakers").put(JSONObject().put("id", "seed-me").put("me", true)
+        store.addSpeaker(JSONObject().put("id", "seed-me").put("me", true)
             .put("vector", JSONArray(listOf(0f, 1f))).put("seconds", 0.0).put("segments", 0)
             .put("conversations", JSONArray()))
         store.saveSpeakers(store.speakers())
@@ -292,7 +292,7 @@ class AudioPipelineDeviceTest {
         assertTrue(metaFile.delete()); assertTrue(File(dir, "s.speaker.enc").delete())
         assertTrue(EncryptedAudioStore(context).clips().isEmpty())
         assertTrue(EncryptedAudioStore(context).speakers().isEmpty())
-        assertTrue(EncryptedAudioStore(context).index.optBoolean("clips_layout_probe"))
+        assertTrue(EncryptedAudioStore(context).indexText().contains("clips_layout_probe"))
     }
 
     @Test fun policyRevokedDuringAsrCannotPersistOrPublishReturnedText() = isolated { store, _ ->
@@ -308,7 +308,7 @@ class AudioPipelineDeviceTest {
             }
         }
         AudioProcessor(store, Any(), interrupted).drain({ active }) { error("Permission was revoked") }
-        assertFalse(store.index.toString().contains("must-not-be-saved"))
+        assertFalse(store.indexText().contains("must-not-be-saved"))
         assertTrue(store.transcripts().isEmpty())
     }
 
@@ -324,7 +324,7 @@ class AudioPipelineDeviceTest {
                 .put("record", "record-$clip").put("text", "第 $n 句") }))
         heard(old, "passer-by", "named", "ignored", "seed-me"); heard(fresh, "still-heard")
         listOf("passer-by", "named", "ignored", "seed-me", "still-heard").forEach { id ->
-            store.index.getJSONArray("speakers").put(JSONObject().put("id", id).put("vector", JSONArray(listOf(1f, 0f)))
+            store.addSpeaker(JSONObject().put("id", id).put("vector", JSONArray(listOf(1f, 0f)))
                 .put("seconds", 1.0).put("segments", 1).put("conversations", JSONArray()).apply {
                     if (id == "named") put("name", "同事"); if (id == "ignored") put("ignored", true); if (id == "seed-me") put("me", true) })
         }

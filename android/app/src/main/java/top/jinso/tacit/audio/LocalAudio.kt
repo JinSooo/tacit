@@ -21,30 +21,30 @@ private const val SETTLED = "settled"
 private const val PRINT = "print"
 
 internal fun AudioStore.localVoiceprint(): Voiceprint? {
-    val print = index.optJSONObject(LOCAL_VOICE)?.optJSONObject(PRINT) ?: return null
+    val print = localVoiceState()?.optJSONObject(PRINT) ?: return null
     val vector = print.vectorOrNull("vector") ?: return null
     val threshold = print.optDouble("threshold", Double.NaN)
     if (vector.isEmpty() || vector.any { !it.isFinite() } || vector.all { it == 0f } || threshold !in 0.0..1.0) return null
     return Voiceprint(vector, threshold)
 }
 
-internal fun AudioStore.localVoiceSettled(): Boolean = index.optJSONObject(LOCAL_VOICE)?.optString(SEED) == SETTLED
-internal fun AudioStore.hasLocalVoiceState(): Boolean = index.has(LOCAL_VOICE)
+internal fun AudioStore.localVoiceSettled(): Boolean = localVoiceState()?.optString(SEED) == SETTLED
+internal fun AudioStore.hasLocalVoiceState(): Boolean = localVoiceState() != null
 internal fun AudioStore.hasMarkedMe(): Boolean = speakers().any { it.optBoolean("me") && !it.optBoolean("ignored") }
 /** Whether this phone already knows "me": its own print, or a voice the user confirmed here. */
 internal fun AudioStore.hasLocalVoice(): Boolean = localVoiceprint() != null || hasMarkedMe()
 
 /** Writes the head with [print] and the settled flag; restores the previous head entry if the write fails. */
 internal fun AudioStore.saveLocalVoice(print: Voiceprint?, settled: Boolean) {
-    val previous = index.opt(LOCAL_VOICE)
+    val previous = localVoiceState()
     val state = JSONObject()
     if (print != null) state.put(PRINT, JSONObject().putVector("vector", print.vector).put("threshold", print.threshold))
     if (settled) state.put(SEED, SETTLED)
-    index.put(LOCAL_VOICE, state)
+    setLocalVoiceState(state)
     try {
         save()
     } catch (error: Throwable) {
-        if (previous == null) index.remove(LOCAL_VOICE) else index.put(LOCAL_VOICE, previous)
+        setLocalVoiceState(previous)
         throw error
     }
 }

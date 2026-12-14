@@ -35,15 +35,40 @@ import top.jinso.tacit.data.storedBytes
  * version 2 when the index loads, PCM keeps its version until retention deletes it.
  */
 internal interface AudioStore {
-    val index: JSONObject
+    /**
+     * Live clip objects in load order (by start, then capture order). Change one, then [saveClip] or [commit] it.
+     * The query helpers below return the same objects, so callers never read or write the index document itself.
+     */
     fun clips(): List<JSONObject>
+    fun clip(id: String): JSONObject? = clips().firstOrNull { it.audioClipId() == id }
+    fun clipsOf(conversationId: String): List<JSONObject> = clips().filter { it.optString("conversation") == conversationId }
+    /** Clips whose audio overlaps [from, until). */
+    fun clipsBetween(from: Long, until: Long): List<JSONObject> =
+        clips().filter { it.getLong("start") < until && it.audioEnd() > from }
     fun speakers(): List<JSONObject>
+    fun speaker(id: String): JSONObject? = speakers().firstOrNull { it.getString("id") == id }
+    /** Holds a new voice in memory; [saveSpeakers] or [commit] persists it. */
+    fun addSpeaker(speaker: JSONObject)
     fun transcripts(): List<JSONObject>
+    fun transcript(recordId: String): JSONObject? = transcripts().firstOrNull { it.getString("recordId") == recordId }
+    fun transcriptsOf(conversationId: String): List<JSONObject> =
+        transcripts().filter { it.getString("conversationId") == conversationId }
+    /** Adds a published transcript; the next [save] or [commit] persists it. */
+    fun addTranscript(row: JSONObject)
+    fun conversations(): List<JSONObject>
+    fun conversation(id: String): JSONObject? = conversations().firstOrNull { it.getString("id") == id }
+    /** Holds a new conversation in memory; the next [save] or [commit] persists it. */
+    fun addConversation(conversation: JSONObject)
+    /** This phone's own "me" state ([LOCAL_VOICE]); null when never written. */
+    fun localVoiceState(): JSONObject?
+    /** Replaces the "me" state in memory; the next [save] or [commit] persists it. */
+    fun setLocalVoiceState(state: JSONObject?)
     fun exists(id: String): Boolean
     fun pcm(id: String): FloatArray
     fun discard(clipId: String)
     fun prune(days: Int)
     fun save(vararg clips: JSONObject)
+    /** Persists conversations, transcripts and "me" as they are in memory, plus the listed clips and voices. */
     fun commit(clips: Collection<JSONObject> = emptyList(), speakers: Collection<JSONObject> = emptyList())
     fun saveClip(clip: JSONObject)
     fun saveSpeakers(speakers: Collection<JSONObject>)
@@ -122,7 +147,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
      * conversations and transcripts live in index.enc; each clip is `<id>.meta.enc` and each voice is
      * `<id>.speaker.enc`, so a save costs the same no matter how long recording has run.
      */
-    override val index: JSONObject get() {
+    private val index: JSONObject get() {
         checkReadable()
         loaded?.let { return it }
         val (head, loadMs) = synchronized(indexLoadLock) {
@@ -251,7 +276,16 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     private fun compactVector(row: JSONObject) { row.vectorOrNull("vector")?.let { row.putVector("vector", it) } }
     override fun clips(): List<JSONObject> = index.getJSONArray("clips").objects()
     override fun speakers(): List<JSONObject> = index.getJSONArray("speakers").objects()
+    override fun addSpeaker(speaker: JSONObject) { index.getJSONArray("speakers").put(speaker) }
     override fun transcripts(): List<JSONObject> = index.optJSONArray("transcripts")?.objects().orEmpty()
+    override fun addTranscript(row: JSONObject) { index.array("transcripts").put(row) }
+    override fun conversations(): List<JSONObject> = index.optJSONArray("conversations")?.objects().orEmpty()
+    override fun addConversation(conversation: JSONObject) { index.array("conversations").put(conversation) }
+    override fun localVoiceState(): JSONObject? = index.optJSONObject(LOCAL_VOICE)
+    override fun setLocalVoiceState(state: JSONObject?) {
+        if (state == null) index.remove(LOCAL_VOICE) else index.put(LOCAL_VOICE, state)
+    }
+    private fun JSONObject.array(name: String) = optJSONArray(name) ?: JSONArray().also { put(name, it) }
     fun add(samples: ShortArray, start: Long, operationScope: String? = null,
         captureRun: String? = null, captureElapsed: Long? = null, id: String = UUID.randomUUID().toString(),
         initialStage: AudioStage? = null, firstFrame: Long? = null): String {
@@ -418,9 +452,14 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         val drop = unusedVoices(speakers(), clips(), localVoiceprint(), now)
         if (drop.isEmpty()) return 0
         val gone = drop.mapTo(HashSet()) { it.getString("id") }
-        index.put("speakers", JSONArray(speakers().filter { it.getString("id") !in gone }))
-        gone.forEach { removeAtomic(itemFile(it, SPEAKER)) }
+        removeSpeakers(gone)
         return gone.size
+    }
+
+    /** Forgets these voices in memory and on disk. Transcripts keep the labels they were written with. */
+    internal fun removeSpeakers(ids: Set<String>) {
+        index.put("speakers", JSONArray(speakers().filter { it.getString("id") !in ids }))
+        ids.forEach { removeAtomic(itemFile(it, SPEAKER)) }
     }
     fun deleteRecord(recordId: String, matchRef: (String) -> Boolean = { false }) {
         eraseRecord(recordId, matchRef)
@@ -540,6 +579,9 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         require(Regex("[A-Za-z0-9-]{1,64}").matches(id)) { "Invalid audio item id" }
         return File(dir, "$id$suffix")
     }
+    /** Everything the index holds in memory, as text; only for tests that check what was or was not saved. */
+    @androidx.annotation.VisibleForTesting
+    internal fun indexText(): String = index.toString()
     /** Writes an encrypted file exactly as the store does; only for migration tests that need a layout-1 index. */
     @androidx.annotation.VisibleForTesting
     internal fun writeLegacyIndex(plain: ByteArray) { loaded = null; preparedIndex = null; write(indexFile, plain) }

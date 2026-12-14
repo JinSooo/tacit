@@ -420,7 +420,7 @@ internal class AudioRuntime private constructor(val context: Context) {
             invalidatePolicy()
             val beforeMillis = before?.toEpochMilli()
             fun removes(id: String): Boolean {
-                val clip = store.clips().firstOrNull { it.audioClipId() == id } ?: return true
+                val clip = store.clip(id) ?: return true
                 return (beforeMillis != null && clip.getLong("start") < beforeMillis) ||
                     clip.optString("conversation") in refs || app.vault.audioSourceRef(id) in refs
             }
@@ -886,7 +886,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     }
     fun sample(id: String): SpeakerSample? = pickSpeakerSample(store.clips(), id, store::exists)
     fun conversationSample(conversationId: String): Triple<String, Int, Int>? =
-        pickConversationSample(store.clips(), conversationId, store::exists, untranscribedOnly = true)
+        pickConversationSample(store.clipsOf(conversationId), conversationId, store::exists, untranscribedOnly = true)
     fun play(request: SamplePlayback.Request, pcm: FloatArray, expiresAt: Long? = null) {
         val shorts = ShortArray(pcm.size) { (pcm[it].coerceIn(-1f, 1f) * 32767).toInt().toShort() }
         val track = try {

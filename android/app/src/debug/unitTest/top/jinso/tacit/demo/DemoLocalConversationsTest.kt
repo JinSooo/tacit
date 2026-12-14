@@ -220,7 +220,7 @@ class DemoLocalConversationsTest {
         val pcm = mutableMapOf<String, ShortArray>()
         private val clipRows = linkedMapOf<String, String>()
         private var head = JSONObject().toString()
-        override var index = JSONObject()
+        var index = JSONObject()
             private set
         private var clips = linkedMapOf<String, JSONObject>()
 
@@ -238,6 +238,16 @@ class DemoLocalConversationsTest {
         override fun clips() = clips.values.toList()
         override fun speakers() = emptyList<JSONObject>()
         override fun transcripts() = index.optJSONArray("transcripts")?.objects().orEmpty()
+        override fun addSpeaker(speaker: JSONObject) = error("Demo audio has no voices")
+        override fun addTranscript(row: JSONObject) {
+            (index.optJSONArray("transcripts") ?: JSONArray().also { index.put("transcripts", it) }).put(row)
+        }
+        override fun conversations() = index.optJSONArray("conversations")?.objects().orEmpty()
+        override fun addConversation(conversation: JSONObject) {
+            (index.optJSONArray("conversations") ?: JSONArray().also { index.put("conversations", it) }).put(conversation)
+        }
+        override fun localVoiceState(): JSONObject? = null
+        override fun setLocalVoiceState(state: JSONObject?) = error("Demo audio has no voices")
         override fun exists(id: String) = id in pcm
         override fun pcm(id: String) = pcm.getValue(id).map { it / 32768f }.toFloatArray()
         override fun save(vararg clips: JSONObject) = commit(clips.toList())

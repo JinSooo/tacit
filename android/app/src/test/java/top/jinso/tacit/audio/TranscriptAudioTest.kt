@@ -13,8 +13,8 @@ class TranscriptAudioTest {
     private val now = 1_800_000_000_000L
 
     init {
-        store.index.put("conversations", JSONArray().put(JSONObject().put("id", "fictional")
-            .put("labels", JSONObject().put("alice", 1).put("bob", 2))))
+        store.addConversation(JSONObject().put("id", "fictional")
+            .put("labels", JSONObject().put("alice", 1).put("bob", 2)))
     }
 
     private fun utterance(from: Int, count: Int, voice: String, text: String) =
@@ -81,7 +81,7 @@ class TranscriptAudioTest {
             utterance(200, 100, "alice", "Blue notebook"),
             utterance(400, 100, "bob", "Red envelope"),
         )
-        store.index.getJSONArray("speakers").put(JSONObject().put("id", "alice").put("name", "Fictional\nSpeaker：A"))
+        store.addSpeaker(JSONObject().put("id", "alice").put("name", "Fictional\nSpeaker：A"))
         val detail = ledger.renderDetails(mapOf("original" to body), now = now,
             hasPlayableRecord = { id, record -> id == clip && record == "original" }).getValue("original")
         assertEquals("Fictional Speaker:A：Blue notebook", detail.body.lines().first())

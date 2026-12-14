@@ -23,9 +23,8 @@ class AudioPresenceDeviceTest {
         val context = object : ContextWrapper(base) { override fun getNoBackupFilesDir() = root.apply { mkdirs() } }
         try {
             val store = EncryptedAudioStore(context)
-            store.index.getJSONArray("speakers")
-                .put(JSONObject().put("id", "me").put("me", true).put("segments", 40).put("seconds", 120.0).put("vector", JSONArray(listOf(1f, 0f))))
-                .put(JSONObject().put("id", "other").put("segments", 40).put("seconds", 120.0).put("vector", JSONArray(listOf(0f, 1f))))
+            store.addSpeaker(JSONObject().put("id", "me").put("me", true).put("segments", 40).put("seconds", 120.0).put("vector", JSONArray(listOf(1f, 0f))))
+            store.addSpeaker(JSONObject().put("id", "other").put("segments", 40).put("seconds", 120.0).put("vector", JSONArray(listOf(0f, 1f))))
             fun conversation(name: String, meSeconds: List<Double>): JSONObject {
                 val id = store.add(ShortArray(SAMPLE_RATE), System.currentTimeMillis() - 60_000)
                 val utterances = JSONArray().put(JSONObject().put("start", 0).put("length", 30 * SAMPLE_RATE).put("speaker", "other"))
