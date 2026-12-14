@@ -11,6 +11,20 @@ import Testing
   #expect(delegate.responds(to: #selector(SPUUpdaterDelegate.updater(_:didFinishUpdateCycleFor:error:))))
 }
 
+// 用户报告：应用语言是中文，更新窗口仍是英文（系统语言为英文、应用不声明本地化时 Sparkle 只给英文）。
+@Test @MainActor func sparkleUpdateWindowFollowsTheAppLanguage() {
+  let defaults = UserDefaults.standard
+  let saved = defaults.string(forKey: "languagePreference")
+  defer { defaults.set(saved, forKey: "languagePreference") }
+  SparkleBundle.followAppLanguage()
+  let bundle = Bundle(identifier: SparkleBundle.identifier)!
+  defaults.set("zh", forKey: "languagePreference")
+  #expect(bundle.localizedString(forKey: "Downloading update…", value: nil, table: "Sparkle") == "正在下载更新…")
+  #expect(String(format: bundle.localizedString(forKey: "Updating %@", value: nil, table: "Sparkle"), "Tacit") == "正在更新Tacit")
+  defaults.set("en", forKey: "languagePreference")
+  #expect(bundle.localizedString(forKey: "Downloading update…", value: nil, table: "Sparkle") == "Downloading update…")
+}
+
 @Test func sparkleRetriesWithTheNextSourceForThisVersion() {
   let original = URL(string: "https://example.com/Tacit.dmg")!
   let fast = URL(string: "https://fast.example.com/Tacit.dmg")!
