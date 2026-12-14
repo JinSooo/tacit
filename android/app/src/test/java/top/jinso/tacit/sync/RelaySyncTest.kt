@@ -351,6 +351,27 @@ class RelaySyncTest {
         assertTrue("probes ran one after another: ${elapsed}ms", elapsed < 800)
     }
 
+    // 回归（2026-12-14 性能排查）：首选地址已经连上时，不再等其他不通地址超时，在家每次同步少等约 2 秒。
+    @Test fun preferredAddressDoesNotWaitForUnreachableFallbacks() = runBlocking {
+        val started = System.nanoTime()
+        val found = firstReachable(listOf("http://mac", "http://dead-1", "http://dead-2"), 2_000) { origin, timeout ->
+            if (origin.contains("dead")) { Thread.sleep(timeout.toLong()); false } else true
+        }
+        val elapsed = (System.nanoTime() - started) / 1_000_000
+        assertEquals("http://mac", found)
+        assertTrue("waited for unreachable fallbacks: ${elapsed}ms", elapsed < 1_000)
+    }
+
+    // 回归（2026-12-14 性能排查）：只有移动数据时，家里局域网地址和 .local 名字连不上，直接跳过；跨网可达的地址保留。
+    @Test fun mobileDataSkipsHomeNetworkAddresses() {
+        val known = listOf("http://192.168.1.20:47824", "http://10.0.0.5:47824", "http://169.254.3.4:47824",
+            "http://studio.local:47824", "http://[fe80::1]:47824", "http://100.101.102.103:47824",
+            "http://mac.example.ts.net:47824", "http://[fd7a:115c:a1e0::1]:47824")
+        assertEquals(known, directCandidates(known, cellularOnly = false))
+        assertEquals(listOf("http://100.101.102.103:47824", "http://mac.example.ts.net:47824", "http://[fd7a:115c:a1e0::1]:47824"),
+            directCandidates(known, cellularOnly = true))
+    }
+
     // 回归（2026-11-24 第 3 轮审查第 4 条）：确认回执一直失败时进入冷却，不再被拉取成功清零后和拉取来回交替。
     @Test fun persistentAckFailureCoolsDown() {
         val cache = testCache()
