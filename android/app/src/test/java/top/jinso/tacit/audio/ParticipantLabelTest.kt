@@ -15,8 +15,8 @@ class ParticipantLabelTest {
     @Test fun shortVoicesThatMatchNobodyStayPlainOtherUntilTheyAreLong() {
         val store = UntranscribedConversationTest.FakeAudioStore()
         val first = voice("first", 3.0, 0f, 1f); val second = voice("second", 2.0, 0f, 0f, 1f)
-        listOf(first, second).forEach { store.index.getJSONArray("speakers").put(it) }
-        store.index.put("conversations", JSONArray().put(JSONObject().put("id", "c").put("labels", JSONObject())))
+        listOf(first, second).forEach { store.addSpeaker(it) }
+        store.addConversation(JSONObject().put("id", "c").put("labels", JSONObject()))
         val clip = JSONObject().put("conversation", "c")
         val ledger = AudioLedger(store)
 

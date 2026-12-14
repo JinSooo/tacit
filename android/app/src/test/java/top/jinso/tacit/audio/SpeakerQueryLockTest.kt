@@ -17,7 +17,7 @@ class SpeakerQueryLockTest {
                 .put("start", i * 30_000L).put("analyzed", true).put("utterances", JSONArray(listOf(utterance)))
         }
         ids.forEach {
-            backing.index.getJSONArray("speakers").put(JSONObject().put("id", it).put("me", true)
+            backing.addSpeaker(JSONObject().put("id", it).put("me", true)
                 .put("seconds", 1).put("segments", 1).put("conversations", JSONArray(listOf("fixture-conversation"))))
         }
         var reads = 0

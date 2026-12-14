@@ -53,7 +53,7 @@ class DeviceLocalAudioTest {
     /** A new instance reads everything from disk again, like a process restart. */
     private fun openStore(fresh: Boolean = false): EncryptedAudioStore {
         if (fresh) dir = temp.newFolder()
-        return EncryptedAudioStore(dir, key) { initialized }
+        return jvmAudioStore(dir, key, voiceSweepAllowed = { initialized })
     }
     private val far by lazy { Voiceprint(FloatArray(seedA.vector.size) { -seedA.vector[it] }, 0.5) }
 
@@ -71,7 +71,7 @@ class DeviceLocalAudioTest {
         val voice = JSONObject().put("id", id).putVector("vector", print.vector).put("seconds", 60.0).put("segments", 3)
             .put("order", 0).put("conversations", JSONArray()).put("me", me)
         if (notMe) voice.put("notMe", true)
-        index.getJSONArray("speakers").put(voice)
+        addSpeaker(voice)
         saveSpeakers(listOf(voice))
     }
 
@@ -228,9 +228,9 @@ class DeviceLocalAudioTest {
             first.clip(if (name == "old") daysAgo(30) else daysAgo(0), speaker = "talk-$name")
         }
         for (rejected in initial.getJSONArray("rejected").strings()) first.voice(rejected, seedB, notMe = true)
-        first.index.put("transcripts", JSONArray().put(JSONObject().put("recordId", "record-1").put("clipId", clips.values.first())
+        first.addTranscript(JSONObject().put("recordId", "record-1").put("clipId", clips.values.first())
             .put("conversationId", "conversation-1").put("start", 0).put("end", 1)
-            .put("utterances", JSONArray().put(JSONObject().put("label", 1).put("text", initial.getJSONArray("historicalLabels").getString(0))))))
+            .put("utterances", JSONArray().put(JSONObject().put("label", 1).put("text", initial.getJSONArray("historicalLabels").getString(0)))))
         first.save()
         val settings = Settings(initial.getInt("phoneDays")).apply { failVersionWrites = 1 }
         val cache = legacyAudioCache(JSONObject().put("retention_days", initial.getInt("effectiveCacheDays"))

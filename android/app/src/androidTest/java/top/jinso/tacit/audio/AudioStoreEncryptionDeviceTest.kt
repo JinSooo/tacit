@@ -42,10 +42,9 @@ class AudioStoreEncryptionDeviceTest {
         val store = EncryptedAudioStore(context)
         assertEquals(listOf(old), store.clips().map { it.getString("id") })
         assertEquals(listOf("voice-a"), store.speakers().map { it.getString("id") })
-        // Item files and the head are rewritten as version 2; PCM keeps version 1 and still decrypts.
-        assertEquals(2, store.versionOf("$old.meta.enc"))
-        assertEquals(2, store.versionOf("voice-a.speaker.enc"))
-        assertEquals(2, store.versionOf("index.enc"))
+        // Item files and the head moved into the index database; PCM keeps version 1 and still decrypts.
+        assertTrue(store.usesIndexDb())
+        assertTrue(dir.list()!!.none { it.contains(".meta.enc") || it.contains(".speaker.enc") || it.startsWith("index.enc") })
         assertEquals(1, store.versionOf("$old.pcm.enc"))
         assertEquals(7 / 32768f, store.pcm(old)[0])
         // New recordings are version 2 and a fresh instance reads the mix.
@@ -71,9 +70,10 @@ class AudioStoreEncryptionDeviceTest {
         val kept = clip(now - 60_000, "kept", "voice-kept")
         val across = clip(now - 30_500, "kept", "voice-kept")
         val gone = clip(now - 10_000, "gone", "voice-gone")
-        for (voice in listOf("voice-kept", "voice-gone")) store.index.getJSONArray("speakers").put(JSONObject().put("id", voice))
-        store.index.put("conversations", JSONArray(listOf("kept", "gone").map { JSONObject().put("id", it) }))
-            .put("transcripts", JSONArray(listOf(transcript(kept, now - 60_000, "kept"), transcript(gone, now - 10_000, "gone"))))
+        for (voice in listOf("voice-kept", "voice-gone")) store.addSpeaker(JSONObject().put("id", voice))
+        listOf("kept", "gone").forEach { store.addConversation(JSONObject().put("id", it)) }
+        store.addTranscript(transcript(kept, now - 60_000, "kept"))
+        store.addTranscript(transcript(gone, now - 10_000, "gone"))
         store.commit(speakers = store.speakers())
 
         store.deleteBetween(now - 30_000, now)
@@ -81,7 +81,7 @@ class AudioStoreEncryptionDeviceTest {
             assertEquals(listOf(kept), view.clips().map { it.getString("id") })
             assertEquals(listOf(kept), view.transcripts().map { it.getString("clipId") })
             assertEquals(listOf("voice-kept"), view.speakers().map { it.getString("id") })
-            assertEquals(listOf("kept"), view.index.getJSONArray("conversations").objects().map { it.getString("id") })
+            assertEquals(listOf("kept"), view.conversations().map { it.getString("id") })
         }
         assertTrue(dir.list().orEmpty().none { across in it || gone in it || "voice-gone" in it })
     }

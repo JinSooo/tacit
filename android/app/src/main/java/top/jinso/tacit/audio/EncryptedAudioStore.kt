@@ -31,19 +31,47 @@ import top.jinso.tacit.data.storedBytes
  * Files are version 2: AES-256-GCM under a random data key, which is itself wrapped by the Keystore key
  * in `data-key.wrap`. One Keystore operation per process instead of one per file: decrypting ~1900 item
  * files through Keystore took ~24 s on a real phone and held [AudioRuntime.lock] the whole time
- * (2026-11-23). Version 1 files (Keystore key directly) still read; small item files are rewritten as
- * version 2 when the index loads, PCM keeps its version until retention deletes it.
+ * (2026-11-23). Version 1 files (Keystore key directly) still read; PCM keeps its version until retention deletes it.
+ *
+ * The index (clip metadata, voices, transcripts, conversations, "me") lives in [AudioIndexDb], keyed from the
+ * same data key. Older installs kept it in `index.enc` plus one `<id>.meta.enc` per clip and one
+ * `<id>.speaker.enc` per voice; the first index load migrates them (see [migrateLegacy]).
  */
 internal interface AudioStore {
-    val index: JSONObject
+    /**
+     * Live clip objects in load order (by start, then capture order). Change one, then [saveClip] or [commit] it.
+     * The query helpers below return the same objects, so callers never read or write the index document itself.
+     */
     fun clips(): List<JSONObject>
+    fun clip(id: String): JSONObject? = clips().firstOrNull { it.audioClipId() == id }
+    fun clipsOf(conversationId: String): List<JSONObject> = clips().filter { it.optString("conversation") == conversationId }
+    /** Clips whose audio overlaps [from, until). */
+    fun clipsBetween(from: Long, until: Long): List<JSONObject> =
+        clips().filter { it.getLong("start") < until && it.audioEnd() > from }
     fun speakers(): List<JSONObject>
+    fun speaker(id: String): JSONObject? = speakers().firstOrNull { it.getString("id") == id }
+    /** Holds a new voice in memory; [saveSpeakers] or [commit] persists it. */
+    fun addSpeaker(speaker: JSONObject)
     fun transcripts(): List<JSONObject>
+    fun transcript(recordId: String): JSONObject? = transcripts().firstOrNull { it.getString("recordId") == recordId }
+    fun transcriptsOf(conversationId: String): List<JSONObject> =
+        transcripts().filter { it.getString("conversationId") == conversationId }
+    /** Adds a published transcript; the next [save] or [commit] persists it. */
+    fun addTranscript(row: JSONObject)
+    fun conversations(): List<JSONObject>
+    fun conversation(id: String): JSONObject? = conversations().firstOrNull { it.getString("id") == id }
+    /** Holds a new conversation in memory; the next [save] or [commit] persists it. */
+    fun addConversation(conversation: JSONObject)
+    /** This phone's own "me" state ([LOCAL_VOICE]); null when never written. */
+    fun localVoiceState(): JSONObject?
+    /** Replaces the "me" state in memory; the next [save] or [commit] persists it. */
+    fun setLocalVoiceState(state: JSONObject?)
     fun exists(id: String): Boolean
     fun pcm(id: String): FloatArray
     fun discard(clipId: String)
     fun prune(days: Int)
     fun save(vararg clips: JSONObject)
+    /** Persists conversations, transcripts and "me" as they are in memory, plus the listed clips and voices. */
     fun commit(clips: Collection<JSONObject> = emptyList(), speakers: Collection<JSONObject> = emptyList())
     fun saveClip(clip: JSONObject)
     fun saveSpeakers(speakers: Collection<JSONObject>)
@@ -62,12 +90,21 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     private val beforeRemoveClip: (String) -> Unit = {},
     /** False until the one-time local audio upgrade finished: voices are never dropped before "me" is in place. */
     private val voiceSweepAllowed: () -> Boolean = { true },
+    /** Whether no segment cut is recorded as unfinished outside this directory (the Vault's journal). */
+    private val segmentIdle: () -> Boolean = { true },
+    private val openIndex: (File, ByteArray, Boolean) -> AudioIndexDb = { file, key, building ->
+        if (building) SqlCipherAudioIndex.open(file, key, rollbackJournal = true) else SqlCipherAudioIndex.shared(file, key)
+    },
+    private val syncDirectory: (File) -> Unit = ::fsyncDirectory,
+    /** Test hook: called at each migration step, so a test can stop there as if power were lost. */
+    private val migrationProbe: (String) -> Unit = {},
 ) : AudioErasureStore {
     constructor(
         context: Context,
         beforeRemoveClip: (String) -> Unit = {},
         voiceSweepAllowed: () -> Boolean = { true },
-    ) : this(File(context.noBackupFilesDir, "audio"), ::openAudioKeystoreKey, beforeRemoveClip, voiceSweepAllowed)
+        segmentIdle: () -> Boolean = { true },
+    ) : this(File(context.noBackupFilesDir, "audio"), ::openAudioKeystoreKey, beforeRemoveClip, voiceSweepAllowed, segmentIdle)
 
     init { dir.mkdirs() }
     private val keystoreKey: SecretKey by lazy { openKeystoreKey(dir) }
@@ -78,7 +115,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         synchronized(KEY_CREATION) {
             if (!wrapped.isFile) {
                 // A store with version 2 files but no wrapped key cannot decrypt them; never mint a replacement.
-                check(dir.listFiles().orEmpty().none { (it.name.endsWith(".enc") || it.name.endsWith(".bak")) && version(it) == 2 }) {
+                check(!dbFile.exists() && dir.listFiles().orEmpty().none { (it.name.endsWith(".enc") || it.name.endsWith(".bak")) && version(it) == 2 }) {
                     "录音密钥不可用，原文件已保留"
                 }
                 val raw = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
@@ -93,15 +130,29 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         try { SecretKeySpec(raw, "AES") } finally { raw.fill(0) }
     }
     private val indexFile = File(dir, "index.enc")
+    private val dbFile = File(dir, AUDIO_INDEX_DB)
     private val cutGate = SegmentGate.forDirectory(dir)
     private val indexLoadLock = cutGate
     private var cutEpoch = cutGate.epoch
+    // Opening is short and separate from the index load, so the first screen can query while the worker loads.
+    private val dbOpenLock = Any()
+    @Volatile private var indexDb: AudioIndexDb? = null
+
+    private fun db(): AudioIndexDb = indexDb ?: synchronized(dbOpenLock) {
+        indexDb ?: openIndex(dbFile, indexKey(), false).also { indexDb = it }
+    }
+
+    private fun indexKey(): ByteArray {
+        val raw = dataKey.encoded
+        try { return audioIndexKey(raw) } finally { raw.fill(0) }
+    }
 
     private fun checkReadable(id: String? = null) {
         check(!cutGate.unknown && id !in cutGate.ids) { "Audio replacement pending" }
         if (cutEpoch != cutGate.epoch) synchronized(indexLoadLock) {
             loaded = null
             preparedIndex = null
+            persisted = null
             cutEpoch = cutGate.epoch
         }
     }
@@ -113,31 +164,46 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         if (blocked) ids.forEach(beforeRemoveClip)
         loaded = null
         preparedIndex = null
+        persisted = null
     }
+
+    /**
+     * What the database holds of the in-memory head, so a commit writes only what changed: transcript IDs, each
+     * conversation's JSON and each other head entry. Null while the head came from the legacy files.
+     */
+    private class Persisted(
+        val transcripts: HashSet<String>, val conversations: HashMap<String, String>, val state: HashMap<String, String>,
+    )
+    private class Prepared(val head: JSONObject, val loadMs: Long, val persisted: Persisted?)
+
     @Volatile private var loaded: JSONObject? = null
-    private var preparedIndex: Pair<JSONObject, Long>? = null
+    @Volatile private var persisted: Persisted? = null
+    private var preparedIndex: Prepared? = null
     private val unreadableClipIds = mutableSetOf<String>()
     /**
-     * In memory the index keeps every clip under "clips" and every voice under "speakers". On disk only
-     * conversations and transcripts live in index.enc; each clip is `<id>.meta.enc` and each voice is
-     * `<id>.speaker.enc`, so a save costs the same no matter how long recording has run.
+     * In memory the index keeps every clip under "clips", every voice under "speakers", and transcripts,
+     * conversations and "me" beside them. A save writes only the listed clips and voices plus what changed.
      */
-    override val index: JSONObject get() {
+    private val index: JSONObject get() {
         checkReadable()
         loaded?.let { return it }
-        val (head, loadMs) = synchronized(indexLoadLock) {
+        val prepared = synchronized(indexLoadLock) {
             val prepared = preparedIndex ?: readIndex()
-            loaded = prepared.first
+            loaded = prepared.head
+            persisted = prepared.persisted
             preparedIndex = null
             prepared
         }
+        val head = prepared.head
         val voices = head.getJSONArray("speakers").length()
         val dropped = dropUnusedSpeakers()
-        loadStats = "voices=$voices loadMs=$loadMs dropped=$dropped"
+        loadStats = "voices=$voices loadMs=${prepared.loadMs} dropped=$dropped " +
+            if (prepared.persisted != null) "index=db" else "index=files"
+        Log.i("TacitAudio", "Audio index loaded: clips=${head.getJSONArray("clips").length()} $loadStats")
         return head
     }
 
-    /** Read and decrypt the cold files before taking the runtime lock. The first locked user adopts the index. */
+    /** Read the cold index before taking the runtime lock. The first locked user adopts the index. */
     fun preloadIndex() {
         if (loaded != null) return
         synchronized(indexLoadLock) {
@@ -146,13 +212,19 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
 
     /**
-     * The published transcript rows from index.enc alone, without the runtime or index lock. Each clip's metadata
-     * lives in its own file, and decrypting all of them took ~6 s on a phone with 60 days kept (2026-12-14); a
-     * first screen only needs which records belong to which conversation. Null once the full index is in memory,
-     * while a segment cut is unresolved, or when this file alone cannot answer (old layout, unreadable).
+     * Which records belong to which conversation, without the runtime or index lock: from the database's narrow
+     * transcript index, or before migration from index.enc alone. Decrypting every legacy clip file took ~6 s on a
+     * phone with 60 days kept (2026-12-14), and the first screen needs no clip metadata. Null once the full index is
+     * in memory, while a segment cut is unresolved, or when the source cannot answer (old layout, unreadable).
      */
     fun transcriptsBeforeIndex(): List<JSONObject>? {
         if (loaded != null || cutGate.unknown) return null
+        if (dbFile.exists()) {
+            val hidden = cutGate.ids
+            return try {
+                db().heads().filterNot { it.clipId in hidden }.map(TranscriptHead::json)
+            } catch (_: Exception) { null }
+        }
         if (!indexFile.exists() && !File(dir, "index.enc.bak").exists()) return emptyList()
         val head = try {
             val plain = read(indexFile)
@@ -163,18 +235,158 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         return head.optJSONArray("transcripts")?.objects().orEmpty().filterNot { it.optString("clipId") in hidden }
     }
 
-    private fun readIndex(): Pair<JSONObject, Long> {
+    private fun readIndex(): Prepared {
         checkReadable()
         val started = System.nanoTime()
-        val head = load()
-        return head to (System.nanoTime() - started) / 1_000_000
+        val (head, persisted) = load()
+        return Prepared(head, (System.nanoTime() - started) / 1_000_000, persisted)
+    }
+
+    private fun legacyFilesPresent(): Boolean = indexFile.exists() || File(dir, "index.enc.bak").exists() ||
+        dir.list().orEmpty().any { name -> listOf(META, SPEAKER).any { name.endsWith(it) || name.endsWith("$it.bak") } }
+
+    /** The database once it exists or nothing older needs moving; otherwise the legacy files, migrated if allowed. */
+    private fun load(): Pair<JSONObject, Persisted?> {
+        if (dbFile.exists() || !legacyFilesPresent()) return loadDb()
+        val began = System.nanoTime()
+        val head = loadLegacy()
+        if (!migrationAllowed()) return head to null
+        return try {
+            migrateLegacy(head, began)
+        } catch (error: AudioIndexMigrationStopped) {
+            throw error
+        } catch (error: Exception) {
+            // The legacy files stay the only truth; the next load tries again.
+            Log.w("TacitAudio", "Audio index migration failed: ${error.javaClass.simpleName}")
+            runCatching { deleteDatabaseFiles(File(dir, AUDIO_INDEX_MIGRATING)) }
+            head to null
+        }
+    }
+
+    /** Never while a segment cut is unfinished: its staged files and digests refer to the legacy layout. */
+    private fun migrationAllowed(): Boolean = !cutGate.unknown && cutGate.ids.isEmpty() &&
+        !File(dir, "segment-pending").exists() && !File(dir, "segment-ready").exists() && segmentIdle()
+
+    /**
+     * Copies the loaded legacy head into a new database next to the old files, checks it, and only then renames it
+     * into place: until the rename the old files are the only truth, and an interrupted build is discarded and
+     * started again. Old per-line voiceprints are not copied (docs/rules/audio.md, 2026-12-14). After the rename
+     * [loadDb] deletes the old files; a marker in the database repeats that if power is lost first.
+     */
+    private fun migrateLegacy(head: JSONObject, began: Long = System.nanoTime()): Pair<JSONObject, Persisted?> {
+        val started = System.nanoTime()
+        val building = File(dir, AUDIO_INDEX_MIGRATING)
+        deleteDatabaseFiles(building)
+        val clips = head.getJSONArray("clips").objects()
+        clips.forEach(::dropLineVoiceprints)
+        val speakers = head.getJSONArray("speakers").objects()
+        val transcripts = head.optJSONArray("transcripts")?.objects().orEmpty()
+        val conversations = head.optJSONArray("conversations")?.objects().orEmpty()
+        val key = indexKey()
+        try {
+            openIndex(building, key, true).use { db ->
+                val batches = clips.chunked(MIGRATION_BATCH)
+                batches.forEachIndexed { n, batch ->
+                    db.write(AudioIndexChange().apply { batch.forEach { clip(ClipRow(it)) } })
+                    migrationProbe("clips ${n + 1}/${batches.size}")
+                }
+                for (batch in transcripts.chunked(MIGRATION_BATCH)) {
+                    db.write(AudioIndexChange().apply { batch.forEach { transcript(TranscriptRow(it)) } })
+                }
+                db.write(AudioIndexChange().apply {
+                    speakers.forEach { speaker(SpeakerRow(it)) }
+                    conversations.forEach { conversation(ConversationRow(it.getString("id"), it.toString())) }
+                    stateEntries(head).forEach { (name, json) -> state[name] = json }
+                    state[LEGACY_FILES] = "\"pending\""
+                })
+                val expected = mapOf("clips" to clips.size, "speakers" to speakers.size,
+                    "transcripts" to transcripts.size, "conversations" to conversations.size)
+                check(db.counts() == expected) { "录音索引迁移条数不符" }
+                db.quickCheck()
+            }
+        } finally { key.fill(0) }
+        migrationProbe("before rename")
+        check(building.renameTo(dbFile)) { "录音索引保存失败" }
+        syncDirectory(dir)
+        migrationProbe("after rename")
+        val result = loadDb()
+        Log.i("TacitAudio", "Audio index migrated: clips=${clips.size} transcripts=${transcripts.size} " +
+            "voices=${speakers.size} writeMs=${(System.nanoTime() - started) / 1_000_000} " +
+            "totalMs=${(System.nanoTime() - began) / 1_000_000} (legacy read included)")
+        return result
+    }
+
+    private fun dropLineVoiceprints(clip: JSONObject) {
+        clip.optJSONArray("utterances")?.let { rows -> for (i in 0 until rows.length()) rows.optJSONObject(i)?.remove("vector") }
+    }
+
+    /** Head entries kept in the state table. Names starting with "_" are the store's own bookkeeping. */
+    private fun stateEntries(head: JSONObject): Map<String, String> = head.keys().asSequence()
+        .filter { it !in INDEX_ARRAYS }.associateWith { JSONObject().put("v", head.get(it)).toString() }
+
+    private fun deleteDatabaseFiles(file: File) {
+        for (suffix in listOf("", "-journal", "-wal", "-shm")) {
+            val target = File(file.path + suffix)
+            if (target.exists()) check(target.delete()) { "Audio cleanup failed" }
+        }
+    }
+
+    /**
+     * One query per table. Unlike the legacy load, clips are not checked against their PCM here and orphan PCM is
+     * not swept: [reconcileFiles] does both later, off the first screen's path.
+     */
+    private fun loadDb(): Pair<JSONObject, Persisted> {
+        val db = db()
+        val rows = db.read()
+        val stored = rows.clips.mapTo(HashSet()) { it.id }
+        if (rows.state.containsKey(LEGACY_FILES)) {
+            removeLegacyFiles(stored)
+            db.write(AudioIndexChange().apply { state[LEGACY_FILES] = null })
+        }
+        val hidden = cutGate.ids
+        unreadableClipIds.clear()
+        // Only metadata the migration could not read remains as files; keep the legacy retention rules for it.
+        dir.list().orEmpty().asSequence().map { it.removeSuffix(".bak") }.filter { it.endsWith(META) }
+            .map { it.removeSuffix(META) }.filterTo(unreadableClipIds) { it !in stored && it !in hidden }
+        val now = System.currentTimeMillis()
+        val clips = rows.clips.filter { it.id !in hidden }.map { row ->
+            JSONObject(row.json).also { it.recoverAudioTiming(now) }
+        }
+        val transcripts = rows.transcripts.filter { it.clipId !in hidden }
+        val head = JSONObject()
+        val state = HashMap<String, String>()
+        for ((name, json) in rows.state) {
+            if (name.startsWith("_")) continue
+            val value = JSONObject(json)
+            head.put(name, value.get("v"))
+            state[name] = value.toString()
+        }
+        val conversations = rows.conversations.map { JSONObject(it.json) }
+        head.put("clips", JSONArray(clips))
+            .put("speakers", JSONArray(rows.speakers.map { JSONObject(it.json) }))
+            .put("transcripts", JSONArray(transcripts.map { JSONObject(it.json) }))
+            .put("conversations", JSONArray(conversations))
+        val persisted = Persisted(transcripts.mapTo(HashSet()) { it.recordId },
+            conversations.associateTo(HashMap()) { it.getString("id") to it.toString() }, state)
+        return head to persisted
+    }
+
+    /** After the rename: the head, every voice file, and each clip file whose metadata the database now holds. */
+    private fun removeLegacyFiles(stored: Set<String>) {
+        for (name in dir.list().orEmpty()) {
+            val base = name.removeSuffix(".bak").removeSuffix(".new")
+            val remove = base == "index.enc" || base.endsWith(SPEAKER) ||
+                base.endsWith(META) && base.removeSuffix(META) in stored
+            if (remove) File(dir, name).let { if (it.exists()) check(it.delete()) { "Audio cleanup failed" } }
+        }
+        syncDirectory(dir)
     }
 
     /** Debug numbers for the last index load: voices read, time spent decrypting, voices then deleted. */
     @Volatile var loadStats: String? = null
         private set
     private var voicesSweptAt = 0L
-    private fun load(): JSONObject {
+    private fun loadLegacy(): JSONObject {
         val head = if (indexFile.exists() || File(dir, "index.enc.bak").exists()) {
             val plain = read(indexFile, migrate = true)
             try { JSONObject(String(plain, Charsets.UTF_8)) } finally { plain.fill(0) }
@@ -223,12 +435,73 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     /** Persists the head plus the listed clips. Clips that did not change are never rewritten. */
     override fun save(vararg clips: JSONObject) = commit(clips.toList())
     override fun commit(clips: Collection<JSONObject>, speakers: Collection<JSONObject>) {
-        writeHead(index)
-        clips.forEach { writeItem(META, it) }
-        saveSpeakers(speakers)
+        val head = index
+        if (persisted == null) {
+            writeHead(head)
+            clips.forEach { writeItem(META, it) }
+            saveSpeakers(speakers)
+            return
+        }
+        writeDb {
+            clips.forEach { clip(clipRow(it)) }
+            speakers.forEach { speaker(SpeakerRow(it)) }
+            headChanges(head)
+        }
     }
-    override fun saveClip(clip: JSONObject) = writeItem(META, clip)
-    override fun saveSpeakers(speakers: Collection<JSONObject>) = speakers.forEach { writeItem(SPEAKER, it) }
+    override fun saveClip(clip: JSONObject) {
+        index
+        if (persisted == null) writeItem(META, clip) else writeDb { clip(clipRow(clip)) }
+    }
+    override fun saveSpeakers(speakers: Collection<JSONObject>) {
+        if (speakers.isEmpty()) return
+        index
+        if (persisted == null) speakers.forEach { writeItem(SPEAKER, it) }
+        else writeDb { speakers.forEach { speaker(SpeakerRow(it)) } }
+    }
+
+    private fun clipRow(clip: JSONObject): ClipRow {
+        checkReadable(clip.audioClipId())
+        return ClipRow(clip)
+    }
+
+    /** One transaction; the record of what is persisted only moves once it committed. */
+    private fun writeDb(build: AudioIndexChange.() -> Unit) {
+        val known = checkNotNull(persisted)
+        val change = AudioIndexChange().apply(build)
+        if (change.isEmpty) return
+        db().write(change)
+        known.transcripts.removeAll(change.removedTranscripts)
+        known.transcripts.addAll(change.transcripts.keys)
+        change.removedConversations.forEach(known.conversations::remove)
+        change.conversations.values.forEach { known.conversations[it.id] = it.json }
+        for ((name, json) in change.state) if (json == null) known.state.remove(name) else known.state[name] = json
+    }
+
+    /** Transcripts added or removed, conversations whose JSON changed, and other head entries, against [persisted]. */
+    private fun AudioIndexChange.headChanges(head: JSONObject) {
+        val known = checkNotNull(persisted)
+        val present = HashSet<String>()
+        for (row in head.optJSONArray("transcripts")?.objects().orEmpty()) {
+            val id = row.getString("recordId")
+            present += id
+            if (id !in known.transcripts) {
+                check(row.getString("clipId") !in cutGate.ids)
+                transcript(TranscriptRow(row))
+            }
+        }
+        (known.transcripts - present).forEach { removedTranscripts += it }
+        val conversationIds = HashSet<String>()
+        for (conversation in head.optJSONArray("conversations")?.objects().orEmpty()) {
+            val id = conversation.getString("id")
+            conversationIds += id
+            val json = conversation.toString()
+            if (known.conversations[id] != json) conversation(ConversationRow(id, json))
+        }
+        (known.conversations.keys - conversationIds).forEach { removedConversations += it }
+        val entries = stateEntries(head)
+        for ((name, json) in entries) if (known.state[name] != json) state[name] = json
+        (known.state.keys - entries.keys).forEach { state[it] = null }
+    }
     private fun writeHead(source: JSONObject) {
         val names = source.keys().asSequence().filter { it != "clips" && it != "speakers" }.toList().toTypedArray()
         val head = JSONObject(source, names)
@@ -251,7 +524,16 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     private fun compactVector(row: JSONObject) { row.vectorOrNull("vector")?.let { row.putVector("vector", it) } }
     override fun clips(): List<JSONObject> = index.getJSONArray("clips").objects()
     override fun speakers(): List<JSONObject> = index.getJSONArray("speakers").objects()
+    override fun addSpeaker(speaker: JSONObject) { index.getJSONArray("speakers").put(speaker) }
     override fun transcripts(): List<JSONObject> = index.optJSONArray("transcripts")?.objects().orEmpty()
+    override fun addTranscript(row: JSONObject) { index.array("transcripts").put(row) }
+    override fun conversations(): List<JSONObject> = index.optJSONArray("conversations")?.objects().orEmpty()
+    override fun addConversation(conversation: JSONObject) { index.array("conversations").put(conversation) }
+    override fun localVoiceState(): JSONObject? = index.optJSONObject(LOCAL_VOICE)
+    override fun setLocalVoiceState(state: JSONObject?) {
+        if (state == null) index.remove(LOCAL_VOICE) else index.put(LOCAL_VOICE, state)
+    }
+    private fun JSONObject.array(name: String) = optJSONArray(name) ?: JSONArray().also { put(name, it) }
     fun add(samples: ShortArray, start: Long, operationScope: String? = null,
         captureRun: String? = null, captureElapsed: Long? = null, id: String = UUID.randomUUID().toString(),
         initialStage: AudioStage? = null, firstFrame: Long? = null): String {
@@ -273,7 +555,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         if (operationScope != null) clip.put("operationScope", operationScope)
             .put("capturedAt", capturedAt)
         clips.put(clip)
-        writeItem(META, clip)
+        saveClip(clip)
         return id
     }
     /** A microphone clip without any voice has nothing to keep; remove its audio and metadata right away. */
@@ -294,12 +576,21 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     /** Read the committed files directly. Normal index loading also migrates files and sweeps orphans. */
     private fun publishedClipIds(protection: AudioCleanupProtection,
         hasLocalRecord: (String, String) -> Boolean): Set<String> {
-        val head = readCleanupJson(indexFile) ?: return emptySet()
-        val transcripts = head.optJSONArray("transcripts")?.objects().orEmpty().groupBy { it.getString("clipId") }
-        val clips = readAudioItems(checkNotNull(dir.listFiles()), META, ::readCleanupFile, ::logCorruptAudioItem)
-            .associateBy { it.audioClipId() }.toMutableMap()
-        // The normal migration prefers the legacy head if the migration was interrupted.
-        head.optJSONArray("clips")?.objects()?.forEach { clips[it.getString("id")] = it }
+        val transcripts: Map<String, List<JSONObject>>
+        val clips: MutableMap<String, JSONObject>
+        if (dbFile.exists()) {
+            checkReadable()
+            val rows = db().read()
+            transcripts = rows.transcripts.groupBy({ it.clipId }) { JSONObject(it.json) }
+            clips = rows.clips.associateTo(HashMap()) { it.id to JSONObject(it.json) }
+        } else {
+            val head = readCleanupJson(indexFile) ?: return emptySet()
+            transcripts = head.optJSONArray("transcripts")?.objects().orEmpty().groupBy { it.getString("clipId") }
+            clips = readAudioItems(checkNotNull(dir.listFiles()), META, ::readCleanupFile, ::logCorruptAudioItem)
+                .associateBy { it.audioClipId() }.toMutableMap()
+            // The normal migration prefers the legacy head if the migration was interrupted.
+            head.optJSONArray("clips")?.objects()?.forEach { clips[it.getString("id")] = it }
+        }
         val published = clips.values.filter { clip ->
             clip.audioClipId() !in cutGate.ids && !protection.blocks(clip) && publishedAudioClip(clip, transcripts[clip.getString("id")].orEmpty(), hasLocalRecord)
         }.mapTo(HashSet()) { it.getString("id") }
@@ -351,11 +642,15 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
                 continue
             }
             removed += id
+            if (dbFile.exists()) continue
             val metadata = reclaimFiles(atomicCopyPaths(itemFile(id, META)))
             bytes += metadata.bytes
             incomplete = incomplete || metadata.incomplete
         }
-        (loaded ?: preparedIndex?.first)?.let { index ->
+        if (dbFile.exists() && removed.isNotEmpty()) {
+            db().write(AudioIndexChange().apply { removedClips += removed })
+        }
+        (loaded ?: preparedIndex?.head)?.let { index ->
             if (removed.isNotEmpty()) index.put("clips", JSONArray(index.getJSONArray("clips").objects()
                 .filterNot { it.getString("id") in removed }))
         }
@@ -385,7 +680,8 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         if (drop.isNotEmpty()) {
             // Published text lives in the head, not in retained PCM metadata, so dropping clip files is enough.
             index.put("clips", JSONArray(keep))
-            drop.forEach { val id = it.getString("id"); removePcm(id); removeMeta(id) }
+            drop.forEach { removePcm(it.audioClipId()) }
+            forgetClips(drop.map { it.audioClipId() })
         }
         val removedUnreadable = cleanUnreadableClips { AudioPolicy.expired(it, now, days) }
         // Conversations end by time passing, not by an event: look again once per capture gap.
@@ -409,7 +705,28 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
 
     /** Deletes PCM and metadata files no clip refers to; scans the whole directory. */
-    fun sweep() { removeUnindexedPcm(clips().map { it.getString("id") }.toSet()); dropUnusedSpeakers() }
+    fun sweep() {
+        if (persisted == null) removeUnindexedPcm(clips().map { it.getString("id") }.toSet()) else reconcileFiles()
+        dropUnusedSpeakers()
+    }
+
+    /**
+     * Forgets clips whose PCM is gone and deletes PCM no clip refers to. Both only follow a crash between two
+     * writes, so this runs in the background after startup (and on explicit cleanup), never on the first screen's
+     * path. Caller holds the runtime lock, like every writer of this store.
+     */
+    fun reconcileFiles() {
+        index
+        if (persisted == null || cutGate.unknown) return
+        val names = dir.list().orEmpty().toHashSet()
+        val missing = clips().map { it.audioClipId() }.filter { "$it.pcm.enc" !in names }
+        if (missing.isNotEmpty()) {
+            index.put("clips", JSONArray(clips().filterNot { it.audioClipId() in missing }))
+            forgetClips(missing)
+            Log.w("TacitAudio", "Forgot ${missing.size} audio clips without PCM")
+        }
+        removeUnindexedPcm(clips().map { it.audioClipId() }.toSet())
+    }
     /** Deletes voices [unusedVoices] no longer needs; returns how many. Transcripts keep their "对方 N" numbers. */
     private fun dropUnusedSpeakers(now: Long = System.currentTimeMillis()): Int {
         // A skipped clip may still refer to otherwise unreferenced voices.
@@ -418,9 +735,15 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         val drop = unusedVoices(speakers(), clips(), localVoiceprint(), now)
         if (drop.isEmpty()) return 0
         val gone = drop.mapTo(HashSet()) { it.getString("id") }
-        index.put("speakers", JSONArray(speakers().filter { it.getString("id") !in gone }))
-        gone.forEach { removeAtomic(itemFile(it, SPEAKER)) }
+        removeSpeakers(gone)
         return gone.size
+    }
+
+    /** Forgets these voices in memory and on disk. Transcripts keep the labels they were written with. */
+    internal fun removeSpeakers(ids: Set<String>) {
+        index.put("speakers", JSONArray(speakers().filter { it.getString("id") !in ids }))
+        if (persisted == null) ids.forEach { removeAtomic(itemFile(it, SPEAKER)) }
+        else writeDb { removedSpeakers += ids }
     }
     fun deleteRecord(recordId: String, matchRef: (String) -> Boolean = { false }) {
         eraseRecord(recordId, matchRef)
@@ -492,7 +815,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         if (clipIds.isEmpty() && retainedText.size == transcripts().size && !conversationsChanged) return
         clipIds.forEach(::removePcm)
         // Keep the index's IDs available for retry if any file cleanup fails.
-        clipIds.forEach(::removeMeta)
+        if (persisted == null) clipIds.forEach(::removeMeta)
         // Only top-level arrays are replaced, so a shallow copy is enough to roll back on a failed write.
         val names = previous.keys().asSequence().toList().toTypedArray()
         val updated = JSONObject(previous, names)
@@ -500,10 +823,19 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             .put("transcripts", JSONArray(retainedText))
         if (retainedConversations != null) updated.put("conversations", JSONArray(retainedConversations))
         loaded = updated
-        try { writeHead(index) } catch (error: Exception) {
+        try {
+            if (persisted == null) writeHead(updated)
+            else writeDb { removedClips += clipIds; headChanges(updated) }
+        } catch (error: Exception) {
             loaded = previous
             throw error
         }
+    }
+
+    /** Clip metadata only; the caller already removed their PCM. */
+    private fun forgetClips(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        if (persisted == null) ids.forEach(::removeMeta) else writeDb { removedClips += ids }
     }
 
     private fun removePcm(id: String) {
@@ -524,10 +856,11 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         val text = JSONArray(transcripts())
         val groups = index.optJSONArray("conversations") ?: JSONArray()
         // "Me" goes with the voices, and no later pairing, replayed receipt or sync may bring a seed back.
-        loaded = JSONObject().put("clips", JSONArray()).put("speakers", JSONArray())
+        val cleared = JSONObject().put("clips", JSONArray()).put("speakers", JSONArray())
             .put("transcripts", text).put("conversations", groups)
             .put(LOCAL_VOICE, JSONObject().put("seed", "settled"))
-        save()
+        loaded = cleared
+        if (persisted == null) save() else writeDb { clearClips = true; clearSpeakers = true; headChanges(cleared) }
         dir.listFiles()?.filter { f -> listOf(".pcm.enc", META, SPEAKER).any { f.name.endsWith(it) || f.name.endsWith("$it.bak") } }
             ?.forEach { check(it.delete()) { "Audio cleanup failed" } }
         unreadableClipIds.clear()
@@ -540,12 +873,22 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         require(Regex("[A-Za-z0-9-]{1,64}").matches(id)) { "Invalid audio item id" }
         return File(dir, "$id$suffix")
     }
-    /** Writes an encrypted file exactly as the store does; only for migration tests that need a layout-1 index. */
+    /** Everything the index holds in memory, as text; only for tests that check what was or was not saved. */
     @androidx.annotation.VisibleForTesting
-    internal fun writeLegacyIndex(plain: ByteArray) { loaded = null; preparedIndex = null; write(indexFile, plain) }
+    internal fun indexText(): String = index.toString()
+    /** Writes an encrypted file exactly as the store does; only for migration tests that need a legacy layout. */
+    @androidx.annotation.VisibleForTesting
+    internal fun writeLegacy(name: String, plain: ByteArray) { loaded = null; preparedIndex = null; persisted = null; write(File(dir, name), plain) }
+    @androidx.annotation.VisibleForTesting
+    internal fun writeLegacyIndex(plain: ByteArray) = writeLegacy(indexFile.name, plain)
     /** Writes the legacy Keystore-encrypted layout; only for tests that need version 1 files on disk. */
     @androidx.annotation.VisibleForTesting
-    internal fun writeVersion1(name: String, plain: ByteArray) { loaded = null; preparedIndex = null; atomicWrite(File(dir, name), sealWith(keystoreKey, 1, name, plain)) }
+    internal fun writeVersion1(name: String, plain: ByteArray) { loaded = null; preparedIndex = null; persisted = null; atomicWrite(File(dir, name), sealWith(keystoreKey, 1, name, plain)) }
+    /** Whether the index is read from the database (true) or from the legacy files (false). */
+    @androidx.annotation.VisibleForTesting
+    internal fun usesIndexDb(): Boolean { index; return persisted != null }
+    /** The database the cut and the tests read directly; only once it exists. */
+    internal fun indexDbOrNull(): AudioIndexDb? = if (dbFile.exists()) db() else null
     @androidx.annotation.VisibleForTesting
     internal fun versionOf(name: String) = version(File(dir, name))
     private fun write(file: File, plain: ByteArray) = atomicWrite(file, sealWith(dataKey, 2, file.name, plain))
@@ -593,9 +936,11 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
 }
 
-private fun openAudioKeystoreKey(dir: File): SecretKey {
+internal fun openAudioKeystoreKey(dir: File): SecretKey {
     val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    check(ks.containsAlias("tacit.audio.v1") || dir.listFiles().orEmpty().none { it.name.endsWith(".enc") || it.name.endsWith(".bak") || it.name == WRAP }) { "录音密钥不可用，原文件已保留" }
+    check(ks.containsAlias("tacit.audio.v1") || dir.listFiles().orEmpty().none {
+        it.name.endsWith(".enc") || it.name.endsWith(".bak") || it.name == WRAP || it.name.startsWith(AUDIO_INDEX_DB)
+    }) { "录音密钥不可用，原文件已保留" }
     return (ks.getKey("tacit.audio.v1", null) as? SecretKey) ?: KeyGenerator.getInstance(
         KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
         init(KeyGenParameterSpec.Builder("tacit.audio.v1", KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -608,6 +953,18 @@ internal fun JSONArray.vector(): FloatArray = FloatArray(length()) { getDouble(i
 internal const val META = ".meta.enc"
 private const val SPEAKER = ".speaker.enc"
 private const val WRAP = "data-key.wrap"
+private val INDEX_ARRAYS = setOf("clips", "speakers", "transcripts", "conversations")
+/** Set in the migrated database until the legacy files it replaced are deleted. */
+private const val LEGACY_FILES = "_legacyFiles"
+private const val MIGRATION_BATCH = 500
+
+/** A test stops a migration with this, as if power were lost at that step. */
+internal class AudioIndexMigrationStopped(step: String) : RuntimeException(step)
+
+internal fun fsyncDirectory(directory: File) {
+    val fd = android.system.Os.open(directory.path, android.system.OsConstants.O_RDONLY, 0)
+    try { android.system.Os.fsync(fd) } finally { android.system.Os.close(fd) }
+}
 private val KEY_CREATION = Any()
 private val clipIdPattern = Regex("[a-f0-9-]{36}")
 

@@ -79,8 +79,7 @@ class SegmentDeletePowerLossDeviceTest {
                     saved.put(JSONObject(row.toString()).put("text", text).put("label", 1))
                     clip.getJSONArray("utterances").put(row.put("record", id).put("done", true))
                 }
-                val transcripts = store.index.optJSONArray("transcripts") ?: JSONArray().also { store.index.put("transcripts", it) }
-                transcripts.put(JSONObject().put("recordId", id).put("clipId", block.id).put("conversationId", "lab")
+                store.addTranscript(JSONObject().put("recordId", id).put("clipId", block.id).put("conversationId", "lab")
                     .put("start", start).put("end", end).put("utterances", saved))
                 store.save(clip)
                 SegmentRoot(id, block.id, listOf(SegmentFragment(Ids.next(), Ids.next(), listOf(i))))
@@ -88,10 +87,10 @@ class SegmentDeletePowerLossDeviceTest {
             val plan = SegmentDeletePlan("lab", Ids.next(), "phone-1", "manifest-1", 2, 3, cut, blocks, roots)
             val files = store.segmentFiles()
             val hashes = JSONObject()
-            for (file in blocks.flatMap { listOf(it.name, it.id + META) } + "index.enc") {
-                hashes.put(file, files.original(file).cutDigest())
-            }
-            val data = JSONObject().put("plan", plan.encode()).put("hashes", hashes)
+            for (file in blocks.map { it.name }) hashes.put(file, files.original(file).cutDigest())
+            // The clip and transcript rows the cut swaps in one index transaction.
+            val rows = SegmentIndexRows(checkNotNull(store.indexDbOrNull())).digest(plan)
+            val data = JSONObject().put("plan", plan.encode()).put("hashes", hashes).put("rows", rows)
             baseline.outputStream().use { it.write(data.toString().toByteArray()); it.fd.sync() }
             files.sync(files.dir)
             files.sync(dir)
@@ -143,7 +142,7 @@ class SegmentDeletePowerLossDeviceTest {
         }
     }
 
-    private fun verify(plan: SegmentDeletePlan, hashes: JSONObject, phase: SegmentPhase, decision: String) {
+    private fun verify(plan: SegmentDeletePlan, hashes: JSONObject, rows: String, phase: SegmentPhase, decision: String) {
         val journal = File(dir, "history.db-journal")
         Log.i("TacitPowerCut", "PREOPEN journal=${journal.exists()} size=${journal.length()} op=${plan.opId}")
         val commit = decision == "commit"
@@ -198,9 +197,12 @@ class SegmentDeletePowerLossDeviceTest {
             val old = hashes.keys().asSequence().map { hashes.getString(it) }.toSet()
             if (commit) {
                 assertTrue(vault.list(lines.last()).isEmpty())
-                assertFalse(store.index.toString().contains(lines.last()))
+                assertFalse(store.indexText().contains(lines.last()))
                 assertFalse(files.dir.walkTopDown().any { it.isFile && it.cutDigest() in old })
-            } else for (file in hashes.keys()) assertEquals(hashes.getString(file), files.original(file).cutDigest())
+            } else {
+                for (file in hashes.keys()) assertEquals(hashes.getString(file), files.original(file).cutDigest())
+                assertEquals(rows, SegmentIndexRows(checkNotNull(store.indexDbOrNull())).digest(plan))
+            }
             val ids = plan.roots.map { if (commit) it.fragments.single().id else it.id }
             assertEquals(ids.sorted(), store.transcripts().map { it.getString("recordId") }.sorted())
             var zero = 0
@@ -230,7 +232,7 @@ class SegmentDeletePowerLossDeviceTest {
             "stopAt" -> stopAt(plan, checkNotNull(request).split(':')[1].toInt())
             "verify" -> {
                 val args = checkNotNull(request).split(':')
-                verify(plan, data.getJSONObject("hashes"), SegmentPhase.valueOf(args[2]), args[3])
+                verify(plan, data.getJSONObject("hashes"), data.getString("rows"), SegmentPhase.valueOf(args[2]), args[3])
             }
             "trace" -> stopAt(plan, 0)
         }

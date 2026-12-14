@@ -42,7 +42,7 @@ internal class SegmentRecordings(
     private val activeRun: () -> String?,
 ) {
     fun read(destination: SyncDestination, root: String): SegmentRecording = synchronized(lock) {
-        val scene = store.transcripts().single { it.getString("recordId") == root }.getString("conversationId")
+        val scene = checkNotNull(store.transcript(root)).getString("conversationId")
         recording(destination, scene)
     }
 
@@ -59,7 +59,7 @@ internal class SegmentRecordings(
     // Reject gaps, changed versions, unattested legacy clips and unfinished ASR. Time proximity never joins runs.
     private fun recording(destination: SyncDestination, scene: String): SegmentRecording {
         val origin = segmentOrigin(scene)
-        val clips = store.clips().filter { it.optString("conversation") == scene }.sortedBy { it.getLong("start") }
+        val clips = store.clipsOf(scene).sortedBy { it.getLong("start") }
         val first = clips.first()
         val start = first.getLong("start")
         val run = first.getString("captureRun")
@@ -67,7 +67,7 @@ internal class SegmentRecordings(
         check(clips.zipWithNext().all { (a, b) ->
             continuousAudio(a, b) && b.getLong("cutFirst") == a.getLong("cutFirst") + a.getInt("samples")
         })
-        val transcripts = store.transcripts().filter { it.getString("conversationId") == scene }
+        val transcripts = store.transcriptsOf(scene)
         val files = store.segmentFiles()
         val frames = sortedSetOf(0L)
         fun time(frame: Long): Long {

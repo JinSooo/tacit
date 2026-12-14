@@ -16,7 +16,7 @@ class UntranscribedConversationTest {
         private val pcmData = LinkedHashMap<String, FloatArray>()
         private var loaded: JSONObject? = null
 
-        override val index: JSONObject
+        private val index: JSONObject
             get() = loaded ?: reload()
 
         fun reload(): JSONObject {
@@ -51,6 +51,15 @@ class UntranscribedConversationTest {
         override fun clips(): List<JSONObject> = index.getJSONArray("clips").objects()
         override fun speakers(): List<JSONObject> = index.getJSONArray("speakers").objects()
         override fun transcripts(): List<JSONObject> = index.optJSONArray("transcripts")?.objects().orEmpty()
+        override fun addSpeaker(speaker: JSONObject) { index.getJSONArray("speakers").put(speaker) }
+        override fun addTranscript(row: JSONObject) { array("transcripts").put(row) }
+        override fun conversations(): List<JSONObject> = index.optJSONArray("conversations")?.objects().orEmpty()
+        override fun addConversation(conversation: JSONObject) { array("conversations").put(conversation) }
+        override fun localVoiceState(): JSONObject? = index.optJSONObject(LOCAL_VOICE)
+        override fun setLocalVoiceState(state: JSONObject?) {
+            if (state == null) index.remove(LOCAL_VOICE) else index.put(LOCAL_VOICE, state)
+        }
+        private fun array(name: String) = index.optJSONArray(name) ?: JSONArray().also { index.put(name, it) }
         override fun exists(id: String): Boolean = pcmData.containsKey(id)
         override fun pcm(id: String): FloatArray = checkNotNull(pcmData[id]).copyOf()
 

@@ -30,7 +30,7 @@ class AudioBoundaryTest {
             .put("length", SAMPLE_RATE * 21).put("speaker", "fictional-speaker").put("done", true)))
         val me = JSONObject().put("id", "fictional-speaker").putVector("vector", voice)
             .put("me", true).put("seconds", 21).put("segments", 1).put("conversations", JSONArray())
-        disk.index.getJSONArray("speakers").put(me)
+        disk.addSpeaker(me)
         disk.commit(listOf(anchor), listOf(me))
     }
 
@@ -301,7 +301,7 @@ class AudioBoundaryTest {
         markMe(false)
         process()
         val ledger = AudioLedger(disk)
-        val saved = disk.index.getJSONArray("conversations").getJSONObject(0)
+        val saved = disk.conversations()[0]
         saved.put("userConfirmedClips", JSONArray(listOf(a.audioClipId(), b.audioClipId())))
         disk.save()
         disk.reload()
@@ -482,7 +482,7 @@ class AudioBoundaryTest {
         val id = clip.audioClipId()
         val transcript = JSONObject().put("recordId", "record:$id").put("clipId", id)
             .put("conversationId", "fictional-conversation").put("start", at).put("end", at + 30_000)
-        disk.index.put("transcripts", JSONArray().put(transcript))
+        disk.addTranscript(transcript)
         disk.save()
 
         disk.erasePeriod(at, at + 30_000)

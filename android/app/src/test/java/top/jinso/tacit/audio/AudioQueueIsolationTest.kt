@@ -37,7 +37,7 @@ class AudioQueueIsolationTest {
     private fun FakeAudioStore.add(offset: Long, level: Float, seconds: Int = 2) =
         addClip(start + offset, FloatArray(seconds * SAMPLE_RATE) { level })
 
-    private fun FakeAudioStore.clip(id: String): JSONObject = clips().single { it.audioClipId() == id }
+    private fun FakeAudioStore.clipAt(id: String): JSONObject = clips().single { it.audioClipId() == id }
 
     private fun confirm(store: FakeAudioStore, speech: SpeechEngine): Map<String, String> {
         AudioProcessor(store, Any(), speech).drain({ true }) { error("No transcription consent yet") }
@@ -66,7 +66,7 @@ class AudioQueueIsolationTest {
 
         assertEquals(listOf(first, second), published)
         assertEquals(listOf(true), retry)
-        assertEquals(1, store.clip(bad).getInt(AUDIO_FAILURES))
+        assertEquals(1, store.clipAt(bad).getInt(AUDIO_FAILURES))
         assertTrue(store.exists(bad))
     }
 
@@ -90,7 +90,7 @@ class AudioQueueIsolationTest {
         }
 
         assertEquals(listOf(first, second), published)
-        assertEquals(1, backing.clip(bad).getInt(AUDIO_FAILURES))
+        assertEquals(1, backing.clipAt(bad).getInt(AUDIO_FAILURES))
         assertTrue(backing.exists(bad))
     }
 
@@ -100,8 +100,8 @@ class AudioQueueIsolationTest {
                 val store = FakeAudioStore()
                 val bad = store.add(0, .1f)
                 val good = store.add(40_000, .2f)
-                store.saveClip(store.clip(bad).put("captureRun", "fictional-bad-run"))
-                store.saveClip(store.clip(good).put("captureRun", "fictional-good-run"))
+                store.saveClip(store.clipAt(bad).put("captureRun", "fictional-bad-run"))
+                store.saveClip(store.clipAt(good).put("captureRun", "fictional-good-run"))
                 val stage = if (failOnFlush) "flush" else "accept"
                 val failure = if (environment) IOException("VAD $stage unavailable")
                     else IllegalStateException("VAD $stage failure")
@@ -125,14 +125,14 @@ class AudioQueueIsolationTest {
 
                 if (environment) {
                     assertSame(failure, assertThrows(IOException::class.java) { drain() })
-                    assertEquals(0, store.clip(bad).optInt(AUDIO_FAILURES))
-                    assertFalse(store.clip(good).getBoolean("analyzed"))
+                    assertEquals(0, store.clipAt(bad).optInt(AUDIO_FAILURES))
+                    assertFalse(store.clipAt(good).getBoolean("analyzed"))
                 } else {
                     drain()
-                    assertEquals(1, store.clip(bad).optInt(AUDIO_FAILURES))
-                    assertFalse(store.clip(bad).getBoolean("analyzed"))
-                    assertTrue(store.clip(good).getBoolean("analyzed"))
-                    assertFalse(store.clip(good).has(AUDIO_FAILURES))
+                    assertEquals(1, store.clipAt(bad).optInt(AUDIO_FAILURES))
+                    assertFalse(store.clipAt(bad).getBoolean("analyzed"))
+                    assertTrue(store.clipAt(good).getBoolean("analyzed"))
+                    assertFalse(store.clipAt(good).has(AUDIO_FAILURES))
                 }
             }
         }
@@ -162,22 +162,22 @@ class AudioQueueIsolationTest {
 
             repeat(failures) { attempt ->
                 drain()
-                assertEquals(attempt + 1, store.clip(owner).getInt(AUDIO_FAILURES))
-                assertFalse("The owner must be analyzed again", store.clip(owner).getBoolean("analyzed"))
-                assertFalse("The successor must keep its pending analysis", store.clip(tail).getBoolean("analyzed"))
+                assertEquals(attempt + 1, store.clipAt(owner).getInt(AUDIO_FAILURES))
+                assertFalse("The owner must be analyzed again", store.clipAt(owner).getBoolean("analyzed"))
+                assertFalse("The successor must keep its pending analysis", store.clipAt(tail).getBoolean("analyzed"))
                 assertEquals(.2f, store.pcm(owner).last(), 0f)
                 assertEquals(.3f, store.pcm(tail).first(), 0f)
             }
 
             drain()
-            assertTrue(store.clip(tail).getBoolean("analyzed"))
+            assertTrue(store.clipAt(tail).getBoolean("analyzed"))
             if (failures == 1) {
-                val joined = store.clip(owner).getJSONArray("utterances").getJSONObject(1)
+                val joined = store.clipAt(owner).getJSONArray("utterances").getJSONObject(1)
                 assertEquals(AudioContinuation(tail, 4800), joined.audioContinuation())
-                assertEquals(AudioContinuation(owner, 4800), store.clip(tail).audioContinuation("previousAudio"))
+                assertEquals(AudioContinuation(owner, 4800), store.clipAt(tail).audioContinuation("previousAudio"))
             } else {
-                assertTrue(store.clip(owner).audioRetryExhausted())
-                val survivingSpeech = store.clip(tail).getJSONArray("utterances").getJSONObject(0)
+                assertTrue(store.clipAt(owner).audioRetryExhausted())
+                val survivingSpeech = store.clipAt(tail).getJSONArray("utterances").getJSONObject(0)
                 assertEquals(SAMPLE_RATE, survivingSpeech.getInt("start"))
             }
         }
@@ -208,7 +208,7 @@ class AudioQueueIsolationTest {
         process()
         process()
         assertEquals(4, calls)
-        assertEquals(4, store.clip(id).getInt(AUDIO_FAILURES))
+        assertEquals(4, store.clipAt(id).getInt(AUDIO_FAILURES))
         assertEquals(ManualTranscriptionStatus.FAILED, ledger.pendingTranscriptionStatuses()[conversation])
 
         reject = false
@@ -216,8 +216,8 @@ class AudioQueueIsolationTest {
         process()
         assertEquals(5, calls)
         assertEquals(listOf(id), published)
-        assertFalse(store.clip(id).has(AUDIO_FAILURES))
-        assertFalse(store.clip(id).has(AUDIO_RETRY_REQUESTED))
+        assertFalse(store.clipAt(id).has(AUDIO_FAILURES))
+        assertFalse(store.clipAt(id).has(AUDIO_RETRY_REQUESTED))
         assertTrue(store.exists(id))
     }
 
@@ -240,12 +240,12 @@ class AudioQueueIsolationTest {
         }
         assertEquals(R.string.recording_disabled, paused.messageId)
         assertEquals(ManualTranscriptionStatus.FAILED, ledger.pendingTranscriptionStatuses()[failure.id])
-        assertFalse(store.clip(id).optBoolean(AUDIO_RETRY_REQUESTED))
+        assertFalse(store.clipAt(id).optBoolean(AUDIO_RETRY_REQUESTED))
         assertEquals(setOf(id), ledger.retryConfirmedClips(failure.id, recordingEnabled = true))
 
         reject = false
         processor.drain({ true }) { error("Retrying analysis cannot authorize transcription") }
-        assertTrue(store.clip(id).getBoolean("analyzed"))
+        assertTrue(store.clipAt(id).getBoolean("analyzed"))
         assertTrue(ledger.pendingTranscriptionStatuses().isEmpty())
         assertFalse(ledger.listConversations().single().userConfirmed)
     }
@@ -286,7 +286,7 @@ class AudioQueueIsolationTest {
         val ledger = AudioLedger(store)
         repeat(3) { processor.drain({ true }) { error("Failed audio cannot publish") } }
         val conversation = ledger.listConversations().single()
-        assertEquals(3, store.clip(id).getInt(AUDIO_FAILURES))
+        assertEquals(3, store.clipAt(id).getInt(AUDIO_FAILURES))
         assertTrue(conversation.transcribePending)
         assertFalse(conversation.userConfirmed)
 
@@ -299,7 +299,7 @@ class AudioQueueIsolationTest {
         }
         assertEquals(R.string.recording_models_missing, modelMissing.messageId)
         assertEquals(ManualTranscriptionStatus.FAILED, ledger.pendingTranscriptionStatuses()[conversation.id])
-        assertFalse(store.clip(id).optBoolean(AUDIO_RETRY_REQUESTED))
+        assertFalse(store.clipAt(id).optBoolean(AUDIO_RETRY_REQUESTED))
         assertTrue(store.exists(id))
 
         store.dropPcm(id)
@@ -411,17 +411,17 @@ class AudioQueueIsolationTest {
         })
         fun process() = AudioProcessor(store, Any(), speech).drain({ true }) { error("Failed audio cannot publish") }
         repeat(2) { process() }
-        val lastAttempt = store.clip(id).getLong(AUDIO_LAST_ATTEMPT)
+        val lastAttempt = store.clipAt(id).getLong(AUDIO_LAST_ATTEMPT)
         assertTrue(lastAttempt > 0L)
 
         store.reload()
-        assertEquals(2, store.clip(id).getInt(AUDIO_FAILURES))
-        assertEquals(lastAttempt, store.clip(id).getLong(AUDIO_LAST_ATTEMPT))
+        assertEquals(2, store.clipAt(id).getInt(AUDIO_FAILURES))
+        assertEquals(lastAttempt, store.clipAt(id).getLong(AUDIO_LAST_ATTEMPT))
         process()
         store.reload()
         process()
         assertEquals(3, calls)
-        assertEquals(3, store.clip(id).getInt(AUDIO_FAILURES))
+        assertEquals(3, store.clipAt(id).getInt(AUDIO_FAILURES))
         assertEquals(ManualTranscriptionStatus.FAILED, AudioLedger(store).pendingTranscriptionStatuses()[id])
     }
 }

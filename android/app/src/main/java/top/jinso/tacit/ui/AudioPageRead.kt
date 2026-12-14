@@ -64,7 +64,7 @@ internal fun rememberRecordedConversations(
         if (vault == null || !active) return@LaunchedEffect
         owner?.lifecycle?.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             merge(audio.changes, vault.changes).collectLatest {
-                // A cold process decrypts every clip file before the full read returns (~6 s on a real phone).
+                // The full read waits for the whole index (and once, for its migration from the old files).
                 // Until then show the text grouped by conversation; voice prompts wait for the full read.
                 if (reading.recorded == null) {
                     val early = try {

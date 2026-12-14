@@ -102,16 +102,15 @@ internal class DemoLocalConversations(
     }
 
     private fun rememberTranscript(clipId: String, record: HistoryRecord) {
-        if (audio.transcripts().any { it.getString("recordId") == record.id }) return
-        val previous = audio.index.optJSONArray("transcripts")
+        if (audio.transcript(record.id) != null) return
         // Use the retained text path for a published recording whose original PCM is unavailable.
         val row = JSONObject().put("recordId", record.id).put("clipId", clipId).put("conversationId", clipId)
             .put("start", record.start).put("end", requireNotNull(record.end)).put("utterances", JSONArray())
-        audio.index.put("transcripts", JSONArray(audio.transcripts() + row))
+        audio.addTranscript(row)
         try {
             audio.save()
         } catch (error: Exception) {
-            audio.index.put("transcripts", previous)
+            runCatching { audio.erase(emptySet(), { false }) { it === row } }
             throw error
         }
     }

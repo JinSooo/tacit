@@ -89,8 +89,8 @@ class AudioMetadataRecoveryTest {
     private fun audioStore(): Pair<File, EncryptedAudioStore> {
         val dir = temp.newFolder()
         val openKey: (File) -> SecretKeySpec = { SecretKeySpec(ByteArray(32) { 1 }, "AES") }
-        EncryptedAudioStore(dir, openKey).clear() // Initialize the wrapped key before adding test files.
-        return dir to EncryptedAudioStore(dir, openKey)
+        jvmAudioStore(dir, openKey).clear() // Initialize the wrapped key before adding test files.
+        return dir to jvmAudioStore(dir, openKey)
     }
 
     private fun damagedClip(dir: File, suffix: String, modified: Long): Pair<File, File> {
@@ -105,7 +105,7 @@ class AudioMetadataRecoveryTest {
 
     private fun EncryptedAudioStore.addUnconfirmedVoice() {
         val voice = JSONObject().put("id", "fictional-speaker")
-        index.getJSONArray("speakers").put(voice)
+        addSpeaker(voice)
         saveSpeakers(listOf(voice))
     }
 

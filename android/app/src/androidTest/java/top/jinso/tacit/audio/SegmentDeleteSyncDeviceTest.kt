@@ -78,8 +78,8 @@ class SegmentDeleteSyncDeviceTest {
                 saved.put(JSONObject(row.toString()).put("text",text).put("label",1))
                 clip.getJSONArray("utterances").put(row.put("record",root).put("done",true))
             }
-            store.index.put("transcripts",JSONArray().put(JSONObject().put("recordId",root).put("clipId",clipId)
-                .put("conversationId","synthetic").put("start",epoch).put("end",epoch+6000).put("utterances",saved)))
+            store.addTranscript(JSONObject().put("recordId",root).put("clipId",clipId)
+                .put("conversationId","synthetic").put("start",epoch).put("end",epoch+6000).put("utterances",saved))
             store.save(clip)
             val timeline = TimelineCache(EncryptedTimelineDisk(context))
             timeline.bind(owner)
