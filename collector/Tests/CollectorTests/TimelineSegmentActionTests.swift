@@ -117,3 +117,68 @@ private struct SegmentActionFixtures: Decodable {
     #expect(operations == ["segment.correct", "segment.delete"])
   }
 }
+
+/// Holds each delete request until the test answers it.
+private final class DeleteGate: @unchecked Sendable {
+  private let lock = NSLock()
+  private var waiting: CheckedContinuation<Int, Never>?
+  var hasRequest: Bool { lock.withLock { waiting != nil } }
+  func wait() async -> Int { await withCheckedContinuation { c in lock.withLock { waiting = c } } }
+  func answer(_ status: Int) { lock.withLock { let c = waiting; waiting = nil; return c }?.resume(returning: status) }
+}
+
+@MainActor private func eventually(_ condition: () -> Bool) async throws {
+  for _ in 0..<400 where !condition() { try await Task.sleep(for: .milliseconds(5)) }
+  #expect(condition())
+}
+
+// 2026-12-14 user report: confirming a deletion kept the sheet open for 5–10 seconds while the backend
+// waited on its write lock. The sheet now closes at once and the segment stays out of the lists.
+@MainActor @Test func confirmedSegmentDeletionLeavesAtOnceAndComesBackOnlyOnFailure() async throws {
+  let suite = "test.tacit.segment-delete.\(UUID())"
+  let defaults = try #require(UserDefaults(suiteName: suite))
+  defer { defaults.removePersistentDomain(forName: suite) }
+  let gate = DeleteGate()
+  let api = HubAPI(base: { URL(string: "http://fixture.invalid")! }, token: { nil }, busyRetryDelays: [], deviceAction: { op, _, _, _ in
+    let response: [String: DeviceJSON]
+    if op == "segment.delete" {
+      let status = await gate.wait()
+      guard status == 200 else { throw HubError(status: status) }
+      response = ["deleted": .int(1)]
+    } else {
+      response = ["events": .array([])]
+    }
+    return try DeviceResponsePayload(status: 200, body: response, bodyData: JSONEncoder().encode(response))
+  })
+  let store = ViewerStore(api: api, device: "fixture", controls: nil, preferences: defaults)
+  await store.adminCheck.refresh(using: api)
+  let item = try HubJSON.decoder().decode(DayDiary.Item.self, from: Data("""
+    {"id":"archive","title":"Fictional archive","description":"Inspect the map","t_start":"2026-12-10T09:10:00Z","t_end":"2026-12-10T09:12:00Z",
+     "record_ids":["fixture-record"],"active_seconds":0,"sources":[],"apps":[],"evidence":[]}
+    """.utf8))
+  let day = try #require(TimelineDay.date("2026-12-10"))
+
+  for status in [429, 200] {
+    store.openSegmentAction(.delete, item: item, on: day)
+    let request = try #require(store.segmentActionRequest)
+    let revision = store.revision
+    store.startSegmentDeletion(request.target)
+    #expect(store.segmentActionRequest == nil)
+    #expect(store.isDeletingSegment(item, on: day))
+    try await eventually { gate.hasRequest }
+    // Still waiting on the backend: nothing comes back yet.
+    #expect(store.isDeletingSegment(item, on: day))
+    gate.answer(status)
+    if status == 200 {
+      try await eventually { store.revision == revision + 1 }
+      #expect(store.isDeletingSegment(item, on: day))
+      #expect(store.segmentActionNotice == nil)
+    } else {
+      try await eventually { store.segmentActionNotice != nil }
+      #expect(!store.isDeletingSegment(item, on: day))
+      #expect(store.segmentActionNotice == L10n.segmentDeleteLimit)
+      #expect(store.revision == revision)
+      store.segmentActionNotice = nil
+    }
+  }
+}

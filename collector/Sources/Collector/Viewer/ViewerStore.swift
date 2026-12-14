@@ -412,6 +412,8 @@ struct HistoryRecordFocus: Equatable {
   var segmentCutFlow: SegmentCutFlow?
   var segmentActionRequest: SegmentActionRequest?
   var segmentActionNotice: String?
+  /// Segments whose deletion was confirmed; lists leave them out while the backend finishes.
+  var deletingSegments: Set<String> = []
   var issueReportRequest: IssueReportRequest?
   @ObservationIgnored var localDiagnosticHistory: OperationRecorder?
   @ObservationIgnored var recordDiagnosticButton: (DiagnosticButton) -> Void = { _ in }
