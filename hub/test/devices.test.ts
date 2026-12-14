@@ -2757,7 +2757,11 @@ test("设备日记和项目时间线下推精确区间，响应放不下时仍�
     expect(byProject.body.days).toEqual([{ date, items: [previous.detail!.items[1]!, previous.detail!.items[0]!] }]);
 
     const projection = new Projection(hub.db, now);
-    for (const full of [previousChange, todayChange]) {
+    // The hub's 250 ms projection timer may publish today's draft again after the pull above, as a newer
+    // change. Compare against the current version, read synchronously so no timer can run in between.
+    const latest = projection.pull(viewer.device!, { cursor: 0, epoch: synced.body.epoch, limit: 200 }).changes;
+    for (const { kind, id } of [previousChange, todayChange]) {
+      const full = latest.find(change => change.kind === kind && change.id === id)!;
       const compact = structuredClone(full);
       const payload = compact.data as DayPayload;
       for (const row of [...(payload.detail?.items ?? []), ...(payload.drafts ?? [])]) delete row.active_intervals;

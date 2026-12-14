@@ -927,15 +927,17 @@ test("真实信箱分页和主动推送：先撤回旧下行正文，再放无�
     store.upsertDay({ date, detail: {
       record_ids: [record.id], items: [{ ...projectionItem(record), t_end, active_intervals }],
     } });
-    const pushed = async (kind: string, timeout?: number) => await eventually(async () => {
+    const pushed = async (kind: string, timeout?: number, wanted = (_: Record<string, unknown>) => true) => await eventually(async () => {
       for (const message of await list(config)) {
         const response = await remote(config, config.down, "GET", message.id);
         if (response.status !== 200) continue;
         const value = await viewer.openPayload<Record<string, unknown>>(await response.json() as ResponseEnvelope, message.id);
-        if (value.kind === kind) return { message, value };
+        if (value.kind === kind && wanted(value)) return { message, value };
       }
     }, timeout);
-    const delta = await pushed("projection.delta");
+    // Right after pairing the hub may already push a delta for today alone; the push that carries the new
+    // record replaces it moments later. Wait for that one instead of taking whichever delta is listed first.
+    const delta = await pushed("projection.delta", undefined, value => JSON.stringify(value).includes(record.body));
     expect(JSON.stringify(delta.value)).toContain(record.body);
     expect(delta.value.changes).toContainEqual(expect.objectContaining({
       kind: "day", id: date, data: expect.objectContaining({
