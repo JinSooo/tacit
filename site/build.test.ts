@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import demo from "../schema/fixtures/docs-demo/day.json";
+import demo from "./film-day.json";
 import {
   applyDownloadTokens,
   applyReleaseTokens,
@@ -609,8 +609,14 @@ describe("发布页与文档的用户路径", () => {
   for (const lang of ["zh", "en"] as const) {
     const page = (path: string) => readFileSync(join(distDir, lang, path, "index.html"), "utf8");
 
-    test(`${lang} — 时间线、搜索和 Agent 引用能追溯到客户端内置的地图内测记录`, () => {
+    test(`${lang} — 首页和 README 能回到短片中的模型对比与访谈原话`, () => {
       const home = page("");
+      const readme = readFileSync(join(repoRoot, lang === "zh" ? "README.md" : "README.en.md"), "utf8");
+      expect(readme).toContain(`href="https://tacit.jinso.top/${lang}/#film"`);
+      expect(home).toContain('href="#film"');
+      const player = home.match(/<video\b[^>]*>/)?.[0];
+      expect(player).toContain(`poster="../assets/film/tacit-${lang}.jpg"`);
+      expect(player).toContain(`src="../assets/film/tacit-${lang}.mp4"`);
       const text = (selector: string) => {
         const rows: string[] = [];
         new HTMLRewriter().on(selector, {
@@ -620,15 +626,16 @@ describe("发布页与文档的用户路径", () => {
         return rows;
       };
 
-      const map = demo.activities.filter(activity => activity.id === "docs-map-chat" || activity.id === "docs-map-call");
+      const matches = demo.activities.filter(activity => activity.recordIds.some(id => demo.search.records.includes(id)));
       // The wave can surface any utterance, including later lines of the same recording.
-      const lines = map.flatMap(activity => activity.lines).sort((a, b) => a.time.localeCompare(b.time));
-      expect(text("#source time")).toEqual(lines.map(line => (lang === "zh" ? "12月2日" : "Dec2") + line.time));
+      const sources = matches.filter(activity => activity.kind !== "note");
+      const lines = sources.flatMap(activity => activity.lines).sort((a, b) => a.time.localeCompare(b.time));
+      expect(text("#source time")).toEqual(lines.map(line => (lang === "zh" ? "12月13日" : "Dec13") + line.time));
       expect(text("#source blockquote")).toEqual(lines.map(line => line.text[lang].replace(/\s/g, "")));
+      for (const source of sources) expect(readme).toContain(source.lines[0]!.text[lang]);
 
-      // Search, timeline and the agent's draft cite the first utterance of the call.
-      const records = map.flatMap(activity => activity.kind === "audio" ? activity.lines.slice(0, 1) : activity.lines)
-        .sort((a, b) => a.time.localeCompare(b.time));
+      // Search and timeline also include the note about the next test.
+      const records = matches.map(activity => activity.lines[0]!).sort((a, b) => a.time.localeCompare(b.time));
       const times = records.map(line => line.time);
       const quotes = records.map(line => line.text[lang].replace(/\s/g, ""));
       expect(text("#app-timeline li")).toEqual(quotes.map((quote, i) => times[i] + quote).reverse());
@@ -637,7 +644,7 @@ describe("发布页与文档的用户路径", () => {
       const keyword = text("#app-search h3")[0]!;
       const hits = text("#app-search li");
       const evidence = [...text("#ai blockquote p"), ...text("#agents blockquote p")];
-      expect(keyword).toBeTruthy();
+      expect(keyword).toBe(demo.search.query[lang]);
       expect(hits).toHaveLength(quotes.filter(quote => quote.includes(keyword)).length);
       expect(evidence).toHaveLength(lines.length);
       for (const [i, line] of lines.entries()) {

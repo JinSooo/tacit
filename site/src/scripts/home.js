@@ -14,6 +14,23 @@ new IntersectionObserver(([entry]) => {
   mast.toggleAttribute("data-download", entry.boundingClientRect.bottom <= mast.offsetHeight);
 }, { rootMargin: "-" + mast.offsetHeight + "px 0px 0px" }).observe(buttons);
 
+// Keep native controls without JS. With JS, the whole poster is a play button.
+const film = document.getElementById("film");
+const poster = document.querySelector(".film button");
+function playFilm() {
+  poster.hidden = true;
+  film.controls = true;
+  film.focus({ preventScroll: true });
+  film.play().catch(() => {}); // Native controls remain available if playback is blocked.
+}
+poster.addEventListener("click", playFilm);
+film.controls = false;
+poster.hidden = false;
+document.querySelector('.hero a[href="#film"]').addEventListener("click", event => {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  playFilm();
+});
+
 // Keep the example views keyboard-accessible without moving focus into the page.
 const tabs = [...document.querySelectorAll("[data-app] [role=tab]")];
 function selectTab(tab) {

@@ -11,50 +11,63 @@
     </div>
     <div class="exchange">
       <p class="example-label">换个对话，也能接着做。</p>
-      <p class="question">帮我写条离线地图的内测通知。</p>
-      <p class="reply"><a href="#beta-date">周五</a>发安卓版内测包。<span>离线地图</span><a href="#beta-pack">一个省一个包</a>，<span>请用<a href="#beta-network">移动数据</a></span>试一次下载。</p>
-      <a class="check" href="#ai">核对三条原话 <span aria-hidden="true">↓</span></a>
+      <p class="question">实时字幕，咱们用哪个模型？</p>
+      <p class="reply"><span>会中用<a href="#caption-speed">小模型</a>出字幕，跟上发言。</span><span>会后用<a href="#caption-names">大模型</a>，把人名再核一遍。</span></p>
+      <div class="more">
+        <a href="#film"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4Z" fill="currentColor" stroke-linejoin="round"/></svg>看 39 秒短片</a>
+        <a href="#ai">核对原话 <span aria-hidden="true">↓</span></a>
+      </div>
     </div>
   </header>
 
-  <figure class="stage" id="hero-sheet" aria-label="示例记录，离线地图内测">
+  <figure class="stage" id="hero-sheet" aria-label="虚构示例，给实时字幕选模型">
     <canvas class="wave" aria-hidden="true"></canvas>
-    <ol class="memories" id="source" aria-label="12 月 2 日的记录，选择一缕线查看原话">
+    <ol class="memories" id="source" aria-label="12 月 13 日的记录，选择一缕线查看原话">
       <li>
-        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="when-1012" aria-describedby="quote-1012"></button>
+        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="when-0936" aria-describedby="quote-0936"></button>
         <div class="excerpt">
-          <div class="source" id="when-1012"><svg aria-hidden="true"><use href="assets/sources.svg#chat"/></svg>聊天<time datetime="2026-12-02T10:12">12 月 2 日　10:12</time></div>
-          <blockquote id="quote-1012"><span>安卓版内测包准备好了，</span><span><em>周五</em>发可以吗？</span></blockquote>
+          <div class="source" id="when-0936"><svg aria-hidden="true"><use href="assets/sources.svg#ai"/></svg>我 · Claude Code<time datetime="2026-12-13T09:36">12 月 13 日　09:36</time></div>
+          <blockquote id="quote-0936"><span>同一段录音，小模型出字幕<em>快了两秒</em>。</span><span>大模型认人名更准。</span></blockquote>
         </div>
       </li>
       <li>
-        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="when-1020" aria-describedby="quote-1020"></button>
+        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="when-0947" aria-describedby="quote-0947"></button>
         <div class="excerpt">
-          <div class="source" id="when-1020"><svg aria-hidden="true"><use href="assets/sources.svg#chat"/></svg>聊天<time datetime="2026-12-02T10:20">12 月 2 日　10:20</time></div>
-          <blockquote id="quote-1020"><span><em>周五</em>可以，请测试者</span><span>用<em>移动数据</em>试一次地图下载。</span></blockquote>
+          <div class="source" id="when-0947"><svg aria-hidden="true"><use href="assets/sources.svg#ai"/></svg>Claude Code<time datetime="2026-12-13T09:47">12 月 13 日　09:47</time></div>
+          <blockquote id="quote-0947"><span>用户看直播时和</span><span>读文字稿时，最在意的是<em>同一件事</em>吗？</span></blockquote>
         </div>
       </li>
       <li>
-        <button class="thread" type="button" disabled aria-pressed="true" aria-labelledby="when-1310" aria-describedby="quote-1310"></button>
+        <button class="thread" type="button" disabled aria-pressed="true" aria-labelledby="when-1523" aria-describedby="quote-1523"></button>
         <div class="excerpt">
-          <div class="source" id="when-1310"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg>手机录音<time datetime="2026-12-02T13:10">12 月 2 日　13:10</time></div>
-          <blockquote id="quote-1310"><span>离线下载先按省做，</span><span><em>一个省一个包</em>。</span></blockquote>
+          <div class="source" id="when-1523"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg>手机录音 · 受访者<time datetime="2026-12-13T15:23">12 月 13 日　15:23</time></div>
+          <blockquote id="quote-1523"><span>开会时，字幕得跟上。</span><span>会后看稿，<em>人名可别写错</em>。</span></blockquote>
         </div>
       </li>
       <li>
-        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="when-1313" aria-describedby="quote-1313"></button>
+        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="when-1524" aria-describedby="quote-1524"></button>
         <div class="excerpt">
-          <div class="source" id="when-1313"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg>手机录音<time datetime="2026-12-02T13:13">12 月 2 日　13:13</time></div>
-          <blockquote id="quote-1313"><span>能在开始下载前</span><span>显示<em>包的大小</em>吗？</span></blockquote>
+          <div class="source" id="when-1524"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg>手机录音 · 我<time datetime="2026-12-13T15:24">12 月 13 日　15:24</time></div>
+          <blockquote id="quote-1524"><em>人名写错</em>会有什么影响？</blockquote>
         </div>
       </li>
       <li>
-        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="when-1316" aria-describedby="quote-1316"></button>
+        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="when-1529" aria-describedby="quote-1529"></button>
         <div class="excerpt">
-          <div class="source" id="when-1316"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg>手机录音<time datetime="2026-12-02T13:16">12 月 2 日　13:16</time></div>
-          <blockquote id="quote-1316"><span>可以。城市级地图包</span><span>放到<em>下个版本</em>。</span></blockquote>
+          <div class="source" id="when-1529"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg>手机录音 · 受访者<time datetime="2026-12-13T15:29">12 月 13 日　15:29</time></div>
+          <blockquote id="quote-1529"><em>谁来跟进</em>这件事，就说不清了。</blockquote>
         </div>
       </li>
     </ol>
   </figure>
+
+  <div class="film">
+    <video id="film" controls playsinline preload="none" width="1920" height="1080" aria-label="Tacit 产品短片，给实时字幕选模型，39 秒"
+           poster="assets/film/tacit-zh.jpg" src="assets/film/tacit-zh.mp4">
+      <a href="assets/film/tacit-zh.mp4">看 39 秒短片</a>
+    </video>
+    <button type="button" hidden aria-label="播放 Tacit 短片，39 秒">
+      <span><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 2v12L14 8Z" fill="currentColor"/></svg>0:39</span>
+    </button>
+  </div>
 </section>

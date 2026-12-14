@@ -1,0 +1,232 @@
+{
+  "date": "2026-12-13",
+  "timeZone": "Asia/Shanghai",
+  "device": {
+    "id": "mac",
+    "name": {
+      "zh": "工作室 Mac",
+      "en": "Studio Mac"
+    }
+  },
+  "summary": {
+    "zh": "上午比较了两个字幕模型，下午听试用者聊了开会和看稿时的不同需求。",
+    "en": "Tested two captioning models in the morning and interviewed a user about live meetings and transcripts in the afternoon."
+  },
+  "projects": [
+    {
+      "id": "demo-live",
+      "name": {
+        "zh": "回声",
+        "en": "Echo"
+      },
+      "repo": "/Users/demo/projects/echo",
+      "brief": {
+        "zh": "给线上会议做实时字幕。",
+        "en": "Live captions for online meetings."
+      },
+      "thread": {
+        "id": "demo-caption-choice",
+        "title": {
+          "zh": "给实时字幕选模型",
+          "en": "Choose a model for live captions"
+        },
+        "brief": {
+          "zh": "比较了两个模型，了解了用户的使用习惯。",
+          "en": "Compared two models and interviewed a user."
+        }
+      }
+    }
+  ],
+  "expandedActivity": "demo-caption-interview",
+  "search": {
+    "query": {
+      "zh": "字幕",
+      "en": "captions"
+    },
+    "record": "01KBEAC0000000000000000001",
+    "records": [
+      "01KBEAC0000000000000000001",
+      "01KBEAC0000000000000000005",
+      "01KBEAC0000000000000000008"
+    ]
+  },
+  "activities": [
+    {
+      "id": "demo-caption-test",
+      "kind": "claude",
+      "start": "09:36",
+      "end": "09:47",
+      "title": {
+        "zh": "比较两个字幕模型",
+        "en": "Compared two captioning models"
+      },
+      "recordIds": [
+        "01KBEAC0000000000000000001"
+      ],
+      "lines": [
+        {
+          "time": "09:36",
+          "speaker": "self",
+          "text": {
+            "zh": "同一段录音，小模型出字幕快了两秒。大模型认人名更准。",
+            "en": "The smaller model showed captions two seconds sooner. The larger model got more names right."
+          }
+        },
+        {
+          "time": "09:47",
+          "speaker": "ai",
+          "text": {
+            "zh": "用户看直播时和读文字稿时，最在意的是同一件事吗？",
+            "en": "Do people want the same thing from live captions and a written transcript?"
+          }
+        }
+      ],
+      "project": "demo-live",
+      "summary": {
+        "zh": "小模型快了两秒，大模型识别人名更准。",
+        "en": "The smaller model was two seconds faster. The larger one got more names right."
+      }
+    },
+    {
+      "id": "demo-interview-plan",
+      "kind": "chat",
+      "start": "10:12",
+      "end": "10:18",
+      "title": {
+        "zh": "约好下午做访谈",
+        "en": "Scheduled an afternoon interview"
+      },
+      "recordIds": [
+        "01KBEAC0000000000000000002",
+        "01KBEAC0000000000000000003"
+      ],
+      "lines": [
+        {
+          "time": "10:12",
+          "speaker": "teammate",
+          "text": {
+            "zh": "下午能聊十分钟吗？",
+            "en": "Do you have ten minutes this afternoon?"
+          }
+        },
+        {
+          "time": "10:18",
+          "speaker": "self",
+          "text": {
+            "zh": "好，三点过后见。",
+            "en": "Yes, see you just after three."
+          }
+        }
+      ],
+      "project": "demo-live",
+      "summary": {
+        "zh": "下午请试用者聊聊开会时和散会后的使用习惯。",
+        "en": "Ask how people use the app during and after a meeting."
+      }
+    },
+    {
+      "id": "demo-caption-interview",
+      "kind": "audio",
+      "start": "15:23",
+      "end": "15:30",
+      "title": {
+        "zh": "实时字幕和会后文字稿",
+        "en": "Live captions and meeting transcripts"
+      },
+      "recordIds": [
+        "01KBEAC0000000000000000005"
+      ],
+      "lines": [
+        {
+          "time": "15:23",
+          "speaker": "guest",
+          "text": {
+            "zh": "开会时，字幕得跟上。会后看稿，人名可别写错。",
+            "en": "I need captions that keep up. In the transcript, get the names right."
+          }
+        },
+        {
+          "time": "15:24",
+          "speaker": "self",
+          "text": {
+            "zh": "人名写错会有什么影响？",
+            "en": "What happens if a name is wrong?"
+          }
+        },
+        {
+          "time": "15:29",
+          "speaker": "guest",
+          "text": {
+            "zh": "谁来跟进这件事，就说不清了。",
+            "en": "We can’t tell who’s following up."
+          }
+        }
+      ],
+      "project": "demo-live",
+      "summary": {
+        "zh": "开会时想跟上发言，散会后需要核对人名。",
+        "en": "Keep up with live speech and get names right in the transcript."
+      }
+    },
+    {
+      "id": "demo-reading",
+      "kind": "chat",
+      "start": "16:34",
+      "end": "16:39",
+      "title": {
+        "zh": "准备下一轮样本",
+        "en": "Prepared the next round of samples"
+      },
+      "recordIds": [
+        "01KBEAC0000000000000000004",
+        "01KBEAC0000000000000000009"
+      ],
+      "lines": [
+        {
+          "time": "16:34",
+          "speaker": "teammate",
+          "text": {
+            "zh": "有几个人同时说话的样本吗？",
+            "en": "Do we have a sample with overlapping speech?"
+          }
+        },
+        {
+          "time": "16:39",
+          "speaker": "self",
+          "text": {
+            "zh": "有，我去整理一下。",
+            "en": "Yes, I’ll get one ready."
+          }
+        }
+      ],
+      "project": "demo-live",
+      "summary": {
+        "zh": "挑一段多人讨论，补充不同语速的样本。",
+        "en": "Include speakers who talk at different speeds."
+      }
+    },
+    {
+      "id": "demo-notebook",
+      "kind": "note",
+      "start": "17:02",
+      "end": "17:02",
+      "title": {
+        "zh": "再测一段圆桌讨论",
+        "en": "Try a panel discussion"
+      },
+      "recordIds": [
+        "01KBEAC0000000000000000008"
+      ],
+      "lines": [
+        {
+          "time": "17:02",
+          "speaker": "self",
+          "text": {
+            "zh": "给字幕模型再测一段圆桌讨论。",
+            "en": "Test the captions on a panel discussion."
+          }
+        }
+      ]
+    }
+  ]
+}

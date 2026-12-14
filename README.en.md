@@ -1,4 +1,4 @@
-<!-- source: README.md @ f48f0eef8c8dc58158322e00fe4e3e0a7b85f31b -->
+<!-- source: README.md @ 6a7a8a8db288fa2ee507dd04399e0cec74e9a165 -->
 
 <p align="center">
   <picture>
@@ -9,32 +9,41 @@
 
 <p align="center"><a href="README.md">简体中文</a> · <b>English</b></p>
 
-<h3 align="center">Find the conversation behind a decision.</h3>
+<h3 align="center">Find what was said. Pick up where you left off.</h3>
 
-<p align="center">Your AI conversations, chats and recordings in one daily timeline, encrypted on your devices.</p>
+<p align="center">Search your chats, transcripts and AI conversations in one timeline, encrypted on your devices.</p>
 
 <p align="center">
   <a href="https://tacit.jinso.top/en/download/"><b>Download</b></a> ·
+  <a href="https://tacit.jinso.top/en/#film">▶ Watch the 39-second film</a> ·
   <a href="https://tacit.jinso.top/en/">Website</a> ·
   <a href="https://tacit.jinso.top/en/docs/">Quick start</a>
 </p>
 
 <p align="center">
-  <picture>
-    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/readme/excerpt-en-dark.png">
-    <source media="(max-width: 600px)" srcset="assets/readme/excerpt-en-light.png">
-    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-en-dark.png">
-    <img src="assets/readme/hero-en-light.png" width="752" alt="The 1:10 pm recording on the Mac timeline. “Let’s start with one offline download per province.”">
-  </picture>
+  <a href="https://tacit.jinso.top/en/#film">
+    <picture>
+      <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/readme/excerpt-en-dark.png">
+      <source media="(max-width: 600px)" srcset="assets/readme/excerpt-en-light.png">
+      <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-en-dark.png">
+      <img src="assets/readme/hero-en-light.png" width="752" alt="Watch the Tacit film. The 15:23 interview on the Mac timeline reads “I need captions that keep up. In the transcript, get the names right.”">
+    </picture>
+  </a>
 </p>
 
 ## Why Tacit
 
-You settled on a plan in a meeting and worked through the details in several AI chats. A week later, you remember a phrase, but where did you say it?
+In the film, the team behind a fictional meeting app called Echo is choosing a model for live captions. The test results are in Claude Code. The user interview is on a phone.
 
-- **Browse by day.** On Mac, Tacit can read sessions from ten tools including Claude Code and Codex. WeChat capture is off by default and covers the open chat on Mac when enabled.
-- **Check the original.** Search for a phrase and open the matching activity to read the conversation or transcript.
-- **Resume the work.** Ask a connected assistant to look up the last decision and its source in a new chat.
+Search Tacit for **captions** to find both records.
+
+> **09:36 · Claude Code · Test notes**<br>
+> The smaller model showed captions two seconds sooner. The larger model got more names right.
+>
+> **15:23 · Phone recording · Guest**<br>
+> I need captions that keep up. In the transcript, get the names right.
+
+Open either record to read the surrounding conversation. On Mac, Tacit can record sessions from ten tools including Claude Code and Codex. WeChat capture is off by default and covers the open chat when enabled.
 
 ## Get started
 
@@ -49,11 +58,15 @@ On Mac, select an activity on today’s timeline to read the original. If it’s
 
 ## Ask an AI assistant to check your records
 
-On Mac, connect an MCP-compatible tool in **Settings › AI**. For the recording above, try this question.
+Connect an MCP-compatible tool in **Settings › AI** on Mac. In the film, a new chat starts with a single question.
 
-> Search Tacit for “province”. Did we decide to offer offline maps by province or by city in the first release? Show me the original conversation.
+> Which model should we use for live captions?
 
-The 1:10 pm recording reads, “Let’s start with one offline download per province.” The assistant decides whether to query Tacit. Check its read history in **Settings › Privacy**. Tools can append records on explicit request but cannot change or delete existing ones. [Connection guide](docs/ai-tools-and-models.md)
+After looking up the two records above, the agent makes a recommendation.
+
+> Use the smaller model for live captions. Afterward, let the larger model check names.
+
+The agent decides whether to query Tacit. Check its read history in **Settings › Privacy**. Tools can append records on explicit request but cannot change or delete existing ones. [Connection guide](docs/ai-tools-and-models.md)
 
 ## Where your records go
 

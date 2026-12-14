@@ -48,7 +48,7 @@ test("左侧收细，右侧展开双峰，流光只在画布外回到左侧", ()
 });
 
 test("两趟随机展示五条原话，每趟从早到晚，换轮或手动查看后不接着播同一句", () => {
-  const records = ["10:12", "10:20", "13:10", "13:13", "13:16"];
+  const records = ["09:36", "09:47", "15:23", "15:24", "15:29"];
   const first = new Set<string>();
   for (let choices = 0; choices < 8; choices++) {
     let bit = 0;
@@ -72,7 +72,7 @@ test("两趟随机展示五条原话，每趟从早到晚，换轮或手动查�
       expect([2, 3]).toContain(resets[0]);
       expect(played.toSorted()).toEqual(records);
     }
-    expect(next(records, ["13:13"], "13:13")).not.toBe("13:13");
+    expect(next(records, ["15:24"], "15:24")).not.toBe("15:24");
   }
   expect(first.size).toBeGreaterThan(1);
 });

@@ -36,16 +36,17 @@
 .chapter .link:hover, .closing .link:hover { text-decoration: underline; }
 .chapter svg { width: 24px; height: 24px; flex: none; color: var(--highlight); }
 
-/* The first message proposes a date. Keep its confirmation in view too. */
+/* Each recommendation pairs a test result with a line from the interview. */
 .chapter .aside, .records span, .answer-source span {
   display: block; font: 400 14px/1.75 var(--sans); color: var(--muted);
 }
 .answer-source { align-self: center; color: var(--ink); }
 .answer-source p + p { margin-top: 24px; }
 .answer-source [id] { scroll-margin-top: min(28svh, 232px); }
-.answer-source #beta-pack { scroll-margin-top: min(40svh, 320px); }
 .answer-source em { font-style: normal; }
-#beta-date:target em, #beta-date:target + p em:first-of-type, .answer-source em:target {
+.answer-source em:target, .answer-source p:target em,
+.answer-source:has(#caption-speed:target) .live,
+.answer-source:has(#caption-names:target) .transcript {
   color: var(--highlight);
   font-weight: 600;
   background: var(--accent-soft);

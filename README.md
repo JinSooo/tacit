@@ -7,32 +7,41 @@
 
 <p align="center"><b>简体中文</b> · <a href="README.en.md">English</a></p>
 
-<h3 align="center">在时间线上，找回当时的原话。</h3>
+<h3 align="center">找回原话，接着往下做。</h3>
 
-<p align="center">AI 对话、聊天和录音，按天排列，在本机加密。</p>
+<p align="center">聊天、录音转写和 AI 对话，汇成一条可搜索的时间线，在本机加密保存。</p>
 
 <p align="center">
   <a href="https://tacit.jinso.top/zh/download/"><b>下载</b></a> ·
+  <a href="https://tacit.jinso.top/zh/#film">▶ 看 39 秒短片</a> ·
   <a href="https://tacit.jinso.top/zh/">官网</a> ·
   <a href="https://tacit.jinso.top/zh/docs/">快速开始</a>
 </p>
 
 <p align="center">
-  <picture>
-    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/readme/excerpt-zh-dark.png">
-    <source media="(max-width: 600px)" srcset="assets/readme/excerpt-zh-light.png">
-    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-zh-dark.png">
-    <img src="assets/readme/hero-zh-light.png" width="752" alt="Mac 时间线中展开了 13:10 的录音，原话是“离线下载先按省做，一个省一个包。”">
-  </picture>
+  <a href="https://tacit.jinso.top/zh/#film">
+    <picture>
+      <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/readme/excerpt-zh-dark.png">
+      <source media="(max-width: 600px)" srcset="assets/readme/excerpt-zh-light.png">
+      <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-zh-dark.png">
+      <img src="assets/readme/hero-zh-light.png" width="752" alt="观看 Tacit 短片。Mac 时间线里 15:23 的访谈原话是“开会时，字幕得跟上。会后看稿，人名可别写错。”">
+    </picture>
+  </a>
 </p>
 
 ## 为什么做 Tacit
 
-上周开会定了一个方案，后来又在几个 AI 窗口里讨论。今天接着做时，只记得一句话，却想不起是在哪儿说的。
+短片里的「回声」是一款虚构的会议应用。团队要给实时字幕选模型。上午的测试结果写在 Claude Code 里，下午的用户访谈录在手机上。
 
-- **按天回看。** Mac 能记录 Claude Code、Codex 等 10 款工具的会话。微信默认关闭，开启后只记当前聊天。
-- **从结论读回原话。** 搜记得的几个字，点开活动，核对对应的对话或录音转写。
-- **接着做。** 在新对话里，请接入 Tacit 的 AI 工具查找上次的决定和依据。
+在 Tacit 里搜 **字幕**，两处原话就能一起找到。
+
+> **09:36 · Claude Code · 我的测试记录**<br>
+> 同一段录音，小模型出字幕快了两秒。大模型认人名更准。
+>
+> **15:23 · 手机录音 · 受访者**<br>
+> 开会时，字幕得跟上。会后看稿，人名可别写错。
+
+点开任一条记录，都能读到前后的对话。Mac 能记录 Claude Code、Codex 等 10 款工具的会话。微信记录默认关闭，开启后只记当前聊天。
 
 ## 开始使用
 
@@ -47,11 +56,15 @@
 
 ## 让 AI 查记录
 
-在 Mac 的 **设置 › AI** 里连接支持 MCP 的工具。以图里的录音为例，可以这样问：
+在 Mac 的 **设置 › AI** 里连接支持 MCP 的工具。短片里，新对话从这句话开始。
 
-> 请在 Tacit 里搜“按省”。离线地图第一版按省还是按城市下载？给我看当时的原话。
+> 实时字幕，咱们用哪个模型？
 
-核对 13:10 的录音就能看到，“离线下载先按省做，一个省一个包。”是否查询由 AI 工具决定。你可以在 **设置 › 隐私 › AI 读过什么** 查看记录。工具可以按你的明确要求追加记录，不能修改或删除已有内容。[连接指南](docs/zh/ai-tools-and-models.md)
+Agent 查到上面两条记录后，给出了建议。
+
+> 会中用小模型出字幕，跟上发言。会后用大模型，把人名再核一遍。
+
+是否查询由 Agent 决定。你可以在 **设置 › 隐私 › AI 读过什么** 查看记录。工具可以按你的明确要求追加记录，不能修改或删除已有内容。[连接指南](docs/zh/ai-tools-and-models.md)
 
 ## 记录放在哪里
 

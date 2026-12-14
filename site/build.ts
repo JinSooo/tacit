@@ -573,7 +573,7 @@ function inline(html: string, assetPrefix: string): string {
     .replace(/<link rel="stylesheet" href="([^"]+)">/g, (_, rel: string) => `<style>\n${read(rel)}</style>`)
     .replace(/<script type="module" src="([^"]+)"><\/script>/g, (_, rel: string) => `<script>{\n${read(rel)}}</script>`)
     .replaceAll("assets/sources.svg#", "#src-")
-    .replace(/\b(href|src|srcset)="assets\//g, `$1="${assetPrefix}assets/`)
+    .replace(/\b(href|src|srcset|poster)="assets\//g, `$1="${assetPrefix}assets/`)
     .replace(/<body([^>]*)>/, (m) => `${m}\n${sprite}`);
 }
 
@@ -1738,15 +1738,17 @@ export function auditHtmlPage(pagePath: string, html: string): PageAudit {
         internalRefs.push({ attr: "href", value: href });
       },
     })
-    .on("img[src]", {
+    .on("img[src], video", {
       element(element) {
-        const rawSrc = element.getAttribute("src");
-        if (!rawSrc) return;
-        const srcAttr = decodeHtmlEntities(rawSrc);
-        if (!isSafeDocUrl(srcAttr, "src")) {
-          throw new Error(`${pagePath} 存在不安全的图片地址协议：${srcAttr}`);
+        for (const attr of ["src", "poster"]) {
+          const raw = element.getAttribute(attr);
+          if (!raw) continue;
+          const value = decodeHtmlEntities(raw);
+          if (!isSafeDocUrl(value, "src")) {
+            throw new Error(`${pagePath} 存在不安全的媒体地址协议：${value}`);
+          }
+          internalRefs.push({ attr, value });
         }
-        internalRefs.push({ attr: "src", value: srcAttr });
       },
     })
     .on("source[srcset]", {
