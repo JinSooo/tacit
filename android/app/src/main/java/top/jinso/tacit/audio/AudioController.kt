@@ -132,7 +132,9 @@ class AudioController internal constructor(
     fun renderTranscript(recordId: String, fallbackBody: String): CompletableFuture<String> = runtime.read {
         synchronized(runtime.lock) { runtime.ledger.render(recordId, fallbackBody, runtime.voiceprint()) }
     }
-    internal fun refineRecording(roots: Set<String>) = runtime.relistenWorker.refine(roots)
+    internal fun refineRecording(roots: Set<String>) = runtime.preparePrecise(roots)
+    internal fun usePrecise() = runtime.preparePrecise(null)
+    internal fun takeRefineResult(state: SpeechPreparationState) = runtime.preparation.takeRefineResult(state)
     internal fun transcriptDetails(records: Map<String, String>, includeAudio: Boolean = true) = runtime.read {
         synchronized(runtime.lock) {
             runtime.ledger.renderDetails(records, runtime.voiceprint(), runtime.retentionDays(),
@@ -185,7 +187,7 @@ class AudioController internal constructor(
     fun accelerationUsingFallback() = runtime.accelerationFallback
     fun accelerationReady() = runtime.qnnModels.current() != null
     fun downloadAcceleration(): CompletableFuture<Unit> = runtime.downloadAcceleration()
-    fun cancelModelDownload() = runtime.cancelModelDownload()
+    fun cancelModelDownload() = runtime.preparation.cancel()
     fun importModels(tree: Uri): CompletableFuture<Unit> = runtime.importModels { runtime.models.import(tree) }
     fun installStagedModels(): CompletableFuture<Unit> = runtime.importModels { runtime.models.installStaged() }
     fun prune(): CompletableFuture<Unit> = runtime.change {
@@ -557,30 +559,28 @@ internal class AudioRuntime private constructor(val context: Context) {
     // Page reads only take [lock] briefly; they must not queue behind a long transcription drain on [worker].
     private val reader = Executors.newSingleThreadExecutor { r -> Thread(r, "tacit-audio-read") }
     private val modelWorker = Executors.newSingleThreadExecutor { r -> Thread(r, "tacit-model-download") }
-    private val modelLock = Any()
-    private var modelCancellation: ModelDownloadCancellation? = null
-    private val preparation = MutableStateFlow(SpeechPreparationState())
-    val modelPreparation = preparation.asStateFlow()
+    val preparation = SpeechModelPreparation(modelWorker)
+    val modelPreparation get() = preparation.state
 
-    private fun beginModelPreparation(phase: SpeechPreparationPhase): ModelDownloadCancellation = synchronized(modelLock) {
-        check(!preparation.value.busy) { "模型正在准备，请等待完成或取消下载" }
-        ModelDownloadCancellation().also {
-            modelCancellation = it
-            preparation.value = SpeechPreparationState(phase, message = if (phase == SpeechPreparationPhase.IMPORTING) UiMessage(R.string.model_wait_recording) else UiMessage(R.string.model_connecting_download))
-        }
-    }
-    fun cancelModelDownload() = synchronized(modelLock) {
-        if (preparation.value.canCancel && modelCancellation?.cancel() == true)
-            preparation.value = preparation.value.copy(cancelling = true, message = UiMessage(R.string.model_cancelling))
-    }
-    private fun updateModelPreparation(phase: SpeechPreparationPhase, bytes: Long, message: UiMessage) = synchronized(modelLock) {
-        preparation.value = preparation.value.copy(phase = phase, receivedBytes = bytes,
-            message = if (preparation.value.cancelling) UiMessage(R.string.model_cancelling) else message)
-    }
-    private fun modelFinished(error: Throwable?) = synchronized(modelLock) {
-        preparation.value = preparation.value.finished(error)
-        modelCancellation = null
-    }
+    fun preparePrecise(roots: Set<String>?) = preparation.preparePrecise(
+        roots,
+        prepare = { token, progress ->
+            if (!LocalTranscription.hasMemory(app)) throw SpeechModelProblem(R.string.asr_memory)
+            LocalTranscription.prepare(app, token, progress)
+        },
+        select = {
+            PreciseSession.open(app).use { }
+            // A lengthy download must not overwrite provider settings copied in the meantime.
+            val vault = app.vault
+            synchronized(vault) {
+                val current = vault.transcriptionSettings()
+                check(!current.cloud)
+                vault.saveTranscriptionSettings(current.copy(quality = "precise"))
+            }
+        },
+        refine = { relistenWorker.refine(it).get() },
+    )
+
     // Use the recording worker so a download never races an ASR write or resurrects a removed clip.
     private fun trackModelWait(started: Boolean) {
         val at = System.currentTimeMillis()
@@ -601,20 +601,20 @@ internal class AudioRuntime private constructor(val context: Context) {
         }
     }
     fun downloadModels(): CompletableFuture<Unit> {
-        val cancellation = beginModelPreparation(SpeechPreparationPhase.DOWNLOADING)
+        val cancellation = preparation.begin(SpeechPreparationPhase.DOWNLOADING)
         trackModelWait(started = true)
         return CompletableFuture.supplyAsync({
             val stage = models.download(cancellation) { bytes, _ ->
                 val label = if (bytes == 0L) R.string.model_connecting_download else R.string.model_downloading
-                updateModelPreparation(SpeechPreparationPhase.DOWNLOADING, bytes, UiMessage(label))
+                preparation.update(SpeechPreparationPhase.DOWNLOADING, bytes, UiMessage(label))
             }
             try {
                 cancellation.check()
-                updateModelPreparation(SpeechPreparationPhase.VALIDATING, SpeechModelCatalog.totalBytes, UiMessage(R.string.model_wait_recording))
+                preparation.update(SpeechPreparationPhase.VALIDATING, SpeechModelCatalog.totalBytes, UiMessage(R.string.model_wait_recording))
                 // Only native load and pointer switch share the audio worker; network IO never blocks it.
                 prepareModel {
                     cancellation.check()
-                    updateModelPreparation(SpeechPreparationPhase.VALIDATING, SpeechModelCatalog.totalBytes, UiMessage(R.string.model_verified_loading))
+                    preparation.update(SpeechPreparationPhase.VALIDATING, SpeechModelCatalog.totalBytes, UiMessage(R.string.model_verified_loading))
                     replaceSpeechEngine(::closeEngine, ::schedule) { models.activate(stage, cancellation) }
                 }.get()
             } catch (error: Throwable) {
@@ -623,25 +623,24 @@ internal class AudioRuntime private constructor(val context: Context) {
             }
             Unit
         }, modelWorker).whenComplete { _, error ->
-            modelFinished(error)
+            preparation.finish(error)
             trackModelWait(started = false)
             if (error == null) runCatching { AudioMaintenanceWorker.scheduleTagging(app) }
         }
     }
     fun downloadAcceleration(): CompletableFuture<Unit> {
         check(QnnCatalog.supported()) { "当前设备不支持本机加速" }
-        val cancellation = beginModelPreparation(SpeechPreparationPhase.DOWNLOADING)
-        synchronized(modelLock) { preparation.value = preparation.value.copy(totalBytes = QnnCatalog.archive.bytes) }
+        val cancellation = preparation.begin(SpeechPreparationPhase.DOWNLOADING, SpeechModelTarget.Acceleration)
         return CompletableFuture.supplyAsync({
             check(models.current() != null) { "请先准备语音模型" }
             val stage = qnnModels.download(cancellation) { bytes, _ ->
-                updateModelPreparation(SpeechPreparationPhase.DOWNLOADING, bytes, UiMessage(if (bytes == 0L) R.string.model_connecting_download else R.string.acceleration_downloading))
+                preparation.update(SpeechPreparationPhase.DOWNLOADING, bytes, UiMessage(if (bytes == 0L) R.string.model_connecting_download else R.string.acceleration_downloading))
             }
             try {
-                updateModelPreparation(SpeechPreparationPhase.VALIDATING, QnnCatalog.archive.bytes, UiMessage(R.string.model_wait_recording))
+                preparation.update(SpeechPreparationPhase.VALIDATING, QnnCatalog.archive.bytes, UiMessage(R.string.model_wait_recording))
                 prepareModel {
                     cancellation.check()
-                    updateModelPreparation(SpeechPreparationPhase.VALIDATING, QnnCatalog.archive.bytes, UiMessage(R.string.acceleration_validating))
+                    preparation.update(SpeechPreparationPhase.VALIDATING, QnnCatalog.archive.bytes, UiMessage(R.string.acceleration_validating))
                     replaceSpeechEngine(::closeEngine, ::schedule) { qnnModels.activate(stage, cancellation) }
                 }.get()
             } catch (error: Throwable) {
@@ -649,16 +648,16 @@ internal class AudioRuntime private constructor(val context: Context) {
                 throw error
             }
             Unit
-        }, modelWorker).whenComplete { _, error -> modelFinished(error) }
+        }, modelWorker).whenComplete { _, error -> preparation.finish(error) }
     }
     fun importModels(install: () -> java.io.File): CompletableFuture<Unit> {
-        beginModelPreparation(SpeechPreparationPhase.IMPORTING)
+        preparation.begin(SpeechPreparationPhase.IMPORTING)
         trackModelWait(started = true)
         return prepareModel {
-            updateModelPreparation(SpeechPreparationPhase.IMPORTING, 0, UiMessage(R.string.model_importing))
+            preparation.update(SpeechPreparationPhase.IMPORTING, 0, UiMessage(R.string.model_importing))
             replaceSpeechEngine(::closeEngine, ::schedule, install)
         }.whenComplete { _, error ->
-            modelFinished(error)
+            preparation.finish(error)
             trackModelWait(started = false)
             if (error == null) runCatching { AudioMaintenanceWorker.scheduleTagging(app) }
         }
@@ -732,7 +731,7 @@ internal class AudioRuntime private constructor(val context: Context) {
                             firstFrame = firstFrame,
                             initialStage = when {
                                 models.current() != null -> AudioStage.QUEUE
-                                preparation.value.busy -> AudioStage.MODEL_PREPARATION
+                                modelPreparation.value.preparingBase -> AudioStage.MODEL_PREPARATION
                                 else -> AudioStage.NO_MODEL
                             })
                     } else null

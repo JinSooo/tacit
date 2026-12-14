@@ -70,6 +70,7 @@ private suspend fun measureDownloadSource(source: String): Double? = runInterrup
 internal fun openDownloadSource(
     startUrl: String,
     range: String? = null,
+    onConnection: (HttpURLConnection) -> Unit = {},
     timeout: () -> Pair<Int, Int> = { 20_000 to 60_000 },
 ): HttpURLConnection? {
     var current = startUrl
@@ -78,6 +79,7 @@ internal fun openDownloadSource(
         val connection = URI(current).toURL().openConnection() as HttpURLConnection
         var keepOpen = false
         try {
+            onConnection(connection)
             connection.useCaches = false
             connection.instanceFollowRedirects = false
             val (connect, read) = timeout()

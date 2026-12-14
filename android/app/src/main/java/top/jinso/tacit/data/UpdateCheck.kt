@@ -6,7 +6,15 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,7 +27,6 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** The newest Android build listed in the website's `latest.json`. */
 data class AppUpdate(
@@ -105,12 +112,20 @@ object UpdateManifest {
  * timeline and can be downloaded, SHA-256 verified, and handed to the system installer in-app.
  * Requests carry no cookies and no device details, and background check failures stay quiet until the next try.
  */
-class UpdateCheck(private val appContext: Context, private val current: String) {
+class UpdateCheck internal constructor(
+    private val appContext: Context,
+    private val current: String,
+    private val openSource: (String, (HttpURLConnection) -> Unit) -> HttpURLConnection? =
+        { url, onConnection -> openDownloadSource(url, onConnection = onConnection) },
+) {
     enum class Manual { CHECKING, UP_TO_DATE, FAILED }
 
     sealed interface Install {
         data object Idle : Install
-        data class Downloading(val percent: Int?) : Install
+        data class Downloading(val received: Long = 0, val total: Long? = null) : Install
+        data object Verifying : Install
+        data object Cancelling : Install
+        data object Ready : Install
         data object NeedsPermission : Install
         data object Failed : Install
     }
@@ -128,7 +143,10 @@ class UpdateCheck(private val appContext: Context, private val current: String) 
     private val prefs = appContext.getSharedPreferences("update", Context.MODE_PRIVATE)
     private val mutable = MutableStateFlow(State(skipped = prefs.getString(SKIPPED, null)))
     val state: StateFlow<State> = mutable.asStateFlow()
-    private val downloading = AtomicBoolean(false)
+    // Only the transfer outlives the initiating screen. Neither the job nor its result holds an Activity.
+    private val transfers = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    @Volatile private var transfer: Deferred<Boolean>? = null
+    @Volatile private var activeConnection: HttpURLConnection? = null
 
     private val updatesDir: File get() = File(appContext.cacheDir, "updates")
     private fun apkFile(version: String): File = File(updatesDir, "Tacit-$version.apk")
@@ -144,8 +162,12 @@ class UpdateCheck(private val appContext: Context, private val current: String) 
     suspend fun checkNow() {
         if (mutable.value.manual == Manual.CHECKING) return
         mutable.update { it.copy(manual = Manual.CHECKING) }
-        val ok = fetch()
-        mutable.update { it.copy(manual = if (!ok) Manual.FAILED else if (it.latest == null) Manual.UP_TO_DATE else null) }
+        try {
+            val ok = fetch()
+            mutable.update { it.copy(manual = if (!ok) Manual.FAILED else if (it.latest == null) Manual.UP_TO_DATE else null) }
+        } finally {
+            mutable.update { if (it.manual == Manual.CHECKING) it.copy(manual = null) else it }
+        }
     }
 
     /** Leaving Settings drops the last manual result so the button is back next time; otherwise "Up to date" stuck until restart. */
@@ -154,6 +176,7 @@ class UpdateCheck(private val appContext: Context, private val current: String) 
     }
 
     fun skip() {
+        if (transfer != null) return
         val version = mutable.value.latest?.version ?: return
         prefs.edit().putString(SKIPPED, version).apply()
         mutable.update { it.copy(skipped = version, install = Install.Idle) }
@@ -164,56 +187,88 @@ class UpdateCheck(private val appContext: Context, private val current: String) 
      * permission, and either launches the installer or guides the user to grant it.
      * Falls back to opening the Release page when the feed does not include an APK URL + SHA-256.
      */
-    suspend fun startUpdate(context: Context) {
+    suspend fun startUpdate(context: Context, visible: () -> Boolean = { true }) {
         val update = mutable.value.latest ?: return
         if (!update.canInstallInApp) {
             openPage(context, update.page)
             return
         }
-        val expectedSha = update.sha256!!
-        val apkUrl = update.apk!!
-        if (!downloading.compareAndSet(false, true)) return
-        try {
-            val target = apkFile(update.version)
-            val cachedOk = withContext(Dispatchers.IO) {
-                target.isFile && runCatching { UpdateManifest.sha256Hex(target) == expectedSha }.getOrDefault(false)
-            }
-            if (!cachedOk) {
-                mutable.update { it.copy(install = Install.Downloading(null)) }
-                val ok = downloadFromSources(listOf(apkUrl) + update.mirrors) { source ->
-                    mutable.update { it.copy(install = Install.Downloading(null)) }
-                    downloadAndVerify(source, expectedSha, target)
-                }
-                if (!ok) {
-                    mutable.update { it.copy(install = Install.Failed) }
-                    return
-                }
-            }
-            launchInstallerOrPermission(context, target)
-        } finally {
-            downloading.set(false)
+        install(context, update, allowDownload = true, visible)
+    }
+
+    /** Returning from permission settings may verify the file again, but must not start a new download. */
+    suspend fun resumePendingInstall(context: Context) {
+        if (mutable.value.install != Install.NeedsPermission || !context.packageManager.canRequestPackageInstalls()) return
+        val update = mutable.value.latest ?: return
+        install(context, update, allowDownload = false) { true }
+    }
+
+    private suspend fun install(context: Context, update: AppUpdate, allowDownload: Boolean, visible: () -> Boolean) =
+        withContext(Dispatchers.Main.immediate) {
+            if (transfer != null || mutable.value.latest != update) return@withContext
+            val job = prepareInstaller(update, allowDownload)
+            transfer = job
+            job.start()
+            if (!job.await() || mutable.value.latest != update || mutable.value.install != Install.Ready) return@withContext
+            ensureActive()
+            if (!visible() || (context is LifecycleOwner && !context.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)))
+                return@withContext
+            launchInstallerOrPermission(context, apkFile(update.version))
+        }
+
+    private fun progress(update: AppUpdate, next: Install) {
+        mutable.update { state ->
+            if (state.latest != update || state.install == Install.Cancelling) state else state.copy(install = next)
         }
     }
 
-    /** After returning from the system "install unknown apps" screen, continue installing automatically. */
-    suspend fun resumePendingInstall(context: Context) {
-        if (mutable.value.install != Install.NeedsPermission) return
-        if (!context.packageManager.canRequestPackageInstalls()) return
-        val update = mutable.value.latest ?: return
-        val expectedSha = update.sha256 ?: return
+    private fun prepareInstaller(update: AppUpdate, allowDownload: Boolean) = transfers.async(start = CoroutineStart.LAZY) {
         val target = apkFile(update.version)
-        val valid = withContext(Dispatchers.IO) {
-            target.isFile && runCatching { UpdateManifest.sha256Hex(target) == expectedSha }.getOrDefault(false)
+        var result: Install = Install.Failed
+        try {
+            val expectedSha = checkNotNull(update.sha256)
+            progress(update, Install.Verifying)
+            val cached = withContext(Dispatchers.IO) {
+                target.isFile && runCatching { UpdateManifest.sha256Hex(target) == expectedSha }.getOrDefault(false)
+            }
+            if (!cached) {
+                if (!allowDownload) return@async false
+                progress(update, Install.Downloading())
+                val ok = downloadFromSources(listOf(checkNotNull(update.apk)) + update.mirrors) { source ->
+                    progress(update, Install.Downloading())
+                    downloadAndVerify(update, source, expectedSha, target)
+                }
+                if (!ok) return@async false
+            }
+            ensureActive()
+            result = Install.Ready
+            true
+        } catch (error: CancellationException) {
+            result = Install.Idle
+            throw error
+        } catch (_: Exception) {
+            false
+        } finally {
+            transfer = null
+            mutable.update { if (it.latest == update) it.copy(install = result) else it }
         }
-        if (!valid) {
-            mutable.update { it.copy(install = Install.Failed) }
-            return
-        }
-        launchInstallerOrPermission(context, target)
+    }
+
+    fun cancelDownload() {
+        val job = transfer ?: return
+        if (mutable.value.install !is Install.Downloading) return
+        mutable.update { it.copy(install = Install.Cancelling) }
+        stopTransfer(job)
+    }
+
+    private fun stopTransfer(job: Deferred<Boolean>) {
+        val connection = activeConnection
+        job.cancel()
+        if (connection != null) transfers.launch(Dispatchers.IO) { runCatching { connection.disconnect() } }
     }
 
     private suspend fun launchInstallerOrPermission(context: Context, apk: File) {
-        withContext(Dispatchers.Main) {
+        withContext(Dispatchers.Main.immediate) {
             if (!context.packageManager.canRequestPackageInstalls()) {
                 mutable.update { it.copy(install = Install.NeedsPermission) }
                 val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
@@ -244,18 +299,22 @@ class UpdateCheck(private val appContext: Context, private val current: String) 
         }
     }
 
-    private suspend fun downloadAndVerify(url: String, expectedSha: String, target: File): Boolean = withContext(Dispatchers.IO) {
+    private suspend fun downloadAndVerify(update: AppUpdate, url: String, expectedSha: String, target: File): Boolean = withContext(Dispatchers.IO) {
         val dir = updatesDir
         if (!dir.exists() && !dir.mkdirs()) return@withContext false
         val part = File(dir, "${target.name}.part")
         part.delete()
         var connection: HttpURLConnection? = null
         try {
-            connection = openDownloadSource(url) ?: return@withContext false
+            connection = openSource(url) {
+                activeConnection = it
+                ensureActive()
+            } ?: return@withContext false
+            ensureActive()
             val total = connection.contentLengthLong.takeIf { it > 0 && it <= MAX_APK_BYTES }
             val digest = MessageDigest.getInstance("SHA-256")
             var written = 0L
-            var lastPercent = -1
+            var lastReport = 0L
             connection.inputStream.use { input ->
                 part.outputStream().use { output ->
                     val buffer = ByteArray(65_536)
@@ -267,16 +326,15 @@ class UpdateCheck(private val appContext: Context, private val current: String) 
                         if (written > MAX_APK_BYTES) return@withContext false
                         output.write(buffer, 0, n)
                         digest.update(buffer, 0, n)
-                        if (total != null) {
-                            val pct = ((written * 100L) / total).toInt().coerceIn(0, 100)
-                            if (pct != lastPercent && (pct - lastPercent >= 2 || pct == 100)) {
-                                lastPercent = pct
-                                mutable.update { it.copy(install = Install.Downloading(pct)) }
-                            }
+                        if (lastReport == 0L || written - lastReport >= 256 * 1024 || written == total) {
+                            lastReport = written
+                            progress(update, Install.Downloading(written, total))
                         }
                     }
                 }
             }
+            ensureActive()
+            progress(update, Install.Verifying)
             val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
             if (actualSha != expectedSha) return@withContext false
             if (target.exists()) target.delete()
@@ -291,13 +349,13 @@ class UpdateCheck(private val appContext: Context, private val current: String) 
         } catch (_: Exception) {
             false
         } finally {
-            connection?.disconnect()
-            part.delete()
+            activeConnection = null
+            try { connection?.disconnect() } finally { part.delete() }
         }
     }
 
     private fun pruneOldApks() {
-        if (downloading.get()) return
+        if (transfer != null) return
         val dir = updatesDir
         if (!dir.isDirectory) return
         val currentParts = UpdateManifest.components(current)
@@ -353,8 +411,9 @@ class UpdateCheck(private val appContext: Context, private val current: String) 
 
     private fun apply(body: String) {
         val latest = UpdateManifest.newer(current, body)
+        if (mutable.value.latest != latest) transfer?.let(::stopTransfer)
         mutable.update { prev ->
-            val resetInstall = prev.latest?.version != latest?.version
+            val resetInstall = prev.latest != latest
             prev.copy(latest = latest, install = if (resetInstall) Install.Idle else prev.install)
         }
     }

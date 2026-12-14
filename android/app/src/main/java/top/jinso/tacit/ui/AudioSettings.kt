@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -40,6 +41,7 @@ internal data class AccelerationDisplay(
     val status: String?,
     val value: String?,
     val problem: Boolean,
+    val needsDownload: Boolean = false,
 )
 
 internal fun accelerationDisplay(
@@ -51,6 +53,7 @@ internal fun accelerationDisplay(
         status = strings.text(R.string.acceleration_size),
         value = null,
         problem = false,
+        needsDownload = true,
     )
     fallback -> AccelerationDisplay(
         status = strings.text(R.string.acceleration_cpu_fallback),
@@ -92,64 +95,83 @@ internal fun accelerationDisplay(
             }
         }
     }
-    TranscriptionSettingsPanel(app, notify)
-    GroupCard {
-        val retryDownload = modelsReady == false && preparation.phase == SpeechPreparationPhase.ERROR
-        SettingsRow(
-            strings.text(R.string.speech_models),
-            status = if (modelsReady == false) strings.text(R.string.models_missing_size, strings.speechModelSize()) else null,
-            problem = modelsReady == false,
-        ) {
-            if (modelsReady != null && !preparation.busy && !retryDownload) {
-                if (modelsReady == true) TonalButton(strings.text(R.string.download_again), download)
-                else PrimaryButton(strings.text(R.string.models_download), download)
-            }
-        }
-        if (preparation.busy || preparation.message != null) {
-            GroupDivider()
-            SpeechPreparationStatus(
-                preparation, audio::cancelModelDownload, Modifier.padding(12.dp),
-                retry = if (retryDownload) {
-                    {
-                        app.recentOperations.record(DiagnosticButton.RETRY)
-                        download()
-                    }
-                } else null,
-            )
-        }
-        GroupDivider()
-        val canImport = modelsReady != null && !preparation.busy
-        SettingsRow(
-            if (modelsReady == true) strings.text(R.string.models_replace_folder) else strings.text(R.string.models_import_folder),
-            onClick = if (canImport) {{
-                models.launch(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE)
-                    .putExtra(android.content.Intent.EXTRA_LOCAL_ONLY, true)
-                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION))
-            }} else null,
-        )
-        if (audio.supportsNpu()) {
-            GroupDivider()
-            val display = accelerationDisplay(accelerationReady, accelerationFallback, strings)
-            SettingsRow(
-                strings.text(R.string.acceleration),
-                status = display.status,
-                value = display.value,
-                problem = display.problem,
-                trailing = if (!accelerationReady) {
-                    {
-                        TonalButton(strings.text(R.string.prepare), {
-                            runCatching { audio.downloadAcceleration() }.onFailure { notify(strings.text(R.string.acceleration_prepare_failed)) }
-                        }, enabled = modelsReady == true && canImport)
-                    }
-                } else null,
-            )
-        }
-    }
+    TranscriptionSettingsPanel(app, audio, preparation, notify)
+    SpeechModelsCard(
+        modelsReady, if (audio.supportsNpu()) accelerationDisplay(accelerationReady, accelerationFallback, strings) else null,
+        preparation, download = download, cancel = audio::cancelModelDownload,
+        importFolder = {
+            models.launch(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE)
+                .putExtra(android.content.Intent.EXTRA_LOCAL_ONLY, true)
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        },
+        accelerate = {
+            runCatching { audio.downloadAcceleration() }.onFailure { notify(strings.text(R.string.acceleration_prepare_failed)) }
+        },
+        onRetry = { app.recentOperations.record(DiagnosticButton.RETRY) },
+    )
     GroupNote(strings.text(R.string.speech_models_hint))
     SpeakerSettings(app, audio, resumed, notify, offerUndo)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SpeechModelsCard(
+    ready: Boolean?, acceleration: AccelerationDisplay?, preparation: SpeechPreparationState,
+    download: () -> Unit, cancel: () -> Unit, importFolder: () -> Unit, accelerate: () -> Unit, onRetry: () -> Unit,
+) {
+    val strings = uiStrings()
+    val available = ready != null && !preparation.busy
+    val showTask = preparation.busy || preparation.message != null
+    val base = showTask && preparation.target == SpeechModelTarget.Base
+    val chip = showTask && preparation.target == SpeechModelTarget.Acceleration
+    val retry = preparation.phase == SpeechPreparationPhase.ERROR
+    GroupCard {
+        val installed = ready == true
+        val stack = LocalDensity.current.fontScale > 1.15f || uiFormat().screenWidthDp < 360
+        val status = when {
+            base && (retry || preparation.busy) -> null
+            ready == false -> strings.text(R.string.models_missing_size, strings.speechModelSize())
+            else -> null
+        }
+        val showDownload = available && !(base && retry)
+        val button: @Composable () -> Unit = {
+            if (installed) TextAction(strings.text(R.string.download_again), download)
+            else PrimaryButton(strings.text(R.string.download), download)
+        }
+        SettingsRow(strings.text(R.string.base_models), status = status,
+            value = if (installed && !available && !base) strings.text(R.string.base_models_ready) else null,
+            trailing = button.takeIf { showDownload && !stack })
+        if (showDownload && stack) {
+            Box(Modifier.padding(start = GroupTextInset, end = GroupTextInset, bottom = 12.dp)) { button() }
+        }
+        if (base) SpeechPreparationStatus(preparation, cancel, Modifier.modelInset(preparation, belowTitle = true)) {
+            onRetry()
+            download()
+        }
+        GroupDivider()
+        SettingsRow(
+            strings.text(if (installed) R.string.models_replace_folder else R.string.models_import_folder),
+            onClick = importFolder.takeIf { available },
+        )
+        if (acceleration != null) {
+            GroupDivider()
+            val preparing = chip && (preparation.busy || retry)
+            SettingsRow(
+                strings.text(R.string.acceleration),
+                status = acceleration.status.takeUnless { preparing },
+                value = acceleration.value.takeUnless { preparing },
+                problem = acceleration.problem && !preparing,
+                trailing = if (!preparing && acceleration.needsDownload) {
+                    { TonalButton(strings.text(R.string.prepare), accelerate, enabled = installed && available) }
+                } else null,
+            )
+            if (chip) SpeechPreparationStatus(preparation, cancel, Modifier.modelInset(preparation, belowTitle = true)) {
+                onRetry()
+                accelerate()
+            }
+        }
+    }
+}
+
 @Composable
 private fun SpeakerSettings(
     app: TacitApp,

@@ -259,24 +259,25 @@ internal fun ConversationDetail(
     }
     Column(Modifier.fillMaxSize()) {
         // One bar at a time. In landscape the IME can leave room for just a field and a bar.
-        if (!edits.active || transcripts.isNullOrEmpty()) PageBar("", onBack) {
+        if (!edits.active || transcripts.isNullOrEmpty()) {
             val roots = currentReading?.transcripts.orEmpty().mapNotNullTo(linkedSetOf()) { item ->
                 item.record.id.takeIf { id -> item.revision.id == id &&
                     currentReading?.details?.get(id)?.audio?.values?.any(player::available) == true }
             }
-            RefineRecordingAction(app, audio, roots, player.stop, notify)
-            var copied by remember { mutableStateOf(false) }
-            LaunchedEffect(copied) { if (copied) { delay(Motion.COPY_REVERT_MS); copied = false } }
-            IconButton(enabled = canExport, onClick = {
-                val text = exportText() ?: return@IconButton
-                copyRecordText(context, text, hasPrivate)
-                notify(strings.text(R.string.copied))
-                copied = true
-            }) { CopyCheckIcon(copied, strings.text(R.string.copy_conversation)) }
-            IconButton(enabled = canExport, onClick = {
-                preview = sharePreview()
-                if (preview == null) notify(strings.text(R.string.conversation_unavailable))
-            }) { Icon(PhIcons.Share, strings.text(R.string.share_conversation)) }
+            RefineRecordingBar(app, audio, roots, player.stop, notify, onBack) {
+                var copied by remember { mutableStateOf(false) }
+                LaunchedEffect(copied) { if (copied) { delay(Motion.COPY_REVERT_MS); copied = false } }
+                IconButton(enabled = canExport, onClick = {
+                    val text = exportText() ?: return@IconButton
+                    copyRecordText(context, text, hasPrivate)
+                    notify(strings.text(R.string.copied))
+                    copied = true
+                }) { CopyCheckIcon(copied, strings.text(R.string.copy_conversation)) }
+                IconButton(enabled = canExport, onClick = {
+                    preview = sharePreview()
+                    if (preview == null) notify(strings.text(R.string.conversation_unavailable))
+                }) { Icon(PhIcons.Share, strings.text(R.string.share_conversation)) }
+            }
         }
         // Loading → the conversation as a cross-fade; the loading line itself only shows after a noticeable wait.
         LoadCrossfade(loaded == null) { loading ->

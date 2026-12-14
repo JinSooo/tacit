@@ -7,6 +7,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import top.jinso.tacit.audio.AudioSpeaker
 import top.jinso.tacit.audio.AudioState
+import top.jinso.tacit.audio.SpeechModelTarget
 import top.jinso.tacit.audio.SpeechPreparationPhase
 import top.jinso.tacit.audio.SpeechPreparationState
 import top.jinso.tacit.sources.Sources
@@ -73,6 +74,17 @@ class RecordingNoticeTest {
         assertEquals(SettingsRoutes.BACKGROUND, (notice(state, true) as RecordingNotice.Problem).route)
         assertEquals(RecordingNotice.Models.DOWNLOAD, notice(state.copy(modelsReady = false), true))
         assertTrue((notice(state.copy(recording = false), false) as RecordingNotice.Problem).start)
+    }
+
+    @Test fun optionalDownloadsCannotReplaceTheMissingBaseModelNotice() {
+        val audio = AudioState(recording = true, modelsReady = false, message = null)
+        for (target in listOf(SpeechModelTarget.Acceleration, SpeechModelTarget.Precise,
+            SpeechModelTarget.Recording(setOf("example-session")))) {
+            for (phase in listOf(SpeechPreparationPhase.DOWNLOADING, SpeechPreparationPhase.ERROR)) {
+                assertEquals(RecordingNotice.Models.DOWNLOAD, recordingNotice(audio, true, true, false, false,
+                    strings, preparation = SpeechPreparationState(phase, target = target)))
+            }
+        }
     }
 
     @Test fun microphoneAndRecordingOffTakePriorityOverModelDownloadProgressAndFailure() {

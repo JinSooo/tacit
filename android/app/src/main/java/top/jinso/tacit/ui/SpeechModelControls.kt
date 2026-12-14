@@ -1,25 +1,18 @@
 package top.jinso.tacit.ui
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import top.jinso.tacit.R
 import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.audio.SpeechModelCatalog
+import top.jinso.tacit.audio.SpeechModelTarget
 import top.jinso.tacit.audio.SpeechPreparationPhase
 import top.jinso.tacit.audio.SpeechPreparationState
 import top.jinso.tacit.i18n.UiStrings
 import top.jinso.tacit.ui.components.Caption
-import top.jinso.tacit.ui.components.ProgressLine
-import top.jinso.tacit.ui.components.TextAction
+import top.jinso.tacit.ui.components.GroupTextInset
 
 internal fun UiStrings.speechModelSize(): String {
     val roundedMegabytes = (SpeechModelCatalog.totalBytes + 5_000_000) / 10_000_000 * 10
@@ -30,6 +23,11 @@ internal fun startSpeechModelDownload(audio: AudioController, strings: UiStrings
     runCatching { audio.downloadModels() }.onFailure { notify(strings.text(R.string.models_preparing)) }
 }
 
+internal fun Modifier.modelInset(state: SpeechPreparationState, belowTitle: Boolean = false): Modifier = padding(
+    start = GroupTextInset, end = GroupTextInset, top = if (belowTitle) 0.dp else 12.dp,
+    bottom = if (state.canCancel || state.phase == SpeechPreparationPhase.ERROR) 4.dp else 16.dp,
+)
+
 @Composable
 internal fun SpeechPreparationStatus(
     preparation: SpeechPreparationState,
@@ -38,43 +36,31 @@ internal fun SpeechPreparationStatus(
     retry: (() -> Unit)? = null,
 ) {
     val strings = uiStrings()
-    val message = preparation.message?.resolve(strings)
-    val downloading = preparation.phase == SpeechPreparationPhase.DOWNLOADING
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (downloading) {
-            val fraction = (preparation.receivedBytes.toFloat() / preparation.totalBytes.coerceAtLeast(1))
-                .coerceIn(0f, 1f)
-            val progress by animateFloatAsState(fraction, Motion.polled(), label = "download")
-            val description = message ?: strings.text(R.string.model_downloading)
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = description },
-                color = tacitColors.accent,
-                trackColor = tacitColors.fill,
-            )
-        } else if (preparation.busy) {
-            ProgressLine(Modifier.semantics {
-                if (message != null) contentDescription = message
-            })
-        }
-        if (message != null) {
-            val label = if (downloading && !preparation.cancelling && preparation.receivedBytes > 0L) {
-                val percent = (preparation.receivedBytes * 100 / preparation.totalBytes.coerceAtLeast(1)).coerceIn(0, 100)
-                strings.text(R.string.model_download_progress, message, percent)
-            } else message
-            Caption(label, color = if (preparation.phase == SpeechPreparationPhase.ERROR) tacitColors.attention else tacitColors.muted)
-        }
-        if (preparation.busy && preparation.phase != SpeechPreparationPhase.IMPORTING) {
-            TextAction(
-                strings.text(if (preparation.cancelling) R.string.cancelling else R.string.download_cancel),
-                cancel,
-                enabled = preparation.canCancel,
+    val downloading = preparation.phase == SpeechPreparationPhase.DOWNLOADING && !preparation.cancelling
+    val precise = preparation.target == SpeechModelTarget.Precise || preparation.target is SpeechModelTarget.Recording
+    val message = preparation.message?.resolve(strings) ?: strings.text(R.string.model_downloading)
+    when {
+        preparation.busy -> {
+            val verifying = downloading && preparation.receivedBytes >= preparation.totalBytes
+            DownloadProgress(
+                label = when {
+                    verifying -> strings.text(if (precise) R.string.asr_verifying else R.string.model_verifying)
+                    downloading && precise && preparation.receivedBytes == 0L -> strings.text(R.string.asr_connecting)
+                    else -> message
+                },
+                modifier = modifier,
+                received = if (downloading && !verifying) preparation.receivedBytes else 0,
+                total = preparation.totalBytes.takeIf { downloading && !verifying },
+                cancel = cancel.takeIf { preparation.canCancel },
             )
         }
-        if (retry != null) TextAction(
+        preparation.phase == SpeechPreparationPhase.ERROR && retry != null -> DownloadProblem(
+            if (precise && preparation.message?.label !in listOf(R.string.asr_unavailable, R.string.asr_failed))
+                strings.text(R.string.asr_problem, message) else message,
             if (preparation.importFailed) strings.text(R.string.models_download_with_size, strings.speechModelSize())
             else strings.text(R.string.retry),
-            retry, color = tacitColors.accent,
+            retry, modifier,
         )
+        preparation.message != null -> Caption(message, modifier)
     }
 }

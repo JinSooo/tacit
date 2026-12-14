@@ -126,7 +126,14 @@ internal fun installTaggingWith(dir: File, files: List<SpeechModelResource>, dow
 /** Only model errors with deliberately authored copy are shown verbatim. */
 internal class SpeechModelProblem(val label: Int, val argument: String? = null) : IllegalArgumentException()
 
-enum class SpeechPreparationPhase { IDLE, DOWNLOADING, VALIDATING, IMPORTING, READY, CANCELLED, ERROR }
+internal sealed interface SpeechModelTarget {
+    data object Base : SpeechModelTarget
+    data object Acceleration : SpeechModelTarget
+    data object Precise : SpeechModelTarget
+    data class Recording(val roots: Set<String>) : SpeechModelTarget
+}
+
+enum class SpeechPreparationPhase { IDLE, DOWNLOADING, VALIDATING, IMPORTING, APPLYING, READY, CANCELLED, ERROR }
 internal data class SpeechPreparationState(
     val phase: SpeechPreparationPhase = SpeechPreparationPhase.IDLE,
     val receivedBytes: Long = 0,
@@ -135,13 +142,21 @@ internal data class SpeechPreparationState(
     val cancelling: Boolean = false,
     /** A folder import failed: trying again means the download, so the action names its size. */
     val importFailed: Boolean = false,
+    val target: SpeechModelTarget = SpeechModelTarget.Base,
 ) {
-    val busy get() = phase in setOf(SpeechPreparationPhase.DOWNLOADING, SpeechPreparationPhase.VALIDATING, SpeechPreparationPhase.IMPORTING)
-    val canCancel get() = busy && phase != SpeechPreparationPhase.IMPORTING && !cancelling
+    val busy get() = when (phase) {
+        SpeechPreparationPhase.DOWNLOADING, SpeechPreparationPhase.VALIDATING,
+        SpeechPreparationPhase.IMPORTING, SpeechPreparationPhase.APPLYING -> true
+        else -> false
+    }
+    val preparingBase get() = target == SpeechModelTarget.Base && busy
+    val canCancel get() = !cancelling &&
+        (phase == SpeechPreparationPhase.DOWNLOADING || phase == SpeechPreparationPhase.VALIDATING)
 
     internal fun finished(error: Throwable?): SpeechPreparationState {
         var cause = error
         while (cause is ExecutionException || cause is CompletionException) cause = cause.cause
+        if (cancelling) cause = CancellationException()
         val phase = when (cause) {
             null -> SpeechPreparationPhase.READY
             is CancellationException -> SpeechPreparationPhase.CANCELLED
@@ -151,10 +166,16 @@ internal data class SpeechPreparationState(
             null -> null
             is CancellationException -> UiMessage(R.string.model_cancelled)
             is java.net.SocketTimeoutException -> UiMessage(R.string.model_download_timeout)
-            is java.net.UnknownHostException, is java.net.ConnectException -> UiMessage(R.string.model_download_unreachable)
-            is SecurityException -> UiMessage(R.string.model_download_no_permission)
+            is java.net.UnknownHostException, is java.net.ConnectException ->
+                UiMessage(if (target == SpeechModelTarget.Base) R.string.model_download_unreachable else R.string.model_download_network)
+            is SecurityException ->
+                UiMessage(if (target == SpeechModelTarget.Base) R.string.model_download_no_permission else R.string.model_download_network)
             is SpeechModelProblem -> UiMessage(cause.label, cause.argument)
-            else -> UiMessage(R.string.model_preparation_failed)
+            else -> UiMessage(when (target) {
+                SpeechModelTarget.Precise -> R.string.asr_unavailable
+                is SpeechModelTarget.Recording -> R.string.asr_failed
+                else -> R.string.model_preparation_failed
+            })
         }
         return copy(phase = phase, message = message, cancelling = false,
             importFailed = phase == SpeechPreparationPhase.ERROR && this.phase == SpeechPreparationPhase.IMPORTING)

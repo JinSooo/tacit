@@ -11,12 +11,60 @@ import java.util.concurrent.ExecutionException
 
 class SpeechPreparationStateTest {
     private val chinese = TestStrings(AppLang.ZH)
+
+    @Test fun leavingWhilePreparingDoesNotChangeTheSelectedRecordingOrTheDefault() {
+        val worker = ArrayDeque<Runnable>()
+        val jobs = SpeechModelPreparation { worker.addLast(it) }
+        val selection = mutableSetOf("example-A")
+        var processed: Set<String>? = null
+        var defaultChanged = false
+        jobs.preparePrecise(selection, { _, progress -> progress(12_000) },
+            select = { defaultChanged = true }, refine = { processed = it; 1 })
+        selection.clear()
+        selection.add("example-B")
+        val state = jobs.state.value
+        assertTrue(state.canCancel)
+        assertFalse(state.preparingBase)
+        assertEquals(SpeechModelTarget.Recording(setOf("example-A")), state.target)
+        assertThrows(IllegalStateException::class.java) { jobs.begin(SpeechPreparationPhase.DOWNLOADING) }
+        worker.removeFirst().run()
+        assertEquals(setOf("example-A"), processed)
+        assertFalse(defaultChanged)
+        val completed = jobs.state.value
+        assertEquals(R.string.asr_done, jobs.takeRefineResult(completed)?.label)
+        assertNull(jobs.takeRefineResult(completed))
+    }
+
+    @Test fun cancelledAndFailedPreciseDownloadsKeepFastUntilASuccessfulRetry() {
+        val jobs = SpeechModelPreparation { it.run() }
+        var switches = 0
+        fun run(prepare: (ModelDownloadCancellation, (Long) -> Unit) -> Unit) {
+            jobs.preparePrecise(null, prepare, select = {
+                check(!jobs.state.value.canCancel)
+                switches++
+            }, refine = { error("Unexpected one-off transcription") })
+        }
+        run { _, progress ->
+            progress(4_096)
+            jobs.cancel()
+            // Even a cached preparation that returns normally must honor the earlier cancellation.
+        }
+        assertEquals(SpeechPreparationPhase.CANCELLED, jobs.state.value.phase)
+        run { _, _ -> throw java.net.SocketTimeoutException() }
+        assertEquals(SpeechPreparationPhase.ERROR, jobs.state.value.phase)
+        assertEquals(SpeechModelTarget.Precise, jobs.state.value.target)
+        assertEquals(0, switches)
+        run { token, _ -> token.commit {} }
+        assertEquals(1, switches)
+        assertEquals(SpeechPreparationPhase.READY, jobs.state.value.phase)
+    }
+
     @Test fun cancellationDuringValidationKeepsExistingModelAndEndsProgress() {
         val validating = SpeechPreparationState(SpeechPreparationPhase.VALIDATING, cancelling = true)
         val finished = validating.finished(CompletionException(ExecutionException(CancellationException())))
 
         assertEquals(SpeechPreparationPhase.CANCELLED, finished.phase)
-        assertEquals("已取消，未更换现有模型", finished.message?.resolve(chinese))
+        assertEquals("已取消下载", finished.message?.resolve(chinese))
         assertFalse(finished.busy)
         assertFalse(finished.cancelling)
     }

@@ -51,7 +51,6 @@
     <string name="calendar_has_activity">has activity</string>
     <string name="camera_ungranted">Camera access is off. You can paste an invite link.</string>
     <string name="cancel">Cancel</string>
-    <string name="cancelling">Cancelling</string>
     <string name="close">Close</string>
     <string name="connect">Connect</string>
     <string name="connect_mac">Connect to a computer</string>
@@ -125,6 +124,17 @@
     <string name="disconnect_confirm">Disconnect</string>
     <string name="disconnect_message">Disconnecting removes the shared timeline and access to computer originals, while keeping this phone\'s settings, voices, recordings, transcripts, and summaries.</string>
     <string name="disconnect_title">Disconnect?</string>
+    <string name="download_percent">%1$d%%</string>
+    <string name="download_total">%1$s total</string>
+    <string name="download_amount">%1$s / %2$s</string>
+    <string name="model_verifying">Verifying model files</string>
+    <string name="base_models">Base speech models</string>
+    <string name="base_models_ready">Installed</string>
+    <string name="update_verifying">Verifying update</string>
+    <string name="update_ready">Tacit %1$s is ready to install</string>
+    <string name="update_connecting">Connecting to download Tacit %1$s</string>
+    <string name="update_downloading">Downloading Tacit %1$s</string>
+    <string name="download_cancelling">Cancelling download…</string>
     <string name="download_again">Download again</string>
     <string name="download_cancel">Cancel download</string>
     <string name="duration_hours">%1$s hr</string>
@@ -156,8 +166,7 @@
     <string name="request_microphone_again">Ask again</string>
     <string name="model">Model</string>
     <string name="model_activation_failed">Couldn\'t switch models. Check your storage and try again.</string>
-    <string name="model_cancelled">Cancelled. Installed models are unchanged.</string>
-    <string name="model_cancelling">Cancelling. Installed models remain available.</string>
+    <string name="model_cancelled">Download cancelled</string>
     <string name="model_checksum_failed">The model file failed verification. Download it again.</string>
     <string name="model_connecting_download">Connecting to the download source…</string>
     <string name="model_download_failed">Couldn\'t download the models. Try again later.</string>
@@ -167,7 +176,6 @@
     <string name="model_download_timeout">Download timed out. Check your network and try again.</string>
     <string name="model_download_unreachable">Couldn\'t reach the model site. Check your network, or import the models.</string>
     <string name="model_downloading">Downloading speech models</string>
-    <string name="model_download_progress">%1$s %2$d%%</string>
     <string name="model_error_auth">Check your API key.</string>
     <string name="model_error_config">Check your model settings and save them again.</string>
     <string name="model_error_format">The model returned an unexpected format. Try a different model.</string>
@@ -188,11 +196,11 @@
     <string name="model_storage_write">Couldn\'t save the models. Check your storage.</string>
     <string name="model_verified_loading">Download verified. Loading the model.</string>
     <string name="model_wait_recording">Waiting for the current recording to finish processing</string>
-    <string name="models_download">Download models</string>
     <string name="models_download_size">about %1$d MB</string>
     <string name="models_download_with_size">Download (%1$s)</string>
     <string name="models_import_folder">Import model folder</string>
     <string name="models_missing_size">Not installed, %1$s</string>
+    <string name="models_in_progress">Preparing</string>
     <string name="models_not_ready">Needs setup</string>
     <string name="models_preparing">Speech models are being prepared. Try again later.</string>
     <string name="models_replace_folder">Change model folder</string>
@@ -333,7 +341,11 @@
     <string name="asr_download_title">Download the Precise model?</string>
     <string name="asr_download_text">The first download is about 1.88 GB. Audio stays on this phone. When memory is low, Tacit uses Fast.</string>
     <string name="asr_download">Download and use</string>
-    <string name="asr_progress">Downloading model · %1$d%%</string>
+    <string name="asr_verifying">Verifying the Precise model</string>
+    <string name="asr_connecting">Connecting to download the Precise model</string>
+    <string name="asr_problem">The Precise model isn’t ready. %1$s</string>
+    <string name="asr_downloading">Downloading the Precise model</string>
+    <string name="asr_preparing">Preparing the Precise model</string>
     <string name="asr_memory">Low on memory. Try again later.</string>
     <string name="asr_unavailable">Precise transcription unavailable. Settings unchanged.</string>
     <string name="asr_refine">Transcribe again</string>
@@ -353,7 +365,6 @@
     <string name="cloud_transcription_server">The provider had a problem. Try again later.</string>
     <string name="cloud_transcription_response">The provider did not return a transcript. Check the service address and model.</string>
     <string name="cloud_transcription_network">Could not connect. Check your internet connection and try again.</string>
-    <string name="speech_models">Speech models</string>
     <string name="speech_models_hint">Speech models detect speech and can transcribe on this phone.</string>
     <string name="speech_transcription">Speech transcription</string>
     <string name="status_unknown">Couldn\'t check</string>
@@ -395,8 +406,6 @@
     <string name="download_version">Download %1$s</string>
     <string name="update_now">Update</string>
     <string name="update_to_version">Update to %1$s</string>
-    <string name="downloading_update">Downloading…</string>
-    <string name="downloading_update_percent">Downloading %1$d%%</string>
     <string name="allow_unknown_install">Allow installing apps</string>
     <string name="install_update">Install</string>
     <string name="update_failed">Couldn’t update. Try again.</string>

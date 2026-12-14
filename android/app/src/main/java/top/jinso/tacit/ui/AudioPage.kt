@@ -3,7 +3,6 @@ package top.jinso.tacit.ui
 import top.jinso.tacit.data.DiagnosticButton
 import top.jinso.tacit.data.DiagnosticCategory
 import top.jinso.tacit.R
-import top.jinso.tacit.data.AppUpdate
 import androidx.compose.ui.platform.LocalUriHandler
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.UiStrings
@@ -367,17 +366,9 @@ import java.util.concurrent.CompletableFuture
         val available = update.available
         if (day == today && notice == null && available != null) item(key = "update") {
             Box(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) {
-                UpdateLine(
-                    update = available,
-                    install = update.install,
-                    onUpdate = {
-                        if (update.install is top.jinso.tacit.data.UpdateCheck.Install.Failed) {
-                            app.recentOperations.record(DiagnosticButton.RETRY)
-                        }
-                        scope.launch { app.updates.startUpdate(activity) }
-                    },
-                    skip = app.updates::skip,
-                )
+                Surface(color = tacitColors.fill, shape = MaterialTheme.shapes.medium) {
+                    UpdateControls(app, available, update.install, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), home = true)
+                }
             }
         }
         if (day == today && organizeNow != null) {
@@ -819,8 +810,8 @@ internal fun recordingNotice(
     !state.recording && state.message != null ->
         RecordingNotice.Problem(strings.text(state.message), start = true)
     !state.modelsReady -> when {
-        preparation.busy -> RecordingNotice.Models.PREPARING
-        preparation.phase == SpeechPreparationPhase.ERROR -> RecordingNotice.Models.RETRY
+        preparation.preparingBase -> RecordingNotice.Models.PREPARING
+        preparation.target == SpeechModelTarget.Base && preparation.phase == SpeechPreparationPhase.ERROR -> RecordingNotice.Models.RETRY
         else -> RecordingNotice.Models.DOWNLOAD
     }
     state.message != null -> RecordingNotice.Problem(strings.text(state.message))
@@ -843,7 +834,7 @@ internal fun RecordingModelNotice(
         if (notice == RecordingNotice.Models.DOWNLOAD) {
             Column(padding.fillMaxWidth()) {
                 Text(strings.text(R.string.recording_models_missing), color = tacitColors.ink)
-                PrimaryButton(strings.text(R.string.models_download_with_size, strings.speechModelSize()), download)
+                PrimaryButton(strings.text(R.string.models_download_with_size, strings.speechModelSize()), download, enabled = !preparation.busy)
             }
         } else {
             SpeechPreparationStatus(preparation, cancel, padding, retry = if (notice == RecordingNotice.Models.RETRY) {
@@ -896,43 +887,6 @@ private fun NoticeAction(
                     Column(Modifier.weight(1f)) { copy() }
                     report?.invoke()
                     PrimaryButton(action, onClick, enabled)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun UpdateLine(
-    update: AppUpdate,
-    install: top.jinso.tacit.data.UpdateCheck.Install,
-    onUpdate: () -> Unit,
-    skip: () -> Unit,
-) {
-    val strings = uiStrings()
-    Surface(color = tacitColors.fill, shape = MaterialTheme.shapes.medium) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            when (install) {
-                is top.jinso.tacit.data.UpdateCheck.Install.Downloading -> {
-                    val label = install.percent?.let { strings.text(R.string.downloading_update_percent, it) }
-                        ?: strings.text(R.string.downloading_update)
-                    Text(label, Modifier.weight(1f), color = tacitColors.ink)
-                    CircularProgressIndicator(Modifier.padding(end = 12.dp).size(16.dp), strokeWidth = 2.dp, color = tacitColors.muted)
-                }
-                top.jinso.tacit.data.UpdateCheck.Install.NeedsPermission -> {
-                    Text(strings.text(R.string.allow_unknown_install), Modifier.weight(1f), color = tacitColors.ink)
-                    TextButton(onClick = onUpdate) { Text(strings.text(R.string.install_update)) }
-                }
-                top.jinso.tacit.data.UpdateCheck.Install.Failed -> {
-                    Text(strings.text(R.string.update_failed), Modifier.weight(1f), color = tacitColors.attention)
-                    TextButton(onClick = onUpdate) { Text(strings.text(R.string.retry)) }
-                }
-                top.jinso.tacit.data.UpdateCheck.Install.Idle -> {
-                    Text(strings.text(R.string.update_available, update.version), Modifier.weight(1f), color = tacitColors.ink)
-                    TextButton(onClick = skip) { Text(strings.text(R.string.skip_this_version), color = tacitColors.muted) }
-                    val action = if (update.canInstallInApp) R.string.update_now else R.string.download
-                    TextButton(onClick = onUpdate) { Text(strings.text(action)) }
                 }
             }
         }

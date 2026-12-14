@@ -25,6 +25,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -176,19 +178,26 @@ internal fun SettingsPage(
 }
 
 /** What 语音转写, 手机对话总结 and 后台运行 have to say, on 高级 and, while one needs a hand, on the home. */
-private data class Upkeep(val modelsReady: Boolean?, val summaryModel: String?, val summaryProblem: String?, val health: CollectionHealth?)
+private data class Upkeep(
+    val modelsReady: Boolean?, val preparing: Boolean, val summaryModel: String?,
+    val summaryProblem: String?, val health: CollectionHealth?,
+)
 
 @Composable
 private fun rememberUpkeep(app: TacitApp, health: CollectionHealth?, resumed: Int, route: String?): Upkeep {
     // Read again on every page change, keeping the last answer meanwhile so the home does not jump on the way back.
-    val ready by produceState<Boolean?>(null, app, resumed, route) {
-        value = withContext(Dispatchers.IO) { runCatching { AudioController(app).state().modelsReady }.getOrNull() }
+    val audio = remember(app) { AudioController(app) }
+    val preparing by remember(audio) {
+        audio.modelPreparation.map { it.preparingBase }.distinctUntilChanged()
+    }.collectAsState(false)
+    val ready by produceState<Boolean?>(null, resumed, route, preparing) {
+        value = withContext(Dispatchers.IO) { runCatching { audio.modelsReady() }.getOrNull() }
     }
     val summary by produceState<JSONObject?>(null, app) {
         app.vault.changes.collect { value = withContext(Dispatchers.IO) { app.vault.summaryModel() } }
     }
     val model = summary?.takeIf { it.optBoolean("enabled") }?.optString("model")?.takeIf(String::isNotBlank)
-    return Upkeep(ready, model, visibleSummaryProblem(summary), health)
+    return Upkeep(ready, preparing, model, visibleSummaryProblem(summary), health)
 }
 
 @Composable
@@ -200,8 +209,13 @@ private fun UpkeepCard(routes: List<String>, upkeep: Upkeep, open: (String) -> U
             when (route) {
                 SettingsRoutes.SPEECH -> {
                     val missing = upkeep.modelsReady == false
-                    SettingsRow(strings.text(R.string.speech_transcription), value = if (missing) strings.text(R.string.models_not_ready) else null, problem = missing,
-                        onClick = { open(route) })
+                    val status = when {
+                        upkeep.preparing -> strings.text(R.string.models_in_progress)
+                        missing -> strings.text(R.string.models_not_ready)
+                        else -> null
+                    }
+                    SettingsRow(strings.text(R.string.speech_transcription), value = status,
+                        problem = missing && !upkeep.preparing, onClick = { open(route) })
                 }
                 SettingsRoutes.SUMMARY -> {
                     val problem = upkeep.summaryProblem
@@ -305,40 +319,15 @@ private fun VersionLine(app: TacitApp, resumed: Int) {
         if (activity != null) app.updates.resumePendingInstall(activity)
     }
     DisposableEffect(Unit) { onDispose { app.updates.clearManual() } }
+    if (latest != null) {
+        UpdateControls(app, latest, update.install, Modifier.padding(horizontal = GroupTextInset), home = false)
+        return
+    }
     // 版本号和上面卡片里的行文字对齐。
     FlowRow(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = GroupTextInset), itemVerticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Caption("Tacit ${BuildConfig.VERSION_NAME}")
         when {
-            latest != null -> when (val install = update.install) {
-                is top.jinso.tacit.data.UpdateCheck.Install.Downloading -> {
-                    val label = install.percent?.let { strings.text(R.string.downloading_update_percent, it) }
-                        ?: strings.text(R.string.downloading_update)
-                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = tacitColors.muted)
-                    Caption(label)
-                }
-                top.jinso.tacit.data.UpdateCheck.Install.NeedsPermission -> {
-                    Caption(strings.text(R.string.allow_unknown_install))
-                    TextButton(onClick = { if (activity != null) scope.launch { app.updates.startUpdate(activity) } }) {
-                        Text(strings.text(R.string.install_update), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                top.jinso.tacit.data.UpdateCheck.Install.Failed -> {
-                    Caption(strings.text(R.string.update_failed))
-                    TextButton(onClick = {
-                        app.recentOperations.record(DiagnosticButton.RETRY)
-                        if (activity != null) scope.launch { app.updates.startUpdate(activity) }
-                    }) {
-                        Text(strings.text(R.string.retry), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                top.jinso.tacit.data.UpdateCheck.Install.Idle -> {
-                    val labelRes = if (latest.canInstallInApp) R.string.update_to_version else R.string.download_version
-                    TextButton(onClick = { if (activity != null) scope.launch { app.updates.startUpdate(activity) } }) {
-                        Text(strings.text(labelRes, latest.version), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
             update.manual == top.jinso.tacit.data.UpdateCheck.Manual.CHECKING ->
                 CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = tacitColors.muted)
             update.manual == top.jinso.tacit.data.UpdateCheck.Manual.UP_TO_DATE -> Caption(strings.text(R.string.up_to_date))
