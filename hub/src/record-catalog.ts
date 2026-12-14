@@ -8,6 +8,10 @@ export function recordTextHash(title: string, body: string): Buffer {
   return createHash("sha256").update(JSON.stringify([title, body])).digest();
 }
 
+/** Records that name a repository or working directory. A covering index keeps project-name lookups
+ * off the encrypted bodies: the known-names list scans these few rows instead of every record. */
+export const projectPathsWhere = `source<>'manual.correction' AND (json_extract(context,'$.repo') IS NOT NULL OR json_extract(context,'$.cwd') IS NOT NULL)`;
+
 /** Called inside the Hub migration transaction. Older writers also advance the sequence via the trigger. */
 export function ensureRecordCatalog(db: HubDB["db"]) {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='record_ingest_seq'").get()) {
@@ -23,6 +27,8 @@ export function ensureRecordCatalog(db: HubDB["db"]) {
   db.exec(`
     -- The common case (an unedited, non-private original) needs no encrypted body page.
     CREATE INDEX IF NOT EXISTS records_visibility_exceptions ON records(id) WHERE ${visibilityException("")};
+    CREATE INDEX IF NOT EXISTS records_project_paths ON records(json_extract(context,'$.repo'),json_extract(context,'$.cwd'),source,t_start_ms,id)
+      WHERE ${projectPathsWhere};
     -- An earlier build copied only the correction checkpoint. Its saved sequence
     -- is a proven migration boundary even if new rows have since reused old rowids.
     INSERT OR IGNORE INTO distill_state(k,v)

@@ -6,11 +6,11 @@ import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetAddress
@@ -41,23 +41,27 @@ internal class MacDiscovery(private val context: Context) {
             if (remaining < PROBE_MILLIS) { exhausted = true; if (remaining <= 0) return false }
             return checked.add(origin) && probe(origin, minOf(PROBE_MILLIS, remaining))
         }
+        val active = connectivity.activeNetwork
+        val capabilities = connectivity.getNetworkCapabilities(active)
+        val cellularOnly = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true &&
+            listOf(NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_ETHERNET,
+                NetworkCapabilities.TRANSPORT_VPN).none(capabilities::hasTransport)
         // Order stays as in contracts 6.3 (last → invitation → Bonjour → hand-entered), but the known addresses are
         // probed at once: one by one, a few unreachable VPN or container addresses ate the whole budget (2026-11-24).
-        val known = (listOfNotNull(last) + invited + listOfNotNull(manual)).distinct()
+        // On mobile data alone a home-network address or Bonjour cannot answer; skipping them spares the
+        // seconds the phone used to wait before taking the mailbox (2026-12-14).
+        val known = directCandidates((listOfNotNull(last) + invited + listOfNotNull(manual)).distinct(), cellularOnly)
         if (remainingMillis() < PROBE_MILLIS) exhausted = true
         val probe = minOf(PROBE_MILLIS, remainingMillis())
         if (probe > 0) {
             checked += known
             firstReachable(known, probe, ::probe)?.let { return it }
         }
-        if (remainingMillis() < BONJOUR_MILLIS) exhausted = true
-        discover(hubId, minOf(BONJOUR_MILLIS.toInt(), remainingMillis()).toLong(), ::valid)?.let { return it }
-        val active = connectivity.activeNetwork
-        val capabilities = connectivity.getNetworkCapabilities(active)
+        if (!cellularOnly) {
+            if (remainingMillis() < BONJOUR_MILLIS) exhausted = true
+            discover(hubId, minOf(BONJOUR_MILLIS.toInt(), remainingMillis()).toLong(), ::valid)?.let { return it }
+        }
         val links = connectivity.getLinkProperties(active)?.linkAddresses.orEmpty()
-        val cellularOnly = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true &&
-            listOf(NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_ETHERNET,
-                NetworkCapabilities.TRANSPORT_VPN).none(capabilities::hasTransport)
         val numericAddresses = invited.mapNotNull {
             val host = URI(it).host
             if (host.matches(Regex("[0-9.]+")) || host.startsWith("[")) {
@@ -131,9 +135,25 @@ internal class MacDiscovery(private val context: Context) {
 internal const val PROBE_MILLIS = 2_000
 internal const val BONJOUR_MILLIS = 5_000L
 
-/** Probes every candidate at once and returns the first one, in the given order of preference, that answers. */
-internal suspend fun firstReachable(candidates: List<String>, timeout: Int, probe: suspend (String, Int) -> Boolean): String? =
-    coroutineScope {
-        val results = candidates.map { origin -> async(Dispatchers.IO) { probe(origin, timeout) } }.awaitAll()
-        candidates.zip(results).firstOrNull { it.second }?.first
+/**
+ * Probes every candidate at once and returns the first one, in the given order of preference, that answers.
+ * It returns as soon as that is certain: once the preferred address has answered, slower or unreachable
+ * fallbacks no longer hold up the result until their timeout (2026-12-14: an unreachable proxy or VPN
+ * address in the invitation added two seconds to every sync at home). Probes still running finish on their
+ * own timeout in the background.
+ */
+internal suspend fun firstReachable(candidates: List<String>, timeout: Int, probe: suspend (String, Int) -> Boolean): String? {
+    val probes = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val results = candidates.map { origin -> probes.async { probe(origin, timeout) } }
+    for ((origin, result) in candidates.zip(results)) if (result.await()) return origin
+    return null
+}
+
+/** Addresses worth probing directly. Mobile data cannot reach a private, link-local or `.local` address. */
+internal fun directCandidates(known: List<String>, cellularOnly: Boolean): List<String> =
+    if (!cellularOnly) known else known.filterNot { origin ->
+        val host = runCatching { URI(origin).host }.getOrNull()?.trim('[', ']') ?: return@filterNot false
+        host.endsWith(".local", ignoreCase = true) ||
+            (host.matches(Regex("[0-9.]+")) || ':' in host) && runCatching { InetAddress.getByName(host) }.getOrNull()
+                ?.let { it.isSiteLocalAddress || it.isLinkLocalAddress || it.isLoopbackAddress } == true
     }
