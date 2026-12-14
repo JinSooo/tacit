@@ -168,10 +168,16 @@ internal class SegmentIndexRows(private val db: AudioIndexDb) {
         check(replacement(plan).digest == entry.replacement)
     }
 
-    /** Swaps the rows in one transaction; a repeated call after the swap only verifies it. */
+    /**
+     * Swaps the rows in one transaction, then empties the write-ahead log so the removed text leaves the device;
+     * the cut is not cleaned until both happened. A repeated call after the swap verifies it and checkpoints again.
+     */
     fun apply(plan: SegmentDeletePlan, entry: SegmentFile) {
         val current = digest(plan)
-        if (current == entry.replacement) return
+        if (current == entry.replacement) {
+            check(db.checkpoint()) { "录音索引日志未清空" }
+            return
+        }
         check(current == entry.old)
         val next = replacement(plan)
         check(next.digest == entry.replacement)
@@ -181,5 +187,6 @@ internal class SegmentIndexRows(private val db: AudioIndexDb) {
             next.fragments.forEach(::transcript)
         })
         check(digest(plan) == entry.replacement)
+        check(db.checkpoint()) { "录音索引日志未清空" }
     }
 }

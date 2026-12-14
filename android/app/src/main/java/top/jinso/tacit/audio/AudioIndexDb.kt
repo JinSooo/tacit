@@ -1,5 +1,6 @@
 package top.jinso.tacit.audio
 
+import android.util.Log
 import net.zetetic.database.DatabaseErrorHandler
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import org.json.JSONObject
@@ -78,10 +79,17 @@ internal interface AudioIndexDb : Closeable {
     fun clips(ids: Collection<String>): Map<String, ClipRow>
     fun transcripts(ids: Collection<String>): Map<String, TranscriptRow>
     fun write(change: AudioIndexChange)
-    /** Row counts by table: clips, speakers, transcripts, conversations. */
+    /** One head entry, or null; cheaper than [read] for the store's own bookkeeping. */
+    fun state(key: String): String? = read().state[key]
+    /** Row counts by table: clips, speakers, transcripts, conversations, state. */
     fun counts(): Map<String, Int>
-    /** Structural check of a freshly built file before it replaces the old index. */
-    fun quickCheck() {}
+    /** Full structural check (`integrity_check`) of a freshly built file before it replaces the old index. */
+    fun integrityCheck() {}
+    /**
+     * Copies the write-ahead log into the file and empties it, so removed rows do not linger there. False when a
+     * reader kept it from finishing; [write] then leaves it to the next removal, a segment cut retries.
+     */
+    fun checkpoint(): Boolean = true
 }
 
 internal const val AUDIO_INDEX_DB = "audio-index.db"
@@ -130,11 +138,13 @@ internal class SqlCipherAudioIndex private constructor(val db: SQLiteDatabase) :
             } finally { password.fill(0) }
             try {
                 db.rawQuery("PRAGMA secure_delete=ON", emptyArray<String>()).use { check(it.moveToFirst() && it.getInt(0) == 1) }
+                // Before the journal mode, so no commit in this connection ever runs with less: FULL is 2.
+                db.execSQL("PRAGMA synchronous=FULL")
+                db.rawQuery("PRAGMA synchronous", emptyArray<String>()).use { check(it.moveToFirst() && it.getInt(0) == 2) }
                 val mode = if (rollbackJournal) "delete" else "wal"
                 db.rawQuery("PRAGMA journal_mode=$mode", emptyArray<String>()).use {
                     check(it.moveToFirst() && it.getString(0).equals(mode, ignoreCase = true))
                 }
-                db.execSQL("PRAGMA synchronous=FULL")
                 migrate(db)
             } catch (error: Throwable) {
                 db.close()
@@ -250,14 +260,22 @@ internal class SqlCipherAudioIndex private constructor(val db: SQLiteDatabase) :
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
         // Removed text and voices must not linger in the log until a later automatic checkpoint.
-        if (change.removes) db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", emptyArray<String>()).use { it.moveToFirst() }
+        if (change.removes && !checkpoint()) Log.w("TacitAudio", "Audio index log not emptied; the next removal retries")
     }
 
-    override fun counts(): Map<String, Int> = listOf("clips", "speakers", "transcripts", "conversations").associateWith { table ->
+    // Row: busy (1 if blocked), frames in the log, frames copied back. -1/-1 when not in WAL mode.
+    override fun checkpoint(): Boolean = db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", emptyArray<String>()).use {
+        it.moveToFirst() && it.getInt(0) == 0 && it.getInt(1) == it.getInt(2)
+    }
+
+    override fun state(key: String): String? =
+        db.rawQuery("SELECT json FROM state WHERE key=?", arrayOf(key)).use { if (it.moveToFirst()) it.getString(0) else null }
+
+    override fun counts(): Map<String, Int> = listOf("clips", "speakers", "transcripts", "conversations", "state").associateWith { table ->
         db.rawQuery("SELECT count(*) FROM $table", emptyArray<String>()).use { it.moveToFirst(); it.getInt(0) }
     }
 
-    override fun quickCheck() = db.rawQuery("PRAGMA quick_check", emptyArray<String>()).use {
+    override fun integrityCheck() = db.rawQuery("PRAGMA integrity_check", emptyArray<String>()).use {
         check(it.moveToFirst() && it.getString(0) == "ok") { "录音索引校验失败" }
     }
 

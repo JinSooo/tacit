@@ -89,7 +89,7 @@ class AudioIndexDeviceTest {
         assertEquals(7, store.speakers().size)
         assertTrue(store.clips().all { c -> c.getJSONArray("utterances").objects().none { it.has("vector") } })
         assertEquals(mapOf("clips" to ids.size, "speakers" to 7, "transcripts" to ids.size,
-            "conversations" to (ids.size + 19) / 20), checkNotNull(store.indexDbOrNull()).counts())
+            "conversations" to (ids.size + 19) / 20), checkNotNull(store.indexDbOrNull()).counts() - "state")
         assertEquals(0, legacyFiles(dir))
         assertFalse(File(dir, AUDIO_INDEX_MIGRATING).exists())
         assertEquals(ids.size, store.clips().count { store.exists(it.audioClipId()) })
@@ -112,7 +112,11 @@ class AudioIndexDeviceTest {
         val file = File(dir, "probe.db")
         SqlCipherAudioIndex.open(file, key).use { it.write(AudioIndexChange().apply { state["probe"] = "1" }) }
         val started = System.nanoTime()
-        SqlCipherAudioIndex.open(file, key).use { assertEquals("1", it.read().state["probe"]) }
+        SqlCipherAudioIndex.open(file, key).use {
+            assertEquals("1", it.read().state["probe"])
+            // Review 2026-12-14: FULL (2) must hold on every connection, read back rather than assumed.
+            it.db.rawQuery("PRAGMA synchronous", emptyArray<String>()).use { c -> assertTrue(c.moveToFirst()); assertEquals(2, c.getInt(0)) }
+        }
         val ms = (System.nanoTime() - started) / 1_000_000
         // A passphrase runs PBKDF2 with 256k rounds on every open (hundreds of ms); a raw key does not.
         report("raw-key open+read: ${ms} ms")
