@@ -86,7 +86,7 @@ internal class JsonFileAudioIndex(private val file: File) : AudioIndexDb {
 
     override fun counts(): Map<String, Int> = load().let {
         mapOf("clips" to it.clips.size, "speakers" to it.speakers.size, "transcripts" to it.transcripts.size,
-            "conversations" to it.conversations.size)
+            "conversations" to it.conversations.size, "state" to it.state.size)
     }
 
     /** What the next checkpoints report; a test sets false to act like a reader blocking the log. */

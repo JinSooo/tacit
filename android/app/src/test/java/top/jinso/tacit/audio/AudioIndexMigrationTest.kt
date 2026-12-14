@@ -44,7 +44,7 @@ class AudioIndexMigrationTest {
             transcripts += JSONObject().put("recordId", "record-$n").put("clipId", id).put("conversationId", "scene-${n / 10}")
                 .put("start", start + n * 30_000L).put("end", start + n * 30_000L + 1_000)
                 .put("utterances", JSONArray().put(JSONObject().put("start", 0).put("length", SAMPLE_RATE)
-                    .put("speaker", "voice-${n % 3}").put("label", 1)))
+                    .put("speaker", "voice-${n % 3}").put("label", 1).put("text", "fictional line $n")))
         }
         val speakers = List(3) { "voice-$it" }
         speakers.forEachIndexed { n, id ->
@@ -78,7 +78,7 @@ class AudioIndexMigrationTest {
         assertEquals(7 / 32768f, store.pcm(legacy.clips[6])[0])
         val counts = JsonFileAudioIndex(File(dir, AUDIO_INDEX_DB)).counts()
         assertEquals(mapOf("clips" to legacy.clips.size, "speakers" to 3, "transcripts" to legacy.transcripts.size,
-            "conversations" to legacy.conversations.size), counts)
+            "conversations" to legacy.conversations.size, "state" to 1), counts)
         assertEquals(emptyList<String>(), legacyFiles(dir))
         assertFalse(File(dir, AUDIO_INDEX_MIGRATING).exists())
     }
@@ -282,5 +282,194 @@ class AudioIndexMigrationTest {
         assertTrue(store.usesIndexDb())
         assertEquals(legacy.speakers, store.speakers().map { it.getString("id") })
         assertEquals(listOf("voice-x.speaker.enc"), legacyFiles(dir))
+    }
+
+    // Review round 2 (2026-12-14).
+
+    private fun store(dir: File, sync: () -> Unit = {}, building: (AudioIndexDb) -> AudioIndexDb = { it }) =
+        EncryptedAudioStore(dir, key, openIndex = { file, _, build ->
+            JsonFileAudioIndex(file).let { if (build) building(it) else it }
+        }, syncDirectory = { sync() })
+
+    private fun <T> unreadable(dir: File, action: () -> T): T {
+        assertTrue(dir.setReadable(false))
+        try { return action() } finally { assertTrue(dir.setReadable(true)) }
+    }
+
+    @Test fun anUnreadableDirectoryNeverStartsAnEmptyIndexOverTheOldFiles() {
+        val dir = temp.newFolder()
+        val legacy = legacyLayout(dir, 5)
+        assertTrue(File(dir, "index.enc").delete())
+        unreadable(dir) { assertThrows(IllegalStateException::class.java) { jvmAudioStore(dir, key).clips() } }
+        assertFalse(File(dir, AUDIO_INDEX_DB).exists())
+        assertEquals(legacy.clips.sorted(), jvmAudioStore(dir, key).clips().map { it.audioClipId() }.sorted())
+    }
+
+    @Test fun anUnreadableDirectoryFailsTheDatabaseLoad() {
+        val dir = temp.newFolder()
+        val id = jvmAudioStore(dir, key).add(ShortArray(SAMPLE_RATE) { 1 }, 1_000L)
+        unreadable(dir) { assertThrows(IllegalStateException::class.java) { jvmAudioStore(dir, key).clips() } }
+        assertEquals(listOf(id), jvmAudioStore(dir, key).clips().map { it.audioClipId() })
+    }
+
+    @Test fun anUnreadableDirectoryKeepsTheLegacyCleanupMarker() {
+        val dir = temp.newFolder()
+        val legacy = legacyLayout(dir, 8)
+        val stopped = jvmAudioStore(dir, key, migrationProbe = { if (it == "after rename") assertTrue(dir.setReadable(false)) })
+        try { assertThrows(IllegalStateException::class.java) { stopped.clips() } } finally { assertTrue(dir.setReadable(true)) }
+        assertNotNull(JsonFileAudioIndex(File(dir, AUDIO_INDEX_DB)).state("_legacyFiles"))
+        assertEquals(8 + 3 + 1, legacyFiles(dir).size)
+        assertComplete(dir, legacy)
+    }
+
+    /** Pending legacy cleanup: the migration renamed, then could not sync the directory before deleting. */
+    private class Pending(val dir: File, val legacy: Legacy, var syncFails: Boolean)
+
+    private fun pendingCleanup(count: Int = 5): Pending {
+        val dir = temp.newFolder()
+        val pending = Pending(dir, legacyLayout(dir, count), true)
+        assertTrue(store(dir, { if (pending.syncFails) throw java.io.IOException("fsync failed") }).usesIndexDb())
+        assertNotNull(JsonFileAudioIndex(File(dir, AUDIO_INDEX_DB)).state("_legacyFiles"))
+        return pending
+    }
+
+    @Test fun aSegmentCutWaitsForTheLegacyCleanup() {
+        val p = pendingCleanup()
+        val store = store(p.dir, { if (p.syncFails) throw java.io.IOException("fsync failed") })
+        store.clips()
+        assertThrows(java.io.IOException::class.java) { store.indexDbOrNull() }
+        p.syncFails = false
+        assertNotNull(store.indexDbOrNull())
+        assertEquals(emptyList<String>(), legacyFiles(p.dir))
+        assertNull(JsonFileAudioIndex(File(p.dir, AUDIO_INDEX_DB)).state("_legacyFiles"))
+    }
+
+    @Test fun aDeletionFinishesTheLegacyCleanupBeforeRemovingAnyRow() {
+        val p = pendingCleanup()
+        val store = store(p.dir, { if (p.syncFails) throw java.io.IOException("fsync failed") })
+        assertThrows(java.io.IOException::class.java) { store.deleteRecord("record-2") }
+        // Nothing was touched while the old files still held the text.
+        assertTrue(JsonFileAudioIndex(File(p.dir, AUDIO_INDEX_DB)).read().transcripts.any { it.recordId == "record-2" })
+        assertTrue(File(p.dir, "${p.legacy.clips[2]}.pcm.enc").exists())
+        p.syncFails = false
+        store.deleteRecord("record-2")
+        assertEquals(emptyList<String>(), legacyFiles(p.dir))
+        assertFalse(store.transcripts().any { it.getString("recordId") == "record-2" })
+        assertFalse(File(p.dir, "${p.legacy.clips[2]}.pcm.enc").exists())
+    }
+
+    @Test fun freeingSpaceFinishesTheLegacyCleanupFirst() {
+        val p = pendingCleanup()
+        val store = store(p.dir, { if (p.syncFails) throw java.io.IOException("fsync failed") })
+        val protection = AudioCleanupProtection()
+        assertThrows(java.io.IOException::class.java) { store.publishedAudioPreview(protection) { _, _ -> true } }
+        p.syncFails = false
+        val preview = store.publishedAudioPreview(protection) { _, _ -> true }
+        assertTrue(preview.clipIds.isNotEmpty())
+        store.reclaimPublishedAudio(preview, protection) { _, _ -> true }
+        // No old metadata file is left to pass for unreadable metadata and block the voice sweep.
+        assertEquals(emptyList<String>(), legacyFiles(p.dir))
+        assertTrue(preview.clipIds.none { File(p.dir, "$it$META").exists() })
+    }
+
+    /** Rewriting a clip row (a sentence cut out of a clip) leaves the old row in the log just like a removal. */
+    @Test fun everyRequestedDeletionEmptiesTheLogOrFails() {
+        val dir = temp.newFolder()
+        legacyLayout(dir, 20)
+        jvmAudioStore(dir, key).clips()
+        val db = JsonFileAudioIndex(File(dir, AUDIO_INDEX_DB))
+        val store = EncryptedAudioStore(dir, key, openIndex = { _, _, _ -> db }, syncDirectory = {})
+        store.clips()
+        db.checkpoints = false
+        assertThrows(IllegalStateException::class.java) { store.deleteRecord("record-1") }
+        assertThrows(IllegalStateException::class.java) { store.deleteBetween(1_800_000_060_000L, 1_800_000_061_000L) }
+        assertThrows(IllegalStateException::class.java) { store.applyExplicitCleanup(1_800_000_100_000L, emptySet()) { it } }
+        assertThrows(IllegalStateException::class.java) { store.deleteConversationAudio("scene-1") }
+        assertThrows(IllegalStateException::class.java) { store.clear() }
+        // The retry finds the rows gone and still has to empty the log.
+        assertThrows(IllegalStateException::class.java) { store.deleteRecord("record-1") }
+        db.checkpoints = true
+        store.deleteRecord("record-1")
+        store.deleteBetween(1_800_000_060_000L, 1_800_000_061_000L)
+        store.clear()
+    }
+
+    @Test fun aRowChangedOnTheWayFailsTheMigration() {
+        val dir = temp.newFolder()
+        val legacy = legacyLayout(dir, 20)
+        // Same counts, one clip's JSON altered: only the content digest can tell.
+        val altered = store(dir, building = { db -> object : AudioIndexDb by db {
+            override fun write(change: AudioIndexChange) {
+                change.clips.values.firstOrNull()?.let { change.clips[it.id] = it.copy(json = it.json.replace("true", "false")) }
+                db.write(change)
+            }
+        } })
+        assertFalse(altered.usesIndexDb())
+        assertFalse(File(dir, AUDIO_INDEX_DB).exists())
+        // A lost head entry is caught too.
+        val noState = store(dir, building = { db -> object : AudioIndexDb by db {
+            override fun write(change: AudioIndexChange) { change.state.remove(LOCAL_VOICE); db.write(change) }
+        } })
+        assertFalse(noState.usesIndexDb())
+        assertComplete(dir, legacy)
+    }
+
+    @Test fun repeatedIdsInTheOldHeadKeepTheLastEntry() {
+        val dir = temp.newFolder()
+        val legacy = legacyLayout(dir, 6)
+        val writer = jvmAudioStore(dir, key)
+        val head = JSONObject(writer.legacyHeadText())
+        val transcripts = head.getJSONArray("transcripts")
+        transcripts.put(JSONObject(transcripts.getJSONObject(1).toString()).put("end", 42L))
+        head.getJSONArray("conversations").put(JSONObject().put("id", legacy.conversations[0]).put("labels", JSONObject().put("voice-2", 2)))
+        writer.writeLegacyIndex(head.toString().toByteArray())
+        val store = jvmAudioStore(dir, key)
+        assertTrue(store.usesIndexDb())
+        assertEquals(6, store.transcripts().size)
+        assertEquals(42L, store.transcript("record-1")!!.getLong("end"))
+        assertEquals(2, store.conversation(legacy.conversations[0])!!.getJSONObject("labels").getInt("voice-2"))
+    }
+
+    @Test fun aMigrationThatKeepsFailingWaitsForTheNextDay() {
+        val dir = temp.newFolder()
+        legacyLayout(dir, 5)
+        var attempts = 0
+        fun failing() = store(dir, building = { db -> object : AudioIndexDb by db {
+            override fun counts(): Map<String, Int> { attempts++; return emptyMap() }
+        } })
+        repeat(3) { assertFalse(failing().usesIndexDb()) }
+        assertEquals(3, attempts)
+        // The fourth start the same day reads the old files without trying.
+        assertFalse(failing().usesIndexDb())
+        assertEquals(3, attempts)
+        val record = File(dir, "audio-index-migration.json")
+        record.writeText(JSONObject(record.readText()).put("day", java.time.LocalDate.now().toEpochDay() - 1).toString())
+        assertTrue(jvmAudioStore(dir, key).usesIndexDb())
+        assertFalse(record.exists())
+    }
+
+    /** Decision 2026-12-14: PCM kept without metadata follows the retention period by its file time. */
+    @Test fun pcmKeptWithoutMetadataFollowsTheRetentionPeriod() {
+        val dir = temp.newFolder()
+        val store = jvmAudioStore(dir, key)
+        val old = store.add(ShortArray(SAMPLE_RATE) { 1 }, 1_000L)
+        val recent = store.add(ShortArray(SAMPLE_RATE) { 2 }, 40_000L)
+        dir.listFiles()!!.filter { it.name.startsWith(AUDIO_INDEX_DB) }.forEach { assertTrue(it.delete()) }
+        val day = 86_400_000L
+        val now = 100 * day
+        assertTrue(File(dir, "$old.pcm.enc").setLastModified(now - 10 * day))
+        assertTrue(File(dir, "$recent.pcm.enc").setLastModified(now - day))
+        val reopened = jvmAudioStore(dir, key)
+        reopened.prune(0, now)
+        assertTrue(File(dir, "$old.pcm.enc").exists())
+        reopened.prune(7, now)
+        assertFalse(File(dir, "$old.pcm.enc").exists())
+        assertTrue(File(dir, "$recent.pcm.enc").exists())
+        // Still kept after a restart, and a manual cleanup of its period removes it.
+        val later = jvmAudioStore(dir, key)
+        later.reconcileFiles()
+        assertTrue(File(dir, "$recent.pcm.enc").exists())
+        later.deleteBetween(now - 2 * day, now)
+        assertFalse(File(dir, "$recent.pcm.enc").exists())
     }
 }
