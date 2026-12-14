@@ -30,22 +30,37 @@ struct TimelineToolbar<Filters: View, Organize: View, More: View>: ToolbarConten
     // Keep the controls for changing days and opening the menu out of overflow on
     // small windows, even with both a source and a long device name selected.
     ToolbarItemGroup(placement: .navigation) { filters }
-    ToolbarItem(placement: .primaryAction) { organize }
+    ToolbarItem(placement: .primaryAction) { organize.preGlassButtonStyle(ToolbarChipStyle()) }
     ToolbarItem(placement: .primaryAction) {
-      ControlGroup {
-        Button { $day.shiftDay(by: -1, through: today) } label: { PhIcon("caret-left", size: PhIcon.toolbar) }
-          .help(L10n.previousDay).accessibilityLabel(L10n.previousDay)
-        Button { day = today } label: { Text(L10n.today).fixedSize() }.disabled(day >= today)
-        Button { $day.shiftDay(by: 1, through: today) } label: { PhIcon("caret-right", size: PhIcon.toolbar) }
-          .help(L10n.nextDay).accessibilityLabel(L10n.nextDay).disabled(day >= today)
+      // 旧系统的 ControlGroup 把文字段画成带框、图标段不带框，图标还高出 4pt：换成三个并排的同款块。
+      if SystemLook.hasGlass {
+        ControlGroup { dayButtons }
+      } else {
+        HStack(spacing: 4) { dayButtons }.buttonStyle(ToolbarChipStyle())
       }
     }
     if #available(macOS 26.0, *) { ToolbarSpacer(.fixed, placement: .primaryAction) }
     ToolbarItem(placement: .primaryAction) {
       Menu { more } label: { PhIcon("dots-three", size: PhIcon.toolbar, label: L10n.more) }
         .menuIndicator(.hidden)
+        .preGlassMenuChip()
         .help(L10n.more)
     }
+  }
+
+  @ViewBuilder private var dayButtons: some View {
+    Button { $day.shiftDay(by: -1, through: today) } label: { PhIcon("caret-left", size: PhIcon.toolbar) }
+      .help(L10n.previousDay).accessibilityLabel(L10n.previousDay)
+    Button { day = today } label: { Text(L10n.today).fixedSize() }.disabled(day >= today)
+    Button { $day.shiftDay(by: 1, through: today) } label: { PhIcon("caret-right", size: PhIcon.toolbar) }
+      .help(L10n.nextDay).accessibilityLabel(L10n.nextDay).disabled(day >= today)
+  }
+}
+
+extension View {
+  /// 旧系统上让菜单按钮和工具栏的其他按钮同款；新系统沿用系统的玻璃胶囊。
+  @ViewBuilder func preGlassMenuChip() -> some View {
+    if SystemLook.hasGlass { self } else { menuStyle(.button).buttonStyle(ToolbarChipStyle()) }
   }
 }
 

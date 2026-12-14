@@ -494,7 +494,8 @@ struct ReviewDayContent: View {
       store.noteDiagnosticButton(.organizeNow)
       Task { await organizeNow() }
     } label: {
-      Text(title).fixedSize().padding(.horizontal, inToolbar ? 10 : 0)
+      // 玻璃胶囊贴着字，自己多留边；旧系统的工具栏块自带边距。
+      Text(title).fixedSize().padding(.horizontal, inToolbar && SystemLook.hasGlass ? 10 : 0)
     }
     .disabled(requestingOrganization || TimelineCatchUp.isRunning(store.catchUpRequest))
   }

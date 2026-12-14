@@ -301,6 +301,74 @@ extension ButtonStyle where Self == QuietActionStyle {
   static var quiet: QuietActionStyle { QuietActionStyle() }
 }
 
+/// macOS 26 起，没指定样式的按钮是跟随 .tint 的玻璃胶囊；更早的系统画成不跟主题色的灰白按钮、
+/// 工具栏里有字的带框、只有图标的不带框，图标还比文字高。这些地方在旧系统上换成下面自己的样式，新系统不动。
+enum SystemLook {
+  static var hasGlass: Bool {
+    if #available(macOS 26.0, *) { return true }
+    return false
+  }
+}
+
+extension View {
+  /// 只在没有液态玻璃的系统上套用 `style`。
+  @ViewBuilder func preGlassButtonStyle<S: ButtonStyle>(_ style: S) -> some View {
+    if SystemLook.hasGlass { self } else { buttonStyle(style) }
+  }
+}
+
+/// 旧系统上代替“跟随主题色的默认按钮”：主题色字、主题色浅底，和 macOS 26 上看到的一样。
+struct SoftAccentButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View { Styled(configuration: configuration) }
+
+  private struct Styled: View {
+    let configuration: ButtonStyleConfiguration
+    @Environment(\.viewerAccent) private var accent
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    var body: some View {
+      let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+      configuration.label
+        .font(.system(size: TextSize.body))
+        .foregroundStyle(accent)
+        .lineLimit(1).fixedSize()
+        .padding(.horizontal, 12).frame(minHeight: 24)
+        .background(accent.opacity(configuration.isPressed ? 0.2 : hovering ? 0.15 : 0.1), in: shape)
+        .pressFeedback(configuration.isPressed)
+        .opacity(enabled ? 1 : 0.5)
+        .contentShape(shape)
+        .hoverState($hovering, enabled: enabled)
+    }
+  }
+}
+
+/// 旧系统工具栏里的按钮：每个一样的浅底圆角块，图标和文字都在块里居中，对应 macOS 26 上一个个分开的胶囊。
+struct ToolbarChipStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View { Styled(configuration: configuration) }
+
+  private struct Styled: View {
+    let configuration: ButtonStyleConfiguration
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    var body: some View {
+      let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+      configuration.label
+        .font(.system(size: TextSize.body))
+        .foregroundStyle(Palette.ink)
+        .lineLimit(1).fixedSize()
+        .padding(.horizontal, 6)
+        .frame(minWidth: 28, minHeight: 28)
+        .background(Palette.ink.opacity(configuration.isPressed ? 0.14 : hovering ? 0.1 : 0.06), in: shape)
+        .pressFeedback(configuration.isPressed)
+        .opacity(enabled ? 1 : 0.4)
+        .contentShape(shape)
+        .hoverState($hovering, enabled: enabled)
+    }
+  }
+}
+
 /// 设置里整行可点的一行：悬停垫一层浅底，按下再深一点，和阅读页的行一样有回应。
 struct SettingsRowButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {

@@ -217,14 +217,18 @@ struct MenuBarPanel: View {
               Button(L10n.Settings.deleteRecentRecords, role: .destructive) { open(.recentDeletion) }
             }
           } label: {
-            Text(L10n.Menu.pause)
+            if SystemLook.hasGlass {
+              Text(L10n.Menu.pause)
+            } else {
+              HStack(spacing: 4) { Text(L10n.Menu.pause); PhIcon("caret-down", size: 10) }
+            }
           }
-          .menuStyle(.borderedButton).fixedSize().controlSize(.small)
+          .modifier(PauseMenuLook())
         }
       case .paused:
-        Button(L10n.Menu.resume) { store.perform(.resume) }.controlSize(.small)
+        Button(L10n.Menu.resume) { store.perform(.resume) }.controlSize(.small).preGlassButtonStyle(.neutral)
       case .noPermission:
-        Button(L10n.text(zh: "授权…", en: "Grant permission…")) { store.perform(.requestAX) }.controlSize(.small)
+        Button(L10n.text(zh: "授权…", en: "Grant permission…")) { store.perform(.requestAX) }.controlSize(.small).preGlassButtonStyle(.neutral)
       }
     }
     .animation(Motion.quick, value: c.state)
@@ -795,6 +799,17 @@ struct PanelButtonStyle: ButtonStyle {
     }) { monitors.append(m) }
     spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.close() }
+    }
+  }
+}
+
+/// 新系统的带框菜单按钮是玻璃胶囊；旧系统画成老式下拉框，右边一个深色方块，换成和面板里其他按钮同款的浅底按钮。
+private struct PauseMenuLook: ViewModifier {
+  func body(content: Content) -> some View {
+    if SystemLook.hasGlass {
+      content.menuStyle(.borderedButton).fixedSize().controlSize(.small)
+    } else {
+      content.menuStyle(.button).menuIndicator(.hidden).buttonStyle(.neutral).fixedSize()
     }
   }
 }
