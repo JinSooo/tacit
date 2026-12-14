@@ -3,6 +3,7 @@ import Sparkle
 import SwiftUI
 import struct CollectorCore.UpdateManifest
 import enum CollectorCore.L10n
+import enum CollectorCore.AppLanguage
 
 /// 每天看一次官网的 latest.json，有新的 Mac 版就在时间线顶部提一行；点“更新”交给 Sparkle 在应用内下载、校验、替换并重开。
 /// 请求不带 Cookie、不带本机信息，失败就安静地等下一次。Sparkle 自己不定时检查（Info.plist 关了），不会自己弹窗。
@@ -21,6 +22,7 @@ import enum CollectorCore.L10n
   @ObservationIgnored private lazy var updater: SPUStandardUpdaterController? = {
     guard Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") != nil,
           Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil else { return nil }
+    SparkleBundle.followAppLanguage()
     return SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: updaterDelegate, userDriverDelegate: nil)
   }()
 
@@ -102,6 +104,31 @@ import enum CollectorCore.L10n
     latest = newest
     updaterDelegate.prepareSources(for: newest)
     if next != available { Motion.animate { self.available = next } }
+  }
+}
+
+/// Sparkle 的更新窗口按主程序声明的语言挑翻译，而 Tacit 不声明任何语言（见 collector/build.sh），中文用户也只看到英文。
+/// 把 Sparkle 这一个 bundle 换成子类，按应用自己的语言设置取它自带的 zh_CN 翻译；其他 bundle 不受影响。
+final class SparkleBundle: Bundle, @unchecked Sendable {
+  static let identifier = "org.sparkle-project.Sparkle"
+
+  static func followAppLanguage() {
+    guard let bundle = Bundle(identifier: identifier), !(bundle is SparkleBundle) else { return }
+    object_setClass(bundle, SparkleBundle.self)
+  }
+
+  private static let chinese: [String: [String: String]] = {
+    guard let bundle = Bundle(identifier: identifier) else { return [:] }
+    var tables: [String: [String: String]] = [:]
+    for url in bundle.urls(forResourcesWithExtension: "strings", subdirectory: nil, localization: "zh_CN") ?? [] {
+      tables[url.deletingPathExtension().lastPathComponent] = NSDictionary(contentsOf: url) as? [String: String]
+    }
+    return tables
+  }()
+
+  override func localizedString(forKey key: String, value: String?, table tableName: String?) -> String {
+    if AppLanguage.current == .zh, let text = Self.chinese[tableName ?? "Localizable"]?[key] { return text }
+    return super.localizedString(forKey: key, value: value, table: tableName)
   }
 }
 
