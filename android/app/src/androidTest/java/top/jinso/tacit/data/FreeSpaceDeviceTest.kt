@@ -53,10 +53,8 @@ class FreeSpaceDeviceTest {
             val id = store.add(ShortArray(size) { 7 }, start)
             val clips = store.clips()
             val clip = clips.single { it.getString("id") == id }
-            val groups = store.index.optJSONArray("conversations")
-                ?: JSONArray().also { store.index.put("conversations", it) }
-            if (groups.objects().none { it.getString("id") == conversation }) {
-                groups.put(JSONObject().put("id", conversation).put("labels", JSONObject().put("voice-a", 1)))
+            if (store.conversation(conversation) == null) {
+                store.addConversation(JSONObject().put("id", conversation).put("labels", JSONObject().put("voice-a", 1)))
             }
             return clip.put("conversation", conversation).put("analyzed", true)
                 .put("utterances", JSONArray(List(rows) { n ->
@@ -79,7 +77,9 @@ class FreeSpaceDeviceTest {
         fun JSONObject.clipId() = getString("id")
         fun files(id: String) = dir.listFiles().orEmpty().filter { it.isFile && it.name.startsWith("$id.") }
         fun size(id: String) = files(id).sumOf { it.length() }
-        fun footprint() = dir.listFiles().orEmpty().filter(File::isFile).associate { it.name to it.length() }
+        // The index database grows and shrinks with ordinary writes; reclaimed space is counted from the PCM files.
+        fun footprint() = dir.listFiles().orEmpty().filter { it.isFile && !it.name.startsWith(AUDIO_INDEX_DB) }
+            .associate { it.name to it.length() }
         try {
             vault.pairSyncConnection(JSONObject().put("hub", "fixture-hub").put("device", "fixture-phone"))
             val eligible = clip(old, "complete").clipId()
@@ -125,14 +125,14 @@ class FreeSpaceDeviceTest {
             val oldPending = clip(old + 14_000, "legacy-import").put("pendingImport", true).also { publish(it) }
             val lostAudioIndex = clip(old + 15_000, "no-ledger").also {
                 val id = publish(it)
-                val rows = store.transcripts().filterNot { row -> row.getString("recordId") == id }
-                store.index.put("transcripts", JSONArray(rows))
-                store.save()
+                store.erase(emptySet(), { false }) { row -> row.getString("recordId") == id }
             }
             val legacy = clip(old + 16_000, "legacy").also {
                 val id = publish(it)
-                store.transcripts().single { row -> row.getString("recordId") == id }
-                    .getJSONArray("utterances").getJSONObject(0).remove("text")
+                val textless = JSONObject(checkNotNull(store.transcript(id)).toString())
+                textless.getJSONArray("utterances").getJSONObject(0).remove("text")
+                store.erase(emptySet(), { false }) { row -> row.getString("recordId") == id }
+                store.addTranscript(textless)
                 store.save()
             }
             val recentUnassigned = store.add(ShortArray(100) { 4 }, now - 1_000)

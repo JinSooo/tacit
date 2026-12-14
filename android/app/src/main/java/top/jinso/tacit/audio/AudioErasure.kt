@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 /** Removes retained untranscribed clips of a conversation and any continuations they own. */
 internal fun AudioErasureStore.eraseConversationAudio(conversationId: String): DeleteConversationAudioResult {
-    val hasTranscripts = transcripts().any { it.getString("conversationId") == conversationId }
+    val hasTranscripts = transcriptsOf(conversationId).isNotEmpty()
     val clips = clips().associateBy { it.audioClipId() }
     val selected = clips.values.filter { clip ->
         val rows = clip.getJSONArray("utterances").objects()
@@ -25,8 +25,7 @@ internal fun AudioErasureStore.eraseConversationAudio(conversationId: String): D
     // Remove newly found tail-only files before the selected clips that identify them on retry.
     val drop = eraseContinuationPrefixes(clips.values, selected, tails) + selected
     if (hasTranscripts) {
-        index.optJSONArray("conversations")?.objects()
-            ?.firstOrNull { it.getString("id") == conversationId }
+        conversation(conversationId)
             ?.let { conv ->
                 val confirmed = conv.optJSONArray("userConfirmedClips")
                 if (confirmed != null) {
@@ -80,7 +79,7 @@ internal fun AudioErasureStore.eraseRemoteRecords(refs: Set<String>, wireRef: (S
 
 internal fun AudioErasureStore.erasePeriod(from: Long, until: Long) {
     fun touches(start: Long, end: Long) = start < until && end > from
-    val owners = clips().filter { touches(it.getLong("start"), it.audioEnd()) }.mapTo(HashSet()) { it.audioClipId() }
+    val owners = clipsBetween(from, until).mapTo(HashSet()) { it.audioClipId() }
     val text = transcripts().filter { touches(it.getLong("start"), it.getLong("end")) }
     val records = text.mapTo(HashSet()) { it.getString("recordId") }
     eraseSpeech(owners, text, wholeOwner = { it in owners }, rowsInPeriod = { clip, row ->

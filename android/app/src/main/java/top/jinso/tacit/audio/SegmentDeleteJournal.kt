@@ -79,6 +79,7 @@ internal data class SegmentFile(val id: String, val kind: String, val old: Strin
         "pcm" -> "$id.pcm.enc"
         "meta" -> id + META
         "head" -> "index.enc"
+        "rows" -> AUDIO_INDEX_DB
         else -> error("Invalid audio manifest")
     }
 }

@@ -65,8 +65,7 @@ class SegmentWireDeviceTest {
                 val saved = JSONArray(rows.map { JSONObject(it.toString()).put("label", 1) })
                 rows.forEach { it.remove("text"); it.put("record", root).put("done", true) }
                 clip.put("utterances", JSONArray(rows))
-                val records = store.index.optJSONArray("transcripts") ?: JSONArray().also { store.index.put("transcripts", it) }
-                records.put(JSONObject().put("recordId", root).put("clipId", id).put("conversationId", scene)
+                store.addTranscript(JSONObject().put("recordId", root).put("clipId", id).put("conversationId", scene)
                     .put("start", publication.start).put("end", publication.end).put("utterances", saved))
                 store.save(clip)
                 return root

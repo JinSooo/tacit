@@ -92,10 +92,12 @@ class SegmentDeleteAudioDeviceTest {
         owner.getJSONArray("utterances").put(JSONObject().put("start", 38400).put("length", 7600)
             .put("speaker", "fixture").put("nextAudio", AudioContinuation(second.id, count).json()))
         store.saveClip(owner)
-        store.itemFile(second.id, META).writeBytes(byteArrayOf(1))
+        // The next block's metadata is gone; only the owner's committed row proves the prefix.
+        val index = checkNotNull(store.indexDbOrNull())
+        index.write(AudioIndexChange().apply { removedClips += second.id })
         val files = EncryptedAudioStore(context).segmentFiles()
         assertTrue(files.stage.mkdir())
-        files.stageKnownPrefix(first, 0, second)
+        files.stageKnownPrefix(first, 0, second, SegmentIndexRows(index).clip(first.id))
         files.read(File(files.stage, second.name)) {
             val buffer = ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN)
             repeat(second.count) { i ->
@@ -148,8 +150,7 @@ class SegmentDeleteAudioDeviceTest {
                 saved.put(JSONObject(row.toString()).put("text", line).put("label", 1))
                 clip.getJSONArray("utterances").put(row.put("record", id).put("done", true))
             }
-            val transcripts = store.index.optJSONArray("transcripts") ?: JSONArray().also { store.index.put("transcripts", it) }
-            transcripts.put(JSONObject().put("recordId", id).put("clipId", block.id).put("conversationId", "lab")
+            store.addTranscript(JSONObject().put("recordId", id).put("clipId", block.id).put("conversationId", "lab")
                 .put("start", 100000).put("end", 106000).put("utterances", saved))
             store.save(clip)
             SegmentRoot(id, block.id, listOf(0, 2).map { SegmentFragment(Ids.next(), Ids.next(), listOf(it)) })
@@ -186,7 +187,7 @@ class SegmentDeleteAudioDeviceTest {
             assertFalse(files.stage.exists())
             assertEquals(expected.getInt("newRoots").toLong(), vault.count())
             assertEquals(expected.getInt("newRoots"), store.transcripts().size)
-            assertFalse(store.index.toString().contains("薄荷蜜罐"))
+            assertFalse(store.indexText().contains("薄荷蜜罐"))
             assertEquals(expected.getInt("oldReadable"), vault.list("薄荷蜜罐").size)
             assertEquals(expected.getInt("oldFiles"), files.dir.listFiles()!!.count { f ->
                 f.isFile && blocks.any { it.ciphertext == f.cutDigest() }
@@ -220,7 +221,8 @@ class SegmentDeleteAudioDeviceTest {
         val next = store.add(shortArrayOf(33, 55), 200000)
         val id = checkNotNull(vault.ingest(Draft(Sources.AUDIO, "合成", "新场", 200000, 200001,
             sourceRef = "audio:$next", method = "asr")))
-        store.index.getJSONArray("transcripts").put(JSONObject().put("recordId", id).put("clipId", next))
+        store.addTranscript(JSONObject().put("recordId", id).put("clipId", next).put("conversationId", "other")
+            .put("start", 200000).put("end", 200001).put("utterances", JSONArray()))
         store.save()
         fun verifyOther() {
             assertEquals("新场", vault.get(id)?.body)
@@ -351,7 +353,8 @@ class SegmentDeleteAudioDeviceTest {
             for (part in staged.roots.flatMap { it.fragments }) assertNull(vault.get(part.id))
         }
         exercise(null)
-        assertTrue(points.containsAll(listOf("beforeFileSync", "afterFileSync", "beforeRename", "afterRename")))
+        // With the index database nothing is restaged here: the interruptible I/O is publishing the PCM files.
+        assertTrue(points.containsAll(listOf("beforeDirSync", "afterDirSync", "beforeRename", "afterRename")))
         for (stop in points.indices) exercise(stop)
     }
 
@@ -380,7 +383,7 @@ class SegmentDeleteAudioDeviceTest {
         lab {
             val prepared = engine().prepare(plan)
             val files = store.segmentFiles()
-            File(files.stage, "index.enc").writeBytes(byteArrayOf(1))
+            File(files.stage, blocks.first().name).writeBytes(byteArrayOf(1))
             assertThrows(IllegalStateException::class.java) { engine().prepare(plan) }
             assertThrows(IllegalStateException::class.java) { engine().prepare(plan.copy(origin = "other")) }
             assertThrows(IllegalStateException::class.java) {
@@ -393,16 +396,15 @@ class SegmentDeleteAudioDeviceTest {
         }
         lab {
             val prepared = engine().prepare(plan)
-            val files = store.segmentFiles()
-            val old = files.original("index.enc")
-            val synthetic = old.readBytes()
-            File(files.stage, old.name).writeBytes(byteArrayOf(1))
-            old.writeBytes(byteArrayOf(1))
+            // Damage one committed index row the cut is bound to.
+            val index = checkNotNull(store.indexDbOrNull())
+            val synthetic = checkNotNull(index.clips(listOf(blocks.first().id))[blocks.first().id])
+            index.write(AudioIndexChange().apply { clip(synthetic.copy(json = JSONObject(synthetic.json).put("damaged", true).toString())) })
             assertThrows(IllegalStateException::class.java) { engine().decide(prepared, SegmentDecision.Commit(1)) }
             reopen()
             blocked()
             // Restore only the test's damaged input under the fence. A committed cut can never be cancelled.
-            old.writeBytes(synthetic)
+            index.write(AudioIndexChange().apply { clip(synthetic) })
             engine().recover { error("Commit already durable") }
             cleaned()
         }

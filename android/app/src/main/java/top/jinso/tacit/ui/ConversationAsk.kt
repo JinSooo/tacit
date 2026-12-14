@@ -29,6 +29,7 @@ import top.jinso.tacit.ask.AskEvidence
 import top.jinso.tacit.ask.AskReply
 import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.sync.TimelineOriginal
+import top.jinso.tacit.sync.TimelineOriginalAccess
 import top.jinso.tacit.ui.components.PageBar
 import top.jinso.tacit.ui.components.ReadRetryRow
 import top.jinso.tacit.ui.components.ProgressLine
@@ -129,7 +130,7 @@ internal fun AskOriginalDetail(app: TacitApp, selection: AskOriginalSelection, i
         if (!active) return@LaunchedEffect
         try {
             val fetched = app.sync.timelineOriginals(setOf(selection.evidence.recordId),
-                pinnedVersion = selection.evidence.versionId, expectedViewer = selection.destination)
+                TimelineOriginalAccess.ASK, pinnedVersion = selection.evidence.versionId, expectedViewer = selection.destination)
             val exact = fetched.singleOrNull()?.takeIf { it.id == selection.evidence.recordId && !it.bodyExpired }
             focus = exact?.let {
                 withContext(Dispatchers.Default) { AskContract.citationRange(it.body, selection.evidence.quote) }

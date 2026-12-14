@@ -69,6 +69,7 @@ import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.localizeTranscriptLines
 import top.jinso.tacit.sync.TimelineItem
 import top.jinso.tacit.sync.TimelineOriginal
+import top.jinso.tacit.sync.TimelineOriginalAccess
 import top.jinso.tacit.ui.components.Caption
 import top.jinso.tacit.ui.components.PageBar
 import top.jinso.tacit.ui.components.ProgressLine
@@ -283,8 +284,6 @@ internal fun TimelineDetails(
     val item = entry.segment.item
     val local = entry.localRows
     val remoteIds = entry.remoteRoots
-    // The previous result stays on screen while a sync change is refetched; rows are keyed by record ID,
-    // so a retracted original leaves and the rest move up. A failed refetch clears it, like the Mac.
     var fetched by remember(item.id) { mutableStateOf<List<TimelineOriginal>?>(null) }
     val originals = fetched?.filter { it.id in remoteIds }
     var offline by remember(remoteIds, invalidation) { mutableStateOf(false) }
@@ -306,35 +305,45 @@ internal fun TimelineDetails(
             retries.tryReceive()
             connectivity.registerDefaultNetworkCallback(callback)
             try {
+                val cached = try {
+                    app.sync.cachedTimelineOriginals(remoteIds, TimelineOriginalAccess.DETAIL)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                // Replace the visible list in one update. Withdrawn rows are absent from the cache.
+                if (fetched != null || cached.isNotEmpty()) fetched = cached
                 while (true) {
                     offline = false
                     noNetwork = activeNetwork.get() == null
                     if (noNetwork) {
                         // No network at all: waiting out every address and the mailbox would only keep a spinner up.
-                        fetched = null
-                        offline = true
-                        failures++
+                        if (fetched.isNullOrEmpty()) {
+                            offline = true
+                            failures++
+                        }
                         retries.receive()
                         continue
                     }
                     try {
-                        fetched = app.sync.timelineOriginals(remoteIds)
+                        fetched = app.sync.timelineOriginals(remoteIds, TimelineOriginalAccess.DETAIL)
                         failures = 0
                         break
                     } catch (error: CancellationException) {
                         throw error
                     } catch (_: Exception) {
-                        fetched = null
-                        offline = true
-                        failures++
+                        if (fetched.isNullOrEmpty()) {
+                            offline = true
+                            failures++
+                        }
                         retries.receive()
                     }
                 }
-                // Keep the result only while this detail page is visible.
+                // Keep the live result only while this detail page is visible.
                 awaitCancellation()
             } finally {
                 connectivity.unregisterNetworkCallback(callback)
-                // Leaving the screen drops the result; a restart for a sync change keeps it until the refetch lands.
                 if (owner?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != true) fetched = null
                 offline = false
             }
@@ -433,7 +442,7 @@ private fun ChatLine(record: TimelineOriginal, modifier: Modifier) {
             Text(buildAnnotatedString {
                 withStyle(SpanStyle(color = if (speaker == SPEAKER_ME) tacitColors.accent else tacitColors.muted)) { append(name) }
                 append("　")
-                append(record.body)
+                append(record.withBodyEllipsis(record.body))
             }, color = tacitColors.readingBody, style = readingTextStyle)
         }
     }
@@ -474,24 +483,28 @@ internal fun OriginalRecord(record: TimelineOriginal, modifier: Modifier, citati
                 }
             }
             var located by remember(record.id, citation) { mutableStateOf(false) }
-            TranscriptWords(text, matches = listOf(highlight), onLocated = if (!located) ({ located = true }) else null)
+            TranscriptWords(record.withBodyEllipsis(text), matches = listOf(highlight), onLocated = if (!located) ({ located = true }) else null)
         } else if (turns.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            turns.forEach { turn ->
+            turns.forEachIndexed { index, turn ->
+                val text = if (index == turns.lastIndex) record.withBodyEllipsis(turn.text) else turn.text
                 Column {
                     TranscriptSpeaker(if (turn.speaker == "AI") format.sourceName(record.source) else turn.speaker)
-                    if (turn.speaker == "AI") ReplyBody(turn.text) else ReadingBody(turn.text)
+                    if (turn.speaker == "AI") ReplyBody(text) else ReadingBody(text)
                 }
             }
         } else if (isConversation(record.source)) {
             if (showRaw) {
-                record.body.split('\n').forEachIndexed { index, line ->
+                record.withBodyEllipsis(record.body).split('\n').forEachIndexed { index, line ->
                     if (line.isBlank()) Spacer(Modifier.height(12.dp))
                     else ConversationOriginalLine(AnnotatedString(localizeTranscriptLines(line, format.lang, strings)),
                         before = record.previousLines[index],
                         speakerBefore = record.previousSpeakers[index]?.let { speakerDisplayName(it, format.lang, strings) })
                 }
-            } else ReadingBody(readableTranscript(record.body, record.relisten), transcript = true)
+            } else ReadingBody(record.withBodyEllipsis(readableTranscript(record.body, record.relisten)), transcript = true)
         }
-        else ReadingBody(readingText(record.body, record.source))
+        else ReadingBody(record.withBodyEllipsis(readingText(record.body, record.source)))
     }
 }
+
+internal fun TimelineOriginal.withBodyEllipsis(text: String): String =
+    if (bodyTruncated && !text.endsWith('…')) "$text…" else text

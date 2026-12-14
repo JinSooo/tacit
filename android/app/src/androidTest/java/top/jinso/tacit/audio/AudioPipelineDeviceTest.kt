@@ -39,7 +39,7 @@ class AudioPipelineDeviceTest {
         it.vectorAt("vector")[1] > .9 }.getString("id")
 
     private fun seedMe(store: EncryptedAudioStore) {
-        store.index.getJSONArray("speakers").put(JSONObject().put("id", "seed-me").put("me", true)
+        store.addSpeaker(JSONObject().put("id", "seed-me").put("me", true)
             .put("vector", JSONArray(listOf(0f, 1f))).put("seconds", 0.0).put("segments", 0)
             .put("conversations", JSONArray()))
         store.saveSpeakers(store.speakers())
@@ -134,7 +134,9 @@ class AudioPipelineDeviceTest {
         assertFalse(ledger.render("record:$first", "missing").contains("ghp_"))
         val restored = EncryptedAudioStore(context)
         assertEquals(ledger.render("record:$first", "missing"), AudioLedger(restored).render("record:$first", "missing"))
-        assertFalse(File(context.noBackupFilesDir, "audio/index.enc").readBytes().toString(Charsets.UTF_8).contains("本地文本"))
+        assertTrue(File(context.noBackupFilesDir, "audio").listFiles()!!.none {
+            it.isFile && it.readBytes().toString(Charsets.UTF_8).contains("本地文本")
+        })
         run(); assertEquals(2 * ME_PRESENT, speech.calls) // one call per spoken second; no retranscription on rename/retry
     }
 
@@ -230,22 +232,18 @@ class AudioPipelineDeviceTest {
     }
 
     // Regression: one index held every clip and was rewritten in full several times per 30 s clip,
-    // so CPU grew with recording time (about 9% of a core after 2 h on the Xiaomi 14 Ultra).
+    // so CPU grew with recording time (about 9% of a core after 2 h on the Xiaomi 14 Ultra). Clips are index rows
+    // now; AudioIndexMigrationTest.aCommitWritesOnlyWhatChanged checks a save writes only the rows it changed.
     @Test fun savingOneClipNeverRewritesTheOthers() = isolated { store, context ->
         val t = System.currentTimeMillis() - 3_600_000
         val speech = FakeSpeech()
         fun run() = AudioProcessor(store, Any(), speech).drain({ true }) { error("No me: must not publish") }
         val dir = File(context.noBackupFilesDir, "audio")
-        fun metas() = dir.listFiles { f -> f.name.endsWith(".meta.enc") }!!.toList()
         add(store, t); run()
-        val head = File(dir, "index.enc").length()
         repeat(40) { add(store, t + (it + 1) * 30_000L) }; run()
-        assertTrue("Head must not grow with clips", File(dir, "index.enc").length() < head + 512)
-        assertEquals(41, metas().size)
-        val old = 1_600_000_000_000L
-        metas().forEach { assertTrue(it.setLastModified(old)) }
-        val fresh = add(store, t + 41 * 30_000L); run()
-        assertEquals(listOf(fresh), metas().filter { it.lastModified() != old }.map { it.name.removeSuffix(".meta.enc") })
+        add(store, t + 41 * 30_000L); run()
+        assertTrue(store.usesIndexDb())
+        assertTrue(dir.list()!!.none { it.contains(".meta.enc") || it.startsWith("index.enc") })
         val reloaded = EncryptedAudioStore(context)
         assertEquals(42, reloaded.clips().size)
         assertTrue(reloaded.clips().all { it.getBoolean("analyzed") && it.getJSONArray("utterances").length() == 1 })
@@ -268,11 +266,10 @@ class AudioPipelineDeviceTest {
         assertEquals(listOf(voiced), EncryptedAudioStore(context).clips().map { it.getString("id") })
     }
 
-    @Test fun layoutOneIndexMigratesIntoClipFilesOnce() = isolated { store, context ->
-        val id = add(store, System.currentTimeMillis() - 60_000)
+    @Test fun layoutOneIndexMigratesIntoTheDatabaseOnce() = isolated { store, context ->
+        val id = UUID.randomUUID().toString()
         val dir = File(context.noBackupFilesDir, "audio")
-        val metaFile = File(dir, "$id.meta.enc")
-        assertTrue(metaFile.delete())
+        store.writeLegacy("$id.pcm.enc", ByteArray(SAMPLE_RATE * 2) { 1 })
         val legacy = JSONObject()
             .put("clips", JSONArray().put(JSONObject().put("id", id).put("start", 1L).put("samples", SAMPLE_RATE)
                 .put("analyzed", true).put("utterances", JSONArray().put(JSONObject().put("start", 0)
@@ -283,16 +280,14 @@ class AudioPipelineDeviceTest {
         store.writeLegacyIndex(legacy.toString().toByteArray())
         val migrated = EncryptedAudioStore(context)
         assertEquals(listOf(id), migrated.clips().map { it.getString("id") })
-        assertTrue(metaFile.exists())
-        val row = migrated.clips().single().getJSONArray("utterances").getJSONObject(0)
-        assertTrue(row.get("vector") is String)
-        assertArrayEquals(floatArrayOf(0.25f, 0.5f), row.vectorAt("vector"), 0f)
+        assertTrue(migrated.usesIndexDb())
+        // Old per-line voiceprints are not carried over (docs/rules/audio.md, 2026-12-14); the voice keeps its own.
+        assertFalse(migrated.clips().single().getJSONArray("utterances").getJSONObject(0).has("vector"))
         assertArrayEquals(floatArrayOf(0f, 1f), migrated.speakers().single().vectorAt("vector"), 0f)
-        // The head no longer lists clips or voices: without their files nothing brings them back.
-        assertTrue(metaFile.delete()); assertTrue(File(dir, "s.speaker.enc").delete())
-        assertTrue(EncryptedAudioStore(context).clips().isEmpty())
-        assertTrue(EncryptedAudioStore(context).speakers().isEmpty())
-        assertTrue(EncryptedAudioStore(context).index.optBoolean("clips_layout_probe"))
+        assertTrue(dir.list()!!.none { it.startsWith("index.enc") || it.contains(".meta.enc") || it.contains(".speaker.enc") })
+        val reopened = EncryptedAudioStore(context)
+        assertEquals(listOf(id), reopened.clips().map { it.getString("id") })
+        assertTrue(reopened.indexText().contains("clips_layout_probe"))
     }
 
     @Test fun policyRevokedDuringAsrCannotPersistOrPublishReturnedText() = isolated { store, _ ->
@@ -308,7 +303,7 @@ class AudioPipelineDeviceTest {
             }
         }
         AudioProcessor(store, Any(), interrupted).drain({ active }) { error("Permission was revoked") }
-        assertFalse(store.index.toString().contains("must-not-be-saved"))
+        assertFalse(store.indexText().contains("must-not-be-saved"))
         assertTrue(store.transcripts().isEmpty())
     }
 
@@ -324,7 +319,7 @@ class AudioPipelineDeviceTest {
                 .put("record", "record-$clip").put("text", "第 $n 句") }))
         heard(old, "passer-by", "named", "ignored", "seed-me"); heard(fresh, "still-heard")
         listOf("passer-by", "named", "ignored", "seed-me", "still-heard").forEach { id ->
-            store.index.getJSONArray("speakers").put(JSONObject().put("id", id).put("vector", JSONArray(listOf(1f, 0f)))
+            store.addSpeaker(JSONObject().put("id", id).put("vector", JSONArray(listOf(1f, 0f)))
                 .put("seconds", 1.0).put("segments", 1).put("conversations", JSONArray()).apply {
                     if (id == "named") put("name", "同事"); if (id == "ignored") put("ignored", true); if (id == "seed-me") put("me", true) })
         }
@@ -332,7 +327,6 @@ class AudioPipelineDeviceTest {
         store.prune(7)
         val kept = setOf("seed-me", "still-heard")
         assertEquals(kept, store.speakers().map { it.getString("id") }.toSet())
-        assertFalse(File(context.noBackupFilesDir, "audio/passer-by.speaker.enc").exists())
         assertEquals(kept, EncryptedAudioStore(context).speakers().map { it.getString("id") }.toSet())
         // Published text keeps its own labels after the voice behind it is gone.
         // A voice under 6 seconds is plain 对方 (2026-12-06); either way the text is kept.

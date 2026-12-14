@@ -15,7 +15,7 @@ class SpeakerContractTest {
             val speakers = fixture.getJSONArray("speakers").objects()
             val store = UntranscribedConversationTest.FakeAudioStore()
             for (speaker in speakers) {
-                store.index.getJSONArray("speakers").put(
+                store.addSpeaker(
                     JSONObject()
                         .put("id", speaker.getString("local"))
                         .put("seconds", speaker.getDouble("seconds"))
@@ -24,7 +24,7 @@ class SpeakerContractTest {
             }
 
             val conversation = JSONObject().put("id", "fixture").put("labels", JSONObject())
-            store.index.put("conversations", JSONArray().put(conversation))
+            store.addConversation(conversation)
             val clip = JSONObject().put("conversation", "fixture")
             val ledger = AudioLedger(store)
             val labels = speakers.map { it.getString("local") }.associateWith { ledger.label(clip, it) }

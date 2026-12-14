@@ -146,9 +146,6 @@ internal fun pickConversationSample(
 
 /** Encrypted index operations. Caller holds AudioRuntime.lock; no content goes through Preferences. */
 internal class AudioLedger(private val store: AudioStore) {
-    private val conversations: JSONArray get() = store.index.optJSONArray("conversations")
-        ?: JSONArray().also { store.index.put("conversations", it) }
-
     // Keep legacy meeting intervals and imported recordings separate when rebuilding an old index.
     private fun contextKey(clip: JSONObject) = clip.optString("origin", "microphone") + ":" + clip.optString("meeting")
     private fun utterances(clip: JSONObject) = clip.getJSONArray("utterances").objects()
@@ -171,7 +168,7 @@ internal class AudioLedger(private val store: AudioStore) {
         val retained = store.clips()
         // Older cross-block builds included successor IDs even when their own speech had not been analyzed.
         // There is no way to distinguish those IDs from an explicit selection of an analyzed successor.
-        val legacyConfirmations = conversations.objects().filter {
+        val legacyConfirmations = store.conversations().filter {
             it.has("userConfirmedClips") && !it.optBoolean("confirmedOwnersOnly")
         }
         if (legacyConfirmations.isNotEmpty()) {
@@ -217,7 +214,7 @@ internal class AudioLedger(private val store: AudioStore) {
 
     fun attach(clip: JSONObject): JSONObject {
         val existing = clip.optString("conversation")
-        if (existing.isNotEmpty()) return conversations.objects().first { it.getString("id") == existing }
+        if (existing.isNotEmpty()) return checkNotNull(store.conversation(existing))
         // Each selected recording has its own timeline; overlapping microphone/import clips cannot split it.
         val timeline = store.clips().filter { it.optString("origin", "microphone") == clip.optString("origin", "microphone") }
         val previous = timeline.filter { it !== clip && it.getBoolean("analyzed") &&
@@ -231,9 +228,9 @@ internal class AudioLedger(private val store: AudioStore) {
             AudioPolicy.adjacent(end(last), start(clip), contextKey(last), contextKey(clip)) &&
             timeline.none { it.getLong("start") > last.getLong("start") &&
                 it.getLong("start") < clip.getLong("start") && contextKey(it) != contextKey(clip) }
-        val conversation = if (same) conversations.objects().first { it.getString("id") == last!!.getString("conversation") }
+        val conversation = if (same) checkNotNull(store.conversation(last!!.getString("conversation")))
         else JSONObject().put("id", UUID.randomUUID().toString()).put("labels", JSONObject())
-            .also { conversations.put(it) }
+            .also(store::addConversation)
         clip.put("conversation", conversation.getString("id"))
         utterances(clip).forEach { participantLabel(conversation, it.getString("speaker")) }
         return conversation
@@ -283,7 +280,7 @@ internal class AudioLedger(private val store: AudioStore) {
         return transcriptSpeakerLabel(voices.firstOrNull { it.optString("name").isNotEmpty() } ?: find(speaker), mac) { number }
     }
     fun label(clip: JSONObject, speaker: String): Int = participantLabel(
-        conversations.objects().first { it.getString("id") == clip.getString("conversation") }, speaker)
+        checkNotNull(store.conversation(clip.getString("conversation"))), speaker)
 
     fun assign(vector: FloatArray, seconds: Double): JSONObject {
         val scored = store.speakers().map { it to AudioPolicy.cosine(vector, it.vectorAt("vector")) }
@@ -300,7 +297,7 @@ internal class AudioLedger(private val store: AudioStore) {
         }
         return JSONObject().put("id", UUID.randomUUID().toString()).putVector("vector", vector)
             .put("order", System.currentTimeMillis()).put("seconds", seconds).put("segments", 1).put("conversations", JSONArray())
-            .also { store.index.getJSONArray("speakers").put(it) }
+            .also(store::addSpeaker)
     }
 
     /** The voice that authorizes transcription: this phone's stored print, otherwise the voice marked "me". */
@@ -413,7 +410,7 @@ internal class AudioLedger(private val store: AudioStore) {
     }
 
     fun conversationAudioAvailable(conversationId: String): Boolean =
-        pickConversationSample(store.clips(), conversationId, store::exists, untranscribedOnly = true) != null
+        pickConversationSample(store.clipsOf(conversationId), conversationId, store::exists, untranscribedOnly = true) != null
 
     /**
      * [presence] caches, per conversation, whether "me" speaks in retained audio. Pass one map for a whole
@@ -484,13 +481,13 @@ internal class AudioLedger(private val store: AudioStore) {
         store.saveSpeakers(restored)
         return restored.size
     }
-    private fun findSpeaker(id: String) = store.speakers().firstOrNull { it.getString("id") == id }
+    private fun findSpeaker(id: String) = store.speaker(id)
     private fun speaker(id: String) = requireNotNull(findSpeaker(id)) { "说话人已不存在" }
 
     fun transcriptLabel(clip: JSONObject, speakerId: String, mac: Voiceprint? = null): String =
         participantName(conversation(clip.getString("conversation")), label(clip, speakerId), speakerId, mac)
 
-    private fun conversation(id: String) = conversations.objects().firstOrNull { it.getString("id") == id }
+    private fun conversation(id: String) = store.conversation(id)
 
     fun persistTranscript(clip: JSONObject, record: String) {
         if (store.transcripts().any { it.getString("recordId") == record }) return
@@ -504,9 +501,7 @@ internal class AudioLedger(private val store: AudioStore) {
                 }
                 u.optJSONObject("nextAudio")?.let { put("nextAudio", it) }
             } }
-        val transcripts = store.index.optJSONArray("transcripts")
-            ?: JSONArray().also { store.index.put("transcripts", it) }
-        transcripts.put(JSONObject().put("recordId", record)
+        store.addTranscript(JSONObject().put("recordId", record)
             .put("clipId", clip.getString("id")).put("conversationId", clip.getString("conversation"))
             .put("start", start(clip)).put("end", end(clip))
             .put("utterances", JSONArray(rows)))
@@ -530,7 +525,7 @@ internal class AudioLedger(private val store: AudioStore) {
     ): Map<String, TranscriptDetail> {
         val rows = store.transcripts().filter { it.getString("recordId") in records }.groupBy { it.getString("recordId") }
         val clipsById by lazy { store.clips().associateBy { it.getString("id") } }
-        val conversationsById by lazy { conversations.objects().associateBy { it.getString("id") } }
+        val conversationsById by lazy { store.conversations().associateBy { it.getString("id") } }
         val speakersById by lazy { store.speakers().associateBy { it.getString("id") } }
         val me = HashMap<String, Boolean>()
         val isMe = { voice: JSONObject -> me.getOrPut(voice.getString("id")) { isMeSpeaker(voice, mac) } }
@@ -576,7 +571,7 @@ internal class AudioLedger(private val store: AudioStore) {
     }
 
     fun retainedUtterance(target: TranscriptAudio, days: Int, hasLocalRecord: (String, String) -> Boolean): RetainedUtterance? {
-        val row = store.transcripts().singleOrNull { it.getString("recordId") == target.recordId } ?: return null
+        val row = store.transcript(target.recordId) ?: return null
         val clips = store.clips().associateBy { it.audioClipId() }
         val clip = clips[target.clipId] ?: return null
         return retainedTranscriptAudio(clip, row, days, System.currentTimeMillis(), store::exists, hasLocalRecord, clips::get)
@@ -593,7 +588,7 @@ internal class AudioLedger(private val store: AudioStore) {
     }
 
     fun listConversations(): List<AudioConversation> {
-        val confirmedByConv = conversations.objects().associate { conv ->
+        val confirmedByConv = store.conversations().associate { conv ->
             conv.getString("id") to confirmedClipIds(conv)
         }
         val playableIds = HashSet<String>()

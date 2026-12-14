@@ -29,8 +29,8 @@ internal class TimelineSync(private val cache: TimelineCache, private val now: (
     }
 
     /** Pull is gated by the authenticated current role, including when an old pairing is promoted. */
-    suspend fun pull(role: String?, send: TimelineRequest) {
-        if (!role(role)) return
+    suspend fun pull(role: String?, send: TimelineRequest): JSONObject? {
+        if (!role(role)) return null
         var resets = 0
         var conflicts = 0
         while (true) {
@@ -38,12 +38,12 @@ internal class TimelineSync(private val cache: TimelineCache, private val now: (
                 val previous = cache.cursor
                 val page = send("projection.pull", previous.pullBody())
                 when (applyPage(page, previous)) {
-                    TimelinePage.REVOKED -> return
-                    TimelinePage.RESET -> if (++resets >= 3) return
+                    TimelinePage.REVOKED -> return null
+                    TimelinePage.RESET -> if (++resets >= 3) return null
                     TimelinePage.MORE -> Unit
                     TimelinePage.COMPLETE -> {
                         acknowledge(send)
-                        return
+                        return page
                     }
                 }
             } catch (error: DeviceStatus) {
@@ -129,10 +129,15 @@ internal data class TimelineOriginal(
     // A present line index with a null value is collapsed.
     val relisten: Map<Int, String?> = emptyMap(),
     val bodyExpired: Boolean = false,
+    val app: String? = null,
+    val end: Instant? = null,
+    val cacheable: Boolean = false,
+    val bodyTruncated: Boolean = false,
 )
 
 private data class TimelineOriginalVersion(
     val body: StringBuilder, val edit: TranscriptLineCorrection?, val parent: String?, val bodyExpired: Boolean,
+    val bodyTruncated: Boolean,
 ) {
     val relisten = mutableMapOf<Int, String?>()
 
@@ -153,20 +158,22 @@ private data class TimelineOriginalVersion(
 }
 
 /**
- * Results belong to the requesting detail page. This reader has no storage or relay journal.
- * A corrected record shows its latest correction, as on the computer.
+ * Assemble complete versions before handing them to the caller. A corrected record shows its latest correction.
  */
 internal suspend fun readTimelineOriginals(
-    ids: Set<String>, pinnedVersion: String? = null, send: TimelineRequest,
+    ids: Set<String>, pinnedVersion: String? = null, prefetch: Boolean = false, send: TimelineRequest,
 ): List<TimelineOriginal> {
     fun start(record: JSONObject) = OffsetDateTime.parse(record.getString("t_start")).toInstant()
     var retries = 0
     while (true) {
         val records = linkedMapOf<String, TimelineOriginal>()
         val versions = mutableMapOf<String, MutableMap<Pair<Instant, String>, TimelineOriginalVersion>>()
+        val uncacheable = mutableSetOf<String>()
         try {
-            for (batch in ids.chunked(50)) {
+            for (batch in ids.chunked(TIMELINE_ORIGINAL_BATCH)) {
                 val body = JSONObject().put("ids", JSONArray(batch)).put("include_corrections", true)
+                if (prefetch) body.put("exclude_body_sources", JSONArray(metadataOnlySources))
+                    .put("max_body_chars", PREFETCH_BODY_CHARS)
                 var cursor: String? = null
                 do {
                     val page = send("records.get", body.put("cursor", cursor))
@@ -175,14 +182,18 @@ internal suspend fun readTimelineOriginals(
                         // Corrections follow in rows of their own that carry only the record's ID.
                         val corrections = record.optJSONArray("corrections")?.objects()
                         for (version in corrections ?: listOf(record)) {
+                            if (version.opt("cacheable") != true) uncacheable.add(id)
                             if (version.optBoolean("redacted_private")) continue
                             if (corrections == null) records.getOrPut(id) {
-                                TimelineOriginal(id, record.getString("source"), record.optionalString("title").orEmpty(), "", start(record))
+                                TimelineOriginal(id, record.getString("source"), record.optionalString("title").orEmpty(), "", start(record),
+                                    app = record.optJSONObject("context")?.optionalString("app"),
+                                    end = record.optionalString("t_end")?.let { OffsetDateTime.parse(it).toInstant() })
                             }
                             val key = if (corrections == null) Instant.MIN to id else start(version) to version.getString("id")
                             versions.getOrPut(id, ::mutableMapOf).getOrPut(key) {
                                 TimelineOriginalVersion(StringBuilder(), TranscriptLineCorrection.read(version),
-                                    version.optionalString("corrects"), version.optBoolean("body_expired"))
+                                    version.optionalString("corrects"), version.optBoolean("body_expired") || version.optBoolean("body_omitted"),
+                                    version.optBoolean("body_truncated"))
                             }.append(version, records[id]?.source == "mac.audio")
                         }
                     }
@@ -200,7 +211,9 @@ internal suspend fun readTimelineOriginals(
                 }
                 val previous = previousTranscriptEdits(record.id, byId.getValue(current.key.second), byId::get)
                 record.copy(body = current.value.body.toString(), previousLines = previous.texts, previousSpeakers = previous.speakers,
-                    relisten = current.value.relisten.toMap(), bodyExpired = current.value.bodyExpired)
+                    relisten = current.value.relisten.toMap(), bodyExpired = current.value.bodyExpired,
+                    cacheable = record.id !in uncacheable && !record.source.startsWith("android."),
+                    bodyTruncated = current.value.bodyTruncated)
             }
         } catch (error: DeviceStatus) {
             if (error.status != 409 || retries++ >= 2) throw error

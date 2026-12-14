@@ -1109,7 +1109,10 @@ export class DeviceService {
     if (op === "projection.pull" || op === "projection.ack" || projectionReads.has(op)) {
       const projection = new Projection(this.hub, this.clock());
       const max = fromRelay ? relayProjectionBytes : directProjectionBytes;
-      if (op === "projection.pull") return ok(projection.pull(device, body, max, role === "agent"));
+      if (op === "projection.pull") {
+        const page = projection.pull(device, body, max, role === "agent");
+        return ok(!fromRelay && access.platform === "android" ? { ...page, original_prefetch: true } : page);
+      }
       if (op === "projection.ack") return ok(projection.ack(device, body));
       const includePrivate = body.include_private === true;
       if (includePrivate && (role !== "admin" || fromRelay)) return this.denied(device, op);

@@ -1,8 +1,8 @@
-import { receiptTransaction, receiptWritten } from "./history-durability.ts";
+import { receiptWritten } from "./history-durability.ts";
 import type { HubDB } from "./db.ts";
 import { splitLine } from "./conversation-line-correction.ts";
 import { object, WireError } from "./devices/envelope.ts";
-import { touchProjectionDay } from "./devices/projection-store.ts";
+import { projectionWithdrawal, touchProjectionDay, withdrawProjectionRecord } from "./devices/projection-store.ts";
 import { InputError } from "./input-error.ts";
 import { localDateString } from "./local-date.ts";
 import { audioIdentity, isLocalMacAudio } from "./record-sources.ts";
@@ -85,7 +85,7 @@ export function setConversationRelisten(hub: HubDB, input: unknown, actor: Actor
   const { record_id, revision_id, batch_id } = body;
   const lines = relistenLines(body.lines);
   if (hub.frozen) throw new WireError(409, "当前只能查看记录");
-  return receiptTransaction(hub.db, () => {
+  return projectionWithdrawal(hub.db, () => {
     const record = relistenRoot(hub, record_id, actor);
     const conflict = { status: 409, body: { error: "转写版本或原句已更新", current_revision_id: record?.version.id ?? null } };
     if (!record || record.version.id !== revision_id || revision_id !== record_id) return conflict;
@@ -106,6 +106,7 @@ export function setConversationRelisten(hub: HubDB, input: unknown, actor: Actor
     hub.db.prepare(`INSERT INTO distill_state(k,v) VALUES (?, '1')
       ON CONFLICT(k) DO UPDATE SET v=CAST(v AS INTEGER)+1`).run(relistenReadRevision);
     if (record.version.sensitivity !== "private") {
+      withdrawProjectionRecord(hub.db, record_id);
       touchProjectionDay(hub.db, localDateString(Date.parse(record.root.t_start)));
     }
     receiptWritten(hub.db);

@@ -71,19 +71,10 @@ class DocsDemoSeed {
         check(originals.none { it.second != null }) { "A demo record has a correction. Remove it in the app first." }
         for ((record, _) in originals) vault.delete(record.id) // Also removes that record's summary.
         val store = runtime.store
-        val index = store.index
-        val conversations = index.optJSONArray("conversations")?.objects().orEmpty()
-        val transcripts = store.transcripts()
-        val keptConversations = conversations.filterNot { it.getString("id").startsWith(DEMO_PREFIX) }
-        val keptTranscripts = transcripts.filterNot { it.getString("conversationId").startsWith(DEMO_PREFIX) }
-        if (keptConversations.size != conversations.size || keptTranscripts.size != transcripts.size) {
-            index.put("conversations", JSONArray(keptConversations))
-            index.put("transcripts", JSONArray(keptTranscripts))
-            store.commit()
+        store.erase(emptySet(), { it.getString("id").startsWith(DEMO_PREFIX) }) {
+            it.getString("conversationId").startsWith(DEMO_PREFIX)
         }
-        // Delete the exact encrypted fixture file, including any unfinished atomic write.
-        store.removeAtomic(store.itemFile(DEMO_SELF, ".speaker.enc"))
-        index.put("speakers", JSONArray(store.speakers().filterNot { it.getString("id") == DEMO_SELF }))
+        store.removeSpeakers(setOf(DEMO_SELF))
     }
 
     private fun demoNarrator(runtime: AudioRuntime): String {
@@ -94,8 +85,8 @@ class DocsDemoSeed {
         val speaker = JSONObject().put("id", DEMO_SELF).put("me", true)
             .put("order", System.currentTimeMillis()).put("seconds", 0).put("segments", 0)
             .put("conversations", JSONArray()).putVector("vector", floatArrayOf(1f))
+        store.addSpeaker(speaker)
         store.saveSpeakers(listOf(speaker))
-        store.index.getJSONArray("speakers").put(speaker)
         return DEMO_SELF
     }
 
@@ -111,9 +102,7 @@ class DocsDemoSeed {
         val speakers = listOf(self, "${conversationId}-guest-1", "${conversationId}-guest-2")
         // Keep the canonical speaker numbers stable across clips. The two guest IDs have no stored voiceprints.
         val labels = JSONObject().put(speakers[1], 1).put(speakers[2], 2).put(self, 3)
-        val conversations = store.index.optJSONArray("conversations")
-            ?: JSONArray().also { store.index.put("conversations", it) }
-        conversations.put(JSONObject().put("id", conversationId).put("labels", labels))
+        store.addConversation(JSONObject().put("id", conversationId).put("labels", labels))
 
         // Model the surviving transcript index after raw audio has expired. Each published clip has two turns.
         val chunks = scene.turns.chunked(2)
