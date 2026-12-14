@@ -1,6 +1,11 @@
 package top.jinso.tacit.sync
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.yield
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -119,11 +124,108 @@ class TimelineOriginalCacheTest {
         assertTrue(cache.readOriginals("other:phone", setOf(first.id), TimelineOriginalAccess.DETAIL).isEmpty())
     }
 
+    @Test fun backgroundOnlyChecksMissingIdsWhenItHasADirectRoute() = runBlocking {
+        prefetchTimelineOriginals(null, Mutex(), missing = { error("No direct connection") }, isCurrent = { true }) { _, _ ->
+            error("Relay must not prefetch")
+        }
+    }
+
+    @Test fun prefetchBatchesFiftyAndStopsWhenTheRouteOrGenerationChanges() = runBlocking {
+        val ids = (1..121).map { "fixture-$it" }
+        val requested = mutableListOf<List<String>>()
+        val saved = mutableListOf<String>()
+        var active = true
+        val direct: TimelineRequest = { op, body ->
+            assertEquals("records.get", op)
+            val batch = body.getJSONArray("ids").let { array -> (0 until array.length()).map(array::getString) }
+            assertEquals(metadataOnlySources, body.getJSONArray("exclude_body_sources").let { array ->
+                (0 until array.length()).map(array::getString).toSet()
+            })
+            assertEquals(PREFETCH_BODY_CHARS, body.getInt("max_body_chars"))
+            requested.add(batch)
+            if (requested.size == 2) {
+                active = false
+                JSONObject().put("records", JSONArray()).put("next_cursor", "unused")
+            } else JSONObject().put("records", JSONArray(batch.map { wire(it, "Green tag") }))
+        }
+        prefetchTimelineOriginals(direct, Mutex(), { ids }, { active }) { batch, rows ->
+            assertEquals(batch, rows.map { it.id }.toSet())
+            saved.addAll(rows.map { it.id })
+        }
+        assertEquals(listOf(ids.take(50), ids.drop(50).take(50)), requested)
+        assertEquals(ids.take(50), saved)
+    }
+
+    @Test fun detailGetsTheNextPageSlotAndItsFullBodySurvivesAnInFlightPrefetch() = runBlocking {
+        addDay(first.id)
+        val generation = snapshot()
+        assertEquals(listOf(first.id), cache.missingOriginals(generation))
+        val lock = Mutex()
+        val started = CompletableDeferred<Unit>()
+        val reply = CompletableDeferred<Unit>()
+        val sequence = mutableListOf<String>()
+        val direct: TimelineRequest = { _, body ->
+            if (!body.has("cursor")) {
+                sequence.add("prefetch first page")
+                started.complete(Unit)
+                reply.await()
+                JSONObject().put("records", JSONArray(listOf(wire(first.id, "Use the ", truncated = true)))).put("next_cursor", "rest")
+            } else {
+                sequence.add("prefetch second page")
+                JSONObject().put("records", JSONArray(listOf(wire(first.id, "green", truncated = true))))
+            }
+        }
+        val job = async {
+            prefetchTimelineOriginals(direct, lock, { cache.missingOriginals(generation) }, { true }) { ids, rows ->
+                assertTrue(rows.single().bodyTruncated)
+                cache.saveOriginals(generation, ids, rows, prefetched = true)
+            }
+        }
+        started.await()
+        val detail = async {
+            lock.withLock {
+                sequence.add("detail")
+                save(first)
+            }
+        }
+        yield()
+        reply.complete(Unit)
+        detail.await()
+        job.await()
+        assertEquals(listOf("prefetch first page", "detail", "prefetch second page"), sequence)
+        assertEquals(listOf(first), read(first.id))
+        assertTrue(cache.missingOriginals(generation).isEmpty())
+    }
+
+    @Test fun detailRefillsAPrefetchedPreviewWithoutRequestingABodyLimit() = runBlocking {
+        addDay(first.id)
+        val generation = snapshot()
+        prefetchTimelineOriginals({ _, _ ->
+            JSONObject().put("records", JSONArray(listOf(wire(first.id, "Use the green", truncated = true))))
+        }, Mutex(), { cache.missingOriginals(generation) }, { true }) { ids, rows ->
+            cache.saveOriginals(generation, ids, rows, prefetched = true)
+        }
+        assertTrue(read(first.id).single().bodyTruncated)
+        assertEquals("Use the green", read(first.id).single().body)
+        val full = readTimelineOriginals(setOf(first.id)) { _, body ->
+            assertFalse(body.has("max_body_chars"))
+            assertFalse(body.has("exclude_body_sources"))
+            JSONObject().put("records", JSONArray(listOf(wire(first.id, first.body))))
+        }
+        cache.saveOriginals(generation, setOf(first.id), full)
+        assertFalse(read(first.id).single().bodyTruncated)
+        assertEquals(first.body, read(first.id).single().body)
+    }
+
     private fun newCache() = TimelineCache(disk, zone = { ZoneOffset.UTC }, originals = originals, today = { today }).apply { bind(owner) }
 
     private fun original(id: String) = TimelineOriginal(id, "mac.audio", "Fixture inventory", "Use the green tag",
         Instant.parse("2026-12-14T08:00:00Z"), mapOf(0 to "Use the white tag"), mapOf(0 to "Speaker 1"),
         mapOf(0 to "Use the green tag", 1 to null), cacheable = true)
+
+    private fun wire(id: String, body: String, truncated: Boolean = false) = JSONObject().put("id", id).put("source", first.source)
+        .put("title", first.title).put("t_start", first.start.toString()).put("body", body).put("cacheable", true)
+        .put("body_truncated", truncated)
 
     private fun snapshot() = checkNotNull(cache.originalSnapshot(owner, TimelineOriginalAccess.DETAIL))
     private fun read(vararg ids: String) = cache.readOriginals(owner, ids.toSet(), TimelineOriginalAccess.DETAIL)
@@ -163,6 +265,7 @@ private class TestOriginalDisk : TimelineOriginalDisk {
         beforeRead()
         return ids.mapNotNull { records[owner to it] }
     }
+    override fun present(owner: String, ids: Set<String>) = ids.filterTo(mutableSetOf()) { (owner to it) in records }
     override fun replace(owner: String, ids: Set<String>, records: List<TimelineOriginal>) {
         remove(owner, ids)
         for (record in records) this.records[owner to record.id] = record

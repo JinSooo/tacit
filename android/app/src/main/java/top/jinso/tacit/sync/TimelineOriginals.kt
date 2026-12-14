@@ -2,6 +2,8 @@ package top.jinso.tacit.sync
 
 import android.content.Context
 import android.util.AtomicFile
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import net.zetetic.database.DatabaseErrorHandler
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import org.json.JSONArray
@@ -22,7 +24,35 @@ internal enum class TimelineOriginalAccess { DETAIL, ASK }
 
 internal data class TimelineOriginalSnapshot(val owner: String, val epoch: Long, val invalidation: Long)
 
-private val metadataOnlySources = setOf("screen", "browser", "mac.screen", "mac.browser", "windows.screen", "windows.browser")
+internal const val TIMELINE_ORIGINAL_BATCH = 50
+// Frequent foreground refreshes can prefill the window without downloading full long sessions.
+internal const val PREFETCH_BODY_CHARS = 50_000
+internal val metadataOnlySources = setOf("screen", "browser", "mac.screen", "mac.browser", "windows.screen", "windows.browser")
+
+private class OriginalPrefetchStopped : Exception()
+
+internal suspend fun prefetchTimelineOriginals(
+    direct: TimelineRequest?, originalReads: Mutex, missing: () -> List<String>, isCurrent: () -> Boolean,
+    save: (Set<String>, List<TimelineOriginal>) -> Unit,
+) {
+    if (direct == null || !isCurrent()) return
+    try {
+        for (batch in missing().chunked(TIMELINE_ORIGINAL_BATCH)) {
+            val ids = batch.toSet()
+            val records = readTimelineOriginals(ids, prefetch = true) { op, body ->
+                // Release the same FIFO lock after every HTTP page so a pending detail goes next.
+                originalReads.withLock {
+                    if (!isCurrent()) throw OriginalPrefetchStopped()
+                    direct(op, body)
+                }
+            }
+            if (!isCurrent()) return
+            save(ids, records)
+        }
+    } catch (_: OriginalPrefetchStopped) {
+        // Ownership, projection, or the direct connection changed while queued.
+    }
+}
 
 internal fun TimelineOriginal.forCache(): TimelineOriginal = if (source in metadataOnlySources) {
     copy(body = "", previousLines = emptyMap(), previousSpeakers = emptyMap(), relisten = emptyMap(), bodyExpired = true)
@@ -32,6 +62,7 @@ internal fun TimelineOriginal.retentionTime() = maxOf(start, end ?: start)
 
 internal interface TimelineOriginalDisk {
     fun read(owner: String, ids: Set<String>): List<TimelineOriginal>
+    fun present(owner: String, ids: Set<String>): Set<String>
     fun replace(owner: String, ids: Set<String>, records: List<TimelineOriginal>)
     fun remove(owner: String, ids: Set<String>)
     fun prune(owner: String, oldest: Instant)
@@ -51,9 +82,19 @@ internal class EncryptedTimelineOriginalDisk(context: Context) : TimelineOrigina
     override fun read(owner: String, ids: Set<String>): List<TimelineOriginal> {
         if (ids.isEmpty()) return emptyList()
         val database = open(create = false) ?: return emptyList()
-        return database.rawQuery("SELECT data FROM originals WHERE owner=? AND id IN (SELECT value FROM json_each(?))",
+        val records = database.rawQuery("SELECT id,data FROM originals WHERE owner=? AND id IN (SELECT value FROM json_each(?))",
             arrayOf(owner, JSONArray(ids).toString())).use { rows ->
-                buildList { while (rows.moveToNext()) add(decodeOriginal(JSONObject(rows.getString(0)))) }
+                buildMap { while (rows.moveToNext()) put(rows.getString(0), decodeOriginal(JSONObject(rows.getString(1)))) }
+            }
+        return ids.mapNotNull(records::get)
+    }
+
+    override fun present(owner: String, ids: Set<String>): Set<String> {
+        if (ids.isEmpty()) return emptySet()
+        val database = open(create = false) ?: return emptySet()
+        return database.rawQuery("SELECT id FROM originals WHERE owner=? AND id IN (SELECT value FROM json_each(?))",
+            arrayOf(owner, JSONArray(ids).toString())).use { rows ->
+                buildSet { while (rows.moveToNext()) add(rows.getString(0)) }
             }
     }
 
@@ -161,6 +202,7 @@ internal fun TimelineOriginal.encode() = JSONObject().put("id", id).put("source"
     .put("body", body).put("start", start.toString()).put("end", end?.toString()).put("app", app)
     .put("previousLines", previousLines.toJson()).put("previousSpeakers", previousSpeakers.toJson())
     .put("relisten", relisten.toJson()).put("bodyExpired", bodyExpired)
+    .put("bodyTruncated", bodyTruncated)
 
 private fun Map<Int, String?>.toJson() = JSONObject().apply {
     for ((line, text) in this@toJson) put(line.toString(), text ?: JSONObject.NULL)
@@ -170,6 +212,7 @@ internal fun decodeOriginal(data: JSONObject) = TimelineOriginal(data.getString(
     data.getString("title"), data.getString("body"), Instant.parse(data.getString("start")),
     data.getJSONObject("previousLines").texts(), data.getJSONObject("previousSpeakers").texts(),
     data.getJSONObject("relisten").let { json -> json.keys().asSequence().associate { it.toInt() to json.optionalString(it) } },
-    data.getBoolean("bodyExpired"), data.optionalString("app"), data.optionalString("end")?.let(Instant::parse), cacheable = true)
+    data.getBoolean("bodyExpired"), data.optionalString("app"), data.optionalString("end")?.let(Instant::parse),
+    cacheable = true, bodyTruncated = data.optBoolean("bodyTruncated"))
 
 private fun JSONObject.texts() = keys().asSequence().associate { it.toInt() to getString(it) }

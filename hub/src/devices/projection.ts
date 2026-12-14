@@ -633,12 +633,20 @@ export class Projection {
     const ids = [...new Set(body.ids.map(recordID))];
     this.visibility.clear();
     const corrections = body.include_corrections === true;
+    const sources = body.exclude_body_sources;
+    if (sources !== undefined && (!Array.isArray(sources) || sources.length > 50 ||
+        sources.some(source => typeof source !== "string" || !/^[a-z0-9_]+(?:\.[a-z0-9_]+)*$/.test(source)))) {
+      throw new InputError("exclude_body_sources 必须是来源名数组");
+    }
+    const excluded = new Set<string>(sources as string[] | undefined);
+    const maxChars = body.max_body_chars === undefined ? undefined : integer(body.max_body_chars, 0, Number.MAX_SAFE_INTEGER, "max_body_chars");
     const missing: string[] = [];
     const records: object[] = [];
     let used = 0;
     const budget = max - 2048; // Up to 50 missing IDs, plus the wrapper and cursor.
     const scope = includePrivate ? [true] : publicCorrectionsOnly ? ["project.evidence"] : [];
-    const key = createHash("sha256").update(JSON.stringify([ids, corrections, ...scope])).digest("base64url");
+    const bodyScope = excluded.size || maxChars !== undefined ? [[...excluded].sort(), maxChars ?? null] : [];
+    const key = createHash("sha256").update(JSON.stringify([ids, corrections, ...scope, ...bodyScope])).digest("base64url");
     const contentRevision = this.store.getState<number>("content_revision") ?? 0;
     const baseline = publicCorrectionsOnly ? contentRevision : `${contentRevision}/${this.store.getState<number>(relistenReadRevision) ?? 0}`;
     const expired = this.sql.prepare<[string], { id: string }>(`
@@ -675,12 +683,17 @@ export class Projection {
       for (; part < versions.length; part++, offset = 0) {
         const entry = versions[part]!;
         const visible = includePrivate || this.public(entry.id);
+        // A correction keeps the root's source for this filter as well as its own.
+        const omitted = visible && (excluded.has(record.source) || excluded.has(entry.source));
+        const points = visible && !omitted ? Array.from(entry.body) : [];
+        const truncated = maxChars !== undefined && points.length > maxChars;
+        if (truncated) points.length = maxChars;
         const { id: version, device, source, kind, t_start, t_end, title, source_ref, context, people, capture, sensitivity, redactions, corrects, t_received } = entry;
         const meta = visible ? { id: version, device, source, kind, t_start, t_end, title, source_ref, context, people, capture,
           sensitivity, redactions, corrects, t_received, schema: entry.schema, body_expired: entry.body_expired,
-          ...(cacheable ? { cacheable: true } : {}) }
+          ...(cacheable ? { cacheable: true } : {}), ...(omitted ? { body_omitted: true } : {}),
+          ...(truncated ? { body_truncated: true } : {}) }
           : { id: version, redacted_private: true };
-        const points = visible ? Array.from(entry.body) : [];
         const edits = visible && relisten?.revision_id === version && relisten.lines.length
           ? positionedRelistenLines(points, relisten.lines, offset) : [];
         if (offset > points.length) throw new InputError("cursor 超出原文范围");

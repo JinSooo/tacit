@@ -5,16 +5,20 @@ import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.AppLocale
 import top.jinso.tacit.R
 import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -82,6 +86,9 @@ internal class SyncCoordinator(
     private var timelineWorkerScheduled = false
     // Outlives the page, so the computer hears about a disconnect even if you leave right away.
     private val farewells = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val originalPrefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var originalPrefetch: Job? = null
+    private var prefetchGeneration: OriginalPrefetchGeneration? = null
     val timelineSnapshots = timelineCache.snapshots
     /** Keeps an incoming timeline update from changing ownership during a local activity write. */
     internal inline fun <T> withTimelineSnapshot(block: (TimelineSnapshot) -> T): T =
@@ -192,6 +199,7 @@ internal class SyncCoordinator(
         mutex.withLock {
             val data = vault.syncConnection() ?: return@withLock
             val manual = parseAddress(address)
+            if (manual != data.optionalString("manual")) originalPrefetch?.cancel()
             data.put("manual", manual).remove("retryAt")
             vault.saveSyncConnection(data)
             SyncWorker.enqueue(app)
@@ -315,6 +323,7 @@ internal class SyncCoordinator(
                 unavailable = error
                 null
             }
+            if (origin == null) originalPrefetch?.cancel()
             // A foreground resume may refresh the local timeline during audio/relay backoff.
             if (fromForeground && origin == null && !repeatRound) timelineCache.refreshFailed()
             if (repeatRound) {
@@ -322,7 +331,7 @@ internal class SyncCoordinator(
                 if (origin != null) {
                     val client = deviceClient(data, origin, networkBudget())
                     pollSegments(data, client::send)
-                    refreshDirectTimeline(client, refreshRelay(data, client, journal))
+                    refreshDirectTimeline(client, refreshRelay(data, client, journal), data, origin)
                 }
                 return@withLock
             }
@@ -400,7 +409,7 @@ internal class SyncCoordinator(
                     recovered = true
                 }
                 if ((periodic || fromForeground) && role == "view") {
-                    refreshDirectTimeline(deviceClient(data, origin, networkBudget()), role)
+                    refreshDirectTimeline(deviceClient(data, origin, networkBudget()), role, data, origin)
                 }
                 if (wait > 0 && !recovered) {
                     syncObservations.result(destination, SyncObservation.SKIPPED)
@@ -504,11 +513,12 @@ internal class SyncCoordinator(
                 val journal = RelayJournal(data, { vault.saveSyncConnection(data) })
                 val config = journal.active?.takeUnless { journal.disabled }
                 val origin = try { findOrigin(data, networkBudget()) } catch (_: MacUnavailable) { null }
+                if (origin == null) originalPrefetch?.cancel()
                 val budget = networkBudget()
                 if (origin != null) {
                     val client = deviceClient(data, origin, budget)
                     pollSegments(data, client::send)
-                    refreshDirectTimeline(client, refreshRelay(data, client, journal))
+                    refreshDirectTimeline(client, refreshRelay(data, client, journal), data, origin)
                 } else if (journal.disabled) {
                     timeline.clear()
                 } else {
@@ -538,9 +548,9 @@ internal class SyncCoordinator(
         }
     }
 
-    private suspend fun refreshDirectTimeline(client: DeviceClient, role: String?) {
-        try {
-            timeline.pull(role, client::send)
+    private suspend fun refreshDirectTimeline(client: DeviceClient, role: String?, data: JSONObject, origin: String) {
+        val page = try {
+            timeline.pull(role, client::send) ?: return
         } catch (error: CancellationException) {
             throw error
         } catch (error: DeviceRemoved) {
@@ -550,7 +560,61 @@ internal class SyncCoordinator(
             timelineCache.refreshFailed()
             return
         }
-        if (role == "view") catchUpToday(client)
+        catchUpToday(client)
+        if (page.opt("original_prefetch") == true) startOriginalPrefetch(data, origin)
+    }
+
+    private fun startOriginalPrefetch(connection: JSONObject, origin: String) {
+        val route = directRoute(connection)
+        if (route.network == null) return
+        val snapshot = timelineCache.originalSnapshot(route.owner, TimelineOriginalAccess.DETAIL) ?: return
+        val generation = OriginalPrefetchGeneration(route, origin, snapshot)
+        if (originalPrefetch?.isActive == true && generation == prefetchGeneration) return
+        originalPrefetch?.cancel()
+        prefetchGeneration = generation
+        originalPrefetch = originalPrefetchScope.launch {
+            try {
+                prefetchDirectOriginals(connection, generation)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: DeviceRemoved) {
+                updateAfterOriginalFailure(connection) { markRemoved(it) }
+            } catch (error: DeviceStatus) {
+                if (error.status == 403) updateAfterOriginalFailure(connection) { timeline.clear() }
+            } catch (_: Exception) {
+                // Prefetch is best effort. Another direct pull can continue with the missing records.
+            }
+        }
+    }
+
+    private data class OriginalPrefetchGeneration(val route: DirectRoute, val origin: String, val snapshot: TimelineOriginalSnapshot)
+
+    private suspend fun prefetchDirectOriginals(connection: JSONObject, generation: OriginalPrefetchGeneration) = coroutineScope {
+        val (route, origin, snapshot) = generation
+        val job = checkNotNull(coroutineContext[Job])
+        val withdrawal = launch {
+            timelineSnapshots.first { it.invalidation != snapshot.invalidation }
+            job.cancel()
+        }
+        val connectivity = app.getSystemService(ConnectivityManager::class.java)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { if (network.networkHandle != route.network) job.cancel() }
+            override fun onLost(network: Network) { if (network.networkHandle == route.network) job.cancel() }
+        }
+        connectivity.registerDefaultNetworkCallback(callback)
+        try {
+            val client = deviceClient(connection, origin, budget = { 4_000 })
+            prefetchTimelineOriginals(client.timelineSender(cancellable = true), originalReads,
+                missing = { timelineCache.missingOriginals(snapshot) },
+                isCurrent = {
+                    job.isActive && vault.syncConnection()?.takeUnless { it.optBoolean("removed") }
+                        ?.let(::directRoute) == route && timelineCache.originalSnapshot(route.owner, TimelineOriginalAccess.DETAIL) == snapshot
+                },
+                save = { ids, rows -> timelineCache.saveOriginals(snapshot, ids, rows, prefetched = true) })
+        } finally {
+            withdrawal.cancel()
+            connectivity.unregisterNetworkCallback(callback)
+        }
     }
 
     /** Asks the computer to catch up today while it is on screen. A failure only leaves the drafts to its regular round. */
@@ -582,7 +646,7 @@ internal class SyncCoordinator(
             val snapshot = timelineCache.originalSnapshot(timelineOwner(data), access, pinnedVersion)
             val config = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
             try {
-                val originals = withTimelineTransport(data, config) { send -> readTimelineOriginals(ids, pinnedVersion, send) }
+                val originals = withTimelineTransport(data, config) { send -> readTimelineOriginals(ids, pinnedVersion, send = send) }
                 val current = vault.syncConnection()
                 if (current == null || current.optBoolean("removed") || timelineOwner(current) != timelineOwner(data) ||
                     timelineSnapshots.value.invalidation != lastInvalidation ||
@@ -863,14 +927,18 @@ internal class SyncCoordinator(
 
     private data class DirectRoute(val owner: String, val network: Long?, val addresses: String?, val manual: String?)
 
+    private fun directRoute(data: JSONObject): DirectRoute {
+        val connectivity = app.getSystemService(ConnectivityManager::class.java)
+        val active = connectivity.activeNetwork
+        return DirectRoute(timelineOwner(data), active?.networkHandle,
+            connectivity.getLinkProperties(active)?.linkAddresses?.toString(), data.optionalString("manual"))
+    }
+
     private suspend fun findOrigin(
         data: JSONObject, budget: (() -> Int)? = null, forceProbe: Boolean = false,
         cancellableProbes: Boolean = false,
     ): String {
-        val connectivity = app.getSystemService(ConnectivityManager::class.java)
-        val active = connectivity.activeNetwork
-        val route = DirectRoute(timelineOwner(data), active?.networkHandle,
-            connectivity.getLinkProperties(active)?.linkAddresses?.toString(), data.optionalString("manual"))
+        val route = directRoute(data)
         val canRelay = !data.isNull("relay") && !data.optBoolean("relayDisabled")
         return directDiscovery.find(route, canRelay, forceProbe) {
             MacDiscovery(app).find(data.getString("hub"), data.optionalString("last"),

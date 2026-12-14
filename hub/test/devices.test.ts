@@ -1434,7 +1434,7 @@ test("手机自己写的总结：组成一致才采用，模型开关不改变�
 test("originals are cacheable for viewers and each kind of source change withdraws the old copy", async () => {
   const hub = await runningHub();
   try {
-    const viewer = await hub.pair("view"), admin = await hub.pair("admin");
+    const viewer = await hub.pair("view", "android"), admin = await hub.pair("admin");
     const at = hub.time() - minute;
     const scenarios = ["delete", "private", "correct", "exclude", "relisten"] as const;
     const roots = scenarios.map((scenario, i) => fixture({ source: "mac.audio", kind: "span", capture: { method: "asr" },
@@ -1444,6 +1444,7 @@ test("originals are cacheable for viewers and each kind of source change withdra
     const originals = (client: DeviceClient, id: string) => client.send<{ records: Record<string, unknown>[] }>(
       "records.get", { ids: [id], include_corrections: true });
     let cursor = (await viewer.send<ProjectionPage>("projection.pull", { cursor: 0 })).body;
+    expect(cursor).toMatchObject({ original_prefetch: true });
     for (const [i, scenario] of scenarios.entries()) {
       const root = roots[i]!;
       expect(await originals(viewer, root.id)).toMatchObject({ status: 200, body: { records: [{ cacheable: true }] } });
@@ -1484,6 +1485,52 @@ test("originals are cacheable for viewers and each kind of source change withdra
     expect(privateRows.body.records).toHaveLength(2);
     expect(JSON.stringify(privateRows.body)).not.toContain('"cacheable"');
   } finally { await hub.dispose(); }
+});
+
+test("records.get can omit a root's source and limit each body's code points across pages", () => {
+  const ctx = setup();
+  try {
+    const screen = fixture({ body: "Sample editor contents" });
+    const browser = fixture({ source: "mac.browser", source_ref: "https://fixture.invalid/review", body: "Sample browser contents" });
+    const correction = fixture({ corrects: screen.id, source: "manual.correction", capture: { method: "manual" },
+      t_start: "2026-11-08T10:00:01+08:00", body: "Sample corrected editor contents" });
+    const note = fixture({ source: "manual.note", body: "🪴青".repeat(6500) });
+    expect(ctx.db.ingest([screen, browser, correction, note]).accepted).toBe(4);
+    type Row = { id: string; body: string; body_omitted?: boolean; body_truncated?: boolean; corrections?: Row[] };
+    type Page = { records: Row[]; next_cursor: string | null };
+    const projection = new Projection(ctx.db, Date.now());
+    const input = { ids: [screen.id, browser.id, note.id], include_corrections: true };
+    const options = { exclude_body_sources: ["mac.screen", "mac.browser"], max_body_chars: 5001 };
+    const read = (args: Record<string, unknown>) => projection.read("records.get", args, 8000) as Page;
+    const first = read({ ...input, ...options });
+    expect(first.records.slice(0, 3)).toMatchObject([
+      { id: screen.id, body: "", body_omitted: true },
+      { id: screen.id, corrections: [{ id: correction.id, body: "", body_omitted: true }] },
+      { id: browser.id, body: "", body_omitted: true },
+    ]);
+    expect(first.next_cursor).toBeTruthy();
+    expect(() => read({ ...input, ...options, max_body_chars: 5002, cursor: first.next_cursor })).toThrow("cursor 无效");
+    expect(() => read({ ...input, ...options, exclude_body_sources: ["mac.screen"], cursor: first.next_cursor })).toThrow("cursor 无效");
+    for (const invalid of [{ exclude_body_sources: "mac.screen" }, { exclude_body_sources: [false] }, { max_body_chars: -1 }]) {
+      expect(() => read({ ...input, ...invalid })).toThrow();
+    }
+    function notePages(args: Record<string, unknown>) {
+      const rows: Row[] = [];
+      let page = read(args);
+      while (true) {
+        rows.push(...page.records.filter(row => row.id === note.id));
+        if (!page.next_cursor) return rows;
+        page = read({ ...args, cursor: page.next_cursor });
+      }
+    }
+    const truncated = notePages({ ...input, ...options });
+    expect(truncated.length).toBeGreaterThan(1);
+    expect(truncated.every(row => row.body_truncated === true)).toBe(true);
+    expect(truncated.map(row => row.body).join("")).toBe("🪴青".repeat(2500) + "🪴");
+    const full = notePages(input);
+    expect(full.map(row => row.body).join("")).toBe(note.body);
+    expect(full.every(row => row.body_truncated === undefined && row.body_omitted === undefined)).toBe(true);
+  } finally { ctx.cleanup(); }
 });
 
 test("desktop admin exclusion withdraws the viewer's older projection and rejects an uploaded conversation summary replay", async () => {

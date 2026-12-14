@@ -250,15 +250,37 @@ internal class TimelineCache(
         }
     }
 
-    @Synchronized fun saveOriginals(snapshot: TimelineOriginalSnapshot, ids: Set<String>, records: List<TimelineOriginal>) {
+    @Synchronized fun saveOriginals(
+        snapshot: TimelineOriginalSnapshot, ids: Set<String>, records: List<TimelineOriginal>, prefetched: Boolean = false,
+    ) {
         if (snapshot != originalSnapshot(snapshot.owner, TimelineOriginalAccess.DETAIL)) return
         val window = oldest()
-        val referenced = referencedOriginals(ids)
-        val eligible = records.filter { it.id in referenced && it.cacheable && it.retentionTime() >= window }
         try {
-            originals?.replace(snapshot.owner, ids, eligible.map(TimelineOriginal::forCache))
+            val disk = originals ?: return
+            // A foreground read can finish while the prefetch is paging through the same batch.
+            val writable = if (prefetched) ids - disk.present(snapshot.owner, ids) else ids
+            val referenced = referencedOriginals(writable)
+            val eligible = records.filter { it.id in referenced && it.cacheable && it.retentionTime() >= window }
+            disk.replace(snapshot.owner, writable, eligible.map(TimelineOriginal::forCache))
         } catch (_: Exception) {
             discardOriginals()
+        }
+    }
+
+    @Synchronized fun missingOriginals(snapshot: TimelineOriginalSnapshot): List<String> {
+        if (snapshot != originalSnapshot(snapshot.owner, TimelineOriginalAccess.DETAIL)) return emptyList()
+        val disk = originals ?: return emptyList()
+        val oldest = oldest()
+        val recent = days.entries.sortedByDescending { it.key }
+            .filter { (date, day) -> day.retained(date, oldest) }
+            .flatMap { (_, cached) -> (cached.day.items + cached.day.drafts).sortedByDescending { it.start } }
+        val ids = recent.filter { item -> item.devices.isEmpty() || item.devices.any { deviceKind(it) != "android" } }
+            .flatMapTo(linkedSetOf()) { it.recordIds }
+        return try {
+            (ids - disk.present(snapshot.owner, ids)).toList()
+        } catch (_: Exception) {
+            discardOriginals()
+            emptyList()
         }
     }
 
