@@ -208,9 +208,8 @@ class AudioController internal constructor(
         synchronized(runtime.lock) {
             val prefs = runtime.app.prefs
             val now = System.currentTimeMillis()
-            val clipStarts = runtime.store.clips().asSequence()
-                .filterNot { it.optBoolean("pendingImport") }
-                .map { it.getLong("start") }
+            // Unindexed PCM and unreadable metadata expire by file time and count too.
+            val clipStarts = runtime.store.retentionTimes().asSequence()
             val deletions = AudioPolicy.shorteningDeletionCount(prefs.retentionDays, days, now, clipStarts)
             if (deletions > approvedDeletions) return@synchronized deletions
 
@@ -483,7 +482,8 @@ internal class AudioRuntime private constructor(val context: Context) {
         fun matches(clip: String) = clip in clips || vault.audioSourceRef(clip) in refs
         playback.stopTranscript { it.recordId in ids || it.usesClip(::matches) }
         playback.stopSampleUsing(::matches)
-        store.eraseRecords(ids, ::matches)
+        // Throws while the deletion cannot finish (the index log not emptied): the pending deletion stays queued.
+        store.deleteRecords(ids, ::matches)
         vault.finishActivityAudioDeletion(ids)
         activityAudioPending = false
         changed()

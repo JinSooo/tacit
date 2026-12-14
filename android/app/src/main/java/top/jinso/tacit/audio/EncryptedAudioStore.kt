@@ -183,8 +183,11 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     @Volatile private var persisted: Persisted? = null
     private var preparedIndex: Prepared? = null
     private val unreadableClipIds = mutableSetOf<String>()
-    /** PCM found without any index ([keepPcmWithoutIndex]); never swept as orphans. */
-    private var keptPcm: Set<String> = emptySet()
+    /**
+     * PCM no index entry refers to, as of the last directory scan ([scanUnindexedPcm]). Never deleted for that
+     * alone: only the retention period (by file time), a period cleanup or "clear all" remove it (2026-12-14).
+     */
+    private val unindexedPcm = mutableSetOf<String>()
     /**
      * In memory the index keeps every clip under "clips", every voice under "speakers", and transcripts,
      * conversations and "me" beside them. A save writes only the listed clips and voices plus what changed.
@@ -251,15 +254,13 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     private fun listNames(): Array<String> = checkNotNull(dir.list()) { "录音目录无法读取" }
 
     private fun legacyFilesPresent(): Boolean = indexFile.exists() || File(dir, "index.enc.bak").exists() ||
-        listNames().any { name -> listOf(META, SPEAKER).any { name.endsWith(it) || name.endsWith("$it.bak") } }
+        // Not voice files: one the migration could not read stays behind and must not look like the old layout.
+        listNames().any { name -> name.endsWith(META) || name.endsWith("$META.bak") }
 
     /** The database once it exists or nothing older needs moving; otherwise the legacy files, migrated if allowed. */
     private fun load(): Pair<JSONObject, Persisted?> {
-        if (dbFile.exists()) return loadDb()
-        if (!legacyFilesPresent()) {
-            keepPcmWithoutIndex()
-            return loadDb()
-        }
+        // A lost database starts empty; PCM left beside it is unindexed and follows the retention period.
+        if (dbFile.exists() || !legacyFilesPresent()) return loadDb()
         val began = System.nanoTime()
         val head = loadLegacy()
         if (!migrationAllowed() || migrationBackedOff()) return head to null
@@ -280,6 +281,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         if (!built.renameTo(dbFile)) {
             Log.w("TacitAudio", "Audio index migration not renamed; staying on the legacy files")
             runCatching { deleteDatabaseFiles(built) }
+            runCatching { recordMigrationFailure() }
             return head to null
         }
         try { syncDirectory(dir) } catch (error: Exception) {
@@ -317,19 +319,6 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         // Counts and a date only; nothing from the recordings.
         failuresFile.writeText(JSONObject().put("version", BuildConfig.VERSION_CODE).put("failures", failures)
             .put("day", LocalDate.now().toEpochDay()).toString())
-    }
-
-    /**
-     * No database and no legacy index, yet PCM on disk: the index was lost after migration (a fresh install has no
-     * PCM). Starting empty would let the orphan sweep delete every recording, so the new database first records
-     * those PCM IDs as kept. They follow the retention period by file time, like unreadable metadata.
-     */
-    private fun keepPcmWithoutIndex() {
-        val names = listNames()
-        val kept = names.mapNotNullTo(sortedSetOf()) { name -> name.substringBefore(".pcm.enc", "").takeIf { it.isNotEmpty() } }
-        if (kept.isEmpty()) return
-        Log.w("TacitAudio", "Audio index missing: keeping ${kept.size} PCM files without metadata")
-        db().write(AudioIndexChange().apply { state[KEPT_PCM] = JSONArray(kept.toList()).toString() })
     }
 
     /** Never while a segment cut is unfinished: its staged files and digests refer to the legacy layout. */
@@ -452,8 +441,6 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             // The marker stays; every removal and segment cut retries it first (and fails without it).
             Log.w("TacitAudio", "Legacy audio index cleanup postponed: ${error.javaClass.simpleName}")
         }
-        keptPcm = rows.state[KEPT_PCM]?.let { JSONArray(it).let { ids -> (0 until ids.length()).mapTo(HashSet()) { n -> ids.getString(n) } } }
-            .orEmpty()
         val hidden = cutGate.ids
         unreadableClipIds.clear()
         // Only metadata the migration could not read remains as files; keep the legacy retention rules for it.
@@ -556,8 +543,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         // Restore in memory only. The next ordinary metadata save will persist the new interval.
         val now = System.currentTimeMillis()
         clips.forEach { it.recoverAudioTiming(now) }
-        // Orphans only come from a crash between writes, so one scan per load (plus sweep()) is enough.
-        removeUnindexedPcm(clips.map { it.getString("id") }.toSet())
+        scanUnindexedPcm(clips.mapTo(HashSet()) { it.getString("id") })
         val speakers = items(SPEAKER).sortedWith(compareBy({ it.optLong("order") }, { it.getString("id") }))
         return head.put("clips", JSONArray(clips)).put("speakers", JSONArray(speakers))
     }
@@ -786,11 +772,12 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         if (dbFile.exists() && removed.isNotEmpty()) {
             db().write(AudioIndexChange().apply { removedClips += removed })
         }
-        if (dbFile.exists()) flushDeletes()
+        // Memory follows the committed rows at once; only the log flush below may need a retry.
         (loaded ?: preparedIndex?.head)?.let { index ->
             if (removed.isNotEmpty()) index.put("clips", JSONArray(index.getJSONArray("clips").objects()
                 .filterNot { it.getString("id") in removed }))
         }
+        if (dbFile.exists()) flushDeletes()
         ReclaimedSpace(bytes, incomplete)
     }
 
@@ -825,10 +812,15 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         if (drop.isNotEmpty() || removedUnreadable || now - voicesSweptAt >= AudioPolicy.CONVERSATION_GAP_MS) dropUnusedSpeakers(now)
     }
 
-    /** The committed metadata file's modification time is the fallback when its capture time is unreadable. */
-    private fun cleanUnreadableClips(matches: (Long) -> Boolean): Boolean {
+    /**
+     * The committed metadata file's modification time is the fallback when its capture time is unreadable, and
+     * the PCM file's own time when no metadata exists at all. [rescan] lists the directory first (explicit
+     * cleanups); retention uses the last scan, which the background reconcile refreshes.
+     */
+    private fun cleanUnreadableClips(rescan: Boolean = false, matches: (Long) -> Boolean): Boolean {
         // A time-range cleanup can be the first operation to open the store.
         index
+        if (rescan) scanUnindexedPcm()
         val unreadable = unreadableClipIds.removeAll { id ->
             val meta = File(dir, "$id$META")
             val committed = File(meta.path + ".bak").takeIf { it.isFile } ?: meta.takeIf { it.isFile }
@@ -839,25 +831,46 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
                 true
             } else false
         }
-        // PCM kept without any metadata ([keepPcmWithoutIndex]): its own file time is all there is.
-        val gone = keptPcm.filterTo(HashSet()) { id ->
+        var removed = false
+        val indexed = clips().mapTo(HashSet()) { it.audioClipId() }
+        unindexedPcm.removeAll { id ->
+            if (id in cutGate.ids || id in indexed) return@removeAll true
             val pcm = File(dir, "$id.pcm.enc")
             val committed = File(pcm.path + ".bak").takeIf { it.isFile } ?: pcm.takeIf { it.isFile }
             if (committed == null) true
             else if (matches(committed.lastModified())) {
                 removeAtomic(pcm)
+                removed = true
                 true
             } else false
         }
-        if (gone.isEmpty()) return unreadable
-        keptPcm = keptPcm - gone
-        writeDb { state[KEPT_PCM] = if (keptPcm.isEmpty()) null else JSONArray(keptPcm.sorted()).toString() }
-        return true
+        return unreadable || removed
     }
 
-    /** Deletes PCM and metadata files no clip refers to; scans the whole directory. */
+    /** Refreshes which PCM files no clip refers to; deletes nothing. */
+    private fun scanUnindexedPcm(indexed: Set<String> = clips().mapTo(HashSet()) { it.audioClipId() }) {
+        val found = unindexedAudioFiles(checkNotNull(dir.listFiles()) { "录音目录无法读取" }, indexed + cutGate.ids)
+            .mapTo(HashSet()) { it.name.substringBefore(".pcm.enc") }
+        unindexedPcm.clear()
+        unindexedPcm += found
+    }
+
+    /**
+     * When each recording that a shorter retention period would delete was made: clips by start, unindexed PCM
+     * and unreadable metadata by file time. The settings confirmation counts these.
+     */
+    fun retentionTimes(): List<Long> {
+        val clips = clips()
+        scanUnindexedPcm(clips.mapTo(HashSet()) { it.audioClipId() })
+        fun fileTime(file: File) = (File(file.path + ".bak").takeIf { it.isFile } ?: file.takeIf { it.isFile })?.lastModified()
+        return clips.filterNot { it.optBoolean("pendingImport") }.map { it.getLong("start") } +
+            unindexedPcm.mapNotNull { fileTime(File(dir, "$it.pcm.enc")) } +
+            unreadableClipIds.mapNotNull { fileTime(File(dir, "$it$META")) }
+    }
+
+    /** Forgets clips without PCM and rescans unindexed PCM; deletes no PCM. */
     fun sweep() {
-        if (persisted == null) removeUnindexedPcm(clips().map { it.getString("id") }.toSet()) else reconcileFiles()
+        if (persisted == null) scanUnindexedPcm() else reconcileFiles()
         dropUnusedSpeakers()
     }
 
@@ -881,7 +894,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             forgetClips(missing)
             Log.w("TacitAudio", "Forgot ${missing.size} audio clips without PCM")
         }
-        removeUnindexedPcm(clips().map { it.audioClipId() }.toSet())
+        scanUnindexedPcm()
     }
     /** Deletes voices [unusedVoices] no longer needs; returns how many. Transcripts keep their "对方 N" numbers. */
     private fun dropUnusedSpeakers(now: Long = System.currentTimeMillis()): Int {
@@ -891,15 +904,25 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         val drop = unusedVoices(speakers(), clips(), localVoiceprint(), now)
         if (drop.isEmpty()) return 0
         val gone = drop.mapTo(HashSet()) { it.getString("id") }
-        removeSpeakers(gone)
+        // Optional maintenance: a failure (say, legacy cleanup not yet possible) must not fail the caller, which
+        // may be the first recording after a start. The next sweep tries again.
+        try {
+            removeSpeakers(gone)
+        } catch (error: Exception) {
+            voicesSweptAt = 0
+            Log.w("TacitAudio", "Voice sweep postponed: ${error.javaClass.simpleName}")
+            return 0
+        }
         return gone.size
     }
 
     /** Forgets these voices in memory and on disk. Transcripts keep the labels they were written with. */
     internal fun removeSpeakers(ids: Set<String>) {
-        index.put("speakers", JSONArray(speakers().filter { it.getString("id") !in ids }))
+        // Disk first, so a failed write leaves memory matching what is stored.
+        val remaining = speakers().filter { it.getString("id") !in ids }
         if (persisted == null) ids.forEach { removeAtomic(itemFile(it, SPEAKER)) }
         else writeDb { removedSpeakers += ids }
+        index.put("speakers", JSONArray(remaining))
     }
     fun deleteRecord(recordId: String, matchRef: (String) -> Boolean = { false }) {
         beforeDeletion()
@@ -908,13 +931,27 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         flushDeletes()
     }
 
+    /** Local activity deletion: like [deleteRecord] for several records, without the voice sweep. */
+    fun deleteRecords(recordIds: Set<String>, matchRef: (String) -> Boolean) {
+        beforeDeletion()
+        eraseRecords(recordIds, matchRef)
+        flushDeletes()
+    }
+
+    /**
+     * Before a requested deletion touches PCM or rows: load the index (which may migrate right now), then finish
+     * any legacy cleanup. Either failing leaves every file and row as it was.
+     */
+    private fun beforeDeletion() {
+        index
+        if (persisted != null) finishLegacyCleanup()
+    }
+
     /**
      * Ends every deletion the user asked for: rewritten clip rows (a sentence cut from a clip) and removed rows
      * alike leave old text in the write-ahead log until a checkpoint copies the file and truncates the log.
      * Throws when a reader blocked it, so the caller retries; the retry checkpoints again even if nothing is left.
      */
-    private fun beforeDeletion() { if (dbFile.exists()) finishLegacyCleanup() }
-
     private fun flushDeletes() {
         if (!dbFile.exists()) return
         check(db().checkpoint()) { "录音索引日志未清空" }
@@ -923,7 +960,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     fun deleteBetween(from: Long, until: Long) {
         beforeDeletion()
         // A whole-file cleanup can remove even PCM that cannot be opened to scrub a continuation.
-        cleanUnreadableClips { it >= from && it < until }
+        cleanUnreadableClips(rescan = true) { it >= from && it < until }
         erasePeriod(from, until)
         dropUnusedSpeakers()
         flushDeletes()
@@ -936,7 +973,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     fun applyExplicitCleanup(before: Long?, refs: Set<String>, wireRef: (String) -> String) {
         if (before == null && refs.isEmpty()) return
         beforeDeletion()
-        if (before != null) cleanUnreadableClips { it < before }
+        if (before != null) cleanUnreadableClips(rescan = true) { it < before }
         eraseRemoteRecords(refs, wireRef)
         if (before != null) {
             erase(clips().filter { it.getLong("start") < before }.mapTo(HashSet()) { it.audioClipId() }, { false }, { false })
@@ -963,11 +1000,6 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         { file -> EncryptedAudioStore(dir, openKeystoreKey).decrypt(file, file.readBytes(), migrate = false) },
         probe,
     )
-
-    private fun removeUnindexedPcm(retained: Set<String>) {
-        unindexedAudioFiles(checkNotNull(dir.listFiles()), retained + cutGate.ids + keptPcm)
-            .forEach { check(it.delete()) { "Audio cleanup failed" } }
-    }
 
     /** Removes retained untranscribed clips of a conversation; never deletes published transcripts. */
     override fun deleteConversationAudio(conversationId: String): DeleteConversationAudioResult =
@@ -1036,15 +1068,12 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             .put("transcripts", text).put("conversations", groups)
             .put(LOCAL_VOICE, JSONObject().put("seed", "settled"))
         loaded = cleared
-        if (persisted == null) save() else writeDb {
-            clearClips = true; clearSpeakers = true; headChanges(cleared)
-            if (keptPcm.isNotEmpty()) state[KEPT_PCM] = null
-        }
-        keptPcm = emptySet()
+        if (persisted == null) save() else writeDb { clearClips = true; clearSpeakers = true; headChanges(cleared) }
         checkNotNull(dir.listFiles()) { "录音目录无法读取" }
             .filter { f -> listOf(".pcm.enc", META, SPEAKER).any { f.name.endsWith(it) || f.name.endsWith("$it.bak") } }
             .forEach { check(it.delete()) { "Audio cleanup failed" } }
         unreadableClipIds.clear()
+        unindexedPcm.clear()
         flushDeletes()
     }
     private fun file(id: String): File {
@@ -1140,8 +1169,6 @@ private const val WRAP = "data-key.wrap"
 private val INDEX_ARRAYS = setOf("clips", "speakers", "transcripts", "conversations")
 /** Set in the migrated database until the legacy files it replaced are deleted. */
 private const val LEGACY_FILES = "_legacyFiles"
-/** PCM IDs found on disk when the index was missing; kept until an explicit clear. */
-private const val KEPT_PCM = "_keptPcm"
 private const val MIGRATION_BATCH = 500
 /** Consecutive failures of one app version before the migration waits for the next day. */
 private const val MIGRATION_ATTEMPTS = 3
