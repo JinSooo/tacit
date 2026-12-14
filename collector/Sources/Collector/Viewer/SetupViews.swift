@@ -724,7 +724,8 @@ struct SetupChecklist: View {
           }
           .onMomentViewportChange { inViewport = $0; noteSeen(inViewport: $0) }
           if (phase == .checklist && !waiting && (expanded || (hadUnfinished && remembered.isEmpty))) || phase == .checking {
-            VStack(alignment: .leading, spacing: 0) { steps }.transition(.reveal)
+            // 没指定样式的按钮在 macOS 26 上是主题色玻璃，旧系统上补成同样的主题色浅底。
+            VStack(alignment: .leading, spacing: 0) { steps }.preGlassButtonStyle(SoftAccentButtonStyle()).transition(.reveal)
           }
         }
         .transition(.notice)
