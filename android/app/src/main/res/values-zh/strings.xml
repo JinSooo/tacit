@@ -14,7 +14,7 @@
     <string name="ai_summaries">手机对话总结</string>
     <string name="ai_summary_disabled">AI 总结已关闭</string>
     <string name="ai_summary_enabled">AI 总结已开启</string>
-    <string name="ai_summary_hint">开启后，非私密对话的转写文字会发给你填的服务来写总结，也可以填本机或局域网的服务。</string>
+    <string name="ai_summary_hint">开启后，非私密对话的转写文字会发给所选服务。</string>
     <string name="allow">允许</string>
     <string name="android_phone">Android 手机</string>
     <string name="api_key">API key</string>
@@ -367,7 +367,6 @@
     <string name="status_unknown">暂时无法检查</string>
     <string name="stop">停止</string>
     <string name="stored_conversation_title">对话记录</string>
-    <string name="summary_required_fields">请先填写服务地址和模型名。</string>
     <string name="sync_batch_too_large">这批同步内容太大，暂时无法同步</string>
     <string name="sync_invalid_address">请输入有效的电脑地址</string>
     <string name="sync_invite_expired">邀请链接已过期或已使用，请在电脑上重新生成</string>
@@ -542,11 +541,23 @@
     <string name="excluded_from_summaries">已退出整理</string>
     <string name="recording_consent">开始录音前，请先告诉对方。</string>
     <string name="summary_provider">提供商</string>
-    <string name="summary_custom_provider">OpenAI 兼容（自定义）</string>
+    <string name="summary_custom_provider">OpenAI 兼容接口</string>
     <string name="summary_workspace_id">业务空间 ID</string>
     <string name="summary_workspace_required">填上有效的业务空间 ID，才能保存百炼的服务地址。</string>
+    <string name="summary_automatic">自动总结</string>
+    <string name="summary_choose_service">选择总结服务</string>
+    <string name="summary_search_services">搜索服务或模型</string>
+    <string name="summary_domestic">国内服务</string>
+    <string name="summary_overseas">海外服务</string>
+    <string name="summary_custom">自定义</string>
+    <string name="summary_no_service">没有匹配的服务</string>
+    <string name="summary_search_models">搜索或输入模型名</string>
+    <string name="summary_recommended">推荐模型</string>
+    <string name="summary_other_models">其他模型</string>
+    <string name="summary_use_name">使用这个模型名</string>
+    <string name="summary_test_save">测试并保存</string>
     <string name="summary_choose_model">选择模型</string>
-    <string name="summary_get_key">去哪拿 key</string>
+    <string name="summary_get_key">获取 API key</string>
     <plurals name="organize_draft_count">
         <item quantity="other">还有 %1$s 段没整理</item>
     </plurals>

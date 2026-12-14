@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- LobeHub Icons (MIT), from collector/Resources/AIProviders/baiducloud.svg. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#171615" android:fillType="evenOdd"
+        android:pathData="M21.715 5.61l-3.983 2.31a.903 .903 0 0 1 -.896 0L12.44 5.384a.903 .903 0 0 0 -.897 0L7.156 7.92a.903 .903 0 0 1 -.896 0L2.276 5.617 12.002 0l9.713 5.61z" />
+    <path android:fillColor="#171615" android:fillType="evenOdd"
+        android:pathData="M18.641 9.467a.89 .89 0 0 0 -.438 .77v5.072a.896 .896 0 0 1 -.445 .77l-4.428 2.51a.884 .884 0 0 0 -.445 .777v4.607l4.429-2.536 5.31-3.047V7.157l-3.983 2.31z" />
+    <path android:fillColor="#171615" android:fillType="evenOdd"
+        android:pathData="M10.98 18.941a.936 .936 0 0 0 -.305 -.352l-4.429-2.516a.903 .903 0 0 1 -.431 -.764v-5.078a.89 .89 0 0 0 -.452 -.757l-.451-.26L1.38 7.158V18.39l5.311 3.047L11.126 24v-4.608a.881 .881 0 0 0 -.146 -.45z" />
+</vector>

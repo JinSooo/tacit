@@ -90,6 +90,8 @@ Open **Settings › AI › Summary model** on Mac or **Settings › AI models** 
 
 On Mac, choose a preset in **Settings › AI › Summary model**. On Android, look in **Settings › Advanced › Phone conversation summaries**. Presets include DeepSeek, Alibaba Cloud Model Studio, Kimi, Zhipu AI, Volcano Ark (Doubao), MiniMax, SiliconFlow, Tencent Hunyuan, Baidu Qianfan, StepFun, and OpenRouter. Tacit fills in the service address and suggests a model. Enter your API key or, on Mac, authorize OpenRouter in a browser. Alibaba Cloud Model Studio also requires a workspace ID.
 
+On Android, tap **Configure service** and search by service or model name. Choose a service, then tap the model to pick a suggestion or enter a name. Tap **Save and enable** the first time. To make changes later, tap the current service, then **Test and save**. If the test fails, your previous settings stay in place.
+
 On first launch, if no model is configured yet, Tacit automatically checks your computer and defaults to Claude Code if installed, or Codex if only Codex is installed. If neither is present, the Setup checklist tells you right away so you can enter an API key or install a CLI.
 
 ### Unified vs. per-task model setup

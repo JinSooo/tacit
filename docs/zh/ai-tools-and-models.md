@@ -1,4 +1,4 @@
-<!-- source: docs/ai-tools-and-models.md @ 9e1cbd624e7b05646d7c8823ff4dd4c7c8a19efa -->
+<!-- source: docs/ai-tools-and-models.md @ 40ca04adfacc1fd1cded4d9fd8c59d9c6668621f -->
 
 [English](../ai-tools-and-models.md) | 简体中文
 
@@ -90,7 +90,9 @@ Mac 打开 **设置 › AI › 整理用的模型**，Windows 打开 **设置 �
 - **Anthropic API**：填写 Anthropic API Key（在 Mac 存入 macOS 钥匙串，在 Windows 由 Windows DPAPI 保护；界面只显示“已设置”，从不回显）。
 - **OpenAI 兼容接口 / 自定义地址**：支持 OpenAI、各类中转站，或你自己部署的 OpenAI 兼容服务（包括本机 Ollama、LM Studio）。
 
-Mac 可以在 **设置 › AI › 整理用的模型** 里选预设，Android 在 **设置 › 高级 › 手机对话总结**。预设包括 DeepSeek、阿里百炼、Kimi、智谱、火山方舟（豆包）、MiniMax、硅基流动、腾讯混元、百度千帆、阶跃星辰和 OpenRouter。Tacit 会填好服务地址和推荐模型。填入自己的 API key，或在 Mac 上通过浏览器授权 OpenRouter。阿里百炼还需要工作空间 ID。
+Mac 可以在 **设置 › AI › 整理用的模型** 里选预设，Android 在 **设置 › 高级 › 手机对话总结**。预设包括 DeepSeek、阿里百炼、Kimi、智谱、火山方舟（豆包）、MiniMax、硅基流动、腾讯混元、百度千帆、阶跃星辰和 OpenRouter。Tacit 会填好服务地址和推荐模型。填入自己的 API key，或在 Mac 上通过浏览器授权 OpenRouter。阿里百炼还需要业务空间 ID。
+
+Android 上点 **配置总结服务**，可以按服务名或模型名搜索。选好服务后，点模型可换成其他推荐模型，也可以直接输入模型名。首次点 **保存并开启**。以后点当前服务修改，点 **测试并保存**。测试失败会保留原配置。
 
 首次打开且尚未配置模型时，Tacit 会自动探测本机环境：装了 Claude Code 就默认用 Claude Code，只装了 Codex 就自动用 Codex；都没装时在准备清单里直接说明，方便你填 API 或安装 CLI。
 

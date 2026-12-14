@@ -50,7 +50,6 @@ import top.jinso.tacit.data.Appearance
 import top.jinso.tacit.data.DisplayMode
 import top.jinso.tacit.data.ThemeAccent
 import top.jinso.tacit.i18n.AppLang
-import top.jinso.tacit.summary.sameSummaryOrigin
 import top.jinso.tacit.ui.components.Caption
 import top.jinso.tacit.ui.components.GroupCard
 import top.jinso.tacit.ui.components.GroupDivider
@@ -126,12 +125,12 @@ private fun TranscriptionForm(
     var confirmClear by remember { mutableStateOf(false) }
     val preset = draft.preset
     val hasSavedKey = saved.key.isNotBlank() && draft.provider == saved.provider &&
-        sameSummaryOrigin(saved.serviceBase(), draft.serviceBase())
+        sameServiceAddress(saved.serviceBase(), draft.serviceBase())
     val configured = draft.copy(key = draft.key.trim().ifEmpty { if (hasSavedKey) saved.key else "" })
     val valid = configured.target() != null
 
     fun edit(next: TranscriptionSettings) {
-        draft = if (next.provider == draft.provider && sameSummaryOrigin(next.serviceBase(), draft.serviceBase())) next
+        draft = if (next.provider == draft.provider && sameServiceAddress(next.serviceBase(), draft.serviceBase())) next
             else next.copy(key = "")
         result = null
     }

@@ -2,13 +2,16 @@ package top.jinso.tacit.ui
 
 import top.jinso.tacit.data.DiagnosticButton
 import top.jinso.tacit.R
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -19,18 +22,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.sync.CopySetting
-import top.jinso.tacit.summary.OpenAIPreset
 import top.jinso.tacit.summary.hasWorkspacePlaceholder
 import top.jinso.tacit.summary.openAIPreset
 import top.jinso.tacit.summary.openAIPresets
-import top.jinso.tacit.summary.presetModelChoices
-import top.jinso.tacit.summary.sameSummaryOrigin
 import top.jinso.tacit.summary.SummaryClient
 import top.jinso.tacit.summary.SummaryFailure
 import top.jinso.tacit.summary.SummaryModel
@@ -56,282 +57,290 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
     return problem.messageAt(now, uiStrings())
 }
 
-/** "AI 总结": the phone writes conversation summaries itself with a model service the user fills in. Off by default. */
-@Composable internal fun SummarySettings(app: TacitApp, notify: (String) -> Unit) {
+@Composable
+internal fun SummarySettings(app: TacitApp, notify: (String) -> Unit) {
     val lang = uiFormat().lang
-    val strings = uiStrings()
-    val scope = rememberCoroutineScope()
-    val uriHandler = LocalUriHandler.current
+    val vault = app.vault
     var saved by remember { mutableStateOf<JSONObject?>(null) }
     var loaded by remember { mutableStateOf(false) }
     LaunchedEffect(app) {
-        app.vault.changes.collectLatest {
-            saved = withContext(Dispatchers.IO) { app.vault.summaryModel() }
+        vault.changes.collectLatest {
+            saved = withContext(Dispatchers.IO) { vault.summaryModel() }
             loaded = true
         }
     }
     if (!loaded) { ProgressLine(); return }
+    SummarySettingsPanel(
+        saved, notify,
+        test = { model ->
+            app.recentOperations.record(DiagnosticButton.MODEL_TEST)
+            SummaryClient.testConnection(model, lang)
+            withContext(Dispatchers.IO) { vault.clearSummaryFailure(model) }
+        },
+        save = { model, turnOn ->
+            SummaryClient.endpointOf(model.base)
+            withContext(Dispatchers.IO) {
+                val state = synchronized(vault) {
+                    savedSummaryModel(vault.summaryModel(), model, turnOn).also(vault::saveSummaryModel)
+                }
+                SummaryWorker.apply(app, state.getBoolean("enabled"))
+            }
+        },
+        disable = {
+            withContext(Dispatchers.IO) {
+                synchronized(vault) {
+                    vault.summaryModel()?.let {
+                        it.clearSummaryFailure()
+                        vault.saveSummaryModel(it.put("enabled", false))
+                    }
+                }
+                SummaryWorker.apply(app, false)
+            }
+        },
+        deleteKey = {
+            withContext(Dispatchers.IO) {
+                synchronized(vault) {
+                    vault.summaryModel()?.let {
+                        it.remove("key")
+                        it.clearSummaryFailure()
+                        vault.saveSummaryModel(it)
+                    }
+                }
+            }
+        },
+        copyRow = { enabled, act ->
+            ComputerSettingsCopyRow(app, CopySetting.SUMMARY, enabled, act, notify) {
+                saved = withContext(Dispatchers.IO) { vault.summaryModel() }
+            }
+        },
+    )
+}
+
+// Restore non-secret fields on rotation. Neither a saved key nor the one being typed enters saved instance state.
+private val draftSaver = listSaver<SummaryDraft?, String>(
+    save = { draft -> draft?.let { listOf(it.preset?.id.orEmpty(), it.address, it.model, it.workspace) }.orEmpty() },
+    restore = { fields -> SummaryDraft(openAIPresets.find { it.id == fields[0] }, fields[1], fields[2], fields[3]) },
+)
+
+@Composable
+internal fun SummarySettingsPanel(
+    saved: JSONObject?, notify: (String) -> Unit,
+    test: suspend (SummaryModel) -> Unit,
+    save: suspend (SummaryModel, Boolean) -> Unit,
+    disable: suspend () -> Unit,
+    deleteKey: suspend () -> Unit,
+    copyRow: @Composable (Boolean, (suspend () -> Unit) -> Unit) -> Unit = { _, _ -> },
+) {
+    val strings = uiStrings()
+    val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
+    val enabled = saved?.optBoolean("enabled") == true
     val savedModel = saved?.summaryModelConfig()
-    var base by rememberSaveable { mutableStateOf(savedModel?.base.orEmpty()) }
-    var workspace by rememberSaveable { mutableStateOf(openAIPreset(base)?.workspaceFor(base).orEmpty()) }
-    var model by rememberSaveable { mutableStateOf(savedModel?.model.orEmpty()) }
+    val configured = savedModel != null && savedModel.base.isNotBlank() && savedModel.model.isNotBlank()
+    val savedPreset = savedModel?.let { openAIPreset(it.base) }
+    var editor by rememberSaveable(stateSaver = draftSaver) { mutableStateOf<SummaryDraft?>(null) }
     var key by remember { mutableStateOf("") }
+    var choosingService by remember { mutableStateOf(false) }
+    var choosingModel by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var task by remember { mutableStateOf<Job?>(null) }
-    // A reply describes only the settings that were tested, never the next edit.
-    var testPassed by remember(base, model, key) { mutableStateOf(false) }
-    var message by remember(base, model, key) { mutableStateOf<String?>(null) }
-    var confirmDeleteKey by rememberSaveable { mutableStateOf(false) }
-    val enabled = saved?.optBoolean("enabled") == true
-    val hasKey = !savedModel?.key.isNullOrEmpty()
-    // A disclosure opens the draft. Only an explicitly saved service has an on/off switch.
-    var setup by rememberSaveable { mutableStateOf(false) }
-    val configured = savedModel != null && savedModel.base.isNotBlank() && savedModel.model.isNotBlank()
+    var passed by remember(savedModel) { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
 
-    val preset = openAIPreset(base)
-    val workspaceMissing = hasWorkspacePlaceholder(base)
-    val canSubmit = !busy && !workspaceMissing && base.isNotBlank() && model.isNotBlank()
-    val savedKeyForDraft = savedModel?.takeIf { sameSummaryOrigin(it.base, base) }?.key.orEmpty()
-    fun current() = SummaryModel(
-        base.trim(), model.trim(), key.trim().ifBlank { savedKeyForDraft },
-        savedModel?.takeIf { sameSummaryOrigin(it.base, base) && it.model == model.trim() }?.reasoningEffort,
-    )
-
-    val lookupKey = current().key
-    var models by remember(preset?.id, lookupKey) { mutableStateOf(preset?.recommended().orEmpty()) }
-    var choosingModel by remember(preset?.id, lookupKey) { mutableStateOf(false) }
-    // Editing a key must not send it anywhere. Fetch provider choices only while the menu is open.
-    LaunchedEffect(preset?.id, lookupKey, choosingModel) {
-        if (choosingModel && preset?.supportsModels == true && lookupKey.isNotBlank()) {
-            models = withContext(Dispatchers.IO) { presetModelChoices(preset, lookupKey) }
-        }
-    }
-
-    fun choose(next: OpenAIPreset?) {
-        if (next?.id == preset?.id) return
-        val kept = savedModel?.takeIf { openAIPreset(it.base)?.id == next?.id }
-        base = kept?.base ?: next?.base.orEmpty()
-        workspace = next?.workspaceFor(base).orEmpty()
-        model = kept?.model ?: next?.defaultModel("minute").orEmpty()
-        key = ""
+    fun edit(next: SummaryDraft?, entered: String = key) {
+        val previous = editor
+        key = if (previous == null || next == null || previous.preset != next.preset ||
+            (previous.base != next.base && !sameSummaryService(previous.base, next.base))) "" else entered
+        editor = next
+        passed = false
         message = null
-        testPassed = false
     }
 
-    fun editBase(address: String) {
-        if (!sameSummaryOrigin(base, address)) key = ""
-        base = address
-        workspace = openAIPreset(base)?.workspaceFor(base).orEmpty()
-    }
-
-    fun act(test: Boolean = false, block: suspend () -> Unit) {
+    fun act(check: SummaryModel? = null, block: suspend () -> Unit) {
         if (busy) return
+        focus.clearFocus()
         busy = true
-        testing = test
-        testPassed = false
+        testing = check != null
+        passed = false
         message = null
         task = scope.launch {
             try {
+                if (check != null) {
+                    test(check)
+                    ensureActive()
+                    testing = false
+                }
                 block()
-                testPassed = test
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SummaryFailure) {
                 message = e.error.reason(strings)
             } catch (_: Exception) {
-                message = if (test) strings.text(R.string.test_failed) else strings.text(R.string.save_failed)
+                message = strings.text(if (testing) R.string.test_failed else R.string.save_failed)
             } finally {
-                busy = false
                 testing = false
+                busy = false
             }
         }
     }
 
-    suspend fun store(turnOn: Boolean) {
-        val draft = current()
-        if (hasWorkspacePlaceholder(draft.base)) {
-            message = strings.text(R.string.summary_workspace_required)
-            return
-        }
-        if (draft.base.isBlank() || draft.model.isBlank()) {
-            message = strings.text(R.string.summary_required_fields)
-            return
-        }
-        SummaryClient.endpointOf(draft.base)
-        withContext(Dispatchers.IO) {
-            val vault = app.vault
-            val state = synchronized(vault) {
-                savedSummaryModel(vault.summaryModel(), draft, turnOn).also(vault::saveSummaryModel)
-            }
-            SummaryWorker.apply(app, state.getBoolean("enabled"))
-        }
-        setup = false
-        base = draft.base
-        model = draft.model
-        key = ""
+    val draft = editor
+    val target = draft?.resolve(savedModel, key)
+    val problem = visibleSummaryProblem(saved)
+    LaunchedEffect(problem) { if (problem != null) passed = false }
+    BackHandler(LocalContentActive.current && draft != null) {
+        if (testing) task?.cancel() else if (!busy) edit(null)
     }
-
-    GroupCard {
-        if (!configured && !enabled) {
-            SettingsRow(strings.text(R.string.summary_configure), expanded = setup, onClick = {
-                if (!busy) setup = !setup
-            })
-        } else SettingsRow(strings.text(R.string.ai_summaries), onClick = {
-            act {
-                if (enabled) {
-                    withContext(Dispatchers.IO) {
-                        val vault = app.vault
-                        synchronized(vault) {
-                            // 关掉时连同失败计时和冷却一起清，再打开从零开始。
-                            vault.summaryModel()?.let { it.clearSummaryFailure(); vault.saveSummaryModel(it.put("enabled", false)) }
-                        }
-                        SummaryWorker.apply(app, false)
-                    }
-                } else store(true)
-            }
-        }, trailing = {
-            Switch(enabled, null, Modifier.semantics { contentDescription = if (enabled) strings.text(R.string.ai_summary_enabled) else strings.text(R.string.ai_summary_disabled) },
-                enabled = !busy,
-                colors = SwitchDefaults.colors(checkedTrackColor = tacitColors.accent, checkedThumbColor = tacitColors.paper))
-        })
-        ComputerSettingsCopyRow(app, CopySetting.SUMMARY, !busy, { act(block = it) }, notify) {
-            val state = withContext(Dispatchers.IO) { app.vault.summaryModel() }
-            val copied = state?.summaryModelConfig()
-            saved = state
-            base = copied?.base.orEmpty()
-            workspace = openAIPreset(base)?.workspaceFor(base).orEmpty()
-            model = copied?.model.orEmpty()
-            key = ""
-            setup = false
-        }
+    if (choosingService) SummaryServicePicker(draft, savedModel, { choosingService = false }) { next ->
+        choosingService = false
+        if (draft != next) edit(next)
     }
-    GroupNote(strings.text(R.string.ai_summary_hint))
-    Reveal(enabled || setup) { GroupCard {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            var providers by remember { mutableStateOf(false) }
-            Box {
-                TextButton(onClick = { providers = true }, enabled = !busy, modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(vertical = 8.dp)) {
-                    FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween,
-                        itemVerticalAlignment = Alignment.CenterVertically) {
-                        Text(strings.text(R.string.summary_provider), Modifier.padding(end = 12.dp), color = tacitColors.ink)
-                        Text(preset?.name(lang) ?: strings.text(R.string.summary_custom_provider),
-                            color = tacitColors.muted, style = MaterialTheme.typography.bodyLarge)
+    if (draft != null && target != null) {
+        if (choosingModel && draft.preset != null) {
+            SummaryModelPicker(draft.preset, draft.model, target.key, { choosingModel = false }) {
+                choosingModel = false
+                edit(draft.copy(model = it))
+            }
+        }
+        SummaryEditor(draft, key, hasKey = draft.resolve(savedModel, "").key.isNotBlank(), busy,
+            changeProvider = { focus.clearFocus(); choosingService = true },
+            changeModel = { focus.clearFocus(); choosingModel = true },
+            edit = { edit(it) }, editKey = { edit(draft, it) }, notify = notify)
+        if (!configured) GroupNote(strings.text(R.string.ai_summary_hint))
+        message?.let { GroupNote(it, color = tacitColors.attention) }
+        val ready = !hasWorkspacePlaceholder(target.base) && target.base.isNotBlank() && target.model.isNotBlank() &&
+            (draft.preset == null || target.key.isNotBlank())
+        if (!busy) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            itemVerticalAlignment = Alignment.CenterVertically) {
+            TextAction(strings.text(R.string.cancel), { edit(null) })
+            if (ready && target != savedModel) {
+                PrimaryButton(strings.text(if (configured) R.string.summary_test_save else R.string.summary_save_enable), {
+                    act(target) {
+                        save(target, !configured)
+                        edit(null)
+                        notify(strings.text(R.string.saved))
                     }
-                    ExpandChevron(providers, tacitColors.muted, Modifier.padding(start = 8.dp).size(16.dp))
-                }
-                SummaryMenu(providers, { providers = false },
-                    openAIPresets.map { it.name(lang) } + strings.text(R.string.summary_custom_provider)) { index ->
-                    choose(openAIPresets.getOrNull(index))
+                })
+            }
+        }
+    } else {
+        val showSwitch = configured || enabled
+        if (showSwitch) {
+            fun toggle() {
+                when {
+                    enabled -> act(block = disable)
+                    !configured -> choosingService = true
+                    savedPreset != null && savedModel.key.isBlank() -> edit(SummaryDraft.select(savedPreset, savedModel))
+                    else -> act { save(savedModel, true) }
                 }
             }
-            if (preset?.workspacePlaceholder != null) {
-                OutlinedTextField(workspace, {
-                    workspace = it.take(63)
-                    val address = preset.address(workspace)
-                    if (!sameSummaryOrigin(base, address)) key = ""
-                    base = address
-                }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
-                    label = { Text(strings.text(R.string.summary_workspace_id)) },
-                    isError = workspaceMissing,
-                    supportingText = if (workspaceMissing) { { Text(strings.text(R.string.summary_workspace_required)) } } else null)
+            GroupCard {
+                SettingsRow(strings.text(R.string.summary_automatic), onClick = if (busy) null else ::toggle, trailing = {
+                    val description = strings.text(if (enabled) R.string.ai_summary_enabled else R.string.ai_summary_disabled)
+                    Switch(enabled, null, Modifier.semantics { contentDescription = description }, enabled = !busy,
+                        colors = SwitchDefaults.colors(checkedTrackColor = tacitColors.accent, checkedThumbColor = tacitColors.paper))
+                })
             }
-            OutlinedTextField(base, { editBase(it.take(512)) }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
-                readOnly = preset?.workspacePlaceholder != null,
-                label = { Text(strings.text(R.string.service_address)) }, placeholder = { Text("https://api.example.com/v1") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
-            OutlinedTextField(model, { model = it.take(200) }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
-                label = { Text(strings.text(R.string.model)) }, placeholder = { Text(strings.text(R.string.model_name)) },
-                trailingIcon = if (models.isNotEmpty()) { {
-                    Box {
-                        TextAction(strings.text(R.string.summary_choose_model), { choosingModel = true }, enabled = !busy)
-                        SummaryMenu(choosingModel, { choosingModel = false }, models) { model = models[it] }
-                    }
-                } } else null)
-            if (preset != null) TextAction(strings.text(R.string.summary_get_key), { uriHandler.openUri(preset.keyUrl) })
-            val hasDraftKey = savedKeyForDraft.isNotEmpty()
-            OutlinedTextField(key, { key = it.take(512) }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
-                label = { Text(if (hasDraftKey) strings.text(R.string.api_key_set) else strings.text(R.string.api_key)) },
-                placeholder = if (hasDraftKey) { { Text(strings.text(R.string.keep_existing_key)) } } else null,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-            if (canSubmit || busy) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                itemVerticalAlignment = Alignment.CenterVertically) {
-                TonalButton(if (testing) strings.text(R.string.testing_connection) else strings.text(R.string.test_connection), {
-                    app.recentOperations.record(DiagnosticButton.MODEL_TEST)
-                    act(test = true) {
-                        val draft = current()
-                        SummaryClient.testConnection(draft, lang)
-                        withContext(Dispatchers.IO) { app.vault.clearSummaryFailure(draft) }
-                    }
-                }, enabled = canSubmit)
-                if (testing) TextAction(strings.text(R.string.cancel), { task?.cancel() })
-                if (!enabled && !testing) PrimaryButton(strings.text(R.string.summary_save_enable), {
-                    act {
-                        store(turnOn = true)
-                        if (message == null) notify(strings.text(R.string.saved))
-                    }
-                }, enabled = canSubmit)
-                val changed = enabled && (base != savedModel?.base.orEmpty() || model != savedModel?.model.orEmpty() || key.isNotBlank())
-                FadeVisibility(changed && !testing) {
-                    TonalButton(strings.text(R.string.save), {
-                        act {
-                            store(turnOn = false)
-                            if (message == null) notify(strings.text(R.string.saved))
-                        }
-                    }, enabled = canSubmit)
-                }
-            }
+            GroupNote(strings.text(R.string.ai_summary_hint))
         }
-    } }
-    val backgroundProblem = visibleSummaryProblem(saved)
-    val result = message ?: if (testPassed) strings.text(R.string.connection_test_passed) else backgroundProblem
-    val shownResult = rememberLatest(result?.let { it to (message != null || !testPassed) })
-    Reveal(result != null) {
-        shownResult?.let { (text, problem) -> Caption(text, color = if (problem) tacitColors.attention else tacitColors.muted) }
+        GroupCard {
+            if (configured) {
+                fun openEditor() = edit(SummaryDraft.select(savedPreset, savedModel))
+                SettingsRow(savedPreset?.name(uiFormat().lang) ?: savedModel.base, status = savedModel.model,
+                    leading = { SummaryServiceIcon(savedPreset) },
+                    onClick = if (busy) null else ::openEditor)
+                GroupDivider()
+                FlowRow(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween,
+                    itemVerticalAlignment = Alignment.CenterVertically) {
+                    TextAction(strings.text(R.string.test_connection), { act(savedModel) { passed = true } },
+                        enabled = !busy, color = tacitColors.accent)
+                    if (passed) Row(Modifier.heightIn(min = 40.dp).padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        StatusMark(Mark.OK)
+                        Caption(strings.text(R.string.connection_test_passed), Modifier.padding(horizontal = 8.dp),
+                            color = tacitColors.accent)
+                    }
+                }
+            } else {
+                SettingsRow(strings.text(R.string.summary_configure), leading = { SummaryServiceIcon(null) },
+                    onClick = { choosingService = true }.takeUnless { busy })
+            }
+            copyRow(!busy) { act(block = it) }
+        }
+        if (!showSwitch) GroupNote(strings.text(R.string.ai_summary_hint))
+        (message ?: problem?.takeUnless { passed })?.let { GroupNote(it, color = tacitColors.attention) }
     }
-    if (busy) ProgressLine()
-    if (hasKey) {
+    // Removal always acts on the saved connection. Keep it away from a different or unsaved draft.
+    if (!savedModel?.key.isNullOrBlank() && (target == savedModel || (!configured && draft == null)) && !busy) {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
-            TextAction(strings.text(R.string.delete_api_key), { confirmDeleteKey = true }, enabled = !busy, color = tacitColors.attention)
+            TextAction(strings.text(R.string.delete_api_key), { confirmDelete = true }, color = tacitColors.attention)
         }
-        if (confirmDeleteKey) TacitDialog(
-            onDismissRequest = { confirmDeleteKey = false },
+        if (confirmDelete) TacitDialog(
+            onDismissRequest = { confirmDelete = false },
             title = { Text(strings.text(R.string.delete_api_key_title)) },
             text = { Text(strings.text(R.string.delete_api_key_message)) },
             confirmButton = {
                 TextAction(strings.text(R.string.delete), {
-                    confirmDeleteKey = false
-                    act {
-                        withContext(Dispatchers.IO) {
-                            val vault = app.vault
-                            synchronized(vault) {
-                                vault.summaryModel()?.let { state ->
-                                    state.remove("key")
-                                    state.clearSummaryFailure()
-                                    vault.saveSummaryModel(state)
-                                }
-                            }
-                        }
-                        key = ""
-                    }
+                    confirmDelete = false
+                    act(block = deleteKey)
                 }, color = tacitColors.attention)
             },
-            dismissButton = { TextAction(strings.text(R.string.cancel), { confirmDeleteKey = false }) },
+            dismissButton = { TextAction(strings.text(R.string.cancel), { confirmDelete = false }) },
         )
+    }
+    if (busy) {
+        if (testing) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Caption(strings.text(R.string.testing_connection), Modifier.weight(1f))
+            TextAction(strings.text(R.string.cancel), { task?.cancel() })
+        }
+        ProgressLine()
     }
 }
 
 @Composable
-private fun SummaryMenu(expanded: Boolean, dismiss: () -> Unit, choices: List<String>, select: (Int) -> Unit) {
-    TacitMenu(expanded, onDismissRequest = dismiss, modifier = Modifier.heightIn(max = 320.dp)) {
-        choices.forEachIndexed { index, choice ->
-            DropdownMenuItem(text = { Text(choice) }, onClick = {
-                dismiss()
-                select(index)
-            })
+private fun SummaryEditor(
+    draft: SummaryDraft, key: String, hasKey: Boolean, busy: Boolean,
+    changeProvider: () -> Unit, changeModel: () -> Unit,
+    edit: (SummaryDraft) -> Unit, editKey: (String) -> Unit, notify: (String) -> Unit,
+) {
+    val strings = uiStrings()
+    val uriHandler = LocalUriHandler.current
+    val preset = draft.preset
+    val full = Modifier.fillMaxWidth()
+    GroupCard {
+        SettingsRow(preset?.name(uiFormat().lang) ?: strings.text(R.string.summary_custom_provider),
+            leading = { SummaryServiceIcon(preset) }, onClick = changeProvider.takeUnless { busy })
+        GroupDivider()
+        if (preset != null) {
+            SettingsRow(strings.text(R.string.model), status = draft.model, onClick = changeModel.takeUnless { busy })
+        }
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (preset == null) {
+                OutlinedTextField(draft.address, { edit(draft.copy(address = it.take(512))) },
+                    full, enabled = !busy, singleLine = true, label = { Text(strings.text(R.string.service_address)) },
+                    placeholder = { Text("https://api.example.com/v1") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
+                OutlinedTextField(draft.model, { edit(draft.copy(model = it.take(200))) },
+                    full, enabled = !busy, singleLine = true, label = { Text(strings.text(R.string.model_name)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false))
+            } else if (preset.workspacePlaceholder != null) {
+                val invalid = draft.workspace.isNotBlank() && hasWorkspacePlaceholder(draft.base)
+                OutlinedTextField(draft.workspace, { edit(draft.copy(workspace = it.take(63))) },
+                    full, enabled = !busy, singleLine = true, label = { Text(strings.text(R.string.summary_workspace_id)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false),
+                    isError = invalid, supportingText = if (invalid) {{ Text(strings.text(R.string.summary_workspace_required)) }} else null)
+            }
+            OutlinedTextField(key, { editKey(it.take(512)) }, full, enabled = !busy, singleLine = true,
+                label = { Text(strings.text(if (hasKey && key.isEmpty()) R.string.api_key_set else R.string.api_key)) },
+                placeholder = if (hasKey) {{ Text(strings.text(R.string.keep_existing_key)) }} else null,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+            if (preset != null) TextAction(strings.text(R.string.summary_get_key), {
+                try { uriHandler.openUri(preset.keyUrl) }
+                catch (_: IllegalArgumentException) { notify(strings.text(R.string.operation_failed)) }
+            }, enabled = !busy, color = tacitColors.accent)
         }
     }
 }

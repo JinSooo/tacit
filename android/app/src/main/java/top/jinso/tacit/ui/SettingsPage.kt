@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -127,9 +128,17 @@ internal fun SettingsPage(
     val title = if (selected == Sources.AUDIO) strings.text(R.string.microphone) else
         SettingsRoutes.title(selected, strings, mac?.takeUnless { it.removed }?.name) ?: strings.text(R.string.settings)
     BackHandler(LocalContentActive.current) { if (selected != null) back() else onClose() }
+    val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     Box(Modifier.fillMaxSize().background(tacitColors.paper).imePadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
-            PageBar(title, onBack = { if (selected != null) back() else onClose() })
+            PageBar(title, onBack = {
+                // The summary editor consumes Back to cancel a pending test or draft first.
+                when {
+                    selected == SettingsRoutes.SUMMARY && dispatcher != null -> dispatcher.onBackPressed()
+                    selected != null -> back()
+                    else -> onClose()
+                }
+            })
             val reduceMotion = LocalReduceMotion.current
             // The bar stays put and only its title changes; the page below moves in or back by depth.
             AnimatedContent(stack, transitionSpec = {
