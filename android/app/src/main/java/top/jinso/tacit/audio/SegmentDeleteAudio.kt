@@ -30,7 +30,11 @@ internal class SegmentGate private constructor(dir: File) {
 
 /**
  * S must call recover before allowing work, and authenticate decisions outside the runtime lock.
- * A missing reply never means abort. Only one pending plan can own the shared index.enc.
+ * A missing reply never means abort. Only one pending plan can own the shared index.
+ *
+ * With the index database, the metadata side of a cut is one manifest entry of kind "rows" ([SegmentIndexRows]):
+ * PCM files are staged and moved as before, then the rows swap in one transaction. A cut prepared against the
+ * legacy files (index.enc and <id>.meta.enc) finishes on those files; the index is not migrated while it is pending.
  */
 internal class SegmentDeleteAudio(
     private val store: EncryptedAudioStore,
@@ -40,6 +44,8 @@ internal class SegmentDeleteAudio(
 ) {
     private val files = store.segmentFiles(probe)
     private val journal = vault.segmentJournal
+    private fun rows() = SegmentIndexRows(checkNotNull(store.indexDbOrNull()) { "录音索引不可用" })
+    private fun List<SegmentFile>.rowsEntry() = singleOrNull { it.kind == "rows" }
     private fun <T> exclusive(action: () -> T) = synchronized(lock) {
         store.segmentExclusive { vault.segmentWrite(action) }
     }
@@ -76,7 +82,8 @@ internal class SegmentDeleteAudio(
     }
 
     private fun stage(plan: SegmentDeletePlan): List<SegmentFile> {
-        val old = files.json(files.original("index.enc"))
+        val database = store.indexDbOrNull() != null
+        val old = if (database) rows().head(plan.roots.map { it.id }) else files.json(files.original("index.enc"))
         vault.validateSegment(plan, old)
         val entries = mutableListOf<SegmentFile>()
         for (block in plan.blocks) {
@@ -84,7 +91,7 @@ internal class SegmentDeleteAudio(
             val next = files.stagePcm(block, listOf(plan.cut))
             entries += SegmentFile(block.id, "pcm", block.ciphertext, next)
         }
-        entries += files.stageIndex(plan)
+        entries += if (database) listOf(rows().entry(plan)) else files.stageIndex(plan)
         return entries
     }
 
@@ -92,6 +99,8 @@ internal class SegmentDeleteAudio(
     // Rebuild only while all original target metadata is intact, before publishing any file.
     private fun refreshHead(plan: SegmentDeletePlan) {
         val entries = journal.files(plan.opId)
+        // Rows of other recordings are separate, so nothing unrelated can change the fenced rows' digest.
+        entries.rowsEntry()?.let { check(rows().digest(plan) == it.old); return }
         val head = entries.single { it.kind == "head" }
         if (files.original(head.name).cutDigest() == head.old) return
         check(File(files.stage, head.name).matches(head.replacement))
@@ -104,6 +113,7 @@ internal class SegmentDeleteAudio(
     private fun verifyPrepared(plan: SegmentDeletePlan) {
         for (block in plan.blocks) check(files.original(block.name).cutDigest() == block.ciphertext)
         for (entry in journal.files(plan.opId)) {
+            if (entry.kind == "rows") { rows().verifyPrepared(plan, entry); continue }
             check(files.original(entry.name).cutDigest() == entry.old)
             verify(File(files.stage, entry.name), entry)
         }
@@ -135,10 +145,16 @@ internal class SegmentDeleteAudio(
             })
         })
         val entries = journal.files(plan.opId)
-        for (entry in entries.filter { it.kind == "meta" })
-            check(files.original(entry.name).cutDigest() == entry.old)
-        vault.validateSegment(final, files.json(files.original("index.enc")))
-        journal.assign(final, entries.filter { it.kind == "pcm" } + files.stageIndex(final), seq)
+        if (entries.rowsEntry() != null) {
+            check(rows().digest(plan) == entries.rowsEntry()!!.old)
+            vault.validateSegment(final, rows().head(final.roots.map { it.id }))
+            journal.assign(final, entries.filter { it.kind == "pcm" } + rows().entry(final), seq)
+        } else {
+            for (entry in entries.filter { it.kind == "meta" })
+                check(files.original(entry.name).cutDigest() == entry.old)
+            vault.validateSegment(final, files.json(files.original("index.enc")))
+            journal.assign(final, entries.filter { it.kind == "pcm" } + files.stageIndex(final), seq)
+        }
         finish(final)
         checkNotNull(journal.status(plan.opId))
     }
@@ -194,12 +210,17 @@ internal class SegmentDeleteAudio(
         if (journal.status(op)?.phase == SegmentPhase.BLOCKED) {
             publish(plan)
             probe("manifestSwapped")
-            vault.switchSegment(plan, files.json(files.original("index.enc")))
+            val database = journal.files(op).rowsEntry() != null
+            vault.switchSegment(plan, if (database) rows().head(plan.roots.flatMap { r -> r.fragments.map { it.id } })
+                else files.json(files.original("index.enc")))
             probe("textSwapped")
         }
         check(journal.status(op)?.phase in setOf(SegmentPhase.SWITCHED, SegmentPhase.PURGING))
         advance(plan, SegmentPhase.PURGING)
-        for (entry in journal.files(op)) verify(files.original(entry.name), entry)
+        for (entry in journal.files(op)) {
+            if (entry.kind == "rows") check(rows().digest(plan) == entry.replacement)
+            else verify(files.original(entry.name), entry)
+        }
         vault.verifySegment(plan)
         discard()
         advance(plan, SegmentPhase.CLEANED)
@@ -207,7 +228,10 @@ internal class SegmentDeleteAudio(
 
     private fun publish(plan: SegmentDeletePlan) {
         val op = plan.opId
-        var entries = journal.files(op)
+        val rowsEntry = journal.files(op).rowsEntry()
+        var entries = journal.files(op).filter { it.kind != "rows" }
+        // The rows swap last, in one transaction: before it they hold the old digest, after it the new one.
+        rowsEntry?.let { entry -> rows().digest(plan).let { check(it == entry.old || it == entry.replacement) } }
         // Validate the entire generation before moving even one block. After an interrupted publish
         // each file must be either the authenticated old version or the exact prepared ciphertext.
         val remaining = entries.filter { entry ->
@@ -227,7 +251,7 @@ internal class SegmentDeleteAudio(
                 repairs += entry.copy(replacement = files.stagePcm(block, listOf(plan.cut)))
             }
             entries = entries.map { e -> repairs.singleOrNull { it.name == e.name } ?: e }
-            journal.manifest(op, entries)
+            journal.manifest(op, entries + listOfNotNull(rowsEntry))
         }
         for (entry in entries) {
             val target = files.original(entry.name)
@@ -246,6 +270,10 @@ internal class SegmentDeleteAudio(
             if (i == 0) probe("firstFile")
         }
         files.sync(files.dir)
+        rowsEntry?.let {
+            rows().apply(plan, it)
+            probe("rowsSwapped")
+        }
     }
 
     private fun File.matches(digest: String) = isFile && cutDigest() == digest

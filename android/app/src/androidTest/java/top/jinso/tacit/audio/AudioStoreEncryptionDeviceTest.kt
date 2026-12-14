@@ -42,10 +42,9 @@ class AudioStoreEncryptionDeviceTest {
         val store = EncryptedAudioStore(context)
         assertEquals(listOf(old), store.clips().map { it.getString("id") })
         assertEquals(listOf("voice-a"), store.speakers().map { it.getString("id") })
-        // Item files and the head are rewritten as version 2; PCM keeps version 1 and still decrypts.
-        assertEquals(2, store.versionOf("$old.meta.enc"))
-        assertEquals(2, store.versionOf("voice-a.speaker.enc"))
-        assertEquals(2, store.versionOf("index.enc"))
+        // Item files and the head moved into the index database; PCM keeps version 1 and still decrypts.
+        assertTrue(store.usesIndexDb())
+        assertTrue(dir.list()!!.none { it.contains(".meta.enc") || it.contains(".speaker.enc") || it.startsWith("index.enc") })
         assertEquals(1, store.versionOf("$old.pcm.enc"))
         assertEquals(7 / 32768f, store.pcm(old)[0])
         // New recordings are version 2 and a fresh instance reads the mix.

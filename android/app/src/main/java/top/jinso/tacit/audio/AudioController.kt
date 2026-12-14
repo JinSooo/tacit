@@ -45,7 +45,7 @@ class AudioController internal constructor(
                 ?: activity.hasWindowFocus())) { "请从可见页面启动录音" }
         check(activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) { "请先允许麦克风权限" }
         check(runtime.allowed()) { "录音未开启" }
-        // Never runtime.lock on main: the worker holds it for seconds while it decrypts every file at first load.
+        // Never runtime.lock on main: the worker can hold it for seconds (the one-time index migration).
         synchronized(runtime.control) {
             if (runtime.requested) return
             check(!runtime.recording) { "录音正在停止，请稍后重试" }
@@ -117,8 +117,9 @@ class AudioController internal constructor(
         }
     }
     /**
-     * Conversations from the transcript list alone, read on the caller's thread so it never queues behind a
-     * cold index load. Null once the full index is loaded: [listConversations] is then as quick and complete.
+     * Conversations from the transcript list alone (the index database's narrow transcript index), read on the
+     * caller's thread so it never queues behind a cold index load or the one-time migration. Null once the full
+     * index is loaded: [listConversations] is then as quick and complete.
      */
     internal fun conversationsBeforeIndex(): List<AudioConversation>? =
         runtime.store.transcriptsBeforeIndex()?.let(::transcriptConversations)
@@ -298,7 +299,7 @@ class AudioController internal constructor(
 
 internal class AudioRuntime private constructor(val context: Context) {
     val app = context.applicationContext as TacitApp
-    /** Guards recordings and voices; the worker may hold it for seconds (first load decrypts every file). */
+    /** Guards recordings and voices; the worker may hold it for seconds (the one-time index migration). */
     val lock = Any()
     /** Guards only requested/generation and the recording start handshake; held for microseconds, safe on main. */
     val control = Any()
@@ -307,7 +308,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     val store = EncryptedAudioStore(context, { id ->
         playback.stopClip(id)
         playback.stopTranscript { it.continuation?.clipId == id }
-    }) { barrier.done }
+    }, voiceSweepAllowed = { barrier.done }, segmentIdle = { app.vault.segmentJournal.status() == null })
     internal val segmentDelete by lazy { SegmentDeleteAudio(store, app.vault, lock) }
     val ledger = AudioLedger(store)
     val queries = AudioQueries(store, ledger, ::retentionDays, ::voiceprint)
@@ -375,6 +376,24 @@ internal class AudioRuntime private constructor(val context: Context) {
             invalidatePolicy()
             changed()
         }
+        scheduleFileReconcile()
+    }
+
+    private val maintenance = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "tacit-audio-files").apply { priority = Thread.MIN_PRIORITY; isDaemon = true }
+    }
+
+    /**
+     * Once per process, well after startup: forget clips whose PCM is gone and delete PCM no clip lists. Both only
+     * follow a crash between two writes; the first screen never waits for this directory scan.
+     */
+    private fun scheduleFileReconcile() {
+        maintenance.schedule({
+            runCatching {
+                store.preloadIndex()
+                synchronized(lock) { store.reconcileFiles() }
+            }.onFailure { android.util.Log.w("TacitAudio", "Audio file reconcile failed: ${it.javaClass.simpleName}") }
+        }, FILE_RECONCILE_DELAY_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
     }
 
     /** Caller holds [lock]. Use the same clock reading as a retention confirmation. */
@@ -920,6 +939,7 @@ internal class AudioRuntime private constructor(val context: Context) {
         })
     }
     companion object {
+        private const val FILE_RECONCILE_DELAY_SECONDS = 60L
         @Volatile private var instance: AudioRuntime? = null
         fun invalidateTranscript(recordId: String) {
             instance?.playback?.stopTranscript { it.recordId == recordId }

@@ -53,7 +53,7 @@ class DeviceLocalAudioTest {
     /** A new instance reads everything from disk again, like a process restart. */
     private fun openStore(fresh: Boolean = false): EncryptedAudioStore {
         if (fresh) dir = temp.newFolder()
-        return EncryptedAudioStore(dir, key) { initialized }
+        return jvmAudioStore(dir, key, voiceSweepAllowed = { initialized })
     }
     private val far by lazy { Voiceprint(FloatArray(seedA.vector.size) { -seedA.vector[it] }, 0.5) }
 

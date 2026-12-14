@@ -77,7 +77,9 @@ class FreeSpaceDeviceTest {
         fun JSONObject.clipId() = getString("id")
         fun files(id: String) = dir.listFiles().orEmpty().filter { it.isFile && it.name.startsWith("$id.") }
         fun size(id: String) = files(id).sumOf { it.length() }
-        fun footprint() = dir.listFiles().orEmpty().filter(File::isFile).associate { it.name to it.length() }
+        // The index database grows and shrinks with ordinary writes; reclaimed space is counted from the PCM files.
+        fun footprint() = dir.listFiles().orEmpty().filter { it.isFile && !it.name.startsWith(AUDIO_INDEX_DB) }
+            .associate { it.name to it.length() }
         try {
             vault.pairSyncConnection(JSONObject().put("hub", "fixture-hub").put("device", "fixture-phone"))
             val eligible = clip(old, "complete").clipId()

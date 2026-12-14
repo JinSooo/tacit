@@ -25,7 +25,7 @@ class TranscriptsBeforeIndexTest {
 
     @Test fun theFirstScreenGroupsRecordsWithoutWaitingForTheClipFiles() {
         val dir = temp.newFolder()
-        EncryptedAudioStore(dir, key).apply {
+        jvmAudioStore(dir, key).apply {
             val clip = add(ShortArray(SAMPLE_RATE) { 1 }, 1_000)
             addTranscript(transcript("kite-a", clip, "scene-1", 1_000))
             addTranscript(transcript("kite-b", clip, "scene-1", 40_000))
@@ -33,7 +33,7 @@ class TranscriptsBeforeIndexTest {
             save()
         }
         // A new instance is a new process: nothing is in memory yet.
-        val store = EncryptedAudioStore(dir, key)
+        val store = jvmAudioStore(dir, key)
         val loading = CountDownLatch(1)
         val release = CountDownLatch(1)
         val loader = Executors.newSingleThreadExecutor()

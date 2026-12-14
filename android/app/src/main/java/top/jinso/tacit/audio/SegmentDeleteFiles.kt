@@ -99,14 +99,13 @@ internal class SegmentDeleteFiles(
     }
 
     // Evidence for this prefix alone cannot authorize the rest of a recording. Never publish from here.
-    fun stageKnownPrefix(owner: SegmentDeleteBlock, row: Int, next: SegmentDeleteBlock) {
-        val tail = read(original(owner.id + META)) {
-            val clip = JSONObject(String(it, Charsets.UTF_8))
-            check(clip.audioClipId() == owner.id && clip.getInt("samples") == owner.count)
-            val utterance = clip.getJSONArray("utterances").getJSONObject(row)
-            check(utterance.getInt("start").toLong() + utterance.getInt("length") == owner.count.toLong())
-            checkNotNull(utterance.audioContinuation())
-        }
+    // [clip] is the owner's committed metadata: its legacy file, or its row in the index database.
+    fun stageKnownPrefix(owner: SegmentDeleteBlock, row: Int, next: SegmentDeleteBlock,
+        clip: JSONObject = json(original(owner.id + META))) {
+        check(clip.audioClipId() == owner.id && clip.getInt("samples") == owner.count)
+        val utterance = clip.getJSONArray("utterances").getJSONObject(row)
+        check(utterance.getInt("start").toLong() + utterance.getInt("length") == owner.count.toLong())
+        val tail = checkNotNull(utterance.audioContinuation())
         check(tail.clipId == next.id && tail.samples in 1..next.count)
         stagePcm(next, listOf(next.first until next.first + tail.samples))
     }

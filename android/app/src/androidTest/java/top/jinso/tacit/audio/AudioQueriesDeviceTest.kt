@@ -31,19 +31,20 @@ class AudioQueriesDeviceTest {
             .put("seconds", 20.0).put("vector", JSONArray(listOf(1f, 0f))))
         store.commit(store.clips(), store.speakers())
     }
+    /** The index database and its write-ahead log: a read changes neither (the -shm file is reader bookkeeping). */
+    private fun indexBytes(file: File) = listOf(file, File(file.path + "-wal"))
+        .map { if (it.exists()) it.readBytes().toList() else emptyList() }
     private fun stable(file: File, action: () -> Unit) {
-        // A fixed old timestamp avoids sleeps and filesystem timestamp-resolution races.
-        assertTrue(file.setLastModified(1_600_000_000_000L))
-        val modified = file.lastModified(); val bytes = file.readBytes()
+        val bytes = indexBytes(file)
         repeat(3) { action() }
-        assertEquals("Read refreshed encrypted index mtime", modified, file.lastModified())
-        assertArrayEquals("Read rewrote encrypted index bytes", bytes, file.readBytes())
+        assertEquals("Read rewrote the encrypted index", bytes, indexBytes(file))
     }
+    private fun indexFile(context: android.content.Context) = File(context.noBackupFilesDir, "audio/$AUDIO_INDEX_DB")
     private fun prepared(run: (File, EncryptedAudioStore, AudioQueries) -> Unit) = isolated { context, store ->
         legacyFixture(store); queries(store).listConversations()
         // Check the first read after a real reload too, not just an in-memory migration cache.
         val reloaded = EncryptedAudioStore(context)
-        run(File(context.noBackupFilesDir, "audio/index.enc"), reloaded, queries(reloaded))
+        run(indexFile(context), reloaded, queries(reloaded))
     }
 
     @Test fun clipReadDoesNotRewriteUnexpiredIndex() = prepared { file, _, read ->
@@ -57,20 +58,21 @@ class AudioQueriesDeviceTest {
     @Test fun speakerReadDoesNotRewriteUnchangedIndex() = prepared { file, _, read ->
         stable(file) { assertTrue(read.listSpeakers().isEmpty()) }
     }
-    @Test fun emptyReadsDoNotCreateAnEncryptedIndex() = isolated { context, store ->
+    @Test fun emptyReadsWriteNothingToTheIndex() = isolated { context, store ->
         val read = queries(store)
         repeat(3) {
             assertTrue(read.listClips().isEmpty()); assertTrue(read.listConversations().isEmpty())
             assertTrue(read.listSpeakers().isEmpty()); assertEquals("fallback", AudioLedger(store).render("missing", "fallback"))
         }
         assertFalse(File(context.noBackupFilesDir, "audio/index.enc").exists())
+        assertEquals(setOf(0), checkNotNull(store.indexDbOrNull()).counts().values.toSet())
     }
     @Test fun migrationPersistsNewAssociationsOnceAndExpiryStillDeletesRealPcm() = isolated { context, store ->
         legacyFixture(store)
-        val file = File(context.noBackupFilesDir, "audio/index.enc"); val legacy = file.readBytes()
+        val file = indexFile(context); val legacy = indexBytes(file)
         val read = queries(store)
         val conversation = read.listConversations().single()
-        assertFalse(legacy.contentEquals(file.readBytes()))
+        assertNotEquals(legacy, indexBytes(file))
         assertEquals(2, conversation.recordIds.size)
         assertEquals(1, store.speakers().single().getJSONArray("conversations").length())
         stable(file) { read.listConversations(); read.listClips(); read.listSpeakers() }
@@ -85,9 +87,9 @@ class AudioQueriesDeviceTest {
         assertEquals(2, reloaded.transcripts().size)
         assertTrue(AudioLedger(reloaded).render(conversation.recordIds.first(), "missing").contains("保留的文字"))
     }
-    @Test fun pageReadsNeverScanTheDirectoryAndLoadOrSweepRemovesOrphans() = isolated { context, store ->
+    @Test fun pageReadsNeverScanTheDirectoryAndTheBackgroundPassOrSweepRemovesOrphans() = isolated { context, store ->
         legacyFixture(store)
-        val file = File(context.noBackupFilesDir, "audio/index.enc")
+        val file = indexFile(context)
         val retained = store.clips().first().getString("id")
         fun orphan() = File(file.parentFile, "${UUID.randomUUID()}.pcm.enc").also { File(file.parentFile, "$retained.pcm.enc").copyTo(it) }
         // The recording page polls these every 2 s; a full directory scan each time kept a core busy.
@@ -95,7 +97,11 @@ class AudioQueriesDeviceTest {
         val first = orphan()
         stable(file) { read.listClips(); read.listSpeakers(); read.listConversations() }
         assertTrue(first.exists())
-        stable(file) { assertEquals(2, EncryptedAudioStore(context).clips().size) }
+        // Loading the index no longer scans the directory (2026-12-14); the background pass after startup does.
+        val reloaded = EncryptedAudioStore(context)
+        stable(file) { assertEquals(2, reloaded.clips().size) }
+        assertTrue(first.exists())
+        reloaded.reconcileFiles()
         assertFalse(first.exists())
         val second = orphan(); store.sweep()
         assertFalse(second.exists()); assertTrue(store.exists(retained))
