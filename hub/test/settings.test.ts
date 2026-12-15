@@ -75,7 +75,7 @@ test("设置接口只列自带工具，通用 MCP 配置与自动连接使用同
   const path = "/v1/settings/agents";
   const status = await call(h, "GET", path);
   expect(status.status).toBe(200);
-  expect(status.body.tools.map((tool: { id: string }) => tool.id)).toEqual(["claude-code", "codex", "claude-desktop", "antigravity"]);
+  expect(status.body.tools.map((tool: { id: string }) => tool.id)).toEqual(["claude-code", "codex", "claude-desktop", "antigravity", "qwen-code", "kimi-cli", "codebuddy", "qoder", "deepseek-harness"]);
   expect(status.body.other_mcp).toEqual({
     command: resolve("/synthetic/bun"), args: [join(resolve("/synthetic/Tacit"), "hub/src/cli.ts"), "mcp", "--tool", "mcp"],
   });
@@ -89,7 +89,7 @@ test("设置接口只列自带工具，通用 MCP 配置与自动连接使用同
   expect(reads[3].latest_query).toEqual({ at, ok: false, returned: false });
   expect(reads[0].latest_query).toBeUndefined();
   expect(JSON.stringify(reads)).not.toContain("private-id");
-  for (const id of ["cursor", "gemini-cli", "opencode", "qwen-code", "droid", "copilot-cli", "codebuddy", "workbuddy", "kimi-cli"]) for (const connected of [true, false]) {
+  for (const id of ["cursor", "gemini-cli", "opencode", "droid", "copilot-cli", "workbuddy"]) for (const connected of [true, false]) {
     expect((await call(h, "PUT", `${path}/${id}`, { connected })).status).toBe(400);
   }
   expect(existsSync(home)).toBe(false);
@@ -521,6 +521,7 @@ test("AI 工具接入：连接只登记 MCP、不写钩子，状态随之变化�
   const before = await call(h, "GET", "/v1/settings/agents");
   expect(before.body.tools.map((t: any) => [t.id, t.installed, t.connected])).toEqual([
     ["claude-code", true, false], ["codex", false, false], ["claude-desktop", false, false], ["antigravity", false, false],
+    ["qwen-code", false, false], ["kimi-cli", false, false], ["codebuddy", false, false], ["qoder", false, false], ["deepseek-harness", false, false],
   ]);
 
   const connected = await call(h, "PUT", "/v1/settings/agents/claude-code", { connected: true });

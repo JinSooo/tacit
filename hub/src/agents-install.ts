@@ -16,11 +16,18 @@ import { redactString } from "./redact.ts";
 import { tools as mcpTools } from "./agent-cli/mcp.ts";
 import { tacitSkill, TACIT_SKILL_MARKER } from "./agent-cli/prompts.ts";
 
-export const AGENT_TOOLS = ["claude-code", "codex", "claude-desktop", "antigravity"] as const;
+export const AGENT_TOOLS = ["claude-code", "codex", "claude-desktop", "antigravity", "qwen-code", "kimi-cli", "codebuddy", "qoder", "deepseek-harness"] as const;
 /** 在 Claude Code、Codex 里登记的服务名。旧版用 record-anything，连接、断开和升级时一并清理或迁移。 */
 export const SERVER = "tacit", LEGACY_SERVER = "record-anything";
 export type AgentTool = typeof AGENT_TOOLS[number];
 type SkillTool = "claude-code" | "codex";
+/**
+ * Tools connected by editing their user-level MCP file directly (2026-12-15). Paths follow each
+ * tool's published package source; "last read" in settings confirms the tool actually picked it up.
+ */
+type FileTool = "qwen-code" | "kimi-cli" | "codebuddy" | "qoder" | "deepseek-harness";
+const FILE_TOOLS: readonly FileTool[] = ["qwen-code", "kimi-cli", "codebuddy", "qoder", "deepseek-harness"];
+const isFileTool = (tool: string): tool is FileTool => (FILE_TOOLS as readonly string[]).includes(tool);
 
 /** 失败只带固定类别给日志和诊断（code），界面另给大白话，不显示原文。 */
 export class AgentCommandError extends Error {
@@ -104,9 +111,9 @@ function appInstalled(app: string, home: string, env: InstallEnvironment): boole
   const exists = env.appExists ?? existsSync;
   return exists(`/Applications/${app}.app`) || exists(resolve(home, `Applications/${app}.app`));
 }
-function findAgentExecutable(command: "claude" | "codex" | "agy", home: string, env: InstallEnvironment): string | null {
+function findAgentExecutable(command: string, home: string, env: InstallEnvironment): string | null {
   if (env.which) return env.which(command);
-  if (isWindows(env)) return command === "agy" ? null : findWindowsCommand(command, variables(env), env.isFile);
+  if (isWindows(env)) return command === "claude" || command === "codex" ? findWindowsCommand(command, variables(env), env.isFile) : null;
   const path = variables(env).PATH;
   return Bun.which(command, { PATH: path }) ?? Bun.which(command, { PATH: agentBinDirectories(home).join(":") });
 }
@@ -118,6 +125,46 @@ function desktopInstalled(home: string, env: InstallEnvironment): boolean {
 }
 const antigravityInstalled = (home: string, env: InstallEnvironment) =>
   !!findAgentExecutable("agy", home, env) || appInstalled("Antigravity", home, env);
+
+const envDirectory = (env: InstallEnvironment, name: string) => variables(env)[name]?.trim() || undefined;
+const toolHome = (home: string, env: InstallEnvironment, name: string, fallback: string) => resolve(home, envDirectory(env, name) ?? fallback);
+const QODER_BRANDS = [{ command: "qodercli", dir: ".qoder" }, { command: "qoderclicn", dir: ".qoder-cn" }] as const;
+
+/**
+ * The user-level config files Tacit edits for a tool. `all` (disconnect) also returns files the tool
+ * would not read right now, so a stale entry is still removed.
+ */
+function fileToolTargets(tool: FileTool, home: string, env: InstallEnvironment, all = false): { file: string; yaml: boolean }[] {
+  const json = (file: string) => ({ file, yaml: false });
+  switch (tool) {
+    case "qwen-code": return [json(join(toolHome(home, env, "QWEN_HOME", ".qwen"), "settings.json"))];
+    case "kimi-cli": return [json(join(toolHome(home, env, "KIMI_CODE_HOME", ".kimi-code"), "mcp.json"))];
+    case "codebuddy": {
+      // CodeBuddy reads and writes the first user-level file that exists, else creates .mcp.json.
+      const base = toolHome(home, env, "CODEBUDDY_CONFIG_DIR", ".codebuddy");
+      const files = [join(base, ".mcp.json"), join(base, "mcp.json"), ...(envDirectory(env, "CODEBUDDY_CONFIG_DIR") ? [] : [resolve(home, ".codebuddy.json")])];
+      if (all) return files.filter(file => existsSync(file)).map(json);
+      return [json(files.find(file => existsSync(file)) ?? files[0]!)];
+    }
+    case "qoder": return QODER_BRANDS
+      .filter(brand => findAgentExecutable(brand.command, home, env) || all && existsSync(resolve(home, brand.dir, "settings.json")))
+      .map(brand => json(resolve(home, brand.dir, "settings.json")));
+    case "deepseek-harness": return [{ file: join(toolHome(home, env, "DSH_HOME", ".dsh"), "cordis.patch.yml"), yaml: true }];
+  }
+}
+
+function fileToolInstalled(tool: FileTool, home: string, env: InstallEnvironment): boolean {
+  if (isWindows(env)) return false;
+  const has = (command: string) => !!findAgentExecutable(command, home, env);
+  switch (tool) {
+    case "qwen-code": return has("qwen");
+    // The archived Kimi CLI also installs `kimi` but reads ~/.kimi; only Kimi Code creates this data root.
+    case "kimi-cli": return (env.appExists ?? existsSync)(toolHome(home, env, "KIMI_CODE_HOME", ".kimi-code"));
+    case "codebuddy": return has("codebuddy") || has("cbc");
+    case "qoder": return QODER_BRANDS.some(brand => has(brand.command));
+    case "deepseek-harness": return has("dsh");
+  }
+}
 
 const mcpEntry = (cli: string, bun: string, tool: string) => ({ command: bun, args: [cli, "mcp", "--tool", tool] });
 function agentRuntime(env: InstallEnvironment) {
@@ -167,7 +214,7 @@ function jsonFile(file: string, lang: Lang) {
   return { file, existed, before, data };
 }
 
-function mcpFile(file: string, tool: "claude-desktop" | "antigravity", install: boolean, cli: string, bun: string, lang: Lang, windows = false) {
+function mcpFile(file: string, tool: Exclude<AgentTool, SkillTool>, install: boolean, cli: string, bun: string, lang: Lang, windows = false) {
   const { data, ...plan } = jsonFile(file, lang);
   if (data.mcpServers !== undefined && !object(data.mcpServers)) throw new AgentConfigError(cliText(`${file} 的 mcpServers 结构无效，未写入配置`, `The mcpServers section in ${file} is invalid. The configuration was not saved.`, lang), "agent_config_invalid_schema");
   const current = data.mcpServers?.[SERVER];
@@ -179,10 +226,12 @@ function mcpFile(file: string, tool: "claude-desktop" | "antigravity", install: 
   if (!install && current === undefined && !legacy) return { ...plan, after: plan.before };
   if (legacy) delete data.mcpServers[LEGACY_SERVER];
   if (install) {
-    const entry: Json = tool === "antigravity"
+    // Keep the user's own settings on our entry (approval, deferred loading, timeouts) except Claude Desktop's.
+    const entry: Json = tool !== "claude-desktop"
       ? { ...(ownsMcpEntry(current, tool, windows) ? current : {}), ...mcpEntry(cli, bun, tool) }
       : mcpEntry(cli, bun, tool);
     if (entry.disabled === true) delete entry.disabled;
+    if (entry.enabled === false) delete entry.enabled;
     if (!legacy && JSON.stringify(current) === JSON.stringify(entry)) return { ...plan, after: plan.before };
     data.mcpServers ??= {};
     data.mcpServers[SERVER] = entry;
@@ -191,6 +240,61 @@ function mcpFile(file: string, tool: "claude-desktop" | "antigravity", install: 
     if (!Object.keys(data.mcpServers).length) delete data.mcpServers;
   }
   return { ...plan, after: JSON.stringify(data, null, 2) + "\n" };
+}
+
+/** DeepSeek Harness merges `$DSH_HOME/cordis.patch.yml` over every profile; Tacit owns one marked insert there. */
+const DSH_BEGIN = "# >>> tacit: managed by Tacit, edits inside these markers are replaced", DSH_END = "# <<< tacit";
+const DSH_MCP_PLUGIN = "@deepseek-ai/dsh-mcp-client";
+const dshEntries = (data: unknown): Json[] => Array.isArray(data)
+  ? data.flatMap(patch => object(patch) && Array.isArray(patch.insert) ? patch.insert.filter((entry: unknown): entry is Json => object(entry) && entry.id === SERVER) : [])
+  : [];
+
+function dshFile(file: string, install: boolean, cli: string, bun: string, lang: Lang) {
+  const existed = existsSync(file), before = existed ? readFileSync(file, "utf8") : "";
+  const invalid = () => new AgentConfigError(cliText(`${file} 的配置结构无效，未写入配置`, `The configuration in ${file} has an invalid structure and was not saved.`, lang), "agent_config_invalid_schema");
+  const lines = before.split("\n");
+  const start = lines.findIndex(line => line.trim() === DSH_BEGIN);
+  const end = start === -1 ? -1 : lines.findIndex((line, index) => index > start && line.trim() === DSH_END);
+  if (start !== -1 && end === -1) throw invalid();
+  const rest = start === -1 ? before : [...lines.slice(0, start), ...lines.slice(end + 1)].join("\n");
+  let data: unknown;
+  try { data = Bun.YAML.parse(rest); }
+  catch { throw new AgentConfigError(cliText(`${file} 不是合法 YAML，未写入配置`, `${file} contains invalid YAML. The configuration was not saved.`, lang), "agent_config_invalid_json"); }
+  if (data != null && !Array.isArray(data)) throw invalid();
+  if (dshEntries(data).length) throw new AgentConfigError(cliText(`DeepSeek Harness 中的 ${SERVER} 名称已被其他配置占用，请先检查 ${file}`, `Another DeepSeek Harness entry already uses the name ${SERVER}. Check ${file} first.`, lang), "agent_config_conflict");
+  if (!install) return { file, existed, before, after: rest };
+  const base = Array.isArray(data) && !data.length ? rest.replace(/^\s*\[\]\s*$/m, "") : rest;
+  const quoted = (value: string) => JSON.stringify(value);
+  const block = [DSH_BEGIN, "- insert:", `    - id: ${SERVER}`, `      name: ${quoted(DSH_MCP_PLUGIN)}`, "      config:",
+    `        serverName: ${SERVER}`, "        transport: stdio", `        command: ${quoted(bun)}`,
+    `        args: [${[cli, "mcp", "--tool", "deepseek-harness"].map(quoted).join(", ")}]`, DSH_END].join("\n") + "\n";
+  const after = (base.trim() ? base.replace(/\n*$/, "\n") : "") + block;
+  if (dshEntries(Bun.YAML.parse(after)).length !== 1) throw invalid();
+  return { file, existed, before, after };
+}
+
+function dshState(file: string, cli: string, bun: string) {
+  try {
+    const entries = dshEntries(Bun.YAML.parse(readFileSync(file, "utf8")));
+    const entry = entries[0];
+    const connected = entries.length === 1 && entry?.name === DSH_MCP_PLUGIN && entry.disabled !== true && object(entry.config)
+      && entry.config.command === bun && Array.isArray(entry.config.args) && entry.config.args.join("\n") === `${cli}\nmcp\n--tool\ndeepseek-harness`;
+    return { connected, configured: entries.length > 0 };
+  } catch (error) { return { connected: false, configured: (error as NodeJS.ErrnoException).code !== "ENOENT" }; }
+}
+
+function jsonState(file: string, tool: AgentTool, cli: string, bun: string, windows: boolean) {
+  try {
+    const data = JSON.parse(readFileSync(file, "utf8"));
+    const entry = data?.mcpServers?.[SERVER];
+    const connected = ownsMcpEntry(entry, tool, windows) && entry.command === bun && entry.args[0] === cli && entry.disabled !== true && entry.enabled !== false;
+    return { connected, configured: Object.hasOwn(data?.mcpServers ?? {}, SERVER) || ownsMcpEntry(data?.mcpServers?.[LEGACY_SERVER], tool, windows) };
+  } catch (error) { return { connected: false, configured: (error as NodeJS.ErrnoException).code !== "ENOENT" }; }
+}
+
+function planFileTool(tool: FileTool, install: boolean, home: string, env: InstallEnvironment, cli: string, bun: string, lang: Lang) {
+  return fileToolTargets(tool, home, env, !install).map(target => target.yaml
+    ? dshFile(target.file, install, cli, bun, lang) : mcpFile(target.file, tool, install, cli, bun, lang));
 }
 
 function antigravityHookFile(file: string, lang: Lang) {
@@ -407,7 +511,8 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
   const lang = env.lang ?? "zh";
   const t = (zh: string, en: string) => cliText(zh, en, lang);
   const [action, ...flags] = argv;
-  if (action !== "install" && action !== "uninstall") throw new Error(t("用法：agents <install|uninstall> [--tool claude-code|codex|claude-desktop|antigravity] [--yes]", "Usage: agents <install|uninstall> [--tool claude-code|codex|claude-desktop|antigravity] [--yes]"));
+  const usage = `agents <install|uninstall> [--tool ${AGENT_TOOLS.join("|")}] [--yes]`;
+  if (action !== "install" && action !== "uninstall") throw new Error(t(`用法：${usage}`, `Usage: ${usage}`));
   let selected: AgentTool | undefined, yes = false;
   for (let i = 0; i < flags.length; i++) {
     if (flags[i] === "--yes") yes = true;
@@ -465,6 +570,21 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
       }
     }
   }
+  let filePlans: ReturnType<typeof planFileTool> = [];
+  if (selected && isFileTool(selected)) {
+    if (windows) throw new Error(t(`Windows 暂未提供 ${LABELS[selected]} 自动连接。`, `Automatic ${LABELS[selected]} setup is unavailable on Windows.`));
+    if (action === "install" && !fileToolInstalled(selected, home, env)) throw new Error(t(`这台 Mac 上没找到 ${LABELS[selected]}，安装后再连接。`, `${LABELS[selected]} was not found on this Mac. Install it before connecting.`));
+    filePlans = planFileTool(selected, action === "install", home, env, cli, bun, lang);
+  } else if (!selected && !windows && action === "uninstall") {
+    for (const tool of FILE_TOOLS) {
+      try {
+        const plans = planFileTool(tool, false, home, env, cli, bun, lang);
+        filePlans.push(...plans.filter(plan => plan.before !== plan.after));
+      } catch {
+        print(t(`跳过 ${LABELS[tool]}：无法安全清理连接配置。`, `Skipping ${LABELS[tool]}. Its connection settings could not be safely cleaned up.`));
+      }
+    }
+  }
   const cliTools = tools.filter(tool => tool === "claude-code" || tool === "codex");
   // 连接和断开都清掉旧版的会话开始钩子：上下文改由 AI 调用 MCP 的 project 自己查（2026-11-27）。
   const plans = cliTools.map(tool => hookFile(resolve(home, tool === "codex" ? ".codex/hooks.json" : ".claude/settings.json"), lang, windows));
@@ -498,6 +618,13 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
   }
   for (const [index, plan] of antigravityPlans.entries()) {
     print(plan.before === plan.after ? t(`${plan.file}：无需改动`, `${plan.file}: No changes needed`) : antigravityDiff(plan, index === 1));
+  }
+  // These files can hold other servers' keys and model credentials, so the preview names the change only.
+  for (const plan of filePlans) {
+    const unchanged = plan.before === plan.after;
+    const zh = unchanged ? "无需改动" : `${action === "install" ? "登记" : "移除"} Tacit 查询服务（保留其他配置）`;
+    const en = unchanged ? "No changes needed" : `${action === "install" ? "Connect" : "Disconnect"} Tacit, keeping other settings`;
+    print(t(`${plan.file}：${zh}`, `${plan.file}: ${en}`));
   }
   const apply = () => {
     for (const { tool, command } of commands) {
@@ -545,6 +672,12 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
     }
     if (yes) for (const plan of [...plans, ...antigravityPlans]) if (plan.before !== plan.after) saveConnectionPlan(plan);
     if (yes && desktopPlan && desktopPlan.before !== desktopPlan.after) saveConnectionPlan(desktopPlan);
+    if (yes) for (const plan of filePlans) {
+      if (plan.before === plan.after) continue;
+      // A patch file that held only Tacit's block goes away instead of staying as an empty YAML document.
+      if (plan.file.endsWith(".yml") && !plan.after.trim()) saveConnectionPlan(plan, { deleting: true });
+      else saveConnectionPlan(plan);
+    }
     if (desktopPlan) print(t("完全退出并重新打开 Claude Desktop 后生效；连接后可让它查询历史记录。", "Quit and reopen Claude Desktop to apply the change."));
     let skipped = false;
     if (yes) for (const { file, plan } of skillPlans) {
@@ -557,7 +690,7 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
     }
     return skipped ? skillConflict : null;
   };
-  if (yes && action === "install" && (cliTools.length || antigravityPlans.length) && registerIdentity) {
+  if (yes && action === "install" && (cliTools.length || antigravityPlans.length || filePlans.length) && registerIdentity) {
     // 登记失败（中枢没在运行等）不挡接入：没有身份时 agent-cli 退回本机令牌（6.10.6 双栈），之后再接入一次即可补上。
     return registerIdentity().catch(error => print(t(
       `暂未登记 AI 工具的设备身份（${error instanceof Error ? error.message : "原因未知"}），先用本机令牌接入。`,
@@ -578,7 +711,10 @@ export interface AgentState {
   partial: boolean;
 }
 
-const LABELS: Record<AgentTool, string> = { "claude-code": "Claude Code", codex: "Codex", "claude-desktop": "Claude Desktop", antigravity: "Antigravity" };
+const LABELS: Record<AgentTool, string> = {
+  "claude-code": "Claude Code", codex: "Codex", "claude-desktop": "Claude Desktop", antigravity: "Antigravity",
+  "qwen-code": "Qwen Code", "kimi-cli": "Kimi Code", codebuddy: "CodeBuddy", qoder: "Qoder CLI", "deepseek-harness": "DeepSeek Harness",
+};
 
 /** 只读配置文件判断是否已接入，不调用外部命令：设置页每次打开都会查，不能卡住中枢。 */
 export function agentStatus(env: InstallEnvironment = {}): AgentState[] {
@@ -588,6 +724,14 @@ export function agentStatus(env: InstallEnvironment = {}): AgentState[] {
   const { bun, cli } = agentRuntime(env);
   const read = (file: string) => { try { return readFileSync(file, "utf8"); } catch { return null; } };
   return AGENT_TOOLS.map(id => {
+    if (isFileTool(id)) {
+      if (windows) return { id, label: LABELS[id], installed: false, connected: false, partial: false };
+      const states = fileToolTargets(id, home, env).map(target => target.yaml
+        ? dshState(target.file, cli, bun) : jsonState(target.file, id, cli, bun, windows));
+      const connected = states.length > 0 && states.every(state => state.connected);
+      const partial = !connected && states.some(state => state.connected || state.configured);
+      return { id, label: LABELS[id], installed: fileToolInstalled(id, home, env), connected, partial };
+    }
     if (id === "claude-desktop") {
       let connected = false, partial = false;
       try {
@@ -627,7 +771,9 @@ export function agentStatus(env: InstallEnvironment = {}): AgentState[] {
 /** 设置页的"连接 / 断开"：等同 `agents install|uninstall --tool <id> --yes`，返回执行后的状态。 */
 export function connectAgent(id: AgentTool, connect: boolean, env: InstallEnvironment = {}): { states: AgentState[]; note: string | null } {
   const skillNote = runAgents([connect ? "install" : "uninstall", "--tool", id, "--yes"], { ...env, print: () => {} });
-  const note = id === "antigravity" ? (connect ? "重开 Antigravity 后生效，它会在首次调用 Tacit 查询时请你批准。" : "重开 Antigravity 后生效。")
+  const lang = env.lang ?? "zh";
+  const note = isFileTool(id) ? cliText(`新开一个 ${LABELS[id]} 会话后生效。`, `Start a new ${LABELS[id]} session to apply this.`, lang)
+    : id === "antigravity" ? (connect ? "重开 Antigravity 后生效，它会在首次调用 Tacit 查询时请你批准。" : "重开 Antigravity 后生效。")
     : id === "claude-desktop" ? `完全退出并重新打开 Claude Desktop 后生效。${connect ? "连接后可以问它“我昨天下午在做什么”。" : "重启后将停止提供历史记录查询。"}`
     : typeof skillNote === "string" ? skillNote : null;
   return { states: agentStatus(env), note };

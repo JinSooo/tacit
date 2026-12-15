@@ -13,7 +13,9 @@ extension AgentTools {
     Tool(id: "droid", source: "droid.session", label: "Droid", bundle: nil, symbol: "terminal-window", alias: nil, substitute: nil),
     Tool(id: "qwen-code", source: "qwen_code.session", label: "Qwen Code", bundle: nil, symbol: "terminal-window", alias: nil, substitute: nil),
     Tool(id: "gemini-cli", source: "gemini_cli.session", label: "Gemini CLI", bundle: nil, symbol: "terminal-window", alias: nil, substitute: nil),
-    Tool(id: "kimi-cli", source: nil, label: "Kimi CLI", bundle: nil, symbol: "terminal-window", alias: nil, substitute: nil),
+    Tool(id: "kimi-cli", source: nil, label: "Kimi Code", bundle: nil, symbol: "terminal-window", alias: nil, substitute: nil),
+    Tool(id: "qoder", source: nil, label: "Qoder CLI", bundle: nil, symbol: "terminal-window", alias: nil, substitute: nil),
+    Tool(id: "deepseek-harness", source: nil, label: "DeepSeek Harness", bundle: nil, symbol: "terminal-window", alias: nil, substitute: nil),
     Tool(id: "cursor", source: nil, label: "Cursor", bundle: "com.todesktop.230313mzl4w4u92", symbol: "terminal-window", alias: nil, substitute: nil),
     Tool(id: "claude-desktop", source: nil, label: "Claude Desktop", bundle: "com.anthropic.claudefordesktop", symbol: "asterisk", alias: nil, substitute: nil),
   ]

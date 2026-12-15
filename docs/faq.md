@@ -94,7 +94,7 @@ Recording and reading your history work on their own. You can connect an AI tool
 Tacit separates **reading sessions into your Timeline** from **letting AI tools query Tacit over MCP**:
 
 - **Session readers (into Timeline)**: Claude Code, Codex, Antigravity, OpenCode, CodeBuddy, WorkBuddy, Copilot CLI, Droid, Qwen Code, and Gemini CLI.
-- **One-click MCP connection**: Claude Code, Codex, and Claude Desktop in **Settings › AI** on Mac or **Settings › AI tools** on Windows (Antigravity also supports one-click connect on Mac).
+- **One-click MCP connection**: Claude Code, Codex, and Claude Desktop in **Settings › AI** on Mac or **Settings › AI tools** on Windows (on Mac, Antigravity, Qwen Code, Kimi Code, CodeBuddy, Qoder CLI, and DeepSeek Harness also support one-click connect).
 - **Any other MCP tool** (such as Cursor or Kimi CLI): Copy the standard MCP configuration from **Other AI tools** in **Settings › AI** on Mac or **Settings › AI tools** on Windows.
 
 See [AI tools & models](ai-tools-and-models.md) for setup details and available MCP tools.
