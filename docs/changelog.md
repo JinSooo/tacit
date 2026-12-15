@@ -11,6 +11,14 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.26.0 (2026-12-15)
+
+- In **Settings › Sources › AI sessions**, you can now turn recording on or off for each of 16 tools and see when Tacit last saved a conversation from each one.
+- Tacit now reads local chats from QwenWork, Doubao Work, TRAE, Cursor and VS Code Copilot Chat. All five start on. Doubao Work and TRAE may only have part of a conversation available locally. Tacit skips encrypted chats.
+- Turning off a tool keeps earlier records. When you turn it back on, Tacit skips messages from the time it was off.
+- Fixed missing WorkBuddy and CodeBuddy messages and some missing Copilot CLI prompts. After the update, Tacit checks local logs for missed messages from the past seven days. Gemini CLI startup instructions no longer appear as your questions.
+- In Settings, free up space under **General**, import older records under **Sources**, and check the summary schedule and usage under **AI**. You can now send and accept invitations under **Devices**.
+
 ### 0.25.0 (2026-12-15)
 
 - In conversations recorded on this Mac, a prominent play button now marks each available clip. Click the time to play or stop it.
@@ -208,6 +216,14 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.24.0 (2026-12-15)
+
+- Recording, transcription, summaries and background activity now sit together in Settings. If something needs attention, the notice appears beside the setting.
+- Audio retention, storage cleanup, import and export, and recent activity are grouped together. The option to delete recent recordings sits separately at the bottom of Settings.
+- Tap **Appearance** to choose light mode, dark mode or the system setting. Your current accent color stays in place, but you can no longer change it.
+- **Software update** now shows the installed version below the heading so you can compare it with the available update.
+- On a paired phone, the timeline now identifies conversations from QwenWork, Doubao Work, TRAE, Cursor and VS Code Copilot Chat recorded on your Mac.
 
 ### 0.23.0 (2026-12-15)
 
