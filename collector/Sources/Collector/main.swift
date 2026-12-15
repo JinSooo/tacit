@@ -307,6 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // Replace the root to discard view-local loaders and expanded raw records.
     viewer.replaceRoot()
     if !config.allowsLocalHub { deviceDiscovery.update(nil) }
+    observeSummaryActivity()
     syncedLanguageRoute = nil
     syncLanguageIfNeeded()
     widgetPublisher?.refresh()
@@ -389,6 +390,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   let captureQueue = DispatchQueue(label: "tacit.capture", qos: .utility)
 
   var statusItem: NSStatusItem?
+  @MainActor private lazy var menuBarIcon = MenuBarIcon()
+  @MainActor private lazy var summaryActivity = LocalSummaryActivity { [weak self] in self?.updateIcon() }
+
+  @MainActor private func observeSummaryActivity() {
+    if config.allowsLocalHub { summaryActivity.observe(config.dataDir) }
+    else { summaryActivity.stop() }
+  }
   let statusMenu = NSMenu()
   @MainActor private var languageSyncTask: Task<Void, Never>?
   @MainActor private var syncedLanguage: AppLanguage?
@@ -514,6 +522,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       guard let self, !self.terminating else { return }
       self.viewer.rebuildMenu()
       self.menuNeedsUpdate(self.statusMenu)
+      self.updateIcon()
       self.widgetPublisher?.languageChanged(to: language)
       self.syncLanguageIfNeeded()
     }
@@ -530,6 +539,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       sources.launch(paused: paused)
       startRecordingCaptureState()
     }
+    observeSummaryActivity()
     updateIcon()
     MainActor.assumeIsolated {
       if config.allowsLocalHub { deviceDiscovery.refreshIfDue(api: api) }
@@ -563,6 +573,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.plugins.runAll() }
 
     let ws = NSWorkspace.shared.notificationCenter
+    ws.addObserver(self, selector: #selector(displayOptionsChanged(_:)),
+                   name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
     if let file = WidgetSnapshot.fileURL,
        file.deletingLastPathComponent().deletingLastPathComponent().path == config.dataDir.standardizedFileURL.path,
        let plugins = Bundle.main.builtInPlugInsURL,
@@ -706,6 +718,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     terminationWatchdog.arm(after: 4.5)
     MainActor.assumeIsolated {
       loadedPanel?.close()
+      NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+      summaryActivity.stop()
+      menuBarIcon.stop()
       if let item = statusItem {
         NSStatusBar.system.removeStatusItem(item)
         statusItem = nil
@@ -869,11 +884,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   /// 屏幕文字停用时不需要辅助功能权限，不显示缺权限。
   var missingAX: Bool { enabled("screen") && !AXIsProcessTrusted() }
 
+  @objc private func displayOptionsChanged(_ notification: Notification) {
+    DispatchQueue.main.async { [weak self] in self?.updateIcon() }
+  }
+
   func updateIcon() {
-    guard let statusItem else { return }
-    let image = StatusIconArt.image(paused ? .paused : (missingAX ? .warning : .recording))
-    image.accessibilityDescription = "Tacit"
-    statusItem.button?.image = image
+    guard !terminating, let button = statusItem?.button else { return }
+    MainActor.assumeIsolated {
+      let state: StatusIconArt.State = paused ? .paused : (missingAX ? .warning : .recording)
+      menuBarIcon.show(on: button, capture: state, summarizing: summaryActivity.active)
+    }
   }
 
   @objc func statusClicked(_ sender: NSStatusBarButton) {

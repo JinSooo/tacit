@@ -232,6 +232,33 @@ enum StatusIconArt {
     return image
   }
 
+  /// Reuse one 18 pt outline for the entire animation. Only the three lines change.
+  static func summaryImage(lines: CGFloat, opacity: CGFloat = 1) -> NSImage {
+    let ring = menuRing
+    let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+      NSColor.black.setFill()
+      ring.path.fill()
+      NSColor.black.withAlphaComponent(opacity).setStroke()
+      for (index, width) in [CGFloat(4.65), 5.15, 3.24].enumerated() {
+        let t = min(1, lines - CGFloat(index))
+        guard t > 0 else { break }
+        let p = CGPoint(x: ring.center.x - 2.35, y: ring.center.y + CGFloat(1 - index) * 2.38)
+        let line = NSBezierPath()
+        line.lineWidth = 1.38
+        line.lineCapStyle = .round
+        line.move(to: p)
+        line.line(to: CGPoint(x: p.x + width * t, y: p.y))
+        line.stroke()
+      }
+      return true
+    }
+    image.isTemplate = true
+    return image
+  }
+
+  private static let menuRing = Enso.fit(in: CGRect(x: 0.9, y: 0.9, width: 16.2, height: 16.2),
+                                         fraction: 1, style: style)
+
   static func draw(_ state: State, in rect: CGRect, radiusRatio: CGFloat = 0.27) {
     _ = radiusRatio
     NSColor.black.setFill()
