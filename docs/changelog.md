@@ -11,6 +11,10 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.26.1 (2026-12-15)
+
+- **Settings › Sources › AI sessions** now lists all 16 tools together, each with its own icon and a separate row. Tools stay in the same order when you change a switch or scan for new sessions.
+
 ### 0.26.0 (2026-12-15)
 
 - In **Settings › Sources › AI sessions**, you can now turn recording on or off for each of 16 tools and see when Tacit last saved a conversation from each one.
