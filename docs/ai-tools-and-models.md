@@ -6,6 +6,7 @@ English | [简体中文](zh/ai-tools-and-models.md)
 | --- | --- |
 | Record AI sessions in the timeline | **Settings › Sources › AI sessions**. Mac and Windows share ten session readers. [Supported tools](sources-and-recording.md) |
 | Let an assistant look up your history | **Settings › AI** (Mac) or **Settings › AI tools** (Windows). Connect a local tool or copy the standard MCP configuration for another client. |
+| Find out what uses your model | [When does Tacit use AI?](#when-does-tacit-use-ai) |
 | Summarize activities in your timeline | Mac has model settings in **Settings › AI › Summary model** and timing in **Settings › Advanced › Summaries**. Windows has both in **Settings › AI models**. |
 
 ## Connecting AI tools (MCP)
@@ -77,6 +78,24 @@ AI tools connect using an automatically issued restricted identity. They can que
 > [!NOTE]
 > When your Mac or Windows PC is connected to a remote background service, AI tools communicate with it directly over encrypted HTTP. If your connection currently works only through a relay mailbox (no direct route), AI tool queries are unavailable until direct connectivity is restored.
 
+## When does Tacit use AI?
+
+**Saving records, creating timeline drafts, searching by keyword, and reading originals** don't use the summary model. [Transcription](sources-and-recording.md#speech-models) uses a separate speech model.
+
+On Mac, Tacit normally checks for work every 15 minutes. **The check itself uses no tokens.** If nothing needs processing, Tacit skips the model call. One request can update several timeline entries.
+
+| Feature | When | Model setting | Result |
+| --- | --- | --- | --- |
+| Group activities | At the next check. Some AI sessions qualify earlier, after 10 minutes without a new message. | Live | New records grouped by task and, where relevant, project. |
+| [Conversation summary](sources-and-recording.md#conversation-grouping-and-summaries) | 10 minutes after a conversation recorded on this Mac ends, with enough non-private speech. | Live | A title, summary, key points, and corrections to names. |
+| [Timeline entries](timeline-and-projects.md#how-activities-are-grouped-and-updated) | On your [chosen schedule](#frequency-daily-token-limit-and-cooldowns) or when you select **Organize now**. | Daily timeline | Titles, descriptions, and a selection of activities for Simple view. |
+| [Task updates](timeline-and-projects.md#projects-and-tasks) | Usually hourly if there is new activity. Opening task details can trigger an earlier update. | Hourly roundup | Progress, decisions, next steps, and open questions. |
+| [Project updates](timeline-and-projects.md#project-page) | Usually hourly when related tasks change. | Hourly roundup | Progress across tasks and changes to past decisions. |
+| Daily wrap-up | After the day ends. | Daily timeline | The remaining timeline entries and the Day overview. |
+| [Ask](timeline-and-projects.md#ask-about-your-records-on-mac) | When you ask a question or follow up in Search. | Live | An answer with citations to the relevant records. |
+
+Tacit also uses **Live** to turn detailed task and project updates into short summaries. [Android summarizes its own recordings](android-and-sync.md#8-summarize-a-conversation-optional) with the model you set up on the phone.
+
 ## Configuring Summary models
 
 Open **Settings › AI › Summary model** on Mac or **Settings › AI models** on Windows to choose which model Tacit uses to summarize your day.
@@ -96,7 +115,7 @@ On first launch, if no model is configured yet, Tacit automatically checks your 
 
 ### Unified vs. per-task model setup
 
-Tacit runs three summary tasks: **Live** (polishing individual activities and conversation summaries), **Hourly roundup** (updating tasks and project overviews), and **Daily timeline** (Day overview and daily wrap-up).
+You can use one model for all three [groups of tasks](#when-does-tacit-use-ai) or choose a different model for each. To change the model that writes activity titles and descriptions, select **Daily timeline**. This also applies when you choose **After each activity**.
 
 - On Mac, **Change service** sets up all three tasks. **Set up by task** lets you change one. Search across providers and model names, or use **Custom** for your own endpoint. You can also type a model name directly.
 - For [OpenRouter](https://openrouter.ai/docs/guides/overview/auth/oauth), authorize in your browser or enter an API key. The browser returns to this Mac. OpenRouter manages the key and billing. To revoke access there, delete the key in OpenRouter.
@@ -109,14 +128,15 @@ Older versions cannot open a `models.json` that contains `bindings`. Before down
 
 ### Frequency, daily token limit, and cooldowns
 
-Under **Settings › Advanced › Summaries** on Mac (**Settings › AI models › Timeline summaries** on Windows), you control how often Tacit calls your model:
+In **Settings › Advanced › Summaries** on Mac (**Settings › AI models › Timeline summaries** on Windows), **Summarize timeline** (**Timeline polish** on Windows) controls when Tacit updates individual draft activities.
 
-- **Summarize timeline** on Mac (**Timeline polish** on Windows) lets you choose after each activity (once it has been quiet for 30 minutes), hourly, or only at night.
-- **Daily token limit**: Unlimited by default, or set a daily token cap. When the cap is reached, all background summary calls pause until the next day while draft activities continue normally and **Test connection** remains usable.
+- **After each activity** waits until that activity has had no new records for 30 minutes. Tacit picks it up at the next check, typically 30–45 minutes after the last record. You can keep working on other things.
+- **Hourly** uses the same 30-minute wait and groups eligible activities at the next hourly check.
+- **Only at night** keeps drafts during the day and summarizes them after midnight.
 
-Next to these controls, Tacit shows your **7-day average daily token usage** and how much of it goes to the Timeline.
+All three options show drafts immediately and write the Day overview after the day ends. [Organize now](timeline-and-projects.md#organize-now) includes all of today's drafts across devices without waiting 30 minutes. Cooldowns and the daily limit still apply.
 
-Tacit writes the Day overview after the day ends. These settings control when individual activities are summarized.
+By default, there is no **Daily token limit**. If you set a limit and reach it, background model calls pause until the next day. Drafts still appear and you can still use **Test connection**. Next to these controls, Tacit shows your **7-day average daily token usage** and how much of it goes to the Timeline.
 
 If a provider returns rate-limit or quota errors, Tacit automatically enters a cooldown (30 minutes for rate limits, 2 hours for exhausted quota, or longer if `Retry-After` specifies, up to 6 hours; 15 minutes after repeated timeouts or network failures). Errors requiring your action (invalid key, out of quota, missing CLI login) appear immediately in plain language; transient network or format errors retry automatically and only surface if a task fails for a full hour. Click **View reason** under an error row to inspect the redacted failure detail locally on your Mac.
 

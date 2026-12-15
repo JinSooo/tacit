@@ -46,8 +46,8 @@ In the current Mac development build, past days with records can show a basic ti
 - **Parallel work stays separate**: If you talk on a call while typing in two AI coding tools, each activity keeps its own overlapping time span instead of breaking one session into repeated slices. Unreplied incoming chat messages will not split an active session.
 - **Continuous spans**: A pause or interruption shorter than 10 minutes stays part of the same activity. AI sessions and chats made of short bursts with long pauses start a new activity on the hour after at least 50 minutes; steady work stays in one. Segments up to 30 minutes apart also merge when there is enough recorded activity in between. Work you resume later becomes a separate activity, so the real sequence of your day stays visible.
 - **Update cadence**:
-  - Tacit normally checks for work every 15 minutes. On-demand updates can run earlier. Model limits can delay processing.
-  - Full hourly passes update tasks, project overviews, and daily timelines.
+  - Tacit normally checks for work every 15 minutes. The check itself uses no tokens. See [When does Tacit use AI?](ai-tools-and-models.md#when-does-tacit-use-ai) for what triggers a model request.
+  - About once an hour, Tacit updates tasks, project overviews, and daily timelines that have changed. On-demand updates can run earlier. Model limits can delay processing.
   - Opening today’s Timeline can queue an update if there are new drafts and more than 30 minutes have passed since the last summary. A paired phone with View permission can request it too.
   - After the day ends, Tacit writes the Day overview and wraps up the Simple timeline, keeping it within 30 activities and merging adjacent segments of the same task.
 
