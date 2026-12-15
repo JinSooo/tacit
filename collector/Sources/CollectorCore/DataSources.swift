@@ -115,7 +115,7 @@ public enum MaintenanceTask: String, CaseIterable, Sendable {
   case syncAll, reimportRecent, importAll, backfill
   public var title: String {
     switch self {
-    case .syncAll: return L10n.text(zh: "同步全部", en: "Sync all")
+    case .syncAll: return L10n.text(zh: "重新读取已开启的来源", en: "Read enabled sources again")
     case .reimportRecent: return L10n.text(zh: "重新导入最近 7 天", en: "Reimport the past 7 days")
     case .importAll: return L10n.text(zh: "导入全部历史", en: "Import all history")
     case .backfill: return L10n.text(zh: "整理启用前的历史", en: "Summarize earlier history")

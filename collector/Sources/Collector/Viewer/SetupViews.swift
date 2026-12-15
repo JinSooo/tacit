@@ -8,6 +8,7 @@ import enum CollectorCore.UserFacingError
 import enum CollectorCore.ViewerTime
 import struct CollectorCore.DataSourceStatus
 import struct CollectorCore.DistillHealth
+import struct CollectorCore.ModelUsageSummary
 
 // 新用户不靠命令行也能走完主链路：设置里接入 AI 工具，今天的回顾在没准备好时给出清单。
 
@@ -173,9 +174,10 @@ struct AgentSettingsView: View {
 
   var body: some View {
     SettingsForm {
-      Section(L10n.Settings.summaryModelRow) {
+      Section(L10n.text(zh: "整理记录", en: "Summarize records")) {
         if store.canManageBackend {
           SummaryModelRow()
+          SummaryScheduleLink()
         } else {
           SettingsMessage(text: RemoteBackendSettingsModel.modelsNotice, warning: false)
         }
@@ -229,6 +231,25 @@ struct AgentSettingsView: View {
   }
 }
 
+private struct SummaryScheduleLink: View {
+  @Environment(ViewerStore.self) private var store
+  @State private var usage: ModelUsageSummary?
+
+  var body: some View {
+    SettingsLinkRow(title: L10n.Settings.scheduleAndUsage, value: usage?.todayDescription) {
+      store.path.append(.settings(.schedule))
+    }
+    .task(id: store.path.count) {
+      while !Task.isCancelled, store.canManageBackend, store.path.isEmpty {
+        let latest = try? await store.api.generalSettings()
+        guard !Task.isCancelled else { return }
+        usage = latest?.modelUsage
+        await WindowVisibility.pause(.seconds(30))
+      }
+    }
+  }
+}
+
 /// The summary model and tools that can query history are independent.
 struct SummaryModelRow: View {
   @Environment(ViewerStore.self) private var store
@@ -278,6 +299,9 @@ struct SummaryModelOverview: View {
       let services = ModelSettingsView.tiers.compactMap { info.tiers[$0].map(info.serviceName) }
       let names = services.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
       let shared = info.tiers.values.allSatisfy { $0 == first }
+      let last = problem == nil ? health?.lastOkAt.flatMap(ViewerTime.parse) : nil
+      let subtitle = [shared ? first.model : nil, last.map { L10n.Settings.latestSummary + " " + Fmt.dateTime($0) }]
+        .compactMap { $0 }.joined(separator: " · ")
       HStack(spacing: 16) {
         Button { open(.models) } label: {
           HStack(spacing: 14) {
@@ -285,8 +309,9 @@ struct SummaryModelOverview: View {
             else { ServiceIcon(id: info.preset(first)?.id ?? first.provider, size: 30) }
             VStack(alignment: .leading, spacing: 4) {
               Text(names.joined(separator: L10n.listSeparator)).fontWeight(.medium).foregroundStyle(Palette.ink).lineLimit(1)
-              Text(shared ? first.model : L10n.text(zh: "按任务使用不同模型", en: "Different models by task"))
-                .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).lineLimit(1)
+              if !subtitle.isEmpty {
+                Text(subtitle).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).lineLimit(2)
+              }
               if let problem { Text(problem).foregroundStyle(Palette.attention).fixedSize(horizontal: false, vertical: true) }
             }
             Spacer(minLength: 0)
@@ -301,11 +326,10 @@ struct SummaryModelOverview: View {
       }
       Button { Motion.animate { expanded.toggle() } } label: {
         HStack(spacing: 10) {
-          Text(L10n.text(zh: "按任务设置", en: "Set up by task")).foregroundStyle(Palette.ink)
+          Text(L10n.text(zh: "按任务设置模型", en: "Models by task")).foregroundStyle(Palette.ink)
           Spacer()
-          if problem == nil, let last = health?.lastOkAt.flatMap(ViewerTime.parse) {
-            Text(L10n.Settings.latestSummary + " " + Fmt.dateTime(last)).foregroundStyle(Palette.muted).lineLimit(1)
-          }
+          Text(L10n.count(services.count, one: "%@ task", other: "%@ tasks", zh: "%@ 项任务"))
+            .foregroundStyle(Palette.muted)
           DisclosureChevron(expanded: expanded, sideways: true).foregroundStyle(Palette.muted)
         }
       }.buttonStyle(SettingsRowButtonStyle()).padding(-SettingsRowHighlight.formInset)

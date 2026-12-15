@@ -31,6 +31,7 @@ class Preferences(context: Context) {
 
     private val appearanceState = MutableStateFlow(Appearance(
         DisplayMode.initial(prefs.getString("appearance.mode", null), existing = true),
+        // An existing color stays in use when switching display modes. New installs always use jade.
         ThemeAccent.entries.find { it.name.equals(prefs.getString("appearance.accent", null), true) } ?: ThemeAccent.JADE,
     ))
     internal val appearance = appearanceState.asStateFlow()
@@ -38,11 +39,6 @@ class Preferences(context: Context) {
     internal fun setDisplayMode(mode: DisplayMode) {
         prefs.edit().putString("appearance.mode", mode.name.lowercase()).apply()
         appearanceState.update { it.copy(mode = mode) }
-    }
-
-    internal fun setThemeAccent(accent: ThemeAccent) {
-        prefs.edit().putString("appearance.accent", accent.name.lowercase()).apply()
-        appearanceState.update { it.copy(accent = accent) }
     }
 
     internal var hubLanguage: String?

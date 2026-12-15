@@ -25,7 +25,7 @@ The app is free. Summaries use your own model allowance:
 - If you use a locally signed-in Claude Code or Codex account, summary calls count toward that account's usage.
 - If you configure an API provider or custom endpoint, calls are billed by that provider.
 
-You can control cost under **Settings › Advanced › Summaries** on Mac (**Settings › AI models** on Windows) by choosing when to summarize activities and setting a daily token limit. Tacit writes the Day overview after the day ends. When the daily limit is reached, Tacit pauses summary calls until the next day while draft activities continue to appear. Settings also shows your 7-day average daily token usage without estimating currency prices.
+You can control cost under **Settings › AI › Schedule and usage** on Mac (**Settings › AI models** on Windows) by choosing when to summarize activities and setting a daily token limit. Tacit writes the Day overview after the day ends. When the daily limit is reached, Tacit pauses summary calls until the next day while draft activities continue to appear. Settings also shows your 7-day average daily token usage without estimating currency prices.
 
 ## Timeline, summaries & accuracy
 
@@ -105,7 +105,7 @@ Earlier versions used session-start hooks to inject a summary block into new pro
 
 ### Can AI tools modify or delete my records?
 
-No. AI tools connect with a restricted identity that can only read, search, and—when you explicitly ask—append new records (`history_append`). They cannot edit records, delete records, or change settings. Appended text is checked for secrets before writing, and every read and write is logged under **Settings › Advanced › Run log** on Mac (**Settings › Maintenance › Run log** on Windows).
+No. AI tools connect with a restricted identity that can only read, search, and—when you explicitly ask—append new records (`history_append`). They cannot edit records, delete records, or change settings. Appended text is checked for secrets before writing, and every read and write is logged under **Settings › Data & Maintenance › Run log** on Mac (**Settings › Maintenance › Run log** on Windows).
 
 ## Platforms, sync & privacy
 
@@ -119,7 +119,7 @@ No. AI tools connect with a restricted identity that can only read, search, and�
 
 ### Can I use the Android app without a Mac?
 
-Yes. Android can record, transcribe, search, and share conversations on its own. **Settings › Advanced › Phone conversation summaries** is optional. Pair with a computer when you want a shared timeline. See [how to get started on Android](android-and-sync.md#use-android-on-its-own).
+Yes. Android can record, transcribe, search, and share conversations on its own. **Settings › Phone conversation summaries** is optional. Pair with a computer when you want a shared timeline. See [how to get started on Android](android-and-sync.md#use-android-on-its-own).
 
 ### Why does macOS or Windows block Tacit on first launch?
 

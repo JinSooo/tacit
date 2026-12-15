@@ -99,17 +99,6 @@ struct DeviceSettingsSection: View {
         SettingsHelp(topic: L10n.Settings.devicePermissions, text: L10n.Settings.devicesNote)
       }
       .id(Self.scrollAnchor)
-    } footer: {
-      if settings != nil, !needsUpdate {
-        HStack {
-          Spacer()
-          Button(L10n.Settings.addDevice) {
-            step = .type
-            sheetOpen = true
-          }
-          .disabled(busy)
-        }
-      }
     }
     // 换后台时整页根视图也会重建（resetForBindingChange）；这里再把本组状态清干净，免得旧后台的弹窗或配对留下来。
     .task(id: store.remoteBackend?.context.binding.route) {
@@ -168,6 +157,23 @@ struct DeviceSettingsSection: View {
       }
     }
     .tint(accent)
+    Section {
+      if settings != nil, !needsUpdate {
+        SettingsLinkRow(title: L10n.Settings.addDevice) {
+          step = .type
+          sheetOpen = true
+        }
+        .disabled(busy)
+      }
+      if let model = store.remoteBackend, model.canUseInviteLink {
+        SettingsLinkRow(title: L10n.Settings.useInviteLink) {
+          // 从向导返回后再进来，保留已粘贴的链接。
+          if model.step == nil { model.start() }
+          store.path.append(.settings(.backend))
+        }
+        .disabled(model.busy || busy)
+      }
+    }
   }
 
   private func pairingSheet(_ session: Session) -> some View {
@@ -410,7 +416,9 @@ struct DeviceSettingsRow: View {
   private var canRemove: Bool { device.canRemove(isCurrent: isCurrent) }
 
   var body: some View {
-    let lastConnection = device.lastSeen.flatMap(ViewerTime.parse).map { ViewerFormat.relative($0) } ?? L10n.Settings.noRecentConnection
+    let lastConnection = device.lastSeen.flatMap(ViewerTime.parse).map {
+      L10n.Settings.lastConnection(ViewerFormat.relative($0))
+    } ?? L10n.Settings.noRecentConnection
     HStack(spacing: 8) {
       Image(systemName: device.platform == "android" ? "iphone" : device.platform == "windows" ? "desktopcomputer" : "laptopcomputer")
         .frame(width: 20).foregroundStyle(Palette.muted).accessibilityHidden(true)
@@ -421,6 +429,9 @@ struct DeviceSettingsRow: View {
             Text(L10n.Settings.thisDevice).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
           }
         }
+        if !isCurrent {
+          Text(lastConnection).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+        }
         if relayPending > 0 {
           Text(L10n.Settings.deviceRelayPending(relayPending))
             .font(.system(size: TextSize.caption))
@@ -429,12 +440,6 @@ struct DeviceSettingsRow: View {
         }
       }
       Spacer(minLength: 8)
-      Text(lastConnection)
-        .monospacedDigit()
-        .frame(minWidth: 84, alignment: .trailing)
-        .foregroundStyle(Palette.muted)
-        .accessibilityLabel(L10n.Settings.lastConnection)
-        .accessibilityValue(lastConnection)
       if let currentRole = device.role {
         if roles.isEmpty {
           Text(currentRole.title).foregroundStyle(Palette.muted)

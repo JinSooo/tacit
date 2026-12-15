@@ -1,0 +1,99 @@
+package top.jinso.tacit.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import top.jinso.tacit.BuildConfig
+import top.jinso.tacit.R
+import top.jinso.tacit.data.AppUpdate
+import top.jinso.tacit.data.Appearance
+import top.jinso.tacit.data.DisplayMode
+import top.jinso.tacit.data.ThemeAccent
+import top.jinso.tacit.data.UpdateCheck.Install
+import top.jinso.tacit.i18n.UiStrings
+import top.jinso.tacit.ui.components.GroupCard
+
+class SettingsHomeTest {
+    @get:Rule val compose = createComposeRule()
+    private lateinit var strings: UiStrings
+
+    private fun show(content: @Composable () -> Unit) {
+        compose.setContent {
+            ProvideUiLocalization {
+                strings = uiStrings()
+                TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.JADE)) {
+                    Column(Modifier.safeDrawingPadding().width(320.dp).padding(16.dp)) {
+                        GroupCard(content = { content() })
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+    }
+
+    @Test fun theSameRowsOpenBeforeDuringAndAfterSetup() {
+        var state by mutableStateOf(RecordingSettingsStatus(null, null, false, null, null, 0))
+        val opened = mutableListOf<String>()
+        show { RecordingSettingsRows(state) { opened.add(it) } }
+        fun checkRows() {
+            opened.clear()
+            for (id in listOf(R.string.speech_transcription, R.string.ai_summaries, R.string.background_operation)) {
+                compose.onNodeWithText(strings.text(id)).assertIsDisplayed().performClick()
+            }
+            assertEquals(listOf(SettingsRoutes.SPEECH, SettingsRoutes.SUMMARY, SettingsRoutes.BACKGROUND), opened)
+        }
+        checkRows()
+        compose.onNodeWithText(strings.text(R.string.models_not_ready)).assertDoesNotExist()
+        val problems = strings.quantity(R.plurals.setup_problem_count, 2, countLabel(2))
+        compose.runOnIdle { state = RecordingSettingsStatus(false, false, false, "sample-model", "Check the service", 2) }
+        checkRows()
+        compose.onNodeWithText(strings.text(R.string.models_not_ready)).assertIsDisplayed()
+        compose.onNodeWithText("Check the service").assertIsDisplayed()
+        compose.onNodeWithText("sample-model").assertDoesNotExist()
+        compose.onNodeWithText(problems).assertIsDisplayed()
+        compose.runOnIdle { state = state.copy(preparing = true) }
+        compose.onNodeWithText(strings.text(R.string.models_in_progress)).assertIsDisplayed()
+        compose.onNodeWithText(strings.text(R.string.models_not_ready)).assertDoesNotExist()
+        compose.runOnIdle { state = RecordingSettingsStatus(false, true, false, "sample-model", null, 0) }
+        checkRows()
+        compose.onNodeWithText(strings.text(R.string.transcription_on_device)).assertIsDisplayed()
+        compose.onNodeWithText("sample-model").assertIsDisplayed()
+        compose.onNodeWithText("Check the service").assertDoesNotExist()
+        compose.onNodeWithText(problems).assertDoesNotExist()
+        compose.runOnIdle { state = state.copy(cloud = true) }
+        compose.onNodeWithText(strings.text(R.string.transcription_cloud)).assertIsDisplayed()
+    }
+
+    @Test fun installedVersionStaysBelowItsHeadingWhenTheDownloadActionWraps() {
+        val update = AppUpdate("12.34.56", "https://example.invalid/release")
+        var started = false
+        show {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.6f)) {
+                Column(Modifier.fillMaxWidth().testTag("panel")) {
+                    UpdateStatus(update, Install.Idle, Modifier.padding(horizontal = 12.dp), home = false,
+                        start = { started = true }, cancel = { fail() }, skip = { fail() })
+                }
+            }
+        }
+        val heading = compose.onNodeWithText(strings.text(R.string.software_update)).getUnclippedBoundsInRoot()
+        val version = compose.onNodeWithText(strings.text(R.string.current_version, BuildConfig.VERSION_NAME))
+            .assertIsDisplayed().getUnclippedBoundsInRoot()
+        val button = compose.onNodeWithText(strings.text(R.string.download_version, update.version)).assertIsDisplayed()
+        val action = button.getUnclippedBoundsInRoot()
+        val panel = compose.onNodeWithTag("panel").getUnclippedBoundsInRoot()
+        assertTrue(heading.bottom <= version.top && heading.left == version.left)
+        assertTrue(version.right <= panel.right && action.right <= panel.right)
+        assertTrue(version.bottom <= action.top || maxOf(version.right, heading.right) <= action.left)
+        button.performClick()
+        assertTrue(started)
+    }
+}

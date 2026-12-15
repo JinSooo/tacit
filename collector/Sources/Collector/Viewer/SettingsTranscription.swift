@@ -1,6 +1,30 @@
 import CollectorCore
 import SwiftUI
 
+extension CloudTranscriptionSettings.Mode {
+  var summary: String {
+    switch self {
+    case .local: L10n.text(zh: "本机转写", en: "On-device transcription")
+    case .cloud: L10n.text(zh: "云端转写", en: "Cloud transcription")
+    }
+  }
+}
+
+extension CloudTranscriptionSettings {
+  var recordingNotice: String {
+    switch mode {
+    case .local:
+      return L10n.text(zh: "有你说话的对话在本机转成文字，音频加密保存在本机。当面聊天前请先告诉对方。",
+                       en: "Conversations you take part in are transcribed and stored as encrypted audio on this Mac. Tell people before recording in person.")
+    case .cloud:
+      let name = provider.flatMap { $0.needsCustomEndpoint ? nil : L10n.text(zh: $0.label, en: $0.labelEN) }
+        ?? L10n.text(zh: "所选服务商", en: "the selected provider")
+      return L10n.text(zh: "云端转写会把需要转写的人声片段发给\(name)，原始音频加密保存在本机。当面聊天前请先告诉对方。",
+                       en: "Cloud transcription sends speech clips to \(name). Original audio is encrypted on this Mac. Tell people before recording in person.")
+    }
+  }
+}
+
 struct TranscriptionSettingsView: View {
   @Environment(\.viewerAccent) private var accent
   private let config: Config

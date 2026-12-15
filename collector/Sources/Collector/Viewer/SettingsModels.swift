@@ -772,7 +772,7 @@ struct KeyEntrySheet: View {
   }
 }
 
-/// 高级 › 整理：时间线润色的时机改完就存；每天用量上限沿用“保存 / 撤销”。
+/// AI › 整理时间与用量。时间线润色的时机改完就存，每天用量上限沿用“保存 / 撤销”。
 struct SummaryScheduleSection: View {
   @Environment(ViewerStore.self) private var store
   @State private var settings: GeneralSettingsInfo?

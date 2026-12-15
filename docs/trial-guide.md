@@ -29,7 +29,7 @@ Closing the main window leaves Tacit recording in the menu bar. Open Tacit from 
 ## Before you start recording
 
 - **Recording is on by default.** It downloads the basic speech models (about 280 MB) on first use. Tacit transcribes recordings that contain your voice and can transcribe others during meetings. Outside meetings on Mac, the music filter skips microphone clips classified as music or singing, including your own singing along. Tell people before recording in-person conversations. You can turn it off under **Settings › Sources › Recording**.
-- **Summaries use your model allowance.** Calls through Claude Code count toward your Claude usage. An API provider bills API calls. Set a daily usage limit under **Settings › Advanced › Summaries**.
+- **Summaries use your model allowance.** Calls through Claude Code count toward your Claude usage. An API provider bills API calls. Set a daily usage limit under **Settings › AI › Schedule and usage**.
 - **Records are encrypted on your Mac.** Tacit sends the text needed for summaries to the model service you choose.
 - **Update available** appears at the top of the Timeline when a new version is ready. Click Update to install it and reopen Tacit. If you have an older version, see [when to use the DMG and grant permissions again](changelog.md#how-to-update).
 
@@ -42,15 +42,15 @@ Closing the main window leaves Tacit recording in the menu bar. Open Tacit from 
 
 ## Appearance
 
-On Mac, open **Settings › General** to pick a language from the menu and choose Follow system, Light, or Dark. Use the **View** menu to resize text on reading pages. On a phone, open **Settings › Advanced** to choose the appearance and theme color. Each device remembers its own choices.
+On Mac, open **Settings › General** to pick a language from the menu and choose Follow system, Light, or Dark. Use the **View** menu to resize text on reading pages. On a phone, choose Follow system, Light, or Dark under **Settings › Appearance**. Each device remembers its own choices.
 
 ## If something goes wrong
 
 Tacit uses the macOS HTTP/HTTPS system proxy. For PAC proxy settings, see [system proxy support](ai-tools-and-models.md#system-proxy-support).
 
-If summaries fail, open **Settings › AI › Summary model › View reason** to investigate on your Mac. Review the diagnostic preview and leave out personal details and credentials before sharing.
+If summaries fail, open **Settings › AI › Summarize records**, select the service and click **View reason** to investigate on your Mac. Review the diagnostic preview and leave out personal details and credentials before sharing.
 
-1. Open **Settings › Advanced › Diagnostics**, click **Preview and copy…**, review the contents, and click **Copy**. Diagnostics include versions, component status, and error categories. They exclude record contents.
+1. Open **Settings › Data & Maintenance › Diagnostics**, click **Preview and copy…**, review the contents, and click **Copy**. Diagnostics include versions, component status, and error categories. They exclude record contents.
 2. Send the diagnostics to the person who invited you to try Tacit, or file a [GitHub issue](https://github.com/JinSooo/tacit/issues). Include what you saw and roughly when it happened.
 
 Keep your data folder, key backup, and screenshots with private content to yourself. See the [FAQ](faq.md) for product questions and [Troubleshooting](troubleshooting.md) for common issues.

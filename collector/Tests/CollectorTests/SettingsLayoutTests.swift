@@ -95,8 +95,76 @@ func generalSettingsExposeOneLanguageMenuAndTheBackupState() async throws {
     $0.role == kAXButtonRole && $0.label?.contains(L10n.Settings.automaticBackup) == true
   })
   #expect(backup.label?.contains(L10n.text(zh: "未开启", en: "Off")) == true)
+  #expect(elements.contains { $0.role == kAXButtonRole && $0.label == L10n.Settings.spaceCleanup })
+  #expect(elements.contains { $0.value == L10n.Settings.softwareUpdate })
+  #expect(!elements.contains { $0.value == "Tacit" })
   let removed = ["文字大小", "主题色", "Text size", "Theme color"]
   #expect(!elements.contains { removed.contains($0.value ?? "") || removed.contains($0.label ?? "") })
+}
+
+@Test(arguments: [AppLanguage.zh, .en])
+func cloudRecordingDisclosesTheDestinationWithoutExposingCustomAddresses(_ language: AppLanguage) throws {
+  try AppLanguage.$scopedLanguage.withValue(language) {
+    let cloud = CloudTranscriptionSettings(mode: .cloud)
+    let provider = try #require(cloud.provider)
+    let local = CloudTranscriptionSettings()
+    #expect(cloud.recordingNotice.contains(language == .zh ? provider.label : provider.labelEN))
+    #expect(!cloud.recordingNotice.contains(language == .zh ? "在本机转成文字" : "transcribed and stored"))
+    #expect(local.recordingNotice.contains(language == .zh ? "在本机转成文字" : "transcribed and stored"))
+    let customProvider = CloudTranscriptionPreset.all.first(where: \.needsCustomEndpoint)
+    let custom = try #require(customProvider)
+    let service = CloudTranscriptionSettings(mode: .cloud, preset: custom.id, baseURL: "https://example.test/team-7", model: "demo")
+    #expect(!service.recordingNotice.contains("team-7"))
+    #expect(service.recordingNotice.contains(language == .zh ? "所选服务商" : "selected provider"))
+  }
+}
+
+@MainActor @Test(.enabled(if: AXIsProcessTrusted(), "Requires Accessibility access to inspect recording settings"))
+func returningFromTranscriptionRefreshesTheMountedListAndDetail() async throws {
+  let suite = "test.tacit.transcription.\(UUID().uuidString)"
+  let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  let controller = AppDelegate(config: Config(dataDir: directory, bun: ""))
+  defer {
+    withExtendedLifetime(controller) {}
+    preferences.removePersistentDomain(forName: suite)
+    try? FileManager.default.removeItem(at: directory)
+  }
+  try CloudTranscriptionSettings(mode: .cloud).save(in: directory)
+  let store = ViewerStore(api: ViewerFixtureProtocol.api(), device: "fixture", controls: controller, preferences: preferences)
+  let audio = DataSourceStatus(id: "audio", title: "Audio", kind: .builtin, enabled: true, permission: .granted,
+                               permissionName: nil, lastRun: nil, detail: "", ok: true, canRunNow: false)
+  store.capture.microphones = MicrophoneChoices.list(devices: [], setting: "builtin")
+  store.showSettings(.sources)
+  store.path = [.source("audio"), .settings(.transcription)]
+  // Keep both views mounted, as NavigationStack does on macOS. Saving while away must update both on return.
+  func shows(_ mode: CloudTranscriptionSettings.Mode, in rows: [SettingsElement]) -> Bool {
+    let buttons = rows.filter { $0.role == kAXButtonRole }.compactMap(\.label)
+    return buttons.contains { $0.contains(mode.summary) } && buttons.contains {
+      $0.hasPrefix(TranscriptionSettingsView.title) && $0.hasSuffix(TranscriptionSettingsView.label(mode))
+    }
+  }
+  let rows = try await inspectSettings(width: 700, height: 680, waitFor: { elements in
+    if !store.path.isEmpty, shows(.cloud, in: elements) {
+      try CloudTranscriptionSettings(mode: .local).save(in: directory)
+      store.path.removeAll()
+    }
+    return store.path.isEmpty && shows(.local, in: elements)
+  }) {
+    VStack {
+      SourceListRow(source: audio)
+      SourceDetail(source: audio)
+    }.environment(store)
+  }
+  #expect(store.path.isEmpty)
+  #expect(shows(.local, in: rows))
+}
+
+@MainActor @Test(.enabled(if: AXIsProcessTrusted(), "Requires Accessibility access to inspect privacy rules"))
+func privacyRulesExplainThatConnectedToolsCannotReadPrivateText() async throws {
+  let elements = try await inspectSettings(width: 700, height: 300) { PrivacyRulesView() }
+  let notice = L10n.text(zh: "AI 工具读不到私密记录", en: "AI tools can’t read private records")
+  #expect(elements.contains { $0.value?.contains(notice) == true })
 }
 
 @MainActor @Test(.enabled(if: AXIsProcessTrusted(), "Requires Accessibility access to inspect source actions"),
@@ -181,7 +249,8 @@ func perTaskModelSettingsOnlyExposeOneEditorAndKeepTheProviderCatalogClosed() as
 private typealias SettingsElement = (role: String?, label: String?, value: String?)
 
 @MainActor private func inspectSettings<Content: View>(
-  width: CGFloat, height: CGFloat, captureModelEditor: Bool = false, @ViewBuilder content: () -> Content
+  width: CGFloat, height: CGFloat, captureModelEditor: Bool = false,
+  waitFor: (([SettingsElement]) throws -> Bool)? = nil, @ViewBuilder content: () -> Content
 ) async throws -> [SettingsElement] {
   NSApplication.shared.finishLaunching()
   let frame = NSRect(x: -4000, y: -4000, width: width, height: height)
@@ -221,14 +290,17 @@ private typealias SettingsElement = (role: String?, label: String?, value: Strin
   }
 
   var tree = await readTree()
-  if captureModelEditor {
-    // The hub reply and SwiftUI layout can land on different turns of the main run loop.
+  if captureModelEditor || waitFor != nil {
+    // The hub reply, navigation and SwiftUI layout can land on different turns of the main run loop.
+    let ready = waitFor ?? { $0.contains { $0.role == kAXTextFieldRole } }
     let deadline = ContinuousClock.now + .seconds(4)
-    while tree?.contains(where: { $0.role == kAXTextFieldRole }) != true && ContinuousClock.now < deadline {
+    while try !ready(tree ?? []), ContinuousClock.now < deadline {
       try await Task.sleep(for: .milliseconds(50))
       host.layoutSubtreeIfNeeded()
       tree = await readTree()
     }
+  }
+  if captureModelEditor {
     host.layoutSubtreeIfNeeded()
     let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
     window.effectiveAppearance.performAsCurrentDrawingAppearance { host.cacheDisplay(in: host.bounds, to: bitmap) }

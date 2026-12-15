@@ -45,7 +45,7 @@ Open the conversation and tap **Share** at the top. Choose an app in the Android
 
 ### 8. Summarize a conversation (optional)
 
-To get a summary and key points for a conversation recorded on your phone, open **Settings › Advanced › Phone conversation summaries**, configure an OpenAI-compatible model, and turn on summaries. The option also appears on the Settings home when it needs attention. Each new summary requires this setting to be on, including while paired. Tacit sends non-private transcripts to the service you chose. Use HTTPS for public endpoints. Local and LAN endpoints can use HTTP.
+To get a summary and key points for a conversation recorded on your phone, open **Settings › Phone conversation summaries**, configure an OpenAI-compatible model, and turn on summaries. Each new summary requires this setting to be on, including while paired. Tacit sends non-private transcripts to the service you chose. Use HTTPS for public endpoints. Local and LAN endpoints can use HTTP.
 
 New conversation summaries use Tacit's app language on this phone. Changing the app language applies to summaries written from then on. You can read existing summaries in the language they were written in.
 
@@ -53,9 +53,9 @@ New conversation summaries use Tacit's app language on this phone. Changing the 
 
 Android records conversations through the microphone. It does not read your screen, SMS, call logs, photos, files, location, or calendar. Camera permission is requested only when you scan a pairing code.
 
-- Android doesn't let an app turn the microphone back on by itself after the phone restarts or Tacit updates. If recording was on, Tacit posts a **Recording stopped** notification; tap it to keep recording. If Android stops recording at other times, reopen Tacit to resume. You can stop recording from Settings or from the notification. If your phone often stops recording in the background, check **Settings › Advanced › Background operation**.
+- Android doesn't let an app turn the microphone back on by itself after the phone restarts or Tacit updates. If recording was on, Tacit posts a **Recording stopped** notification; tap it to keep recording. If Android stops recording at other times, reopen Tacit to resume. You can stop recording from Settings or from the notification. If your phone often stops recording in the background, check **Settings › Background operation**.
 - Recording pauses while audio plays through the phone's speaker and the home screen shows why. You can use headphones or Bluetooth to keep recording. Tacit filters out music and singing on the phone.
-- Under **Settings › Advanced › Speech transcription › My voice**, you can review or undo voice confirmations on this phone, including while paired. Supported Snapdragon 8 Gen 3 devices also offer **Chip-accelerated transcription**.
+- Under **Settings › Speech transcription › My voice**, you can review or undo voice confirmations on this phone, including while paired. Supported Snapdragon 8 Gen 3 devices also offer **Chip-accelerated transcription**.
 
 On the phone that recorded a conversation, expand a speaker's turn and tap a sentence to hear the matching original audio if the clip is still available. Overlapping or redacted lines can still be read. Transcripts remain readable after the original audio expires or is cleared. Use **Settings › Original audio retention** to change the retention period on this phone at any time. Tacit asks for confirmation if shortening it would delete clips.
 
@@ -109,7 +109,7 @@ Pairing the same phone with the same host again uses the permissions on the new 
 If you want a 24/7 background service on a Linux server or Windows PC with Docker instead of running it on your Mac:
 
 1. Deploy the server following [Server deployment](server-deployment.md) and generate a 5-minute **Admin** invite link.
-2. On Mac, open **Settings › Advanced › Background service**, click **Connect…** next to **Remote service**, and paste the invite link.
+2. On Mac, open **Settings › Devices › Use invite link**, paste the invite link and follow the prompts to confirm the switch.
 3. Tacit imports your Mac's non-Private raw records, notes, and corrections to the remote server while keeping your previous local database intact as a local backup until you choose to delete it.
 
 You can switch back to local mode or reconnect to the saved remote service from the same page. Before reopening local history, Tacit checks the remote service for imported records you deleted, made Private, or excluded from summaries. If the remote service is too old to confirm exclusions, update it first, then retry the import or switch back.

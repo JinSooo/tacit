@@ -31,9 +31,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import top.jinso.tacit.BuildConfig
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioController
+import top.jinso.tacit.data.UpdateCheck.Manual
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.sync.MacStatus
 import top.jinso.tacit.ui.components.*
@@ -124,7 +124,8 @@ internal fun SettingsPage(
         setRoute(next.current)
     }
     fun back() = move(stack.back())
-    val upkeep = rememberUpkeep(app, health, resumed, selected)
+    val recording = rememberRecordingSettings(app, health, resumed, selected)
+    val homeScroll = rememberScrollState()
     val title = if (selected == Sources.AUDIO) strings.text(R.string.microphone) else
         SettingsRoutes.title(selected, strings, mac?.takeUnless { it.removed }?.name) ?: strings.text(R.string.settings)
     BackHandler(LocalContentActive.current) { if (selected != null) back() else onClose() }
@@ -148,7 +149,8 @@ internal fun SettingsPage(
                 fun open(route: String) = move(shown.open(route))
                 Column(
                     Modifier.fillMaxSize().background(tacitColors.paper)
-                        .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+                        .verticalScroll(if (shown.current == null) homeScroll else rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     when (shown.current) {
@@ -159,7 +161,6 @@ internal fun SettingsPage(
                         SettingsRoutes.PHONE_ARCHIVE -> PhoneArchiveSettings(app, notify)
                         SettingsRoutes.FREE_SPACE -> FreeSpaceSettings(app, resumed, notify)
                         SettingsRoutes.BACKGROUND -> BackgroundChecklist(health, { open(Sources.AUDIO) }, ::requestNotifications, notify)
-                        SettingsRoutes.ADVANCED -> AdvancedSettings(app, upkeep, ::open)
                         SettingsRoutes.RECENT_OPERATIONS -> RecentOperationsPage(app)
                         Sources.AUDIO -> {
                             val granted = health?.microphoneGranted
@@ -178,7 +179,7 @@ internal fun SettingsPage(
                                 SettingsRow(strings.text(R.string.system_microphone_toggle), onClick = { openSystemPage(activity, SystemPage.PRIVACY, notify) })
                             }
                         }
-                        else -> SettingsHome(app, upkeep, mac, resumed, notify, ::open)
+                        else -> SettingsHome(app, recording, mac, resumed, notify, ::open)
                     }
                 }
             }
@@ -186,78 +187,64 @@ internal fun SettingsPage(
     }
 }
 
-/** What 语音转写, 手机对话总结 and 后台运行 have to say, on 高级 and, while one needs a hand, on the home. */
-private data class Upkeep(
-    val modelsReady: Boolean?, val preparing: Boolean, val summaryModel: String?,
-    val summaryProblem: String?, val health: CollectionHealth?,
+internal data class RecordingSettingsStatus(
+    val cloud: Boolean?, val modelsReady: Boolean?, val preparing: Boolean,
+    val summaryModel: String?, val summaryProblem: String?, val backgroundProblems: Int,
 )
 
 @Composable
-private fun rememberUpkeep(app: TacitApp, health: CollectionHealth?, resumed: Int, route: String?): Upkeep {
-    // Read again on every page change, keeping the last answer meanwhile so the home does not jump on the way back.
+private fun rememberRecordingSettings(
+    app: TacitApp, health: CollectionHealth?, resumed: Int, route: String?,
+): RecordingSettingsStatus {
     val audio = remember(app) { AudioController(app) }
     val preparing by remember(audio) {
         audio.modelPreparation.map { it.preparingBase }.distinctUntilChanged()
     }.collectAsState(false)
+    // Keep the last values during navigation. Saving a transcription choice does not emit vault.changes.
+    val cloud by produceState<Boolean?>(null, app, resumed, route) {
+        if (route == null) value = withContext(Dispatchers.IO) { app.vault.transcriptionSettings().cloud }
+    }
     val ready by produceState<Boolean?>(null, resumed, route, preparing) {
-        value = withContext(Dispatchers.IO) { runCatching { audio.modelsReady() }.getOrNull() }
+        if (route == null) value = withContext(Dispatchers.IO) { runCatching { audio.modelsReady() }.getOrNull() }
     }
     val summary by produceState<JSONObject?>(null, app) {
-        app.vault.changes.collect { value = withContext(Dispatchers.IO) { app.vault.summaryModel() } }
+        app.vault.changes.collect { value = withContext(Dispatchers.IO) { app.vault.summaryModel() ?: JSONObject() } }
     }
-    val model = summary?.takeIf { it.optBoolean("enabled") }?.optString("model")?.takeIf(String::isNotBlank)
-    return Upkeep(ready, preparing, model, visibleSummaryProblem(summary), health)
+    val model = summary?.let {
+        if (it.optBoolean("enabled")) it.optString("model").takeIf(String::isNotBlank)
+        else uiStrings().text(R.string.summary_off)
+    }
+    return RecordingSettingsStatus(cloud, ready, preparing, model, visibleSummaryProblem(summary),
+        health?.let(::backgroundProblemCount) ?: 0)
 }
 
+/** These rows keep their places as models download or a problem clears. */
 @Composable
-private fun UpkeepCard(routes: List<String>, upkeep: Upkeep, open: (String) -> Unit) {
+internal fun RecordingSettingsRows(status: RecordingSettingsStatus, open: (String) -> Unit) {
     val strings = uiStrings()
-    GroupCard {
-        routes.forEachIndexed { index, route ->
-            if (index > 0) GroupDivider()
-            when (route) {
-                SettingsRoutes.SPEECH -> {
-                    val missing = upkeep.modelsReady == false
-                    val status = when {
-                        upkeep.preparing -> strings.text(R.string.models_in_progress)
-                        missing -> strings.text(R.string.models_not_ready)
-                        else -> null
-                    }
-                    SettingsRow(strings.text(R.string.speech_transcription), value = status,
-                        problem = missing && !upkeep.preparing, onClick = { open(route) })
-                }
-                SettingsRoutes.SUMMARY -> {
-                    val problem = upkeep.summaryProblem
-                    SettingsRow(strings.text(R.string.ai_summaries), status = problem, value = upkeep.summaryModel.takeIf { problem == null },
-                        problem = problem != null, onClick = { open(route) })
-                }
-                SettingsRoutes.BACKGROUND -> {
-                    val problems = upkeep.health?.let(::backgroundProblemCount) ?: 0
-                    SettingsRow(strings.text(R.string.background_operation), value = if (problems > 0) strings.quantity(R.plurals.setup_problem_count, problems, countLabel(problems)) else null, problem = problems > 0,
-                        onClick = { open(route) })
-                }
-            }
-        }
+    val transcription = when {
+        status.preparing -> strings.text(R.string.models_in_progress)
+        status.modelsReady == false -> strings.text(R.string.models_not_ready)
+        status.cloud == true -> strings.text(R.string.transcription_cloud)
+        status.cloud == false -> strings.text(R.string.transcription_on_device)
+        else -> null
     }
-}
-
-@Composable
-private fun AdvancedSettings(app: TacitApp, upkeep: Upkeep, open: (String) -> Unit) {
-    val strings = uiStrings()
-    UpkeepCard(listOf(SettingsRoutes.SPEECH, SettingsRoutes.SUMMARY, SettingsRoutes.BACKGROUND), upkeep, open)
-    AppearanceSettings(app.prefs)
-    GroupCard {
-        SettingsRow(strings.text(R.string.free_up_space), onClick = { open(SettingsRoutes.FREE_SPACE) })
-        GroupDivider()
-        SettingsRow(strings.text(R.string.phone_archive), onClick = { open(SettingsRoutes.PHONE_ARCHIVE) })
-        GroupDivider()
-        RecentOperationsRow { open(SettingsRoutes.RECENT_OPERATIONS) }
-    }
+    SettingsRow(strings.text(R.string.speech_transcription), value = transcription,
+        problem = status.modelsReady == false && !status.preparing, onClick = { open(SettingsRoutes.SPEECH) })
+    GroupDivider()
+    SettingsRow(strings.text(R.string.ai_summaries), status = status.summaryProblem,
+        value = status.summaryModel.takeIf { status.summaryProblem == null },
+        problem = status.summaryProblem != null, onClick = { open(SettingsRoutes.SUMMARY) })
+    GroupDivider()
+    val problems = status.backgroundProblems
+    SettingsRow(strings.text(R.string.background_operation),
+        value = if (problems > 0) strings.quantity(R.plurals.setup_problem_count, problems, countLabel(problems)) else null,
+        problem = problems > 0, onClick = { open(SettingsRoutes.BACKGROUND) })
 }
 
 @Composable
 private fun SettingsHome(
-    app: TacitApp, upkeep: Upkeep, mac: MacStatus?, resumed: Int, notify: (String) -> Unit,
+    app: TacitApp, recording: RecordingSettingsStatus, mac: MacStatus?, resumed: Int, notify: (String) -> Unit,
     open: (String) -> Unit,
 ) {
     val format = uiFormat()
@@ -292,14 +279,8 @@ private fun SettingsHome(
                 colors = SwitchDefaults.colors(checkedTrackColor = tacitColors.accent, checkedThumbColor = tacitColors.paper))
         })
         GroupDivider()
-        RecentRecordingDeletion(app, audio, connected = mac?.name != null && !mac.removed, notify)
-        GroupDivider()
-        SettingsRow(strings.text(R.string.audio_retention), value = retention?.let(format::retentionLabel),
-            onClick = { open(SettingsRoutes.RETENTION) })
+        RecordingSettingsRows(recording, open)
     }
-    // What needs a hand gets its own card between the two groups, so the rows around it never change places.
-    val problems = homeProblemRoutes(upkeep.modelsReady, upkeep.summaryProblem, upkeep.health)
-    if (problems.isNotEmpty()) UpkeepCard(problems, upkeep, open)
     GroupCard {
         val macValue = when {
             mac == null -> null
@@ -310,15 +291,29 @@ private fun SettingsHome(
         // The row keeps its name; the computer's name beside it already says it is connected.
         SettingsRow(strings.text(R.string.connect_mac), value = macValue, problem = mac?.removed == true,
             onClick = { open(SettingsRoutes.MAC) })
-        GroupDivider()
-        SettingsRow(strings.text(R.string.advanced), onClick = { open(SettingsRoutes.ADVANCED) })
     }
-    VersionLine(app, resumed)
+    GroupCard {
+        SettingsRow(strings.text(R.string.audio_retention), value = retention?.let(format::retentionLabel),
+            onClick = { open(SettingsRoutes.RETENTION) })
+        GroupDivider()
+        SettingsRow(strings.text(R.string.free_up_space), onClick = { open(SettingsRoutes.FREE_SPACE) })
+        GroupDivider()
+        SettingsRow(strings.text(R.string.phone_archive), onClick = { open(SettingsRoutes.PHONE_ARCHIVE) })
+        GroupDivider()
+        RecentOperationsRow { open(SettingsRoutes.RECENT_OPERATIONS) }
+    }
+    GroupCard {
+        AppearanceRow(app.prefs)
+        GroupDivider()
+        SoftwareUpdate(app, resumed)
+    }
+    GroupCard {
+        RecentRecordingDeletion(app, audio, connected = mac?.name != null && !mac.removed, notify)
+    }
 }
 
-/** The app version with “Check for updates”; the result stays on this line. */
 @Composable
-private fun VersionLine(app: TacitApp, resumed: Int) {
+private fun SoftwareUpdate(app: TacitApp, resumed: Int) {
     val strings = uiStrings()
     val update by app.updates.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -328,29 +323,22 @@ private fun VersionLine(app: TacitApp, resumed: Int) {
         if (activity != null) app.updates.resumePendingInstall(activity)
     }
     DisposableEffect(Unit) { onDispose { app.updates.clearManual() } }
+    val inset = Modifier.padding(horizontal = GroupTextInset)
     if (latest != null) {
-        UpdateControls(app, latest, update.install, Modifier.padding(horizontal = GroupTextInset), home = false)
-        return
-    }
-    // 版本号和上面卡片里的行文字对齐。
-    FlowRow(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = GroupTextInset), itemVerticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Caption("Tacit ${BuildConfig.VERSION_NAME}")
-        when {
-            update.manual == top.jinso.tacit.data.UpdateCheck.Manual.CHECKING ->
-                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = tacitColors.muted)
-            update.manual == top.jinso.tacit.data.UpdateCheck.Manual.UP_TO_DATE -> Caption(strings.text(R.string.up_to_date))
-            else -> {
-                if (update.manual == top.jinso.tacit.data.UpdateCheck.Manual.FAILED) {
-                    Text(strings.text(R.string.update_check_failed), color = tacitColors.attention)
-                }
-                TextButton(onClick = {
+        UpdateControls(app, latest, update.install, inset, home = false)
+    } else {
+        SoftwareUpdateRow(inset) {
+            when (update.manual) {
+                Manual.CHECKING -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = tacitColors.muted)
+                Manual.UP_TO_DATE -> Caption(strings.text(R.string.up_to_date))
+                Manual.FAILED, null -> TonalButton(strings.text(R.string.check_for_updates), {
                     app.recentOperations.record(DiagnosticButton.UPDATE_CHECK)
                     scope.launch { app.updates.checkNow() }
-                }) {
-                    Text(strings.text(R.string.check_for_updates), style = MaterialTheme.typography.bodySmall)
-                }
+                })
             }
+        }
+        if (update.manual == Manual.FAILED) {
+            Caption(strings.text(R.string.update_check_failed), inset.padding(bottom = 12.dp), tacitColors.attention)
         }
     }
 }

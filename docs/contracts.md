@@ -712,7 +712,7 @@ audio_settings(k TEXT PRIMARY KEY, v TEXT)  -- retention_days、purge_before、m
 
 ### 操作回溯与诊断包
 
-Mac「设置 › 高级 › 诊断信息 › 报告问题」与 Windows「设置 › 维护 › 诊断信息 › 报告问题」使用同一套管理接口。操作账本位于用户自己的加密库。事件字段以 `packages/diagnostics/operation-event.schema.json` 为准。每条因果链有一个 32 位十六进制 `trace_id`，每步有 16 位 `span_id` 和可空的 `parent_span_id`。`sequence` 是 Hub 接收序号，`event_at` 是发生时刻，`received_at` 是入库时刻。查询按进程内序号和步骤之间的父子关系还原顺序，互不依赖的事件再按接收序号排列。即使设备时钟回拨或结果先于开始事件入库，也能看出实际的操作顺序。
+Mac「设置 › 数据与维护 › 诊断信息 › 报告问题」与 Windows「设置 › 维护 › 诊断信息 › 报告问题」使用同一套管理接口。操作账本位于用户自己的加密库。事件字段以 `packages/diagnostics/operation-event.schema.json` 为准。每条因果链有一个 32 位十六进制 `trace_id`，每步有 16 位 `span_id` 和可空的 `parent_span_id`。`sequence` 是 Hub 接收序号，`event_at` 是发生时刻，`received_at` 是入库时刻。查询按进程内序号和步骤之间的父子关系还原顺序，互不依赖的事件再按接收序号排列。即使设备时钟回拨或结果先于开始事件入库，也能看出实际的操作顺序。
 
 | 接口 | 输入 | 返回 |
 | --- | --- | --- |

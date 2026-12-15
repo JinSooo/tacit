@@ -1,18 +1,16 @@
 package top.jinso.tacit.ui
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,12 +30,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import top.jinso.tacit.R
+import top.jinso.tacit.data.Appearance
 import top.jinso.tacit.data.DisplayMode
 import top.jinso.tacit.data.Preferences
-import top.jinso.tacit.data.ThemeAccent
 import top.jinso.tacit.ui.components.GroupCard
-import top.jinso.tacit.ui.components.GroupDivider
 import top.jinso.tacit.ui.components.GroupTextInset
+import top.jinso.tacit.ui.components.PhIcons
 import top.jinso.tacit.ui.components.SettingsRow
 
 private val ringInset = 4.dp
@@ -51,49 +49,61 @@ private fun DisplayMode.title(): Int = when (this) {
     DisplayMode.DARK -> R.string.appearance_dark
 }
 
-private fun ThemeAccent.title(): Int = when (this) {
-    ThemeAccent.JADE -> R.string.accent_jade
-    ThemeAccent.BLUE -> R.string.accent_blue
-    ThemeAccent.PLUM -> R.string.accent_plum
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AppearanceRow(prefs: Preferences) {
+    val appearance by prefs.appearance.collectAsState()
+    val strings = uiStrings()
+    var showing by rememberSaveable { mutableStateOf(false) }
+    SettingsRow(
+        strings.text(R.string.appearance),
+        value = strings.text(appearance.mode.title()),
+        onClick = { showing = true },
+    )
+    if (!showing) return
+    ModalBottomSheet(
+        onDismissRequest = { showing = false },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        containerColor = tacitColors.paper, contentColor = tacitColors.ink,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = tacitColors.faint) },
+    ) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(strings.text(R.string.appearance), Modifier.weight(1f).padding(start = 4.dp),
+                    style = MaterialTheme.typography.titleLarge)
+                IconButton(onClick = { showing = false }) {
+                    Icon(PhIcons.Close, strings.text(R.string.close), Modifier.size(20.dp), tint = tacitColors.muted)
+                }
+            }
+            DisplayModeChoices(appearance, prefs)
+        }
+    }
 }
 
 @Composable
-internal fun AppearanceSettings(prefs: Preferences) {
-    val appearance by prefs.appearance.collectAsState()
+private fun DisplayModeChoices(appearance: Appearance, prefs: Preferences) {
     val strings = uiStrings()
-    val dark = appearance.mode.dark ?: isSystemInDarkTheme()
     val lightPreview = paletteFor(appearance.accent, isDark = false)
     val darkPreview = paletteFor(appearance.accent, isDark = true)
     GroupCard {
-        Column(Modifier.padding(vertical = 12.dp)) {
-            Text(
-                strings.text(R.string.appearance),
-                Modifier.padding(horizontal = GroupTextInset),
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-            )
-            // Three equal columns across the card; the ring sits in the inset so the thumbnails line up with the title.
-            Row(
-                Modifier.padding(horizontal = GroupTextInset - ringInset, vertical = 4.dp).selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp - ringInset * 2),
-            ) {
-                DisplayMode.entries.forEach { mode ->
-                    DisplayModeChoice(
-                        label = strings.text(mode.title()),
-                        mode = mode,
-                        selected = appearance.mode == mode,
-                        light = lightPreview,
-                        dark = darkPreview,
-                        choose = { prefs.setDisplayMode(mode) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+        Row(
+            Modifier.padding(horizontal = GroupTextInset - ringInset, vertical = 16.dp).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp - ringInset * 2),
+        ) {
+            DisplayMode.entries.forEach { mode ->
+                DisplayModeChoice(
+                    label = strings.text(mode.title()),
+                    mode = mode,
+                    selected = appearance.mode == mode,
+                    light = lightPreview,
+                    dark = darkPreview,
+                    choose = { prefs.setDisplayMode(mode) },
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
-        GroupDivider()
-        SettingsRow(strings.text(R.string.theme_accent), trailing = {
-            ThemeColorChoices(appearance.accent, dark, prefs::setThemeAccent)
-        })
     }
 }
 
@@ -150,35 +160,6 @@ private fun DisplayModeChoice(
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             textAlign = TextAlign.Center,
         )
-    }
-}
-
-@Composable
-private fun ThemeColorChoices(selectedAccent: ThemeAccent, dark: Boolean, choose: (ThemeAccent) -> Unit) {
-    val strings = uiStrings()
-    val targetSize = 48.dp
-    val dotSize = 18.dp
-    val accents = ThemeAccent.entries
-    Row(Modifier.offset(x = 8.dp).selectableGroup()) {
-        accents.forEach { accent ->
-            val label = strings.text(accent.title())
-            val selected = accent == selectedAccent
-            val color = paletteFor(accent, dark).accent
-            Box(
-                Modifier.size(targetSize)
-                    .selectable(selected, role = Role.RadioButton, onClick = { choose(accent) })
-                    .semantics { contentDescription = label },
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    Modifier
-                        .then(if (selected) Modifier.border(2.dp, color, CircleShape) else Modifier)
-                        .padding(ringInset),
-                ) {
-                    Spacer(Modifier.size(dotSize).background(color, CircleShape))
-                }
-            }
-        }
     }
 }
 

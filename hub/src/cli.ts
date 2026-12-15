@@ -33,7 +33,7 @@ const startupMessages = {
   db_migration_failed: cliText("记录库升级失败。请保留现有记录库和迁移备份。", "The database upgrade failed. Keep the current database and its migration backup."),
   port_in_use: process.platform === "win32"
     ? cliText("后台服务的端口已被占用。请在设置 › 设备与连接里更换端口。", "The background service port is in use. Change it in Settings → Devices & connections.")
-    : cliText("后台服务的端口已被占用。请在设置 › 高级 › 后台服务里更换端口。", "The background service port is in use. Change it in Settings → Advanced → Background service."),
+    : cliText("后台服务的端口已被占用。请在设置 › 数据与维护 › 后台服务里更换端口。", "The background service port is in use. Change it in Settings → Data & Maintenance → Background service."),
   unknown: cliText("后台服务没能启动。点「重新准备」再试。仍然失败时，可在设置里复制诊断信息。", "The background service could not start. Click Prepare again. If it still fails, copy diagnostics from Settings."),
 };
 type StartupCode = keyof typeof startupMessages;

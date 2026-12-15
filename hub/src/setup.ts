@@ -213,7 +213,7 @@ function readJSON(file: string): any {
   try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; }
 }
 
-// Mac 的端口在“高级 › 后台服务”，Windows 设置没改版，仍在“设备与连接”。
+// Mac 的端口在“数据与维护 › 后台服务”，Windows 设置没改版，仍在“设备与连接”。
 const portInUse = (lang: Lang) => new SetupError("port_in_use", process.platform === "win32"
   ? cliText(
     "后台服务的端口被占用了。请在设置 › 设备与连接里更换端口。",
@@ -221,8 +221,8 @@ const portInUse = (lang: Lang) => new SetupError("port_in_use", process.platform
     lang,
   )
   : cliText(
-    "后台服务的端口被占用了。请在设置 › 高级 › 后台服务里更换端口。",
-    "The background service port is in use. Change it in Settings → Advanced → Background service.",
+    "后台服务的端口被占用了。请在设置 › 数据与维护 › 后台服务里更换端口。",
+    "The background service port is in use. Change it in Settings → Data & Maintenance → Background service.",
     lang,
   ));
 

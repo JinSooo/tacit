@@ -335,24 +335,25 @@ struct TimelineUpdateLine: View {
   }
 }
 
-/// 设置“关于”里的版本行：版本号 + 检查更新，结果就写在这一行。
+/// 通用 › 软件更新。版本号常驻，手动检查的结果只替换右侧操作。
 struct SettingsVersionRow: View {
   @Environment(ViewerStore.self) private var store
   let notice: UpdateNotice
 
   var body: some View {
-    SettingsRow("Tacit") {
-      HStack(spacing: 12) {
-        Text(L10n.Settings.appVersion(notice.currentVersion ?? L10n.Settings.developmentBuild)).foregroundStyle(Palette.muted)
-        if notice.canCheck { trailing }
-      }
+    SettingsRow {
+      if notice.canCheck { HStack(spacing: 12) { trailing } }
+    } label: {
+      Text(L10n.Settings.softwareUpdate)
+      Text(notice.currentVersion.map(L10n.Settings.appVersion) ?? L10n.Settings.developmentBuild)
+        .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
     }
     .onDisappear { notice.clearManualResult() }
   }
 
   @ViewBuilder private var trailing: some View {
     if let latest = notice.latest {
-      Button(L10n.Settings.updateTo(latest.version)) { notice.install() }.buttonStyle(.accentLink).fixedSize()
+      Button(L10n.Settings.updateTo(latest.version)) { notice.install() }.fixedSize()
     } else {
       switch notice.manual {
       case .checking: ProgressView().controlSize(.small)
@@ -369,6 +370,6 @@ struct SettingsVersionRow: View {
     Button(L10n.Settings.checkForUpdates) {
       store.noteDiagnosticButton(.checkUpdate)
       notice.checkNow()
-    }.buttonStyle(.accentLink).fixedSize()
+    }.fixedSize()
   }
 }

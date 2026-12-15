@@ -34,16 +34,19 @@ internal fun RecentRecordingDeletion(app: TacitApp, audio: AudioController, conn
     val scope = rememberCoroutineScope()
     var opened by remember { mutableStateOf<Long?>(null) }
     var busy by remember { mutableStateOf(false) }
-    SettingsRow(
-        strings.text(R.string.delete_recent_recordings),
-        value = if (busy) strings.text(R.string.deleting) else null,
+    TextButton(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        enabled = !busy,
         onClick = {
             if (!busy) {
                 app.recentOperations.record(DiagnosticButton.RECENT_DELETE_OPEN)
                 opened = System.currentTimeMillis()
             }
         },
-    )
+    ) {
+        Text(strings.text(if (busy) R.string.deleting else R.string.delete_recent_recordings),
+            style = MaterialTheme.typography.bodyLarge, color = tacitColors.attention)
+    }
     val now = opened ?: return
     RecentRecordingDialog(now, connected, onDismiss = { opened = null }) { from ->
         app.recentOperations.record(DiagnosticButton.RECENT_DELETE_CONFIRM)

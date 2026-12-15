@@ -34,24 +34,30 @@ class AudioCapturePreferencesTest {
         } finally { base.deleteSharedPreferences(name) }
     }
 
-    @Test fun appearanceSurvivesRestartWithoutChangingCaptureOrDeviceIdentity() {
+    @Test fun switchingDisplayModesKeepsTheExistingColorAndRecordingPreferences() {
         val base = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "appearance-test-${UUID.randomUUID()}"
         val context = object : ContextWrapper(base) {
             override fun getSharedPreferences(ignored: String, mode: Int) = base.getSharedPreferences(name, Context.MODE_PRIVATE)
         }
         try {
+            val stored = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+            assertEquals(ThemeAccent.JADE, Preferences(context).appearance.value.accent)
+            assertFalse(stored.contains("appearance.accent"))
+            // A previous version let the user pick a color.
+            stored.edit().putString("appearance.accent", "plum").commit()
             val prefs = Preferences(context)
-            assertEquals(Appearance(DisplayMode.SYSTEM, ThemeAccent.JADE), prefs.appearance.value)
+            assertEquals(Appearance(DisplayMode.SYSTEM, ThemeAccent.PLUM), prefs.appearance.value)
             prefs.audioCaptureWanted = true
             prefs.setDisplayMode(DisplayMode.DARK)
-            prefs.setThemeAccent(ThemeAccent.PLUM)
+            assertEquals(ThemeAccent.PLUM, prefs.appearance.value.accent)
             val reopened = Preferences(context)
             assertEquals(Appearance(DisplayMode.DARK, ThemeAccent.PLUM), reopened.appearance.value)
             assertEquals(prefs.device, reopened.device)
             assertTrue(reopened.audioCaptureWanted)
             reopened.setDisplayMode(DisplayMode.SYSTEM)
-            assertEquals(ThemeAccent.PLUM, Preferences(context).appearance.value.accent)
+            assertEquals(Appearance(DisplayMode.SYSTEM, ThemeAccent.PLUM), Preferences(context).appearance.value)
+            assertEquals("plum", stored.getString("appearance.accent", null))
         } finally { base.deleteSharedPreferences(name) }
     }
 

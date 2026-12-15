@@ -64,6 +64,9 @@ struct SourcesSettingsView: View {
           }
         }
       }
+      Section {
+        SettingsLinkRow(title: L10n.Settings.catchUp) { store.path.append(.settings(.catchUp)) }
+      }
     }
     .tint(accent)
     .onAppear { store.perform(.refreshExtensions) }
@@ -180,8 +183,17 @@ private struct SourceToggle: View {
   }
 }
 
+/// macOS 会保留导航栈里的页面，返回时不一定再触发 onAppear。和音频保留期一样，随导航深度刷新。
+private extension ViewerStore {
+  func audioSettings(for source: DataSourceStatus) -> CloudTranscriptionSettings? {
+    guard source.id == "audio", let app = controls as? AppDelegate else { return nil }
+    return .load(in: app.config.dataDir)
+  }
+}
+
 struct SourceListRow: View {
   @Environment(ViewerStore.self) private var store
+  @State private var transcription: CloudTranscriptionSettings?
   let source: DataSourceStatus
   var sourceHealth: HubAPI.SourceHealthStatus.Health? = nil
   private var pluginInfo: (origin: String, summary: String)? {
@@ -198,7 +210,8 @@ struct SourceListRow: View {
     let plugin = pluginInfo
     let paused = store.capture.isPaused
     let download = s.id == "audio" && !s.enabled && store.capture.needsSpeechModel
-    let overview = download ? L10n.Settings.firstSpeechModelDownload : s.overviewStatus(paused: paused)
+    let activity = download ? L10n.Settings.firstSpeechModelDownload : s.overviewStatus(paused: paused)
+    let overview = [transcription?.mode.summary, activity].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     let hint = sourceHealth?.hint(for: s, paused: paused)
     let status = overview.isEmpty && hint == nil ? plugin?.summary ?? "" : overview
     // 开关只管开关；点其余地方进详情。箭头和别的下一级行一样排在最右边，整页的箭头落在同一条线上。
@@ -219,6 +232,7 @@ struct SourceListRow: View {
     }
     .modifier(SettingsRowHighlight())
     .padding(-SettingsRowHighlight.formInset)
+    .task(id: store.path.count) { transcription = store.audioSettings(for: source) }
   }
 }
 
@@ -243,13 +257,13 @@ struct SourceDetailPage: View {
 
 struct SourceDetail: View {
   @Environment(ViewerStore.self) private var store
+  @State private var transcription: CloudTranscriptionSettings?
   let source: DataSourceStatus
 
   /// 每个数据源读什么、不读什么。
   static var summaries: [String: String] { [
     "screen": L10n.Settings.screenSourceNote,
     "ocr": L10n.Settings.screenTextSourceNote,
-    "audio": L10n.Settings.audioSourceNote,
     "wechat": L10n.Settings.wechatSourceNote,
     "agent-sessions": L10n.Settings.aiSessionSourceNote,
     "browser": L10n.Settings.browserSourceNote,
@@ -262,9 +276,9 @@ struct SourceDetail: View {
     SettingsForm {
       Section {
         let download = s.id == "audio" && !s.enabled && store.capture.needsSpeechModel
-        let summary = download ? L10n.Settings.firstSpeechModelDownload : plugin?.manifest.description ?? Self.summaries[s.id] ?? ""
+        let summary = transcription?.recordingNotice ?? plugin?.manifest.description ?? Self.summaries[s.id] ?? ""
         HStack(spacing: 16) {
-          SourceLabel(id: s.id, title: s.title, status: summary)
+          SourceLabel(id: s.id, title: s.title, status: summary, hint: download ? L10n.Settings.firstSpeechModelDownload : nil)
           Spacer(minLength: 0)
           SourceToggle(source: s)
         }
@@ -315,14 +329,16 @@ struct SourceDetail: View {
       }
       if let plugin { ExtensionDetailSettings(plugin: plugin) }
       // 先配置、再启用；查看或修改配置不读取来源，也不申请系统权限。
-      if s.id == "audio" { AudioSourceSettings() }
+      if s.id == "audio" { AudioSourceSettings(mode: transcription?.mode) }
     }
+    .task(id: store.path.count) { transcription = store.audioSettings(for: source) }
   }
 }
 
 /// 录音：麦克风、转写、原声保留（链到隐私页同一份设置）、删除全部原声。
 private struct AudioSourceSettings: View {
   @Environment(ViewerStore.self) private var store
+  let mode: CloudTranscriptionSettings.Mode?
   @State private var error: String?
   @State private var status: String?
   @State private var confirmPurge = false
@@ -348,10 +364,10 @@ private struct AudioSourceSettings: View {
         SettingsMessage(text: L10n.Settings.recordingStatus(line), warning: !L10n.Settings.isDownloadingSpeechModel(line))
       }
     }
-    if let app = store.controls as? AppDelegate {
+    if let mode {
       Section {
         SettingsLinkRow(title: TranscriptionSettingsView.title,
-                        value: TranscriptionSettingsView.label(CloudTranscriptionSettings.load(in: app.config.dataDir).mode)) {
+                        value: TranscriptionSettingsView.label(mode)) {
           store.path.append(.settings(.transcription))
         }
       }

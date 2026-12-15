@@ -217,6 +217,9 @@ import struct CollectorCore.DistillHealth
   var canRetryIssue: Bool { canKeepIssue && channel != nil }
   var canDelete: Bool { !busy && !recovering && backup?.canDelete == true }
   var canManageBackend: Bool { !isRemote || (channel == .direct && !frozen && !recovering) }
+  var canUseInviteLink: Bool {
+    !isRemote && !recovering && !frozen && !repairing && retainedAddressTarget == nil && (step == nil || step == .choose)
+  }
   static var managementNotice: String { L10n.Settings.managementDirectNotice }
   static var modelsNotice: String { L10n.Settings.modelsDirectNotice }
   var directNotice: String? {

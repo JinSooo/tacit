@@ -203,7 +203,7 @@
     <string name="models_import_folder">Import model folder</string>
     <string name="models_missing_size">Not installed, %1$s</string>
     <string name="models_in_progress">Preparing</string>
-    <string name="models_not_ready">Needs setup</string>
+    <string name="models_not_ready">Models needed</string>
     <string name="models_preparing">Speech models are being prepared. Try again later.</string>
     <string name="models_replace_folder">Change model folder</string>
     <string name="month_heading">MMMM yyyy</string>
@@ -537,15 +537,13 @@
     <string name="summary_address_https">A public service address must start with https://.</string>
     <string name="summary_address_components">Remove credentials, query parameters or the # fragment from the service address.</string>
     <string name="recording_background_limited">Battery restrictions may interrupt recording. Check background operation settings.</string>
-    <string name="advanced">Advanced</string>
+    <string name="summary_off">Off</string>
+    <string name="software_update">Software update</string>
+    <string name="current_version">Current version %1$s</string>
     <string name="appearance">Appearance</string>
     <string name="appearance_system">Follow system</string>
     <string name="appearance_light">Light</string>
     <string name="appearance_dark">Dark</string>
-    <string name="theme_accent">Theme color</string>
-    <string name="accent_jade">Jade</string>
-    <string name="accent_blue">Mist blue</string>
-    <string name="accent_plum">Plum</string>
     <string name="sync_methods">Connection options</string>
     <string name="tailscale_connect">Tailscale</string>
     <string name="tailscale_setup">Connect this phone and the computer running the Tacit background service to the same Tailscale network. You can then sync over cellular while the computer is online.</string>

@@ -219,6 +219,7 @@ import Testing
 @MainActor @Test(ChineseUITrait()) func remoteWizardPairingChecksInvitationAndWaitsForAuthenticatedTarget() async throws {
   let fixture = try WizardFixture()
   let model = fixture.model()
+  #expect(model.canUseInviteLink)
   model.start()
   #expect(model.step == .choose)
   #expect(!model.canCheck)
@@ -252,6 +253,7 @@ import Testing
   await model.checkConnection()
   #expect(fixture.lastAddress?.host == "manual.example.com")
   #expect(model.step == .target)
+  #expect(!model.canUseInviteLink)
   #expect(model.canConfirmTarget)
   #expect(model.target?.name == "山雀工作室")
   #expect(model.target?.channel == .direct)
@@ -260,6 +262,7 @@ import Testing
   await model.cancel()
   #expect(fixture.cancelled)
   #expect(model.step == nil)
+  #expect(model.canUseInviteLink)
 }
 
 @MainActor @Test func remoteWizardRequiresAcknowledgmentForEveryAffectedPhone() async throws {

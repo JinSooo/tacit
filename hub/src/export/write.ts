@@ -23,14 +23,14 @@ Open the Markdown files in \`days/\` with any text editor to read each day. \`re
 
 To restore the records into another Tacit, import this folder there. Records that already exist, and records deleted there, are skipped.
 
-- Mac: in Tacit, open Settings › Advanced › Data, click Import…, and choose this folder.
+- Mac: in Tacit, open Settings › Data & Maintenance › Text records, click Import…, and choose this folder.
 - Server, while Tacit is running: \`docker exec -it tacit-hub bun hub/src/cli.ts import "/path/inside/the/container"\`
 
 用任意文本编辑器打开 \`days/\` 下的 Markdown 文件，就能按天阅读。\`records.jsonl\` 每行一条，保存导出的全部文字记录和修正，包括每天文件里只计了条数的屏幕、浏览和应用使用记录。\`manifest.json\` 列出各文件及校验值。这些文件没有加密，请放在安全的位置。
 
 要把记录恢复到另一个 Tacit，在那边导入这个文件夹即可。已有的记录和在那边删过的记录会跳过。
 
-- Mac：在 Tacit 的「设置 › 高级 › 数据」点「导入…」，选这个文件夹。
+- Mac：在 Tacit 的「设置 › 数据与维护 › 文字记录」点「导入…」，选这个文件夹。
 - 服务器（Tacit 运行时）：\`docker exec -it tacit-hub bun hub/src/cli.ts import "/容器内的路径"\`
 `;
 

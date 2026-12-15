@@ -15,7 +15,7 @@ Tacit is designed to keep your personal history under your own control while bei
 | **Screenshots** | Memory only | Used transiently in memory for Screen text extraction and never written to disk. |
 | **Screen text** | Yes | From Mac 0.18.0, text is searchable for 48 hours after the activity ends, then cleared from the active database and search index while the app, title, URL, duration, and capture method remain. Earlier versions have no 48-hour expiry. |
 | **Original audio** | Yes (by default) | Cloud transcription sends speech clips to your chosen provider. Encrypted locally on the recording device; retained for 7 days by default (configurable to custom days or **Don't auto-delete**). |
-| **Summary model requests** | Depends on model | Sent to the provider you configure in **Settings › AI › Summary model** on Mac or **Settings › AI models** on Windows (Anthropic, OpenAI-compatible API, the model service used by your signed-in Claude Code / Codex account, or a self-hosted OpenAI-compatible endpoint). |
+| **Summary model requests** | Depends on model | Sent to the provider you configure in **Settings › AI › Summarize records** on Mac or **Settings › AI models** on Windows (Anthropic, OpenAI-compatible API, the model service used by your signed-in Claude Code / Codex account, or a self-hosted OpenAI-compatible endpoint). |
 | **Android conversation search and sharing** | Search stays on the phone | **Search** uses local transcripts and computer timelines already saved on the phone. **Share** hands the conversation text to the Android app you choose. **Copy** puts the same text on the clipboard. |
 | **AI tool queries (MCP)** | Depends on tool | Records returned by `project`, `search`, `timeline`, or `get` enter that AI tool's conversation context. |
 | **Relay mailbox (optional)** | Encrypted in transit | Carries only HPKE end-to-end encrypted envelopes and deletes them after pickup. The relay can observe timing and size, never plaintext. Can be self-hosted or disabled. |
@@ -37,7 +37,7 @@ Current summaries use screen titles only, and older task citations and encrypted
 
 Export a key backup from **Settings › General › Automatic backup** on Mac or **Settings › Maintenance** on Windows and keep it in a password manager or offline storage separate from your data directory. On a Mac using its local background service, a reminder appears on the Timeline once there are at least 1,000 records and automatic backup is off. This reminder is independent of the Setup checklist.
 
-To check an existing backup, open **Settings › Advanced › Full backup and verification › Verify text backup** on Mac or **Settings › Maintenance › Verify text backup** on Windows and choose a copy of `history.db` made after the background service was stopped. For a Mac backup, paste the exported `db-key` line or its hexadecimal key. For a Windows backup, place the matching `secrets.enc` beside the database and paste the exported master key. Tacit opens a temporary encrypted copy locally and reports the record count and dates of the oldest and newest records. Back up the original audio files separately.
+To check an existing backup, open **Settings › Data & Maintenance › Full backup and verification › Verify text backup** on Mac or **Settings › Maintenance › Verify text backup** on Windows and choose a copy of `history.db` made after the background service was stopped. For a Mac backup, paste the exported `db-key` line or its hexadecimal key. For a Windows backup, place the matching `secrets.enc` beside the database and paste the exported master key. Tacit opens a temporary encrypted copy locally and reports the record count and dates of the oldest and newest records. Back up the original audio files separately.
 
 ## Daily backups and moving to a new computer
 
@@ -49,7 +49,7 @@ A restore point contains the library as it was when saved, including quote marks
 
 ## Full backup bundles and command-line restore
 
-Use **Settings › Advanced › Full backup and verification › Full data backup** on Mac or **Settings › Maintenance › Full data backup** on Windows to choose a destination. Tacit atomically creates a new `tacit-backup-…` directory. The bundle contains the encrypted `history.db`, summarization model configuration, encrypted `secrets.enc` when the server mode has one, and a version, timezone, and SHA-256 checksum manifest. It excludes original audio, viewer caches, extension code, and plaintext keys. Tacit checks the source before and after copying so a write in progress aborts the backup, and it never overwrites an existing bundle.
+Use **Settings › Data & Maintenance › Full backup and verification › Full data backup** on Mac or **Settings › Maintenance › Full data backup** on Windows to choose a destination. Tacit atomically creates a new `tacit-backup-…` directory. The bundle contains the encrypted `history.db`, summarization model configuration, encrypted `secrets.enc` when the server mode has one, and a version, timezone, and SHA-256 checksum manifest. It excludes original audio, viewer caches, extension code, and plaintext keys. Tacit checks the source before and after copying so a write in progress aborts the backup, and it never overwrites an existing bundle.
 
 The same format is available from the CLI:
 
@@ -65,18 +65,18 @@ Restoring a backup carries over a configured Hub timezone. If the old Hub follow
 
 ## Export and import your text records
 
-To take your records elsewhere, open **Settings › Advanced › Data management › Text records** on Mac and click **Export…**. Tacit writes a folder with one Markdown file per day (overview, activities and original passages), a `records.jsonl` file with every text record, a manifest and a short readme. Private records are left out unless you tick **Include private content**. Deleted records, audio, keys and settings are never exported. The export is not encrypted, so keep it somewhere private.
+To take your records elsewhere, open **Settings › Data & Maintenance › Data management › Text records** on Mac and click **Export…**. Tacit writes a folder with one Markdown file per day (overview, activities and original passages), a `records.jsonl` file with every text record, a manifest and a short readme. Private records are left out unless you tick **Include private content**. Deleted records, audio, keys and settings are never exported. The export is not encrypted, so keep it somewhere private.
 
 **Import…** on the same row reads a Tacit export folder back. Records you already have, or have deleted, are skipped.
 
-On Android, open **Settings › Advanced › Export and import**. The phone exports only its own text records to a ZIP file and can import that file again later.
+On Android, open **Settings › Export and import**. The phone exports only its own text records to a ZIP file and can import that file again later.
 
 ## Built-in exclusions, Private records & secret blocking
 
 ### Automatic capture exclusions
 
 - **Password managers**: Screen capture automatically skips common password managers (such as Apple Passwords, Keychain Access, 1Password, Bitwarden, LastPass, Dashlane, Proton Pass, and on Windows also KeePass, KeePassXC, Enpass, RoboForm, NordPass, and system credential/lock screens). On Windows, Tacit also skips password fields and avoids screenshot text recognition in windows that contain them or in recognized remote desktop and virtual machine windows.
-- **App and website exclusions on Mac (0.18.0 and later)** apply to future screen captures and browser visits on this Mac, including subdomains. Resuming capture does not import visits made during the exclusion. Existing records stay searchable. Audio, WeChat and AI sessions have separate controls. For a browser that does not expose its address reliably, exclude the app or pause capture. Active rules are stored locally. After removal, a hash and time range remain to prevent backfill.
+- **App and website exclusions on Mac (0.18.0 and later)** apply to future screen captures and browser visits on this Mac, including subdomains. Open **Settings › Privacy › Exclude apps and websites** or **Settings › Sources › Screen and web** to edit the same list. Resuming capture does not import visits made during the exclusion. Existing records stay searchable. Audio, WeChat and AI sessions have separate controls. For a browser that does not expose its address reliably, exclude the app or pause capture. Active rules are stored locally. After removal, a hash and time range remain to prevent backfill.
 - **Private browser windows**: Detected by window title. Because browser titles vary across browsers and languages, some private windows may not be detected—pause Tacit manually before handling sensitive information.
 - **Pause anytime**: Use the menu bar left-click panel or shortcut on Mac, or the notification area tray icon on Windows, to pause all capture temporarily without changing your per-source toggles.
 
@@ -98,7 +98,7 @@ Tacit also excludes private records from Ask evidence, summaries, daily overview
 
 ### Free up space on this device
 
-In Settings, **Free up space** (under **Advanced** on a Mac or Android phone, under **Maintenance** on Windows) shows how much space you can reclaim from each of two sources. You can clear the local viewing cache and download it again the next time this device syncs. To remove recordings, review the size and confirm. Only recordings with saved transcripts qualify. You can still read the transcripts, and any recordings awaiting transcription stay on this device.
+On Mac, open **Settings › General › Free up space on this Mac**. On Android, open **Settings › Free up space**. On Windows, use **Settings › Maintenance › Free up space**. You’ll see how much space you can reclaim from each of two sources. You can clear the local viewing cache and download it again the next time this device syncs. To remove recordings, review the size and confirm. Only recordings with saved transcripts qualify. You can still read the transcripts, and any recordings awaiting transcription stay on this device.
 
 ### True deletion
 
@@ -129,7 +129,7 @@ Select text in a public original on Mac or Windows and mark the passage. Open it
 
 ### Run log retention
 
-**Settings › Advanced › Run log** on Mac (**Settings › Maintenance › Run log** on Windows) shows model summary runs, AI tool reads, and background operations. Model inputs, outputs, and project progress snapshots are stored encrypted locally for **7 days** and expire automatically. Deleting any original record clears all stored Run log bodies in the same transaction while keeping content-free metadata.
+**Settings › Data & Maintenance › Run log** on Mac (**Settings › Maintenance › Run log** on Windows) shows model summary runs, AI tool reads, and background operations. Model inputs, outputs, and project progress snapshots are stored encrypted locally for **7 days** and expire automatically. Deleting any original record clears all stored Run log bodies in the same transaction while keeping content-free metadata.
 
 Your Hub keeps encrypted operation events for up to **30 days**. They contain times, steps, counters, error categories, and opaque IDs. Under **Report a problem**, choose a time range and operation type, preview the metadata, and decide whether to copy it. The report expires with its oldest evidence. You control any copies you share.
 
@@ -137,4 +137,4 @@ Your Hub keeps encrypted operation events for up to **30 days**. They contain ti
 
 Tacit stores its data under `~/Library/Application Support/tacit/` on Mac and `%LOCALAPPDATA%\tacit-data` on Windows. Nothing is written into your source repositories.
 
-When reporting an issue, use **Settings › Advanced › Diagnostics › Preview and copy…** on Mac or **Settings › Maintenance › Diagnostics › Preview and copy…** on Windows. Diagnostics include versions, component states, counters, and fixed error categories. They exclude record text, titles, search terms, project names, and raw error details. Never share your data directory, key backup, original audio, or screenshots containing private information.
+When reporting an issue, use **Settings › Data & Maintenance › Diagnostics › Preview and copy…** on Mac or **Settings › Maintenance › Diagnostics › Preview and copy…** on Windows. Diagnostics include versions, component states, counters, and fixed error categories. They exclude record text, titles, search terms, project names, and raw error details. Never share your data directory, key backup, original audio, or screenshots containing private information.

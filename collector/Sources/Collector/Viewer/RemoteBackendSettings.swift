@@ -17,7 +17,7 @@ struct RemoteBackendSettingsSection<LocalRows: View>: View {
       } else {
         // 连接向导打开时先收起端口这些本机行，让向导紧跟在分组标题后面。
         if model.step == nil { localRows() }
-        if model.step == nil && !model.context.returning && !model.recovering && !model.frozen {
+        if model.step == nil && model.canUseInviteLink {
           SettingsRow(L10n.Settings.remoteBackendRow) {
             Button(L10n.Settings.connectEllipsis) { model.start() }.disabled(model.busy)
           }

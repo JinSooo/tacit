@@ -2,6 +2,7 @@ package top.jinso.tacit.ui
 
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -9,6 +10,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import top.jinso.tacit.BuildConfig
@@ -19,6 +21,24 @@ import top.jinso.tacit.data.DiagnosticButton
 import top.jinso.tacit.data.UpdateCheck.Install
 import top.jinso.tacit.ui.components.Caption
 import top.jinso.tacit.ui.components.TextAction
+
+/** Keep the installed version distinct from the version offered for download. */
+@Composable
+internal fun SoftwareUpdateRow(modifier: Modifier, action: @Composable () -> Unit) {
+    val strings = uiStrings()
+    FlowRow(
+        modifier.fillMaxWidth().padding(vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.padding(end = 12.dp)) {
+            Text(strings.text(R.string.software_update), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Caption(strings.text(R.string.current_version, BuildConfig.VERSION_NAME))
+        }
+        action()
+    }
+}
 
 @Composable
 internal fun UpdateControls(
@@ -39,6 +59,15 @@ internal fun UpdateStatus(
     start: () -> Unit, cancel: () -> Unit, skip: () -> Unit,
 ) {
     val strings = uiStrings()
+    if (!home) {
+        SoftwareUpdateRow(modifier) {
+            if (install == Install.Idle) {
+                val label = if (update.canInstallInApp) R.string.update_to_version else R.string.download_version
+                TextAction(strings.text(label, update.version), start, color = tacitColors.accent)
+            }
+        }
+        if (install == Install.Idle) return
+    }
     when (install) {
         is Install.Downloading -> DownloadProgress(
             if (install.received == 0L) strings.text(R.string.update_connecting, update.version)
@@ -53,17 +82,13 @@ internal fun UpdateStatus(
         else -> FlowRow(modifier.fillMaxWidth().heightIn(min = 48.dp), itemVerticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween) {
             when (install) {
-                Install.Idle -> if (home) {
+                Install.Idle -> {
                     Text(strings.text(R.string.update_available, update.version), Modifier.padding(vertical = 8.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         TextAction(strings.text(R.string.skip_this_version), skip)
                         TextAction(strings.text(if (update.canInstallInApp) R.string.update_now else R.string.download),
                             start, color = tacitColors.accent)
                     }
-                } else {
-                    Caption("Tacit ${BuildConfig.VERSION_NAME}")
-                    val label = if (update.canInstallInApp) R.string.update_to_version else R.string.download_version
-                    TextAction(strings.text(label, update.version), start, color = tacitColors.accent)
                 }
                 Install.Ready, Install.NeedsPermission -> {
                     Caption(if (install == Install.Ready) strings.text(R.string.update_ready, update.version)
