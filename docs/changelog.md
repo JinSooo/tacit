@@ -11,6 +11,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.25.0 (2026-12-15)
+
+- In conversations recorded on this Mac, a prominent play button now marks each available clip. Click the time to play or stop it.
+- Open **Settings › AI** to connect Qwen Code, Kimi Code, CodeBuddy, Qoder CLI and DeepSeek Harness if they’re installed on this Mac.
+- While Tacit writes a summary on this Mac, three lines appear one by one in the menu bar icon and disappear when it’s done.
+- When Tacit is set to Chinese, the update window now shows download and installation progress in Chinese too.
+
 ### 0.24.0 (2026-12-14)
 
 - Confirming **Delete this activity…** now closes the dialog at once, and the activity leaves the timeline, project pages and search while Tacit finishes in the background. If the deletion fails, the activity comes back with the reason. Deleting records also no longer stalls for several seconds while Tacit is organizing.
@@ -201,6 +208,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.23.0 (2026-12-15)
+
+- As on Mac, recording details now start with a short summary. Expand it to see the full text and any key points, then switch between **Conversation** and **Transcript** below.
+- Speaker names, times and play buttons sit above the text, leaving the full width for each paragraph. When audio is still available on this phone, tap play to listen or choose **Listen by line** to hear individual sentences in a merged paragraph.
+- Conversations that cross midnight still appear on the day they started. If the next day’s timeline groups part of the conversation with records from another device, tap **Conversation on this phone** to open the whole conversation.
 
 ### 0.22.0 (2026-12-14)
 
