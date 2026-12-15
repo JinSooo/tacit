@@ -95,7 +95,7 @@ extension ModelSettingsInfo {
   }
 }
 
-// LobeHub icons (MIT), shipped locally with their license. Never load artwork from a provider.
+// Local provider and tool artwork. See Resources/AIProviders/NOTICE for sources and licensing.
 struct ServiceIcon: View {
   let id: String
   var size: CGFloat = 22
@@ -105,7 +105,8 @@ struct ServiceIcon: View {
     "claude-cli": "claudecode", "claude-desktop": "claude", "codex-cli": "codex", "qwen-code": "qwen",
     "kimi-cli": "kimi", "deepseek-harness": "deepseek"]
   private static let monochrome: Set<String> = ["anthropic", "kimi", "openrouter", "bigmodel", "ark",
-    "siliconflow", "hunyuan", "qianfan", "stepfun", "mcp", "kimi-cli", "qoder"]
+    "siliconflow", "hunyuan", "qianfan", "stepfun", "mcp", "kimi-cli", "qoder",
+    "opencode", "copilot-cli", "cursor", "droid", "t3-code"]
   private static let darkQwenBlue = Color(red: 0x73 / 255, green: 0x94 / 255, blue: 1.0)
   private static var images: [String: NSImage] = [:]
 
@@ -120,7 +121,8 @@ struct ServiceIcon: View {
         .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources")
     }
     #endif
-    guard let source = folder?.appendingPathComponent("AIProviders/\(file).svg"),
+    let ext = file == "doubaowork" ? "png" : "svg"
+    guard let source = folder?.appendingPathComponent("AIProviders/\(file).\(ext)"),
           let image = NSImage(contentsOf: source) else { return nil }
     Self.images[file] = image
     return image

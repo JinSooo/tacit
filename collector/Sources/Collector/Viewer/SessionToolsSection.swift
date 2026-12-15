@@ -46,35 +46,14 @@ struct SessionToolRows: View {
   let installed: Set<String>
   let recording: Bool
   let setEnabled: (String, Bool) -> Void
-  @State private var expanded = false
 
   private func quietMinutes(_ key: String) -> Int? {
     health?.issues.first { $0.kind == "quiet_source" && $0.source == key }?.foregroundMinutes
   }
 
-  private func isKnown(_ key: String) -> Bool {
-    installed.contains(key) || sessions.scan?[key] != nil || health?.sessionLastReceived?[key] != nil
-      || quietMinutes(key) != nil || !sessions.enabled(key)
-  }
-
   var body: some View {
-    let known = AgentTools.sessionSources.filter(isKnown)
-    let others = AgentTools.sessionSources.filter { !isKnown($0) }
-    Section(L10n.text(zh: "这台 Mac 上的工具", en: "Tools on this Mac")) {
-      if known.isEmpty {
-        Text(sessions.scan == nil ? L10n.text(zh: "尚未扫描", en: "Not scanned yet")
-             : L10n.text(zh: "未找到本机会话", en: "No local sessions found")).foregroundStyle(Palette.muted)
-      }
-      ForEach(known, id: \.self) { row($0) }
-    }
-    if !others.isEmpty {
-      Section {
-        DisclosureGroup(isExpanded: $expanded) {
-          ForEach(others, id: \.self) { row($0, other: true) }
-        } label: {
-          Text(L10n.text(zh: "其他支持的工具（\(others.count)）", en: "Other supported tools (\(others.count))"))
-        }
-      }
+    Section {
+      ForEach(AgentTools.sessionSources, id: \.self) { row($0) }
     }
   }
 
@@ -92,10 +71,11 @@ struct SessionToolRows: View {
     }
   }
 
-  private func status(_ key: String) -> String {
+  private func status(_ key: String) -> String? {
     let last = Fmt.stamp(health?.sessionLastReceived?[key])
     if let last { return L10n.text(zh: "最近记录 \(last)", en: "Last recorded \(last)") }
     if !sessions.enabled(key) { return L10n.text(zh: "已关闭", en: "Off") }
+    guard installed.contains(key) || sessions.scan?[key] != nil || quietMinutes(key) != nil else { return nil }
     if !recording { return L10n.recordingPaused }
     if sessions.scan == nil { return L10n.text(zh: "尚未扫描", en: "Not scanned yet") }
     if sessions.scan?[key] == nil { return L10n.text(zh: "未找到本机会话", en: "No local sessions found") }
@@ -107,12 +87,12 @@ struct SessionToolRows: View {
       : L10n.text(zh: "已找到会话，尚无记录", en: "Sessions found, none recorded yet")
   }
 
-  @ViewBuilder private func row(_ key: String, other: Bool = false) -> some View {
+  @ViewBuilder private func row(_ key: String) -> some View {
     if let tool = AgentTools.session(source: key) {
       let notice = warning(key)
       HStack(spacing: 12) {
-        SourceGlyph(source: key, size: 22).accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 3) {
+        ServiceIcon(id: tool.id, size: 24)
+        VStack(alignment: .leading, spacing: 4) {
           Text(tool.label)
           if tool.id == "t3-code" {
             Text(L10n.text(zh: "Claude Code 和 Codex 由各自的开关控制", en: "Claude Code and Codex use their own switches"))
@@ -132,8 +112,8 @@ struct SessionToolRows: View {
           }
         }
         Spacer(minLength: 0)
-        if !other {
-          Text(status(key)).foregroundStyle(Palette.muted).multilineTextAlignment(.trailing)
+        if let detail = status(key) {
+          Text(detail).foregroundStyle(Palette.muted).multilineTextAlignment(.trailing)
             .fixedSize(horizontal: false, vertical: true)
         }
         Toggle(tool.label, isOn: Binding(get: { sessions.enabled(key) }, set: { setEnabled(key, $0) }))

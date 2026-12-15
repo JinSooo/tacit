@@ -42,6 +42,46 @@ import Testing
   #expect(AgentToolRows.listed(tools).map(\.id) == ["claude-code", "claude-desktop", "antigravity"])
 }
 
+@Test @MainActor func sessionToolsHaveDistinctLocalIconsInBothAppearances() throws {
+  for scheme in [ColorScheme.light, .dark] {
+    func rendered(_ id: String) throws -> Data {
+      let image = ImageRenderer(content: ServiceIcon(id: id, size: 24).environment(\.colorScheme, scheme))
+      image.scale = 2
+      let bitmap = NSBitmapImageRep(cgImage: try #require(image.cgImage))
+      return try #require(bitmap.representation(using: .png, properties: [:]))
+    }
+    var icons = try Set([rendered("unknown")])
+    for source in AgentTools.sessionSources {
+      let tool = try #require(AgentTools.session(source: source))
+      let unique = try icons.insert(rendered(tool.id)).inserted
+      #expect(unique, "Missing or repeated icon for \(tool.label) in \(scheme)")
+    }
+  }
+}
+
+@Test(.enabled(if: AXIsProcessTrusted(), "Requires Accessibility access to measure session switches"))
+@MainActor func sessionToolsShowAllSwitchesInStableOrderWithRoomBetweenRows() async throws {
+  let count = AgentTools.sessionSources.count
+  let rows = try await inspectSettings(width: 460, height: 1100, waitFor: { elements in
+    elements.filter { $0.role == kAXCheckBoxRole }.count == count
+  }) {
+    SettingsForm {
+      SessionToolRows(sessions: .init(), health: nil, installed: ["workbuddy.session"], recording: true) { _, _ in }
+    }
+  }
+  let switches = rows.filter { $0.role == kAXCheckBoxRole }.sorted { $0.y < $1.y }
+  try #require(switches.count == count)
+  // Detecting WorkBuddy must not move it above the other tools or hide their switches.
+  let labels = try AgentTools.sessionSources.map { source in
+    let tool = try #require(AgentTools.session(source: source))
+    return L10n.Settings.enableSource(tool.label)
+  }
+  #expect(switches.compactMap(\.label) == labels)
+  let positions = switches.map(\.y)
+  // A nested disclosure previously packed one-line rows just 30 pt apart.
+  for (top, bottom) in zip(positions, positions.dropFirst()) { #expect(bottom - top >= 40) }
+}
+
 @MainActor @Test(.enabled(if: AXIsProcessTrusted(), "Requires Accessibility access to inspect the hosted checklist"))
 func setupChecklistExposesCompletionValuesAndKeepsItsActionSeparate() async throws {
   let elements = try await inspectSettings(width: 480, height: 140) {
@@ -246,7 +286,7 @@ func perTaskModelSettingsOnlyExposeOneEditorAndKeepTheProviderCatalogClosed() as
   #expect(!elements.contains { $0.label == "MiniMax" || $0.value == "MiniMax" })
 }
 
-private typealias SettingsElement = (role: String?, label: String?, value: String?)
+private typealias SettingsElement = (role: String?, label: String?, value: String?, y: CGFloat)
 
 @MainActor private func inspectSettings<Content: View>(
   width: CGFloat, height: CGFloat, captureModelEditor: Bool = false,
@@ -281,7 +321,11 @@ private typealias SettingsElement = (role: String?, label: String?, value: Strin
         let label = read(element, kAXDescriptionAttribute) as? String ?? read(element, kAXTitleAttribute) as? String
         let value = read(element, kAXValueAttribute) as? String
         let children = read(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
-        return [(role, label, value)] + children.flatMap { elements($0, depth: depth + 1) }
+        var position = CGPoint.zero
+        if role == kAXCheckBoxRole, let raw = read(element, kAXPositionAttribute), CFGetTypeID(raw) == AXValueGetTypeID() {
+          AXValueGetValue(raw as! AXValue, .cgPoint, &position)
+        }
+        return [(role, label, value, position.y)] + children.flatMap { elements($0, depth: depth + 1) }
       }
       let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
       let windows = read(app, kAXWindowsAttribute) as? [AXUIElement] ?? []

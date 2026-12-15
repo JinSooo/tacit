@@ -19,7 +19,7 @@ For apps that already have dedicated sources (Claude Code, Codex, WeChat), scree
 
 ## AI sessions
 
-On Mac, open **Settings › Sources › AI sessions** to choose which tools to record. All 16 start on. Expand **Other supported tools** to turn off a tool before Tacit finds it. The main switch preserves your choices.
+On Mac, **Settings › Sources › AI sessions** lists all 16 tools, including those you haven’t installed. Each tool is on by default and has its own switch. The main switch preserves your choices.
 
 Turning off a tool keeps existing records. When you turn it back on, Tacit can finish saving earlier messages. It skips messages from the time the tool was off, even during a manual reimport.
 

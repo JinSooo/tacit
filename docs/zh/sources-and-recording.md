@@ -1,4 +1,4 @@
-<!-- source: docs/sources-and-recording.md @ c58b0db9f92dbe7a61435686cf0c69a05df4b63a -->
+<!-- source: docs/sources-and-recording.md @ cbb5991d11fc049be41cdbf43d055550f88c220d -->
 
 [English](../sources-and-recording.md) | 简体中文
 
@@ -21,7 +21,7 @@ Tacit 在 Mac、Windows 和 Android 上内置多种数据源。你可以在 Mac 
 
 ## AI 会话
 
-在 Mac 的 **设置 › 记录 › AI 会话** 中，可以单独选择要记录的工具。16 个工具默认都开。未发现的工具收在 **其他支持的工具** 中，也可以提前关掉。总开关保留各工具的选择。
+Mac 的 **设置 › 记录 › AI 会话** 会列出全部 16 款工具，包括尚未安装的工具。每款工具默认开启，可以单独关闭。总开关会保留你的选择。
 
 关掉某个工具后，已有记录保留。重新开启后，关闭之前还没保存的对话可能继续写入。关闭期间的消息会跳过，手动重新导入时也一样。
 
