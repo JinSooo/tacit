@@ -9,7 +9,7 @@ interface Frame { kind: "object" | "array"; context: Context; value: any; state:
 const fields: { [context: string]: Set<string> } = {
   root: new Set(["type", "sessionId", "timestamp", "cwd", "isSidechain", "isMeta", "isCompactSummary", "promptSource", "turnOrigin", "origin", "message", "payload"]),
   message: new Set(["type", "id", "cwd", "role", "channel", "recipient", "content"]),
-  data: new Set(["context", "content", "isAutopilotContinuation", "parentAgentTaskId", "parentToolCallId",
+  data: new Set(["context", "content", "isAutopilotContinuation", "hasSubmittedTask", "parentAgentTaskId", "parentToolCallId",
     "causalDependencies", "detachedFromSpawningParentSessionId", "apiCallId", "chunkIndex", "chunkCount"]),
   workspace: new Set(["cwd"]),
   providerData: new Set(["isMeta", "interactionType"]),

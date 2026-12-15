@@ -314,6 +314,7 @@ function receiptOf(value: unknown): SessionReceipt | undefined {
 
 interface Delivery {
   device: string; batchLimit: number; byteLimit?: number; running: () => boolean;
+  paused?: (source: string) => boolean;
   send: (records: RecordV1[]) => Promise<IngestResult | undefined>;
   onDiscard: () => void;
 }
@@ -554,6 +555,7 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
           }
           const frame = value as unknown as Outgoing;
           const record = { ...frame.record, device: options.device };
+          if (options.paused?.(record.source)) continue;
           const size = bytesOnWire(record, options);
           if (options.byteLimit !== undefined && outgoing.length && bytes + size > options.byteLimit && !await flush()) return;
           outgoing.push({ record, id: item.id, receipt: receiptOf(frame.receipt) });
@@ -575,17 +577,22 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
           const flush = async () => {
             if (!options.running()) return false;
             if (!outgoing.length) return true;
-            const result = await options.send(outgoing.map(item => item.record));
+            // A frozen batch can contain several sources. Hold disabled records in the
+            // encrypted retry queue, advancing the cursor atomically with the other receipts.
+            const sending = outgoing.filter(item => !options.paused?.(item.record.source));
+            const result = sending.length ? await options.send(sending.map(item => item.record))
+              : { accepted: 0, duplicates: 0, rejected: [] };
             if (!result) return false;
             const rejected = new Set(result.rejected.map(item => item.index));
-            const entries = outgoing.flatMap((item, index) => {
-              if (!rejected.has(index)) return [];
+            const sent = new Set(sending.filter((_, index) => !rejected.has(index)));
+            const entries = outgoing.flatMap(item => {
+              if (sent.has(item)) return [];
               const token = randomBytes(16).toString("hex");
               for (const hash of item.receipt?.hashes ?? []) suppressed.add(hash);
               const hour = item.receipt?.hour ?? Math.floor(Date.parse(item.record.t_start) / HOUR) * HOUR;
               return [{ token, hour, sealed: seal(activeKey, rejectionAAD(token), item), receipt: item.receipt }];
             });
-            if (getProgress().commit(header.id, { frame: index, offset }, confirmedBy(result, outgoing, rejected),
+            if (getProgress().commit(header.id, { frame: index, offset }, confirmedBy(result, sending, rejected),
               entries, Date.now())) options.onDiscard();
             outgoing = [];
             bytes = 0;

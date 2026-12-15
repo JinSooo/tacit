@@ -73,7 +73,8 @@ private fun standIn(source: String): Int = when (source) {
 
 private fun standInTone(@DrawableRes glyph: Int): SourceMarkTone = when (glyph) {
     R.drawable.src_asterisk, R.drawable.src_open_ai_logo -> SourceMarkTone.PLUM
-    R.drawable.src_globe, R.drawable.src_terminal_window, R.drawable.src_app_window, R.drawable.src_device_mobile -> SourceMarkTone.BLUE
+    R.drawable.src_globe, R.drawable.src_terminal_window, R.drawable.src_app_window,
+    R.drawable.src_device_mobile, R.drawable.src_file_text -> SourceMarkTone.BLUE
     R.drawable.src_chats_circle, R.drawable.src_chat_circle_dots -> SourceMarkTone.JADE
     else -> SourceMarkTone.NEUTRAL
 }

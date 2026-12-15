@@ -14,6 +14,7 @@ import { inspectModelConfig } from "./llm/config.ts";
 import { localDateString, localDayStartAt } from "./local-date.ts";
 import { modelUsageRows, usageTokens } from "./model-usage.ts";
 import { sourceHealth } from "./source-health.ts";
+import { AGENT_SESSION_SOURCES } from "../../packages/record/agent-tools.ts";
 
 /**
  * 中枢状态页的数据：只给计数、时间和状态，不读记录的标题和正文。
@@ -140,7 +141,7 @@ const tierRank = (tier: string) => { const i = TIERS.findIndex(value => value ==
  */
 interface GroupCache { maxRowid: number; tombstones: number; groups: Map<string, { source: string; device: string; count: number; last: number }> }
 const groupCaches = new WeakMap<HubDB, GroupCache>();
-function recordGroups(hub: HubDB) {
+function recordGroups(hub: HubDB, sourceDevice?: string) {
   const sql = hub.db;
   const maxRowid = (sql.prepare("SELECT MAX(rowid) AS n FROM records").get() as { n: number | null }).n ?? 0;
   const tombstones = (sql.prepare("SELECT COUNT(*) AS n FROM tombstones").get() as { n: number }).n;
@@ -168,7 +169,13 @@ function recordGroups(hub: HubDB) {
     return [...merged].sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
       .map(([k, m]) => ({ [column]: k, count: m.count, last_received: (received.get(m.last) as { t_received: string } | undefined)?.t_received ?? null }));
   };
-  return { bySource: merge("source") as { source: string; count: number; last_received: string | null }[], byDevice: merge("device") as { device: string; count: number; last_received: string | null }[], tombstones };
+  const sessionLastReceived: Record<string, string> = {};
+  if (sourceDevice) for (const g of cache.groups.values()) {
+    if (g.device !== sourceDevice || !AGENT_SESSION_SOURCES.has(g.source)) continue;
+    const row = received.get(g.last) as { t_received: string } | undefined;
+    if (row) sessionLastReceived[g.source] = row.t_received;
+  }
+  return { bySource: merge("source") as { source: string; count: number; last_received: string | null }[], byDevice: merge("device") as { device: string; count: number; last_received: string | null }[], tombstones, sessionLastReceived };
 }
 
 export function hubStatus(hub: HubDB, options: {
@@ -200,7 +207,7 @@ export function hubStatus(hub: HubDB, options: {
   const timezone = timezoneStatus({ env: options.env, dataDir, mode, processTimezone: options.processTimezone });
   const { transcription, transcription_disabled, collector } = collectorSnapshot(sql, file, now);
 
-  const { bySource, byDevice, tombstones } = recordGroups(hub);
+  const { bySource, byDevice, tombstones, sessionLastReceived } = recordGroups(hub, options.sourceDevice);
 
   const today = localDateString(now);
   const dayStart = localDayStartAt(now);
@@ -277,7 +284,10 @@ export function hubStatus(hub: HubDB, options: {
       by_source: bySource,
       by_device: byDevice,
     },
-    source_health: sourceHealth(hub, now, options.sourceDevice),
+    source_health: {
+      ...sourceHealth(hub, now, options.sourceDevice),
+      ...(Object.keys(sessionLastReceived).length ? { session_last_received: sessionLastReceived } : {}),
+    },
     distill: {
       enabled_at: time(state("enabled_ms")),
       heartbeat_at: time(state("heartbeat_at")),

@@ -31,7 +31,10 @@ function parse(row: MessageRow, parts: () => Iterable<PartRow>): Parsed | null {
   const role = data?.role;
   if (role !== "user" && role !== "assistant") return unknown;
   if (data!.summary === true || data!.agent === "compaction" || data!.mode === "compaction") return ignored;
-  if (role === "assistant" && !Number.isFinite(data!.time?.completed)) return null;
+  if (role === "assistant") {
+    if (data!.error || data!.finish === "tool-calls" || data!.finish === "tool_calls") return ignored;
+    if (!Number.isFinite(data!.time?.completed)) return null;
+  }
   // time_created 是上游逐条写入的 Unix 毫秒，与 data.time.created 一致。
   if (!Number.isFinite(row.created)) return unknown;
   const texts: string[] = [];

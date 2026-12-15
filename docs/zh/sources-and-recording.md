@@ -1,10 +1,10 @@
-<!-- source: docs/sources-and-recording.md @ 708fd3acb197090b6699a6f8254e263cd72c40a2 -->
+<!-- source: docs/sources-and-recording.md @ c58b0db9f92dbe7a61435686cf0c69a05df4b63a -->
 
 [English](../sources-and-recording.md) | 简体中文
 
 # 数据源与录音
 
-先确认[哪些 AI 会话可以记录](#ai-编程会话)，或查看[什么情况下会转写](#什么情况下会转写)。某个来源没有记录时，先看[排查步骤](troubleshooting.md#没有记录或某个来源缺失)。
+先确认[哪些 AI 会话可以记录](#ai-会话)，或查看[什么情况下会转写](#什么情况下会转写)。某个来源没有记录时，先看[排查步骤](troubleshooting.md#没有记录或某个来源缺失)。
 
 Tacit 在 Mac、Windows 和 Android 上内置多种数据源。你可以在 Mac 的 **设置 › 记录**（屏幕文字、截图识字和浏览器在“屏幕和网页”里）或 Windows 的 **设置 › 数据源** 单独开启或关闭每一个来源；停用后，Tacit 不会读取它，也不会申请它对应的系统权限。
 
@@ -19,25 +19,35 @@ Tacit 在 Mac、Windows 和 Android 上内置多种数据源。你可以在 Mac 
 
 对于已有专门来源的应用（如 Claude Code、Codex、微信），屏幕采集只记应用名、窗口标题和时长，不重复存正文。
 
-## AI 编程会话
+## AI 会话
 
-Tacit 内置了 10 个 AI 编程工具的只读会话读取器：
+在 Mac 的 **设置 › 记录 › AI 会话** 中，可以单独选择要记录的工具。16 个工具默认都开。未发现的工具收在 **其他支持的工具** 中，也可以提前关掉。总开关保留各工具的选择。
+
+关掉某个工具后，已有记录保留。重新开启后，关闭之前还没保存的对话可能继续写入。关闭期间的消息会跳过，手动重新导入时也一样。
+
+下表列出 Mac 能读取的本地会话。Windows 支持其中未标 Mac 的 10 项。
 
 | 工具 | 来源标识 | 说明 |
 | --- | --- | --- |
 | **Claude Code** | `claude_code.session` | 本地会话日志 |
 | **Codex** | `codex.session` | 本地会话日志 |
 | **Antigravity** | `antigravity.session` | 独立安装的本地会话（由其他程序托管的目录如 T3 托管会话自动跳过） |
+| **T3 Code**（Mac） | `t3_code.session` | 由 T3 托管的 Claude Code 和 Codex 用各自的开关，其余提供方的主会话用此开关 |
 | **OpenCode** | `opencode.session` | 本地会话日志 |
-| **CodeBuddy** | `codebuddy.session` | 本地会话日志 |
-| **WorkBuddy** | `workbuddy.session` | 本地会话日志 |
+| **CodeBuddy** | `codebuddy.session` | CodeBuddy Code 的本地记录，未验证 IDE 内的所有入口 |
+| **WorkBuddy** | `workbuddy.session` | Mac 默认目录为 `~/.workbuddy/projects/` |
 | **Copilot CLI** | `copilot_cli.session` | 本地会话日志 |
 | **Droid** | `droid.session` | 本地会话日志 |
 | **Qwen Code** | `qwen_code.session` | 本地会话日志 |
 | **Gemini CLI** | `gemini_cli.session` | 本地会话日志 |
+| **千问办公**（Mac） | `qwenwork.session` | 桌面端本地会话，与 Qwen Code 分开 |
+| **豆包工作**（Mac） | `doubaowork.session` | 只记录本机缓存里带时间的消息。部分版本只缓存标题 |
+| **TRAE**（Mac） | `trae.session` | 只记录能直接读到正文的本机对话，无法读取加密的智能体会话 |
+| **Cursor**（Mac） | `cursor.session` | 当前会话分支中带时间的消息 |
+| **VS Code Copilot Chat**（Mac） | `vscode_copilot.session` | 项目和空窗口里的本地 Copilot 对话，与 Copilot CLI 分开 |
 
 > [!NOTE]
-> 读不出逐条时刻或分不清谁在说话的工具（例如 Cursor、Kimi CLI）不会自动读会话进时间线，但仍可通过 MCP 接入查询历史。见[AI 工具与模型](ai-tools-and-models.md)。
+> Tacit 只记录能确认说话人和时间的消息。提示“本机没有可读取的对话正文”时，应用可能只存了标题，或把对话放在加密库里。Tacit 不解密聊天库。记录会话与[允许 AI 工具查询历史](ai-tools-and-models.md)分开设置。
 
 会话采集的工作细节：
 
@@ -45,7 +55,9 @@ Tacit 内置了 10 个 AI 编程工具的只读会话读取器：
 - 从 Mac 0.21.0 起，Claude Code 或 Codex 标出最终回复后，Tacit 会在下一次扫描时收录到这条回复为止。紧接着的新问题留在下一批。其他情况仍等会话安静满 3 分钟，或最早一条待发送消息等满 15 分钟。
 - Mac 0.21.0 会跳过 Codex 标记的自动审批会话，升级前还没发出的这类内容也会跳过。已保存的原文保留。你在普通会话里讨论审批时，Tacit 照常记录。
 - 在场时长按含真实用户输入的轮次计算（单条输入最多计 30 分钟）。自动续跑、定时任务、压缩摘要和评测会话计为 0 时长，不进简约时间线，但原文仍可搜索。
-- 如果某个上游工具改动了本地日志格式，Mac 的 **设置 › 记录**（Windows 是 **设置 › 数据源**）会给出“会话格式可能已变化”的提示，不会悄悄漏掉记录。
+- **上次扫描** 只说明这一轮有没有新增，**最近记录** 显示这台 Mac 的会话最后一次成功保存的时间。遇到无法识别的会话或暂时读不了的数据库，先看对应工具旁的提示。
+- 如果应用在前台累计使用较久却没记到对话，Tacit 会提醒你核对。这个判断依赖屏幕活动和能单独识别的应用，无法覆盖所有终端工具。只打开应用查看旧对话也可能触发提醒。Cursor、TRAE 和 VS Code 也用来写代码，单凭使用时长不会触发提醒。
+- 旧版可能漏掉 WorkBuddy、CodeBuddy 的数字时间和部分 Copilot CLI 提问。升级后，正常扫描会尝试补读最近 7 天内仍在原始日志里的消息。更早的对话可以在 **设置 › 记录 › 补录与整理历史** 里导入全部历史，这也会导入浏览器历史。
 
 ## 录音与本机转写
 

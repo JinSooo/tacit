@@ -36,7 +36,12 @@ function parseGeminiEvent(event: Json | null, hasSession: boolean): Parsed {
   if (systemTypes.has(event.type)) return ignored;
   if (event.type !== "user" && event.type !== "gemini") return unknown;
   if (typeof event.id !== "string" || !event.id) return unknown;
-  const parts = Array.isArray(event.content) ? event.content : [event.content];
+  let parts = Array.isArray(event.content) ? event.content : [event.content];
+  // Gemini CLI writes a synthetic first user message with the directory listing.
+  if (event.type === "user") parts = parts.filter(part => {
+    const text = typeof part === "string" ? part : part?.text;
+    return typeof text !== "string" || !/^\s*<session_context>[\s\S]*<\/session_context>\s*$/.test(text);
+  });
   return parseGenaiParts(event.type === "user" ? "user" : "assistant", event.timestamp, parts, hasSession);
 }
 

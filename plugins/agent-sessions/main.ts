@@ -3,6 +3,7 @@ import type { Lang } from "../../packages/i18n/language.ts";
 import { dataDirOf, repositoryPath, windowsPathContains } from "../../packages/platform/paths.ts";
 import { capturePrefix } from "../../packages/record/capture-prefix.ts";
 import { PENDING_BYTES, PENDING_MESSAGES, receiptHash } from "../../packages/record/session-delivery.ts";
+import { sessionPaused, sessionPauses, type SessionPauses, type SessionScan } from "../../packages/record/session-capture.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -23,11 +24,14 @@ const PENDING_LIMIT = "当前会话待保存内容超过上限，关闭后重试
 interface SessionWarnings { unrecognized?: number; damaged?: number }
 interface Bucket { part: number; messages: Message[]; hashes?: (string | null)[]; legacyRecoveryNamespace?: string }
 interface Session { provider: string; id: string; cwd: string | null; providerInstance?: string; seen: { [hour: string]: string[] }; buckets: { [hour: string]: Bucket }; mtime: number; lastActivity?: number }
-interface FileProgress { offset: number; mtime: number; size: number; identity: string; session: string | null; cwd?: string | null; skipped?: true; skipVersion?: number }
+interface FileProgress {
+  offset: number; mtime: number; size: number; identity: string; session: string | null; cwd?: string | null;
+  skipped?: true; skipVersion?: number; readerVersion?: number; formatIssue?: true; source?: string;
+}
 export interface RecoveryWindow { start: number; end: number }
 export interface State {
   version: 2; since: number; replaySince: number; files: { [file: string]: FileProgress };
-  sessions: { [id: string]: Session }; databases?: { [file: string]: DatabaseProgress };
+  sessions: { [id: string]: Session }; databases?: { [file: string]: DatabaseProgress & { source?: string } };
   recoveryWindows?: RecoveryWindow[]; recovering?: RecoveryWindow; recoveryNamespace?: string;
 }
 export interface SessionReceipt { hour: number; hashes: string[]; stableRef?: true }
@@ -35,7 +39,13 @@ export interface SessionReceipt { hour: number; hashes: string[]; stableRef?: tr
 function inRecoveryWindow(hour: number, window: RecoveryWindow) {
   return hour <= window.end && hour + HOUR > window.start;
 }
-export interface Options extends SessionDirectories { device: string; platform?: NodeJS.Platform; pathExists?: (file: string) => boolean; lang?: Lang; now?: number; since?: number; state?: State; confirmed?: string[]; excludeDirs?: string[]; onRecord?: (record: RecordV1, receipt: SessionReceipt) => void | Promise<void>; onWarning?: (message: string) => void; onDiagnostics?: (warnings: SessionWarnings) => void }
+export interface Options extends SessionDirectories {
+  device: string; platform?: NodeJS.Platform; pathExists?: (file: string) => boolean; lang?: Lang; now?: number;
+  since?: number; state?: State; confirmed?: string[]; excludeDirs?: string[]; pauses?: SessionPauses;
+  onRecord?: (record: RecordV1, receipt: SessionReceipt) => void | Promise<void>;
+  onWarning?: (message: string) => void; onDiagnostics?: (warnings: SessionWarnings) => void;
+  onScan?: (scan: SessionScan) => void;
+}
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const messageHash = ({ time, role, text }: Message) => digest([time, role, text]);
@@ -147,6 +157,10 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   let damaged = 0, parsed = 0, unrecognized = 0, unrecognizedFile = false;
   const deferredDirectories: string[] = [];
   const deferredSessions = new Set<string>();
+  const pauses = options.pauses ?? {};
+  const active = adapters.filter(adapter => !sessionPaused(pauses, adapter.tool.source));
+  const scanStatus: SessionScan = {};
+  const sourceOf = (session: Session) => adaptersByCheckpointKey.get(session.provider)!.tool.source;
   const deferDirectory = (directory: string) => {
     const prefix = directory + path.sep;
     deferredDirectories.push(prefix);
@@ -158,6 +172,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   // 窗口内已输出过的消息靠 seen 跳过，更早的靠 hub 按 source_ref 去重；state 的增量游标不倒退。
   const rescan = options.state !== undefined && options.since !== undefined;
   const floor = rescan ? options.since! : Math.max(state.since, state.replaySince);
+  const repairFloor = Math.max(state.since, state.replaySince, now - 7 * 86400_000);
   const confirmed = new Set(options.confirmed);
   const wasConfirmed = (key: string, hash: string) => confirmed.size > 0 && confirmed.has(receiptHash(key, hash));
   const seen = new Map<string, Set<string>>();
@@ -170,7 +185,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     return id;
   };
   const queueMessage = (key: string, session: Session, message: Message | undefined, appended = false, turnComplete = false) => {
-    if (!message || message.time < floor) return;
+    if (!message || message.time < floor || sessionPaused(pauses, sourceOf(session), message.time)) return;
     session.lastActivity = Math.max(session.lastActivity ?? session.mtime, message.time);
     const hash = messageHash(message);
     if (wasConfirmed(key, hash)) return;
@@ -189,13 +204,18 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   };
   // A deferred session keeps its original checkpoint, so only replace waiting
   // arrays when processing the corresponding buckets below.
-  for (const [key, session] of Object.entries(state.sessions)) for (const bucket of Object.values(session.buckets)) {
-    for (const [index, message] of bucket.messages.entries()) {
-      const hash = bucket.hashes?.[index] ?? (message.redactions ? null : messageHash(message));
-      if (!hash || !wasConfirmed(key, hash)) add(bucket, message, hash);
+  for (const [key, session] of Object.entries(state.sessions)) {
+    if (sessionPaused(pauses, sourceOf(session))) { deferredSessions.add(key); continue; }
+    for (const bucket of Object.values(session.buckets)) {
+      for (const [index, message] of bucket.messages.entries()) {
+        const hash = bucket.hashes?.[index] ?? (message.redactions ? null : messageHash(message));
+        if (!hash || !wasConfirmed(key, hash)) add(bucket, message, hash);
+      }
     }
   }
-  for (const adapter of adapters) if ("files" in adapter) for (const sessionFile of adapter.files(options, deferDirectory)) {
+  for (const adapter of active) if ("files" in adapter) for (const sessionFile of adapter.files(options, deferDirectory)) {
+    const source = adapter.tool.source;
+    scanStatus[source] ??= "found";
     const provider = adapter.checkpointKey;
     const file = sessionFile.path;
     const metadata = sessionFile.session;
@@ -210,9 +230,16 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     if (!old && stat.mtimeMs < (rescan ? floor : state.since)) continue;
     const identity = `${stat.dev}:${stat.ino}`;
     const staleSkip = old?.skipped && (!adapter.skipSession || old.skipVersion !== adapter.skipSessionVersion);
-    const reset = staleSkip || (rescan && stat.mtimeMs >= floor) || (file.endsWith(".zst") && (stat.size !== old?.size || stat.mtimeMs !== old?.mtime)) || !old || old.identity !== identity || stat.size < old.size || (stat.size === old.size && stat.mtimeMs !== old.mtime);
+    const repair = !rescan && old && adapter.readerVersion !== undefined && old.readerVersion !== adapter.readerVersion
+      && old.identity === identity && stat.mtimeMs >= repairFloor;
+    const reset = repair || staleSkip || (rescan && stat.mtimeMs >= floor) || (file.endsWith(".zst") && (stat.size !== old?.size || stat.mtimeMs !== old?.mtime)) || !old || old.identity !== identity || stat.size < old.size || (stat.size === old.size && stat.mtimeMs !== old.mtime);
     const fallback = sessionFile.fallbackSessionId;
     const progress: FileProgress = reset ? { offset: 0, mtime: stat.mtimeMs, size: stat.size, identity, session: old?.session ?? (fallback ? `${provider}:${fallback}` : null), cwd: old?.cwd ?? null } : { ...old };
+    progress.source = source;
+    // A manual import with a narrower date range must not cancel the next incremental repair.
+    if (adapter.readerVersion !== undefined && (!rescan || floor <= repairFloor || old?.readerVersion === adapter.readerVersion)) {
+      progress.readerVersion = adapter.readerVersion;
+    }
     // An older reader may have queued a machine conversation that is now excluded.
     // Check its header even if the log stopped growing before the upgrade.
     if (adapter.skipFileHeader && old?.session && Object.values(state.sessions[old.session]?.buckets ?? {}).some(b => b.messages.length)) {
@@ -236,13 +263,13 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     const retryFragments = adapter.readEvents && quiet && progress.offset < stat.size;
     // 未修改文件通常只检查待关闭桶。分片读取器还需要在安静时处理未完成的片段。
     if (!progress.skipped && (reset || stat.size !== old?.size || stat.mtimeMs !== old?.mtime || retryFragments)) {
-      let fileParsed = 0, fileUnknown = 0;
+      let fileParsed = 0, fileUnknown = 0, invalidMessage = false, readableMessage = false;
       const events = adapter.readEvents
         ? adapter.readEvents(file, progress.offset, stat.size, quiet)
         : readEvents(file, progress.offset, stat.size, adapter.additionalRootFields, adapter.additionalMessageFields, adapter.genaiParts, adapter.skipFileHeader);
       for await (const line of events) {
         progress.offset = line.end;
-        if (line.damaged) { damaged++; continue; }
+        if (line.damaged) { damaged++; invalidMessage = true; continue; }
         const event = line.event;
         if (event === undefined) continue;
         const id = adapter.sessionId?.(event, sessionFile);
@@ -255,6 +282,8 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
           break;
         }
         const result = adapter.parse(event, !!progress.session);
+        if (result.message) readableMessage = true;
+        else if (!result.recognized && event && ["message", "user", "assistant", "user.message", "assistant.message"].includes(event.type)) invalidMessage = true;
         fileParsed++;
         if (!result.recognized) fileUnknown++;
         if (!progress.session || !event) continue;
@@ -263,17 +292,23 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
         if (typeof cwd === "string") session.cwd = cwd;
         progress.cwd = session.cwd;
         const appended = rescan && !!old && old.identity === identity && stat.size > old.size && line.end > old.offset;
+        if (repair && line.end <= old.offset && result.message && result.message.time < repairFloor) continue;
         queueMessage(progress.session, session, result.message, appended, result.turnComplete);
       }
       parsed += fileParsed;
       unrecognized += fileUnknown;
+      if (readableMessage) delete progress.formatIssue;
+      else if (invalidMessage || fileUnknown >= 20 && fileUnknown === fileParsed) progress.formatIssue = true;
       if (fileUnknown >= 20 && fileUnknown === fileParsed) unrecognizedFile = true;
     }
+    if (progress.formatIssue && stat.mtimeMs >= now - 86400_000) scanStatus[source] = "unrecognized";
     progress.mtime = stat.mtimeMs; progress.size = stat.size;
     state.files[file] = progress;
   }
-  for (const adapter of adapters) if ("databases" in adapter) for (const database of adapter.databases(options)) {
+  for (const adapter of active) if ("databases" in adapter) for (const database of adapter.databases(options)) {
     const { path: file, session: metadata, deferred } = database;
+    const source = adapter.tool.source;
+    if (!fs.existsSync(file)) continue;
     const provider = adapter.checkpointKey;
     const sessionKey = metadata && `${provider}:${metadata.id}`;
     if (metadata?.subagent && sessionKey) {
@@ -285,13 +320,16 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     if (!scan || scan === "format-changed") {
       if (sessionKey) deferredSessions.add(sessionKey);
     }
-    if (!scan) continue;
+    if (!scan) { scanStatus[source] = "unavailable"; continue; }
     if (scan === "format-changed") {
+      scanStatus[source] = "unrecognized";
       unrecognized++;
       unrecognizedFile = true;
       continue;
     }
-    (state.databases ??= {})[file] = scan.progress;
+    (state.databases ??= {})[file] = { ...scan.progress, source };
+    if (scan.progress.visibility === "no_transcript") scanStatus[source] ??= "no_transcript";
+    else if (!scan.progress.visibility && (!scanStatus[source] || scanStatus[source] === "no_transcript")) scanStatus[source] = "found";
     const existing = sessionKey && state.sessions[sessionKey];
     if (existing && metadata?.cwd !== undefined) existing.cwd = metadata.cwd;
     for (const sessionId of scan.discardedSessions ?? []) delete state.sessions[`${provider}:${sessionId}`];
@@ -307,13 +345,16 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     }
     parsed += scan.rows.length;
     unrecognized += databaseUnknown;
+    if (databaseUnknown && databaseUnknown === scan.rows.length) scanStatus[source] = "unrecognized";
     if (databaseUnknown >= 20 && databaseUnknown === scan.rows.length) unrecognizedFile = true;
   }
-  for (const file of Object.keys(state.files)) {
-    if (!deferredDirectories.some(prefix => file.startsWith(prefix)) && !fs.existsSync(file)) delete state.files[file];
+  // Older cursors have no owner. Leave them alone until all readers are enabled or we know their owner.
+  const canCheck = (source?: string) => source ? !sessionPaused(pauses, source) : active.length === adapters.length;
+  for (const [file, progress] of Object.entries(state.files)) {
+    if (canCheck(progress.source) && !deferredDirectories.some(prefix => file.startsWith(prefix)) && !fs.existsSync(file)) delete state.files[file];
   }
-  for (const file of Object.keys(state.databases ?? {})) {
-    if (!fs.existsSync(file)) delete state.databases![file];
+  for (const [file, progress] of Object.entries(state.databases ?? {})) {
+    if (canCheck(progress.source) && !fs.existsSync(file)) delete state.databases![file];
   }
   // 同一会话可能同时出现在活动目录和归档目录，统一去重、分桶和计算最近修改时间。
   // 保留已移走文件的最近活动时间，避免把仍有待输出内容的会话误判为空。
@@ -354,6 +395,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   for (const [key, session] of Object.entries(state.sessions)) {
     if (deferredSessions.has(key)) continue;
     const excluded = isExcluded(session.cwd);
+    const source = sourceOf(session);
     for (const [hour, bucket] of Object.entries(session.buckets).sort(([a], [b]) => Number(a) - Number(b))) {
       const id = bucketIds.get(bucket);
       if (id === undefined) {
@@ -375,6 +417,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
           await emitBucket(options, session, hour, bucket, buffer.messages(id, range), recovered, expired);
         }
         if (waiting.has(id)) {
+          if (scanStatus[source] === "found") scanStatus[source] = "waiting";
           bucket.hashes = [];
           for (const { message, hash } of buffer.messages(id, end ? { after: end } : undefined)) {
             bucket.messages.push(message);
@@ -423,6 +466,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     warn(cliText(`跳过 ${damaged} 行损坏数据`, `Skipped ${damaged} damaged log ${damaged === 1 ? "line" : "lines"}.`, lang));
   }
   if (warnings.unrecognized || warnings.damaged) options.onDiagnostics?.(warnings);
+  options.onScan?.(scanStatus);
   return state;
 }
 
@@ -438,14 +482,16 @@ if (import.meta.main) {
       : args.stateFile && fs.existsSync(args.stateFile) ? JSON.parse(fs.readFileSync(args.stateFile, "utf8")) : null;
     const { confirmed, ...state } = input ?? { confirmed: undefined };
     let sessionWarnings: SessionWarnings | undefined;
+    let sessionTools: SessionScan | undefined;
     const checkpoint = await collect({
+      pauses: sessionPauses(), onScan: scan => { sessionTools = scan; },
       device: args.device, since: args.since?.getTime(), state: input ? state as State : undefined, confirmed, lang: cliLanguage(),
       onRecord: (record, receipt) => new Promise<void>((resolve, reject) => {
         process.stdout.write(JSON.stringify({ type: "record", record, receipt: fromRunner ? receipt : undefined }) + "\n", error => error ? reject(error) : resolve());
       }),
       onDiagnostics: warnings => { sessionWarnings = warnings; },
     });
-    process.stdout.write(JSON.stringify({ type: "checkpoint", state: checkpoint, sessionWarnings }) + "\n");
+    process.stdout.write(JSON.stringify({ type: "checkpoint", state: checkpoint, sessionWarnings, sessionTools }) + "\n");
   } catch (error) {
     // 不回显日志行、JSON.parse 的片段或文件路径，避免泄露真实数据。
     const message = error instanceof Error ? error.message : "";

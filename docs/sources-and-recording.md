@@ -17,25 +17,35 @@ Tacit weighs sources by how closely they reflect your own intent:
 
 For apps that already have dedicated sources (Claude Code, Codex, WeChat), screen capture records only the app name, window title, and duration—never duplicate screen text.
 
-## AI coding sessions
+## AI sessions
 
-Tacit includes read-only session readers for ten AI coding tools:
+On Mac, open **Settings › Sources › AI sessions** to choose which tools to record. All 16 start on. Expand **Other supported tools** to turn off a tool before Tacit finds it. The main switch preserves your choices.
+
+Turning off a tool keeps existing records. When you turn it back on, Tacit can finish saving earlier messages. It skips messages from the time the tool was off, even during a manual reimport.
+
+Mac reads the local sessions listed below. Windows supports the ten entries without a Mac label.
 
 | Tool | Source ID | Notes |
 | --- | --- | --- |
 | **Claude Code** | `claude_code.session` | Local session logs |
 | **Codex** | `codex.session` | Local session logs |
 | **Antigravity** | `antigravity.session` | Standalone local sessions (externally managed directories such as T3-managed Antigravity are skipped) |
+| **T3 Code** (Mac) | `t3_code.session` | Claude Code and Codex use their own switches. This switch covers top-level sessions with other providers. |
 | **OpenCode** | `opencode.session` | Local session logs |
-| **CodeBuddy** | `codebuddy.session` | Local session logs |
-| **WorkBuddy** | `workbuddy.session` | Local session logs |
+| **CodeBuddy** | `codebuddy.session` | Local CodeBuddy Code logs. Coverage of IDE integrations is unverified. |
+| **WorkBuddy** | `workbuddy.session` | Default Mac location is `~/.workbuddy/projects/` |
 | **Copilot CLI** | `copilot_cli.session` | Local session logs |
 | **Droid** | `droid.session` | Local session logs |
 | **Qwen Code** | `qwen_code.session` | Local session logs |
 | **Gemini CLI** | `gemini_cli.session` | Local session logs |
+| **千问办公 (QwenWork)** (Mac) | `qwenwork.session` | Local desktop sessions, separate from Qwen Code |
+| **豆包工作 (Doubao Work)** (Mac) | `doubaowork.session` | Only dated messages in the local conversation cache. Some versions cache titles only. |
+| **TRAE** (Mac) | `trae.session` | Local chat history with readable message text. Encrypted agent sessions are unavailable. |
+| **Cursor** (Mac) | `cursor.session` | Dated messages on the active conversation branch |
+| **VS Code Copilot Chat** (Mac) | `vscode_copilot.session` | Local Copilot chats in workspaces and empty windows, separate from Copilot CLI |
 
 > [!NOTE]
-> Tools without per-message timestamps or clear speaker separation (such as Cursor and Kimi CLI) are not read into the Timeline automatically, though they can still connect via MCP to query your history. See [AI tools & models](ai-tools-and-models.md).
+> Tacit only saves messages with a known speaker and time. **No readable local transcript** means the app may keep only a title, an encrypted database or a partial local cache. Tacit leaves encrypted chats alone. Recording a session is independent of letting an [AI tool query your history](ai-tools-and-models.md).
 
 How session capture works:
 
@@ -43,7 +53,9 @@ How session capture works:
 - Starting with Tacit 0.21.0 on Mac, when Claude Code or Codex marks a reply as final, Tacit saves the exchange through that reply on the next scan. A new question stays in the next batch. Otherwise, Tacit still waits for 3 quiet minutes or until the oldest pending message has waited 15 minutes.
 - On Mac, Tacit 0.21.0 skips sessions Codex marks as automated approval reviews, including pending messages from before the upgrade. Saved originals stay in your history. Regular conversations about approvals are still recorded.
 - Presence duration counts active turns with real user input (capped at 30 minutes per input). Automated continuation runs, scheduled tasks, compaction summaries, and evaluation sessions are counted as 0 duration and excluded from the Simple timeline while remaining searchable.
-- If an upstream tool changes its local log format, Tacit shows a status notice in **Settings › Sources** instead of silently dropping records.
+- **Last scan** reports what changed in one scan. **Last recorded** shows when a session from this Mac was last saved. Look beside the tool for unrecognized sessions or a temporarily unreadable database.
+- If an app stays in the foreground without a matching conversation, Tacit may ask you to check it. This relies on screen activity and a distinct app identity. Reading an old chat can trigger the notice. It does not cover every terminal tool. For Cursor, TRAE and VS Code, editing time alone never triggers the notice.
+- Earlier versions could miss numeric timestamps in WorkBuddy and CodeBuddy or skip some Copilot CLI prompts. After an upgrade, a regular scan tries to recover missed messages from the last seven days if the logs still exist. For older sessions, open **Settings › Sources › Import and summarize history**. Importing all available history also imports browser history.
 
 ## Recording & local transcription
 

@@ -119,12 +119,13 @@ struct SourceBadge: View {
 }
 
 extension HubAPI.SourceHealthStatus.Health {
-  func hint(for source: DataSourceStatus, paused: Bool, lang: AppLanguage = .current) -> String? {
+  func hint(for source: DataSourceStatus, paused: Bool, sessions: SessionCapture = .init(), lang: AppLanguage = .current) -> String? {
     guard source.enabled, !paused else { return nil }
     switch source.id {
     case "agent-sessions":
       let tools = issues.compactMap { issue -> String? in
         guard issue.kind == "quiet_source", let tool = issue.tool, let minutes = issue.foregroundMinutes else { return nil }
+        if let key = issue.source, !sessions.enabled(key) || sessions.scan?[key] == "waiting" { return nil }
         return L10n.Settings.quietSourceTool(tool, minutes: minutes, lang: lang)
       }
       return tools.isEmpty ? nil : L10n.Settings.quietSources(tools, lang: lang)
@@ -212,7 +213,9 @@ struct SourceListRow: View {
     let download = s.id == "audio" && !s.enabled && store.capture.needsSpeechModel
     let activity = download ? L10n.Settings.firstSpeechModelDownload : s.overviewStatus(paused: paused)
     let overview = [transcription?.mode.summary, activity].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-    let hint = sourceHealth?.hint(for: s, paused: paused)
+    let sessions = store.capture.sessionCapture
+    let hint = (s.id == "agent-sessions" && s.enabled && !paused ? sessions.readFailureHint : nil)
+      ?? sourceHealth?.hint(for: s, paused: paused, sessions: sessions)
     let status = overview.isEmpty && hint == nil ? plugin?.summary ?? "" : overview
     // 开关只管开关；点其余地方进详情。箭头和别的下一级行一样排在最右边，整页的箭头落在同一条线上。
     HStack(spacing: 12) {
@@ -272,6 +275,7 @@ struct SourceDetail: View {
   var body: some View {
     let s = source
     let ran = s.running || s.lastRun != nil || s.canRunNow
+    let combineScan = s.id == "agent-sessions" && ran && s.ok && !s.detail.isEmpty
     let plugin = store.capture.installedExtensions.first { $0.id == s.id }
     SettingsForm {
       Section {
@@ -298,18 +302,21 @@ struct SourceDetail: View {
               }
             }
           }
-          if !s.detail.isEmpty {
+          if !s.detail.isEmpty && !combineScan {
             SettingsRow(L10n.Settings.status) { Text(L10n.Settings.sourceStatus(s.detail, source: s.id, succeeded: s.ok)).foregroundStyle(s.ok ? Palette.muted : Palette.attention) }
           }
           if ran {
-            SettingsRow(L10n.Settings.lastRun) {
+            SettingsRow(s.id == "agent-sessions" ? L10n.text(zh: "上次扫描", en: "Last scan") : L10n.Settings.lastRun) {
               HStack(spacing: 8) {
                 let paused = s.canRunNow && store.capture.isPaused
                 let lastRun = s.lastRun.map(Fmt.dateTime)
                 if paused {
                   Text([lastRun, L10n.recordingPaused].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(Palette.muted)
                 } else {
-                  Text(s.running ? L10n.Settings.running : lastRun ?? L10n.Settings.neverRun).foregroundStyle(Palette.muted)
+                  let result = combineScan ? L10n.Settings.sourceStatus(s.detail, source: s.id, succeeded: s.ok) : nil
+                  let info = [lastRun ?? L10n.Settings.neverRun, result].compactMap { $0 }.joined(separator: " · ")
+                  Text(s.running ? L10n.Settings.running : info).foregroundStyle(Palette.muted)
+                    .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
                   if s.canRunNow {
                     Button(L10n.Settings.run) { store.perform(.runSource(s.id)) }.disabled(s.running || store.extensions.busy)
                   }
@@ -320,12 +327,8 @@ struct SourceDetail: View {
         }
       }
       if s.id == "agent-sessions" {
-        Section {
-          SettingsRow(L10n.Settings.recordableTools) {
-            Text(AgentTools.sessionSources.compactMap(AgentTools.session(source:)).map(\.label).joined(separator: L10n.listSeparator))
-              .foregroundStyle(Palette.muted).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
-          }
-        }
+        SessionToolsSection(source: s, paused: store.capture.isPaused)
+          .id(store.remoteBackend?.context.binding.route)
       }
       if let plugin { ExtensionDetailSettings(plugin: plugin) }
       // 先配置、再启用；查看或修改配置不读取来源，也不申请系统权限。

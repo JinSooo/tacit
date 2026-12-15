@@ -1,4 +1,4 @@
-<!-- source: docs/faq.md @ 87c73a43255ae18f4df31313e7fed64929af8812 -->
+<!-- source: docs/faq.md @ f51348a1468e41c6174c3f66421214fffb238d81 -->
 
 [English](../faq.md) | 简体中文
 
@@ -95,7 +95,7 @@ Tacit 会过滤掉与你无关的声音：
 
 Tacit 把 **读会话进时间线** 和 **让 AI 通过 MCP 查历史** 分开算：
 
-- **读会话进时间线**：Claude Code、Codex、Antigravity、OpenCode、CodeBuddy、WorkBuddy、Copilot CLI、Droid、Qwen Code、Gemini CLI。
+- **读会话进时间线**。在 Mac 的 **设置 › 记录 › AI 会话** 里可单独开关 16 款工具。TRAE 和豆包工作可能只在本机保留部分可读取的正文。[各工具的记录范围](sources-and-recording.md#ai-会话)
 - **一键连接 MCP**：Mac 在 **设置 › AI**、Windows 在 **设置 › AI 工具** 里一键连接 Claude Code、Codex、Claude Desktop（Mac 还支持 Antigravity、Qwen Code、Kimi Code、CodeBuddy、Qoder CLI 和 DeepSeek Harness）。
 - **其他支持 MCP 的工具**（如 Cursor、Kimi CLI）：在同一页的 **其他 AI 工具** 里复制标准 MCP 配置填进去即可。
 

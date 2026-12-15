@@ -1,4 +1,4 @@
-<!-- source: docs/ai-tools-and-models.md @ 2078473433d131df2e9d84373e8005ef103b4fe7 -->
+<!-- source: docs/ai-tools-and-models.md @ e3e58561e0e4639f3ced47ef8f92ae9a21f67a4e -->
 
 [English](../ai-tools-and-models.md) | 简体中文
 
@@ -6,7 +6,7 @@
 
 | 想做什么 | 打开哪里 |
 | --- | --- |
-| 把 AI 会话记进时间线 | Mac 在 **设置 › 记录 › AI 会话**，Windows 在 **设置 › 数据源 › AI 会话**。Mac 和 Windows 共用 10 个会话读取器。[支持的工具](sources-and-recording.md) |
+| 把 AI 会话记进时间线 | Mac 在 **设置 › 记录 › AI 会话** 按工具选择，Windows 在 **设置 › 数据源 › AI 会话** 开关。[支持的工具](sources-and-recording.md#ai-会话) |
 | 让 AI 助手查询 Tacit | Mac 在 **设置 › AI**，Windows 在 **设置 › AI 工具**。在本机连接助手，或把标准 MCP 配置复制到其他客户端。 |
 | 了解哪些操作会用到模型 | [Tacit 什么时候会使用 AI？](#tacit-什么时候会使用-ai) |
 | 整理时间线里的活动 | Mac 的模型在 **设置 › AI › 整理记录**，整理时机在 **设置 › AI › 整理时间与用量**。Windows 都在 **设置 › AI 模型**。 |

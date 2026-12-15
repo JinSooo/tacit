@@ -14,6 +14,11 @@ export interface SessionDirectories {
   qwenDir?: string;
   opencodeDir?: string;
   t3Dir?: string;
+  qwenworkDir?: string;
+  doubaoworkDir?: string;
+  traeDir?: string;
+  cursorDir?: string;
+  vscodeDir?: string;
 }
 
 export interface SessionFile {
@@ -26,6 +31,8 @@ export interface SessionFile {
 export interface SessionAdapter {
   id: string;
   checkpointKey?: string;
+  /** Bump when a reader needs to recover recently skipped lines behind an existing offset. */
+  readerVersion?: number;
   additionalRootFields?: ReadonlySet<string>;
   additionalMessageFields?: ReadonlySet<string>;
   genaiParts?: "content" | "parts";
@@ -59,6 +66,7 @@ export interface DatabaseProgress {
   updated: number;
   boundary: string[];
   revision?: string;
+  visibility?: "empty" | "no_transcript";
 }
 
 export interface SessionDatabase extends Pick<SessionFile, "path" | "session"> {

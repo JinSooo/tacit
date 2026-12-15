@@ -203,3 +203,23 @@ test("OpenCode 用 --since 重扫遇到历史未完成消息时，增量游标�
     fs.rmSync(s.root, { recursive: true, force: true });
   }
 });
+
+test("停用时不读取 SQLite，恢复后用消息创建时刻排除关闭期间的内容", async () => {
+  const s = setup();
+  const db = s.database(false);
+  try {
+    const records: RecordV1[] = [];
+    const pauses = { "opencode.session": [at(3)] };
+    const options = { ...s.directories, device: "mac", now: at(40), pauses, onRecord: (r: RecordV1) => { records.push(r); } };
+    message(db, "hidden", 5, "user");
+    part(db, "first", "hidden", { type: "text", text: "合成关闭期内容" }, at(8));
+    const state = await collect(options);
+    expect(state.databases).toBeUndefined();
+    expect(records).toHaveLength(0);
+    pauses["opencode.session"].push(at(6));
+    message(db, "visible", 7, "user");
+    part(db, "second", "visible", { type: "text", text: "合成恢复后内容" }, at(9));
+    await collect({ ...options, state });
+    expect(records.map(r => r.body)).toEqual(["[我] 合成恢复后内容"]);
+  } finally { db.close(); fs.rmSync(s.root, { recursive: true, force: true }); }
+});

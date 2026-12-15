@@ -117,6 +117,8 @@ test.each([
   ["mcp", { name: "  \t " }, "mcp"],
   ["mcp", { name: 42 }, "mcp"],
   ["mcp", { name: "自定义工具" }, "mcp"],
+  ["mcp", { name: "千问办公" }, "qwenwork"],
+  ["mcp", { name: " 豆包工作 " }, "doubaowork"],
   ["mcp", { name: "-" + "a".repeat(31) + "-b" }, "a".repeat(31)],
   ["mcp", { name: "  My__AI!!客户端...tool  " }, "my-ai-tool"],
   ["mcp", { name: "  CLAUDE___CODE  " }, "claude-code"],

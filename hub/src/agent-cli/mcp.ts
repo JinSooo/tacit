@@ -63,8 +63,13 @@ function clientToolName(params: unknown): string {
   const client = object(params) ? params.clientInfo : undefined;
   if (!object(client) || typeof client.name !== "string") return "mcp";
   const name = normalizeToolName(client.name);
+  if (!name) {
+    // Different Chinese labels all normalize to an empty ASCII identifier.
+    const label = client.name.trim();
+    return AGENT_TOOLS.find(tool => tool.label === label)?.id ?? "mcp";
+  }
   const known = AGENT_TOOLS.find(tool => tool.id === name || normalizeToolName(tool.label) === name);
-  return known?.id ?? (name || "mcp");
+  return known?.id ?? name;
 }
 
 type McpSession = { id: string; projectDir?: string };

@@ -44,6 +44,12 @@ test("和不读会话的用法共用一个应用时不提示：只在 Claude 桌
   expect(sourceHealth(ctx.db, now).issues).toEqual([]);
 });
 
+test("长时间编辑代码不能证明使用过 AI 会话，办公助手仍可提示漏记", () => {
+  const apps = ["com.todesktop.230313mzl4w4u92", "com.microsoft.VSCode", "cn.trae.app", "cn.qwenwork.desktop.mac"];
+  ctx.db.ingest(apps.map(app => screen(app, now - 80 * minute, now - 10 * minute)));
+  expect(sourceHealth(ctx.db, now).issues.map(x => x.source)).toEqual(["qwenwork.session"]);
+});
+
 test("T3 Code 里跑 Claude 或 Codex 时，记到它们的对话就不算 T3 漏记", () => {
   const records = [
     screen("com.t3tools.t3code", now - 90 * minute, now - 10 * minute),
@@ -141,4 +147,13 @@ test.each([
   ];
   expect(ctx.db.ingest(records).accepted).toBe(records.length);
   expect(sourceHealth(ctx.db, now)).toEqual({ issues: [], wechat: { ax: currentAX, ocr: currentOCR } });
+});
+
+test("WorkBuddy 桌面版长时间在前台却没有问答时提示，收到同机问答后消退", () => {
+  ctx.db.ingest([screen("com.tencent.workbuddy.mac", now - 65 * minute, now - 10 * minute)]);
+  expect(sourceHealth(ctx.db, now).issues).toEqual([
+    { kind: "quiet_source", source: "workbuddy.session", tool: "WorkBuddy", foreground_minutes: 55 },
+  ]);
+  ctx.db.ingest([fixture({ device: "mac", source: "workbuddy.session", source_ref: "fixture-workbuddy", t_start: toLocalIso(now - 20 * minute) })]);
+  expect(sourceHealth(ctx.db, now + 5 * minute).issues).toEqual([]);
 });

@@ -41,4 +41,44 @@ import CollectorCore
     #expect(health.hint(for: source("wechat"), paused: false) == nil)
     #expect(health.hint(for: source("agent-sessions"), paused: false) == nil)
   }
+
+  @Test func sessionChoicesSurviveRestartAndIgnoreOnlyTheDisabledReadersAlerts() throws {
+    let suite = "test.tacit.sessions.\(UUID().uuidString)"
+    let settings = try #require(UserDefaults(suiteName: suite))
+    defer { settings.removePersistentDomain(forName: suite) }
+    let decoded = try decode("""
+      {"source_health":{"issues":[
+        {"kind":"quiet_source","source":"workbuddy.session","tool":"WorkBuddy","foreground_minutes":55},
+        {"kind":"quiet_source","source":"codex.session","tool":"Codex","foreground_minutes":35}],
+        "session_last_received":{"claude_code.session":"2026-12-15T09:10:00Z"}}}
+      """)
+    let health = try #require(decoded)
+    #expect(health.sessionLastReceived?["claude_code.session"] == "2026-12-15T09:10:00Z")
+    var sessions = SessionCapture(preferences: settings)
+    #expect(AgentTools.sessionSources.allSatisfy { sessions.enabled($0) })
+    sessions.set("workbuddy.session", enabled: false, preferences: settings, now: Date(timeIntervalSince1970: 20))
+    sessions.set("workbuddy.session", enabled: false, preferences: settings, now: Date(timeIntervalSince1970: 22))
+    var restored = SessionCapture(preferences: settings)
+    #expect(!restored.enabled("workbuddy.session"))
+    let hint = health.hint(for: source("agent-sessions"), paused: false, sessions: restored, lang: .zh)
+    #expect(hint?.contains("WorkBuddy") == false)
+    #expect(hint?.contains("Codex") == true)
+    restored.set("workbuddy.session", enabled: true, preferences: settings, now: Date(timeIntervalSince1970: 40))
+    #expect(SessionCapture(preferences: settings).pauses == ["workbuddy.session": [20_000, 40_000]])
+  }
+
+  @Test func unreadableChatsWarnOnlyForEnabledToolsAndExistingChoicesSurviveNewReaders() throws {
+    let suite = "test.tacit.sessions.\(UUID().uuidString)"
+    let settings = try #require(UserDefaults(suiteName: suite))
+    defer { settings.removePersistentDomain(forName: suite) }
+    settings.set(["workbuddy.session": [Int64(10)]], forKey: "sessionRecordingPauses")
+    var sessions = SessionCapture(preferences: settings)
+    sessions.scan = ["trae.session": "no_transcript", "doubaowork.session": "found"]
+    #expect(!sessions.enabled("workbuddy.session"))
+    #expect(sessions.readFailureHint?.contains("TRAE") == true)
+    #expect(sessions.readFailureHint?.contains("豆包工作") == false)
+    sessions.set("trae.session", enabled: false, preferences: settings)
+    #expect(sessions.readFailureHint == nil)
+    #expect(SessionCapture(preferences: settings).enabled("doubaowork.session"))
+  }
 }

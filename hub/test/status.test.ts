@@ -247,3 +247,18 @@ test("内容审核拦下某一段不显示成整理出错，还算同类调用�
   save(10_000, "content_refused:422");
   expect(snapshot().distill.last_error).toMatchObject({ error: "bad_request:404", recovered: true });
 });
+
+test("AI 工具最近一次入库时间按本机筛选，不混入其他设备或屏幕活动", () => {
+  expect(ctx.db.ingest([
+    fixture({ device: "mac-a", source: "workbuddy.session", source_ref: "wb-a" }),
+    fixture({ device: "mac-b", source: "codex.session", source_ref: "cx-b" }),
+    fixture({ device: "mac-a", source_ref: "screen-a" }),
+  ]).accepted).toBe(3);
+  const local = hubStatus(ctx.db, { port: 1, now, sourceDevice: "mac-a" });
+  const received = local.records.by_source.find(row => row.source === "workbuddy.session")!.last_received;
+  expect(received).toBeString();
+  expect(local.source_health.session_last_received).toEqual({ "workbuddy.session": received! });
+  expect(hubStatus(ctx.db, { port: 1, now, sourceDevice: "mac-without-sessions" }).source_health)
+    .not.toHaveProperty("session_last_received");
+  expect(snapshot().source_health.session_last_received).toBeUndefined();
+});

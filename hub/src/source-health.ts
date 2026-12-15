@@ -8,8 +8,10 @@ const day = 24 * 60 * minute;
 const cacheMs = 5 * minute;
 // 同一个应用里还有不读会话的用法时（Claude 桌面应用既能跑 Claude Code，也能直接聊天），前台时长说明不了漏记，不提示。
 const sharedBundles = new Set(AGENT_TOOLS.flatMap(tool => !tool.source && tool.macBundle ? [tool.macBundle] : []));
+// Editing code in the foreground does not establish that a chat was used.
+const editors = new Set(["trae", "cursor", "vscode-copilot"]);
 const macTools = AGENT_SESSIONS.flatMap(tool =>
-  tool.macBundle && !sharedBundles.has(tool.macBundle) ? [{ ...tool, macBundle: tool.macBundle }] : []);
+  tool.macBundle && !sharedBundles.has(tool.macBundle) && !editors.has(tool.id) ? [{ ...tool, macBundle: tool.macBundle }] : []);
 const bundles = JSON.stringify(macTools.map(tool => tool.macBundle));
 // T3 Code 托管多家 AI：Claude 和 Codex 的对话由各自的读取器记下，T3 读取器只记其余提供方。
 // 在 T3 前台时，这几种记录有任意一种就不算漏记。

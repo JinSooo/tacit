@@ -45,7 +45,8 @@ test("Gemini CLI 只读主会话，续用旧 checkpoint 并按字节导入新增
     fs.mkdirSync(project, { recursive: true });
     fs.writeFileSync(path.join(project, ".project_root"), "/synthetic/marker\n");
     write(file, [
-      metadata, user, reply,
+      metadata, { ...user, id: "env", timestamp: date(14), content: [{ text: "<session_context>模拟目录清单</session_context>" }] },
+      user, reply,
       { ...reply, id: "info", type: "info" },
       { ...reply, id: "tool", content: [{ text: "忽略思考", thought: true }, { functionCall: { name: "ignored" } }] },
       { ...user, id: "no-time", timestamp: undefined },

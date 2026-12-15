@@ -14,6 +14,8 @@ import { jsonLines } from "./jsonl.ts";
 import { openSessionCheckpoint, SessionCheckpointError } from "./session-checkpoint.ts";
 import type { OpenSecretStoreOptions } from "./secrets/index.ts";
 import { parsePluginArgs, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
+import { AGENT_SESSION_SOURCES } from "../../packages/record/agent-tools.ts";
+import { scanStates, sessionPaused, sessionPauses, type SessionScan } from "../../packages/record/session-capture.ts";
 
 /** 中枢返回 503（库忙）时每次重试前等待的毫秒数，合计约 7.75 秒。 */
 const BUSY_RETRY_MS = [250, 500, 1000, 2000, 4000];
@@ -27,6 +29,7 @@ export interface PluginStdioTransport {
 }
 
 export interface PluginSummary {
+  sessionTools?: SessionScan;
   failure?: string;
   warnings?: string[];
   accepted: number; duplicates: number; rejected: number; exitCode: number;
@@ -113,6 +116,7 @@ export async function runPlugin(options: {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stateFile = join(dir, "state.json");
   const isSession = options.name === "agent-sessions" && !options.sandbox;
+  const pauses = isSession ? sessionPauses(options.env) : {};
   let sessionState: ReturnType<typeof openSessionCheckpoint> | undefined;
   let staged: ReturnType<ReturnType<typeof openSessionCheckpoint>["stage"]> | undefined;
   let child: ReturnType<typeof spawn> | undefined;
@@ -174,6 +178,7 @@ export async function runPlugin(options: {
   let loggedDiscard = false;
   const sessionDelivery = {
     device, batchLimit, byteLimit: isStdio ? STDIO_BYTE_LIMIT - 128 : undefined, running,
+    paused: (source: string) => sessionPaused(pauses, source),
     async send(records: RecordV1[]) {
       const result = await send(records);
       if (result?.rejected.length && !loggedRejection) {
@@ -278,6 +283,10 @@ export async function runPlugin(options: {
           checkpoint = message.state; hasCheckpoint = true;
           // 内置会话插件只报告计数，第三方插件或日志内容不能借摘要进入采集端。
           if (isSession) {
+            if (message.sessionTools && typeof message.sessionTools === "object") {
+              summary.sessionTools = Object.fromEntries(Object.entries(message.sessionTools)
+                .filter((entry): entry is [string, SessionScan[string]] => AGENT_SESSION_SOURCES.has(entry[0]) && scanStates.some(s => s === entry[1])));
+            }
             const { unrecognized, damaged } = message.sessionWarnings ?? {};
             const warnings: string[] = [];
             if (Number.isSafeInteger(unrecognized) && unrecognized >= 20) {

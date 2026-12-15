@@ -150,10 +150,14 @@ final class HubAPI: @unchecked Sendable {
   struct SourceHealthStatus: Decodable, Sendable {
     struct Issue: Decodable, Sendable {
       let kind: String
+      let source: String?
       let tool: String?
       let foregroundMinutes: Int?
     }
-    struct Health: Decodable, Sendable { let issues: [Issue] }
+    struct Health: Decodable, Sendable {
+      let issues: [Issue]
+      let sessionLastReceived: [String: String]?
+    }
     let sourceHealth: Health?
   }
 

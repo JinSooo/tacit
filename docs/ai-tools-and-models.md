@@ -4,7 +4,7 @@ English | [简体中文](zh/ai-tools-and-models.md)
 
 | What do you want to do? | Where to go |
 | --- | --- |
-| Record AI sessions in the timeline | **Settings › Sources › AI sessions**. Mac and Windows share ten session readers. [Supported tools](sources-and-recording.md) |
+| Record AI sessions in the timeline | Open **Settings › Sources › AI sessions**. On Mac you can choose individual tools. [Supported tools](sources-and-recording.md#ai-sessions) |
 | Let an assistant look up your history | **Settings › AI** (Mac) or **Settings › AI tools** (Windows). Connect a local tool or copy the standard MCP configuration for another client. |
 | Find out what uses your model | [When does Tacit use AI?](#when-does-tacit-use-ai) |
 | Summarize activities in your timeline | Mac has model settings in **Settings › AI › Summarize records** and timing in **Settings › AI › Schedule and usage**. Windows has both in **Settings › AI models**. |

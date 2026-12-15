@@ -761,3 +761,24 @@ test("session receipts use fullfsync on the live delivery connection", async () 
     expect(new Set(flags)).toEqual(new Set([1]));
   } finally { spy.mockRestore(); }
 });
+
+test("混合批次断线后关闭一个工具，只重发仍开启的来源，重新开启才恢复其加密重试", async () => {
+  const s = setup();
+  s.append("合成旧问题", 2);
+  const folder = join(s.root, "workbuddy", "projects", "example");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(join(folder, "example.jsonl"), JSON.stringify({
+    type: "message", role: "user", timestamp: hour + 3 * MINUTE, content: [{ type: "input_text", text: "合成工作簿" }],
+  }) + "\n");
+  const offline = receiver(() => undefined);
+  await s.run(75, offline.options);
+  expect(offline.requests.flat().map(r => r.source).sort()).toEqual(["claude_code.session", "workbuddy.session"]);
+  const active = receiver(records => s.db.ingest(records));
+  const env = { RA_SESSION_PAUSES: JSON.stringify({ "claude_code.session": [hour + 76 * MINUTE] }) };
+  await s.run(77, { ...active.options, env });
+  const result = await s.run(78, { ...active.options, env });
+  expect(active.requests.flat().map(r => r.source)).toEqual(["workbuddy.session"]);
+  expect(result.sessionTools).toEqual({ "workbuddy.session": "found" });
+  await s.run(79, active.options);
+  expect(active.requests.flat().map(r => r.source)).toEqual(["workbuddy.session", "claude_code.session"]);
+});

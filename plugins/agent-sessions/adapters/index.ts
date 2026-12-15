@@ -10,8 +10,16 @@ import { opencode } from "./opencode.ts";
 import { qwenCode } from "./qwen-code.ts";
 import { t3Code } from "./t3-code.ts";
 import { workBuddy } from "./workbuddy.ts";
+import { cursor } from "./cursor.ts";
+import { vscodeCopilot } from "./vscode-copilot.ts";
+import { qwenWork } from "./qwenwork.ts";
+import { trae } from "./trae.ts";
+import { doubaoWork } from "./doubaowork.ts";
 
-export const adapters = [claudeCode, codex, antigravity, geminiCli, qwenCode, opencode, droid, copilotCli, codeBuddy, workBuddy, t3Code].map(adapter => {
+export const adapters = [
+  claudeCode, codex, antigravity, geminiCli, qwenCode, opencode, droid, copilotCli,
+  codeBuddy, workBuddy, t3Code, cursor, vscodeCopilot, qwenWork, trae, doubaoWork,
+].map(adapter => {
   const tool = AGENT_SESSIONS.find(tool => tool.id === adapter.id);
   if (!tool) throw new Error(`Missing session tool: ${adapter.id}`);
   // 保留旧 checkpoint 中的 provider 和会话键，文件游标、待发桶和去重哈希可以直接续用。

@@ -20,6 +20,11 @@
     { "source": "claude_code.session", "family": "stand-in", "tone": "plum", "glyph": "asterisk" },
     { "source": "codex.session", "family": "stand-in", "tone": "plum", "glyph": "open-ai-logo" },
     { "source": "gemini_cli.session", "family": "stand-in", "tone": "blue", "glyph": "terminal-window" },
+    { "source": "qwenwork.session", "family": "stand-in", "tone": "blue", "glyph": "file-text" },
+    { "source": "doubaowork.session", "family": "stand-in", "tone": "jade", "glyph": "chat-circle-dots" },
+    { "source": "trae.session", "family": "stand-in", "tone": "neutral", "glyph": "code" },
+    { "source": "cursor.session", "family": "stand-in", "tone": "neutral", "glyph": "code" },
+    { "source": "vscode_copilot.session", "family": "stand-in", "tone": "neutral", "glyph": "code" },
     { "source": "someone.new", "family": "stand-in", "tone": "neutral", "glyph": "squares-four" }
   ]
 }

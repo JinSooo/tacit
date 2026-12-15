@@ -12,4 +12,9 @@
     <string name="source_droid">Droid</string>
     <string name="source_qwen_code">Qwen Code</string>
     <string name="source_gemini_cli">Gemini CLI</string>
+    <string name="source_qwenwork">千问办公</string>
+    <string name="source_doubaowork">豆包工作</string>
+    <string name="source_trae">TRAE</string>
+    <string name="source_cursor">Cursor</string>
+    <string name="source_vscode_copilot">VS Code Copilot Chat</string>
 </resources>

@@ -570,6 +570,21 @@ final class PluginScheduler {
   var plugins: [String] { DataSourceCatalog.plugins.map(\.id) + installedExtensions().map(\.id) }
   private var active = Set<String>()
   private var process: Process?
+  private var sessions = SessionCapture(preferences: UserDefaults.standard)
+  var sessionCapture: SessionCapture { lock.withLock { sessions } }
+
+  func setSessionEnabled(_ source: String, _ on: Bool) {
+    let refresh = lock.withLock {
+      guard AgentTools.session(source: source) != nil, sessions.enabled(source) != on else { return false }
+      sessions.set(source, enabled: on, preferences: UserDefaults.standard)
+      if current == "agent-sessions", let process, process.isRunning {
+        process.terminate()
+        return true
+      }
+      return on
+    }
+    if refresh { run(["agent-sessions"], since: nil) }
+  }
   func setActive(_ id: String, _ on: Bool) {
     lock.lock(); defer { lock.unlock() }
     if on { active.insert(id) } else { active.remove(id); if current == id, let process, process.isRunning { process.terminate() } }
@@ -731,7 +746,6 @@ final class PluginScheduler {
     if name == "agent-sessions" {
       env["LC_ALL"] = AppLanguage.current == .zh ? "zh_CN.UTF-8" : "en_US.UTF-8"
     }
-    p.environment = env
     let out = Pipe()
     let input = connection == nil ? nil : Pipe()
     if let input { p.standardInput = input }
@@ -744,6 +758,10 @@ final class PluginScheduler {
       return Outcome(ok: true, accepted: 0, text: L10n.Settings.disabledOrPaused, at: Date())
     }
     do {
+      if name == "agent-sessions" {
+        env["RA_SESSION_PAUSES"] = String(decoding: try JSONEncoder().encode(sessions.pauses), as: UTF8.self)
+      }
+      p.environment = env
       try p.run(); process = p; lock.unlock()
       trace?.record(.state, .running, .init(status: .processing))
     } catch {
@@ -811,6 +829,9 @@ final class PluginScheduler {
     if let d = summary.data(using: .utf8), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
       accepted = j["accepted"] as? Int; failure = j["failure"] as? String
       warnings = j["warnings"] as? [String] ?? []
+      if name == "agent-sessions", ok, let scan = j["sessionTools"] as? [String: String] {
+        lock.withLock { sessions.scan = scan }
+      }
     }
     let cancelled = lock.withLock { !active.contains(name) }
     let outcome: OperationRecorder.Outcome = ok ? .succeeded : (cancelled ? .cancelled : .failed)

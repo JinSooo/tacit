@@ -5,6 +5,7 @@ import { directoryEntries, jsonlFiles, type SessionAdapter, type SessionFile } f
 
 const metadata = new Set([
   "summary", "topic", "resend-fork-notice", "function_call", "function_call_output", "function_call_result", "reasoning", "thinking",
+  "file-history-snapshot", "ai-title", "session-meta",
 ]);
 
 export function* buddyFiles(home: string) {
@@ -15,6 +16,7 @@ export function* buddyFiles(home: string) {
 }
 
 export const buddyTranscript = {
+  readerVersion: 1,
   additionalRootFields: new Set(["role", "content", "__timestamp", "providerData", "interactionType", "status"]),
   sessionId(_event: Json | null, file: SessionFile) { return path.basename(file.path, ".jsonl"); },
   cwd(event: Json) { return event.isSidechain === true ? undefined : event.cwd; },
@@ -27,8 +29,12 @@ export const buddyTranscript = {
       || event.interactionType === "notification" || provider?.interactionType === "notification"
       || (provider && Object.entries(provider).some(([key, value]) => /initiator$/i.test(key) && value === "agent"))) return ignored;
     if (event.role === "assistant" && event.status !== undefined && event.status !== "completed") return ignored;
-    // 上游打包代码确认到的扁平字段；未知包装交由格式诊断。
-    const timestamp = event.timestamp ?? event.__timestamp;
+    // WorkBuddy 桌面版和 CodeBuddy CLI 也会把时间直接写成 Unix 毫秒。
+    let timestamp = event.timestamp ?? event.__timestamp;
+    if (typeof timestamp === "number") {
+      if (!Number.isSafeInteger(timestamp) || !Number.isFinite(new Date(timestamp).getTime())) return unknown;
+      timestamp = new Date(timestamp).toISOString();
+    }
     return parseMessage({ timestamp }, { role: event.role, content: event.content }, hasSession);
   },
 } satisfies Omit<SessionAdapter, "id" | "files">;

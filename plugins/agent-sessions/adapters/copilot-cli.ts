@@ -36,7 +36,9 @@ function workspacePath(raw?: string): string | undefined {
 
 function isInjected(event: Json): boolean {
   const data = event.data;
-  return !!(data?.parentAgentTaskId || data?.parentToolCallId
+  // Copilot CLI 1.0.126 attaches a parent task to the user's own non-interactive prompt too.
+  const submitted = event.type === "user.message" && data?.hasSubmittedTask === true;
+  return !!((data?.parentAgentTaskId && !submitted) || data?.parentToolCallId
     || (event.type === "user.message" && (data?.isAutopilotContinuation === true || data?.causalDependencies?.length)));
 }
 
@@ -101,6 +103,7 @@ async function* readCopilotEvents(file: string, offset: number, size: number, qu
 
 export const copilotCli: SessionAdapter = {
   id: "copilot-cli",
+  readerVersion: 1,
   *files({ copilotDir }) {
     const root = path.join(copilotDir ?? process.env.RA_COPILOT_DIR ?? (process.env.COPILOT_HOME || path.join(os.homedir(), ".copilot")), "session-state");
     for (const entry of directoryEntries(root)) {

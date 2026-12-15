@@ -3,6 +3,8 @@ paths:
   - "collector/Sources/Collector/AXReader.swift"
   - "collector/Sources/Collector/OCRReader.swift"
   - "collector/Sources/Collector/DataSource.swift"
+  - "collector/Sources/Collector/SessionCapture.swift"
+  - "packages/record/session-capture.ts"
   - "collector/Sources/Collector/WeChat*.swift"
   - "collector/Sources/Collector/CollectorUpload.swift"
   - "collector/Sources/Collector/CaptureStatePublishing.swift"
@@ -42,6 +44,9 @@ paths:
 ---
 
 # 屏幕、微信、AI 会话与插件采集
+
+- Mac 增加千问办公、豆包工作、TRAE、Cursor 和 VS Code Copilot Chat（2026-12-15 用户确认接入）。只读取本机可核实说话人和逐条时间的正文，不解密第三方聊天库，不把标题当成对话，不改第三方工具设置。编辑器仅凭前台时长不判断漏记，覆盖范围和实测证据见 `docs/ai-session-coverage.md`（2026-12-15 Codex 定细节）。
+- Mac 的 AI 会话保留总开关，每个内置工具可单独开关，默认都开，不重置原有选择（2026-12-15 用户确认）。关闭某个工具时停止读取和重试，已存记录保留。重新开启后可续发关闭前的待发记录，跳过关闭期间的消息，手动重读也遵守该选择（2026-12-15 Codex 定细节，见 `plugins/agent-sessions/workbuddy.test.ts`、`hub/test/session-checkpoint.test.ts`）。
 
 处理微信分享、群名或导入去重时查 `docs/rules/wechat-import.md`。
 

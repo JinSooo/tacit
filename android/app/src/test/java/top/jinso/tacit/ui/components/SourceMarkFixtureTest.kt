@@ -14,6 +14,7 @@ class SourceMarkFixtureTest {
         "terminal-window" to R.drawable.src_terminal_window, "app-window" to R.drawable.src_app_window,
         "chat-circle-dots" to R.drawable.src_chat_circle_dots, "device-mobile" to R.drawable.src_device_mobile,
         "asterisk" to R.drawable.src_asterisk, "open-ai-logo" to R.drawable.src_open_ai_logo,
+        "code" to R.drawable.src_code, "file-text" to R.drawable.src_file_text,
         "squares-four" to R.drawable.src_squares_four,
     )
 

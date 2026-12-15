@@ -1339,6 +1339,7 @@ extension AppDelegate: CaptureControlling {
     c.saveIssue = delivery.issue
     c.hubError = delivery.diagnostic
     c.sources = sources.statuses()
+    c.sessionCapture = plugins.sessionCapture
     c.installedExtensions = installedExtensions
     c.canDeleteExtensionRecords = config.allowsLocalHub
     let recordingEnabled = enabled("audio")
@@ -1358,6 +1359,7 @@ extension AppDelegate: CaptureControlling {
     case .resume: resume()
     case .requestAX: requestAX()
     case .setSource(let id, let on): setSource(id, on)
+    case .setSessionEnabled(let source, let on): plugins.setSessionEnabled(source, on)
     case .requestPermission(let id): requestCapturePermission(id)
     case .runSource(let id): sources.runNow(id, paused: paused)
     case .refreshExtensions: if managingPlugins.isEmpty { reloadExtensions() }

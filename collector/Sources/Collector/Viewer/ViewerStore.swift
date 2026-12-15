@@ -50,6 +50,7 @@ struct CaptureSnapshot: Equatable {
   var hubError: String?
   /// 按注册表顺序显示的内置、已添加和已安装来源。
   var sources: [DataSourceStatus] = []
+  var sessionCapture = SessionCapture()
   var installedExtensions: [ExtensionPlugin] = []
   var canDeleteExtensionRecords = false
   var audio: [String] = []
@@ -86,6 +87,7 @@ struct CaptureSnapshot: Equatable {
 enum CaptureAction {
   case pauseHour, pauseTomorrow, resume, requestAX
   case setSource(String, Bool), requestPermission(String), runSource(String)
+  case setSessionEnabled(String, Bool)
   case refreshExtensions
   case maintenance(MaintenanceTask)
   case selectMicrophone(String)

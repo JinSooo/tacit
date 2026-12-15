@@ -17,6 +17,8 @@ export function sessionDirectories(root: string): Required<SessionDirectories> {
     codebuddyDir: path.join(root, "codebuddy"), workbuddyDir: path.join(root, "workbuddy"),
     qwenDir: path.join(root, "qwen"), opencodeDir: path.join(root, "opencode"),
     t3Dir: path.join(root, "t3"),
+    qwenworkDir: path.join(root, "qwenwork"), doubaoworkDir: path.join(root, "doubaowork"),
+    traeDir: path.join(root, "trae"), cursorDir: path.join(root, "cursor"), vscodeDir: path.join(root, "vscode"),
   };
 }
 

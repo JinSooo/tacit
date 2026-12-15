@@ -12,10 +12,11 @@ test("Copilot CLI 读取可见正文和 workspace cwd，过滤元事件及子 Ag
     fs.writeFileSync(s.file(`${dir}/workspace.yaml`), "cwd: '/Users/alice/it''s # demo' # workspace\nbranch: main\n");
     s.write(target, [
       event("session.start", { sessionId: "main", context: { cwd: "/Users/alice/from-start" } }, 0),
-      event("user.message", { content: "<system-reminder>注入</system-reminder>\n给回调加验签", transformedContent: "含注入的模型输入" }),
+      event("user.message", { content: "<system-reminder>注入</system-reminder>\n给回调加验签", transformedContent: "含注入的模型输入",
+        hasSubmittedTask: true, parentAgentTaskId: "root-task" }),
       event("user.message", { content: "自动续跑", isAutopilotContinuation: true }, 2),
       event("user.message", { content: "子任务", parentAgentTaskId: "task" }, 3),
-      event("user.message", { content: "Agent 投递", causalDependencies: [{ id: "another" }] }, 4),
+      event("user.message", { content: "Agent 投递", hasSubmittedTask: true, causalDependencies: [{ id: "another" }] }, 4),
       event("assistant.message", { content: "子 Agent 回复", parentToolCallId: "tc-1" }, 5),
       event("assistant.message", { content: "", reasoningText: "内部思考", toolRequests: [{ toolCallId: "tc-1" }] }, 6),
       ...["session.compaction_summarized", "tool.execution_complete", "subagent.completed"].map(type => event(type, { content: "元事件" }, 7)),

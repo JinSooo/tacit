@@ -23,4 +23,9 @@ internal val agentSessionTools = mapOf(
     "droid.session" to AgentSessionTool(R.string.source_droid, null, R.drawable.src_terminal_window),
     "qwen_code.session" to AgentSessionTool(R.string.source_qwen_code, null, R.drawable.src_terminal_window),
     "gemini_cli.session" to AgentSessionTool(R.string.source_gemini_cli, null, R.drawable.src_terminal_window),
+    "qwenwork.session" to AgentSessionTool(R.string.source_qwenwork, null, R.drawable.src_file_text),
+    "doubaowork.session" to AgentSessionTool(R.string.source_doubaowork, null, R.drawable.src_chat_circle_dots),
+    "trae.session" to AgentSessionTool(R.string.source_trae, null, R.drawable.src_code),
+    "cursor.session" to AgentSessionTool(R.string.source_cursor, null, R.drawable.src_code),
+    "vscode_copilot.session" to AgentSessionTool(R.string.source_vscode_copilot, null, R.drawable.src_code),
 )
