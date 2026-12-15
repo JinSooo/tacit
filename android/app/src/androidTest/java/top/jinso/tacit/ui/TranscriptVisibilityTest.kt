@@ -1,10 +1,14 @@
 package top.jinso.tacit.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -18,14 +22,97 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import top.jinso.tacit.R
+import top.jinso.tacit.audio.RetainedUtterance
+import top.jinso.tacit.audio.TranscriptAudio
+import top.jinso.tacit.audio.TranscriptDetail
 import top.jinso.tacit.core.TranscriptLineCorrection
 import top.jinso.tacit.core.editableTranscriptLine
 import top.jinso.tacit.data.Appearance
 import top.jinso.tacit.data.DisplayMode
 import top.jinso.tacit.data.ThemeAccent
+import top.jinso.tacit.sync.TimelineItem
+import top.jinso.tacit.sync.TimelineOriginal
+import java.time.Instant
 
 class TranscriptVisibilityTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun syncedConversationKeepsItsClocksAndOriginalAccessibleAtLargeTextSizes() {
+        val first = "摄影展明早开门。"
+        val summary = first + "志愿者会提前到场准备路线图和展览手册，开门后还要检查入口处的指示牌。"
+        val at = Instant.parse("2030-03-05T01:00:00Z")
+        val record = TimelineOriginal("source", "mac.audio", "展厅", "[09:00:12] 我：先清点展品。", at)
+        val item = TimelineItem("event", at.minusSeconds(600), "摄影展布置", summary, listOf("mac.screen", record.source),
+            setOf("mac"), setOf("screen", record.id), end = at.plusSeconds(60), activeSeconds = 660.0)
+        lateinit var eventTime: String
+        lateinit var conversation: String
+        lateinit var transcript: String
+        lateinit var expand: String
+        lateinit var play: String
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.6f)) {
+                ProvideUiLocalization {
+                    TacitTheme(Appearance(DisplayMode.DARK, ThemeAccent.JADE)) {
+                        val strings = uiStrings()
+                        conversation = strings.text(R.string.source_conversation)
+                        val format = uiFormat()
+                        eventTime = format.dateAndClock(item.start.toEpochMilli()) + "–" + format.clock(item.end!!.toEpochMilli())
+                        transcript = strings.text(R.string.conversation_original_title)
+                        expand = strings.text(R.string.conversation_full_summary)
+                        play = strings.text(R.string.transcript_play_audio)
+                        Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
+                            TimelineDetailHeading(item, record.source)
+                            OriginalRecord(record, Modifier)
+                        }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText(eventTime).assertIsDisplayed()
+        compose.onNodeWithText(first).assertIsDisplayed()
+        compose.onNodeWithText(expand).performClick()
+        compose.onNodeWithText(summary).assertIsDisplayed()
+        compose.onNodeWithText(conversation).assertIsSelected()
+        compose.onNodeWithText("09:00:12").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription(play).assertDoesNotExist()
+        compose.onNodeWithText(transcript).performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("[09:00:12]", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(conversation).performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("先清点展品。").assertExists()
+    }
+
+    @Test fun mergedSpeechShowsHowToListenAndOnlyPlaysTheRetainedLine() {
+        val clip = TranscriptAudio("record", "clip", 1, 16000, 32000)
+        val detail = TranscriptDetail(
+            "[09:00:05] 我：图书馆已经开门了。\n[09:00:11] 我：我们先去借书。",
+            mapOf(0 to RetainedUtterance(clip.copy(utterance = 0, startSample = 0, endSample = 16000), 10L),
+                1 to RetainedUtterance(clip, null)),
+        )
+        var playing by mutableStateOf<TranscriptAudio?>(null)
+        lateinit var expand: String
+        lateinit var collapse: String
+        lateinit var play: String
+        lateinit var stop: String
+        compose.setContent {
+            ProvideUiLocalization {
+                TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.JADE)) {
+                    val strings = uiStrings()
+                    expand = strings.text(R.string.transcript_show_lines)
+                    collapse = strings.text(R.string.transcript_hide_lines)
+                    play = strings.text(R.string.transcript_play_audio)
+                    stop = strings.text(R.string.transcript_stop_audio)
+                    TranscriptReading(detail, TranscriptPlayer(playing?.key, 10L, { playing = it }, { playing = null }))
+                }
+            }
+        }
+        compose.onNodeWithText(expand).assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription(play).assertIsDisplayed().assert(hasText("09:00:11")).performClick()
+        compose.onNodeWithContentDescription(stop).assertIsDisplayed()
+        assertEquals(clip, playing)
+        compose.onNodeWithText(collapse).performClick()
+        compose.onNodeWithText(expand).assertIsDisplayed()
+        assertEquals(null, playing)
+    }
 
     @Test fun wrappingAtTheBottomRevealsTheWholeFieldAboveTheEditingBar() {
         val line = editableTranscriptLine("对方 1：六点见")

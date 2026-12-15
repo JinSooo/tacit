@@ -5,7 +5,6 @@ import top.jinso.tacit.data.DiagnosticCategory
 import top.jinso.tacit.R
 import top.jinso.tacit.core.SPEAKER_ME
 import top.jinso.tacit.core.chatOf
-import top.jinso.tacit.core.readableTranscript
 import top.jinso.tacit.core.sessionTurns
 import top.jinso.tacit.core.speakerDisplayName
 import top.jinso.tacit.i18n.AppLang
@@ -30,6 +29,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -67,6 +67,7 @@ import kotlinx.coroutines.channels.Channel
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.localizeTranscriptLines
+import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.sync.TimelineItem
 import top.jinso.tacit.sync.TimelineOriginal
 import top.jinso.tacit.sync.TimelineOriginalAccess
@@ -74,6 +75,7 @@ import top.jinso.tacit.ui.components.Caption
 import top.jinso.tacit.ui.components.PageBar
 import top.jinso.tacit.ui.components.ProgressLine
 import top.jinso.tacit.ui.components.SourceIcon
+import top.jinso.tacit.ui.components.PhIcons
 import top.jinso.tacit.ui.components.TextAction
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
@@ -356,18 +358,18 @@ internal fun TimelineDetails(
             // Blocks from different sources sit well apart; lines inside one block stay close.
             val gap = Modifier.padding(top = 32.dp)
             item(key = "head") {
-                Column {
-                    val end = format.segmentTimes(item.start, item.end, item.activeSeconds).second
-                    Caption(format.dateAndClock(item.start.toEpochMilli()) + end?.let { "–$it" }.orEmpty())
-                    DetailTitle(item.title, Modifier.pageOrigin(item.id))
-                    if (item.description.isNotBlank()) ReadingBody(item.description)
-                }
+                val recording = item.sources.firstOrNull(::isConversation)
+                    ?: Sources.AUDIO.takeIf { local.isNotEmpty() }
+                    ?: originals?.firstOrNull { isConversation(it.source) }?.source
+                TimelineDetailHeading(item, recording)
             }
             local.forEach { row ->
                 item(key = row.key) {
-                    TextButton(onClick = { onOpenLocal(row.records) }, Modifier.itemMotion(this).then(gap)) {
+                    TextButton(onClick = { onOpenLocal(row.records) }, Modifier.itemMotion(this).padding(top = 12.dp),
+                        contentPadding = PaddingValues(0.dp)) {
                         Text(if (local.size == 1) strings.text(R.string.phone_conversation)
                             else strings.text(R.string.phone_conversation_at, format.clock(row.start)))
+                        Icon(PhIcons.Next, null, Modifier.padding(start = 4.dp).size(16.dp))
                     }
                 }
             }
@@ -433,6 +435,33 @@ internal fun TimelineDetails(
 }
 
 @Composable
+internal fun TimelineDetailHeading(item: TimelineItem, recording: String?) {
+    val format = uiFormat()
+    val end = format.segmentTimes(item.start, item.end, item.activeSeconds).second
+    val time = format.dateAndClock(item.start.toEpochMilli()) + end?.let { "–$it" }.orEmpty()
+    Column {
+        if (recording == null) {
+            Caption(time)
+            DetailTitle(item.title, Modifier.pageOrigin(item.id))
+            if (item.description.isNotBlank()) ReadingBody(item.description)
+        } else {
+            ConversationHeading(item.title, Modifier.pageOrigin(item.id)) {
+                // A timeline item can start before the conversation or cover several sources.
+                if (item.sources.isEmpty() || item.sources.any { it != recording }) {
+                    Caption(time)
+                } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SourceIcon(recording, 20.dp)
+                    val duration = item.end?.takeIf { it > item.start && item.activeSeconds > 0 }
+                        ?.let { " · " + format.durationLabel(it.toEpochMilli() - item.start.toEpochMilli()) }.orEmpty()
+                    Caption(format.sourceName(recording) + " · " + time + duration)
+                }
+            }
+            if (item.description.isNotBlank()) ConversationOverview(item.description)
+        }
+    }
+}
+
+@Composable
 private fun ChatLine(record: TimelineOriginal, modifier: Modifier) {
     val format = uiFormat()
     val speaker = chatOf(record.source, record.title)?.second.orEmpty()
@@ -457,7 +486,8 @@ internal fun OriginalRecord(record: TimelineOriginal, modifier: Modifier, citati
     Column(modifier, verticalArrangement = Arrangement.spacedBy(if (turns.isEmpty() && !isConversation(record.source)) 4.dp else 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SourceIcon(record.source)
-            Caption(format.clock(record.start.toEpochMilli()))
+            val start = format.clock(record.start.toEpochMilli())
+            if (!isConversation(record.source) || start !in record.title) Caption(start)
             // A session's stored title is "tool · project · first sentence", and the sentence opens the text below.
             val parts = record.title.split(" · ", limit = 3)
             Caption(if (turns.isNotEmpty() && parts.size == 3) parts.take(2).filter { it != "未知项目" }.joinToString(if (format.lang == AppLang.ZH) "，" else ", ")
@@ -500,7 +530,7 @@ internal fun OriginalRecord(record: TimelineOriginal, modifier: Modifier, citati
                         before = record.previousLines[index],
                         speakerBefore = record.previousSpeakers[index]?.let { speakerDisplayName(it, format.lang, strings) })
                 }
-            } else ReadingBody(record.withBodyEllipsis(readableTranscript(record.body, record.relisten)), transcript = true)
+            } else ReadOnlyConversation(record.body, record.relisten, record.bodyTruncated)
         }
         else ReadingBody(record.withBodyEllipsis(readingText(record.body, record.source)))
     }

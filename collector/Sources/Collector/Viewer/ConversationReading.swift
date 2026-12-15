@@ -47,6 +47,7 @@ struct ConversationTime: View {
   let toggle: () -> Void
   @Environment(\.readingScale) private var scale
   @Environment(\.viewerAccent) private var accent
+  @Environment(\.viewerAccentContainer) private var accentContainer
   @State private var hovered = false
 
   private var clock: String {
@@ -59,17 +60,20 @@ struct ConversationTime: View {
     if playable {
       let action = playing ? L10n.stopConversationPart : L10n.playConversationPart
       Button(action: toggle) {
-        HStack(spacing: 4) {
-          if playing {
-            RoundedRectangle(cornerRadius: 1).frame(width: 8 * scale, height: 8 * scale)
-              .frame(width: 10 * scale)
-          } else {
-            PhIcon("play", fill: true, size: 10 * scale)
+        HStack(spacing: 4 * scale) {
+          ZStack {
+            Circle().fill(playing || hovered ? accent : accentContainer)
+            if playing {
+              RoundedRectangle(cornerRadius: scale).frame(width: 8 * scale, height: 8 * scale)
+            } else {
+              PhIcon("play", fill: true, size: 12 * scale)
+            }
           }
-          time
+          .frame(width: 20 * scale, height: 20 * scale)
+          .foregroundStyle(playing || hovered ? Palette.onAccent : accent)
+          time.fontWeight(.medium).foregroundStyle(accent)
         }
         .frame(minHeight: 24 * scale).contentShape(Rectangle())
-        .foregroundStyle(playing || hovered ? accent : Palette.muted)
       }
       .buttonStyle(.plain)
       .hoverState($hovered)

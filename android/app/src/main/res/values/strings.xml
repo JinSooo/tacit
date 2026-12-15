@@ -438,9 +438,8 @@
     <string name="view_correction">View correction</string>
     <string name="view_original">View original</string>
     <string name="view_original_record">View original record</string>
-    <string name="view_raw_transcript">Show original transcript</string>
-    <string name="transcript_show_lines">Show individual lines</string>
-    <string name="transcript_hide_lines">Hide individual lines</string>
+    <string name="transcript_show_lines">Listen by line</string>
+    <string name="transcript_hide_lines">Collapse</string>
     <string name="transcript_play_audio">Play original audio</string>
     <string name="transcript_stop_audio">Stop original audio</string>
     <string name="transcript_audio_unavailable">Original audio is unavailable</string>
@@ -493,9 +492,16 @@
         <item quantity="other">%1$s more recordings not transcribed</item>
     </plurals>
     <string name="conversation_spelling_original">Original: %1$s</string>
-    <string name="conversation_original_title">Original transcript</string>
-    <string name="conversation_show_original">Show original transcript</string>
-    <string name="conversation_show_readable">Show readable transcript</string>
+    <string name="conversation_original_title">Transcript</string>
+    <string name="conversation_full_summary">Full summary</string>
+    <plurals name="conversation_points">
+        <item quantity="one">%1$s key point</item>
+        <item quantity="other">%1$s key points</item>
+    </plurals>
+    <plurals name="conversation_summary_points">
+        <item quantity="one">Full summary and %1$s key point</item>
+        <item quantity="other">Full summary and %1$s key points</item>
+    </plurals>
     <string name="conversation_show_source">Show original lines</string>
     <plurals name="record_count">
         <item quantity="one">%1$s record</item>

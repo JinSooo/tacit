@@ -5,6 +5,14 @@ import XCTest
 import CollectorCore
 
 final class ConversationTranscriptTests: XCTestCase {
+  func testCompactConversationSummaryMatchesPhone() throws {
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../schema/fixtures/conversation-summary-preview.json")
+    for sample in try JSONDecoder().decode([[String]].self, from: Data(contentsOf: file)) {
+      XCTAssertEqual(ConversationReading.preview(sample[0], compact: true), sample[1])
+    }
+  }
+
   func testSummaryOpensOnACompleteSentenceAndKeepsTheRestForExpansion() {
     let first = "样纸改到明天下午交付。"
     let long = first + String(repeating: "展厅要等施工结束才能开门。", count: 12)

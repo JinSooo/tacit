@@ -435,9 +435,8 @@
     <string name="view_correction">查看这条修正</string>
     <string name="view_original">查看原文</string>
     <string name="view_original_record">查看原记录</string>
-    <string name="view_raw_transcript">查看转写原文</string>
-    <string name="transcript_show_lines">逐句展开</string>
-    <string name="transcript_hide_lines">收起逐句转写</string>
+    <string name="transcript_show_lines">逐句听</string>
+    <string name="transcript_hide_lines">收起</string>
     <string name="transcript_play_audio">播放原始音频</string>
     <string name="transcript_stop_audio">停止播放原始音频</string>
     <string name="transcript_audio_unavailable">原始音频已无法播放</string>
@@ -484,8 +483,13 @@
     </plurals>
     <string name="conversation_spelling_original">原字：%1$s</string>
     <string name="conversation_original_title">转写原文</string>
-    <string name="conversation_show_original">查看转写原文</string>
-    <string name="conversation_show_readable">查看可读版</string>
+    <string name="conversation_full_summary">展开摘要</string>
+    <plurals name="conversation_points">
+        <item quantity="other">%1$s 条要点</item>
+    </plurals>
+    <plurals name="conversation_summary_points">
+        <item quantity="other">完整摘要与 %1$s 条要点</item>
+    </plurals>
     <string name="conversation_show_source">查看原句</string>
     <plurals name="record_count">
         <item quantity="other">%1$s 条</item>

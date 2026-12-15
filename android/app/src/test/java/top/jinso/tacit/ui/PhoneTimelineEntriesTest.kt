@@ -36,7 +36,7 @@ class PhoneTimelineEntriesTest(private val id: String, private val sample: JSONO
             val time = start(row).toEpochMilli()
             AudioConversation(row.getString("id"), time, time + 60_000, emptyList(), row.getJSONArray("record_ids").strings())
         }
-        val rowsByDay = localConversationDays(phoneConversationRows(scenes, records), ZoneOffset.UTC)
+        val rowsByDay = LocalConversationDays(phoneConversationRows(scenes, records), ZoneOffset.UTC)
 
         fun projection(raw: List<JSONObject>) = raw.mapIndexed { index, value ->
             LocalTimelineItem(date(value), TimelineItem(
@@ -49,8 +49,8 @@ class PhoneTimelineEntriesTest(private val id: String, private val sample: JSONO
         }
 
         val after = projection(sample.getJSONArray("projection").objects())
-        val entries = (rowsByDay.keys + after.keys).flatMap { day ->
-            phoneTimelineEntries(rowsByDay[day].orEmpty(), after[day], records.keys)
+        val entries = (rowsByDay.byStart.keys + after.keys).flatMap { day ->
+            rowsByDay.entries(day, after[day], records.keys, null, "android")
         }
         assertEquals(sample.getJSONArray("expectStandalone").strings(),
             entries.filterIsInstance<PhoneTimelineEntry.Local>().map { name(it.row) })
@@ -65,7 +65,7 @@ class PhoneTimelineEntriesTest(private val id: String, private val sample: JSONO
         sample.optJSONObject("beforeRoleChange")?.let { before ->
             val authorized = projection(before.getJSONArray("projection").objects())
             val open = before.getJSONArray("openDetails").strings()
-            assertEquals(open, phoneTimelineEntries(rowsByDay[today].orEmpty(), authorized[today], records.keys)
+            assertEquals(open, rowsByDay.entries(today, authorized[today], records.keys, null, "android")
                 .filterIsInstance<PhoneTimelineEntry.Shared>().map { it.segment.item.id })
             assertEquals(sample.getJSONArray("expectOpenRemoteDetails").strings(), shared.map { it.segment.item.id }.filter { it in open })
         }

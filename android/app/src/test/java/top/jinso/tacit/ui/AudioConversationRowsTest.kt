@@ -96,14 +96,14 @@ class AudioConversationRowsTest {
         assertEquals(setOf(third), visible.keys)
         val expired = snapshot.localDays(range.end, tokyo)
         assertTrue(expired.isEmpty())
-        val local = localConversationDays(rows, tokyo)
+        val local = LocalConversationDays(rows, tokyo).byStart
         assertEquals(setOf(third, fourth), local.keys)
         for (projection in listOf(visible, expired)) {
             val merged = phoneTimelineEntries(local.getValue(third), projection[third], setOf(recorded.id, pending.id))
             assertEquals("covered", (merged.single() as PhoneTimelineEntry.Local).row.conversationId)
         }
         assertEquals("local", local.getValue(fourth).single().conversationId)
-        assertEquals(setOf(third), localConversationDays(rows, taipei).keys)
+        assertEquals(setOf(third), LocalConversationDays(rows, taipei).byStart.keys)
     }
 
     @Test fun mixedSegmentOpensTheWholePublicConversationAndNeverReadsThePrivateRootRemotely() {
@@ -123,13 +123,48 @@ class AudioConversationRowsTest {
         assertEquals(setOf("mac"), shared.remoteRoots)
     }
 
+    @Test fun afterMidnightTheMixedDetailOpensTheSamePhoneConversationWithoutMovingIt() {
+        val zone = ZoneId.of("Asia/Taipei")
+        val date = LocalDate.of(2030, 5, 2)
+        val midnight = date.atStartOfDay(zone).toInstant()
+        val first = record("before", midnight.minusSeconds(60).toEpochMilli())
+        val continuation = record("after", midnight.plusSeconds(90).toEpochMilli())
+        val hidden = record("private", continuation.start, "private")
+        val records = listOf(first, continuation, hidden).associateBy { it.id }
+        val rows = phoneConversationRows(listOf(scene("night", first.start, first.id, continuation.id, hidden.id)), records)
+        val local = LocalConversationDays(rows, zone)
+        fun segment(id: String, second: Long, vararg roots: String) = LocalTimelineItem(date,
+            TimelineItem(id, midnight.plusSeconds(second), "排练", "", emptyList(), setOf("android", "mac"), roots.toSet()))
+        val day = LocalTimelineDay(null, listOf(
+            segment("earlier", 60, continuation.id, "mac-d"),
+            segment("matching", 90, continuation.id, hidden.id, "mac-b"),
+            segment("other", 120, "other-phone", "mac-c"),
+            segment("old", 180, first.id, "mac-a"),
+        ))
+        fun entries(device: String?) = local.entries(date, day, records.keys, device, "android")
+        val shared = entries(null).filterIsInstance<PhoneTimelineEntry.Shared>().associateBy { it.segment.item.id }
+        assertEquals(listOf(first, continuation), shared.getValue("matching").localRows.single().records)
+        assertEquals(setOf("mac-b"), shared.getValue("matching").remoteRoots)
+        assertTrue(shared.getValue("earlier").localRows.isEmpty())
+        assertTrue(shared.getValue("other").localRows.isEmpty())
+        assertTrue(shared.getValue("old").localRows.isEmpty())
+        assertEquals(listOf(hidden), entries(null).filterIsInstance<PhoneTimelineEntry.Local>().single().row.records)
+        val previous = local.entries(date.minusDays(1), null, records.keys, null, "android")
+        assertEquals(listOf(first, continuation), (previous.single() as PhoneTimelineEntry.Local).row.records)
+        assertTrue(entries("mac").filterIsInstance<PhoneTimelineEntry.Shared>().all { it.localRows.isEmpty() })
+        assertEquals(1, entries("android").filterIsInstance<PhoneTimelineEntry.Shared>().sumOf { it.localRows.size })
+    }
+
     @Test fun filteringKeepsTheVisibleLocalConversationAndNeverTreatsItsRootAsRemote() {
-        val phoneRecord = record("phone", 1000)
-        val rows = audioConversationRows(listOf(scene("phone", 1000, phoneRecord.id)), mapOf(phoneRecord.id to phoneRecord))
-        val item = TimelineItem("mix", Instant.ofEpochMilli(1000), "展览", "", emptyList(), setOf("android", "mac"),
+        val date = LocalDate.of(2030, 5, 1)
+        val zone = ZoneId.of("UTC")
+        val start = date.atStartOfDay(zone).toInstant()
+        val phoneRecord = record("phone", start.toEpochMilli())
+        val rows = audioConversationRows(listOf(scene("phone", phoneRecord.start, phoneRecord.id)), mapOf(phoneRecord.id to phoneRecord))
+        val item = TimelineItem("mix", start, "展览", "", emptyList(), setOf("android", "mac"),
             setOf(phoneRecord.id, "mac"))
-        val day = LocalTimelineDay(null, listOf(LocalTimelineItem(LocalDate.of(2030, 5, 1), item)))
-        val mac = visiblePhoneTimelineEntries(rows, day, setOf(phoneRecord.id), "mac", "android")
+        val day = LocalTimelineDay(null, listOf(LocalTimelineItem(date, item)))
+        val mac = LocalConversationDays(rows, zone).entries(date, day, setOf(phoneRecord.id), "mac", "android")
             .filterIsInstance<PhoneTimelineEntry.Shared>().single()
         assertTrue(mac.localRows.isEmpty())
         assertEquals(setOf("mac"), mac.remoteRoots)

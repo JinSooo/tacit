@@ -88,8 +88,37 @@ internal fun phoneConversationRows(
     return audioConversationRows(scenes + textOnly, records)
 }
 
-internal fun localConversationDays(rows: List<AudioConversationRow>, zone: ZoneId) =
-    rows.filter { it.records.isNotEmpty() }.groupBy { Instant.ofEpochMilli(it.start).atZone(zone).toLocalDate() }
+/** The standalone row belongs to its first day. A later day can link back via its own records. */
+internal class LocalConversationDays(rows: List<AudioConversationRow>, private val zone: ZoneId) {
+    private fun dateOf(time: Long) = Instant.ofEpochMilli(time).atZone(zone).toLocalDate()
+
+    val byStart = rows.filter { it.records.isNotEmpty() }.groupBy { dateOf(it.start) }
+    private val continuations = buildMap<LocalDate, MutableMap<String, AudioConversationRow>> {
+        for ((date, starting) in byStart) {
+            val nextDay = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            for (row in starting) {
+                if (row.private || row.end < nextDay) continue
+                for (record in row.records) {
+                    if (record.start < nextDay) continue
+                    getOrPut(dateOf(record.start)) { mutableMapOf() }[record.id] = row
+                }
+            }
+        }
+    }
+
+    fun entries(
+        date: LocalDate, day: LocalTimelineDay?, localRootIds: Set<String>,
+        visibleDevice: String?, phone: String,
+    ): List<PhoneTimelineEntry> {
+        val showPhone = visibleDevice == null || visibleDevice == phone
+        return phoneTimelineEntries(
+            if (showPhone) byStart[date].orEmpty() else emptyList(),
+            day?.let { it.copy(entries = it.entries.filter { segment -> segment.item.matchesDevice(visibleDevice) }) },
+            localRootIds,
+            if (showPhone) continuations[date].orEmpty() else emptyMap(),
+        )
+    }
+}
 
 /** Keep the same preference as detail's first matching summary without scanning all summaries per row. */
 internal fun List<ConversationSummary>.indexByConversationRoot(): Map<String, IndexedValue<ConversationSummary>> =
@@ -125,6 +154,7 @@ internal sealed interface PhoneTimelineEntry {
 
 internal fun phoneTimelineEntries(
     rows: List<AudioConversationRow>, day: LocalTimelineDay?, localRootIds: Set<String>,
+    continuations: Map<String, AudioConversationRow> = emptyMap(),
 ): List<PhoneTimelineEntry> {
     val publicRowsByRoot = rows.filterNot { it.private }.flatMap { row ->
         row.records.filter { it.id in localRootIds }.map { it.id to row.key }
@@ -137,7 +167,9 @@ internal fun phoneTimelineEntries(
         if (roots.isNotEmpty() && remote.isEmpty()) return@mapNotNull null
         val matched = roots.flatMap { publicRowsByRoot[it].orEmpty() }.toSet()
         val local = rows.filter { it.key in matched && embedded.add(it.key) }
-        PhoneTimelineEntry.Shared(segment, local, remote)
+        val continued = roots.mapNotNull { id -> continuations[id]?.takeIf { id in localRootIds } }
+            .filter { embedded.add(it.key) }
+        PhoneTimelineEntry.Shared(segment, local + continued, remote)
     }
     val standalone = rows.filter { it.key !in embedded }.map(PhoneTimelineEntry::Local)
     return (shared + standalone).sortedByDescending(PhoneTimelineEntry::start)
@@ -148,12 +180,3 @@ internal fun phoneTimelineDevices(rows: List<AudioConversationRow>, day: LocalTi
         day?.entries?.forEach { it.item.devices.mapTo(this, ::deviceKind) }
         if (rows.any { it.records.isNotEmpty() }) add(phone)
     }.sorted()
-
-internal fun visiblePhoneTimelineEntries(
-    rows: List<AudioConversationRow>, day: LocalTimelineDay?, localRootIds: Set<String>,
-    visibleDevice: String?, phone: String,
-): List<PhoneTimelineEntry> = phoneTimelineEntries(
-    rows.takeIf { visibleDevice == null || visibleDevice == phone }.orEmpty(),
-    day?.let { it.copy(entries = it.entries.filter { segment -> segment.item.matchesDevice(visibleDevice) }) },
-    localRootIds,
-)

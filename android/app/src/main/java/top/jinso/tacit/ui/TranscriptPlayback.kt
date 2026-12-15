@@ -3,12 +3,16 @@ package top.jinso.tacit.ui
 import top.jinso.tacit.ui.components.PhIcons
 
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -21,6 +25,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -38,6 +43,7 @@ import top.jinso.tacit.audio.TranscriptDetail
 import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.core.TranscriptTurn
 import top.jinso.tacit.core.readableTranscriptTurns
+import top.jinso.tacit.core.transcriptClockPrefix
 import top.jinso.tacit.core.transcriptLine
 
 internal class TranscriptPlayer(
@@ -103,26 +109,44 @@ internal fun rememberTranscriptPlayer(
     }, stop = stop)
 }
 
+/** A synced clock is a wall time in the original transcript, not an offset from the record start. */
+internal fun transcriptClockLabel(line: String): String? {
+    val clock = transcriptClockPrefix.find(line.trimStart())?.value?.substring(1, 9) ?: return null
+    return clock.takeIf { it.substring(0, 2) <= "23" && it[3] <= '5' && it[6] <= '5' }
+}
+
+@Composable
+internal fun ReadOnlyConversation(body: String, relisten: Map<Int, String?> = emptyMap(), truncated: Boolean = false) {
+    val detail = remember(body, relisten) { TranscriptDetail(body, relisten = relisten) }
+    TranscriptReading(detail, player = null, truncated = truncated)
+}
+
 @Composable
 internal fun TranscriptReading(
-    detail: TranscriptDetail, player: TranscriptPlayer, modifier: Modifier = Modifier,
-    searchQuery: String? = null, onLocated: (() -> Unit)? = null,
+    detail: TranscriptDetail, player: TranscriptPlayer?, modifier: Modifier = Modifier,
+    searchQuery: String? = null, onLocated: (() -> Unit)? = null, truncated: Boolean = false,
 ) {
-    val audio = detail.audio.filterValues(player::available)
+    val format = uiFormat()
+    val audio = if (player == null) emptyMap() else detail.audio.filterValues(player::available)
     val turns = remember(detail.body, detail.relisten) { readableTranscriptTurns(detail.body, detail.relisten) }
     val highlights = remember(turns, searchQuery) {
         searchQuery?.let { query -> transcriptHighlights(turns.map { it.line }, query) }.orEmpty()
     }
     val first = highlights.keys.firstOrNull()
-    val lines = remember(detail.body, audio.isNotEmpty()) {
-        if (audio.isEmpty()) emptyList() else detail.body.lines().map(::transcriptLine)
+    val raw = remember(detail.body) { detail.body.split('\n') }
+    val lines = remember(raw, audio.isNotEmpty()) {
+        if (audio.isEmpty()) emptyList() else raw.map(::transcriptLine)
     }
     SelectionContainer(modifier) {
-        Column(verticalArrangement = Arrangement.spacedBy(if (audio.isEmpty()) 20.dp else 24.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
             turns.forEachIndexed { index, turn ->
                 key(turn.sourceLines.first()) {
-                    TranscriptTurnReading(turn, lines, audio, player, matches = highlights[index].orEmpty(),
-                        onLocated = onLocated.takeIf { index == first })
+                    val words = turn.line.text
+                    val suffix = if (truncated && index == turns.lastIndex && !words.endsWith('…')) "…" else ""
+                    TranscriptTurnReading(turn, lines, audio, player, text = AnnotatedString(words + suffix),
+                        clock = { line -> detail.spokenAt[line]?.let { format.clock(it, seconds = true) }
+                            ?: transcriptClockLabel(raw[line]) },
+                        matches = highlights[index].orEmpty(), onLocated = onLocated.takeIf { index == first })
                 }
             }
         }
@@ -134,80 +158,115 @@ internal fun TranscriptTurnReading(
     turn: TranscriptTurn,
     lines: List<TranscriptLine>,
     audio: Map<Int, RetainedUtterance>,
-    player: TranscriptPlayer,
+    player: TranscriptPlayer?,
+    clock: (Int) -> String?,
     text: AnnotatedString = AnnotatedString(turn.line.text),
     matches: List<IntRange> = emptyList(),
     onLocated: (() -> Unit)? = null,
     speakerAction: (@Composable () -> Unit)? = null,
     namedSpeaker: Boolean = false,
 ) {
-    val strings = uiStrings()
-    val active = LocalContentActive.current
     val source = turn.sourceLines
     val single = source.singleOrNull()?.let(audio::get)
+    // Unlabelled lines may already include their literal clock. Keep their text and search offsets intact.
+    val firstClock = if (turn.line.speaker.isEmpty() && transcriptClockPrefix.containsMatchIn(turn.line.text)) null
+        else clock(source.first())
+    if (single != null && player != null) {
+        TranscriptAudioLine(text, firstClock, single.audio, player, turn.line.speaker, namedSpeaker, matches, onLocated)
+        return
+    }
     var expanded by rememberSaveable { mutableStateOf(false) }
-    val canExpand = source.size > 1 && source.any(audio::containsKey)
+    val canExpand = source.size > 1 && player != null && source.any(audio::containsKey)
+    val label = if (canExpand) uiStrings().text(if (expanded) R.string.transcript_hide_lines else R.string.transcript_show_lines) else null
+    val toggle = if (label == null) Modifier else Modifier.clickable(LocalContentActive.current, label, Role.Button) {
+        if (expanded && player != null && source.any { audio[it]?.audio?.key == player.playing }) player.stop()
+        expanded = !expanded
+    }
     Column {
-        if (speakerAction == null) TranscriptSpeaker(turn.line.speaker, named = namedSpeaker)
-        else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TranscriptSpeaker(turn.line.speaker, named = namedSpeaker)
-            speakerAction()
-        }
-        when {
-            single != null -> TranscriptAudioLine(text, single.audio, player, matches, onLocated)
-            canExpand -> {
-                val label = strings.text(if (expanded) R.string.transcript_hide_lines else R.string.transcript_show_lines)
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(active, label, Role.Button) {
-                        if (expanded && source.any { audio[it]?.audio?.key == player.playing }) player.stop()
-                        expanded = !expanded
-                    },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    TranscriptWords(text, Modifier.weight(1f), matches, onLocated)
-                    ExpandChevron(expanded, tacitColors.muted)
+        Column(Modifier.fillMaxWidth().then(toggle)) {
+            TranscriptByline(turn.line.speaker, firstClock, namedSpeaker) {
+                if (label != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(label, color = tacitColors.accent, style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium)
+                        ExpandChevron(expanded, tacitColors.accent)
+                    }
                 }
-                Reveal(expanded) {
-                    ActiveScope(expanded) {
-                        Column(Modifier.padding(start = 12.dp)) {
-                            source.forEach { index ->
-                                val line = lines[index].text
-                                val target = audio[index]
-                                if (target != null) TranscriptAudioLine(AnnotatedString(line), target.audio, player)
-                                else Text(line, Modifier.padding(vertical = 8.dp), color = tacitColors.readingBody, style = readingTextStyle)
-                            }
+                speakerAction?.invoke()
+            }
+            TranscriptWords(text, matches = matches, onLocated = onLocated)
+        }
+        if (canExpand && player != null) Reveal(expanded) {
+            ActiveScope(expanded) {
+                Column(Modifier.padding(start = 12.dp, top = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    for (index in source) {
+                        val line = lines[index].text
+                        val target = audio[index]
+                        if (target != null) TranscriptAudioLine(AnnotatedString(line), clock(index), target.audio, player)
+                        else Column {
+                            TranscriptByline("", clock(index))
+                            TranscriptWords(line)
                         }
                     }
                 }
             }
-            else -> TranscriptWords(text, matches = matches, onLocated = onLocated)
+        }
+    }
+}
+
+/** On narrow screens the speaker and clock share a line above the full-width text. */
+@Composable
+private fun TranscriptByline(
+    speaker: String, clock: String?, named: Boolean = false, playing: Boolean? = null,
+    actions: @Composable () -> Unit = {},
+) {
+    DisableSelection {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            TranscriptSpeaker(speaker, named)
+            if (clock != null || playing != null) Row(
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (playing != null) {
+                    val label = uiStrings().text(if (playing) R.string.transcript_stop_audio else R.string.transcript_play_audio)
+                    Icon(
+                        if (playing) PhIcons.Stop else PhIcons.Play, label,
+                        Modifier.size(28.dp).background(if (playing) tacitColors.accent else tacitColors.accentContainer, CircleShape)
+                            .padding(5.dp),
+                        tint = if (playing) tacitColors.onAccent else tacitColors.accent,
+                    )
+                }
+                if (clock != null) Text(clock, style = MaterialTheme.typography.bodySmall,
+                    color = if (playing == null) tacitColors.muted else tacitColors.accent,
+                    fontWeight = if (playing == null) FontWeight.Normal else FontWeight.Medium)
+            }
+            actions()
         }
     }
 }
 
 @Composable
 private fun TranscriptAudioLine(
-    text: AnnotatedString, target: TranscriptAudio, player: TranscriptPlayer, matches: List<IntRange> = emptyList(),
+    text: AnnotatedString, clock: String?, target: TranscriptAudio, player: TranscriptPlayer,
+    speaker: String = "", named: Boolean = false, matches: List<IntRange> = emptyList(),
     onLocated: (() -> Unit)? = null,
 ) {
     val playing = player.playing == target.key
     val label = uiStrings().text(if (playing) R.string.transcript_stop_audio else R.string.transcript_play_audio)
-    Row(
+    Column(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(LocalContentActive.current, label, Role.Button) {
             player.toggle(target)
         },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        TranscriptByline(speaker, clock, named, playing)
         // Keep spelling links and search hits above the playback mark, at their original offsets.
         val words = if (playing) {
             val mark = SpanStyle(background = tacitColors.accentContainer)
             buildAnnotatedString { withStyle(mark) { append(text) } }
         } else text
-        TranscriptWords(words, Modifier.weight(1f), matches, onLocated)
-        Icon(if (playing) PhIcons.Stop else PhIcons.Play, label, Modifier.size(20.dp),
-            tint = if (playing) tacitColors.accent else tacitColors.muted)
+        TranscriptWords(words, matches = matches, onLocated = onLocated)
     }
 }
 

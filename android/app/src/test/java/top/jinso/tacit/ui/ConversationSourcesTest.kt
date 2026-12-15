@@ -15,6 +15,20 @@ import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.summary.ReadingSpelling
 
 class ConversationSourcesTest {
+    @Test fun onlyAnExplicitValidLineClockIsShownWhenNoRecordingIsAvailable() {
+        assertEquals("00:00:02", transcriptClockLabel("  [00:00:02] 我：还有两张。"))
+        assertNull(transcriptClockLabel("我：明天 10:00:00 集合。"))
+        assertNull(transcriptClockLabel("[24:61:00] 我：还有两张。"))
+    }
+
+    @Test fun compactSummaryKeepsTheSameFirstSentenceAsMac() {
+        val cases = JSONArray(File("../../schema/fixtures/conversation-summary-preview.json").readText())
+        for (i in 0 until cases.length()) {
+            val sample = cases.getJSONArray(i)
+            assertEquals(sample.getString(1), compactConversationSummary(sample.getString(0)))
+        }
+    }
+
     private val first = "Open the blue door."
     private val second = "Put down the box."
     private val record = HistoryRecord("clip", "android.audio", "Practice",
@@ -227,6 +241,7 @@ class ConversationSourcesTest {
         val reading = ConversationTranscript(root, root)
         val details = mapOf(root.id to TranscriptDetail(body, spokenAt = mapOf(0 to 35000L, 1 to 1_235_000L)))
         val turns = readableConversation(listOf(reading), details)
+        assertEquals(listOf(35000L, 1_235_000L), turns.map { it.sentences.first().spokenAt })
         assertEquals(listOf(0 to 35000L, 1 to 1_235_000L), conversationChapters(turns, listOf(reading), details))
         val stale = reading.copy(revision = root.copy(id = "changed"))
         assertTrue(conversationChapters(turns, listOf(stale), details).isEmpty())

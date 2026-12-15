@@ -82,12 +82,12 @@ internal fun TacitRoot(
         app, vault, reading, resumed, active = !settingsOpen && detail == null && conversation.isEmpty() && search == null,
     )
     val recorded = reading.recorded
-    val localDays = remember(recorded?.rows, clock.zone) { localConversationDays(recorded?.rows.orEmpty(), clock.zone) }
+    val localDays = remember(recorded?.rows, clock.zone) { LocalConversationDays(recorded?.rows.orEmpty(), clock.zone) }
     val timelineItem = remember(selectedItem, destination, timelineDays, localDays, recorded?.localRootIds) {
         if (recorded == null) return@remember null
         selectedItem?.takeIf { it.destination == destination }?.let { selected ->
-            visiblePhoneTimelineEntries(
-                localDays[selected.day].orEmpty(), timelineDays[selected.day], recorded.localRootIds,
+            localDays.entries(
+                selected.day, timelineDays[selected.day], recorded.localRootIds,
                 selected.device, deviceKind(app.prefs.device),
             ).filterIsInstance<PhoneTimelineEntry.Shared>().firstOrNull { it.key == selected.key }
         }
@@ -294,7 +294,7 @@ internal fun TacitRoot(
                         }
                         page.kind == PageKind.HOME -> AudioPage(
                             app, reading, resumed, ::notify, ::offerUndo, ::settings, { reading.search = ConversationSearchState() },
-                            { reading.conversation = it }, timelineDays.takeIf { recorded != null }.orEmpty(),
+                            { reading.conversation = it }, localDays, timelineDays.takeIf { recorded != null }.orEmpty(),
                             timeline.staleSync(clock.today, zone = clock.zone), clock, day,
                             { dayEpoch = it.takeUnless { it == clock.today }?.toEpochDay() },
                             { entry, date, device ->

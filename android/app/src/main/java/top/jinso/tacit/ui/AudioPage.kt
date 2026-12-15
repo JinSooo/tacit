@@ -110,6 +110,7 @@ import java.util.concurrent.CompletableFuture
     onOpenSettings: (String?) -> Unit,
     onOpenSearch: () -> Unit,
     onConversation: (List<HistoryRecord>) -> Unit,
+    localDays: LocalConversationDays,
     timeline: Map<LocalDate, LocalTimelineDay>,
     staleSync: Instant?,
     clock: TimelineClock,
@@ -212,7 +213,7 @@ import java.util.concurrent.CompletableFuture
     val candidate = voice.candidate
     val today = clock.today
     val zone = clock.zone
-    val local = remember(rows, zone) { localConversationDays(rows, zone) }
+    val local = localDays.byStart
     val untranscribedByDay = remember(rows, zone) {
         rows.filter { it.hasUntranscribedClips }
             .distinctBy { it.conversationId }
@@ -292,7 +293,6 @@ import java.util.concurrent.CompletableFuture
                 if (entering) snapshotFlow { listState.canScrollBackward }.collect { listScrolled = it }
             }
             val dayTimeline = timeline[day]
-            val scenes = local[day].orEmpty()
             val overview = dayTimeline?.overview?.takeIf { it.isNotBlank() }
             val overviewInViewport by remember(listState) {
                 derivedStateOf {
@@ -303,8 +303,8 @@ import java.util.concurrent.CompletableFuture
                 overview, eligible = dayVisible && visibleDevice == null && timeline.isNotEmpty() && !reduceMotion,
                 inViewport = overviewInViewport,
             )
-            val entries = remember(scenes, dayTimeline, recorded?.localRootIds, visibleDevice, phone) {
-                visiblePhoneTimelineEntries(scenes, dayTimeline, recorded?.localRootIds.orEmpty(), visibleDevice, phone)
+            val entries = remember(localDays, day, dayTimeline, localRoots, visibleDevice, phone) {
+                localDays.entries(day, dayTimeline, localRoots, visibleDevice, phone)
             }
             LazyColumn(Modifier.fillMaxSize().background(tacitColors.paper), state = listState,
                 contentPadding = PaddingValues(start = 20.dp, end = 8.dp, bottom = 32.dp)) {

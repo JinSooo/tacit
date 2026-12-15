@@ -15,7 +15,9 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -579,24 +581,24 @@ private fun ConversationReading(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
         ) {
             item("summary") {
-                DisableSelection {
+                ConversationHeading(summary?.title?.takeIf(String::isNotBlank) ?: format.conversationTitle(private)) {
                     val start = transcripts.first().record.start
                     val end = transcripts.maxOf { it.record.end ?: it.record.start }
                     DetailInfo(Sources.AUDIO, start, end, private, includeYear = true)
-                    DetailTitle(summary?.title?.takeIf(String::isNotBlank) ?: format.conversationTitle(private))
                 }
                 if (summary != null) {
-                    ReadingBody(summary.summary)
-                    summary.points.forEachIndexed { index, point ->
-                        val sources = content.sources.getOrNull(index).orEmpty()
-                        if (conversationPointIsSelectable(sources)) {
-                            SummaryPointText(point)
-                        } else DisableSelection {
-                            SummaryPointText(point, Modifier.fillMaxWidth().clickable(
-                                enabled = active,
-                                onClickLabel = strings.text(R.string.conversation_jump_to_source),
-                                role = Role.Button,
-                            ) { jump = ConversationJump(summary.id, index, sources) })
+                    ConversationOverview(summary.summary, summary.points.size) {
+                        summary.points.forEachIndexed { index, point ->
+                            val sources = content.sources.getOrNull(index).orEmpty()
+                            if (conversationPointIsSelectable(sources)) {
+                                SummaryPointText(point)
+                            } else DisableSelection {
+                                SummaryPointText(point, Modifier.fillMaxWidth().clickable(
+                                    enabled = LocalContentActive.current,
+                                    onClickLabel = strings.text(R.string.conversation_jump_to_source),
+                                    role = Role.Button,
+                                ) { jump = ConversationJump(summary.id, index, sources) })
+                            }
                         }
                     }
                     Spacer(Modifier.height(20.dp))
@@ -635,6 +637,7 @@ private fun ConversationReading(
                             else if (!savingLine) draft = null
                         }
                     }
+                    Spacer(Modifier.height(16.dp))
                     if (!showRaw && turns.isEmpty()) Caption(strings.text(R.string.conversation_no_transcript))
                     if (draft == null && nameDraft == null && editHints.shouldShow(
                             EditHints.Kind.CONVERSATION, currentVersion && hasEditableLine && (showRaw || turns.isNotEmpty()),
@@ -680,6 +683,14 @@ private fun ConversationReading(
                         }) {
                             TranscriptTurnReading(TranscriptTurn(paragraph.line, paragraph.sentences.indices.toList()),
                                 paragraph.sentences.map { it.line }, audio, player, text = display, matches = matches, onLocated = locate,
+                                clock = { line ->
+                                    val sentence = paragraph.sentences[line]
+                                    sentence.spokenAt?.let { format.clock(it, seconds = true) }
+                                        ?: sentence.source?.let { source ->
+                                            content.sourceTranscripts[source.recordId]?.lines?.getOrNull(source.lineIndex)
+                                                ?.let(::transcriptClockLabel)
+                                        }
+                                },
                                 namedSpeaker = paragraph.named,
                                 speakerAction = if (sources.size < 2) null else {
                                     { ConversationOriginalAction(sources) { jump = ConversationJump(null, null, listOf(it)) } }
@@ -823,7 +834,10 @@ private fun ConversationOriginalAction(
     var open by remember { mutableStateOf(false) }
     DisableSelection {
         Box {
-            TextAction(uiStrings().text(R.string.conversation_show_source), { open = true })
+            TextButton(onClick = { open = true }, enabled = LocalContentActive.current, contentPadding = PaddingValues(2.dp)) {
+                Text(uiStrings().text(R.string.conversation_show_source), style = MaterialTheme.typography.bodySmall,
+                    color = tacitColors.muted)
+            }
             TacitMenu(expanded = open, onDismissRequest = { open = false }) {
                 for ((source, text) in sources) {
                     DropdownMenuItem(text = { Text(text) }, onClick = {

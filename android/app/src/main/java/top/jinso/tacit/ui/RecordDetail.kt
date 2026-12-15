@@ -3,11 +3,9 @@ package top.jinso.tacit.ui
 import top.jinso.tacit.R
 import top.jinso.tacit.audio.STORED_CONVERSATION_TITLE
 import top.jinso.tacit.i18n.UiStrings
-import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.core.SPEAKER_ME
 import top.jinso.tacit.core.replyRuns
 import top.jinso.tacit.core.speakerDisplayName
-import top.jinso.tacit.core.transcriptLine
 import top.jinso.tacit.core.localizeTranscriptLines
 import android.content.ClipData
 import android.content.ClipDescription
@@ -28,8 +26,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -50,7 +46,6 @@ import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.audio.TranscriptDetail
 import top.jinso.tacit.core.HistoryRecord
-import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.core.readableTranscript
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.sources.Sources
@@ -102,7 +97,7 @@ internal fun RecordDetail(
     }
     val corrected = versions?.second.orEmpty()
     val isPhoneAudio = record.source == Sources.AUDIO
-    val isAudio = isPhoneAudio || (record.source == "mac.audio" && format.lang == AppLang.EN)
+    val isAudio = isConversation(record.source)
     val original by produceState<HistoryRecord?>(null, record.corrects, changes) {
         value = record.corrects?.let { withContext(Dispatchers.IO) { vault.get(it) } }
     }
@@ -143,15 +138,33 @@ internal fun RecordDetail(
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
         ) {
-            DetailInfo(record.source, record.start, record.end, record.sensitivity == "private", includeYear = true)
-            DetailTitle(recordTitle(record.title, record.source, strings))
-            if (transcript != null && body.isNotBlank()) TranscriptReading(transcript.first, transcript.second)
-            else if (body.isNotBlank()) ReadingBody(body, isAudio)
-            else Caption(strings.text(R.string.record_no_content))
+            val title = recordTitle(record.title, record.source, strings)
+            if (isAudio) {
+                ConversationHeading(title) {
+                    DetailInfo(record.source, record.start, record.end, record.sensitivity == "private", includeYear = true)
+                }
+                if (body != record.body) {
+                    TranscriptHeading(raw) {
+                        transcript?.second?.stop?.invoke()
+                        raw = !raw
+                    }
+                    Spacer(Modifier.height(16.dp))
+                }
+            } else {
+                DetailInfo(record.source, record.start, record.end, record.sensitivity == "private", includeYear = true)
+                DetailTitle(title)
+            }
+            when {
+                isAudio && raw && body != record.body -> ReadingBody(record.body)
+                body.isBlank() -> Caption(strings.text(R.string.record_no_content))
+                transcript != null -> TranscriptReading(transcript.first, transcript.second)
+                isAudio -> ReadOnlyConversation(latest?.body ?: record.body)
+                else -> ReadingBody(body)
+            }
             Spacer(Modifier.height(12.dp))
             corrected.singleOrNull()?.let { DetailLink(strings.text(R.string.view_correction)) { onSelect(it) } }
-            if (body != record.body) {
-                DetailLink(if (raw) strings.text(R.string.hide_original) else if (isAudio) strings.text(R.string.view_raw_transcript) else strings.text(R.string.view_original), expanded = raw) { raw = !raw }
+            if (!isAudio && body != record.body) {
+                DetailLink(strings.text(if (raw) R.string.hide_original else R.string.view_original), expanded = raw) { raw = !raw }
                 Reveal(raw) { ReadingBody(record.body) }
             }
             original?.let { DetailLink(strings.text(R.string.view_original_record)) { onSelect(it) } }
@@ -219,35 +232,9 @@ internal fun DetailTitle(title: String, origin: Modifier = Modifier) {
 }
 
 @Composable
-internal fun ReadingBody(
-    body: String, transcript: Boolean = false, searchQuery: String? = null, onLocated: (() -> Unit)? = null,
-) {
-    SelectionContainer {
-        if (!transcript) Text(body, color = tacitColors.readingBody, style = readingTextStyle)
-        else Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            val paragraphs = remember(body) { transcriptParagraphs(body) }
-            val highlights = remember(paragraphs, searchQuery) {
-                searchQuery?.let { transcriptHighlights(paragraphs, it) }.orEmpty()
-            }
-            val first = highlights.keys.firstOrNull()
-            paragraphs.forEachIndexed { index, (speaker, words) ->
-                Column {
-                    TranscriptSpeaker(speaker)
-                    TranscriptWords(words, matches = highlights[index].orEmpty(), onLocated = onLocated.takeIf { index == first })
-                }
-            }
-        }
-    }
+internal fun ReadingBody(body: String) {
+    SelectionContainer { Text(body, color = tacitColors.readingBody, style = readingTextStyle) }
 }
-
-private val paragraphBreak = Regex("\\r?\\n[ \\t]*\\r?\\n")
-
-internal fun transcriptParagraphs(body: String): List<TranscriptLine> = body.split(paragraphBreak)
-    .filter(String::isNotBlank).map { paragraph ->
-        val turn = transcriptLine(paragraph)
-        if (turn.speaker.isNotEmpty() && turn.speaker.length <= 80 && '\n' !in turn.speaker) turn
-        else TranscriptLine("", paragraph)
-    }
 
 @Composable
 internal fun ReplyBody(text: String) {
@@ -265,32 +252,6 @@ internal fun ReplyBody(text: String) {
         }
     }
     SelectionContainer { Text(body, color = tacitColors.readingBody, style = readingTextStyle) }
-}
-
-@Composable
-internal fun TranscriptHeading(showRaw: Boolean, onSwitch: () -> Unit) {
-    val strings = uiStrings()
-    DisableSelection {
-        FlowRow(
-            Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            itemVerticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                strings.text(if (showRaw) R.string.conversation_original_title else R.string.source_conversation),
-                Modifier.padding(end = 12.dp).semantics { heading() },
-                style = MaterialTheme.typography.titleMedium, color = tacitColors.ink,
-            )
-            TextButton(
-                onClick = onSwitch, enabled = LocalContentActive.current,
-                modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(0.dp),
-            ) {
-                Text(
-                    strings.text(if (showRaw) R.string.conversation_show_readable else R.string.conversation_show_original),
-                    style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = tacitColors.accent,
-                )
-            }
-        }
-    }
 }
 
 @Composable
