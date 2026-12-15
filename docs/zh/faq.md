@@ -1,4 +1,4 @@
-<!-- source: docs/faq.md @ 8d083016852b6c6687428f5f2b59976ccc10ce00 -->
+<!-- source: docs/faq.md @ ea9bcbabb7989f077596944cb7e2be6d2b8755b0 -->
 
 [English](../faq.md) | 简体中文
 
@@ -96,7 +96,7 @@ Tacit 会过滤掉与你无关的声音：
 Tacit 把 **读会话进时间线** 和 **让 AI 通过 MCP 查历史** 分开算：
 
 - **读会话进时间线**：Claude Code、Codex、Antigravity、OpenCode、CodeBuddy、WorkBuddy、Copilot CLI、Droid、Qwen Code、Gemini CLI。
-- **一键连接 MCP**：Mac 在 **设置 › AI**、Windows 在 **设置 › AI 工具** 里一键连接 Claude Code、Codex、Claude Desktop（Mac 还支持 Antigravity）。
+- **一键连接 MCP**：Mac 在 **设置 › AI**、Windows 在 **设置 › AI 工具** 里一键连接 Claude Code、Codex、Claude Desktop（Mac 还支持 Antigravity、Qwen Code、Kimi Code、CodeBuddy、Qoder CLI 和 DeepSeek Harness）。
 - **其他支持 MCP 的工具**（如 Cursor、Kimi CLI）：在同一页的 **其他 AI 工具** 里复制标准 MCP 配置填进去即可。
 
 详细说明与工具列表见[AI 工具与模型](ai-tools-and-models.md)。

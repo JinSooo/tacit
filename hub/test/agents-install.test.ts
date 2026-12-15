@@ -554,3 +554,91 @@ test.skipIf(!Bun.which("codex"))("Codex CLI 将 Windows 命令和参数写成可
   const removed = Bun.TOML.parse(readFileSync(file, "utf8")) as any;
   expect(removed.mcp_servers?.tacit).toBeUndefined();
 });
+
+// 2026-12-15: domestic CLI tools are connected by editing the user-level file each tool's published source reads.
+test("Qwen Code, Kimi Code, CodeBuddy and Qoder get a Tacit entry without losing other settings", () => {
+  const ctx = setup();
+  const entry = (tool: string) => ({ command: ctx.env.bun, args: [ctx.env.repo + "/hub/src/cli.ts", "mcp", "--tool", tool] });
+  const qwen = join(ctx.home, ".qwen/settings.json");
+  const qwenOriginal = { model: { name: "synthetic-model" }, security: { auth: { apiKey: "sk-synthetic-secret-0000000000" } }, mcpServers: { other: { command: "other-mcp" } } };
+  ctx.write(qwenOriginal, qwen);
+  runAgents(["install", "--tool", "qwen-code"], ctx.env);
+  expect(ctx.output.join("\n")).toContain(`${qwen}：登记 Tacit 查询服务（保留其他配置）`);
+  expect(ctx.output.join("\n")).not.toContain("sk-synthetic-secret");
+  expect(JSON.parse(readFileSync(qwen, "utf8"))).toEqual(qwenOriginal);
+  const status = (id: string) => agentStatus(ctx.env).find(tool => tool.id === id)!;
+  expect(status("qwen-code")).toMatchObject({ installed: true, connected: false, partial: false });
+  connectAgent("qwen-code", true, ctx.env);
+  expect(JSON.parse(readFileSync(qwen, "utf8"))).toEqual({ ...qwenOriginal, mcpServers: { other: { command: "other-mcp" }, tacit: entry("qwen-code") } });
+  expect(status("qwen-code")).toMatchObject({ connected: true, partial: false });
+  connectAgent("qwen-code", false, ctx.env);
+  expect(JSON.parse(readFileSync(qwen, "utf8"))).toEqual(qwenOriginal);
+
+  // The archived Kimi CLI also ships `kimi`; only the Kimi Code data root counts as installed.
+  expect(status("kimi-cli").installed).toBe(false);
+  expect(() => connectAgent("kimi-cli", true, ctx.env)).toThrow("没找到 Kimi Code");
+  const kimi = join(ctx.home, ".kimi-code/mcp.json");
+  const withKimi = { ...ctx.env, appExists: (path: string) => path === join(ctx.home, ".kimi-code") };
+  ctx.write({ mcpServers: { tacit: { ...entry("kimi-cli"), command: "/old/bun", enabled: false, deferred: false } } }, kimi);
+  expect(agentStatus(withKimi).find(tool => tool.id === "kimi-cli")).toMatchObject({ installed: true, connected: false, partial: true });
+  connectAgent("kimi-cli", true, withKimi);
+  expect(JSON.parse(readFileSync(kimi, "utf8")).mcpServers.tacit).toEqual({ ...entry("kimi-cli"), deferred: false });
+  expect(agentStatus(withKimi).find(tool => tool.id === "kimi-cli")).toMatchObject({ connected: true, partial: false });
+
+  // CodeBuddy reads the first user-level file that exists: here only the legacy ~/.codebuddy.json.
+  const legacy = join(ctx.home, ".codebuddy.json");
+  ctx.write({ projects: { "/synthetic/project": {} }, mcpServers: { other: { command: "other-mcp" } } }, legacy);
+  connectAgent("codebuddy", true, ctx.env);
+  expect(JSON.parse(readFileSync(legacy, "utf8")).mcpServers.tacit).toEqual(entry("codebuddy"));
+  expect(existsSync(join(ctx.home, ".codebuddy/.mcp.json"))).toBe(false);
+  connectAgent("codebuddy", false, ctx.env);
+  expect(JSON.parse(readFileSync(legacy, "utf8")).mcpServers).toEqual({ other: { command: "other-mcp" } });
+
+  // Qoder ships an international and a China build with separate config roots.
+  const chinaOnly = { ...ctx.env, which: (command: string) => command === "qodercli" ? null : `/fake/${command}` };
+  connectAgent("qoder", true, chinaOnly);
+  expect(JSON.parse(readFileSync(join(ctx.home, ".qoder-cn/settings.json"), "utf8")).mcpServers.tacit).toEqual(entry("qoder"));
+  expect(existsSync(join(ctx.home, ".qoder"))).toBe(false);
+  expect(agentStatus(chinaOnly).find(tool => tool.id === "qoder")).toMatchObject({ connected: true });
+});
+
+test("DeepSeek Harness gets one marked patch that disconnect removes exactly", () => {
+  const ctx = setup();
+  const file = join(ctx.home, ".dsh/cordis.patch.yml");
+  const original = "# synthetic user patch\n- insert:\n    - id: memory-synthetic\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: synthetic\n        command: synthetic-mcp\n";
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, original);
+  const status = () => agentStatus(ctx.env).find(tool => tool.id === "deepseek-harness")!;
+  connectAgent("deepseek-harness", true, ctx.env);
+  const patches = Bun.YAML.parse(readFileSync(file, "utf8")) as any[];
+  expect(patches).toHaveLength(2);
+  expect(patches[1].insert[0]).toEqual({ id: "tacit", name: "@deepseek-ai/dsh-mcp-client", config: {
+    serverName: "tacit", transport: "stdio", command: ctx.env.bun, args: [ctx.env.repo + "/hub/src/cli.ts", "mcp", "--tool", "deepseek-harness"],
+  } });
+  expect(status()).toMatchObject({ installed: true, connected: true, partial: false });
+  const connected = readFileSync(file, "utf8");
+  connectAgent("deepseek-harness", true, ctx.env);
+  expect(readFileSync(file, "utf8")).toBe(connected);
+  connectAgent("deepseek-harness", false, ctx.env);
+  expect(readFileSync(file, "utf8")).toBe(original);
+
+  // A patch file Tacit created alone is removed on disconnect; an empty `[]` root is replaced, not appended to.
+  writeFileSync(file, "[]\n");
+  connectAgent("deepseek-harness", true, ctx.env);
+  expect((Bun.YAML.parse(readFileSync(file, "utf8")) as any[])).toHaveLength(1);
+  connectAgent("deepseek-harness", false, ctx.env);
+  expect(existsSync(file)).toBe(false);
+
+  writeFileSync(file, "- insert:\n    - id: tacit\n      name: synthetic-plugin\n");
+  expect(() => connectAgent("deepseek-harness", true, ctx.env)).toThrow("已被其他配置占用");
+  expect(status()).toMatchObject({ connected: false, partial: true });
+});
+
+test("domestic file-based tools stay off on Windows", () => {
+  const ctx = setup();
+  const env = { ...ctx.env, platform: "win32" as const };
+  for (const id of ["qwen-code", "kimi-cli", "codebuddy", "qoder", "deepseek-harness"] as const) {
+    expect(agentStatus(env).find(tool => tool.id === id)).toMatchObject({ installed: false, connected: false });
+    expect(() => runAgents(["install", "--tool", id, "--yes"], env)).toThrow("Windows");
+  }
+});

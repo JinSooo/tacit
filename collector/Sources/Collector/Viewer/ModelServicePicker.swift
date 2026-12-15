@@ -102,9 +102,10 @@ struct ServiceIcon: View {
   @Environment(\.colorScheme) private var colorScheme
   private static let files = ["dashscope": "qwen", "ark": "volcengine", "bigmodel": "zhipu",
     "siliconflow": "siliconcloud", "qianfan": "baiducloud", "claude-code": "claudecode",
-    "claude-cli": "claudecode", "claude-desktop": "claude", "codex-cli": "codex"]
+    "claude-cli": "claudecode", "claude-desktop": "claude", "codex-cli": "codex", "qwen-code": "qwen",
+    "kimi-cli": "kimi", "deepseek-harness": "deepseek"]
   private static let monochrome: Set<String> = ["anthropic", "kimi", "openrouter", "bigmodel", "ark",
-    "siliconflow", "hunyuan", "qianfan", "stepfun", "mcp"]
+    "siliconflow", "hunyuan", "qianfan", "stepfun", "mcp", "kimi-cli", "qoder"]
   private static let darkQwenBlue = Color(red: 0x73 / 255, green: 0x94 / 255, blue: 1.0)
   private static var images: [String: NSImage] = [:]
 
@@ -126,7 +127,7 @@ struct ServiceIcon: View {
   }
 
   private var brightQwenInDark: Bool {
-    colorScheme == .dark && (id == "dashscope" || id == "qwen")
+    colorScheme == .dark && (id == "dashscope" || id == "qwen" || id == "qwen-code")
   }
 
   var body: some View {
