@@ -129,16 +129,17 @@ internal fun TacitRoot(
         hubRoute = route
         settingsOpen = true
     }
-    LaunchedEffect(openConnection) {
-        if (openConnection) {
+    val reviewCalls = (activity as? top.jinso.tacit.MainActivity)?.callTrialOpen == true && vault != null && !locked
+    LaunchedEffect(openConnection, reviewCalls) {
+        if (openConnection || reviewCalls) {
             reading.detail = null
             reading.conversation = emptyList()
             reading.searchTarget = null
             reading.search = null
             askOriginal = null
             selectedItem = null
-            settings(SettingsRoutes.MAC)
-            connectionOpened()
+            settings(if (reviewCalls) null else SettingsRoutes.MAC)
+            if (openConnection) connectionOpened()
         }
     }
     fun back() {

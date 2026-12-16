@@ -146,7 +146,7 @@ internal fun pickConversationSample(
 
 /** Encrypted index operations. Caller holds AudioRuntime.lock; no content goes through Preferences. */
 internal class AudioLedger(private val store: AudioStore) {
-    // Keep legacy meeting intervals and imported recordings separate when rebuilding an old index.
+    // Keep calls (including legacy meeting intervals), imports and surrounding microphone audio separate.
     private fun contextKey(clip: JSONObject) = clip.optString("origin", "microphone") + ":" + clip.optString("meeting")
     private fun utterances(clip: JSONObject) = clip.getJSONArray("utterances").objects()
     private fun start(clip: JSONObject) = clip.getLong("start") +

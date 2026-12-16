@@ -61,6 +61,7 @@ class AudioController internal constructor(
     }
     fun stop(discardPending: Boolean = false) {
         synchronized(runtime.control) {
+            if (android.os.Build.VERSION.SDK_INT >= 34) CallTrial.stopAll()
             if (!discardPending) {
                 runtime.app.prefs.audioCaptureWanted = false
                 runtime.app.captureState.sourceChanged()
@@ -80,7 +81,7 @@ class AudioController internal constructor(
     internal fun state(): AudioState {
         val recording = runtime.recording
         return AudioState(recording, modelsReady(), recordingStatus(
-            recording, runtime.silenced, runtime.playingOut,
+            recording, runtime.silenced && !CallTrial.receiving, runtime.playingOut && !CallTrial.receiving,
             if (recording) runtime.processingProblem else runtime.message,
         ))
     }
@@ -737,10 +738,11 @@ internal class AudioRuntime private constructor(val context: Context) {
     fun <T> change(block: () -> T): CompletableFuture<T> = submit { try { requireInitialized(); block() } finally { changed() } }
     fun closeEngine() { engine?.close(); engine = null; accelerationFallback = false }
     /**
-     * Called on the microphone thread. Encryption and disk writes happen on the worker so a slow write
+     * Called on the capture thread. Encryption and disk writes happen on the worker so a slow write
      * can never stall AudioRecord and drop audio; the caller may reuse [pcm] as soon as this returns.
      */
-    fun captured(pcm: ShortArray, start: Long, token: Long, captureRun: String, final: Boolean = false, firstFrame: Long? = null) {
+    fun captured(pcm: ShortArray, start: Long, token: Long, captureRun: String, final: Boolean = false,
+        firstFrame: Long? = null, meeting: String? = null) {
         if (token != generation || (!requested && !final) || !allowed()) return
         val copy = pcm.copyOf()
         val captureElapsed = SystemClock.elapsedRealtime().takeUnless { final }
@@ -753,7 +755,7 @@ internal class AudioRuntime private constructor(val context: Context) {
                 val clip = synchronized(lock) {
                     if (token == generation && allowed() && !isForgotten(start, start + copy.size * 1000L / SAMPLE_RATE)) {
                         store.add(copy, start, scope, captureRun, captureElapsed,
-                            firstFrame = firstFrame,
+                            firstFrame = firstFrame, meeting = meeting,
                             initialStage = when {
                                 models.current() != null -> AudioStage.QUEUE
                                 modelPreparation.value.preparingBase -> AudioStage.MODEL_PREPARATION

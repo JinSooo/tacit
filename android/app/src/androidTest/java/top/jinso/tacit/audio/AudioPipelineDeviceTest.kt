@@ -156,6 +156,28 @@ class AudioPipelineDeviceTest {
         assertEquals(0, speech.calls)
     }
 
+    @Test fun aShortCallCannotBorrowMySpeechFromTheMicrophoneOrAnotherCall() = isolated { store, _ ->
+        val t = System.currentTimeMillis() - 120_000
+        seedMe(store)
+        fun call(offset: Long, seconds: Int, app: String, key: String) = store.add(ShortArray(seconds * SAMPLE_RATE) { 2 },
+            t + offset, captureRun = key, firstFrame = 0, meeting = "$app/$key")
+        val before = add(store, t, me = true, seconds = ME_PRESENT)
+        call(25_000, 4, "test.voice", "short")
+        val longer = call(30_000, ME_PRESENT, "test.meeting", "longer")
+        call(55_000, 4, "test.meeting", "same-app")
+        call(60_000, 4, "test.other", "another-app")
+        val speech = object : SpeechEngine by FakeSpeech() {
+            override fun segments(pcm: FloatArray) = FakeSpeech(pcm.size / SAMPLE_RATE).segments(pcm)
+        }
+        val published = mutableListOf<String>()
+        AudioProcessor(store, Any(), speech).drain({ true }) {
+            published += it.clipId
+            "record:${it.clipId}"
+        }
+        assertEquals(listOf(before, longer), published)
+        assertEquals(5, AudioLedger(store).listConversations().size)
+    }
+
     @Test fun oldMeetingTagAndImportedAudioCannotBypassTheMicrophoneVoicePolicy() = isolated { store, _ ->
         val t = System.currentTimeMillis() - 60_000
         val meeting = add(store, t)

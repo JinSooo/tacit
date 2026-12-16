@@ -221,6 +221,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Android
 
+### 0.25.0 (2026-12-16)
+
+- On Android 14 and later, you can turn on **Auto-record calls and meetings** in Settings. Tacit tries to record both sides in supported apps such as WeChat and DingTalk. Each call or meeting is saved separately and encrypted on your phone. Results vary by device and app. Carrier calls are excluded.
+- The switch is off by default. The first time you turn it on, Tacit guides you through pairing on trusted Wi-Fi. Pairing grants Tacit broad debugging access on this phone. Once Tacit confirms automatic recording is on, you can disconnect from Wi-Fi.
+- If automatic recording stops unexpectedly, tap the alert to return to the switch and turn it back on for future calls.
+
 ### 0.24.0 (2026-12-15)
 
 - Recording, transcription, summaries and background activity now sit together in Settings. If something needs attention, the notice appears beside the setting.

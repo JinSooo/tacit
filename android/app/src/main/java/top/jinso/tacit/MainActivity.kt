@@ -10,6 +10,7 @@ import top.jinso.tacit.ui.applyTacitBars
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -18,12 +19,14 @@ import kotlinx.coroutines.launch
 import top.jinso.tacit.ui.TacitRoot
 import top.jinso.tacit.ui.ProvideUiLocalization
 import top.jinso.tacit.ui.rememberTimelineClock
+import top.jinso.tacit.audio.CallTrial
 
 class MainActivity : ComponentActivity() {
     override fun attachBaseContext(newBase: Context) = super.attachBaseContext(AppLocale.wrapLegacy(newBase))
 
     private val resumed = mutableStateOf(0)
     private val openConnection = mutableStateOf(false)
+    internal var callTrialOpen by mutableStateOf(false)
 
     internal companion object {
         const val OPEN_CONNECTION = "top.jinso.tacit.OPEN_CONNECTION"
@@ -31,6 +34,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) openConnection.value = intent.getBooleanExtra(OPEN_CONNECTION, false)
+        callTrialOpen = savedInstanceState?.getBoolean("callTrialOpen") ?: CallTrial.opensRecovery(intent)
         val app = application as TacitApp
         applyTacitBars(app.prefs.appearance.value.mode.dark)
         setContent {
@@ -58,10 +62,17 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra(OPEN_CONNECTION, false)) openConnection.value = true
+        if (CallTrial.opensRecovery(intent)) callTrialOpen = true
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("callTrialOpen", callTrialOpen)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onResume() {
         super.onResume()
+        CallTrial.onResume()
         (application as TacitApp).captureState.sample(this)
         resumed.value++
     }

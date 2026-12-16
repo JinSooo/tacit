@@ -1,4 +1,4 @@
-<!-- source: docs/changelog.md @ e1f3594e61d825a7c8a4b9d0ef9dd737fded9df9 -->
+<!-- source: docs/changelog.md @ a74b4f8664c1ce1f92c6d2be39fcbc6de5934d26 -->
 
 [English](../changelog.md) | 简体中文
 
@@ -222,6 +222,12 @@
 [GitHub 发布详情](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.25.0 (2026-12-16)
+
+- Android 14 及以上版本的手机可以在设置里打开 **自动录制通话和会议**。用微信、钉钉等支持的应用通话或开会时，Tacit 会尝试录下双方的声音，每场录音单独加密保存在手机上。实际效果因手机和应用而异。运营商电话不在录制范围内。
+- 开关默认关闭。首次开启时，Tacit 会引导你连上可信 Wi-Fi 并在本机配对。配对会授予 Tacit 较高的系统调试权限。看到自动录音已开启的提示后，就可以断开 Wi-Fi。
+- 自动录音意外中断时，点提醒就能回到开关，重新开启后可以继续录制新通话。
 
 ### 0.24.0 (2026-12-15)
 
