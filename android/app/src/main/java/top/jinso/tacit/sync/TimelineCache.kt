@@ -5,6 +5,8 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
@@ -138,7 +140,7 @@ private class CachedDay(private val date: LocalDate, val data: JSONObject) {
         detail?.optJSONArray("omitted_record_ids")?.strings().orEmpty()
 
     fun withdraw(ids: Set<String>): CachedDay {
-        if (references.none { it in ids }) return this
+        if (if (ids.size < references.size) ids.none(references::contains) else references.none(ids::contains)) return this
         fun keep(items: JSONArray?) = JSONArray(items?.objects().orEmpty().filter { item ->
             item.optJSONArray("record_ids")?.strings().orEmpty().none { it in ids }
         })
@@ -225,10 +227,22 @@ internal class TimelineCache(
     private var lastSync = 0L
     private var refreshFailedAt: Long? = null
     private var days = emptyMap<LocalDate, CachedDay>()
+    private var fullHistory = false
+    private var archived = emptySet<LocalDate>()
+    private var repairDays = emptySet<LocalDate>()
     var cursor = ProjectionCursor()
         private set
     private val mutable = MutableStateFlow(TimelineSnapshot())
     val snapshots = mutable.asStateFlow()
+
+    // A background fetch does not advance the timeline cursor. Wake offline search independently.
+    private val originalChanges = MutableStateFlow(0L)
+    val originalRevision = originalChanges.asStateFlow()
+    private val removedOriginals = MutableStateFlow(0L)
+    val originalWithdrawal = removedOriginals.asStateFlow()
+    // The last page may only advance a checkpoint. It must not restart a text search.
+    private val incompleteOwner = MutableStateFlow<String?>(null)
+    val pendingHistory = incompleteOwner.asStateFlow()
 
     private var retired = false
     private var originalsBlocked = false
@@ -241,13 +255,54 @@ internal class TimelineCache(
     @Synchronized fun readOriginals(device: String, ids: Set<String>, access: TimelineOriginalAccess): List<TimelineOriginal> {
         if (originalSnapshot(device, access) == null) return emptyList()
         val window = oldest()
-        val referenced = referencedOriginals(ids)
         return try {
-            originals?.read(device, referenced).orEmpty().filter { it.retentionTime() >= window }
+            val disk = originals ?: return emptyList()
+            val deleted = deletedRecords(ids)
+            if (deleted.isNotEmpty()) disk.remove(device, deleted)
+            val allowed = ids - deleted
+            val shared = disk.shared(device, allowed)
+            disk.read(device, referencedOriginals(allowed - shared) + shared).filter { it.id in shared || it.retentionTime() >= window }
         } catch (_: Exception) {
             discardOriginals()
             emptyList()
         }
+    }
+
+    /** Keep whole records off the UI, and let a withdrawal interrupt a long search between disk reads. */
+    suspend fun <T : Any> searchOriginals(
+        device: String, phrase: String, exclude: Set<String>, more: suspend (Map<String, T>) -> Boolean = { true },
+        match: (TimelineOriginal) -> T?,
+    ): Map<String, T> {
+        if (phrase.isBlank()) return emptyMap()
+        fun snapshot() = originalSnapshot(device, TimelineOriginalAccess.DETAIL)
+        val start = snapshot() ?: return emptyMap()
+        val revision = removedOriginals.value
+        fun current() = start == snapshot() && revision == removedOriginals.value
+        val result = linkedMapOf<String, T>()
+        var after: OriginalCursor? = null
+        var published = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val (records, next) = synchronized(this) {
+                if (!current()) return emptyMap()
+                val rows = originals?.candidates(device, phrase, after) ?: return emptyMap()
+                val batch = rows.take(TIMELINE_ORIGINAL_BATCH)
+                val requested = batch.mapNotNullTo(linkedSetOf()) { it.id.takeUnless(exclude::contains) }
+                val visible = readOriginals(device, requested, TimelineOriginalAccess.DETAIL).associateBy { it.id }
+                requested.mapNotNull(visible::get) to batch.lastOrNull()?.takeIf { rows.size > batch.size }
+            }
+            for (record in records) {
+                currentCoroutineContext().ensureActive()
+                match(record)?.let { result[record.id] = it }
+            }
+            if (next == null || !current()) break
+            if (result.size - published >= TIMELINE_ORIGINAL_BATCH) {
+                if (!more(result.toMap())) break
+                published = result.size
+            }
+            after = next
+        }
+        return if (current()) result else emptyMap()
     }
 
     @Synchronized fun saveOriginals(
@@ -260,11 +315,121 @@ internal class TimelineCache(
             // A foreground read can finish while the prefetch is paging through the same batch.
             val writable = if (prefetched) ids - disk.present(snapshot.owner, ids) else ids
             val referenced = referencedOriginals(writable)
-            val eligible = records.filter { it.id in referenced && it.cacheable && it.retentionTime() >= window }
+            val shared = disk.shared(snapshot.owner, writable)
+            val eligible = records.filter { it.cacheable &&
+                (it.id in shared || (it.id in referenced && it.retentionTime() >= window)) }
+            if (writable.isEmpty()) return
+            val replaced = !prefetched && disk.present(snapshot.owner, writable).isNotEmpty()
             disk.replace(snapshot.owner, writable, eligible.map(TimelineOriginal::forCache))
+            if (replaced) removedOriginals.value++
+            originalChanges.value++
         } catch (_: Exception) {
             discardOriginals()
         }
+    }
+
+    private fun currentDisk(snapshot: TimelineOriginalSnapshot) =
+        originals?.takeIf { snapshot == originalSnapshot(snapshot.owner, TimelineOriginalAccess.DETAIL) }
+
+    @Synchronized fun sharedVersions(device: String, ids: Set<String>): Map<String, String> {
+        val snapshot = originalSnapshot(device, TimelineOriginalAccess.DETAIL) ?: return emptyMap()
+        return currentDisk(snapshot)?.versions(device, ids - deletedRecords(ids)).orEmpty()
+    }
+
+    @Synchronized fun textScan(snapshot: TimelineOriginalSnapshot) = currentDisk(snapshot)?.scan(snapshot.owner)
+
+    private fun publishHistory(checkpoint: TextScan? = null) {
+        val disk = originals
+        incompleteOwner.value = owner?.takeIf { device ->
+            if (!fullHistory || disk == null) return@takeIf false
+            try {
+                val scan = checkpoint ?: disk.scan(device)
+                !scan.daysDone || scan.cursor != null || repairDays.isNotEmpty() || disk.withdrawn(device).isNotEmpty()
+            } catch (_: Exception) {
+                // A failed progress read must not discard the user's last good timeline.
+                true
+            }
+        }
+    }
+
+    @Synchronized fun checkpointText(snapshot: TimelineOriginalSnapshot, scan: TextScan, previous: TextScan? = null): Boolean {
+        val disk = currentDisk(snapshot) ?: return false
+        // Repairing a withdrawal can finish a search without advancing either cursor.
+        if (scan != previous) disk.checkpoint(snapshot.owner, scan)
+        if (scan != previous || incompleteOwner.value != null) publishHistory(scan)
+        return true
+    }
+
+    @Synchronized fun withdrawnText(snapshot: TimelineOriginalSnapshot) =
+        currentDisk(snapshot)?.withdrawn(snapshot.owner).orEmpty()
+
+    @Synchronized fun archivedRepairs(snapshot: TimelineOriginalSnapshot): Set<LocalDate> =
+        if (currentDisk(snapshot) != null) repairDays else emptySet()
+
+    @Synchronized fun retryArchivedDays(snapshot: TimelineOriginalSnapshot, dates: Set<LocalDate>) {
+        if (currentDisk(snapshot) != null && fullHistory && !repairDays.containsAll(dates)) {
+            commit(days, cursor, retry = dates)
+        }
+    }
+
+    fun historyBefore() = today().minusDays(TIMELINE_DAYS - 1L)
+
+    @Synchronized fun saveArchivedDays(
+        snapshot: TimelineOriginalSnapshot, position: ProjectionCursor, rows: List<JSONObject>, refresh: Set<LocalDate>,
+    ): Boolean {
+        if (currentDisk(snapshot) == null || position != cursor) return false
+        val next = days.toMutableMap()
+        val oldest = oldest()
+        for (date in refresh) if (date < historyBefore()) next.remove(date)
+        for (row in rows) {
+            val date = LocalDate.parse(row.getString("date"))
+            val incoming = CachedDay(date, row)
+            if (incoming.retained(date, oldest) && days.containsKey(date)) continue
+            next[date] = incoming.withdraw(deletedRecords(incoming.references))
+        }
+        commit(next, cursor, enableHistory = true, repaired = refresh)
+        return true
+    }
+
+    @Synchronized fun retryShared(snapshot: TimelineOriginalSnapshot, ids: Set<String>) {
+        currentDisk(snapshot)?.retryShared(snapshot.owner, ids)
+    }
+
+    @Synchronized fun missingSharedText(snapshot: TimelineOriginalSnapshot, versions: Map<String, String>): Set<String>? {
+        val disk = currentDisk(snapshot) ?: return null
+        val allowed = versions.keys - deletedRecords(versions.keys)
+        if (allowed.isEmpty()) return emptySet()
+        // A versionless legacy preview or a truncated long session must never satisfy a full-text request.
+        val stored = disk.versions(snapshot.owner, allowed)
+        val same = allowed.filterTo(mutableSetOf()) { versions[it] == stored[it] }
+        val promote = same - disk.shared(snapshot.owner, same)
+        if (promote.isNotEmpty()) {
+            disk.promote(snapshot.owner, promote)
+            originalChanges.value++
+        }
+        val missing = allowed - same
+        // An obsolete version must not be searchable if the connection fails between the header and the text.
+        if (missing.isEmpty()) return missing
+        if (fullHistory) incompleteOwner.value = snapshot.owner
+        val stale = disk.present(snapshot.owner, missing)
+        if (stale.isNotEmpty()) {
+            disk.remove(snapshot.owner, stale)
+            removedOriginals.value++
+            originalChanges.value++
+        }
+        return missing
+    }
+
+    @Synchronized fun saveSharedText(
+        snapshot: TimelineOriginalSnapshot, ids: Set<String>, records: List<TimelineOriginal>,
+    ): Boolean {
+        val disk = currentDisk(snapshot) ?: return false
+        val localDeletes = deletedRecords(ids)
+        val eligible = records.filter { it.id in ids && it.id !in localDeletes && it.cacheable &&
+            !it.bodyTruncated && it.source != "manual.correction" }
+        disk.replace(snapshot.owner, ids, eligible.map(TimelineOriginal::forCache), shared = true)
+        if (eligible.isNotEmpty()) originalChanges.value++
+        return true
     }
 
     @Synchronized fun missingOriginals(snapshot: TimelineOriginalSnapshot): List<String> {
@@ -284,11 +449,14 @@ internal class TimelineCache(
         }
     }
 
-    private fun referencedOriginals(ids: Set<String>): Set<String> =
+    private fun referencedOriginals(ids: Set<String>): Set<String> = if (ids.isEmpty()) emptySet() else
         days.values.flatMapTo(mutableSetOf()) { day -> day.originalIds.filter { it in ids } }
 
     private fun discardOriginals(): ReclaimedSpace {
         originalsBlocked = true
+        incompleteOwner.value = owner.takeIf { fullHistory }
+        removedOriginals.value++
+        originalChanges.value++
         val reclaimed = originals?.discard() ?: ReclaimedSpace(0)
         val incomplete = reclaimed.incomplete || (originals?.storedBytes() ?: 0) > 0
         originalsBlocked = incomplete
@@ -301,6 +469,8 @@ internal class TimelineCache(
             try {
                 if (originalsBlocked) check(!discardOriginals().incomplete)
                 originals?.remove(device, ids)
+                removedOriginals.value++
+                originalChanges.value++
             } catch (_: Exception) {
                 check(!discardOriginals().incomplete)
             }
@@ -339,12 +509,17 @@ internal class TimelineCache(
             lastSync = state.optLong("lastSync")
             refreshFailedAt = null
             val stored = state.getJSONObject("days")
-            days = stored.keys().asSequence().associate {
+            fullHistory = state.optBoolean("shared_history") && originals != null
+            repairDays = state.optJSONArray("repair_days")?.strings().orEmpty().mapTo(mutableSetOf(), LocalDate::parse)
+            val old = if (fullHistory) originals!!.archivedDays(checkNotNull(device)) else emptyMap()
+            archived = old.keys.toSet()
+            days = old.mapValues { (date, row) -> CachedDay(date, row) } + stored.keys().asSequence().associate {
                 val date = LocalDate.parse(it)
                 date to CachedDay(date, stored.getJSONObject(it))
             }
             withdrawRecords(deletedRecords(days.values.flatMapTo(mutableSetOf()) { it.references }))
             prune()
+            publishHistory()
             publish(invalidate = true)
         } catch (_: Exception) {
             clear()
@@ -376,6 +551,10 @@ internal class TimelineCache(
     private fun clearMemory() {
         val invalidated = days.isNotEmpty() || cursor != ProjectionCursor()
         days = emptyMap()
+        fullHistory = false
+        incompleteOwner.value = null
+        archived = emptySet()
+        repairDays = emptySet()
         lastSync = 0L
         refreshFailedAt = null
         cursor = ProjectionCursor()
@@ -388,7 +567,20 @@ internal class TimelineCache(
         cursor = ProjectionCursor(epoch)
     }
 
-    @Synchronized fun apply(epoch: Long, seq: Long, changes: JSONArray, syncedAt: Long? = null) {
+    // Do not drop an entire day of unrelated activities for a single withdrawn record.
+    private fun MutableMap<LocalDate, CachedDay>.withdrawBatch(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val rows = entries.iterator()
+        while (rows.hasNext()) {
+            val row = rows.next()
+            val kept = row.value.withdraw(ids)
+            if (kept === row.value) continue
+            if (kept.day.items.isEmpty() && kept.day.drafts.isEmpty()) rows.remove() else row.setValue(kept)
+        }
+    }
+
+    @Synchronized fun apply(epoch: Long, seq: Long, changes: JSONArray, syncedAt: Long? = null,
+                            sharedHistory: Boolean = false) {
         check(!retired)
         val changedEpoch = cursor.epoch != 0L && epoch != cursor.epoch
         val previous = if (changedEpoch) ProjectionCursor() else cursor
@@ -396,34 +588,43 @@ internal class TimelineCache(
         val oldest = oldest()
         var invalidate = changedEpoch
         val gone = mutableSetOf<String>()
+        // Rebuild each affected day once per run of withdrawals. A later upsert can
+        // legitimately include a newly corrected version of the same root.
+        val pending = mutableSetOf<String>()
         for (change in changes.objects()) {
             val changeSeq = change.integer("seq")
             if (changeSeq <= previous.seq) continue
             val id = change.getString("id")
             when (change.getString("kind")) {
                 "day" -> {
+                    next.withdrawBatch(pending)
+                    pending.clear()
                     val day = LocalDate.parse(id)
                     if (change.getString("op") == "delete") {
                         next.remove(day)
                         invalidate = true
                     } else {
                         val incoming = CachedDay(day, change.getJSONObject("data"))
-                        if (incoming.retained(day, oldest)) {
+                        if ((fullHistory && !changedEpoch) || incoming.retained(day, oldest)) {
                             next[day] = incoming.withdraw(deletedRecords(incoming.references))
                         } else next.remove(day)
                     }
                 }
                 "record_gone" -> {
-                    next.entries.removeAll { id in it.value.references }
+                    pending.add(id)
                     gone.add(id)
                     invalidate = true
                 }
             }
         }
         if (seq >= previous.seq) {
+            next.withdrawBatch(pending)
             if (changedEpoch) check(!discardOriginals().incomplete) else removeOriginals(gone)
             pruneOriginals(oldest)
-            commit(next, ProjectionCursor(epoch, seq), invalidate, syncedAt)
+            // Remember the negotiated scope before the first original is fetched, even if
+            // the connection drops immediately. Mailbox deltas have no capability field.
+            commit(next, ProjectionCursor(epoch, seq), invalidate, syncedAt,
+                enableHistory = originals != null && (sharedHistory || fullHistory && !changedEpoch))
         }
     }
 
@@ -440,12 +641,10 @@ internal class TimelineCache(
             val id = item.getString("id")
             when (item.getString("kind")) {
                 "day" -> next.remove(LocalDate.parse(id))
-                "record_gone" -> {
-                    next.entries.removeAll { id in it.value.references }
-                    gone.add(id)
-                }
+                "record_gone" -> gone.add(id)
             }
         }
+        next.withdrawBatch(gone)
         removeOriginals(gone)
         commit(next, cursor, invalidate = true)
     }
@@ -454,7 +653,7 @@ internal class TimelineCache(
         if (ids.isEmpty()) return
         removeOriginals(ids)
         val next = days.mapValues { (_, value) -> value.withdraw(ids) }
-        commit(next, cursor, invalidate = next != days)
+        commit(next, cursor, invalidate = true)
     }
 
     @Synchronized fun refreshFailed() {
@@ -473,8 +672,12 @@ internal class TimelineCache(
     private fun prune() {
         val oldest = oldest()
         pruneOriginals(oldest)
-        val retained = days.filter { (date, cached) -> cached.retained(date, oldest) }
-        if (retained != days) commit(retained, cursor)
+        if (fullHistory) {
+            if (days.any { (date, cached) -> date !in archived && !cached.retained(date, oldest) }) commit(days, cursor)
+        } else {
+            val retained = days.filter { (date, cached) -> cached.retained(date, oldest) }
+            if (retained != days) commit(retained, cursor)
+        }
     }
 
     private fun pruneOriginals(oldest: Instant) {
@@ -490,25 +693,55 @@ internal class TimelineCache(
     private fun commit(
         next: Map<LocalDate, CachedDay>, position: ProjectionCursor,
         invalidate: Boolean = false, syncedAt: Long? = null,
+        enableHistory: Boolean = fullHistory && position.epoch == cursor.epoch,
+        repaired: Set<LocalDate> = emptySet(),
+        retry: Set<LocalDate> = emptySet(),
     ) {
         val timestamp = syncedAt ?: if (invalidate && position.epoch != cursor.epoch) 0 else lastSync
-        if (next != days || position != cursor || timestamp != lastSync) {
-            val data = JSONObject()
-            next.forEach { (day, value) -> data.put(day.toString(), value.data) }
+        val oldest = oldest()
+        val cold = if (enableHistory) next.filterValuesByDate(oldest) else emptySet()
+        // A removal can also mean a correction, or a segment with other surviving members. Keep dates only.
+        val sameHistory = enableHistory && position.epoch == cursor.epoch
+        val stale = if (sameHistory && invalidate) archived.filter { days[it] !== next[it] } else emptyList()
+        val repairs = if (sameHistory) (repairDays + stale + retry) - repaired else emptySet()
+        val historyChanged = enableHistory != fullHistory || repairs != repairDays
+        val metadataChanged = position != cursor || timestamp != lastSync || historyChanged
+        if (metadataChanged || next != days || cold != archived) {
             try {
-                disk.write(checkNotNull(owner), JSONObject().put("epoch", position.epoch)
-                    .put("cursor", position.seq).put("days", data).put("lastSync", timestamp))
+                val device = checkNotNull(owner)
+                val changed = (archived - cold).associateWith<LocalDate, JSONObject?> { null }.toMutableMap()
+                for (date in cold) if (date !in archived || next[date] !== days[date]) changed[date] = next.getValue(date).data
+                if (changed.isNotEmpty()) originals?.updateDays(device, changed)
+                // Archived pages have their own durable checkpoint. Only re-encrypt the
+                // recent snapshot when one of its rows, its cursor, or its repair list changes.
+                if (metadataChanged || next.any { (day, row) -> day !in cold && (day in archived || row !== days[day]) } ||
+                    days.keys.any { it !in archived && (it !in next || it in cold) }) {
+                    val data = JSONObject()
+                    next.forEach { (day, value) -> if (day !in cold) data.put(day.toString(), value.data) }
+                    disk.write(device, JSONObject().put("epoch", position.epoch).put("shared_history", enableHistory)
+                        .put("cursor", position.seq).put("days", data).put("lastSync", timestamp)
+                        .put("repair_days", if (repairs.isEmpty()) null else JSONArray(repairs.map { it.toString() })))
+                }
             } catch (error: Exception) {
-                clear()
+                // A retry hint changes no content or authorization. The previous atomic snapshot
+                // is still safe to search. Failed content invalidations must still fail closed.
+                if (retry.isEmpty()) clear() else incompleteOwner.value = owner
                 throw error
             }
             cursor = position
+            archived = cold
+            repairDays = repairs
+            fullHistory = enableHistory
             days = next
             lastSync = timestamp
         }
         if (syncedAt != null) refreshFailedAt = null
+        if (historyChanged || invalidate) publishHistory()
         publish(invalidate)
     }
+
+    private fun Map<LocalDate, CachedDay>.filterValuesByDate(oldest: Instant) =
+        entries.filterNot { (date, cached) -> cached.retained(date, oldest) }.mapTo(mutableSetOf()) { it.key }
 
     private fun publish(invalidate: Boolean) {
         mutable.value = TimelineSnapshot(days.mapValues { it.value.day },

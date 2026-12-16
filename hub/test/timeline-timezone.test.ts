@@ -154,16 +154,17 @@ test("AI batches only claim a day when they supplied its primary material", asyn
     const secondary = { ...batch("23:05", "23:15", replyText), body: `[AI] ${replyText}` };
     expect(f.ctx.db.ingest([audio, secondary]).accepted).toBe(2);
     expect(await f.close(dec3)).toEqual({ ok: true, calls: 1 });
-    expect(f.calls[0]?.prompt).toContain(`"text":"${replyText}"`);
-    expect(f.calls[0]?.prompt).toContain('"secondary":true');
+    // Merely overlapping an unrelated recording does not attach an AI reply to it.
+    expect(f.calls[0]?.prompt).not.toContain(replyText);
     const detail = f.store.day(dec3)!.detail;
-    expect(detail.items).toMatchObject([{ id: audio.id, record_ids: [audio.id, secondary.id], active_seconds: 3000 }]);
+    expect(detail.items).toMatchObject([{ id: audio.id, record_ids: [audio.id], active_seconds: 3000 }]);
 
     const late = batch("23:18", "23:23", "我已经换好损坏的灯笼挂钩。");
     expect(f.ctx.db.ingest([late]).accepted).toBe(1);
     const [saved] = detail.items;
+    // Still handle a legacy page which included both unclaimed AI rows as secondary material.
     f.store.upsertDay({ date: dec3, detail: {
-      ...detail, items: [{ ...saved, record_ids: [...saved.record_ids, late.id] }],
+      ...detail, items: [{ ...saved, record_ids: [...saved.record_ids, secondary.id, late.id] }],
     } });
     process.env.TZ = tokyo;
     const morning = time("23:59") + 8 * 3_600_000;

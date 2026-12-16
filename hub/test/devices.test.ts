@@ -3,7 +3,7 @@ import * as files from "../src/file-operations.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HubDB } from "../src/db.ts";
+import { HubDB, openExistingHistory } from "../src/db.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { conversationDetail, conversationsIn, localSummaryInput, saveSummary, selfSummarizingDevices, storedSummary } from "../src/conversations.ts";
 import { setConversationRelisten } from "../src/conversation-relisten.ts";
@@ -22,6 +22,8 @@ import { OperationLog } from "../src/operation-log.ts";
 import { startServer } from "../src/server.ts";
 import { toLocalIso, ulid, validateRecord } from "../../packages/record/index.ts";
 import { ANDROID_WECHAT_SOURCE, WINDOWS_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
+import phoneHistory from "../../schema/fixtures/phone-shared-text.json";
+import shared from "../../schema/fixtures/phone-shared-management.json";
 import vectors from "../../schema/fixtures/device-envelope.json";
 import localAudio from "../../schema/fixtures/device-local-audio.json";
 import recentDiagnostics from "../../schema/fixtures/diagnostic-recent-events.json";
@@ -715,6 +717,51 @@ test("配对回执丢失后跨重启重放同一请求，仅原请求者可取�
     expect(hub.db.db.prepare("SELECT id FROM issued_device_ids").all()).toEqual([{ id: first.body.device_id }]);
     hub.advance(5 * minute);
     expect((await client.send("pair", body, { ts: new Date(hub.time()).toISOString() })).status).toBe(403);
+  } finally { await hub.dispose(); }
+});
+
+test("直连翻页只提交一次在线时间和防重放凭据，其他读者不会看到半次请求", async () => {
+  const hub = await runningHub();
+  const observer = openExistingHistory(hub.file, hub.config.dbKey, true);
+  try {
+    const viewer = await hub.pair("view", "android");
+    const seen = () => observer.prepare<[string], { last_seen: string }>(
+      "SELECT last_seen FROM devices WHERE id=?",
+    ).get(viewer.device!)!.last_seen;
+    const previous = seen(), during: string[] = [];
+    hub.db.db.function("observe_presence", () => { during.push(seen()); return 1; });
+    hub.db.db.exec(`CREATE TEMP TRIGGER observe_page BEFORE INSERT ON device_nonces
+      BEGIN SELECT observe_presence(); END`);
+    hub.advance(5000);
+    const nonce = randomBytes(16).toString("base64url");
+    expect((await viewer.send("records.list", { limit: 1 }, { nonce })).status).toBe(200);
+    expect(seen()).toBe(new Date(hub.time()).toISOString());
+    expect(during).toEqual([previous]);
+    expect((await viewer.send("records.list", { limit: 1 }, { nonce })).status).toBe(400);
+  } finally {
+    observer.close();
+    await hub.dispose();
+  }
+});
+
+test("直连原文解密后设备凭据已被换掉，不返回内容也不占用旧请求的 nonce", async () => {
+  const hub = await runningHub();
+  try {
+    const viewer = await hub.pair("view", "android");
+    const nonce = randomBytes(16).toString("base64url");
+    const envelope = await viewer.envelope({ op: "records.list", body: {}, nonce, ts: new Date().toISOString() });
+    const seal = suite.createSenderContext.bind(suite);
+    const change = spyOn(suite, "createSenderContext").mockImplementationOnce(async params => {
+      const response = await seal(params);
+      hub.db.db.prepare("UPDATE devices SET public_key=? WHERE id=?").run(randomBytes(32), viewer.device);
+      return response;
+    });
+    try {
+      const reply = await viewer.post(envelope);
+      expect(reply.status).toBe(401);
+      expect(await reply.json()).toEqual({ error: "设备未配对或已移除" });
+      expect(hub.db.db.prepare("SELECT 1 FROM device_nonces WHERE nonce=?").get(nonce)).toBeUndefined();
+    } finally { change.mockRestore(); }
   } finally { await hub.dispose(); }
 });
 
@@ -1900,6 +1947,208 @@ test("查看设备能发现在整理：和 Mac 按钮同一个请求，重复点
     expect((await status(viewer, other)).body).toEqual({ request: null });
     expect((await status(viewer, 7)).status).toBe(400);
     expect((await status(phone, id)).status).toBe(403);
+  } finally { await hub.dispose(); }
+});
+
+test("直连协商全量文字，旧设备仍收原窗口，往年草稿和后补的旧记录按版本增量同步", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair("view", "android"), desktop = await hub.pair("view"), collector = await hub.pair("collect", "android");
+    const records = phoneHistory.records.map(row => fixture(row as Parameters<typeof fixture>[0]));
+    expect(hub.db.ingest(records).accepted).toBe(records.length);
+    const pull = { cursor: 0, window_days: 30 };
+    const legacy = await phone.send("projection.pull", pull);
+    expect(legacy.body).not.toHaveProperty("shared_history");
+    expect(JSON.stringify(legacy.body)).not.toContain(records[0]!.body);
+    const modern = await phone.send("projection.pull", { ...pull, shared_history: 1 });
+    expect(modern.body.shared_history).toBe(phoneHistory.history.capability);
+    const epoch = modern.body.epoch;
+    const request = { kind: "records", epoch, since: 0, limit: 2 };
+    for (const device of [collector, desktop]) expect((await device.send("history.shared", request)).status).toBe(403);
+    expect((await phone.send("history.shared", { ...request, include_private: true })).status).toBe(403);
+    const list = async (extra: object = {}) => {
+      const records: unknown[] = [];
+      let cursor: unknown, through: unknown;
+      do {
+        const page = await phone.send("history.shared", { ...request, ...extra, cursor });
+        expect(page.status).toBe(200);
+        records.push(...page.body.records as unknown[]);
+        cursor = page.body.next_cursor;
+        through = page.body.through;
+      } while (cursor);
+      return { records, through };
+    };
+    const first = await list();
+    expect(first.records).toHaveLength(3);
+    expect(first.records).toContainEqual(phoneHistory.history.header);
+    expect(JSON.stringify(first.records)).not.toContain(records[4]!.id);
+    expect(JSON.stringify(first.records)).not.toContain("body");
+    expect((await list({ since: first.through })).records).toEqual([]);
+    const late = fixture({ source: "manual.note", t_start: "2025-02-21T09:15:00Z" });
+    hub.db.ingest([late]);
+    expect((await list({ since: first.through })).records).toMatchObject([{ id: late.id, version_id: late.id }]);
+    const days = await phone.send("history.shared", { kind: "days", epoch, before: "2025-03-05", limit: 1 });
+    expect(days.status).toBe(200);
+    expect(days.body.days).toMatchObject([{ date: phoneHistory.history.day.date,
+      drafts: [{ excerpt: records[1]!.body, record_ids: [records[0]!.id] }] }]);
+    expect(days.body.next_cursor).toBe("2025-03-01");
+    const next = await phone.send("history.shared", { kind: "days", epoch, before: days.body.next_cursor });
+    expect(next.body.days).toMatchObject([{ date: "2025-02-21" }]);
+    expect(JSON.stringify(next.body)).not.toContain(records[4]!.body);
+    expect((await phone.send("history.shared", { ...request, epoch: 99999 })).status).toBe(409);
+    expect((await phone.send("history.shared", { ...request, cursor: "bad" })).status).toBe(400);
+  } finally { await hub.dispose(); }
+});
+
+test("管理共享记录只能按确认的原文纠错、标重点或删除，晚到的修改不会复活", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair("view", "android");
+    const root = fixture({ ...shared.record, capture: { method: "manual" } });
+    const hidden = fixture({ source: "manual.note", sensitivity: "private" }), screen = fixture();
+    expect(hub.db.ingest([root, hidden, screen]).accepted).toBe(3);
+    const change = (grant: object) => hub.settings("/" + phone.device + "/role", "PUT", grant);
+    const revision = async () => (await phone.send("relay", {})).body.shared_revision;
+    const command = (action: string, extra: object = {}) => ({ mutation_id: ulid(), action,
+      record_id: root.id, version_id: root.id, ...extra });
+    let access: unknown = 1;
+    const send = (body: object) => phone.send("shared.write", { shared_revision: access, ...body });
+    const correction = command("record.correct", { text: shared.correction });
+    expect((await send(correction)).status).toBe(403);
+    expect((await change(shared.grant)).status).toBe(200);
+    access = await revision();
+    for (const action of ["record.correct", "record.delete", "quote-marks.set"]) {
+      const extra = action === "record.correct" ? { text: shared.newer } :
+        action === "quote-marks.set" ? { marked: true, start: 0, end: 1 } : {};
+      expect((await send(command(action, { record_id: hidden.id, version_id: hidden.id, ...extra }))).status).toBe(404);
+    }
+    expect((await send(command("record.correct", { record_id: screen.id, version_id: screen.id, text: shared.newer }))).status).toBe(403);
+    expect((await send({ ...correction, source: "mac.audio" })).status).toBe(400);
+    expect((await send(command("devices.remove"))).status).toBe(400);
+    const quote = { start: 0, end: 2, record_id: root.id, version_id: root.id };
+    expect((await send(command("quote-marks.set", { ...quote, marked: true }))).status).toBe(200);
+    expect((await phone.send("quote-marks.selection", quote)).body.marked).toBe(true);
+    expect((await send(command("quote-marks.set", { ...quote, marked: false }))).status).toBe(200);
+    expect((await phone.send("quote-marks.selection", quote)).body.marked).toBe(false);
+    expect((await send(correction)).status).toBe(200);
+    expect((await send(correction)).status).toBe(200);
+    expect(hub.db.get(root.id)?.corrections.length).toBe(1);
+    expect(hub.db.stored(root.id)?.body).toBe(root.body);
+    const current = hub.db.effective(root.id)!;
+    expect(current).toMatchObject({ body: shared.correction, corrects: root.id, device: phone.device, title: root.title });
+    expect((await send(command("record.correct", { text: shared.newer }))).status).toBe(409);
+    expect((await send(command("record.delete"))).status).toBe(409);
+    expect((await send(command("quote-marks.set", { ...quote, marked: true }))).status).toBe(409);
+    const deletion = command("record.delete", { version_id: current.id });
+    expect((await change(shared.revoke)).status).toBe(200);
+    expect((await send(deletion)).status).toBe(403);
+    const indirect = fixture({ source: "manual.correction", body: shared.newer, device: phone.device!, corrects: current.id });
+    expect((await phone.send("ingest", { records: [indirect] })).body).toMatchObject({ accepted: 0, rejected: [{ index: 0 }] });
+    expect((await phone.send("delete", { ids: [current.id] })).body.deleted).toBe(0);
+    expect(hub.db.effective(root.id)?.body).toBe(shared.correction);
+    expect((await change(shared.grant)).status).toBe(200);
+    expect((await send(deletion)).status).toBe(403);
+    access = await revision();
+    expect((await send(deletion)).status).toBe(200);
+    expect((await send(deletion)).status).toBe(200);
+    expect((await send(command("record.correct", { text: shared.newer, version_id: current.id }))).status).toBe(404);
+    expect(hub.db.get(root.id)).toBeNull();
+    expect(hub.db.get(current.id)).toBeNull();
+    expect(hub.db.get(hidden.id)?.body).toBe(hidden.body);
+    expect(hub.db.db.prepare("SELECT COUNT(*) AS n FROM security_audit WHERE action='remote.delete' AND actor_device=?").get(phone.device)).toMatchObject({ n: 1 });
+  } finally { await hub.dispose(); }
+});
+
+test("手机改完原文，Mac 仍开着的旧编辑框和删除确认不能覆盖它", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair("view", "android"), mac = await hub.pair("admin", "mac");
+    const root = fixture({ ...shared.record, capture: { method: "manual" } });
+    hub.db.ingest([root]);
+    await hub.settings("/" + phone.device + "/role", "PUT", shared.grant);
+    const { shared_revision } = (await phone.send("relay", {})).body;
+    expect((await phone.send("shared.write", { shared_revision, action: "record.correct", mutation_id: ulid(),
+      record_id: root.id, version_id: root.id, text: shared.correction })).status).toBe(200);
+    const newer = hub.db.effective(root.id)!;
+    const edit = fixture({ device: mac.device!, source: "manual.correction", corrects: root.id, body: shared.newer,
+      capture: { method: "manual" } });
+    const path = "/v1/records/" + root.id;
+    expect((await hub.admin("/v1/records?expected_version_id=" + root.id, "POST", edit)).status).toBe(409);
+    expect((await hub.admin(path + "?expected_version_id=" + root.id, "DELETE")).status).toBe(409);
+    expect((await mac.send("records.create", { ...edit, expected_version_id: root.id })).status).toBe(409);
+    expect((await mac.send("delete", { ids: [root.id], expected_version_id: root.id })).status).toBe(409);
+    expect((await phone.send("delete", { ids: [root.id], expected_version_id: root.id })).status).toBe(403);
+    expect(hub.db.effective(root.id)?.body).toBe(shared.correction);
+    expect((await mac.send("records.create", { ...edit, expected_version_id: newer.id })).body).toMatchObject({ accepted: 1 });
+    expect(hub.db.effective(root.id)?.body).toBe(shared.newer);
+    // Root and both revisions.
+    expect((await mac.send("delete", { ids: [root.id], expected_version_id: edit.id })).body.deleted).toBe(3);
+    expect(hub.db.get(root.id)).toBeNull();
+  } finally { await hub.dispose(); }
+});
+
+test("管理共享记录按改写前的描述和逐条版本复核整段，不能删除已在另一端改过的段", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair("view", "android");
+    await hub.settings("/" + phone.device + "/role", "PUT", shared.grant);
+    const shared_revision = (await phone.send("relay", {})).body.shared_revision;
+    const start = localDayStartAt(hub.time(), -1) + 9 * 60 * minute, date = localDateString(start);
+    const record = fixture({ ...shared.record, capture: { method: "manual" }, t_start: toLocalIso(start) });
+    expect(hub.db.ingest([record]).accepted).toBe(1);
+    const getDraft = async (): Promise<DraftItem> => (await (await hub.admin(`/v1/days/${date}`)).json()).drafts[0];
+    const item = await getDraft();
+    const target = { date, id: item.id, t_start: item.t_start, record_ids: item.record_ids, expected_description: item.excerpt,
+      version_ids: [record.id] };
+    const write = (action: string, extra: object = {}) =>
+      phone.send("shared.write", { mutation_id: ulid(), shared_revision, action, ...target, ...extra });
+    expect((await write("segment.delete", { expected_description: undefined })).status).toBe(400);
+    expect((await write("segment.delete", { version_ids: [ulid()] })).status).toBe(409);
+    expect((await write("segment.correct", { description: shared.correction })).status).toBe(200);
+    expect((await getDraft()).excerpt).toBe(shared.correction);
+    expect((await write("segment.correct", { description: shared.newer })).status).toBe(409);
+    expect((await write("segment.delete")).status).toBe(409);
+    expect(hub.db.stored(record.id)).not.toBeNull();
+    expect((await write("segment.delete", { expected_description: shared.correction })).status).toBe(200);
+    expect(hub.db.stored(record.id)).toBeNull();
+  } finally { await hub.dispose(); }
+});
+
+test("管理共享记录只在本机明确授予，重启仍有效，收回后旧请求不能重放", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair("view", "android"), admin = await hub.pair("admin");
+    const device = phone.device!, role = "/" + device + "/role";
+    const change = (grant: object) => hub.settings(role, "PUT", grant);
+    const list = async () => (await (await hub.settings()).json() as { devices: { id: string; role: string; manage_shared?: boolean }[] })
+      .devices.find(d => d.id === device);
+    const capability = async () => (await phone.send("relay", {})).body;
+    expect(await list()).toMatchObject(shared.revoke);
+    expect(await capability()).not.toHaveProperty("shared_revision");
+    expect((await phone.send("devices.role.update", { id: device, ...shared.grant })).status).toBe(403);
+    expect((await admin.send("devices.role.update", { id: device, ...shared.grant })).status).toBe(403);
+    expect((await hub.settings("/" + admin.device + "/role", "PUT", shared.grant)).status).toBe(403);
+    expect((await change({ role: "admin", manage_shared: true })).status).toBe(403);
+    expect((await change({ role: "view", manage_shared: "true" })).status).toBe(400);
+    expect((await change(shared.grant)).status).toBe(200);
+    expect(await list()).toMatchObject(shared.grant);
+    const revision = (await capability()).shared_revision as number;
+    expect(revision).toBeGreaterThan(0);
+    await hub.restart();
+    expect(await capability()).toMatchObject({ role: "view", shared_revision: revision });
+    for (const op of ["devices.list", "devices.remove", "audio.purge", "agent.enroll", "settings.models.get", "privacy.forget", "segment.delete"]) {
+      expect((await phone.send(op, { shared_revision: revision })).status).toBe(403);
+    }
+    expect((await phone.send("records.get", { ids: [shared.record.id], include_private: true })).status).toBe(403);
+    expect((await change(shared.revoke)).status).toBe(200);
+    expect(await list()).toMatchObject(shared.revoke);
+    expect(await capability()).not.toHaveProperty("shared_revision");
+    expect((await change(shared.grant)).status).toBe(200);
+    expect((await capability()).shared_revision).toBeGreaterThan(revision);
+    expect((await phone.send("shared.write", { shared_revision: revision, action: "record.delete" })).status).toBe(403);
+    expect((await change({ role: "collect" })).status).toBe(200);
+    expect((await change({ role: "view" })).status).toBe(200);
+    expect(await capability()).not.toHaveProperty("shared_revision");
   } finally { await hub.dispose(); }
 });
 

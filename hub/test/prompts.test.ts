@@ -125,6 +125,26 @@ test("省略理由带说明时按类别识别，认不出的有文字按结果�
   expect(valid(out)).toBe(true);
 });
 
+test("单段超长或漏字段不拖累合格的同批结果，整批缺字段仍交给原有校验重试", () => {
+  const valid = new Ajv2020({ strict: false }).compile(DAY_SCHEMA);
+  const keep = { activity:"a1", content:"result", title:"展厅开放", description:"南厅今天开放。", refs:["a1:r1"] };
+  const empty = { activity:"a2", title:"", description:"", refs:[] };
+  const omission = { ...empty, reason:"request_only" };
+  const invalid = { ...keep, activity:"a3", description:"过".repeat(161) + "未通过。" };
+  for (const items of [[empty, keep], [keep, invalid]]) {
+    const raw = { items, omissions:[omission], highlight:null };
+    expect(valid(raw)).toBe(false);
+    const normalized = normalizeDayOutput(raw);
+    expect(normalized).toEqual({items:[keep], omissions:[omission], highlight:null});
+    expect(valid(normalized)).toBe(true);
+  }
+  expect(valid(normalizeDayOutput({items:[empty], omissions:[], highlight:null}))).toBe(false);
+  const duplicate = { ...invalid, activity:"a1" };
+  const other = { ...keep, activity:"a4", refs:["a4:r1"] };
+  expect(normalizeDayOutput({ items:[keep,duplicate,other], omissions:[], highlight:null }))
+    .toEqual({ items:[other], omissions:[], highlight:null });
+});
+
 test("当天概述超长时截到上限内最后一个整句，主线最多 4 条（2026-11-18 MiniMax 回归）", () => {
   const sentence = "合成展板完成试排并定下入口位置。";
   const text = sentence.repeat(12);

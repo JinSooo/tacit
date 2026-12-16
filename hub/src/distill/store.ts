@@ -16,8 +16,8 @@ import { ulid, type RecordContext } from "../../../packages/record/index.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
 import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
-import { closingDrafts, copyItemClaims, dayDrafts, incrementalReview, isReadableReviewItem, isTimelineItem,
-  reviewWindowChanged, timelineCorrectionKey, type DraftItem, type ReviewDetail, type ReviewItem, type StoredReviewItem, type TimelineCorrection, type TimelineCorrections } from "./day-review.ts";
+import { canShareTimelineItem, closingDrafts, copyItemClaims, dayDrafts, incrementalReview, isReadableReviewItem, isTimelineItem,
+  reviewAttribution, reviewWindowChanged, timelineCorrectionKey, type DraftItem, type ReviewDetail, type ReviewItem, type StoredReviewItem, type TimelineCorrection, type TimelineCorrections } from "./day-review.ts";
 import { localDateString, localDayBounds, localDayStart, localDayStartAt } from "../local-date.ts";
 import type { DecisionCitation } from "./decision-evidence.ts";
 import { startMergedDecisionReview } from "./project-decisions.ts";
@@ -35,7 +35,7 @@ export interface Project { id: string; name: string; confirmed?: number; keys: P
 export interface Thread { id: string; domain?: "work" | "life" | null; project_hint?: string | null; project_id?: string | null; status: "active" | "paused" | "done" | "abandoned" | "archived"; title: string; brief?: string | null; detail?: unknown; first_ms?: number; last_ms?: number; active_minutes?: number; sessions?: number; needs_regen?: number; updated_at?: string }
 export interface Fact { id: string; thread_id?: string | null; project_id?: string | null; kind: "decision" | "rejected" | "open" | "next" | "inference"; text: string; reason?: string; evidence: string[]; confidence?: number; origin: "llm" | "user"; valid_at: string; invalid_at?: string | null; superseded_by?: string | null; created_at: string }
 export interface Pending { id: string; kind: "project" | "merge" | "thread_done" | "voice"; payload: Record<string, unknown>; created_at: string; resolved_at?: string | null; resolution?: string | null }
-export { applyTimelineCorrections, isTimelineItem, timelineCorrectionKey, type StoredReviewItem, type TimelineCorrections } from "./day-review.ts";
+export { applyTimelineCorrections, canShareTimelineItem, isTimelineItem, timelineCorrectionKey, type StoredReviewItem, type TimelineCorrections } from "./day-review.ts";
 
 type Occurrence = Pick<StoredReviewItem, "id" | "t_start" | "record_ids">;
 
@@ -44,18 +44,6 @@ function sameTimelineOccurrence(item: Occurrence, other: Occurrence) {
       !item.record_ids?.length || item.record_ids.length !== other.record_ids?.length) return false;
   const members = new Set(item.record_ids);
   return other.record_ids.every(id => members.has(id));
-}
-
-/** A correction can travel with a duplicate only when the source item itself can be shared. */
-export function canShareTimelineItem(item: StoredReviewItem, detail: Partial<ReviewDetail> | null,
-  isPublic: (id: string) => boolean) {
-  if (!item.evidence?.length || !isReadableReviewItem(item)) return false;
-  const segment = detail?.polished_segments?.find(entry => entry.id === item.id);
-  if (segment?.pending) return false;
-  const deps = segment?.model_dependencies ?? (detail?.polished_segments
-    ? detail.polished_segments.flatMap(entry => entry.dependencies) : detail?.record_ids ?? []);
-  const inputs = new Set([...(item.record_ids ?? []), ...item.evidence.map(ref => ref.id), ...deps]);
-  return [...inputs].every(isPublic);
 }
 
 type Row = Record<string, any>;
@@ -284,6 +272,13 @@ export class DistillStore {
     return legacy;
   }
 
+  // Use the same occurrence-based edit resolution for reading, planning and
+  // the final write check. A draft's edit can predate its current segment ID.
+  dayAttribution(date: string, start: number, end: number, detail: ReviewDetail | null, dayEnd?: number) {
+    const corrections = this.timelineCorrections(date, detail?.items ?? []);
+    return { ...reviewAttribution(this.hub, date, start, end, detail, dayEnd, corrections), corrections };
+  }
+
   correctedTimelineItems(date: string, items: StoredReviewItem[], drafts?: DraftItem[]) {
     const { legacy, anchored } = this.timelineEdits(date, items, drafts);
     return this.applyTimelineEdits(items, legacy, anchored);
@@ -342,7 +337,8 @@ export class DistillStore {
   nowDrafts(start: number, now: number) {
     const date = localDateString(start), detail = this.day(date)?.detail ?? null;
     if (Array.isArray(detail?.record_ids)) {
-      return incrementalReview(this.hub, start, now, detail, undefined, true).drafts();
+      const plan = incrementalReview(this.hub, start, now, detail, this.dayAttribution(date, start, now + 1, detail), true);
+      return plan.drafts();
     }
     const reading = Array.isArray(detail?.items) ? this.readingItems(this.correctedTimelineItems(date, detail.items)) : [];
     return this.draftsAfterCutoff(start, now, detail?.cutoff, reading, true);
@@ -368,15 +364,17 @@ export class DistillStore {
       ? { day_start: row.detail.day_start, day_end: row.detail.day_end } : undefined;
     // 旧库仍可读取日期和时间条，接口只返回当前契约里的字段。
     const plan = isToday && Array.isArray(row.detail?.record_ids)
-      ? incrementalReview(this.hub, localDayStart(date)!, now, row.detail) : undefined;
+      ? incrementalReview(this.hub, draftStart!, now, row.detail, this.dayAttribution(date, draftStart!, now + 1, row.detail)) : undefined;
     const { summary, timeline, cutoff } = row.detail ?? {};
-    const items = plan?.items ?? row.detail?.items;
-    const omitted_record_ids = plan ? plan.omittedIds(plan.items, plan.preserved) : row.detail?.omitted_record_ids;
-    const unfinished = agent || isToday ? null : closingDrafts(this.hub, date, row.detail ?? null);
+    const items = plan ? [...plan.items, ...plan.retryItems].sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start))
+      : row.detail?.items;
+    const omitted_record_ids = plan ? plan.omittedIds(items, plan.preserved) : row.detail?.omitted_record_ids;
+    const unfinished = agent || isToday ? null : closingDrafts(this.hub, date, row.detail ?? null,
+      () => this.timelineCorrections(date, row.detail?.items ?? []));
     const pastDrafts = [...unfinished?.drafts ?? [], ...late.filter(note => !unfinished?.drafts.some(draft => draft.id === note.id))];
     let drafts = pastDrafts.length ? pastDrafts : undefined;
     if (isToday) {
-      drafts = plan?.drafts() ?? this.draftsAfterCutoff(localDayStart(date)!, now, cutoff,
+      drafts = plan?.drafts().filter(draft => !plan.retryItems.some(item => item.id === draft.id)) ?? this.draftsAfterCutoff(localDayStart(date)!, now, cutoff,
         Array.isArray(items) ? this.correctedTimelineItems(date, items)
           .filter(item => isReadableReviewItem(item) && Array.isArray(item.evidence)) : []);
     }
@@ -910,6 +908,29 @@ export class DistillStore {
     }
   }
 
+  /** Withdraw before waiting for a model. This is also used when regrouping
+   * discovers an old snapshot whose source is no longer eligible. */
+  withdrawDayItems(date: string, detail: ReviewDetail, withdrawn: ReadonlySet<string>) {
+    const items = detail.items.filter(item => !withdrawn.has(item.id));
+    if (items.length !== detail.items.length) {
+      detail.summary = null;
+      delete detail.overview_input;
+      delete detail.overview_checked_ms;
+      delete detail.overview_closed;
+      delete detail.overview_failure;
+      if (detail.item_claims) detail.item_claims = copyItemClaims(detail, items);
+      for (const part of detail.polished_segments ?? []) if (withdrawn.has(part.item_id ?? part.id)) {
+        part.pending = true;
+        delete part.failure;
+      }
+    }
+    detail.items = items;
+    detail.timeline = items.map(item => ({
+      start: item.t_start.slice(11, 16), end: item.t_end.slice(11, 16), text: item.title,
+    })).filter(item => item.start !== item.end);
+    this.upsertDay({ date, detail, brief: detail.summary, needs_regen: 1, updated_at: null });
+  }
+
   /** 引用可来自同一录音的另一自然日，直接按依据 ID 撤下涉及的回顾。 */
   private clearReviewEvidence(removed: Set<string>, deleting = false) {
     const affected = this.sql.prepare<[string, string], { date: string; detail: string; needs_regen: number }>(`
@@ -940,21 +961,11 @@ export class DistillStore {
         this.upsertDay({ date, detail: null, brief: null, updated_at: null, needs_regen: 1 });
         continue;
       }
-      if (items.length !== detail.items.length) {
-        detail.summary = null;
-        delete detail.overview_input;
-        delete detail.overview_checked_ms;
-        if (detail.item_claims) detail.item_claims = copyItemClaims(detail, items);
-      }
-      detail.items = items;
-      detail.timeline = items.map(item => ({
-        start: item.t_start.slice(11, 16), end: item.t_end.slice(11, 16), text: item.title,
-      })).filter(item => item.start !== item.end);
       if (deleting) {
         detail.record_ids = detail.record_ids.filter(id => !removed.has(id));
         detail.omitted_record_ids = detail.omitted_record_ids.filter(id => !removed.has(id));
       }
-      this.upsertDay({ date, detail, brief: detail.summary, needs_regen: 1, updated_at: null });
+      this.withdrawDayItems(date, detail, withdrawn);
     }
   }
 

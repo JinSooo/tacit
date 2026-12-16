@@ -70,18 +70,19 @@ struct ProjectEditSheet: View {
       if let error { Text(error).foregroundStyle(Palette.attention) }
       HStack {
         if confirming {
-          Button(L10n.back) { confirming = false; error = nil }.disabled(saving)
+          Button(L10n.back) { confirming = false; error = nil }
         }
         Spacer()
-        Button(L10n.cancel) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction).disabled(saving)
+        Button(L10n.cancel) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
         switch edit.kind {
         case .rename:
           Button(L10n.save) { submit(trimmedName) }.keyboardShortcut(.defaultAction)
-            .disabled(!validName || saving)
+            .disabled(!validName)
+            .disabledWhileComposing()
         case .merge:
           if confirming {
             Button(L10n.mergeProject) { if let target { submit(target.id) } }
-              .keyboardShortcut(.defaultAction).disabled(target == nil || saving)
+              .keyboardShortcut(.defaultAction).disabled(target == nil)
           } else {
             Button(L10n.Settings.continueAction) { confirming = true }
               .keyboardShortcut(.defaultAction).disabled(target == nil)
@@ -92,7 +93,7 @@ struct ProjectEditSheet: View {
     .font(.system(size: TextSize.body))
     .padding(24)
     .frame(width: 400)
-    .interactiveDismissDisabled(saving)
+    .awaitingSave(saving)
     .onAppear { if edit.kind == .rename { nameFocused = true } }
     .onChange(of: targetID) { _, _ in confirming = false; error = nil }
     .onChange(of: target == nil) { _, missing in if missing { confirming = false } }

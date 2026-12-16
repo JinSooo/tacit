@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { RecordV1 } from "../../packages/record/index.ts";
 import { sessionDirectories } from "../../plugins/agent-sessions/adapter-fixture.ts";
 import type { State } from "../../plugins/agent-sessions/main.ts";
@@ -89,6 +89,65 @@ function collectLogs() {
   cleanup.push(() => log.mockRestore());
   return log;
 }
+
+function claudeBranch(s: ReturnType<typeof setup>, id: string, count: number, fresh = false) {
+  const rows = Array.from({ length: count }, (_, i) => {
+    const role = i % 2 ? "assistant" : "user";
+    return { type: role, sessionId: id, uuid: id + "-" + i, timestamp: new Date(hour + (i + 1) * MINUTE).toISOString(),
+      ...(id !== "parent" ? { forkedFrom: { sessionId: "parent", messageUuid: "parent-" + i } } : {}),
+      message: { role, content: "虚构展柜的确认消息 " + i, ...(i % 2 ? { id: "reply-" + i, stop_reason: "end_turn" } : {}) } };
+  });
+  if (fresh) rows.push({ type: "user", sessionId: id, uuid: id + "-extra",
+    timestamp: new Date(hour + 13 * MINUTE).toISOString(), message: { role: "user", content: "分支独有的开门时间" } });
+  const file = join(dirname(s.source), id + ".jsonl");
+  fs.writeFileSync(file, rows.map(row => JSON.stringify(row) + "\n").join(""));
+  fs.utimesSync(file, new Date(hour + 14 * MINUTE), new Date(hour + 14 * MINUTE));
+}
+
+test("Claude Code 分支只新增自己的话，继承的 11 条已收消息跨批、重启和重读都不再入库", async () => {
+  const s = setup();
+  claudeBranch(s, "parent", 11);
+  expect(await s.run(19)).toMatchObject({ accepted: 1, stateWritten: true });
+  for (let i = 1; i <= 4; i++) claudeBranch(s, "branch-" + i, 11, i === 1);
+  expect(await s.run(21)).toMatchObject({ accepted: 1, duplicates: 0, rejected: 0 });
+  const rows = s.stored() as { body: string; source_ref: string }[];
+  expect(rows).toHaveLength(2);
+  expect(rows.find(row => row.source_ref.startsWith("branch-1#"))?.body).toBe("[我] 分支独有的开门时间");
+  expect(rows.map(row => row.body).join("").match(/虚构展柜的确认消息/g)).toHaveLength(11);
+  expect(await s.run(23, { command: [...s.command, "--since", new Date(hour).toISOString()] })).toMatchObject({ accepted: 0, duplicates: 0 });
+});
+
+test("拒收重试的临时去重不算原消息已确认，分支中的文字仍然可以单独入库", async () => {
+  const s = setup();
+  collectLogs();
+  const transport = receiver(records => s.db.ingest(records.map(record =>
+    record.source_ref?.startsWith("parent#") ? { ...record, source: "unsupported.session" } : record), "mac", "mac"));
+  claudeBranch(s, "parent", 2);
+  expect(await s.run(18, transport.options)).toMatchObject({ accepted: 0, rejected: 1 });
+  claudeBranch(s, "branch", 2);
+  expect(await s.run(20, transport.options)).toMatchObject({ accepted: 1, rejected: 1 });
+  expect(s.stored()).toEqual([expect.objectContaining({ source_ref: expect.stringMatching(/^branch#/),
+    body: "[我] 虚构展柜的确认消息 0\n\n[AI] 虚构展柜的确认消息 1" })]);
+  expect(await s.run(22)).toMatchObject({ accepted: 1, duplicates: 0 });
+  claudeBranch(s, "later", 2);
+  expect(await s.run(25)).toMatchObject({ accepted: 0, duplicates: 0 });
+});
+
+test("删除已入库的原文后，分支继承不把它带回来，原日志移走后重读也不影响分支的新话", async () => {
+  const s = setup();
+  claudeBranch(s, "parent", 2);
+  expect(await s.run(19)).toMatchObject({ accepted: 1 });
+  const { id } = s.db.db.prepare("SELECT id FROM records").get() as { id: string };
+  expect(s.db.delete(id)).toBe(true);
+  claudeBranch(s, "branch", 2);
+  expect(await s.run(21)).toMatchObject({ accepted: 0 });
+  expect(s.stored()).toEqual([]);
+  fs.renameSync(join(dirname(s.source), "parent.jsonl"), join(s.root, "retired.jsonl"));
+  claudeBranch(s, "branch", 2, true);
+  expect(await s.run(25, { command: [...s.command, "--since", new Date(hour).toISOString()] }))
+    .toMatchObject({ accepted: 1, duplicates: 0, rejected: 0 });
+  expect(s.stored()).toMatchObject([{ body: "[我] 分支独有的开门时间" }]);
+});
 
 const restartLog = JSON.stringify({
   location: "plugin.session_checkpoint_restarted", name: "Error", code: "session_state_restarted",

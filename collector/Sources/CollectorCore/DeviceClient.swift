@@ -623,6 +623,13 @@ public actor DeviceClient {
 
   /// 发送设备操作并返回已解密的响应载荷。
   public func send(op: String, body: [String: DeviceJSON] = [:], timeout: TimeInterval? = nil) async throws -> DeviceResponsePayload {
+    try await send(op: op, body: body, timeout: timeout, decode: { try DeviceEnvelope.decodeResponse($0) })
+  }
+
+  func send<Output: Sendable>(
+    op: String, body: [String: DeviceJSON], timeout: TimeInterval? = nil,
+    decode: @Sendable (Data) throws -> Output
+  ) async throws -> Output {
     if isRemoved {
       throw DeviceClientError.deviceRemoved(message: nil)
     }
@@ -639,7 +646,8 @@ public actor DeviceClient {
       original.removeValue(forKey: "operation_context")
       sealed = try seal(original)
     }
-    return try await dispatch(op: op, sealed: sealed, currentDeviceID: currentDeviceID, privateKey: privateKey, timeout: timeout)
+    return try await dispatch(op: op, sealed: sealed, currentDeviceID: currentDeviceID, privateKey: privateKey,
+                              timeout: timeout, decode: decode)
   }
 
   /// 发送带强类型 Encodable 请求体的设备操作。
@@ -658,7 +666,8 @@ public actor DeviceClient {
       senderPrivateKey: currentDeviceID == nil ? nil : privateKey,
       timestamp: clock()
     )
-    return try await dispatch(op: op, sealed: sealed, currentDeviceID: currentDeviceID, privateKey: privateKey)
+    return try await dispatch(op: op, sealed: sealed, currentDeviceID: currentDeviceID, privateKey: privateKey,
+                              decode: { try DeviceEnvelope.decodeResponse($0) })
   }
 
   /// 发送请求并将成功响应的 body 解码为强类型。
@@ -721,7 +730,8 @@ public actor DeviceClient {
     isPairing = true
     defer { isPairing = false }
     let privateKey = try resolvePrivateKey(createIfMissing: false)
-    let response = try await dispatch(op: "pair", sealed: sealed, currentDeviceID: nil, privateKey: privateKey)
+    let response = try await dispatch(op: "pair", sealed: sealed, currentDeviceID: nil, privateKey: privateKey,
+                                      decode: { try DeviceEnvelope.decodeResponse($0) })
     let reply = try response.decodeBody(PairResponseBody.self)
     guard reply.hub_id == invitation.hubID else {
       throw DeviceClientError.invalidEnvelope("配对回复的 hub_id 与邀请不匹配")
@@ -770,13 +780,16 @@ public actor DeviceClient {
     return created
   }
 
-  private func dispatch(
+  private struct ResponseStatus: Decodable { let status: Int }
+
+  private func dispatch<Output: Sendable>(
     op: String,
     sealed: SealedDeviceRequest,
     currentDeviceID: String?,
     privateKey: Curve25519.KeyAgreement.PrivateKey,
-    timeout: TimeInterval? = nil
-  ) async throws -> DeviceResponsePayload {
+    timeout: TimeInterval? = nil,
+    decode: @Sendable (Data) throws -> Output
+  ) async throws -> Output {
     try validateRequest()
     if sealed.wireData.count > transport.maxEnvelopeBytes {
       throw DeviceClientError.envelopeTooLarge(message: nil)
@@ -804,12 +817,22 @@ public actor DeviceClient {
         throw DeviceClientError.plaintextError(status: reply.statusCode, message: message)
       }
     }
-    let payload = try DeviceEnvelope.openResponse(
+    let data = try DeviceEnvelope.authenticatedResponse(
       wireData: reply.body,
       requestNonce: reply.authenticatedNonce ?? sealed.nonce,
       recipientPrivateKey: privateKey,
       hubPublicKey: hubPublicKey
     )
+    // 错误体没有成功页的字段。先辨认状态，确保撤权和冲突仍走统一的错误处理。
+    let status = try? JSONDecoder().decode(ResponseStatus.self, from: data).status
+    if let status, (200..<300).contains(status) {
+      let value = try decode(data)
+      if op != "pair" {
+        await (transport as? RelayDeviceTransport)?.confirmAuthenticatedReply(sealed.nonce)
+      }
+      return value
+    }
+    let payload = try DeviceEnvelope.decodeResponse(data)
     if op != "pair" {
       await (transport as? RelayDeviceTransport)?.confirmAuthenticatedReply(sealed.nonce)
     }
@@ -822,12 +845,9 @@ public actor DeviceClient {
     }
     // A sentence conflict carries a current revision and text the editor needs to keep its draft open.
     if op == "records.create", payload.status == 409, payload.body["current_revision_id"] != nil {
-      return payload
+      return try decode(data)
     }
-    if !(200..<300).contains(payload.status) {
-      throw DeviceClientError.operationError(op: op, status: payload.status, message: payload.errorMessage)
-    }
-    return payload
+    throw DeviceClientError.operationError(op: op, status: payload.status, message: payload.errorMessage)
   }
 
   nonisolated func validateCurrentIdentity() throws { try validateRequest() }

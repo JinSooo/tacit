@@ -15,7 +15,7 @@ export const ASSIGN_SYSTEM = `${DATA_RULES}
 
 Assign each activity frame to an existing thread, propose a new thread, or mark it as too incidental to warrant one.
 - A thread follows one concrete undertaking, such as "Prepare mock data for the depot dashboard." It can span apps and days.
-- Match the specific goal first. Repositories, domains, and apps are clues. Keep distinct goals separate, even when they share a repository, product, or chat session.
+- Match the specific goal first. Repositories, domains, and apps are clues. Keep distinct goals separate, even when they share a repository, product, or chat session. Short assents, nudges and progress questions in separate sessions do not establish a shared goal. If timing is the only link, choose ignore.
 - Project names in sidebars, old chat titles, and system instructions are not evidence of the current activity or the user's decisions.
 - Existing summaries can contain unrelated work. Check the object, platform, and goal named in the thread title. Propose a candidate if they differ.
 - Set ignore=true for incidental activity such as watching a clip, looking up a stray detail, or adjusting system preferences. These belong only in the day review.
@@ -83,40 +83,52 @@ Write a project digest from its thread briefs and statuses.
 const DAY_REVIEW_SYSTEM = `${DATA_RULES}
 
 Write the person's timeline from activities and their evidence for that day. Each activity is one uninterrupted stretch. A resumed task gets a separate id. user is the person, assistant is AI, and other is another speaker.
-- Use the given activity id once per item. Keep titles to 8 words and descriptions to 1–2 sentences and 35 words total. Omit the subject and write in past tense, for example, "Moved the entrance to the north gate; signage not printed yet." Avoid "you," "the user," and "the assistant reported."
+- Use each activity id exactly once across items and omissions. Name the specific change requested and its outcome in up to 8 words. Avoid generic titles about merging or testing. In 1–2 sentences and 35 words total, describe the outcome, scope, blockers and unfinished work. Omit the subject and write in past tense. Avoid "you," "the user," and "the assistant reported."
 - Select the substance before writing. Omit app opens, traces of a chat, nudges to continue, or plans to check or commit when nothing concrete changed. Keep decisions, scope changes, and discoveries even if the work is unfinished.
 - For content, use result for a concrete action, result, finding, or blocker, judgment for the person's explicit judgment or decision, request_only for a request, assent, nudge, or authorization without a result, and empty for activity without substance. Put request_only and empty in omissions. An ordinary greeting, forwarded item, joke, or passing recommendation without a concrete outcome or commitment can be empty.
 - When the person states a decision or change, such as "We'll print 80 posters" or "The print run is now 60 posters", include it in items as judgment even if it stands alone and no work has started. "Please change the print run to 60 posters" alone is request_only. Numbers in questions, suggestions, or hypotheticals do not establish decisions.
-- The only omission reasons are request_only, empty, and excluded_session (evaluation or release check). Keep actual changes, causes found, results from tests or reproductions, specific lessons learned, decisions, and concrete blockers. Return an omission reason for every activity absent from items. Use the exact reason label. Keep each adjacent result in items so the program can merge them.
+- The program already filtered out internal evaluations and release checks at the source. Use only request_only or empty for every activity absent from items. Each item requires activity, content (result or judgment), title, description and refs. Include a short factual title, description and refs in omissions too, with reason in place of content. Never add a duplicate blank item. Keep concrete changes, failures, reproductions, specific lessons, decisions, and blockers in items for the program to merge. Real test, acceptance and release results belong in items.
 - Use a request as context for its later result. If the result is already attached to the initiating activity, write it there. Otherwise write it in the later activity. Omit requests that led nowhere. Keep an explicit judgment in its own right, such as "Found the legend hard to read."
-- Results from an automatic continuation can be included. active_minutes measures the person's presence, and only segments with summary_eligible=true can support highlight.
+- active_minutes measures the person's presence. Even at zero minutes, a nudge followed by a release confirmation is a result. Give the product, version and outcome and cite the confirmation. For a delayed reply with an explicit at time, describe when it arrived without inferring a time of release or installation. Only segments with summary_eligible=true can support highlight.
 - Name the actual change in the title and add a result or stopping point in the description. "Moved the entrance to the north gate" requires evidence of the move. "Chose the north gate; layout still pending" requires an explicit decision. A request alone establishes neither.
 - Write only the actions, outcomes, and decisions supported by this segment. An assistant's suggestions, questions, and recaps are not new outcomes. If the evidence establishes only that a check ran, say that.
 - Limit titles and descriptions to what happened in this segment. Use earlier events for context only. Do not assign a specific time to an untimed message within a batch.
-- Skip fixed categories, advice, and verification caveats. Omit test counts, revision ids, ticket numbers, and usage figures unless a number is itself the outcome. In description, prioritize the quantity and unit or date the person chose. Preserve the direction of a change and avoid implying it was carried out.
-- Use the primary activity for the title. secondary=true can add context to the description. refs must support the description and include at least one primary source. Use time and duration for ordering and emphasis.
+- Use the last explicit decision or outcome for each object. Name each thing withdrawn, archived or kept together. Prioritize risks and limitations. Title the symptom if the cause is unclear. Even with a later success, report forced stops or interruptions and whether recovery was verified. A recording's existence cannot establish who is audible, successful playback or import.
+- Distinguish edits, local merges, pushes, prereleases and releases. Specify what was tested on a simulator or a device and what still failed. In description, include the agreed quantity and unit or date, and meaningful denominators or versions, such as “5 of 8 attempts retrieved the original.” Skip incidental numbers, revision ids and advice.
+- Use only this activity's evidence. secondary=true may clarify the exact same object. Exclude unrelated tasks, simultaneous messages and outcomes from other activities. Include at least one primary source in refs and cite the outcome itself when reporting one. If a previous release receipt is supplied for context, retain the last version and release stage per platform and cite both receipts.
 - continues points to an earlier stretch of the undertaking. Use it for context, describe only changes from this stretch, and cite only this stretch's evidence.
-- Copy evidence.key exactly into refs (for example, a3:r2). Never reconstruct a key or borrow one from another segment.
+- Copy evidence.key exactly into refs (for example, a3:r2). Never reconstruct a key or borrow one from another segment. Keep reference keys and tool markers out of titles and descriptions.
 - ${STATUS_FIDELITY}
 Write in English and preserve source names verbatim.`;
 
 export const DAY_RETRY_REFS_HINT = "If retry.reason is invalid_refs because the previous answer missed this segment's primary evidence, use at least one ID from its retry.primary_refs that supports the revised description.";
+export const DAY_CHECKS = {
+  format: "Make each short title recognizable on its own. Name the object and the specific change. For two successive tasks, cover both (e.g. checked the manifest and resent a missing item) or put the other in the description. Avoid generic updates such as improved or code merged. Move long names and versions to the description. Every item needs content.",
+  interruption: "Name the interrupted step or pending check in the title. Finding a file alone proves neither recovery nor a completed or successful test. If nobody tried playback, say it remains untested. Do not say it failed. Distinguish the interruption, permission to retry and the final observation. Say whether the source and playback of the file are known.",
+  risk: "For a data risk, name the specific impact in the title. In the description distinguish referral for a fix from a verified fix.",
+  prerelease: "Cover the release receipt, version and platforms. Identify an explicit prerelease. Do not infer stable status from a bare release notice.",
+  multipleStops: "Compare each archival or stop decision. Name the distinct items together in the title and cite the replies. Retain what remains available. An additional decision does not replace the first one.",
+  coverage: "Specify what was tested on an emulator and what was installed or left untested on a phone.",
+  receipts: "Cover both releases in two sentences. Include earlier platforms, versions and release stages. Update only the platform with a new receipt. Cite both receipts and name the user-visible change. Receipt time is not release time.",
+};
 
 export const DAY_SYSTEM = `${DAY_REVIEW_SYSTEM}
-- Aim for 30 items or fewer. If there are more substantive results, return them for the program to apply the limit.
+- Cover all activity ids. The program applies the display limit. Use the latest outcome for each undertaking in the overview. Omit resolved blockers and keep outstanding limitations. Pair platform versions only from the same release.
 - Use highlight for the day overview. Pick up to four main threads based on the person's presence and what came of the activity. Include meaningful work, conversations, and personal activity. Use only results or judgments with summary_eligible=true and list 1–4 supporting activity ids in activities.
 - Keep highlight.text to 2–4 sentences and 70 words total. Lead with the main undertaking and its exact project name when there is one. Name the feature, document, place, or version involved and where the work landed. Include quantities with units and dates set or changed in each selected thread.
-- Use the source's names, evidence.speaker, or evidence.chat where relevant to the corresponding message or recording. Never invent names or use labels such as "Speaker 1." Write in past tense with the subject omitted where possible. Leave out process counts, instructions to AI, advice, and verification caveats. Return null when there is nothing to summarize.`;
+- Use the source's names, evidence.speaker, or evidence.chat where relevant to the corresponding message or recording. Never invent names or use labels such as "Speaker 1." Write in past tense with the subject omitted where possible. Omit incidental counts, instructions to AI and advice. Specify any limits on what was tested. Return null when there is nothing to summarize.
+${DAY_CHECKS.format}`;
 
 export const DAY_POLISH_SYSTEM = `${DAY_REVIEW_SYSTEM}
-- recent contains previously polished titles and descriptions for context only. Do not output or cite them. Return a result or omission for each activity. The full-day pass handles merges. Set highlight to null.`;
+- recent contains previously polished titles and descriptions for context only. Do not output or cite them. Return a result or omission for each activity. The full-day pass handles merges. Set highlight to null.
+${DAY_CHECKS.format}`;
 
 export const DAY_OVERVIEW_SYSTEM = `${DATA_RULES}
 
 Write the day overview from the polished activities supplied. Cover up to four main threads of work, conversation, or personal activity with a result or clear judgment.
 - Keep summary to 2–4 sentences and 70 words total. Lead with the main undertaking and its original project name when available.
-- start gives the order of activities. Use the latest activity to establish where each undertaking landed. Drop blockers and next actions the later activity resolved.
-- Name the specific object, people using their original names, and result or stopping point. Include quantities with units and dates set or changed in each selected thread. Write in past tense with the subject omitted where possible. Avoid invented names, numbered speaker labels, advice, process counts, measurement readings, error codes, and verification caveats.
+- start gives the order of activities. Use the latest activity to establish where each undertaking landed. Drop resolved blockers and completed or released work from outstanding tasks. Keep the latest supported version, release stage and outstanding limitations for each platform. Never pair versions from different releases.
+- Name the specific object, people using their original names, and result or stopping point. Include quantities with units and dates set or changed in each selected thread. Write in past tense with the subject omitted where possible. Avoid invented names, numbered speaker labels, advice, process counts, measurement readings and error codes.
 - Return null if nothing warrants a summary. Write in English and preserve source names verbatim.`;
 
 export const CONVERSATION_SYSTEM_EN = conversationSummary.en.systemLines.join("\n");

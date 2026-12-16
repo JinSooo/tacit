@@ -4,11 +4,12 @@ import { StringDecoder } from "node:string_decoder";
 import { createZstdDecompress } from "node:zlib";
 
 type Json = { [key: string]: any };
-type Context = "root" | "message" | "origin" | "data" | "workspace" | "providerData" | "blocks" | "block" | "parts" | "part" | "directories" | "strings" | "presence" | "ignored";
+type Context = "root" | "message" | "origin" | "forkedFrom" | "data" | "workspace" | "providerData" | "blocks" | "block" | "parts" | "part" | "directories" | "strings" | "presence" | "ignored";
 interface Frame { kind: "object" | "array"; context: Context; value: any; state: string; key: string; hasInvalidBlock?: boolean }
 const fields: { [context: string]: Set<string> } = {
   root: new Set(["type", "sessionId", "timestamp", "cwd", "isSidechain", "isMeta", "isCompactSummary", "promptSource", "turnOrigin", "origin", "message", "payload"]),
   message: new Set(["type", "id", "cwd", "role", "channel", "recipient", "content"]),
+  forkedFrom: new Set(["sessionId", "messageUuid"]),
   data: new Set(["context", "content", "isAutopilotContinuation", "hasSubmittedTask", "parentAgentTaskId", "parentToolCallId",
     "causalDependencies", "detachedFromSpawningParentSessionId", "apiCallId", "chunkIndex", "chunkCount"]),
   workspace: new Set(["cwd"]),
@@ -89,6 +90,7 @@ export class EventParser {
     else if (parent.context === "root" && kind === "object") {
       if (["message", "payload"].includes(parent.key)) context = "message";
       if (parent.key === "origin") context = "origin";
+      if (parent.key === "forkedFrom" && this.keep()) context = "forkedFrom";
       if (parent.key === "data" && this.keep()) context = "data";
       if (parent.key === "providerData" && this.keep()) context = "providerData";
       if (this.genaiParts === "content" && parent.key === "content") context = "part";

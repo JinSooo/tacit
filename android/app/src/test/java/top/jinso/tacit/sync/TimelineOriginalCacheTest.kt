@@ -34,6 +34,57 @@ class TimelineOriginalCacheTest {
         assertEquals(disk.storedBytes() + originals.storedBytes(), cache.usage().bytes)
     }
 
+    @Test fun aCommonWordShowsOnePageBeforeReadingTheRestAndTiesDoNotSkipBetweenPages() = runBlocking {
+        val rows = (0..154).map { original("row-" + it.toString().padStart(4, '0')) }
+        val ids = rows.map { it.id }
+        addDay(*ids.toTypedArray())
+        save(*rows.toTypedArray())
+        var reads = 0
+        originals.beforeRead = { reads++ }
+        val pages = mutableListOf<Int>()
+        val matches = cache.searchOriginals(owner, "tag", emptySet(), more = { batch ->
+            if (pages.isEmpty()) {
+                assertEquals(1, reads)
+                assertEquals(ids.reversed().take(50), batch.keys.toList())
+            }
+            pages += batch.size
+            true
+        }) { it.body }
+        assertEquals(listOf(50, 100, 150), pages)
+        assertEquals(ids.reversed(), matches.keys.toList())
+        reads = 0
+        cache.searchOriginals(owner, "tag", emptySet(), more = { false }) { it.body }
+        assertEquals(1, reads)
+        val withdrawn = cache.searchOriginals(owner, "tag", emptySet(), more = {
+            cache.withdrawRecords(setOf(ids.last()))
+            true
+        }) { it.body }
+        assertTrue(withdrawn.isEmpty())
+    }
+
+    @Test fun originalSearchFollowsTheCurrentPermissionAndStopsAtAWithdrawal() = runBlocking {
+        val second = first.copy(id = "second")
+        addDay(first.id, second.id)
+        save(first, second)
+        suspend fun search(device: String = owner) = cache.searchOriginals(device, "tag", setOf(second.id)) { it.body }
+        assertEquals(mapOf(first.id to first.body), search())
+        assertTrue(search("other:phone").isEmpty())
+        val corrected = first.copy(body = "Use the red tag")
+        save(corrected)
+        assertEquals(mapOf(first.id to corrected.body), search())
+        val inflight = cache.searchOriginals(owner, "tag", emptySet()) {
+            cache.withdrawRecords(setOf(first.id))
+            it.body
+        }
+        assertTrue(inflight.isEmpty())
+        assertTrue(search().isEmpty())
+        addDay(first.id, seq = 2)
+        assertTrue(search().isEmpty())
+        save(first)
+        cache.apply(1, 3, JSONArray(listOf(change(3, "day", today.toString()))))
+        assertTrue(search().isEmpty())
+    }
+
     @Test fun staleFetchCannotWriteAfterOwnerEpochOrInvalidationChanges() {
         addDay(first.id)
         val staleEpoch = snapshot()
@@ -242,7 +293,7 @@ class TimelineOriginalCacheTest {
     private fun change(seq: Long, kind: String, id: String) = JSONObject().put("seq", seq).put("kind", kind).put("id", id).put("op", "delete")
 }
 
-private class TestTimelineDisk : TimelineDisk {
+internal class TestTimelineDisk : TimelineDisk {
     private var owner: String? = null
     var state: JSONObject? = null
         private set
@@ -258,22 +309,58 @@ private class TestTimelineDisk : TimelineDisk {
     override fun discard() = ReclaimedSpace(storedBytes()).also { clear() }
 }
 
-private class TestOriginalDisk : TimelineOriginalDisk {
+internal class TestOriginalDisk : TimelineOriginalDisk {
     val records = linkedMapOf<Pair<String, String>, TimelineOriginal>()
     var beforeRead: () -> Unit = {}
     override fun read(owner: String, ids: Set<String>): List<TimelineOriginal> {
         beforeRead()
         return ids.mapNotNull { records[owner to it] }
     }
+    override fun candidates(owner: String, phrase: String, after: OriginalCursor?): List<OriginalCursor> =
+        records.filterKeys { it.first == owner }.values.map { OriginalCursor(it.retentionTime().toEpochMilli(), it.id) }
+            .sortedWith(compareByDescending<OriginalCursor> { it.until }.thenByDescending { it.id })
+            .filter { after == null || it.until < after.until || it.until == after.until && it.id < after.id }
+            .take(TIMELINE_ORIGINAL_BATCH + 1)
     override fun present(owner: String, ids: Set<String>) = ids.filterTo(mutableSetOf()) { (owner to it) in records }
-    override fun replace(owner: String, ids: Set<String>, records: List<TimelineOriginal>) {
-        remove(owner, ids)
-        for (record in records) this.records[owner to record.id] = record
+    private val scans = mutableMapOf<String, TextScan>()
+    private val history = mutableMapOf<Pair<String, String>, Boolean>()
+    private val archived = mutableMapOf<Pair<String, java.time.LocalDate>, JSONObject>()
+    override fun archivedDays(owner: String) = archived.filterKeys { it.first == owner }.mapKeys { it.key.second }
+    override fun updateDays(owner: String, rows: Map<java.time.LocalDate, JSONObject?>) {
+        for ((date, row) in rows) if (row == null) archived.remove(owner to date) else archived[owner to date] = row
     }
-    override fun remove(owner: String, ids: Set<String>) { for (id in ids) records.remove(owner to id) }
+    override fun versions(owner: String, ids: Set<String>) = ids.mapNotNull { id ->
+        records[owner to id]?.takeUnless { it.bodyTruncated }?.versionId?.let { id to it }
+    }.toMap()
+    override fun scan(owner: String) = scans[owner] ?: TextScan()
+    override fun checkpoint(owner: String, scan: TextScan) { scans[owner] = scan }
+    override fun shared(owner: String, ids: Set<String>) = ids.filterTo(mutableSetOf()) { history[owner to it] == true }
+    override fun withdrawn(owner: String) = history.filter { it.key.first == owner && !it.value }.keys.map { it.second }.toSet()
+    override fun promote(owner: String, ids: Set<String>) {
+        for (id in ids) if (records[owner to id]?.bodyTruncated == false) history[owner to id] = true
+    }
+    override fun replace(owner: String, ids: Set<String>, records: List<TimelineOriginal>, shared: Boolean) {
+        for (id in ids) this.records.remove(owner to id)
+        for (id in ids - records.map { it.id }.toSet()) {
+            if (shared || history[owner to id] == true) history.remove(owner to id)
+        }
+        for (record in records) this.records[owner to record.id] = record
+        if (shared) promote(owner, ids)
+    }
+    var retryWrites = 0
+    override fun retryShared(owner: String, ids: Set<String>) {
+        retryWrites++
+        for (id in ids) history.putIfAbsent(owner to id, false)
+    }
+    override fun remove(owner: String, ids: Set<String>) {
+        for (id in ids) {
+            records.remove(owner to id)
+            if (history.containsKey(owner to id)) history[owner to id] = false
+        }
+    }
     override fun prune(owner: String, oldest: Instant) {
-        records.entries.removeAll { (key, value) -> key.first == owner && value.retentionTime() < oldest }
+        records.entries.removeAll { (key, value) -> key.first == owner && history[key] != true && value.retentionTime() < oldest }
     }
     override fun storedBytes() = records.size.toLong()
-    override fun discard() = ReclaimedSpace(storedBytes()).also { records.clear() }
+    override fun discard() = ReclaimedSpace(storedBytes()).also { records.clear(); history.clear(); scans.clear(); archived.clear() }
 }

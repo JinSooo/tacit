@@ -212,6 +212,54 @@ private func locateBun() -> String? {
 
 @Suite(.serialized) struct ViewerDataSourceTests {
 
+  @Test func dayReadIncludesTheEarliestHitAfterTwentyPagesAndRejectsPartialDays() async throws {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [StubURLProtocol.self]
+    let api = HubAPI(base: { URL(string: "http://example.invalid")! }, token: { "fixture" },
+                     configuration: config, busyRetryDelays: [])
+    let day = try #require(TimelineDay.date("2026-06-05"))
+    defer { StubURLProtocol.handler = nil }
+    // 响应有字节上限，没满 500 条也可能还有下一页。
+    for scenario in ["complete", "failed", "cycle"] {
+      let calls = LockedValue(0)
+      StubURLProtocol.handler = { request in
+        let url = try #require(request.url)
+        let cursor = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "cursor" }?.value
+        let n = cursor.flatMap(Int.init) ?? 0
+        calls.set(calls.get() + 1)
+        if calls.get() > 21 || (scenario == "failed" && n == 20) { return (500, Data()) }
+        let next = scenario == "cycle" && n == 2 ? 1 : n + 1
+        let row = ["id": "note-\(n)", "source": "manual.note", "t_start": "2026-06-05T10:\(59 - n):00+08:00"]
+        var page: [String: Any] = ["records": [row]]
+        if n < 20 { page["next_cursor"] = String(next) }
+        return (200, try JSONSerialization.data(withJSONObject: page))
+      }
+      if scenario == "complete" {
+        let records = try await api.day(day)
+        #expect(records.map(\.id) == (0...20).map { "note-\($0)" })
+      } else {
+        await #expect(throws: HubError.self) { try await api.day(day) }
+      }
+      #expect(calls.get() == (scenario == "cycle" ? 3 : 21))
+    }
+  }
+
+  @Test func leavingADayStopsBeforeTheNextPage() async throws {
+    let day = try #require(TimelineDay.date("2026-06-05"))
+    let reading = Task {
+      try await HubAPI.dayRecords(day, calendar: .current) { _, cursor in
+        if cursor != nil {
+          Issue.record("Read another page after leaving the day")
+          return RecordPage(records: [], nextCursor: nil)
+        }
+        let data = Data(#"{"records":[{"id":"one","source":"manual.note","t_start":"2026-06-05T10:00:00Z"}],"next_cursor":"next"}"#.utf8)
+        withUnsafeCurrentTask { $0?.cancel() }
+        return try HubJSON.decoder().decode(RecordPage.self, from: data)
+      }
+    }
+    await #expect(throws: CancellationError.self) { try await reading.value }
+  }
+
   @Test func backfillReadsTheHubZoneBeforeSubmittingTheSelectedLocalDay() async throws {
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [StubURLProtocol.self]
@@ -749,6 +797,10 @@ private func locateBun() -> String? {
     ]))
 
     let getCalls = LockedValue(0)
+    let segmentCalls = LockedValue(0)
+    let damagedPages = LockedValue(0)
+    let listCalls = LockedValue(0)
+    let deleted = LockedValue(false)
     let targetID = "01JAA000000000000000000088"
     StubURLProtocol.handler = { request in
       let envelope = try JSONDecoder().decode(DeviceRequestEnvelope.self, from: readBody(request))
@@ -760,8 +812,28 @@ private func locateBun() -> String? {
         return (200, try sealReply(bodyJSON: body, nonce: req.nonce, hubKey: hubKey, devicePublicKey: macKey.publicKey))
       case "projection.ack":
         return (200, try sealReply(bodyJSON: #"{"ok":true}"#, nonce: req.nonce, hubKey: hubKey, devicePublicKey: macKey.publicKey))
-      case "records.get":
-        getCalls.set(getCalls.get() + 1)
+      case "history.segments":
+        segmentCalls.set(segmentCalls.get() + 1)
+        let body = req.body["include_private"] == .bool(true) ? #"{"segments":[],"conversations":[]}"# : #"{"segments":[]}"#
+        return (200, try sealReply(bodyJSON: body, nonce: req.nonce, hubKey: hubKey, devicePublicKey: macKey.publicKey))
+      case "records.get", "records.list":
+        if req.op == "records.list" {
+          if req.body["cursor"] == .string("broken-once") {
+            damagedPages.set(damagedPages.get() + 1)
+            let body = damagedPages.get() == 1 ? #"{"records":"truncated"}"# : #"{"records":[]}"#
+            return (200, try sealReply(bodyJSON: body, nonce: req.nonce, hubKey: hubKey, devicePublicKey: macKey.publicKey))
+          }
+          if req.body["cursor"] == .string("not-available") {
+            return (200, try sealReply(status: 422, bodyJSON: #"{"error":"expired cursor"}"#, nonce: req.nonce,
+                                       hubKey: hubKey, devicePublicKey: macKey.publicKey))
+          }
+          listCalls.set(listCalls.get() + 1)
+          if req.body["include_private"] != .bool(true) || deleted.get() {
+            return (200, try sealReply(bodyJSON: #"{"records":[]}"#, nonce: req.nonce, hubKey: hubKey, devicePublicKey: macKey.publicKey))
+          }
+        } else {
+          getCalls.set(getCalls.get() + 1)
+        }
         let body = """
           {"records":[{"id":"\(targetID)","device":"\(deviceID)","source":"manual.note","kind":"event",
            "t_start":"2026-11-23T08:00:00+09:00","title":"私密原文","body":"仅留内存的敏感正文",
@@ -831,6 +903,45 @@ private func locateBun() -> String? {
     // 清空后再次读取必须重新请求中枢。
     _ = try await adaptive.record(targetID)
     #expect(getCalls.get() == 2)
+
+    // 同一页换读取方式仍只请求一次，权限不同不能复用；收到撤回后不能再返回那页原文。
+    let scoped: [String: DeviceJSON] = ["include_private": .bool(true)]
+    let page = try await sync.recordPage(scoped, useCache: true)
+    #expect(page.records.first?.body == first.record.body)
+    #expect(try await sync.recordPage(scoped, useCache: true).records == page.records)
+    #expect(try await sync.listRecords(scoped).body["records"]?.arrayValue?.count == 1)
+    #expect(listCalls.get() == 1)
+    #expect(try await sync.recordPage([:], useCache: true).records.isEmpty)
+    #expect(listCalls.get() == 2)
+    deleted.set(true)
+    sync.rawCache.evict(recordIDs: [targetID])
+    #expect(try await sync.recordPage(scoped, useCache: true).records.isEmpty)
+    #expect(listCalls.get() == 3)
+
+    // 坏页不占缓存，通用读取不能把它当成有效原文。重试能读到中枢的新回复。
+    let broken = ["cursor": DeviceJSON.string("broken-once")]
+    let priorCount = sync.rawCache.count
+    await #expect(throws: DecodingError.self) { try await sync.recordPage(broken, useCache: true) }
+    #expect(sync.rawCache.count == priorCount)
+    #expect(try await sync.recordPage(broken, useCache: true).records.isEmpty)
+    #expect(damagedPages.get() == 2)
+    await #expect(throws: DeviceClientError.operationError(op: "records.list", status: 422, message: "expired cursor")) {
+      try await sync.recordPage(["cursor": .string("not-available")], useCache: true)
+    }
+
+    // 已验证的同一页可以在两个读取入口间复用。旧端可省略谈话，带私密权限的请求不能复用普通页。
+    let from = "2026-11-23T00:00:00Z", to = "2026-11-24T00:00:00Z"
+    _ = try await sync.historySegments(from: from, to: to)
+    let ordinary = try await sync.segmentPage(from: from, to: to, device: nil, includePrivate: false)
+    #expect(ordinary.segments.isEmpty && ordinary.conversations.isEmpty)
+    #expect(segmentCalls.get() == 1)
+    _ = try await sync.segmentPage(from: from, to: to, device: nil, includePrivate: true)
+    let refreshed = try await sync.historySegments(from: from, to: to, includePrivate: true)
+    #expect(refreshed.body["conversations"]?.arrayValue?.isEmpty == true)
+    #expect(segmentCalls.get() == 2)
+    sync.rawCache.evict(recordIDs: [targetID])
+    _ = try await sync.segmentPage(from: from, to: to, device: nil, includePrivate: false)
+    #expect(segmentCalls.get() == 3)
   }
 
   // MARK: 4. 跨天时小组件快照删除
@@ -1715,8 +1826,15 @@ private func locateBun() -> String? {
       }
     }
 
-    try await api.deleteSegment(httpTarget)
-    try await actions.deleteSegment(deviceTarget)
+    for (client, oldTarget) in [(api, httpTarget), (actions, deviceTarget)] {
+      do {
+        try await client.deleteSegment(oldTarget)
+        Issue.record("Deleted a segment after its description changed")
+      } catch let error as HubError { #expect(error.status == 409) }
+      let latest = try #require(oldTarget.updated(in: try await api.canonicalDiary(oldTarget.date)))
+      #expect(latest.recordIDs.count == 201 && latest.item.description == description)
+      try await client.deleteSegment(latest)
+    }
     for day in [httpDay, deviceDay] {
       #expect(try await api.day(day).isEmpty)
       #expect((try await api.diary(day)?.detail?.items ?? []).isEmpty)
@@ -1796,6 +1914,21 @@ private func locateBun() -> String? {
     #expect(httpDevices.devices.map(\.id).sorted() == deviceDevices.devices.map(\.id).sorted())
     #expect(deviceDevices.devices.contains { $0.id == link.device_id })
     #expect(httpDevices.lan.addrs == deviceDevices.lan.addrs && httpDevices.lan.port == deviceDevices.lan.port)
+    // The menu on this Mac must be able to grant a phone access without promoting the device role.
+    let phoneInvite = try await actions.createDeviceInvitation(role: "view")
+    let phoneClient = try DeviceClient(hubPublicKeyBase64URL: link.hub_pk, keyStore: InMemoryDeviceKeyStore(),
+                                       transport: DirectDeviceTransport(origin: origin))
+    let phone = try await phoneClient.pair(invitation: DevicePairingInvitation.parse(phoneInvite.uri),
+                                           deviceName: "合成手机", platform: .android)
+    let paired = try #require(try await actions.deviceSettings()?.devices.first { $0.id == phone.deviceID })
+    #expect(paired.displayRole == .view && paired.offeredRoles(isCurrent: false).contains(.manageShared))
+    try await actions.updateDeviceRole(paired.id, change: paired.roleChange(.manageShared))
+    let managed = try #require(try await api.deviceSettings()?.devices.first { $0.id == paired.id })
+    #expect(managed.role == .view && managed.displayRole == .manageShared)
+    try await actions.updateDeviceRole(managed.id, change: managed.roleChange(.view))
+    #expect(try await actions.deviceSettings()?.devices.first { $0.id == paired.id }?.displayRole == .view)
+    try await actions.removeDevice(paired.id)
+
     for client in [api, actions] {
       let invitation = try await client.createDeviceInvitation(role: "view")
       let parsed = try DevicePairingInvitation.parse(invitation.uri)
@@ -1809,7 +1942,7 @@ private func locateBun() -> String? {
       let peer = try DeviceClient(hubPublicKeyBase64URL: link.hub_pk, keyStore: InMemoryDeviceKeyStore(),
                                   transport: DirectDeviceTransport(origin: origin))
       let device = try await peer.pair(invitation: pair, deviceName: "合成查看端")
-      try await client.updateDeviceRole(device.deviceID, role: "collect")
+      try await client.updateDeviceRole(device.deviceID, change: ["role": "collect"])
       let status = try await api.get([String: DeviceJSON].self, "/v1/settings/devices")
       let row = try #require(status["devices"]?.arrayValue?.first { $0.objectValue?["id"] == .string(device.deviceID) })
       #expect(row.objectValue?["role"] == .string("collect"))
@@ -1830,6 +1963,55 @@ private func locateBun() -> String? {
     - audio sample: \(expectedSample.count) bytes matched; distill request: new 202, duplicate 200 matched
     - malformed manual record: HTTP returned rejected entries; device returned 400 without field details
     """)
+
+    // Two notes in the very same minute must be readable before the batched day push.
+    // Use the same encrypted device write and reader as the Mac window, with a disposable Hub.
+    let writtenAt = Date.now.addingTimeInterval(-1)
+    let notes = [ULID.make(), ULID.make()]
+    func visibleNotes(_ client: any ViewerDataSource) async throws -> [String] {
+      let diary = try await client.diary(writtenAt)
+      return (diary?.drafts ?? []).flatMap(\.recordIds).filter { notes.contains($0) }.sorted()
+    }
+    for (index, id) in notes.enumerated() {
+      try await actions.saveManual([
+        "id": id, "schema": 1, "device": link.device_id, "source": "manual.note", "kind": "event",
+        "t_start": LocalTime.iso(writtenAt), "title": "布展清单 \(index)", "body": "纸鹤移到右侧",
+        "sensitivity": "normal", "capture": ["method": "manual"],
+      ])
+      let saved = ContinuousClock.now
+      adaptiveSource.notifyLocalWrite()
+      let shown = try await visibleNotes(adaptiveSource)
+      print("[NOTE READ] after save \(index + 1): \(shown.count) visible in \(saved.duration(to: .now))")
+      #expect(shown == notes.prefix(index + 1).sorted())
+      #expect(try await visibleNotes(httpSource) == notes.prefix(index + 1).sorted())
+    }
+    try await actions.saveManual([
+      "id": ULID.make(), "schema": 1, "device": link.device_id, "source": "manual.correction", "kind": "event",
+      "t_start": LocalTime.iso(.now), "corrects": notes[0], "title": "内部清单", "body": "不公开",
+      "sensitivity": "private", "capture": ["method": "manual"],
+    ])
+    adaptiveSource.notifyLocalWrite()
+    _ = try await sync.pullToLatest()
+    #expect(try await visibleNotes(adaptiveSource) == [notes[1]])
+    // The inspector kept an old version while another device corrected it. Both transports must
+    // reject the stale correction and delete, and keep the intervening text intact.
+    let editedID = ULID.make()
+    try await api.saveManual(correction(for: notes[1], id: editedID), version: notes[1])
+    for client in [actions, api] {
+      do {
+        try await client.saveManual(correction(for: notes[1], id: ULID.make()), version: notes[1])
+        Issue.record("Accepted a stale correction")
+      } catch let error as HubError { #expect(error.status == 409) }
+      do {
+        try await client.deleteRecord(notes[1], version: notes[1])
+        Issue.record("Deleted a newer correction")
+      } catch let error as HubError { #expect(error.status == 409) }
+      #expect(try await api.record(notes[1]).current.id == editedID)
+    }
+    try await actions.deleteRecord(notes[1], version: editedID)
+    adaptiveSource.notifyLocalWrite()
+    _ = try await sync.pullToLatest()
+    #expect(try await visibleNotes(adaptiveSource).isEmpty)
 
     let portAPI = HubAPI(base: { config.hubURL }, token: { seeded.token }, deviceAction: adaptiveSource.sendAction)
     #expect(try await portAPI.setHubPort(seeded.restartPort))

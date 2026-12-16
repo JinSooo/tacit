@@ -406,7 +406,8 @@ test("当天概述允许部分编号失效，先脱敏并合成单段，超长�
     const atLimit = "𠮷".repeat(159) + "。";
     expect(compose([activity.key], atLimit + "未完")).toBe(atLimit);
     expect(compose([activity.key], "𠮷".repeat(161))).toBe("𠮷".repeat(160));
-    expect(compose(["unknown"], text)).toBe("摆放展板");
+    // 没有有效引用时，只用可见活动的详情。不能把无依据的文字带回概述。
+    expect(compose(["unknown"], text)).toBe("新展板已摆好。");
   } finally { ctx.cleanup(); }
 });
 
@@ -712,7 +713,8 @@ test("五十候选的结果最多三十段，同项目不同事项不合并", ()
     expect(detail.items[0]!.active_seconds).toBe(120);
     expect(detail.omitted_record_ids).toHaveLength(20);
     const discarded = plan.segments.find(segment => detail.omitted_record_ids.includes(segment.id))!;
-    expect(compose([discarded.key]).summary).toBe("图例位置修正");
+    // 落选的记录不进概述。相同的标题下仍要保留不同的进展。
+    expect(compose([discarded.key]).summary).toBe("第 0 张图例位置已修正。第 1 张图例位置已修正。第 2 张图例位置已修正。第 3 张图例位置已修正。");
   } finally {ctx.cleanup();}
 });
 

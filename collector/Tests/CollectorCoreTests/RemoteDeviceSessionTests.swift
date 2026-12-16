@@ -1318,6 +1318,7 @@ private actor ModelTestTransport: DeviceTransport {
   let origin = URL(string: "http://127.0.0.1:48670")!
   let f = try RelayFixture(addresses: [origin])
   defer { f.remove() }
+  let uploads = OSAllocatedUnfairLock(initialState: 0)
   let session = try f.session(direct: { url in
     #expect(url == origin)
     return RelayTestDirect { request in
@@ -1326,7 +1327,13 @@ private actor ModelTestTransport: DeviceTransport {
       if let operation = request.operation, OperationRecorder.isDiagnosticTransportOp(operation) {
         return DeviceTransportResponse(statusCode: 401, body: Data())
       }
-      #expect(request.operation == "ingest")
+      // A verified upload can start an independent configuration refresh before
+      // sendCapture returns. Only the upload gets a record receipt.
+      if request.operation == "relay" {
+        return DeviceTransportResponse(statusCode: 503, body: Data())
+      }
+      try #require(request.operation == "ingest")
+      uploads.withLock { $0 += 1 }
       return DeviceTransportResponse(statusCode: 200, body: try f.reply(request.nonce, accepted: 1))
     }
   })
@@ -1336,6 +1343,7 @@ private actor ModelTestTransport: DeviceTransport {
   }
   let record = try f.record()
   let result = try await session.sendCapture([record])
+  #expect(uploads.withLock { $0 } == 1)
   #expect(result.ids == [record.id])
   #expect(DeliveryReceipt.decode(result.body, batchCount: 1)?.accepted == 1)
 }

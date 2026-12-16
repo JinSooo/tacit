@@ -95,6 +95,7 @@ private struct SegmentActionFixtures: Decodable {
       #expect(body["date"] == .string(sample.date))
       #expect(body["id"] == .string(sample.confirm.id))
       #expect(body["t_start"] == .string(sample.confirm.tStart))
+      #expect(body["expected_description"] == .string("Inspect the path."))
       #expect(body["record_ids"] == .array(sample.confirm.recordIds.map(DeviceJSON.string)))
       let response: [String: DeviceJSON]
       if op == "segment.correct" {
@@ -181,4 +182,22 @@ private final class DeleteGate: @unchecked Sendable {
       store.segmentActionNotice = nil
     }
   }
+}
+
+@Test func recordEditsAndDeletionSendTheVersionSeenWhenOpeningTheSheet() async throws {
+  let root = "01JV0000000000000000000008", revision = "01JV0000000000000000000009"
+  let api = HubAPI(base: { URL(string: "http://fixture.invalid")! }, token: { nil }, deviceAction: { op, body, _, binding in
+    #expect(binding == .local)
+    #expect(body["expected_version_id"] == .string(revision))
+    #expect(op == "records.create" || op == "delete")
+    throw HubError(status: 409)
+  })
+  do {
+    try await api.saveManual(["source": "manual.correction", "corrects": root], version: revision, on: .local)
+    Issue.record("stale edit succeeded")
+  } catch let error as HubError { #expect(error.status == 409) }
+  do {
+    try await api.deleteRecord(root, version: revision, on: .local)
+    Issue.record("stale deletion succeeded")
+  } catch let error as HubError { #expect(error.status == 409) }
 }

@@ -101,8 +101,8 @@ struct ReturnsInPlace: ViewModifier {
 extension View {
   /// `ready` 为真时内容已经读好，可以回到上次的位置。
   func rememberReadingPosition(_ position: ReadingPosition, ready: Bool = true,
-                               onUserScrollChanged: ((Bool) -> Void)? = nil) -> some View {
-    modifier(RememberedReadingPosition(position: position, ready: ready, onUserScrollChanged: onUserScrollChanged))
+                               onUserScrollChanged: ((Bool) -> Void)? = nil, onSettled: (() -> Void)? = nil) -> some View {
+    modifier(RememberedReadingPosition(position: position, ready: ready, onUserScrollChanged: onUserScrollChanged, onSettled: onSettled))
   }
 }
 
@@ -110,14 +110,16 @@ private struct RememberedReadingPosition: ViewModifier {
   let position: ReadingPosition
   let ready: Bool
   let onUserScrollChanged: ((Bool) -> Void)?
+  let onSettled: (() -> Void)?
   /// 回到原处之前先不露出来，免得先闪一下页首再跳下去。
   @State private var returning: Bool
   @Environment(ViewerStore.self) private var store: ViewerStore?
 
-  init(position: ReadingPosition, ready: Bool, onUserScrollChanged: ((Bool) -> Void)?) {
+  init(position: ReadingPosition, ready: Bool, onUserScrollChanged: ((Bool) -> Void)?, onSettled: (() -> Void)?) {
     self.position = position
     self.ready = ready
     self.onUserScrollChanged = onUserScrollChanged
+    self.onSettled = onSettled
     _returning = State(initialValue: (position.offset ?? 0) > 0)
   }
 
@@ -130,6 +132,7 @@ private struct RememberedReadingPosition: ViewModifier {
           returning = false
           store?.reading.isReturning = false
           store?.session(in: .settings).isReturning = false
+          onSettled?()
         }
         .frame(width: 0, height: 0)
         .accessibilityHidden(true)
@@ -220,14 +223,14 @@ struct ReadingPositionProbe: NSViewRepresentable {
         clip.postsBoundsChangedNotifications = true
         observe(NSView.boundsDidChangeNotification, object: clip) { $0.boundsChanged() }
         observe(NSScrollView.willStartLiveScrollNotification, object: scroll) {
-          $0.keepCurrentPosition()
           $0.trackingScroll = true
           $0.scrollSettling?.cancel()
           $0.setUserScrolling(true)
+          $0.keepCurrentPosition()
         }
         observe(NSScrollView.didLiveScrollNotification, object: scroll) {
-          $0.keepCurrentPosition()
           $0.setUserScrolling(true)
+          $0.keepCurrentPosition()
           // A legacy mouse may send only didLiveScroll.
           if !$0.trackingScroll { $0.settleUserScroll() }
         }
@@ -334,6 +337,22 @@ struct ReadingPositionProbe: NSViewRepresentable {
   var detailed = HistoryPageReading()
 
   init(day: Date) { self.day = day }
+
+  /// 翻日时等新内容齐了再换；从搜索定位时先换到正确的日期，原文可以独立读取。
+  func changeDay(to target: Date) {
+    guard day != target else { return }
+    day = target
+    loadedRevision = nil
+    expanded = nil
+    openFolds = []
+    activityIntervals = []
+    compactPosition = ReadingPosition()
+    detailed = HistoryPageReading(device: detailed.device)
+    diary.value = nil
+    diary.error = nil
+    records.value = nil
+    records.error = nil
+  }
 }
 
 extension ReviewDayReading: ReadingPlace {
@@ -397,17 +416,25 @@ extension TimelineSegmentRecordsReading: ReadingPlace {
     /// 读到这批结果时的数据版本；删除、修正之后旧结果不再显示。
     let revision: Int
     let refresh: Int
+    let binding: HubBinding.Route
     let segments: [HubAPI.TimelineResult.Day]
-    let labeledProjectDays: Set<String>
+    var labeledProjectDays: Set<String>
     let records: [HistoryRecord]
     let segmentCursor: String?
     let recordCursor: String?
+    let incomplete: TimelineSearchBatch.Part?
     let rows: [SearchResultRow]
     var hasMore: Bool { segmentCursor != nil || recordCursor != nil }
+    var noMatches: Bool { rows.isEmpty && incomplete == nil }
+    var missingFirstPage: Bool {
+      incomplete == .timeline && segmentCursor == nil || incomplete == .records && recordCursor == nil
+    }
 
-    init(filter: Filter, query: String, revision: Int, refresh: Int, segments: [HubAPI.TimelineResult.Day], labeledProjectDays: Set<String>,
-         records: [HistoryRecord], segmentCursor: String?, recordCursor: String?) {
+    init(filter: Filter, query: String, revision: Int, refresh: Int, binding: HubBinding.Route,
+         segments: [HubAPI.TimelineResult.Day], labeledProjectDays: Set<String>, records: [HistoryRecord],
+         segmentCursor: String?, recordCursor: String?, incomplete: TimelineSearchBatch.Part? = nil) {
       self.filter = filter; self.query = query; self.revision = revision; self.refresh = refresh
+      self.binding = binding; self.incomplete = incomplete
       self.segments = segments; self.labeledProjectDays = labeledProjectDays; self.records = records
       self.segmentCursor = segmentCursor; self.recordCursor = recordCursor
       rows = SearchResultRow.rows(segments: segments, records: records, query: query)
@@ -415,6 +442,11 @@ extension TimelineSegmentRecordsReading: ReadingPlace {
   }
 
   var result: Results?
+  func visibleResult(revision: Int, binding: HubBinding.Route?) -> Results? {
+    guard let result, result.revision == revision, result.binding == binding else { return nil }
+    return result
+  }
+
   var expanded: String?
   fileprivate(set) var position = ReadingPosition()
 }
@@ -466,6 +498,25 @@ extension ProjectReading: ReadingPlace {
     let missing: [String]
   }
 
+
+  typealias Groups = (segments: [HistorySegment], conversations: [ConversationRef])
+  struct GroupRead {
+    let day: Date
+    let revision: Int
+    let refresh: Int
+    let content: Int
+    let result: Result<Groups, Error>
+  }
+  // 仅供这次跳转读取一次。换天时整个阅读状态会更换。
+  @ObservationIgnored var incoming: GroupRead?
+
+  func takeGroups(on day: Date, key: LoadKey, content: Int) -> Result<Groups, Error>? {
+    defer { incoming = nil }
+    guard let incoming, incoming.day == day, incoming.revision == key.revision,
+          incoming.refresh == key.refresh, incoming.content == content else { return nil }
+    return incoming.result
+  }
+
   let activity = Loader<Activity>(animated: true)
   var loadedKey: LoadKey?
   var selection: Selection?
@@ -486,6 +537,14 @@ extension ProjectReading: ReadingPlace {
   fileprivate(set) var inspector = ReadingSession()
 
   init(device: String? = nil) { self.device = device }
+
+  func open(_ focus: HistoryRecordFocus) {
+    lane = nil
+    device = nil
+    brush = nil
+    position = ReadingPosition()
+    selection = .record(focus.record, search: focus.search)
+  }
 }
 
 extension HistoryPageReading: ReadingPlace {

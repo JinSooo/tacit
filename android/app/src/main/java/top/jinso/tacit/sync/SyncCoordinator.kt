@@ -1,5 +1,7 @@
 package top.jinso.tacit.sync
 
+import top.jinso.tacit.data.sharedGrant
+import top.jinso.tacit.data.SharedGrant
 import top.jinso.tacit.core.optionalString
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.AppLocale
@@ -19,6 +21,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -69,13 +72,14 @@ internal class SyncCoordinator(
     private val syncObservations: SyncObservations = SyncObservations { result, destination ->
         app.recentOperations.record(result, destination)
     },
+    originalDisk: TimelineOriginalDisk = EncryptedTimelineOriginalDisk(app),
 ) {
     private val mutex = Mutex()
     private data class PendingPair(val invite: Invitation, val keys: AsymmetricCipherKeyPair, val relay: RelayPairRequest)
     private var pendingPair: PendingPair? = null
     private val vault get() = openVault()
     private val timelineCache = TimelineCache(timelineDisk, deletedRecords = { vault.deletedRecordIds(it) },
-        originals = EncryptedTimelineOriginalDisk(app))
+        originals = originalDisk)
     private val timeline = TimelineSync(timelineCache)
     private val relayBackoff = RelayRateLimit(SystemClock::elapsedRealtime)
     private val recentPublisher = RecentOperationPublisher()
@@ -90,6 +94,10 @@ internal class SyncCoordinator(
     private var originalPrefetch: Job? = null
     private var prefetchGeneration: OriginalPrefetchGeneration? = null
     val timelineSnapshots = timelineCache.snapshots
+    val originalRevision = timelineCache.originalRevision
+    val originalWithdrawal = timelineCache.originalWithdrawal
+    val pendingHistory = timelineCache.pendingHistory
+    val sharedOutcomes = MutableSharedFlow<WriteOutcome>(extraBufferCapacity = 16)
     /** Keeps an incoming timeline update from changing ownership during a local activity write. */
     internal inline fun <T> withTimelineSnapshot(block: (TimelineSnapshot) -> T): T =
         synchronized(timelineCache) { block(timelineSnapshots.value) }
@@ -285,17 +293,23 @@ internal class SyncCoordinator(
             }
         }
 
-    suspend fun run(retry: Boolean, periodic: Boolean = false, fromForeground: Boolean = false) = mutex.withLock {
+    suspend fun run(retry: Boolean, periodic: Boolean = false, fromForeground: Boolean = false) {
+        // Keep WorkManager alive for this transfer. Waiting inside the lock would block edits,
+        // disconnects and the transfer's own access-revoked handler.
+        runRound(retry, periodic, fromForeground)?.join()
+    }
+
+    private suspend fun runRound(retry: Boolean, periodic: Boolean, fromForeground: Boolean): Job? = mutex.withLock {
         val data = try {
             vault.syncConnection()
         } catch (error: Exception) {
             if (error is CancellationException || !fromForeground) throw error
             timeline.clear()
-            return@withLock
+            return@withLock null
         }
         if (data == null || data.optBoolean("removed")) {
             if (fromForeground) timeline.clear()
-            return@withLock
+            return@withLock null
         }
         if (data.has(PENDING_AUDIO_SEED)) runCatching { audio.consumePendingSeed() }
         if (periodic) app.captureState.sample()
@@ -305,16 +319,17 @@ internal class SyncCoordinator(
         }
         val wait = data.optLong("retryAt") - System.currentTimeMillis()
         val foregroundRecovery = wait > 0 && !periodic && fromForeground
-        val repeatRound = fromForeground && !periodic &&
+        val repeatRound = fromForeground && !periodic && vault.pendingSharedWrites(limit = 1).isEmpty() &&
             foregroundRoundIsRepeat(data.optLong("lastSync"), System.currentTimeMillis(), wait)
         if (wait > 0 && !periodic && !fromForeground) {
             if (retry) SyncWorker.retry(app, wait.coerceAtMost(MAX_RETRY))
-            return@withLock
+            return@withLock null
         }
         val destination = requireNotNull(data.liveDestination())
         timelineCache.bind(timelineOwner(data))
         val ctx = currentCoroutineContext()
         var recovered = false
+        var transfer: Job? = null
         var publishAfterRound: (() -> Unit)? = null
         try {
             val journal = RelayJournal(data, { vault.saveSyncConnection(data) })
@@ -328,12 +343,10 @@ internal class SyncCoordinator(
             if (fromForeground && origin == null && !repeatRound) timelineCache.refreshFailed()
             if (repeatRound) {
                 // A full round just finished; only the direct timeline is worth refreshing, no mailbox traffic.
-                if (origin != null) {
-                    val client = deviceClient(data, origin, networkBudget())
-                    pollSegments(data, client::send)
-                    refreshDirectTimeline(client, refreshRelay(data, client, journal), data, origin)
-                }
-                return@withLock
+                if (origin == null) return@withLock null
+                val client = deviceClient(data, origin, networkBudget())
+                pollSegments(data, client::send)
+                return@withLock refreshDirectTimeline(client, refreshRelay(data, client, journal), data, origin)
             }
             val device = destination.device
             val keys = restoreKeys(data)
@@ -408,12 +421,13 @@ internal class SyncCoordinator(
                     directSyncRecovered(data, origin, vault::saveSyncConnection)
                     recovered = true
                 }
-                if ((periodic || fromForeground) && role == "view") {
-                    refreshDirectTimeline(deviceClient(data, origin, networkBudget()), role, data, origin)
+                val changedShared = flushSharedWrites(data, client::send)
+                if ((periodic || fromForeground || changedShared) && role == "view") {
+                    transfer = refreshDirectTimeline(deviceClient(data, origin, networkBudget()), role, data, origin)
                 }
                 if (wait > 0 && !recovered) {
                     syncObservations.result(destination, SyncObservation.SKIPPED)
-                    return@withLock
+                    return@withLock transfer
                 }
                 publishAfterRound = { publishOperations(data, destination, protocol, origin, null) }
                 data.put("last", origin)
@@ -427,7 +441,7 @@ internal class SyncCoordinator(
                 if (journal.disabled) timeline.clear()
                 if (wait > 0) {
                     syncObservations.result(destination, SyncObservation.SKIPPED)
-                    return@withLock
+                    return@withLock transfer
                 }
                 val config = journal.active?.takeUnless { journal.disabled } ?: throw requireNotNull(unavailable)
                 val mailbox = RelayMailbox(config, rateLimit = relayBackoff)
@@ -445,6 +459,7 @@ internal class SyncCoordinator(
                     val cutSend: TimelineRequest = { op, body -> relay.sendTransient(op, body, originalRequests) }
                     if (!checkedCuts || config != startingRelay) pollSegments(data, cutSend)
                     registerSegments(data, cutSend)
+                    flushSharedWrites(data, cutSend)
                     val capabilities = pullFromMac(data, destination, relay::send)
                     if (capabilities.aliases) sendParticipantAliases(destination, relay::send, limit = 1)
                     sendRelisten(destination, capabilities.relisten, relay::send, limit = 1)
@@ -465,7 +480,7 @@ internal class SyncCoordinator(
             if (error is RelayStatus && error.unauthorized && data.optBoolean("relayDisabled")) timeline.clear()
             if (foregroundRecovery && !recovered) {
                 timelineCache.refreshFailed()
-                return@withLock
+                return@withLock transfer
             }
             val failures = (data.optInt("failures") + 1).coerceAtMost(8)
             val delay = (30_000L shl (failures - 1)).coerceAtMost(MAX_RETRY)
@@ -475,6 +490,7 @@ internal class SyncCoordinator(
         }
         ctx.ensureActive()
         publishAfterRound?.invoke()
+        transfer
     }
 
     suspend fun refreshTimeline(foreground: Boolean = false) = withContext(Dispatchers.IO) {
@@ -548,28 +564,40 @@ internal class SyncCoordinator(
         }
     }
 
-    private suspend fun refreshDirectTimeline(client: DeviceClient, role: String?, data: JSONObject, origin: String) {
+    private suspend fun refreshDirectTimeline(client: DeviceClient, role: String?, data: JSONObject, origin: String): Job? {
         val page = try {
-            timeline.pull(role, client::send) ?: return
+            timeline.pull(role) { op, body ->
+                client.send(op, body).also { reply ->
+                    if (op == "projection.pull" && data.applySharedPage(reply)) persistSharedAccess(data)
+                }
+            } ?: run {
+                if (data.remove("shared_revision") != null) persistSharedAccess(data)
+                return null
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (error: DeviceRemoved) {
             throw error
+        } catch (error: DeviceStatus) {
+            if (error.status == 403 && data.remove("shared_revision") != null) persistSharedAccess(data)
+            timelineCache.refreshFailed()
+            return null
         } catch (_: Exception) {
             // A projection failure should not prevent audio sync.
             timelineCache.refreshFailed()
-            return
+            return null
         }
         catchUpToday(client)
-        if (page.opt("original_prefetch") == true) startOriginalPrefetch(data, origin)
+        if (page.opt("original_prefetch") != true) return null
+        return startOriginalPrefetch(data, origin, page.optInt("shared_history") == 1)
     }
 
-    private fun startOriginalPrefetch(connection: JSONObject, origin: String) {
+    private fun startOriginalPrefetch(connection: JSONObject, origin: String, sharedHistory: Boolean): Job? {
         val route = directRoute(connection)
-        if (route.network == null) return
-        val snapshot = timelineCache.originalSnapshot(route.owner, TimelineOriginalAccess.DETAIL) ?: return
-        val generation = OriginalPrefetchGeneration(route, origin, snapshot)
-        if (originalPrefetch?.isActive == true && generation == prefetchGeneration) return
+        if (route.network == null) return null
+        val snapshot = timelineCache.originalSnapshot(route.owner, TimelineOriginalAccess.DETAIL) ?: return null
+        val generation = OriginalPrefetchGeneration(route, origin, snapshot, sharedHistory)
+        if (originalPrefetch?.isActive == true && generation == prefetchGeneration) return originalPrefetch
         originalPrefetch?.cancel()
         prefetchGeneration = generation
         originalPrefetch = originalPrefetchScope.launch {
@@ -580,14 +608,15 @@ internal class SyncCoordinator(
             } catch (_: DeviceRemoved) {
                 updateAfterOriginalFailure(connection) { markRemoved(it) }
             } catch (error: DeviceStatus) {
-                if (error.status == 403) updateAfterOriginalFailure(connection) { timeline.clear() }
+                if (error.status == 403) revokeOriginalAccess(connection)
             } catch (_: Exception) {
                 // Prefetch is best effort. Another direct pull can continue with the missing records.
             }
         }
+        return originalPrefetch
     }
 
-    private data class OriginalPrefetchGeneration(val route: DirectRoute, val origin: String, val snapshot: TimelineOriginalSnapshot)
+    private data class OriginalPrefetchGeneration(val route: DirectRoute, val origin: String, val snapshot: TimelineOriginalSnapshot, val sharedHistory: Boolean)
 
     private suspend fun prefetchDirectOriginals(connection: JSONObject, generation: OriginalPrefetchGeneration) = coroutineScope {
         val (route, origin, snapshot) = generation
@@ -604,13 +633,16 @@ internal class SyncCoordinator(
         connectivity.registerDefaultNetworkCallback(callback)
         try {
             val client = deviceClient(connection, origin, budget = { 4_000 })
-            prefetchTimelineOriginals(client.timelineSender(cancellable = true), originalReads,
-                missing = { timelineCache.missingOriginals(snapshot) },
-                isCurrent = {
-                    job.isActive && vault.syncConnection()?.takeUnless { it.optBoolean("removed") }
-                        ?.let(::directRoute) == route && timelineCache.originalSnapshot(route.owner, TimelineOriginalAccess.DETAIL) == snapshot
-                },
-                save = { ids, rows -> timelineCache.saveOriginals(snapshot, ids, rows, prefetched = true) })
+            val direct = client.timelineSender(cancellable = true)
+            fun current() = job.isActive && vault.syncConnection()?.takeIf { it.askViewer() != null }
+                ?.let(::directRoute) == route && timelineCache.originalSnapshot(route.owner, TimelineOriginalAccess.DETAIL) == snapshot
+            prefetchTimelineOriginals(direct, originalReads, missing = { timelineCache.missingOriginals(snapshot) },
+                isCurrent = ::current, save = { ids, rows -> timelineCache.saveOriginals(snapshot, ids, rows, prefetched = true) })
+            if (generation.sharedHistory) {
+                val grant = connection.sharedGrant()
+                backfillSharedText(timelineCache, snapshot, direct, originalReads, connection.getString("device"), ::current,
+                    onUnavailable = { removed -> withdrawSharedWrites(grant, removed) })
+            }
         } finally {
             withdrawal.cancel()
             connectivity.unregisterNetworkCallback(callback)
@@ -631,9 +663,99 @@ internal class SyncCoordinator(
         }
     }
 
-    suspend fun cachedTimelineOriginals(ids: Set<String>, access: TimelineOriginalAccess): List<TimelineOriginal> = withContext(Dispatchers.IO) {
+    suspend fun queueSharedWrite(write: SharedWrite, replaces: String? = null): Boolean = withContext(Dispatchers.IO) {
+        if (!vault.queueSharedWrite(write, replaces)) return@withContext false
+        SyncWorker.enqueue(app, fromForeground = true, sharedWrite = true)
+        true
+    }
+
+    private fun withdrawSharedWrites(grant: SharedGrant?, removed: Set<String>) {
+        if (grant != null && vault.withdrawSharedWrites(grant, removed)) sharedOutcomes.tryEmit(WriteOutcome.GONE)
+    }
+
+    suspend fun cancelConflict(write: SharedWrite) = withContext(Dispatchers.IO) { vault.finishSharedWrite(write) }
+
+    suspend fun segmentVersions(grant: SharedGrant, roots: Set<String>): Map<String, String> = withContext(Dispatchers.IO) {
+        val data = vault.syncConnection()?.takeIf { it.sharedGrant() == grant } ?: throw DeviceRemoved()
+        val cached = timelineCache.sharedVersions(timelineOwner(data), roots) + vault.askRevisions(roots)
+        val missing = roots - cached.keys
+        val versions = if (missing.isEmpty()) cached else cached + timelineOriginals(
+            missing, TimelineOriginalAccess.DETAIL, expectedViewer = grant.destination
+        ).mapNotNull { record -> record.versionId?.let { record.id to it } }.toMap()
+        if (versions.keys != roots || vault.syncConnection().sharedGrant() != grant) throw RelayWaiting()
+        versions
+    }
+
+    suspend fun sharedMark(grant: SharedGrant, record: TimelineOriginal, start: Int, end: Int): Boolean =
+        withContext(Dispatchers.IO) {
+            val data = vault.syncConnection()?.takeIf { it.sharedGrant() == grant } ?: throw DeviceRemoved()
+            val config = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
+            val result = withTimelineTransport(data, config, networkBudget()) { send ->
+                send("quote-marks.selection", JSONObject().put("record_id", record.id).put("version_id", record.versionId)
+                    .put("start", start).put("end", end))
+            }
+            if (vault.syncConnection().sharedGrant() != grant) throw DeviceRemoved()
+            result.getBoolean("marked")
+        }
+
+    private suspend fun flushSharedWrites(data: JSONObject, send: TimelineRequest): Boolean {
+        val grant = data.sharedGrant() ?: return false
+        var changed = false
+        val removed = mutableSetOf<String>()
+        for (write in vault.pendingSharedWrites()) {
+            if (write.roots.any { it in removed }) continue
+            val result = try {
+                write.send(grant, send)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: DeviceRemoved) {
+                throw error
+            } catch (error: RelayStatus) {
+                throw error
+            } catch (_: IOException) {
+                // A timeout after the hub committed must leave the exact mutation ready for another attempt.
+                break
+            }
+            if (result == WriteOutcome.REVOKED) {
+                data.remove("shared_revision")
+                vault.saveSyncConnection(data)
+                sharedOutcomes.tryEmit(result)
+                break
+            }
+            changed = true
+            if ((write.isDeletion && result == WriteOutcome.ACCEPTED) ||
+                (result == WriteOutcome.GONE && write.segment == null)) {
+                removed += write.roots
+                timelineCache.withdrawRecords(write.roots)
+                vault.withdrawSharedWrites(grant, write.roots)
+            } else {
+                val keepDraft = (result == WriteOutcome.CONFLICT || result == WriteOutcome.REJECTED) && write.text != null
+                vault.finishSharedWrite(write, blocked = keepDraft)
+                if (keepDraft) continue
+            }
+            sharedOutcomes.tryEmit(result)
+        }
+        return changed
+    }
+
+    suspend fun <T : Any> searchTimelineOriginals(
+        viewer: SyncDestination, phrase: String, exclude: Set<String>, more: suspend (Map<String, T>) -> Boolean,
+        match: (TimelineOriginal) -> T?,
+    ): Map<String, T> = withContext(Dispatchers.IO) {
+        val data = vault.syncConnection()?.takeIf { it.askViewer() == viewer } ?: return@withContext emptyMap()
+        val results = timelineCache.searchOriginals(timelineOwner(data), phrase, exclude, {
+            vault.syncConnection().askViewer() == viewer && more(it)
+        }, match)
+        if (vault.syncConnection().askViewer() == viewer) results else emptyMap()
+    }
+
+    suspend fun cachedTimelineOriginals(
+        ids: Set<String>, access: TimelineOriginalAccess, expectedViewer: SyncDestination? = null,
+    ): List<TimelineOriginal> = withContext(Dispatchers.IO) {
         val data = vault.syncConnection()?.takeUnless { it.optBoolean("removed") } ?: return@withContext emptyList()
-        timelineCache.readOriginals(timelineOwner(data), ids, access)
+        if (expectedViewer != null && data.askViewer() != expectedViewer) return@withContext emptyList()
+        val records = timelineCache.readOriginals(timelineOwner(data), ids, access)
+        if (expectedViewer == null || vault.syncConnection().askViewer() == expectedViewer) records else emptyList()
     }
 
     suspend fun timelineOriginals(
@@ -646,18 +768,21 @@ internal class SyncCoordinator(
             val snapshot = timelineCache.originalSnapshot(timelineOwner(data), access, pinnedVersion)
             val config = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
             try {
-                val originals = withTimelineTransport(data, config) { send -> readTimelineOriginals(ids, pinnedVersion, send = send) }
+                val originals = withTimelineTransport(data, config) { send -> readTimelineOriginals(ids, pinnedVersion, localDevice = data.getString("device"), send = send) }
                 val current = vault.syncConnection()
                 if (current == null || current.optBoolean("removed") || timelineOwner(current) != timelineOwner(data) ||
                     timelineSnapshots.value.invalidation != lastInvalidation ||
                     (expectedViewer != null && current.askViewer() != expectedViewer)) throw RelayWaiting()
                 if (snapshot != null) timelineCache.saveOriginals(snapshot, ids, originals)
+                if (pinnedVersion == null && access == TimelineOriginalAccess.DETAIL) {
+                    withdrawSharedWrites(data.sharedGrant(), ids - originals.map { it.id }.toSet())
+                }
                 originals
             } catch (error: DeviceRemoved) {
                 updateAfterOriginalFailure(data) { markRemoved(it) }
                 throw error
             } catch (error: DeviceStatus) {
-                if (error.status == 403) updateAfterOriginalFailure(data) { timeline.clear() }
+                if (error.status == 403) revokeOriginalAccess(data)
                 throw error
             } catch (error: RelayStatus) {
                 if (error.unauthorized) updateAfterOriginalFailure(data) {
@@ -782,6 +907,15 @@ internal class SyncCoordinator(
             }
         }
         return request { op, body -> relay.sendTransient(op, body, originalRequests, cancellable = remainingMillis != null) }
+    }
+
+    private suspend fun revokeOriginalAccess(previous: JSONObject) {
+        updateAfterOriginalFailure(previous) { latest ->
+            // A delayed read must not revoke a newer grant from the same computer.
+            if (latest.sharedGrant() != previous.sharedGrant()) return@updateAfterOriginalFailure
+            timeline.clear()
+            if (latest.remove("shared_revision") != null) persistSharedAccess(latest)
+        }
     }
 
     private suspend fun updateAfterOriginalFailure(previous: JSONObject, update: (JSONObject) -> Unit) {
@@ -965,7 +1099,7 @@ internal class SyncCoordinator(
         // Until the one-time upgrade has saved them, keep the old cached settings it reads.
         val upgraded = runCatching { audio.requireInitialized() }.isSuccess
         data.put("removed", true)
-        for (key in listOf("private", "relay", "relayDisabled", "relayRetired", "relayJournal", "relayRoundAt", "relayTimeline", "error")) {
+        for (key in listOf("private", "shared_revision", "relay", "relayDisabled", "relayRetired", "relayJournal", "relayRoundAt", "relayTimeline", "error")) {
             data.remove(key)
         }
         if (upgraded) data.remove("audio")
@@ -976,16 +1110,24 @@ internal class SyncCoordinator(
 
     private val audio get() = AudioRuntime.get(app)
 
+    private fun persistSharedAccess(data: JSONObject) {
+        if (vault.syncConnection().sharedGrant() != data.sharedGrant() &&
+            (vault.pendingSharedWrites(limit = 1).isNotEmpty() || vault.pendingSharedWrites(blocked = true, limit = 1).isNotEmpty()))
+            sharedOutcomes.tryEmit(WriteOutcome.REVOKED)
+        vault.saveSyncConnection(data)
+    }
+
     private fun refreshRelay(data: JSONObject, client: DeviceClient, journal: RelayJournal): String? {
         val reply = try { client.send("relay") } catch (error: DeviceStatus) {
             if (error.status in setOf(400, 404)) {
                 timeline.role(null)
+                if (RelayTimeline.directRole(data, JSONObject())) vault.saveSyncConnection(data)
                 return null // Older Mac.
             }
             throw error
         }
         val role = reply.optionalString("role")
-        if (role != null) data.put("role", role)
+        if (RelayTimeline.directRole(data, reply)) persistSharedAccess(data)
         journal.config(if (reply.isNull("relay")) null else RelayConfig.parse(reply.getJSONObject("relay")))
         val active = journal.active
         if (active == null) timeline.role(role)

@@ -4,6 +4,8 @@ import top.jinso.tacit.data.DiagnosticButton
 import top.jinso.tacit.data.DiagnosticCategory
 import top.jinso.tacit.R
 import top.jinso.tacit.core.SPEAKER_ME
+import androidx.compose.foundation.combinedClickable
+import top.jinso.tacit.sync.LocalTimelineItem
 import top.jinso.tacit.core.chatOf
 import top.jinso.tacit.core.sessionTurns
 import top.jinso.tacit.core.speakerDisplayName
@@ -209,13 +211,21 @@ internal fun TimelineRowLayout(
 }
 
 @Composable
-internal fun ProjectedTimelineRow(item: TimelineItem, modifier: Modifier, visible: Boolean, dim: Boolean = false, onClick: () -> Unit) {
+internal fun ProjectedTimelineRow(
+    item: TimelineItem, modifier: Modifier, visible: Boolean, dim: Boolean = false,
+    segment: LocalTimelineItem? = null, onClick: () -> Unit,
+) {
+    val editable = segment?.takeIf { it.manageable && LocalSharedActions.current != null }
+    var menu by remember(editable) { mutableStateOf(false) }
+    val interaction = if (editable == null) Modifier.clickable(onClick = onClick) else Modifier.combinedClickable(
+        onClick = onClick, onLongClickLabel = uiStrings().text(R.string.activity_actions), onLongClick = { menu = true })
     // 零碎段和专注块退到背景里，仍可点开原始记录（共用样例 schema/fixtures/timeline-quiet-focus.json）。
     val fade = if (dim) 0.6f else if (item.focus) 0.8f else 1f
     val (from, to) = uiFormat().segmentTimes(item.start, item.end, item.activeSeconds)
-    TimelineRowLayout(modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onClick)
+    TimelineRowLayout(modifier.fillMaxWidth().heightIn(min = 56.dp).then(interaction)
         .padding(top = 12.dp, bottom = 12.dp, end = 12.dp), from, to) {
         Column(Modifier.weight(1f).alpha(fade)) {
+            if (menu && editable != null) SharedSegmentMenu(editable) { menu = false }
             // A draft's sentence gives way to the written title and description with a cross-fade, in place.
             DraftTextSwap(item.title, item.description, item.draft, visible) { title, description, titleLayer, descriptionLayer ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -286,7 +296,7 @@ internal fun TimelineDetails(
     val item = entry.segment.item
     val local = entry.localRows
     val remoteIds = entry.remoteRoots
-    var fetched by remember(item.id) { mutableStateOf<List<TimelineOriginal>?>(null) }
+    var fetched by remember(item.id, remoteIds, invalidation) { mutableStateOf<List<TimelineOriginal>?>(null) }
     val originals = fetched?.filter { it.id in remoteIds }
     var offline by remember(remoteIds, invalidation) { mutableStateOf(false) }
     // Why the originals could not be read, and how many tries failed: a known lack of network is said at once.
@@ -353,7 +363,7 @@ internal fun TimelineDetails(
     }
     var showsBackdrop by remember(item.id) { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        PageBar("", onBack)
+        PageBar("", onBack) { SharedActionsButton(segment = entry.segment) }
         LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 32.dp)) {
             // Blocks from different sources sit well apart; lines inside one block stay close.
             val gap = Modifier.padding(top = 32.dp)
@@ -474,11 +484,14 @@ private fun ChatLine(record: TimelineOriginal, modifier: Modifier) {
                 append(record.withBodyEllipsis(record.body))
             }, color = tacitColors.readingBody, style = readingTextStyle)
         }
+        SharedActionsButton(record)
     }
 }
 
 @Composable
-internal fun OriginalRecord(record: TimelineOriginal, modifier: Modifier, citation: IntRange? = null) {
+internal fun OriginalRecord(
+    record: TimelineOriginal, modifier: Modifier, citation: IntRange? = null, editable: Boolean = true,
+) {
     val format = uiFormat()
     val strings = uiStrings()
     val turns = remember(record) { if (record.source in agentSessionTools) sessionTurns(record.body) else emptyList() }
@@ -491,7 +504,9 @@ internal fun OriginalRecord(record: TimelineOriginal, modifier: Modifier, citati
             // A session's stored title is "tool · project · first sentence", and the sentence opens the text below.
             val parts = record.title.split(" · ", limit = 3)
             Caption(if (turns.isNotEmpty() && parts.size == 3) parts.take(2).filter { it != "未知项目" }.joinToString(if (format.lang == AppLang.ZH) "，" else ", ")
-                else recordTitle(record.title, record.source, strings).ifBlank { format.sourceName(record.source) })
+                else recordTitle(record.title, record.source, strings).ifBlank { format.sourceName(record.source) },
+                Modifier.weight(1f, fill = false))
+            if (editable) SharedActionsButton(record, citation)
         }
         if (!record.bodyExpired && isConversation(record.source)) {
             TranscriptHeading(showRaw) { showRaw = !showRaw }

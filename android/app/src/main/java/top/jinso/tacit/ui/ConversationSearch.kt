@@ -15,6 +15,8 @@ import top.jinso.tacit.data.Vault
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.sync.LocalTimelineDay
 import top.jinso.tacit.sync.LocalTimelineItem
+import top.jinso.tacit.sync.TimelineOriginal
+import top.jinso.tacit.sync.metadataOnlySources
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -203,37 +205,63 @@ internal data class PhoneConversationSearch(
 
 }
 
-/** A computer timeline segment already cached on this phone whose title or description holds the phrase. */
-internal data class TimelineSearchHit(
-    val date: LocalDate, val segment: LocalTimelineItem, val titleMatch: IntRange?, val snippet: ConversationSnippet?,
-) {
-    /** The same key the home page gives this segment, so opening it lands on the page the home row opens. */
-    val entryKey get() = "projected-${segment.key}"
+internal data class OriginalMatch(
+    val id: String, val snippet: ConversationSnippet, val bodyRange: IntRange?,
+    val start: Instant, val title: String, val source: String,
+)
+
+internal fun TimelineOriginal.matchingQuote(phrase: String): OriginalMatch? {
+    if (!cacheable || phrase.isBlank()) return null
+    fun find(text: String, inBody: Boolean): OriginalMatch? {
+        val pos = text.indexOf(phrase, ignoreCase = true)
+        if (pos < 0) return null
+        val range = pos until pos + phrase.length
+        return OriginalMatch(id, conversationSnippet(text, range), range.takeIf { inBody }, start, title, source)
+    }
+    if (!bodyExpired && source !in metadataOnlySources) find(body, true)?.let { return it }
+    return find(title, false)
 }
 
-/**
- * Search the computer's timeline as the home page shows it, on the phone and offline. A segment made only of this
- * phone's own recordings is left out: the home page shows that conversation instead, and the conversation search
- * already finds it, so one thing never appears twice.
- */
+internal data class TimelineSearchHit(
+    val date: LocalDate, val segment: LocalTimelineItem?, val titleMatch: IntRange?, val snippet: ConversationSnippet?,
+    val original: OriginalMatch? = null,
+) {
+    val start get() = original?.start ?: requireNotNull(segment).item.start
+    val title get() = segment?.item?.title ?: requireNotNull(original).title
+    val description get() = segment?.item?.description.orEmpty()
+    val source get() = original?.source ?: segment?.item?.sources?.firstOrNull()
+    val entryKey get() = "projected-${requireNotNull(segment).key}"
+    val resultKey get() = original?.let { "original-${it.id}" } ?: entryKey
+}
+
+/** Prefer the words behind a segment. The phone's own recordings already have a result and a detail page. */
 internal fun findTimelineSegments(
     days: Map<LocalDate, LocalTimelineDay>, localRootIds: Set<String>, query: String,
+    originals: Map<String, OriginalMatch> = emptyMap(), zone: ZoneId = ZoneId.systemDefault(),
 ): List<TimelineSearchHit> {
     val phrase = query.trim()
     if (phrase.isEmpty()) return emptyList()
-    return days.flatMap { (date, day) ->
-        day.entries.mapNotNull { segment ->
-            val item = segment.item
-            if (item.recordIds.isNotEmpty() && (item.recordIds - localRootIds).isEmpty()) return@mapNotNull null
-            val inTitle = item.title.indexOf(phrase, ignoreCase = true).takeIf { it >= 0 }
-            val inDescription = item.description.indexOf(phrase, ignoreCase = true).takeIf { it >= 0 }
-            if (inTitle == null && inDescription == null) return@mapNotNull null
-            TimelineSearchHit(
-                date, segment, inTitle?.let { it until it + phrase.length },
-                inDescription?.let { conversationSnippet(item.description, it until it + phrase.length) },
-            )
+    val seen = mutableSetOf<String>()
+    val hits = mutableListOf<TimelineSearchHit>()
+    for ((date, day) in days) for (segment in day.entries) {
+        val item = segment.item
+        if (item.recordIds.isNotEmpty() && item.recordIds.all { it in localRootIds }) continue
+        val title = item.title.indexOf(phrase, ignoreCase = true).takeIf { it >= 0 }?.let { it until it + phrase.length }
+        val matches = item.recordIds.filterNot(localRootIds::contains).mapNotNull(originals::get)
+        if (matches.isNotEmpty()) {
+            for (match in matches) if (seen.add(match.id)) {
+                hits += TimelineSearchHit(match.start.atZone(zone).toLocalDate(), segment, title, match.snippet, match)
+            }
+            continue
         }
-    }.sortedWith(compareByDescending<TimelineSearchHit> { it.segment.item.start }.thenBy { it.segment.key })
+        val description = item.description.indexOf(phrase, ignoreCase = true).takeIf { it >= 0 }
+        if (title != null || description != null) hits += TimelineSearchHit(date, segment, title,
+            description?.let { conversationSnippet(item.description, it until it + phrase.length) })
+    }
+    for (match in originals.values) if (match.id !in localRootIds && match.id !in seen) {
+        hits += TimelineSearchHit(match.start.atZone(zone).toLocalDate(), null, null, match.snippet, match)
+    }
+    return hits.sortedWith(compareByDescending<TimelineSearchHit> { it.start }.thenBy { it.resultKey })
 }
 
 /** The detail page reads every version line by line; a line correction keeps the clock and speaker on each line. */

@@ -231,6 +231,8 @@ class Vault(
             // Local-only, remote and legacy terminal states have no authenticated destination.
             db.execSQL("CREATE TABLE IF NOT EXISTS sync_records (id TEXT PRIMARY KEY, state TEXT NOT NULL, reason TEXT)")
             db.execSQL("CREATE TABLE IF NOT EXISTS sync_deletes (id TEXT PRIMARY KEY)")
+            // Unsent work belongs to the encrypted vault, never to the disposable viewing cache.
+            db.execSQL("CREATE TABLE IF NOT EXISTS shared_writes (id TEXT PRIMARY KEY, roots TEXT NOT NULL, data TEXT NOT NULL, blocked INTEGER NOT NULL)")
             db.execSQL("CREATE TABLE IF NOT EXISTS record_deliveries (hub TEXT NOT NULL, id TEXT NOT NULL, device TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, PRIMARY KEY(hub,id))")
             db.execSQL("CREATE INDEX IF NOT EXISTS record_deliveries_by_id ON record_deliveries(id)")
             db.execSQL("CREATE TABLE IF NOT EXISTS summary_deliveries (hub TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(hub,id))")
@@ -1420,7 +1422,10 @@ class Vault(
         // Deleting a correction changes the root's effective text too. Resolve it while all links still exist.
         val root = rootOf(id)
         val aliasScope = get(root)?.takeIf { it.source == Sources.AUDIO }?.let { participantScope(root) }
-        if (root == id) localActivities.removeFor(id)
+        if (root == id) {
+            localActivities.removeFor(id)
+            removeSharedWrites(setOf(id))
+        }
         if (root != id) {
             deleteSummariesForRecord(root)
             onTranscriptInvalidated(root)
@@ -1582,6 +1587,7 @@ class Vault(
         val changedDestination = data.resetSummaryPointLimitWhenPairingChanges(before)
         transaction {
             val destination = data.liveDestination()
+            if (changedDestination || before.sharedGrant() != data.sharedGrant()) db.delete("shared_writes", null, null)
             if (changedDestination) {
                 // Preserve the proof even when upgrading with an older, still-paired connection.
                 rememberPairingKey(before)
@@ -1924,11 +1930,55 @@ class Vault(
         transaction { ids.forEach { db.delete("sync_deletes", "id=?", arrayOf(it)) } }
     }
 
+    // Payloads are opaque. Storage only needs the grant and affected roots to enforce withdrawals.
+    @Synchronized internal fun pendingEdits(blocked: Boolean, limit: Int): List<String> =
+        db.rawQuery("SELECT data FROM shared_writes WHERE blocked=? ORDER BY rowid LIMIT ?",
+            arrayOf(if (blocked) "1" else "0", limit.toString())).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
+        }
+
+    @Synchronized internal fun queueEdit(
+        grant: SharedGrant, id: String, roots: Set<String>, payload: String, replaces: String?,
+    ): Boolean {
+        if (syncConnection().sharedGrant() != grant || deletedRecordIds(roots).isNotEmpty()) return false
+        transaction {
+            // Only the user's second confirmation can replace a conflicting operation.
+            if (replaces != null) check(db.delete("shared_writes", "id=? AND blocked=1", arrayOf(replaces)) == 1)
+            db.execSQL("INSERT INTO shared_writes VALUES(?,?,?,0)", arrayOf(id, JSONArray(roots).toString(), payload))
+        }
+        syncChanges.value++
+        return true
+    }
+
+    @Synchronized internal fun withdrawSharedWrites(grant: SharedGrant, gone: Set<String>): Boolean {
+        if (gone.isEmpty() || syncConnection().sharedGrant() != grant) return false
+        return removeSharedWrites(gone)
+    }
+
+    private fun removeSharedWrites(gone: Set<String>): Boolean {
+        val removed = db.delete("shared_writes", """
+            EXISTS (SELECT 1 FROM json_each(shared_writes.roots) AS member
+                WHERE member.value IN (SELECT value FROM json_each(?)))
+        """.trimIndent(), arrayOf(JSONArray(gone).toString()))
+        if (removed > 0) syncChanges.value++
+        return removed > 0
+    }
+
+    @Synchronized internal fun finishEdit(grant: SharedGrant, id: String, blocked: Boolean) {
+        if (syncConnection().sharedGrant() != grant) return
+        if (blocked) db.execSQL("UPDATE shared_writes SET blocked=1 WHERE id=?", arrayOf(id))
+        else db.delete("shared_writes", "id=?", arrayOf(id))
+        syncChanges.value++
+    }
+
     @Synchronized internal fun pendingCount(): Int {
         val connection = syncConnection() ?: return 0
         val destination = connection.liveDestination() ?: return 0
         val replayLegacy = connection.optBoolean("replayLegacy")
-        return pendingIds(destination, replayLegacy, -1).count { uploadableWire(it, destination, replayLegacy) != null }
+        val shared = db.rawQuery("SELECT count(*) FROM shared_writes WHERE blocked=0", emptyArray<String>()).use {
+            it.moveToFirst(); it.getInt(0)
+        }
+        return shared + pendingIds(destination, replayLegacy, -1).count { uploadableWire(it, destination, replayLegacy) != null }
     }
 
     @Synchronized internal fun canRetryUpload(destination: SyncDestination, id: String): Boolean {
@@ -2051,6 +2101,19 @@ internal data class WeChatImportCounts(val saved: Int, val skipped: Int, val pre
 
 /** Delivery history belongs to the hub. Only its currently paired device may send or apply replies. */
 internal data class SyncDestination(val hub: String, val device: String)
+
+internal data class SharedGrant(val destination: SyncDestination, val revision: Long)
+
+internal fun JSONObject?.sharedGrant(): SharedGrant? {
+    val destination = this.liveDestination() ?: return null
+    if (this == null || optionalString("role") != "view") return null
+    val revision = when (val value = opt("shared_revision")) {
+        is Long -> value
+        is Int -> value.toLong()
+        else -> return null
+    }
+    return SharedGrant(destination, revision).takeIf { revision > 0 }
+}
 
 internal fun JSONObject?.liveDestination(): SyncDestination? {
     if (this == null || optBoolean("removed")) return null

@@ -380,10 +380,18 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
       const conversation = /^\/v1\/conversations\/([0-9A-HJKMNP-TV-Z]{26})$/.exec(url.pathname);
       if (method === "GET" && conversation) return Response.json(conversationDetail(db, conversation[1]!, Date.now(), resolveLang(acceptLanguage, "zh")));
       if (method === "POST" && url.pathname === "/v1/records") {
-        const record = await readJSON();
-        if (!record || typeof record !== "object" || typeof (record as { source?: unknown }).source !== "string"
-          || !(record as { source: string }).source.startsWith("manual.")) throw new InputError("手动记录的 source 必须是 manual.*");
-        const result = db.ingest([record], undefined, undefined, { fromRelay: actor?.fromRelay, publicLineCorrections: actor?.fromRelay });
+        const input = object(await readJSON());
+        if (!input || typeof input.source !== "string" || !input.source.startsWith("manual."))
+          throw new InputError("手动记录的 source 必须是 manual.*");
+        const { expected_version_id = url.searchParams.get("expected_version_id") ?? undefined, ...record } = input;
+        if (expected_version_id !== undefined && (record.source !== "manual.correction" || hasLineCorrection(record)))
+          throw new InputError("记录版本无效");
+        const result = db.withRecordVersion(record.corrects, expected_version_id, current => {
+          // A slow desktop clock must not put a successfully saved correction behind the version it edited.
+          if (current && typeof record.t_start === "string" && Date.parse(record.t_start) <= Date.parse(current.t_start))
+            record.t_start = new Date(Date.parse(current.t_start) + 1).toISOString();
+          return db.ingest([record], undefined, undefined, { fromRelay: actor?.fromRelay, publicLineCorrections: actor?.fromRelay });
+        });
         const rejection = result.rejected[0];
         if (rejection && hasLineCorrection(record)) {
           const status = rejection.status ?? 400;
@@ -436,7 +444,9 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
         return record ? Response.json(record) : Response.json({ error: "记录不存在" }, { status: 404 });
       }
       if (match && method === "DELETE") {
-        return db.delete(match[1]!) ? Response.json({ deleted: true }) : Response.json({ error: "记录不存在" }, { status: 404 });
+        const deleted = db.withRecordVersion(match[1], url.searchParams.get("expected_version_id") ?? undefined,
+          () => db.delete(match[1]!));
+        return deleted ? Response.json({ deleted: true }) : Response.json({ error: "记录不存在" }, { status: 404 });
       }
       return Response.json({ error: "接口不存在" }, { status: 404 });
     } catch (e) {

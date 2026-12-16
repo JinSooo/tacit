@@ -139,43 +139,71 @@ const tierRank = (tier: string) => { const i = TIERS.findIndex(value => value ==
  * 所以按 (最大 rowid, 墓碑数) 缓存：只有新增时增量扫新行，出现删除才全量重算。
  * 最近入库取每组最大 rowid 那一行的 t_received（rowid 越大越晚入库），避免为 MAX(t_received) 读穿正文。
  */
-interface GroupCache { maxRowid: number; tombstones: number; groups: Map<string, { source: string; device: string; count: number; last: number }> }
+interface Group { count: number; last: number }
+interface GroupCache {
+  maxRowid: number;
+  tombstones: number;
+  source: Map<string, Group>;
+  device: Map<string, Group>;
+  sessions: Map<string, Map<string, number>>;
+}
 const groupCaches = new WeakMap<HubDB, GroupCache>();
 function recordGroups(hub: HubDB, sourceDevice?: string) {
   const sql = hub.db;
   const maxRowid = (sql.prepare("SELECT MAX(rowid) AS n FROM records").get() as { n: number | null }).n ?? 0;
   const tombstones = (sql.prepare("SELECT COUNT(*) AS n FROM tombstones").get() as { n: number }).n;
   let cache = groupCaches.get(hub);
-  if (!cache || cache.tombstones !== tombstones || cache.maxRowid > maxRowid) cache = { maxRowid: 0, tombstones, groups: new Map() };
-  if (cache.maxRowid < maxRowid) {
-    const rows = sql.prepare("SELECT source,device,COUNT(*) AS n,MAX(rowid) AS last FROM records WHERE rowid>? AND rowid<=? GROUP BY source,device").all(cache.maxRowid, maxRowid) as { source: string; device: string; n: number; last: number }[];
-    for (const r of rows) {
-      const key = JSON.stringify([r.source, r.device]);
-      const g = cache.groups.get(key);
-      if (g) { g.count += r.n; g.last = Math.max(g.last, r.last); }
-      else cache.groups.set(key, { source: r.source, device: r.device, count: r.n, last: r.last });
+  if (!cache || cache.tombstones !== tombstones || cache.maxRowid > maxRowid) {
+    // 分开汇总可只读两个已有索引。全量时一元 + 保留快照边界，避免 SQLite 按 rowid 扫过所有正文。
+    const counts = (column: "source" | "device") => {
+      const rows = sql.prepare<[number], Group & { k: string }>(`
+        SELECT ${column} AS k, COUNT(*) AS count, MAX(rowid) AS last FROM records
+        WHERE +rowid>0 AND +rowid<=? GROUP BY ${column}`).all(maxRowid);
+      return new Map(rows.map(({ k, ...group }) => [k, group]));
+    };
+    cache = { maxRowid, tombstones, source: counts("source"), device: counts("device"), sessions: new Map() };
+    groupCaches.set(hub, cache);
+  } else if (cache.maxRowid < maxRowid) {
+    // 新增时只读一次新行，顺带更新看过的设备。其他设备第一次请求时再查。
+    const rows = sql.prepare<[number, number], Group & { source: string; device: string }>(`
+      SELECT source,device,COUNT(*) AS count,MAX(rowid) AS last FROM records
+      WHERE rowid>? AND rowid<=? GROUP BY source,device`).all(cache.maxRowid, maxRowid);
+    for (const row of rows) {
+      for (const column of ["source", "device"] as const) {
+        const groups = cache[column], key = row[column], prev = groups.get(key);
+        groups.set(key, { count: (prev?.count ?? 0) + row.count, last: Math.max(prev?.last ?? 0, row.last) });
+      }
+      if (AGENT_SESSION_SOURCES.has(row.source)) cache.sessions.get(row.device)?.set(row.source, row.last);
     }
     cache.maxRowid = maxRowid;
   }
-  groupCaches.set(hub, cache);
-  const received = sql.prepare("SELECT t_received FROM records WHERE rowid=?");
-  const merge = (column: "source" | "device") => {
-    const merged = new Map<string, { count: number; last: number }>();
-    for (const g of cache.groups.values()) {
-      const m = merged.get(g[column]) ?? { count: 0, last: 0 };
-      m.count += g.count; m.last = Math.max(m.last, g.last);
-      merged.set(g[column], m);
-    }
-    return [...merged].sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
-      .map(([k, m]) => ({ [column]: k, count: m.count, last_received: (received.get(m.last) as { t_received: string } | undefined)?.t_received ?? null }));
-  };
+  const received = sql.prepare<[number], { t_received: string }>("SELECT t_received FROM records WHERE rowid=?");
+  const summary = (groups: Map<string, Group>) =>
+    [...groups].sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
+      .map(([key, g]) => ({ key, count: g.count, last_received: received.get(g.last)?.t_received ?? null }));
   const sessionLastReceived: Record<string, string> = {};
-  if (sourceDevice) for (const g of cache.groups.values()) {
-    if (g.device !== sourceDevice || !AGENT_SESSION_SOURCES.has(g.source)) continue;
-    const row = received.get(g.last) as { t_received: string } | undefined;
-    if (row) sessionLastReceived[g.source] = row.t_received;
+  if (sourceDevice && cache.device.has(sourceDevice)) {
+    let sessions = cache.sessions.get(sourceDevice);
+    if (!sessions) {
+      // 只在指定设备的会话时间需要同时用到这两个维度。按 rowid 对照索引，不载入会话正文。
+      const rows = sql.prepare<[string, string, number], { source: string; last: number }>(`
+        SELECT s.source, MAX(s.rowid) AS last FROM records s
+        CROSS JOIN records d INDEXED BY records_device ON d.device=? AND d.rowid=s.rowid
+        WHERE s.source IN (SELECT value FROM json_each(?)) AND s.rowid>0 AND s.rowid<=?
+        GROUP BY s.source`).all(sourceDevice, JSON.stringify([...AGENT_SESSION_SOURCES]), maxRowid);
+      sessions = new Map(rows.map(row => [row.source, row.last]));
+      cache.sessions.set(sourceDevice, sessions);
+    }
+    for (const [source, last] of sessions) {
+      const row = received.get(last);
+      if (row) sessionLastReceived[source] = row.t_received;
+    }
   }
-  return { bySource: merge("source") as { source: string; count: number; last_received: string | null }[], byDevice: merge("device") as { device: string; count: number; last_received: string | null }[], tombstones, sessionLastReceived };
+  return {
+    bySource: summary(cache.source).map(({ key, ...counts }) => ({ source: key, ...counts })),
+    byDevice: summary(cache.device).map(({ key, ...counts }) => ({ device: key, ...counts })),
+    tombstones, sessionLastReceived,
+  };
 }
 
 export function hubStatus(hub: HubDB, options: {

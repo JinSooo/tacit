@@ -178,7 +178,7 @@ struct ReviewDayContent: View {
         compactList
       } else {
         HistoryPage(reading: reading.detailed, day: day, diary: current ? review : nil, dayRecords: current ? records.value : nil,
-                    dayError: current ? records.error : nil, refresh: refresh) { stats in
+                    dayError: current ? records.error : nil, refresh: refresh, retryDay: { reading.refresh += 1 }) { stats in
           dayHeader(stats: stats, filteredDevice: reading.detailed.device)
         }
         .id(day)
@@ -742,17 +742,28 @@ struct ReviewDayContent: View {
     return false
   }
 
+  // 跳到原文时，等当天概述通过访问检查，再让分组和多页原文同时读取。
+  // 已显示的日期沿用原有刷新路径，不额外读取分组。
+  private func groupsForJump(_ target: Date, revision: Int) async -> HistoryPageReading.GroupRead? {
+    guard density == .detailed, store.historyFocus != nil, reading.loadedRevision == nil,
+          reading.detailed.loadedKey == nil, !Task.isCancelled, store.revision == revision else { return nil }
+    let content = store.contentRefresh
+    let result: Result<HistoryPageReading.Groups, Error>
+    do { result = .success(try await store.dataSource.segments(target)) }
+    catch { result = .failure(error) }
+    return .init(day: target, revision: revision, refresh: refresh, content: content, result: result)
+  }
+
   private func load() async {
     let target = selectedDay
     let revision = store.revision
     let switching = target != day
     // 折回正在显示的那天（或同一天刷新）时，之前换天留下的压淡和计时一并撤掉。
     if switching { markStaleLater() } else { clearStale() }
-    // 被下一次换天取消时不收尾，压淡交给接手的那次读取处理。
-    defer { if switching, !Task.isCancelled { clearStale() } }
     async let readiness = loadSetup()
     var nextDiary: DayDiary?
     var diaryError: String?
+    var blockingError: String?
     do {
       nextDiary = try await store.dataSource.diary(target)
       try Task.checkCancellation()
@@ -761,15 +772,19 @@ struct ReviewDayContent: View {
       return
     } catch {
       diaryError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
+      if density == .detailed, (error as? HubError)?.allowsIndependentResults != true { blockingError = diaryError }
     }
     let selection = TimelineDaySelection(diary: nextDiary, isToday: target == today, now: now)
     // 简约档已有整理段或草稿时不拉整天原文，展开单段再按需读取；详细档或空天再拉当天原始记录。
     let needsRecords = density == .detailed || !selection.hasActivity
     var nextRecords: [HistoryRecord]?
-    var recordsError: String?
-    if needsRecords {
+    var recordsError = blockingError
+    var incoming: HistoryPageReading.GroupRead?
+    if needsRecords, blockingError == nil {
       do {
+        async let groups = groupsForJump(target, revision: revision)
         nextRecords = try await store.dataSource.day(target)
+        incoming = await groups
         try Task.checkCancellation()
       } catch is CancellationError {
         _ = await readiness
@@ -778,7 +793,8 @@ struct ReviewDayContent: View {
         recordsError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
       }
     }
-    let status = await readiness
+    // 只有简约档的空白日需要等整理状态。能读到的活动先显示，不能卡在配置查询上。
+    let status = density == .compact && !selection.hasActivity ? await readiness : nil
     var activeRequest = false
     if density == .compact, !selection.hasActivity, let status, status.distill.canOrganize(at: Date()),
        TimelineDistillStatus.hasSourceMaterial(nextRecords), !Task.isCancelled, target == selectedDay {
@@ -789,7 +805,6 @@ struct ReviewDayContent: View {
     guard !Task.isCancelled, target == selectedDay else { return }
     let settled = revision == store.revision
     if settled {
-      distillStatus = status
       organizingEmptyDay = activeRequest ? target : nil
       if case .unfinished(_, let before)? = organizeNotice,
          !selection.drafts.contains(where: { ViewerTime.parse($0.tStart).map { $0 < before } ?? false }) {
@@ -800,12 +815,8 @@ struct ReviewDayContent: View {
     if switching {
       // 新的一天整块淡换进来（翻页方向由日期栏数字的滚动交代）；详细档带工具栏和右侧详情栏，叠着过渡会闪，直接换。
       withAnimation(density == .compact ? Motion.page : nil) {
-        reading.day = target
+        reading.changeDay(to: target)
         reading.activityIntervals = intervals
-        reading.expanded = nil
-        reading.openFolds = []
-        reading.compactPosition = ReadingPosition()
-        reading.detailed = HistoryPageReading(device: reading.detailed.device)
         diary.value = diaryError == nil ? .some(nextDiary) : nil
         diary.error = diaryError
         records.value = nextRecords
@@ -819,12 +830,17 @@ struct ReviewDayContent: View {
         reading.activityIntervals = []
         diary.value = nil
         diary.error = diaryError ?? recordsError
-        records.value = nil
+        // 概述暂时不可用时仍能读本轮成功取回的原文。绝不沿用上一版的记录。
+        records.value = density == .detailed && settled ? nextRecords : nil
         records.error = recordsError
         if settled { reading.loadedRevision = revision }
       }
     } else {
-      diary.apply {
+      // 手记已确认写入。让它和原来可见的行一起就位，避免两组文字淡换重叠。
+      let addedNote = selection.drafts.contains { draft in
+        draft.sources.contains("manual.note") && review?.drafts?.contains(where: { $0.id == draft.id }) != true
+      }
+      diary.apply(animated: addedNote ? false : nil) {
         if diaryError == nil, diary.value != .some(nextDiary) { diary.value = .some(nextDiary) }
         if diary.error != diaryError { diary.error = diaryError }
       }
@@ -837,6 +853,13 @@ struct ReviewDayContent: View {
       if diaryError == nil, reading.activityIntervals != intervals { reading.activityIntervals = intervals }
       if settled { reading.loadedRevision = revision }
     }
+
+    if settled, let incoming { reading.detailed.incoming = incoming }
+    if switching { clearStale() }
+    // 复用同一次状态查询，留给接下来的整理判断。换日后到达的回复不能覆盖新一天。
+    let latest = await readiness
+    guard !Task.isCancelled, target == selectedDay, revision == store.revision else { return }
+    distillStatus = latest
   }
 
   private func markStaleLater() {

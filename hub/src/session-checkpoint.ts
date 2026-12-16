@@ -478,7 +478,9 @@ export function openSessionCheckpoint(dir: string, secrets: OpenSecretStoreOptio
       input() {
         if (!state) return "null";
         const confirmed = progress?.confirmed(confirmationFloor(state, since)) ?? [];
-        return JSON.stringify({ ...state, confirmed: [...confirmed, ...suppressed] });
+        // Rejected messages are held for retry. They cannot attest to an original
+        // being delivered when a different session refers back to it.
+        return JSON.stringify({ ...state, confirmed, ...(suppressed.size ? { suppressed: [...suppressed] } : {}) });
       },
       quarantine,
       completeRun() {

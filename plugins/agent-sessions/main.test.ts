@@ -53,6 +53,50 @@ function claudeText(id: string, stopReason: string | null | undefined, text: str
 }
 afterEach(() => { for (const dir of temporary.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
 
+test("只有明确继承且消息编号、角色、毫秒、正文和接收确认一致才跳过，分支回复不串到别处", async () => {
+  const s = setup();
+  const old = { ...claudeText("answer", "end_turn", "展柜已经清点。"), uuid: "original", requestId: "request" };
+  s.write(s.file("claude", "parent.jsonl"), [old]);
+  const confirmed: string[] = [];
+  const options = { device: "mac", ...s.directories, now: base + 15 * 60_000 };
+  const parent = await collect({ ...options, onRecord(_, receipt) { confirmed.push(...receipt.hashes); } });
+  const link = { sessionId: old.sessionId, messageUuid: old.uuid };
+  const variants = {
+    copy: {}, independent: { forkedFrom: undefined }, partial: { forkedFrom: { sessionId: old.sessionId } },
+    noUuid: { uuid: undefined },
+    wrong: { forkedFrom: { ...link, messageUuid: "different" } }, orphan: { forkedFrom: { ...link, sessionId: "absent" } },
+    changed: { message: { ...old.message, content: "展柜尚未清点。" } },
+    time: { timestamp: new Date(Date.parse(old.timestamp) + 1).toISOString() },
+    role: { type: "user", message: { ...old.message, role: "user" } },
+    request: { requestId: "another" }, answer: { message: { ...old.message, id: "another" } },
+  };
+  for (const [id, change] of Object.entries(variants)) s.write(s.file("claude", id + ".jsonl"),
+    [{ ...old, sessionId: id, uuid: "new-" + id, forkedFrom: link, ...change }]);
+  const scan = async (receipts: string[]) => {
+    const result: string[] = [];
+    await collect({ ...options, state: parent, confirmed: receipts,
+      onRecord(record) { result.push(record.source_ref!.split("#")[0]!); } });
+    return result.sort();
+  };
+  expect(await scan([])).toEqual(Object.keys(variants).sort());
+  expect(await scan(confirmed)).toEqual(Object.keys(variants).filter(id => id !== "copy").sort());
+});
+
+test.each(["first", undefined])("同一毫秒的同文原消息有多个编号或缺编号，一张回执不能证明来源（第一条 %s）", async id => {
+  const s = setup();
+  const original = { ...claude("user", "检查窗户。"), uuid: id };
+  s.write(s.file("claude", "parent.jsonl"), [original, { ...original, uuid: "other" }]);
+  const options = { device: "mac", ...s.directories, now: base + 15 * 60_000 };
+  const confirmed: string[] = [];
+  const state = await collect({ ...options, onRecord(_, receipt) { confirmed.push(...receipt.hashes); } });
+  expect(confirmed).toHaveLength(1);
+  s.write(s.file("claude", "branch.jsonl"), [{ ...original, uuid: "child", sessionId: "branch",
+    forkedFrom: { sessionId: original.sessionId, messageUuid: "other" } }]);
+  const bodies: string[] = [];
+  await collect({ ...options, state, confirmed, onRecord(record) { bodies.push(record.body); } });
+  expect(bodies).toEqual(["[我] 检查窗户。"]);
+});
+
 // 回归：提炼层的 CLI 调用在 distill-work 里运行，不能被当成用户会话采回来（2026-11-08 设计时预防）。
 test("distill-work 目录下的会话不输出", async () => {
   const s = setup(); const work = path.join(s.root, "data", "distill-work"); fs.mkdirSync(work, { recursive: true });

@@ -88,6 +88,10 @@ export function networkDenied(): Promise<boolean> {
 
 export function removeDeviceRoleSchema(db: HubDB["db"]) {
   db.exec(`
+    DROP TRIGGER shared_management_revision;
+    DROP TRIGGER shared_management_revoke;
+    DROP TABLE device_shared_management;
+    DROP TABLE device_shared_writes;
     ALTER TABLE devices DROP COLUMN bootstrap_agent_id;
     ALTER TABLE devices DROP COLUMN local_only;
     DROP TABLE security_event_acknowledgements;

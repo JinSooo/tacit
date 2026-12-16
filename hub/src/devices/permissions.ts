@@ -19,7 +19,7 @@ const collectOps = new Set([
 ]);
 const projectionOps = new Set(["projection.pull", "projection.ack", "events.subscribe"]);
 export const freshRecordReads = new Set([...quoteMarkReads, "records.quote", "records.agent-reads", "decision.history", "decision.history.get"]);
-export const projectionReads = new Set(["records.get", "records.list", "records.sources", "history.segments", "conversations.detail", "timeline.query", "timeline.locate", "days.active", "project.evidence", "project.evidence.get", "wechat.forward.match", ...freshRecordReads]);
+export const projectionReads = new Set(["history.shared", "records.get", "records.list", "records.sources", "history.segments", "conversations.detail", "timeline.query", "timeline.locate", "days.active", "project.evidence", "project.evidence.get", "wechat.forward.match", ...freshRecordReads]);
 const agentOps = new Set(["agent.now", "agent.get", "agent.search", "agent.timeline", "agent.context", "agent.append", "agent.audit_sync"]);
 const statusOps = new Set(["status.get", "diagnostics.get"]);
 /** A view device may ask the hub to catch up or organize today's timeline, as the Mac window does; other distill requests stay admin-only. */
@@ -48,7 +48,8 @@ const adminOps = new Set([
   "operations.list", "operations.trace", "diagnostic.case.create", "diagnostic.case.get",
 ]);
 
-export function operationAccess(role: DeviceRole, op: string): "allow" | "deny" | "unknown" {
+export function operationAccess(role: DeviceRole, op: string, manageShared = false): "allow" | "deny" | "unknown" {
+  if (op === "shared.write") return role === "view" && manageShared ? "allow" : "deny";
   if (collectOps.has(op)) return role === "agent" ? "deny" : "allow";
   if (projectionOps.has(op)) return role === "collect" ? "deny" : "allow";
   if (op === "records.agent-reads") return role === "admin" ? "allow" : "deny";
@@ -63,5 +64,6 @@ export function operationAccess(role: DeviceRole, op: string): "allow" | "deny" 
 
 /** Request op names are untrusted. Only known protocol names may reach the audit log. */
 export function auditOp(op: string) {
+  if (op === "shared.write") return op;
   return [collectOps, projectionOps, projectionReads, projectionRequests, viewOps, agentOps, statusOps, adminOps].some(group => group.has(op)) ? op : "unknown_op";
 }

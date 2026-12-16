@@ -56,7 +56,12 @@ struct PendingCard: View {
         Text(L10n.whatsTheProjectCalled).font(.system(size: TextSize.body, weight: .semibold))
         TextField(L10n.projectName, text: $name).textFieldStyle(.roundedBorder).frame(width: 220)
           .onSubmit(submitName)
-        HStack { Spacer(); Button(L10n.confirm, action: submitName).buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty) }
+        HStack {
+          Spacer()
+          Button(L10n.confirm, action: submitName).buttonStyle(.accent).keyboardShortcut(.defaultAction)
+            .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            .disabledWhileComposing()
+        }
       }
       .padding(16)
     }

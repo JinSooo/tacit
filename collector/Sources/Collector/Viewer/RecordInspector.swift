@@ -36,6 +36,12 @@ struct RecordInspector: View {
   private var conversation: ConversationDetail? { reading.conversation }
   /// 打开的那条；在聊天里点了别的一句时是那一句。
   private var shown: String { reading.message ?? id }
+  private struct PendingRecordChange {
+    let detail: RecordDetail
+    let binding: HubBinding.Route
+  }
+  @State private var pendingCorrection: PendingRecordChange?
+  @State private var pendingDeletion: PendingRecordChange?
   @State private var correcting = false
   @State private var confirmDelete = false
   @State private var confirmUnlink = false
@@ -96,7 +102,9 @@ struct RecordInspector: View {
       }
     }
     .editSheet(isPresented: $correcting) { saved in
-      if let detail { CorrectionSheet(original: detail.current, originalID: detail.record.id, onSaved: saved) }
+      if let edit = pendingCorrection {
+        CorrectionSheet(original: edit.detail.current, originalID: edit.detail.record.id, binding: edit.binding, onSaved: saved)
+      }
     }
   }
 
@@ -131,7 +139,8 @@ struct RecordInspector: View {
         finishMissingLine(edit)
       }
       verifiedMark = mark
-      withAnimation(detail == nil ? Motion.standard : nil) {
+      // 从搜索来核对一句话时，原文读到就能看，不跟着整天的列表淡入。
+      withAnimation(detail == nil && !(docked && search != nil) ? Motion.standard : nil) {
         reading.conversation = transcript
         reading.chat = chat
         reading.detail = d
@@ -208,15 +217,21 @@ struct RecordInspector: View {
     let sentenceEdit = conversation?.records?.first { $0.id == r.id && $0.revisionId == cur.id }.map { $0.lineCorrections?.isEmpty == false || $0.speakerCorrections?.isEmpty == false } == true
     return ScrollView {
       VStack(alignment: .leading, spacing: 28) {
-        if let back {
-          Button(action: back.action) {
-            HStack(spacing: 4) {
-              PhIcon("caret-left", size: 12)
-              Text(back.title).lineLimit(1)
+        // 分组比原话后到。给返回入口留出固定的一行，避免读到一半时正文被顶下去。
+        if docked {
+          HStack {
+            if let back {
+              Button(action: back.action) {
+                HStack(spacing: 4) {
+                  PhIcon("caret-left", size: 12)
+                  Text(back.title).lineLimit(1)
+                }
+              }
+              .buttonStyle(.accentLink).font(.system(size: TextSize.body))
             }
           }
-          .buttonStyle(.accentLink).font(.system(size: TextSize.body))
-          .padding(.bottom, -16)
+          .frame(height: 16)
+          .padding(.vertical, -14)
         }
         VStack(alignment: .leading, spacing: conversation == nil ? 12 : 8) {
           if conversation == nil || docked || compactConversation { header(d) }
@@ -442,10 +457,10 @@ struct RecordInspector: View {
     .animation(Motion.standard, value: actionError)
     .task(id: lookup) { await loadChatLink(lookup) }
     .segmentCutHold(.share, roots: sharingConversation ? Set(conversation?.recordIds ?? []) : []) { sharingConversation = false }
-    .confirmationDialog(L10n.deleteThisRecord, isPresented: $confirmDelete) {
-      Button(L10n.delete, role: .destructive) { Task { await delete(d) } }
+    .confirmationDialog(L10n.deleteThisRecord, isPresented: $confirmDelete, presenting: pendingDeletion) { pending in
+      Button(L10n.delete, role: .destructive) { Task { await delete(pending.detail, on: pending.binding) } }
       Button(L10n.cancel, role: .cancel) {}
-    } message: {
+    } message: { _ in
       Text(L10n.recordDeletionExplanation)
     }
     .alert(L10n.text(zh: "不是这个聊天？", en: "Wrong chat?"), isPresented: $confirmUnlink, presenting: pendingUnlink) { selection in
@@ -527,14 +542,22 @@ struct RecordInspector: View {
   }
 
   @ViewBuilder private var correctItem: some View {
-    if pendingProject == nil { Button(L10n.correctMenu) { correcting = true } }
+    if pendingProject == nil, let detail, let binding = reading.loadedBinding {
+      Button(L10n.correctMenu) {
+        pendingCorrection = PendingRecordChange(detail: detail, binding: binding)
+        correcting = true
+      }
+    }
   }
 
   /// 删除放在“…”最后、隔一条线，照旧要确认。
   @ViewBuilder private var deleteItem: some View {
-    if pendingProject == nil {
+    if pendingProject == nil, let detail, let binding = reading.loadedBinding {
       Divider()
-      Button(L10n.deleteMenu, role: .destructive) { confirmDelete = true }.disabled(busy)
+      Button(L10n.deleteMenu, role: .destructive) {
+        pendingDeletion = PendingRecordChange(detail: detail, binding: binding)
+        confirmDelete = true
+      }.disabled(busy)
     }
   }
 
@@ -556,12 +579,15 @@ struct RecordInspector: View {
     }
   }
 
-  func delete(_ d: RecordDetail) async {
+  func delete(_ d: RecordDetail, on binding: HubBinding.Route) async {
     busy = true; actionError = nil; defer { busy = false }
     do {
-      try await store.api.deleteRecord(d.record.id)
+      try await store.api.deleteRecord(d.record.id, version: d.current.id, on: binding)
       onDelete([d.record.id] + d.corrections.map(\.id))
       store.revision += 1
+    } catch let failure as HubError where failure.status == 409 {
+      actionError = L10n.recordChanged
+      reload += 1
     } catch { actionError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
   }
 }
@@ -706,7 +732,7 @@ private extension SwiftUI.Text {
 // MARK: 修正与补写
 
 extension View {
-  /// 修正和补写的弹窗。保存后等它收起再让页面重读，后面的内容不会在弹窗还没关上时先变空。
+  /// 修正原文的弹窗。保存后等它收起再让页面重读，后面的内容不会在弹窗还没关上时先变空。
   func editSheet<Sheet: View>(isPresented: Binding<Bool>, @ViewBuilder sheet: @escaping (_ saved: @escaping () -> Void) -> Sheet) -> some View {
     modifier(EditSheet(isPresented: isPresented, sheet: sheet))
   }
@@ -730,6 +756,7 @@ private struct EditSheet<Sheet: View>: ViewModifier {
 struct CorrectionSheet: View {
   let original: HistoryRecord
   let originalID: String
+  let binding: HubBinding.Route
   let onSaved: () -> Void
   @Environment(ViewerStore.self) private var store
   @Environment(\.dismiss) private var dismiss
@@ -753,9 +780,11 @@ struct CorrectionSheet: View {
         Button(L10n.cancel) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
         Button(busy ? L10n.correcting : L10n.correct) { Task { await save() } }
           .buttonStyle(.accent)
-          .keyboardShortcut(.defaultAction).disabled(busy || text.count > 200_000 || text == (original.body ?? ""))
+          .keyboardShortcut(.defaultAction).disabled(text.count > 200_000 || text == (original.body ?? ""))
+          .disabledWhileComposing()
       }
     }
+    .awaitingSave(busy)
     .padding(24)
     .frame(width: 560)
     .onAppear { text = original.body ?? "" }
@@ -770,7 +799,11 @@ struct CorrectionSheet: View {
       "t_start": LocalTime.iso(Date()), "title": original.title, "body": text, "corrects": originalID,
       "capture": ["method": "manual"], "sensitivity": original.sensitivity ?? "normal",
     ]
-    do { try await store.api.saveManual(record); onSaved(); dismiss() }
+    do { try await store.api.saveManual(record, version: original.id, on: binding); onSaved(); dismiss() }
+    catch let failure as HubError where failure.status == 409 {
+      error = L10n.recordChanged
+      store.refreshContentSoon()
+    }
     catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
   }
 }
@@ -822,9 +855,11 @@ struct NoteSheet: View {
         Button(busy ? L10n.saving : L10n.save) { Task { await save() } }
           .buttonStyle(.accent)
           .keyboardShortcut(.defaultAction)
-          .disabled(busy || trimmed.isEmpty || trimmed.count > 200 || times.problem != nil)
+          .disabled(trimmed.isEmpty || trimmed.count > 200 || times.problem != nil)
+          .disabledWhileComposing()
       }
     }
+    .awaitingSave(busy)
     .padding(24)
     .frame(width: 520)
     .onAppear {
@@ -839,8 +874,8 @@ struct NoteSheet: View {
   }
 
   func save() async {
-    guard times.problem == nil, let start = times.start.value else { return }
-    busy = true; defer { busy = false }
+    guard !busy, !trimmed.isEmpty, trimmed.count <= 200, times.problem == nil, let start = times.start.value else { return }
+    busy = true; error = nil; defer { busy = false }
     let id = ULID.make()
     var record: [String: Any] = [
       "id": id, "schema": 1, "device": store.device, "source": "manual.note", "kind": times.hasEnd ? "span" : "event",

@@ -219,17 +219,28 @@ final class HubAPI: @unchecked Sendable {
     ], device: useDevice ? .init("records.list", query.deviceParameters(cursor: cursor)) : nil)
   }
 
-  /// 读完一整天（一天几百条，分页拉全）。
   func day(_ day: Date, calendar: Calendar = .current) async throws -> [HistoryRecord] {
+    try await Self.dayRecords(day, calendar: calendar) { try await records($0, cursor: $1) }
+  }
+
+  /// 两种连接都按游标读完当天。设备响应还受字节数限制，不能用固定页数或一页的条数推断结束。
+  static func dayRecords(_ day: Date, calendar: Calendar,
+                         read: (RecordQuery, String?) async throws -> RecordPage) async throws -> [HistoryRecord] {
     let bounds = ViewerTime.dayQuery(day, calendar: calendar)
     var query = RecordQuery(); query.from = bounds.from; query.to = bounds.to; query.limit = 500
-    var all: [HistoryRecord] = [], cursor: String? = nil, pages = 0
+    var all: [HistoryRecord] = [], cursor: String?
+    var seen = Set<String>()
     repeat {
-      let page = try await records(query, cursor: cursor)
+      try Task.checkCancellation()
+      let page = try await read(query, cursor)
+      if let next = page.nextCursor {
+        guard !page.records.isEmpty, !next.isEmpty, seen.insert(next).inserted else {
+          throw HubError(status: 0, kind: .badResponse)
+        }
+      }
       all += page.records
       cursor = page.nextCursor
-      pages += 1
-    } while cursor != nil && pages < 20
+    } while cursor != nil
     return all
   }
 
@@ -259,6 +270,7 @@ final class HubAPI: @unchecked Sendable {
     let needed = Set(ids).subtracting(available.map(\.id))
     var missing: [HistoryRecord] = []
     for id in needed {
+      try Task.checkCancellation()
       do { missing.append(try await record(id).listed) }
       catch let error as HubError where error.status == 404 { continue }
     }
@@ -279,21 +291,27 @@ final class HubAPI: @unchecked Sendable {
     _ = try await request("/v1/conversations/\(root)/participant-alias", method: "PATCH",
                           body: body, device: .init("conversation.alias.set"), expectedBinding: binding)
   }
-  func deleteRecord(_ id: String) async throws {
-    let device = DeviceOperation("delete", ["ids": .array([.string(id)])]) { reply in
+  func deleteRecord(_ id: String, version: String? = nil, on binding: HubBinding.Route? = nil) async throws {
+    var fields: [String: DeviceJSON] = ["ids": .array([.string(id)])]
+    fields["expected_version_id"] = version.map(DeviceJSON.string)
+    let device = DeviceOperation("delete", fields) { reply in
       struct Result: Decodable { let deleted: Int }
       if try self.decode(Result.self, from: reply.bodyData).deleted == 0 {
         throw HubError(message: L10n.recordNotFound, status: 404)
       }
       return reply.bodyData
     }
-    try await send("DELETE", "/v1/records/\(id)", device: device)
+    _ = try await request("/v1/records/\(id)", query: ["expected_version_id": version], method: "DELETE",
+                          device: device, expectedBinding: binding)
   }
 
-  func saveManual(_ record: [String: Any], lineCorrection: Bool = false, on binding: HubBinding.Route? = nil) async throws {
+  func saveManual(_ record: [String: Any], lineCorrection: Bool = false, version: String? = nil,
+                  on binding: HubBinding.Route? = nil) async throws {
     let body = try JSONSerialization.data(withJSONObject: record)
-    let data = try await request("/v1/records", method: "POST", body: body, device: .init("records.create") { reply in
-      if reply.status == 409 { throw try self.decode(ConversationLineConflict.self, from: reply.bodyData) }
+    let fields: [String: DeviceJSON] = version.map { ["expected_version_id": .string($0)] } ?? [:]
+    let data = try await request("/v1/records", query: ["expected_version_id": version], method: "POST", body: body,
+                                 device: .init("records.create", fields) { reply in
+      if reply.status == 409 && lineCorrection { throw try self.decode(ConversationLineConflict.self, from: reply.bodyData) }
       return reply.bodyData
     }, expectedBinding: binding)
     let j = try JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -845,8 +863,8 @@ extension HubAPI {
   func removeDevice(_ id: String) async throws {
     try await send("DELETE", "/v1/settings/devices/\(id)", device: .init("devices.remove", ["id": .string(id)]))
   }
-  func updateDeviceRole(_ id: String, role: String) async throws {
-    try await send("PUT", "/v1/settings/devices/\(id)/role", ["role": role],
+  func updateDeviceRole(_ id: String, change: [String: Any]) async throws {
+    try await send("PUT", "/v1/settings/devices/\(id)/role", change,
                    device: .init("devices.role.update", ["id": .string(id)]))
   }
   func pendingSecurityEvents(on binding: HubBinding.Route) async throws -> [TimelineSecurityEvent] {

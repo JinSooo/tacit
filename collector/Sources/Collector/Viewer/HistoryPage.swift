@@ -21,6 +21,7 @@ struct HistoryPage<Header: View>: View {
   let dayRecords: [HistoryRecord]?
   let dayError: String?
   let refresh: Int
+  let retryDay: () -> Void
   @ViewBuilder let header: (HistoryDayStats?) -> Header
 
   private var activity: Loader<HistoryPageReading.Activity> { reading.activity }
@@ -66,17 +67,19 @@ struct HistoryPage<Header: View>: View {
   }
 
   /// 选中一条记录：展开它所在的段并滚过去。
-  private func reveal(_ id: String, search: RecordSearchFocus? = nil) {
+  private func reveal(_ id: String) {
     picked = nil
     // 右侧详情直接出现：它一动，上面的泳道图就要逐帧按新宽度重画整天的记录，实测会连续掉帧。
-    selection = .record(id, search: search)
+    selection = .record(id)
+    revealRow(id)
+  }
+
+  private func revealRow(_ id: String) {
     if let block = allBlocks.first(where: { $0.segment.recordIds.contains(id) }) {
-      Motion.animate {
-        expanded.insert(block.id)
-        // 所在的段被折进"其他 N 段"时，先展开那一组，否则这一行不在列表里、滚不过去。
-        for case .minor(let group) in SegmentFold.fold(blocks) where group.contains(where: { $0.id == block.id }) {
-          expanded.insert(SegmentListItem.minor(group).id)
-        }
+      if block.records.count > 1 { expanded.insert(block.id) }
+      // 所在的段被折进"其他 N 段"时，先展开那一组，否则这一行不在列表里、滚不过去。
+      for case .minor(let group) in derivation.items where group.contains(where: { $0.id == block.id }) {
+        expanded.insert(SegmentListItem.minor(group).id)
       }
       let chat = isChat(block)
       awaitedMessage = chat ? id : nil
@@ -89,9 +92,18 @@ struct HistoryPage<Header: View>: View {
   }
 
   var body: some View {
+    let target = scrollTarget
     ScrollViewReader { proxy in
       ScrollView {
-        dayList.rememberReadingPosition(reading.position, ready: loadedKey == loadKey || dayError != nil)
+        dayList.rememberReadingPosition(reading.position, ready: loadedKey == loadKey || dayError != nil,
+          onUserScrollChanged: { scrolling in
+            if scrolling { cancelReveal() }
+          }, onSettled: {
+            // 列表换日、折叠行展开和右栏出现都会重排。等这次布局把目标行交给滚动视图再定位。
+            guard let target, target == scrollTarget, selection != nil else { return }
+            scrollTarget = nil
+            proxy.scrollTo(target, anchor: .center)
+          })
       }
       .scrollContentBackground(.hidden)
       .background(Palette.paper)
@@ -105,16 +117,11 @@ struct HistoryPage<Header: View>: View {
         Motion.animate(Motion.quick) { proxy.scrollTo(id, anchor: reading.position.isPastTitle ? .center : nil) }
       }
       .onChange(of: listFocused) { _, focused in if !focused { picked = nil } }
-      .onChange(of: scrollTarget) { _, id in
-        guard let id else { return }
-        withAnimation(Motion.page) { proxy.scrollTo(id, anchor: .center) }
-        scrollTarget = nil
-      }
       // A row click is not a jump from search or the chart. Let SwiftUI reveal only the
       // clipped part after the inspector takes its width, without centering a visible row.
       .onChange(of: selection == nil) { _, closed in
-        if closed { picked = nil; return }
-        guard scrollTarget == nil, awaitedMessage == nil, let id = selectedRowID() else { return }
+        if closed { picked = nil; cancelReveal(); return }
+        guard store.historyFocus == nil, scrollTarget == nil, awaitedMessage == nil, let id = selectedRowID() else { return }
         proxy.scrollTo(id)
       }
     }
@@ -178,23 +185,34 @@ struct HistoryPage<Header: View>: View {
     }
   }
 
+  private func cancelReveal() {
+    if Calendar.current.isDate(store.reviewDay ?? .now, inSameDayAs: day) { store.historyFocus = nil }
+    scrollTarget = nil
+    awaitedMessage = nil
+  }
+
   private func consumeFocus() {
-    guard let focus = store.historyFocus, loadedKey == loadKey || dayError != nil else { return }
+    guard let focus = store.historyFocus, loadedKey == loadKey, dayError == nil, activity.error == nil else { return }
     // 换天时新的一天读好之前，旧的一天还在屏幕上；定位目标留给要去的那一天。
     guard Calendar.current.isDate(store.reviewDay ?? .now, inSameDayAs: day) else { return }
     store.historyFocus = nil
-    lane = nil
-    brush = nil
-    device = nil
-    // 修正记录等可能不在当天的列表里，仍可在详情里打开。
-    reveal(focus.record, search: focus.search)
+    // 详情已单独打开。列表到得晚时，读者可能已经关掉详情或选了另一条。
+    guard selection == .record(focus.record, search: focus.search), !reading.hasFilter else { return }
+    picked = nil
+    revealRow(focus.record)
   }
 
   private func loadActivity(_ key: LoadKey) async {
-    await activity.run {
-      async let grouped = store.dataSource.segments(day)
+    // 主动跳到原文时，列表整体淡入会把滚动推迟到动画结束，先显示半秒无关的行。
+    await activity.run(animated: store.historyFocus == nil) {
       async let missing = store.dataSource.missingRecords(key.missing, from: [])
-      let (groups, extras) = try await (grouped, missing)
+      let groups: HistoryPageReading.Groups
+      if let pending = reading.takeGroups(on: day, key: key, content: store.contentRefresh) {
+        groups = try pending.get()
+      } else {
+        groups = try await store.dataSource.segments(day)
+      }
+      let extras = try await missing
       try Task.checkCancellation()
       let localExtras = extras.filter { Calendar.current.isDate($0.start, inSameDayAs: day) }
       return HistoryPageReading.Activity(segments: groups.segments, conversations: groups.conversations, missing: localExtras)
@@ -219,7 +237,7 @@ struct HistoryPage<Header: View>: View {
         .padding(.horizontal, HistoryLayout.inset).padding(.top, 28).padding(.bottom, 12)
       Section {
         if let error = dayError ?? activity.error {
-          TimelineFailureLine(text: error, request: { .init(.timelineLoad) }, retry: { store.revision += 1 })
+          TimelineFailureLine(text: error, request: { .init(.timelineLoad) }, retry: retryDay)
             .frame(maxWidth: .infinity).padding(.horizontal, HistoryLayout.inset).frame(height: 240)
         } else if loadedKey == nil || dayRecords == nil {
           Placeholder(kind: .loading).frame(height: 240)
@@ -395,7 +413,7 @@ struct HistoryPage<Header: View>: View {
     .padding(.horizontal, HistoryLayout.inset)
     .id(block.id)
     if expanded.contains(block.id), isChat(block) {
-      SegmentChat(records: block.records, selected: selectedRecord ?? picked, awaited: awaitedMessage, arrived: {
+      SegmentChat(records: block.records, selected: selectedRecord ?? picked, awaited: $awaitedMessage, arrived: {
         scrollTarget = awaitedMessage
         awaitedMessage = nil
       }) { selectRow(.record($0.id)) }

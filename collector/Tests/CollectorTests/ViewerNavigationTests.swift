@@ -80,6 +80,29 @@ import Testing
   }
 }
 
+@MainActor @Test func jumpingToOriginalNeverReusesGroupsAfterChangingDayOrRevokingAccess() throws {
+  let state = HistoryPageReading(device: nil)
+  let day = Date(timeIntervalSince1970: 3_600)
+  let key = HistoryPageReading.LoadKey(refresh: 4, revision: 7, missing: [])
+  let incoming = HistoryPageReading.GroupRead(day: day, revision: 7, refresh: 4, content: 1, result: .success(([], [])))
+  let tomorrow = day.addingTimeInterval(86_400)
+  state.incoming = incoming
+  #expect(state.takeGroups(on: tomorrow, key: key, content: 1) == nil)
+  #expect(state.takeGroups(on: day, key: key, content: 1) == nil)
+
+  for newer in [HistoryPageReading.LoadKey(refresh: 4, revision: 8, missing: []),
+                HistoryPageReading.LoadKey(refresh: 5, revision: 7, missing: [])] {
+    state.incoming = incoming
+    #expect(state.takeGroups(on: day, key: newer, content: 1) == nil)
+  }
+  state.incoming = incoming
+  #expect(state.takeGroups(on: day, key: key, content: 2) == nil)
+  state.incoming = incoming
+  let once = try #require(state.takeGroups(on: day, key: key, content: 1))
+  #expect(try once.get().segments.isEmpty)
+  #expect(state.takeGroups(on: day, key: key, content: 1) == nil)
+}
+
 @MainActor @Test func timelineFilterRemovalPreservesTheOtherScopes() {
   let state = HistoryPageReading(device: "orchard")
   let start = Date(timeIntervalSince1970: 3600)
@@ -152,6 +175,90 @@ import Testing
   #expect(times.problem == nil)
   times.start.selection = Date().addingTimeInterval(3600)
   #expect(times.problem != nil)
+}
+
+@MainActor @Test func textEditsCannotSubmitHalfAWordWhileChoosingAnInputCandidate() throws {
+  _ = NSApplication.shared
+  struct Submit: NSViewRepresentable {
+    let button: NSButton
+    func makeNSView(context: Context) -> NSButton { button }
+    func updateNSView(_ button: NSButton, context: Context) { button.isEnabled = context.environment.isEnabled }
+  }
+  let save = NSButton(title: "保存", target: nil, action: nil)
+  let host = NSHostingView(rootView: Submit(button: save).disabledWhileComposing().frame(width: 90, height: 30))
+  let field = NSTextField(string: "展柜")
+  let detail = NSTextView(frame: NSRect(x: 0, y: 50, width: 240, height: 60))
+  field.frame = NSRect(x: 0, y: 120, width: 240, height: 24)
+  let window = NSWindow(contentRect: .init(x: -4000, y: -4000, width: 260, height: 180),
+                        styleMask: .borderless, backing: .buffered, defer: false)
+  window.contentView?.addSubview(field)
+  window.contentView?.addSubview(detail)
+  window.contentView?.addSubview(host)
+  defer { window.contentView = nil }
+  host.frame = NSRect(x: 0, y: 0, width: 90, height: 30)
+  host.layoutSubtreeIfNeeded()
+  let selection = NSRange(location: NSNotFound, length: 0)
+  for input in [field as NSView, detail] {
+    try #require(window.makeFirstResponder(input))
+    let editor = try #require(window.firstResponder as? NSTextView)
+    editor.insertText("展柜", replacementRange: selection)
+    #expect(save.isEnabled)
+    editor.setMarkedText("men", selectedRange: NSRange(location: 3, length: 0), replacementRange: selection)
+    host.layoutSubtreeIfNeeded()
+    try #require(editor.hasMarkedText())
+    #expect(!save.isEnabled)
+    if input === field {
+      // 详情栏刷新选区不能把仍在选字的标题当成已提交。
+      detail.string = "按原计划"
+      detail.setSelectedRange(NSRange(location: 2, length: 0))
+      host.layoutSubtreeIfNeeded()
+      #expect(!save.isEnabled)
+      detail.string = ""
+    }
+    editor.insertText("门", replacementRange: selection)
+    host.layoutSubtreeIfNeeded()
+    #expect(save.isEnabled)
+    #expect(editor.string == "展柜门")
+    editor.setMarkedText("x", selectedRange: NSRange(location: 1, length: 0), replacementRange: selection)
+    host.layoutSubtreeIfNeeded()
+    #expect(!save.isEnabled)
+    editor.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: selection)
+    host.layoutSubtreeIfNeeded()
+    #expect(!editor.hasMarkedText())
+    #expect(save.isEnabled)
+    #expect(editor.string == "展柜门")
+  }
+}
+
+@MainActor @Test func noteSaveLocksTheClockAndPreservesTheDraftWhenWritingFails() throws {
+  _ = NSApplication.shared
+  var times = NoteTimes(start: Date(timeIntervalSince1970: 4_200))
+  times.start.draft = "09:35"
+  let input = Binding(get: { times }, set: { times = $0 })
+  func form(_ sending: Bool) -> some View {
+    NoteTimeFields(times: input).frame(width: 472).awaitingSave(sending)
+  }
+  func clock(_ view: NSView) -> NSTextField? {
+    if let field = view as? NSTextField, field.stringValue == "09:35" { return field }
+    return view.subviews.lazy.compactMap { clock($0) }.first
+  }
+  let host = NSHostingView(rootView: form(false))
+  let window = NSWindow(contentRect: NSRect(origin: .init(x: -4000, y: -4000), size: host.fittingSize),
+                        styleMask: .borderless, backing: .buffered, defer: false)
+  window.contentView = host
+  defer { window.contentView = nil }
+  host.layoutSubtreeIfNeeded()
+  let field = try #require(clock(host))
+  try #require(window.makeFirstResponder(field))
+  host.rootView = form(true)
+  host.layoutSubtreeIfNeeded()
+  let waiting = try #require(clock(host))
+  #expect(!waiting.isEnabled)
+  host.rootView = form(false)
+  host.layoutSubtreeIfNeeded()
+  let retry = try #require(clock(host))
+  #expect(retry.isEnabled)
+  #expect(times.start.text == "09:35")
 }
 
 @MainActor @Test func noteTimeFieldsKeepClocksAlignedWhenTheEndIsAdded() throws {

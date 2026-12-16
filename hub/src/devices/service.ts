@@ -1,4 +1,5 @@
 import { flushPendingReceipts, receiptTransaction, receiptWritten } from "../history-durability.ts";
+import { writeShared } from "./shared-write.ts";
 import { SegmentDeleteSync, type SegmentDeleteOptions } from "./segment-delete-sync.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -424,7 +425,7 @@ export class DeviceService {
         current_device_id: actor?.device ?? this.sql.prepare<[], { id: string }>(
           "SELECT id FROM devices WHERE platform IN ('mac','windows') AND local_only=1 ORDER BY paired_at DESC, id DESC LIMIT 1",
         ).get()?.id ?? null,
-        devices: deviceList(this.hub),
+        devices: deviceList(this.hub, !actor?.remote),
       }));
     }
     if (method === "POST" && (path === root + "/local-bootstrap" || path === root + "/local-agent")) {
@@ -471,7 +472,7 @@ export class DeviceService {
     if (!id || !deviceID.test(id) || extra !== undefined) return null;
     if (method === "PUT" && suffix === "role") {
       const input = readJSON && object(await readJSON());
-      const updated = await this.relay.run(() => updateDeviceRole(this.sql, id, input && input.role, { now: this.clock() }));
+      const updated = await this.relay.run(() => updateDeviceRole(this.sql, id, input && input.role, { actor: actor?.device, now: this.clock(), manageShared: input?.manage_shared }));
       this.devicePermissionsChanged();
       return json(ok(updated));
     }
@@ -656,9 +657,15 @@ export class DeviceService {
     }
     const execute = async () => {
       if (this.stopped || this.boundHubID() !== identity.hubID) throw unpaired();
-      if (device !== null) this.touch(device, registered!.public_key);
+      // Direct projection pages always claim a nonce before dispatch. Recheck the
+      // device key in that same transaction instead of syncing the disk twice.
+      // Relay receipts and other operations can return before this transaction.
+      const touch = device === null ? undefined : () => this.touch(device, registered!.public_key);
+      const page = !context && typeof input?.op === "string" &&
+        (projectionReads.has(input.op) || input.op === "projection.pull" || input.op === "projection.ack");
+      if (!page) touch?.();
       return await this.execute(input, nonce, device, pairKey, identity, envelope.ct.length - suite.aead.tagSize, context,
-        context && createHash("sha256").update(envelope.enc).update(envelope.ct).digest("hex"), local);
+        context && createHash("sha256").update(envelope.enc).update(envelope.ct).digest("hex"), local, page ? touch : undefined);
     };
     // 邮件取信和设置已经在同一队列里，直连配对也在此队列里分配信箱。
     const reading = device !== null && typeof input?.op === "string" &&
@@ -707,7 +714,7 @@ export class DeviceService {
 
   private async execute(input: Record<string, unknown> | null, nonce: string, device: string | null,
                         pairKey: Buffer | null, identity: Awaited<ReturnType<typeof identityFromRaw>>, requestBytes: number,
-                        context?: RelayRequest, hash?: string, local = false): Promise<Result | null> {
+                        context?: RelayRequest, hash?: string, local = false, touchOnRead?: () => void): Promise<Result | null> {
     const { hubID } = identity;
     // A cached relay or pairing receipt can bypass the normal write transaction.
     flushPendingReceipts(this.sql);
@@ -783,6 +790,7 @@ export class DeviceService {
       }
       const memoryOnly = uncachedReads.has(op);
       const result = receiptTransaction(this.sql, () => {
+        touchOnRead?.();
         if (!retryRead && !claim()) return replay();
         try {
           const name = auditOp(op);
@@ -823,6 +831,7 @@ export class DeviceService {
     } catch (error) {
       batch?.fail(error);
       operation?.fail(error);
+      if (touchOnRead && error instanceof WireError && error.status === 401) throw error;
       if (error instanceof InputError || error instanceof WireError) return remember(fail(400, error.message));
       if (isDatabaseBusy(error)) throw error;
       logFailure("devices.operation", error);
@@ -1098,9 +1107,12 @@ export class DeviceService {
       return ok({ kind: "projection.reset", epoch: projectionHead(this.sql).epoch, reset: true,
         changes: [], cursor: 0, more: false, server_time: new Date(this.clock()).toISOString() });
     }
-    const permission = operationAccess(role, op);
+    const permission = operationAccess(role, op, !!access.manage_shared && body.shared_revision === access.role_revision);
     if (permission === "deny" || (op === "settings.copy" && local_only)) return this.denied(device, op);
     if (permission === "unknown") return fail(400, "设备操作无效");
+    if (op === "shared.write") {
+      return ok(writeShared(this.hub, device, body, this.clock(), ids => this.deleteRecords(device, ids, false, false)));
+    }
     if (op === "operations.capabilities") return Object.keys(body).length ? fail(400, "设备操作无效") : ok(recentOperationCapabilities);
     if (op === "operations.publish") {
       const publisher = journalPublisher(device,false);
@@ -1111,7 +1123,16 @@ export class DeviceService {
       const max = fromRelay ? relayProjectionBytes : directProjectionBytes;
       if (op === "projection.pull") {
         const page = projection.pull(device, body, max, role === "agent");
-        return ok(!fromRelay && access.platform === "android" ? { ...page, original_prefetch: true } : page);
+        if (access.platform === "mac" && role === "admin") return ok({ ...page, write_guard: true });
+        return ok(access.platform === "android" ? {
+          ...page, ...(access.manage_shared ? { shared_revision: access.role_revision } : {}),
+          ...(!fromRelay ? { original_prefetch: true, ...(body.shared_history === 1 ? { shared_history: 1 } : {}) } : {}),
+        } : page);
+      }
+      if (op === "history.shared") {
+        if (fromRelay || access.platform !== "android" || role !== "view" || body.include_private !== undefined)
+          return this.denied(device, op);
+        return ok(projection.sharedHistory(body, max));
       }
       if (op === "projection.ack") return ok(projection.ack(device, body));
       const includePrivate = body.include_private === true;
@@ -1120,7 +1141,7 @@ export class DeviceService {
           !["records.get", "records.list", "records.sources", "history.segments", "conversations.detail", "timeline.locate", "days.active"].includes(op))) {
         throw new InputError("include_private 无效");
       }
-      if (op === "quote-marks.selection") return ok({ can_mark: role === "admin", ...new QuoteMarks(this.hub).selection(body) });
+      if (op === "quote-marks.selection") return ok({ can_mark: role === "admin" || !!access.manage_shared, ...new QuoteMarks(this.hub).selection(body) });
       return ok(projection.read(op, body, max, includePrivate));
     }
     const isDesktop = access.platform === "mac" || access.platform === "windows";
@@ -1160,6 +1181,12 @@ export class DeviceService {
       case "delete":
         if (!Array.isArray(body.ids) || body.ids.length < 1 || body.ids.length > 100 ||
           !body.ids.every(id => typeof id === "string" && idPattern.test(id))) throw new InputError("每次删除需要 1–100 个有效记录 id");
+        if (body.expected_version_id !== undefined) {
+          if (!isDesktop || role !== "admin") return this.denied(device, op);
+          if (body.ids.length !== 1) throw new InputError("只能核对一条记录");
+          const ids = body.ids;
+          return ok({ deleted: this.hub.withRecordVersion(ids[0], body.expected_version_id, () => remove(ids)) });
+        }
         return ok({ deleted: remove(body.ids) });
       case "privacy.forget.preview": return ok(this.hub.previewRecentDeletion(body.minutes, this.clock()));
       case "privacy.forget": return ok(this.hub.forgetRecent(body, this.clock(), remove));
@@ -1181,7 +1208,7 @@ export class DeviceService {
           { historicalDrafts: historicalDraftDate(body.date, now) }));
       }
       case "devices.role.update":
-        try { return ok(updateDeviceRole(this.sql, body.id, body.role, { actor: device, now: this.clock() })); }
+        try { return ok(updateDeviceRole(this.sql, body.id, body.role, { actor: device, now: this.clock(), manageShared: body.manage_shared })); }
         catch (error) {
           if (error instanceof WireError && error.status === 403) return this.denied(device, op);
           throw error;
@@ -1191,7 +1218,8 @@ export class DeviceService {
       case "leave":
         if (access.platform !== "android") return this.denied(device, op);
         return ok(removeDevice(this.sql, device, { actor: device, now: this.clock() }));
-      case "relay": return ok({ relay: this.relay.config(device), role });
+      case "relay": return ok({ relay: this.relay.config(device), role,
+        ...(access.manage_shared ? { shared_revision: access.role_revision } : {}) });
       case "conversation.alias.set":
         return setParticipantAlias(this.hub, body, { device, platform: access.platform, admin: role === "admin", relay: fromRelay });
       case relistenMembersOp: {

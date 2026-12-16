@@ -93,6 +93,10 @@ public enum SampleNote {
 }
 
 public enum ViewerTime {
+  // 详细档一次会读到几千对起止时间。只在中枢常写的整秒格式上走快速解析，
+  // 小数秒（旧解析器只取到毫秒）、不规则偏移和旧记录沿用原来的处理。
+  private static let wholeSeconds = #/(?:19[7-9][0-9]|20[0-9]{2})-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:Z|[+-](?:0[0-9]|1[0-4]):[0-5][0-9])/#
+  private static let seconds = Date.ISO8601FormatStyle()
   private static let plain: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]; return f }()
   private static let fractional: ISO8601DateFormatter = {
     let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f
@@ -105,7 +109,8 @@ public enum ViewerTime {
   public static func parse(_ s: String) -> Date? {
     lock.lock(); defer { lock.unlock() }
     if let hit = cache[s] { return hit }
-    let date = plain.date(from: s) ?? fractional.date(from: s)
+    let instant = s.wholeMatch(of: wholeSeconds) != nil ? try? seconds.parse(s) : nil
+    let date = instant ?? plain.date(from: s) ?? fractional.date(from: s)
     if cache.count >= 20_000 { cache.removeAll(keepingCapacity: true) }
     cache[s] = date
     return date

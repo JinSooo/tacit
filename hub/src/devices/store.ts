@@ -28,18 +28,47 @@ CREATE INDEX IF NOT EXISTS records_device ON records(device);
 PRAGMA user_version=13;
 `;
 
-export function deviceList(hub: HubDB) {
-  return hub.db.prepare(`
-    SELECT d.id, d.name, d.platform, d.paired_at, d.last_seen,
+// A separate grant keeps the wire role at "view" for existing phones. Pin it to
+// this permission revision so a demotion, restore or re-grant cannot revive old writes.
+export const sharedManagementSchema = `
+  CREATE TABLE IF NOT EXISTS device_shared_management (
+    device TEXT PRIMARY KEY, role_revision INTEGER NOT NULL
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS device_shared_writes (
+    device TEXT NOT NULL, revision INTEGER NOT NULL, mutation_id TEXT NOT NULL,
+    PRIMARY KEY(device,revision,mutation_id)
+  ) WITHOUT ROWID;
+  CREATE TRIGGER IF NOT EXISTS shared_management_forget AFTER DELETE ON device_shared_management BEGIN
+    DELETE FROM device_shared_writes WHERE device=OLD.device;
+  END;
+  CREATE TRIGGER IF NOT EXISTS shared_management_revoke AFTER DELETE ON devices BEGIN
+    DELETE FROM device_shared_management WHERE device=OLD.id;
+  END;
+  CREATE TRIGGER IF NOT EXISTS shared_management_revision AFTER UPDATE OF role_revision, role ON devices
+    WHEN NEW.role_revision<>OLD.role_revision OR NEW.role<>OLD.role BEGIN
+    DELETE FROM device_shared_management WHERE device=OLD.id;
+  END;
+`;
+
+const sharedGrant = `d.role='view' AND d.platform='android' AND d.role_revision>0 AND EXISTS (
+  SELECT 1 FROM device_shared_management g WHERE g.device=d.id AND g.role_revision=d.role_revision)`;
+
+export function deviceList(hub: HubDB, local = true) {
+  return hub.db.prepare<[], {
+    id: string; name: string; platform: string; paired_at: string; last_seen: string | null;
+    records: number; pending_changes: number; role: DeviceRole; granted: number;
+  }>(`
+    SELECT d.id, d.name, d.platform, d.paired_at, d.last_seen, (${sharedGrant}) AS granted,
       (SELECT COUNT(*) FROM records r WHERE r.device=d.id) AS records,
       (SELECT COUNT(*) FROM device_changes c WHERE c.device=d.id) AS pending_changes, d.role
     FROM devices d ORDER BY d.paired_at, d.id
-  `).all();
+  `).all().map(({ granted, ...d }) => d.platform === "android" && (local || granted)
+    ? { ...d, manage_shared: !!granted } : d);
 }
 
 export function deviceAccess(sql: SQL, id: string) {
-  return sql.prepare<[string], { role: DeviceRole; role_revision: number; projection_reset: number; platform: string; local_only: number }>(
-    "SELECT role,role_revision,projection_reset,platform,local_only FROM devices WHERE id=?",
+  return sql.prepare<[string], { role: DeviceRole; role_revision: number; projection_reset: number; platform: string; local_only: number; manage_shared: number }>(
+    `SELECT role,role_revision,projection_reset,platform,local_only,(${sharedGrant}) AS manage_shared FROM devices d WHERE d.id=?`,
   ).get(id);
 }
 
@@ -137,25 +166,33 @@ function clearDeviceReceipts(sql: SQL, id: string, activeOnly: boolean) {
   )`).run(id, Number(activeOnly));
 }
 
-export function updateDeviceRole(sql: SQL, id: unknown, role: unknown, options: Actor = {}) {
+export function updateDeviceRole(sql: SQL, id: unknown, role: unknown, options: Actor & { manageShared?: unknown } = {}) {
   if (!isPairingRole(role)) throw new WireError(400, "设备角色无效");
   return receiptTransaction(sql, () => {
     const target = targetDevice(sql, id);
-    if (target.role === role) return { id: target.id, role };
+    const manage = options.manageShared;
+    if (manage !== undefined && typeof manage !== "boolean") throw new WireError(400, "共享记录权限无效");
+    const local = !options.actor || deviceAccess(sql, options.actor)?.local_only === 1;
+    if (manage !== undefined && (role !== "view" || target.platform !== "android" || manage && !local))
+      throw new WireError(403, devicePermissionDenied);
+    if (target.role === role && !!target.manage_shared === !!manage) return { id: target.id, role };
     if (target.role === "agent" || (options.actor && role === "admin")) {
       throw new WireError(403, devicePermissionDenied);
     }
     if (target.platform === "android" && role === "admin") throw new WireError(403, devicePermissionDenied);
     protectLastAdmin(sql, target.role, options.force);
     const reset = role === "collect" && projectionRoles(target.role);
-    sql.prepare(`UPDATE devices SET role=?,role_revision=role_revision+1,projection_reset=?,
+    if (target.role === role) sql.prepare("UPDATE devices SET role_revision=role_revision+1 WHERE id=?").run(target.id);
+    else sql.prepare(`UPDATE devices SET role=?,role_revision=role_revision+1,projection_reset=?,
       projection_cursor=0,projection_epoch=0,projection_window_from=NULL,projection_window_until=NULL WHERE id=?`)
       .run(role, Number(reset), target.id);
+    if (manage) sql.prepare("INSERT INTO device_shared_management(device,role_revision) SELECT id,role_revision FROM devices WHERE id=?")
+      .run(target.id);
     receiptWritten(sql);
     clearDeviceReceipts(sql, target.id, true);
     if (target.role === "admin") revokeRemoteAgents(sql, target.id, options);
     if (projectionRoles(role)) touchProjectionDay(sql, localDateString(options.now ?? Date.now()));
-    auditSecurity(sql, "device.role_change", { ...options, target: target.id, code: target.role + ":" + role });
+    auditSecurity(sql, "device.role_change", { ...options, target: target.id, code: (target.manage_shared ? "manage_shared" : target.role) + ":" + (manage ? "manage_shared" : role) });
     return { id: target.id, role };
   });
 }

@@ -79,6 +79,7 @@ struct ConversationAliasEditor: View {
         Spacer()
         Button(L10n.cancel, action: cancel).buttonStyle(.neutral).keyboardShortcut(.cancelAction).disabled(edit.busy)
         Button(L10n.save, action: save).buttonStyle(.accent).disabled(!edit.canSave)
+          .disabledWhileComposing()
       }
     }
     .padding(.vertical, 8)

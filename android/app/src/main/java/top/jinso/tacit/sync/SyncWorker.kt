@@ -40,7 +40,7 @@ internal class SyncWorker(context: Context, params: WorkerParameters) : Coroutin
 
         private var lastRecordTrigger: Long? = null
 
-        @Synchronized fun enqueue(context: Context, newRecord: Boolean = false, fromForeground: Boolean = false) {
+        @Synchronized fun enqueue(context: Context, newRecord: Boolean = false, fromForeground: Boolean = false, sharedWrite: Boolean = false) {
             if (newRecord) {
                 val now = SystemClock.elapsedRealtime()
                 if (lastRecordTrigger?.let { now - it < NEW_RECORD_DELAY_MS } == true) return
@@ -51,8 +51,8 @@ internal class SyncWorker(context: Context, params: WorkerParameters) : Coroutin
                 .setInitialDelay(if (newRecord) NEW_RECORD_DELAY_MS else 0, MILLISECONDS).build()
             // An open/network trigger can advance a delayed send. A new burst can queue behind
             // a running record-triggered job, so its last insert cannot be lost at job completion.
-            val lane = if (newRecord) "record" else if (fromForeground) "foreground" else "now"
-            val policy = if (newRecord) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP
+            val lane = if (sharedWrite) "edits" else if (newRecord) "record" else if (fromForeground) "foreground" else "now"
+            val policy = if (newRecord || sharedWrite) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP
             WorkManager.getInstance(context).enqueueUniqueWork("$TAG-$lane", policy, request)
         }
 

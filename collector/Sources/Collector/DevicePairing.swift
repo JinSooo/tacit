@@ -14,11 +14,14 @@ struct DeviceSettings: Decodable {
 
   enum Role: String, Decodable {
     case collect, view, admin, agent
+    // Presentation only. Never invite or update a device with this as its wire role.
+    case manageShared = "manage_shared"
 
     var title: String {
       switch self {
       case .collect: L10n.Settings.collectRole
       case .view: L10n.Settings.viewRole
+      case .manageShared: L10n.Settings.manageSharedRole
       case .admin: L10n.Settings.adminRole
       case .agent: L10n.Settings.aiTools
       }
@@ -28,6 +31,7 @@ struct DeviceSettings: Decodable {
       switch self {
       case .collect: L10n.Settings.collectRoleSummary
       case .view: L10n.Settings.viewRoleSummary
+      case .manageShared: L10n.Settings.manageSharedRoleSummary
       case .admin: L10n.Settings.adminRoleSummary
       case .agent: ""
       }
@@ -48,14 +52,26 @@ struct DeviceSettings: Decodable {
     let records: Int
     let pendingChanges: Int
     var role: Role?
+    var manageShared: Bool?
+
+    var displayRole: Role? {
+      platform == "android" && role == .view && manageShared == true ? .manageShared : role
+    }
+
+    func roleChange(_ next: Role) -> [String: Any] {
+      if next == .manageShared { return ["role": Role.view.rawValue, "manage_shared": true] }
+      if displayRole == .manageShared && next == .view { return ["role": next.rawValue, "manage_shared": false] }
+      return ["role": next.rawValue]
+    }
 
     func offeredRoles(isCurrent: Bool) -> [Role] {
       guard !isCurrent else { return [] }
-      // 手机只在采集和查看之间切换，不能成为管理设备（2026-11-24）。
+      // An omitted flag means an older hub or a caller that cannot grant access.
       if platform == "android" {
-        return switch role {
-        case .collect: [.view]
-        case .view: [.collect]
+        return switch displayRole {
+        case .collect: manageShared == nil ? [.view] : [.view, .manageShared]
+        case .view: manageShared == nil ? [.collect] : [.manageShared, .collect]
+        case .manageShared: [.view, .collect]
         default: []
         }
       }
@@ -64,7 +80,7 @@ struct DeviceSettings: Decodable {
       case .admin: [.view, .collect]
       case .view: [.collect]
       case .collect: [.view]
-      case .agent, nil: []
+      case .agent, .manageShared, nil: []
       }
     }
 

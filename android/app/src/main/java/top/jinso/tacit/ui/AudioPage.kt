@@ -507,7 +507,7 @@ import java.util.concurrent.CompletableFuture
                             actions = activityActions,
                         )
                         entry is PhoneTimelineEntry.Shared -> ProjectedTimelineRow(
-                            entry.segment.item, Modifier, visible, dim = (line as TimelineLine.Row).dim,
+                            entry.segment.item, Modifier, visible, dim = (line as TimelineLine.Row).dim, segment = entry.segment,
                         ) { onTimelineItem(entry, day, visibleDevice) }
                     }
                     if (entry is PhoneTimelineEntry.Shared) {

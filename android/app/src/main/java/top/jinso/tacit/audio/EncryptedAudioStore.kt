@@ -74,6 +74,8 @@ internal interface AudioStore {
     fun discard(clipId: String)
     fun prune(days: Int)
     fun save(vararg clips: JSONObject)
+    /** Persist one clip's new transcript and participant labels together under the audio lock. */
+    fun savePublication(clip: JSONObject, recordId: String?) = save(clip)
     /** Persists conversations, transcripts and "me" as they are in memory, plus the listed clips and voices. */
     fun commit(clips: Collection<JSONObject> = emptyList(), speakers: Collection<JSONObject> = emptyList())
     fun saveClip(clip: JSONObject)
@@ -162,9 +164,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     private fun checkReadable(id: String? = null) {
         check(!cutGate.unknown && id !in cutGate.ids) { "Audio replacement pending" }
         if (cutEpoch != cutGate.epoch) synchronized(indexLoadLock) {
-            loaded = null
-            preparedIndex = null
-            persisted = null
+            forgetIndex()
             cutEpoch = cutGate.epoch
         }
     }
@@ -174,6 +174,10 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     internal fun segmentFence(ids: List<String>, blocked: Boolean) {
         cutGate.fence(if (blocked) ids.toSet() else emptySet())
         if (blocked) ids.forEach(beforeRemoveClip)
+        forgetIndex()
+    }
+
+    private fun forgetIndex() {
         loaded = null
         preparedIndex = null
         persisted = null
@@ -577,6 +581,39 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             headChanges(head)
         }
     }
+    override fun savePublication(clip: JSONObject, recordId: String?) {
+        try {
+            if (recordId == null) save(clip) else appendPublication(clip, recordId)
+        } catch (error: Exception) {
+            // The caller already marked the live clip done. On rollback, re-read its durable
+            // prepared text and labels before another drain can mistake it for a success.
+            synchronized(indexLoadLock) { forgetIndex() }
+            throw error
+        }
+    }
+
+    private fun appendPublication(clip: JSONObject, recordId: String) {
+        val head = index
+        val known = persisted ?: return save(clip)
+        val rows = head.optJSONArray("transcripts") ?: return save(clip)
+        val conversationId = clip.getString("conversation")
+        // Only an ordinary append changes exactly these three rows. A duplicate, an earlier
+        // incomplete save or a legacy store still goes through full head reconciliation.
+        if (rows.length() != known.transcripts.size + 1 || recordId in known.transcripts ||
+            head.optJSONArray("conversations")?.length() != known.conversations.size ||
+            conversationId !in known.conversations) return save(clip)
+        val row = rows.getJSONObject(rows.length() - 1)
+        if (row.getString("recordId") != recordId || row.getString("clipId") != clip.audioClipId() ||
+            row.getString("conversationId") != conversationId) return save(clip)
+        val conversation = conversation(conversationId) ?: return save(clip)
+        writeDb {
+            clip(clipRow(clip))
+            transcript(TranscriptRow(row))
+            val json = conversation.toString()
+            if (known.conversations[conversationId] != json) conversation(ConversationRow(conversationId, json))
+        }
+    }
+
     override fun saveClip(clip: JSONObject) {
         index
         if (persisted == null) writeItem(META, clip) else writeDb { clip(clipRow(clip)) }

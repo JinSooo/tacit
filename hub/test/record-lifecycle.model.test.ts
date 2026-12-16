@@ -90,6 +90,19 @@ test("任意交错的入库、重复送达和删除之后，库里的记录与�
   }), { numRuns: 100 });
 }, 120_000);
 
+test("修正先于原文到达时，采集设备仍能撤下自己的孤立修正", () => {
+  const ctx = setup();
+  try {
+    const root = fixture({ source: "manual.note", body: "展签待核对。" });
+    const correction = fixture({ source: "manual.correction", corrects: root.id, body: "展签已核对。" });
+    expect(ctx.db.ingest([correction]).accepted).toBe(1);
+    expect(ctx.db.deleteMany([correction.id], "other")).toBe(0);
+    expect(ctx.db.deleteMany([correction.id], correction.device)).toBe(1);
+    expect(ctx.db.ingest([root, correction])).toMatchObject({ accepted: 1, duplicates: 1 });
+    expect(ctx.db.effective(root.id)?.body).toBe(root.body);
+  } finally { ctx.cleanup(); }
+});
+
 test("回归：原记录删掉后晚到的修正不入库，修正里的内容也搜不到", () => {
   const ctx = setup();
   try {

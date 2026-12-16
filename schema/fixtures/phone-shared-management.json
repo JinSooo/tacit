@@ -1,0 +1,9 @@
+{
+  "grant": {"role":"view","manage_shared":true},
+  "revoke": {"role":"view","manage_shared":false},
+  "enabled": {"role":"view","shared_revision":3},
+  "disabled": [{"role":"view"},{"role":"view","shared_revision":0},{"role":"collect","shared_revision":3},{"role":"admin","shared_revision":3}],
+  "record": {"id":"01JV0000000000000000000008","device":"mac","source":"manual.note","title":"布展","body":"木马停在西廊。"},
+  "correction": "木马移到了长廊。",
+  "newer": "木马移到了南门。"
+}

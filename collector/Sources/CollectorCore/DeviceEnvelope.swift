@@ -172,14 +172,15 @@ public enum DeviceJSON: Codable, Equatable, Sendable {
     let container = try decoder.singleValueContainer()
     if container.decodeNil() {
       self = .null
+    } else if let string = try? container.decode(String.self) {
+      // 一页记录绝大部分字段是文字，避免每个字段都先抛三次类型错误。
+      self = .string(string)
     } else if let bool = try? container.decode(Bool.self) {
       self = .bool(bool)
     } else if let int = try? container.decode(Int64.self) {
       self = .int(int)
     } else if let double = try? container.decode(Double.self) {
       self = .double(double)
-    } else if let string = try? container.decode(String.self) {
-      self = .string(string)
     } else if let array = try? container.decode([DeviceJSON].self) {
       self = .array(array)
     } else if let object = try? container.decode([String: DeviceJSON].self) {
@@ -724,18 +725,31 @@ public enum DeviceEnvelope {
     recipientPrivateKey: Curve25519.KeyAgreement.PrivateKey,
     hubPublicKey: Curve25519.KeyAgreement.PublicKey
   ) throws -> DeviceResponsePayload {
+    try decodeResponse(authenticatedResponse(wireData: wireData, requestNonce: requestNonce,
+      recipientPrivateKey: recipientPrivateKey, hubPublicKey: hubPublicKey))
+  }
+
+  static func authenticatedResponse(
+    wireData: Data,
+    requestNonce: String,
+    recipientPrivateKey: Curve25519.KeyAgreement.PrivateKey,
+    hubPublicKey: Curve25519.KeyAgreement.PublicKey
+  ) throws -> Data {
     let envelope: DeviceResponseEnvelope
     do {
       envelope = try JSONDecoder().decode(DeviceResponseEnvelope.self, from: wireData)
     } catch {
       throw DeviceClientError.invalidEnvelope("响应信封 JSON 格式无效")
     }
-    let plaintext = try openResponseEnvelope(
+    return try openResponseEnvelope(
       envelope,
       requestNonce: requestNonce,
       recipientPrivateKey: recipientPrivateKey,
       hubPublicKey: hubPublicKey
     )
+  }
+
+  static func decodeResponse(_ plaintext: Data) throws -> DeviceResponsePayload {
     let wire: DevicePlaintextResponseWire
     do {
       wire = try JSONDecoder().decode(DevicePlaintextResponseWire.self, from: plaintext)

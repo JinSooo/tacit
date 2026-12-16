@@ -35,7 +35,7 @@ import { relaySchema } from "./devices/relay-store.ts";
 import { ensureDraftCorrectionProjections, ensureTimelineCorrectionProjections, projectionSchema, projectionWithdrawal, scheduleProjectionDraft, touchProjectionDay } from "./devices/projection-store.ts";
 import { deviceRoleSchema, pruneSecurityAudit, securityEventsSchema } from "./security-audit.ts";
 import { ensureHistoryExclusionChanges } from "./devices/history-import.ts";
-import { deviceSchema } from "./devices/store.ts";
+import { deviceSchema, sharedManagementSchema } from "./devices/store.ts";
 import { androidAudioOwners, summaryExclusionSyncSchema } from "./devices/summary-exclusions.ts";
 import { excludedDistillRoot, markDistillExclusions } from "./distill/segment-exclusion.ts";
 import { runtimeSchema, runtimeBodySchema, expireSnapshots, eraseSnapshots, purgeSnapshotBodies, sanitizeStoredModelErrors } from "./runtime-log.ts";
@@ -283,6 +283,7 @@ export class HubDB {
             PRAGMA user_version=17;`);
         }
         if (version < 18) this.db.exec(securityEventsSchema);
+        this.db.exec(sharedManagementSchema);
         ensureHistoryExclusionChanges(this.db);
         if (version < 19) this.db.pragma("user_version=19");
         this.db.exec(summaryExclusionSyncSchema);
@@ -416,7 +417,9 @@ export class HubDB {
       if (matchingAudio) result.verified_duplicates = 0;
       const excluded = new Set<string>();
       const android = device !== undefined && platform === "android";
-      const owner = this.db.prepare("SELECT 1 FROM records WHERE id=? AND device=?");
+      // Authoring a correction never grants ownership of another device's original.
+      const owner = this.db.prepare(`SELECT 1 FROM records r WHERE r.id=? AND
+        EXISTS (SELECT 1 FROM records root WHERE root.id=(${recordRoot("r")}) AND root.device=?)`);
       const correction = this.db.prepare(`
         INSERT INTO device_changes(device,kind,record_id,created_at)
         SELECT DISTINCT r.device,'correction',?,? FROM records r JOIN devices d ON d.id=r.device WHERE r.id IN (?,?)
@@ -765,6 +768,18 @@ export class HubDB {
     return { changes, cursor: rows.at(-1)?.seq ?? cursor, more };
   }
 
+  /** Compare under the same write transaction as the mutation, including HTTP requests. */
+  withRecordVersion<T>(id: unknown, expected: unknown, change: (current: StoredRecord | null) => T): T {
+    if (expected === undefined) return change(null);
+    if (typeof id !== "string" || typeof expected !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(expected))
+      throw new InputError("记录版本无效");
+    return this.db.transaction(() => {
+      const current = this.effective(id);
+      if (!current || current.id !== expected) throw new WireError(409, "记录已更新，请重新查看后再确认");
+      return change(current);
+    })();
+  }
+
   delete(id: string): boolean { return this.deleteMany([id]) > 0; }
 
   private recentDeletion(minutes: unknown, end: number) {
@@ -903,7 +918,11 @@ const deletionTargets = `WITH RECURSIVE line_dependencies(id, previous) AS MATER
   SELECT id,coalesce(json_extract(context,'${lineRevisionPath}'),json_extract(context,'${speakerRevisionPath}'))
   FROM records WHERE source='manual.correction' AND context IS NOT NULL
 ), targets(id) AS (
-  SELECT id FROM records WHERE id IN (SELECT value FROM json_each(?)) AND (? IS NULL OR device=?)
+  SELECT r.id FROM records r WHERE r.id IN (SELECT value FROM json_each(?)) AND
+    -- A device may retract its own out-of-order correction before its root arrives.
+    -- Once the root exists, a correction about another device cannot confer ownership.
+    (? IS NULL OR (r.device=? AND NOT EXISTS (
+      SELECT 1 FROM records root WHERE root.id=(${recordRoot("r")}) AND root.device<>r.device)))
   UNION
   SELECT r.id FROM targets t CROSS JOIN records r INDEXED BY records_corrects ON r.corrects=t.id WHERE r.source='manual.correction'
   UNION

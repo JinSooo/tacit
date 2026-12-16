@@ -166,7 +166,19 @@ internal class DeviceClient(
             removed = true
             throw DeviceRemoved()
         }
-        if (reply.status != 200) throw DeviceStatus(reply.status, op)
+        if (reply.status != 200) {
+            // A captive portal or proxy can reply before the Mac does. Only the encrypted reply
+            // below can say that a grant, a shared record or its version is gone.
+            val unconfirmed = when (op) {
+                // Keep the safety stop for rate-limited deletes, including a plain HTTP 429.
+                "shared.write" -> reply.status in 400..499 && reply.status != 429
+                "relay" -> reply.status == 400 || reply.status == 404
+                "projection.pull", "projection.ack", "records.get", "history.shared" -> reply.status == 403
+                else -> false
+            }
+            if (unconfirmed) throw IOException("Unconfirmed device response")
+            throw DeviceStatus(reply.status, op)
+        }
         return protocol.response(op, protocol.open(reply.body, request.nonce))
     }
 

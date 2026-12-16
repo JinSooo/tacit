@@ -36,7 +36,7 @@ internal class TimelineSync(private val cache: TimelineCache, private val now: (
         while (true) {
             try {
                 val previous = cache.cursor
-                val page = send("projection.pull", previous.pullBody())
+                val page = send("projection.pull", previous.pullBody().put("shared_history", 1))
                 when (applyPage(page, previous)) {
                     TimelinePage.REVOKED -> return null
                     TimelinePage.RESET -> if (++resets >= 3) return null
@@ -74,7 +74,8 @@ internal class TimelineSync(private val cache: TimelineCache, private val now: (
             cache.reset(epoch)
             return TimelinePage.RESET
         }
-        cache.apply(epoch, page.integer("cursor"), page.getJSONArray("changes"), syncedAt = if (more) null else now())
+        cache.apply(epoch, page.integer("cursor"), page.getJSONArray("changes"), syncedAt = if (more) null else now(),
+            sharedHistory = page.opt("original_prefetch") == true && page.optInt("shared_history") == 1)
         if (!more) return TimelinePage.COMPLETE
         check(cache.cursor != previous)
         return TimelinePage.MORE
@@ -133,6 +134,8 @@ internal data class TimelineOriginal(
     val end: Instant? = null,
     val cacheable: Boolean = false,
     val bodyTruncated: Boolean = false,
+    // Absent on a legacy preview. Never infer a write version from the root ID.
+    val versionId: String? = null,
 )
 
 private data class TimelineOriginalVersion(
@@ -161,7 +164,8 @@ private data class TimelineOriginalVersion(
  * Assemble complete versions before handing them to the caller. A corrected record shows its latest correction.
  */
 internal suspend fun readTimelineOriginals(
-    ids: Set<String>, pinnedVersion: String? = null, prefetch: Boolean = false, send: TimelineRequest,
+    ids: Set<String>, pinnedVersion: String? = null, prefetch: Boolean = false, archiveForDevice: String? = null,
+    localDevice: String? = archiveForDevice, send: TimelineRequest,
 ): List<TimelineOriginal> {
     fun start(record: JSONObject) = OffsetDateTime.parse(record.getString("t_start")).toInstant()
     var retries = 0
@@ -172,8 +176,8 @@ internal suspend fun readTimelineOriginals(
         try {
             for (batch in ids.chunked(TIMELINE_ORIGINAL_BATCH)) {
                 val body = JSONObject().put("ids", JSONArray(batch)).put("include_corrections", true)
-                if (prefetch) body.put("exclude_body_sources", JSONArray(metadataOnlySources))
-                    .put("max_body_chars", PREFETCH_BODY_CHARS)
+                if (prefetch || archiveForDevice != null) body.put("exclude_body_sources", JSONArray(metadataOnlySources))
+                if (prefetch) body.put("max_body_chars", PREFETCH_BODY_CHARS)
                 var cursor: String? = null
                 do {
                     val page = send("records.get", body.put("cursor", cursor))
@@ -184,6 +188,7 @@ internal suspend fun readTimelineOriginals(
                         for (version in corrections ?: listOf(record)) {
                             if (version.opt("cacheable") != true) uncacheable.add(id)
                             if (version.optBoolean("redacted_private")) continue
+                            if (corrections == null && !record.canArchiveOriginal(localDevice)) uncacheable.add(id)
                             if (corrections == null) records.getOrPut(id) {
                                 TimelineOriginal(id, record.getString("source"), record.optionalString("title").orEmpty(), "", start(record),
                                     app = record.optJSONObject("context")?.optionalString("app"),
@@ -212,8 +217,8 @@ internal suspend fun readTimelineOriginals(
                 val previous = previousTranscriptEdits(record.id, byId.getValue(current.key.second), byId::get)
                 record.copy(body = current.value.body.toString(), previousLines = previous.texts, previousSpeakers = previous.speakers,
                     relisten = current.value.relisten.toMap(), bodyExpired = current.value.bodyExpired,
-                    cacheable = record.id !in uncacheable && !record.source.startsWith("android."),
-                    bodyTruncated = current.value.bodyTruncated)
+                    cacheable = record.id !in uncacheable,
+                    bodyTruncated = current.value.bodyTruncated, versionId = current.key.second)
             }
         } catch (error: DeviceStatus) {
             if (error.status != 409 || retries++ >= 2) throw error

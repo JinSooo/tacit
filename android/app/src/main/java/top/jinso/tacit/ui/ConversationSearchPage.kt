@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -36,6 +37,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.R
 import top.jinso.tacit.TacitApp
@@ -76,6 +79,16 @@ internal fun askScopeText(viewer: SyncDestination?, answeredBy: AskScope? = null
     null -> if (viewer != null) R.string.search_ask_computer else R.string.search_ask_phone
 }
 
+internal fun emptySearchText(reader: SyncDestination?, pendingHistory: String?, upToDate: Boolean): Int? = when {
+    reader != null && pendingHistory == "${reader.hub}:${reader.device}" -> R.string.search_history_incomplete
+    // The last page may contain the first match. Check it before announcing a definitive miss.
+    reader != null && !upToDate -> null
+    else -> R.string.search_no_results
+}
+
+// A historical day can arrive after all the original text, or vice versa.
+private data class TimelineSearchInput(val days: Map<LocalDate, LocalTimelineDay>, val revision: Long)
+
 internal class ConversationSearchState {
     val list = LazyListState()
     var query by mutableStateOf("")
@@ -99,6 +112,7 @@ internal fun ConversationSearchPage(
     timelineDays: Map<LocalDate, LocalTimelineDay> = emptyMap(),
     localRootIds: Set<String> = emptySet(),
     onTimelineHit: (String, LocalDate) -> Unit = { _, _ -> },
+    onOriginalHit: (SearchOriginalSelection) -> Unit = {},
     sync: SyncCoordinator = app.sync,
 ) {
     val strings = uiStrings()
@@ -112,13 +126,13 @@ internal fun ConversationSearchPage(
     val phrase = state.query.trim()
     val network = rememberAskNetwork(app, active)
     val syncVersion by vault.syncChanges.collectAsState()
-    val configured by produceState(Pair<SyncDestination?, Boolean>(null, false), vault, revision.vault, syncVersion) {
+    val configured by produceState<Pair<SyncDestination?, Boolean>?>(null, vault, revision.vault, syncVersion) {
         value = withContext(Dispatchers.IO) { vault.syncConnection().askViewer() to (vault.summaryModel().configuredAskModel() != null) }
     }
-    val pairedViewer = configured.first?.takeIf { network != null }
+    val pairedViewer = configured?.first?.takeIf { network != null }
     var computerUnavailable by remember(pairedViewer, network, syncVersion) { mutableStateOf(false) }
     val viewer = pairedViewer?.takeUnless { computerUnavailable }
-    val canAsk = showAskButton(viewer, configured.second)
+    val canAsk = showAskButton(viewer, configured?.second == true)
     val scope = rememberCoroutineScope()
     val askSession = remember { AskSession() }
     var askJob by remember { mutableStateOf<Job?>(null) }
@@ -139,7 +153,7 @@ internal fun ConversationSearchPage(
         if (!active) clearAsk()
         onDispose { clearAsk() }
     }
-    LaunchedEffect(configured.first, invalidation) {
+    LaunchedEffect(configured?.first, invalidation) {
         val answeredBy = answerScope as? AskScope.Computer
         if (answeredBy != null) clearAsk()
         else askSession.clearComputerHistory()
@@ -170,6 +184,58 @@ internal fun ConversationSearchPage(
         if (state.query.trim() == phrase && vault.changes.value == revision.vault && audio.changes.value == revision.audio &&
             (hits != null || visible?.days == null)) {
             state.result = ConversationSearchResult(phrase, revision, zone, hits)
+        }
+    }
+    // Stay offline even while a computer is reachable. A withdrawal must clear the old words immediately.
+    val originalRevision by sync.originalRevision.collectAsState()
+    val withdrawal by sync.originalWithdrawal.collectAsState()
+    val reader = configured?.first
+    val hasShared = reader != null || timelineDays.isNotEmpty()
+    val latest by rememberUpdatedState(TimelineSearchInput(timelineDays, originalRevision))
+    var shared by remember(phrase, zone, localRootIds, invalidation, reader, withdrawal) {
+        mutableStateOf<List<TimelineSearchHit>?>(null)
+    }
+    var emptyAt by remember(phrase, invalidation, reader, withdrawal) { mutableStateOf<TimelineSearchInput?>(null) }
+    var searchFailed by remember(phrase, reader, retry) { mutableStateOf(false) }
+    val asking = askJob != null || askReply != null || askError != null
+    LaunchedEffect(active, asking, phrase, zone, localRootIds, invalidation, reader, withdrawal, retry, hasShared) {
+        if (!active || asking || phrase.isEmpty() || !hasShared) return@LaunchedEffect
+        if (visible == null) delay(240)
+        // New pages in a background download keep the last good results visible. Withdrawals clear them immediately.
+        snapshotFlow { latest }.conflate().collect { input ->
+            fun changed() = input != latest
+            suspend fun hits(matches: Map<String, OriginalMatch>) = withContext(Dispatchers.Default) {
+                findTimelineSegments(input.days, localRootIds, phrase, matches, zone)
+            }
+            try {
+                val matches = if (reader == null) emptyMap() else sync.searchTimelineOriginals(
+                    reader, phrase, localRootIds, more = { page: Map<String, OriginalMatch> ->
+                        val results = hits(page).take(page.size)
+                        withContext(Dispatchers.Main.immediate) {
+                            shared = results
+                            searchFailed = false
+                            // Suspend between pages, holding neither the cache monitor nor the vault.
+                            snapshotFlow {
+                                changed() || (state.list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) >= results.size - 8
+                            }.first { it }
+                            !changed()
+                        }
+                    },
+                ) { it.matchingQuote(phrase) }
+                if (changed()) return@collect
+                val results = hits(matches)
+                if (!changed()) {
+                    emptyAt = input.takeIf { results.isEmpty() }
+                    shared = results
+                    searchFailed = false
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The user's own recordings and synced timeline titles still work if the text index fails.
+                shared = hits(emptyMap())
+                searchFailed = true
+            }
         }
     }
     val focus = remember { FocusRequester() }
@@ -279,10 +345,10 @@ internal fun ConversationSearchPage(
             canSubmit = askJob == null && validAskQuestion(phrase), onAsk = ::submitAsk,
             onBack = { keyboard?.hide(); onBack() }, onSearch = { keyboard?.hide() },
             placeholder = strings.text(
-                if (timelineDays.isEmpty()) R.string.search_phone_conversations else R.string.search_phone_and_timeline,
+                if (!hasShared) R.string.search_phone_conversations else R.string.search_phone_and_timeline,
             ),
         )
-        if (askJob != null || askReply != null || askError != null) {
+        if (asking) {
             AskPanel(askJob != null, askReply, askError, canAsk, askScopeText(viewer, answerScope), onCancel = ::clearAsk, onFollowUp = {
                 askReply = null
                 askError = null
@@ -293,28 +359,22 @@ internal fun ConversationSearchPage(
             }, onCite = ::openCitation)
             return@Column
         }
-        if (visible == null) return@Column
-        val days = visible.days
-        // The computer's timeline the home page shows is searched too, so what you just read can be found again.
-        val timelineHits = remember(phrase, timelineDays, localRootIds) { findTimelineSegments(timelineDays, localRootIds, phrase) }
-        if (days == null) {
+        val days = visible?.days.orEmpty()
+        val timelineHits = shared.orEmpty()
+        val failed = (visible != null && visible.days == null) || searchFailed
+        if (failed) {
             ReadRetryRow(strings.text(R.string.operation_failed), {
                 app.recentOperations.record(DiagnosticButton.RETRY)
                 state.result = null
                 retry++
             },
                 Modifier.padding(horizontal = 20.dp, vertical = 24.dp))
-        } else if (days.isEmpty() && timelineHits.isEmpty()) {
-            Column(Modifier.padding(horizontal = 20.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    strings.text(R.string.search_no_results),
-                    style = MaterialTheme.typography.titleLarge, color = tacitColors.muted, fontFamily = FontFamily.Serif,
-                )
-                if (canAsk) Box(Modifier.offset(x = (-12).dp)) {
-                    TextAction(strings.text(askScopeText(viewer)), ::submitAsk,
-                        enabled = askJob == null && validAskQuestion(phrase), color = tacitColors.accent)
-                }
-            }
+        }
+        if (days.isEmpty() && timelineHits.isEmpty()) {
+            if (failed || visible == null || configured == null || (hasShared && shared == null)) return@Column
+            val pending by sync.pendingHistory.collectAsState()
+            EmptySearchResults(reader, pending, emptyAt == latest,
+                if (canAsk) askScopeText(viewer) else null, validAskQuestion(phrase), ::submitAsk)
         } else LazyColumn(
             state = state.list, contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
         ) {
@@ -331,11 +391,11 @@ internal fun ConversationSearchPage(
                     )
                 }
                 val rows = phoneByDay[date].orEmpty().map { it.conversation.start to it } +
-                    timelineByDay[date].orEmpty().map { it.segment.item.start.toEpochMilli() to it }
+                    timelineByDay[date].orEmpty().map { it.start.toEpochMilli() to it }
                 items(rows.sortedByDescending { it.first }.map { it.second }, key = { hit ->
                     when (hit) {
                         is ConversationSearchHit -> "conversation-${hit.conversation.key}"
-                        is TimelineSearchHit -> hit.entryKey
+                        is TimelineSearchHit -> hit.resultKey
                         else -> hit.hashCode()
                     }
                 }) { hit ->
@@ -350,12 +410,30 @@ internal fun ConversationSearchPage(
                         is TimelineSearchHit -> SearchTimelineRow(hit) {
                             if (active && state.query.trim() == phrase) {
                                 keyboard?.hide()
-                                onTimelineHit(hit.entryKey, hit.date)
+                                val original = hit.original
+                                if (original == null) onTimelineHit(hit.entryKey, hit.date)
+                                else if (reader != null) onOriginalHit(SearchOriginalSelection(reader, original.id, phrase))
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun EmptySearchResults(
+    reader: SyncDestination?, pendingHistory: String?, upToDate: Boolean,
+    askLabel: Int?, canSubmit: Boolean, onAsk: () -> Unit,
+) {
+    val message = emptySearchText(reader, pendingHistory, upToDate) ?: return
+    val strings = uiStrings()
+    Column(Modifier.padding(horizontal = 20.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(strings.text(message), style = MaterialTheme.typography.titleLarge,
+            color = tacitColors.muted, fontFamily = FontFamily.Serif)
+        if (askLabel != null) Box(Modifier.offset(x = (-12).dp)) {
+            TextAction(strings.text(askLabel), onAsk, enabled = canSubmit, color = tacitColors.accent)
         }
     }
 }
@@ -415,20 +493,23 @@ internal fun ConversationSearchInput(
 @Composable
 private fun SearchTimelineRow(hit: TimelineSearchHit, onClick: () -> Unit) {
     val format = uiFormat()
-    val item = hit.segment.item
     val accent = tacitColors.accent
     fun marked(text: String, range: IntRange?) = buildAnnotatedString {
         append(text)
         if (range != null) addStyle(SpanStyle(color = accent, background = accent.copy(alpha = 0.14f)), range.first, range.last + 1)
     }
-    val lead = hit.snippet?.let { marked(it.text, it.highlight) } ?: marked(item.title, hit.titleMatch)
-    val under = if (hit.snippet != null) marked(item.title, hit.titleMatch) else marked(item.description, null)
+    val lead = hit.snippet?.let { marked(it.text, it.highlight) } ?: marked(hit.title, hit.titleMatch)
+    val under = when {
+        hit.segment == null && hit.original?.bodyRange == null -> AnnotatedString("")
+        hit.snippet != null -> marked(hit.title, hit.titleMatch)
+        else -> marked(hit.description, null)
+    }
     TimelineRowLayout(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
-            .clearAndSetSemantics { contentDescription = listOf(format.clock(item.start.toEpochMilli()), item.title, item.description)
+            .clearAndSetSemantics { contentDescription = listOfNotNull(format.clock(hit.start.toEpochMilli()), hit.title, hit.original?.snippet?.text ?: hit.description)
                 .filter(String::isNotBlank).joinToString(", ") }
             .padding(vertical = 12.dp),
-        from = format.clock(item.start.toEpochMilli()), to = null, onAxis = false,
+        from = format.clock(hit.start.toEpochMilli()), to = null, onAxis = false,
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(lead, color = tacitColors.readingBody, style = readingTextStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -437,7 +518,7 @@ private fun SearchTimelineRow(hit: TimelineSearchHit, onClick: () -> Unit) {
                     color = if (hit.snippet != null) tacitColors.ink else tacitColors.muted,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 else Spacer(Modifier.weight(1f))
-                item.sources.firstOrNull()?.let { SourceIcon(it) }
+                hit.source?.let { SourceIcon(it) }
             }
         }
     }

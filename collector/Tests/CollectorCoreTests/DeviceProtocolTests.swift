@@ -3,6 +3,14 @@ import Foundation
 import Testing
 @testable import CollectorCore
 
+@Test func deviceRecordPagesKeepTextDistinctFromNumbersAndBooleans() throws {
+  let json = Data(#"{"fields":["0001","true","1.5","",true,0,9007199254740993,1.5,null,{"body":"原文"}]}"#.utf8)
+  let fields = try JSONDecoder().decode([String: DeviceJSON].self, from: json)
+  #expect(fields["fields"] == .array([.string("0001"), .string("true"), .string("1.5"), .string(""),
+                                     .bool(true), .int(0), .int(9007199254740993), .double(1.5), .null,
+                                     .object(["body": .string("原文")])]))
+}
+
 private struct FixtureFile: Decodable {
   struct KeyMaterial: Decodable {
     let hub_id: String?

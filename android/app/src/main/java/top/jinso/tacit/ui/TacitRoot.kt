@@ -38,6 +38,10 @@ import top.jinso.tacit.sync.deviceKind
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.sync.MacStatus
 import top.jinso.tacit.sync.TimelineSnapshot
+import top.jinso.tacit.data.SharedGrant
+import top.jinso.tacit.sync.SharedWrite
+import top.jinso.tacit.sync.pendingSharedWrites
+import top.jinso.tacit.data.sharedGrant
 import top.jinso.tacit.sync.localDays
 import top.jinso.tacit.ui.components.*
 import top.jinso.tacit.ui.onboarding.*
@@ -66,7 +70,7 @@ internal fun TacitRoot(
     val conversation = reading.conversation
     val search = reading.search
     val searchTarget = reading.searchTarget
-    var askOriginal by remember { mutableStateOf<AskOriginalSelection?>(null) }
+    var askOriginal by remember { mutableStateOf<OriginalSelection?>(null) }
     val destination = mac?.destination
     LaunchedEffect(mac != null, destination) {
         if (mac != null && askOriginal?.destination != destination) askOriginal = null
@@ -173,6 +177,8 @@ internal fun TacitRoot(
     val open = detail != null || conversation.isNotEmpty() || timelineItem != null || askOriginal != null || search != null
     BackHandler(open) { back() }
     if (openAttempt == 0 && vault == null && !locked && waitingForFirstContent()) return@TacitTheme
+    val sharedActions = if (!locked && vault != null)
+        sharedEditDialogs(app, mac?.grant, mac?.conflict, timeline.invalidation, timelineDays, ::notify) else null
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = tacitColors.paper,
@@ -187,7 +193,7 @@ internal fun TacitRoot(
                 store == null -> Page(PageKind.LOADING)
                 detail != null -> Page(PageKind.RECORD, detail.id)
                 conversation.isNotEmpty() -> Page(PageKind.CONVERSATION, searchTarget?.recordId)
-                askOriginal != null -> Page(PageKind.ASK_ORIGINAL, askOriginal?.evidence?.versionId, askOriginal?.destination)
+                askOriginal != null -> Page(PageKind.ASK_ORIGINAL, askOriginal?.key, askOriginal?.destination)
                 // Opened from search it is one level deeper, so it pushes in over the results and comes back to them.
                 timelineItem != null -> Page(if (search != null) PageKind.SEARCH_TIMELINE else PageKind.TIMELINE, timelineItem.key, destination)
                 search != null -> Page(PageKind.SEARCH)
@@ -196,7 +202,7 @@ internal fun TacitRoot(
                 }
             val reduceMotion = LocalReduceMotion.current
             val places = rememberSaveableStateHolder()
-            SharedTransitionLayout { CompositionLocalProvider(LocalPageTransitions provides this) { AnimatedContent(
+            SharedTransitionLayout { CompositionLocalProvider(LocalPageTransitions provides this, LocalSharedActions provides sharedActions) { AnimatedContent(
                 current,
                 transitionSpec = { pageTransform(initialState.kind.depth, targetState.kind.depth, reduceMotion) },
                 label = "page",
@@ -208,7 +214,7 @@ internal fun TacitRoot(
                 val shownConversation = rememberLatest(conversation.takeIf { page.kind == PageKind.CONVERSATION && it.isNotEmpty() })
                 val shownTarget = rememberLatest(searchTarget?.takeIf { page.kind == PageKind.CONVERSATION && it.recordId == page.id })
                 val shownAskOriginal = rememberLatest(askOriginal?.takeIf {
-                    page.kind == PageKind.ASK_ORIGINAL && page.destination == it.destination && page.id == it.evidence.versionId
+                    page.kind == PageKind.ASK_ORIGINAL && page.destination == it.destination && page.id == it.key
                 })
                 val shownSearch = rememberLatest(search?.takeIf { page.kind == PageKind.SEARCH })
                 val shownItem = rememberLatest(timelineItem?.takeIf {
@@ -279,13 +285,14 @@ internal fun TacitRoot(
                                 },
                                 timelineDays = timelineDays.takeIf { recorded != null }.orEmpty(),
                                 localRootIds = recorded?.localRootIds.orEmpty(),
+                                onOriginalHit = { askOriginal = it },
                                 onTimelineHit = { key, date ->
                                     destination?.let { selectedItem = SharedTimelineSelection(key, date, null, it) }
                                 },
                             )
                         }
                         page.kind == PageKind.ASK_ORIGINAL -> if (shownAskOriginal != null && destination == shownAskOriginal.destination) {
-                            AskOriginalDetail(app, shownAskOriginal, timeline.invalidation, ::back)
+                            SelectedOriginalDetail(app.sync, shownAskOriginal, timeline.invalidation, ::back)
                         }
                         page.kind.timeline -> if (shownItem != null) {
                             // Once a connection or segment is withdrawn, drop its originals even during page exit.
@@ -356,7 +363,9 @@ private data class SharedTimelineSelection(
     val key: String, val day: LocalDate, val device: String?, val destination: SyncDestination,
 )
 
-private data class ConnectionSummary(val status: MacStatus, val destination: SyncDestination?)
+private data class ConnectionSummary(
+    val status: MacStatus, val destination: SyncDestination?, val grant: SharedGrant?, val conflict: SharedWrite?,
+)
 
 @Composable
 private fun rememberConnection(app: TacitApp, vault: Vault?, resumed: Int) =
@@ -364,8 +373,12 @@ private fun rememberConnection(app: TacitApp, vault: Vault?, resumed: Int) =
         if (vault != null) merge(vault.changes, vault.syncChanges).collect {
             try {
                 val status = app.sync.status(includeReasons = false)
-                val destination = withContext(Dispatchers.IO) { vault.syncConnection().liveDestination() }
-                value = ConnectionSummary(status, destination)
+                value = withContext(Dispatchers.IO) {
+                    val connection = vault.syncConnection()
+                    val grant = connection.sharedGrant()
+                    val conflict = if (grant == null) null else vault.pendingSharedWrites(blocked = true, limit = 1).firstOrNull()
+                    ConnectionSummary(status, connection.liveDestination(), grant, conflict)
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {

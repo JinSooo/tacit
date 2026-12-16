@@ -1,0 +1,19 @@
+{
+  "now": "2026-12-15T06:00:00Z",
+  "records": [
+    {"id":"01JV0000000000000000000001","device":"mac","source":"manual.note","t_start":"2025-03-01T08:00:00Z","title":"展厅交接","body":"风铃放在东门。"},
+    {"id":"01JV0000000000000000000002","device":"mac","source":"manual.correction","t_start":"2025-03-02T08:00:00Z","corrects":"01JV0000000000000000000001","title":"展厅交接","body":"风铃改放在北门。"},
+    {"id":"01JV0000000000000000000003","device":"mac","source":"manual.note","t_start":"2026-12-15T05:10:00Z","title":"布展","body":"午后核对标签。"},
+    {"id":"01JV0000000000000000000004","device":"mac","source":"mac.screen","t_start":"2026-12-15T05:30:00Z","title":"风车图纸","body":"未公布的图纸正文。"},
+    {"id":"01JV0000000000000000000005","device":"mac","source":"manual.note","t_start":"2025-02-01T06:00:00Z","title":"内部记录","body":"仅自己可见。","sensitivity":"private"}
+  ],
+  "history": {
+    "capability": 1,
+    "header": {"id":"01JV0000000000000000000001","version_id":"01JV0000000000000000000002","source":"manual.note","device":"mac","date":"2025-03-01"},
+    "day": {"date":"2025-03-01","drafts":[{"id":"history-1","title":"展厅交接","excerpt":"风铃改放在北门。","t_start":"2025-03-01T08:00:00Z","t_end":"2025-03-01T08:00:00Z","sources":["manual.note"],"devices":["mac"],"record_ids":["01JV0000000000000000000001"],"late":true}]}
+  },
+  "audio": [
+    {"id":"01JV0000000000000000000006","device":"android-abcd2345","source":"android.audio","source_ref":"01JV0000000000000000000016","t_start":"2025-03-01T08:06:00Z","title":"借阅","body":"我：本机有纸卡。","capture":{"method":"asr"}},
+    {"id":"01JV0000000000000000000007","device":"android-efgh2345","source":"android.audio","source_ref":"01JV0000000000000000000017","t_start":"2025-03-01T08:07:00Z","title":"布置","body":"我：另一台的紫色花盆。","capture":{"method":"asr"}}
+  ]
+}

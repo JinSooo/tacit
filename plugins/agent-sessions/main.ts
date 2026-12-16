@@ -11,7 +11,7 @@ import { readEvents } from "./json-lines.ts";
 import { clampTitle, parsePluginArgs, toLocalIso, ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 import { messageBuffer, type BufferedMessage, type Message, type Position } from "./message-buffer.ts";
 import { adapters, adaptersByCheckpointKey } from "./adapters/index.ts";
-import type { DatabaseProgress, SessionDirectories } from "./adapters/types.ts";
+import type { DatabaseProgress, SessionAdapter, SessionDirectories } from "./adapters/types.ts";
 
 const HOUR = 3_600_000;
 // 有明确的最终回复就输出，否则等安静满 3 分钟或最早的消息等满 15 分钟。
@@ -41,7 +41,7 @@ function inRecoveryWindow(hour: number, window: RecoveryWindow) {
 }
 export interface Options extends SessionDirectories {
   device: string; platform?: NodeJS.Platform; pathExists?: (file: string) => boolean; lang?: Lang; now?: number;
-  since?: number; state?: State; confirmed?: string[]; excludeDirs?: string[]; pauses?: SessionPauses;
+  since?: number; state?: State; confirmed?: string[]; suppressed?: string[]; excludeDirs?: string[]; pauses?: SessionPauses;
   onRecord?: (record: RecordV1, receipt: SessionReceipt) => void | Promise<void>;
   onWarning?: (message: string) => void; onDiagnostics?: (warnings: SessionWarnings) => void;
   onScan?: (scan: SessionScan) => void;
@@ -49,6 +49,58 @@ export interface Options extends SessionDirectories {
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const messageHash = ({ time, role, text }: Message) => digest([time, role, text]);
+
+// Receipts bind the source session, millisecond, speaker and text. Check the
+// provider's message ID against the already scanned prefix as well. Never turn a
+// path supplied by a fork into a filename, or read outside the current project.
+function parentMessages(files: State["files"], confirmed: ReadonlySet<string>) {
+  const sources = new Map<string, [string, FileProgress][]>();
+  for (const [file, progress] of Object.entries(files)) {
+    if (!progress.session || progress.skipped || !progress.offset) continue;
+    const entries = sources.get(progress.session) ?? [];
+    entries.push([file, progress]);
+    sources.set(progress.session, entries);
+  }
+  const cache = new Map<string, Map<string, string | null>>();
+  return async (adapter: SessionAdapter, file: string, key: string, id: string, hash: string) => {
+    if (!adapter.messageId) return false;
+    const directory = path.dirname(file);
+    const group = JSON.stringify([key, directory]);
+    let messages = cache.get(group);
+    if (!messages) {
+      messages = new Map();
+      // A failed or incomplete read must not leave a partial set of proofs.
+      // A later line could have made one of the earlier matches ambiguous.
+      cache.set(group, new Map());
+      for (const [parent, prior] of sources.get(key) ?? []) {
+        if (path.dirname(parent) !== directory || !parent.endsWith(".jsonl")) continue;
+        try {
+          const stat = fs.lstatSync(parent);
+          if (!stat.isFile() || prior.identity !== `${stat.dev}:${stat.ino}` || stat.size < prior.size ||
+              stat.size === prior.size && stat.mtimeMs !== prior.mtime) return false;
+          let read = 0;
+          for await (const { event, damaged, end } of readEvents(parent, 0, prior.offset, adapter.additionalRootFields, adapter.additionalMessageFields)) {
+            if (damaged) return false;
+            read = end;
+            if (!event || `${adapter.checkpointKey}:${event.sessionId}` !== key) continue;
+            const result = adapter.parse(event, true);
+            if (!result.message) continue;
+            const sourceHash = messageHash(result.message);
+            if (!confirmed.has(receiptHash(key, sourceHash))) continue;
+            // A receipt does not include the UUID. Conflicting source IDs for
+            // one receipt make it unsafe to discard either copy.
+            const original = result.recognized && adapter.messageId(event);
+            const identity = original ? digest(original) : null, previous = messages.get(sourceHash);
+            messages.set(sourceHash, previous === undefined || previous === identity ? identity : null);
+          }
+          if (read !== prior.offset) return false;
+        } catch { return false; }
+      }
+      cache.set(group, messages);
+    }
+    return messages.get(hash) === digest(id);
+  };
+}
 
 function repoRoot(cwd: string | null, paths: typeof path, exists: (file: string) => boolean): string | null {
   if (!cwd || !paths.isAbsolute(cwd)) return null;
@@ -174,8 +226,15 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   const floor = rescan ? options.since! : Math.max(state.since, state.replaySince);
   const repairFloor = Math.max(state.since, state.replaySince, now - 7 * 86400_000);
   const confirmed = new Set(options.confirmed);
-  const wasConfirmed = (key: string, hash: string) => confirmed.size > 0 && confirmed.has(receiptHash(key, hash));
+  const knownDelivery = options.suppressed?.length ? new Set([...confirmed, ...options.suppressed]) : confirmed;
+  const alreadyHandled = (key: string, hash: string) => knownDelivery.size > 0 && knownDelivery.has(receiptHash(key, hash));
+  let checkParent: ReturnType<typeof parentMessages> | undefined;
   const seen = new Map<string, Set<string>>();
+  const seenIn = (key: string, session: Session) => {
+    let known = seen.get(key);
+    if (!known) { known = new Set(Object.values(session.seen).flat()); seen.set(key, known); }
+    return known;
+  };
   const completedThrough = new Map<Session, Position>();
   const bucketIds = new Map<Bucket, number>();
   const add = (bucket: Bucket, message: Message, hash: string | null, appended = false) => {
@@ -188,10 +247,8 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     if (!message || message.time < floor || sessionPaused(pauses, sourceOf(session), message.time)) return;
     session.lastActivity = Math.max(session.lastActivity ?? session.mtime, message.time);
     const hash = messageHash(message);
-    if (wasConfirmed(key, hash)) return;
-    let known = seen.get(key);
-    if (!known) { known = new Set(Object.values(session.seen).flat()); seen.set(key, known); }
-    if (known.has(hash)) return;
+    if (alreadyHandled(key, hash)) return;
+    if (seenIn(key, session).has(hash)) return;
     const hour = String(Math.floor(message.time / HOUR) * HOUR);
     const bucket = session.buckets[hour] ??= { part: 0, messages: [] };
     const id = add(bucket, message, hash, appended);
@@ -209,7 +266,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     for (const bucket of Object.values(session.buckets)) {
       for (const [index, message] of bucket.messages.entries()) {
         const hash = bucket.hashes?.[index] ?? (message.redactions ? null : messageHash(message));
-        if (!hash || !wasConfirmed(key, hash)) add(bucket, message, hash);
+        if (!hash || !alreadyHandled(key, hash)) add(bucket, message, hash);
       }
     }
   }
@@ -293,6 +350,23 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
         progress.cwd = session.cwd;
         const appended = rescan && !!old && old.identity === identity && stat.size > old.size && line.end > old.offset;
         if (repair && line.end <= old.offset && result.message && result.message.time < repairFloor) continue;
+        if (result.inherited && result.message && result.message.time >= floor && options.state &&
+            !sessionPaused(pauses, source, result.message.time)) {
+          const parent = `${provider}:${result.inherited.sessionId}`, hash = messageHash(result.message);
+          const known = seenIn(progress.session, session);
+          if (alreadyHandled(progress.session, hash) || known.has(hash)) continue;
+          // Remember just the verified link for normal checkpoint replays, even
+          // if the source file is gone. An unmarked message has a different key.
+          const proof = digest(["inherited", parent, result.inherited.messageId, hash]);
+          if (known.has(proof)) continue;
+          if (confirmed.has(receiptHash(parent, hash)) &&
+              await (checkParent ??= parentMessages(options.state.files, confirmed))(adapter, file, parent, result.inherited.messageId, hash)) {
+            known.add(proof);
+            const hour = String(Math.floor(result.message.time / HOUR) * HOUR);
+            (session.seen[hour] ??= []).push(proof);
+            continue;
+          }
+        }
         queueMessage(progress.session, session, result.message, appended, result.turnComplete);
       }
       parsed += fileParsed;
@@ -477,15 +551,15 @@ if (import.meta.main) {
     // The trusted runner sends decrypted state on a private pipe. Standalone reads
     // still accept an explicit checkpoint file and fail if it is malformed.
     const fromRunner = args.stateFile === "-";
-    const input: (State & { confirmed?: string[] }) | null = fromRunner
+    const input: (State & Pick<Options, "confirmed" | "suppressed">) | null = fromRunner
       ? JSON.parse(fs.readFileSync(0, "utf8"))
       : args.stateFile && fs.existsSync(args.stateFile) ? JSON.parse(fs.readFileSync(args.stateFile, "utf8")) : null;
-    const { confirmed, ...state } = input ?? { confirmed: undefined };
+    const { confirmed, suppressed, ...state } = input ?? {};
     let sessionWarnings: SessionWarnings | undefined;
     let sessionTools: SessionScan | undefined;
     const checkpoint = await collect({
       pauses: sessionPauses(), onScan: scan => { sessionTools = scan; },
-      device: args.device, since: args.since?.getTime(), state: input ? state as State : undefined, confirmed, lang: cliLanguage(),
+      device: args.device, since: args.since?.getTime(), state: input ? state as State : undefined, confirmed, suppressed, lang: cliLanguage(),
       onRecord: (record, receipt) => new Promise<void>((resolve, reject) => {
         process.stdout.write(JSON.stringify({ type: "record", record, receipt: fromRunner ? receipt : undefined }) + "\n", error => error ? reject(error) : resolve());
       }),

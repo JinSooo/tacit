@@ -478,9 +478,11 @@ struct ChatExcerpt: View {
   var timeAlignment: Alignment = .leading
   /// 时间线里是阅读正文；详细档是密集的清单，和那里的标题一样用 13。
   var textSize = TextSize.reading
+  /// 详细档只取了要显示的消息，展开时由外层补读这一个聊天。
+  struct Expansion { let total: Int; let expanded: Bool; let toggle: () -> Void }
+  var expansion: Expansion? = nil
   let open: (HistoryRecord) -> Void
   @State private var showAll = false
-  private static let limit = 40
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -489,8 +491,8 @@ struct ChatExcerpt: View {
           .padding(.leading, contentInset).padding(.bottom, 4)
           .accessibilityAddTraits(.isHeader)
       }
-      let shown = showAll ? messages[...] : messages.prefix(Self.limit)
-      ForEach(Array(zip(shown.indices, shown)), id: \.1.id) { index, message in
+      let shown = expansion != nil || showAll ? messages[...] : messages.prefix(SegmentEntry.chatLimit)
+      let lines = ForEach(Array(zip(shown.indices, shown)), id: \.1.id) { index, message in
         let time = ViewerFormat.clock(message.start)
         let repeated = index > 0 && ViewerFormat.clock(messages[index - 1].start) == time
         ChatLine(message: message, time: repeated ? nil : time, selected: message.id == selected,
@@ -498,15 +500,22 @@ struct ChatExcerpt: View {
                  timeAlignment: timeAlignment, textSize: textSize) { open(message) }
           .id(message.id)
       }
-      if messages.count > Self.limit {
-        Button(showAll ? L10n.collapse : L10n.text(zh: "展开全部 \(messages.count) 条", en: "Show all \(messages.count) messages")) { showAll.toggle() }
+      // 手动展开几千条消息时，只排版当前正在读的部分。定位预览保留完整布局，以便一次滚到命中句。
+      if expansion != nil && shown.count > SegmentEntry.chatLimit {
+        LazyVStack(alignment: .leading, spacing: 0) { lines }
+      } else { lines }
+      let count = expansion?.total ?? messages.count
+      if count > SegmentEntry.chatLimit {
+        Button((expansion?.expanded ?? showAll) ? L10n.collapse : L10n.text(zh: "展开全部 \(count) 条", en: "Show all \(count) messages")) {
+          if let expansion { expansion.toggle() } else { showAll.toggle() }
+        }
           .buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
           .padding(.leading, contentInset).padding(.vertical, 4)
       }
     }
     // 选中的那句排在后面时，直接展开到能看见它。
     .onChange(of: selected, initial: true) {
-      if messages.dropFirst(Self.limit).contains(where: { $0.id == selected }) { showAll = true }
+      if expansion == nil && messages.dropFirst(SegmentEntry.chatLimit).contains(where: { $0.id == selected }) { showAll = true }
     }
   }
 

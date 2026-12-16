@@ -2,7 +2,8 @@ import { cleanUserText } from "../../packages/record/session-text.ts";
 import type { Message } from "./message-buffer.ts";
 
 export type Json = { [key: string]: any };
-export type Parsed = { recognized: boolean; message?: Message; turnComplete?: true };
+export type Parsed = { recognized: boolean; message?: Message; turnComplete?: true;
+  inherited?: { sessionId: string; messageId: string } };
 export const ignored: Parsed = { recognized: true };
 export const unknown: Parsed = { recognized: false };
 const ignoredRoles = new Set(["system", "developer", "tool"]);

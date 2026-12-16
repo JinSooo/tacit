@@ -32,11 +32,11 @@ const routes: ReadonlyMap<string, Route> = new Map<string, Route>([
   ["records.create", { method: "POST", path: "/v1/records", record: true }],
   ["wechat.chat-link.get", { method: "GET", path: "/v1/records/:id/wechat-chat-link", params: { id: recordID } }],
   ["wechat.chat-link.undo", { method: "POST", path: "/v1/records/:id/wechat-chat-link", params: { id: recordID }, body: ["target"] }],
-  ["delete", { method: "DELETE", path: "/v1/records", body: ["ids", "device"], native: true }],
+  ["delete", { method: "DELETE", path: "/v1/records", body: ["ids", "device", "expected_version_id"], native: true }],
   ["privacy.forget.preview", { method: "POST", path: "/v1/privacy/forget/preview", body: ["minutes"], native: true }],
   ["privacy.forget", { method: "POST", path: "/v1/privacy/forget", body: ["minutes", "to", "selection"], native: true }],
-  ["segment.correct", { method: "PATCH", path: "/v1/days/:date/segments/:id", params: { date: day, id: segmentID }, body: ["description", "t_start", "record_ids"], native: true }],
-  ["segment.delete", { method: "DELETE", path: "/v1/days/:date/segments/:id", params: { date: day, id: segmentID }, body: ["t_start", "record_ids"], native: true }],
+  ["segment.correct", { method: "PATCH", path: "/v1/days/:date/segments/:id", params: { date: day, id: segmentID }, body: ["description", "t_start", "record_ids", "expected_description"], native: true }],
+  ["segment.delete", { method: "DELETE", path: "/v1/days/:date/segments/:id", params: { date: day, id: segmentID }, body: ["t_start", "record_ids", "expected_description"], native: true }],
   ["segment.exclude", { method: "POST", path: "/v1/days/:date/segments/:id/exclude", params: { date: validSegmentExclusionDate, id: segmentID }, body: ["t_start", "record_ids"], native: true }],
   ["project.remove", { method: "DELETE", path: "/v1/projects/:id", params: { id: safeID } }],
   ["project.rename", { method: "PATCH", path: "/v1/projects/:id", params: { id: safeID }, body: ["name"] }],
@@ -86,7 +86,7 @@ const routes: ReadonlyMap<string, Route> = new Map<string, Route>([
   ["devices.pairing.create", { method: "POST", path: "/v1/settings/devices/pairing", body: ["role", "viewer"], relayLock: true }],
   ["devices.pairing.cancel", { method: "DELETE", path: "/v1/settings/devices/pairing", relayLock: true }],
   ["devices.remove", { method: "DELETE", path: "/v1/settings/devices/:id", params: { id: device }, native: true, relayLock: true }],
-  ["devices.role.update", { method: "PUT", path: "/v1/settings/devices/:id/role", params: { id: device }, body: ["role"], native: true, relayLock: true }],
+  ["devices.role.update", { method: "PUT", path: "/v1/settings/devices/:id/role", params: { id: device }, body: ["role", "manage_shared"], native: true, relayLock: true }],
 ]);
 
 // Local and paired clients use the same fixed operation names. Dynamic URL segments never enter the journal.

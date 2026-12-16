@@ -147,8 +147,9 @@ class AudioRestartProbe {
             end = p.end, sourceRef = "audio:${p.clipId}", method = "asr", conversationScene = p.conversationScene),
         offset = p.offset))
 
+    // This is progress. Only AndroidJUnitRunner reports the test outcome to verify-device.py.
     private fun report(label: String) = InstrumentationRegistry.getInstrumentation()
-        .sendStatus(2, Bundle().apply { putInt(label, Process.myPid()) })
+        .sendStatus(1, Bundle().apply { putInt(label, Process.myPid()) })
 
     private class SyntheticSpeech : SpeechEngine {
         val recognized = mutableListOf<Int>()

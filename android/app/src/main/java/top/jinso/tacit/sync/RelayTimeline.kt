@@ -50,8 +50,12 @@ internal class RelayTimeline(
             if (request.optBoolean("stale")) return
             val body = protocol.response(op, message)
             when (op) {
-                "relay" -> role(body.optionalString("role"))
+                "relay" -> {
+                    role(body.optionalString("role"))
+                    connection.applySharedAccess(body)
+                }
                 "projection.pull" -> if (view && cursor == cache.cursor) {
+                    connection.applySharedPage(body)
                     when (timeline.applyPage(body, cursor)) {
                         TimelinePage.COMPLETE -> { state.put("lastPull", now()); state.remove("retries") }
                         TimelinePage.REVOKED -> role("collect")
@@ -139,6 +143,8 @@ internal class RelayTimeline(
 
     fun role(role: String?) {
         val current = if (timeline.role(role)) "view" else "collect"
+        connection.put("role", current)
+        if (current != "view") connection.remove("shared_revision")
         val time = now()
         if (state.optString("role") == current && time - state.optLong("roleAt") < TIMELINE_RECHECK) return
         state.put("role", current).put("roleAt", time)
@@ -168,6 +174,16 @@ internal class RelayTimeline(
     }
 
     companion object {
+        /** A direct probe overtakes every pending mailbox read, even a 403 for an old acknowledgement. */
+        fun directRole(connection: JSONObject, reply: JSONObject): Boolean {
+            val pending = connection.optJSONObject("relayTimeline")?.optJSONObject("pending")
+            val retired = listOf("relay", "projection.pull", "projection.ack").mapNotNull { pending?.remove(it) }.isNotEmpty()
+            val role = reply.optionalString("role")
+            val changed = connection.optionalString("role") != role
+            if (role != null) connection.put("role", role)
+            return connection.applySharedAccess(reply) || retired || changed
+        }
+
         /** The next round starts cold; keep the non-projection journal and role request intact. */
         fun invalidateAfterDiscard(connection: JSONObject): Boolean {
             val state = connection.optJSONObject("relayTimeline") ?: return false

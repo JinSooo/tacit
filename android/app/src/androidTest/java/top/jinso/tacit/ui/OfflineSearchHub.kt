@@ -23,6 +23,9 @@ internal class OfflineSearchHub(private val clock: TimelineClock) : Closeable {
     val questions = CopyOnWriteArrayList<String>()
     val uploads = CopyOnWriteArrayList<JSONObject>()
     @Volatile var revision = 1
+    @Volatile var offerHistory = false
+    @Volatile var sharedRevision: Int? = null
+    @Volatile var historyStatus: () -> Int = { 200 }
 
     fun pair(context: Context, vault: Vault) {
         val invite = Invitation(hubId, "Test computer", hubKey, ByteArray(16).base64url(),
@@ -50,7 +53,9 @@ internal class OfflineSearchHub(private val clock: TimelineClock) : Closeable {
                 if (pairing) "" else device, hub, if (pairing) null else phoneKey))
             val op = request.getString("op")
             check(pairing == (op == "pair"))
-            val response = JSONObject().put("status", 200).put("body", handle(op, request.getJSONObject("body")))
+            val status = if (op == "history.shared") historyStatus() else 200
+            val response = JSONObject().put("status", status)
+            if (status == 200) response.put("body", handle(op, request.getJSONObject("body")))
             val hpke = HPKE(HPKE.mode_auth, HPKE.kem_X25519_SHA256, HPKE.kdf_HKDF_SHA256, HPKE.aead_AES_GCM128)
             val (ct, enc) = hpke.seal(phone.public, DeviceEnvelope.RESPONSE_INFO.toByteArray(),
                 request.getString("nonce").toByteArray(), response.toString().toByteArray(), null, null, hub)
@@ -63,7 +68,7 @@ internal class OfflineSearchHub(private val clock: TimelineClock) : Closeable {
             check(body.getString("device_pk") == phoneKey)
             JSONObject().put("hub_id", hubId).put("device_id", device).put("role", "view")
         }
-        "relay" -> JSONObject().put("role", "view")
+        "relay" -> JSONObject().put("role", "view").put("shared_revision", sharedRevision)
         "projection.pull" -> {
             val item = JSONObject().put("id", "segment").put("t_start", clock.now.toString())
                 .put("title", if (revision == 1) "松林展览旧场馆" else "松林展览新场馆")
@@ -72,9 +77,34 @@ internal class OfflineSearchHub(private val clock: TimelineClock) : Closeable {
             val change = JSONObject().put("seq", revision).put("kind", "day").put("op", "upsert")
                 .put("id", clock.today.toString()).put("data", data)
             JSONObject().put("epoch", 1).put("cursor", revision).put("more", false).put("reset", false)
+                .put("shared_revision", sharedRevision)
                 .put("changes", JSONArray().apply { if (body.getInt("cursor") < revision) put(change) })
+                .apply { if (offerHistory) put("original_prefetch", true).put("shared_history", 1) }
         }
         "projection.ack" -> JSONObject().put("ok", true)
+        "history.shared" -> {
+            check(offerHistory)
+            if (body.getString("kind") == "days") {
+                val archived = JSONObject().put("id", "archived").put("title", "冬季展品清点")
+                    .put("t_start", clock.now.minusSeconds(180 * 86400L).toString())
+                    .put("record_ids", JSONArray().put("old")).put("sources", JSONArray().put("manual.note"))
+                val day = JSONObject().put("date", clock.today.minusDays(180).toString())
+                    .put("detail", JSONObject().put("items", JSONArray().put(archived)))
+                JSONObject().put("days", JSONArray().put(day))
+            } else JSONObject().put("through", 1).put("records", JSONArray().apply {
+                if (body.getLong("since") == 0L) put(JSONObject().put("id", "old").put("version_id", "old")
+                    .put("source", "manual.note").put("date", clock.today.minusDays(180).toString()))
+            })
+        }
+        "records.get" -> {
+            val id = body.getJSONArray("ids").getString(0)
+            check(id == "desktop" || offerHistory && id == "old")
+            val time = if (id == "old") clock.now.minusSeconds(180 * 86400L) else clock.now
+            val record = JSONObject().put("id", id).put("source", "manual.note")
+                .put("t_start", time.toString()).put("title", "展厅交接").put("cacheable", true)
+                .put("body", if (id == "old") "海棠木印章收在东边展柜。" else "请在午后把蓝色风铃挂在入口。")
+            JSONObject().put("records", JSONArray().put(record))
+        }
         "ask" -> {
             questions += body.getString("question")
             val answer = "电脑回执第${questions.size}次"

@@ -101,6 +101,26 @@ private final class FlickeringProjectsStub: URLProtocol, @unchecked Sendable {
   }
 }
 
+@MainActor @Test func addingANoteKeepsTheDayVisibleAndWakesTheReaderImmediately() throws {
+  let suite = "test.tacit.note-refresh.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  let store = ViewerStore(api: ProjectRemovalStub.api(), device: "fictional-mac", controls: nil, preferences: preferences)
+  let day = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000))
+  let timeline = store.reading.state { ReviewDayReading(day: day) }
+  timeline.diary.value = .some(nil)
+  var writes = 0
+  store.onRevision = { writes += 1 }
+  let key = store.contentKey
+  store.didAddNote()
+  #expect(store.contentKey != key)
+  #expect(store.reading.state { ReviewDayReading(day: day) }.diary.value != nil)
+  #expect(writes == 1)
+  store.applyRemoteSync(dropContent: true, contentChanged: false)
+  #expect(store.reading.state { ReviewDayReading(day: day) }.diary.value == nil)
+  #expect(writes == 1)
+}
+
 /// 2026-12-07：同步来的只是整理结果的增删时，原地重读，不清空正在看的内容；原始记录被删时照旧立即撤下。
 @MainActor @Test func derivedSyncChangesRefreshInPlace() async throws {
   let suite = "test.tacit.sync-refresh.\(UUID().uuidString)"

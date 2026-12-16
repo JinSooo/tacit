@@ -44,6 +44,8 @@ export interface SessionAdapter {
     AsyncIterable<{ event: Json | null | undefined; damaged: boolean; end: number }>;
   skipSessionVersion?: number;
   sessionId?(event: Json | null, file: SessionFile): unknown;
+  /** Stable message identity for checking an explicit reference to a parent session. */
+  messageId?(event: Json): string | undefined;
   /** 子 Agent、分叉等不属于用户直接参与的会话：返回 true 时整段跳过。 */
   skipSession?(event: Json): boolean;
   cwd?(event: Json, file: SessionFile): unknown;

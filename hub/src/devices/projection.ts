@@ -1,7 +1,7 @@
 import { readRecordQuote } from "../record-quote.ts";
 import { matchWeChatChat } from "../wechat-match.ts";
 import { QuoteMarks } from "../quote-marks.ts";
-import { publicRecord } from "../record-catalog.ts";
+import { newestCorrection, publicRecord, recordRoot } from "../record-catalog.ts";
 import { createHash } from "node:crypto";
 import { toLocalIso } from "../../../packages/record/index.ts";
 import { searchSnippet } from "../../../packages/record/search-snippet.ts";
@@ -14,11 +14,11 @@ import { SCREEN_SOURCES, sourceList } from "../record-sources.ts";
 import { InputError } from "../input-error.ts";
 import type { DraftItem, ReviewDetail, ReviewItem } from "../distill/day-review.ts";
 import { decisionHistory, readDecisionHistory } from "../distill/decision-history.ts";
-import { localDateString, localDayStartAt } from "../local-date.ts";
+import { localDateString, localDayStart, localDayStartAt } from "../local-date.ts";
 import { canShareTimelineItem, DistillStore, type Project, type Thread } from "../distill/store.ts";
 import { historySegments } from "../history.ts";
 import { currentNow, emptyNowBrief, nowSummary, pendingBrief } from "../now-status.ts";
-import { activeDaysInMonth, timelineDays, timelineRecord } from "../timeline.ts";
+import { activeDaysInMonth, timelineDayDates, timelineDays, timelineRecord } from "../timeline.ts";
 import { base64url, object, WireError } from "./envelope.ts";
 import { hasHistoricalDraftInput, refreshHistoricalDraftDays } from "./historical-drafts.ts";
 import { directProjectionBytes, historicalDraftDate, projectionHead, type ChangeRow, type ProjectionKind } from "./projection-store.ts";
@@ -383,6 +383,71 @@ export class Projection {
     ...(row.drafts ? { drafts } : {}) };
   }
 
+  /** A direct-only backfill. Projection invalidations stay authoritative, including during a slow first download. */
+  sharedHistory(body: Record<string, unknown>, max = directProjectionBytes) {
+    if (body.epoch !== projectionHead(this.sql).epoch) throw new WireError(409, "同步窗口已重置");
+    if (body.kind === "records") return this.sharedHeaders(body);
+    if (body.kind !== "days") throw new InputError("历史范围无效");
+    const limit = integer(body.limit ?? historicalDraftsPerPage, 1, historicalDraftsPerPage, "limit");
+    const requested = body.dates;
+    const before = typeof body.before === "string" ? localDayStart(body.before) : null;
+    if (body.before !== undefined && before === null) throw new InputError("历史日期无效");
+    if (requested !== undefined && (!Array.isArray(requested) || !requested.length || requested.length > limit ||
+        requested.some(date => typeof date !== "string" || localDayStart(date) === null))) throw new InputError("历史日期无效");
+    const dates = requested ?? timelineDayDates(this.hub, null, before === null ? this.clock : before - 1, this.clock);
+    const days: object[] = [];
+    let cursor: string | null = null, used = 1024;
+    for (const date of dates) {
+      if (days.length >= limit) return { days, next_cursor: cursor };
+      const value = this.dayData(date, true);
+      if (!value || (!value.brief && !value.detail?.summary && !value.detail?.items.length && !value.drafts?.length)) continue;
+      // Use the same cap as an initial pull. A pathological day can lose optional
+      // presentation detail, but never blocks later dates or the separate text stream.
+      if (bytes(value) + 1 > max - 1024) {
+        const change: Change = { kind: "day", id: date, op: "upsert", seq: 0, rev: 0, data: value };
+        this.compact(change, max - 1025);
+        if (!change.data) continue;
+      }
+      const size = bytes(value) + 1;
+      if (used + size > max) {
+        if (requested) throw new WireError(413, "历史内容过大");
+        return { days, next_cursor: cursor };
+      }
+      days.push(value);
+      used += size;
+      cursor = date;
+    }
+    return { days, next_cursor: null };
+  }
+
+  // Ingest sequence, not record time: an import from last year must appear on the next delta.
+  // Freeze the high-water mark until the page chain has been durably consumed on the phone.
+  private sharedHeaders(body: Record<string, unknown>) {
+    const since = integer(body.since ?? 0, 0, Number.MAX_SAFE_INTEGER, "since");
+    const limit = integer(body.limit ?? 200, 1, 500, "limit");
+    const high = this.sql.prepare<[], { seq: number }>(
+      "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='record_ingest_seq'),0) AS seq").get()!.seq;
+    if (since > high) throw new WireError(409, "历史记录已重置");
+    let through = high, before = high;
+    if (body.cursor !== undefined) {
+      let token: unknown;
+      try { token = JSON.parse(base64url(body.cursor)?.toString("utf8") ?? ""); } catch { throw new InputError("历史游标无效"); }
+      if (!Array.isArray(token) || token.length !== 3 || token[0] !== since) throw new InputError("历史游标无效");
+      through = integer(token[1], since, high, "through");
+      before = integer(token[2], since, through, "before");
+    }
+    const batch = this.sql.prepare<[number, number, number], {
+      seq: number; id: string; version_id: string; device: string; source: string; t_start_ms: number;
+    }>(`SELECT s.seq,root.id,r.id AS version_id,root.device,root.source,root.t_start_ms
+      FROM record_ingest_seq s CROSS JOIN records r ON r.id=s.record_id
+      CROSS JOIN records root ON root.id=(${recordRoot("r")})
+      WHERE s.seq>? AND s.seq<=? AND r.id=coalesce(${newestCorrection("root.id")},root.id) AND ${publicRecord}
+      ORDER BY s.seq DESC LIMIT ?`).all(since, before, limit + 1);
+    const visible = batch.slice(0, limit);
+    const records = visible.map(({ seq, t_start_ms, ...header }) => ({ ...header, date: localDateString(t_start_ms) }));
+    return { records, through, next_cursor: batch.length > limit ? encode([since, through, visible.at(-1)!.seq - 1]) : null };
+  }
+
   private nowData() {
     const rows = nowSummary(this.store, this.clock, id => this.threadAccess(id) === "public").detail.threads;
     const threads = rows.map(row => {
@@ -595,8 +660,18 @@ export class Projection {
     const first = typeof from === "string" ? Date.parse(from) : NaN;
     const last = typeof to === "string" ? Date.parse(to) : NaN;
     if (!Number.isFinite(first) || !Number.isFinite(last) || first > last) throw new InputError("日期范围无效");
-    const rows = this.sql.prepare<[number, number], { source: string }>(`SELECT DISTINCT r.source FROM records r
-      WHERE r.t_start_ms BETWEEN ? AND ? ${includePrivate ? "" : "AND " + publicRecord} ORDER BY r.source`).all(first, last);
+    // 用索引跳到下一个来源，再按来源和时间找第一条可见记录。打开搜索无需逐条读完近 90 天。
+    const rows = this.sql.prepare<[number, number], { source: string }>(`
+      WITH RECURSIVE names(source) AS (
+        SELECT MIN(source) FROM records
+        UNION ALL
+        SELECT (SELECT MIN(source) FROM records WHERE source > names.source)
+        FROM names WHERE names.source IS NOT NULL
+      )
+      SELECT source FROM names WHERE source IS NOT NULL AND EXISTS (
+        SELECT 1 FROM records r
+        WHERE r.source = names.source AND r.t_start_ms BETWEEN ? AND ? ${includePrivate ? "" : "AND " + publicRecord}
+      ) ORDER BY source`).all(first, last);
     return { sources: rows.map(row => row.source) };
   }
 

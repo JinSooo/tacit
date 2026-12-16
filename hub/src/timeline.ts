@@ -133,12 +133,21 @@ export function* timelineDayDates(hub: HubDB, from: number | null, to: number | 
   const lookback = -reviewWindowArgs(0, 0)[0];
   const lastDraft = last === null ? -Infinity : localDayStartAt(Math.min(now, to ?? now, last + lookback));
   const firstDraft = first === null ? Infinity : localDayStartAt(Math.max(first, from ?? first));
+  const previous = hub.db.prepare<[number], { at: number | null }>(
+    "SELECT MAX(t_start_ms) AS at FROM records WHERE t_start_ms<?");
   let index = 0;
   for (let start = lastDraft; start >= firstDraft || index < saved.length;) {
     const draftDate = start >= firstDraft ? localDateString(start) : "";
     const savedDate = saved[index]?.date ?? "";
     if (savedDate >= draftDate) { index++; yield savedDate; }
     else if (hasHistoricalDraftInput(hub.db, draftDate)) yield draftDate;
+    else {
+      // A sparse import can start decades ago. Seek to the last possible overlap, including
+      // spans that cross midnight. Independently saved days still win the merge above.
+      const at = previous.get(start)?.at;
+      start = at == null ? -Infinity : localDayStartAt(Math.min(start - 1, at + lookback));
+      continue;
+    }
     if (draftDate && draftDate >= savedDate) start = localDayStartAt(start, -1);
   }
 }
@@ -231,6 +240,8 @@ function confirmedSegment(store: DistillStore, date: string, id: string, input: 
   const target = segmentTarget(store, date, id, { start, members }, options, legacy ? "legacy" : "edit");
   if (!target) return null;
   if ("changed" in target || !legacy && target.item.record_ids.some(member => !store.hub.rootId(member))) throw changed();
+  if (input && typeof input === "object" && "expected_description" in input &&
+      input.expected_description !== ("excerpt" in target.item ? target.item.excerpt : target.item.description)) throw changed();
   return target.item;
 }
 

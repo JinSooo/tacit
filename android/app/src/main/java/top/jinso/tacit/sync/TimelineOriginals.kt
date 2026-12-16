@@ -17,6 +17,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.security.SecureRandom
 import java.time.Instant
+import java.time.LocalDate
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 
@@ -29,7 +30,7 @@ internal const val TIMELINE_ORIGINAL_BATCH = 50
 internal const val PREFETCH_BODY_CHARS = 50_000
 internal val metadataOnlySources = setOf("screen", "browser", "mac.screen", "mac.browser", "windows.screen", "windows.browser")
 
-private class OriginalPrefetchStopped : Exception()
+internal class OriginalPrefetchStopped : Exception()
 
 internal suspend fun prefetchTimelineOriginals(
     direct: TimelineRequest?, originalReads: Mutex, missing: () -> List<String>, isCurrent: () -> Boolean,
@@ -60,10 +61,11 @@ internal fun TimelineOriginal.forCache(): TimelineOriginal = if (source in metad
 
 internal fun TimelineOriginal.retentionTime() = maxOf(start, end ?: start)
 
-internal interface TimelineOriginalDisk {
+internal interface TimelineOriginalDisk : SharedTextDisk {
     fun read(owner: String, ids: Set<String>): List<TimelineOriginal>
+    fun candidates(owner: String, phrase: String, after: OriginalCursor?): List<OriginalCursor>
     fun present(owner: String, ids: Set<String>): Set<String>
-    fun replace(owner: String, ids: Set<String>, records: List<TimelineOriginal>)
+    fun replace(owner: String, ids: Set<String>, records: List<TimelineOriginal>, shared: Boolean = false)
     fun remove(owner: String, ids: Set<String>)
     fun prune(owner: String, oldest: Instant)
     fun storedBytes(): Long
@@ -89,6 +91,14 @@ internal class EncryptedTimelineOriginalDisk(context: Context) : TimelineOrigina
         return ids.mapNotNull(records::get)
     }
 
+    override fun candidates(owner: String, phrase: String, after: OriginalCursor?): List<OriginalCursor> {
+        val database = open(create = false) ?: return emptyList()
+        val (sql, args) = OriginalSearch.query(owner, phrase, after)
+        return database.rawQuery(sql, args).use { rows ->
+            buildList { while (rows.moveToNext()) add(OriginalCursor(rows.getLong(1), rows.getString(0))) }
+        }
+    }
+
     override fun present(owner: String, ids: Set<String>): Set<String> {
         if (ids.isEmpty()) return emptySet()
         val database = open(create = false) ?: return emptySet()
@@ -98,13 +108,22 @@ internal class EncryptedTimelineOriginalDisk(context: Context) : TimelineOrigina
             }
     }
 
-    override fun replace(owner: String, ids: Set<String>, records: List<TimelineOriginal>) {
+    override fun replace(owner: String, ids: Set<String>, records: List<TimelineOriginal>, shared: Boolean) {
         val database = open(create = records.isNotEmpty()) ?: return
         database.beginTransaction()
         try {
-            remove(owner, ids - records.map { it.id }.toSet())
-            for (record in records) database.execSQL("INSERT OR REPLACE INTO originals VALUES (?,?,?,?)",
+            // REPLACE can skip the delete trigger. Erase the old search terms in the same transaction.
+            val args = arrayOf(owner, JSONArray(ids).toString())
+            database.execSQL("DELETE FROM originals WHERE owner=? AND id IN (SELECT value FROM json_each(?))", args)
+            val lost = ids - records.map { it.id }.toSet()
+            // A foreground read may occur between a withdrawal and its direct repair. Only
+            // the archive fetch can decide that an old, now unreferenced record is really gone.
+            if (lost.isNotEmpty()) database.execSQL(
+                "DELETE FROM original_history WHERE owner=? AND id IN (SELECT value FROM json_each(?)) AND (ready=1 OR ?=1)",
+                arrayOf<Any>(owner, JSONArray(lost).toString(), if (shared) 1 else 0))
+            for (record in records) database.execSQL("INSERT INTO originals VALUES (?,?,?,?)",
                 arrayOf<Any>(owner, record.id, record.retentionTime().toEpochMilli(), record.encode().toString()))
+            if (shared) promote(owner, ids)
             database.setTransactionSuccessful()
         } finally {
             database.endTransaction()
@@ -113,13 +132,97 @@ internal class EncryptedTimelineOriginalDisk(context: Context) : TimelineOrigina
 
     override fun remove(owner: String, ids: Set<String>) {
         if (ids.isEmpty()) return
-        open(create = false)?.execSQL("DELETE FROM originals WHERE owner=? AND id IN (SELECT value FROM json_each(?))",
-            arrayOf(owner, JSONArray(ids).toString()))
+        val database = open(create = false) ?: return
+        database.beginTransaction()
+        try {
+            val args = arrayOf(owner, JSONArray(ids).toString())
+            database.execSQL("UPDATE original_history SET ready=0 WHERE owner=? AND id IN (SELECT value FROM json_each(?))", args)
+            database.execSQL("DELETE FROM originals WHERE owner=? AND id IN (SELECT value FROM json_each(?))", args)
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
     }
 
     override fun prune(owner: String, oldest: Instant) {
-        open(create = false)?.execSQL("DELETE FROM originals WHERE owner=? AND until < ?",
+        open(create = false)?.execSQL("DELETE FROM originals WHERE owner=? AND until < ? AND NOT EXISTS " +
+            "(SELECT 1 FROM original_history h WHERE h.owner=originals.owner AND h.id=originals.id AND h.ready=1)",
             arrayOf<Any>(owner, oldest.toEpochMilli()))
+    }
+
+    override fun shared(owner: String, ids: Set<String>): Set<String> {
+        if (ids.isEmpty()) return emptySet()
+        val database = open(create = false) ?: return emptySet()
+        return database.rawQuery("SELECT id FROM original_history WHERE owner=? AND ready=1 AND id IN (SELECT value FROM json_each(?))",
+            arrayOf(owner, JSONArray(ids).toString())).use { rows ->
+                buildSet { while (rows.moveToNext()) add(rows.getString(0)) }
+            }
+    }
+
+    override fun withdrawn(owner: String): Set<String> {
+        val database = open(create = false) ?: return emptySet()
+        return database.rawQuery("SELECT id FROM original_history WHERE owner=? AND ready=0 LIMIT 200", arrayOf(owner)).use { rows ->
+            buildSet { while (rows.moveToNext()) add(rows.getString(0)) }
+        }
+    }
+
+    override fun retryShared(owner: String, ids: Set<String>) {
+        // Remember only the IDs the computer advertised. Never replace an already downloaded record.
+        checkNotNull(open(create = true)).execSQL(
+            "INSERT OR IGNORE INTO original_history(owner,id,ready) SELECT ?,value,0 FROM json_each(?)",
+            arrayOf(owner, JSONArray(ids).toString()))
+    }
+
+    override fun promote(owner: String, ids: Set<String>) {
+        if (ids.isEmpty()) return
+        open(create = false)?.execSQL("INSERT OR REPLACE INTO original_history(owner,id,ready) " +
+            "SELECT owner,id,1 FROM originals WHERE owner=? AND id IN (SELECT value FROM json_each(?)) " +
+            "AND NOT coalesce(json_extract(data,'$.bodyTruncated'),0)", arrayOf(owner, JSONArray(ids).toString()))
+    }
+
+    override fun versions(owner: String, ids: Set<String>): Map<String, String> {
+        if (ids.isEmpty()) return emptyMap()
+        val database = open(create = false) ?: return emptyMap()
+        return database.rawQuery("SELECT id,json_extract(data,'$.versionId') FROM originals WHERE owner=? " +
+            "AND id IN (SELECT value FROM json_each(?)) AND NOT coalesce(json_extract(data,'$.bodyTruncated'),0)",
+            arrayOf(owner, JSONArray(ids).toString())).use { rows ->
+            buildMap { while (rows.moveToNext()) rows.getString(1)?.let { put(rows.getString(0), it) } }
+        }
+    }
+
+    override fun archivedDays(owner: String): Map<LocalDate, JSONObject> {
+        val database = open(create = false) ?: return emptyMap()
+        return database.rawQuery("SELECT date,data FROM shared_days WHERE owner=?", arrayOf(owner)).use { rows ->
+            buildMap { while (rows.moveToNext()) put(LocalDate.parse(rows.getString(0)), JSONObject(rows.getString(1))) }
+        }
+    }
+
+    override fun updateDays(owner: String, rows: Map<LocalDate, JSONObject?>) {
+        if (rows.isEmpty()) return
+        val database = open(create = rows.values.any { it != null }) ?: return
+        database.beginTransaction()
+        try {
+            for ((date, data) in rows) {
+                if (data == null) database.execSQL("DELETE FROM shared_days WHERE owner=? AND date=?", arrayOf(owner, date.toString()))
+                else database.execSQL("INSERT OR REPLACE INTO shared_days VALUES (?,?,?)",
+                    arrayOf(owner, date.toString(), data.toString()))
+            }
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
+    }
+
+    override fun scan(owner: String): TextScan {
+        val database = open(create = false) ?: return TextScan()
+        return database.rawQuery("SELECT cursor,since,before,days_done FROM original_scans WHERE owner=?", arrayOf(owner)).use { row ->
+            if (!row.moveToFirst()) TextScan() else TextScan(row.getString(0), row.getLong(1), row.getString(2), row.getInt(3) != 0)
+        }
+    }
+
+    override fun checkpoint(owner: String, scan: TextScan) {
+        checkNotNull(open(create = true)).execSQL("INSERT OR REPLACE INTO original_scans VALUES (?,?,?,?,?)",
+            arrayOf<Any?>(owner, scan.cursor, scan.since, scan.before, if (scan.daysDone) 1 else 0))
     }
 
     override fun storedBytes() = files.sumOf { it.storedBytes() }
@@ -151,6 +254,24 @@ internal class EncryptedTimelineOriginalDisk(context: Context) : TimelineOrigina
             database.execSQL("CREATE TABLE IF NOT EXISTS originals (owner TEXT NOT NULL, id TEXT NOT NULL, " +
                 "until INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(owner, id))")
             database.execSQL("CREATE INDEX IF NOT EXISTS original_expiration ON originals(owner, until)")
+            database.execSQL("CREATE TABLE IF NOT EXISTS original_history (owner TEXT NOT NULL, id TEXT NOT NULL, " +
+                "ready INTEGER NOT NULL, PRIMARY KEY(owner,id))")
+            database.execSQL("CREATE INDEX IF NOT EXISTS original_withdrawn ON original_history(owner) WHERE ready=0")
+            database.execSQL("CREATE TABLE IF NOT EXISTS original_scans (owner TEXT PRIMARY KEY, cursor TEXT, " +
+                "since INTEGER NOT NULL, before TEXT, days_done INTEGER NOT NULL)")
+            database.execSQL("CREATE TABLE IF NOT EXISTS shared_days (owner TEXT NOT NULL, date TEXT NOT NULL, " +
+                "data TEXT NOT NULL, PRIMARY KEY(owner,date))")
+            val indexed = database.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='original_fts'",
+                emptyArray<String>()).use { it.moveToFirst() }
+            if (!indexed) {
+                database.beginTransaction()
+                try {
+                    OriginalSearch.create { database.execSQL(it) }
+                    database.setTransactionSuccessful()
+                } finally {
+                    database.endTransaction()
+                }
+            }
         } catch (error: Exception) {
             database.close()
             throw error
@@ -202,7 +323,7 @@ internal fun TimelineOriginal.encode() = JSONObject().put("id", id).put("source"
     .put("body", body).put("start", start.toString()).put("end", end?.toString()).put("app", app)
     .put("previousLines", previousLines.toJson()).put("previousSpeakers", previousSpeakers.toJson())
     .put("relisten", relisten.toJson()).put("bodyExpired", bodyExpired)
-    .put("bodyTruncated", bodyTruncated)
+    .put("bodyTruncated", bodyTruncated).put("versionId", versionId)
 
 private fun Map<Int, String?>.toJson() = JSONObject().apply {
     for ((line, text) in this@toJson) put(line.toString(), text ?: JSONObject.NULL)
@@ -213,6 +334,6 @@ internal fun decodeOriginal(data: JSONObject) = TimelineOriginal(data.getString(
     data.getJSONObject("previousLines").texts(), data.getJSONObject("previousSpeakers").texts(),
     data.getJSONObject("relisten").let { json -> json.keys().asSequence().associate { it.toInt() to json.optionalString(it) } },
     data.getBoolean("bodyExpired"), data.optionalString("app"), data.optionalString("end")?.let(Instant::parse),
-    cacheable = true, bodyTruncated = data.optBoolean("bodyTruncated"))
+    cacheable = true, bodyTruncated = data.optBoolean("bodyTruncated"), versionId = data.optionalString("versionId"))
 
 private fun JSONObject.texts() = keys().asSequence().associate { it.toInt() to getString(it) }

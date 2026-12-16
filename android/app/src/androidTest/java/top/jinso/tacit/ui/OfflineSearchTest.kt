@@ -6,7 +6,11 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -23,6 +27,8 @@ import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.sync.*
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class OfflineSearchTest {
     @get:Rule val compose = createComposeRule()
@@ -48,7 +54,8 @@ class OfflineSearchTest {
         vault = Vault(isolated, preferences)
         hub = OfflineSearchHub(clock)
         hub.pair(isolated, vault)
-        sync = SyncCoordinator(app, { vault }, EncryptedTimelineDisk(isolated), SyncObservations { _, _ -> })
+        sync = SyncCoordinator(app, { vault }, EncryptedTimelineDisk(isolated), SyncObservations { _, _ -> },
+            EncryptedTimelineOriginalDisk(isolated))
         runBlocking { sync.refreshTimeline() }
         assertEquals("松林展览旧场馆", sync.timelineSnapshots.value.days.getValue(clock.today).items.single().title)
     }
@@ -73,8 +80,11 @@ class OfflineSearchTest {
                     labels = uiStrings()
                     language = uiFormat().lang
                     val timeline by sync.timelineSnapshots.collectAsState()
-                    ConversationSearchPage(state, vault, app, clock, timeline.invalidation, {}, { _, _ -> }, { _, _ -> },
-                        timelineDays = timeline.localDays(clock.now, clock.zone), sync = sync)
+                    var selected by remember { mutableStateOf<SearchOriginalSelection?>(null) }
+                    val original = selected
+                    if (original != null) SelectedOriginalDetail(sync, original, timeline.invalidation) { selected = null }
+                    else ConversationSearchPage(state, vault, app, clock, timeline.invalidation, {}, { _, _ -> }, { _, _ -> },
+                        timelineDays = timeline.localDays(clock.now, clock.zone), sync = sync, onOriginalHit = { selected = it })
                 }
             }
         }
@@ -88,6 +98,102 @@ class OfflineSearchTest {
 
     private fun query(text: String) = compose.onNode(hasSetTextAction()).performTextReplacement(text)
 
+    private fun searchWithInterruptedHistory(phrase: String) {
+        // Reopen after negotiating history but losing the connection before saving its first page.
+        val data = requireNotNull(vault.syncConnection())
+        val owner = data.getString("hub") + ":" + data.getString("device")
+        val disk = EncryptedTimelineDisk(isolated)
+        disk.write(owner, requireNotNull(disk.read(owner)).put("shared_history", true))
+        sync = SyncCoordinator(app, { vault }, disk, SyncObservations { _, _ -> }, EncryptedTimelineOriginalDisk(isolated))
+        runBlocking { sync.refreshTimeline() }
+        openSearch()
+        query(phrase)
+        visible(hasText(labels.text(R.string.search_history_incomplete)))
+        compose.onNodeWithText(labels.text(R.string.search_no_results)).assertDoesNotExist()
+        hub.offerHistory = true
+        runBlocking { sync.refreshTimeline() }
+    }
+
+    @Test fun aWorkerKeepsItsTurnUntilDirectHistoryIsSavedWithoutBlockingTheRecentTimeline() = runBlocking {
+        // A quick reopen still needs the history even if recent uploads already succeeded.
+        val data = requireNotNull(vault.syncConnection())
+        vault.saveSyncConnection(data.put("lastSync", System.currentTimeMillis()))
+        val requested = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        hub.historyStatus = {
+            requested.countDown()
+            check(release.await(4, TimeUnit.SECONDS))
+            200
+        }
+        hub.offerHistory = true
+        val worker = async(Dispatchers.IO) { sync.run(retry = false, fromForeground = true) }
+        val finishedEarly = try {
+            assertTrue("The direct history request never arrived", requested.await(8, TimeUnit.SECONDS))
+            assertTrue(sync.timelineSnapshots.value.days.isNotEmpty())
+            withTimeoutOrNull(300) { worker.await(); true }
+        } finally {
+            release.countDown()
+        }
+        worker.await()
+        val owner = data.getString("hub") + ":" + data.getString("device")
+        val disk = EncryptedTimelineOriginalDisk(isolated)
+        assertNull("The worker reported success with its first history page still in flight", finishedEarly)
+        assertTrue("The page must be checkpointed before success", disk.scan(owner).daysDone)
+        assertTrue("The old record must survive closing the app", "old" in disk.shared(owner, setOf("old")))
+    }
+
+    @Test fun aRevokedHistoryReadDropsTheEditGrantBeforeTheWorkerFinishes() = runBlocking {
+        val data = requireNotNull(vault.syncConnection())
+        vault.saveSyncConnection(data.put("lastSync", System.currentTimeMillis()))
+        val queued = CountDownLatch(1)
+        hub.sharedRevision = 7
+        hub.historyStatus = {
+            val grant = requireNotNull(vault.syncConnection().sharedGrant())
+            val record = TimelineOriginal("desktop", "manual.note", "展品", "展台在北门", clock.now,
+                cacheable = true, versionId = "first")
+            if (vault.queueSharedWrite(SharedWrite.correct(grant, record, "展台在西门"))) queued.countDown()
+            403
+        }
+        hub.offerHistory = true
+        withTimeout(10_000) {
+            withContext(Dispatchers.IO) { sync.run(retry = false, fromForeground = true) }
+        }
+        assertEquals(0L, queued.count)
+        assertTrue("The revoked view must be gone", sync.timelineSnapshots.value.days.isEmpty())
+        val paired = requireNotNull(vault.syncConnection())
+        assertEquals(data.getString("device"), paired.getString("device"))
+        assertFalse("A phone without read access cannot keep its edit grant", paired.has("shared_revision"))
+        assertTrue("An edit queued under the revoked grant cannot be replayed", vault.pendingSharedWrites().isEmpty())
+    }
+
+    @Test fun anOldMatchReplacesTheWarningWithoutRetyping() {
+        searchWithInterruptedHistory("海棠木印章")
+        visible(hasContentDescription("海棠木印章", substring = true))
+        compose.onNodeWithText(labels.text(R.string.search_history_incomplete)).assertDoesNotExist()
+        compose.onNodeWithText(labels.text(R.string.search_no_results)).assertDoesNotExist()
+        assertTrue(hub.questions.isEmpty())
+    }
+
+    @Test fun theLastDayCanMatchEvenIfTheOriginalTextWasAMiss() {
+        searchWithInterruptedHistory("冬季展品清点")
+        val miss = hasText(labels.text(R.string.search_no_results))
+        val title = hasContentDescription("冬季展品清点", substring = true)
+        compose.waitUntil(15_000) {
+            compose.onAllNodes(miss).fetchSemanticsNodes().isNotEmpty() ||
+                compose.onAllNodes(title).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(miss).assertDoesNotExist()
+        compose.onNode(title).assertIsDisplayed()
+        compose.onNodeWithText(labels.text(R.string.search_history_incomplete)).assertDoesNotExist()
+    }
+
+    @Test fun afterBackfillAnUnchangedMissOnlySpeaksForThisPhone() {
+        searchWithInterruptedHistory("青竹书架")
+        visible(hasText(labels.text(R.string.search_no_results)))
+        compose.onNodeWithText(labels.text(R.string.search_history_incomplete)).assertDoesNotExist()
+        assertTrue(hub.questions.isEmpty())
+    }
+
     private fun ask() {
         query(question)
         visible(hasText(labels.text(R.string.search_ask_computer)))
@@ -99,6 +205,53 @@ class OfflineSearchTest {
         compose.onNodeWithText("电脑回执第${number}次 [1]").assertIsDisplayed()
         compose.onNodeWithText(labels.text(R.string.ask_phone_scope)).assertDoesNotExist()
         assertEquals(List(number) { question }, hub.questions.toList())
+    }
+
+    @Test fun offlineSearchFindsTheOriginalEvenWhenNeitherTitleNorDescriptionContainsIt() {
+        val ids = setOf("desktop")
+        runBlocking { sync.timelineOriginals(ids, TimelineOriginalAccess.DETAIL) }
+        hub.close()
+        val saved = runBlocking { sync.cachedTimelineOriginals(ids, TimelineOriginalAccess.DETAIL) }
+        assertEquals("请在午后把蓝色风铃挂在入口。", saved.single().body)
+        openSearch()
+        query("蓝色风铃")
+        val match = hasContentDescription("蓝色风铃", substring = true)
+        val empty = hasText(labels.text(R.string.search_no_results))
+        compose.waitUntil(15_000) { compose.onAllNodes(match or empty).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(match).assertIsDisplayed().performClick()
+        visible(hasText(saved.single().body))
+        sync.withdrawTimelineRecords(ids)
+        visible(hasText(labels.text(R.string.originals_empty)))
+        compose.onNodeWithText(saved.single().body).assertDoesNotExist()
+        assertTrue(hub.questions.isEmpty())
+    }
+
+    @Test fun encryptedOutboxSurvivesReopenButNeverReplaysAcrossGrants() {
+        val data = vault.syncConnection()!!.put("role", "view").put("shared_revision", 2)
+        vault.saveSyncConnection(data)
+        val grant = data.sharedGrant()!!
+        val record = TimelineOriginal("desktop", "manual.note", "风铃", "展台在北门", java.time.Instant.now(),
+            cacheable = true, versionId = "first")
+        val edit = SharedWrite.correct(grant, record, "展台在西门")
+        assertTrue(vault.queueSharedWrite(edit))
+        vault.close()
+        vault = Vault(isolated, Preferences(isolated))
+        assertEquals(edit.id, vault.pendingSharedWrites().single().id)
+        vault.finishSharedWrite(edit, blocked = true)
+        assertTrue(vault.pendingSharedWrites().isEmpty())
+        assertEquals(edit.text, vault.pendingSharedWrites(blocked = true).single().text)
+        val deletion = SharedWrite.delete(grant, record.copy(id = "another"))
+        assertTrue(vault.queueSharedWrite(deletion))
+        assertFalse(vault.withdrawSharedWrites(grant.copy(revision = 1), setOf(record.id)))
+        assertTrue(vault.withdrawSharedWrites(grant, setOf(record.id)))
+        assertTrue(vault.pendingSharedWrites(blocked = true).isEmpty())
+        assertEquals(deletion.id, vault.pendingSharedWrites().single().id)
+        assertTrue(vault.queueSharedWrite(edit))
+        vault.finishSharedWrite(edit, blocked = true)
+        vault.saveSyncConnection(data.put("shared_revision", 4))
+        assertTrue(vault.pendingSharedWrites().isEmpty())
+        assertTrue(vault.pendingSharedWrites(blocked = true).isEmpty())
+        assertFalse(vault.queueSharedWrite(deletion))
     }
 
     @Test fun offlineSearchAndPhoneAskSurviveUntilComputerCatchesUp() {

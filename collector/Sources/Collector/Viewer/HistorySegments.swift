@@ -313,16 +313,33 @@ struct SegmentChat: View {
   let records: [HistoryRecord]
   let selected: String?
   /// 等着滚到的那一句，读好了才有这一行。
-  let awaited: String?
+  @Binding var awaited: String?
   let arrived: () -> Void
   let open: (HistoryRecord) -> Void
   @Environment(ViewerStore.self) private var store
-  @State private var messages: [HistoryRecord]?
+  private struct Request: Equatable {
+    let ids: [String]
+    let revision: Int
+    let target: String?
+    let expanded: Set<String>
+  }
+  private struct Page {
+    let request: Request
+    let messages: [String: HistoryRecord]
+    let entries: [SegmentEntry]
+    let totals: [String: Int]
+  }
+  @State private var page: Page?
+  @State private var expanded: Set<String> = []
 
   var body: some View {
-    let entries = SegmentEntry.list(messages ?? [])
+    let ids = records.map(\.id)
+    let target = awaited.flatMap { ids.contains($0) ? $0 : nil }
+    let request = Request(ids: ids, revision: store.revision, target: target, expanded: expanded)
+    let current = page.flatMap { $0.request.revision == request.revision && $0.request.ids == ids ? $0 : nil }
+    let entries = current?.entries ?? []
     VStack(alignment: .leading, spacing: 0) {
-      if messages == nil {
+      if current == nil || current?.request.expanded != expanded {
         DelayedProgress(label: L10n.loadingOriginalRecords)
           .padding(.leading, TimelineReadingLayout.edge + RecordRow.timeWidth(readingScale) + HistoryLayout.rowGutter(readingScale))
       }
@@ -331,20 +348,60 @@ struct SegmentChat: View {
         case .record(let record):
           RecordRow(record: record, run: nil, selected: record.id == selected, expanded: false, nested: true) { open(record) }
         case .chat(let name, let messages):
+          let expansion = current?.totals[name].map { total in
+            ChatExcerpt.Expansion(total: total, expanded: expanded.contains(name)) {
+              // 预览以命中句为中心。前面补入几千条消息后，仍让它留在视口里。用户主动滚动会取消定位。
+              if let selected, messages.contains(where: { $0.id == selected }) { awaited = selected }
+              if !expanded.insert(name).inserted { expanded.remove(name) }
+            }
+          }
           ChatExcerpt(name: entries.count > 1 ? name : nil, messages: messages, selected: selected,
                       timeWidth: RecordRow.timeWidth(readingScale), gutter: HistoryLayout.rowGutter(readingScale),
-                      timeAlignment: .trailing, textSize: TextSize.body, open: open)
+                      timeAlignment: .trailing, textSize: TextSize.body, expansion: expansion, open: open)
         }
       }
     }
-    .task(id: records.map(\.id)) {
-      // 读不到正文时仍列出每条消息。
-      let loaded = try? await store.dataSource.recordsByIDs(records.map(\.id))
-      guard !Task.isCancelled else { return }
-      messages = (loaded ?? records).sorted { ($0.start, $0.id) < ($1.start, $1.id) }
+    .task(id: request) {
+      // 消费定位请求后保留当前窗口。切换中枢、撤权和删改会改变 revision，旧正文不能复用。
+      if let current, current.request.expanded == request.expanded,
+         target == nil || target.flatMap({ current.messages[$0] }) != nil { return }
+      var preview = SegmentEntry.preview(records, target: target ?? selected, expanded: request.expanded)
+      var loaded = current?.messages ?? [:]
+      let missing = preview.ids.filter { loaded[$0] == nil }
+      do {
+        if !missing.isEmpty {
+          for message in try await store.dataSource.recordsByIDs(missing) { loaded[message.id] = message }
+        }
+        // 一整窗都只有标题时没有聊天行承载“展开全部”。补读这一组，后面的正文仍能打开。
+        let readable = Set(loaded.values.compactMap { $0.body?.isEmpty == false ? ChatMessage.chat($0) : nil })
+        let incomplete = preview.totals.compactMap { name, total in
+          total > SegmentEntry.chatLimit && !request.expanded.contains(name) && !readable.contains(name) ? name : nil
+        }
+        if !incomplete.isEmpty {
+          try Task.checkCancellation()
+          let attempted = Set(preview.ids)
+          preview = SegmentEntry.preview(records, target: target ?? selected, expanded: request.expanded.union(incomplete))
+          let rest = preview.ids.filter { !attempted.contains($0) && loaded[$0] == nil }
+          for message in try await store.dataSource.recordsByIDs(rest) { loaded[message.id] = message }
+          for name in incomplete { preview.totals[name] = nil }
+        }
+        guard !Task.isCancelled, store.revision == request.revision else { return }
+        let shown = preview.ids.compactMap { loaded[$0] }
+        let visible = Set(preview.ids)
+        page = Page(request: request, messages: loaded.filter { visible.contains($0.key) },
+                    entries: SegmentEntry.list(shown), totals: preview.totals)
+      } catch {
+        guard !Task.isCancelled, store.revision == request.revision else { return }
+        // 读不到正文时仍列出每条记录的标题。
+        page = Page(request: request, messages: [:], entries: SegmentEntry.list(records.reversed()), totals: [:])
+      }
     }
-    .onChange(of: messages == nil ? nil : awaited, initial: true) { _, id in
-      if let id, records.contains(where: { $0.id == id }) { arrived() }
+    .onChange(of: target.flatMap { id in
+      current?.request.expanded == expanded && (current?.request.target == id || current?.messages[id] != nil) ? id : nil
+    }, initial: true) { _, id in
+      // 同一次点击里，父视图可先传来定位目标，下一次布局才收到展开状态。
+      // 旧视图不能提前消费这次定位，否则会取消正在补读的正文。
+      if let id, awaited == id, expanded == request.expanded { arrived() }
     }
   }
 }

@@ -58,7 +58,7 @@ private func fixture() -> DeviceSettings {
   })
   let actions: [(HubError, () async throws -> Void)] = [
     (messages["devices.remove"]!, { try await api.removeDevice("mac-fixture") }),
-    (messages["devices.role.update"]!, { try await api.updateDeviceRole("mac-fixture", role: "view") }),
+    (messages["devices.role.update"]!, { try await api.updateDeviceRole("mac-fixture", change: ["role": "view"]) }),
   ]
   for (expected, action) in actions {
     do {
@@ -213,5 +213,31 @@ func deviceInvitationCountdown(_ seconds: Int, _ expected: String) {
       #expect(L10n.Settings.tailscaleInstructions.contains("47824"))
       #expect(!L10n.Settings.tailscaleInstructions.contains("47823"))
     }
+  }
+}
+
+@Test func sharedManagementKeepsViewerRoleAndRequiresAnExplicitGrant() throws {
+  let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/phone-shared-management.json").standardizedFileURL
+  let contract = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+  var phone = device("phone", "Phone", "android", .view)
+  #expect(phone.offeredRoles(isCurrent: false) == [.collect])
+  for key in ["revoke", "grant"] {
+    let option = try #require(contract[key] as? [String: Any])
+    let json = option.merging(["id": "phone", "platform": "android", "name": "Phone",
+                               "paired_at": "2026-12-16T00:00:00Z", "records": 0, "pending_changes": 0]) { value, _ in value }
+    let updated = try HubJSON.decoder().decode(DeviceSettings.Device.self, from: JSONSerialization.data(withJSONObject: json))
+    #expect(updated.role == .view)
+    #expect(updated.displayRole == (key == "revoke" ? .view : .manageShared))
+    #expect(!updated.offeredRoles(isCurrent: false).contains(.admin))
+    #expect(updated.offeredRoles(isCurrent: true).isEmpty)
+    if key == "grant" {
+      #expect(phone.offeredRoles(isCurrent: false).contains(.manageShared))
+      #expect(NSDictionary(dictionary: phone.roleChange(.manageShared)).isEqual(to: option))
+      #expect(updated.offeredRoles(isCurrent: false) == [.view, .collect])
+      let revoke = try #require(contract["revoke"] as? [String: Any])
+      #expect(NSDictionary(dictionary: updated.roleChange(.view)).isEqual(to: revoke))
+    }
+    phone = updated
   }
 }

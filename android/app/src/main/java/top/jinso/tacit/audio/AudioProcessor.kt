@@ -373,34 +373,24 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         // Later eligible clips can spend minutes behind the first one. Charge that to the queue,
         // not to waiting for a voice or for the user to answer a prompt.
         val readyAt = clock()
-        val voice = synchronized(lock) { ledger.meVoice(voiceprint) }
-        if (voice == null) {
-            val waiting = synchronized(lock) {
-                val candidates = store.speakers().filterNot { it.optBoolean("ignored") }.filter {
-                    it.optString("name").isNotEmpty() || AudioPolicy.candidate(
-                        it.getJSONArray("conversations").length(), it.getDouble("seconds"))
-                }.mapTo(hashSetOf()) { it.getString("id") }
-                val playable = candidates.isNotEmpty() && clips.any { clip ->
-                    clip.getJSONArray("utterances").objects().any { it.getString("speaker") in candidates }
-                }
-                if (playable) AudioStage.CONFIRMATION else AudioStage.VOICE_SAMPLE
+        val batch = synchronized(lock) { ledger.TranscriptionBatch(voiceprint) }
+        val waiting = if (batch.voice != null) AudioStage.PRESENCE else synchronized(lock) {
+            val candidates = store.speakers().filterNot { it.optBoolean("ignored") }.filter {
+                it.optString("name").isNotEmpty() || AudioPolicy.candidate(
+                    it.getJSONArray("conversations").length(), it.getDouble("seconds"))
+            }.mapTo(hashSetOf()) { it.getString("id") }
+            val playable = candidates.isNotEmpty() && clips.any { clip ->
+                clip.getJSONArray("utterances").objects().any { it.getString("speaker") in candidates }
             }
-            for (clip in clips) {
-                if (!allowed()) return
-                if (clip.audioStage() != null && clip.getBoolean("analyzed") && clip.canAttemptAudio() &&
-                    clip.getJSONArray("utterances").objects().any { !it.optBoolean("done") } &&
-                    !synchronized(lock) { ledger.canTranscribeWithoutVoice(clip) }) waitStage(clip, waiting)
-            }
-            if (!synchronized(lock) { ledger.hasPendingWithoutVoice() }) return
+            if (playable) AudioStage.CONFIRMATION else AudioStage.VOICE_SAMPLE
         }
-        val presence = mutableMapOf<String, Boolean>()
         val byId = clips.associateBy { it.audioClipId() }
         fun tail(clip: JSONObject, utterance: JSONObject): AudioContinuation? =
             retainedContinuation(clip, utterance, byId, store::exists)
         fun eligible(clip: JSONObject): Boolean {
             val conv = clip.optString("conversation")
             if (conv.isNotEmpty() && skipConversation(conv)) return false
-            return ledger.eligible(clip, allowed(), voiceprint, voice, presence)
+            return batch.eligible(clip, allowed())
         }
         // Persist gate changes before the first slow or failing ASR. If this drain aborts, later
         // clips were already eligible, and must not accrue more time waiting for human consent.
@@ -409,11 +399,13 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         for (clip in clips) {
             if (!allowed()) return
             if (!clip.canAttemptAudio() || clip.getJSONArray("utterances").objects().all { it.optBoolean("done") }) continue
-            if (synchronized(lock) { eligible(clip) }) {
+            val conv = clip.optString("conversation")
+            if (conv.isNotEmpty() && skipConversation(conv)) continue
+            if (synchronized(lock) { batch.candidate(clip, allowed()) }) {
                 waitStage(clip, AudioStage.QUEUE, readyAt)
                 ready += clip
-            } else if (voice != null && allowed() && !skipConversation(clip.optString("conversation"))) {
-                waitStage(clip, AudioStage.PRESENCE, readyAt)
+            } else if (allowed() && clip.getBoolean("analyzed") && !skipConversation(conv)) {
+                waitStage(clip, waiting, readyAt)
             }
         }
         for (clip in ready) {
@@ -440,7 +432,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 }
                 try {
                     if ((!prepared && texts == null) ||
-                        !publishClip(clip, utterances, texts, ledger, ::eligible, { tail(clip, it) }, publish)) {
+                        !publishClip(clip, utterances, texts, batch, ::eligible, { tail(clip, it) }, publish)) {
                         journal { audioInterrupted(id) }
                         if (!allowed()) return
                     }
@@ -490,7 +482,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
 
     private fun publishClip(
         clip: JSONObject, utterances: List<JSONObject>, texts: List<RecognizedUtterance>?,
-        ledger: AudioLedger, eligible: (JSONObject) -> Boolean,
+        batch: AudioLedger.TranscriptionBatch, eligible: (JSONObject) -> Boolean,
         retainedTail: (JSONObject) -> AudioContinuation?, publish: (AudioPublication) -> String?,
     ): Boolean = synchronized(lock) {
         if (!eligible(clip)) return false
@@ -509,9 +501,9 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
             it.has("nextAudio") && !it.optBoolean("textFromPrimaryOnly") && retainedTail(it) == null
         }
         withdrawn.forEach { it.put("text", "") }
-        val publication = audioPublication(clip, utterances, ZoneId.systemDefault()) { ledger.transcriptLabel(clip, it, voiceprint) }
+        val publication = audioPublication(clip, utterances, ZoneId.systemDefault(), batch.labelsFor(clip))
         val record = publication?.let(publish)
-        if (record != null) ledger.persistTranscript(clip, record)
+        if (record != null) batch.addTranscript(clip, record)
         else {
             // False distinguishes a withdrawn result from an old completion of unknown cause.
             val noWords = publication == null && withdrawn.isEmpty() && utterances.isNotEmpty()
@@ -527,7 +519,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         }
         clearAudioFailure(clip)
         clip.moveAudioStage(if (record != null) AudioStage.PUBLISHED else AudioStage.NO_TEXT, clock())
-        store.save(clip)
+        store.savePublication(clip, record)
         journal {
             audioFinished(clip.audioClipId(), when {
                 record != null -> AudioOperationResult.PUBLISHED

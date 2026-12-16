@@ -1,21 +1,83 @@
 package top.jinso.tacit.ui
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import top.jinso.tacit.R
+import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.sync.LocalTimelineDay
 import top.jinso.tacit.sync.LocalTimelineItem
 import top.jinso.tacit.sync.TimelineItem
+import top.jinso.tacit.sync.TimelineOriginal
 import java.time.Instant
 import java.time.LocalDate
 
 /** The phone also searches the computer timeline it already shows (2026-12-11), without listing a phone recording twice. */
 class TimelineSearchTest {
+    @Test fun aMissDescribesOnlyTheCurrentPhoneAndTheComputerItCanRead() {
+        val reader = SyncDestination("hub", "phone")
+        val pending = "hub:phone"
+        assertEquals(R.string.search_history_incomplete, emptySearchText(reader, pending, upToDate = true))
+        assertEquals(R.string.search_no_results, emptySearchText(reader.copy(hub = "new"), pending, upToDate = true))
+        assertEquals(R.string.search_no_results, emptySearchText(null, pending, upToDate = false))
+        assertNull(emptySearchText(reader, null, upToDate = false))
+        assertEquals(R.string.search_no_results, emptySearchText(reader, null, upToDate = true))
+    }
+
     private val day = LocalDate.parse("2026-12-11")
     private val earlier = LocalDate.parse("2026-12-09")
 
     private fun segment(id: String, at: String, title: String, description: String, records: Set<String>, date: LocalDate = day) =
         LocalTimelineItem(date, TimelineItem(id, Instant.parse(at), title, description, listOf("mac.wechat"), setOf("mac-1"), records))
+
+    @Test fun anOpenSharedEditorCanOnlyKeepShowingTheSamePublicVersion() = runBlocking {
+        val instant = "2026-12-11T08:00:00Z"
+        val note = TimelineOriginal("a", "manual.note", "午后", "三楼展厅", Instant.parse(instant),
+            cacheable = true, versionId = "a")
+        val open = SharedTarget(SharedAction.EDIT, record = note)
+        assertEquals(true, open.stillVisible(emptyMap()) { note })
+        assertEquals(false, open.stillVisible(emptyMap()) { note.copy(cacheable = false) })
+        assertEquals(false, open.stillVisible(emptyMap()) { note.copy(versionId = "new") })
+        assertEquals(false, open.stillVisible(emptyMap()) { null })
+        val part = segment("gallery", instant, "导览", "安排展位", setOf("a", "b"))
+        val confirm = SharedTarget(SharedAction.DELETE, segment = part)
+        fun days(item: LocalTimelineItem) = mapOf(day to LocalTimelineDay(null, listOf(item)))
+        assertEquals(true, confirm.stillVisible(days(part)) { null })
+        assertEquals(false, confirm.stillVisible(days(part.copy(item = part.item.copy(recordIds = setOf("b"))))) { null })
+        assertEquals(false, confirm.stillVisible(emptyMap()) { null })
+    }
+
+    @Test fun `the original can be found even when its words are missing from the summary`() {
+        val original = TimelineOriginal("r1", "manual.note", "展厅交接", "请在午后把蓝色风铃挂在入口。",
+            Instant.parse("2026-12-11T08:00:00Z"), cacheable = true)
+        val days = mapOf(day to LocalTimelineDay(null, listOf(
+            segment("exhibit", original.start.toString(), "展览布置", "准备下周开幕。", setOf(original.id)))))
+        val matches = mapOf(original.id to requireNotNull(original.matchingQuote("蓝色风铃")))
+        val hits = findTimelineSegments(days, emptySet(), "蓝色风铃", matches)
+        assertEquals(original.id, hits.single().original?.id)
+        assertEquals(listOf("exhibit"), hits.map { it.segment?.item?.id })
+        val quote = requireNotNull(hits.single().snippet)
+        assertEquals("蓝色风铃", quote.text.substring(quote.highlight))
+    }
+
+    @Test fun `each original opens once and only current public text can match`() {
+        val at = "2026-12-11T08:00:00Z"
+        val original = TimelineOriginal("desk", "manual.note", "展馆风铃", "换上 BLUE Bell。", Instant.parse(at),
+            previousLines = mapOf(0 to "旧版红铃"), cacheable = true)
+        assertNull(original.matchingQuote("红铃"))
+        assertNull(original.copy(cacheable = false).matchingQuote("风铃"))
+        assertNull(original.copy(bodyExpired = true).matchingQuote("Blue"))
+        assertNull(original.copy(source = "mac.screen").matchingQuote("Blue"))
+        assertNull(requireNotNull(original.copy(source = "mac.browser").matchingQuote("风铃")).bodyRange)
+        val mixed = segment("mixed", at, "Blue", "下周开幕", setOf("desk", "phone", "second"))
+        val days = mapOf(day to LocalTimelineDay(null, listOf(mixed, segment("other", at, "另外", "", setOf("desk")))))
+        val matches = mixed.item.recordIds.associateWith { requireNotNull(original.copy(id = it).matchingQuote("blue")) }
+        val hits = findTimelineSegments(days, setOf("phone"), "blue", matches)
+        assertEquals(listOf("desk", "second"), hits.map { it.original?.id })
+        assertEquals(2, hits.distinctBy { it.resultKey }.size)
+        assertEquals("BLUE", hits.first().snippet!!.let { it.text.substring(it.highlight) })
+    }
 
     @Test fun `finds what the home page shows, newest first, title or description, any case`() {
         val days = mapOf(
@@ -30,14 +92,14 @@ class TimelineSearchTest {
         )
 
         val hits = findTimelineSegments(days, emptySet(), "发布")
-        assertEquals(listOf("lighthouse", "photos"), hits.map { it.segment.item.id })
-        assertEquals("发布", hits[0].segment.item.title.substring(hits[0].titleMatch!!))
+        assertEquals(listOf("lighthouse", "photos"), hits.map { it.segment?.item?.id })
+        assertEquals("发布", hits[0].title.substring(hits[0].titleMatch!!))
         assertNull(hits[0].snippet)
         assertEquals("发布", hits[1].snippet!!.text.substring(hits[1].snippet!!.highlight))
         assertEquals(earlier, hits[1].date)
         assertEquals("projected-2026-12-09/photos", hits[1].entryKey)
 
-        assertEquals(listOf("cache"), findTimelineSegments(days, emptySet(), "release").map { it.segment.item.id })
+        assertEquals(listOf("cache"), findTimelineSegments(days, emptySet(), "release").map { it.segment?.item?.id })
         assertEquals(emptyList<TimelineSearchHit>(), findTimelineSegments(days, emptySet(), "  "))
     }
 
@@ -49,6 +111,6 @@ class TimelineSearchTest {
         )))
 
         assertEquals(listOf("old-without-ids", "mixed"),
-            findTimelineSegments(days, setOf("phone-a"), "换车").map { it.segment.item.id })
+            findTimelineSegments(days, setOf("phone-a"), "换车").map { it.segment?.item?.id })
     }
 }

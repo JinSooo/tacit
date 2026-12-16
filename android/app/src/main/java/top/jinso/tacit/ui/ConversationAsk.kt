@@ -28,6 +28,7 @@ import top.jinso.tacit.ask.AskContract
 import top.jinso.tacit.ask.AskEvidence
 import top.jinso.tacit.ask.AskReply
 import top.jinso.tacit.data.SyncDestination
+import top.jinso.tacit.sync.SyncCoordinator
 import top.jinso.tacit.sync.TimelineOriginal
 import top.jinso.tacit.sync.TimelineOriginalAccess
 import top.jinso.tacit.ui.components.PageBar
@@ -116,26 +117,55 @@ internal fun rememberAskNetwork(app: TacitApp, active: Boolean): Network? {
     return network
 }
 
-internal data class AskOriginalSelection(val destination: SyncDestination, val evidence: AskEvidence)
+internal sealed interface OriginalSelection {
+    val destination: SyncDestination
+    val key: String
+}
+
+internal data class AskOriginalSelection(override val destination: SyncDestination, val evidence: AskEvidence) : OriginalSelection {
+    override val key get() = evidence.versionId
+}
+
+internal data class SearchOriginalSelection(
+    override val destination: SyncDestination, val id: String, val phrase: String,
+) : OriginalSelection {
+    override val key get() = "search-$id"
+}
 
 @Composable
-internal fun AskOriginalDetail(app: TacitApp, selection: AskOriginalSelection, invalidation: Long, onBack: () -> Unit) {
+internal fun SelectedOriginalDetail(sync: SyncCoordinator, selection: OriginalSelection, invalidation: Long, onBack: () -> Unit) {
     val strings = uiStrings()
     val active = LocalContentActive.current
     var retry by remember(selection) { mutableIntStateOf(0) }
-    var failed by remember(selection, invalidation, retry) { mutableStateOf(false) }
-    var focus by remember(selection, invalidation, retry) { mutableStateOf<IntRange?>(null) }
-    var records by remember(selection, invalidation, retry) { mutableStateOf<List<TimelineOriginal>?>(null) }
-    LaunchedEffect(active, selection, invalidation, retry) {
+    // Ask pins its server-side citation. A search hit always reopens the phone's latest authorized text.
+    val revision = if (selection is SearchOriginalSelection) sync.originalWithdrawal.collectAsState().value else 0L
+    var failed by remember(selection, invalidation, revision, retry) { mutableStateOf(false) }
+    var focus by remember(selection, invalidation, revision, retry) { mutableStateOf<IntRange?>(null) }
+    var records by remember(selection, invalidation, revision, retry) { mutableStateOf<List<TimelineOriginal>?>(null) }
+    LaunchedEffect(active, selection, invalidation, revision, retry) {
         if (!active) return@LaunchedEffect
         try {
-            val fetched = app.sync.timelineOriginals(setOf(selection.evidence.recordId),
-                TimelineOriginalAccess.ASK, pinnedVersion = selection.evidence.versionId, expectedViewer = selection.destination)
-            val exact = fetched.singleOrNull()?.takeIf { it.id == selection.evidence.recordId && !it.bodyExpired }
-            focus = exact?.let {
-                withContext(Dispatchers.Default) { AskContract.citationRange(it.body, selection.evidence.quote) }
+            when (selection) {
+                is AskOriginalSelection -> {
+                    val evidence = selection.evidence
+                    val fetched = sync.timelineOriginals(setOf(evidence.recordId),
+                        TimelineOriginalAccess.ASK, pinnedVersion = evidence.versionId, expectedViewer = selection.destination)
+                    val exact = fetched.singleOrNull()?.takeIf { it.id == evidence.recordId && !it.bodyExpired }
+                    focus = exact?.let {
+                        withContext(Dispatchers.Default) { AskContract.citationRange(it.body, evidence.quote) }
+                    }
+                    records = fetched
+                }
+                is SearchOriginalSelection -> {
+                    val record = sync.cachedTimelineOriginals(setOf(selection.id), TimelineOriginalAccess.DETAIL,
+                        expectedViewer = selection.destination).singleOrNull()
+                    val match = withContext(Dispatchers.Default) { record?.matchingQuote(selection.phrase) }
+                    if (match != null && record != null) {
+                        focus = match.bodyRange
+                        records = listOf(record)
+                    } else records = emptyList()
+                }
             }
-            records = fetched
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -151,7 +181,7 @@ internal fun AskOriginalDetail(app: TacitApp, selection: AskOriginalSelection, i
                 result == null -> item { ProgressLine() }
                 result.isEmpty() -> item { Text(strings.text(R.string.originals_empty), color = tacitColors.muted, style = readingTextStyle) }
                 else -> items(result, key = TimelineOriginal::id) { record ->
-                    OriginalRecord(record, Modifier.fillMaxWidth(), citation = focus)
+                    OriginalRecord(record, Modifier.fillMaxWidth(), citation = focus, editable = selection is SearchOriginalSelection)
                 }
             }
         }

@@ -17,6 +17,24 @@ const now = new Date("2026-11-08T18:00:00").getTime(), date = "2026-11-08";
 const base = new Date(`${date}T10:00:00`).getTime(), MIN = 60_000;
 const projectDetail = { goal: "目标", status: "项目进展", people: [] };
 
+test("自动归类误把两个仓库的短请求指向同一项目时，不能靠已有编号或同名候选串回去", async () => {
+  for (const id of ["garden","forms"]) store.upsertProject({
+    id, name: id, keys: { repos: ["/lab/"+id], hosts: [], chats: [] },
+  });
+  store.upsertThread({ id: "bed", title: "核对尺寸", project_id: "garden", status: "active" });
+  const records = ["garden","forms","forms"].map((name,i) => fixture({ source: "codex.session", source_ref: "task-"+i,
+    t_start: toLocalIso(base+i*MIN), context: { repo: "/lab/"+name }, body: "[我] 按刚才的意见改完了吗？" }));
+  ctx.db.ingest(records);
+  for (const [i, r] of records.entries()) store.createFrame({ id: r.id, record_ids: [r.id], key: "session:codex.session:task-"+i,
+    t_start_ms: base+i*MIN, t_end_ms: base+i*MIN, chars: r.body.length, private: 0, status: "new" });
+  const llm: LLM = { async complete<T>() {
+    return { ok: true, data: { items: records.map((_,i) => ({ frame_id: "s"+(i+1), thread_id: i===2?null:"t1",
+      new_thread_title: i===2?"核对尺寸":null, confidence: 1, ignore: false })) } as T, ms: 1 };
+  } };
+  await assignStep({ db: ctx.db, llm },store,now);
+  expect(ctx.db.db.prepare("SELECT frame_id FROM assignments WHERE thread_id='bed'").all()).toEqual([{frame_id:records[0]!.id}]);
+});
+
 test("没有事项可归的纯屏幕批次不请求模型、不重复排队，也不影响原文", async () => {
   const records = Array.from({ length: 21 }, (_, i) => fixture({ title: `合成窗口${i}` }));
   expect(ctx.db.ingest(records).accepted).toBe(21);

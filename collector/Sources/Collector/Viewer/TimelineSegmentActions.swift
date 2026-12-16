@@ -25,7 +25,9 @@ struct SegmentActionTarget: Equatable {
   static func deletionKey(date: String, item: DayDiary.Item) -> String {
     "\(date)|\(item.id)|\(item.tStart)|\((item.recordIds ?? []).joined(separator: ","))"
   }
-  var body: [String: Any] { ["t_start": item.tStart, "record_ids": recordIDs] }
+  var body: [String: Any] {
+    ["t_start": item.tStart, "record_ids": recordIDs, "expected_description": item.description]
+  }
   func operation(_ name: String) -> HubAPI.DeviceOperation {
     .init(name, ["date": .string(date), "id": .string(item.id)])
   }
@@ -40,7 +42,8 @@ struct SegmentActionTarget: Equatable {
     guard related.count == 1, let current = related.first,
           current.id == item.id || originals.isSubset(of: current.recordIds ?? []),
           let next = Self(current, on: date, binding: binding),
-          current.id != item.id || current.start != item.start || Set(next.recordIDs) != originals else { return nil }
+          current.id != item.id || current.start != item.start || Set(next.recordIDs) != originals ||
+            current.description != item.description else { return nil }
     return next
   }
 }
@@ -227,6 +230,7 @@ struct SegmentActionSheet: View {
           Button(busy ? L10n.saving : L10n.save, action: confirm)
             .buttonStyle(.accent).keyboardShortcut(.defaultAction)
             .disabled(busy || trimmed.isEmpty || trimmed == target.item.description)
+            .disabledWhileComposing()
         } else if isExclude {
           Button(L10n.excludeConfirm, action: confirm)
             .buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(busy)

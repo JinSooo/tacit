@@ -1510,7 +1510,23 @@ func finalReviewInvalidRetainedIdentityCanPairAgain(scenario: String) async thro
     if op == "timeline.locate" {
       return try reply(sealed, hub: hub, client: mac.publicKey, body: ["date": .string("2026-11-29"), "segment_id": .string("repeat")])
     }
+    if state.trace.contains("back online") {
+      if op == "projection.pull" {
+        var page: [String: DeviceJSON] = [
+          "epoch": .int(1), "reset": .bool(false), "cursor": .int(4), "more": .bool(false),
+          "changes": .array([]), "server_time": .string("2026-11-30T10:30:00Z"),
+        ]
+        if state.trace.contains("upgraded") { page["write_guard"] = .bool(true) }
+        return try reply(sealed, hub: hub, client: mac.publicKey, body: page)
+      }
+      if op == "projection.ack" { return try reply(sealed, hub: hub, client: mac.publicKey, body: ["ok": .bool(true)]) }
+    }
     if op == "segment.correct" {
+      if state.trace.contains("upgraded") {
+        #expect(body?["expected_description"] == .string("Sent the harbor report."))
+      } else {
+        #expect(body?["expected_description"] == nil)
+      }
       #expect(body?["date"] == .string("2026-11-29"))
       #expect(body?["id"] == .string("repeat"))
       #expect(body?["t_start"] == .string("2026-11-29T22:05:00-12:00"))
@@ -1599,6 +1615,12 @@ func finalReviewInvalidRetainedIdentityCanPairAgain(scenario: String) async thro
                          try await source.sendAction(op: op, body: params, timeout: timeout, on: route)
                        }, hubRoute: { try access.route() })
   let target = try #require(SegmentActionTarget(todayItems[0], on: TimelineDay.key(now), binding: try access.route()))
+  // A cached day can be read offline. Never silently retry its edit without the version guard.
+  await #expect(throws: HubError.self) { try await actions.correctSegment(target, description: "Updated harbor report.") }
+  #expect(!state.trace.contains("segment.correct"))
+  state.note("back online")
+  #expect(try await actions.correctSegment(target, description: "Updated harbor report.") == "Updated harbor report.")
+  state.note("upgraded")
   #expect(try await actions.correctSegment(target, description: "Updated harbor report.") == "Updated harbor report.")
   #expect(!state.trace.contains("unexpected HTTP"))
 

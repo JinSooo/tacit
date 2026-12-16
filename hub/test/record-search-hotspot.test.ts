@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { recordListCursor, type HubDB } from "../src/db.ts";
+import { Projection } from "../src/devices/projection.ts";
 import type { RecordListOptions } from "../src/record-search.ts";
 import { setup } from "./helpers.ts";
 
@@ -159,6 +160,15 @@ test("ordered search pages over skewed screen history match the exact result and
   const ctx = setup();
   try {
     seed(ctx.db);
+    // The source picker used to read every row in the range before the first search could run.
+    const projection = new Projection(ctx.db, recent);
+    for (const includePrivate of [true, false]) {
+      const sources = capturePlans(ctx.db, () => {
+        expect(projection.recordSources("2025-05-01T00:00:00Z", "2025-07-01T00:00:00Z", includePrivate))
+          .toEqual({ sources: ["mac.screen", "manual.note", "windows.screen"] });
+      });
+      expect(sources.some(p => p.detail.some(line => line.includes("records_source_time (source=?")))).toBe(true);
+    }
     expect(ctx.db.db.prepare("SELECT count(DISTINCT context) FROM records").pluck().get()).toBe(257);
     const day = { from: "2025-06-15T00:00:00Z", to: "2025-06-15T23:59:59Z" };
     const recentTerms = ctx.db.db.prepare(`SELECT count(*) AS total,

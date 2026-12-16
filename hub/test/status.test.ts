@@ -248,6 +248,33 @@ test("内容审核拦下某一段不显示成整理出错，还算同类调用�
   expect(snapshot().distill.last_error).toMatchObject({ error: "bad_request:404", recovered: true });
 });
 
+test("同一种会话来自两台设备时，首屏、补录和删除后的计数与最近时间各自正确", () => {
+  const add = (device: string, ref: string, minutes: number) => {
+    const record = fixture({ device, source: "codex.session", source_ref: ref });
+    expect(ctx.db.ingest([record]).accepted).toBe(1);
+    const at = new Date(now + minutes * 60_000).toISOString();
+    ctx.db.db.prepare("UPDATE records SET t_received=? WHERE id=?").run(at, record.id);
+    return { id: record.id, at };
+  };
+  const a = add("desk", "desk-1", 2);
+  const b = add("laptop", "laptop-1", 4);
+  const read = (sourceDevice: string) => hubStatus(ctx.db, { port: 1, now, sourceDevice });
+  expect(read("desk").source_health.session_last_received).toEqual({ "codex.session": a.at });
+  expect(read("laptop").source_health.session_last_received).toEqual({ "codex.session": b.at });
+  const later = add("desk", "desk-2", 1); // 时钟回拨，最后入库仍按 rowid 判断。
+  const updated = read("desk");
+  expect(updated.source_health.session_last_received).toEqual({ "codex.session": later.at });
+  expect(updated.records.by_source).toEqual([{ source: "codex.session", count: 3, last_received: later.at }]);
+  expect(updated.records.by_device).toEqual([
+    { device: "desk", count: 2, last_received: later.at }, { device: "laptop", count: 1, last_received: b.at },
+  ]);
+  expect(ctx.db.delete(later.id)).toBe(true);
+  expect(read("desk").source_health.session_last_received).toEqual({ "codex.session": a.at });
+  expect(read("laptop").records.by_source).toEqual([{ source: "codex.session", count: 2, last_received: b.at }]);
+  expect(ctx.db.delete(a.id)).toBe(true);
+  expect(read("desk").source_health.session_last_received).toBeUndefined();
+});
+
 test("AI 工具最近一次入库时间按本机筛选，不混入其他设备或屏幕活动", () => {
   expect(ctx.db.ingest([
     fixture({ device: "mac-a", source: "workbuddy.session", source_ref: "wb-a" }),

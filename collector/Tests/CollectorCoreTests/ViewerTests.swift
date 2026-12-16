@@ -20,6 +20,19 @@ private func record(_ id: String, _ source: String, _ title: String, _ start: St
   #expect(ViewerTime.parse("昨天") == nil)
 }
 
+@Test func historyTimestampsKeepTheirInstantsAcrossMidnightAndClockChanges() {
+  let plain = ISO8601DateFormatter()
+  let fractional = ISO8601DateFormatter()
+  fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+  for value in ["1970-01-01T00:00:00Z", "2024-02-29T23:59:59-03:30", "2026-11-01T01:30:00-07:00",
+                "2026-11-01T01:30:00-08:00", "2026-12-15T00:00:00+14:00", "2026-12-15T00:00:00+05:45",
+                "2026-12-14T23:59:59.999Z", "2026-12-15T00:00:00.123456+08:00", "2026-12-15T00:00:00+08:60",
+                "2026-12-15T02:00:00", "2026-12-15T02:61:00Z", "2026-12-15"] {
+    let expected = plain.date(from: value) ?? fractional.date(from: value)
+    #expect(ViewerTime.parse(value) == expected, "\(value)")
+  }
+}
+
 @Test func dayQueryCoversWholeLocalDayInclusive() {
   var cal = Calendar(identifier: .gregorian)
   cal.timeZone = TimeZone(identifier: "Asia/Tokyo")!
@@ -706,6 +719,31 @@ private func placeRecord(_ id: String, _ source: String, _ title: String, second
   // 筛选和详情里不露出设备编号。
   #expect(HistoryDeviceFilter.label("android-abcd2345", names: ["android-abcd2345": "书房的手机"]) == "书房的手机")
   #expect(["mac", "android-abcd2345", "win-abcd2345"].map { HistoryDeviceFilter.label($0, lang: .zh) } == ["Mac", "手机", "Windows 电脑"])
+}
+
+@Test func aLongChatFetchesOnlyTheWindowAroundTheHitUntilExpanded() throws {
+  // Detailed history supplies metadata newest first, with different chats interleaved.
+  var rows: [HistoryRecord] = []
+  for n in (0..<120).reversed() {
+    for name in ["A", "B"] {
+      let id = name + String(format: "%03d", n)
+      rows.append(try decode(HistoryRecord.self, """
+        {"id":"\(id)","source":"mac.wechat","t_start":"2026-12-01T10:00:00Z","context":{"chat":"\(name)"}}
+        """))
+    }
+  }
+  let initial = SegmentEntry.preview(rows, target: "A084", expanded: [])
+  #expect(initial.totals == ["A": 120, "B": 120])
+  #expect(initial.ids.count == 80)
+  #expect(initial.ids[0] == "A064" && initial.ids[20] == "A084" && initial.ids[39] == "A103")
+  #expect(initial.ids[40] == "B000" && initial.ids.last == "B039")
+  let end = SegmentEntry.preview(rows, target: "B119", expanded: [])
+  #expect(end.ids[40] == "B080" && end.ids.last == "B119")
+  let more = SegmentEntry.preview(rows, target: "B119", expanded: ["A"])
+  #expect(more.ids.count == 160 && Set(more.ids).count == 160)
+  #expect(more.ids[119] == "A119" && more.ids[120] == "B080")
+  let collapsed = SegmentEntry.preview(rows, target: nil, expanded: [])
+  #expect(collapsed.ids.first == "A000" && collapsed.ids[39] == "A039")
 }
 
 @Test func anExpandedSegmentReadsEachChatFromTheStart() throws {

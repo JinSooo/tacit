@@ -368,7 +368,7 @@ struct DeviceSettingsSection: View {
 
   private func changeRole(_ device: DeviceSettings.Device, _ role: DeviceSettings.Role) {
     Task { await mutate(failure: L10n.Settings.changeDeviceRoleFailed) {
-      try await store.api.updateDeviceRole(device.id, role: role.rawValue)
+      try await store.api.updateDeviceRole(device.id, change: device.roleChange(role))
     } }
   }
 
@@ -440,7 +440,7 @@ struct DeviceSettingsRow: View {
         }
       }
       Spacer(minLength: 8)
-      if let currentRole = device.role {
+      if let currentRole = device.displayRole {
         if roles.isEmpty {
           Text(currentRole.title).foregroundStyle(Palette.muted)
         } else {

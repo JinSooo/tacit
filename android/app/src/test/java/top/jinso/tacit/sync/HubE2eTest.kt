@@ -1,9 +1,12 @@
 package top.jinso.tacit.sync
 
+import top.jinso.tacit.data.sharedGrant
 import top.jinso.tacit.data.RecordChange
 import top.jinso.tacit.data.OperationJournal
 import top.jinso.tacit.data.CaptureState
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -170,6 +173,80 @@ class HubE2eTest {
             excludeWhileWriting(directExcluded, phone::send)
         }
 
+        // Use production HPKE and an isolated hub. The two local disk doubles survive a simulated restart.
+        runBlocking {
+            val sample = JSONObject(File("../../schema/fixtures/phone-shared-management.json").readText())
+            val local = sample.getJSONObject("record")
+            val old = note().put("title", local.getString("title")).put("body", local.getString("body"))
+                .put("t_start", Instant.now().minus(530, ChronoUnit.DAYS).toString())
+            val id = old.getString("id")
+            val hidden = note().put("body", "密封的展品清单").put("sensitivity", "private")
+            for (wire in listOf(old, hidden)) assertEquals(1, request("/v1/records", "POST", wire).getInt("accepted"))
+            val path = "/v1/settings/devices/$device/role"
+            request(path, "PUT", sample.getJSONObject("revoke"))
+            val connection = JSONObject().put("role", "view").put("device", device).put("hub", invite.hubId)
+            connection.applySharedAccess(phone.send("relay", JSONObject()))
+            assertNull(connection.sharedGrant())
+            request(path, "PUT", sample.getJSONObject("grant"))
+            connection.applySharedAccess(phone.send("relay", JSONObject()))
+            val grant = requireNotNull(connection.sharedGrant())
+            val owner = invite.hubId + ":" + device
+            val timelineDisk = TestTimelineDisk()
+            val originals = TestOriginalDisk()
+            fun open() = TimelineCache(timelineDisk, originals = originals).apply { bind(owner) }
+            suspend fun pull(cache: TimelineCache) {
+                val page = requireNotNull(TimelineSync(cache).pull("view", phone::send))
+                assertEquals(1, page.getInt("shared_history"))
+                assertEquals(grant.revision, page.getLong("shared_revision"))
+                if (originals.scan(owner) == TextScan()) assertEquals(owner, cache.pendingHistory.value)
+                val snapshot = requireNotNull(cache.originalSnapshot(owner, TimelineOriginalAccess.DETAIL))
+                backfillSharedText(cache, snapshot, phone::send, Mutex(), device, { true })
+                assertNull(cache.pendingHistory.value)
+            }
+            pull(open())
+            val offline = open()
+            val copy = offline.readOriginals(owner, setOf(id), TimelineOriginalAccess.DETAIL).single()
+            assertEquals(old.getString("body"), copy.body)
+            assertFalse(originals.records.containsKey(owner to hidden.getString("id")))
+            val day = Instant.parse(old.getString("t_start")).atZone(ZoneId.systemDefault()).toLocalDate()
+            val archived = requireNotNull(offline.snapshots.value.localDays(Instant.now(), ZoneId.systemDefault())[day])
+            val segment = archived.entries.single { id in it.item.recordIds }
+            val wrongDelete = SharedWrite.segment(grant, segment, mapOf(id to id), null)
+            val description = "展柜编号已经复核。"
+            val edit = SharedWrite.segment(grant, segment, mapOf(id to id), description)
+            assertEquals(WriteOutcome.ACCEPTED, edit.send(grant, phone::send))
+            assertEquals(WriteOutcome.CONFLICT, wrongDelete.send(grant, phone::send))
+            pull(offline)
+            val correctedDay = open().snapshots.value.localDays(Instant.now(), ZoneId.systemDefault()).getValue(day)
+            assertEquals(description, correctedDay.entries.single { id in it.item.recordIds }.item.description)
+            val mark = SharedWrite.mark(grant, copy, 0, 2, true)
+            assertEquals(WriteOutcome.ACCEPTED, mark.send(grant, phone::send))
+            val range = JSONObject().put("record_id", id).put("version_id", id).put("start", 0).put("end", 2)
+            assertTrue(phone.send("quote-marks.selection", range).getBoolean("marked"))
+            val saved = SharedWrite.correct(grant, copy, sample.getString("correction"))
+            val stale = SharedWrite.delete(grant, copy)
+            assertEquals(WriteOutcome.ACCEPTED, saved.send(grant, phone::send))
+            assertEquals(WriteOutcome.ACCEPTED, SharedWrite.parse(saved.serialized()).send(grant, phone::send))
+            assertEquals(WriteOutcome.CONFLICT, stale.send(grant, phone::send))
+            val updates = request("/v1/records/$id", "GET").getJSONArray("corrections")
+            assertEquals(1, updates.length())
+            assertEquals(sample.getString("correction"), updates.getJSONObject(0).getString("body"))
+            pull(offline)
+            val updated = open().readOriginals(owner, setOf(id), TimelineOriginalAccess.DETAIL).single()
+            assertEquals(sample.getString("correction"), updated.body)
+            val pending = SharedWrite.delete(grant, updated)
+            request(path, "PUT", sample.getJSONObject("revoke"))
+            assertEquals(WriteOutcome.REVOKED, pending.send(grant, phone::send))
+            request(path, "PUT", sample.getJSONObject("grant"))
+            assertEquals(WriteOutcome.REVOKED, pending.send(grant, phone::send))
+            connection.applySharedAccess(phone.send("relay", JSONObject()))
+            val regranted = requireNotNull(connection.sharedGrant())
+            assertEquals(WriteOutcome.ACCEPTED, SharedWrite.delete(regranted, updated).send(regranted, phone::send))
+            TimelineSync(offline).pull("view", phone::send)
+            assertTrue(open().readOriginals(owner, setOf(id), TimelineOriginalAccess.DETAIL).isEmpty())
+            assertTrue(request("/v1/records/" + hidden.getString("id"), "GET").getString("body").isNotBlank())
+        }
+
         // Keep the LAN listener active after removal so the authenticated client sees plain 401.
         request("/v1/settings/devices/pairing", "POST")
         request("/v1/settings/devices/$device", "DELETE")
@@ -269,6 +346,34 @@ class HubE2eTest {
             val changes = mutableListOf<RecordChange>()
             pullChanges({ op, body -> exchange.send(op, body) }) { changes += it }
             assertEquals(listOf(RecordChange.SummaryExclusion(replayId)), changes)
+
+            // An encrypted mailbox carries an explicit write, but cannot bulk-read the archive.
+            val sample = JSONObject(File("../../schema/fixtures/phone-shared-management.json").readText())
+            val target = note().put("body", "领展牌要带押金单")
+            val targetId = target.getString("id")
+            assertEquals(1, request("/v1/records", "POST", target).getInt("accepted"))
+            val path = "/v1/settings/devices/${paired.id}/role"
+            request(path, "PUT", sample.getJSONObject("grant"))
+            val outstanding = mutableSetOf<String>()
+            val mail: TimelineRequest = { op, body -> exchange.sendTransient(op, body, outstanding, replyWaitMillis = 10_000) }
+            val access = mail("relay", JSONObject())
+            val data = JSONObject().put("hub", relayInvite.hubId).put("device", paired.id).put("role", access.getString("role"))
+            data.applySharedAccess(access)
+            val grant = requireNotNull(data.sharedGrant())
+            try {
+                mail("history.shared", JSONObject().put("kind", "records").put("epoch", 1))
+                fail("mailbox must not backfill history")
+            } catch (error: DeviceStatus) { assertEquals(403, error.status) }
+            val fetched = readTimelineOriginals(setOf(targetId), localDevice = paired.id, send = mail).single()
+            val change = SharedWrite.correct(grant, fetched, "领展牌要带预约码")
+            assertEquals(WriteOutcome.ACCEPTED, change.send(grant, mail))
+            assertEquals(WriteOutcome.ACCEPTED, SharedWrite.parse(change.serialized()).send(grant, mail))
+            val versions = request("/v1/records/$targetId", "GET").getJSONArray("corrections")
+            assertEquals(1, versions.length())
+            assertEquals(change.text, versions.getJSONObject(0).getString("body"))
+            request(path, "PUT", sample.getJSONObject("revoke"))
+            assertEquals(WriteOutcome.REVOKED, SharedWrite.delete(grant, fetched).send(grant, mail))
+            assertTrue(outstanding.isEmpty())
         }
     }
 }

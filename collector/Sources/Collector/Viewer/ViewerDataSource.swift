@@ -188,6 +188,38 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
     try await sync.ensureInitialSync()
   }
 
+  // The Hub batches today's day pushes. Until the projection catches up, re-read only
+  // the day this Mac just wrote. Keep identifiers in this binding, never a second copy of the text.
+  private let noteLock = NSLock()
+  private var pendingNotes: [String: Date] = [:]
+
+  fileprivate func acceptedNote(id: String, at start: Date) {
+    guard httpFallback != nil else { return }
+    noteLock.withLock {
+      let now = clock()
+      pendingNotes = pendingNotes.filter { calendar.isDate($0.value, inSameDayAs: now) }
+      if calendar.isDate(start, inSameDayAs: now) { pendingNotes[id] = start }
+    }
+  }
+
+  private func noteIDs(in diary: DayDiary) -> Set<String> {
+    var ids = Set((diary.drafts ?? []).flatMap(\.recordIds))
+    for item in diary.detail?.items ?? [] { ids.formUnion(item.recordIds ?? []) }
+    return ids
+  }
+
+  private func notesAwaitingProjection(in day: LocalTimelineDay, cached: [DayDiary]) -> Set<String> {
+    noteLock.withLock {
+      guard !pendingNotes.isEmpty else { return [] }
+      for diary in cached {
+        for id in noteIDs(in: diary) { pendingNotes[id] = nil }
+      }
+      return Set(pendingNotes.compactMap { id, start in
+        day.interval.start <= start && start < day.interval.end ? id : nil
+      })
+    }
+  }
+
   private func retentionCutoffDayKey() -> String {
     let today = clock()
     let key = (try? sync.cache.canonicalToday(at: today)) ?? TimelineDay.key(today, calendar: calendar)
@@ -212,6 +244,15 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
     let keys = local.candidateKeys
     let cached = try cachedDiaries(in: keys.first!...keys.last!)
     guard let httpFallback else { return local.project(cached, now: clock()) }
+    let pending = notesAwaitingProjection(in: local, cached: cached)
+    if !pending.isEmpty {
+      // Re-read the authoritative day, including privacy checks. If a note was
+      // withdrawn before the push, stop looking for it. A concurrent save isn't in this snapshot.
+      let fresh = try await httpFallback.diary(day)
+      let missing = pending.subtracting(fresh.map(noteIDs) ?? [])
+      noteLock.withLock { for id in missing { pendingNotes[id] = nil } }
+      return fresh
+    }
 
     let cutoff = retentionCutoffDayKey()
     let byDate = Dictionary(cached.map { ($0.date, $0) }, uniquingKeysWith: { first, _ in first })
@@ -383,26 +424,11 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
       useCache = false
     }
 
-    let payload = try await sync.listRecords(params, useCache: useCache)
-    return try HubJSON.decoder().decode(RecordPage.self, from: payload.bodyData)
+    return try await sync.recordPage(params, useCache: useCache)
   }
 
   func day(_ day: Date) async throws -> [HistoryRecord] {
-    let bounds = ViewerTime.dayQuery(day, calendar: calendar)
-    var query = HubAPI.RecordQuery()
-    query.from = bounds.from
-    query.to = bounds.to
-    query.limit = 500
-    var all: [HistoryRecord] = []
-    var cursor: String? = nil
-    var pages = 0
-    repeat {
-      let page = try await records(query, cursor: cursor)
-      all += page.records
-      cursor = page.nextCursor
-      pages += 1
-    } while cursor != nil && pages < 20
-    return all
+    try await HubAPI.dayRecords(day, calendar: calendar, read: records)
   }
 
   func record(_ id: String) async throws -> RecordDetail {
@@ -434,6 +460,7 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
     var resolved: [HistoryRecord] = []
     var start = 0
     while start < unique.count {
+      try Task.checkCancellation()
       let end = min(start + 50, unique.count)
       let chunk = Array(unique[start..<end])
       let batch = try await sync.getRecords(ids: chunk, includeCorrections: true, includePrivate: await privateReadAllowed())
@@ -455,11 +482,8 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
   }
 
   func segments(_ day: Date, device: String?) async throws -> (segments: [HistorySegment], conversations: [ConversationRef]) {
-    struct Wire: Decodable { let segments: [HistorySegment]; let conversations: [ConversationRef]? }
     let bounds = ViewerTime.dayQuery(day, calendar: calendar)
-    let payload = try await sync.historySegments(from: bounds.from, to: bounds.to, device: device, includePrivate: await privateReadAllowed())
-    let decoded = try HubJSON.decoder().decode(Wire.self, from: payload.bodyData)
-    return (decoded.segments, decoded.conversations ?? [])
+    return try await sync.segmentPage(from: bounds.from, to: bounds.to, device: device, includePrivate: await privateReadAllowed())
   }
 
   func conversation(_ recordID: String) async throws -> ConversationDetail {
@@ -1022,7 +1046,21 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
       if op == "records.quote" || op == "records.agent-reads" || op.hasPrefix("quote-marks.") && op != "quote-marks.set" {
         reply = try await session.sync.liveRecordRead(op, body: body, timeout: timeout)
       } else {
-        reply = try await session.sync.client.send(op: op, body: body, timeout: timeout)
+        var request = body
+        if body["expected_description"] != nil || body["expected_version_id"] != nil {
+          if try await !session.sync.supportsWriteGuard() {
+            // Older hubs cannot grant shared management and reject unknown operation fields.
+            request.removeValue(forKey: "expected_description")
+            request.removeValue(forKey: "expected_version_id")
+          }
+        }
+        reply = try await session.sync.client.send(op: op, body: request, timeout: timeout)
+      }
+      if op == "records.create", body["source"] == .string("manual.note"),
+         reply.body["accepted"] == .int(1) || reply.body["duplicates"] == .int(1),
+         let id = body["id"]?.stringValue, let stamp = body["t_start"]?.stringValue,
+         let start = ViewerTime.parse(stamp) {
+        session.cached.acceptedNote(id: id, at: start)
       }
       if op == "records.create", body["source"] == .string("manual.correction"),
          reply.body["accepted"] == .int(1) || reply.body["duplicates"] == .int(1) || reply.status == 409,

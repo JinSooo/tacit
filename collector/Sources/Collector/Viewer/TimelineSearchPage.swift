@@ -7,18 +7,21 @@ struct TimelineSearchPage: View {
   @FocusState private var focused: Bool
   @State private var request = UUID()
   @State private var retry = 0
+  @State private var lastInput = ""
   @State private var sources: [String] = []
   @State private var choosingDays = false
   private struct SourceBounds: Equatable {
     let from: String
     let to: String
     let revision: Int
+    let binding: HubBinding.Route?
   }
   /// 没限日期时列最近 90 天出现过的来源。
-  private var sourceBounds: SourceBounds {
+  private func sourceBounds(binding: HubBinding.Route?) -> SourceBounds {
     let today = Calendar.current.startOfDay(for: .now)
     let days = reading.filter.days ?? (Calendar.current.date(byAdding: .day, value: -90, to: today) ?? today)...today
-    return .init(from: ViewerTime.dayQuery(days.lowerBound).from, to: ViewerTime.dayQuery(days.upperBound).to, revision: store.revision)
+    return .init(from: ViewerTime.dayQuery(days.lowerBound).from, to: ViewerTime.dayQuery(days.upperBound).to,
+                 revision: store.revision, binding: binding)
   }
   @State private var loading = false
   @State private var loadError: String?
@@ -38,17 +41,13 @@ struct TimelineSearchPage: View {
     let filter: TimelineSearchReading.Filter
     let revision: Int
     let refresh: Int
+    let binding: HubBinding.Route?
     let retry: Int
     let markedOnly: Bool
   }
 
-  private struct MarkedSearchKey: Equatable, Hashable {
-    let query: QueryKey
-    let binding: HubBinding.Route
-  }
-
   private var reading: TimelineSearchReading { store.reading.state { TimelineSearchReading() } }
-  private var result: Results? { reading.result }
+  private var result: Results? { reading.visibleResult(revision: store.revision, binding: store.api.currentBinding) }
   private var askScope: AskScope {
     AskScope(filter: reading.filter, markedOnly: reading.markedOnly, revision: store.revision, binding: store.api.currentBinding)
   }
@@ -57,22 +56,25 @@ struct TimelineSearchPage: View {
 
   var body: some View {
     let reading = self.reading
-    let key = QueryKey(text: query, filter: reading.filter, revision: store.revision, refresh: store.contentRefresh, retry: retry, markedOnly: reading.markedOnly)
-    let idle = key.text.isEmpty && !key.filter.isActive
     let scope = askScope
+    let key = QueryKey(text: query, filter: reading.filter, revision: store.revision, refresh: store.contentRefresh,
+                       binding: scope.binding, retry: retry, markedOnly: reading.markedOnly)
+    let result = reading.visibleResult(revision: key.revision, binding: key.binding)
+    let bounds = sourceBounds(binding: key.binding)
+    let idle = key.text.isEmpty && !key.filter.isActive
     let hasAnswer = asking.scope == scope && !asking.turns.isEmpty
     ScrollViewReader { scroll in
       ScrollView {
         VStack(alignment: .leading, spacing: 20) {
           if hasAnswer { AskAnswerView(session: asking, scope: scope) { openCitation($0) }.id(scope) }
-          if key.markedOnly, let binding = store.api.currentBinding {
+          if key.markedOnly, let binding = scope.binding {
             QuoteMarkSearchResults(query: key.text, filter: key.filter, binding: binding, showEmpty: !hasAnswer)
-              .id(MarkedSearchKey(query: key, binding: binding))
+              .id(key)
           } else if key.markedOnly {
             ReadingNote(readingScale: readingScale, text: L10n.text(zh: "暂时读不到重点原话。", en: "Marked quotes are unavailable."), tone: .problem) { retry += 1 }
               .padding(.horizontal, TimelineReadingLayout.edge)
           } else {
-            if idle { recentSearches } else { content }
+            if idle { recentSearches } else { content(result) }
           }
         }
         .modifier(TimelineReadingWidth())
@@ -87,12 +89,12 @@ struct TimelineSearchPage: View {
         VStack(alignment: .leading, spacing: 4) {
           searchField
           if showsAsk {
-            SearchAskRow(query: query, armed: askArmed, busy: asking.busy) { askQuestion() }
+            SearchAskRow(query: query, armed: askArmed(result), busy: asking.busy) { askQuestion() }
               .transition(.opacity)
           }
         }
         .animation(Motion.quick, value: showsAsk)
-        filterBar
+        filterBar(result)
       }
       .padding(.horizontal, TimelineReadingLayout.edge)
       .frame(maxWidth: TimelineReadingLayout.width, alignment: .leading)
@@ -116,10 +118,12 @@ struct TimelineSearchPage: View {
     }
     .onChange(of: scope) { _, current in asking.clearIfChanged(current) }
     .task(id: key) { await reset(key) }
-    .task(id: MarkProbe(revision: store.revision, binding: store.api.currentBinding)) { await probeMarks() }
-    .task(id: sourceBounds) {
-      let bounds = sourceBounds
-      guard let found = try? await store.dataSource.recordSources(from: bounds.from, to: bounds.to), !Task.isCancelled else { return }
+    .task(id: MarkProbe(revision: store.revision, binding: scope.binding)) { await probeMarks() }
+    .task(id: bounds) {
+      sources = []
+      guard bounds.binding != nil,
+            let found = try? await store.dataSource.recordSources(from: bounds.from, to: bounds.to),
+            !Task.isCancelled, bounds.binding == store.api.currentBinding else { return }
       sources = found
     }
     .onDisappear {
@@ -169,10 +173,10 @@ struct TimelineSearchPage: View {
   }
 
   /// 每一项平时写能筛什么，选了就写选中的值。
-  private var filterBar: some View {
+  private func filterBar(_ result: Results?) -> some View {
     @Bindable var reading = self.reading
     let filter = reading.filter
-    let found = result?.filter == filter && result?.revision == store.revision ? result?.records.map(\.source) ?? [] : []
+    let found = result?.filter == filter ? result?.records.map(\.source) ?? [] : []
     let options = SourceInfo.searchSources(sources + found + [filter.source].compactMap { $0 }, catalog: store.capture.sources)
     return FlowLayout(spacing: 8) {
       Menu {
@@ -225,38 +229,47 @@ struct TimelineSearchPage: View {
     .fixedSize().padding(16)
   }
 
-  @ViewBuilder private var content: some View {
+  @ViewBuilder private func content(_ result: Results?) -> some View {
     if let openError {
       Text(openError).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.attention)
         .padding(.horizontal, TimelineReadingLayout.edge)
         .transition(.notice)
     }
     if let result, result.query == query, result.filter == reading.filter {
+      if result.incomplete != nil, result.missingFirstPage { retryMissing(result) }
       results(result)
-      if result.hasMore {
+      if result.incomplete != nil {
+        if !result.missingFirstPage { retryMissing(result) }
+      } else if result.hasMore {
         Button(L10n.loadMoreResults) {
           resultAction = Task { await load(query, filter: result.filter, previous: result, request: request) }
         }
           .buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).disabled(loading)
           .padding(.horizontal, TimelineReadingLayout.edge)
       }
-      if let loadError {
-        Text(loadError).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.attention)
-          .padding(.horizontal, TimelineReadingLayout.edge)
-      }
     } else if let loadError {
       ReadingNote(readingScale: readingScale, text: loadError, tone: .problem) { retry += 1 }
         .padding(.horizontal, TimelineReadingLayout.edge)
     } else if let result, result.filter == reading.filter {
-      // 打字时先淡淡地留着上一次的结果占位，新结果到了再整体淡换，不每敲一个字就塌成空白；占位不能点。
+      // 打字时上一次的结果只占位，不能点。新命中一到就显示。
       results(result).opacity(0.45).disabled(true).allowsHitTesting(false).accessibilityHidden(true)
+    }
+  }
+
+  @ViewBuilder private func retryMissing(_ result: Results) -> some View {
+    if let missing = result.incomplete {
+      ReadingNote(readingScale: readingScale, text: missing.message, tone: .problem) {
+        resultAction = Task { await load(result.query, filter: result.filter, previous: result, request: request) }
+      }
+      .disabled(loading)
+      .padding(.horizontal, TimelineReadingLayout.edge)
     }
   }
 
   private func results(_ result: Results) -> some View {
     VStack(alignment: .leading, spacing: 20) {
       // 整句提问时关键词常常一条都对不上，回答已经说了找没找到，不再多写一句。
-      if result.rows.isEmpty, asking.turns.isEmpty {
+      if result.noMatches, asking.turns.isEmpty {
         ReadingNote(readingScale: readingScale, text: L10n.noMatchingActivitiesOrRecords)
           .padding(.horizontal, TimelineReadingLayout.edge)
       }
@@ -314,6 +327,7 @@ struct TimelineSearchPage: View {
   }
 
   private func search(_ text: String) {
+    lastInput = text
     store.timelineSearch = text
     focused = true
   }
@@ -346,7 +360,7 @@ struct TimelineSearchPage: View {
     case .return:
       // 一条都没搜到时“问一问”那一行是选中的，回车就问。
       guard let at else {
-        guard askArmed else { return .ignored }
+        guard askArmed(result) else { return .ignored }
         askQuestion()
         return .handled
       }
@@ -381,11 +395,15 @@ struct TimelineSearchPage: View {
   }
 
   private func open(_ record: HistoryRecord, query: String) {
+    guard let result, result.query == query, self.query == query, result.filter == reading.filter else { return }
     resultAction?.cancel()
     if !query.isEmpty { store.rememberSearch(query) }
     let focus = query.isEmpty ? nil : RecordSearchFocus(version: record.participantMatch?.revisionId ?? record.id,
                                                        query: query, participantLine: record.participantMatch?.lineIndex)
-    resultAction = Task { await showRecord(record, search: focus) }
+    resultAction = Task {
+      guard !Task.isCancelled, result.revision == store.revision, result.binding == store.api.currentBinding else { return }
+      await showRecord(record, search: focus)
+    }
   }
 
   private func reset(_ key: QueryKey) async {
@@ -393,69 +411,82 @@ struct TimelineSearchPage: View {
     let id = UUID()
     request = id
     let reading = self.reading
+    if let page = reading.result, page.binding != key.binding || page.revision != key.revision { reading.result = nil }
+    let result = reading.result
     if key.markedOnly {
       loading = false
       openingRecord = nil
       return
     }
-    if key.retry == 0, result?.query == key.text, result?.filter == key.filter, result?.revision == key.revision, result?.refresh == key.refresh {
+    if let result, result.query == key.text, result.filter == key.filter, result.refresh == key.refresh {
       loading = false
+      loadError = nil
       openingRecord = nil
+      lastInput = key.text
       return
     }
     // 结果原样留着时还在补的项目名接着补；要重搜了才停。
     labeling?.cancel()
     // 数据变了重读时（结果已清空）留着展开的那段；换了关键词或筛选才收起。
     if result.map({ $0.query != key.text || $0.filter != key.filter }) ?? (key.text.isEmpty && !key.filter.isActive) { reading.expanded = nil }
-    if result?.filter != key.filter || key.text.isEmpty && !key.filter.isActive || result?.revision != key.revision { reading.result = nil }
+    if result?.filter != key.filter || key.text.isEmpty && !key.filter.isActive { reading.result = nil }
     loadError = nil
     openError = nil
     openingRecord = nil
     loading = false
     picked = nil
-    guard !key.text.isEmpty || key.filter.isActive else { return }
-    do { try await Task.sleep(for: .milliseconds(240)) }
-    catch { return }
-    await load(key.text, filter: key.filter, previous: nil, request: id)
+    guard !key.text.isEmpty || key.filter.isActive else { lastInput = ""; return }
+    guard key.binding != nil else { loadError = L10n.Settings.settingsRequestFailed; return }
+    // 只合并连续输入。选最近的搜索、改筛选或重试已经确定了要查什么。
+    if lastInput != key.text {
+      lastInput = key.text
+      do { try await Task.sleep(for: .milliseconds(240)) }
+      catch { return }
+    }
+    await load(key.text, filter: key.filter, previous: nil, request: id, expected: key.binding)
     // 停下来看结果了才算搜过，边打边出的半截词不记。
-    guard !key.text.isEmpty, result?.query == key.text, result?.rows.isEmpty == false,
+    guard !key.text.isEmpty, let shown = self.result, shown.query == key.text, !shown.rows.isEmpty,
           (try? await Task.sleep(for: .seconds(2))) != nil else { return }
     store.rememberSearch(key.text)
   }
 
-  private func load(_ text: String, filter: TimelineSearchReading.Filter, previous: Results?, request id: UUID) async {
-    guard id == request, query == text, self.reading.filter == filter, store.section == .search, !loading, previous.map({ $0.query == text && $0.revision == store.revision }) ?? true else { return }
-    let revision = store.revision, refresh = store.contentRefresh
+  private func load(_ text: String, filter: TimelineSearchReading.Filter, previous: Results?, request id: UUID,
+                    expected: HubBinding.Route? = nil) async {
     let reading = self.reading
+    let revision = store.revision, refresh = store.contentRefresh
+    guard let binding = previous?.binding ?? expected else { return }
+    func current() -> Bool {
+      !Task.isCancelled && id == request && query == text && self.reading === reading && reading.filter == filter &&
+        !reading.markedOnly && store.section == .search && revision == store.revision && refresh == store.contentRefresh &&
+        binding == store.api.currentBinding
+    }
+    guard current(), !loading else { return }
+    if let previous {
+      guard previous.query == text, previous.filter == filter, previous.revision == revision,
+            previous.refresh == refresh, previous.binding == binding else { return }
+    }
     loading = true
     loadError = nil
     defer { if id == request { loading = false } }
     do {
-      async let segments = segmentPage(text, filter: filter, more: previous != nil, cursor: previous?.segmentCursor)
-      async let records = recordPage(text, filter: filter, more: previous != nil, cursor: previous?.recordCursor)
-      let (foundSegments, foundRecords) = try await (segments, records)
+      let batch = try await TimelineSearchBatch.read(previous: previous, hasText: !text.isEmpty,
+        timeline: { try await segmentPage(text, filter: filter, cursor: $0) },
+        records: { try await recordPage(text, filter: filter, cursor: $0) })
+      guard current() else { return }
       // 每天要不要标项目名，要看那一整天的段，得把那几天的时间线都读一遍；后台一次只处理一个请求，结果跨十几天时要多等好几秒
       // （2026-12-07 实测 4 秒）。所以先用搜到的段判断、马上给结果，没把握的那几天读完再补上项目名。
-      let days = localTimelineGroups(foundSegments?.days ?? [])
+      let days = localTimelineGroups(batch.timeline?.days ?? [])
       var labeledDays = previous?.labeledProjectDays ?? []
       for day in days where TimelineProjectLabels.showsNames(in: day.items) { labeledDays.insert(day.date) }
       let unsure = days.filter { !labeledDays.contains($0.date) }
-      try Task.checkCancellation()
-      guard id == request, query == text, self.reading.filter == filter, store.section == .search else { return }
       // 加载更多期间上一页补上的项目名也带上，不被这一页覆盖掉。
       if previous != nil, let shown = reading.result, shown.query == text, shown.filter == filter {
         labeledDays.formUnion(shown.labeledProjectDays)
       }
-      let priorSegments = previous?.segments ?? []
-      let priorRecords = previous?.records ?? []
-      let knownDays = Set(priorSegments.map(\.date)), knownRecords = Set(priorRecords.map(\.id))
-      guard revision == store.revision, refresh == store.contentRefresh else { return }
-      let next = Results(filter: filter, query: text, revision: revision, refresh: refresh, segments: priorSegments + (foundSegments?.days ?? []).filter { !knownDays.contains($0.date) },
-                         labeledProjectDays: labeledDays, records: priorRecords + (foundRecords?.records ?? []).filter { !knownRecords.contains($0.id) },
-                         segmentCursor: foundSegments?.nextCursor,
-                         recordCursor: foundRecords?.nextCursor)
-      // 新的一次搜索整体淡换（列表行不挪位置）；“加载更多”接在下面淡入。
-      withAnimation(previous == nil ? Motion.quick : Motion.standard) { reading.result = next }
+      let next = batch.appending(to: previous, query: text, filter: filter, revision: revision, refresh: refresh,
+                                 binding: binding, labeledDays: labeledDays)
+      // 新命中到达时直接读，追加结果仍在原位淡入。
+      withAnimation(previous == nil ? nil : Motion.standard) { reading.result = next }
       guard !unsure.isEmpty else { return }
       let dataSource = store.dataSource
       labeling = Task {
@@ -466,23 +497,19 @@ struct TimelineSearchPage: View {
           guard let items = try? await dataSource.diary(date)?.detail?.items else { continue }
           if TimelineProjectLabels.showsNames(in: items) { more.insert(day.date) }
         }
-        guard !Task.isCancelled, !more.isEmpty, revision == store.revision,
+        guard !Task.isCancelled, !more.isEmpty, revision == store.revision, binding == store.api.currentBinding,
               let shown = reading.result, shown.query == text, shown.filter == filter else { return }
-        Motion.animate {
-          reading.result = Results(filter: shown.filter, query: shown.query, revision: shown.revision, refresh: shown.refresh, segments: shown.segments,
-                                   labeledProjectDays: shown.labeledProjectDays.union(more), records: shown.records,
-                                   segmentCursor: shown.segmentCursor, recordCursor: shown.recordCursor)
-        }
+        Motion.animate { reading.result?.labeledProjectDays.formUnion(more) }
       }
     } catch is CancellationError {
     } catch {
-      guard id == request, query == text, self.reading.filter == filter, store.section == .search else { return }
-      Motion.animate { loadError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
+      guard current() else { return }
+      reading.result = nil
+      loadError = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
     }
   }
 
-  private func segmentPage(_ text: String, filter: TimelineSearchReading.Filter, more: Bool, cursor: String?) async throws -> HubAPI.TimelineResult? {
-    if text.isEmpty || more && cursor == nil { return nil }
+  private func segmentPage(_ text: String, filter: TimelineSearchReading.Filter, cursor: String?) async throws -> HubAPI.TimelineResult {
     let calendar = Calendar.current
     // 后台按使用日翻页，和本机日期最多差一天，所以两头各多取一天，再按本机日期筛。
     let newest = filter.days.flatMap { calendar.date(byAdding: .day, value: 2, to: $0.upperBound) }.map { TimelineDay.key($0) }
@@ -498,8 +525,7 @@ struct TimelineSearchPage: View {
     }
   }
 
-  private func recordPage(_ text: String, filter: TimelineSearchReading.Filter, more: Bool, cursor: String?) async throws -> RecordPage? {
-    if more && cursor == nil { return nil }
+  private func recordPage(_ text: String, filter: TimelineSearchReading.Filter, cursor: String?) async throws -> RecordPage {
     var q = HubAPI.RecordQuery()
     filter.apply(to: &q)
     q.q = text.isEmpty ? nil : text
@@ -512,10 +538,10 @@ struct TimelineSearchPage: View {
   private var showsAsk: Bool { !query.isEmpty && asking.turns.first?.question != query }
 
   /// 这一句搜完一条都没有：“问一问”选中，回车就问（2026-12-11 用户确认）。有结果时它不抢回车。
-  private var askArmed: Bool {
+  private func askArmed(_ result: Results?) -> Bool {
     guard showsAsk, !reading.markedOnly, !loading, loadError == nil, picked == nil,
           let result, result.query == query, result.filter == reading.filter else { return false }
-    return result.rows.isEmpty
+    return result.noMatches
   }
 
   private func askQuestion() {
@@ -552,7 +578,8 @@ struct TimelineSearchPage: View {
   }
 
   private func showRecord(_ record: HistoryRecord, search: RecordSearchFocus?) async {
-    guard openingRecord == nil else { return }
+    guard openingRecord == nil, let binding = store.api.currentBinding else { return }
+    let revision = store.revision
     let id = request
     let text = query
     let filter = reading.filter
@@ -562,7 +589,8 @@ struct TimelineSearchPage: View {
     do {
       let day = try await store.dataSource.timelineDay(for: record)
       try Task.checkCancellation()
-      guard id == request, query == text, self.reading.filter == filter, store.section == .search else { return }
+      guard id == request, query == text, self.reading.filter == filter, store.section == .search,
+            revision == store.revision, binding == store.api.currentBinding else { return }
       store.showDayRecords(day, record: record.corrects ?? record.id, search: search)
     } catch is CancellationError {
     } catch {

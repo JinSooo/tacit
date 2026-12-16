@@ -898,6 +898,17 @@ public actor ProjectionSync {
   private let onRelayMoved: (@Sendable (DeviceRelayConfig?) async -> Void)?
   private let onUpdate: (@Sendable (ProjectionSyncResult) async -> Void)?
   private var initialSyncTask: Task<Void, Error>?
+  private var writeGuard: Bool?
+
+  /// A cold session may already have a diary on disk. Never infer support from that cache.
+  public func supportsWriteGuard() async throws -> Bool {
+    // A legacy hub can upgrade while this window stays open. A stale negative
+    // would strip the expected version just as another device can start editing.
+    if writeGuard == true { return true }
+    _ = try await pullToLatest()
+    guard let writeGuard else { throw CancellationError() }
+    return writeGuard
+  }
   private var loopTask: Task<Void, Never>?
   private var sleepWakeTask: Task<Void, Never>?
   private var sleepContinuation: CheckedContinuation<Void, Never>?
@@ -1032,6 +1043,7 @@ public actor ProjectionSync {
         let page: ProjectionPage
         do {
           page = try await client.send(op: "projection.pull", body: body, as: ProjectionPage.self)
+          writeGuard = page.writeGuard == true
         } catch let error as DeviceClientError {
           if try await handleClientError(error, conflictRetries: &conflictRetries) {
             continue
@@ -1571,6 +1583,21 @@ public actor ProjectionSync {
     try await cachedRead(op: "records.list", body: params, invalidateOnAnyRecordGone: true, useCache: useCache)
   }
 
+  private struct Page<Body: Decodable>: Decodable { let body: Body }
+
+  /// 大页直接读解密后的正文，不再逐条拆成通用字典、重新编码，然后再读一次。
+  private func page<Body: Decodable & Sendable>(
+    _ type: Body.Type, op: String, body: [String: DeviceJSON], useCache: Bool = true
+  ) async throws -> Body {
+    try await cachedRead(op: op, body: body, invalidateOnAnyRecordGone: true, useCache: useCache) { data in
+      (try HubJSON.decoder().decode(Page<Body>.self, from: data).body, [])
+    }
+  }
+
+  package func recordPage(_ params: [String: DeviceJSON], useCache: Bool) async throws -> RecordPage {
+    try await page(RecordPage.self, op: "records.list", body: params, useCache: useCache)
+  }
+
   public func recordSources(from: String, to: String, includePrivate: Bool) async throws -> DeviceResponsePayload {
     var body: [String: DeviceJSON] = ["from": .string(from), "to": .string(to)]
     if includePrivate { body["include_private"] = .bool(true) }
@@ -1603,13 +1630,27 @@ public actor ProjectionSync {
                                 invalidateOnAnyRecordGone: true, useCache: false)
   }
 
-  /// 按需调用 `history.segments`，结果缓存在内存 LRU。
-  public func historySegments(from: String, to: String, device: String? = nil, includePrivate: Bool = false) async throws -> DeviceResponsePayload {
+  private func segmentQuery(from: String, to: String, device: String?, includePrivate: Bool) -> [String: DeviceJSON] {
     var body: [String: DeviceJSON] = ["from": .string(from), "to": .string(to)]
     if let device { body["device"] = .string(device) }
     // 本机 admin 带私密内容按需读（只在内存，不落盘）；参数进请求体，内存缓存键随之区分。
     if includePrivate { body["include_private"] = .bool(true) }
+    return body
+  }
+
+  /// 按需调用 `history.segments`，结果缓存在内存 LRU。
+  public func historySegments(from: String, to: String, device: String? = nil, includePrivate: Bool = false) async throws -> DeviceResponsePayload {
+    let body = segmentQuery(from: from, to: to, device: device, includePrivate: includePrivate)
     return try await cachedRead(op: "history.segments", body: body, invalidateOnAnyRecordGone: true)
+  }
+
+  package func segmentPage(
+    from: String, to: String, device: String?, includePrivate: Bool
+  ) async throws -> (segments: [HistorySegment], conversations: [ConversationRef]) {
+    struct Groups: Decodable { let segments: [HistorySegment]; let conversations: [ConversationRef]? }
+    let body = segmentQuery(from: from, to: to, device: device, includePrivate: includePrivate)
+    let groups = try await page(Groups.self, op: "history.segments", body: body)
+    return (groups.segments, groups.conversations ?? [])
   }
 
   /// A conversation's readable text can change while its original records keep the same versions.
@@ -1669,19 +1710,32 @@ public actor ProjectionSync {
     invalidateOnAnyRecordGone: Bool,
     useCache: Bool = true
   ) async throws -> DeviceResponsePayload {
+    try await cachedRead(op: op, body: body, extraRecordIDs: extraRecordIDs,
+                         invalidateOnAnyRecordGone: invalidateOnAnyRecordGone, useCache: useCache) { data in
+      let payload = try DeviceEnvelope.decodeResponse(data)
+      return (payload, payload.body["record_ids"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+    }
+  }
+
+  private func cachedRead<Output: Sendable>(
+    op: String,
+    body: [String: DeviceJSON],
+    extraRecordIDs: Set<String> = [],
+    invalidateOnAnyRecordGone: Bool,
+    useCache: Bool = true,
+    decode: @Sendable (Data) throws -> (Output, [String])
+  ) async throws -> Output {
     _ = try await verifyHubIdentity()
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     let keyBytes = (try? encoder.encode(DeviceJSON.object(body))) ?? Data()
     let cacheKey = "\(op):\(String(decoding: keyBytes, as: UTF8.self))"
 
-    if useCache,
-       let cachedData = rawCache.get(cacheKey),
-       let decoded = try? JSONDecoder().decode([String: DeviceJSON].self, from: cachedData) {
-      return DeviceResponsePayload(status: 200, body: decoded, bodyData: cachedData)
+    if useCache, let data = rawCache.get(cacheKey), let (value, _) = try? decode(data) {
+      return value
     }
 
-    var payload: DeviceResponsePayload
+    var payload: (value: Output, ids: [String], data: Data)
     var revision: UInt64
     var generation: UInt64
     repeat {
@@ -1689,7 +1743,10 @@ public actor ProjectionSync {
       revision = correctionRevision
       generation = projectionReadGeneration
       do {
-        payload = try await client.send(op: op, body: body)
+        payload = try await client.send(op: op, body: body) { data in
+          let (value, ids) = try decode(data)
+          return (value, ids, data)
+        }
       } catch let error as DeviceClientError {
         if case .deviceRemoved = error {
           try await wipeAll(reason: .deviceRemoved)
@@ -1703,20 +1760,15 @@ public actor ProjectionSync {
       ((op == "conversations.detail" || op == "project.evidence" || op == "decision.history" ||
         op == "decision.history.get") && revision != correctionRevision)
     if useCache {
-      var recordIDs = extraRecordIDs
-      if let ids = payload.body["record_ids"]?.arrayValue {
-        for item in ids {
-          if let id = item.stringValue { recordIDs.insert(id) }
-        }
-      }
+      // 同一份已校验的响应供列表和通用调用者读取，原文仅进内存 LRU。
       rawCache.set(
         cacheKey,
-        data: payload.bodyData,
-        recordIDs: recordIDs,
+        data: payload.data,
+        recordIDs: extraRecordIDs.union(payload.ids),
         invalidateOnAnyRecordGone: invalidateOnAnyRecordGone
       )
     }
-    return payload
+    return payload.value
   }
 
   private func validateCacheWrite() throws {

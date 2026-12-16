@@ -103,8 +103,9 @@ import CollectorCore
   func scrollView(in view: NSView) -> NSScrollView? {
     (view as? NSScrollView) ?? view.subviews.lazy.compactMap { scrollView(in: $0) }.first
   }
-  func show(_ search: RecordSearchFocus?) async throws -> NSScrollView {
-    let host = NSHostingView(rootView: RecordInspector(id: "garden", reading: RecordReading(), search: search) { _ in }.environment(store))
+  func show(_ search: RecordSearchFocus?, docked: Bool = false, back: RecordInspector.Back? = nil) async throws -> NSScrollView {
+    let inspector = RecordInspector(id: "garden", reading: RecordReading(), docked: docked, back: back, search: search) { _ in }
+    let host = NSHostingView(rootView: inspector.environment(store))
     window.contentView = host
     host.frame = size
     for _ in 0..<100 {
@@ -119,8 +120,17 @@ import CollectorCore
   let ordinary = try await show(nil)
   let ordinaryHeight = try #require(ordinary.documentView?.bounds.height)
   #expect(ordinary.contentView.bounds.origin.y == 0)
-  let focused = try await show(RecordSearchFocus(version: "garden-sketch", query: "violet maple"))
+  let hit = RecordSearchFocus(version: "garden-sketch", query: "violet maple")
+  let focused = try await show(hit)
   #expect(focused.contentView.bounds.origin.y > ordinaryHeight)
+
+  // In the sidebar the segment may arrive after the text. A late back link must
+  // leave the same line under the reader's eyes, even for a long segment title.
+  let waiting = try await show(hit, docked: true)
+  let offset = waiting.contentView.bounds.origin.y
+  #expect(offset > 500)
+  let grouped = try await show(hit, docked: true, back: .init(title: String(repeating: "Garden plans ", count: 6)) {})
+  #expect(abs(grouped.contentView.bounds.origin.y - offset) < 1)
 }
 
 private final class SearchRecordStub: URLProtocol, @unchecked Sendable {

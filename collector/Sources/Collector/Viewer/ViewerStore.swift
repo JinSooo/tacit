@@ -513,6 +513,15 @@ struct HistoryRecordFocus: Equatable {
   struct ContentKey: Hashable { let revision: Int; let refresh: Int }
   var contentKey: ContentKey { .init(revision: revision, refresh: contentRefresh) }
 
+  /// 补写只增加记录。保存确认后立刻重读，让新内容在表单收起时就位。
+  /// 修正、删除和切换中枢仍走 revision，不能继续显示旧正文。
+  func didAddNote() {
+    contentRefreshTask?.cancel()
+    activeDaysCache.clear()
+    contentRefresh += 1
+    onRevision?()
+  }
+
   /// 同步常常一小批一小批到，合并成一次重读。
   func refreshContentSoon() {
     contentRefreshTask?.cancel()
@@ -842,7 +851,13 @@ struct HistoryRecordFocus: Equatable {
   func showDayRecords(_ day: Date, record: String? = nil, search: RecordSearchFocus? = nil) {
     showReview(day)
     showsDayRecords = true
-    historyFocus = record.map { HistoryRecordFocus(record: $0, search: search) }
+    guard let record else { return }
+    let target = Calendar.current.startOfDay(for: day)
+    let review = reading.state { ReviewDayReading(day: target) }
+    let focus = HistoryRecordFocus(record: record, search: search)
+    review.changeDay(to: target)
+    review.detailed.open(focus)
+    historyFocus = focus
   }
 
   func showSettings(_ group: SettingsGroup? = nil) {

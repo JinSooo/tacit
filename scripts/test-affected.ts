@@ -1,5 +1,4 @@
-// Pick the checks a change needs, for everyday work. Merging to main or releasing still runs the
-// full set: `bun run verify`, every Swift test target, and the Android unit tests.
+// Pick the checks affected by a change. See AGENTS.md for when to run the full suite.
 //
 //   bun scripts/test-affected.ts                 print the plan for this branch and the working tree
 //   bun scripts/test-affected.ts --run           run it
@@ -32,6 +31,8 @@ const changed = [...new Set([
   ...lines(git("ls-files", "--others", "--exclude-standard")),
 ])].filter(isChange).sort();
 const tracked = lines(git("ls-files", "--cached", "--others", "--exclude-standard")).filter(file => existsSync(join(root, file)));
+const isAgentRule = (file: string) =>
+  file === "AGENTS.md" || file.startsWith("docs/rules/") || file.startsWith(".claude/rules/");
 
 // ---------- Bun ----------
 // Frozen areas stay out of verify, so they stay out of here too.
@@ -76,7 +77,15 @@ function bunTestsFor(files: string[]): string[] | "all" {
     // A fixture or native file can be read by name, e.g. join(fixtures, "source-marks.json").
     if (!bunScope(file) && /\.[a-z]+$/.test(basename(file))) {
       const name = basename(file);
-      for (const ts of tsFiles) if (readFileSync(join(root, ts), "utf8").includes(name)) visit(ts);
+      // Comments and session headers mention rule names throughout the tree.
+      // Keep quoted filenames and path suffixes for joined or interpolated paths.
+      const needles = file.endsWith(".md") && isAgentRule(file)
+        ? ['"', "'", "`"].flatMap(q => [q + name + q, "/" + name + q])
+        : [name];
+      for (const ts of tsFiles) {
+        const source = readFileSync(join(root, ts), "utf8");
+        if (needles.some(needle => source.includes(needle))) visit(ts);
+      }
     }
   }
   while (queue.length) for (const user of dependents.get(queue.shift()!) ?? []) visit(user);
@@ -112,8 +121,13 @@ function declaredNames(file: string): string[] {
 function swiftTestIds(file: string): string[] {
   const text = readFileSync(join(root, file), "utf8");
   const ids = new Set<string>();
-  for (const match of text.matchAll(/^(?:@Suite[^\n]*\n)?(?:@MainActor\s+)?(?:final\s+)?(?:struct|class|enum|actor)\s+([A-Za-z_][A-Za-z0-9_]*)/gm)) ids.add(match[1]!);
-  for (const match of text.matchAll(/^@Test(?:\([^\n]*\))?\s+(?:@MainActor\s+)?func\s+([A-Za-z_][A-Za-z0-9_]*)/gm)) ids.add(match[1]!);
+  // @MainActor can precede or follow the test attribute. Arguments can span multiple
+  // lines, but a declaration must not consume the following function body.
+  const suite = /^(?:@MainActor\s+)?(?:@Suite(?:\([^{}]*?\))?\s+)?(?:@MainActor\s+)?(?:final\s+)?(?:struct|class|enum|actor)\s+([A-Za-z_][A-Za-z0-9_]*)/gm;
+  const test = /^(?:@MainActor\s+)?@Test(?:\([^{}]*?\))?\s+(?:@MainActor\s+)?(?:(?:private|fileprivate)\s+)?func\s+([A-Za-z_][A-Za-z0-9_]*)/gm;
+  for (const pattern of [suite, test]) {
+    for (const match of text.matchAll(pattern)) ids.add(match[1]!);
+  }
   return [...ids];
 }
 
@@ -156,7 +170,7 @@ const androidTouched = changed.some(file =>
   (file.startsWith("android/") && !/\.md$/.test(file)) || file.startsWith("schema/fixtures/"));
 
 // ---------- Docs and rules ----------
-const rulesTouched = changed.some(file => file === "AGENTS.md" || file.startsWith("docs/rules/") || file.startsWith(".claude/rules/"));
+const rulesTouched = changed.some(isAgentRule);
 const docsTouched = changed.some(file => /^(docs\/|README)/.test(file) && file.endsWith(".md"));
 const typesTouched = changed.some(bunScope) || changed.some(file => bunGlobal.has(file));
 

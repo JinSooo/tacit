@@ -166,17 +166,41 @@ public enum SegmentEntry: Identifiable, Equatable, Sendable {
 
   /// records 按时间从早到晚排列。读不到正文的消息（例如只有标题的列表）仍按普通记录显示。
   public static func list(_ records: [HistoryRecord]) -> [SegmentEntry] {
-    var entries: [SegmentEntry] = [], places: [String: Int] = [:]
+    group(records, metadata: false)
+  }
+
+  private static func group(_ records: [HistoryRecord], metadata: Bool) -> [SegmentEntry] {
+    var entries: [SegmentEntry] = [], chats: [String: [HistoryRecord]] = [:]
     for record in records {
-      guard let name = ChatMessage.chat(record), record.body?.isEmpty == false else { entries.append(.record(record)); continue }
-      if let place = places[name], case .chat(_, let messages) = entries[place] {
-        entries[place] = .chat(name: name, messages: messages + [record])
-      } else {
-        places[name] = entries.count
-        entries.append(.chat(name: name, messages: [record]))
+      guard let name = ChatMessage.chat(record), metadata || record.body?.isEmpty == false else { entries.append(.record(record)); continue }
+      if chats[name] == nil { entries.append(.chat(name: name, messages: [])) }
+      chats[name, default: []].append(record)
+    }
+    return entries.map { entry in
+      guard case .chat(let name, _) = entry else { return entry }
+      return .chat(name: name, messages: chats[name] ?? [])
+    }
+  }
+
+  package static let chatLimit = 40
+
+  /// 详细档先按已有的聊天名和时间选行，避免为预览读取整段正文。跳到末尾时向前补足一屏。
+  package static func preview(_ records: [HistoryRecord], target: String?, expanded: Set<String>)
+    -> (ids: [String], totals: [String: Int]) {
+    var ids: [String] = [], totals: [String: Int] = [:]
+    let ordered = records.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
+    for entry in group(ordered, metadata: true) {
+      switch entry {
+      case .record(let record): ids.append(record.id)
+      case .chat(let name, let messages):
+        totals[name] = messages.count
+        let count = expanded.contains(name) ? messages.count : min(chatLimit, messages.count)
+        let focus = target.flatMap { id in messages.firstIndex { $0.id == id } } ?? 0
+        let start = min(max(0, focus - count / 2), messages.count - count)
+        ids.append(contentsOf: messages[start..<(start + count)].map(\.id))
       }
     }
-    return entries
+    return (ids, totals)
   }
 }
 

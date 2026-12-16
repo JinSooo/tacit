@@ -432,6 +432,8 @@ public extension L10n {
     public static var grantAdminQuestion: String { L10n.text(zh: "授予管理权限？", en: "Grant management access?") }
     public static var collectRole: String { L10n.text(zh: "采集", en: "Collect") }
     public static var viewRole: String { L10n.text(zh: "查看", en: "View") }
+    public static var manageSharedRole: String { L10n.text(zh: "管理共享记录", en: "Manage shared records") }
+    public static var manageSharedRoleSummary: String { L10n.text(zh: "可改写、纠错、标重点和删除共享记录，不能查看私密或管理设备", en: "Edit, correct, highlight, and delete shared records. No private access or device management.") }
     public static var adminRole: String { L10n.text(zh: "管理", en: "Manage") }
     public static var collectRoleSummary: String { L10n.text(zh: "只上传本机记录，看不到时间线", en: "Upload this device’s records only; no timeline access") }
     public static var viewRoleSummary: String { L10n.text(zh: "上传记录，并查看时间线与非私密原文", en: "Upload records and view the timeline and non-private originals") }

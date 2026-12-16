@@ -9,6 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import top.jinso.tacit.data.sharedGrant
 import top.jinso.tacit.data.CaptureState
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.data.ConversationSummary
@@ -246,6 +247,29 @@ class RelaySyncTest {
     }
 
     // 回归（2026-11-24 审查第 3 条）
+    @Test fun anOlderMailboxReplyCannotRegrantAccessOrDiscardAnEditAfterADirectRoleCheck() {
+        for (operation in listOf("relay", "projection.pull", "projection.ack")) {
+            val nonce = id(25)
+            val pending = JSONObject().put(operation, JSONObject().put("nonce", nonce).put("epoch", 0)
+                .put("cursor", 0).put("at", now))
+            val data = JSONObject(saved).put("hub", "test-hub").put("device", "test-phone")
+                .put("relayTimeline", JSONObject().put("box", config.down).put("role", "view")
+                    .put("roleAt", now).put("pending", pending))
+            val cache = testCache()
+            val timeline = TimelineSync(cache)
+            val relay = RelayTimeline(data, config.down, cache, timeline, { saved = data.toString() }, { now })
+            assertTrue(RelayTimeline.directRole(data, JSONObject().put("role", "view").put("shared_revision", 8)))
+            saved = data.toString()
+            relay.role("view")
+            val body = JSONObject("""{"role":"view","shared_revision":3,"epoch":1,"cursor":0,"more":false,"reset":false,"changes":[]}""")
+            val response = JSONObject().put("status", if (operation.endsWith("ack")) 403 else 200).put("body", body)
+            relay.reply(nonce, response, protocol)
+            assertEquals(operation, 8L, data.sharedGrant()?.revision)
+            assertEquals(operation, 8L, JSONObject(saved).sharedGrant()?.revision)
+            assertFalse(nonce in relay.replyIds)
+        }
+    }
+
     @Test fun emptyPollDoesNotWaitOrSendAgainAndPullsOnlyWhenDueForView() {
         val cache = testCache()
         val timeline = TimelineSync(cache)

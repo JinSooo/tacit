@@ -124,6 +124,67 @@ class AudioIndexDeviceTest {
         assertThrows(Exception::class.java) { SqlCipherAudioIndex.open(file, ByteArray(32) { 1 }).read() }
     }
 
+    @Test fun aFailedParticipantWriteRollsBackTheWholePublicationAndRetryUsesPreparedText() =
+        retryAfterPublicationFailure(restart = true)
+
+    @Test fun aFailedParticipantWriteCanRetryWithoutRelaunchingTheApp() =
+        retryAfterPublicationFailure(restart = false)
+
+    private fun retryAfterPublicationFailure(restart: Boolean) = isolated { dir ->
+        lateinit var live: SqlCipherAudioIndex
+        val original = EncryptedAudioStore(dir, ::openAudioKeystoreKey, openIndex = { file, key, building ->
+            SqlCipherAudioIndex.open(file, key, rollbackJournal = building).also { if (!building) live = it }
+        })
+        val length = SAMPLE_RATE * 20
+        val id = original.add(ShortArray(length) { 42 }, System.currentTimeMillis() - 30_000)
+        val owner = checkNotNull(original.clip(id)).put("analyzed", true).put("conversation", "room")
+            .put("utterances", JSONArray().put(JSONObject().put("start", 0).put("length", length).put("speaker", "v")))
+        val voice = JSONObject().put("id", "v").put("me", true).put("seconds", 20.0)
+            .putVector("vector", floatArrayOf(1f, 0f))
+        original.addSpeaker(voice)
+        original.addConversation(JSONObject().put("id", "room").put("labels", JSONObject()))
+        original.commit(listOf(owner), listOf(voice))
+        var decodes = 0
+        val speech = object : SpeechEngine {
+            override fun segments(pcm: FloatArray) = error("Already analyzed")
+            override fun transcribe(samples: FloatArray): String {
+                decodes++
+                return "测试文字"
+            }
+        }
+        val published = mutableSetOf<String>()
+        fun drain(target: AudioStore) = AudioProcessor(target, Any(), speech).drain({ true }) {
+            published.add(it.clipId)
+            "record"
+        }
+        // The clip and transcript have already been written inside the transaction at this point.
+        live.db.execSQL("""CREATE TRIGGER reject_labels BEFORE INSERT ON conversations
+            WHEN NEW.id='room' BEGIN SELECT RAISE(ABORT, 'synthetic label failure'); END""")
+        try {
+            val failure = assertThrows(Exception::class.java) { drain(original) }
+            assertTrue(failure.toString(), failure.toString().contains("synthetic label failure"))
+        } finally {
+            live.db.execSQL("DROP TRIGGER reject_labels")
+        }
+        val retry = if (restart) store(dir) else original
+        try {
+            assertTrue(checkNotNull(retry.clip(id)).getBoolean("textPrepared"))
+            assertNull(retry.transcript("record"))
+            assertFalse(checkNotNull(retry.conversation("room")).getJSONObject("labels").has("v"))
+            drain(retry)
+        } finally {
+            live.close()
+        }
+        val reopened = store(dir)
+        val row = reopened.transcripts().single().getJSONArray("utterances").getJSONObject(0)
+        assertEquals("测试文字", row.getString("text"))
+        assertEquals(1, row.getInt("label"))
+        assertEquals(1, checkNotNull(reopened.conversation("room")).getJSONObject("labels").getInt("v"))
+        assertTrue(checkNotNull(reopened.clip(id)).getJSONArray("utterances").getJSONObject(0).getBoolean("done"))
+        assertEquals(setOf(id), published)
+        assertEquals(1, decodes)
+    }
+
     /** Timings for the home list and a segment-delete lookup at 12k clips; also the legacy load for comparison. */
     @Test fun twelveThousandClips() = isolated { dir ->
         val count = 12_000

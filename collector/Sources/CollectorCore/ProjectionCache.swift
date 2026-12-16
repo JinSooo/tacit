@@ -76,9 +76,11 @@ public struct ProjectionPage: Codable, Equatable, Sendable {
   public let cursor: Int64
   public let more: Bool
   public let serverTime: String
+  public let writeGuard: Bool?
 
   private enum CodingKeys: String, CodingKey {
     case epoch, reset, changes, cursor, more
+    case writeGuard = "write_guard"
     case serverTime = "server_time"
   }
 
@@ -95,6 +97,7 @@ public struct ProjectionPage: Codable, Equatable, Sendable {
     self.changes = changes
     self.cursor = cursor
     self.more = more
+    self.writeGuard = nil
     self.serverTime = serverTime
   }
 }

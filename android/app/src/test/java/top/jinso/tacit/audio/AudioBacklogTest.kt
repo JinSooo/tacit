@@ -1,5 +1,7 @@
 package top.jinso.tacit.audio
 
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import top.jinso.tacit.audio.UntranscribedConversationTest.FakeAudioStore
@@ -12,6 +14,81 @@ class AudioBacklogTest {
     private val worker = Executor { work.addLast(it) }
     private val voice = Voiceprint(floatArrayOf(1f, 0f), .8)
     private var now = 1_800_000_000_000L
+
+    private fun analyzed(conversation: String, speaker: String, samples: Int): String {
+        if (disk.conversation(conversation) == null) disk.addConversation(JSONObject().put("id", conversation)
+            .put("labels", JSONObject().put("me", 1).put("other", 2)))
+        val id = disk.addClip(now, FloatArray(samples))
+        now += 30_000
+        val clip = checkNotNull(disk.clip(id))
+        clip.put("analyzed", true).put("conversation", conversation).put("utterances", JSONArray().put(
+            JSONObject().put("speaker", speaker).put("length", samples).put("start", 0)))
+        clip.startAudioTiming(AudioStage.PRESENCE, now)
+        disk.saveClip(clip)
+        return id
+    }
+
+    @Test fun oldConversationsDoNotMultiplyQueueScansOrContributeToAnotherConversationsTwentySeconds() {
+        disk.addSpeaker(JSONObject().put("id", "me").put("me", true).putVector("vector", voice.vector))
+        disk.addSpeaker(JSONObject().put("id", "other").put("notMe", true))
+        val first = analyzed("eligible", "other", SAMPLE_RATE)
+        val almost = analyzed("waiting", "me", 19 * SAMPLE_RATE)
+        val absent = analyzed("waiting", "me", SAMPLE_RATE)
+        disk.dropPcm(absent)
+        val oldCount = 128
+        repeat(oldCount) { analyzed("old-$it", "other", 80) }
+        val last = analyzed("eligible", "me", 20 * SAMPLE_RATE)
+        var scans = 0
+        var lookups = 0
+        val opened = mutableListOf<String>()
+        val counted = object : AudioStore by disk {
+            override fun clips() = disk.clips().also { scans++ }
+            override fun conversation(id: String) = disk.conversation(id).also { lookups++ }
+            override fun speakers() = disk.speakers().also { lookups++ }
+            override fun speaker(id: String) = disk.speaker(id).also { lookups++ }
+            override fun pcm(id: String) = disk.pcm(id).also { opened += id }
+        }
+        val engine = object : SpeechEngine {
+            override fun segments(pcm: FloatArray) = error("already analyzed")
+            override fun transcribe(samples: FloatArray) = "测试录音"
+        }
+        val published = mutableListOf<String>()
+        val processor = AudioProcessor(counted, Any(), engine)
+        fun drain() = processor.drain({ true }) { published += it.clipId; "published-" + it.clipId }
+        drain()
+        assertEquals(listOf(first, last), published)
+        assertEquals(published, opened)
+        // The controller also reconciles manual statuses when the drain finishes.
+        assertTrue(AudioLedger(counted).pendingTranscriptionStatuses().isEmpty())
+        assertTrue("Re-read the whole history $scans times", scans < 10)
+        assertTrue("Repeated linear speaker or conversation lookups: $lookups", lookups < oldCount)
+        val finalSecond = analyzed("waiting", "me", SAMPLE_RATE)
+        drain()
+        assertEquals(listOf(first, last, almost, finalSecond), published)
+        assertEquals(published, opened)
+    }
+
+    @Test fun removingAnExplicitSelectionDuringTheBatchBlocksBothPublicationAndTheNextRead() {
+        val first = analyzed("selected", "other", SAMPLE_RATE)
+        val second = analyzed("selected", "other", SAMPLE_RATE)
+        disk.addSpeaker(JSONObject().put("id", "other").put("seconds", 2.0))
+        val conversation = checkNotNull(disk.conversation("selected"))
+        conversation.put("userConfirmedClips", JSONArray(listOf(first, second))).put("confirmedOwnersOnly", true)
+        val opened = mutableListOf<String>()
+        val counted = object : AudioStore by disk {
+            override fun pcm(id: String) = disk.pcm(id).also { opened += id }
+        }
+        val engine = object : SpeechEngine {
+            override fun segments(pcm: FloatArray) = error("already analyzed")
+            override fun transcribe(samples: FloatArray): String {
+                conversation.remove("userConfirmedClips")
+                return "已撤回"
+            }
+        }
+        AudioProcessor(counted, Any(), engine).drain({ true }) { error("Selection was withdrawn") }
+        assertEquals(listOf(first), opened)
+        assertTrue(disk.transcripts().isEmpty())
+    }
 
     @Test fun aRapidRestartKeepsAll37SecondsButClearRevokesUnwrittenAudio() {
         var current = CaptureSession()

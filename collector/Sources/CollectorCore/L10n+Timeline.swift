@@ -405,6 +405,9 @@ public extension L10n {
   static var missingAccessToken: String { text(zh: "后台服务可能还没启动，请重启 Tacit。", en: "The background service may not have started. Restart Tacit.") }
   static var serviceTimedOut: String { text(zh: "后台服务没有响应", en: "The background service didn't respond") }
   static var errorSeparator: String { text(zh: "；", en: ", ") }
+  static var recordChanged: String {
+    text(zh: "记录已更新或已删除。请重新查看后再操作。", en: "This record changed or was deleted. Review it before trying again.")
+  }
   static var recordSaveFailed: String { text(zh: "记录未写入，请重试", en: "Couldn't save the record. Try again.") }
 }
 

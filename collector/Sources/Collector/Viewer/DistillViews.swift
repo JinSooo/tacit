@@ -476,16 +476,19 @@ struct FactCorrectionSheet: View {
         Button(L10n.cancel) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
         Button(busy ? L10n.correcting : L10n.correct) {
           Task {
-            busy = true; defer { busy = false }
+            guard !busy else { return }
+            busy = true; error = nil; defer { busy = false }
             do { try await store.api.correct(fact, text: trimmed); onSaved(); dismiss() }
             catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
           }
         }
         .buttonStyle(.accent)
         .keyboardShortcut(.defaultAction)
-        .disabled(busy || trimmed.isEmpty || trimmed == fact.text)
+        .disabled(trimmed.isEmpty || trimmed == fact.text)
+        .disabledWhileComposing()
       }
     }
+    .awaitingSave(busy)
     .padding(24).frame(width: 500)
     .onAppear { text = fact.text }
   }

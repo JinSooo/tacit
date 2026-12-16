@@ -56,7 +56,9 @@ struct RootView: View {
            downloadsSpeechModel: store.capture.recordingEnabled && store.capture.needsSpeechModel)
       }
     }
-    .editSheet(isPresented: Binding(get: { store.addingNote }, set: { store.addingNote = $0 })) { NoteSheet(onSaved: $0) }
+    .sheet(isPresented: Binding(get: { store.addingNote }, set: { store.addingNote = $0 })) {
+      NoteSheet(onSaved: store.didAddNote)
+    }
     .sheet(item: Binding(get: { store.recentDeletionRequest }, set: { store.recentDeletionRequest = $0 })) { request in
       RecentDeletionSheet(binding: request.binding)
     }

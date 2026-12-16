@@ -236,7 +236,31 @@ export function normalizeDayOutput(output: unknown, lang: Lang = "zh"): unknown 
       && !items.some(item => (item as { activity?: unknown })?.activity === fields.activity))
       items.push({ ...fields, content: "result" });
   }
-  return { ...result, omissions, items };
+  // A missing field or overlong sentence in one activity needn't cost a
+  // second full day. Never truncate a conclusion or infer its content type.
+  // An absent activity already has a bounded, per-segment retry path.
+  const { title, description, content } = daySchema(lang).properties.items.items.properties;
+  const invalid = new Set<string>();
+  const omitted = new Set(omissions.map(row => (row as { activity?: string } | null)?.activity));
+  const keep = (value: unknown, item: boolean) => {
+    if (!value || typeof value !== "object") return true;
+    const r = value as Record<string, unknown>;
+    if (typeof r.activity !== "string") return true;
+    // Some providers emit a blank placeholder alongside the actual omission.
+    if (item && !r.content && !r.title && !r.description && Array.isArray(r.refs) && !r.refs.length && omitted.has(r.activity)) return false;
+    if (typeof r.title !== "string" || Array.from(r.title).length > title.maxLength ||
+        typeof r.description !== "string" || Array.from(r.description).length > description.maxLength ||
+        !Array.isArray(r.refs) || item && (!r.refs.length || !content.enum.some(c => c === r.content))) invalid.add(r.activity);
+    return true;
+  };
+  const candidates = items.filter(row => keep(row, true));
+  for (const row of omissions) keep(row, false);
+  const usable = (row: unknown) => !invalid.has((row as { activity: string } | null)?.activity ?? "");
+  const good = candidates.filter(usable), skipped = omissions.filter(usable);
+  // Keep the original validation and provider retry for a broken batch.
+  if (!good.length && candidates.length) return { ...result, omissions, items };
+  if (!good.length && !skipped.length) return { ...result, omissions, items };
+  return { ...result, ...(invalid.size ? { highlight: null } : {}), omissions: skipped, items: good };
 }
 
 // ---------- 对话总结（minute 档） ----------
