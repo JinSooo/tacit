@@ -18,8 +18,8 @@ android {
         applicationId = "top.jinso.tacit"
         minSdk = 28
         targetSdk = 35
-        versionCode = 47
-        versionName = "0.24.0"
+        versionCode = 48
+        versionName = "0.25.0"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -43,7 +43,7 @@ android {
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     packaging {
-        resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/versions/9/OSGI-INF/MANIFEST.MF")
+        resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/versions/*/OSGI-INF/MANIFEST.MF")
         // FastRPC needs the Hexagon skeleton as a real file in nativeLibraryDir.
         jniLibs.useLegacyPackaging = true
         jniLibs.keepDebugSymbols += "**/libQnn*.so"
@@ -70,7 +70,13 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.79")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.84")
+    // Pairing and local encryption share one BC family. The AAR's jdk15to18
+    // artifacts would duplicate the provider already shipped by Tacit.
+    implementation("com.github.osservatorionessuno:libadb-android-bc:3.2.0") {
+        exclude(group = "org.bouncycastle")
+    }
+    implementation("org.bouncycastle:bctls-jdk18on:1.84")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("com.google.zxing:core:3.5.3")
     implementation("androidx.work:work-runtime-ktx:2.10.1")

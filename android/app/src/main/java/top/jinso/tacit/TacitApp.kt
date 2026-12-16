@@ -45,6 +45,7 @@ class TacitApp : Application() {
         if (getProcessName().endsWith(":qnn") || getProcessName().endsWith(":qwen")) return
         AppLocale.initialize(this)
         prefs = Preferences(this)
+        top.jinso.tacit.audio.CallTrial.initialize(this)
         // Unknown decisions keep their durable fences. Local commits must finish before other readers start.
         AudioRuntime.get(this).segmentDelete.recover { null }
         prefs.dropRemovedSettings()

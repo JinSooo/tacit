@@ -40,11 +40,29 @@ class AudioRecorderService : Service() {
     @Volatile private var running = false
     private val recorderLock = Any()
     private var recorder: AudioRecord? = null
+    internal val microphoneHandoff = if (Build.VERSION.SDK_INT >= 34) MicrophoneHandoff(
+        stopRead = ::stopInput,
+        callerStillRecording = {
+            // An app can leave communication mode set after hanging up. Don't
+            // let a stale mode alone block daily recording indefinitely.
+            runCatching {
+                val audio = getSystemService(AudioManager::class.java)
+                audio.mode == AudioManager.MODE_IN_COMMUNICATION && audio.activeRecordingConfigurations.isNotEmpty()
+            }.getOrDefault(false)
+        },
+    ) else null
     private val stopRequested = CountDownLatch(1)
     // A queued update must not repost the notification after the capture thread removes it.
     private val notificationLock = Any()
     private var notificationTitle = R.string.recording_notification_starting
-    override fun onCreate() { super.onCreate(); runtime = AudioRuntime.get(this) }
+    override fun onCreate() {
+        super.onCreate()
+        runtime = AudioRuntime.get(this)
+        if (Build.VERSION.SDK_INT >= 34) CallTrial.bind(this, runtime) {
+            runtime.changed()
+            updateNotification(force = true)
+        }
+    }
     override fun onBind(intent: Intent?): IBinder? = null
 
     /** Debug builds only: `dumpsys activity service top.jinso.tacit/.audio.AudioRecorderService voice-stats`. */
@@ -122,13 +140,16 @@ class AudioRecorderService : Service() {
         val stop = PendingIntent.getService(this, NOTIFICATION_ID, Intent(this, AudioRecorderService::class.java).setAction("stop"), flags)
         val open = PendingIntent.getActivity(this, NOTIFICATION_ID, Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP), flags)
-        return Notification.Builder(this, channel)
+        val builder = Notification.Builder(this, channel)
             .setContentTitle(strings.text(title))
             .setContentText(strings.text(R.string.recording_notification_body))
             .setContentIntent(open)
             .setSmallIcon(R.drawable.ic_stat_tacit)
             .setOngoing(true).setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_SERVICE)
-            .addAction(Notification.Action.Builder(null, strings.text(R.string.stop), stop).build()).build()
+        if (!CallTrial.addControls(this, builder, stop)) {
+            builder.addAction(Notification.Action.Builder(null, strings.text(R.string.stop), stop).build())
+        }
+        return builder.build()
     }
 
     private fun microphoneGranted() =
@@ -151,6 +172,7 @@ class AudioRecorderService : Service() {
                     mainExecutor.execute { updateNotification() }
                 },
                 waitForRetry = { stopRequested.await(it, TimeUnit.MILLISECONDS) },
+                handoff = microphoneHandoff,
             ) { onSamples -> captureAttempt(token, onSamples) }
             if (captureWanted(token) && !microphoneGranted()) runtime.report(R.string.recording_mic_revoked)
         } catch (error: Exception) {
@@ -194,12 +216,12 @@ class AudioRecorderService : Service() {
         try {
             val minimum = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             check(minimum > 0)
-            if (!microphoneGranted()) return
             val builder = AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.MIC)
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(SAMPLE_RATE)
                     .setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                 .setBufferSizeInBytes(maxOf(minimum * 2, SAMPLE_RATE))
             if (Build.VERSION.SDK_INT >= 30) builder.setPrivacySensitive(false)
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
             input = builder.build()
             check(input.state == AudioRecord.STATE_INITIALIZED)
             // Prefer built-in microphone; avoid switching a Bluetooth headset into call mode.
@@ -215,11 +237,11 @@ class AudioRecorderService : Service() {
                         }
                     }
                 }
-                // Official sharing contract: register BEFORE start; keep this recorder while silenced.
+                // Register before start. A call handoff releases this input even if Android already muted it.
                 input.registerAudioRecordingCallback(mainExecutor, callback)
             }
             synchronized(recorderLock) {
-                if (!captureWanted(token)) return
+                if (!captureWanted(token) || microphoneHandoff?.yieldDaily == true) return
                 recorder = input
                 input.startRecording()
                 check(input.recordingState == AudioRecord.RECORDSTATE_RECORDING)
@@ -245,7 +267,7 @@ class AudioRecorderService : Service() {
             // The registered callback reports silencing as it happens. Polling the configuration is a
             // cross-process call, so it and the preference-backed permission check run about once a second.
             var reads = 0
-            while (captureWanted(token)) {
+            while (captureWanted(token) && microphoneHandoff?.yieldDaily != true) {
                 val poll = reads++ % POLL_EVERY_READS == 0
                 if (poll) {
                     runtime.app.captureState.microphoneChanged(poll = true)
@@ -263,17 +285,19 @@ class AudioRecorderService : Service() {
                 }
                 val n = readMicrophone(
                     hasPermission = ::microphoneGranted,
-                    onFailure = { observed.readFailed(it, captureWanted(token)) },
+                    onFailure = { if (microphoneHandoff?.yieldDaily != true) observed.readFailed(it, captureWanted(token)) },
                 ) {
                     input.read(block, 0, minOf(block.size, segment.size - used), AudioRecord.READ_BLOCKING)
                 }
+                // Do not mix the block that straddled a request into the preceding daily clip.
+                if (microphoneHandoff?.yieldDaily == true) break
                 // A dying AudioRecord may return a final block before ERROR_DEAD_OBJECT. Reset the retry delay
                 // after one second of successful reads, including valid system-silenced reads.
                 if (samplesRead < SAMPLE_RATE) {
                     samplesRead += n
                     if (samplesRead >= SAMPLE_RATE) onSamples()
                 }
-                if (silence.drop(lastRevision)) {
+                if (silence.drop(lastRevision) || CallTrial.receiving) {
                     block.fill(0); segment.fill(0); used = 0; needsTimestamp = true
                     if (runtime.silenced != silence.silenced) {
                         runtime.silenced = silence.silenced
@@ -326,7 +350,7 @@ class AudioRecorderService : Service() {
             runtime.app.captureState.microphoneChanged()
             // A very short tail can finish speech from the preceding file. The VAD still
             // discards it when it is isolated.
-            if (microphoneGranted() && !silence.drop(lastRevision) && used > 0 &&
+            if (microphoneGranted() && !CallTrial.receiving && !silence.drop(lastRevision) && used > 0 &&
                 (used >= MIN_VOICE_SAMPLES || hasPreviousFull)) {
                 val tail = segment.copyOf(used)
                 try {
@@ -343,10 +367,15 @@ class AudioRecorderService : Service() {
         const val NOTIFICATION_ID = 701
         const val POLL_EVERY_READS = 10
     }
+    private fun stopInput() {
+        synchronized(recorderLock) { runCatching { recorder?.stop() } }
+    }
+
     override fun onDestroy() {
         running = false
+        if (Build.VERSION.SDK_INT >= 34) CallTrial.unbind()
         stopRequested.countDown()
-        synchronized(recorderLock) { runCatching { recorder?.stop() } }
+        stopInput()
         super.onDestroy()
     }
 }

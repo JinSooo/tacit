@@ -1,11 +1,112 @@
 package top.jinso.tacit.audio
 
 import android.media.AudioRecord
-import org.junit.Assert.assertEquals
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import org.junit.Assert.*
 import org.junit.Test
 import top.jinso.tacit.data.MicrophoneFailure
 
 class MicrophoneRecoveryTest {
+    @Test fun endingTheTransportCannotStealTheMicFromACallerStillTalking() {
+        var callerOpen = true
+        val interrupted = CountDownLatch(1)
+        val handoff = MicrophoneHandoff(stopRead = { interrupted.countDown() }, callerStillRecording = { callerOpen })
+        // An unrelated pre-existing recording is not part of a Tacit handoff.
+        assertNull(handoff.beginDaily())
+        val grant = FutureTask { handoff.takeForCall() }
+        thread { grant.run() }
+        try {
+            assertTrue(interrupted.await(1, TimeUnit.SECONDS))
+            assertFalse(grant.isDone)
+            assertTrue(handoff.endDaily())
+            grant.get(1, TimeUnit.SECONDS)
+            // Stop, a broken pipe or an audio error releases the reservation.
+            // The application is still using the mic, so daily must stay out.
+            handoff.resumeDaily()
+            repeat(3) { assertNotNull(handoff.beginDaily()) }
+            callerOpen = false
+            assertNull(handoff.beginDaily())
+            assertFalse(handoff.endDaily())
+        } finally {
+            grant.cancel(true)
+        }
+    }
+
+    @Test fun microphoneHandoffWaitsForReleaseThenResumesEvenIfTheDeviceIsBrieflyBusy() {
+        val handoff = MicrophoneHandoff()
+        val opened = CountDownLatch(1)
+        val reading = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val events = mutableListOf<String>()
+        var attempts = 0
+        val daily = FutureTask {
+            captureWithMicrophoneRecovery({ true }, { }, { events += "retry $it" }, handoff) {
+                when (++attempts) {
+                    1 -> {
+                        opened.countDown()
+                        assertTrue(reading.await(2, TimeUnit.SECONDS))
+                        assertTrue(handoff.yieldDaily)
+                        assertTrue(release.await(2, TimeUnit.SECONDS))
+                        events += "released"
+                    }
+                    2 -> throw MicrophoneOpenFailed(IllegalStateException("Route still changing"))
+                    3 -> events += "reopened"
+                    else -> fail("Unexpected extra open")
+                }
+            }
+        }
+        thread { daily.run() }
+        val call = FutureTask {
+            handoff.takeForCall()
+            events += "call"
+        }
+        try {
+            assertTrue(opened.await(2, TimeUnit.SECONDS))
+            thread { call.run() }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1)
+            while (!handoff.yieldDaily && System.nanoTime() < deadline) Thread.yield()
+            assertTrue(handoff.yieldDaily)
+            reading.countDown()
+            assertFalse(call.isDone)
+            release.countDown()
+            call.get(2, TimeUnit.SECONDS)
+            assertEquals(listOf("released", "call"), events)
+            handoff.resumeDaily()
+            daily.get(2, TimeUnit.SECONDS)
+            assertEquals(listOf("released", "call", "retry 1000", "reopened"), events)
+        } finally {
+            reading.countDown()
+            release.countDown()
+            handoff.resumeDaily()
+            daily.cancel(true)
+            call.cancel(true)
+        }
+    }
+
+    @Test fun aStalledMicrophoneBlocksCallCaptureAndCancellationDoesNotLoseTheDailyRestart() {
+        val handoff = MicrophoneHandoff()
+        var opens = 0
+        captureWithMicrophoneRecovery({ true }, {}, { fail("Not a read failure") }, handoff) {
+            if (++opens == 1) {
+                assertThrows(IllegalStateException::class.java) { handoff.takeForCall() }
+                handoff.resumeDaily()
+            }
+            assertTrue(opens <= 2)
+        }
+        assertEquals(2, opens)
+    }
+
+    @Test fun stoppingOrRevokingPermissionDuringHandoffNeverOpensTheMic() {
+        val handoff = MicrophoneHandoff()
+        handoff.takeForCall()
+        var checks = 0
+        captureWithMicrophoneRecovery({ ++checks == 1 }, {}, {}, handoff) { fail("Permission lost") }
+        assertEquals(2, checks)
+    }
+
     private class FakeAudioRecord(private val result: Int) : AutoCloseable {
         var released = false
             private set

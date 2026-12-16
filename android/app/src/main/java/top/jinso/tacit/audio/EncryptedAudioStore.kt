@@ -657,7 +657,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     private fun JSONObject.array(name: String) = optJSONArray(name) ?: JSONArray().also { put(name, it) }
     fun add(samples: ShortArray, start: Long, operationScope: String? = null,
         captureRun: String? = null, captureElapsed: Long? = null, id: String = UUID.randomUUID().toString(),
-        initialStage: AudioStage? = null, firstFrame: Long? = null): String {
+        initialStage: AudioStage? = null, firstFrame: Long? = null, meeting: String? = null): String {
         require(samples.isNotEmpty() && samples.size <= SAMPLE_RATE * AUDIO_CLIP_SECONDS)
         // Load first: the load-time orphan scan must never see this PCM before its metadata exists.
         val clips = index.getJSONArray("clips")
@@ -670,6 +670,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             .put("samples", samples.size).put("analyzed", false).put("utterances", JSONArray())
         if (firstFrame != null) clip.put("cutFirst", firstFrame)
         if (captureRun != null) clip.put("captureRun", captureRun)
+        if (meeting != null) clip.put("meeting", meeting)
         if (captureElapsed != null) clip.put("captureElapsed", captureElapsed)
         val capturedAt = System.currentTimeMillis()
         initialStage?.let { clip.startAudioTiming(it, capturedAt) }

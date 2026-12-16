@@ -126,6 +126,7 @@ import java.util.concurrent.CompletableFuture
     val format = uiFormat()
     val strings = uiStrings()
     val activity=LocalActivity.current ?: return
+    val callWarning = if (day == clock.today) callTrialWarning() else null
     val audio=remember{AudioController(app)};val scope=rememberCoroutineScope()
     var state by remember{mutableStateOf(audio.state())}
     var busy by remember { mutableStateOf(false) }
@@ -314,6 +315,11 @@ import java.util.concurrent.CompletableFuture
             SelectedTimelineDevice(visibleDevice, Modifier.itemMotion(this)) { selectedDevice = null }
         }
         // Recording problems are about now, so they lead today's page and stay out of the way of past days.
+        if (callWarning != null) item(key = "call-warning") {
+            Box(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) {
+                NoticeRow(callWarning) { (activity as? top.jinso.tacit.MainActivity)?.callTrialOpen = true }
+            }
+        }
         val notice = if (day != today) null else recordingNotice(
             state, app.prefs.audioCaptureWanted,
             microphoneGranted,
@@ -364,7 +370,7 @@ import java.util.concurrent.CompletableFuture
         }
         // 页首只出一行：录音问题优先，没有问题时才提示新版本。
         val available = update.available
-        if (day == today && notice == null && available != null) item(key = "update") {
+        if (day == today && notice == null && callWarning == null && available != null) item(key = "update") {
             Box(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) {
                 Surface(color = tacitColors.fill, shape = MaterialTheme.shapes.medium) {
                     UpdateControls(app, available, update.install, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), home = true)

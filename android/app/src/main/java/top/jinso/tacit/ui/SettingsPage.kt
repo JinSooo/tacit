@@ -126,6 +126,13 @@ internal fun SettingsPage(
     fun back() = move(stack.back())
     val recording = rememberRecordingSettings(app, health, resumed, selected)
     val homeScroll = rememberScrollState()
+    val calls = activity as? top.jinso.tacit.MainActivity
+    LaunchedEffect(calls?.callTrialOpen, selected) {
+        if (calls?.callTrialOpen == true && selected == null) {
+            homeScroll.scrollTo(0)
+            calls.callTrialOpen = false
+        }
+    }
     val title = if (selected == Sources.AUDIO) strings.text(R.string.microphone) else
         SettingsRoutes.title(selected, strings, mac?.takeUnless { it.removed }?.name) ?: strings.text(R.string.settings)
     BackHandler(LocalContentActive.current) { if (selected != null) back() else onClose() }
@@ -279,6 +286,7 @@ private fun SettingsHome(
                 colors = SwitchDefaults.colors(checkedTrackColor = tacitColors.accent, checkedThumbColor = tacitColors.paper))
         })
         GroupDivider()
+        CallTrialSettings(notify)
         RecordingSettingsRows(recording, open)
     }
     GroupCard {
