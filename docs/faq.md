@@ -72,7 +72,8 @@ Not by default. Each device transcribes its own audio using on-device speech mod
 
 Tacit filters out audio that does not involve you:
 
-- **On Mac and Windows**: Conversations without your voice are not transcribed unless a supported meeting app is actively using the microphone. On Mac, only system audio clips that overlap the detected meeting window make it into the transcript. This window can extend slightly around the meeting. A short clip tentatively labeled as you cannot put a conversation in your Mac history outside a meeting. System audio beyond the window on Mac, or outside meetings on Windows, is used only to cancel speaker echo, so music or video playback is not transcribed. Mac meetings can be transcribed and saved before you confirm your voice. Once the music model is ready, Mac skips microphone clips outside meetings that are classified as music or singing, including your own singing along; clips where you are mainly talking over background music are kept.
+- **Mac** requires a clear match to your voice for everyday automatic transcription. Tacit uses ordinary system playback locally for echo removal. Once the music model is ready, it also filters music and singing. Detected calls and meetings can be transcribed even if you stay silent. Their system audio comes from the meeting process. Sounds mixed by that process and anything the microphone picks up, including nearby voices, can still be recorded.
+- **Windows** automatically transcribes when it recognizes your voice or a supported meeting app uses the microphone. Outside meetings, system audio is used only to remove echo.
 - **On Android**, daily recording uses the microphone. It pauses during speaker playback and continues with headphones or Bluetooth. A local music classifier filters out music and singing. With your permission, [call and meeting recording](android-and-sync.md#record-calls-and-meetings) can also capture the other side in supported apps. Automatic transcription requires at least 20 seconds of speech recognized as yours per conversation. If the phone is paired, eligible transcripts can sync to the computer.
 
 See [Sources & recording](sources-and-recording.md) for the full list of meeting apps and voice confirmation rules.
@@ -83,7 +84,7 @@ Yes. Every source has an independent toggle in **Settings › Sources** (on Mac,
 
 ### Why does recording download about 280 MB of basic speech models on first use?
 
-Voice activity detection, speaker separation, and speech-to-text run locally on your device. The basic speech models take about 280 MB to download. On Mac and Windows, Tacit starts the download when you first use recording. On Android, [start the download on the home screen](android-and-sync.md#3-download-the-speech-models).
+Voice activity detection and speaker separation run on your device. Speech-to-text also runs locally by default. The basic speech models take about 280 MB to download. On Mac and Windows, Tacit starts the download when you first use recording. On Android, [start the download on the home screen](android-and-sync.md#3-download-the-speech-models).
 
 ## AI tools & MCP
 

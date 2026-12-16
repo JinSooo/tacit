@@ -1,6 +1,6 @@
 import Foundation
 
-/// 会议例外只采用正在使用麦克风的会议软件，保留近期采样供延迟到达的音频段查询。
+/// 只接受采集端已确认的会议应用，保留近期采样供延迟到达的音频段查询。
 public struct MeetingMicrophoneHistory {
   /// Allow for scheduling and the time at which an app begins or stops using the input.
   public static let boundaryTolerance: TimeInterval = 2

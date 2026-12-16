@@ -62,7 +62,12 @@ public struct AudioMetadata: Codable, Equatable, Sendable {
     status = .open; updated_at = t_start
   }
 
-  public var hasMeetingContext: Bool { meeting_periods.map { !$0.isEmpty } ?? !meeting_apps.isEmpty }
+  public var hasMeetingContext: Bool {
+    guard let periods = meeting_periods else { return !meeting_apps.isEmpty }
+    // An app may have opened its input entirely within a silence gap.
+    return !periods.isEmpty && segments.contains(where: isMeeting)
+  }
+  public var hasTimedMeeting: Bool { meeting_periods != nil && hasMeetingContext }
 
   public func isMeeting(_ segment: AudioSegment) -> Bool {
     guard let meeting_periods else { return !meeting_apps.isEmpty }

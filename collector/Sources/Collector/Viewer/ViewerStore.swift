@@ -54,6 +54,7 @@ struct CaptureSnapshot: Equatable {
   var installedExtensions: [ExtensionPlugin] = []
   var canDeleteExtensionRecords = false
   var audio: [String] = []
+  var audioCapture = AudioCaptureReport()
   var needsSpeechModel = false
   /// 麦克风选项（与菜单栏子菜单一致）和当前设置值。
   var microphones: [MicrophoneChoice] = []
@@ -72,6 +73,7 @@ struct CaptureSnapshot: Equatable {
           ? L10n.text(zh: "等待送达", en: "Awaiting delivery")
           : L10n.text(zh: "保存遇到问题", en: "Saving issue")
       }
+      if audioInterrupted, let headline = audioCapture.headline() { return headline }
       displayState = .recording
     case .paused(let until): displayState = .paused(until)
     case .noPermission: displayState = .noPermission
@@ -81,7 +83,7 @@ struct CaptureSnapshot: Equatable {
   var recordingEnabled: Bool { source("audio")?.enabled ?? false }
   /// 数据源全关时本来就没在记录，不给暂停。
   var hasEnabledSource: Bool { sources.contains(where: \.enabled) }
-  var canShowAgentReads: Bool { saveIssue == nil && queue == 0 && state == .recording && hasEnabledSource }
+  var canShowAgentReads: Bool { saveIssue == nil && !audioInterrupted && queue == 0 && state == .recording && hasEnabledSource }
 }
 
 enum CaptureAction {

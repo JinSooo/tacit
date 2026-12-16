@@ -201,8 +201,8 @@ struct MenuBarPanel: View {
               Text(subtitle)
             }
           }
-          .font(.system(size: TextSize.caption)).foregroundStyle(c.saveIssue?.needsAttention == true ? Palette.attention : Palette.muted)
-          .lineLimit(c.saveIssue == nil ? 2 : nil).fixedSize(horizontal: false, vertical: true)
+          .font(.system(size: TextSize.caption)).foregroundStyle(c.needsCaptureAttention ? Palette.attention : Palette.muted)
+          .lineLimit(c.saveIssue == nil && !c.audioInterrupted ? 2 : nil).fixedSize(horizontal: false, vertical: true)
         }
       }
       Spacer(minLength: 8)
@@ -234,11 +234,7 @@ struct MenuBarPanel: View {
     .animation(Motion.quick, value: c.state)
   }
 
-  /// 录音开着、没有保存问题时，圆点换成录音标记，面板开着时跟着说话声起伏。
-  var listening: Bool {
-    let c = store.capture
-    return c.state == .recording && c.recordingEnabled && c.saveIssue == nil
-  }
+  var listening: Bool { store.capture.showsListeningMark }
 
   var dot: Color {
     if !store.capture.hasEnabledSource { return Palette.faint }
@@ -258,6 +254,7 @@ struct MenuBarPanel: View {
     let c = store.capture
     if let issue = c.saveIssue { return issue.message }
     if case .paused(let until) = c.state { return L10n.pausedUntil(ViewerFormat.clock(until)) }
+    if let guidance = c.audioGuidance { return guidance }
     if c.queue > 0 { return L10n.Menu.queued(c.queue) }
     return nil
   }

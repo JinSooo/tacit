@@ -7,10 +7,22 @@ import AudioStore
 final class AudioCoordinator: @unchecked Sendable {
   let config: Config
   private let queue = DispatchQueue(label: "tacit.audio", qos: .utility)
-  private static let captureQueueSlots = 20
-  // The capture semaphore can hold 20 PCMBatcher batches of 512 ms each (10.24 seconds).
-  private static let maximumMeetingBackfill: TimeInterval = Double(captureQueueSlots) * PCMBatcher().targetDuration
-  private let slots = DispatchSemaphore(value: captureQueueSlots)
+  private static let maximumMeetingBackfill = Double(CaptureBuffer.capacity) * PCMBatcher().targetDuration
+  private let inputs: AudioInputProvider
+  private let microphone: AudioInputSession
+  private let system: AudioInputSession
+  private var report = AudioCaptureReport()
+  private var micAuthorized = true
+  private var prepared = false
+  private var selectedInput: UInt32?
+  private var selectedOutput: UInt32?
+  private var meeting: MeetingRoute?
+  private var tapMeeting: MeetingRoute?
+  private var meetingPlaying = false
+  private var monitoring = false
+  private var needsMeetingPoll = false
+  private var modelRetry = Date.distantPast
+  private var modelIssue: String?
   private let snapshotLock = NSLock()
   private var snapshot: [String] = []
   private var shuttingDownState = false
@@ -20,33 +32,30 @@ final class AudioCoordinator: @unchecked Sendable {
   private var isShuttingDown: Bool { snapshotLock.withLock { shuttingDownState } }
   private var store: AudioStore?
   private var audioRoute: HubBinding.Route?
-  private var mic: Microphone?
-  private var micGeneration = UUID()
   private var micSetting = UserDefaults.standard.string(forKey: "micDevice") ?? "builtin"
-  private var inputDevices: [InputAudioDevice] = []
-  private var defaultInput: UInt32?
   private var micStatus = "麦克风未录音"
-  private var micFailure: String?
-  private var lastMicStart = Date.distantPast
+  private var observerFailure: String?
   private func ensureDeviceObserver() -> MicrophoneDeviceObserver? {
     snapshotLock.withLock {
       guard !shuttingDownState else { return nil }
       if let existing = activeDeviceObserver { return existing }
-      let created = MicrophoneDeviceObserver(queue: queue) { [weak self] in
+      let created = inputs.observe(queue, { [weak self] in
+        self?.activityChanged()
+      }) { [weak self] in
         self?.devicesChanged()
       }
       activeDeviceObserver = created
       return created
     }
   }
-  private var tapStop: (() -> Void)?
-  private var pipelines: [AudioTrack: AudioPipeline] = [:]
-  private var current: AudioMetadata?
-  private var boundary = ConversationBoundary()
+  private struct Conversation {
+    var meta: AudioMetadata
+    var boundary = ConversationBoundary()
+  }
+  private enum Scope: Hashable { case daily, meeting(String) }
+  private var conversations: [Scope: Conversation] = [:]
   private var health = MicrophoneHealth()
   private var enabled = false
-  private var generation = UUID()
-  private var lastStart = Date.distantPast
   private var lastSync = Date.distantPast
   private var syncing = false
   private var worker: Process?
@@ -67,35 +76,45 @@ final class AudioCoordinator: @unchecked Sendable {
   private var lastCleanup = Date.distantPast
   private var lastInitialize = Date.distantPast
   private let maintenance = BackgroundMaintenance()
-  private var inventory: [AudioMetadata] = []
+  private var inventory: [AudioMetadata] = [] {
+    didSet { inventorySummary = nil }
+  }
+  private struct InventorySummary {
+    let day: Date
+    let openIDs: Set<String>
+    var today = 0
+    var pending = 0
+    var failed = 0
+  }
+  private var inventorySummary: InventorySummary?
   private var inventoryRevision = 0
   private var maintenanceFailure: String?
   private var shuttingDown = false
   private var initialized = false
-  private var sessionStarted = Date.distantPast
-
-  private let startGuard: RecordingStartGuard
   private let deviceSession: HostDeviceSession?
   private let writeGate: RemoteSwitchWriteGate?
   private let diagnostics: Bool
   private var audioRecorder: OperationRecorder?
   private let openStore: (URL) throws -> AudioStore
-  let initiallyBlocked: Bool
   init(config: Config, deviceSession: HostDeviceSession? = nil, writeGate: RemoteSwitchWriteGate? = nil,
        diagnostics: Bool = false, openStore: @escaping (URL) throws -> AudioStore = { try AudioStore(dataDirectory: $0) },
-       initialStorage: (HubBinding.Route, AudioStore)? = nil, meetingHistory: MeetingMicrophoneHistory = .init()) {
+       initialStorage: (HubBinding.Route, AudioStore)? = nil, meetingHistory: MeetingMicrophoneHistory = .init(),
+       inputs: AudioInputProvider = .init()) {
+    self.inputs = inputs
     self.config = config
     self.deviceSession = deviceSession
     self.writeGate = writeGate
     self.diagnostics = diagnostics
     self.openStore = openStore
     self.meetingHistory = meetingHistory
-    startGuard = RecordingStartGuard(dataDirectory: config.dataDir)
-    initiallyBlocked = startGuard.blocked
-    if initiallyBlocked {
-      let notice = "上次开启录音时崩溃，已暂停录音"
-      failure = notice; snapshot = [notice]
+    microphone = AudioInputSession(track: .mic, queue: queue, directory: config.dataDir)
+    system = AudioInputSession(track: .sys, queue: queue, directory: config.dataDir)
+    microphone.changed = { [weak self] in
+      guard let self else { return }
+      if !self.microphone.running { self.health.reset() }
+      self.publish()
     }
+    system.changed = { [weak self] in self?.publish() }
     if let (route, storage) = initialStorage {
       adopt(route, storage: storage)
       initialized = true
@@ -103,7 +122,12 @@ final class AudioCoordinator: @unchecked Sendable {
   }
   func allowManualStart() {
     queue.async { [self] in
-      do { try startGuard.allowManualRetry(); failure = nil; lastStart = .distantPast; lastMicStart = .distantPast }
+      do {
+        try microphone.allowManualStart()
+        try system.allowManualStart()
+        modelRetry = .distantPast
+        lastInitialize = .distantPast
+      }
       catch { failure = "无法解除录音启动保护，请重启 Tacit 再试。" }
       publish()
     }
@@ -113,6 +137,7 @@ final class AudioCoordinator: @unchecked Sendable {
     snapshotLock.lock(); defer { snapshotLock.unlock() }
     return transcription
   }
+  func captureReport() -> AudioCaptureReport { snapshotLock.withLock { report } }
   func status() -> [String] { snapshotLock.lock(); defer { snapshotLock.unlock() }; return snapshot }
   private var quietLevels = MicrophoneLevelHistogram()
   /// 本次启动以来麦克风在没人说话时的音量分布，写进状态文件。
@@ -122,23 +147,26 @@ final class AudioCoordinator: @unchecked Sendable {
   }
   /// 在音频队列上调用：这一段送进 VAD 之前，麦克风那一路不在人声段里才计入。
   private func recordQuietLevel(_ dbfs: Double, duration: Double) {
-    guard pipelines[.mic]?.speechActive != true else { return }
+    guard !microphone.speechActive else { return }
     snapshotLock.lock(); quietLevels.observe(dbfs: dbfs, duration: duration); snapshotLock.unlock()
   }
-  func update(enabled: Bool, authorized: Bool? = nil) {
+  func update(enabled: Bool, authorized: Bool? = nil, afterWake: Bool = false) {
     guard !isShuttingDown else { return }
     queue.async { [self] in
       guard !shuttingDown else { return }
       let now = Date()
       if !enabled {
-        // 先用已采到的会议上下文结束当前对话，再清空探针历史；停用不能继续读取新的系统输入。
-        self.enabled = false; stop()
+        self.enabled = false
+        stop()
+      } else if !self.enabled {
+        modelRetry = .distantPast
+        lastInitialize = .distantPast
+        self.enabled = true
       }
-      // 逐个读系统里所有音频进程的属性很贵（约 15ms/次）。没人说话且没有进行中的对话时不轮询。
-      sampleMeetingMicrophone(enabled: enabled && !startGuard.blocked, at: now, read: microphoneInputBundles)
+      micAuthorized = authorized ?? enabled
       if !initialized {
-        // 从未开启过录音时不读钥匙串、不扫描音频目录；已初始化的历史维护仍按原节奏继续。
-        guard enabled, !startGuard.blocked else { publish(); return }
+        // Keep the keychain and the audio directory untouched until first use.
+        guard enabled else { return }
         guard now.timeIntervalSince(lastInitialize) >= 60 else { return }
         do { try writeGate?.begin() } catch { return }
         defer { writeGate?.end() }
@@ -149,7 +177,14 @@ final class AudioCoordinator: @unchecked Sendable {
           try storage.recoverInterrupted()
           adopt(route, storage: storage)
           initialized = true
-        } catch { failure = "音频存储不可用，请检查磁盘空间后重启 Tacit。"; publish(); return }
+          failure = nil
+        } catch {
+          failure = "音频存储不可用，请检查磁盘空间后重启 Tacit。"
+          microphone.suspend(.processing, at: now)
+          system.suspend(.processing, at: now)
+          publish()
+          return
+        }
       }
       if let store, store.allowsRelisten != (authorized ?? enabled) {
         do {
@@ -157,21 +192,21 @@ final class AudioCoordinator: @unchecked Sendable {
           lastMaintenance = .distantPast
         } catch { fputs("relisten_authorization_write_failed\n", stderr) }
       }
-      if startGuard.blocked {
-        self.enabled = false; stop()
-        failure = "上次开启录音时崩溃，已暂停录音"; publish(); return
+      guard !isShuttingDown else { return }
+      if enabled {
+        if afterWake && prepared {
+          // A wake can arrive without a willSleep notification.
+          microphone.reconfigure(at: now)
+          system.reconfigure(at: now)
+          health.reset()
+          tryOperation { try close() }
+          resetMeeting()
+        }
+        maintainInputs(at: now)
       }
-      self.enabled = enabled
-      if enabled && tapStop == nil && now.timeIntervalSince(lastStart) >= 60 { start() }
-      else if enabled && tapStop != nil && mic == nil && now.timeIntervalSince(lastMicStart) >= 60 { rebuildMicrophone() }
-      if enabled && tapStop != nil { models.prepareMusicTaggingIfNeeded(at: now) }
-      if current != nil {
-        // 给 VAD 的最短人声/静音窗口留 1 秒判定时间，避免第 60 秒附近的人声被提前切断。
-        if boundary.shouldClose(at: now.addingTimeInterval(-1)), !pipelines.values.contains(where: { $0.speechActive }) { tryOperation { try close() } }
-      }
-      // 没收到回调也视作持续静音，覆盖权限被拒绝却没有错误的系统行为。
-      if mic != nil, now.timeIntervalSince(sessionStarted) >= 600, healthLastFrame.map({ now.timeIntervalSince($0) >= 600 }) ?? true {
-        health.observe(dbfs: -160, start: healthLastFrame ?? sessionStarted, end: now, enabled: true)
+      if !conversations.isEmpty, !microphone.speechActive, !system.speechActive {
+        // Leave one second for VAD to detect a new utterance at the 60s boundary.
+        tryOperation { try closeQuiet(at: now.addingTimeInterval(-1)) }
       }
       guard writeGate?.isPaused != true else { return }
       if now.timeIntervalSince(lastSync) >= 300 || shouldRunWorker(now) { sync() }
@@ -252,23 +287,32 @@ final class AudioCoordinator: @unchecked Sendable {
     }
   }
 
-  /// Drain buffered VAD samples into the outgoing conversation, then keep capture on the same
-  /// queue through publication so no sample can reopen the outgoing conversation afterwards.
+  /// The device batcher also holds partial frames. Stop both producers before
+  /// committing. Reopen against the outgoing store on rollback, or the new one
+  /// after publication. Never hand audio from one backend to another.
   func publishSwitch(to route: HubBinding.Route, commit: () throws -> Void) throws {
     try queue.sync {
       guard initialized else { try commit(); return }
       guard !syncing, worker == nil, !maintenance.isRunning else { throw RemoteSwitch.Failure.busy }
       let storage = try openStore(audioDirectory(for: route))
       try storage.recoverInterrupted()
-      for pipeline in pipelines.values { try pipeline.finishForHubSwitch() }
+      let resume = enabled && prepared
+      defer {
+        if resume, !isShuttingDown { maintainInputs(at: Date()) }
+        publish()
+      }
+      let now = Date()
+      let micFinished = microphone.reconfigure(at: now)
+      let systemFinished = system.reconfigure(at: now)
+      resetMeeting()
+      health.reset()
       try close()
+      guard micFinished && systemFinished else { throw AudioCaptureError("录音处理失败") }
       try commit()
       adopt(route, storage: storage)
-      publish()
     }
   }
 
-  private var healthLastFrame: Date?
 
   /// 在有限时间内停止录音、设备监听、转写子进程和后台盘点，避免 CoreAudio 或磁盘扫描把主线程无限卡死在退出路径。
   @discardableResult
@@ -294,8 +338,8 @@ final class AudioCoordinator: @unchecked Sendable {
     let stopped = DispatchSemaphore(value: 0)
     queue.async { [self] in
       shuttingDown = true
-      stop()
       enabled = false
+      stop()
       terminateProcess(worker, until: deadline)
       stopped.signal()
     }
@@ -323,207 +367,296 @@ final class AudioCoordinator: @unchecked Sendable {
     while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
     if process.isRunning { kill(process.processIdentifier, SIGKILL) }
   }
-  private func start() {
-    lastStart = Date()
-    let model = config.dataDir.appendingPathComponent("models/silero_vad.onnx").path
-    guard models.ready else {
-      // 第一次开启录音才下载；下载完让下一轮状态检查立即开始录音，失败则 60 秒后随下一次启动重试。
-      failure = L10n.Settings.downloadingSpeechModel(lang: .zh)
-      models.start { [weak self] ok in
-        guard let self else { return }
-        self.queue.async {
-          if ok { self.failure = nil; self.lastStart = .distantPast } else { self.failure = self.models.lastFailure }
-          self.publish()
-        }
-      }
-      publish(); return
-    }
-    guard #available(macOS 14.2, *) else { failure = "系统声音录音需要 macOS 14.2 或更新版本"; publish(); return }
-    do {
-      try startGuard.attempt {
-        generation = UUID(); let session = generation
-        pipelines[.sys] = try AudioPipeline(modelPath: model, emit: { [weak self] samples, start, end in
+  private func maintainInputs(at now: Date) {
+    if !prepared {
+      guard now >= modelRetry || modelRetry.timeIntervalSince(now) > 60 else { return }
+      guard models.ready else {
+        modelRetry = now.addingTimeInterval(60)
+        modelIssue = L10n.Settings.downloadingSpeechModel(lang: .zh)
+        microphone.suspend(.preparing, at: now)
+        system.suspend(.preparing, at: now)
+        models.start { [weak self] ok in
           guard let self else { return }
-          try self.save(samples, track: .sys, start: start, end: end,
-                        otherSpeechStart: self.pipelines[.mic]?.activeSpeechStart)
-        }, level: { _, _, _ in })
-        rebuildMicrophone()
-        let tap = SystemTap(buffer: captureBuffer(.sys, session: session)); tapStop = { tap.stop() }
-        try tap.start()
-        failure = nil
-      }
-    } catch { failure = "录音启动失败，请检查麦克风权限和输入设备。"; stop() }
-    publish()
-  }
-  /// 每路分别标记代次，设备切换后丢弃旧麦克风排队中的帧，不影响系统声音。
-  private func captureBuffer(_ track: AudioTrack, session: UUID) -> CaptureBuffer {
-    CaptureBuffer(receive: { [weak self] samples, rate, host in
-      guard let self else { return }
-      guard self.slots.wait(timeout: .now()) == .success else {
-        self.inputFailure("音频处理跟不上，已停止该路录音", track: track, session: session); return
-      }
-      self.queue.async {
-        let cpu = CPUMeter.now(); defer { CPUMeter.add("audio.pipeline", since: cpu) }
-        defer { self.slots.signal() }
-        guard self.enabled, self.isCurrent(track, session: session) else { return }
-        do { try self.pipelines[track]?.accept(samples, rate: rate, host: host) }
-        catch {
-          if track == .mic { self.micFailure = "麦克风处理失败，已停止录音。"; self.stopMicrophone() }
-          else { self.failure = "音频处理失败，已停止录音。"; self.stop() }
-          self.publish()
+          self.queue.async {
+            guard self.enabled, !self.isShuttingDown else { return }
+            if ok { self.modelIssue = nil; self.modelRetry = .distantPast }
+            else {
+              self.modelIssue = self.models.lastFailure
+              self.microphone.suspend(.unavailable, at: Date())
+              self.system.suspend(.unavailable, at: Date())
+            }
+            self.publish()
+          }
         }
+        publish()
+        return
       }
-    }, failure: { [weak self] text in self?.inputFailure(text, track: track, session: session) })
+      prepared = true
+      modelIssue = nil
+    }
+    if !monitoring {
+      observeDevices()
+      selectedOutput = inputs.defaultOutput()
+      let apps = readMeeting()
+      meetingHistory.observe(inputBundles: apps, at: now)
+      monitoring = true
+    } else {
+      sampleMeetingMicrophone(enabled: true, at: now, read: readMeeting)
+    }
+    microphone.tick(at: now, expectingFrames: true)
+    system.tick(at: now, expectingFrames: meeting == nil ? inputs.playing(selectedOutput) : meetingPlaying)
+    if !micAuthorized {
+      if microphone.report.phase != .denied { microphone.suspend(.denied, at: now) }
+    } else if !microphone.running { openMicrophone(at: now) }
+    ensureSystemInput(at: now)
+    if microphone.running || system.running { models.prepareMusicTaggingIfNeeded(at: now) }
   }
-  private func isCurrent(_ track: AudioTrack, session: UUID) -> Bool {
-    (track == .mic ? micGeneration : generation) == session
+
+  private func observeDevices() {
+    do {
+      try ensureDeviceObserver()?.observe(systemDefault: micSetting == "system")
+      observerFailure = nil
+    } catch { observerFailure = "无法监听麦克风设备的变化。" }
   }
-  private func inputFailure(_ text: String, track: AudioTrack, session: UUID) {
-    queue.async { [weak self] in
-      guard let self, self.isCurrent(track, session: session) else { return }
-      if track == .mic { self.micFailure = text; self.stopMicrophone() }
-      else { self.failure = text; self.stop() }
-      self.publish()
+
+  private func readMeeting() -> Set<String> {
+    let processes = inputs.processes()
+    // A just-launched or quitting process can reject one property listener.
+    // Keep the slow probe alive until all missing listeners are registered.
+    needsMeetingPoll = ensureDeviceObserver()?.watchMeetings(Set(processes.map(\.id))) == false
+    meeting = MeetingRoute.resolve(processes, continuing: meeting)
+    meetingPlaying = processes.contains { $0.bundle == meeting?.app && $0.output }
+    return meeting.map { [$0.app] } ?? []
+  }
+
+  private func activityChanged() {
+    guard enabled, prepared, !shuttingDown, !isShuttingDown else { return }
+    let now = Date()
+    let apps = readMeeting()
+    meetingHistory.observe(inputBundles: apps, at: now)
+    ensureSystemInput(at: now)
+  }
+
+  private func pipeline(_ track: AudioTrack, meetingApp: String? = nil) throws -> AudioPipeline {
+    let model = config.dataDir.appendingPathComponent("models/silero_vad.onnx").path
+    return try AudioPipeline(modelPath: model, emit: { [weak self] samples, start, end in
+      guard let self else { return }
+      let other = track == .mic ? self.system : self.microphone
+      try self.save(samples, track: track, start: start, end: end, otherSpeechStart: other.sink?.activeSpeechStart,
+                    systemApp: meetingApp)
+    }, level: { [weak self] dbfs, start, end in
+      guard track == .mic, let self else { return }
+      let warning = self.health.warning
+      self.health.observe(dbfs: dbfs, start: start, end: end, enabled: true)
+      if warning != self.health.warning { self.publish() }
+      LiveAudioLevel.shared.push(dbfs: dbfs, speaking: self.microphone.speechActive)
+      self.recordQuietLevel(dbfs, duration: end.timeIntervalSince(start))
+    })
+  }
+
+  private func ensureSystemInput(at now: Date) {
+    guard #available(macOS 14.2, *) else {
+      if system.report.phase != .unsupported { system.suspend(.unsupported, at: now) }
+      return
+    }
+    let route = meeting
+    // A dedicated app can start playing on an input process we already tap.
+    // Do not lose its first words by reopening an identical set of targets.
+    if route?.app != tapMeeting?.app || route?.processes != tapMeeting?.processes {
+      system.reconfigure(at: now)
+      tapMeeting = route
+    }
+    guard !system.running else { return }
+    system.start(at: now) { buffer in
+      // Bind provenance to this pipeline. A global mix stays an echo reference
+      // even when a meeting begins before VAD emits the last packet.
+      let tap = try inputs.tap(buffer, route?.processes ?? [])
+      return (tap, try pipeline(.sys, meetingApp: route?.app))
     }
   }
+
   func selectMicrophone(_ setting: String) {
     guard !isShuttingDown else { return }
     queue.async { [self] in
-      guard !shuttingDown else { return }
+      guard !shuttingDown, micSetting != setting else { return }
       UserDefaults.standard.set(setting, forKey: "micDevice")
       micSetting = setting
-      if enabled && tapStop != nil { rebuildMicrophone() }
-      else {
-        do { try ensureDeviceObserver()?.observe(systemDefault: micSetting == "system") }
-        catch { micFailure = "无法监听麦克风设备的变化。" }
-      }
-      publish()
+      guard enabled, prepared else { return }
+      observeDevices()
+      devicesChanged()
     }
   }
+
+  private func openMicrophone(at now: Date) {
+    microphone.start(at: now) { buffer in
+      let selection = try inputs.selection(micSetting)
+      selectedInput = selection.device
+      micStatus = selection.description
+      return (inputs.microphone(buffer, selection.device), try pipeline(.mic))
+    }
+  }
+
   private func devicesChanged() {
-    guard !shuttingDown, !isShuttingDown else { return }
-    do {
-      let devices = try MicrophoneDevices.inputs()
-      let defaultDevice = micSetting == "system" ? MicrophoneDevices.defaultInput() : nil
-      // process tap 的 aggregate device 也会触发设备列表事件；输入列表没变就不重建。
-      guard devices != inputDevices || defaultDevice != defaultInput else { return }
-      inputDevices = devices; defaultInput = defaultDevice
-      if enabled && tapStop != nil { rebuildMicrophone() }
-      publish()
-    } catch { micFailure = "读不到麦克风设备列表。"; publish() }
-  }
-  private func stopMicrophone() {
-    micGeneration = UUID(); mic?.stop(); mic = nil
-    if let pipeline = pipelines.removeValue(forKey: .mic) { tryOperation { try pipeline.flush() } }
-    health.reset(); healthLastFrame = nil; micStatus = "麦克风未录音"
-  }
-  private func rebuildMicrophone() {
-    stopMicrophone(); lastMicStart = Date(); micFailure = nil
-    do {
-      try ensureDeviceObserver()?.observe(systemDefault: micSetting == "system")
-      inputDevices = try MicrophoneDevices.inputs()
-      defaultInput = micSetting == "system" ? MicrophoneDevices.defaultInput() : nil
-      let selection = MicrophoneSelection.resolve(devices: inputDevices.map(\.descriptor), setting: micSetting)
-      guard let device = selection.inputID(devices: inputDevices.reduce(into: [:]) { $0[$1.uid] = $1.id },
-                                          defaultInput: { self.defaultInput }) else {
-        throw AudioCaptureError(selection.notice ?? "没有可用的系统默认输入")
-      }
-      try startGuard.attempt {
-        let model = config.dataDir.appendingPathComponent("models/silero_vad.onnx").path
-        pipelines[.mic] = try AudioPipeline(modelPath: model, emit: { [weak self] samples, start, end in
-          guard let self else { return }
-          try self.save(samples, track: .mic, start: start, end: end,
-                        otherSpeechStart: self.pipelines[.sys]?.activeSpeechStart)
-        }, level: { [weak self] dbfs, start, end in
-          self?.health.observe(dbfs: dbfs, start: start, end: end, enabled: true); self?.healthLastFrame = end
-          LiveAudioLevel.shared.push(dbfs: dbfs, speaking: self?.pipelines[.mic]?.speechActive == true)
-          self?.recordQuietLevel(dbfs, duration: end.timeIntervalSince(start))
-        })
-        sessionStarted = Date()
-        let microphone = Microphone(buffer: captureBuffer(.mic, session: micGeneration), device: device)
-        mic = microphone
-        try microphone.start()
-        let actualName = inputDevices.first { $0.id == microphone.actualDevice }?.name ?? "系统默认输入"
-        micStatus = "麦克风：\(actualName)"
-        if let notice = selection.notice { micStatus += " · \(notice)" }
-      }
-    } catch {
-      stopMicrophone(); micFailure = "麦克风启动失败，请检查麦克风权限和输入设备。"
+    guard enabled, prepared, !shuttingDown, !isShuttingDown else { return }
+    let now = Date()
+    // Our own aggregate device also emits device-list notifications.
+    if micAuthorized, !microphone.blocked {
+      let selection = try? inputs.selection(micSetting)
+      if selection?.device != selectedInput {
+        selectedInput = selection?.device
+        microphone.reconfigure(at: now)
+        health.reset()
+        openMicrophone(at: now)
+      } else if let selection { micStatus = selection.description }
+    }
+    let output = inputs.defaultOutput()
+    if selectedOutput != output {
+      selectedOutput = output
+      system.reconfigure(at: now)
+      ensureSystemInput(at: now)
     }
     publish()
   }
+
+  private func resetMeeting() {
+    monitoring = false
+    needsMeetingPoll = false
+    meeting = nil
+    meetingPlaying = false
+    tapMeeting = nil
+    meetingHistory = MeetingMicrophoneHistory()
+    let observer = snapshotLock.withLock { activeDeviceObserver }
+    observer?.watchMeetings(nil)
+  }
+
   private func stop() {
-    guard mic != nil || !pipelines.isEmpty || current != nil else { return }
-    generation = UUID(); stopMicrophone(); tapStop?(); tapStop = nil
-    for pipeline in pipelines.values { tryOperation { try pipeline.flush() } }
+    guard prepared || !conversations.isEmpty || microphone.report.phase != .off || system.report.phase != .off else { return }
+    let now = Date()
+    microphone.suspend(.off, at: now)
+    system.suspend(.off, at: now)
     tryOperation { try close() }
-    pipelines = [:]; health.reset(); healthLastFrame = nil
+    resetMeeting()
+    prepared = false
+    selectedInput = nil
+    selectedOutput = nil
+    modelIssue = nil
+    observerFailure = nil
+    health.reset()
     publish()
   }
+
+  /// Keep different sources separate from the first disk write, even when one
+  /// input's VAD returns an utterance many seconds after the other one.
   func save(_ samples: [Float], track: AudioTrack, start: Date, end: Date, otherSpeechStart: Date?,
-            at time: Date? = nil, readMeetingMicrophone: (() -> Set<String>)? = nil) throws {
-    guard let store else { return }
-    // 另一条轨道还没吐出的人声也按 VAD 认出的实际起点参与分场。
-    let earliest = min(start, otherSpeechStart ?? start)
-    if boundary.shouldClose(at: earliest) { try close() }
-    if current == nil {
-      var meta = AudioMetadata(start: start)
-      meta.meeting_periods = []
-      try store.writeMetadata(meta); current = meta
+            systemApp: String? = nil, at time: Date? = nil, readMeetingMicrophone: (() -> Set<String>)? = nil) throws {
+    guard let store, !samples.isEmpty, start < end else { return }
+    let now = time ?? Date()
+    let read = readMeetingMicrophone ?? (enabled && !isShuttingDown ? readMeeting : nil)
+    if let read {
+      let withinBacklog = end <= now && now <= end.addingTimeInterval(Self.maximumMeetingBackfill)
+      let apps = read()
+      meetingHistory.observe(inputBundles: apps, at: now, covering: withinBacklog ? end : nil)
     }
-    var meta = current!
-    if start < AudioPolicy.date(meta.t_start)! {
+    try closeQuiet(at: min(start, otherSpeechStart ?? start))
+    if track == .sys {
+      let scope = systemApp.map(Scope.meeting) ?? .daily
+      try append(samples, track: track, start: start, end: end, scope: scope, store: store, now: now)
+      return
+    }
+
+    // A crossing utterance may contain more than one meeting. Split by sample
+    // offset once, with no duplicate samples and no gap at a fractional boundary.
+    let periods = meetingHistory.periods(since: start, through: end)
+    let cuts = Set([start, end] + periods.flatMap { [max(start, $0.start), min(end, $0.end)] }).sorted()
+    var offset = 0
+    for (lower, upper) in zip(cuts, cuts.dropFirst()) {
+      let through = upper == end ? samples.count : min(samples.count, Int((upper.timeIntervalSince(start) * 16000).rounded()))
+      guard through > offset else { continue }
+      let owners = Set(periods.filter { $0.start < upper && lower < $0.end }.map(\.app))
+      let scope: Scope = owners.count == 1 ? .meeting(owners.first!) : .daily
+      let audio = offset == 0 && through == samples.count ? samples : Array(samples[offset..<through])
+      let begin = start.addingTimeInterval(Double(offset) / 16000)
+      let finish = through == samples.count ? end : start.addingTimeInterval(Double(through) / 16000)
+      try append(audio, track: track, start: begin, end: finish, scope: scope, store: store, now: now)
+      offset = through
+    }
+  }
+
+  private func append(_ samples: [Float], track: AudioTrack, start: Date, end: Date, scope: Scope,
+                      store: AudioStore, now: Date) throws {
+    if scope == .daily, let previous = conversations[scope]?.boundary.lastSpeechEnd, previous < start,
+       !meetingHistory.periods(since: previous, through: start).isEmpty {
+      try close(scope)
+    }
+    var conversation = conversations[scope] ?? Conversation(meta: AudioMetadata(start: start))
+    var meta = conversation.meta
+    if conversations[scope] == nil {
+      meta.meeting_periods = []
+      try store.writeMetadata(meta)
+    } else if start < AudioPolicy.date(meta.t_start)! {
       let old = meta
       meta.t_start = LocalTime.iso(start)
       try store.moveOpenConversation(from: old, to: meta)
-      current = meta
     }
+    conversation.meta = meta
+    conversations[scope] = conversation
     let file = String(format: "%@-%04d.enc", track.rawValue, meta.segments.filter { $0.track == track }.count + 1)
     try store.capture(samples, file: file, meta: meta, start: start, end: end)
     meta.segments.append(AudioSegment(file: file, track: track, start: start, end: end, dbfs: AudioPipeline.dbfs(samples)))
-    let now = time ?? Date()
-    let read = readMeetingMicrophone ?? (enabled && !startGuard.blocked ? microphoneInputBundles : nil)
-    if let read {
-      let withinBacklog = end <= now && now <= end.addingTimeInterval(Self.maximumMeetingBackfill)
-      meetingHistory.observe(inputBundles: read(), at: now, covering: withinBacklog ? end : nil)
-    }
-    updateMeetingPeriods(in: &meta, through: max(boundary.lastSpeechEnd ?? end, end))
+    _ = conversation.boundary.observe(start: start, end: end)
+    updateMeetingPeriods(in: &meta, scope: scope, through: conversation.boundary.lastSpeechEnd ?? end)
     meta.updated_at = LocalTime.iso(now)
-    try store.writeMetadata(meta); current = meta
-    _ = boundary.observe(start: start, end: end)
+    try store.writeMetadata(meta)
+    conversation.meta = meta
+    conversations[scope] = conversation
   }
 
   func sampleMeetingMicrophone(enabled: Bool, at now: Date, read: () -> Set<String>) {
-    let speaking = pipelines.values.contains { $0.speechActive }
-    guard meetingHistory.sample(enabled: enabled, active: current != nil, speaking: speaking, at: now, read: read),
-          let store, let current, let end = boundary.lastSpeechEnd else { return }
-    var meta = current
-    updateMeetingPeriods(in: &meta, through: end)
-    guard meta.meeting_periods != current.meeting_periods else { return }
-    // Crash recovery can only use observations written to disk before the interruption.
-    tryOperation { try store.writeMetadata(meta); self.current = meta }
+    let speaking = microphone.speechActive || system.speechActive
+    guard meetingHistory.sample(enabled: enabled, active: !conversations.isEmpty || meeting != nil || needsMeetingPoll,
+                                speaking: speaking, at: now, read: read),
+          let store else { return }
+    for (scope, conversation) in conversations {
+      guard let end = conversation.boundary.lastSpeechEnd else { continue }
+      var meta = conversation.meta
+      updateMeetingPeriods(in: &meta, scope: scope, through: end)
+      guard meta.meeting_periods != conversation.meta.meeting_periods else { continue }
+      // Write late evidence before a crash, but only for the same isolated app.
+      tryOperation { try store.writeMetadata(meta); conversations[scope]?.meta = meta }
+    }
   }
 
-  private func updateMeetingPeriods(in meta: inout AudioMetadata, through end: Date) {
-    // Match isMeeting's exclusive end, including when a backfill starts at the exact speech end.
+  private func updateMeetingPeriods(in meta: inout AudioMetadata, scope: Scope, through end: Date) {
+    guard case .meeting(let app) = scope else { return }
     let end = Date(timeIntervalSince1970: floor(end.timeIntervalSince1970) + 1)
-    let periods = meetingHistory.periods(since: AudioPolicy.date(meta.t_start)!, through: end, including: meta.meeting_periods ?? [])
-      // Persist only coverage through the last segment, so continued input during silence does not keep rewriting metadata.
+    let periods = meetingHistory.periods(since: AudioPolicy.date(meta.t_start)!, through: end,
+                                         including: meta.meeting_periods ?? [])
+      .filter { $0.app == app }
       .map { MeetingMicrophonePeriod(app: $0.app, start: $0.start, end: min($0.end, end)) }
     meta.meeting_periods = periods
-    meta.meeting_apps = Set(periods.map(\.app)).sorted()
+    meta.meeting_apps = periods.isEmpty ? [] : [app]
   }
+
+  private func closeQuiet(at now: Date) throws {
+    for (scope, conversation) in conversations where conversation.boundary.shouldClose(at: now) { try close(scope) }
+  }
+
   private func close() throws {
-    guard var current, let store else { return }
-    if let end = boundary.lastSpeechEnd { updateMeetingPeriods(in: &current, through: end) }
+    for scope in conversations.keys { try close(scope) }
+  }
+
+  private func close(_ scope: Scope) throws {
+    guard let conversation = conversations[scope], let store else { return }
+    var current = conversation.meta
+    if let end = conversation.boundary.lastSpeechEnd { updateMeetingPeriods(in: &current, scope: scope, through: end) }
     let meta = try Self.closeConversation(current, in: store)
     audioRecorder?.trace(.transcription, subject: meta.id).queued()
-    self.current = nil
-    boundary.reset()
+    conversations[scope] = nil
     inventory.removeAll { $0.id == meta.id }; inventory.append(meta)
     inventoryRevision += 1; lastMaintenance = .distantPast
     closedScan.invalidate()
   }
+
   static func closeConversation(_ current: AudioMetadata, in store: AudioStore) throws -> AudioMetadata {
     var meta = current
     let end = meta.segments.compactMap { AudioPolicy.date($0.t_end) }.max() ?? AudioPolicy.date(meta.t_start)!
@@ -545,7 +678,7 @@ final class AudioCoordinator: @unchecked Sendable {
     if now.timeIntervalSince(workerCrashedAt) >= 600,
        closedScan.check(at: now, scan: { inventory.contains { $0.status == .closed || ($0.status == .waiting_me && $0.hasMeetingContext) } }) { return true }
     if now.timeIntervalSince(lastWorker) >= 60, now.timeIntervalSince(workerCrashedAt) >= 600,
-       store?.allowsRelisten == true, current == nil,
+       store?.allowsRelisten == true, conversations.isEmpty,
        inventory.contains(where: {
          guard $0.status == .done, let index = $0.relisten else { return false }
          return (!index.initialSent && !index.initiallyCollapsed.isEmpty) ||
@@ -1159,21 +1292,38 @@ final class AudioCoordinator: @unchecked Sendable {
       self.publish()
     })
   }
+  // A device may repeatedly alternate between playing and idle. Do not parse
+  // every saved timestamp on the serial capture queue for each transition.
+  private func summary(excluding ids: Set<String>, calendar: Calendar, day: Date) -> InventorySummary {
+    if let saved = inventorySummary, saved.day == day, saved.openIDs == ids { return saved }
+    var result = InventorySummary(day: day, openIDs: ids)
+    for item in inventory where !ids.contains(item.id) {
+      if let start = AudioPolicy.date(item.t_start), calendar.isDate(start, inSameDayAs: day) { result.today += 1 }
+      if [.closed, .waiting_me, .failed].contains(item.status) { result.pending += 1 }
+      if item.status == .failed { result.failed += 1 }
+    }
+    inventorySummary = result
+    return result
+  }
   private func publish() {
-    let all = inventory.filter { $0.id != current?.id } + (current.map { [$0] } ?? [])
-    let today = all.filter { AudioPolicy.date($0.t_start).map { Calendar.current.isDateInToday($0) } ?? false }.count
-    let pending = all.filter { [.closed, .waiting_me, .failed].contains($0.status) }.count
+    let open = conversations.values.map(\.meta)
+    let calendar = Calendar.current, day = calendar.startOfDay(for: Date())
+    let counts = summary(excluding: Set(open.map(\.id)), calendar: calendar, day: day)
+    let today = counts.today + open.filter { AudioPolicy.date($0.t_start).map { calendar.isDate($0, inSameDayAs: day) } ?? false }.count
+    let pending = counts.pending
     // 只写不为 0 的计数；都为 0 时第一行留空（后面按位置读）。
     var lines = [[today > 0 ? "今天 \(today) 段对话" : nil, pending > 0 ? "待转写 \(pending) 段" : nil].compactMap { $0 }.joined(separator: "，")]
-    lines.append(micStatus)
-    if let micFailure { lines.append(micFailure) }
-    if health.warning { lines.append("麦克风可能没有权限") }
+    let capture = AudioCaptureReport(mic: microphone.report, sys: system.report)
+    lines.append(microphone.running ? micStatus : "麦克风未录音")
+    if let modelIssue { lines.append(modelIssue) }
+    if let observerFailure { lines.append(observerFailure) }
+    if health.warning { lines.append("麦克风已连续 10 分钟音量很低，请检查输入设备。") }
     if let failure { lines.append(failure) }
     if let maintenanceFailure { lines.append(maintenanceFailure) }
-    let failed = all.filter { $0.status == .failed }.count
     snapshotLock.lock()
+    report = capture
     snapshot = lines
-    transcription = .init(pending: pending, failed: failed)
+    transcription = .init(pending: pending, failed: counts.failed)
     snapshotLock.unlock()
   }
 }

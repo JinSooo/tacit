@@ -366,6 +366,10 @@ private struct AudioSourceSettings: View {
       ForEach(Array(c.audio.dropFirst(2).enumerated()), id: \.offset) { _, line in
         SettingsMessage(text: L10n.Settings.recordingStatus(line), warning: !L10n.Settings.isDownloadingSpeechModel(line))
       }
+      if let guidance = c.audioGuidance { SettingsMessage(text: guidance, warning: true) }
+      ForEach(c.audioCapture.interruptions(), id: \.self) { line in
+        Text(line).foregroundStyle(Palette.muted)
+      }
     }
     if let mode {
       Section {

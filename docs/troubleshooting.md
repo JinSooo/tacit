@@ -54,7 +54,11 @@ On Mac, use **Report** beside a summary failure on the Timeline. If it’s unava
 
 **On Android**, check the home screen first. If Tacit asks for microphone access, grant it and turn on recording. If the speech models are missing, tap **Download** (about 280 MB). If that fails, read the reason and tap **Retry** in the same spot. When **Is this your voice?** appears, listen and confirm your voice. The first prompt takes about 45 seconds of speech from the same voice. For clips that are still on your phone, open **Untranscribed recordings** at the bottom of the day. See [the Android guide](android-and-sync.md#use-android-on-its-own) for the full sequence.
 
-**On Mac or Windows**, open **Settings › Sources › Recording**. Check microphone access, the selected microphone, and the transcription queue. If the Timeline asks you to confirm your voice, do that first. Include the recording time, whether you were in a meeting, and the queue status in your report.
+**On Mac**, open **Settings › Sources › Recording** and check microphone access, the input device and the transcription queue. The menu bar identifies an interrupted input. Recording settings show the latest interruption and recovery for each input in this session. Updates, relaunches and wake preserve your recording choice and pause deadline. After repeated start failures, turn recording off and on to retry. Audio missed during an interruption cannot be recovered.
+
+**On Windows**, open **Settings › Sources › Recording** and check microphone access, the input device and the transcription queue.
+
+If the Timeline asks you to confirm your voice, do that first. Include the recording time, whether you were in a meeting and the queue status in your report.
 
 ## Tacit crashes
 

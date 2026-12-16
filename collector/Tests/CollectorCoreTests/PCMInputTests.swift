@@ -92,7 +92,7 @@ private func format(_ rate: Double, _ channels: UInt32, planar: Bool = false, in
   #expect(MicrophoneSelection.system.inputID(devices: ids, defaultInput: { 0 }) == nil)
 }
 
-@Test func recordingStartupCrashPausesUntilManualRetry() throws {
+@Test func recordingStartupCrashNeedsAnExplicitRecoveryDecision() throws {
   let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: dir) }
   let first = RecordingStartGuard(dataDirectory: dir)
@@ -110,6 +110,27 @@ private func format(_ rate: Double, _ channels: UInt32, planar: Bool = false, in
   #expect(!RecordingStartGuard(dataDirectory: dir).blocked)
   // 可处理的启动错误和正常成功一样清标记，不会被误判为进程崩溃。
   try restarted.begin(); try restarted.clear()
+  #expect(!RecordingStartGuard(dataDirectory: dir).blocked)
+}
+
+@Test func oneCrashRecoversAutomaticallyAndRepeatedCrashesOnlyBlockTheFailingInput() throws {
+  let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: dir) }
+  try RecordingStartGuard(dataDirectory: dir, track: .sys).begin()
+  let retry = RecordingStartGuard(dataDirectory: dir, track: .sys)
+  retry.prepareAutomaticRetry()
+  try retry.begin()
+  let next = RecordingStartGuard(dataDirectory: dir, track: .sys)
+  next.prepareAutomaticRetry()
+  #expect(next.blocked)
+  try RecordingStartGuard(dataDirectory: dir, track: .mic).attempt {}
+  try next.allowManualRetry()
+  try next.attempt {}
+  #expect(!RecordingStartGuard(dataDirectory: dir, track: .sys).blocked)
+  try RecordingStartGuard(dataDirectory: dir).begin()
+  let recovered = RecordingStartGuard(dataDirectory: dir)
+  recovered.prepareAutomaticRetry()
+  try recovered.attempt {}
   #expect(!RecordingStartGuard(dataDirectory: dir).blocked)
 }
 

@@ -137,13 +137,17 @@ final class Worker {
   }
   func clustered(_ meta: AudioMetadata, refreshMusic: Bool = false, voiceprint: Voiceprint? = nil) throws -> SpeakerCache {
     let url = try cacheURL(meta)
+    let meetingOnly = refreshMusic && meta.hasTimedMeeting
     var knownMusicSegments: Set<Int>?
     if FileManager.default.fileExists(atPath: url.path) {
       let cache = try JSONDecoder().decode(SpeakerCache.self, from: store.readPrivateData(at: url))
       guard cache.segments == meta.segments else { throw WorkerError.cache }
       // The retained line identities refer to these particular clusters, even after an ingest retry.
       guard refreshMusic, cache.meetingRelabel == nil else { return cache }
-      if let rejected = cache.musicSegments {
+      if meetingOnly && cache.meetingOnly != true {
+        // Rebuild only pending work. Never renumber speakers in saved records.
+        knownMusicSegments = nil
+      } else if let rejected = cache.musicSegments {
         let candidates = rejected.union(cache.musicVoiceprintCheck?.matchedSegments ?? [])
         guard !candidates.isEmpty, cache.musicVoiceprintCheck?.fingerprint != voiceprint?.fingerprint else { return cache }
         knownMusicSegments = candidates
@@ -151,7 +155,8 @@ final class Worker {
         return cache
       }
     }
-    let cache = try analyzer.computeClusters(meta, voiceprint: voiceprint, knownMusicSegments: knownMusicSegments)
+    let cache = try analyzer.computeClusters(meta, voiceprint: voiceprint, knownMusicSegments: knownMusicSegments,
+                                            meetingOnly: meetingOnly)
     try save(cache, meta); return cache
   }
   /// 已经写进历史的对话按新规则重新认人：记录不改，每句是谁、哪句是扬声器声音另存在 hub（docs/design.md 3.4：归属关系另存一张表）。
@@ -299,7 +304,7 @@ final class Worker {
         var cache = try clustered(meta, refreshMusic: true, voiceprint: sync.voiceprint)
         let meeting = meta.hasMeetingContext
         // 还需要建立本人声纹时沿用待确认入口。已有本人声纹后，新对话只在本机划分角色。
-        if sync.voiceprint == nil {
+        if sync.voiceprint == nil && cache.meetingRelabel == nil {
           let uploaded = cache.speakers.filter { meeting || $0.track == .mic }
           // 极短片段没有声纹可上传。
           if uploaded.isEmpty { cache.hub = [] } else {
@@ -471,13 +476,14 @@ final class Worker {
         // hub 每个说话人最多存 3 段、每段对话发一次请求：每次只发该说话人在段对话里最响的一段，
         // 3 段样本分别来自 3 段对话。只截连续窗口，避免混入其他人的试听。
         // 用户报告：按"最长"选会把远处、隔墙的细微声音当成样本，听不出是谁。
-        let candidates = meta.segments.indices.filter { i in cache.windows.contains { $0.segment == i && $0.local == request.local && $0.count >= 24000 } }
+        let windows = analyzer.sampleWindows(cache, in: meta).filter { $0.local == request.local && $0.count >= 24000 }
+        let candidates = Set(windows.map(\.segment)).sorted()
           .sorted { meta.segments[$0].dbfs > meta.segments[$1].dbfs }
         var best: (segment: Int, range: Range<Int>, dbfs: Double)?
         // 先按整段响度排，最多解码前 3 段找最响的连续窗口。
         for i in candidates.prefix(3) {
           let samples = try analyzer.audio(meta.segments[i], meta)
-          let runs = WorkerLogic.runs(cache.windows.filter { $0.segment == i && $0.local == request.local && $0.count >= 24000 })
+          let runs = WorkerLogic.runs(windows.filter { $0.segment == i })
           guard let loudest = WorkerLogic.loudest(runs, in: samples, limit: 96000), loudest.dbfs.isFinite else { continue }
           if best == nil || loudest.dbfs > best!.dbfs { best = (i, loudest.range, loudest.dbfs) }
         }

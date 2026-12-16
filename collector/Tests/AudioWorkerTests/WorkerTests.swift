@@ -382,7 +382,8 @@ func workerPublishesOnlyMeetingSystemSegmentsUnlessMetadataPredatesPeriods(legac
   #expect(try store.conversations().first?.status == .done)
   let body = try #require(hub.records.first?["body"] as? String)
   #expect(texts.filter(body.contains) == (legacy ? texts : Array(texts[2...3])))
-  #expect(models.transcriptions == (legacy ? 6 : 4))
+  // Even the local recognizer need not process unrelated audio in a mixed file.
+  #expect(models.transcriptions == (legacy ? 6 : 2))
 }
 
 @Test func workerDoesNotUseOutsideSystemVoiceForMeetingEchoDetection() async throws {

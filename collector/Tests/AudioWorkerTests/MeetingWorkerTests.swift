@@ -58,6 +58,65 @@ private func temporarySelfLines(_ record: [String: Any]) -> [String] {
   return extra?["temporary_self_lines"] as? [String] ?? []
 }
 
+/// Intercept the encoded WAV at the last step before transport. Checking the
+/// final text alone would miss audio sent just to remove an echo.
+private final class RecordingRequests {
+  var pcm = [[Int16]]()
+  func cloud() -> CloudTranscription {
+    CloudTranscription(settings: { .init(mode: .cloud, preset: "openai-compatible",
+      baseURL: "https://fixture.invalid/v1", model: "fixture") }, readKey: { _ in "fixture" },
+      client: CloudTranscriptionClient { request in
+        let body = try #require(request.httpBody)
+        let header = try #require(body.range(of: Data("RIFF".utf8))).lowerBound
+        let bytes = (0..<4).reduce(0) { $0 | (Int(body[header + 40 + $1]) << (8 * $1)) }
+        let start = header + 44
+        self.pcm.append(stride(from: start, to: start + bytes, by: 2).map {
+          Int16(bitPattern: UInt16(body[$0]) | UInt16(body[$0 + 1]) << 8)
+        })
+        return (Data(#"{"text":"synthetic meeting agenda"}"#.utf8), 200)
+      })
+  }
+}
+
+@Test(arguments: [false, true])
+func cloudMeetingDoesNotSendOrPublishBystandersAcrossEitherBoundary(confirmed: Bool) async throws {
+  let (root, store, _, decode) = try meetingFixture([
+    .init(track: .mic, start: 0, tones: [(4, 0.2), (4, 0.3), (4, 0.4)]),
+    .init(track: .sys, start: 4, tones: [(4, 0.5)]),
+    .init(track: .mic, start: 28, tones: [(4, 0.6)]),
+    .init(track: .sys, start: 28, tones: [(4, 0.7)])
+  ], periods: [4..<8])
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), requests = RecordingRequests()
+  hub.voice = confirmed
+  let models = meetingModels([:])
+  let worker = Worker(store: store, hub: hub, device: "fixture", decode: decode, cloud: requests.cloud()) { models }
+  #expect(try await worker.run() == 0)
+  #expect(requests.pcm.count == 2)
+  #expect(Set(requests.pcm.flatMap { $0 }) == [9830, 16384])
+  #expect((hub.records.first?["body"] as? String)?.split(separator: "\n").count == 2)
+  if !confirmed {
+    let speakers = try #require(hub.uploads.first?["speakers"] as? [[String: Any]])
+    #expect(speakers.count == 2)
+  }
+}
+
+@Test func cloudEverydaySpeechKeepsOverlappingPlaybackOnDevice() async throws {
+  let (root, store, _, decode) = try meetingFixture([
+    .init(track: .mic, start: 0, tones: [(4, 0.1)]),
+    .init(track: .sys, start: 0, tones: [(4, 0.5)])
+  ], periods: [])
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), requests = RecordingRequests()
+  let models = meetingModels([0.5: "local reference"])
+  let worker = Worker(store: store, hub: hub, device: "fixture", decode: decode, cloud: requests.cloud()) { models }
+  #expect(try await worker.run() == 0)
+  #expect(requests.pcm.count == 1)
+  #expect(Set(requests.pcm.flatMap { $0 }) == [3277])
+  #expect(models.transcriptions == 1)
+  #expect((hub.records.first?["body"] as? String)?.contains("local reference") == false)
+}
+
 @Test(arguments: [8, 9])
 func unconfirmedMeetingLabelsOneMicrophoneSpeakerAfterEchoRemoval(lastPart: Int) async throws {
   let clips = [
@@ -252,11 +311,12 @@ func confirmedVoiceprintRelabelsOnlyTheRelevantOriginalMeetingLines(matches: Boo
   let clips = [
     SyntheticClip(track: .mic, start: 0, tones: [(21, 0.1)]),
     SyntheticClip(track: .sys, start: 0, tones: [(3, 0.3)]),
+    SyntheticClip(track: .mic, start: 26, tones: [(2, 0.4)]),
     SyntheticClip(track: .mic, start: 30, tones: [(3, 0.2)])
   ]
-  let (root, store, _, decode) = try meetingFixture(clips, periods: [0..<24])
+  let (root, store, _, decode) = try meetingFixture(clips, periods: [0..<24, 30..<33])
   defer { try? FileManager.default.removeItem(at: root) }
-  let hub = FakeHub(), models = meetingModels([0.1: "local update", 0.2: "different voice", 0.3: "remote response"])
+  let hub = FakeHub(), models = meetingModels([0.1: "local update", 0.2: "different voice", 0.3: "remote response", 0.4: "intermission"])
   hub.voice = false
   let worker = Worker(store: store, hub: hub, device: "mac-test", decode: decode) { models }
   #expect(try await worker.run() == 0)
@@ -264,6 +324,7 @@ func confirmedVoiceprintRelabelsOnlyTheRelevantOriginalMeetingLines(matches: Boo
   let body = try #require(record["body"] as? String)
   let original = body.split(separator: "\n")
   try #require(original.count == 3)
+  #expect(!body.contains("intermission") && original[2].contains("different voice"))
   #expect(original[0].contains(" 对方 1：local update"))
   #expect(temporarySelfLines(record).map { String($0.prefix(2)) } == ["0/"])
   #expect(original[1].contains(" 对方：remote response"))
@@ -318,4 +379,43 @@ func microphoneEchoBeforeMeetingStartIsRemovedOnlyWithPeriodInformation(legacy: 
   #expect(body.contains("local agenda"))
   #expect(body.contains("remote response"))
   #expect(body.contains("before meeting playback") == legacy)
+}
+
+@Test(arguments: [false, true])
+func meetingEvidenceOnlyDuringSilenceDoesNotExemptDailyAudio(confirmed: Bool) async throws {
+  let (root, store, _, decode) = try meetingFixture([
+    .init(track: .mic, start: 0, tones: [(4, 0.2)]),
+    .init(track: .mic, start: 12, tones: [(4, 0.2)])
+  ], periods: [5..<10])
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), requests = RecordingRequests()
+  hub.voice = confirmed
+  let worker = Worker(store: store, hub: hub, device: "fixture", decode: decode, cloud: requests.cloud()) { meetingModels([:]) }
+  #expect(try await worker.run() == 0)
+  #expect(try store.conversations().first?.status == (confirmed ? .skipped : .waiting_me))
+  #expect(requests.pcm.isEmpty && hub.records.isEmpty)
+}
+
+@Test func cachedMixedMeetingLimitsPendingVoiceSamplesWithoutRenumbering() async throws {
+  let (root, store, original, decode) = try meetingFixture([
+    .init(track: .mic, start: 0, tones: [(3, 0.1), (3, 0.2), (3, 0.3)])
+  ], periods: [3..<6])
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), models = meetingModels([:])
+  let worker = Worker(store: store, hub: hub, device: "fixture", decode: decode) { models }
+  var cache = try worker.clustered(original)
+  cache.meetingOnly = nil
+  cache.hub = cache.speakers.map { HubSpeaker(local: $0.local, speaker_id: "fixture", label: "", is_me: false) }
+  try worker.save(cache, original)
+  var meta = original
+  try meta.transition(to: .done, at: Date())
+  try store.updateMetadata(meta)
+  hub.requests = cache.hub.map {
+    ["id": "request-" + $0.local, "speaker_id": "fixture", "local": $0.local, "conversation_ref": meta.id]
+  }
+  #expect(hub.requests.count == 3)
+  #expect(try await worker.run() == 0)
+  #expect(hub.samples.count == 1)
+  #expect(hub.samples.first?["request_id"] as? String == "request-S2")
+  #expect(hub.records.isEmpty && hub.lineUploads.isEmpty)
 }

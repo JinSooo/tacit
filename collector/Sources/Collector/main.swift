@@ -13,13 +13,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private let pauseClock: () -> Date
   private let pauseCalendar: Calendar
 
-  init(config: Config, pauseClock: @escaping () -> Date = { .now }, pauseCalendar: Calendar = .autoupdatingCurrent) {
+  init(config: Config, settings: SettingsStore = UserDefaults.standard,
+       pauseClock: @escaping () -> Date = { .now }, pauseCalendar: Calendar = .autoupdatingCurrent) {
     self.config = config
+    toggles = SourceToggles(store: settings)
+    // Restore before registering any input, including a launchd takeover.
+    if let deadline = settings.object(forKey: Self.pauseKey) as? Date {
+      if deadline > pauseClock() { pausedUntil = deadline }
+      else { settings.set(nil, forKey: Self.pauseKey) }
+    }
     self.screenExclusions = ScreenExclusionStore(directory: config.dataDir)
     self.pauseClock = pauseClock
     self.pauseCalendar = pauseCalendar
   }
-  let toggles = SourceToggles(store: UserDefaults.standard)
+  private static let pauseKey = "capture.pausedUntil"
+  let toggles: SourceToggles
   lazy var sources = DataSourceRegistry(toggles: toggles)
   lazy var remoteAccess = RemoteDeviceAccess(dataDirectory: config.dataDir, writeGate: switchWriteGate)
   lazy var deviceSession = HostDeviceSession(
@@ -88,6 +96,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }()
   @MainActor private lazy var deviceDiscovery = DeviceDiscovery(advertiser: BonjourDeviceAdvertiser())
   lazy var audio = AudioCoordinator(config: config, deviceSession: deviceSession, writeGate: switchWriteGate, diagnostics: true)
+  private var sleeping = false
+  private var audioWarning = false
   lazy var plugins = PluginScheduler(config: config, deviceSession: deviceSession, writeGate: switchWriteGate) { [config] scope in
     OperationPublishing.recorder(config: config, scope: scope)
   }
@@ -531,8 +541,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     registerSources()
     syncLanguageIfNeeded()
-    // 上次开启录音时崩溃：先关掉录音开关，再启动各数据源。
-    if audio.initiallyBlocked { toggles.setEnabled("audio", false) }
     if awaitingHistoryChoice {
       sources.applyAll(paused: true)
     } else {
@@ -592,13 +600,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
           }
         }
       }
-      ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-        MainActor.assumeIsolated { self?.widgetPublisher?.refresh() }
-      }
       NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { self?.widgetPublisher?.refresh() }
       }
     }
+    // A sleeping display or locked screen alone must not suspend recording.
+    ws.addObserver(self, selector: #selector(powerChanged(_:)), name: NSWorkspace.willSleepNotification, object: nil)
+    ws.addObserver(self, selector: #selector(powerChanged(_:)), name: NSWorkspace.didWakeNotification, object: nil)
     readyForTimelineURL = true
     MainActor.assumeIsolated { viewer.store.update.start() }
     // WeChat's "Other apps" is the macOS share menu; Tacit's share extension leaves the chat in this inbox.
@@ -669,6 +677,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       }
       s.onApply = { [weak self] _ in self?.updateAudio() }
       s.describe = { [weak self] in
+        if let headline = self?.audio.captureReport().headline() { return (headline, false) }
         // 第一行是今天的计数，第二行是麦克风，之后是问题：有问题时先说问题，让列表也标红。
         let lines = self?.audio.status() ?? []
         if let problem = lines.dropFirst(2).first(where: { !$0.hasPrefix("正在") }) { return (problem, false) }
@@ -872,11 +881,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
   }
 
-  func updateAudio() {
+  func updateAudio(afterWake: Bool = false) {
     guard !terminating else { return }
     let cpu = CPUMeter.now(); defer { CPUMeter.add("audio.control", since: cpu) }
     let recording = enabled("audio")
-    audio.update(enabled: recording && !paused, authorized: recording && SystemPermissions.microphoneAccess() != .denied)
+    let active = recording && !paused && !sleeping
+    audio.update(enabled: active, authorized: recording && SystemPermissions.microphoneAccess() != .denied, afterWake: afterWake)
+    let warning = active && audio.captureReport().interrupted
+    if warning != audioWarning {
+      audioWarning = warning
+      updateIcon()
+    }
   }
 
   // MARK: 菜单
@@ -888,10 +903,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     DispatchQueue.main.async { [weak self] in self?.updateIcon() }
   }
 
+  @objc private func powerChanged(_ notification: Notification) {
+    let wake = notification.name == NSWorkspace.didWakeNotification
+    let update = { @MainActor [weak self] in
+      guard let self else { return }
+      self.sleeping = !wake
+      self.updateAudio(afterWake: wake)
+      if wake { self.widgetPublisher?.refresh() }
+    }
+    if Thread.isMainThread { MainActor.assumeIsolated { update() } }
+    else { DispatchQueue.main.async(execute: update) }
+  }
+
   func updateIcon() {
     guard !terminating, let button = statusItem?.button else { return }
     MainActor.assumeIsolated {
-      let state: StatusIconArt.State = paused ? .paused : (missingAX ? .warning : .recording)
+      let state: StatusIconArt.State = paused ? .paused : (missingAX || audioWarning ? .warning : .recording)
       menuBarIcon.show(on: button, capture: state, summarizing: summaryActivity.active)
     }
   }
@@ -919,6 +946,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     if awaitingHistoryChoice { state = L10n.text(zh: "还没开始记录", en: "Not recording yet") }
     else if let p = pausedUntil, paused { state = CaptureFooterStatus.title(state: .paused(p), enabledSources: 0) }
     else if missingAX { state = L10n.text(zh: "需要辅助功能权限", en: "Accessibility permission required") }
+    else if enabled("audio"), let headline = audio.captureReport().headline() { state = headline }
     else if !sources.sources.contains(where: { enabled($0.descriptor.id) }) { state = L10n.text(zh: "未在记录", en: "Not recording") }
     else { state = L10n.text(zh: "正在记录", en: "Recording") }
     menu.addItem(disabled(state))
@@ -1065,6 +1093,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private func applyPause(until: Date?, observedAt: Date) {
     let wasPaused = pausedUntil != nil
     pausedUntil = until
+    toggles.store.set(until, forKey: Self.pauseKey)
     let isPaused = until != nil
     if wasPaused != isPaused { observeCaptureState(checkPermissions: false, at: observedAt) }
     sources.applyAll(paused: isPaused)
@@ -1143,6 +1172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       else { deviceDiscovery.update(nil) }
     }
     let enabledSources = Dictionary(uniqueKeysWithValues: DataSourceCatalog.all.map { ($0.id, enabled($0.id)) })
+    let capturePaused = pausedUntil != nil
     captureQueue.async { [self] in
       guard !isTerminating else { return }
       let nowDate = Date()
@@ -1160,10 +1190,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       s["hubErrorCategory"] = deliveryIssue.category?.rawValue ?? NSNull()
       s["axTrusted"] = AXIsProcessTrusted(); s["ocrEnabled"] = enabledSources["ocr"] ?? false; s["ocrGranted"] = ocr.granted
       s["sources"] = enabledSources
-      s["paused"] = pausedUntil != nil; s["plugins"] = plugins.status()
+      s["paused"] = capturePaused; s["plugins"] = plugins.status()
       s["footprintMB"] = Int(footprintMB()); s["cpuSeconds"] = Int(cpuSeconds()); s["cpuMs"] = CPUMeter.snapshot()
       s["time"] = timeText
-      if enabledSources["audio"] == true { s["micQuietLevels"] = audio.microphoneQuietLevels().json }
+      if enabledSources["audio"] == true {
+        s["micQuietLevels"] = audio.microphoneQuietLevels().json
+        if !capturePaused { s["audioCapture"] = audio.captureReport().json }
+      }
       CollectorStatus.write(s, transcription: transcription,
                             outbox: outbox, to: config.dataDir.appendingPathComponent("collector-status.json"))
 
@@ -1332,7 +1365,7 @@ extension AppDelegate: CaptureControlling {
 
   func captureSnapshot() -> CaptureSnapshot {
     var c = CaptureSnapshot()
-    if missingAX { c.state = .noPermission } else if let p = pausedUntil, paused { c.state = .paused(p) }
+    if let p = pausedUntil, paused { c.state = .paused(p) } else if missingAX { c.state = .noPermission }
     let delivery = hub.captureDelivery
     c.queue = delivery.pending
     c.sent = hub.sent
@@ -1344,6 +1377,7 @@ extension AppDelegate: CaptureControlling {
     c.canDeleteExtensionRecords = config.allowsLocalHub
     let recordingEnabled = enabled("audio")
     c.audio = recordingEnabled ? audio.status() : []
+    if recordingEnabled && !paused { c.audioCapture = audio.captureReport() }
     c.needsSpeechModel = (!recordingEnabled || awaitingHistoryChoice) && !AudioModelDownload.isReady(in: config.dataDir)
     c.microphone = microphoneSetting
     c.microphones = microphoneChoices(setting: c.microphone)

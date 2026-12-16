@@ -95,11 +95,6 @@ final class AudioPipeline {
     }
     SherpaOnnxVoiceActivityDetectorFlush(vad); activeSpeechStart = nil; try drain()
   }
-  func finishForHubSwitch() throws {
-    try resetDetection()
-    nextTime = nil
-    skippedSilence = true // Recreate the resampler on the first frame on the new target.
-  }
   private func resetDetection() throws {
     try flush()
     SherpaOnnxVoiceActivityDetectorReset(vad)

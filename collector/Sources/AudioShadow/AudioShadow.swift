@@ -75,7 +75,8 @@ struct AudioShadow {
     var music = ShadowMusic()
     let cache: SpeakerCache
     do {
-      cache = try analyzer.computeClusters(meta, voiceprint: voiceprint, observeMusic: { music.observe($0) })
+      cache = try analyzer.computeClusters(meta, voiceprint: voiceprint, meetingOnly: meta.hasTimedMeeting,
+                                           observeMusic: { music.observe($0) })
     } catch {
       report.unavailable(error is WorkerError ? .inferenceUnavailable : .audioUnavailable)
       return report

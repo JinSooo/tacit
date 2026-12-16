@@ -451,8 +451,22 @@ private func tempSwitchDirectory() throws -> URL {
   #expect(client.pendingCount == 3)
 }
 
-@Test private func B2RegressionPausedAudioDoesNotInventory() throws {
-  try withTempSwitchDirectory { directory in
+private func withTempSwitchDirectory(_ run: (URL) async throws -> Void) async throws {
+  let directory = try tempSwitchDirectory()
+  defer { try? FileManager.default.removeItem(at: directory) }
+  try await run(directory)
+}
+
+private func runAudioMaintenance(_ audio: AudioCoordinator) async throws {
+  audio.update(enabled: false)
+  // shutdown rejects queued updates. First cross the audio queue so maintenance
+  // can start, then let shutdown drain it and publish the inventory.
+  _ = await audio.isSettledForSwitch()
+  try #require(audio.shutdown())
+}
+
+@Test private func B2RegressionPausedAudioDoesNotInventory() async throws {
+  try await withTempSwitchDirectory { directory in
     let store = try AudioStore(dataDirectory: directory, key: SymmetricKey(size: .bits256))
     let start = Date()
     var closed = AudioMetadata(start: start)
@@ -462,15 +476,14 @@ private func tempSwitchDirectory() throws -> URL {
     let gate = RemoteSwitchWriteGate()
     gate.setPaused(true)
     let audio = AudioCoordinator(config: Config(dataDir: directory, bun: ""), writeGate: gate, initialStorage: (.local, store))
-    audio.update(enabled: false)
-    audio.shutdown()
+    try await runAudioMaintenance(audio)
     #expect(audio.transcriptionStatus().pending == 0)
   }
 }
 
 @Test(arguments: [nil, 0, 30] as [Int?])
-private func B2RegressionAudioPreservesRetentionAndPendingOnRemote(days: Int?) throws {
-  try withTempSwitchDirectory { directory in
+private func B2RegressionAudioPreservesRetentionAndPendingOnRemote(days: Int?) async throws {
+  try await withTempSwitchDirectory { directory in
     let prepared = try preparedBinding()
     let binding = HubBinding(generation: 1, target: .remote, phase: .committed, remote: prepared.remote)
     let remote = try #require(binding.remote)
@@ -493,8 +506,8 @@ private func B2RegressionAudioPreservesRetentionAndPendingOnRemote(days: Int?) t
     let old = try conversation(age: 40, done: true)
     let pending = try conversation(age: 40, done: false)
     let audio = AudioCoordinator(config: Config(dataDir: directory, bun: ""), initialStorage: (binding.route, store))
-    audio.update(enabled: false)
-    audio.shutdown()
+    try await runAudioMaintenance(audio)
+    #expect(audio.transcriptionStatus().pending == 1)
     let kept = Set(try store.conversations().map(\.id))
     #expect(kept.contains(recent.id) && kept.contains(pending.id))
     #expect(kept.contains(old.id) == (days != 30))
@@ -902,8 +915,8 @@ private final class FakeSwitchLaunchd {
   #expect(fixture.saved?.step == .committed && fixture.loaded.isEmpty && !gate.isPaused)
 }
 
-@Test private func remoteSwitchAudioUsesFreshRetentionSnapshotAfterRestart() throws {
-  try withTempSwitchDirectory { directory in
+@Test private func remoteSwitchAudioUsesFreshRetentionSnapshotAfterRestart() async throws {
+  try await withTempSwitchDirectory { directory in
     let fixture = try SwitchFixture()
     let persistence = DiskRemoteSwitchPersistence(directory: directory)
     var local = fixture.local
@@ -924,8 +937,7 @@ private final class FakeSwitchLaunchd {
     try store.writeMetadata(done)
     let audio = AudioCoordinator(config: Config(dataDir: directory, bun: ""),
                                  initialStorage: (checkpoint.remote.route, store))
-    audio.update(enabled: false)
-    audio.shutdown()
+    try await runAudioMaintenance(audio)
     #expect(try store.conversations() == [done])
   }
 }

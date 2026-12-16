@@ -40,7 +40,7 @@ public extension L10n {
     }
     let labels = [
       "麦克风未录音": "Microphone is idle",
-      "麦克风可能没有权限": "Check microphone permission",
+      "麦克风已连续 10 分钟音量很低，请检查输入设备。": "Microphone volume has been very low for 10 minutes. Check your input device.",
       "已断开，暂用自带麦克风": "Disconnected. Using the built-in microphone",
       "已断开，找不到自带麦克风": "Disconnected. Built-in microphone unavailable",
       "上次开启录音时崩溃，已暂停录音": "Recording paused after a crash",

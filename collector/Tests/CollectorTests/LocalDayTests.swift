@@ -87,10 +87,41 @@ import Testing
     #expect(selection == morning...morning.addingTimeInterval(600))
   }
 
+  @MainActor @Test(arguments: [false, true]) func pauseSurvivesReplacementAndHonorsSourceChoiceAtExpiry(enabled: Bool) throws {
+    let suite = "test.tacit.pause.\(UUID().uuidString)"
+    let settings = try #require(UserDefaults(suiteName: suite))
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { settings.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
+    var now = start
+    let config = Config(dataDir: root, bun: "")
+    var active: [Bool] = []
+    func open() -> AppDelegate {
+      let owner = AppDelegate(config: config, settings: UserDefaults(suiteName: suite)!, pauseClock: { now }, pauseCalendar: calendar)
+      owner.sources.register(BlockSource("audio") { source in source.onApply = { active.append($0) } })
+      owner.sources.launch(paused: owner.paused)
+      return owner
+    }
+    let original = open()
+    original.pause(until: end)
+    let replacement = open()
+    #expect(replacement.pausedUntil == end)
+    #expect(active == [true, false, false])
+    replacement.resume()
+    #expect(!open().paused)
+    replacement.pause(until: end)
+    replacement.setSource("audio", enabled)
+    now = end
+    let expired = open()
+    #expect(!expired.paused)
+    #expect(active.last == enabled)
+    #expect(expired.enabled("audio") == enabled)
+    #expect(settings.object(forKey: "capture.pausedUntil") == nil)
+  }
+
   @MainActor @Test func pauseUntilTomorrowResumesAtTheFirstInstantOfTheNextDate() {
     var now = start.addingTimeInterval(-1)
     let config = Config(dataDir: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), bun: "")
-    let delegate = AppDelegate(config: config, pauseClock: { now }, pauseCalendar: calendar)
+    let delegate = AppDelegate(config: config, settings: MemorySettings(), pauseClock: { now }, pauseCalendar: calendar)
     var active: [Bool] = []
     delegate.sources = DataSourceRegistry(toggles: SourceToggles(store: MemorySettings()))
     delegate.sources.register(BlockSource("screen") { source in source.onApply = { active.append($0) } })

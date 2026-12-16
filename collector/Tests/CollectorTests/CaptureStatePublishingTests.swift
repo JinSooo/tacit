@@ -28,7 +28,7 @@ import Testing
     var permission = CaptureStateObservation.Permission.denied
     var now = Date()
     var applied: [Bool] = []
-    let delegate = AppDelegate(config: Config(dataDir: root, bun: ""), pauseClock: { now })
+    let delegate = AppDelegate(config: Config(dataDir: root, bun: ""), settings: MemorySettings(), pauseClock: { now })
     delegate.captureStatePublishing = CaptureStatePublishing(resolveRecorder: { destination }, permissions: { _ in
       [.permission(.screen, permission)]
     })

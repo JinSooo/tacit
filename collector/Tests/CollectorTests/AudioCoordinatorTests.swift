@@ -134,7 +134,7 @@ func recorderSplitsOnlyWhenNeitherTrackBridgesTheGap(systemStart: Double) throws
   let coordinator = AudioCoordinator(config: Config(dataDir: root, bun: ""), initialStorage: (.local, store), meetingHistory: history)
   let audio = [Float](repeating: 0.1, count: 16_000)
   for (begin, end) in [(0.0, 7.99), (7, 9), (11, 12), (13, 15), (14, 15)] {
-    try coordinator.save(audio, track: .sys, start: at(begin), end: at(end), otherSpeechStart: nil)
+    try coordinator.save(audio, track: .sys, start: at(begin), end: at(end), otherSpeechStart: nil, systemApp: "us.zoom.xos")
   }
   let meta = try #require(store.conversations().first)
   #expect(meta.meeting_apps == ["us.zoom.xos"])
@@ -157,7 +157,7 @@ func recorderBackfillsOnlyWithinTheCaptureQueueBudget(start: Double, end: Double
   let coordinator = AudioCoordinator(config: Config(dataDir: root, bun: ""), initialStorage: (.local, store), meetingHistory: history)
   let audio = [Float](repeating: 0.1, count: 16_000)
   var reads = 0
-  try coordinator.save(audio, track: .sys, start: at(start), end: at(end), otherSpeechStart: nil, at: at(probeTime)) {
+  try coordinator.save(audio, track: .sys, start: at(start), end: at(end), otherSpeechStart: nil, systemApp: "us.zoom.xos", at: at(probeTime)) {
     reads += 1
     return usingMicrophone ? ["us.zoom.xos"] : []
   }
@@ -188,7 +188,7 @@ private func recorderKeepsLateMeetingCoverageWhenClosingOrRecovering(_ ending: M
   let coordinator = AudioCoordinator(config: Config(dataDir: root, bun: ""), initialStorage: (.local, store), meetingHistory: history)
   let audio = [Float](repeating: 0.1, count: 16_000)
   // Leave the save without a probe to isolate the evidence added by the next idle sample.
-  try coordinator.save(audio, track: .sys, start: at(5), end: at(6), otherSpeechStart: nil, at: at(8.5))
+  try coordinator.save(audio, track: .sys, start: at(5), end: at(6), otherSpeechStart: nil, systemApp: "us.zoom.xos", at: at(8.5))
   let before = try #require(store.conversations().first)
   let segment = try #require(before.segments.first)
   #expect(!before.isMeeting(segment))
@@ -197,7 +197,7 @@ private func recorderKeepsLateMeetingCoverageWhenClosingOrRecovering(_ ending: M
   let reopened = try AudioStore(dataDirectory: root, key: key)
   switch ending {
   case .silence:
-    try coordinator.save(audio, track: .sys, start: at(66), end: at(67), otherSpeechStart: nil, at: at(68))
+    try coordinator.save(audio, track: .sys, start: at(66), end: at(67), otherSpeechStart: nil, systemApp: "us.zoom.xos", at: at(68))
   case .shutdown:
     #expect(coordinator.shutdown())
   case .interruption:
@@ -313,4 +313,77 @@ private func recorderKeepsLateMeetingCoverageWhenClosingOrRecovering(_ ending: M
   for name in AudioModelDownload.files {
     #expect(try String(contentsOf: modelRoot.appendingPathComponent(name), encoding: .utf8) == "existing required fixture")
   }
+}
+
+@Test func meetingCaptureDoesNotPromoteGlobalPlaybackOrBridgeTwoDailyConversations() throws {
+  let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let key = SymmetricKey(size: .bits256)
+  let store = try AudioStore(dataDirectory: directory, key: key)
+  let base = Date(timeIntervalSince1970: 1_800_000_000)
+  func at(_ delta: Double) -> Date { base.addingTimeInterval(delta) }
+  let app = "us.zoom.xos"
+  var history = MeetingMicrophoneHistory()
+  history.observe(inputBundles: [app], at: at(4.125))
+  history.observe(inputBundles: [], at: at(7))
+  let coordinator = AudioCoordinator(config: Config(dataDir: directory, bun: ""),
+                                     initialStorage: (.local, store), meetingHistory: history)
+  func tone(_ seconds: Double, _ strength: Double) -> [Float] {
+    (0..<Int(16000 * seconds)).map { Float(sin(Double($0) * 0.25) * strength) }
+  }
+  // A single 8-second utterance spans [2.125, 6.125]. A global tap packet
+  // arrived first, while the isolated meeting packet is the last to arrive.
+  try coordinator.save(tone(1, 0.08), track: .sys, start: at(3), end: at(4), otherSpeechStart: nil)
+  try coordinator.save(tone(2.125, 0.1) + tone(4, 0.3) + tone(1.875, 0.6), track: .mic,
+                       start: at(0), end: at(8), otherSpeechStart: nil)
+  try coordinator.save(tone(2, 0.4), track: .sys, start: at(3), end: at(5), otherSpeechStart: nil, systemApp: app)
+  #expect(coordinator.shutdown())
+  let reopened = try AudioStore(dataDirectory: directory, key: key)
+  let all = try reopened.conversations()
+  #expect(all.allSatisfy { $0.status == .closed })
+  let meetings = all.filter(\.hasMeetingContext)
+  let daily = all.filter { !$0.hasMeetingContext }
+  #expect(meetings.count == 1)
+  let call = try #require(meetings.first)
+  #expect(call.meeting_apps == [app])
+  #expect(call.segments.map(\.track) == [.mic, .sys])
+  #expect(call.segments.allSatisfy(call.isMeeting))
+  #expect(AudioPolicy.date(call.segments[0].t_start) == at(2.125))
+  #expect(AudioPolicy.date(call.segments[0].t_end) == at(6.125))
+  #expect(AudioPolicy.date(call.segments[1].t_end) == at(5))
+  let decoded = try reopened.readSamples(call.segments[0].file, meta: call)
+  #expect(decoded.count >= 63_000 && decoded.count < 66_000)
+  #expect(abs(AudioPipeline.dbfs(Array(decoded[8000..<56000])) - AudioPipeline.dbfs(tone(3, 0.3))) < 1.5)
+  #expect(daily.flatMap(\.segments).filter { $0.track == .sys }.count == 1)
+  #expect(daily.flatMap(\.segments).filter { $0.track == .mic }.count == 2)
+  #expect(daily.allSatisfy { $0.meeting_apps.isEmpty && $0.meeting_periods == [] })
+  #expect(daily.allSatisfy { $0.segments.filter { $0.track == .mic }.count <= 1 })
+}
+
+@Test func meetingRoutesRequireTrustedInputAndNeverAdoptFreshPlayback() throws {
+  let chat = "com.alibaba.DingTalkMac"
+  let mic = MeetingProcess(id: 10, bundle: chat, input: true, output: false)
+  let playback = MeetingProcess(id: 11, bundle: chat, input: false, output: true)
+  let other = MeetingProcess(id: 22, bundle: "example.media", input: false, output: true)
+  let web = MeetingProcess(id: 33, bundle: "com.apple.Safari", input: true, output: true)
+  let anotherMeeting = MeetingProcess(id: 44, bundle: "us.zoom.xos", input: true, output: true)
+  #expect(MeetingRoute.resolve([mic, other, web], continuing: nil) == nil)
+  #expect(MeetingRoute.resolve([playback], continuing: nil) == nil)
+  let call = try #require(MeetingRoute.resolve([mic, playback, web, other], continuing: nil))
+  #expect(call.app == chat && call.processes == [11])
+  let muted = try #require(MeetingRoute.resolve([playback, other], continuing: call))
+  #expect(muted == call)
+  #expect(MeetingRoute.resolve([.init(id: 10, bundle: chat, input: false, output: true)], continuing: call) == nil)
+  let inputOnly = try #require(MeetingRoute.resolve([
+    .init(id: 44, bundle: "us.zoom.xos", input: true, output: false)
+  ], continuing: nil))
+  #expect(inputOnly.processes == [44])
+  #expect(MeetingRoute.resolve([.init(id: 44, bundle: "us.zoom.xos", input: false, output: true)], continuing: inputOnly) == nil)
+  #expect(MeetingRoute.resolve([other], continuing: muted) == nil)
+  let newPlayback = MeetingProcess(id: 55, bundle: chat, input: false, output: true)
+  let overlap = try #require(MeetingRoute.resolve([playback, newPlayback], continuing: muted))
+  #expect(overlap == muted)
+  #expect(MeetingRoute.resolve([newPlayback], continuing: overlap) == nil)
+  #expect(MeetingRoute.resolve([mic, playback, anotherMeeting], continuing: nil) == nil)
+  #expect(MeetingRoute.resolve([anotherMeeting, other], continuing: nil)?.processes == [44])
 }

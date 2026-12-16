@@ -1,13 +1,22 @@
 import Foundation
 
-/// 标记跨进程保留；只有用户手动重试才解除上次启动崩溃后的暂停。
+/// A crash while opening a device leaves a durable marker. Allow one automatic
+/// recovery per input. A second crash during recovery needs an explicit retry.
 public final class RecordingStartGuard {
   public let marker: URL
   public private(set) var blocked: Bool
   private var depth = 0
-  public init(dataDirectory: URL) {
-    marker = dataDirectory.appendingPathComponent("collector-recording-starting")
+  private var recovering = false
+  private static let retryMarker = Data("retrying\n".utf8)
+  public init(dataDirectory: URL, track: AudioTrack = .mic) {
+    marker = dataDirectory.appendingPathComponent(track == .mic ? "collector-recording-starting" : "collector-system-starting")
     blocked = FileManager.default.fileExists(atPath: marker.path)
+  }
+  public func prepareAutomaticRetry() {
+    guard blocked, let previous = try? Data(contentsOf: marker),
+          previous == Data("starting\n".utf8) else { return }
+    recovering = true
+    blocked = false
   }
   public func allowManualRetry() throws {
     try clear()
@@ -30,12 +39,13 @@ public final class RecordingStartGuard {
   public func begin() throws {
     guard !blocked else { throw CocoaError(.userCancelled) }
     try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try DurableFile.write(Data("starting\n".utf8), to: marker)
+    try DurableFile.write(recovering ? Self.retryMarker : Data("starting\n".utf8), to: marker)
   }
   public func clear() throws {
     if FileManager.default.fileExists(atPath: marker.path) {
       try FileManager.default.removeItem(at: marker)
       try DurableFile.syncDirectory(marker.deletingLastPathComponent())
     }
+    recovering = false
   }
 }

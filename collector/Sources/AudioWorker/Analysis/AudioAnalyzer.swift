@@ -79,6 +79,8 @@ package struct SpeakerCache: Codable {
   // Old caches omit this field. A check without a fingerprint had no confirmed reference.
   package var musicVoiceprintCheck: MusicVoiceprintCheck? = nil
   package var meetingRelabel: MeetingRelabel? = nil
+  // Older caches may contain microphone windows from either side of a meeting.
+  package var meetingOnly: Bool? = nil
   package static let current = 4
 }
 
@@ -142,6 +144,7 @@ package final class AudioAnalyzer {
   /// 只算不存：给 clustered 和本机分析用。
   package func computeClusters(_ meta: AudioMetadata, filterMusic: Bool = true, voiceprint: Voiceprint? = nil,
                                knownMusicSegments: Set<Int>? = nil, splitMeetingClips: Bool = true,
+                               meetingOnly: Bool = false,
                                observeMusic: ((MusicObservation) -> Void)? = nil) throws -> SpeakerCache {
     let tagger = filterMusic && knownMusicSegments == nil &&
       meta.segments.contains(where: { tagsMusic($0, in: meta) }) ? musicTagger : nil
@@ -176,7 +179,9 @@ package final class AudioAnalyzer {
           observeMusic?(.notEvaluated)
         }
       }
-      let clips = (clipsBySource[index] ?? []).filter { segment.track == .mic || meta.meeting_periods == nil || $0.period != nil }
+      let clips = (clipsBySource[index] ?? []).filter {
+        $0.period != nil || (!meetingOnly && (segment.track == .mic || meta.meeting_periods == nil))
+      }
       let ranges = clips.map { ($0.samples ?? samples.indices).clamped(to: samples.indices) }
       let ws = ranges.flatMap { range in
         WorkerLogic.windows(count: range.count, segment: index).map {
@@ -210,9 +215,15 @@ package final class AudioAnalyzer {
     }
     WorkerLogic.apply(WorkerLogic.consolidate(speakers), windows: &windows, speakers: &speakers)
     for s in short {
-      if let local = WorkerLogic.nearest(s.vector, track: meta.segments[s.window.segment].track, speakers: speakers) {
-        var window = s.window
+      var window = s.window
+      let track = meta.segments[window.segment].track
+      if let local = WorkerLogic.nearest(s.vector, track: track, speakers: speakers) {
         window.local = local
+        windows.append(window)
+      } else if meetingOnly, track == .mic, voiceprint?.matches(s.vector) == true {
+        // A boundary can leave just a short reply. It must match the confirmed
+        // voice directly, without borrowing a speaker from outside the meeting.
+        window.local = WorkerLogic.assign(vector: s.vector, track: track, seconds: Double(window.count) / 16000, speakers: &speakers)
         windows.append(window)
       }
     }
@@ -220,7 +231,7 @@ package final class AudioAnalyzer {
       SpeakerCache.MusicVoiceprintCheck(fingerprint: voiceprint?.fingerprint, matchedSegments: musicMatches)
     return SpeakerCache(segments: meta.segments, windows: windows, speakers: speakers, hub: [], version: SpeakerCache.current,
                         musicSegments: tagger == nil && knownMusicSegments == nil ? nil : musicSegments,
-                        musicVoiceprintCheck: check)
+                        musicVoiceprintCheck: check, meetingOnly: meetingOnly)
   }
   package static func meetingCoverage(_ periods: [MeetingMicrophonePeriod]) -> [Range<Date>] {
     // Capture has already applied the two-second allowance. Overlapping app windows cover the same audio once.
@@ -298,6 +309,23 @@ package final class AudioAnalyzer {
     return Array(samples[line.firstFrame..<line.endFrame])
   }
 
+  /// Pending voice-confirmation requests can outlive a worker update. Restrict
+  /// legacy windows without assigning a different ID to an existing speaker.
+  package func sampleWindows(_ cache: SpeakerCache, in meta: AudioMetadata) -> [VoiceWindow] {
+    let timed = meta.hasTimedMeeting
+    let allowed = Dictionary(grouping: speechClips(meta, split: true).filter {
+      $0.period != nil || (!timed && $0.segment.track == .mic)
+    }, by: \.source)
+    return cache.windows.flatMap { window -> [VoiceWindow] in
+      let frames = window.offset..<(window.offset + window.count)
+      return (allowed[window.segment] ?? []).compactMap { clip in
+        let range = frames.clamped(to: clip.samples ?? frames)
+        guard !range.isEmpty else { return nil }
+        return VoiceWindow(segment: window.segment, offset: range.lowerBound, count: range.count, local: window.local)
+      }
+    }
+  }
+
   private func speechWindows(_ windows: [VoiceWindow], clips: [SpeechClip]) -> [VoiceWindow] {
     let bySource = Dictionary(grouping: windows, by: \.segment)
     return clips.enumerated().flatMap { index, clip in
@@ -349,7 +377,11 @@ package final class AudioAnalyzer {
       if let selected, selected[segment.file] == nil { continue }
       let (samples, frames) = try clipAudio(clip, meta, selected: selected?[segment.file])
       guard !samples.isEmpty else { continue }
-      let recognition = try transcriber?.transcribe(samples) ?? localTranscription(samples)
+      // Echo references must never reach the configured provider, even when
+      // their text would later be removed from the published transcript.
+      let reference = segment.track == .sys && clip.period == nil
+      let recognition = try reference ? localTranscription(samples) :
+        (transcriber?.transcribe(samples) ?? localTranscription(samples))
       if !recognition.text.isEmpty {
         var line = TranscriptLine(segment: segment, local: WorkerLogic.majority(windowsByClip[i] ?? []),
           text: recognition.text, confidence: recognition.confidence, language: recognition.language, clipSeconds: Double(samples.count) / 16000)
@@ -364,7 +396,11 @@ package final class AudioAnalyzer {
                       using transcriber: (any Transcription)? = nil,
                       observeEcho: ((EchoObservation) -> Void)? = nil,
                       preserveFragments: Bool = false) throws -> [TranscriptLine] {
-    let clips = speechClips(meta, split: true)
+    // The meeting exemption belongs to a time range, not to the whole file.
+    // New captures separate rooms from ordinary speech. Limit retries of older
+    // mixed files before recognition, including clips crossing either boundary.
+    let meetingOnly = selected == nil && meta.hasTimedMeeting
+    let clips = speechClips(meta, split: true).filter { !meetingOnly || $0.period != nil }
     let segments = clips.map(\.segment)
     let periods = Dictionary(uniqueKeysWithValues: clips.compactMap { clip in clip.period.map { (clip.segment, $0) } })
     let meeting = { (segment: AudioSegment) in periods[segment] != nil }

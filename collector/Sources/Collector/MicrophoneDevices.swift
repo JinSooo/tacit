@@ -19,6 +19,17 @@ enum MicrophoneDevices {
     AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
   }
 
+  static func selection(_ micSetting: String) throws -> (device: UInt32, description: String) {
+    let devices = try MicrophoneDevices.inputs()
+    let selection = MicrophoneSelection.resolve(devices: devices.map(\.descriptor), setting: micSetting)
+    guard let device = selection.inputID(devices: devices.reduce(into: [:]) { $0[$1.uid] = $1.id },
+                                         defaultInput: MicrophoneDevices.defaultInput) else {
+      throw AudioCaptureError("没有可用的系统默认输入")
+    }
+    let name = devices.first { $0.id == device }?.name ?? "系统默认输入"
+    return (device, "麦克风：\(name)" + (selection.notice.map { " · \($0)" } ?? ""))
+  }
+
   static func inputs() throws -> [InputAudioDevice] {
     var a = property(kAudioHardwarePropertyDevices), size: UInt32 = 0
     let system = AudioObjectID(kAudioObjectSystemObject)
@@ -38,6 +49,11 @@ enum MicrophoneDevices {
   }
 
   static func defaultInput() -> AudioDeviceID? { number(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice) }
+  static func defaultOutput() -> AudioDeviceID? { number(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice) }
+  static func playing(on device: AudioDeviceID?) -> Bool {
+    guard let device, device != 0 else { return false }
+    return number(device, kAudioDevicePropertyDeviceIsRunningSomewhere) == 1
+  }
 
   static func inputFormats(_ id: AudioDeviceID) throws -> [PCMInputFormat] {
     var a = property(kAudioDevicePropertyStreams, scope: kAudioDevicePropertyScopeInput)
@@ -80,20 +96,26 @@ final class MicrophoneDeviceObserver: @unchecked Sendable {
   private let listenerQueue = DispatchQueue(label: "tacit.audio.device-listener", qos: .utility)
   private let stateLock = NSLock()
   private let listener: AudioObjectPropertyListenerBlock
+  private let activity: AudioObjectPropertyListenerBlock
   private var selectors: [AudioObjectPropertySelector] = []
+  private var watched: [AudioObjectPropertySelector: Set<AudioObjectID>] = [:]
+  private var observingProcesses = false
   private var stopped = false
 
-  init(queue: DispatchQueue, changed: @escaping @Sendable () -> Void) {
+  init(queue: DispatchQueue, activityChanged: @escaping @Sendable () -> Void = {},
+       changed: @escaping @Sendable () -> Void) {
     listener = { _, _ in
       queue.async { changed() }
     }
+    activity = { _, _ in queue.async { activityChanged() } }
   }
 
   func observe(systemDefault: Bool) throws {
     stateLock.lock()
     defer { stateLock.unlock() }
     guard !stopped else { return }
-    let wanted = [kAudioHardwarePropertyDevices] + (systemDefault ? [kAudioHardwarePropertyDefaultInputDevice] : [])
+    let wanted = [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice] +
+      (systemDefault ? [kAudioHardwarePropertyDefaultInputDevice] : [])
     for selector in selectors where !wanted.contains(selector) {
       var a = MicrophoneDevices.property(selector)
       try check(AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, listenerQueue, listener), "取消输入设备监听")
@@ -106,10 +128,55 @@ final class MicrophoneDeviceObserver: @unchecked Sendable {
     }
   }
 
+  // Subscribe only to supported apps. No repeated enumeration on an idle Mac.
+  @discardableResult
+  func watchMeetings(_ processes: Set<AudioObjectID>?) -> Bool {
+    stateLock.withLock {
+      guard !stopped else { return false }
+      return updateProcesses(processes)
+    }
+  }
+
+  private func updateProcesses(_ processes: Set<AudioObjectID>?) -> Bool {
+    guard #available(macOS 14.2, *) else { return true }
+    let system = AudioObjectID(kAudioObjectSystemObject)
+    var property = MicrophoneDevices.property(kAudioHardwarePropertyProcessObjectList)
+    if processes != nil, !observingProcesses {
+      observingProcesses = AudioObjectAddPropertyListenerBlock(system, &property, listenerQueue, activity) == noErr
+    } else if processes == nil, observingProcesses {
+      AudioObjectRemovePropertyListenerBlock(system, &property, listenerQueue, activity)
+      observingProcesses = false
+    }
+    let target = processes ?? []
+    var complete = processes == nil || observingProcesses
+    // Some Macs accept both running-state listeners but only report changes
+    // to the process's input/output device lists. Re-read the actual flags on
+    // those notifications too, including when only the mic starts or stops.
+    for selector in [kAudioProcessPropertyIsRunningInput, kAudioProcessPropertyIsRunningOutput,
+                     kAudioProcessPropertyDevices] {
+      let old = watched[selector] ?? []
+      var registered = old.intersection(target)
+      var address = MicrophoneDevices.property(selector)
+      if selector == kAudioProcessPropertyDevices { address.mScope = kAudioObjectPropertyScopeWildcard }
+      for id in old.subtracting(target) {
+        AudioObjectRemovePropertyListenerBlock(id, &address, listenerQueue, activity)
+      }
+      for id in target.subtracting(old) {
+        if AudioObjectAddPropertyListenerBlock(id, &address, listenerQueue, activity) == noErr {
+          registered.insert(id)
+        } else { complete = false }
+      }
+      watched[selector] = registered
+    }
+    return complete
+  }
+
   func stop() {
     stateLock.lock()
     defer { stateLock.unlock() }
+    guard !stopped else { return }
     stopped = true
+    _ = updateProcesses(nil)
     for selector in selectors {
       var a = MicrophoneDevices.property(selector)
       AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, listenerQueue, listener)

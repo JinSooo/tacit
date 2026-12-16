@@ -10,16 +10,6 @@ func check(_ status: OSStatus, _ step: String) throws {
 func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
 }
-/// 回调只复制小块 PCM，推理和编码在有界的串行队列执行。
-final class CaptureBuffer: @unchecked Sendable {
-    let receive: ([Float], Double, UInt64) -> Void
-    let failure: (String) -> Void
-    init(receive: @escaping ([Float], Double, UInt64) -> Void, failure: @escaping (String) -> Void) {
-        self.receive = receive; self.failure = failure
-    }
-    func append(_ data: [Float], rate: Double, host: UInt64) { receive(data, rate, host) }
-    func fail(_ text: String) { failure(text) }
-}
 struct AudioCaptureError: Error, CustomStringConvertible { let description: String; init(_ text: String) { description = text } }
 private let hostTicksPerSecond: Double = {
     var timebase = mach_timebase_info_data_t()
@@ -48,7 +38,7 @@ final class Microphone {
         do {
             try check(AudioDeviceCreateIOProcIDWithBlock(&io, device, queue) { [weak self, buffer] _, input, inputTime, _, _ in
                 guard let self else { return }
-                guard inputTime.pointee.mFlags.contains(.hostTimeValid) else { buffer.fail("麦克风缺少有效 hostTime"); return }
+                guard inputTime.pointee.mFlags.contains(.hostTimeValid) else { buffer.fail(); return }
                 let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
                 do {
                     let buffers = try list.map { value -> PCMInputBuffer in
@@ -62,7 +52,7 @@ final class Microphone {
                             buffer.append($0, rate: $1, host: $2)
                         }
                     }
-                } catch { buffer.fail("麦克风输入格式或缓冲不匹配：\(error)") }
+                } catch { buffer.fail() }
             }, "创建麦克风 IOProc")
             try check(AudioDeviceStart(device, io), "启动指定麦克风")
             started = true; actualDevice = device
@@ -84,11 +74,17 @@ final class SystemTap {
     var io: AudioDeviceIOProcID?
     var started = false
     let buffer: CaptureBuffer
-    init(buffer: CaptureBuffer) { self.buffer = buffer }
+    let processes: [AudioObjectID]
+    init(buffer: CaptureBuffer, processes: [AudioObjectID]) {
+        self.buffer = buffer
+        self.processes = processes
+    }
     let queue = DispatchQueue(label: "tacit.audio.tap")
     private var batcher = PCMBatcher()
     func start() throws {
-        let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+        let description = processes.isEmpty
+          ? CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+          : CATapDescription(stereoMixdownOfProcesses: processes)
         description.name = "Tacit"
         description.uuid = UUID()
         description.isPrivate = true
@@ -113,7 +109,7 @@ final class SystemTap {
         batcher = PCMBatcher()
         try check(AudioDeviceCreateIOProcIDWithBlock(&io, device, queue) { [weak self, buffer] _, input, inputTime, _, _ in
             guard let self else { return }
-            guard inputTime.pointee.mFlags.contains(.hostTimeValid) else { buffer.fail("系统声音缺少有效 hostTime"); return }
+            guard inputTime.pointee.mFlags.contains(.hostTimeValid) else { buffer.fail(); return }
             let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
             guard !buffers.isEmpty else { return }
             var frameCount: Int?
@@ -123,7 +119,7 @@ final class SystemTap {
                 guard b.mNumberChannels > 0, let raw = b.mData else { continue }
                 let c = Int(b.mNumberChannels)
                 let n = Int(b.mDataByteSize) / (4 * c)
-                if let count = frameCount, count != n { buffer.fail("tap 各通道帧数不一致"); return }
+                if let count = frameCount, count != n { buffer.fail(); return }
                 frameCount = n; totalChannels += c
                 if !hasNonZero {
                     let data = raw.assumingMemoryBound(to: Float.self)
@@ -132,7 +128,8 @@ final class SystemTap {
                 }
             }
             guard let count = frameCount, count > 0 else { return }
-            guard totalChannels == expectedChannels else { buffer.fail("tap 回调通道数与格式不一致"); return }
+            guard totalChannels == expectedChannels else { buffer.fail(); return }
+            buffer.heardCallback()
             if !hasNonZero {
                 self.batcher.appendZeroFrames(count: count, rate: sampleRate, host: inputTime.pointee.mHostTime, ticksPerSecond: hostTicksPerSecond) {
                     buffer.append($0, rate: $1, host: $2)
@@ -169,4 +166,21 @@ final class SystemTap {
         if tap != 0 { try? check(AudioHardwareDestroyProcessTap(tap), "销毁 process tap"); tap = 0 }
     }
     deinit { stop() }
+}
+
+/// All access to Core Audio devices goes through the same boundary. Replay can
+/// run the coordinator, real VAD and encrypted writer with no physical input.
+struct AudioInputProvider {
+  var selection: (String) throws -> (device: UInt32, description: String) = MicrophoneDevices.selection
+  var defaultOutput: () -> UInt32? = MicrophoneDevices.defaultOutput
+  var playing: (UInt32?) -> Bool = MicrophoneDevices.playing
+  var processes: () -> [MeetingProcess] = meetingProcesses
+  var microphone: (CaptureBuffer, UInt32) -> any AudioInput = { Microphone(buffer: $0, device: $1) }
+  var tap: (CaptureBuffer, [UInt32]) throws -> any AudioInput = { buffer, ids in
+    guard #available(macOS 14.2, *) else { throw AudioCaptureError("系统声音录音需要 macOS 14.2 或更新版本") }
+    return SystemTap(buffer: buffer, processes: ids)
+  }
+  var observe: (DispatchQueue, @escaping @Sendable () -> Void, @escaping @Sendable () -> Void) -> MicrophoneDeviceObserver? = {
+    MicrophoneDeviceObserver(queue: $0, activityChanged: $1, changed: $2)
+  }
 }

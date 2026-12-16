@@ -271,7 +271,7 @@ private struct ReadingCaptureStatus: View {
       } label: {
         HStack(spacing: 8) {
           Circle()
-            .fill(capture.state == .noPermission || capture.saveIssue?.needsAttention == true
+            .fill(capture.state == .noPermission || capture.needsCaptureAttention
                   ? Palette.attention : Palette.muted)
             .frame(width: 6, height: 6)
           Text(title).font(.system(size: TextSize.caption))
@@ -285,7 +285,7 @@ private struct ReadingCaptureStatus: View {
   private var title: String? {
     let capture = store.capture
     if capture.state == .noPermission, capture.hasEnabledSource { return L10n.permissionNeeded }
-    if capture.state != .recording || !capture.hasEnabledSource || capture.saveIssue != nil {
+    if capture.state != .recording || !capture.hasEnabledSource || capture.saveIssue != nil || capture.audioInterrupted {
       return capture.statusTitle
     }
     if capture.hubError != nil { return L10n.Settings.connectionInterrupted }
@@ -561,8 +561,8 @@ struct CaptureFooter: View {
         }
       }
       .font(.system(size: TextSize.caption))
-      .foregroundStyle(c.saveIssue?.needsAttention == true ? Palette.attention : Palette.muted)
-      .lineLimit(c.state == .noPermission || c.saveIssue != nil ? nil : 2)
+      .foregroundStyle(c.needsCaptureAttention ? Palette.attention : Palette.muted)
+      .lineLimit(c.state == .noPermission || c.saveIssue != nil || c.audioInterrupted ? nil : 2)
       .fixedSize(horizontal: false, vertical: true)
       .padding(.leading, textInset)
 
@@ -636,6 +636,7 @@ struct CaptureFooter: View {
     let c = store.capture
     if let issue = c.saveIssue { return issue.message }
     if case .paused(let until) = c.state { return L10n.pausedUntil(ViewerFormat.clock(until)) }
+    if let guidance = c.audioGuidance { return guidance }
     if c.queue > 0 { return L10n.Menu.queued(c.queue) }
     if c.state == .noPermission && c.hasEnabledSource { return L10n.accessibilityPermission }
     guard c.state == .recording else { return nil }
