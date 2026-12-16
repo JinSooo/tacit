@@ -15,7 +15,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import top.jinso.tacit.R
 import top.jinso.tacit.audio.AudioController
+import top.jinso.tacit.audio.AudioPolicy
 import top.jinso.tacit.audio.ManualTranscriptionStatus
+import top.jinso.tacit.audio.UntranscribedInfo
+import top.jinso.tacit.audio.UntranscribedInfo.State
+import top.jinso.tacit.i18n.UiStrings
 import top.jinso.tacit.audio.conversationPlaybackKey
 import top.jinso.tacit.ui.components.Caption
 import top.jinso.tacit.ui.components.GroupCard
@@ -37,6 +41,7 @@ internal fun UntranscribedAudioSheet(
     onRetry: (AudioConversationRow) -> Unit,
     onDelete: (AudioConversationRow) -> Unit,
     onDismiss: () -> Unit,
+    expiring: Map<String, Long> = emptyMap(),
 ) {
     val format = uiFormat()
     val strings = uiStrings()
@@ -44,6 +49,7 @@ internal fun UntranscribedAudioSheet(
     var pendingDelete by remember { mutableStateOf<AudioConversationRow?>(null) }
     val context = LocalContext.current
     val audio = remember(context) { AudioController(context) }
+    val active by audio.transcribing.collectAsState()
     var retryRejection by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(audio) {
         audio.retryTranscriptionRejected.collect { retryRejection = it }
@@ -88,7 +94,11 @@ internal fun UntranscribedAudioSheet(
                     val manualStatus = statuses[scene.conversationId]
                     val playable = scene.untranscribedAudioAvailable
                     val canConfirm = playable && scene.untranscribedClipIds.isNotEmpty()
-                    val failed = manualStatus == ManualTranscriptionStatus.FAILED && scene.transcribePending
+                    val info = scene.untranscribedInfo
+                    val empty = info?.state == State.NO_WORDS || scene.callWithoutText
+                    val running = active == scene.conversationId || manualStatus == ManualTranscriptionStatus.RUNNING
+                    val failed = !running && scene.transcribePending &&
+                        (manualStatus == ManualTranscriptionStatus.FAILED || info?.state == State.FAILED)
                     val clipStart = scene.untranscribedStart ?: scene.start
                     val clipEnd = scene.untranscribedEnd ?: scene.end
                     GroupCard {
@@ -126,8 +136,16 @@ internal fun UntranscribedAudioSheet(
                                     }
                                 }
                             }
-                            if (canConfirm && !scene.transcribePending && !scene.userConfirmed) {
-                                Caption(strings.text(untranscribedReason(modelsReady, voice)))
+                            scene.callWarning?.let { Caption(strings.text(it.message), color = tacitColors.attention) }
+                            expiring[scene.conversationId]?.let { deadline ->
+                                Caption(strings.text(R.string.untranscribed_due, format.dateAndClock(deadline)),
+                                    color = tacitColors.attention)
+                            }
+                            if (!running && canConfirm && !scene.transcribePending) {
+                                when {
+                                    empty || scene.userConfirmed -> Caption(strings.text(R.string.untranscribed_no_speech))
+                                    else -> Caption(untranscribedExplanation(modelsReady, voice, info, strings))
+                                }
                             }
                             Row(
                                 Modifier.fillMaxWidth(),
@@ -156,13 +174,12 @@ internal fun UntranscribedAudioSheet(
                                                 )
                                             }
                                         }
-                                        manualStatus == ManualTranscriptionStatus.RUNNING && scene.transcribePending -> Caption(
+                                        running || info?.state == State.TRANSCRIBING -> Caption(
                                             strings.text(R.string.untranscribed_transcribing),
                                             color = tacitColors.accent,
                                         )
-                                        manualStatus == ManualTranscriptionStatus.QUEUED && scene.transcribePending -> Caption(
-                                            strings.text(R.string.untranscribed_queued),
-                                            color = tacitColors.accent,
+                                        info?.state == State.RETRYING && modelsReady -> Caption(
+                                            strings.text(R.string.untranscribed_retrying),
                                         )
                                         scene.transcribePending -> Caption(
                                             strings.text(
@@ -171,9 +188,9 @@ internal fun UntranscribedAudioSheet(
                                             ),
                                             color = tacitColors.accent,
                                         )
-                                        scene.userConfirmed -> Caption(strings.text(R.string.untranscribed_no_speech))
+                                        scene.callWithoutText || scene.userConfirmed && !empty -> Unit
                                         canConfirm -> TonalButton(
-                                            strings.text(R.string.transcribe_this_clip),
+                                            strings.text(if (empty) R.string.retry else R.string.transcribe_this_clip),
                                             onClick = {
                                                 retryRejection = null
                                                 onTranscribe(scene)
@@ -223,6 +240,19 @@ internal fun UntranscribedAudioSheet(
 }
 
 // State can change between recording and viewing. Describe the current gate, never guess a past failure.
+internal fun untranscribedExplanation(modelsReady: Boolean, voice: MyVoiceOverview,
+    info: UntranscribedInfo?, strings: UiStrings): String {
+    val reason = untranscribedReason(modelsReady, voice)
+    val heard = info?.mySpeechMillis ?: 0
+    return when {
+        reason != R.string.untranscribed_presence -> strings.text(reason)
+        heard in 1L..999L -> strings.text(R.string.untranscribed_voice_brief)
+        heard >= 1_000L && !AudioPolicy.mePresent(heard / 1_000.0) ->
+            strings.text(R.string.untranscribed_voice_duration, heard / 1_000)
+        else -> strings.text(reason)
+    }
+}
+
 internal fun untranscribedReason(modelsReady: Boolean, voice: MyVoiceOverview) = when {
     !modelsReady -> R.string.untranscribed_waiting_models
     voice.confirmed.isNotEmpty() || voice.hasVoiceprint -> R.string.untranscribed_presence

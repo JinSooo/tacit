@@ -9,7 +9,9 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.HttpURLConnection
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
@@ -113,6 +115,50 @@ class AudioPipelineDeviceTest {
         }
     }
 
+    // Reuse the provisioned synthetic Chinese fixture from realSpeechModelsAreReleasedBetweenCaptureBatches.
+    @Test fun localAsrTranscribesOnlyTheNewListenOnlyMeetingBeforeVoiceEnrollment() = isolated { store, context ->
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val models = SpeechModels(base).current()
+        val fixture = File(base.filesDir, "speech-fixture.pcm")
+        assumeTrue(models != null && fixture.isFile)
+        val audio = ByteBuffer.wrap(fixture.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val samples = ShortArray(minOf(audio.remaining(), SAMPLE_RATE * 12)).also { audio.get(it) }
+        val t = System.currentTimeMillis() - 90_000
+        val run = CallRun(CallApp("test.room", 10012, "Meeting", 1L), start = t + 45_000)
+        val daily = store.add(samples, t)
+        val old = store.add(samples, t + 20_000, captureRun = "old")
+        store.saveClip(checkNotNull(store.clip(old)).put("meeting", "test.room/old"))
+        val wire = ByteArrayOutputStream().apply { beginCall(run.app.uid) }
+        VoiceFrames(wire, 0, listening = true).use { output ->
+            repeat(samples.size / CALL_FRAME) { i ->
+                output.pump(i * 20L, false, { fail("Must never ask for the mic") }) { local, pcm, offset, length ->
+                    assertFalse(local)
+                    samples.copyInto(pcm, offset, i * CALL_FRAME, i * CALL_FRAME + length)
+                    length
+                }
+            }
+        }
+        wire.write(END)
+        val saved = mutableListOf<String>()
+        val result = CallTrialAudio({ true }, { assertEquals(run.app.uid, it) }) { pcm, first, _ ->
+            saved += store.add(pcm, run.time(first), captureRun = run.id, firstFrame = first, call = run)
+        }.receive(wire.toByteArray().inputStream())
+        assertEquals(CallLevels.Listening, result)
+        store.saveCallOutcome(run, result)
+        val fresh = EncryptedAudioStore(context)
+        val published = mutableListOf<AudioPublication>()
+        LocalSpeechEngine(checkNotNull(models)).use { local ->
+            AudioProcessor(fresh, Any(), local).drain({ true }) {
+                published += it
+                "record-" + it.clipId
+            }
+        }
+        assertEquals(saved.single(), published.single().clipId)
+        assertTrue(published.single().body.let { "本地" in it || "记录" in it })
+        assertTrue(listOf(daily, old).all { fresh.exists(it) && fresh.clip(it)!!.getBoolean("analyzed") })
+        assertTrue(AudioLedger(fresh).listConversations().all { it.callWarning == null })
+    }
+
     @Test fun laterMeBackfillsEarlierClipOnlyInSameConversationWithStableNames() = isolated { store, context ->
         val t = System.currentTimeMillis() - 2_000_000
         val first = add(store, t, seconds = ME_PRESENT); val second = add(store, t + 30_000, me = true, seconds = ME_PRESENT)
@@ -156,11 +202,13 @@ class AudioPipelineDeviceTest {
         assertEquals(0, speech.calls)
     }
 
-    @Test fun aShortCallCannotBorrowMySpeechFromTheMicrophoneOrAnotherCall() = isolated { store, _ ->
+    @Test fun aLegacyShortCallCannotBorrowMySpeechFromTheMicrophoneOrAnotherCall() = isolated { store, _ ->
         val t = System.currentTimeMillis() - 120_000
         seedMe(store)
         fun call(offset: Long, seconds: Int, app: String, key: String) = store.add(ShortArray(seconds * SAMPLE_RATE) { 2 },
-            t + offset, captureRun = key, firstFrame = 0, meeting = "$app/$key")
+            t + offset, captureRun = key, firstFrame = 0).also { id ->
+                store.saveClip(checkNotNull(store.clip(id)).put("meeting", "$app/$key"))
+            }
         val before = add(store, t, me = true, seconds = ME_PRESENT)
         call(25_000, 4, "test.voice", "short")
         val longer = call(30_000, ME_PRESENT, "test.meeting", "longer")
@@ -178,6 +226,44 @@ class AudioPipelineDeviceTest {
         assertEquals(5, AudioLedger(store).listConversations().size)
     }
 
+    @Test fun onlyNewAcknowledgedCallsAutoTranscribeAndTheirQualitySurvivesReload() = isolated { store, context ->
+        val t = System.currentTimeMillis() - 3_000_000
+        val app = CallApp("test.meeting", 10020, "Conference", 1L)
+        val first = CallRun(app)
+        val second = CallRun(app)
+        val pcm = ShortArray(SAMPLE_RATE) { 1 }
+        val ambient = add(store, t)
+        val old = store.add(pcm, t + 2_000, captureRun = "older")
+        store.saveClip(checkNotNull(store.clip(old)).put("meeting", "test.meeting/older"))
+        val a = store.add(pcm, t + 4_000, captureRun = first.id, call = first)
+        // The room was quiet for more than the ten-minute daily conversation gap.
+        val b = store.add(pcm, t + 1_300_000, captureRun = first.id, call = first)
+        val c = store.add(pcm, t + 1_305_000, captureRun = second.id, call = second)
+        store.saveCallOutcome(second, CallLevels.PlaybackOnly)
+        val fresh = EncryptedAudioStore(context)
+        val speech = FakeSpeech()
+        val published = mutableListOf<String>()
+        AudioProcessor(fresh, Any(), speech).drain({ true }) {
+            published += it.clipId
+            "record-${it.clipId}"
+        }
+        assertEquals(listOf(a, b, c), published)
+        assertEquals(3, speech.calls)
+        // A long-running call can finish after an earlier block has already produced text.
+        fresh.saveCallOutcome(first, CallLevels.Partial)
+        val reopened = EncryptedAudioStore(context)
+        val ledger = AudioLedger(reopened)
+        val rows = ledger.listConversations()
+        assertEquals(4, rows.size)
+        assertEquals(CallAudioWarning.Partial, rows.single { it.clipIds.toSet() == setOf(a, b) }.callWarning)
+        assertEquals(CallAudioWarning.NoMicrophone, rows.single { c in it.clipIds }.callWarning)
+        assertTrue(rows.filter { ambient in it.clipIds || old in it.clipIds }.all {
+            it.callWarning == null && !it.transcribePending && it.recordIds.isEmpty()
+        })
+        assertFalse(ledger.eligible(checkNotNull(reopened.clip(a)), allowed = false))
+        AudioProcessor(reopened, Any(), FakeSpeech()).drain({ true }) { error("Duplicate publication") }
+    }
+
     @Test fun oldMeetingTagAndImportedAudioCannotBypassTheMicrophoneVoicePolicy() = isolated { store, _ ->
         val t = System.currentTimeMillis() - 60_000
         val meeting = add(store, t)
@@ -189,6 +275,70 @@ class AudioPipelineDeviceTest {
         AudioProcessor(store, Any(), speech).drain({ true }) { error("Out-of-scope audio must not publish") }
         assertEquals(0, speech.calls)
         assertFalse(store.clips().first { it.getString("id") == imported }.getBoolean("analyzed"))
+    }
+
+    @Test fun onlyNewMeetingSpeechReachesTheConfiguredCloudClient() = isolated { store, _ ->
+        val t = System.currentTimeMillis() - 60_000
+        add(store, t)
+        val legacy = add(store, t + 2_000)
+        store.saveClip(checkNotNull(store.clip(legacy)).put("meeting", "test.room/legacy"))
+        val run = CallRun(CallApp("test.room", 10012, "Meeting", 1L), start = t + 4_000)
+        val current = store.add(ShortArray(SAMPLE_RATE) { 12 }, run.start, captureRun = run.id, call = run)
+        val local = FakeSpeech()
+        val target = checkNotNull(TranscriptionSettings(cloud = true, provider = "openai-compatible",
+            base = "https://example.invalid/v1", model = "test", key = "example").target())
+        // Intercept the production HTTP writer before it opens any network connection.
+        val bodies = mutableListOf<ByteArrayOutputStream>()
+        val client = CloudTranscriptionClient { url ->
+            object : HttpURLConnection(url) {
+                private val body = ByteArrayOutputStream().also(bodies::add)
+                override fun getOutputStream() = body
+                override fun getInputStream() = """{"text":"测试会议"}""".byteInputStream()
+                override fun getResponseCode() = 200
+                override fun usingProxy() = false
+                override fun connect() = error("No network")
+                override fun disconnect() = Unit
+            }
+        }
+        val remote = CloudSpeechEngine(local, { target }, client) { error(it) }
+        val publications = mutableListOf<AudioPublication>()
+        AudioProcessor(store, Any(), remote).drain({ true }) {
+            publications += it
+            "record-" + it.clipId
+        }
+        assertEquals(current, publications.single().clipId)
+        assertTrue("测试会议" in publications.single().body)
+        assertEquals(0, local.calls)
+        val bytes = bodies.single().toByteArray()
+        val offset = bytes.toString(Charsets.ISO_8859_1).indexOf("RIFF")
+        assertTrue(offset >= 0)
+        val wav = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(SAMPLE_RATE * 2, wav.getInt(offset + 40))
+        repeat(SAMPLE_RATE) { assertEquals(12, wav.getShort(offset + 44 + 2 * it).toInt()) }
+    }
+
+    @Test fun aNoTextCallRemainsPlayableAfterRestartUntilTheUserRemovesIt() = isolated { store, context ->
+        val app = CallApp("test.room", 10012, "Meeting", 1L)
+        val run = CallRun(app)
+        val clip = store.add(ShortArray(SAMPLE_RATE) { 420 }, run.start, captureRun = run.id, call = run)
+        val unrelated = add(store, run.start + 5_000)
+        val noWords = object : SpeechEngine by FakeSpeech() {
+            override fun transcribe(samples: FloatArray) = "。"
+            override fun recognize(samples: FloatArray) = SpeechRecognition("。")
+        }
+        AudioProcessor(store, Any(), noWords).drain({ true }) { error("No text to publish") }
+        store.saveCallOutcome(run, CallLevels.MicrophoneOnly)
+        val fresh = EncryptedAudioStore(context)
+        val ledger = AudioLedger(fresh)
+        val row = ledger.listConversations().single { it.callWithoutText }
+        assertEquals(CallAudioWarning.NoPlayback, row.callWarning)
+        assertTrue(row.hasUntranscribedClips && ledger.conversationAudioAvailable(row.id))
+        assertEquals(420f / 32768, fresh.pcm(clip).first(), 0f)
+        assertEquals(DeleteConversationAudioResult.DELETED, fresh.deleteConversationAudio(row.id))
+        val after = EncryptedAudioStore(context)
+        assertFalse(after.exists(clip))
+        assertTrue(after.exists(unrelated))
+        assertFalse(AudioLedger(after).listConversations().any { it.id == row.id })
     }
 
     @Test fun expiredMeCannotAuthorizeRetainedNeighborsButPublishedTextSurvivesPruneAndClear() = isolated { store, context ->

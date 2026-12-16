@@ -265,6 +265,40 @@ class UntranscribedConversationTest {
         assertEquals(listOf(clipId), published.map { it.clipId })
     }
 
+    @Test fun automaticDailySpeechWithOnlyPunctuationStaysPlayableUntilAnExplicitRetry() {
+        val store = FakeAudioStore()
+        val start = System.currentTimeMillis() - 60_000
+        val id = store.addClip(start, FloatArray(SAMPLE_RATE * 23) { .8f })
+        val clip = store.clips().single()
+        clip.startAudioTiming(AudioStage.QUEUE, start + 23_000)
+        store.saveClip(clip)
+        val ledger = AudioLedger(store)
+        val voice = Voiceprint(floatArrayOf(1f, 0f), .80)
+        val speech = FakeSpeech {
+            val active = ledger.listConversations().single()
+            assertTrue("automatic ASR must not be described as insufficient speech", active.transcribePending)
+            "……。"
+        }
+        val processor = AudioProcessor(store, Any(), speech, voice)
+        processor.drain({ true }) { error("Punctuation must not publish") }
+        store.reload()
+        processor.drain({ true }) { error("No automatic retry") }
+        assertEquals(1, speech.transcribeCalls)
+        val missing = ledger.listConversations().single()
+        assertEquals(listOf(id), missing.untranscribedClipIds)
+        assertTrue(missing.untranscribedAudioAvailable && ledger.conversationAudioAvailable(missing.id))
+        assertFalse(missing.userConfirmed || missing.transcribePending)
+        assertEquals(start, missing.untranscribedStart)
+        assertEquals(start + 23_000, missing.untranscribedEnd)
+        ledger.confirmConversation(missing.id, setOf(id))
+        store.reload()
+        val retry = FakeSpeech()
+        AudioProcessor(store, Any(), retry).drain({ true }) { "recovered" }
+        assertEquals(1, retry.transcribeCalls)
+        assertEquals(listOf("recovered"), ledger.listConversations().single().recordIds)
+        assertFalse(ledger.listConversations().single().hasUntranscribedClips)
+    }
+
     @Test fun punctuationOnlyAsrClearsPendingState() {
         val store = FakeAudioStore()
         store.addClip(System.currentTimeMillis() - 60_000L, FloatArray(SAMPLE_RATE * 2) { 0.2f })
@@ -279,6 +313,26 @@ class UntranscribedConversationTest {
         assertTrue(after.recordIds.isEmpty())
         assertTrue(after.userConfirmed)
         assertFalse(after.transcribePending)
+    }
+
+    @Test fun priorManualCompletionsRemainPlayableButNeverAuthorizeAnotherUpload() {
+        val store = FakeAudioStore()
+        val clipId = store.addClip(System.currentTimeMillis() - 60_000, FloatArray(SAMPLE_RATE * 4) { .2f })
+        val ledger = AudioLedger(store)
+        AudioProcessor(store, Any(), FakeSpeech()).drain({ true }) { error("Unknown voice") }
+        val id = ledger.listConversations().single().id
+        ledger.confirmConversation(id, setOf(clipId))
+        // 0.25.0 retained a completed manual selection even when no text was published.
+        val clip = store.clips().single()
+        clip.getJSONArray("utterances").objects().forEach { it.put("done", true) }
+        store.save(clip)
+        store.reload()
+        AudioProcessor(store, Any(), FakeSpeech()).drain({ true }) { error("Already complete") }
+        val prior = ledger.listConversations().single()
+        assertEquals(listOf(clipId), prior.untranscribedClipIds)
+        assertTrue(ledger.conversationAudioAvailable(id))
+        assertFalse(prior.transcribePending)
+        assertTrue(runCatching { ledger.confirmConversation(id, setOf(clipId)) }.isFailure)
     }
 
     @Test fun confirmingExpiredConversationFailsClearly() {
@@ -301,6 +355,24 @@ class UntranscribedConversationTest {
         } catch (_: IllegalArgumentException) { }
     }
 
+    @Test fun withdrawnSpeechIsNeverOfferedAsTheSampleOrForAnotherTranscription() {
+        val store = FakeAudioStore()
+        val t = System.currentTimeMillis() - 90_000L
+        val withdrawn = store.addClip(t, FloatArray(SAMPLE_RATE * 10) { .2f })
+        val later = store.addClip(t + 30_000, FloatArray(SAMPLE_RATE * 2) { .2f })
+        val ledger = AudioLedger(store)
+        val processor = AudioProcessor(store, Any(), FakeSpeech())
+        processor.drain({ true }) { error("Unconfirmed") }
+        val conv = ledger.listConversations().single().id
+        ledger.confirmConversation(conv, setOf(withdrawn))
+        processor.drain({ true }) { null }
+        store.reload()
+        val pending = ledger.listConversations().single()
+        assertEquals(listOf(later), pending.untranscribedClipIds)
+        assertEquals(later, pickConversationSample(store.clips(), conv, store::exists, untranscribedOnly = true)?.clipId)
+        assertTrue(runCatching { ledger.confirmConversation(conv, setOf(withdrawn)) }.isFailure)
+    }
+
     @Test fun pickConversationSampleChoosesLongestRetainedUtteranceCappedAtTenSeconds() {
         val shortClip = JSONObject().put("id", "c1").put("conversation", "conv-a").put("samples", SAMPLE_RATE * 15)
             .put("utterances", JSONArray()
@@ -310,7 +382,7 @@ class UntranscribedConversationTest {
             .put("utterances", JSONArray().put(JSONObject().put("start", 0).put("length", SAMPLE_RATE * 20)))
 
         val picked = pickConversationSample(listOf(shortClip, otherClip), "conv-a", exists = { it == "c1" })
-        assertEquals(Triple("c1", SAMPLE_RATE * 2, SAMPLE_RATE * 12), picked)
+        assertEquals(SpeakerSample("c1", SAMPLE_RATE * 2, SAMPLE_RATE * 12, null), picked)
 
         // When audio no longer exists, returns null.
         assertNull(pickConversationSample(listOf(shortClip, otherClip), "conv-a", exists = { false }))
@@ -412,6 +484,36 @@ class UntranscribedConversationTest {
     }
 
     /** 2026-12-04: keeping only the half hour around the user's words was withdrawn; it drops a meeting they listen to. */
+    @Test fun laterSpeechCannotSendAStoppedSessionButARecoverableMicGapMayContinueIt() {
+        fun sent(previous: String?, current: String?, seconds: Int, gap: Long = 120_000): List<String> {
+            val store = FakeAudioStore()
+            val start = System.currentTimeMillis() - 1_000_000
+            fun clip(at: Long, sample: Float, length: Int, session: String?, run: String) {
+                val id = store.addClip(at, FloatArray(length * SAMPLE_RATE) { sample })
+                val clip = store.clips().single { it.audioClipId() == id }
+                store.saveClip(clip.put("dailySession", session).put("captureRun", run))
+            }
+            clip(start, .2f, 24, previous, "before")
+            clip(start + 24_000 + gap, .8f, seconds, current, "after")
+            store.reload()
+            AudioProcessor(store, Any(), FakeSpeech()).drain({ true }) { error("No confirmed speaker") }
+            AudioLedger(store).markMe(store.clips().last().getJSONArray("utterances").getJSONObject(0).getString("speaker"))
+            store.reload()
+            val sent = mutableListOf<String>()
+            AudioProcessor(store, Any(), FakeSpeech()).drain({ true }) {
+                sent += store.clip(it.clipId)!!.getString("captureRun")
+                "rec:${it.clipId}"
+            }
+            return sent
+        }
+        assertEquals(listOf("after"), sent("morning", "reopened", 20))
+        assertEquals(listOf("after"), sent(null, "upgrade", 20))
+        assertEquals(listOf("before", "after"), sent("continuous", "continuous", 20))
+        assertEquals(listOf("before", "after"), sent(null, null, 20))
+        assertEquals(listOf("after"), sent("continuous", "continuous", 20, 601_000))
+        assertTrue(sent("continuous", "continuous", 19).isEmpty())
+    }
+
     @Test fun aConversationTheUserSpeaksInIsTranscribedWhole() {
         val store = FakeAudioStore()
         val start = System.currentTimeMillis() - 5 * 3_600_000L
@@ -574,7 +676,7 @@ class UntranscribedConversationTest {
 
         // Sample preview and deletion target clip B (Day 2), leaving clip A's published transcript intact.
         val sample = pickConversationSample(store.clips(), convId, store::exists, untranscribedOnly = true)
-        assertEquals(clipB, sample?.first)
+        assertEquals(clipB, sample?.clipId)
         assertEquals(DeleteConversationAudioResult.DELETED, store.deleteConversationAudio(convId))
         assertFalse(store.exists(clipB))
         assertEquals(listOf("rec:$clipA"), store.transcripts().map { it.getString("recordId") })

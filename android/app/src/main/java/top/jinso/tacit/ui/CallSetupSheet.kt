@@ -25,18 +25,19 @@ import top.jinso.tacit.audio.TrialStage
 import top.jinso.tacit.ui.components.*
 
 internal enum class CallSetup {
-    Pair, Paired, Connect, Ready, ManualPair, ManualConnect, Recorder, Notifications, NoApps, AppsChanged,
+    Wifi, Pair, Paired, Connect, Ready, ManualPair, ManualConnect, Recorder, Notifications, NoApps, AppsChanged,
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun CallSetupSheet(
     step: CallSetup, stage: TrialStage, busy: Boolean, onDismiss: () -> Unit, onGuide: () -> Unit,
     onSettings: () -> Unit, onNotifications: () -> Unit, onCode: () -> Unit, onPair: (Int, String) -> Unit,
-    onRetry: (Int?) -> Unit, changeStep: (CallSetup) -> Unit,
+    onRetry: (Int?) -> Unit, changeStep: (CallSetup) -> Unit, onWifi: () -> Unit,
 ) {
     val strings = uiStrings()
     val input = step == CallSetup.ManualPair || step == CallSetup.ManualConnect
     val title = when (step) {
+        CallSetup.Wifi -> R.string.trial_wifi_title
         CallSetup.Pair -> if (stage == TrialStage.PairFailed) R.string.trial_pair_again else R.string.trial_setup_title
         CallSetup.Paired -> R.string.trial_paired_title
         CallSetup.Connect -> if (stage == TrialStage.PortNeeded) R.string.trial_wireless_needed else R.string.trial_connect_failed
@@ -73,6 +74,18 @@ internal enum class CallSetup {
                     }
                 }
                 when (step) {
+                    CallSetup.Wifi -> {
+                        var retried by remember { mutableStateOf(false) }
+                        Text(strings.text(R.string.trial_wifi_needed))
+                        if (retried && !busy) Caption(strings.text(R.string.trial_no_wifi), color = tacitColors.attention)
+                        PrimaryButton(strings.text(R.string.trial_wifi_settings), onWifi, modifier = Modifier.fillMaxWidth())
+                        TextAction(strings.text(R.string.trial_wifi_continue), {
+                            if (!busy) {
+                                retried = true
+                                onRetry(null)
+                            }
+                        })
+                    }
                     CallSetup.Pair -> {
                         if (stage == TrialStage.PairFailed) Caption(strings.text(R.string.trial_pair_failed),
                             color = tacitColors.attention)
@@ -92,10 +105,12 @@ internal enum class CallSetup {
                         SetupStep(2, R.string.trial_return_title, R.string.trial_reconnect_step)
                         PrimaryButton(strings.text(R.string.trial_developer_options), onSettings,
                             modifier = Modifier.fillMaxWidth())
+                        TextAction(strings.text(R.string.trial_retry_enable), { if (!busy) onRetry(null) })
                     }
                     CallSetup.Ready -> {
                         SetupStep(1, R.string.trial_call_title, R.string.trial_call_step)
                         SetupStep(2, R.string.trial_review_title, R.string.trial_review_step)
+                        Caption(strings.text(R.string.trial_mute_hint))
                         PrimaryButton(strings.text(R.string.trial_done), onDismiss, modifier = Modifier.fillMaxWidth())
                     }
                     CallSetup.ManualPair, CallSetup.ManualConnect ->

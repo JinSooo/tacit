@@ -38,7 +38,7 @@ internal fun retainedTranscriptAudio(
     val clipStart = clip.getLong("start")
     if (transcript.getString("clipId") != clipId || AudioPolicy.expired(clipStart, now, days) ||
         !exists(clipId) || !publishedAudioClip(clipForRecord(clip, transcript), listOf(transcript), hasLocalRecord)) return emptyMap()
-    val expiresAt = if (days > 0) clipStart + days * 86_400_000L + 1 else null
+    val expiresAt = AudioPolicy.expiresAt(clipStart, days)
     val recordId = transcript.getString("recordId")
     val samples = clip.getInt("samples")
     val rows = transcript.getJSONArray("utterances").objects()

@@ -138,6 +138,93 @@ class OfflineTrialDeviceTest {
         if (selected("automaticWaitingContinuesOnCellularWithDisplayOff")) checkLaunch(leaveWifi = true)
     }
 
+    @Test fun listeningOfferExpiresWithItsPlayerAndSwipingKeepsTheSameSessionVisible() {
+        if (Build.VERSION.SDK_INT < 34 || Build.HARDWARE != "ranchu") return
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val source = CallApp("test.voice", 10030, "Conference", 1L)
+        val gate = TrialWindow()
+        val owner = Any()
+        val attempt = checkNotNull(gate.begin(owner, apps = listOf(source)) {})
+        check(gate.arm(attempt) && gate.claim(owner) === attempt)
+        val (here, there) = ParcelFileDescriptor.createSocketPair()
+        val redrawn = CountDownLatch(1)
+        val expected = java.util.concurrent.atomic.AtomicBoolean(false)
+        val levels = ArrayBlockingQueue<CallLevels>(1)
+        val receiver = FutureTask {
+            CallTrial.receive(here, gate, attempt, { true }, { true }, {
+                if (expected.get()) redrawn.countDown()
+            }, begin = { assertEquals(source, it.app) }, save = { _, data, _, _ ->
+                assertTrue(data.all { it.toInt() == 500 || it.toInt() == -500 })
+            }, finish = {}, report = { _, result -> levels.add(result) })
+        }
+        val stopAll = PendingIntent.getBroadcast(app, 101, Intent(app, StopCallRecording::class.java)
+            .setAction("test-other-stop"), PendingIntent.FLAG_IMMUTABLE)
+        fun notice(): Notification {
+            val builder = Notification.Builder(app, "tacit.audio")
+            check(CallTrial.addControls(app, builder, stopAll))
+            return builder.build()
+        }
+        thread { receiver.run() }
+        try {
+            TrialPipe(there).use { peer ->
+                assertTrue(awaitTrialConsent(peer))
+                val initial = notice()
+                expected.set(true)
+                initial.deleteIntent.send()
+                assertTrue(redrawn.await(2, TimeUnit.SECONDS))
+                assertEquals(TrialStage.Waiting, gate.state.value)
+                assertEquals(initial.actions.first().actionIntent, notice().actions.first().actionIntent)
+                val first = ListenOffer(source.uid, 123)
+                val next = first.copy(playerId = 456)
+                fun poll(offer: ListenOffer): Int {
+                    peer.outputStream.offerListening(offer)
+                    return peer.inputStream.read()
+                }
+                assertEquals(WAITING, poll(first))
+                val old = notice().actions.first()
+                assertTrue(old.isAuthenticationRequired)
+                assertEquals(WAITING, poll(next))
+                val fresh = notice().actions.first()
+                assertNotEquals(old.actionIntent, fresh.actionIntent)
+                old.actionIntent.send()
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                assertEquals(WAITING, poll(next))
+                assertFalse(CallTrial.receiving)
+                fresh.actionIntent.send()
+                val deadline = SystemClock.elapsedRealtime() + 2_000
+                while (poll(next) != BEGIN) {
+                    check(SystemClock.elapsedRealtime() < deadline)
+                    SystemClock.sleep(20)
+                }
+                peer.outputStream.beginCall(source.uid)
+                assertEquals(BEGIN, peer.inputStream.read())
+                assertEquals(TrialStage.Recording, gate.state.value)
+                assertEquals(2, notice().actions.size)
+                VoiceFrames(peer.outputStream, 0, listening = true).use { output ->
+                    repeat(60) { i ->
+                        output.pump(i * 20L, false, { fail() }) { mic, data, start, count ->
+                            assertFalse(mic)
+                            repeat(count) { data[start + it] = if (it % 2 == 0) 500 else -500 }
+                            count
+                        }
+                    }
+                }
+                peer.outputStream.write(END)
+                assertEquals(CallLevels.Listening, levels.poll(3, TimeUnit.SECONDS))
+                assertEquals(WAITING, poll(first))
+                gate.cancel(owner)
+                peer.outputStream.write(WAITING)
+                receiver.get(3, TimeUnit.SECONDS)
+                assertEquals(TrialStage.Idle, gate.state.value)
+            }
+        } finally {
+            gate.cancel()
+            receiver.cancel(true)
+            stopAll.cancel()
+            here.close()
+        }
+    }
+
     @Test fun withdrawalWhileUpdatingTheNotificationNeverAcknowledgesTheCall() {
         for (revoke in listOf(false, true)) {
             val events = mutableListOf<TrialEvent>()
@@ -213,7 +300,11 @@ class OfflineTrialDeviceTest {
                 val notification = builder.build()
                 assertEquals(2, notification.actions.size)
                 assertEquals(stopAll, notification.actions[1].actionIntent)
-                assertEquals(notification.actions[0].actionIntent, notification.deleteIntent)
+                assertNotEquals(notification.actions[0].actionIntent, notification.deleteIntent)
+                // Dismissing the foreground notification on an unlocked phone is not an opt-out.
+                checkNotNull(notification.deleteIntent).send()
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                assertEquals(TrialStage.Waiting, window.state.value)
                 if (revoke) {
                     available.set(false)
                     Thread.sleep(250) // One permission check interval.

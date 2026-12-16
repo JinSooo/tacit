@@ -27,7 +27,7 @@ internal class AudioQueries(private val store: AudioStore, private val ledger: A
     }
     fun listConversations(): List<AudioConversation> {
         ledger.prepare()
-        return ledger.listConversations()
+        return ledger.listConversations(voiceprint())
     }
     fun conversationAudioAvailable(conversationId: String): Boolean {
         store.prune(retentionDays())

@@ -6,6 +6,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PhoneTrialTest {
+    @Test fun reviewingAPairingResultNeitherReopensItNorDismissesANewerAttemptOrInterruption() {
+        val window = TrialWindow { 5L }
+        window.report(TrialStage.Paired)
+        window.dismissPairingResult(TrialStage.Paired)
+        assertEquals(TrialStage.Idle, window.state.value)
+        val next = checkNotNull(window.begin(Any()) {})
+        window.dismissPairingResult(TrialStage.Paired)
+        assertTrue(window.active(next))
+        assertEquals(TrialStage.Connecting, window.state.value)
+        window.cancel()
+        window.report(TrialStage.Interrupted)
+        window.dismissPairingResult(TrialStage.PairFailed)
+        window.dismissPairingResult(TrialStage.Interrupted)
+        assertEquals(TrialStage.Interrupted, window.state.value)
+    }
+
     private val recorder = Any()
     private var time = 0L
     private val window = TrialWindow { time }
@@ -53,6 +69,20 @@ class PhoneTrialTest {
         assertFalse(window.startCall(pending))
         assertTrue(window.ready(pending))
         return pending
+    }
+
+    @Test fun failedOptInClosesTheConnectionBeforeAnyCallCanStart() {
+        var closed = 0
+        val trial = TrialWindow(onSession = { it != TrialEvent.Ready }) { time }
+        val attempt = checkNotNull(trial.begin(recorder) { closed++ })
+        assertTrue(trial.arm(attempt))
+        assertSame(attempt, trial.claim(recorder))
+        assertFalse(trial.ready(attempt))
+        assertFalse(trial.startCall(attempt))
+        trial.disconnected(recorder)
+        assertEquals(1, closed)
+        assertEquals(TrialStage.StartNotSaved, trial.state.value)
+        assertTrue(trial.selectedApps().isEmpty())
     }
 
     @Test fun onlyAnAcknowledgedSessionCanLeaveAnInterruptionReminder() {
@@ -176,6 +206,10 @@ class PhoneTrialTest {
         assertNull(window.claim(recorder))
         assertEquals(3, dismissed)
         assertEquals("001234", pairingCode(" 001234 "))
+        assertEquals(32109 to "001234", pairingPortAndCode(" 32109  001234 "))
+        for (invalid in listOf("32109001234", "32109", "001234", "080 001234", "65536 123456",
+            "12345:001234", "12345 001234 5", "10.0.0.9:32109 123456", "32109 00A234"))
+            assertNull(pairingPortAndCode(invalid))
         for (invalid in listOf(null, "1234", "1234567", "123 456", "12345a", "０１２３４５")) {
             assertNull(pairingCode(invalid))
         }

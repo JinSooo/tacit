@@ -8,6 +8,9 @@ import org.junit.Rule
 import org.junit.Test
 import top.jinso.tacit.R
 import top.jinso.tacit.audio.CallApp
+import top.jinso.tacit.audio.CallRestore
+import top.jinso.tacit.audio.AudioConversation
+import top.jinso.tacit.audio.CallAudioWarning
 import top.jinso.tacit.audio.TrialStage
 import top.jinso.tacit.data.Appearance
 import top.jinso.tacit.data.DisplayMode
@@ -23,11 +26,14 @@ class CallTrialSettingsDeviceTest {
     private lateinit var strings: UiStrings
     private var stage by mutableStateOf(TrialStage.Idle)
     private var paired by mutableStateOf(false)
+    private var recovery by mutableStateOf<CallRestore?>(null)
     private var installed = listOf(voice, meeting)
     private val approvals = mutableListOf<Pair<Int?, List<CallApp>>>()
     private var openedGuide = false
     private var openedSettings = false
     private var openedNotifications = false
+    private var wifi = true
+    private var openedWifi = false
 
     private fun render(
         dark: Boolean = false, requirement: () -> TrialStage? = { null },
@@ -42,9 +48,10 @@ class CallTrialSettingsDeviceTest {
                     top.jinso.tacit.ui.components.GroupCard {
                         CallRecordingRow(stage, paired, { installed }, request, pair,
                             onEnable = { port, apps -> approvals += port to apps; stage = start(port) },
-                            onCancel = { stage = TrialStage.Idle }, onSettings = { openedSettings = true },
+                            recovery = recovery,
+                            onCancel = { recovery = null; stage = TrialStage.Idle }, onSettings = { openedSettings = true },
                             onNotifications = { openedNotifications = true }, onGuide = { openedGuide = true },
-                            requirement = requirement)
+                            requirement = requirement, wifiConnected = { wifi }, onWifi = { openedWifi = true })
                     }
                 }
             }
@@ -85,6 +92,60 @@ class CallTrialSettingsDeviceTest {
         tap(R.string.trial_done)
         compose.runOnIdle { assertEquals(listOf(meeting), approvals.last().second); stage = TrialStage.Recording }
         toggle().performClick().assertIsOff()
+    }
+
+    @Test fun storageErrorsDoNotShowATurnedOffSwitchUntilStopSucceeds() {
+        paired = true
+        recovery = CallRestore.StopNotSaved
+        render(start = { TrialStage.StartNotSaved })
+        compose.onAllNodes(isToggleable()).assertCountEquals(1)
+        toggle().assertIsOn().assert(hasText(strings.text(R.string.trial_stop_not_saved)))
+        toggle().performClick().assertIsOff()
+        compose.runOnIdle { assertTrue(approvals.isEmpty()) }
+        toggle().performClick().assertIsOff().assert(hasText(strings.text(R.string.trial_start_not_saved)))
+        action(R.string.trial_done).assertDoesNotExist()
+    }
+
+    @Test fun aSavedSwitchCanBeStoppedOfflineAndAutomaticSuccessDoesNotOpenTheGuide() {
+        paired = true
+        recovery = CallRestore.Wifi
+        render()
+        compose.onAllNodes(isToggleable()).assertCountEquals(1)
+        toggle().assertIsOn().assert(hasText(strings.text(R.string.trial_restore_wifi)))
+        action(R.string.trial_wifi_settings).performClick()
+        compose.runOnIdle {
+            assertTrue(openedWifi)
+            recovery = CallRestore.Connecting
+            stage = TrialStage.Connecting
+        }
+        toggle().assertIsOn().assert(hasText(strings.text(R.string.trial_restoring)))
+        compose.runOnIdle { recovery = CallRestore.Wireless; stage = TrialStage.PortNeeded }
+        action(R.string.trial_retry_enable).assertDoesNotExist()
+        action(R.string.trial_developer_options).performClick()
+        compose.runOnIdle {
+            assertTrue(openedSettings)
+            recovery = null
+            stage = TrialStage.Waiting
+        }
+        toggle().assertIsOn()
+        action(R.string.trial_done).assertDoesNotExist()
+        compose.runOnIdle { recovery = CallRestore.Wifi; stage = TrialStage.Interrupted }
+        toggle().performClick().assertIsOff()
+        action(R.string.trial_wifi_settings).assertDoesNotExist()
+        compose.runOnIdle { assertTrue(approvals.isEmpty()) }
+    }
+
+    @Test fun aLostAuthorizationExplainsTheProblemBeforeOfferingPairing() {
+        paired = true
+        recovery = CallRestore.Pair
+        stage = TrialStage.PairFailed
+        render()
+        toggle().assertIsOn().assert(hasText(strings.text(R.string.trial_restore_pair)))
+        action(R.string.trial_pair_by_notice).assertDoesNotExist()
+        action(R.string.trial_pair_again).performClick()
+        toggle().assertIsOff()
+        action(R.string.trial_pair_by_notice).assertExists()
+        compose.runOnIdle { assertFalse(openedSettings); assertTrue(approvals.isEmpty()) }
     }
 
     @Test fun theGuideShowsTheSequenceBeforeSendingAnyoneToAndroidAndCannotStartRecording() {
@@ -198,8 +259,69 @@ class CallTrialSettingsDeviceTest {
         toggle().assertIsOff()
         assertTrue(openedSettings)
         assertEquals(1, approvals.size)
-        toggle().performClick().assertIsOn()
+        tap(R.string.trial_retry_enable)
+        toggle().assertIsOn()
         assertEquals(listOf(null, null), approvals.map { it.first })
+    }
+
+    @Test fun noWifiExplainsWhenItIsRequiredAndReconnectsOnlyAfterATap() {
+        wifi = false
+        paired = true
+        render()
+        toggle().performClick()
+        action(R.string.trial_wifi_needed).assertExists()
+        action(R.string.trial_no_wifi).assertDoesNotExist()
+        tap(R.string.trial_wifi_continue)
+        action(R.string.trial_no_wifi).assertExists()
+        assertTrue(approvals.isEmpty())
+        tap(R.string.trial_wifi_settings)
+        assertTrue(openedWifi)
+        wifi = true
+        toggle().assertIsOff()
+        assertTrue(approvals.isEmpty())
+        tap(R.string.trial_wifi_continue)
+        toggle().assertIsOn()
+        action(R.string.trial_mute_hint).assertExists()
+        assertEquals(listOf(null to installed), approvals)
+        wifi = false
+        tap(R.string.trial_done)
+        toggle().assertIsOn()
+    }
+
+    @Test fun returningViaAPairingNotificationShowsTheNextStepWithoutStarting() {
+        paired = true
+        stage = TrialStage.Paired
+        render()
+        toggle().assertIsOff()
+        assertTrue(approvals.isEmpty())
+        tap(R.string.trial_enable)
+        toggle().assertIsOn()
+        assertEquals(listOf(null to installed), approvals)
+    }
+
+    @Test fun anEmptyMeetingResultOffersPlaybackInsteadOfVoiceEnrollmentOrAnotherUpload() {
+        val row = AudioConversation("room", 1000, 6000, listOf("part"), emptyList(), audioAvailable = true,
+            hasUntranscribedClips = true, untranscribedClipIds = listOf("part"), untranscribedAudioAvailable = true,
+            callWarning = CallAudioWarning.NoMicrophone, callWithoutText = true)
+        var played: String? = null
+        compose.setContent {
+            ProvideUiLocalization {
+                TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.JADE)) {
+                    strings = uiStrings()
+                    UntranscribedAudioSheet(audioConversationRows(listOf(row), emptyMap()),
+                        MyVoiceOverview(emptyList(), false, null), modelsReady = true, busy = false, playingKey = null,
+                        statuses = emptyMap(), statusMessage = null, onTogglePlay = { played = it },
+                        onTranscribe = { fail() }, onRetry = { fail() }, onDelete = { fail() }, onDismiss = {})
+                }
+            }
+        }
+        compose.waitForIdle()
+        action(R.string.call_no_local).assertExists()
+        action(R.string.untranscribed_no_speech).assertExists()
+        action(R.string.untranscribed_voice_sample).assertDoesNotExist()
+        action(R.string.transcribe_this_clip).assertDoesNotExist()
+        compose.onNodeWithContentDescription(strings.text(R.string.preview_play)).performClick()
+        assertEquals("room", played)
     }
 
     @Test fun expiredCodesOfferRetryWithoutClaimingAConnection() {

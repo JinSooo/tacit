@@ -28,7 +28,11 @@ With the models ready, keep recording until Tacit detects about 45 seconds of sp
 
 ### 5. Read your first transcript
 
-After the conversation ends, wait for Tacit to transcribe it on the phone. For automatic transcription, the conversation needs at least 20 seconds of speech recognized as yours. When the text is ready, the conversation appears on the home screen under the date it happened. Tap it to read the conversation by speaker. If it doesn't appear, check **Untranscribed recordings** at the bottom of that day or see [what to check when a recording hasn't been transcribed](troubleshooting.md#a-recording-hasnt-been-transcribed).
+After the conversation ends, wait for Tacit to transcribe it on the phone. For daily recording, automatic transcription requires at least 20 seconds of speech recognized as yours in the conversation. When the text is ready, the conversation appears on the home screen under the date it happened. Tap it to read the conversation by speaker. If it doesn't appear, check **Untranscribed recordings** at the bottom of that day or see [what to check when a recording hasn't been transcribed](troubleshooting.md#a-recording-hasnt-been-transcribed).
+
+In versions after 0.25.0, **Untranscribed recordings** shows why a conversation is still waiting. For a short daily conversation, play a sample and tap **Transcribe this** to include just the listed clips. If transcription finished without readable words, you can listen and tap **Retry**. Your current transcription and sync settings apply.
+
+The home screen warns you when the first part of an important pending recording is about to expire. Tap **Review audio** to open the correct day. If the phone hasn't analyzed the audio yet, the shortcut leads to speech or retention settings. The warning appears in the last 24 hours, or the last 6 hours if you keep audio for just one day. It doesn’t extend retention or trigger another upload.
 
 <img src="../site/src/assets/product/android-home-en-light.png" width="280" alt="The Android home screen lists two conversations for the day"> <img src="../site/src/assets/product/android-conversation-en-light.png" width="280" alt="A conversation opened on Android with its summary and transcript by speaker">
 
@@ -55,6 +59,8 @@ Tacit 0.25.0 adds **Settings › Auto-record calls and meetings** on Android 14 
 
 **Get everyone’s consent first.** While the switch is on, Tacit automatically records each new call or meeting it detects and saves it separately, encrypted on this phone. Turn the switch off before a conversation you should not record. Even when you mute yourself in a meeting app, the phone microphone may still pick up nearby voices.
 
+In builds after 0.25.0, **Tacit automatically transcribes newly recorded, confirmed calls and meetings** even if you only listen or have yet to confirm your voice. If you use cloud transcription, your chosen provider receives the participants’ speech. Transcripts sync according to your current settings. Daily recording and earlier recordings keep their existing rules.
+
 #### First use
 
 1. Turn on daily recording in Tacit, allow microphone access and recording notifications, and connect to trusted Wi-Fi.
@@ -63,29 +69,48 @@ Tacit 0.25.0 adds **Settings › Auto-record calls and meetings** on Android 14 
 4. Return to Tacit. When **Phone paired** appears, tap **Turn on auto-recording**. Pairing alone leaves recording off.
 5. When you see **Call and meeting recording is on**, tap **Done**. You can disconnect from Wi-Fi and lock the screen. Make calls and join meetings as usual. Afterward, open the date in Tacit to review each recording. No computer or separate Shizuku app is required.
 
-To turn it on again, connect to trusted Wi-Fi and enable wireless debugging. If the pairing is still valid, just use the switch. If prompted to open Developer options, turn on wireless debugging, then return to Tacit and tap the switch again. This pairing is separate from connecting a computer for sync.
+#### After an update or restart
+
+Upgrading from 0.25.0? **Turn the switch on once in the new version.** The old version saved only an interruption reminder. If the phone is still paired, you can skip pairing.
+
+- After an update or an unexpected app exit, Tacit tries to reconnect when daily recording resumes. After restarting your phone, open Tacit once. If Android asks you to open Tacit to resume daily recording, tap that notification.
+- Reconnecting needs trusted Wi-Fi and **Wireless debugging**. If Wi-Fi is unavailable, Tacit waits and tries again when it connects. You can leave Wi-Fi again once recording is ready.
+- **The switch remembers your choice.** While the status says recording is paused or reconnecting, calls are not recorded. Tacit can only record new calls after reconnecting. It cannot recover missed audio.
+
+Turning off call recording or pausing daily recording clears this choice, including while Tacit is waiting for Wi-Fi. To turn it on again, connect to trusted Wi-Fi, enable wireless debugging and use the switch. You can reuse a valid pairing. Pairing a computer for sync is separate.
+
+If Tacit says it couldn’t save your choice to turn off call recording, it has stopped recording calls for now. Free up space on your phone and turn the switch off again before restarting Tacit. Otherwise, call recording could resume when Tacit restarts.
 
 #### Supported apps
 
 When you turn the switch on, Tacit checks for installed copies of WeChat, WeCom, QQ, Tencent Meeting, Feishu, DingTalk, Huawei Cloud Meeting, VooV Meeting, Zoom, Teams, Lark, Google Meet, Webex, Slack, Discord, Telegram, WhatsApp, WhatsApp Business, Signal and Jitsi Meet. After installing or reinstalling one of these apps, turn the switch off and on again. Carrier calls and the system voice recorder are excluded.
 
-Results depend on your phone, app version and audio device. Daily recording may pause while a call rings so the calling app can use the microphone first. Listen-only meetings, a muted microphone or overlapping calls can leave you with one side or no recording. Before an important meeting, try a short call with consent. Check that you can hear each other during the call and that both voices are audible on playback.
+Results depend on your phone, app version and audio device. Daily recording may pause while a call rings so the calling app can use the microphone first. Before an important meeting, try a short call with consent. Check that you can hear each other during the call and that both voices are audible on playback.
+
+#### Listening and switching audio devices
+
+- **Joining with your mic on** starts recording automatically once connected. If you mute later, Tacit can keep recording the same meeting’s playback while it can still identify it. It tries to resume both sides when you unmute. If the notification says **Mic released**, Tacit gives the call priority and only tries to record the other side for the rest of this call.
+- **Joining with your mic off** can sound like waiting for someone to answer. Once you have joined, look for **Record meeting audio** in the Tacit notification. Tap it to start recording from that point. Playback duration alone cannot start recording. If you see neither the action nor a recording status, Tacit may have missed the meeting.
+- **Switching headphones, Bluetooth or speaker** can leave gaps. Tacit only resumes if it can identify the same call. Overlapping calls, prolonged disconnects and audio device changes can interrupt recording. Missed audio cannot be recovered.
+- **Check playback** if a recording shows a warning about a quiet side, prolonged silence or missing audio. Signal levels alone cannot tell you whether both voices are clear.
 
 #### Stopping and troubleshooting
 
 - **Developer options is missing.** Find **Build number** in your phone’s settings and tap it seven times. The [Android guide](https://developer.android.com/studio/debug/dev-options) lists locations by model. On the [Xiaomi 14T](https://www.mi.com/global/support/faq/details/KA-503361/), tap **Settings › About phone › OS version** seven times, then open **Settings › Additional settings › Developer options**.
 - **The code or notification expired.** Tacit waits up to three minutes for a reply. If the notification is gone, return to Tacit and tap **Open settings to pair** again. In Wireless debugging, open a new pairing dialog and use the new code.
-- **To stop**, turn the switch off or tap **Stop auto-recording** in the ongoing notification. Daily recording continues. To revoke debugging access, forget Tacit in **Wireless debugging**, then disable wireless debugging.
-- **If recording is interrupted**, tap the alert to return to the switch. Turn it on again after pausing daily recording, losing permission, an app process exit or a phone restart. Resuming daily recording or opening an alert cannot turn call recording back on. Missed audio cannot be recovered.
-- **If a port cannot be found**, check trusted Wi-Fi and wireless debugging. For manual pairing, enter the port and code shown together in the pairing dialog. Use split screen to keep the dialog open. For a connection, choose **Enter port manually** and use the number at the end of **IP address and port** on the main Wireless debugging page. The two ports serve different purposes.
-- **If there’s no transcript**, check **Untranscribed recordings** for that day. Automatic transcription requires at least 20 seconds of speech recognized as yours in a conversation. Your audio retention, transcription service and transcript sync settings apply.
+- **To stop**, turn the switch off or tap **Stop auto-recording** in the ongoing notification. Swiping the notification away keeps recording on. Daily recording continues. To revoke debugging access, forget Tacit in **Wireless debugging**, then disable wireless debugging.
+- **If recording is interrupted**, tap the notification to check the switch. If needed, allow microphone access and recording notifications. For wireless debugging, wait until **IP address and port** appears, then return to Tacit. If you’re turning the switch on manually, tap **Retry and turn on auto-recording**. If you removed Tacit from paired devices, select **Pair again**.
+- **If a port cannot be found**, check trusted Wi-Fi and wireless debugging. If the notification asks for a pairing port, keep the pairing dialog open. Reply with the number after the colon in that dialog, a space and the six-digit code. Use split screen if the notification is unavailable. For a connection, choose **Enter port manually** and use the number at the end of **IP address and port** on the main Wireless debugging page. The two ports serve different purposes.
+- **If there’s no transcript**, check **Untranscribed recordings** for that day. If Tacit detected speech but got no readable words, you can still play the retained clip there. If it detected no speech at all, you may see a notification without a playable clip. Calls recorded in 0.25.0 still need 20 seconds of speech recognized as yours or a manual request to transcribe.
 
 ### How Android recording works
 
 Daily recording on Android uses the microphone. It does not read your screen, SMS, call logs, photos, files, location, or calendar. Camera permission is requested only when you scan a pairing code.
 
 - Android doesn't let an app turn the microphone back on by itself after the phone restarts or Tacit updates. If recording was on, Tacit posts a **Recording stopped** notification; tap it to keep recording. If Android stops recording at other times, reopen Tacit to resume. You can stop recording from Settings or from the notification. If your phone often stops recording in the background, check **Settings › Background operation**.
-- Daily recording pauses while audio plays through the phone's speaker and the home screen shows why. You can use headphones or Bluetooth to keep recording. Tacit filters out music and singing on the phone.
+- When media plays through a speaker, daily recording pauses. Tacit tries to identify the output in use. A connected headset alone does not guarantee that playback is private. Some phones only report connected devices. Tacit keeps the last verified audio before a switch and filters music and singing on the phone.
+- Stopping daily recording ends that conversation, even if you start again right away. Tacit finishes saving the audio already captured. A brief microphone interruption can still be part of the same conversation within ten minutes. A confirmed call or meeting stays separate from the conversations before and after it.
+- If Tacit couldn’t save audio, the home screen shows when and how much was lost. Saving can resume while the notice is still visible. Tap **Got it** to dismiss it. The missing audio can’t be recovered.
 - Under **Settings › Speech transcription › My voice**, you can review or undo voice confirmations on this phone, including while paired. Supported Snapdragon 8 Gen 3 devices also offer **Chip-accelerated transcription**.
 
 On the phone that recorded a conversation, expand a speaker's turn and tap a sentence to hear the matching original audio if the clip is still available. Overlapping or redacted lines can still be read. Transcripts remain readable after the original audio expires or is cleared. Use **Settings › Original audio retention** to change the retention period on this phone at any time. Tacit asks for confirmation if shortening it would delete clips.

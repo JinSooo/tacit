@@ -6,7 +6,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.ShortBuffer
 
-internal data class CallSession(val uid: Int, val micSession: Int)
+internal data class CallSession(val uid: Int, val micSession: Int?)
 
 /** A ringtone can have a voice player. Playback and input must belong to the same selected app. */
 internal data class CallSignals(
@@ -15,16 +15,23 @@ internal data class CallSignals(
     val microphone: CallSession?,
     val micSilenced: Boolean,
     val conflictingVoice: Boolean,
+    val playerId: Int? = null,
 ) {
     val connected get() = communication && player != null && player == microphone?.uid && !micSilenced && !conflictingVoice
     val idle get() = !communication && player == null && microphone == null && !conflictingVoice
     fun matches(session: CallSession) = connected && microphone == session
+    fun listening(): ListenOffer? {
+        if (!communication || conflictingVoice || player == null || playerId == null ||
+            microphone != null && (microphone.uid != player || !micSilenced)) return null
+        return ListenOffer(player, playerId)
+    }
 }
 
 /** One observation of Android audio state. No content, recording history or package names. */
 internal class CallObservation(private val selected: Set<Int>) {
     private var microphone: CallSession? = null
     private var player: Int? = null
+    private var playerId: Int? = null
     private var silenced = false
     private var conflict = false
 
@@ -40,13 +47,15 @@ internal class CallObservation(private val selected: Set<Int>) {
         silenced = silenced || muted
     }
 
-    fun voicePlayer(uid: Int) {
+    fun voicePlayer(uid: Int, id: Int? = null) {
         if (uid !in selected || player != null && player != uid) conflict = true
+        // Multiple players under one UID cannot identify a single listen-only meeting.
+        playerId = if (player == null) id?.takeIf { it > 0 } else null
         player = uid
     }
 
     fun signals(communication: Boolean, phone: Boolean) = CallSignals(communication, player, microphone, silenced,
-        phone || conflict || (microphone != null && player != null && microphone?.uid != player))
+        phone || conflict || (microphone != null && player != null && microphone?.uid != player), playerId)
 }
 
 /** Require idle after opt-in or a conflict. Between clean calls we can also
@@ -65,6 +74,23 @@ internal class CallGate {
     private var requestAnswered = false
     var yieldTo: Int? = null
         private set
+    private var listening: ListenOffer? = null
+    private var listeningSince = 0L
+    var listenOffer: ListenOffer? = null
+        private set
+
+    // The same Android signals describe both ringback and a meeting joined without a microphone.
+    // A delay only suppresses fleeting prompts. It never authorizes a recording.
+    fun acceptListening(offer: ListenOffer, signal: CallSignals, now: Long): CallSession? {
+        val valid = offer === listenOffer && signal.listening() == offer
+        listening = null
+        listenOffer = null
+        if (!valid) {
+            observeTransition(signal, now)
+            return null
+        }
+        return answered(CallSession(offer.uid, null))
+    }
 
     // Closing the playback tap can take longer than a player switch.
     // Preserve the first mismatch, including a conflict that might disappear
@@ -82,19 +108,27 @@ internal class CallGate {
     ): CallSession? {
         observeTransition(signals, now)
         yieldMicrophone(signals, now, pendingVoice)
-        val mic = signals.microphone.takeIf { signals.connected && (armed || signals.player == nextPlayer) }
-        if (mic != null && mic == candidate) {
-            armed = false
-            previousCall = mic
-            transferFrom = mic.uid
-            nextPlayer = null
-            if (request == mic.uid) requestAnswered = true
-            quietSince = null
-            candidate = null
-            return mic
+        val remote = signals.listening()?.takeIf { (armed || it.uid == nextPlayer) && it.uid != previousCall?.uid }
+        if (remote != listening) {
+            listening = remote
+            listeningSince = now
         }
+        listenOffer = listening?.takeIf { now - listeningSince >= 3_000 }
+        val mic = signals.microphone.takeIf { signals.connected && (armed || signals.player == nextPlayer) }
+        if (mic != null && mic == candidate) return answered(mic)
         candidate = mic
         return null
+    }
+
+    private fun answered(session: CallSession): CallSession {
+        armed = false
+        previousCall = session
+        transferFrom = session.uid
+        nextPlayer = null
+        if (request == session.uid) requestAnswered = true
+        quietSince = null
+        candidate = null
+        return session
     }
 
     private fun yieldMicrophone(signals: CallSignals, now: Long, pendingVoice: Int?) {
@@ -179,19 +213,35 @@ internal const val BEGIN = 1
 internal const val SAMPLES = 2
 internal const val END = 3
 internal const val PREPARE = 5
+internal const val LISTEN_SAMPLES = 6
+internal const val HOLD = 7
+internal const val GAP = 8
+internal const val CUT = 9
+internal const val OFFER = 10
+internal const val INPUT_LOST = 11
+internal const val MIC_RELEASED = 12
+internal const val MAX_GAP_FRAMES = 250 // A longer outage cannot be hidden in a resumed recording.
 
-internal enum class CallLevels { Both, MicrophoneOnly, PlaybackOnly, Quiet, TooShort }
+internal enum class CallLevels { Both, Listening, MicrophoneOnly, PlaybackOnly, Partial, Quiet, TooShort }
+internal enum class CallChannels { Duplex, Listening, MicReleased }
 
 /** Count significant, varying signal in each original channel, before mixing.
- * Five 20 ms frames above roughly -60 dBFS reject isolated clicks and DC bias.
+ * Require at least five varying frames and more evidence as a call gets longer.
+ * Track sustained one-sided stretches even after both channels have been heard.
  * These are level hints, not proof of speech, speakers or intelligibility.
  */
 private class ChannelActivity {
-    private var frames = 0
-    val detected get() = frames >= 5
+    var expected = 0L
+        private set
+    private var frames = 0L
+    private var quiet = 0L
+    private var opposite = 0L
+    var dropout = false
+        private set
+    val detected get() = frames >= (expected / 200).coerceIn(5L, 50L)
 
-    fun add(pcm: ShortBuffer, offset: Int) {
-        if (detected) return
+    fun add(pcm: ShortBuffer, offset: Int): Boolean {
+        expected++
         var sum = 0L
         var squares = 0L
         repeat(CALL_FRAME) {
@@ -199,7 +249,21 @@ private class ChannelActivity {
             sum += sample
             squares += sample * sample
         }
-        if (squares * CALL_FRAME - sum * sum >= 32L * 32 * CALL_FRAME * CALL_FRAME) frames++
+        if (squares * CALL_FRAME - sum * sum < 32L * 32 * CALL_FRAME * CALL_FRAME) return false
+        frames++
+        return true
+    }
+
+    fun compare(present: Boolean, other: Boolean) {
+        if (present) {
+            quiet = 0
+            opposite = 0
+        } else {
+            quiet++
+            if (other) opposite++
+            // Two minutes with no signal here, at least five seconds on the other lane.
+            if (quiet >= 6_000 && opposite >= 250) dropout = true
+        }
     }
 }
 
@@ -212,6 +276,8 @@ internal class CallTrialAudio(
     private val begin: (uid: Int) -> Unit,
     private val keepTail: () -> Boolean = enabled,
     private val waiting: (uid: Int?) -> Unit = {},
+    private val offer: (ListenOffer) -> Unit = { error("Unexpected offer") },
+    private val channels: (CallChannels) -> Unit = {},
     private val save: (pcm: ShortArray, firstFrame: Long, final: Boolean) -> Unit,
 ) {
     fun receive(stream: InputStream): CallLevels {
@@ -222,8 +288,23 @@ internal class CallTrialAudio(
         val pcm = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
         val clip = ShortArray(SAMPLE_RATE * AUDIO_CLIP_SECONDS)
         var connected = false
+        var mode = CallChannels.Duplex
+        var gap = 0
+        var pendingGap = 0
+        var lost = false
+        var inputLost = false
+        var quietFrames = 0
+        var extendedSilence = false
+        var received = 0L
         var used = 0
         var first = 0L
+        fun flushFull() {
+            if (used != clip.size) return
+            used = 0
+            save(clip, first, false)
+            first += clip.size
+            clip.fill(0)
+        }
         try {
             while (enabled()) {
                 val op = input.readUnsignedByte()
@@ -234,6 +315,12 @@ internal class CallTrialAudio(
                         val source = if (op == PREPARE) input.readInt().also { check(it > 0) } else null
                         if (enabled()) waiting(source)
                     }
+                    OFFER -> {
+                        check(!connected)
+                        val request = ListenOffer(input.readInt(), input.readInt())
+                        check(request.uid > 0 && request.playerId > 0 && enabled())
+                        offer(request)
+                    }
                     BEGIN -> {
                         check(!connected)
                         val uid = input.readInt()
@@ -241,26 +328,59 @@ internal class CallTrialAudio(
                         begin(uid)
                         connected = true
                     }
-                    SAMPLES -> {
+                    HOLD -> check(connected)
+                    MIC_RELEASED -> {
+                        check(connected)
+                        mode = CallChannels.MicReleased
+                        channels(mode)
+                    }
+                    INPUT_LOST -> {
+                        check(connected)
+                        inputLost = true
+                    }
+                    GAP -> {
+                        check(connected && pendingGap == 0)
+                        val length = input.readUnsignedShort()
+                        check(length in 1..MAX_GAP_FRAMES)
+                        pendingGap = length
+                    }
+                    SAMPLES, LISTEN_SAMPLES -> {
                         check(connected)
                         input.readFully(packet)
                         if (!enabled()) break
-                        microphone.add(pcm, 0)
-                        playback.add(pcm, CALL_FRAME)
+                        // A gap counts only between received packets. A hangup or a broken
+                        // pipe while waiting can never create a new, silent recording.
+                        if (pendingGap > 0) {
+                            gap += pendingGap
+                            if (received > 0) repeat(pendingGap) {
+                                used += CALL_FRAME
+                                flushFull()
+                            }
+                            pendingGap = 0
+                        }
+                        val remoteOnly = op == LISTEN_SAMPLES || mode == CallChannels.MicReleased
+                        if (mode != CallChannels.MicReleased && remoteOnly != (mode == CallChannels.Listening)) {
+                            mode = if (remoteOnly) CallChannels.Listening else CallChannels.Duplex
+                            channels(mode)
+                        }
+                        received += CALL_FRAME
+                        val near = !remoteOnly && microphone.add(pcm, 0)
+                        val far = playback.add(pcm, CALL_FRAME)
+                        if (near || far) quietFrames = 0
+                        else if (++quietFrames >= 6_000) extendedSilence = true
+                        // A deliberate mute is not a silent interval on an expected input.
+                        microphone.compare(near || remoteOnly, far)
+                        playback.compare(far, near)
                         for (i in 0 until CALL_FRAME) {
-                            val sum = pcm[i] + pcm[CALL_FRAME + i]
+                            val sum = (if (remoteOnly) 0 else pcm[i].toInt()) + pcm[CALL_FRAME + i]
                             clip[used++] = sum.coerceIn(-32768, 32767).toShort()
                         }
                         packet.fill(0)
-                        if (used == clip.size) {
-                            used = 0
-                            save(clip, first, false)
-                            first += clip.size
-                            clip.fill(0)
-                        }
+                        flushFull()
                     }
-                    END -> {
+                    END, CUT -> {
                         check(connected)
+                        lost = op == CUT
                         break
                     }
                     else -> error("Invalid call frame")
@@ -270,14 +390,21 @@ internal class CallTrialAudio(
             packet.fill(0)
             // As with the microphone, a complete frame in a short tail can finish an earlier word.
             try {
-                if (used > 0 && (first > 0L || used >= MIN_VOICE_SAMPLES) && keepTail()) {
+                if (used > 0 && (first > 0L || received >= MIN_VOICE_SAMPLES) && keepTail()) {
                     val tail = clip.copyOf(used)
                     try { save(tail, first, true) } finally { tail.fill(0) }
                 }
             } finally { clip.fill(0) }
         }
         return when {
-            first == 0L && used < MIN_VOICE_SAMPLES -> CallLevels.TooShort
+            received < MIN_VOICE_SAMPLES -> CallLevels.TooShort
+            !microphone.detected && !playback.detected -> CallLevels.Quiet
+            lost || extendedSilence || gap >= 10 -> CallLevels.Partial
+            mode == CallChannels.MicReleased && !microphone.detected -> CallLevels.PlaybackOnly
+            mode == CallChannels.MicReleased || inputLost && (microphone.detected || microphone.expected == 0L) -> CallLevels.Partial
+            microphone.expected * CALL_FRAME < MIN_VOICE_SAMPLES && playback.detected && !microphone.detected ->
+                CallLevels.Listening
+            microphone.detected && playback.detected && (microphone.dropout || playback.dropout) -> CallLevels.Partial
             microphone.detected && playback.detected -> CallLevels.Both
             microphone.detected -> CallLevels.MicrophoneOnly
             playback.detected -> CallLevels.PlaybackOnly

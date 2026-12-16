@@ -7,6 +7,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import top.jinso.tacit.audio.AudioSpeaker
 import top.jinso.tacit.audio.AudioState
+import top.jinso.tacit.audio.AudioSaveGap
 import top.jinso.tacit.audio.SpeechModelTarget
 import top.jinso.tacit.audio.SpeechPreparationPhase
 import top.jinso.tacit.audio.SpeechPreparationState
@@ -14,6 +15,16 @@ import top.jinso.tacit.sources.Sources
 
 class RecordingNoticeTest {
     private val strings = TestStrings(AppLang.ZH)
+    @Test fun aRecoveredOrStoppedRecorderStillShowsExactlyHowMuchAudioWasLost() {
+        val missing = listOf(AudioSaveGap(60_000, 90_000), AudioSaveGap(120_000, 127_000))
+        for (running in listOf(true, false)) {
+            val state = AudioState(running, true, null, missing)
+            val notice = recordingNotice(state, running, true, false, false, strings)
+            assertEquals(RecordingNotice.Unsaved(missing), notice)
+        }
+        val label = UiFormat(strings, AppLang.ZH, true, java.time.ZoneOffset.UTC).missingRecording(missing)
+        assertTrue(label, label.contains("00:01:00") && label.contains("00:02:07") && label.contains("37 秒"))
+    }
     @Test fun microphoneDenialKeepsOneRecoveryActionUntilAccessIsRestored() {
         val off = AudioState(recording = false, modelsReady = false, message = null)
         fun notice(granted: Boolean, known: Boolean, blocked: Boolean) = recordingNotice(

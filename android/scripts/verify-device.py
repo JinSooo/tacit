@@ -16,6 +16,8 @@ HARDWARE_SKIPS = {
     'qnnProcessDeathFallsBackToCpuWithoutLosingSpeech': 'HTP evidence requires the exact SM8650 phone',
     'sm8650ActuallyExecutesHtpAndRecognizesTailBeyondThirtySeconds': 'HTP evidence requires the exact SM8650 phone',
     'unsupportedSocKeepsCpuSpeechWorking': 'This check is for a non-SM8650 device',
+    'routedSpeakerPlaybackPausesDailyCollectionAndStoppingItLetsCollectionResume':
+        'Synthetic speaker playback requires an Android emulator',
 }
 
 

@@ -195,8 +195,8 @@ import java.util.concurrent.CompletableFuture
     val manualTranscriptions by audio.manualTranscriptions.collectAsState()
     val toggleSample = rememberSampleToggle(audio, notify)
     var sheetMessage by remember { mutableStateOf<String?>(null) }
-    val toggleConversationSample: (String) -> Unit = { conversationId ->
-        val loading = audio.playConversationSample(conversationId)
+    val toggleConversationSample: (AudioConversationRow) -> Unit = { scene ->
+        val loading = audio.playConversationSample(scene.conversationId, scene.untranscribedClipIds.toSet())
         scope.launch {
             try { withContext(Dispatchers.IO) { loading.get() } }
             catch (error: CancellationException) { throw error }
@@ -208,8 +208,13 @@ import java.util.concurrent.CompletableFuture
         }
     }
     // Each day has its own cards, so a sample playing for the old day would keep going with no stop button in sight.
-    var showUntranscribed by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(day) { audio.stopSamplePlayback(); showUntranscribed = false; sheetMessage = null }
+    var untranscribedDay by rememberSaveable { mutableStateOf<Long?>(null) }
+    val showUntranscribed = untranscribedDay == day.toEpochDay()
+    LaunchedEffect(day) {
+        audio.stopSamplePlayback()
+        if (untranscribedDay != day.toEpochDay()) untranscribedDay = null
+        sheetMessage = null
+    }
     val voice = myVoiceOverview(speakers, recorded?.hasLocalVoice == true)
     val candidate = voice.candidate
     val today = clock.today
@@ -221,6 +226,8 @@ import java.util.concurrent.CompletableFuture
             .groupBy { Instant.ofEpochMilli(it.untranscribedStart ?: it.start).atZone(zone).toLocalDate() }
             .mapValues { (_, list) -> list.sortedByDescending { it.untranscribedStart ?: it.start } }
     }
+    val expiring = rememberAudioExpirations(audio, untranscribedByDay, recorded?.oldestUnprocessedCapture,
+        audio.retentionDays(), clock, resumed)
     val availableDays = (local.keys + untranscribedByDay.keys + timeline.keys).filterTo(mutableSetOf()) { it <= today }
     val earlier = availableDays.filter { it < day }.maxOrNull()
     val later = availableDays.filter { it > day }.minOrNull()
@@ -329,10 +336,24 @@ import java.util.concurrent.CompletableFuture
             microphoneKnown = microphoneBlocked != null || app.prefs.microphonePermissionKnown,
             microphoneBlocked = microphoneBlocked == true,
             waitingForVoice = voiceConfirmationWaiting(state.modelsReady, recorded?.hasRecordedSpeech == true, voice),
+            expiring = expiring.first,
         )
         if (notice != null) item(key = "notice") {
             Box(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) {
                 when (notice) {
+                    is RecordingNotice.Expiring -> ExpiringRecordingNotice(
+                        notice.recording, state.modelsReady, busy, onOpenSettings,
+                        onStart = startRecording.takeIf { microphoneGranted && !state.recording && !app.prefs.audioCaptureWanted },
+                    ) { target ->
+                        sheetMessage = null
+                        untranscribedDay = target.toEpochDay()
+                        if (target != day) onDay(target)
+                    }
+                    is RecordingNotice.Unsaved -> NoticeAction(
+                        format.missingRecording(notice.gaps), null,
+                        strings.text(R.string.recording_gap_dismiss), !busy,
+                        { audio.dismissSaveGaps(notice.gaps) },
+                    )
                     is RecordingNotice.Microphone -> NoticeAction(
                         strings.text(R.string.microphone_ungranted_recording), null,
                         strings.text(if (notice.blocked) R.string.go_to_system_settings else R.string.request_microphone_again),
@@ -489,6 +510,13 @@ import java.util.concurrent.CompletableFuture
                             entry.segment.item, Modifier, visible, dim = (line as TimelineLine.Row).dim,
                         ) { onTimelineItem(entry, day, visibleDevice) }
                     }
+                    if (entry is PhoneTimelineEntry.Shared) {
+                        entry.localRows.mapNotNull { it.callWarning }.distinct().forEach { warning ->
+                            Caption(strings.text(warning.message),
+                                Modifier.padding(start = format.timelineInset.dp, end = 12.dp, bottom = 12.dp),
+                                color = tacitColors.attention)
+                        }
+                    }
                     if (line.key == hintKey && editHints.shouldShow(EditHints.Kind.TIMELINE, hasEditableActivity)) {
                         EditHintLabel(
                             editHints, EditHints.Kind.TIMELINE, dayVisible,
@@ -502,7 +530,7 @@ import java.util.concurrent.CompletableFuture
         if (untranscribed.isNotEmpty()) item(key = "untranscribed-$day") {
             UntranscribedAction(untranscribed.size, entries.isNotEmpty(), Modifier.itemMotion(this)) {
                 sheetMessage = null
-                showUntranscribed = true
+                untranscribedDay = day.toEpochDay()
             }
         }
         staleSync?.takeIf { day == today }?.let { instant ->
@@ -525,7 +553,9 @@ import java.util.concurrent.CompletableFuture
         }
         }
     }
-    val untranscribedForDay = untranscribedByDay[day].orEmpty()
+    val untranscribedForDay = remember(day, untranscribedByDay, expiring.deadlines) {
+        untranscribedByDay[day].orEmpty().sortedBy { expiring.deadlines[it.conversationId] ?: Long.MAX_VALUE }
+    }
     LaunchedEffect(untranscribedForDay, playingSpeaker, showUntranscribed) {
         if (!showUntranscribed) return@LaunchedEffect
         val activeKeys = untranscribedForDay.mapTo(HashSet()) { conversationPlaybackKey(it.conversationId) }
@@ -535,20 +565,23 @@ import java.util.concurrent.CompletableFuture
         }
         if (untranscribedForDay.isEmpty()) {
             audio.stopPlayback()
-            showUntranscribed = false
+            untranscribedDay = null
             sheetMessage = null
         }
     }
     if (showUntranscribed && untranscribedForDay.isNotEmpty()) {
         UntranscribedAudioSheet(
             scenes = untranscribedForDay,
+            expiring = expiring.deadlines,
             voice = voice,
             modelsReady = state.modelsReady,
             busy = busy,
             playingKey = playingSpeaker,
             statuses = manualTranscriptions,
             statusMessage = sheetMessage,
-            onTogglePlay = toggleConversationSample,
+            onTogglePlay = { id ->
+                untranscribedForDay.firstOrNull { it.conversationId == id }?.let(toggleConversationSample)
+            },
             onTranscribe = { scene ->
                 audio.stopPlayback()
                 scope.launch {
@@ -618,7 +651,7 @@ import java.util.concurrent.CompletableFuture
             },
             onDismiss = {
                 audio.stopPlayback()
-                showUntranscribed = false
+                untranscribedDay = null
                 sheetMessage = null
             },
         )
@@ -779,6 +812,8 @@ internal sealed interface RecordingNotice {
     ) : RecordingNotice
 
     data class Microphone(val blocked: Boolean) : RecordingNotice
+    data class Unsaved(val gaps: List<AudioSaveGap>) : RecordingNotice
+    data class Expiring(val recording: ExpiringRecording) : RecordingNotice
     enum class Models : RecordingNotice { DOWNLOAD, PREPARING, RETRY }
     data object VoiceWaiting : RecordingNotice
 }
@@ -807,10 +842,14 @@ internal fun recordingNotice(
     waitingForVoice: Boolean = false,
     microphoneKnown: Boolean = false,
     microphoneBlocked: Boolean = false,
+    expiring: ExpiringRecording? = null,
 ): RecordingNotice? = when {
     !microphoneGranted && (wanted || state.recording) ->
         RecordingNotice.Problem(strings.text(R.string.microphone_ungranted), Sources.AUDIO)
+    state.saveGaps.isNotEmpty() && (state.recording || state.message == null) ->
+        RecordingNotice.Unsaved(state.saveGaps)
     !microphoneGranted && microphoneKnown -> RecordingNotice.Microphone(microphoneBlocked)
+    expiring != null && state.message == null && (microphoneGranted || wanted) -> RecordingNotice.Expiring(expiring)
     !state.recording && !wanted && state.message == null ->
         RecordingNotice.Problem(strings.text(R.string.recording_off), start = true)
     !state.recording && state.message != null ->
@@ -858,6 +897,30 @@ internal fun RecordingStartAction(
     val strings = uiStrings()
     NoticeAction(notice.text, strings.text(R.string.recording_consent).takeIf { state.message == null },
         strings.text(R.string.turn_on), enabled, onClick, report)
+}
+
+@Composable
+internal fun ExpiringRecordingNotice(
+    target: ExpiringRecording, modelsReady: Boolean, busy: Boolean, onOpenSettings: (String) -> Unit,
+    onStart: (() -> Unit)? = null, onOpenDay: (LocalDate) -> Unit,
+) {
+    val strings = uiStrings()
+    val format = uiFormat()
+    val action = strings.text(when {
+        target.day != null -> R.string.untranscribed_view
+        !modelsReady -> R.string.untranscribed_check
+        else -> R.string.untranscribed_retention
+    })
+    val warning = strings.text(R.string.untranscribed_due_today, format.dateAndClock(target.start),
+        format.dateAndClock(target.deadline))
+    val view = {
+        if (target.day != null) onOpenDay(target.day)
+        else onOpenSettings(if (modelsReady) SettingsRoutes.RETENTION else SettingsRoutes.SPEECH)
+    }
+    // A reminder can remain for hours. Keep the normal start action available when recording is off.
+    if (onStart == null) NoticeAction(warning, null, action, !busy, view)
+    else NoticeAction(warning, strings.text(R.string.recording_consent), strings.text(R.string.turn_on), !busy,
+        onStart) { TextAction(action, onClick = view, enabled = !busy) }
 }
 
 @Composable
@@ -965,8 +1028,8 @@ private fun VoiceConfirmation(
             runCatching {
                 val runtime = AudioRuntime.get(context)
                 synchronized(runtime.lock) {
-                    runtime.sample(speaker.id)?.let { (_, start, end) ->
-                        ((end - start + SAMPLE_RATE - 1) / SAMPLE_RATE).coerceAtLeast(1)
+                    runtime.sample(speaker.id)?.let { (_, start, end, tail) ->
+                        ((end - start + (tail?.samples ?: 0) + SAMPLE_RATE - 1) / SAMPLE_RATE).coerceAtLeast(1)
                     }
                 }
             }.getOrNull()
@@ -1171,6 +1234,7 @@ internal fun RecordedConversation(
                             style = readingTextStyle, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
                 }
+                scene.callWarning?.let { Caption(strings.text(it.message), color = tacitColors.attention) }
             }
         }
         if (target != null) TacitMenu(expanded = menu, onDismissRequest = { menu = false }) {

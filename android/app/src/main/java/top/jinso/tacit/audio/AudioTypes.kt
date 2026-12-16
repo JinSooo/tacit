@@ -22,7 +22,8 @@ internal fun JSONObject.voiceprint(): Voiceprint {
 
 internal data class AudioRecordDeletion(val id: String, val sourceRef: String?)
 
-internal data class AudioState(val recording: Boolean, val modelsReady: Boolean, val message: Int?)
+internal data class AudioState(val recording: Boolean, val modelsReady: Boolean, val message: Int?,
+    val saveGaps: List<AudioSaveGap> = emptyList())
 data class AudioClip(val id: String, val start: Long, val durationMs: Long, val analyzed: Boolean,
     val conversationId: String? = null)
 data class AudioSpeaker(val id: String, val isMe: Boolean, val ignored: Boolean,
@@ -40,6 +41,19 @@ enum class ManualTranscriptionStatus {
     FAILED,
 }
 
+/** Display-only. These values never authorize transcription or modify retention. */
+data class UntranscribedInfo(
+    val firstCapture: Long,
+    val mySpeechMillis: Long,
+    val state: State,
+) {
+    // A failed part needs an action even if a different part is running.
+    enum class State { PREVIEW_ONLY, WAITING, NO_WORDS, QUEUED, RETRYING, TRANSCRIBING, FAILED }
+    val important get() = state != State.WAITING || mySpeechMillis > 0
+    val pending get() = state == State.QUEUED || state == State.RETRYING ||
+        state == State.TRANSCRIBING || state == State.FAILED
+}
+
 data class AudioConversation(
     val id: String,
     val start: Long,
@@ -54,6 +68,9 @@ data class AudioConversation(
     val untranscribedStart: Long? = null,
     val untranscribedEnd: Long? = null,
     val untranscribedClipIds: List<String> = emptyList(),
+    val callWarning: CallAudioWarning? = null,
+    val callWithoutText: Boolean = false,
+    val untranscribedInfo: UntranscribedInfo? = null,
 )
 
 /** Pure policy, independently testable without microphone/native libraries. */
@@ -62,7 +79,8 @@ internal object AudioPolicy {
     private val privateOutputs = setOf(
         android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
         android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-        android.media.AudioDeviceInfo.TYPE_USB_HEADSET, 26 /* TYPE_BLE_HEADSET */, 27 /* TYPE_BLE_SPEAKER */,
+        android.media.AudioDeviceInfo.TYPE_USB_HEADSET, android.media.AudioDeviceInfo.TYPE_HEARING_AID,
+        26 /* TYPE_BLE_HEADSET */,
     )
     /**
      * AudioSet indices from class_labels_indices.csv. Calibrated on this phone's retained audio (2026-11-21): real
@@ -77,8 +95,9 @@ internal object AudioPolicy {
     private const val VOCAL_MUSIC = 254
     private const val SONG = 266
     /** The phone playing video or music aloud would be recorded as other people's voices, so capture pauses. */
-    fun speakerPlayback(musicActive: Boolean, outputTypes: Collection<Int>) =
-        musicActive && outputTypes.none { it in privateOutputs }
+    fun speakerPlayback(musicActive: Boolean, outputTypes: Collection<Int>, routed: Collection<Int> = emptyList()) =
+        musicActive && if (routed.isNotEmpty()) routed.any { it !in privateOutputs }
+        else outputTypes.none { it in privateOutputs }
     fun candidate(conversations: Int, seconds: Double) = (conversations >= 2 && seconds >= 15) || seconds >= 45
     fun adjacent(previousEnd: Long, nextStart: Long, previousContext: String, context: String) =
         previousContext == context && nextStart >= previousEnd && nextStart - previousEnd <= CONVERSATION_GAP_MS
@@ -104,7 +123,13 @@ internal object AudioPolicy {
     }
     fun cosine(a: FloatArray, b: FloatArray): Double =
         if (a.size != b.size || a.isEmpty()) -1.0 else a.indices.sumOf { a[it].toDouble() * b[it] }
-    fun expired(start: Long, now: Long, days: Int) = days > 0 && start < now - days * 86_400_000L
+    // Retention includes the instant exactly N days after the first recorded sample.
+    fun expiresAt(start: Long, days: Int): Long? {
+        if (days <= 0) return null
+        val duration = days * 86_400_000L + 1
+        return if (start <= Long.MAX_VALUE - duration) start + duration else null
+    }
+    fun expired(start: Long, now: Long, days: Int) = expiresAt(start, days)?.let { now >= it } == true
 
     /** Zero means the change can be saved without asking to delete existing original audio. */
     fun shorteningDeletionCount(currentDays: Int, newDays: Int, now: Long, clipStarts: Sequence<Long>): Int {

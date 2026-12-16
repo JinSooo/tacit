@@ -44,7 +44,21 @@ internal object CallTrialShell {
             // The next caller can request focus while the previous player is still
             // winding down. Check only while waiting, never as part of connected().
             val pending = if (signal.conflictingVoice) null else monitor.requestingVoice()
-            val session = gate.start(signal, pendingVoice = pending)
+            val now = SystemClock.elapsedRealtime()
+            var session = gate.start(signal, now, pending)
+            val offer = gate.listenOffer
+            if (offer != null) {
+                output.offerListening(offer)
+                when (socket.inputStream.read()) {
+                    BEGIN -> session = gate.acceptListening(offer, monitor.signals(), SystemClock.elapsedRealtime())
+                    WAITING -> Unit
+                    else -> error("Invalid listen response")
+                }
+                if (session == null) {
+                    Thread.sleep(100)
+                    continue
+                }
+            }
             if (session == null) {
                 val uid = gate.yieldTo
                 if (uid == null) output.write(WAITING) else output.prepareCall(uid)
@@ -55,33 +69,40 @@ internal object CallTrialShell {
             }
             output.beginCall(session.uid)
             check(socket.inputStream.read() == BEGIN)
-            fun connected() = gate.continues(session, monitor.signals())
-            if (connected()) VoicePlaybackTap(session.uid).use { tap ->
-                if (connected()) record(tap, ::connected, output)
+            val stream = CallStream(session, signal.playerId, gate, output, monitor::signals, SystemClock::elapsedRealtime)
+            var tap: VoicePlaybackTap? = null
+            try {
+                stream.run { listening, packets, active ->
+                    val playback = tap ?: VoicePlaybackTap(session.uid).also { tap = it }
+                    if (active()) record(playback, active, packets, listening, stream::yieldMicrophone)
+                }
+            } finally {
+                tap?.close()
             }
-            output.write(END)
         }
     }
 
     @RequiresApi(34)
     @SuppressLint("MissingPermission") // Only reached from the authorized shell. Tacit also checks its own grant.
-    private fun record(tap: VoicePlaybackTap, connected: () -> Boolean, output: OutputStream) {
+    private fun record(tap: VoicePlaybackTap, connected: () -> Boolean, output: OutputStream,
+        listening: Boolean, blocked: () -> Unit) {
         val remote = tap.remote()
         try {
             if (!connected()) return
-            remote.startRecording()
+            try { remote.startRecording() } catch (_: IllegalStateException) { throw PlaybackLost() }
             if (!connected()) return
-            check(remote.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+            if (remote.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw PlaybackLost()
             // A busy input must never make us retry against the caller. The
             // app-specific playback tap can still deliver the other side.
-            var local = try {
+            var local = if (listening) null else try {
                 AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.MIC)
                     .setAudioFormat(voiceFormat(input = true)).setPrivacySensitive(false)
                     .setBufferSizeInBytes(SAMPLE_RATE).build()
-            } catch (_: UnsupportedOperationException) { null }
+            } catch (_: UnsupportedOperationException) { blocked(); null }
             fun giveBack() {
                 local?.release()
                 local = null
+                blocked()
             }
             try {
                 if (!connected()) return
@@ -91,7 +112,7 @@ internal object CallTrialShell {
                         if (mic.recordingState != AudioRecord.RECORDSTATE_RECORDING) giveBack()
                     } catch (_: IllegalStateException) { giveBack() }
                 }
-                VoiceFrames(output).use { frames ->
+                VoiceFrames(output, listening = local == null).use { frames ->
                     var checkAt = 0L
                     val dropInput = ::giveBack
                     while (true) {
@@ -104,9 +125,14 @@ internal object CallTrialShell {
                         if (!frames.pump(local, remote, now, dropInput)) Thread.sleep(5)
                     }
                 }
-            } finally { giveBack() }
+            } finally { local?.release() }
         } finally { remote.release() }
     }
+}
+
+internal fun OutputStream.offerListening(offer: ListenOffer) {
+    write(OFFER)
+    DataOutputStream(this).apply { writeInt(offer.uid); writeInt(offer.playerId) }
 }
 
 internal fun OutputStream.prepareCall(uid: Int) {
@@ -133,15 +159,17 @@ private const val STALL_MS = 1_500L
 internal class VoiceFrames(
     private val output: OutputStream,
     start: Long = SystemClock.elapsedRealtime(),
+    listening: Boolean = false,
 ) : Closeable {
     private val samples = ShortArray(CALL_FRAME * 2)
-    private val packet = ByteArray(1 + CALL_BYTES).apply { this[0] = SAMPLES.toByte() }
+    private val packet = ByteArray(1 + CALL_BYTES).apply { this[0] = (if (listening) LISTEN_SAMPLES else SAMPLES).toByte() }
     private val payload = ByteBuffer.wrap(packet, 1, CALL_BYTES).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
     private var near = 0
     private var far = 0
     private var lastNear = start
     private var lastFar = start
     private var readySince: Long? = null
+    private var incomplete = 0
     var sent = 0
         private set
 
@@ -165,12 +193,16 @@ internal class VoiceFrames(
         read: (mic: Boolean, samples: ShortArray, offset: Int, length: Int) -> Int,
     ): Boolean {
         if (far < CALL_FRAME) {
-            val n = read(false, samples, CALL_FRAME + far, CALL_FRAME - far)
-            check(n >= 0) { "Playback input lost" }
+            val n = try {
+                read(false, samples, CALL_FRAME + far, CALL_FRAME - far)
+            } catch (_: IllegalStateException) {
+                throw PlaybackLost()
+            }
+            if (n < 0) throw PlaybackLost()
             if (n > 0) lastFar = now
             far += n
         }
-        check(now - lastFar < STALL_MS) { "Playback input stalled" }
+        if (now - lastFar >= STALL_MS) throw PlaybackLost()
         var mic = hasMic
         if (mic && near < CALL_FRAME) {
             val n = try {
@@ -196,6 +228,11 @@ internal class VoiceFrames(
             if (now - since < 20) return false
         }
         readySince = null
+        // A short read on one lane can recover without killing AudioRecord. Count
+        // missing frames, not silence: even a completely quiet input supplies PCM.
+        if (mic && (near < CALL_FRAME || far < CALL_FRAME)) {
+            if (++incomplete == 10) output.write(INPUT_LOST)
+        } else incomplete = 0
         payload.rewind()
         payload.put(samples)
         try { output.write(packet) } finally {

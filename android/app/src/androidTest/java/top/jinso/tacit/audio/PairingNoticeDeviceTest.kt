@@ -76,6 +76,36 @@ class PairingNoticeDeviceTest {
         }
     }
 
+    @Test fun portFallbackDoesNotReuseOrAcceptACodeOnlyReply() {
+        if (Build.HARDWARE != "ranchu" || Build.VERSION.SDK_INT < 34) return
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val window = PhoneTrial.window
+        val request = PairingNotice(app, withPort = true)
+        try {
+            val notification = request.build()
+            assertEquals(Notification.VISIBILITY_SECRET, notification.visibility)
+            assertTrue(notification.flags and Notification.FLAG_LOCAL_ONLY != 0)
+            val reply = notification.actions.single()
+            assertTrue(reply.isAuthenticationRequired)
+            val paired = PhoneTrial.paired(app)
+            checkNotNull(window.begin(null, replyId = request.id, close = request::dismiss))
+            val message = Intent()
+            RemoteInput.addResultsToIntent(reply.remoteInputs, message, Bundle().apply {
+                putCharSequence(PAIR_REPLY, "123456")
+            })
+            reply.actionIntent.send(app, 0, message)
+            val deadline = SystemClock.elapsedRealtime() + 3_000L
+            while (window.state.value == TrialStage.EnterCode &&
+                SystemClock.elapsedRealtime() < deadline) Thread.sleep(25)
+            assertEquals(TrialStage.PairFailed, window.state.value)
+            assertEquals(paired, PhoneTrial.paired(app))
+            assertThrows(PendingIntent.CanceledException::class.java) { reply.actionIntent.send(app, 0, message) }
+        } finally {
+            window.cancel()
+            request.dismiss()
+        }
+    }
+
     @Test fun replyReachesThisRequestButCannotPairIfDiscoveryIsUnavailable() {
         if (Build.HARDWARE != "ranchu" || Build.VERSION.SDK_INT < 34) return
         val app = InstrumentationRegistry.getInstrumentation().targetContext

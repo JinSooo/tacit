@@ -85,7 +85,9 @@ internal fun rememberRecordedConversations(
                         val voices = audio.listSpeakers(includeIgnored = false).get()
                         val localVoice = audio.hasLocalVoice().get()
                         val scenes = audio.listConversations().get()
+                        val pending = if (audio.retentionDays() > 0) audio.oldestUnprocessedCapture().get() else null
                         recordedConversations(vault, voices, localVoice, scenes, scenes.any { it.audioAvailable })
+                            .copy(oldestUnprocessedCapture = pending)
                     }
                 }
                 failed = false

@@ -13,6 +13,36 @@ class AudioBacklogTest {
     private val voice = Voiceprint(floatArrayOf(1f, 0f), .8)
     private var now = 1_800_000_000_000L
 
+    @Test fun aRapidRestartKeepsAll37SecondsButClearRevokesUnwrittenAudio() {
+        var current = CaptureSession()
+        val saved = mutableListOf<Pair<String, Int>>()
+        fun record(run: String) {
+            val captured = current
+            for (seconds in listOf(30, 7)) {
+                val block = ShortArray(SAMPLE_RATE * seconds) { seconds.toShort() }
+                writes.enqueuePcm(worker, run, now, block, captured, { current }, {}) { pcm ->
+                    check(pcm.all { it == seconds.toShort() })
+                    saved += captured.dailyId to pcm.size
+                }
+                block.fill(0)
+                now += seconds * 1000
+            }
+        }
+        record("first")
+        val first = current.dailyId
+        current = current.next()
+        assertNotEquals(first, current.dailyId)
+        writes.saveOne() // A busy ASR pass helps with the first clip. The tail is still queued.
+        current = current.separateCall()
+        while (work.isNotEmpty()) work.removeFirst().run()
+        assertEquals(listOf(first to SAMPLE_RATE * 30, first to SAMPLE_RATE * 7), saved)
+
+        record("clear")
+        current = current.next(discard = true).next()
+        while (work.isNotEmpty()) work.removeFirst().run()
+        assertEquals(37 * SAMPLE_RATE, saved.sumOf { it.second })
+    }
+
     @Test fun newCapturesReachDiskWhileTheSameWorkerTranscribesAHistoricalBacklog() {
         // 31 eligible files at 12 s each. A new complete file arrives every 30 s on the microphone.
         val retained = List(31) { disk.addClip(now + it * 30_000, FloatArray(SAMPLE_RATE)) }

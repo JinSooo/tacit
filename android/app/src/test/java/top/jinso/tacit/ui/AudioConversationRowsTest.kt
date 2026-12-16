@@ -3,6 +3,7 @@ package top.jinso.tacit.ui
 import org.junit.Assert.*
 import org.junit.Test
 import top.jinso.tacit.audio.AudioConversation
+import top.jinso.tacit.audio.CallAudioWarning
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.sync.LocalTimelineDay
 import top.jinso.tacit.sync.LocalTimelineItem
@@ -20,6 +21,16 @@ class AudioConversationRowsTest {
         HistoryRecord(id, "android.audio", "对话", "内容", start, start + 1000, null, sensitivity, null, 0)
     private fun scene(id: String, start: Long, vararg recordIds: String) =
         AudioConversation(id, start, start + 5000, listOf("clip-$id"), recordIds.toList())
+
+    @Test fun theRecordingHintStaysWithTheSameConversationWhenTextArrives() {
+        val meeting = scene("meeting", 1000, "one").copy(callWarning = CallAudioWarning.NoPlayback)
+        val normal = scene("ordinary", 8000, "two")
+        for (records in listOf(emptyMap(), mapOf("one" to record("one", 1000), "two" to record("two", 8000)))) {
+            val rows = audioConversationRows(listOf(meeting, normal), records)
+            assertEquals(CallAudioWarning.NoPlayback, rows.single { it.conversationId == meeting.id }.callWarning)
+            assertNull(rows.single { it.conversationId == normal.id }.callWarning)
+        }
+    }
 
     @Test fun deviceMenuCountsTheLocalPhoneOnceAndIncludesDevicesOnMixedDrafts() {
         val rows = audioConversationRows(listOf(scene("s", 1000, "a")), mapOf("a" to record("a", 1000)))

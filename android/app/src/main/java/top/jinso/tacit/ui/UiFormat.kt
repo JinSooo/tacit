@@ -122,6 +122,15 @@ internal class UiFormat(
         if (seconds < 60) strings.text(R.string.duration_short)
         else strings.text(R.string.duration_total, durationLabel((seconds * 1000).toLong()))
 
+    fun missingRecording(gaps: List<top.jinso.tacit.audio.AudioSaveGap>): String {
+        val from = gaps.first().start
+        val to = gaps.last().end
+        fun stamp(at: Long) = strings.text(R.string.date_and_time, calendarDate(at, false), clock(at, seconds = true))
+        val last = if (date(from, "yyyyMMdd") == date(to, "yyyyMMdd")) clock(to, seconds = true) else stamp(to)
+        val seconds = ((gaps.sumOf { it.end - it.start } + 500) / 1000).coerceAtLeast(1)
+        return strings.text(R.string.recording_save_gap, stamp(from), last, seconds)
+    }
+
     fun durationLabel(millis: Long): String {
         val minutes = millis / 60_000
         fun count(value: Long) = NumberFormat.getIntegerInstance(Locale.US).format(value)

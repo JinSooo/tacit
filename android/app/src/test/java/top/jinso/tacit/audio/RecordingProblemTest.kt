@@ -6,6 +6,26 @@ import org.junit.Test
 import top.jinso.tacit.R
 
 class RecordingProblemTest {
+    @Test fun missingRangesSurviveDiskRecoveryAndAStaleDismissalCannotHideNewLoss() {
+        var disk: String? = null
+        var full = true
+        fun reopen() = AudioSaveGaps({ disk }, { check(!full); disk = it }).apply { load() }
+        val gaps = reopen()
+        gaps.failed(10_000, 40_000)
+        gaps.failed(40_000, 47_000)
+        assertEquals(listOf(AudioSaveGap(10_000, 47_000)), gaps.pending)
+        full = false
+        gaps.flush()
+        val reopened = reopen()
+        val seen = reopened.pending
+        assertEquals(gaps.pending, seen)
+        reopened.failed(70_000, 75_000)
+        reopened.dismiss(seen)
+        assertEquals(listOf(AudioSaveGap(70_000, 75_000)), reopen().pending)
+        reopened.forget(74_000, 80_000)
+        assertNull(disk)
+    }
+
     @Test fun processingSuccessLeavesTheSaveFailureUntilTheNextSuccessfulWrite() {
         val saveFailed = R.string.recording_save_failed
         val processingFailed = R.string.audio_processing_failed

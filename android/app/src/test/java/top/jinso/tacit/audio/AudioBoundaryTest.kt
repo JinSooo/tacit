@@ -99,6 +99,25 @@ class AudioBoundaryTest {
         assertEquals("我：amber notebook", playable().body)
     }
 
+    @Test fun aShortUntranscribedPreviewIncludesOnlyItsVerifiedTailInTheNextFile() {
+        val owner = first().put("dailySession", "new")
+        val tail = next(size = 4800, keepRecording = false).put("dailySession", "new")
+        run = null
+        process()
+        assertTrue(published.isEmpty())
+        val ledger = AudioLedger(disk)
+        val row = ledger.listConversations().single { owner.audioClipId() in it.clipIds }
+        assertEquals(listOf(owner.audioClipId()), row.untranscribedClipIds)
+        fun preview() = requireNotNull(ledger.conversationSample(row.id, disk.clips(), row.untranscribedClipIds.toSet()))
+        val picked = preview()
+        assertEquals(tail.audioClipId(), picked.tail?.clipId)
+        assertArrayEquals(FloatArray(9600) { if (it < 4800) 1f else 2f }, picked.read(disk), 0f)
+        assertEquals(200, pickConversationSample(disk.clips(), row.id, disk::exists, maxSamples = 5000)?.tail?.samples)
+        tail.put("dailySession", "another")
+        assertNull(preview().tail)
+        assertEquals(4800, preview().read(disk).size)
+    }
+
     @Test fun aFinalThreeTenthsFileCanFinishAnOtherwiseDiscardedShortPhrase() {
         first()
         next(size = 4800, keepRecording = false)

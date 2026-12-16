@@ -1,6 +1,10 @@
 package top.jinso.tacit.audio
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import androidx.annotation.RequiresApi
@@ -9,6 +13,35 @@ import java.net.NetworkInterface
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+/** A VPN may be the default network while local Wi-Fi is connected. Never read network names. */
+@Suppress("DEPRECATION")
+private fun wifiNetworks(context: Context) = runCatching {
+    val manager = context.getSystemService(ConnectivityManager::class.java)
+    manager.allNetworks.filterTo(mutableSetOf()) { network ->
+        manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    }
+}.getOrNull()
+
+// If the vendor hides the network, let local discovery decide.
+internal fun localWifiConnected(context: Context) = wifiNetworks(context)?.isNotEmpty() != false
+
+/** Only subscribed while a previously enabled recorder is trying to reconnect. */
+internal fun localWifiChanges(context: Context) = callbackFlow {
+    val manager = context.getSystemService(ConnectivityManager::class.java)
+    val request = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
+    val callback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) { trySend(Unit) }
+        override fun onLost(network: Network) { trySend(Unit) }
+    }
+    val registered = runCatching { manager.registerNetworkCallback(request, callback) }.isSuccess
+    trySend(Unit)
+    awaitClose { if (registered) runCatching { manager.unregisterNetworkCallback(callback) } }
+}.map { wifiNetworks(context) }.distinctUntilChanged().map { Unit }
 
 internal fun deviceAddress(address: InetAddress): Boolean =
     !address.isAnyLocalAddress && !address.isMulticastAddress && !address.isLoopbackAddress &&

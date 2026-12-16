@@ -24,11 +24,13 @@ private const val CHANNEL = "tacit.calltrial.pair"
 private const val NOTICE = 704
 internal const val PAIR_REPLY = "tacit.pair.local"
 private const val DISMISS = "tacit.pair.dismiss"
+private const val REPLY_WITH_PORT = "tacit.pair.withPort"
+internal const val REVIEW_PAIRING = "top.jinso.tacit.REVIEW_CALL_PAIRING"
 
 /** Only the system inline reply needs a mutable PendingIntent. Its destination,
  * action and single-use request id are fixed before it leaves the app. */
 @RequiresApi(34)
-internal class PairingNotice(private val app: Context) {
+internal class PairingNotice(private val app: Context, private val withPort: Boolean = false) {
     val id = UUID.randomUUID().toString()
     private val manager = app.getSystemService(NotificationManager::class.java)
 
@@ -36,7 +38,7 @@ internal class PairingNotice(private val app: Context) {
         Intent(app, PairingReply::class.java).setIdentifier(id).setAction(name),
         PendingIntent.FLAG_ONE_SHOT or flag)
 
-    private val reply by lazy { action(PAIR_REPLY, PendingIntent.FLAG_MUTABLE) }
+    private val reply by lazy { action(if (withPort) REPLY_WITH_PORT else PAIR_REPLY, PendingIntent.FLAG_MUTABLE) }
     private val dismiss by lazy { action(DISMISS, PendingIntent.FLAG_IMMUTABLE) }
 
     fun show(): Boolean {
@@ -51,8 +53,8 @@ internal class PairingNotice(private val app: Context) {
     internal fun build(): Notification {
         val strings = AppLocale.strings(app)
         val title = strings.text(R.string.trial_notice_title)
-        val text = strings.text(R.string.trial_notice_text)
-        val label = strings.text(R.string.trial_code)
+        val text = strings.text(if (withPort) R.string.trial_notice_port_text else R.string.trial_notice_text)
+        val label = strings.text(if (withPort) R.string.trial_code_with_port else R.string.trial_code)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, title, NotificationManager.IMPORTANCE_DEFAULT))
         val input = RemoteInput.Builder(PAIR_REPLY).setLabel(label).build()
         val enter = Notification.Action.Builder(null, label, reply).addRemoteInput(input)
@@ -84,7 +86,9 @@ internal fun showPairingResult(app: Context, stage: TrialStage) {
         val manager = app.getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled() || PhoneTrial.window.state.value != stage) return
         val strings = AppLocale.strings(app)
-        val open = PendingIntent.getActivity(app, NOTICE, Intent(app, MainActivity::class.java),
+        val open = PendingIntent.getActivity(app, NOTICE, Intent(app, MainActivity::class.java)
+            .setAction(REVIEW_PAIRING)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE)
         manager.notify(NOTICE, Notification.Builder(app, CHANNEL).setSmallIcon(R.drawable.ic_stat_tacit)
             .setContentTitle(strings.text(R.string.trial_notice_title)).setContentText(strings.text(status))
@@ -96,6 +100,14 @@ internal fun showPairingResult(app: Context, stage: TrialStage) {
 internal fun pairingCode(value: CharSequence?): String? =
     value?.toString()?.trim()?.takeIf { it.length == 6 && it.all { c -> c in '0'..'9' } }
 
+internal fun pairingPortAndCode(value: CharSequence?): Pair<Int, String>? {
+    if (value == null || value.length !in 11..28) return null
+    val parts = value.toString().trim().split(Regex("[ \\t]+"), limit = 2)
+    if (parts.size != 2 || parts[0].length !in 4..5 || parts[0].any { it !in '0'..'9' }) return null
+    val port = parts[0].toInt().takeIf { it in 1024..65535 } ?: return null
+    return port to (pairingCode(parts[1]) ?: return null)
+}
+
 /** No clipboard, saved instance state, notification history managed by this app,
  * or broadcast to another package. A reply never grants consent for a call. */
 class PairingReply : BroadcastReceiver() {
@@ -106,14 +118,16 @@ class PairingReply : BroadcastReceiver() {
             PhoneTrial.window.takeReply(id, TrialStage.Idle)
             return
         }
-        if (intent.action != PAIR_REPLY) return
+        val withPort = intent.action == REPLY_WITH_PORT
+        if (!withPort && intent.action != PAIR_REPLY) return
         val unlocked = !context.getSystemService(KeyguardManager::class.java).isDeviceLocked
-        val code = if (unlocked) pairingCode(RemoteInput.getResultsFromIntent(intent)?.getCharSequence(PAIR_REPLY))
-            else null
+        val reply = if (unlocked) RemoteInput.getResultsFromIntent(intent)?.getCharSequence(PAIR_REPLY) else null
+        val manual = if (withPort) pairingPortAndCode(reply) else null
+        val code = if (withPort) manual?.second else pairingCode(reply)
         val status = if (code != null) TrialStage.Pairing else TrialStage.PairFailed
         if (!PhoneTrial.window.takeReply(id, status)) return
         if (code == null) return showPairingResult(context, TrialStage.PairFailed)
-        val request = PhoneTrial.pair(context, null, code) ?: return
+        val request = PhoneTrial.pair(context, manual?.first, code, fromNotice = true) ?: return
         // Android may otherwise reclaim a background app while Settings is on top.
         val response = goAsync()
         CoroutineScope(Dispatchers.Default).launch {

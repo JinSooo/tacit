@@ -39,6 +39,78 @@ class AudioQueueIsolationTest {
 
     private fun FakeAudioStore.clipAt(id: String): JSONObject = clips().single { it.audioClipId() == id }
 
+    @Test fun aCallWithRetainedSpeechButNoReadableTextCanStillBeFoundWithoutSendingItTwice() {
+        val store = FakeAudioStore()
+        val app = CallApp("test.meeting", 10020, "Conference", 1)
+        val run = CallRun(app)
+        fun record(time: Long, level: Float, call: CallRun) = store.add(time, level).also {
+            store.saveClip(store.clipAt(it).put("captureRun", call.id).also(call::stamp))
+        }
+        val empty = record(0, .1f, run)
+        val other = CallRun(app)
+        val filler = record(4_000, .2f, other)
+        val text = record(8_000, .3f, other)
+        val withdrawn = record(12_000, .4f, CallRun(app))
+        var attempts = 0
+        val processor = AudioProcessor(store, Any(), SyntheticSpeech(decode = { level ->
+            attempts++
+            if (level < .3f) "。" else "meeting"
+        }))
+        store.saveCallOutcome(run, CallLevels.PlaybackOnly)
+        processor.drain({ true }) { if (it.clipId == withdrawn) null else "text" }
+        processor.drain({ true }) { fail("Recognition finished already"); null }
+        assertEquals(4, attempts)
+        val ledger = AudioLedger(store)
+        val rows = ledger.listConversations()
+        val missing = rows.single { it.hasUntranscribedClips }
+        assertTrue(missing.callWithoutText)
+        assertEquals(listOf(empty), missing.untranscribedClipIds)
+        assertTrue(missing.untranscribedAudioAvailable)
+        assertTrue(ledger.conversationAudioAvailable(missing.id))
+        assertFalse(missing.transcribePending)
+        assertFalse(missing.userConfirmed)
+        assertEquals(CallAudioWarning.NoMicrophone, missing.callWarning)
+        assertEquals(listOf("text"), rows.single { filler in it.clipIds && text in it.clipIds }.recordIds)
+        assertFalse(rows.single { withdrawn in it.clipIds }.hasUntranscribedClips)
+    }
+
+    @Test fun aNewListeningMeetingPublishesWithoutEnrollingMeAndNeverAuthorizesAdjacentOrLegacyClips() {
+        for (voice in listOf(null, me)) {
+            val store = FakeAudioStore()
+            val app = CallApp("test.meeting", 10020, "Conference", 1)
+            val daily = store.add(0, .1f)
+            val old = store.add(4_000, .2f)
+            store.saveClip(store.clipAt(old).put("meeting", "test.meeting/legacy").put("captureRun", "legacy"))
+            val run = CallRun(app)
+            val call = store.add(8_000, .3f)
+            store.saveClip(store.clipAt(call).put("captureRun", run.id).also(run::stamp))
+            val following = store.add(12_000, .4f)
+            val imported = store.add(16_000, .5f)
+            store.saveClip(store.clipAt(imported).put("origin", "import:example").put("captureRun", run.id)
+                .put("meeting", run.meeting).put("callTranscription", true))
+
+            val sent = mutableListOf<Float>()
+            val published = mutableListOf<String>()
+            val speech = SyntheticSpeech(decode = { sent += it; "meeting" })
+            val processor = AudioProcessor(store, Any(), speech, voice)
+            processor.drain({ false }) { error("Paused") }
+            assertTrue(sent.isEmpty())
+            processor.drain({ true }) { published += it.clipId; "record" }
+            assertEquals(listOf(.3f), sent)
+            assertEquals(listOf(call), published)
+            val ledger = AudioLedger(store)
+            assertFalse(ledger.isClipConfirmed(store.clipAt(call)))
+            assertFalse(ledger.eligible(store.clipAt(call), false))
+            for (id in listOf(old, daily, following, imported)) assertFalse(ledger.eligible(store.clipAt(id), true, voice))
+            store.saveCallOutcome(run, CallLevels.PlaybackOnly)
+            val scenes = ledger.listConversations()
+            assertEquals(CallAudioWarning.NoMicrophone, scenes.single { call in it.clipIds }.callWarning)
+            assertTrue(scenes.filter { call !in it.clipIds }.all { it.callWarning == null })
+            val scene = scenes.single { call in it.clipIds }
+            assertEquals(CallAudioWarning.NoMicrophone, store.conversation(scene.id)?.callWarning())
+        }
+    }
+
     private fun confirm(store: FakeAudioStore, speech: SpeechEngine): Map<String, String> {
         AudioProcessor(store, Any(), speech).drain({ true }) { error("No transcription consent yet") }
         val ledger = AudioLedger(store)

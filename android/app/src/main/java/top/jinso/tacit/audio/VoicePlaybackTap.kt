@@ -104,6 +104,7 @@ internal class CallMonitor(private val selected: Set<Int>) {
 
     private val recordUid = AudioRecordingConfiguration::class.java.getMethod("getClientUid")
     private val playerUid = AudioPlaybackConfiguration::class.java.getMethod("getClientUid")
+    private val playerId = runCatching { AudioPlaybackConfiguration::class.java.getMethod("getPlayerInterfaceId") }.getOrNull()
     private val active = AudioPlaybackConfiguration::class.java.getMethod("isActive")
     private val players = serviceType.getMethod("getActivePlaybackConfigurations")
     private val recordings = serviceType.getMethod("getActiveRecordingConfigurations")
@@ -134,7 +135,7 @@ internal class CallMonitor(private val selected: Set<Int>) {
         for (item in players.invoke(service) as List<*>) {
             val player = item as AudioPlaybackConfiguration
             if (player.audioAttributes.usage != VOICE || active.invoke(player) != true) continue
-            observation.voicePlayer(playerUid.invoke(player) as Int)
+            observation.voicePlayer(playerUid.invoke(player) as Int, runCatching { playerId?.invoke(player) as? Int }.getOrNull())
         }
         val current = mode.invoke(service)
         return observation.signals(current == AudioManager.MODE_IN_COMMUNICATION, current == AudioManager.MODE_IN_CALL)

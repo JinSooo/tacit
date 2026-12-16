@@ -56,6 +56,7 @@ internal data class RecordedConversations(
     val speakers: List<AudioSpeaker>, val hasLocalVoice: Boolean,
     val rows: List<AudioConversationRow>, val summaries: Map<String, ConversationSummary>,
     val hasRecordedSpeech: Boolean, val localRootIds: Set<String>, val activityDescriptions: Map<String, String>,
+    val oldestUnprocessedCapture: Long? = null,
 ) {
     /** Withdraws the last displayed rows even if cleanup temporarily prevents a fresh read. */
     fun withoutActivityRecords(ids: Set<String>): RecordedConversations {

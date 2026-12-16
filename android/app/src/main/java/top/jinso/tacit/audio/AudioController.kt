@@ -50,7 +50,7 @@ class AudioController internal constructor(
             if (runtime.requested) return
             check(!runtime.recording) { "录音正在停止，请稍后重试" }
             runtime.requested = true
-            runtime.generation++
+            runtime.newSession()
             runtime.message = null
             runtime.processingProblem = null
             try {
@@ -67,7 +67,7 @@ class AudioController internal constructor(
                 runtime.app.captureState.sourceChanged()
             }
             runtime.requested = false
-            if (discardPending) runtime.generation++
+            if (discardPending) runtime.newSession(discard = true)
             runtime.message = null
             runtime.processingProblem = null
         }
@@ -77,13 +77,18 @@ class AudioController internal constructor(
     /** Bumps whenever recordings, voices or status change; pages re-read on it instead of polling. */
     val changes: StateFlow<Long> get() = runtime.changes
     val manualTranscriptions: StateFlow<Map<String, ManualTranscriptionStatus>> get() = runtime.manualTranscriptions
+    internal val transcribing: StateFlow<String?> get() = runtime.transcribing
     internal val retryTranscriptionRejected get() = runtime.retryTranscriptionRejected.asSharedFlow()
     internal fun state(): AudioState {
         val recording = runtime.recording
         return AudioState(recording, modelsReady(), recordingStatus(
             recording, runtime.silenced && !CallTrial.receiving, runtime.playingOut && !CallTrial.receiving,
             if (recording) runtime.processingProblem else runtime.message,
-        ))
+        ), runtime.store.saveGaps.pending)
+    }
+    internal fun dismissSaveGaps(seen: List<AudioSaveGap>) = runtime.read {
+        synchronized(runtime.lock) { runtime.store.saveGaps.dismiss(seen) }
+        runtime.changed()
     }
     internal fun modelsReady() = runtime.models.current() != null
     /** The phone's own retention (editable at any time, 0 = forever) and what is stored now. */
@@ -98,6 +103,15 @@ class AudioController internal constructor(
         synchronized(runtime.lock) { runtime.queries.hasLocalVoice() }
     }
     fun retentionDays(): Int = runtime.retentionDays()
+    internal fun refreshRetainedAudio() = runtime.changed()
+    /** Unanalyzed PCM has no conversation to open yet. Never create a fake scene for it. */
+    internal fun oldestUnprocessedCapture() = runtime.read {
+        synchronized(runtime.lock) {
+            runtime.store.clips().asSequence().filter {
+                microphoneClip(it) && !it.optBoolean("analyzed") && it.transcriptionConversationId().isEmpty()
+            }.minOfOrNull { it.getLong("start") }
+        }
+    }
     internal fun publishedAudioPreview() = runtime.read {
         synchronized(runtime.lock) {
             runtime.store.publishedAudioPreview(runtime.cleanupProtection(), runtime.app.vault::hasLocalAudioTranscript)
@@ -237,32 +251,28 @@ class AudioController internal constructor(
     /** Call before/with Vault deletion. Purges entire containing clip so backfill cannot recreate it. */
     fun deleteRecordAudio(recordId: String): CompletableFuture<Unit> = deleteHistoryAudio(recordId)
     internal val playingSpeaker get() = runtime.playback.speaker
-    fun playSample(id: String): CompletableFuture<Unit> {
-        val request = runtime.playback.toggle(id) ?: return CompletableFuture.completedFuture(Unit)
-        return runtime.read {
-            val pcm = synchronized(runtime.lock) {
-                runtime.requireInitialized()
-                val span = requireNotNull(runtime.sample(id)) { "试听已过保留期" }
-                runtime.playback.selectClip(request, span.clipId, span.tail?.clipId)
-                span.read(runtime.store)
-            }
-            try { runtime.play(request, pcm) } finally { pcm.fill(0f) }
-        }.whenComplete { _, error -> if (error != null) runtime.playback.finish(request) }
-    }
-    fun playConversationSample(conversationId: String): CompletableFuture<Unit> {
-        val key = conversationPlaybackKey(conversationId)
+    fun playSample(id: String) = playPreview(id) { clips -> runtime.sample(id, clips) }
+
+    fun playConversationSample(conversationId: String, clipIds: Set<String>) =
+        playPreview(conversationPlaybackKey(conversationId)) { clips ->
+            runtime.ledger.conversationSample(conversationId, clips, clipIds)
+        }
+
+    private fun playPreview(key: String, pick: (List<JSONObject>) -> SpeakerSample?): CompletableFuture<Unit> {
         val request = runtime.playback.toggle(key) ?: return CompletableFuture.completedFuture(Unit)
         return runtime.read {
-            val pcm = synchronized(runtime.lock) {
-                runtime.requireInitialized()
-                val span = requireNotNull(runtime.conversationSample(conversationId)) { "试听已过保留期" }
-                runtime.playback.selectClip(request, span.first)
-                val all = runtime.store.pcm(span.first)
-                try { all.copyOfRange(span.second, span.third) } finally { all.fill(0f) }
+            val (pcm, deadline) = synchronized(runtime.lock) {
+                val days = runtime.retentionDays()
+                val clips = runtime.previewClips(days)
+                val span = requireNotNull(pick(clips)) { "试听已过保留期" }
+                val start = clips.first { it.audioClipId() == span.clipId }.getLong("start")
+                runtime.playback.selectClip(request, span.clipId, span.tail?.clipId)
+                span.read(runtime.store) to AudioPolicy.expiresAt(start, days)
             }
-            try { runtime.play(request, pcm) } finally { pcm.fill(0f) }
+            try { runtime.play(request, pcm, deadline) } finally { pcm.fill(0f) }
         }.whenComplete { _, error -> if (error != null) runtime.playback.finish(request) }
     }
+
     fun stopPlayback() = runtime.playback.stop()
     internal fun stopSamplePlayback() = runtime.playback.stopSample()
     internal fun stopTranscriptPlayback(owner: Any) = runtime.playback.stopOwned(owner)
@@ -372,10 +382,9 @@ internal class AudioRuntime private constructor(val context: Context) {
         val upgraded = initializeLocalAudio(store, settings, vault::syncConnection, vault::retireLegacyAudioPolicy,
             vault::retirePendingAudioSeed, ::seedAdopted)
         activityAudioPending = vault.pendingActivityAudio().isNotEmpty()
-        if (upgraded) {
-            invalidatePolicy()
-            changed()
-        }
+        store.saveGaps.load()
+        if (upgraded) invalidatePolicy()
+        if (upgraded || store.saveGaps.pending.isNotEmpty()) changed()
         scheduleFileReconcile()
     }
 
@@ -520,7 +529,8 @@ internal class AudioRuntime private constructor(val context: Context) {
     fun deleteSince(from: Long): CompletableFuture<Unit> {
         val until = System.currentTimeMillis()
         // Set first: audio still held by the microphone thread or queued for saving must not come back afterwards.
-        forgotten = from..until
+        val prior = forgotten
+        forgotten = if (prior != null && from <= prior.last) minOf(prior.first, from)..until else from..until
         playback.stop()
         invalidatePolicy()
         return change {
@@ -537,6 +547,7 @@ internal class AudioRuntime private constructor(val context: Context) {
         invalidatePolicy()
         return change {
             synchronized(lock) {
+                store.prune(retentionDays())
                 ledger.confirmConversation(conversationId, clipIds)
                 reconcileManualStatusesLocked()
             }
@@ -561,6 +572,7 @@ internal class AudioRuntime private constructor(val context: Context) {
         return change {
             synchronized(lock) {
                 try {
+                    store.prune(retentionDays())
                     ledger.retryConfirmedClips(conversationId, recordingEnabled = allowed(),
                         modelsReady = models.current() != null, mac = voiceprint())
                 } catch (rejected: AudioRetryRejected) {
@@ -713,6 +725,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     @Volatile var requested = false
     val changes = MutableStateFlow(0L)
     val manualTranscriptions = MutableStateFlow<Map<String, ManualTranscriptionStatus>>(emptyMap())
+    val transcribing = MutableStateFlow<String?>(null)
     val retryTranscriptionRejected = MutableSharedFlow<Int>(extraBufferCapacity = 1)
     fun changed() = changes.update { it + 1 }
     @Volatile var activeCaptureRun: String? = null
@@ -720,7 +733,14 @@ internal class AudioRuntime private constructor(val context: Context) {
         set(value) { field = value; changed() }
     @Volatile var silenced = false
     @Volatile var playingOut = false
-    @Volatile var generation = 0L
+    @Volatile private var session = CaptureSession()
+    val generation get() = session.generation
+    /** Writers hold control. Capture and disk workers each read one immutable snapshot. */
+    fun newSession(discard: Boolean = false) { session = session.next(discard) }
+    fun beginCall(run: String) {
+        session = session.separateCall()
+        activeCaptureRun = run
+    }
     private val policyRevisions = java.util.concurrent.atomic.AtomicLong()
     private val policyRevision get() = policyRevisions.get()
     @Volatile var message: Int? = null
@@ -742,20 +762,28 @@ internal class AudioRuntime private constructor(val context: Context) {
      * can never stall AudioRecord and drop audio; the caller may reuse [pcm] as soon as this returns.
      */
     fun captured(pcm: ShortArray, start: Long, token: Long, captureRun: String, final: Boolean = false,
-        firstFrame: Long? = null, meeting: String? = null) {
-        if (token != generation || (!requested && !final) || !allowed()) return
-        val copy = pcm.copyOf()
+        firstFrame: Long? = null, call: CallRun? = null) {
+        val captured = session
+        if (token != captured.generation || !allowed()) return
+        // A full daily block can have passed the final input check just before Stop.
+        // Only that retiring input may seal it. Never accept an unrelated or stale run.
+        if (!requested && !final && (call != null || activeCaptureRun != captureRun)) return
+        val end = start + (pcm.size * 1000L / SAMPLE_RATE).coerceAtLeast(1)
+        fun keep() = captured.discardEpoch == session.discardEpoch && allowed() && !isForgotten(start, end)
+        if (!keep()) return
         val captureElapsed = SystemClock.elapsedRealtime().takeUnless { final }
-        pendingWrites.enqueue(worker, captureRun, start, token, ::schedule) {
+        pendingWrites.enqueuePcm(worker, captureRun, start, pcm, captured, { session }, ::schedule) { copy ->
+            var saved = false
             try {
+                if (!keep()) return@enqueuePcm
                 val destination = runCatching { app.vault.operationDestination() }.getOrNull()
                 val scope = destination?.let(::operationScope)
-                // A discard (generation bump) or pause queued after capture still wins.
+                // Normal stop + restart cannot revoke the previous session's unfinished writes.
                 store.preloadIndex()
                 val clip = synchronized(lock) {
-                    if (token == generation && allowed() && !isForgotten(start, start + copy.size * 1000L / SAMPLE_RATE)) {
+                    if (keep()) {
                         store.add(copy, start, scope, captureRun, captureElapsed,
-                            firstFrame = firstFrame, meeting = meeting,
+                            firstFrame = firstFrame, call = call, dailySession = captured.dailyId,
                             initialStage = when {
                                 models.current() != null -> AudioStage.QUEUE
                                 modelPreparation.value.preparingBase -> AudioStage.MODEL_PREPARATION
@@ -763,19 +791,33 @@ internal class AudioRuntime private constructor(val context: Context) {
                             })
                     } else null
                 }
-                if (clip != null && destination != null && scope != null) {
+                if (clip == null) return@enqueuePcm
+                saved = true
+                synchronized(lock) { store.saveGaps.flush() }
+                reportProcessingProblem(token, R.string.recording_save_failed, failed = false)
+                if (destination != null && scope != null) {
                     app.vault.withOperationJournal(destination) {
                         audioCaptured(clip, copy.size * 1000L / SAMPLE_RATE, scope, System.currentTimeMillis())
                     }
                 }
-                if (clip != null) reportProcessingProblem(token, R.string.recording_save_failed, failed = false)
             } catch (error: Throwable) {
-                reportProcessingProblem(token, R.string.recording_save_failed, failed = true)
+                // A failure in diagnostics after a successful save is not missing audio. A failed
+                // stop-time write, on the other hand, must remain visible even after a restart.
+                if (!saved && keep()) {
+                    synchronized(lock) { if (keep()) store.saveGaps.failed(start, end) }
+                    reportProcessingProblem(token, R.string.recording_save_failed, failed = true)
+                }
                 throw error
             } finally {
-                copy.fill(0)
                 changed()
             }
+        }
+    }
+
+    fun callOutcome(run: CallRun, levels: CallLevels) {
+        submit {
+            synchronized(lock) { store.saveCallOutcome(run, levels) }
+            changed()
         }
     }
 
@@ -793,7 +835,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     private val recovery = AudioDrainRecovery { delay -> tailHandler.postDelayed(retryDrain, delay) }
 
     private fun waitForNext(clip: JSONObject): Long? =
-        pendingWrites.deadline(clip, activeCaptureRun, generation, SystemClock.elapsedRealtime())
+        pendingWrites.deadline(clip, activeCaptureRun, session.discardEpoch, SystemClock.elapsedRealtime())
 
     private fun reportProcessingProblem(token: Long, problem: Int, failed: Boolean) {
         synchronized(control) {
@@ -882,7 +924,7 @@ internal class AudioRuntime private constructor(val context: Context) {
         val deferred = try {
             AudioProcessor(store, lock, speech, voiceprint, pendingWrites = pendingWrites, journal = { observe ->
                 if (destination != null) app.vault.withOperationJournal(destination, observe)
-            }, onClipFailure = { retryable ->
+            }, transcribing = { transcribing.value = it }, onClipFailure = { retryable ->
                 hadFailure = true
                 retry = retry || retryable
             }).drain(
@@ -905,9 +947,12 @@ internal class AudioRuntime private constructor(val context: Context) {
         reportProcessingProblem(token, R.string.audio_processing_failed, failed = hadFailure)
         return AudioDrainOutcome(deferred, retry)
     }
-    fun sample(id: String): SpeakerSample? = pickSpeakerSample(store.clips(), id, store::exists)
-    fun conversationSample(conversationId: String): Triple<String, Int, Int>? =
-        pickConversationSample(store.clipsOf(conversationId), conversationId, store::exists, untranscribedOnly = true)
+    fun previewClips(days: Int = retentionDays()): List<JSONObject> {
+        val now = System.currentTimeMillis()
+        return store.clips().filterNot { AudioPolicy.expired(it.getLong("start"), now, days) }
+    }
+    fun sample(id: String, clips: List<JSONObject> = previewClips()) = pickSpeakerSample(clips, id, store::exists)
+
     fun play(request: SamplePlayback.Request, pcm: FloatArray, expiresAt: Long? = null) {
         val shorts = ShortArray(pcm.size) { (pcm[it].coerceIn(-1f, 1f) * 32767).toInt().toShort() }
         val track = try {

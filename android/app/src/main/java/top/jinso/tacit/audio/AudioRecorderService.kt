@@ -18,7 +18,7 @@ import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
-import java.util.UUID
+import android.os.Handler
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import top.jinso.tacit.MainActivity
@@ -114,7 +114,7 @@ class AudioRecorderService : Service() {
     private fun resumeAfterRestart(): Long = synchronized(runtime.control) {
         if (!runtime.app.prefs.audioCaptureWanted || !runtime.allowed() ||
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return -1
-        if (!runtime.requested) { runtime.requested = true; runtime.generation++ }
+        if (!runtime.requested) { runtime.requested = true; runtime.newSession() }
         runtime.generation
     }
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -203,13 +203,15 @@ class AudioRecorderService : Service() {
         var callback: AudioManager.AudioRecordingCallback? = null
         val observed = RecordingObservations { runtime.app.recentOperations.record(it) }
         val silence = CaptureSilenceGate(observed::silenced)
-        val segment = ShortArray(SAMPLE_RATE * AUDIO_CLIP_SECONDS)
+        val segments = DailyAudioBuffer(
+            begin = { synchronized(runtime.control) { runtime.activeCaptureRun = it } },
+            save = { pcm, start, run, frame, tail ->
+                runtime.captured(pcm, start, token, run, final = tail, firstFrame = frame)
+            },
+            finished = runtime::captureFinished,
+        )
+        val output = MediaOutput(getSystemService(AudioManager::class.java))
         val block = ShortArray(1600)
-        var used = 0; var start = System.currentTimeMillis()
-        var needsTimestamp = true
-        var captureRun: String? = null
-        var firstFrame = 0L
-        var hasPreviousFull = false
         var started = false
         var samplesRead = 0
         var lastRevision = silence.revision
@@ -261,81 +263,72 @@ class AudioRecorderService : Service() {
                 }
                 runtime.recording = true
             }
-            mainExecutor.execute { updateNotification(); clearRecordingResume(this) }
+            mainExecutor.execute {
+                updateNotification()
+                clearRecordingResume(this)
+                if (Build.VERSION.SDK_INT >= 34 && captureWanted(token)) CallTrial.recorderStarted()
+            }
             runtime.schedule()
             lastRevision = silence.revision
-            // The registered callback reports silencing as it happens. Polling the configuration is a
-            // cross-process call, so it and the preference-backed permission check run about once a second.
+            output.observe(Handler(mainLooper))
+            fun checkInputs() {
+                runtime.app.captureState.microphoneChanged(poll = true)
+                if (Build.VERSION.SDK_INT >= 29) input.activeRecordingConfiguration?.let { silence.update(it.isClientSilenced) }
+                val playing = output.playingOut()
+                if (playing != runtime.playingOut) {
+                    runtime.playingOut = playing
+                    runtime.changed()
+                    mainExecutor.execute { updateNotification() }
+                }
+            }
+            checkInputs()
             var reads = 0
             while (captureWanted(token) && microphoneHandoff?.yieldDaily != true) {
-                val poll = reads++ % POLL_EVERY_READS == 0
-                if (poll) {
-                    runtime.app.captureState.microphoneChanged(poll = true)
-                    if (!runtime.allowed() || !microphoneGranted()) break
-                    if (Build.VERSION.SDK_INT >= 29) input.activeRecordingConfiguration?.let { silence.update(it.isClientSilenced) }
-                    // Listing outputs is a heavy audioserver call; only pay for it while something is playing.
-                    val music = audioManager.isMusicActive
-                    val playing = music && AudioPolicy.speakerPlayback(true,
-                        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type })
-                    if (playing != runtime.playingOut) {
-                        runtime.playingOut = playing
-                        runtime.changed()
-                        mainExecutor.execute { updateNotification() }
-                    }
-                }
+                val wasPlaying = runtime.playingOut
                 val n = readMicrophone(
                     hasPermission = ::microphoneGranted,
                     onFailure = { if (microphoneHandoff?.yieldDaily != true) observed.readFailed(it, captureWanted(token)) },
                 ) {
-                    input.read(block, 0, minOf(block.size, segment.size - used), AudioRecord.READ_BLOCKING)
+                    input.read(block, 0, minOf(block.size, segments.remaining), AudioRecord.READ_BLOCKING)
                 }
                 // Do not mix the block that straddled a request into the preceding daily clip.
-                if (microphoneHandoff?.yieldDaily == true) break
+                if (microphoneHandoff?.yieldDaily == true || !captureWanted(token)) break
                 // A dying AudioRecord may return a final block before ERROR_DEAD_OBJECT. Reset the retry delay
                 // after one second of successful reads, including valid system-silenced reads.
                 if (samplesRead < SAMPLE_RATE) {
                     samplesRead += n
                     if (samplesRead >= SAMPLE_RATE) onSamples()
                 }
-                if (silence.drop(lastRevision) || CallTrial.receiving) {
-                    block.fill(0); segment.fill(0); used = 0; needsTimestamp = true
-                    if (runtime.silenced != silence.silenced) {
-                        runtime.silenced = silence.silenced
-                        runtime.changed()
-                        mainExecutor.execute { updateNotification() }
+                // Check *after* the read, before sealing a full file. Both callbacks and the regular
+                // poll can interrupt the interval since the last known-good boundary.
+                val check = ++reads >= POLL_EVERY_READS || n == segments.remaining || output.changed
+                if (check) {
+                    reads = 0
+                    if (!runtime.allowed() || !microphoneGranted()) {
+                        segments.discard()
+                        break
                     }
-                    lastRevision = silence.revision
-                    continue
+                    checkInputs()
                 }
-                if (n == 0) continue
-                if (runtime.playingOut) {
-                    // Drop what the speaker played; the next kept audio starts a fresh segment.
-                    block.fill(0); segment.fill(0); used = 0; needsTimestamp = true
-                    continue
+                val now = System.currentTimeMillis()
+                when {
+                    segments.overlaps(runtime::isForgotten, now) -> segments.discard()
+                    silence.drop(lastRevision) || CallTrial.receiving || wasPlaying || runtime.playingOut -> {
+                        segments.interrupt()
+                        if (runtime.silenced != silence.silenced) {
+                            runtime.silenced = silence.silenced
+                            runtime.changed()
+                            mainExecutor.execute { updateNotification() }
+                        }
+                        lastRevision = silence.revision
+                    }
+                    n > 0 -> {
+                        segments.append(block, n, now)
+                        if (check) segments.checkpoint()
+                    }
                 }
-                if (!needsTimestamp && runtime.isForgotten(start, System.currentTimeMillis())) {
-                    // The user just deleted this period; what is still in memory belongs to it.
-                    block.fill(0); segment.fill(0); used = 0; needsTimestamp = true
-                    continue
-                }
-                if (needsTimestamp) {
-                    start = System.currentTimeMillis() - n * 1000L / SAMPLE_RATE
-                    firstFrame = 0L
-                    captureRun = UUID.randomUUID().toString()
-                    synchronized(runtime.control) { runtime.activeCaptureRun = captureRun }
-                    hasPreviousFull = false
-                    needsTimestamp = false
-                }
-                block.copyInto(segment, used, 0, n); used += n; block.fill(0)
-                if (used == segment.size) {
-                    runtime.captured(segment, start, token, checkNotNull(captureRun), firstFrame = firstFrame)
-                    firstFrame += segment.size
-                    hasPreviousFull = true
-                    start += segment.size * 1000L / SAMPLE_RATE
-                    segment.fill(0); used = 0
-                }
+                block.fill(0)
             }
-            // Explicit stop retains the last segment; pause/revocation discards it.
         } catch (error: Exception) {
             if (!started) throw MicrophoneOpenFailed(error)
             throw error
@@ -348,19 +341,22 @@ class AudioRecorderService : Service() {
             }
             observed.transition(RecordingObservation.STOPPED)
             runtime.app.captureState.microphoneChanged()
-            // A very short tail can finish speech from the preceding file. The VAD still
-            // discards it when it is isolated.
-            if (microphoneGranted() && !CallTrial.receiving && !silence.drop(lastRevision) && used > 0 &&
-                (used >= MIN_VOICE_SAMPLES || hasPreviousFull)) {
-                val tail = segment.copyOf(used)
-                try {
-                    runtime.captured(tail, start, token, checkNotNull(captureRun), final = true, firstFrame = firstFrame)
-                } catch (_: Exception) {
-                    runtime.report(R.string.recording_tail_failed)
-                } finally { tail.fill(0) }
+            output.close()
+            block.fill(0)
+            try {
+                when {
+                    !microphoneGranted() || !runtime.allowed() ||
+                        segments.overlaps(runtime::isForgotten, System.currentTimeMillis()) -> segments.discard()
+                    // Yield immediately to the caller. Do not query the media system during a handoff.
+                    microphoneHandoff?.yieldDaily == true || silence.drop(lastRevision) ||
+                        CallTrial.receiving || runtime.playingOut ||
+                        output.playingOut() -> segments.interrupt()
+                    else -> segments.finish()
+                }
+            } catch (_: Exception) {
+                segments.discard()
+                runtime.report(R.string.recording_tail_failed)
             }
-            captureRun?.let(runtime::captureFinished)
-            segment.fill(0); block.fill(0)
         }
     }
     private companion object {

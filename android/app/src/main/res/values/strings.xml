@@ -396,7 +396,7 @@
     <string name="testing_connection">Testing…</string>
     <string name="timeline_empty">Your conversations will appear here by day.</string>
     <string name="first_recording_unknown">Speak naturally, then listen and confirm your voice when prompted here.</string>
-    <string name="first_recording_known">Look here for the text once Tacit recognizes 20 seconds of your voice in a conversation.</string>
+    <string name="first_recording_known">Daily recordings appear here once Tacit recognizes 20 seconds of your voice in a conversation.</string>
     <string name="untranscribed_presence">Automatic transcription requires at least 20 seconds of your voice in this conversation.</string>
     <string name="untranscribed_confirm">Listen and confirm your voice on the home screen.</string>
     <string name="untranscribed_voice_sample">Tacit needs up to 45 seconds from one voice before you can confirm it.</string>
@@ -710,4 +710,14 @@
     <string name="read_next_available_day">View %1$s</string>
     <string name="day_without_records">No records for this day.</string>
     <string name="week_review">Week in review</string>
+    <string name="recording_save_gap">About %3$d s of audio between %1$s and %2$s could not be saved or recovered.</string>
+    <string name="recording_gap_dismiss">Got it</string>
+    <string name="untranscribed_retrying">Transcription was interrupted. Tacit will retry.</string>
+    <string name="untranscribed_voice_duration">Recognized your voice for %1$d of the 20 seconds needed for automatic transcription.</string>
+    <string name="untranscribed_voice_brief">Recognized less than a second of your voice. Automatic transcription needs 20 seconds.</string>
+    <string name="untranscribed_due">Original audio starts expiring %1$s.</string>
+    <string name="untranscribed_due_today">A recording from %1$s has no transcript yet. Its audio starts expiring %2$s.</string>
+    <string name="untranscribed_view">Review audio</string>
+    <string name="untranscribed_check">Check transcription</string>
+    <string name="untranscribed_retention">Review retention</string>
 </resources>

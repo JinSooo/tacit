@@ -16,6 +16,10 @@ import android.util.Log
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import top.jinso.tacit.R
 import top.jinso.tacit.i18n.AppLocale
 
@@ -25,27 +29,59 @@ internal data class CallRun(val app: CallApp, val id: String = UUID.randomUUID()
     val meeting get() = "${app.packageName}/$id"
 }
 
-/** The notification can revoke only the opt-in it was created for. */
+/** Actions belong to one live foreground session. Swiping the notification never grants or revokes consent. */
 class StopCallRecording : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        intent.action?.let(CallTrial::stop)
+        intent.action?.let(CallTrial::notificationAction)
     }
 }
 
-/** The opt-in is in memory and bound to one uninterrupted foreground recording. */
+/** A saved choice can restore a connection only through the current foreground recorder. */
 internal object CallTrial {
     private val busy = AtomicBoolean()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var recovery: CallRecovery? = null
     var reminder: CallReminder? = null
         private set
     @Volatile private var refresh: (() -> Unit)? = null
 
     fun initialize(app: Application) {
         if (Build.VERSION.SDK_INT < 34) return
-        reminder = CallReminder(app).also { it.remindIfAllowed() }
+        val alerts = CallReminder(app)
+        reminder = alerts
+        recovery = CallRecovery(scope, PhoneTrial.window, alerts.waiting,
+            wifiChanges = { localWifiChanges(app) },
+            wifi = { localWifiConnected(app) },
+            eligible = { it.matching(CallApps.installed(app)) },
+            connect = { owner, apps ->
+                if (CallTrialProvider.accept === owner) PhoneTrial.enable(app, null, apps)
+                else PhoneTrial.window.report(TrialStage.RecorderNeeded)
+            },
+            status = { choice, state ->
+                val missingMic = state == CallRestore.Recorder &&
+                    app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                alerts.restoring(choice, if (missingMic) CallRestore.Microphone else state)
+            })
+        if (alerts.waiting.value == null) alerts.remindIfAllowed()
+        scope.launch {
+            alerts.recovery.watchCallInterruptions(
+                refresh = { refresh?.invoke() }, dailyPromptVisible = alerts::dailyPromptVisible,
+                alert = alerts::remindIfAllowed)
+        }
     }
 
-    fun opensRecovery(intent: Intent) = reminder?.opensRecovery(intent) == true
-    fun onResume() = reminder?.remindIfAllowed()
+    fun session(event: TrialEvent): Boolean = reminder?.session(event,
+        if (event == TrialEvent.Ready) PhoneTrial.window.selectedApps() else emptyList()) == true
+
+    fun recorderStarted() { recovery?.recorder(CallTrialProvider.accept) }
+
+    fun opensRecovery(intent: Intent) = reminder?.opensRecovery(intent) == true ||
+        intent.action == REVIEW_PAIRING && PhoneTrial.window.state.value in setOf(
+            TrialStage.Paired, TrialStage.PairFailed, TrialStage.PairPortNeeded, TrialStage.CodeNoticeFailed)
+    fun onResume() {
+        if (reminder?.waiting?.value != null) recovery?.onResume()
+        else reminder?.remindIfAllowed()
+    }
 
     fun dismissReminder() {
         reminder?.dismiss()
@@ -53,16 +89,38 @@ internal object CallTrial {
         refresh?.invoke()
     }
 
-    fun stopAll() {
-        PhoneTrial.window.stopRecording()
-        reminder?.dismiss()
-        PhoneTrial.window.report(TrialStage.Idle)
+    fun stopAll() = cancel(dailyStop = true)
+
+    fun cancel(dailyStop: Boolean = false) {
+        val window = PhoneTrial.window
+        synchronized(window) {
+            val pending = reminder?.needed?.value == true
+            if (dailyStop) window.stopRecording() else window.cancel()
+            // A deferred or in-progress reconnect has no live session to emit Stopped.
+            if (pending) reminder?.session(TrialEvent.Stopped)
+            window.report(TrialStage.Idle)
+        }
+        if (!dailyStop) refresh?.invoke()
     }
 
-    private class Notice(val window: TrialWindow, val attempt: TrialWindow.Attempt) {
+    private class Invitation(val offer: ListenOffer, val source: CallApp) {
         val action = UUID.randomUUID().toString()
+        val accepted = AtomicBoolean()
+    }
+
+    private class Notice(val window: TrialWindow, val attempt: TrialWindow.Attempt, val changed: () -> Unit) {
+        val action = UUID.randomUUID().toString()
+        val dismissed = UUID.randomUUID().toString()
         @Volatile var app: CallApp? = null
+        @Volatile var invitation: Invitation? = null
+        @Volatile var channels = CallChannels.Duplex
         var preparing: CallApp? = null
+
+        fun withdraw() {
+            if (invitation == null) return
+            invitation = null
+            changed()
+        }
     }
     @Volatile private var notice: Notice? = null
     val currentApp get() = notice?.app
@@ -73,23 +131,50 @@ internal object CallTrial {
         if (session.action == action) session.window.finish(session.attempt, TrialStage.Idle)
     }
 
+    fun notificationAction(action: String) {
+        val session = notice ?: return
+        if (!session.window.active(session.attempt)) return
+        val invitation = session.invitation
+        when (action) {
+            session.action -> stop(action)
+            session.dismissed -> session.changed()
+            invitation?.action -> invitation.accepted.set(true)
+        }
+    }
+
     fun addControls(context: Context, builder: Notification.Builder, stopAll: PendingIntent): Boolean {
         val session = notice ?: run {
             reminder?.annotate(builder)
             return false
         }
         val strings = AppLocale.strings(context)
-        val stop = PendingIntent.getBroadcast(context, 0,
-            Intent(context, StopCallRecording::class.java).setAction(session.action), PendingIntent.FLAG_IMMUTABLE)
+        builder.setVisibility(Notification.VISIBILITY_PRIVATE).setLocalOnly(true)
+        fun action(id: String) = PendingIntent.getBroadcast(context, 0,
+            Intent(context, StopCallRecording::class.java).setAction(id), PendingIntent.FLAG_IMMUTABLE)
         val source = session.app
-        if (source != null) {
-            builder.setContentTitle(strings.text(R.string.trial_recording_app, source.title))
-                .setContentText(strings.text(R.string.trial_next))
-        } else {
-            builder.setContentText(strings.text(R.string.call_trial_waiting))
+        val invitation = session.invitation
+        when {
+            source != null -> builder.setContentTitle(strings.text(R.string.trial_recording_app, source.title))
+                .setContentText(strings.text(when (session.channels) {
+                    CallChannels.MicReleased -> R.string.trial_mic_released
+                    CallChannels.Listening -> R.string.trial_listening
+                    CallChannels.Duplex -> R.string.trial_next
+                }))
+            invitation != null && Build.VERSION.SDK_INT >= 34 -> {
+                builder.setContentText(strings.text(R.string.trial_listen_offer, invitation.source.title))
+                    .addAction(Notification.Action.Builder(null, strings.text(R.string.trial_listen_action),
+                        action(invitation.action)).setAuthenticationRequired(true).build())
+            }
+            else -> builder.setContentText(strings.text(when (session.window.lastCall.value) {
+                CallLevels.TooShort -> R.string.trial_too_short
+                CallLevels.Quiet -> R.string.trial_quiet
+                CallLevels.Partial -> R.string.trial_partial
+                CallLevels.MicrophoneOnly, CallLevels.PlaybackOnly -> R.string.trial_one_side
+                else -> R.string.call_trial_waiting
+            }))
         }
-        builder.setDeleteIntent(stop)
-            .addAction(Notification.Action.Builder(null, strings.text(R.string.trial_end), stop).build())
+        builder.setDeleteIntent(action(session.dismissed))
+            .addAction(Notification.Action.Builder(null, strings.text(R.string.trial_end), action(session.action)).build())
             .addAction(Notification.Action.Builder(null, strings.text(R.string.trial_stop_all), stopAll).build())
         return true
     }
@@ -103,6 +188,7 @@ internal object CallTrial {
     }
 
     fun unbind() {
+        recovery?.recorder(null)
         val old = CallTrialProvider.accept
         CallTrialProvider.accept = null
         refresh = null
@@ -158,12 +244,12 @@ internal object CallTrial {
                     begin = { run ->
                         synchronized(runtime.control) {
                             check(current())
-                            runtime.activeCaptureRun = run.id
+                            runtime.beginCall(run.id)
                         }
                     }, save = { run, samples, first, final ->
                         runtime.captured(samples, run.time(first), generation, run.id,
-                            final = final, firstFrame = first, meeting = run.meeting)
-                    }, finish = runtime::captureFinished)
+                            final = final, firstFrame = first, call = run)
+                    }, finish = runtime::captureFinished, report = runtime::callOutcome)
             } catch (_: Exception) {
                 if (current() && window.state.value == TrialStage.Interrupted) Log.w("TacitCallTrial", "Call session interrupted")
             } finally {
@@ -177,7 +263,8 @@ internal object CallTrial {
     fun receive(descriptor: ParcelFileDescriptor, window: TrialWindow, attempt: TrialWindow.Attempt,
         current: () -> Boolean, permitted: () -> Boolean, changed: () -> Unit,
         begin: (CallRun) -> Unit, save: (CallRun, ShortArray, Long, Boolean) -> Unit,
-        finish: (String) -> Unit, handoff: MicrophoneHandoff = MicrophoneHandoff()) {
+        finish: (String) -> Unit, handoff: MicrophoneHandoff = MicrophoneHandoff(),
+        report: (CallRun, CallLevels) -> Unit = { _, _ -> }) {
         var lastCheck = 0L
         fun active() = current() && window.active(attempt)
         fun enabled(): Boolean {
@@ -189,7 +276,7 @@ internal object CallTrial {
             }
             return true
         }
-        val session = Notice(window, attempt)
+        val session = Notice(window, attempt, changed)
         fun prepare(uid: Int): CallApp {
             val source = checkNotNull(attempt.apps.singleOrNull { it.uid == uid })
             if (session.preparing != source) {
@@ -210,16 +297,34 @@ internal object CallTrial {
                 socket.outputStream.write(BEGIN)
                 while (enabled()) {
                     var run: CallRun? = null
+                    var result = CallLevels.Partial
                     val levels = try {
                         CallTrialAudio(::enabled, waiting = { uid ->
+                            session.withdraw()
                             if (uid != null) prepare(uid)
                             else if (session.preparing != null) {
                                 session.preparing = null
                                 handoff.resumeDaily()
                             }
+                        }, offer = { offer ->
+                            val source = prepare(offer.uid)
+                            val invitation = session.invitation?.takeIf { it.offer == offer } ?: Invitation(offer, source).also {
+                                session.invitation = it
+                                changed()
+                            }
+                            val accepted = invitation.accepted.compareAndSet(true, false)
+                            // The player can vanish before the shell rechecks it and sends BEGIN.
+                            if (accepted) session.withdraw()
+                            check(active() && (!accepted || permitted()))
+                            socket.outputStream.write(if (accepted) BEGIN else WAITING)
+                        }, channels = { mode ->
+                            session.channels = mode
+                            changed()
                         }, begin = { uid ->
                             // No audio is opened until this particular app is acknowledged.
                             val source = prepare(uid)
+                            session.invitation = null
+                            session.channels = CallChannels.Duplex
                             session.app = source
                             check(active() && permitted() && window.startCall(attempt))
                             val call = CallRun(source)
@@ -232,10 +337,12 @@ internal object CallTrial {
                         }, keepTail = permitted, save = { samples, first, final ->
                             // Manual stop keeps earlier complete frames. A discarded generation never does.
                             if (permitted()) save(checkNotNull(run), samples, first, final)
-                        }).receive(socket.inputStream)
+                        }).receive(socket.inputStream).also { result = it }
                     } finally {
                         session.app = null
-                        run?.id?.let(finish)
+                        run?.let { call ->
+                            try { report(call, result) } finally { finish(call.id) }
+                        }
                     }
                     if (run == null || !active() || !permitted() || !window.endCall(attempt, levels)) return
                     changed()

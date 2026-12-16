@@ -7,7 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Process
 import android.telecom.TelecomManager
 
-/** UID and installation time are a snapshot for this opt-in, never a durable authorization. */
+/** A package name or a recycled UID alone must never authorize a new installation. */
 internal data class CallApp(val packageName: String, val uid: Int, val title: String, val installedAt: Long)
 
 internal object CallApps {

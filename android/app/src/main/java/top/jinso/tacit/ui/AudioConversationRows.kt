@@ -1,6 +1,8 @@
 package top.jinso.tacit.ui
 
 import top.jinso.tacit.audio.AudioConversation
+import top.jinso.tacit.audio.UntranscribedInfo
+import top.jinso.tacit.audio.CallAudioWarning
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.sync.LocalTimelineDay
@@ -27,6 +29,9 @@ internal data class AudioConversationRow(
     val untranscribedStart: Long? = null,
     val untranscribedEnd: Long? = null,
     val untranscribedClipIds: List<String> = emptyList(),
+    val callWarning: CallAudioWarning? = null,
+    val callWithoutText: Boolean = false,
+    val untranscribedInfo: UntranscribedInfo? = null,
 )
 
 internal fun audioConversationRows(
@@ -50,6 +55,9 @@ internal fun audioConversationRows(
             untranscribedStart = scene.untranscribedStart,
             untranscribedEnd = scene.untranscribedEnd,
             untranscribedClipIds = scene.untranscribedClipIds,
+            callWarning = scene.callWarning,
+            callWithoutText = scene.callWithoutText,
+            untranscribedInfo = scene.untranscribedInfo,
         ),
     )
     else text.groupBy { it.sensitivity }.map { (sensitivity, group) ->
@@ -68,6 +76,9 @@ internal fun audioConversationRows(
             untranscribedStart = scene.untranscribedStart,
             untranscribedEnd = scene.untranscribedEnd,
             untranscribedClipIds = scene.untranscribedClipIds,
+            callWarning = scene.callWarning,
+            callWithoutText = scene.callWithoutText,
+            untranscribedInfo = scene.untranscribedInfo,
         )
     }
 }

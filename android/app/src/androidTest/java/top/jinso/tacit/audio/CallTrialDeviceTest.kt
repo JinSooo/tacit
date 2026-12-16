@@ -72,13 +72,22 @@ object SyntheticCallSender {
                                     near.play()
                                     val count = if (index == 0) 1_540 else 60
                                     var farStarted = false
+                                    var firstPlayer: Int? = null
                                     while (frames.sent < count) {
+                                        if (frames.sent in 15..35) {
+                                            val playing = monitor.signals()
+                                            check(playing.player == Process.myUid() && !playing.conflictingVoice)
+                                            val id = checkNotNull(playing.playerId) { "No voice player identifier" }
+                                            check(firstPlayer == null || firstPlayer == id)
+                                            firstPlayer = id
+                                        }
                                         if (!farStarted && frames.sent >= 1_462) {
                                             println("FAR")
                                             farStarted = true
                                         }
                                         if (!frames.pump(left, right, SystemClock.elapsedRealtime())) Thread.sleep(5)
                                     }
+                                    checkNotNull(firstPlayer)
                                     if (farStarted) println("HANGUP")
                                 }
                             } finally {
@@ -202,8 +211,8 @@ class CallTrialDeviceTest {
                         window, attempt, { true }, { true }, changed, begin = { runs.add(it) },
                         save = { run, data, frame, _ ->
                             store.add(data, run.time(frame), captureRun = run.id,
-                                firstFrame = frame, meeting = run.meeting)
-                        }, finish = { finished.add(it) })
+                                firstFrame = frame, call = run)
+                        }, finish = { finished.add(it) }, report = store::saveCallOutcome)
                 } catch (e: Exception) {
                     caller.join()
                     throw AssertionError(output.readText().take(900), e)
@@ -230,6 +239,10 @@ class CallTrialDeviceTest {
             assertEquals(listOf(0L, SAMPLE_RATE * 30L, 0L), clips.map { it.getLong("cutFirst") })
             assertEquals(runs[0].meeting, one.getString("meeting"))
             assertEquals(runs[1].meeting, three.getString("meeting"))
+            assertTrue(clips.all { it.automaticCall() })
+            assertNull(one.callWarning())
+            assertNull(two.callWarning())
+            assertEquals(CallAudioWarning.NoPlayback, three.callWarning())
             assertEquals(listOf("test.call", "test.call", "test.meeting"),
                 clips.map { it.getString("meeting").substringBefore('/') })
             assertEquals(runs[1].start, three.getLong("start"))

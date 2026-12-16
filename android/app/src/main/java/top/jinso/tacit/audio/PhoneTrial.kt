@@ -17,13 +17,13 @@ import kotlinx.coroutines.launch
 internal enum class TrialStage {
     Idle, EnterCode, Pairing, Paired, Connecting, Waiting, Recording,
     PairFailed, PortNeeded, ConnectionFailed, RecorderNeeded, NotificationNeeded,
-    AppsNeeded, Interrupted, PairPortNeeded, CodeNoticeFailed,
+    AppsNeeded, Interrupted, PairPortNeeded, CodeNoticeFailed, StartNotSaved,
 }
 
 internal enum class TrialEvent { Ready, Stopped, Interrupted }
 
 internal class TrialWindow(
-    private val onSession: (TrialEvent) -> Unit = {},
+    private val onSession: (TrialEvent) -> Boolean = { true },
     private val now: () -> Long = SystemClock::elapsedRealtime,
 ) {
     private val mutable = MutableStateFlow(TrialStage.Idle)
@@ -81,14 +81,17 @@ internal class TrialWindow(
     }
 
     // Only a live, acknowledged connection can outlast the startup deadline.
-    // Its grant belongs to this instance of the daily recorder and is never persisted.
+    // A saved preference still requires a new claim from the current daily recorder.
     @Synchronized fun active(attempt: Attempt): Boolean = current === attempt &&
         (mutable.value == TrialStage.Waiting || mutable.value == TrialStage.Recording || now() < attempt.expires)
 
     @Synchronized fun ready(attempt: Attempt): Boolean {
         if (!active(attempt) || !attempt.claimed || mutable.value != TrialStage.Connecting) return false
         // The marker belongs to this acknowledged session, never to pairing or a launch attempt.
-        onSession(TrialEvent.Ready)
+        if (!onSession(TrialEvent.Ready)) {
+            finish(attempt, TrialStage.StartNotSaved)
+            return false
+        }
         mutable.value = TrialStage.Waiting
         return true
     }
@@ -108,6 +111,14 @@ internal class TrialWindow(
 
     @Synchronized fun report(stage: TrialStage) {
         if (current == null) mutable.value = stage
+    }
+
+    /** An already reviewed pairing notice should not reopen on every visit to Settings. */
+    @Synchronized fun dismissPairingResult(stage: TrialStage) {
+        if (current == null && stage in setOf(TrialStage.Paired, TrialStage.PairFailed,
+                TrialStage.PairPortNeeded, TrialStage.CodeNoticeFailed)) {
+            mutable.compareAndSet(stage, TrialStage.Idle)
+        }
     }
 
     fun finish(attempt: Attempt, stage: TrialStage, onlyBeforeClaim: Boolean = false): Boolean {
@@ -145,9 +156,9 @@ internal class TrialWindow(
 private const val CONNECTION_TIMEOUT = 22_000L
 internal const val CODE_TIMEOUT = 3 * 60_000L
 
-/** Pairing saves the public key only. Enabling automatic calls is a separate foreground action. */
+/** Pairing is separate from opting in. Every reconnect repeats the local handshake. */
 internal object PhoneTrial {
-    val window = TrialWindow(onSession = { CallTrial.reminder?.session(it) })
+    val window = TrialWindow(onSession = CallTrial::session)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private fun prefs(context: Context) = context.getSharedPreferences("local_call_trial", Context.MODE_PRIVATE)
     fun paired(context: Context) = prefs(context).getBoolean("paired", false)
@@ -177,8 +188,8 @@ internal object PhoneTrial {
     }
 
     @RequiresApi(34)
-    fun requestCode(context: Context): Boolean {
-        val notice = PairingNotice(context.applicationContext)
+    fun requestCode(context: Context, withPort: Boolean = false): Boolean {
+        val notice = PairingNotice(context.applicationContext, withPort)
         val attempt = window.begin(null, replyId = notice.id, close = notice::dismiss) ?: return false
         if (!runCatching { notice.show() }.getOrDefault(false)) {
             window.finish(attempt, TrialStage.CodeNoticeFailed)
@@ -192,9 +203,17 @@ internal object PhoneTrial {
     }
 
     @RequiresApi(34)
-    fun pair(context: Context, port: Int?, code: String): Job? {
+    fun pair(context: Context, port: Int?, code: String, fromNotice: Boolean = false): Job? {
         val app = context.applicationContext
-        return start(null, result = { if (port == null) showPairingResult(app, it) }) { attempt, link ->
+        return start(null, result = { result ->
+            if (fromNotice) {
+                // Discovery failed while the code dialog is still open. Ask once for both fields
+                // there, without retaining the first code or asking the user to split the screen.
+                if (result == TrialStage.PairPortNeeded && localWifiConnected(app) && requestCode(app, withPort = true))
+                    return@start
+                showPairingResult(app, result)
+            }
+        }) { attempt, link ->
             val pairingPort = port ?: runCatching { localDebugPort(app, pairing = true) }.getOrNull()
                 ?: return@start TrialStage.PairPortNeeded
             if (!window.active(attempt)) return@start TrialStage.PairFailed
@@ -217,6 +236,8 @@ internal object PhoneTrial {
             val identity = TrialIdentity.load() ?: return@start TrialStage.PairFailed
             val port = manualPort ?: runCatching { localDebugPort(app) }.getOrNull()
                 ?: return@start TrialStage.PortNeeded
+            if (!window.active(attempt) || CallTrialProvider.accept !== owner)
+                return@start TrialStage.ConnectionFailed
             link.runTrial(port, identity, app.applicationInfo.sourceDir) {
                 CallTrialProvider.accept === owner && window.arm(attempt)
             }

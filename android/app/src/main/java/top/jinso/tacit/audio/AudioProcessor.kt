@@ -62,6 +62,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
     private val speech: SpeechEngine, private val voiceprint: Voiceprint? = null,
     private val journal: (OperationJournal.() -> Unit) -> Unit = {},
     private val onClipFailure: (retryable: Boolean) -> Unit = {},
+    private val transcribing: (String?) -> Unit = {},
     private val pendingWrites: PendingAudioWrites? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
@@ -388,9 +389,9 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 if (!allowed()) return
                 if (clip.audioStage() != null && clip.getBoolean("analyzed") && clip.canAttemptAudio() &&
                     clip.getJSONArray("utterances").objects().any { !it.optBoolean("done") } &&
-                    !synchronized(lock) { ledger.isClipConfirmed(clip) }) waitStage(clip, waiting)
+                    !synchronized(lock) { ledger.canTranscribeWithoutVoice(clip) }) waitStage(clip, waiting)
             }
-            if (!synchronized(lock) { ledger.hasPendingConfirmedClips() }) return
+            if (!synchronized(lock) { ledger.hasPendingWithoutVoice() }) return
         }
         val presence = mutableMapOf<String, Boolean>()
         val byId = clips.associateBy { it.audioClipId() }
@@ -427,6 +428,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
             val showStatus = convId.isNotEmpty() && (isManual || clip.audioRetryExhausted())
             if (showStatus) onManualStatus(convId, ManualTranscriptionStatus.RUNNING)
             try {
+                transcribing(convId)
                 beginAttempt(clip)
                 val prepared = clip.optBoolean("textPrepared")
                 val texts = try {
@@ -449,6 +451,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                     throw error
                 }
             } finally {
+                transcribing(null)
                 if (showStatus || clip.audioRetryExhausted()) {
                     val status = synchronized(lock) { ledger.pendingTranscriptionStatuses(convId)[convId] }
                     onManualStatus(convId, status)
@@ -502,12 +505,19 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         }
         // If the tail was already gone when ASR ran, its output only contains the retained primary PCM.
         // Prepared full text from before a file disappeared still follows the existing withdrawal rule.
-        utterances.filter {
+        val withdrawn = utterances.filter {
             it.has("nextAudio") && !it.optBoolean("textFromPrimaryOnly") && retainedTail(it) == null
-        }.forEach { it.put("text", "") }
+        }
+        withdrawn.forEach { it.put("text", "") }
         val publication = audioPublication(clip, utterances, ZoneId.systemDefault()) { ledger.transcriptLabel(clip, it, voiceprint) }
         val record = publication?.let(publish)
         if (record != null) ledger.persistTranscript(clip, record)
+        else {
+            // False distinguishes a withdrawn result from an old completion of unknown cause.
+            val noWords = publication == null && withdrawn.isEmpty() && utterances.isNotEmpty()
+            if (clip.automaticCall() && noWords) clip.put("emptyCallText", true)
+            else if (microphoneClip(clip) && clip.optString("meeting").isEmpty()) clip.put("emptyDailyText", noWords)
+        }
         utterances.forEach { u ->
             if (record != null) u.put("record", record)
             u.remove("text")

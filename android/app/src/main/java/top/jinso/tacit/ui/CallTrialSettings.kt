@@ -23,9 +23,12 @@ import kotlinx.coroutines.withContext
 import top.jinso.tacit.R
 import top.jinso.tacit.audio.CallApp
 import top.jinso.tacit.audio.CallApps
+import top.jinso.tacit.audio.CallRestore
 import top.jinso.tacit.audio.CallTrial
 import top.jinso.tacit.audio.PhoneTrial
 import top.jinso.tacit.audio.TrialStage
+import top.jinso.tacit.audio.localWifiConnected
+import top.jinso.tacit.audio.message
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.ui.components.*
 import top.jinso.tacit.ui.onboarding.SystemPage
@@ -33,7 +36,9 @@ import top.jinso.tacit.ui.onboarding.openSystemPage
 
 @Composable internal fun callTrialWarning(): String? {
     val reminder = CallTrial.reminder ?: return null
-    return if (reminder.needed.collectAsState().value) uiStrings().text(R.string.trial_interruption) else null
+    if (!reminder.needed.collectAsState().value) return null
+    val recovery by reminder.recovery.collectAsState()
+    return uiStrings().text(recovery?.message() ?: R.string.trial_interruption)
 }
 
 @Composable internal fun CallTrialSettings(notify: (String) -> Unit) {
@@ -45,18 +50,26 @@ import top.jinso.tacit.ui.onboarding.openSystemPage
         else "zh/docs/android-and-sync/#自动录制通话和会议"
     val stage by PhoneTrial.window.state.collectAsState()
     CallRecordingRow(stage, PhoneTrial.paired(context),
+        recovery = CallTrial.reminder?.recovery?.collectAsState()?.value,
         installed = { withContext(Dispatchers.IO) { CallApps.installed(context) } },
         requirement = { CallTrial.recordingRequirement(context) },
         onRequestCode = { PhoneTrial.requestCode(context) },
         onPair = { port, code -> PhoneTrial.pair(context, port, code) },
         onEnable = { port, apps -> PhoneTrial.enable(context, port, apps) },
-        onCancel = { PhoneTrial.window.cancel() },
+        onCancel = { CallTrial.cancel() },
+        onDismissPairing = PhoneTrial.window::dismissPairingResult,
         onDismissReminder = if (callTrialWarning() != null) CallTrial::dismissReminder else null,
         onSettings = {
             runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
                 .onFailure { notify(strings.text(R.string.trial_open_manually)) }
         },
         onNotifications = { openSystemPage(context, SystemPage.NOTIFICATIONS, notify) },
+        onPermissions = { openSystemPage(context, SystemPage.APP, notify) },
+        wifiConnected = { localWifiConnected(context) },
+        onWifi = {
+            runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+                .onFailure { notify(strings.text(R.string.trial_wifi_title)) }
+        },
         onGuide = {
             runCatching { handler.openUri("https://tacit.jinso.top/$guide") }
                 .onFailure { notify(strings.text(R.string.operation_failed)) }
@@ -76,26 +89,40 @@ private fun TrialStage.guide() = when (this) {
     else -> null
 }
 
-/** Only a live session checks the switch. Returning from Android settings never grants a start. */
+/** A saved choice remains switchable while offline. The hint distinguishes it from a live session. */
 @Composable internal fun CallRecordingRow(
     stage: TrialStage, paired: Boolean, installed: suspend () -> List<CallApp>,
     onRequestCode: () -> Boolean, onPair: (Int, String) -> Unit, onEnable: (Int?, List<CallApp>) -> Unit,
     onCancel: () -> Unit, onSettings: () -> Unit, onNotifications: () -> Unit, onGuide: () -> Unit,
     requirement: () -> TrialStage?, onDismissReminder: (() -> Unit)? = null,
+    wifiConnected: () -> Boolean = { true }, onWifi: () -> Unit = {},
+    onDismissPairing: (TrialStage) -> Unit = {},
+    recovery: CallRestore? = null, onPermissions: () -> Unit = {},
 ) {
     val strings = uiStrings()
     val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf(false) }
-    var setup by rememberSaveable { mutableStateOf<CallSetup?>(null) }
-    val on = stage == TrialStage.Waiting || stage == TrialStage.Recording
+    var setup by rememberSaveable {
+        // A pairing-result notification can open a new activity rather than resume the original sheet.
+        mutableStateOf(if (recovery == null && stage in setOf(TrialStage.Paired, TrialStage.PairPortNeeded, TrialStage.CodeNoticeFailed,
+                TrialStage.PairFailed)) stage.guide() else null)
+    }
+    val on = recovery != null || stage == TrialStage.Waiting || stage == TrialStage.Recording
     val pending = stage == TrialStage.EnterCode || stage == TrialStage.Pairing || stage == TrialStage.Connecting
     val interrupted = onDismissReminder != null && !on && !pending
     var previous by rememberSaveable { mutableStateOf(stage) }
-    LaunchedEffect(stage) {
+    var manual by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(stage, recovery) {
+        if (recovery != null) {
+            setup = null
+            manual = false
+            previous = stage
+            return@LaunchedEffect
+        }
         if (stage != previous) {
-            // A normal hang-up also returns to Waiting. Never reopen the guide after each call.
-            setup = if (stage == TrialStage.Waiting && previous != TrialStage.Recording) CallSetup.Ready
-                else stage.guide()
+            // Automatic recovery and hang-ups also return to Waiting. Neither needs a guide.
+            setup = if (stage == TrialStage.Waiting && manual) CallSetup.Ready else stage.guide()
+            if (stage != TrialStage.Connecting) manual = false
             previous = stage
         }
     }
@@ -110,11 +137,13 @@ private fun TrialStage.guide() = when (this) {
                 val missing = if (apps.isEmpty()) CallSetup.NoApps else requirement()?.guide()
                 setup = when {
                     missing != null -> missing
+                    port == null && !wifiConnected() -> CallSetup.Wifi
                     !paired || stage == TrialStage.PairFailed -> when (stage) {
                         TrialStage.PairPortNeeded, TrialStage.CodeNoticeFailed -> CallSetup.ManualPair
                         else -> CallSetup.Pair
                     }
                     else -> {
+                        manual = true
                         onEnable(port, apps)
                         null
                     }
@@ -123,10 +152,11 @@ private fun TrialStage.guide() = when (this) {
         }
     }
 
-    val hint = when (stage) {
+    val hint = recovery?.message() ?: when (stage) {
         TrialStage.EnterCode -> R.string.trial_waiting_code
         TrialStage.Pairing -> R.string.trial_pairing
         TrialStage.Connecting -> R.string.trial_connecting
+        TrialStage.StartNotSaved -> R.string.trial_start_not_saved
         else -> R.string.trial_purpose
     }
     val accent = tacitColors.accent
@@ -138,11 +168,29 @@ private fun TrialStage.guide() = when (this) {
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
             Text(strings.text(R.string.trial_title), style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium)
-            if (!interrupted) Text(strings.text(hint), color = tacitColors.muted,
+            if (!interrupted) Text(strings.text(hint),
+                color = if (recovery != null || stage == TrialStage.StartNotSaved) tacitColors.attention else tacitColors.muted,
                 style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading))
         }
         Switch(on, null, enabled = !checking,
             colors = SwitchDefaults.colors(checkedTrackColor = accent, checkedThumbColor = tacitColors.paper))
+    }
+    val help = when (recovery) {
+        CallRestore.Wifi -> R.string.trial_wifi_settings to onWifi
+        CallRestore.Wireless -> R.string.trial_developer_options to onSettings
+        CallRestore.Notifications -> R.string.go_to_system_settings to onNotifications
+        CallRestore.Microphone -> R.string.go_to_system_settings to onPermissions
+        CallRestore.Pair, CallRestore.Connection -> R.string.trial_pair_again to {
+            onCancel()
+            previous = TrialStage.Idle
+            setup = CallSetup.Pair
+        }
+        else -> null
+    }
+    if (help != null) {
+        Box(Modifier.padding(horizontal = GroupTextInset)) {
+            TextAction(strings.text(help.first), help.second)
+        }
     }
     if (interrupted) {
         // A link inside a switch would share the switch's touch target.
@@ -156,8 +204,8 @@ private fun TrialStage.guide() = when (this) {
             style = MaterialTheme.typography.bodySmall, color = tacitColors.attention)
     }
     setup?.let { step ->
-        CallSetupSheet(step, stage, checking, onDismiss = { setup = null }, onGuide = onGuide,
-            onSettings = { setup = null; onSettings() },
+        CallSetupSheet(step, stage, checking, onDismiss = { setup = null; onDismissPairing(stage) }, onGuide = onGuide,
+            onSettings = onSettings, onWifi = onWifi,
             onNotifications = { setup = null; onNotifications() },
             onCode = { if (onRequestCode()) { setup = null; onSettings() } else setup = CallSetup.ManualPair },
             onPair = { port, code -> setup = null; onPair(port, code) },

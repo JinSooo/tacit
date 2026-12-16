@@ -419,6 +419,25 @@ class CallTrialAudioTest {
         }
     }
 
+    @Test fun anInputCanRecoverFromAShortReadWithoutHidingTheLostPartOfTheCall() {
+        val wire = ByteArrayOutputStream().apply { beginCall(uid) }
+        VoiceFrames(wire, 0).use { frames ->
+            for (time in 0L..2_000L step 20) {
+                frames.pump(time, true, { fail("No permanent error") }) { local, pcm, offset, size ->
+                    if (local && time in 300L..1099L) return@pump 0
+                    repeat(size) { pcm[offset + it] = if (it % 2 == 0) 530 else -530 }
+                    size
+                }
+            }
+        }
+        wire.write(END)
+        val result = CallTrialAudio({ true }, {}) { samples, _, _ ->
+            assertTrue(samples.any { it.toInt() == 530 })
+            assertEquals(1060, samples[samples.lastIndex - 1].toInt())
+        }.receive(wire.toByteArray().inputStream())
+        assertEquals(CallLevels.Partial, result)
+    }
+
     @Test fun aDeadPlaybackTapCannotLeaveOnlyAnUnboundedLocalRecorder() {
         for (failure in listOf(-6, 0)) {
             val wire = ByteArrayOutputStream()
@@ -454,6 +473,100 @@ class CallTrialAudioTest {
             putShort((if (it % 32 < 16) level else -level).toShort())
         }
     }.array()
+
+    @Test fun aSoundAtPickupDoesNotMaskAMissingMicrophoneForTheRestOfAMinute() {
+        val local = tone(500, 0)
+        val remote = tone(0, 750)
+        val stream = ByteArrayOutputStream().apply {
+            beginCall(uid)
+            repeat(5) { write(local) }
+            repeat(2995) { write(remote) }
+            write(END)
+        }
+        val levels = CallTrialAudio({ true }, {}) { _, _, _ -> }
+            .receive(stream.toByteArray().inputStream())
+        assertEquals(CallLevels.PlaybackOnly, levels)
+    }
+
+    @Test fun resumedAudioKeepsItsTimeAndDoesNotDuplicateThePreSwitchSound() {
+        val stream = ByteArrayOutputStream().apply {
+            beginCall(uid)
+            repeat(1497) { write(tone(500, 0)) }
+            write(HOLD)
+            write(GAP)
+            java.io.DataOutputStream(this).writeShort(15)
+            repeat(50) { write(tone(0, 640)) }
+            write(END)
+        }
+        val data = mutableListOf<Short>()
+        val levels = CallTrialAudio({ true }, {}) { samples, start, _ ->
+            assertEquals(data.size.toLong(), start)
+            data.addAll(samples.asList())
+        }.receive(stream.toByteArray().inputStream())
+        assertEquals(1562 * CALL_FRAME, data.size)
+        assertTrue(data.subList(1497 * CALL_FRAME, 1512 * CALL_FRAME).all { it == 0.toShort() })
+        assertEquals(640, data[1512 * CALL_FRAME].toInt())
+        assertEquals(CallLevels.Partial, levels)
+    }
+
+    @Test fun intentionalListeningNeverMixesLocalSamplesOrReportsAMissingMicrophone() {
+        val stream = ByteArrayOutputStream().apply {
+            beginCall(uid)
+            repeat(60) { write(tone(2000, 310).apply { this[0] = LISTEN_SAMPLES.toByte() }) }
+            write(END)
+        }
+        val levels = CallTrialAudio({ true }, {}) { samples, _, _ ->
+            assertTrue(samples.all { it.toInt() == 310 || it.toInt() == -310 })
+        }.receive(stream.toByteArray().inputStream())
+        assertEquals(CallLevels.Listening, levels)
+    }
+
+    @Test fun aLaterLossOfOneLaneIsNotHiddenByAGoodBeginning() {
+        val first = tone(470, 470)
+        val next = tone(400, 0)
+        val stream = ByteArrayOutputStream().apply {
+            beginCall(uid)
+            repeat(500) { write(first) }
+            repeat(6_100) { write(next) }
+            write(END)
+        }
+        val levels = CallTrialAudio({ true }, {}) { _, _, _ -> }
+            .receive(stream.toByteArray().inputStream())
+        assertEquals(CallLevels.Partial, levels)
+    }
+
+    @Test fun prolongedSilenceOrHardwareLossAfterGoodFramesNeedsAReplayHint() {
+        val both = tone(470, 470)
+        val quiet = tone(0, 0)
+        for (hardware in listOf(false, true)) {
+            val stream = ByteArrayOutputStream().apply {
+                beginCall(uid)
+                repeat(100) { write(both) }
+                if (hardware) write(INPUT_LOST) else repeat(6_001) { write(quiet) }
+                write(END)
+            }
+            assertEquals(CallLevels.Partial, CallTrialAudio({ true }, {}) { _, _, _ -> }
+                .receive(stream.toByteArray().inputStream()))
+        }
+    }
+
+    @Test fun holdAndDisconnectCannotCreateAPhantomRecordingOrUnboundedGap() {
+        for (gap in listOf(0, 251, 65535)) {
+            val stream = ByteArrayOutputStream().apply {
+                beginCall(uid)
+                write(HOLD)
+                write(GAP)
+                java.io.DataOutputStream(this).writeShort(gap)
+                write(END)
+            }
+            assertThrows(IllegalStateException::class.java) {
+                CallTrialAudio({ true }, {}) { _, _, _ -> fail() }.receive(stream.toByteArray().inputStream())
+            }
+        }
+        val stream = ByteArrayOutputStream().apply { beginCall(uid); write(HOLD); write(CUT) }
+        assertEquals(CallLevels.TooShort, CallTrialAudio({ true }, {}) { _, _, _ -> fail() }
+            .receive(stream.toByteArray().inputStream()))
+    }
 
     @Test fun fourSecondsOfPacketsDoNotProveBothSidesWerePresent() {
         fun result(first: ByteArray, second: ByteArray): Pair<CallLevels, List<Short>> {

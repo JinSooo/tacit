@@ -1,6 +1,7 @@
 package top.jinso.tacit.audio
 
 import org.json.JSONObject
+import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executor
 import java.util.concurrent.FutureTask
@@ -15,7 +16,9 @@ internal fun JSONObject.audioContinuation(key: String = "nextAudio"): AudioConti
 
 internal fun continuousAudio(first: JSONObject, second: JSONObject): Boolean =
     first.optString("captureRun").let { it.isNotEmpty() && it == second.optString("captureRun") } &&
+        first.optString("dailySession") == second.optString("dailySession") &&
         first.optString("meeting") == second.optString("meeting") &&
+        first.automaticCall() == second.automaticCall() &&
         first.getInt("samples") == SAMPLE_RATE * AUDIO_CLIP_SECONDS &&
         first.audioEnd() == second.getLong("start")
 
@@ -70,6 +73,19 @@ internal fun audioTailDeadline(clip: JSONObject, activeRun: String?, elapsed: Lo
 
 private const val AUDIO_TAIL_WAIT_MS = (AUDIO_CLIP_SECONDS + 1) * 1000L
 
+/**
+ * A restart retires the old recorder, not its queued writes. Clearing audio invalidates both.
+ * The conversation boundary survives a transient input loss but never spans a confirmed call.
+ */
+internal data class CaptureSession(
+    val generation: Long = 0,
+    val discardEpoch: Long = 0,
+    val dailyId: String = UUID.randomUUID().toString(),
+) {
+    fun next(discard: Boolean = false) = CaptureSession(generation + 1, if (discard) discardEpoch + 1 else discardEpoch)
+    fun separateCall() = copy(dailyId = UUID.randomUUID().toString())
+}
+
 /** Capture announces the successor before submitting its save to the processing worker. */
 internal class PendingAudioWrites {
     private data class Capture(val run: String, val start: Long, val generation: Long)
@@ -81,6 +97,19 @@ internal class PendingAudioWrites {
     // early, but must retain the successor marker until its original turn: the in-flight drain
     // cannot see a new file in its snapshot. FutureTask drops the capture closure once run.
     fun saveOne() { saves.poll()?.run() }
+
+    /** The worker must own its copy until the save finishes, even across a normal stop/start. */
+    fun enqueuePcm(worker: Executor, run: String, start: Long, pcm: ShortArray,
+        captured: CaptureSession, current: () -> CaptureSession, afterWrite: () -> Unit, save: (ShortArray) -> Unit) {
+        val copy = pcm.copyOf()
+        enqueue(worker, run, start, captured.discardEpoch, afterWrite) {
+            try {
+                if (captured.discardEpoch == current().discardEpoch) save(copy)
+            } finally {
+                copy.fill(0)
+            }
+        }
+    }
 
     fun enqueue(worker: Executor, run: String, start: Long, generation: Long, afterWrite: () -> Unit,
         save: () -> Unit) {

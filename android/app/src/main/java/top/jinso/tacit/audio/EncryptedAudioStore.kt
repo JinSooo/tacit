@@ -133,6 +133,15 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         try { SecretKeySpec(raw, "AES") } finally { raw.fill(0) }
     }
     private val indexFile = File(dir, "index.enc")
+    private val gapFile = File(dir, "save-gaps.enc")
+    val saveGaps = AudioSaveGaps(
+        read = {
+            if (gapFile.exists() || File(dir, "save-gaps.enc.bak").exists()) read(gapFile).decodeToString() else null
+        },
+        write = { text ->
+            if (text == null) AtomicFile(gapFile).delete() else write(gapFile, text.encodeToByteArray())
+        },
+    )
     private val dbFile = File(dir, AUDIO_INDEX_DB)
     private val cutGate = SegmentGate.forDirectory(dir)
     private val indexLoadLock = cutGate
@@ -657,8 +666,10 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     private fun JSONObject.array(name: String) = optJSONArray(name) ?: JSONArray().also { put(name, it) }
     fun add(samples: ShortArray, start: Long, operationScope: String? = null,
         captureRun: String? = null, captureElapsed: Long? = null, id: String = UUID.randomUUID().toString(),
-        initialStage: AudioStage? = null, firstFrame: Long? = null, meeting: String? = null): String {
+        initialStage: AudioStage? = null, firstFrame: Long? = null, call: CallRun? = null,
+        dailySession: String? = null): String {
         require(samples.isNotEmpty() && samples.size <= SAMPLE_RATE * AUDIO_CLIP_SECONDS)
+        require(call == null || call.id == captureRun)
         // Load first: the load-time orphan scan must never see this PCM before its metadata exists.
         val clips = index.getJSONArray("clips")
         checkReadable(id)
@@ -670,14 +681,23 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             .put("samples", samples.size).put("analyzed", false).put("utterances", JSONArray())
         if (firstFrame != null) clip.put("cutFirst", firstFrame)
         if (captureRun != null) clip.put("captureRun", captureRun)
-        if (meeting != null) clip.put("meeting", meeting)
+        if (call == null && dailySession != null) clip.put("dailySession", dailySession)
+        call?.stamp(clip)
         if (captureElapsed != null) clip.put("captureElapsed", captureElapsed)
         val capturedAt = System.currentTimeMillis()
         initialStage?.let { clip.startAudioTiming(it, capturedAt) }
         if (operationScope != null) clip.put("operationScope", operationScope)
             .put("capturedAt", capturedAt)
+        try {
+            saveClip(clip)
+        } catch (failure: Exception) {
+            // The encrypted PCM already exists. Apply the existing file-time retention rule
+            // even if this process never restarts to scan for unindexed files.
+            unindexedPcm += id
+            throw failure
+        }
+        // Never let the live queue process PCM whose index write failed.
         clips.put(clip)
-        saveClip(clip)
         return id
     }
     /** A microphone clip without any voice has nothing to keep; remove its audio and metadata right away. */
@@ -800,6 +820,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     override fun prune(days: Int) = prune(days, System.currentTimeMillis())
 
     fun prune(days: Int, now: Long) {
+        if (days > 0) saveGaps.forget(Long.MIN_VALUE, now - days * 86_400_000L)
         // An unfinished legacy import has no committed recording.
         val (drop, keep) = clips().partition { it.optBoolean("pendingImport") || AudioPolicy.expired(it.getLong("start"), now, days) }
         if (drop.isNotEmpty()) {
@@ -959,6 +980,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
 
     fun deleteBetween(from: Long, until: Long) {
+        saveGaps.forget(from, until)
         beforeDeletion()
         // A whole-file cleanup can remove even PCM that cannot be opened to scrub a continuation.
         cleanUnreadableClips(rescan = true) { it >= from && it < until }
@@ -972,6 +994,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
      * conversations in [refs]. Never applies a retention period; running it again gives the same result.
      */
     fun applyExplicitCleanup(before: Long?, refs: Set<String>, wireRef: (String) -> String) {
+        if (before != null) saveGaps.forget(Long.MIN_VALUE, before)
         if (before == null && refs.isEmpty()) return
         beforeDeletion()
         if (before != null) cleanUnreadableClips(rescan = true) { it < before }
@@ -1061,6 +1084,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     fun clear() {
         check(cutGate.ids.isEmpty())
         beforeDeletion()
+        saveGaps.clear()
         // Save durable text/labels first; failed PCM deletion must not erase already saved History metadata.
         val text = JSONArray(transcripts())
         val groups = index.optJSONArray("conversations") ?: JSONArray()
