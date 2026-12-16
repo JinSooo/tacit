@@ -3,7 +3,7 @@
   "version": "0.26.1",
   "private": true,
   "type": "module",
-  "license": "FSL-1.1-MIT",
+  "license": "AGPL-3.0-only",
   "scripts": {
     "test": "bun test",
     "test:all": "bun test --parallel=6 --timeout=20000 --timings=scripts/test-timings.json --path-ignore-patterns 'windows/**' --path-ignore-patterns 'web/**'",

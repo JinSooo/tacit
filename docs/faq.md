@@ -16,7 +16,7 @@ Tacit never edits your `AGENTS.md`, `CLAUDE.md`, or other repository memory file
 
 ### Does Tacit require an account or cloud subscription?
 
-No. Tacit runs on your own devices, requires no login, provides no cloud data hosting, and collects no telemetry. The app itself is free, and its source code is public under the FSL-1.1-MIT license: individuals and companies can use, modify, and self-host it, but may not turn it into a competing commercial product. Each version becomes MIT-licensed two years after release.
+No. Tacit runs on your own devices, requires no login, provides no cloud data hosting, and collects no telemetry. The app itself is free and open source under the AGPL-3.0 license: anyone can use, modify, and self-host it. If you distribute a modified version or offer it as a network service, you must publish your changes under the same license.
 
 ### How much does it cost to run?
 
