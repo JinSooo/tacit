@@ -320,7 +320,8 @@ struct RecordInspector: View {
   func header(_ d: RecordDetail) -> some View {
     let r = d.record
     let time = conversation.flatMap(conversationTime) ?? metadataTime(r.start, r.isSpan ? r.end : nil)
-    let title = conversation.map { $0.title ?? SourceInfo.name(r.source, catalog: store.capture.sources) } ?? (reading.chat.isEmpty ? nil : ChatMessage.chat(r))
+    let source = SourceInfo.name(r.source, catalog: store.capture.sources)
+    let title = conversation.map { $0.title ?? source } ?? (reading.chat.isEmpty ? nil : ChatMessage.chat(r))
       ?? RecordText.title(r, appShown: !TimelineSourceIdentity(record: r).isDesktopWindow)
     // 右侧栏窄，标题仍用 17；单独成页时是这一页的题目，用 22。
     return VStack(alignment: .leading, spacing: 8) {
@@ -329,7 +330,8 @@ struct RecordInspector: View {
         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled).accessibilityAddTraits(.isHeader)
       HStack(spacing: 8) {
         SourceGlyph(record: r, size: 20, readingScale: readingScale).accessibilityHidden(true)
-        Text("\(SourceInfo.name(r.source, catalog: store.capture.sources)) · \(time)")
+        // 没有标题的录音，题目写的就是来源。
+        Text(title == source ? time : "\(source) · \(time)")
           .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit().foregroundStyle(Palette.muted)
       }
     }

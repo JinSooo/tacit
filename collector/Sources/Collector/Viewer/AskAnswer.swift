@@ -124,7 +124,7 @@ enum AskText {
   }
 }
 
-/// 搜索结果上方的回答。每句话后面跟出处编号，点一下打开那条记录的那一版。
+/// 搜索结果上方的回答。一句一行，后面跟出处编号，点一下打开那条记录的那一版。
 struct AskAnswerView: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
@@ -137,7 +137,7 @@ struct AskAnswerView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 24) {
       ForEach(session.turns) { turn in
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
           Text(turn.heading(singleTurn: session.turns.count == 1, search: store.timelineSearch))
             .font(.system(size: TextSize.reading, weight: .semibold)).foregroundStyle(Palette.ink)
             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -182,45 +182,28 @@ struct AskAnswerView: View {
 
   private func answer(_ sentences: [AskSentence], evidence: [AskEvidence]) -> some View {
     let byNumber = Dictionary(evidence.map { ($0.n, $0) }, uniquingKeysWith: { first, _ in first })
-    return VStack(alignment: .leading, spacing: 8) {
-      Text(Self.paragraph(sentences, accent: accent))
-        .readingText(Palette.readingBody)
-        .fixedSize(horizontal: false, vertical: true)
-        .textSelection(.enabled)
-        .environment(\.openURL, OpenURLAction { url in
-          guard url.scheme == "tacit-ask", let n = Int(url.lastPathComponent), let item = byNumber[n] else { return .discarded }
-          open(item)
-          return .handled
-        })
+    let lines = sentences.map { AskLine($0, evidence: byNumber) }
+    return VStack(alignment: .leading, spacing: 16) {
+      VStack(alignment: .leading, spacing: 16) {
+        ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+          // 接连几句都是原话时，“原话是”只写一次。
+          Text(line.text(accent: accent, after: index > 0 ? lines[index - 1] : nil))
+            .readingText(Palette.readingBody)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+        }
+      }
+      .environment(\.openURL, OpenURLAction { url in
+        guard url.scheme == "tacit-ask", let n = Int(url.lastPathComponent), let item = byNumber[n] else { return .discarded }
+        open(item)
+        return .handled
+      })
       VStack(alignment: .leading, spacing: 4) {
         ForEach(evidence.sorted { $0.n < $1.n }, id: \.n) { item in
-          AskSourceRow(item: item) { open(item) }
+          AskSourceRow(item: item, quoted: lines.contains { $0.quoted == item.n }) { open(item) }
         }
       }
     }
-  }
-
-  /// 句子连成一段，出处编号是小一号的铜绿上标，可以点。
-  static func paragraph(_ sentences: [AskSentence], accent: Color) -> AttributedString {
-    var result = AttributedString()
-    for (index, sentence) in sentences.enumerated() {
-      // 英文句子之间空一格，中文句号后面不空。
-      if index > 0, sentences[index - 1].text.last?.isASCII == true { result.append(AttributedString(" ")) }
-      // 编号挂在句末标点前面：“下个版本¹。”
-      let text = sentence.text
-      let end = text.last.map { "。！？；.!?;".contains($0) } == true ? text.index(before: text.endIndex) : text.endIndex
-      result.append(AttributedString(String(text[..<end])))
-      for n in sentence.cites {
-        var mark = AttributedString("\u{2009}\(n)")
-        mark.font = .system(size: TextSize.meta, weight: .semibold).monospacedDigit()
-        mark.baselineOffset = 5
-        mark.foregroundColor = accent
-        mark.link = URL(string: "tacit-ask://cite/\(n)")
-        result.append(mark)
-      }
-      result.append(AttributedString(String(text[end...])))
-    }
-    return result
   }
 
   private var followUpField: some View {
@@ -247,10 +230,84 @@ struct AskAnswerView: View {
   }
 }
 
-/// 出处一行：编号、来源、时间和标题，点一下和点编号一样。
+/// 答案里的一句。引用原话的那句按谁说的分行，出处编号跟在最后。
+struct AskLine {
+  let sentence: AskSentence
+  /// 全文写进了这一句的那条出处。
+  let quoted: Int?
+  private let lead: String
+  private let turns: [(speaker: String?, text: String)]
+
+  init(_ sentence: AskSentence, evidence: [Int: AskEvidence]) {
+    self.sentence = sentence
+    let source = sentence.cites.lazy.compactMap { n -> (item: AskEvidence, lead: String)? in
+      guard let item = evidence[n], let lead = AskQuote.lead(sentence.text, quote: item.quote ?? "") else { return nil }
+      return (item, lead)
+    }.first
+    quoted = source?.item.n
+    lead = source?.lead ?? ""
+    turns = source.map { AskText.turns($0.item) } ?? []
+  }
+
+  func text(accent: Color, after previous: AskLine? = nil) -> AttributedString {
+    guard !turns.isEmpty else { return cited(sentence.text, accent: accent) }
+    let repeated = previous.map { !$0.turns.isEmpty && $0.lead == lead } ?? false
+    var result = AttributedString(lead.isEmpty || repeated ? "" : lead + L10n.text(zh: "：", en: ":"))
+    for (index, turn) in turns.enumerated() {
+      if !result.characters.isEmpty { result.append(AttributedString("\n")) }
+      if let speaker = turn.speaker {
+        var name = AttributedString(speaker + "\u{2003}")
+        name.foregroundColor = speaker == L10n.speaker("我") ? accent : Palette.muted
+        result.append(name)
+      }
+      result.append(index + 1 < turns.count ? AttributedString(turn.text) : cited(turn.text, accent: accent))
+    }
+    return result
+  }
+
+  /// 编号是小一号的上标，可以点，挂在句末标点前面：“下个版本¹。”
+  private func cited(_ text: String, accent: Color) -> AttributedString {
+    let end = text.last.map { "。！？；.!?;".contains($0) } == true ? text.index(before: text.endIndex) : text.endIndex
+    var result = AttributedString(String(text[..<end]))
+    for n in sentence.cites {
+      var mark = AttributedString("\u{2009}\(n)")
+      mark.font = .system(size: TextSize.meta, weight: .semibold).monospacedDigit()
+      mark.baselineOffset = 5
+      mark.foregroundColor = accent
+      mark.link = URL(string: "tacit-ask://cite/\(n)")
+      result.append(mark)
+    }
+    result.append(AttributedString(String(text[end...])))
+    return result
+  }
+}
+
+extension AskText {
+  static func turns(_ item: AskEvidence) -> [(speaker: String?, text: String)] {
+    AskQuote.turns(item.quote ?? "", source: item.source).map { turn in
+      (turn.speaker.map { $0 == "AI" ? AgentTools.session(source: item.source)?.label ?? $0 : L10n.speaker($0) }, turn.text)
+    }
+  }
+
+  /// 出处的标题只写来源和原话都没说的部分：工具名、会话第一句话不再抄一遍。
+  static func subject(_ item: AskEvidence) -> String? {
+    if AudioSource.isAudio(item.source) { return nil }
+    let known = [SourceInfo.name(item.source), AgentTools.session(source: item.source)?.label, "未知项目"].compactMap { $0 }
+    var parts: [String] = []
+    for part in item.title.components(separatedBy: " · ").map({ $0.trimmingCharacters(in: .whitespaces) })
+    where !part.isEmpty && !known.contains(part) && !parts.contains(part) {
+      let words = part.hasSuffix("…") ? String(part.dropLast()) : part
+      if item.quote?.contains(words) != true { parts.append(part) }
+    }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+  }
+}
+
+/// 出处一行：编号、来源、时间和标题，点一下和点编号一样。答案里没全文引用的，下面再写原话。
 private struct AskSourceRow: View {
   @Environment(\.viewerAccent) private var accent
   let item: AskEvidence
+  let quoted: Bool
   let action: () -> Void
   @State private var hovering = false
 
@@ -260,7 +317,7 @@ private struct AskSourceRow: View {
         Text("\(item.n)").monospacedDigit().foregroundStyle(accent)
         VStack(alignment: .leading, spacing: 2) {
           Text(line).foregroundStyle(hovering ? Palette.ink : Palette.muted).lineLimit(1).truncationMode(.tail)
-          if let quote = item.quote, !quote.isEmpty {
+          if let quote {
             Text(verbatim: quote).lineLimit(2).multilineTextAlignment(.leading).foregroundStyle(Palette.readingBody)
           }
         }
@@ -274,10 +331,17 @@ private struct AskSourceRow: View {
     .accessibilityHint(L10n.goToTimeline)
   }
 
+  private var quote: String? {
+    guard !quoted, let quote = item.quote, !quote.isEmpty else { return nil }
+    let turns = AskText.turns(item)
+    if turns.isEmpty { return quote }
+    return turns.map { turn in turn.speaker.map { $0 + L10n.text(zh: "：", en: ": ") + turn.text } ?? turn.text }.joined(separator: "  ")
+  }
+
   private var line: String {
     var parts = [SourceInfo.name(item.source)]
     if let date = ViewerTime.parse(item.tStart) { parts.append(Fmt.dateTime(date)) }
-    if !item.title.isEmpty { parts.append(item.title) }
+    if let subject = AskText.subject(item) { parts.append(subject) }
     return parts.joined(separator: L10n.comma)
   }
 }

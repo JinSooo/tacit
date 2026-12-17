@@ -199,7 +199,7 @@ internal fun ConversationDetail(
         title = { Text(strings.text(R.string.exclude_from_summaries_title)) },
         text = { Text(strings.text(R.string.exclude_from_summaries_message)) },
         confirmButton = {
-            TextAction(strings.text(R.string.exclude_from_summaries), {
+            TextAction(strings.text(R.string.exclude_confirm), {
                 val ids = excluding
                 excluding = emptySet()
                 scope.launch {

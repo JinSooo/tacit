@@ -94,6 +94,34 @@ internal class ConversationSearchState {
     var query by mutableStateOf("")
     var focusedOnce = false
     var result by mutableStateOf<ConversationSearchResult?>(null)
+    val ask = ConversationAskState()
+}
+
+/** Who the last question could reach and how its days are read. An answer does not outlive a change of either. */
+internal data class AskAccess(val destination: SyncDestination?, val invalidation: Long, val zone: ZoneId)
+
+/**
+ * The question being asked and its answer. It lives beside the query because opening a citation removes the search page:
+ * checking a source must lead back to the answer it came from. Leaving search drops both.
+ */
+internal class ConversationAskState {
+    val session = AskSession()
+    var access: AskAccess? = null
+    var job by mutableStateOf<Job?>(null)
+    var reply by mutableStateOf<AskReply?>(null)
+    var error by mutableStateOf<String?>(null)
+    var scope by mutableStateOf<AskScope?>(null)
+    var followUp by mutableStateOf(false)
+
+    fun clear() {
+        job?.cancel()
+        job = null
+        reply = null
+        error = null
+        scope = null
+        followUp = false
+        session.clear()
+    }
 }
 
 internal data class ConversationSearchRevision(val vault: Long, val audio: Long)
@@ -134,43 +162,32 @@ internal fun ConversationSearchPage(
     val viewer = pairedViewer?.takeUnless { computerUnavailable }
     val canAsk = showAskButton(viewer, configured?.second == true)
     val scope = rememberCoroutineScope()
-    val askSession = remember { AskSession() }
-    var askJob by remember { mutableStateOf<Job?>(null) }
-    var askReply by remember { mutableStateOf<AskReply?>(null) }
-    var askError by remember { mutableStateOf<String?>(null) }
-    var answerScope by remember { mutableStateOf<AskScope?>(null) }
-    var followUp by remember { mutableStateOf(false) }
-    fun clearAsk() {
-        askJob?.cancel()
-        askJob = null
-        askReply = null
-        askError = null
-        answerScope = null
-        followUp = false
-        askSession.clear()
-    }
-    DisposableEffect(active, zone) {
-        if (!active) clearAsk()
-        onDispose { clearAsk() }
-    }
-    LaunchedEffect(configured?.first, invalidation) {
-        val answeredBy = answerScope as? AskScope.Computer
-        if (answeredBy != null) clearAsk()
-        else askSession.clearComputerHistory()
+    val ask = state.ask
+    // Nobody is waiting for an unfinished answer once the page is left.
+    DisposableEffect(active) { onDispose { if (ask.job != null) ask.clear() } }
+    LaunchedEffect(configured, invalidation, zone) {
+        val access = AskAccess((configured ?: return@LaunchedEffect).first, invalidation, zone)
+        val previous = ask.access
+        ask.access = access
+        when {
+            previous == null || previous == access -> Unit
+            previous.zone != zone || ask.scope is AskScope.Computer -> ask.clear()
+            else -> ask.session.clearComputerHistory()
+        }
     }
     LaunchedEffect(vaultVersion) {
-        val evidence = askReply?.evidence
-        if (answerScope == AskScope.Phone && !evidence.isNullOrEmpty() &&
-            !withContext(Dispatchers.IO) { vault.hasAskVersions(evidence) } && askReply?.evidence == evidence) {
-            clearAsk()
+        val evidence = ask.reply?.evidence
+        if (ask.scope == AskScope.Phone && !evidence.isNullOrEmpty() &&
+            !withContext(Dispatchers.IO) { vault.hasAskVersions(evidence) } && ask.reply?.evidence == evidence) {
+            ask.clear()
         }
     }
     // Results stay on screen while new recordings arrive; a quieter refresh replaces them in place.
     val visible = state.result?.takeIf { it.phrase == phrase && it.zone == zone }
     var index by remember(vault, audio, revision) { mutableStateOf<PhoneConversationSearch?>(null) }
     var retry by remember { mutableIntStateOf(0) }
-    LaunchedEffect(active, phrase, revision, zone, retry, askJob != null, askReply != null, askError != null) {
-        if (!active || phrase.isEmpty() || visible?.revision == revision || askJob != null || askReply != null || askError != null) return@LaunchedEffect
+    LaunchedEffect(active, phrase, revision, zone, retry, ask.job != null, ask.reply != null, ask.error != null) {
+        if (!active || phrase.isEmpty() || visible?.revision == revision || ask.job != null || ask.reply != null || ask.error != null) return@LaunchedEffect
         delay(if (visible?.days == null) 240 else 2_000)
         val hits = try {
             val data = index ?: withContext(Dispatchers.IO) { loadPhoneConversationSearch(vault, audio) }.also { index = it }
@@ -197,7 +214,7 @@ internal fun ConversationSearchPage(
     }
     var emptyAt by remember(phrase, invalidation, reader, withdrawal) { mutableStateOf<TimelineSearchInput?>(null) }
     var searchFailed by remember(phrase, reader, retry) { mutableStateOf(false) }
-    val asking = askJob != null || askReply != null || askError != null
+    val asking = ask.job != null || ask.reply != null || ask.error != null
     LaunchedEffect(active, asking, phrase, zone, localRootIds, invalidation, reader, withdrawal, retry, hasShared) {
         if (!active || asking || phrase.isEmpty() || !hasShared) return@LaunchedEffect
         if (visible == null) delay(240)
@@ -261,15 +278,15 @@ internal fun ConversationSearchPage(
         }
     }
     fun submitAsk() {
-        if (!active || !canAsk || askJob != null || !validAskQuestion(phrase)) return
+        if (!active || !canAsk || ask.job != null || !validAskQuestion(phrase)) return
         keyboard?.hide()
-        if (!followUp) askSession.clear()
-        followUp = false
-        askReply = null
-        askError = null
+        if (!ask.followUp) ask.session.clear()
+        ask.followUp = false
+        ask.reply = null
+        ask.error = null
         val computer = viewer?.let(AskScope::Computer)
-        val computerHistory = computer?.let(askSession::history).orEmpty()
-        val phoneHistory = askSession.phoneHistory()
+        val computerHistory = computer?.let(ask.session::history).orEmpty()
+        val phoneHistory = ask.session.phoneHistory()
         val task = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val remote = computer?.let { sync.askComputerIfReachable(it.destination, phrase, computerHistory, format.lang, zone) }
@@ -280,33 +297,33 @@ internal fun ConversationSearchPage(
                     askPhoneConversations(vault, audio, phrase, history, format.lang, clock.now.atZone(zone))
                 }
                 when {
-                    reply == null -> askError = strings.text(R.string.ask_computer_unavailable)
-                    reply.error != null -> askError = modelError(reply)
+                    reply == null -> ask.error = strings.text(R.string.ask_computer_unavailable)
+                    reply.error != null -> ask.error = modelError(reply)
                     else -> {
-                        answerScope = route
-                        askReply = reply
-                        askSession.remember(route, phrase, reply)
+                        ask.scope = route
+                        ask.reply = reply
+                        ask.session.remember(route, phrase, reply)
                     }
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: SummaryFailure) {
-                askError = error.error.reason(strings)
+                ask.error = error.error.reason(strings)
             } catch (_: Exception) {
-                askError = strings.text(R.string.ask_failed)
+                ask.error = strings.text(R.string.ask_failed)
             } finally {
-                if (askJob == currentCoroutineContext()[Job]) askJob = null
+                if (ask.job == currentCoroutineContext()[Job]) ask.job = null
             }
         }
-        askJob = task
+        ask.job = task
         task.start()
     }
     fun openCitation(evidence: AskEvidence) {
         if (!active) return
-        when (val source = answerScope) {
+        when (val source = ask.scope) {
             is AskScope.Computer -> onRemoteCitation(source.destination, evidence)
             AskScope.Phone -> scope.launch {
-                val answer = askReply
+                val answer = ask.reply
                 try {
                     val hit = withContext(Dispatchers.IO) {
                         val data = loadPhoneConversationSearch(vault, audio)
@@ -317,17 +334,17 @@ internal fun ConversationSearchPage(
                         val target = evidence.phoneTarget(version) ?: return@withContext null
                         if (vault.hasAskVersions(listOf(evidence))) row.records to target else null
                     }
-                    if (askReply !== answer) return@launch
-                    if (hit != null && answerScope == AskScope.Phone) {
+                    if (ask.reply !== answer) return@launch
+                    if (hit != null && ask.scope == AskScope.Phone) {
                         onHit(hit.first, hit.second)
                     } else {
-                        clearAsk()
-                        askError = strings.text(R.string.originals_empty)
+                        ask.clear()
+                        ask.error = strings.text(R.string.originals_empty)
                     }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
-                    if (askReply === answer) askError = strings.text(R.string.originals_unavailable)
+                    if (ask.reply === answer) ask.error = strings.text(R.string.originals_unavailable)
                 }
             }
             null -> Unit
@@ -336,23 +353,23 @@ internal fun ConversationSearchPage(
     Column(Modifier.fillMaxSize().imePadding()) {
         ConversationSearchInput(state.query, onChange = {
             if (state.query.trim() != it.trim()) {
-                if (!followUp) clearAsk()
+                if (!ask.followUp) ask.clear()
                 state.result = null
                 state.list.requestScrollToItem(0)
             }
             state.query = it
         }, modifier = Modifier.focusRequester(focus), canAsk = canAsk,
-            canSubmit = askJob == null && validAskQuestion(phrase), onAsk = ::submitAsk,
+            canSubmit = ask.job == null && validAskQuestion(phrase), onAsk = ::submitAsk,
             onBack = { keyboard?.hide(); onBack() }, onSearch = { keyboard?.hide() },
             placeholder = strings.text(
                 if (!hasShared) R.string.search_phone_conversations else R.string.search_phone_and_timeline,
             ),
         )
         if (asking) {
-            AskPanel(askJob != null, askReply, askError, canAsk, askScopeText(viewer, answerScope), onCancel = ::clearAsk, onFollowUp = {
-                askReply = null
-                askError = null
-                followUp = true
+            AskPanel(ask.job != null, ask.reply, ask.error, canAsk, askScopeText(viewer, ask.scope), onCancel = ask::clear, onFollowUp = {
+                ask.reply = null
+                ask.error = null
+                ask.followUp = true
                 state.query = ""
                 focus.requestFocus()
                 keyboard?.show()

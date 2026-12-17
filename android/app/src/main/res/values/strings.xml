@@ -328,6 +328,7 @@
     <string name="ask_follow_up">Ask a follow-up</string>
     <string name="ask_not_found">No related records found</string>
     <string name="ask_searched">Searched: %1$s</string>
+    <string name="ask_quote_lead">%1$s:</string>
     <string name="ask_failed">This lookup didn\'t finish. Try asking again.</string>
     <string name="ask_computer_unavailable">Couldn\'t reach your computer.</string>
     <string name="ask_budget">Today\'s model usage limit is reached. You can ask again tomorrow.</string>
@@ -401,6 +402,7 @@
     <string name="sync_batch_too_large">This batch is too large to sync</string>
     <string name="sync_invalid_address">Enter a valid computer address</string>
     <string name="sync_invite_expired">This invite link expired or was used. Create a new one on your computer.</string>
+    <string name="sync_invite_for_computer">This invite is for a computer. On your computer, choose Add device, then Phone, to create another.</string>
     <string name="sync_invite_invalid">Invalid invite link. Scan the code or paste the link again.</string>
     <string name="sync_mac_busy">Your computer couldn\'t complete the sync. Try again later.</string>
     <string name="sync_mac_rejected">Your computer could not complete the request. If this keeps happening, check the date and time on both devices.</string>
@@ -585,11 +587,12 @@
     <string name="last_duration">Last %1$s</string>
     <string name="deleting">Deleting…</string>
     <string name="delete_permanently">Delete permanently</string>
-    <string name="exclude_from_summaries">Exclude from summaries</string>
-    <string name="exclude_from_summaries_title">Exclude this conversation from summaries?</string>
+    <string name="exclude_from_summaries">Remove from summaries…</string>
+    <string name="exclude_confirm">Remove</string>
+    <string name="exclude_from_summaries_title">Remove this conversation from summaries?</string>
     <string name="exclude_from_summaries_message">Tacit will remove conversation summaries that used this conversation and leave it out of future summaries, while keeping the original transcript and its access permissions.</string>
-    <string name="exclude_from_summaries_failed">Couldn\'t exclude it from summaries. Try again.</string>
-    <string name="excluded_from_summaries">Excluded from summaries</string>
+    <string name="exclude_from_summaries_failed">Couldn\'t remove it from summaries. Try again.</string>
+    <string name="excluded_from_summaries">Removed from summaries</string>
     <string name="recording_consent">Tell people before you start recording.</string>
     <string name="summary_provider">Provider</string>
     <string name="summary_custom_provider">OpenAI-compatible</string>

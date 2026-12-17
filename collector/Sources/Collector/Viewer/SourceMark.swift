@@ -124,10 +124,10 @@ struct SourceMarkGlyph: View {
     ],
     "phone-wave": [
       .fill(Path { p in
-        p.addRoundedRect(in: CGRect(x: 5.2, y: 2.0, width: 13.6, height: 20.0), cornerSize: CGSize(width: 3.6, height: 3.6))
-        p.addRoundedRect(in: CGRect(x: 8.5, y: 9.9, width: 1.75, height: 4.2), cornerSize: CGSize(width: 0.875, height: 0.875))
-        p.addRoundedRect(in: CGRect(x: 11.125, y: 7.4, width: 1.75, height: 9.2), cornerSize: CGSize(width: 0.875, height: 0.875))
-        p.addRoundedRect(in: CGRect(x: 13.75, y: 9.9, width: 1.75, height: 4.2), cornerSize: CGSize(width: 0.875, height: 0.875))
+        p.addRoundedRect(in: CGRect(x: 4.52, y: 1.0, width: 14.96, height: 22.0), cornerSize: CGSize(width: 3.96, height: 3.96))
+        p.addRoundedRect(in: CGRect(x: 8.15, y: 9.69, width: 1.925, height: 4.62), cornerSize: CGSize(width: 0.9625, height: 0.9625))
+        p.addRoundedRect(in: CGRect(x: 11.0375, y: 6.94, width: 1.925, height: 10.12), cornerSize: CGSize(width: 0.9625, height: 0.9625))
+        p.addRoundedRect(in: CGRect(x: 13.925, y: 9.69, width: 1.925, height: 4.62), cornerSize: CGSize(width: 0.9625, height: 0.9625))
       }, eoFill: true),
     ],
     "pen": [

@@ -323,6 +323,17 @@ func aiToolLaneUsesTheDisplayLanguage(_ language: AppLanguage) {
   }
 }
 
+/// 问一问引用的原话：按谁说的分行，不露出存储用的标记和时间（2026-12-17）。
+@Test func quotedAnswersSayWhoSpokeInsteadOfStorageMarks() throws {
+  struct Sample: Decodable { let name, source, text, quote: String, lead: String?, turns: [[String?]] }
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/ask-quote-lines.json").standardizedFileURL
+  for sample in try JSONDecoder().decode([Sample].self, from: Data(contentsOf: file)) {
+    #expect(AskQuote.lead(sample.text, quote: sample.quote) == sample.lead, "\(sample.name)")
+    #expect(AskQuote.turns(sample.quote, source: sample.source).map { [$0.speaker, $0.text] } == sample.turns, "\(sample.name)")
+  }
+}
+
 @Test func repliesReadTheSameOnEveryPlatform() throws {
   struct Sample: Decodable { let name: String, text: String, runs: [[String]] }
   let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()

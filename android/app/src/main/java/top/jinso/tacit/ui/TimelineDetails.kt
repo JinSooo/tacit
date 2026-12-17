@@ -8,7 +8,7 @@ import top.jinso.tacit.core.SPEAKER_ME
 import androidx.compose.foundation.combinedClickable
 import top.jinso.tacit.sync.LocalTimelineItem
 import top.jinso.tacit.core.chatOf
-import top.jinso.tacit.core.sessionTurns
+import top.jinso.tacit.core.sessionTurnRanges
 import top.jinso.tacit.core.speakerDisplayName
 import top.jinso.tacit.i18n.AppLang
 import android.net.ConnectivityManager
@@ -513,7 +513,7 @@ private fun ChatLine(record: TimelineOriginal, modifier: Modifier) {
                 append(record.withBodyEllipsis(record.body))
             }, color = tacitColors.readingBody, style = readingTextStyle)
         }
-        SharedActionsButton(record)
+        SharedActionsButton(record, modifier = Modifier.alignByBaseline())
     }
 }
 
@@ -528,7 +528,7 @@ internal fun OriginalBlockView(block: OriginalBlock, modifier: Modifier, source:
 private fun OriginalSource(source: String, label: String, record: TimelineOriginal?, citation: IntRange? = null) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         SourceIcon(source)
-        Caption(label, Modifier.weight(1f, fill = false))
+        Caption(label, Modifier.weight(1f))
         if (record != null) SharedActionsButton(record, citation)
     }
 }
@@ -601,7 +601,8 @@ internal fun OriginalRecord(
     }
     val format = uiFormat()
     val strings = uiStrings()
-    val turns = remember(record) { if (record.source in agentSessionTools) sessionTurns(record.body) else emptyList() }
+    val turns = remember(record) { if (record.source in agentSessionTools) sessionTurnRanges(record.body) else emptyList() }
+    var located by remember(record.id, citation) { mutableStateOf(false) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(if (turns.isEmpty()) 4.dp else 12.dp)) {
         if (source) {
             val start = format.clock(record.start.toEpochMilli())
@@ -611,16 +612,24 @@ internal fun OriginalRecord(
         }
         if (record.bodyExpired) {
             Caption(strings.text(R.string.screen_text_expired))
-        } else if (citation != null) {
-            CitedWords(record, citation, speakers = turns.isNotEmpty())
         } else if (turns.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            turns.forEachIndexed { index, turn ->
-                val text = if (index == turns.lastIndex) record.withBodyEllipsis(turn.text) else turn.text
+            fun cited(words: IntRange) = citation != null && words.first <= citation.last && citation.first <= words.last
+            val first = turns.indexOfFirst { cited(it.second) }
+            turns.forEachIndexed { index, (speaker, words) ->
+                val said = record.body.substring(words)
+                val text = if (index == turns.lastIndex) record.withBodyEllipsis(said) else said
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TranscriptSpeaker(if (turn.speaker == "AI") format.sourceName(record.source) else turn.speaker)
-                    if (turn.speaker == "AI") ReplyBody(text) else ReadingBody(text)
+                    TranscriptSpeaker(if (speaker == "AI") format.sourceName(record.source) else speaker)
+                    if (citation != null && cited(words)) {
+                        // A citation can run across several turns. Mark its part of each, and scroll to the first.
+                        val match = maxOf(citation.first, words.first) - words.first..minOf(citation.last, words.last) - words.first
+                        TranscriptWords(text, matches = listOf(match),
+                            onLocated = if (index == first && !located) ({ located = true }) else null)
+                    } else if (speaker == "AI") ReplyBody(text) else ReadingBody(text)
                 }
             }
+        } else if (citation != null) {
+            CitedWords(record, citation, speakers = false)
         } else ReadingBody(record.withBodyEllipsis(readingText(record.body, record.source)))
     }
 }

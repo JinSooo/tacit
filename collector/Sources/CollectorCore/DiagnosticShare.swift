@@ -40,25 +40,31 @@ public struct DiagnosticShare: Sendable {
 
   public static func make(category: Category, appVersion: String?, systemVersion: OperatingSystemVersion,
                           range: ClosedRange<Date>, recovery: Recovery, buttons: [DiagnosticButton],
-                          incomplete: Bool, chinese zh: Bool) -> Self {
+                          incomplete: Bool, chinese zh: Bool, timeZone: TimeZone = .current) -> Self {
     // Bundle contents in a local or debug build can include arbitrary text; use numeric versions only.
     let version = appVersion.flatMap {
       $0.range(of: #"\A[0-9]{1,5}(\.[0-9]{1,5}){0,3}\z"#, options: .regularExpression) == nil ? nil : $0
     } ?? (zh ? "未知" : "Unknown")
     let system = "\(systemVersion.majorVersion).\(systemVersion.minorVersion).\(systemVersion.patchVersion)"
-    let format = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
-    let from = range.lowerBound.formatted(format)
-    let to = range.upperBound.formatted(format)
+    // The reader checks this against the clock they were looking at, so it is their local time.
+    let from = clock(range.lowerBound, in: timeZone), end = clock(range.upperBound, in: timeZone)
+    let to = from.day == end.day ? end.time : end.day + " " + end.time
     let essential = zh
       ? ["Tacit \(version)，macOS \(system)", "恢复状态：\(recovery.text(zh))"]
       : ["Tacit \(version), macOS \(system)", "Recovery: \(recovery.text(zh))"]
     let details = zh
-      ? ["时间范围：\(from) 至 \(to)", incomplete ? "证据缺口：本机仅有部分近期操作，原因待确认。" : "证据缺口：本机只确认了界面状态与近期操作，原因待确认。"]
-      : ["Time range: \(from) to \(to)", incomplete ? "Evidence gap: Some recent local actions are unavailable. Cause unknown." : "Evidence gap: Local UI state and recent actions only. Cause unknown."]
+      ? ["时间范围：\(from.day) \(from.time) 至 \(to)", incomplete ? "证据缺口：本机仅有部分近期操作，原因待确认。" : "证据缺口：本机只确认了界面状态与近期操作，原因待确认。"]
+      : ["Time range: \(from.day) \(from.time) to \(to)", incomplete ? "Evidence gap: Some recent local actions are unavailable. Cause unknown." : "Evidence gap: Local UI state and recent actions only. Cause unknown."]
     // Opening, copying or sharing this report says nothing about the failure being reported.
     let steps = buttons.filter { !$0.rawValue.hasPrefix("report.") }.prefix(8).map { "- \($0.rawValue)" }
     return fit(title: category.title(zh), essential: essential, details: details,
                stepHeading: zh ? "近期按钮操作" : "Recent button presses", steps: steps)
+  }
+
+  private static func clock(_ date: Date, in zone: TimeZone) -> (day: String, time: String) {
+    let parts = date.formatted(Date.ISO8601FormatStyle(timeSeparator: .colon, timeZone: zone).year().month().day()
+      .dateTimeSeparator(.space).time(includingFractionalSeconds: false)).split(separator: " ")
+    return (String(parts[0]), String(parts[1].prefix(5)))
   }
 
   /// Test the percent-encoded size of each whole issue, dropping complete steps, then keeping the key points.

@@ -87,10 +87,11 @@ public struct ModelCall: Decodable, Identifiable, Sendable {
     case "project": return L10n.text(zh: "项目进展", en: "Project progress")
     case "project_brief": return L10n.text(zh: "项目摘要", en: "Project summary")
     case "day": return L10n.text(zh: "每日时间线", en: "Daily timeline")
+    case "day_polish": return L10n.text(zh: "润色时间线", en: "Polish timeline")
     case "day_brief": return L10n.text(zh: "当天概述", en: "Day overview")
     case "conversation_summary": return L10n.text(zh: "对话总结", en: "Conversation summary")
     case "connection_test": return L10n.text(zh: "测试连接", en: "Test connection")
-    case "ask": return L10n.text(zh: "问问", en: "Ask")
+    case "ask": return L10n.text(zh: "问一问", en: "Ask")
     default: return L10n.text(zh: "模型整理", en: "Summarize with model")
     }
   }

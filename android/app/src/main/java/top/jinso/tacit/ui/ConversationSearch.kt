@@ -85,7 +85,9 @@ internal fun conversationSnippet(text: String, range: IntRange): ConversationSni
     val matchEnd = range.last + 1
     // Spaced scripts start and end on a whole word; the row clips anything past its two lines.
     fun insideWord(at: Int) = at in 1 until text.length && text[at - 1].isSpacedLetter() && text[at].isSpacedLetter()
-    var before = text.offsetByCodePoints(range.first, -minOf(12, text.codePointCount(0, range.first)))
+    // The hit stays within the two lines a row shows. A beginning that still fits is worth more than the "…" replacing it.
+    val lead = text.codePointCount(0, range.first)
+    var before = if (lead <= 24) 0 else text.offsetByCodePoints(range.first, -12)
     if (insideWord(before)) text.indexOf(' ', before).takeIf { it in before until range.first }?.let { before = it }
     while (before < range.first && text[before].isWhitespace()) before++
     var after = text.offsetByCodePoints(matchEnd, minOf(80, text.codePointCount(matchEnd, text.length)))

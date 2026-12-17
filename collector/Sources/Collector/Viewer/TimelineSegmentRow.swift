@@ -128,7 +128,7 @@ struct TimelineSegmentRow: View {
       .accessibilityAddTraits(selected ? .isSelected : [])
       .accessibilityValue((isOrganizing ? L10n.summarizing + L10n.comma : "") + (expanded ? L10n.expanded : L10n.collapsed))
       .accessibilityHint(expanded ? L10n.collapseOriginalRecords : L10n.expandOriginalRecords)
-      if showsEditHint {
+      if showsEditHint && !expanded {
         EditHintLabel(kind: .timeline)
           .padding(.leading, TimelineReadingLayout.contentInset(readingScale))
           .padding(.trailing, TimelineReadingLayout.edge)
@@ -272,7 +272,9 @@ struct TimelineSourceIcons: View {
       ForEach(Array(icons.prefix(3)), id: \.self) { app in
         let text = label(for: app)
         SourceGlyph(source: app.source, app: app.app, size: size, readingScale: readingScale)
-          .help(text).accessibilityLabel(text)
+          .help(text)
+          // 自己画的图形不进读屏，名字要挂在外面这一层。
+          .accessibilityElement(children: .ignore).accessibilityLabel(text)
       }
     }
     .help(icons.map(label(for:)).joined(separator: L10n.listSeparator))
@@ -331,10 +333,16 @@ struct TimelineSegmentRecords: View {
 
   private var records: Loader<[HistoryRecord]> { recordsState.records }
   private var contentInset: CGFloat { TimelineReadingLayout.contentInset(readingScale) }
+  /// 这一段在时间线上写的标题；还没有标题的录音写的就是那句原话。
+  private var listedTitle: String { item.listed(isDraft: loadKey.draft).title.trimmingCharacters(in: .whitespacesAndNewlines) }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      if let inlineRecording {
+      if let inlineRecording, SpeechExcerpt.only(inlineRecording.turns, saysTitle: listedTitle) {
+        Button(L10n.showOriginal) { store.path.append(.reviewRecord(inlineRecording.id)) }
+          .buttonStyle(.accentLink)
+          .padding(.leading, contentInset).padding(.bottom, 4)
+      } else if let inlineRecording {
         SpeechExcerpt(turns: inlineRecording.turns, more: L10n.text(zh: "读完这场对话", en: "Read the whole conversation"),
                       opensFromText: true) {
           store.path.append(.reviewRecord(inlineRecording.id))
@@ -367,10 +375,10 @@ struct TimelineSegmentRecords: View {
     let chats = entries.count { if case .chat = $0 { true } else { false } }
     return ForEach(entries) { entry in
       switch entry {
-      case .record(let record): recordEntry(record, total: total)
+      case .record(let record): recordEntry(record, total: total, alone: entries.count == 1)
       case .chat(let name, let messages):
-        // 一对一聊天里名字就是对方，行首已经写了。
-        ChatExcerpt(name: chats > 1 || messages.contains(where: ChatMessage.isGroup) ? name : nil, messages: messages,
+        // 一对一聊天里名字就是对方，行首已经写了；段的标题就是群名时也不再写一遍。
+        ChatExcerpt(name: chats > 1 || messages.contains(where: ChatMessage.isGroup) && name != listedTitle ? name : nil, messages: messages,
                     timeWidth: TimelineReadingLayout.timeWidth(readingScale), gutter: TimelineReadingLayout.gutter(readingScale)) { record in
           store.path.append(.reviewRecord(record.id))
         }
@@ -384,19 +392,20 @@ struct TimelineSegmentRecords: View {
 
   /// 录音和 AI 会话不只写来源名，下面接着列人说的话（docs/rules/reading-ui.md，2026-12-05）。
   /// 一场对话切成的几条录音合成一行，话列在第一条下面。
-  @ViewBuilder private func recordEntry(_ record: HistoryRecord, total: Int) -> some View {
+  @ViewBuilder private func recordEntry(_ record: HistoryRecord, total: Int, alone: Bool) -> some View {
     if let scene = recordsState.conversations.first(where: { $0.recordIds.contains(record.id) }) {
       let members = (records.value ?? []).filter { scene.recordIds.contains($0.id) }
       if members.first?.id == record.id {
         let turns = SpeechExcerpt.turns(scene, within: members)
         // 这场的标题和段的标题一样时只写来源，免得同一句话上下各写一遍。
         let repeats = SpeechExcerpt.repeatsTitle(scene, in: item)
+        let words = SpeechExcerpt.only(turns, saysTitle: listedTitle) ? [] : turns
         VStack(alignment: .leading, spacing: 8) {
           RecordRow(record: record, run: SpeechExcerpt.run(scene, members: members), selected: false, expanded: false,
                     nested: true, titleOverride: repeats ? TimelineSourceIdentity(record: record).label : nil,
-                    alignsTimeLeading: true) { store.path.append(.reviewRecord(record.id)) }
-          if !turns.isEmpty {
-            SpeechExcerpt(turns: turns, more: L10n.text(zh: "读完这场对话", en: "Read the whole conversation")) {
+                    alignsTimeLeading: true, knownTimes: alone ? times : nil) { store.path.append(.reviewRecord(record.id)) }
+          if !words.isEmpty {
+            SpeechExcerpt(turns: words, more: L10n.text(zh: "读完这场对话", en: "Read the whole conversation")) {
               store.path.append(.reviewRecord(record.id))
             }
             .padding(.leading, contentInset).padding(.trailing, TimelineReadingLayout.edge).padding(.bottom, 8)
@@ -408,20 +417,23 @@ struct TimelineSegmentRecords: View {
       VStack(alignment: .leading, spacing: 8) {
         // 会话的标题就是第一句话，下面已经列出来了；这一行只写工具和项目。
         RecordRow(record: record, run: nil, selected: false, expanded: false, nested: true,
-                  titleOverride: RecordText.origin(record), alignsTimeLeading: true) { store.path.append(.reviewRecord(record.id)) }
+                  titleOverride: RecordText.origin(record), alignsTimeLeading: true, knownTimes: alone ? times : nil) { store.path.append(.reviewRecord(record.id)) }
         SpeechExcerpt(turns: turns, more: L10n.text(zh: "读完这次会话", en: "Read the whole session")) {
           store.path.append(.reviewRecord(record.id))
         }
         .padding(.leading, contentInset).padding(.trailing, TimelineReadingLayout.edge).padding(.bottom, 8)
       }
     } else {
-      recordRow(record, total: total)
+      recordRow(record, total: total, knownTimes: alone ? times : nil)
     }
   }
 
-  private func recordRow(_ record: HistoryRecord, total: Int) -> some View {
+  /// 段自己那一行已经写了的起止时刻。
+  private var times: ReviewTime.Times { ReviewTime.times(item, on: day) }
+
+  private func recordRow(_ record: HistoryRecord, total: Int, knownTimes: ReviewTime.Times? = nil) -> some View {
     RecordRow(record: record, run: nil, selected: false, expanded: false, nested: true,
-              titleOverride: sourceTitle(for: record, count: total), alignsTimeLeading: true) {
+              titleOverride: sourceTitle(for: record, count: total), alignsTimeLeading: true, knownTimes: knownTimes) {
       store.path.append(.reviewRecord(record.id))
     }
   }
@@ -663,6 +675,12 @@ struct SpeechExcerpt: View {
     .overlay(alignment: .leading) {
       Rectangle().fill(accent.opacity(hovering ? 1 : 0.5)).frame(width: 1).accessibilityHidden(true)
     }
+  }
+
+  /// 整场只有一句，而且标题写的就是这一句。标点是整理时补的，不算不同。
+  static func only(_ turns: [Turn], saysTitle title: String) -> Bool {
+    func words(_ text: String) -> String { text.filter { $0.isLetter || $0.isNumber } }
+    return turns.count == 1 && words(turns[0].text) == words(title)
   }
 
   static func repeatsTitle(_ scene: ConversationDetail, in item: DayDiary.Item) -> Bool {

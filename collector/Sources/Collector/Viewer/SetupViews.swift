@@ -302,28 +302,30 @@ struct SummaryModelOverview: View {
       let last = problem == nil ? health?.lastOkAt.flatMap(ViewerTime.parse) : nil
       let subtitle = [shared ? first.model : nil, last.map { L10n.Settings.latestSummary + " " + Fmt.dateTime($0) }]
         .compactMap { $0 }.joined(separator: " · ")
-      HStack(spacing: 16) {
-        Button { open(.models) } label: {
-          HStack(spacing: 14) {
-            if names.count > 1 { PhIcon("sliders-horizontal", size: 26).foregroundStyle(Palette.ink) }
-            else { ServiceIcon(id: info.preset(first)?.id ?? first.provider, size: 30) }
-            VStack(alignment: .leading, spacing: 4) {
-              Text(names.joined(separator: L10n.listSeparator)).fontWeight(.medium).foregroundStyle(Palette.ink).lineLimit(1)
-              if !subtitle.isEmpty {
-                Text(subtitle).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).lineLimit(2)
-              }
-              if let problem { Text(problem).foregroundStyle(Palette.attention).fixedSize(horizontal: false, vertical: true) }
+      let change = Button(L10n.text(zh: "更换服务…", en: "Change service…")) { open(.changeModel) }
+        .accessibilityLabel(L10n.text(zh: "更换全部任务的服务", en: "Change the service for all tasks")).buttonStyle(.neutral)
+      Button { open(.models) } label: {
+        HStack(spacing: 14) {
+          if names.count > 1 { PhIcon("sliders-horizontal", size: 26).foregroundStyle(Palette.ink) }
+          else { ServiceIcon(id: info.preset(first)?.id ?? first.provider, size: 30) }
+          VStack(alignment: .leading, spacing: 4) {
+            Text(names.joined(separator: L10n.listSeparator)).fontWeight(.medium).foregroundStyle(Palette.ink).lineLimit(1)
+            if !subtitle.isEmpty {
+              Text(subtitle).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).lineLimit(2)
             }
-            Spacer(minLength: 0)
-            PhIcon("caret-right", size: 14).foregroundStyle(Palette.muted)
-          }.padding(.vertical, 4)
-        }
-        .buttonStyle(SettingsRowButtonStyle()).padding(-SettingsRowHighlight.formInset)
-        if info.modelKeys != nil {
-          Button(L10n.text(zh: "更换服务…", en: "Change service…")) { open(.changeModel) }
-            .accessibilityLabel(L10n.text(zh: "更换全部任务的服务", en: "Change the service for all tasks")).buttonStyle(.neutral)
-        }
+            if let problem { Text(problem).foregroundStyle(Palette.attention).fixedSize(horizontal: false, vertical: true) }
+          }
+          Spacer(minLength: 0)
+          // 箭头属于整行，排在最后；按钮的位置先空出来，真的那个盖在上面，免得按钮里套按钮。
+          if info.modelKeys != nil { change.hidden() }
+          PhIcon("caret-right", size: 14).foregroundStyle(Palette.muted)
+        }.padding(.vertical, 4)
       }
+      .buttonStyle(SettingsRowButtonStyle())
+      .overlay(alignment: .trailing) {
+        if info.modelKeys != nil { change.padding(.trailing, SettingsRowHighlight.formInset + 28) }
+      }
+      .padding(-SettingsRowHighlight.formInset)
       Button { Motion.animate { expanded.toggle() } } label: {
         HStack(spacing: 10) {
           Text(L10n.text(zh: "按任务设置模型", en: "Models by task")).foregroundStyle(Palette.ink)

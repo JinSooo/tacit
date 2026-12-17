@@ -22,11 +22,14 @@ import CollectorCore
     return try decoder.decode(HistoryRecord.self, from: JSONSerialization.data(withJSONObject: fields))
   }
 
+  // Only the turn that was found: two people's words joined into one line read as if one of them had said both (2026-12-17).
   for (row, expected) in [
+    (try record("mac.audio", body: "[09:00:00] 对方 2：Which one?\n[09:00:03] 我：The purple kettle.\n[09:00:08] 我：By the door.\n[09:00:12] 对方 2：Fine."),
+     "The purple kettle. By the door."),
     (try record(sessionSource, body: "[我] Put the purple kettle by the door.\n\n[AI] Then we can count it."),
-     "Put the purple kettle by the door. Then we can count it."),
+     "Put the purple kettle by the door."),
     (try record("mac.audio", body: "[09:00:00] 我：Put the purple kettle by the door.\n[09:00:08] 对方 2：Then we can count it."),
-     "Put the purple kettle by the door. Then we can count it."),
+     "Put the purple kettle by the door."),
     (try record(sessionSource, remote: ["before": "…] Put the purple ", "match": "kettle", "after": " by the door. [A…"]),
      "…Put the purple kettle by the door. …"),
     (try record("mac.audio", remote: ["before": "…00:08] 对方 2：Put the purple ", "match": "kettle", "after": " by the door. [09:00:…"]),
@@ -40,7 +43,7 @@ import CollectorCore
     // A one-line edit keeps the transcript's clock and speaker lines, so it reads like the recording it corrects.
     (try record("manual.correction", body: "[09:00:00] 我：Put the purple kettle by the door.\n[09:00:08] 对方 2：Then we can count it.",
                 corrects: "original", lineCorrection: true),
-     "Put the purple kettle by the door. Then we can count it."),
+     "Put the purple kettle by the door."),
     (try record("manual.correction", remote: ["before": "…00:08] 对方 2：Put the purple ", "match": "kettle", "after": " by the door. [09:00:…"],
                 corrects: "original", lineCorrection: true),
      "…Put the purple kettle by the door. …"),

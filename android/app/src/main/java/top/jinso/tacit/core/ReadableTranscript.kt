@@ -45,12 +45,19 @@ internal data class TranscriptLine(val speaker: String, val text: String)
 private val sessionMarker = Regex("(?:^|\n\n)\\[($SPEAKER_ME|AI)] ")
 
 /** An AI session body split by speaker for display. Text before the first marker continues an earlier part and has no speaker. */
-internal fun sessionTurns(body: String): List<TranscriptLine> {
+internal fun sessionTurns(body: String): List<TranscriptLine> =
+    sessionTurnRanges(body).map { (speaker, words) -> TranscriptLine(speaker, body.substring(words)) }
+
+/** The speaker of each of [sessionTurns] and where the words sit in the stored body. */
+internal fun sessionTurnRanges(body: String): List<Pair<String, IntRange>> {
+    fun words(from: Int, to: Int): IntRange {
+        val start = (from until to).firstOrNull { !body[it].isWhitespace() } ?: return from until from
+        return start..(start until to).last { !body[it].isWhitespace() }
+    }
     val marks = sessionMarker.findAll(body).toList()
-    val lead = marks.firstOrNull()?.let { body.substring(0, it.range.first).trim() }.orEmpty()
-    return listOf(TranscriptLine("", lead)).filter { it.text.isNotEmpty() } + marks.mapIndexed { index, mark ->
-        val end = marks.getOrNull(index + 1)?.range?.first ?: body.length
-        TranscriptLine(mark.groupValues[1], body.substring(mark.range.last + 1, end).trim())
+    val lead = words(0, marks.firstOrNull()?.range?.first ?: 0)
+    return listOf("" to lead).filterNot { it.second.isEmpty() } + marks.mapIndexed { index, mark ->
+        mark.groupValues[1] to words(mark.range.last + 1, marks.getOrNull(index + 1)?.range?.first ?: body.length)
     }
 }
 

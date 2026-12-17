@@ -729,22 +729,32 @@ enum SearchResultRow: Identifiable {
     }
     let raw = record.body ?? record.searchSnippet.map { $0.before + $0.match + $0.after } ?? ""
     let body = spokenExcerptText(record, raw: raw)
+    // 只摘命中的那一次发言：去掉标记后把两个人的话接成一句，读起来像同一个人说的。
+    let turns = record.body == nil ? [] : SpokenExcerpt.turns(raw, source: excerptSource(record))
+    if !query.isEmpty, !turns.isEmpty {
+      let phrase = query.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+      let whole = turns.first { $0.range(of: phrase, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+      if let hit = whole.flatMap({ SearchSnippet.forSearchResult($0, query: query) })
+        ?? turns.lazy.compactMap({ SearchSnippet.forSearchResult($0, query: query) }).first { return hit }
+    }
     if !query.isEmpty, let hit = SearchSnippet.forSearchResult(body, query: query) { return hit }
     // 命中的是群名、对方名字，或录音里已经去掉的说话人名字时，仍写出这条记录说了什么。
     let hitInMarker = !query.isEmpty && raw != body && SearchSnippet.forSearchResult(raw, query: query) != nil
-    return query.isEmpty || ChatMessage.chat(record) != nil || hitInMarker ? SearchSnippet.browsingPreview(body) : nil
+    return query.isEmpty || ChatMessage.chat(record) != nil || hitInMarker ? SearchSnippet.browsingPreview(turns.first { $0.count >= 10 } ?? body) : nil
+  }
+
+  /// 正文按哪种来源的格式读。手写的修正保持原样；改一句只换了一行，正文仍是录音转写。
+  private static func excerptSource(_ record: HistoryRecord) -> String {
+    if case .object(let extra)? = record.context?["extra"] {
+      for key in ["conversation_line_correction", ConversationSpeaker.metadataKey] {
+        if case .object? = extra[key] { return "mac.audio" }
+      }
+    }
+    return record.corrects == nil ? record.source : "manual.correction"
   }
 
   private static func spokenExcerptText(_ record: HistoryRecord, raw: String) -> String {
-    // 手写的修正保持原样；改一句只换了一行，正文仍是录音转写，按录音去掉时间和说话人。
-    var lineCorrection = false
-    if case .object(let extra)? = record.context?["extra"] {
-      for key in ["conversation_line_correction", ConversationSpeaker.metadataKey] {
-        if case .object? = extra[key] { lineCorrection = true }
-      }
-    }
-    guard record.corrects == nil || lineCorrection else { return raw }
-    let source = lineCorrection ? "mac.audio" : record.source
+    let source = excerptSource(record)
     guard record.body == nil, let remote = record.searchSnippet else {
       return SpokenExcerpt.removingMarkers(raw, source: source)
     }
@@ -775,6 +785,30 @@ enum SearchResultRow: Identifiable {
 }
 
 enum SpokenExcerpt {
+  /// 一次次发言，不带标记；同一个人接连说的算一次。没有标记时为空。
+  static func turns(_ text: String, source: String) -> [String] {
+    var turns: [(speaker: String?, text: String)] = []
+    func add(_ speaker: String?, _ words: String) {
+      let words = words.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+      if words.isEmpty { return }
+      if let last = turns.last, last.speaker == speaker { turns[turns.count - 1].text = last.text + " " + words }
+      else { turns.append((speaker, words)) }
+    }
+    if AgentTools.session(source: source) != nil {
+      for turn in SessionDialogue.turns(text) { add(turn.speaker, (text as NSString).substring(with: turn.range)) }
+    } else if AudioSource.isAudio(source) {
+      var marked = false
+      for line in text.split(whereSeparator: \.isNewline).map(String.init) {
+        if let mark = line.prefixMatch(of: #/\s*(?:\[\d\d:\d\d(?::\d\d)?\][ \t]*([^\[\]…：:]{1,24})|(我|对方(?: *\d+)?|其他人))[：:]/#) {
+          marked = true
+          add(String(mark.1 ?? mark.2 ?? ""), String(line[mark.range.upperBound...]))
+        } else { add(turns.last?.speaker, line) }
+      }
+      if !marked { return [] }
+    }
+    return turns.map(\.text)
+  }
+
   static func removingMarkers(_ text: String, source: String, startsAtBody: Bool = true) -> String {
     let pattern: String
     if AgentTools.session(source: source) != nil {

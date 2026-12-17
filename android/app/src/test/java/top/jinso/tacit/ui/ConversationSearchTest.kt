@@ -100,7 +100,7 @@ class ConversationSearchTest {
         )
         val hit = search.find("样纸", zone).single().hits.single()
         assertEquals("第一张桌子只放粗纹、薄棉和半透明三种样纸。", hit.title)
-        assertEquals("…放粗纹、薄棉和半透明三种样纸。", hit.snippet.text)
+        assertEquals("第一张桌子只放粗纹、薄棉和半透明三种样纸。", hit.snippet.text)
     }
 
     @Test fun `phrase matching preserves original offsets and treats punctuation literally`() {
@@ -121,6 +121,8 @@ class ConversationSearchTest {
         val cjk = conversationSnippet("我们上周把老码头那张浮标照片重新扫描了一遍，颜色比原来准。", 12..13)
         assertEquals("照片", cjk.text.substring(cjk.highlight))
         assertTrue(cjk.text.startsWith("我们上周"))
+        // Dropping the one word that fits left a result that began with "…浏览器" (found on 2026-12-17).
+        assertEquals("在 Safari 浏览器里核对展签的尺寸。", conversationSnippet("在 Safari 浏览器里核对展签的尺寸。", 15..16).text)
         assertTrue(transcriptMatches(turns, "50% Kit").none())
         for (literal in listOf("%", "_", "'")) assertEquals(literal, text.substring(transcriptMatches(turns, literal).single().range))
         val repeated = listOf(TranscriptLine("我", "KIT's kit's KiT's"))
