@@ -13,7 +13,7 @@ import { classifyModelError, modelErrorCategory, ModelError, type ModelErrorCode
 import { exceptionLocation } from "../diagnostics.ts";
 import { inspectModelConfig } from "../llm/config.ts";
 import type { HubMode } from "../hub-json.ts";
-import { activeCooldown, cachedContentRefusals, ModelCooldown, rememberContentRefusal, withModelCooldown } from "./cooldown.ts";
+import { activeCooldown, cachedContentRefusals, ModelCooldown, refusalMarker, rememberContentRefusal, withModelCooldown } from "./cooldown.ts";
 import { conversationPausesForError, type LLMRequest, type LLMResult } from "../llm/index.ts";
 import { DistillStore, type Thread } from "./store.ts";
 import { FRAME_GAP_MS, type Frame } from "./frames.ts";
@@ -22,7 +22,7 @@ import { DistillRequests } from "./requests.ts";
 import { watchFirstModelSuccess } from "./first-model-success.ts";
 import { localDateString, localDayBounds, localDayStart, localDayStartAt } from "../local-date.ts";
 import * as P from "./prompts.ts";
-import { digestPieces, digestFrameSize } from "./digest-input.ts";
+import { digestPieces, digestFrameSize, type DigestPiece } from "./digest-input.ts";
 import { appendedDayInput, daySummaryInput, projectSummaryInput, threadSummaryInput } from "./summary-input.ts";
 import { threadRequest, type ThreadModelOutput } from "./thread-request.ts";
 import { assignRequest } from "./assign-request.ts";
@@ -75,6 +75,12 @@ async function complete<T>(d: Deps, req: LLMRequest, languageProblem?: (value: T
   return result;
 }
 
+/** 被内容审核拒绝的一批对半拆开，先处理前半，逐步找出被拒的那一段。 */
+const halves = <T>(batch: T[]) => [batch.slice(0, Math.ceil(batch.length / 2)), batch.slice(Math.ceil(batch.length / 2))] as const;
+
+/** 内容审核拒绝说明地址、模型和 key 都能用：这一项跳过，不算整理失败（docs/rules/distill.md“内容审核”）。 */
+const isContentRefusal = (error: unknown) => modelErrorCategory(classifyModelError(error)) === "content_refused";
+
 function englishDayProblem(output: P.DayOutput): string | null {
   // A single bad segment must reach per-segment validation along with its valid siblings.
   if ((output.items.length > 0 && output.items.every(({ title, description }) => hasCjkLeakage(title) || hasCjkLeakage(description)))
@@ -83,6 +89,8 @@ function englishDayProblem(output: P.DayOutput): string | null {
 }
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+/** 慢轮失败后最多连着提前重试几次（每次隔 15 分钟），之后回到每小时一次。 */
+const SLOW_RETRIES = 3;
 export const LIMITS = {
   assignBatch: 20, assignChars: 24_000, assignExcerpt: 800, assignRecords: 10, assignThreads: 40,
   digestChars: 45_000, threadsPerRound: 12,
@@ -522,6 +530,8 @@ async function makeBrief(d: Deps, task: string, title: string, detail: unknown):
   return r.ok ? { text: r.data.brief.trim(), call_id: r.call_id } : null;
 }
 
+const digestPieceRefusal = (piece: DigestPiece) => refusalMarker("hour", "thread_digest_piece", piece.v);
+
 /** 已经提炼进详细版的片段，以及当时这些片段的记录总数（变少说明有记录被删，要整条重建）。 */
 interface DigestMark { frames: string[]; records: number; user_facts?: string[]; fact_ids?: string[]; parts?: string[]; brief_frames?: string[] }
 
@@ -859,7 +869,7 @@ export async function classifyStep(d: Deps, store: DistillStore) {
 export type DigestSelect = "all" | "wanted";
 export async function digestStep(d: Deps, store: DistillStore, now: number, select: DigestSelect = "all") {
   const log = d.log ?? (() => {});
-  let updated = 0, failed = 0, facts = 0, calls = 0, dropped = 0, invalidInference = 0;
+  let updated = 0, failed = 0, refused = 0, facts = 0, calls = 0, dropped = 0, invalidInference = 0;
   const wanted = store.wantedDigests();
   const pendingRows = store.hub.db.prepare("SELECT id,brief,last_ms FROM threads WHERE needs_regen=1 AND status!='abandoned' ORDER BY last_ms DESC").all() as { id: string; brief: string | null; last_ms: number | null }[];
   const pendingIds = new Set(pendingRows.map(r => r.id));
@@ -909,7 +919,7 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
     if (detail && typeof detail === "object" && "quotes" in detail && Array.isArray(detail.quotes)) {
       detail = { ...detail, quotes: detail.quotes.filter(q => typeof q?.text === "string" && typeof q.record_id === "string" && groundedQuote(publicEvidenceRecord(store.hub, q.record_id), q.text)) };
     }
-    let title = thread.title, ok = true;
+    let title = thread.title, ok = true, contentRefused = false;
     const presentParts = new Set(pieces.map(p => p.key));
     const doneParts = new Set((rebuild ? [] : mark!.parts ?? []).filter(key => presentParts.has(key)));
     const factIds = store.facts("thread_id", id).filter(f => f.origin === "user").map(f => f.id).sort();
@@ -917,18 +927,38 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
       readDecisionEvidence(was).length && readDecisionEvidence(current).length);
     const currentFacts = () => [...store.facts("thread_id", id).map(f => f.id),
       ...supersessions.map(({ was, current }) => `${was.id}:${current.id}`)].sort();
-    const chunks = batches(pieces.filter(p => !doneParts.has(p.key)), x => digestFrameSize(x.v) + 1, LIMITS.digestChars - 1, 50);
+    // 被内容审核拦过的片段先排除，其余照常写；缓存过期或清空后，有新内容时顺带再试。
+    const isRefused = cachedContentRefusals(store, d.now?.() ?? now);
+    const left = pieces.filter(p => !doneParts.has(p.key));
+    const open = left.filter(p => !isRefused(digestPieceRefusal(p)));
+    let refusedPieces = left.length - open.length, wrote = false;
+    const chunks = batches(open, x => digestFrameSize(x.v) + 1, LIMITS.digestChars - 1, 50);
     // 用户纠错也使详细版失效；不能在没有新片段时绕过详细版、只改简略版。
     if (!chunks.length && (JSON.stringify(mark?.user_facts ?? []) !== JSON.stringify(factIds)
       || JSON.stringify(mark?.fact_ids ?? currentFacts()) !== JSON.stringify(currentFacts()))) chunks.push([]);
-    for (const chunk of chunks) {
+    while (chunks.length) {
+      const chunk = chunks.shift()!;
       if (!stillCurrent()) { ok = false; break; }
       calls++;
       const changes = supersessions.map(({ was, current }) => ({ historical: P.excerpt(was.text, 280), current: P.excerpt(current.text, 280) }));
       const asOf = changes.length ? { ...(detail as object), decision_history: changes } : detail;
       const request = threadRequest({ title, detail: asOf }, factViews(store, "thread_id", id), chunk.map(x => x.v), projectHint(store, store.thread(id)!), recordId => publicEvidenceRecord(store.hub, recordId), lang);
       const r = await complete<ThreadModelOutput>(d, { tier: "hour", task: "thread_digest", system: P.getPrompts(lang).THREAD_SYSTEM, prompt: request.prompt, schema: request.schema, refs: request.refs });
-      if (!r.ok) { log(JSON.stringify({ step: "digest", ok: false, category: classifyModelError(r.error) })); ok = false; break; }
+      if (!r.ok) {
+        const error = classifyModelError(r.error);
+        if (r.notSent) calls--;
+        else log(JSON.stringify({ step: "digest", ok: false, category: error }));
+        if (!r.discarded && isContentRefusal(error)) {
+          if (chunk.length > 1) { chunks.unshift(...halves(chunk)); continue; }
+          if (chunk.length) {
+            rememberContentRefusal(store, digestPieceRefusal(chunk[0]!), d.now?.() ?? now, { thread: id });
+            refusedPieces++;
+            continue;
+          }
+          contentRefused = true; // 只为用户纠错重写，没有片段可拆。
+        }
+        ok = false; break;
+      }
       const known = new Set(chunk.flatMap(x => x.v.records.map(rec => rec.id)).filter(Boolean));
       const latest = Math.max(...chunk.flatMap(x => x.v.records.filter(rec => rec.id)
         .map(rec => Date.parse(rec.recorded_until ?? rec.recorded_at ?? ""))));
@@ -982,7 +1012,12 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
         return true;
       }).immediate();
       if (!ok) break;
+      wrote = true;
     }
+    // 内容审核拦下的事项按跳过算，同一段 7 天内不再发。记成失败会让慢步骤每 15 分钟整轮重跑。
+    if (contentRefused || refusedPieces) refused++;
+    // 还没有任何片段写进详细版时，没有内容可供一句话摘要，留着待整理。
+    if (contentRefused || ok && refusedPieces && !wrote && !doneParts.size && !done.size) continue;
     if (!ok || !stillCurrent()) { failed++; log(JSON.stringify({ step: "digest", ok: false })); continue; }
     calls++;
     const brief = await makeBrief(d, "thread_brief", title, detail);
@@ -1000,7 +1035,7 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
     }).immediate();
     if (applied) updated++; else failed++;
   }
-  return { calls, updated, failed, facts, dropped_ungrounded: dropped, dropped_invalid_inference: invalidInference };
+  return { calls, updated, failed, ...(refused ? { refused } : {}), facts, dropped_ungrounded: dropped, dropped_invalid_inference: invalidInference };
 }
 
 // ---------------- 合并重复线程（每天一次） ----------------
@@ -1175,7 +1210,8 @@ export function lifecycleStep(store: DistillStore, now: number) {
 
 // ---------------- 7. 日记 ----------------
 
-type DayStepResult = { calls: number; ok: boolean; error?: ModelErrorCode; more?: boolean };
+/** refused：被内容审核拦下、留作草稿的段数。 */
+type DayStepResult = { calls: number; ok: boolean; error?: ModelErrorCode; more?: boolean; refused?: number };
 
 type PolishOutcomes = ReturnType<typeof composePolish>["outcomes"];
 type ReviewSegments = Parameters<typeof reviewMaterial>[0];
@@ -1241,22 +1277,95 @@ function settleSegments(pending: ReviewCheckpoints, outcomes: PolishOutcomes | u
   return { snapshots, exhausted };
 }
 
-function logPolishResult(d: Deps, step: "day" | "day_polish", callId: string | undefined,
+const segmentRefusal = (segment: ReviewSegments[number]) =>
+  refusalMarker("day", "day_segment", reviewMaterial([{ ...segment, key: "a" }]));
+
+function refusedSegments(store: DistillStore, segments: ReviewSegments, now: number) {
+  const isRefused = cachedContentRefusals(store, now);
+  return new Set(segments.filter(segment => segment.evidence.length && isRefused(segmentRefusal(segment))).map(segment => segment.id));
+}
+
+type AcceptedCall = { callId?: string; ids: string[] };
+type PolishRun = {
+  /** 写成的段合成一份输出；一段都没写成时为 null。 */
+  output: P.DayOutput | null; accepted: AcceptedCall[]; calls: number;
+  /** 这一轮没处理成的段（超时、格式不合等），不算逐段重试次数。 */
+  skipped: Set<string>;
+  split: boolean; error?: ModelErrorCode; discarded?: true;
+};
+
+/**
+ * 发一批时间线段。整批被内容审核拒绝时对半拆开再发，直到找出被拒的单段，记进缓存并加进 refused。
+ * 拆开后的请求不带 context（已写好的前文）：单段仍被拒才能确定问题出在这一段自己的材料里。
+ */
+async function polishSegments(d: Deps, store: DistillStore, date: string, segments: ReviewSegments, refused: Set<string>, now: number,
+  revision: number, request: (batch: ReviewSegments, withContext: boolean) => LLMRequest,
+  { context = false, keepLocal = false } = {}): Promise<PolishRun> {
+  const run: PolishRun = { output: null, accepted: [], calls: 0, skipped: new Set(), split: false };
+  const outputs: P.DayOutput[] = [];
+  const discard = () => { for (const { callId } of run.accepted.splice(0)) discardedCall(d.db, callId); };
+  const queue = [{ batch: segments, withContext: context }];
+  while (queue.length) {
+    const { batch, withContext } = queue.shift()!;
+    // 等前一半时用户可能删了记录：旧材料不能再发出去。
+    if (revision !== contentRevision(d.db)) { discard(); return { ...run, error: "unknown", discarded: true }; }
+    let result: LLMResult<P.DayOutput>;
+    try { result = await complete<P.DayOutput>(d, request(batch, withContext)); }
+    catch (cause) {
+      discard();
+      if (!keepLocal || !(cause instanceof ModelCooldown)) throw cause;
+      return { ...run, calls: run.calls + 1, error: classifyModelError(cause.kind) };
+    }
+    if (result.ok || !result.notSent) run.calls++;
+    if (result.ok) {
+      outputs.push(result.data);
+      run.accepted.push({ callId: result.call_id, ids: batch.map(segment => segment.id) });
+      continue;
+    }
+    if (result.discarded) { discard(); return { ...run, error: "unknown", discarded: true }; }
+    const error = classifyModelError(result.error);
+    if (!isContentRefusal(error)) {
+      run.error ??= error;
+      for (const segment of batch) run.skipped.add(segment.id);
+    } else if (batch.length > 1) {
+      run.split = true;
+      queue.unshift(...halves(batch).map(half => ({ batch: half, withContext: false })));
+    } else if (withContext) {
+      queue.unshift({ batch, withContext: false });
+    } else {
+      rememberContentRefusal(store, segmentRefusal(batch[0]!), d.now?.() ?? now, { day: date });
+      refused.add(batch[0]!.id);
+    }
+  }
+  if (!outputs.length) return run;
+  return { ...run, error: undefined, output: run.split
+    ? { highlight: null, items: outputs.flatMap(o => o.items), omissions: outputs.flatMap(o => o.omissions ?? []) } : outputs[0]! };
+}
+
+function logPolishResult(d: Deps, step: "day" | "day_polish", accepted: AcceptedCall[],
   segments: ReviewSegments, ready: ReviewCheckpoints, outcomes: PolishOutcomes,
   exhausted: ReturnType<typeof settleSegments>["exhausted"]) {
-  appliedCall(d.db, callId);
+  for (const call of accepted) {
+    if (accepted.length === 1 || call.ids.some(id => outcomes.has(id))) appliedCall(d.db, call.callId);
+    else discardedCall(d.db, call.callId);
+  }
   const sent = new Set(segments.filter(segment => segment.evidence.length).map(segment => segment.id));
   const retried = ready.filter(({ snapshot }) => snapshot.failure && sent.has(snapshot.id)).length;
   const counts = { missing: 0, unverified_omission: 0, invalid_text: 0, invalid_refs: 0,
     invalid_refs_unmatched: 0, invalid_refs_secondary_only: 0, omission_accepted: 0 };
-  for (const outcome of outcomes.values()) {
+  const flagged = new Set<string>();
+  for (const [id, outcome] of outcomes) {
     if (outcome.status === "retry") {
       counts[outcome.reason]++;
       if (outcome.invalid_refs) counts[`invalid_refs_${outcome.invalid_refs}`]++;
-    } else if (outcome.status === "polished" && outcome.reported_omission) counts.omission_accepted++;
+      flagged.add(id);
+    } else if (outcome.status === "polished" && outcome.reported_omission) { counts.omission_accepted++; flagged.add(id); }
   }
   const count = counts.missing + counts.unverified_omission + counts.invalid_text + counts.invalid_refs + counts.omission_accepted;
-  if (count && callId) d.db.db.prepare("UPDATE runtime_calls SET error='schema_mismatch' WHERE id=? AND content_state='available'").run(callId);
+  if (count) for (const { callId, ids } of accepted) {
+    if (callId && (accepted.length === 1 || ids.some(id => flagged.has(id))))
+      d.db.db.prepare("UPDATE runtime_calls SET error='schema_mismatch' WHERE id=? AND content_state='available'").run(callId);
+  }
   const exhaustedCounts: Record<string, number> = {};
   for (const reason of exhausted) {
     const key = `exhausted_${reason}`;
@@ -1324,40 +1433,51 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
   const hasConversationText = conversations.size > 0 || refreshed.length > 0;
   if (!allowModel && !hasConversationText) return { calls: 0, ok: true };
   const modelSegments = segments.filter(segment => !conversations.has(segment.id));
-  const material = allowModel ? reviewMaterial(modelSegments, ready) : [];
+  // 被内容审核拦过的段不再发，保持草稿；其余的照常整理。
+  const refused = refusedSegments(store, modelSegments, d.now?.() ?? now);
+  const batch = allowModel ? modelSegments.filter(segment => segment.evidence.length && !refused.has(segment.id)) : [];
   const failed = (calls: number, discarded = false, error?: ModelErrorCode) => {
     store.hub.db.transaction(() => {
       store.upsertDay({ date, needs_regen: 1 });
-      store.setState(`day_failed:${date}`, discarded ? null : true);
+      store.setState(`day_failed:${date}`, discarded || isContentRefusal(error) ? null : true);
     })();
     return { calls, ok: false, ...(error ? { error } : {}) };
   };
-  const result = material.length ? await complete<P.DayOutput>(d, { tier: "day", task: "day", system: reviewSystem(lang, "DAY_SYSTEM", material), timeoutMs: 300_000,
-    prompt: P.dayPrompt(date, material, cutoff, lang), schema: P.daySchema(lang),
-    normalizeOutput: value => P.normalizeDayOutput(value, lang),
-    ...(lang === "en" ? { recheck: (value: unknown) => {
-      const output = value as P.DayOutput;
-      return englishDayProblem(output) ?? (output.highlight?.text ? P.summaryProblem(output.highlight.text, lang) : null);
-    } } : {}),
-  }).catch((cause: unknown): LLMResult<P.DayOutput> => {
-    if (hasConversationText && cause instanceof ModelCooldown) return { ok: false as const, error: cause.kind, ms: 0 };
-    throw cause;
-  }) : null;
-  const calls = Number(!!result);
-  if (result?.ok === false && (result.discarded || !hasConversationText)) {
-    return result.discarded ? failed(calls, true) : failed(calls, false, classifyModelError(result.error));
-  }
-  const reconciled = result?.ok ? reconcileDay(store, date, start, end, initial, () => cut(previous, lang)) : undefined;
+  const request = (batch: ReviewSegments): LLMRequest => {
+    const material = reviewMaterial(batch, ready);
+    return { tier: "day", task: "day", system: reviewSystem(lang, "DAY_SYSTEM", material), timeoutMs: 300_000,
+      prompt: P.dayPrompt(date, material, cutoff, lang), schema: P.daySchema(lang),
+      normalizeOutput: value => P.normalizeDayOutput(value, lang),
+      ...(lang === "en" ? { recheck: (value: unknown) => {
+        const output = value as P.DayOutput;
+        return englishDayProblem(output) ?? (output.highlight?.text ? P.summaryProblem(output.highlight.text, lang) : null);
+      } } : {}),
+    };
+  };
+  const run = batch.length
+    ? await polishSegments(d, store, date, batch, refused, now, revision, request, { keepLocal: hasConversationText }) : null;
+  const calls = run?.calls ?? 0;
+  if (run?.discarded) return failed(calls, true);
+  if (run?.error && !hasConversationText) return failed(calls, false, run.error);
+  // 这天只有被拒的段时没有内容可收尾，留着待整理。已有别的段时照常写概述。
+  if (refused.size && !run?.output && !hasConversationText && !initial.plan.items.length && !initial.plan.retained.length &&
+      !initial.plan.replacements.size) return failed(calls, false, "content_refused");
+  const reconciled = run?.output ? reconcileDay(store, date, start, end, initial, () => cut(previous, lang)) : undefined;
   const { plan, input } = reconciled ?? initial;
-  const publishable = segments.filter(segment => (!reconciled || reconciled.keep.has(segment.id)) &&
-    (allowModel && result?.ok !== false || conversations.has(segment.id)));
+  const unchanged = (id: string) => !reconciled || reconciled.keep.has(id);
+  const attempted = modelSegments.filter(segment => !refused.has(segment.id) && !run?.skipped.has(segment.id));
+  const attemptedIds = new Set(attempted.map(segment => segment.id));
+  const publishable = segments.filter(segment => unchanged(segment.id) &&
+    (allowModel && !run?.error && attemptedIds.has(segment.id) || conversations.has(segment.id)));
   // Never reuse a highlight from a batch with an invalidated segment.
-  const output = result?.ok ? result.data : { highlight: null, items: [] };
-  const { outcomes, itemIds, updates, rewriteOverview, ...composed } = composeReview(publishable,
-    reconciled && publishable.length !== segments.length ? { ...output, highlight: null } : output,
+  const output = run?.output ?? { highlight: null, items: [] };
+  const { outcomes, itemIds, updates, rewriteOverview: conflictingOverview, ...composed } = composeReview(publishable,
+    segments.every(segment => unchanged(segment.id)) ? output : { ...output, highlight: null },
     next, cutoff, plan.omittedRecordIds, plan.dependencyRecordIds, undefined, lang, plan, conversations);
+  // 拆开发的几份各看不到全天，概述另写。
+  const rewriteOverview = conflictingOverview || !!run?.split && !!run.output;
   const rejected = noAcceptedSegments(outcomes);
-  const modelDependencies = [...new Set(modelSegments.flatMap(segment =>
+  const modelDependencies = [...new Set(attempted.flatMap(segment =>
     [...segment.dependencies, ...segment.evidence.map(e => e.reference.id)]))];
   const settled = settleSegments(plan.pending, outcomes, modelDependencies, conversations);
   const waiting = keepPublishedOnRetry(plan, settled.snapshots);
@@ -1376,7 +1496,8 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
     if (id) segment.model_dependencies = [...groupDependencies.get(id)!];
     if (id) segment.item_id = id !== segment.id ? id : undefined;
   }
-  const pending = settled.snapshots.some(segment => segment.pending && hasRetryBudget(segment));
+  const pending = settled.snapshots.some(segment => segment.pending && hasRetryBudget(segment) &&
+    !(refused.has(segment.id) && unchanged(segment.id)));
   const items = [...composed.items, ...plan.retained.map(item => updates.get(item.id) ?? item), ...waiting.items]
     .sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
   const members = new Set(items.flatMap(item => [...(item.record_ids ?? []), ...item.evidence.map(ref => ref.id)]));
@@ -1386,7 +1507,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
     ? previous?.overview_input : undefined;
   // A rewritten conversation can refresh its existing segment without another model call.
   const replacingConversations = new Set(previous?.items?.map(item => item.id));
-  const refreshOnly = !!cachedOverview && !pending && !modelSegments.length && hasConversationText &&
+  const refreshOnly = !!cachedOverview && !pending && !attempted.length && hasConversationText &&
     items.length === previous?.items?.length && [...conversations.keys()].every(id => replacingConversations.has(id));
   const reused = plan.items.length + plan.reserved.length + waiting.items.length;
   const overview = dayOverviewInput(store, date, items, plan.pointResults);
@@ -1397,7 +1518,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
   // step makes no request when that input is unchanged.
   const keepOverview = sameOverview || !!cachedOverview && !!previousOverview &&
     reused === previous?.items?.length && !conflictsWithRelease(overview.activities.flatMap(a => [a.title, a.description]), previousOverview);
-  const fullDayOverview = result?.ok && !pending && !reused && !hasConversationText && !rewriteOverview ? overview.input : undefined;
+  const fullDayOverview = run?.output && !pending && !reused && !hasConversationText && !rewriteOverview ? overview.input : undefined;
   const detail: ReviewDetail = {
     ...composed, ...bounds, items,
     summary: keepOverview ? previousOverview ?? null
@@ -1422,18 +1543,18 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
     revision === contentRevision(d.db) && expected.key === daySummaryInput(store, date, start, end).key;
   const saved = store.hub.db.transaction(() => {
     if (!stillCurrent()) {
-      discardedCall(d.db, result?.call_id);
+      for (const { callId } of run?.accepted ?? []) discardedCall(d.db, callId);
       return false;
     }
     store.upsertDay({ date, detail, brief: detail.summary, needs_regen: Number(pending || overviewDue),
       ...(!rejected ? { updated_at: toLocalIso(now) } : {}) });
     store.setState(`day_failed:${date}`, rejected && pending ? true : null);
-    if (result?.ok) logPolishResult(d, "day", result.call_id, modelSegments, ready, outcomes, settled.exhausted);
+    if (run?.output) logPolishResult(d, "day", run.accepted, attempted, ready, outcomes, settled.exhausted);
     if (overviewDue) expected = daySummaryInput(store, date, start, end);
     return true;
   }).immediate();
   if (!saved) return failed(calls, true);
-  if (overviewDue && allowModel && result?.ok !== false) {
+  if (overviewDue && allowModel && !run?.error) {
     // The overview covers the whole day. An arrival is harmless only if it
     // stays unlisted and the exact input to the overview still matches.
     const afterOverview = d.db.db.transaction(() => {
@@ -1451,7 +1572,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
     const brief = await overviewStep(d, store, date, now, afterOverview, stillCurrent, lang, overview);
     return { ...brief, calls: calls + brief.calls };
   }
-  if (result?.ok === false) return { calls, ok: false, error: classifyModelError(result.error) };
+  if (run?.error) return { calls, ok: false, error: run.error };
   return rejected && pending ? { calls, ok: false, error: "schema_mismatch" } : { calls, ok: true };
 }
 
@@ -1477,7 +1598,6 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
   const { polish } = readTimelineSettings(d.db);
   if (!previous && !original.pending.length && !original.omittedIds([], []).length) return { calls: 0, ok: true };
 
-  let calls = 0, error: ModelErrorCode | undefined;
   const mayPolish = organizeThrough !== undefined || polish === "after_segment" || (polish === "hourly" && timing !== "fast");
   const conversations = selectedConversations(original.ready);
   if (!mayPolish) {
@@ -1489,38 +1609,41 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
     ? original.segments().filter(segment => mayPolish || conversations.has(segment.id)) : [];
   const hasConversationText = conversations.size > 0 || original.refreshed.length > 0;
   const modelSegments = segments.filter(segment => !conversations.has(segment.id));
-  const material = allowModel ? reviewMaterial(modelSegments, original.ready) : [];
+  // 被内容审核拦过的段不再发，保持草稿；其余的照常润色。
+  const refused = refusedSegments(store, modelSegments, d.now?.() ?? now);
+  const batch = allowModel ? modelSegments.filter(segment => segment.evidence.length && !refused.has(segment.id)) : [];
   if (!allowModel && !hasConversationText) return { calls: 0, ok: true };
-  if (organizeThrough !== undefined && !material.length && !hasConversationText) return { calls: 0, ok: true };
+  if (organizeThrough !== undefined && !batch.length && !refused.size && !hasConversationText) return { calls: 0, ok: true };
   const recentItems = store.correctedTimelineItems(date, original.items, original.drafts()).filter(item => localDateString(Date.parse(item.t_start)) === date).slice(-5);
   const recent = recentItems.map(({ title, description }) => ({ title, description }));
-  if (material.length) progress.step = "day_polish";
-  const result = material.length ? await complete<P.DayOutput>(d, {
-    tier: "day", task: "day_polish", system: reviewSystem(lang, "DAY_POLISH_SYSTEM", material), timeoutMs: 300_000,
-    prompt: P.dayPolishPrompt(date, material, recent, lang),
-    schema: P.daySchema(lang), normalizeOutput: value => P.normalizeDayOutput(value, lang),
-    ...(lang === "en" ? { recheck: (value: unknown) => englishDayProblem(value as P.DayOutput) } : {}),
-  }).catch((cause: unknown): LLMResult<P.DayOutput> => {
-    if (hasConversationText && cause instanceof ModelCooldown) return { ok: false as const, error: cause.kind, ms: 0 };
-    throw cause;
-  }) : null;
-  const reconciled = result?.ok ? reconcileDay(store, date, start, end, initial, () => cut(previous, lang),
+  if (batch.length) progress.step = "day_polish";
+  const request = (batch: ReviewSegments, withContext: boolean): LLMRequest => {
+    const material = reviewMaterial(batch, original.ready);
+    return { tier: "day", task: "day_polish", system: reviewSystem(lang, "DAY_POLISH_SYSTEM", material), timeoutMs: 300_000,
+      prompt: P.dayPolishPrompt(date, material, withContext ? recent : [], lang),
+      schema: P.daySchema(lang), normalizeOutput: value => P.normalizeDayOutput(value, lang),
+      ...(lang === "en" ? { recheck: (value: unknown) => englishDayProblem(value as P.DayOutput) } : {}),
+    };
+  };
+  const run = batch.length ? await polishSegments(d, store, date, batch, refused, now, revision, request,
+    { context: recent.length > 0, keepLocal: hasConversationText }) : null;
+  const calls = run?.calls ?? 0;
+  let error = run?.error;
+  const reconciled = run?.output ? reconcileDay(store, date, start, end, initial, () => cut(previous, lang),
     organizeThrough !== undefined) : undefined;
   const { plan, input } = reconciled ?? initial;
   const stillCurrent = () => localDayStart(date) === start && localDayStartAt(start, 1) === Date.parse(bounds.day_end) &&
     revision === contentRevision(d.db) && input.key === daySummaryInput(store, date, start, end).key;
+  const attempted = modelSegments.filter(segment => !refused.has(segment.id) && !run?.skipped.has(segment.id));
+  const attemptedIds = new Set(attempted.map(segment => segment.id));
   const publishable = segments.filter(segment => (!reconciled || reconciled.keep.has(segment.id)) &&
-    (allowModel && result?.ok !== false || conversations.has(segment.id)));
+    (allowModel && !run?.error && attemptedIds.has(segment.id) || conversations.has(segment.id)));
   const polished = publishable.length
-    ? composePolish(publishable, result?.ok ? result.data : { highlight: null, items: [] }, lang, conversations, plan.replacements) : null;
-  if (result) {
-    calls++;
-    if (!result.ok) error = classifyModelError(result.error);
-  }
+    ? composePolish(publishable, run?.output ?? { highlight: null, items: [] }, lang, conversations, plan.replacements) : null;
   // All segments in this model call share its input, including any earlier polished context.
   const older = new Map(original.preserved.map(segment => [segment.id, segment]));
   const modelDependencies = [...new Set([
-    ...modelSegments.flatMap(segment => [...segment.dependencies, ...segment.evidence.map(e => e.reference.id)]),
+    ...attempted.flatMap(segment => [...segment.dependencies, ...segment.evidence.map(e => e.reference.id)]),
     ...recentItems.flatMap(item => older.get(item.id)?.model_dependencies ?? previous?.record_ids ?? item.record_ids ?? []),
   ])];
   const settled = settleSegments(plan.pending, polished?.outcomes, modelDependencies, conversations);
@@ -1531,6 +1654,10 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
   const waiting = keepPublishedOnRetry(plan, settled.snapshots);
   const snapshots = [...plan.preserved, ...waiting.snapshots].sort((a, b) => a.start - b.start);
   const items = [...plan.items, ...waiting.items, ...(polished?.items ?? [])].sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
+  // 这一轮只有被拒的段：当天还没有别的段，或用户点了“现在整理”时，照实返回被拒。
+  if (allowModel && refused.size && !run?.output && !error && !completed.length && (!items.length || organizeThrough !== undefined)) {
+    error = "content_refused";
+  }
   const windowChanged = reviewWindowChanged(previous, bounds) || plan.withdrawn.size > 0;
   const detail: ReviewDetail = {
     ...previous, ...bounds, items,
@@ -1554,7 +1681,7 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
   detail.record_ids = [...new Set([...detail.omitted_record_ids, ...snapshots.flatMap(segment => segment.dependencies)])];
   const saved = d.db.db.transaction(() => {
     if (!stillCurrent()) {
-      discardedCall(d.db, result?.call_id);
+      for (const { callId } of run?.accepted ?? []) discardedCall(d.db, callId);
       store.upsertDay({ date, needs_regen: 1 });
       return false;
     }
@@ -1562,17 +1689,15 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
       store.upsertDay({ date, detail, brief: detail.summary, needs_regen: 1,
         ...(completed.length || plan.refreshed.length ? { updated_at: new Date(d.now?.() ?? now).toISOString() } : {}) });
     }
-    if (result) {
-      store.setState(`day_failed:${date}`, error ? true : null);
-      if (result.ok && polished) logPolishResult(d, "day_polish", result.call_id, modelSegments, original.ready, polished.outcomes, settled.exhausted);
-      else discardedCall(d.db, result.call_id);
-    }
+    if (run || refused.size) store.setState(`day_failed:${date}`, error && !isContentRefusal(error) ? true : null);
+    if (run?.output && polished) logPolishResult(d, "day_polish", run.accepted, attempted, original.ready, polished.outcomes, settled.exhausted);
+    else for (const { callId } of run?.accepted ?? []) discardedCall(d.db, callId);
     return true;
   }).immediate();
   if (!saved) return { calls, ok: false, error: "unknown" };
 
   const more = plan.moreReady || reconciled && plan.ready.some(entry => !reconciled.keep.has(entry.snapshot.id));
-  return { calls, ok: !error, ...(error ? { error } : {}),
+  return { calls, ok: !error, ...(error ? { error } : {}), ...(refused.size ? { refused: refused.size } : {}),
     ...(organizeThrough !== undefined && !error && more ? { more: true } : {}) };
 }
 
@@ -1613,7 +1738,7 @@ async function overviewStep(d: Deps, store: DistillStore, date: string, now: num
   // 过往日期的概述反复写不合格时，同一份输入最多试 MAX_POLISH_FAILURES 次，之后留用已有的概述，不再每小时重试。
   // 限流、额度、网络这类错误不是这份输入的问题，不计数。
   const rejectedOverview = (error: ModelErrorCode): DayStepResult => {
-    if (error !== "schema_mismatch") return { calls: 1, ok: false, error };
+    if (error !== "schema_mismatch") return { calls: Number(result.ok || !result.notSent), ok: false, error };
     return d.db.db.transaction((): DayStepResult => {
       if (!stillCurrent()) return { calls: 1, ok: false, error };
       const count = (detail.overview_failure?.input === input ? detail.overview_failure.count : 0) + 1;
@@ -1738,7 +1863,7 @@ async function distillRoundInner(deps: Deps, opts: RoundOptions, out: Record<str
   if (reviewPast && !todayFirst) out.days = await pastDaysStep(d, store, now, progress, allowModel);
   if (reviewToday) {
     const result = await todayStep(d, store, now, opts.slow ? "hourly" : "fast", progress, undefined, allowModel);
-    out.today = { ...result, failed: Number(!result.ok) };
+    out.today = { ...result, failed: Number(!result.ok && !isContentRefusal(result.error)) };
   }
   if (todayFirst) out.days = await pastDaysStep(d, store, now, progress, allowModel);
 }
@@ -1748,13 +1873,15 @@ async function pastDaysStep(d: Deps, store: DistillStore, now: number, progress:
   const today = localDateString(now);
   const days = (d.db.db.prepare("SELECT date FROM days WHERE needs_regen=1 ORDER BY date").all() as { date: string }[])
     .map(r => r.date).filter(date => date < today);
-  let calls = 0, done = 0;
+  let calls = 0, done = 0, refused = 0;
   for (const date of days) {
     const result = await dayStep(d, store, date, now, { allowModel });
     calls += result.calls;
     if (result.ok && !store.day(date)?.needs_regen) done++;
+    else if (!result.ok && isContentRefusal(result.error)) refused++;
   }
-  return { calls, done, pending: days.length - done };
+  // 被内容审核拦下的那天留着待整理，但不算这一轮没做完。
+  return { calls, done, pending: days.length - done - refused, ...(refused ? { refused } : {}) };
 }
 
 /** 按日期范围整理启用前的历史：[from 当天 0 点, to 次日 0 点) 与启用时刻取交集，按天切片。
@@ -1912,7 +2039,8 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
           const at = clock();
           const left = incrementalReview(d.db, localDayStartAt(at), at, (store.day(today)?.detail ?? null) as ReviewDetail | null,
             undefined, false, Date.parse(req.created_at) + 1).eligibleCount;
-          requests.noteUnfinishedDrafts(req.id, left);
+          // 被内容审核拦下的段下一轮不会再试，不能说成“下一轮自动再试”。
+          requests.noteUnfinishedDrafts(req.id, Math.max(0, left - (result.refused ?? 0)));
         }
         log(JSON.stringify({ request: req.id, organize_now: result }));
       // 打开时间线排的补整理，若排队后常规轮次已写过今天就跳过。
@@ -2017,8 +2145,13 @@ async function regularRound(d: Deps, state: LoopState, progress: RoundProgress) 
   if (result.stopped) return true;
   const failed = Object.values(result).some(v => v && typeof v === "object" && "failed" in v && Number(v.failed) > 0)
     || Number((result.days as { pending?: number } | undefined)?.pending ?? 0) > 0;
+  if (!slowDue) return false;
   // 失败的慢速整理在下一轮（15 分钟）重试；不能把失败当完成再等整整一小时。
-  if (slowDue && !failed) store.setState("slow_ms", now);
+  // 连着重试 SLOW_RETRIES 次还不行就回到整点：一处一直好不了的失败，不能让事项、项目和各天时间线
+  // 每 15 分钟整轮重跑（2026-12-15 至 12-17：一条被内容审核拦下的事项让慢步骤从每天二三十次变成九十多次）。
+  const retries = failed ? (store.getState<number>("slow_retries") ?? 0) + 1 : 0;
+  if (retries === 0 || retries > SLOW_RETRIES) store.setState("slow_ms", now);
+  store.setState("slow_retries", retries || null);
   return false;
 }
 

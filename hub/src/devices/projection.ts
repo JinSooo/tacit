@@ -96,6 +96,7 @@ export class Projection {
   private inputCounts?: ReturnType<typeof threadInputCounts>;
   private readonly threadVisibility = new Map<string, Visibility>();
   private readonly projects = new Map<string, ReturnType<Projection["buildProjectData"]>>();
+  private readonly confirmedProjects = new Set<string>();
   private readonly dayInputs = new Map<string, ReviewDetail | null>();
 
   constructor(private readonly hub: HubDB, private readonly clock: number) {
@@ -170,6 +171,17 @@ export class Projection {
   private projectData(id: string) {
     if (!this.projects.has(id)) this.projects.set(id, this.buildProjectData(id));
     return this.projects.get(id) ?? null;
+  }
+
+  private projectReferenceVisible(id: string) {
+    if (this.projects.has(id)) return !!this.projects.get(id);
+    if (this.confirmedProjects.has(id)) return true;
+    // A confirmed project can always be referenced. Its brief and facts still need full visibility checks.
+    if (this.sql.prepare("SELECT 1 FROM projects WHERE id=? AND confirmed<>0").get(id)) {
+      this.confirmedProjects.add(id);
+      return true;
+    }
+    return !!this.projectData(id);
   }
 
   private buildProjectData(id: string) {
@@ -352,7 +364,7 @@ export class Projection {
     const fields = { id, title, t_start, t_end, active_seconds, sources,
       ...(quiet && { quiet }), ...(kind && { kind }),
       apps: apps?.map(({ source, app, name }) => ({ source, app, ...(typeof name === "string" ? { name } : {}) })),
-      record_ids, devices: this.store.recordDevices(record_ids), project_id: project_id && this.projectData(project_id) ? project_id : null,
+      record_ids, devices: this.store.recordDevices(record_ids), project_id: project_id && this.projectReferenceVisible(project_id) ? project_id : null,
       ...(Array.isArray(active_intervals) ? { active_intervals: active_intervals.flatMap(interval =>
         typeof interval?.start === "string" && typeof interval.end === "string" ? [{ start: interval.start, end: interval.end }] : [],
       ) } : {}),

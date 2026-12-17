@@ -16,17 +16,27 @@ extension FileHandle {
 /// 采集端和 worker 共用；不会把解密后的音频写到临时文件。
 public final class AudioStore {
   public let root: URL
+  /// 每份文档都要核对它在录音库里面，规范化一次路径不便宜，根目录的只算一遍。
+  private let rootComponents: [String]
   let key: SymmetricKey
   private let fm = FileManager.default
   #if DEBUG
   private let recoveryReadLock = NSLock()
   private var recoveryReadCount = 0
   var recoverySegmentReads: Int { recoveryReadLock.withLock { recoveryReadCount } }
+  private let scanCountLock = NSLock()
+  private var scanCounts = (metadata: 0, cut: 0)
+  /// 从磁盘读了几份 meta.json；测试据此确认同一轮没有把全部录音重读一遍。
+  package var metadataReads: Int { scanCountLock.withLock { scanCounts.metadata } }
+  /// 逐个查了几个录音文件夹有没有单段删除的文件。
+  var cutFolderChecks: Int { scanCountLock.withLock { scanCounts.cut } }
+  func countCutFolderCheck() { scanCountLock.withLock { scanCounts.cut += 1 } }
   #endif
   public init(dataDirectory: URL, key: SymmetricKey? = nil) throws {
     root = dataDirectory.appendingPathComponent("audio", isDirectory: true)
     self.key = try key ?? Self.loadKey()
     try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    rootComponents = root.standardizedFileURL.pathComponents
     try rejectLink(root)
   }
   /// Only for an explicit request to inspect saved audio when the collector has no open store.
@@ -47,6 +57,7 @@ public final class AudioStore {
 
   private init(existingRoot: URL, key: SymmetricKey) throws {
     root = existingRoot
+    rootComponents = existingRoot.standardizedFileURL.pathComponents
     self.key = key
     try rejectLink(root)
   }
@@ -153,11 +164,18 @@ public final class AudioStore {
     }
   }
   public func readMetadata(at directory: URL, readOnly: Bool = false) throws -> AudioMetadata {
-    try rejectLink(directory); try rejectLink(directory.appendingPathComponent("meta.json"))
-    let meta = try AudioMetadata.decode(readPrivateData(at: directory.appendingPathComponent("meta.json"), migrate: !readOnly))
-    guard try self.directory(for: meta).standardizedFileURL == directory.standardizedFileURL else { throw AudioError.invalidPath }
-    let cache = directory.appendingPathComponent("speakers.json")
-    if !readOnly && fm.fileExists(atPath: cache.path) { _ = try readPrivateData(at: cache) }
+    #if DEBUG
+    scanCountLock.withLock { scanCounts.metadata += 1 }
+    #endif
+    // 不写 isDirectory 时，拼路径会多查一次磁盘；全部录音盘点一遍要拼上万次。
+    let file = directory.appendingPathComponent("meta.json", isDirectory: false)
+    try rejectLink(directory); try rejectLink(file)
+    let meta = try AudioMetadata.decode(readPrivateData(at: file, migrate: !readOnly))
+    let expected = try self.directory(for: meta)
+    guard expected.path == directory.path || expected.standardizedFileURL == directory.standardizedFileURL else { throw AudioError.invalidPath }
+    let cache = directory.appendingPathComponent("speakers.json", isDirectory: false)
+    // 只为迁移旧版留下的明文。已加密的不在这里解密：一份约 45 KB，每段声音结束都要对全部录音做一遍。
+    if !readOnly && fm.fileExists(atPath: cache.path), try !isEncryptedDocument(cache) { _ = try readPrivateData(at: cache) }
     return meta
   }
   public func conversations(readOnly: Bool = false) throws -> [AudioMetadata] {
@@ -170,40 +188,47 @@ public final class AudioStore {
         guard try dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { continue }
         let disk = CutDisk(directory: dir, key: key)
         guard (try? disk.journal().blocked) == false else { continue }
-        guard readOnly else { result.append(try readMetadata(at: dir, readOnly: false)); continue }
         let key = dir.standardizedFileURL.path
-        result.append(try cachedMetadata(at: dir, key: key))
+        result.append(try cachedMetadata(at: dir, key: key, readOnly: readOnly))
         seen.insert(key)
       }
     }
-    if readOnly { cacheLock.lock(); metaCache = metaCache.filter { seen.contains($0.key) }; cacheLock.unlock() }
+    cacheLock.lock(); metaCache = metaCache.filter { seen.contains($0.key) }; cacheLock.unlock()
     return result
   }
   /// 采集端定期盘点全部对话。逐个解密上千份 meta.json 是空闲时的主要 CPU 开销（2026-11-18 实测），
   /// 采集端的原子写入会换 inode。变更时间也能发现保留了修改时间的原地改写。
-  private struct FileStamp: Equatable {
+  struct FileStamp: Equatable {
     let device: dev_t
     let inode: ino_t
     let size: off_t
     let modified: FileTime
     let changed: FileTime
   }
-  private struct FileTime: Equatable {
+  struct FileTime: Equatable {
     let seconds: Int
     let nanoseconds: Int
     init(_ time: timespec) { seconds = time.tv_sec; nanoseconds = time.tv_nsec }
   }
+  /// 一天里每段录音有没有单段删除的文件。文件夹里新增、替换或删除文件都会改它的修改时间，没变就沿用上次的结果。
+  struct CutScan {
+    struct Recording { let directory: URL; var stamp: FileStamp?; var published = false, unpublished = false }
+    let stamp: FileStamp
+    var recordings: [Recording]
+  }
+  var cutScans: [String: CutScan] = [:]
+  let cutScanLock = NSLock()
   private var metaCache: [String: (stamp: FileStamp, meta: AudioMetadata)] = [:]
   private let cacheLock = NSLock()
   private var recoveryListingCache: [URL: (stamp: FileStamp, fingerprint: String)] = [:]
   private let recoveryListingLock = NSLock()
 
-  private func stamp(_ url: URL) throws -> FileStamp {
+  func stamp(_ url: URL, type: mode_t = S_IFREG) throws -> FileStamp {
     var info = stat()
     guard url.withUnsafeFileSystemRepresentation({ lstat($0, &info) }) == 0 else {
       throw POSIXError(.init(rawValue: errno) ?? .EIO)
     }
-    guard info.st_mode & S_IFMT == S_IFREG else { throw AudioError.invalidPath }
+    guard info.st_mode & S_IFMT == type else { throw AudioError.invalidPath }
     return .init(device: info.st_dev, inode: info.st_ino, size: info.st_size,
                  modified: .init(info.st_mtimespec), changed: .init(info.st_ctimespec))
   }
@@ -240,17 +265,18 @@ public final class AudioStore {
         (try? fm.contentsOfDirectory(at: day, includingPropertiesForKeys: [.isDirectoryKey]))?
           .compactMap { dir in
             guard (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
-            return try? cachedMetadata(at: dir, key: dir.standardizedFileURL.path)
+            return try? cachedMetadata(at: dir, key: dir.standardizedFileURL.path, readOnly: true)
           } ?? []
       }
   }
 
-  private func cachedMetadata(at dir: URL, key: String) throws -> AudioMetadata {
-    let file = dir.appendingPathComponent("meta.json")
+  private func cachedMetadata(at dir: URL, key: String, readOnly: Bool) throws -> AudioMetadata {
+    let file = dir.appendingPathComponent("meta.json", isDirectory: false)
     let before = try stamp(file)
-    cacheLock.lock(); let hit = metaCache[key]; cacheLock.unlock()
+    // 可写的那一遍还要迁移旧明文，总是重读；读完留给同一进程后面的只读盘点。
+    cacheLock.lock(); let hit = readOnly ? metaCache[key] : nil; cacheLock.unlock()
     if let hit, hit.stamp == before { return hit.meta }
-    let meta = try readMetadata(at: dir, readOnly: true)
+    let meta = try readMetadata(at: dir, readOnly: readOnly)
     // 读的同时被替换时不缓存，下次重读。
     if (try? stamp(file)) == before { cacheLock.lock(); metaCache[key] = (before, meta); cacheLock.unlock() }
     return meta
@@ -463,7 +489,7 @@ public final class AudioStore {
   }
   private static let documentHeader = Data("RAAE1".utf8)
   private func validateDocument(_ url: URL) throws {
-    let base = root.standardizedFileURL.pathComponents, parts = url.standardizedFileURL.pathComponents
+    let base = rootComponents, parts = url.standardizedFileURL.pathComponents
     let name = url.lastPathComponent
     let recovery = name.hasPrefix("retry-") && name.hasSuffix(".json")
       && UUID(uuidString: String(name.dropFirst(6).dropLast(5))) != nil
@@ -471,7 +497,7 @@ public final class AudioStore {
           Array(parts.prefix(base.count)) == base else { throw AudioError.invalidPath }
     // contentsOfDirectory 返回的 URL 可能带 baseURL；按绝对路径组件检查，不能靠相对 URL 循环退父级。
     for length in stride(from: parts.count, through: base.count, by: -1) {
-      try rejectLink(URL(fileURLWithPath: NSString.path(withComponents: Array(parts.prefix(length)))))
+      try rejectLink(path: NSString.path(withComponents: Array(parts.prefix(length))))
     }
   }
   /// 旧 JSON 首次读取时原位加密，任何解密/JSON 校验失败均保留原文件并报错。
@@ -479,6 +505,14 @@ public final class AudioStore {
     let dir = url.deletingLastPathComponent()
     if try CutDisk(directory: dir, key: key).journal().blocked { throw SegmentCutError.blocked }
     return try documentData(at: url, migrate: migrate)
+  }
+  private func isEncryptedDocument(_ url: URL) throws -> Bool {
+    try validateDocument(url)
+    let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    defer { close(fd) }
+    var head = [UInt8](repeating: 0, count: Self.documentHeader.count)
+    return read(fd, &head, head.count) == head.count && Data(head) == Self.documentHeader
   }
   func documentData(at url: URL, migrate: Bool) throws -> Data {
     try validateDocument(url)
@@ -513,10 +547,11 @@ public final class AudioStore {
   func validateFile(_ file: String) throws {
     guard file.range(of: "^(mic|sys)-[0-9]{4,}\\.enc$", options: .regularExpression) != nil else { throw AudioError.invalidPath }
   }
-  func rejectLink(_ url: URL) throws {
+  func rejectLink(_ url: URL) throws { try rejectLink(path: url.path) }
+  private func rejectLink(path: String) throws {
     // 每轮盘点都要重新检查目录，不能信任上次盘点的类型。只查链接本身，避免逐项构造完整属性字典。
     var info = stat()
-    if lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFLNK { throw AudioError.invalidPath }
+    if lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFLNK { throw AudioError.invalidPath }
   }
   private func atomic(_ data: Data, to url: URL) throws {
     try rejectLink(url)

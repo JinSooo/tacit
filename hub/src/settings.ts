@@ -20,7 +20,7 @@ import { GENERAL_DEFAULTS, GENERAL_RANGES, readGeneral, updateGeneral } from "./
 import { readModelUsage } from "./model-usage.ts";
 import { firstModelSuccess } from "./distill/first-model-success.ts";
 import { clearModelTests, modelTestedAt, recordModelTestOk } from "./model-test-state.ts";
-import { CONTENT_REFUSALS_KEY } from "./distill/cooldown.ts";
+import { clearContentRefusals } from "./distill/cooldown.ts";
 import { RuntimeLog, appliedCall } from "./runtime-log.ts";
 import { localModels, presetModels } from "./llm/local.ts";
 import { AGENT_TOOLS, AgentCommandError, AgentConfigError, agentStatus, connectAgent, otherMcpConfig, type AgentTool, type InstallEnvironment } from "./agents-install.ts";
@@ -232,7 +232,7 @@ export function createSettings(deps: SettingsDeps) {
           tested.clear();
         }
         // 换了模型或服务后，之前被内容审核拦下的内容再试一次。
-        ctx.db.db.prepare("DELETE FROM distill_state WHERE k=?").run(CONTENT_REFUSALS_KEY);
+        clearContentRefusals(ctx.db);
         if (Object.values(modelTestedAt(ctx.db, tiers, TIERS)).some(Boolean)) firstModelSuccess(ctx.db, Date.now());
         return Response.json(await models(ctx.db, ctx.remoteActor), noStore);
       }

@@ -20,6 +20,35 @@ async function implementation(label: string, root: string): Promise<Implementati
   return { label, Projection, terms: terms.deviceKnownTerms ?? terms.knownTerms };
 }
 
+// A day containing one reference should not require a full read of the confirmed project's evidence.
+function benchmarkDayReference(hub: HubDB, versions: Implementation[], runs: number) {
+  const store = new DistillStore(hub);
+  const note = hub.db.prepare<[], { id: string; t_start: string; source: string }>(
+    "SELECT id,t_start,source FROM records ORDER BY t_start_ms DESC,id DESC LIMIT 1",
+  ).get()!;
+  const project = store.project("woven")!;
+  store.upsertProject({ ...project, confirmed: 1 });
+  store.upsertDay({ date: "2026-01-25", detail: { record_ids: [note.id], items: [{
+    id: "sample", title: "Fabric sample", description: "Checked the fabric sample.",
+    t_start: note.t_start, t_end: note.t_start, active_seconds: 0, sources: [note.source], apps: [],
+    record_ids: [note.id], project_id: project.id, evidence: [{ id: note.id, at: note.t_start, source: note.source, title: "Sample" }],
+  }] } });
+  let expected: string | undefined;
+  for (let run = 0; run < runs; run++) {
+    for (const version of run % 2 ? [...versions].reverse() : versions) {
+      const start = performance.now();
+      const page = new version.Projection(hub, clock).read("timeline.query", { project_id: project.id }, 65536);
+      const ms = performance.now() - start;
+      const result = JSON.stringify(page);
+      if (!result.includes('"project_id":"woven"') || (expected !== undefined && expected !== result)) {
+        throw new Error("Timeline project reference changed");
+      }
+      expected = result;
+      console.log(JSON.stringify({ scenario: "timeline-project-reference", version: version.label, run, ms: +ms.toFixed(2) }));
+    }
+  }
+}
+
 async function benchmark() {
   const { values } = parseArgs({ options: {
     rows: { type: "string", default: "100000" }, linked: { type: "string", default: "12500" },
@@ -76,6 +105,7 @@ async function benchmark() {
           }
         }
       } finally { await worker.terminate(); }
+      benchmarkDayReference(ctx.db, versions, runs);
     } finally { await server.stop(true); }
   } finally { ctx.cleanup(); }
 }

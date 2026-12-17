@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { DistillStore } from "../src/distill/store.ts";
 import * as P from "../src/distill/prompts.ts";
-import { assignStep, classifyStep, conversationStep, digestStep, touchThread, projectStep, dayStep, LIMITS, distillRound, type LLM } from "../src/distill/run.ts";
+import { assignStep, classifyStep, conversationStep, digestStep, touchThread, projectStep, dayStep, LIMITS, distillRound, distillTick, type LLM, type LoopState } from "../src/distill/run.ts";
 import { conversationsIn, saveSummary } from "../src/conversations.ts";
 import { createLLM, type LLMRequest } from "../src/llm/index.ts";
 import { fixture, setup, removeProjectionSchema, ingestMacCapture, weChatMessage } from "./helpers.ts";
@@ -907,4 +907,64 @@ test("只有屏幕记录的片段不能单独发起新线程，可以并进已�
   expect(status("sk-0")).toBe("ignored");
   expect(status("sk-1")).not.toBe("ignored");
   expect(status("sk-2")).not.toBe("ignored");
+});
+
+/** 一条待更新的事项，只带一个已归属的片段；常规轮里只有它会调用模型。 */
+function slowRoundFixture(digest: () => "ok" | "content_refused:422" | "schema_mismatch") {
+  store.upsertThread({ id: "t", title: "合成事项", status: "active", domain: "work", first_ms: base, last_ms: base + 20 * MIN, needs_regen: 1 });
+  const record = session(1, 19, "合成段落已经核对");
+  expect(ctx.db.ingest([record]).accepted).toBe(1);
+  store.createFrame({ id: "slow-frame", key: `repo:${repo}`, record_ids: [record.id],
+    t_start_ms: Date.parse(record.t_start), t_end_ms: Date.parse(record.t_end!), chars: record.body.length, private: 0, status: "new" });
+  store.assign("slow-frame", "t", "user", 1);
+  touchThread(store, "t", store.frames().find(f => f.id === "slow-frame")!);
+  store.setState("first_distill_model_success", true);
+  // 第二天再整理：事项所在的那天不是“今天”，时间线步骤不调用模型。
+  const start = base + 26 * 60 * MIN, fake = fakeLLM();
+  const sent: { task: string; minute: number }[] = [], rounds: Record<string, unknown>[] = [];
+  let now = start;
+  const llm: LLM = { async complete<T>(req: LLMRequest) {
+    sent.push({ task: req.task ?? "", minute: (now - start) / MIN });
+    const outcome = req.task === "thread_digest" ? digest() : "ok";
+    return outcome === "ok" ? fake.llm.complete<T>(req) : { ok: false as const, error: outcome, ms: 1 };
+  } };
+  const state: LoopState = { lastRound: 0, enabledDefault: base };
+  const tick = async (minute: number) => {
+    now = start + minute * MIN;
+    await distillTick({ db: ctx.db, llm, now: () => now, log: line => rounds.push(JSON.parse(line)) }, state, now);
+  };
+  const digests = () => sent.filter(call => call.task === "thread_digest").map(call => call.minute);
+  return { start, tick, digests, sent, rounds };
+}
+
+test("被内容审核拦下的事项按跳过算：慢步骤仍是每小时一次，同一段不重发（2026-12-15 至 12-17 慢步骤每 15 分钟重跑）", async () => {
+  const { start, tick, digests, sent, rounds } = slowRoundFixture(() => "content_refused:422");
+  await tick(0);
+  expect(rounds.at(-1)).toMatchObject({ digest: { calls: 1, failed: 0, refused: 1 } });
+  expect(store.getState("slow_ms")).toBe(start);
+  for (const minute of [15, 30, 45, 60, 75]) await tick(minute);
+  // 只发过一次；之后的慢轮在本地跳过，也不再写成失败。
+  expect(sent).toEqual([{ task: "thread_digest", minute: 0 }]);
+  expect(digests()).toEqual([0]);
+  expect(store.getState("slow_ms")).toBe(start + 60 * MIN);
+  expect(store.getState("slow_retries")).toBeNull();
+  expect(rounds.filter(round => "digest" in round).map(round => round.digest)).toMatchObject([
+    { calls: 1, failed: 0, refused: 1 }, { calls: 0, failed: 0, refused: 1 }]);
+  expect(rounds.some(round => round.step === "digest" && round.category === "content_refused")).toBe(false);
+  expect(store.thread("t")).toMatchObject({ needs_regen: 1, brief: null });
+});
+
+test("慢步骤一直失败时最多连着提前重试 3 次，之后回到每小时一次，成功后清零", async () => {
+  let outcome: "ok" | "schema_mismatch" = "schema_mismatch";
+  const { start, tick, digests } = slowRoundFixture(() => outcome);
+  for (const minute of [0, 15, 30, 45, 60, 75, 90, 105, 120]) await tick(minute);
+  expect(digests()).toEqual([0, 15, 30, 45, 105]);
+  expect(store.getState("slow_ms")).toBe(start + 105 * MIN);
+  expect(store.getState("slow_retries")).toBe(5);
+  outcome = "ok";
+  await tick(165);
+  expect(digests()).toEqual([0, 15, 30, 45, 105, 165]);
+  expect(store.getState("slow_retries")).toBeNull();
+  expect(store.getState("slow_ms")).toBe(start + 165 * MIN);
+  expect(store.thread("t")).toMatchObject({ needs_regen: 0 });
 });

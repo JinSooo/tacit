@@ -744,6 +744,45 @@ test("直连翻页只提交一次在线时间和防重放凭据，其他读者�
   }
 });
 
+// 2026-12-17：单段删除上线后 Mac 每天多问一两万次，每次写两回盘。
+test("询问待删片段只提交一次在线时间和防重放凭据，已移除的设备仍被拒绝", async () => {
+  const hub = await runningHub();
+  const observer = openExistingHistory(hub.file, hub.config.dbKey, true);
+  try {
+    const mac = await hub.pair("admin", "mac");
+    const pull = { v: 1, capability: "audio_cut_v1", role: "recorder", after: 0 };
+    const seen = () => observer.prepare<[string], { last_seen: string }>(
+      "SELECT last_seen FROM devices WHERE id=?",
+    ).get(mac.device!)!.last_seen;
+    const previous = seen(), during: string[] = [];
+    hub.db.db.function("observe_presence", () => { during.push(seen()); return 1; });
+    hub.db.db.exec(`CREATE TEMP TRIGGER observe_cut_pull BEFORE INSERT ON device_nonces
+      BEGIN SELECT observe_presence(); END`);
+    hub.advance(5000);
+    const nonce = randomBytes(16).toString("base64url");
+    expect(await mac.send("audio.cut.pull", pull, { nonce })).toMatchObject({ status: 200, body: { head: 0, entry: null } });
+    expect(seen()).toBe(new Date(hub.time()).toISOString());
+    expect(during).toEqual([previous]);
+    expect((await mac.send("audio.cut.pull", pull, { nonce })).status).toBe(400);
+
+    const late = randomBytes(16).toString("base64url");
+    const envelope = await mac.envelope({ op: "audio.cut.pull", body: pull, nonce: late, ts: new Date().toISOString() });
+    const seal = suite.createSenderContext.bind(suite);
+    const change = spyOn(suite, "createSenderContext").mockImplementationOnce(async params => {
+      const response = await seal(params);
+      hub.db.db.prepare("UPDATE devices SET public_key=? WHERE id=?").run(randomBytes(32), mac.device);
+      return response;
+    });
+    try {
+      expect((await mac.post(envelope)).status).toBe(401);
+      expect(hub.db.db.prepare("SELECT 1 FROM device_nonces WHERE nonce=?").get(late)).toBeUndefined();
+    } finally { change.mockRestore(); }
+  } finally {
+    observer.close();
+    await hub.dispose();
+  }
+});
+
 test("直连原文解密后设备凭据已被换掉，不返回内容也不占用旧请求的 nonce", async () => {
   const hub = await runningHub();
   try {

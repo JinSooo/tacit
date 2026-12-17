@@ -14,6 +14,10 @@ COPY schema/record.schema.json ./schema/record.schema.json
 
 RUN mkdir -p /data && chown bun:bun /data && chmod 700 /data
 
+# The base image carries Bun's own revision label. Replace it with this repository's commit.
+ARG TACIT_SOURCE_COMMIT=unknown
+LABEL org.opencontainers.image.revision="${TACIT_SOURCE_COMMIT}"
+
 ENV RA_HUB_MODE=server \
     RA_SECRET_BACKEND=sealed-file \
     RA_DATA_DIR=/data \

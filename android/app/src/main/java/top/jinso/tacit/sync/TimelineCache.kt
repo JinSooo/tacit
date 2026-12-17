@@ -246,6 +246,8 @@ internal class TimelineCache(
 
     private var retired = false
     private var originalsBlocked = false
+    // Only for background prefetch within the current original snapshot.
+    private val unstoredPrefetchReplies = mutableSetOf<String>()
 
     @Synchronized fun originalSnapshot(device: String, access: TimelineOriginalAccess, pinnedVersion: String? = null): TimelineOriginalSnapshot? =
         if (access == TimelineOriginalAccess.DETAIL && pinnedVersion == null && !retired && !originalsBlocked &&
@@ -321,6 +323,7 @@ internal class TimelineCache(
             if (writable.isEmpty()) return
             val replaced = !prefetched && disk.present(snapshot.owner, writable).isNotEmpty()
             disk.replace(snapshot.owner, writable, eligible.map(TimelineOriginal::forCache))
+            if (prefetched) unstoredPrefetchReplies.addAll(writable - eligible.map { it.id }.toSet())
             if (replaced) removedOriginals.value++
             originalChanges.value++
         } catch (_: Exception) {
@@ -441,6 +444,7 @@ internal class TimelineCache(
             .flatMap { (_, cached) -> (cached.day.items + cached.day.drafts).sortedByDescending { it.start } }
         val ids = recent.filter { item -> item.devices.isEmpty() || item.devices.any { deviceKind(it) != "android" } }
             .flatMapTo(linkedSetOf()) { it.recordIds }
+        ids.removeAll(unstoredPrefetchReplies)
         return try {
             (ids - disk.present(snapshot.owner, ids)).toList()
         } catch (_: Exception) {
@@ -453,6 +457,7 @@ internal class TimelineCache(
         days.values.flatMapTo(mutableSetOf()) { day -> day.originalIds.filter { it in ids } }
 
     private fun discardOriginals(): ReclaimedSpace {
+        unstoredPrefetchReplies.clear()
         originalsBlocked = true
         incompleteOwner.value = owner.takeIf { fullHistory }
         removedOriginals.value++
@@ -744,6 +749,7 @@ internal class TimelineCache(
         entries.filterNot { (date, cached) -> cached.retained(date, oldest) }.mapTo(mutableSetOf()) { it.key }
 
     private fun publish(invalidate: Boolean) {
+        if (invalidate) unstoredPrefetchReplies.clear()
         mutable.value = TimelineSnapshot(days.mapValues { it.value.day },
             mutable.value.invalidation + if (invalidate) 1 else 0, lastSync, refreshFailedAt)
     }

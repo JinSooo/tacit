@@ -3,6 +3,8 @@ package top.jinso.tacit.sync
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.yield
@@ -11,6 +13,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import top.jinso.tacit.data.ReclaimedSpace
+import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -181,6 +184,86 @@ class TimelineOriginalCacheTest {
         }
     }
 
+    @Test fun repeatedPrefetchSkipsEveryAnsweredOriginalInTheSameSnapshot() = runBlocking {
+        val fixture = mixedPrefetchFixture()
+        val generation = snapshot()
+        val requests = mutableListOf<Set<String>>()
+        prefetch(generation, requests, fixture)
+        assertEquals(setOf(first.id), read(*fixture.keys.toTypedArray()).map { it.id }.toSet())
+        prefetch(generation, requests, fixture)
+        assertEquals(listOf(fixture.keys), requests)
+    }
+
+    @Test fun invalidationLetsPrefetchRetryTheThreeUnstoredOriginalsOnce() = runBlocking {
+        val fixture = mixedPrefetchFixture()
+        val generation = snapshot()
+        val requests = mutableListOf<Set<String>>()
+        prefetch(generation, requests, fixture)
+        prefetch(generation, requests, fixture)
+        cache.invalidate(1, 2, JSONArray(listOf(change(2, "record_gone", "unrelated-fixture"))))
+        val invalidated = snapshot()
+        assertEquals(generation.copy(invalidation = generation.invalidation + 1), invalidated)
+        prefetch(invalidated, requests, fixture)
+        prefetch(invalidated, requests, fixture)
+        assertEquals(listOf(fixture.keys, fixture.keys - first.id), requests)
+    }
+
+    @Test fun networkFailureDuringPaginationRetriesTheWholeBatchBeforeRememberingReplies() = runBlocking {
+        val fixture = mixedPrefetchFixture()
+        val generation = snapshot()
+        val requests = mutableListOf<Set<String>>()
+        val failure = IOException("Fixture connection dropped")
+        try {
+            prefetch(generation, requests, fixture) { body ->
+                if (body.has("cursor")) throw failure
+                JSONObject().put("records", JSONArray(listOf(fixture.getValue("phone")))).put("next_cursor", "rest")
+            }
+            fail("Expected the interrupted page to fail")
+        } catch (error: IOException) {
+            assertSame(failure, error)
+        }
+        assertTrue(read(first.id).isEmpty())
+        prefetch(generation, requests, fixture)
+        prefetch(generation, requests, fixture)
+        assertEquals(List(3) { fixture.keys }, requests)
+    }
+
+    @Test fun newlyReferencedOriginalIsTheOnlyRequestAfterAnOrdinaryDayUpdate() = runBlocking {
+        val fixture = mixedPrefetchFixture()
+        val generation = snapshot()
+        val requests = mutableListOf<Set<String>>()
+        prefetch(generation, requests, fixture)
+        val added = fixture + ("added" to wire("added", "New fixture text"))
+        addDay(*added.keys.toTypedArray(), seq = 2)
+        assertEquals(generation, snapshot())
+        prefetch(generation, requests, added)
+        assertEquals(listOf(fixture.keys, setOf("added")), requests)
+    }
+
+    @Test fun cancelledBatchRetriesAndOnlyExplicitRepliesSuppressLaterPrefetches() = runBlocking {
+        val ids = setOf("private", "missing", "unanswered")
+        addDay(*ids.toTypedArray())
+        val generation = snapshot()
+        val requests = mutableListOf<Set<String>>()
+        val response = JSONObject().put("records", JSONArray(listOf(JSONObject().put("id", "private").put("redacted_private", true))))
+            .put("missing", JSONArray(listOf("missing")))
+        val secondPage = CompletableDeferred<Unit>()
+        val paused = CompletableDeferred<JSONObject>()
+        val job = launch {
+            prefetch(generation, requests, emptyMap()) { body ->
+                if (body.has("cursor")) {
+                    secondPage.complete(Unit)
+                    paused.await()
+                } else JSONObject(response.toString()).put("next_cursor", "rest")
+            }
+        }
+        secondPage.await()
+        job.cancelAndJoin()
+        prefetch(generation, requests, emptyMap()) { response }
+        prefetch(generation, requests, emptyMap()) { JSONObject().put("records", JSONArray()) }
+        assertEquals(listOf(ids, ids, ids, setOf("unanswered")), requests)
+    }
+
     @Test fun prefetchBatchesFiftyAndStopsWhenTheRouteOrGenerationChanges() = runBlocking {
         val ids = (1..121).map { "fixture-$it" }
         val requested = mutableListOf<List<String>>()
@@ -277,6 +360,33 @@ class TimelineOriginalCacheTest {
     private fun wire(id: String, body: String, truncated: Boolean = false) = JSONObject().put("id", id).put("source", first.source)
         .put("title", first.title).put("t_start", first.start.toString()).put("body", body).put("cacheable", true)
         .put("body_truncated", truncated)
+
+    private fun mixedPrefetchFixture(): Map<String, JSONObject> {
+        val old = first.start.minusSeconds(31 * 86_400L)
+        val rows = linkedMapOf(
+            first.id to wire(first.id, first.body),
+            "phone" to wire("phone", "Phone fixture text").put("source", "android.audio"),
+            "restricted" to wire("restricted", "Visible root of a restricted version family").apply { remove("cacheable") },
+            "old" to wire("old", "Old fixture text").put("t_start", old.toString()).put("t_end", old.plusSeconds(60).toString()),
+        )
+        // The computer omits cacheable on the complete family when any revision is private.
+        addDay(*rows.keys.toTypedArray())
+        return rows
+    }
+
+    private suspend fun prefetch(
+        generation: TimelineOriginalSnapshot, requests: MutableList<Set<String>>, fixture: Map<String, JSONObject>,
+        reply: (suspend (JSONObject) -> JSONObject)? = null,
+    ) {
+        prefetchTimelineOriginals({ op, body ->
+            assertEquals("records.get", op)
+            val ids = body.getJSONArray("ids").strings().toSet()
+            requests.add(ids)
+            reply?.invoke(body) ?: JSONObject().put("records", JSONArray(ids.map(fixture::getValue)))
+        }, Mutex(), { cache.missingOriginals(generation) }, { generation == snapshot() }) { ids, rows ->
+            cache.saveOriginals(generation, ids, rows, prefetched = true)
+        }
+    }
 
     private fun snapshot() = checkNotNull(cache.originalSnapshot(owner, TimelineOriginalAccess.DETAIL))
     private fun read(vararg ids: String) = cache.readOriginals(owner, ids.toSet(), TimelineOriginalAccess.DETAIL)

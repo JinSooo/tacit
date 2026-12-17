@@ -27,7 +27,7 @@ let ctx: ReturnType<typeof setup>, store: DistillStore, calls: LLMRequest[];
 let failOverview: boolean, overviewText: string, beforePolish: (() => void) | undefined;
 let overviewError: "schema_mismatch" | "rate_limit";
 let dayResponse: ((req: LLMRequest, output: DayOutput) => DayOutput) | undefined;
-let dayError: "schema_mismatch" | "rate_limit" | undefined;
+let dayError: "schema_mismatch" | "rate_limit" | "content_refused:422" | undefined;
 const llm: LLM = { async complete<T>(req: LLMRequest) {
   calls.push(req);
   let output: unknown;
@@ -1052,6 +1052,29 @@ test("只引同段次要证据仍拒收，混合调用计数准确，三次后�
     { first_pass: 1, retried: 1, invalid_refs_secondary_only: 1, invalid_refs_unmatched: 0 },
     { first_pass: 0, retried: 1, invalid_refs_secondary_only: 1, exhausted_invalid_refs: 1 },
   ]);
+});
+
+test("时间线被内容审核拦下时按跳过算：不标整理失败，同一批不重发，隔天收尾也不算没做完", async () => {
+  setModes("after_segment", "nightly");
+  const record = session(480, "synthetic-refused", "[我] 合成的敏感段落。");
+  save(record);
+  dayError = "content_refused:422";
+  expect((await round(540)).today).toMatchObject({ ok: false, failed: 0 });
+  expect(view(540).failed).toBeUndefined();
+  expect(draftIds(view(540))).toEqual([record.id]);
+  expect((await round(555)).today).toMatchObject({ ok: false, failed: 0 });
+  expect(dayCalls()).toHaveLength(1);
+  const closing = at(24 * 60 + 60);
+  const next = await distillRound(deps(closing), { slow: true, days: "all", enabledDefault: at(0) });
+  expect(next.days).toMatchObject({ done: 0, pending: 0, refused: 1 });
+  expect(store.dayView(date, { now: closing })!.failed).toBeUndefined();
+  expect(store.day(date)?.needs_regen).toBe(1);
+  // 换了说法就是新的一段，照常再试。
+  dayError = undefined;
+  save(session(500, "synthetic-rewritten", "[我] 改成了可以整理的说法。"));
+  await distillRound(deps(closing + 60 * min), { slow: true, days: "all", enabledDefault: at(0) });
+  expect(store.day(date)?.needs_regen).toBe(0);
+  expect(store.dayView(date, { now: closing + 60 * min })!.failed).toBeUndefined();
 });
 
 test("调用失败不消耗逐段次数，限流期间也不发润色请求", async () => {

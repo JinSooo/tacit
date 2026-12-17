@@ -662,7 +662,9 @@ export class DeviceService {
       // Relay receipts and other operations can return before this transaction.
       const touch = device === null ? undefined : () => this.touch(device, registered!.public_key);
       const page = !context && typeof input?.op === "string" &&
-        (projectionReads.has(input.op) || input.op === "projection.pull" || input.op === "projection.ack");
+        (projectionReads.has(input.op) || input.op === "projection.pull" || input.op === "projection.ack" ||
+          // Macs ask about pending cuts every second while a window is open.
+          input.op === "audio.cut.pull");
       if (!page) touch?.();
       return await this.execute(input, nonce, device, pairKey, identity, envelope.ct.length - suite.aead.tagSize, context,
         context && createHash("sha256").update(envelope.enc).update(envelope.ct).digest("hex"), local, page ? touch : undefined);
@@ -781,6 +783,7 @@ export class DeviceService {
       // role and reads the durable op; a fresh nonce also recovers a lost commit reply.
       if (device && this.segmentDelete?.supports(op)) {
         const claimed = this.sql.transaction(() => {
+          touchOnRead?.();
           if (!retryRead && !claim()) return false;
           if (!retryRead) saveReceipt("null");
           return true;

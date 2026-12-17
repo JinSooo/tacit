@@ -442,7 +442,9 @@ final class Worker {
       guard (try? store.audioGeneration(meta)) == 0 else { continue }
       guard Date() < relabelUntil else { relabelLeft = true; break }
       if sync.delete_conversations.contains(meta.id) || AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: sync.retention_days, purgeBefore: AudioPolicy.date(sync.purge_before)) { continue }
-      let current = (try? cacheURL(meta)).flatMap { try? store.readPrivateData(at: $0) }.flatMap { try? JSONDecoder().decode(SpeakerCache.self, from: $0) }
+      let cached = (try? cacheURL(meta)).flatMap { try? store.readPrivateData(at: $0) }
+      if let cached, SpeakerCache.isSettled(cached) { continue }
+      let current = cached.flatMap { try? JSONDecoder().decode(SpeakerCache.self, from: $0) }
       var sorted = meta
       sorted.segments = analyzer.ordered(sorted.segments)
       do {
@@ -539,7 +541,8 @@ extension Worker {
   }
 
   func registerPendingSegmentCuts(limit: Int = 20) async {
-    guard let all = try? store.conversations() else { return }
+    // 本轮开头已经完整读过一遍；这里只重读之后变过的，不再把全部录音解密第二遍。
+    guard let all = try? store.conversations(readOnly: true) else { return }
     for meta in all.filter(store.segmentRegistrationPending).prefix(limit) {
       if await registerSegmentCut(meta) == .retry { return }
     }

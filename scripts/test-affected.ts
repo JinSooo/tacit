@@ -52,14 +52,14 @@ function affectsArchitecture(file: string): boolean {
 
 /** Type-only declarations are erased and checked by tsc. Keep runtime imports and file reads,
  * even when the same path is also imported as a type. */
-function references(file: string, text: string): string[] {
+function references(file: string, text: string, changedPaths: ReadonlySet<string>): string[] {
   const runtime = text.replace(/^(?:import|export)\s+type\s+(?:\{[^{};]*\}|\*\s+as\s+\w+|\w+)\s+from\s*["'][^"'\n]+["']/gm, "");
   const found = new Set<string>();
   for (const match of runtime.matchAll(/["'`]([^"'`\s${}]+\.(?:tsx?|json|jsonl|sql|md|txt|swift|kt|sh|py))["'`]/g)) {
     const spec = match[1]!;
     for (const candidate of [join(dirname(file), spec), spec.replace(/^\.?\//, "")]) {
       const path = normalize(candidate);
-      if (!path.startsWith("..") && existsSync(join(root, path))) found.add(path);
+      if (!path.startsWith("..") && (changedPaths.has(path) || existsSync(join(root, path)))) found.add(path);
     }
   }
   return [...found];
@@ -67,6 +67,7 @@ function references(file: string, text: string): string[] {
 
 function bunTestsFor(files: string[]): string[] | "all" {
   if (files.some(file => bunGlobal.has(file))) return "all";
+  const changedPaths = new Set(files);
   const dependents = new Map<string, Set<string>>();
   const seen = new Set<string>();
   const queue: string[] = [];
@@ -84,7 +85,7 @@ function bunTestsFor(files: string[]): string[] | "all" {
   for (const ts of tsFiles) {
     const source = readFileSync(join(root, ts), "utf8");
     if (needles.some(needle => source.includes(needle))) visit(ts);
-    for (const target of references(ts, source)) {
+    for (const target of references(ts, source, changedPaths)) {
       if (!dependents.has(target)) dependents.set(target, new Set());
       dependents.get(target)!.add(ts);
     }
@@ -112,8 +113,15 @@ const swiftTargetDeps: Record<string, string[]> = {
 const swiftGlobal = (file: string) =>
   /^collector\/(Package\.swift|Package\.resolved|swift\.sh|build\.sh)$/.test(file) || file.startsWith("collector/vendor/");
 
-function declaredNames(file: string): string[] {
-  const text = readFileSync(join(root, file), "utf8");
+function previousSwiftSource(file: string): string {
+  for (const ref of new Set(["HEAD", base])) {
+    const result = Bun.spawnSync(["git", "show", `${ref}:${file}`], { cwd: root, stderr: "pipe" });
+    if (result.exitCode === 0) return result.stdout.toString();
+  }
+  return "";
+}
+
+function declaredNames(file: string, text: string): string[] {
   const names = new Set<string>([basename(file, ".swift")]);
   // Extensions are left out: `extension View` would match every view test.
   for (const match of text.matchAll(/^(?:public |internal |private |fileprivate |final |@MainActor )*(?:struct|class|enum|protocol|actor|typealias|func|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)/gm)) {
@@ -143,8 +151,14 @@ function swiftTestsFor(files: string[]): { filter: string[] } | "all" | "build" 
   const selected = new Set<string>();
   let build = false;
   for (const file of relevant) {
-    if (!existsSync(join(root, file))) continue;
-    if (file.startsWith(`${swiftDir}/Tests/`)) { if (file.endsWith(".swift")) selected.add(file); continue; }
+    const exists = existsSync(join(root, file));
+    if (file.startsWith(`${swiftDir}/Tests/`)) {
+      if (file.endsWith(".swift")) {
+        if (exists) selected.add(file);
+        else build = true;
+      }
+      continue;
+    }
     if (file.startsWith("schema/fixtures/")) {
       const name = basename(file);
       for (const test of swiftTests) if (readFileSync(join(root, test), "utf8").includes(name)) selected.add(test);
@@ -158,7 +172,9 @@ function swiftTestsFor(files: string[]): { filter: string[] } | "all" | "build" 
       if (!hits.length) build = true;
       continue;
     }
-    const names = declaredNames(file);
+    if (!exists) build = true;
+    const text = exists ? readFileSync(join(root, file), "utf8") : previousSwiftSource(file);
+    const names = declaredNames(file, text);
     const pattern = new RegExp(`\\b(${names.map(name => name.replace(/[^A-Za-z0-9_]/g, "")).join("|")})\\b`);
     const targets = Object.entries(swiftTargetDeps).filter(([, deps]) => deps.includes(source[1]!)).map(([target]) => target);
     const candidates = swiftTests.filter(test => targets.some(target => test.includes(`/Tests/${target}/`)));

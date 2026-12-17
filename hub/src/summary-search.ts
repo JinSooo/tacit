@@ -76,9 +76,11 @@ export function summaryMatches(kind: "threads" | "projects", terms: string[]) {
     }
     // Keep the index intact for human review. An open question must not bring
     // back a machine approval or a source removed from this task.
+    // CASE instead of OR: with OR, SQLite scans by origin and checks the evidence
+    // of every open fact before it has narrowed the candidates by text.
     const origin = kind === "threads"
-      ? `(origin='threads' OR (origin='facts' AND EXISTS(
-          SELECT 1 FROM facts f WHERE f.id=summary_documents.source_id AND ${contextFactSql})))`
+      ? `CASE origin WHEN 'threads' THEN 1 WHEN 'facts' THEN EXISTS(
+          SELECT 1 FROM facts f WHERE f.id=summary_documents.source_id AND ${contextFactSql}) ELSE 0 END`
       : "origin='projects'";
     where.push(`id IN (SELECT owner_id FROM summary_documents WHERE ${candidates}instr(lower(text),lower(?))>0 AND ${origin})`);
     args.push(term);

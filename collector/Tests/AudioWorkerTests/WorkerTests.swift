@@ -1074,3 +1074,37 @@ func explicitRecoveryTranscribesOnlySelectedRetainedAudio(exhausted: Bool) async
   #expect(hub.ingestContexts.first?["trace_key"] as? String == attempt["trace_key"]?.stringValue)
   #expect(hub.ingestContexts.last?["trace_key"] as? String == attempt["trace_key"]?.stringValue)
 }
+
+// 2026-12-17 实测：存 5270 段录音时，转写进程九成时间在重读旧录音（每轮三遍），不是在处理刚结束的那段。
+@Test func oneRunReadsEachSavedRecordingOnce() async throws {
+  let samples = [Float](repeating: 0.1, count: 96000)
+  let (root, store, meta) = try fixture([samples], encode: { _ in Data([1, 2, 3]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  let saved = 20
+  for i in 1...saved {
+    var old = AudioMetadata(start: Date().addingTimeInterval(-Double(i) * 3600))
+    old.t_end = LocalTime.iso(AudioPolicy.date(old.t_start)!.addingTimeInterval(10))
+    try old.transition(to: .closed, at: Date()); try old.transition(to: .skipped, at: Date())
+    try store.writeMetadata(old)
+  }
+  let hub = FakeHub(); hub.supportsRelisten = true
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { _ in samples }) { FakeModels() }
+  let before = store.metadataReads
+  #expect(try await worker.run() == 0)
+  // 新的那段存完状态后还要再读；旧的每段只读一次。
+  #expect(store.metadataReads - before < saved * 2)
+  #expect(try store.conversations(readOnly: true).first { $0.id == meta.id }?.status == .done)
+}
+
+@Test func settledSpeakerCacheIsRecognizedWithoutDecoding() throws {
+  var cache = SpeakerCache(segments: [], windows: [], speakers: [], hub: [])
+  func settled(_ cache: SpeakerCache) throws -> Bool { SpeakerCache.isSettled(try JSONEncoder().encode(cache)) }
+  #expect(try !settled(cache))
+  cache.version = SpeakerCache.current
+  #expect(try settled(cache))
+  cache.version = SpeakerCache.current * 10
+  #expect(try !settled(cache))
+  cache.version = SpeakerCache.current
+  cache.meetingRelabel = .init(recordID: "01JTEST0000000000000000000", microphoneLines: [])
+  #expect(try !settled(cache))
+}
