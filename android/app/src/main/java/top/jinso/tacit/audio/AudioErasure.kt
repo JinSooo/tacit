@@ -148,6 +148,14 @@ private fun AudioErasureStore.eraseSpeech(
             clip.put("utterances", rows)
         }
     }
+    for (clip in clips) {
+        if (clip.audioClipId() in drop) continue
+        // A kept sentence can have run on into a deleted file. Its words go before that file does.
+        val reaching = clip.getJSONArray("utterances").objects().filter { row -> row.ownTextTail() in drop }
+        if (reaching.isEmpty()) continue
+        reaching.forEach { it.dropOwnText() }
+        saveClip(clip)
+    }
     val removedRecords = text.mapTo(HashSet()) { it.getString("recordId") }
     val empty = if (!removeEmptyConversations) emptySet() else {
         (clips.filter { it.audioClipId() in drop }.map { it.optString("conversation") } +

@@ -4,6 +4,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import top.jinso.tacit.audio.AudioConversation
 import top.jinso.tacit.audio.CallAudioWarning
+import top.jinso.tacit.audio.OwnWords
+import top.jinso.tacit.audio.UntranscribedInfo
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.sync.LocalTimelineDay
 import top.jinso.tacit.sync.LocalTimelineItem
@@ -53,6 +55,32 @@ class AudioConversationRowsTest {
             rows.map { row -> row.records.map { it.id } to row.private }.sortedBy { it.second })
         // A normal correction cannot make a private original public.
         assertEquals("private", record("p", 1000, "private").withCorrectionPrivacy(record("p-fix", 2000)).sensitivity)
+    }
+
+    @Test fun theUsersOwnWordsAreARowWhereTheyWereSaidUntilTheConversationHasText() {
+        val start = Instant.parse("2026-04-08T07:00:00Z").toEpochMilli()
+        val midnight = Instant.parse("2026-04-09T00:00:00Z").toEpochMilli()
+        fun waiting(id: String, vararg words: OwnWords) = AudioConversation(id, start, midnight + 600_000, listOf("clip-$id"),
+            emptyList(), hasUntranscribedClips = true, untranscribedClipIds = listOf("clip-$id"),
+            untranscribedInfo = UntranscribedInfo(start, 4_000, UntranscribedInfo.State.WAITING, words.toList()))
+        // Others had been talking for hours when the user spoke just after midnight.
+        val said = waiting("said", OwnWords(midnight + 60_000, midnight + 63_000, "我一会儿去取快递。"),
+            OwnWords(midnight + 90_000, midnight + 91_000, "嗯。"))
+        val days = LocalConversationDays(audioConversationRows(listOf(said, waiting("filler", OwnWords(start, start + 1_000, "嗯，好。")),
+            waiting("silent")), emptyMap()), ZoneId.of("UTC"))
+
+        val row = days.byStart.values.flatten().single()
+        assertEquals(LocalDate.of(2026, 4, 9), days.byStart.keys.single())
+        assertEquals(midnight + 60_000 to midnight + 91_000, row.start to row.end)
+        assertEquals("我一会儿去取快递。", row.untranscribedInfo!!.ownWords.excerpt())
+        assertEquals("the rest stays with the untranscribed recordings", setOf("said"), days.withOwnWords)
+        val entry = days.entries(LocalDate.of(2026, 4, 9), null, emptySet(), null, "android").single()
+        assertNull("nothing here can be rewritten or deleted as a record", entry.editableActivity(emptySet(), emptySet()))
+
+        val text = audioConversationRows(listOf(said.copy(recordIds = listOf("a"))), mapOf("a" to record("a", start)))
+        val published = LocalConversationDays(text, ZoneId.of("UTC"))
+        assertEquals(listOf("a"), published.byStart.values.flatten().single().records.map { it.id })
+        assertTrue(published.withOwnWords.isEmpty())
     }
 
     @Test fun savedAudioWithoutTranscriptionStillHasAVisibleRow() {

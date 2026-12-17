@@ -229,6 +229,45 @@ class AudioBoundaryTest {
         }
     }
 
+    @Test fun ownWordsFromADeletedBlockAreErasedWithIt() {
+        // Without the anchor the user has said far less than 20 s, so only their own words are recognized.
+        disk.discard(anchorId)
+        val a = first()
+        val b = next()
+        run = null
+        process()
+        fun words() = AudioLedger(disk).listConversations().flatMap { it.untranscribedInfo?.ownWords.orEmpty() }
+        assertEquals(listOf(OwnWords(at + 29_700, at + 30_300, "amber notebook")), words())
+        assertTrue(published.isEmpty())
+
+        disk.eraseRemoteRecords(setOf("wire-${b.audioClipId()}")) { "wire-$it" }
+        disk.reload()
+        assertTrue(words().isEmpty())
+        assertFalse(disk.clips().single { it.audioClipId() == a.audioClipId() }.toString().contains("notebook"))
+        process()
+        assertEquals("only the half that is still here", listOf("amber"), words().map { it.text })
+    }
+
+    @Test fun aDamagedFileOrAFullDiskOnlyCostsTheDraft() {
+        disk.discard(anchorId)
+        first()
+        val b = next()
+        run = null
+        for (broken in listOf(object : AudioStore by disk {
+            // Readable while it was analyzed, damaged when the draft needs its part of the sentence.
+            override fun pcm(id: String) = if (id == b.audioClipId() && b.getBoolean("analyzed")) throw CorruptAudioFile() else disk.pcm(id)
+        }, object : AudioStore by disk {
+            override fun saveClip(clip: JSONObject) =
+                if (clip.toString().contains("amber")) throw IOException("synthetic full disk") else disk.saveClip(clip)
+        })) process(broken)
+        assertTrue(published.isEmpty())
+        assertTrue(disk.clips().all { it.canAttemptAudio() && it.optInt(AUDIO_FAILURES) == 0 })
+        disk.reload()
+        process()
+        assertEquals(listOf("amber notebook"), AudioLedger(disk).listConversations()
+            .flatMap { it.untranscribedInfo?.ownWords.orEmpty() }.map { it.text })
+    }
+
     @Test fun timeoutOrStopFlushesEvenWithoutAnotherFile() {
         val first = first(length = SAMPLE_RATE)
         assertNotNull(process())

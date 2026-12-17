@@ -135,6 +135,15 @@ class CloudTranscriptionTest {
         assertEquals(11, local.called)
     }
 
+    @Test fun audioThatMayNotLeaveThePhoneNeverReachesTheService() {
+        val client = CloudTranscriptionClient(open = { error("Unexpected upload") })
+        val local = LocalSpeech()
+        val quality = LocalQualityEngine(local, selected = { false }, open = { error("Unexpected precise model") })
+        val engine = CloudSpeechEngine(quality, settings::target, client) { error(it) }
+        assertEquals("local", engine.recognizeOnDevice(pcm).text)
+        assertEquals(1, local.called)
+    }
+
     @Test fun validEmptyCloudResultAndSilentConnectionTestDoNotCallLocal() {
         Server("""{"text":" <|silence|> "}""").use { server ->
             val local = LocalSpeech()

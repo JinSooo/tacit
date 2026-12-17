@@ -6,6 +6,7 @@ import org.junit.Test
 import top.jinso.tacit.audio.AudioConversation
 import top.jinso.tacit.audio.AudioPolicy
 import top.jinso.tacit.audio.AudioState
+import top.jinso.tacit.audio.OwnWords
 import top.jinso.tacit.audio.UntranscribedInfo
 import top.jinso.tacit.audio.UntranscribedInfo.State
 import top.jinso.tacit.i18n.AppLang
@@ -43,6 +44,8 @@ class AudioExpirationTest {
         assertNull(audioExpirations(days, null, 1, midnight + 1_000).first)
         assertTrue(untranscribedExplanation(true, myVoiceOverview(emptyList(), true),
             part.untranscribedInfo, strings).contains("19 秒"))
+        val own = part.untranscribedInfo!!.copy(mySpeechMillis = 800, ownWords = listOf(OwnWords(0, 800, "好的")))
+        assertTrue(untranscribedExplanation(true, myVoiceOverview(emptyList(), true), own, strings).contains("只转了你说的 1 秒"))
     }
 
     @Test fun ambientVoicesStayInTheSheetAndTheEarliestActionableRecordingWins() {

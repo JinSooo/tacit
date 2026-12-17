@@ -142,6 +142,7 @@
     </plurals>
     <string name="delete_retry">Couldn\'t delete. Try again.</string>
     <string name="delete_untranscribed_message">This permanently deletes the local original audio for this clip.</string>
+    <string name="delete_untranscribed_own_words">This permanently deletes the original audio on this phone and the words above.</string>
     <string name="delete_untranscribed_title">Delete this clip’s original audio?</string>
     <string name="deleted">Deleted</string>
     <string name="deleted_record_corrections">Record and corrections deleted</string>
@@ -424,7 +425,7 @@
     <string name="testing_connection">Testing…</string>
     <string name="timeline_empty">Your conversations will appear here by day.</string>
     <string name="first_recording_unknown">Speak naturally, then listen and confirm your voice when prompted here.</string>
-    <string name="first_recording_known">Daily recordings appear here once Tacit recognizes 20 seconds of your voice in a conversation.</string>
+    <string name="first_recording_known">What you say appears here first. After 20 seconds of your voice, the whole conversation is transcribed.</string>
     <string name="untranscribed_presence">Automatic transcription requires at least 20 seconds of your voice in this conversation.</string>
     <string name="untranscribed_confirm">Listen and confirm your voice on the home screen.</string>
     <string name="untranscribed_voice_sample">Tacit needs up to 45 seconds from one voice before you can confirm it.</string>
@@ -747,9 +748,10 @@
     <string name="recording_gap_dismiss">Got it</string>
     <string name="untranscribed_retrying">Transcription was interrupted. Tacit will retry.</string>
     <string name="untranscribed_voice_duration">Recognized your voice for %1$d of the 20 seconds needed for automatic transcription.</string>
+    <string name="untranscribed_own_words">Only the %1$d s you spoke are transcribed, and they stay on this phone. The whole conversation is transcribed once you reach 20 s.</string>
     <string name="untranscribed_voice_brief">Recognized less than a second of your voice. Automatic transcription needs 20 seconds.</string>
-    <string name="untranscribed_due">Original audio starts expiring %1$s.</string>
-    <string name="untranscribed_due_today">A recording from %1$s has no transcript yet. Its audio starts expiring %2$s.</string>
+    <string name="untranscribed_due">Starts expiring %1$s.</string>
+    <string name="untranscribed_due_today">A recording from %1$s is not fully transcribed. It starts expiring %2$s.</string>
     <string name="untranscribed_view">Review audio</string>
     <string name="untranscribed_check">Check transcription</string>
     <string name="untranscribed_retention">Review retention</string>

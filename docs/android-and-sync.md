@@ -28,7 +28,7 @@ With the models ready, keep recording until Tacit detects about 45 seconds of sp
 
 ### 5. Read your first transcript
 
-After the conversation ends, wait for Tacit to transcribe it on the phone. For daily recording, automatic transcription requires at least 20 seconds of speech recognized as yours in the conversation. When the text is ready, the conversation appears on the home screen under the date it happened. Tap it to read the conversation by speaker. If it doesn't appear, check **Untranscribed recordings** at the bottom of that day or see [what to check when a recording hasn't been transcribed](troubleshooting.md#a-recording-hasnt-been-transcribed).
+After the conversation ends, wait for Tacit to transcribe it on the phone. During daily recording, what you say yourself appears faintly on the home screen first. It stays on this phone and is removed when the original audio expires. The whole conversation is transcribed once Tacit recognizes at least 20 seconds of your speech in it. When the text is ready, tap the conversation to read it by speaker. If it doesn't appear, check **Untranscribed recordings** at the bottom of that day or see [what to check when a recording hasn't been transcribed](troubleshooting.md#a-recording-hasnt-been-transcribed).
 
 In versions after 0.25.0, **Untranscribed recordings** shows why a conversation is still waiting. For a short daily conversation, play a sample and tap **Transcribe this** to include just the listed clips. If transcription finished without readable words, you can listen and tap **Retry**. Your current transcription and sync settings apply.
 

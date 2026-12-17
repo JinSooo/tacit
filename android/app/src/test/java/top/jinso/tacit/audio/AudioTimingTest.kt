@@ -18,6 +18,8 @@ class AudioTimingTest {
             now += 2_900
             return "模型船需要两只帆。"
         }
+        // The user's own words below the gate are not a transcription, so they take no time from these stages.
+        override fun recognizeOnDevice(samples: FloatArray) = SpeechRecognition("")
     }
     private fun add(seconds: Int): JSONObject {
         val id = store.addClip(now, FloatArray(SAMPLE_RATE * seconds))
