@@ -290,9 +290,13 @@ internal class RelayExchange(
         val cursor = body.optLong("cursor").takeIf { body.has("cursor") }
         val box = mailbox.config.down
         if (op == "sync.ack" && cursor != null) journal.appliedPage(box, cursor)
-        // Privacy edits or a disabled summary model can withdraw a previously queued summary.
-        val bodyHash = if (op == "conversations.put" || op == "conversation.relisten.set")
-            MessageDigest.getInstance("SHA-256").digest(body.toString().toByteArray(Charsets.UTF_8)).base64url() else null
+        // A resumed round may be sending the next participant, a new cleanup or an edited summary.
+        // Reuse a write or receipt only for the same payload. Reads retain their pagination semantics.
+        val bodyHash = when (op) {
+            "conversations.put", "conversation.relisten.set", "conversation.alias.set", "audio.sync.ack", "sync.ack" ->
+                MessageDigest.getInstance("SHA-256").digest(body.toString().toByteArray(Charsets.UTF_8)).base64url()
+            else -> null
+        }
         // Keep the original reply and the legacy retry separately while waiting for the latter's reply.
         val legacy = capabilityFlag(op)?.let { !body.has(it) } == true
         val id = journal.request(box, op, cursor, bodyHash, legacy) ?: run {

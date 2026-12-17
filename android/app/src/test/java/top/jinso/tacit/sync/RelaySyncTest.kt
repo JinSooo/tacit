@@ -692,6 +692,64 @@ class RelaySyncTest {
         assertNull(journal().delivery(config.down, stale))
     }
 
+    @Test fun aCompletedAliasCannotAcknowledgeAnotherParticipantAfterRestart() = runBlocking {
+        val first = JSONObject().put("record_id", id(1)).put("line_index", 0).put("alias_revision", id(3))
+        val second = JSONObject().put("record_id", id(1)).put("line_index", 1).put("alias_revision", id(4))
+        fake.onPut = { nonce, wire ->
+            val sent = openRequest(wire).getJSONObject("body")
+            fake.down[nonce] = seal(nonce, JSONObject().put("status", 200)
+                .put("body", JSONObject().put("alias_revision", sent.getString("alias_revision"))))
+        }
+        suspend fun write(body: JSONObject): String {
+            val exchange = RelayExchange(protocol, journal(), fake.client(), { _, _ -> fail() })
+            return exchange.send("conversation.alias.set", body).getString("alias_revision")
+        }
+        assertEquals(id(3), write(first))
+        // A later operation was interrupted. Reuse the authenticated reply only for this exact write.
+        assertEquals(id(3), write(JSONObject(first.toString())))
+        assertEquals(1, fake.puts.size)
+        assertEquals(id(4), write(second))
+        assertEquals(2, fake.puts.distinct().size)
+    }
+
+    @Test fun aNewCleanupMustNotReuseAPreviousReceiptAfterInvalidation() = runBlocking {
+        val confirmed = mutableListOf<String>()
+        fake.onPut = { nonce, wire ->
+            val sent = openRequest(wire).getJSONObject("body")
+            confirmed += sent.getJSONArray("deleted").getString(0)
+            fake.down[nonce] = seal(nonce, JSONObject().put("status", 200)
+                .put("body", JSONObject().put("acknowledged", true)))
+        }
+        suspend fun confirm(ref: String) {
+            val exchange = RelayExchange(protocol, journal(), fake.client(), { _, _ -> fail() })
+            assertTrue(exchange.send("audio.sync.ack", ExplicitCleanup(null, listOf(ref)).ack()).getBoolean("acknowledged"))
+        }
+        confirm("fixture-a")
+        confirm("fixture-a")
+        journal().withdrawSegmentVersions(setOf("fixture-record"))
+        confirm("fixture-b")
+        assertEquals(listOf("fixture-a", "fixture-b"), confirmed)
+    }
+
+    @Test fun aCursorReceiptCannotConfirmAnAdditionalChangeKindAfterUpgrade() = runBlocking {
+        val oldPage = JSONObject().put("cursor", 12).put("summary_exclusions", true)
+        val previous = protocol.request("sync.ack", oldPage)
+        val disk = journal()
+        disk.track(config.down, previous, "sync.ack", emptyList(), 12)
+        val reply = JSONObject().put("status", 200).put("body", JSONObject().put("ok", true))
+        disk.complete(previous.nonce, reply)
+        fake.onPut = { nonce, wire ->
+            assertEquals(1, openRequest(wire).getJSONObject("body").getInt("participant_aliases"))
+            fake.down[nonce] = seal(nonce, reply)
+        }
+        val nextPage = oldPage.put("participant_aliases", 1)
+        repeat(2) {
+            val exchange = RelayExchange(protocol, journal(), fake.client(), { _, _ -> fail() })
+            assertTrue(exchange.send("sync.ack", nextPage).getBoolean("ok"))
+        }
+        assertEquals(1, fake.puts.size)
+    }
+
     @Test fun legacyAudioCleanupFallbackSurvivesAReplyArrivingNextRound() = runBlocking {
         capabilityFallbackSurvivesRestart("audio.sync", "device_local_audio", ExplicitCleanup.request())
     }
