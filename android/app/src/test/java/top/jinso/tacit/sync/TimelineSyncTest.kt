@@ -324,6 +324,16 @@ class TimelineSyncTest {
             assertEquals(sample.getString("name"), sample.getJSONArray("expected").let { ids -> (0 until ids.length()).map(ids::getString) },
                 shown[date]?.entries?.map { it.item.id })
         }
+        // Reported by a user: a day read as a column of the same "Conversation" title.
+        for (sample in example.getJSONArray("listed").objects()) {
+            val expected = sample.getJSONObject("expected")
+            val stored = JSONObject(example.getJSONObject("day").getJSONArray("drafts").getJSONObject(0).toString())
+                .put("title", sample.getString("title")).put("excerpt", sample.getString("excerpt"))
+            val draft = listOf(stored).items(draft = true).single()
+            assertEquals(sample.getString("name"), expected.getString("title"), draft.quotedTitle ?: draft.title)
+            assertEquals(sample.getString("name"), expected.getString("description"), draft.description.takeIf { draft.quotedTitle == null }.orEmpty())
+            assertNull(sample.getString("name"), listOf(stored).items().single().quotedTitle)
+        }
     }
 
     @Test fun repeatedIdsAcrossCanonicalDaysOnlyDeduplicateCopiesAtTheSameInstant() {

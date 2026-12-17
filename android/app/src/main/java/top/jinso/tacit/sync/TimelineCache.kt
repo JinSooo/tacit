@@ -40,7 +40,12 @@ internal data class TimelineItem(
     val quiet: Boolean = false,
     /** 规则生成的专注块（kind = "focus"），没经过模型。 */
     val focus: Boolean = false,
-)
+) {
+    /** A conversation no model has titled yet. The computer sends this one placeholder in every language. */
+    val untitled get() = draft && title == "一场对话"
+    /** In a list its quote is the title, so a day never reads as a column of the same one (schema/fixtures/day-drafts.json). */
+    val quotedTitle get() = description.takeIf { untitled && it.isNotBlank() }
+}
 
 /** "android", "mac" or "win". The phone's own id differs from the one its computer gave it, so ids can't be compared. */
 internal fun deviceKind(id: String): String = id.substringBefore('-')

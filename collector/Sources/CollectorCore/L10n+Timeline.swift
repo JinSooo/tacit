@@ -585,8 +585,11 @@ public extension L10n {
     text(zh: "返回内容（仅保留前 \(number(n)) 字符）", en: "First \(number(n)) characters of the response")
   }
 
+  /// The hub names every conversation draft this way until a model has titled it.
+  static func isUntitledDraft(_ title: String) -> Bool { title == "一场对话" }
+
   static func draftTitle(_ title: String, kind: String? = nil, lang: AppLanguage = .current) -> String {
-    guard kind == "conversation" || title == "一场对话" else { return title }
+    guard kind == "conversation" || isUntitledDraft(title) else { return title }
     return text(zh: "一场对话", en: "Conversation", lang: lang)
   }
 

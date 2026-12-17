@@ -211,12 +211,11 @@ private func record(_ id: String, _ source: String, _ title: String, _ start: St
     """.utf8))
 
   let latest = try #require(LatestTimelineSegment(diary: diary, now: now, calendar: calendar, lang: .zh))
-  #expect(latest.title == "一场对话")
-  #expect(latest.description == "下午三点去取花盆。")
+  #expect(latest.title == "下午三点去取花盆。")
+  #expect(latest.description == "")
   #expect(latest.isDraft)
   #expect(latest.start == ViewerTime.parse("2026-01-15T09:37:00+09:00"))
   #expect(latest.end == ViewerTime.parse("2026-01-15T09:51:00+09:00"))
-  #expect(LatestTimelineSegment(diary: diary, now: now, calendar: calendar, lang: .en)?.title == "Conversation")
   // 跨天后不拿昨天的段当此刻。
   #expect(LatestTimelineSegment(diary: diary, now: now.addingTimeInterval(86_400), calendar: calendar) == nil)
 
@@ -232,7 +231,7 @@ private func record(_ id: String, _ source: String, _ title: String, _ start: St
     """.utf8))
   let settled = try #require(LatestTimelineSegment(diary: polished, now: now, calendar: calendar))
   #expect(settled == LatestTimelineSegment(title: "约好取花盆", description: "和店里约好下午三点去取。",
-                                           start: latest.start, end: nil, isDraft: false))
+                                           start: latest.start, end: nil, isDraft: false, recordIds: ["c"]))
 }
 
 @Test(arguments: AppLanguage.allCases)

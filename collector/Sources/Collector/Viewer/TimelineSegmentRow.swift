@@ -64,8 +64,8 @@ struct TimelineSegmentRow: View {
   }
 
   private var copy: Copy {
-    Copy(day: day, isDraft: isDraft, title: isDraft ? L10n.draftTitle(item.title) : item.title,
-         description: item.description)
+    let listed = item.listed(isDraft: isDraft)
+    return Copy(day: day, isDraft: isDraft, title: listed.title, description: listed.description)
   }
 
   private var expandedRecords: TimelineSegmentRecords? {

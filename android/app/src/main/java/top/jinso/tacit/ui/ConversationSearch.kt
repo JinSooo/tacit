@@ -231,8 +231,8 @@ internal data class TimelineSearchHit(
     val original: OriginalMatch? = null,
 ) {
     val start get() = original?.start ?: requireNotNull(segment).item.start
-    val title get() = segment?.item?.title ?: requireNotNull(original).title
-    val description get() = segment?.item?.description.orEmpty()
+    val title get() = segment?.item?.let { it.quotedTitle ?: it.title } ?: requireNotNull(original).title
+    val description get() = segment?.item?.takeIf { it.quotedTitle == null }?.description.orEmpty()
     val source get() = original?.source ?: segment?.item?.sources?.firstOrNull()
     val entryKey get() = "projected-${requireNotNull(segment).key}"
     val resultKey get() = original?.let { "original-${it.id}" } ?: entryKey
@@ -250,7 +250,7 @@ internal fun findTimelineSegments(
     for ((date, day) in days) for (segment in day.entries) {
         val item = segment.item
         if (item.recordIds.isNotEmpty() && item.recordIds.all { it in localRootIds }) continue
-        val title = item.title.indexOf(phrase, ignoreCase = true).takeIf { it >= 0 }?.let { it until it + phrase.length }
+        val title = (item.quotedTitle ?: item.title).indexOf(phrase, ignoreCase = true).takeIf { it >= 0 }?.let { it until it + phrase.length }
         val matches = item.recordIds.filterNot(localRootIds::contains).mapNotNull(originals::get)
         if (matches.isNotEmpty()) {
             for (match in matches) if (seen.add(match.id)) {

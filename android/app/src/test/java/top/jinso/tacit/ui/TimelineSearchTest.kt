@@ -61,6 +61,16 @@ class TimelineSearchTest {
         assertEquals("蓝色风铃", quote.text.substring(quote.highlight))
     }
 
+    @Test fun `an untitled conversation is found and named by its quote`() {
+        val talk = segment("talk", "2026-12-11T08:00:00Z", "一场对话", "下午三点去取花盆。", setOf("r1"))
+        val days = mapOf(day to LocalTimelineDay(null, listOf(talk.copy(item = talk.item.copy(draft = true)))))
+        val hit = findTimelineSegments(days, emptySet(), "花盆").single()
+        assertEquals("下午三点去取花盆。", hit.title)
+        assertEquals("花盆", hit.title.substring(requireNotNull(hit.titleMatch)))
+        assertEquals("", hit.description)
+        assertEquals(emptyList<TimelineSearchHit>(), findTimelineSegments(days, emptySet(), "一场对话"))
+    }
+
     @Test fun `each original opens once and only current public text can match`() {
         val at = "2026-12-11T08:00:00Z"
         val original = TimelineOriginal("desk", "manual.note", "展馆风铃", "换上 BLUE Bell。", Instant.parse(at),

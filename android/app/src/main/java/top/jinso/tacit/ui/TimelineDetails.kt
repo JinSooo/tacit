@@ -1,5 +1,6 @@
 package top.jinso.tacit.ui
 
+import androidx.compose.ui.text.style.TextOverflow
 import top.jinso.tacit.data.DiagnosticButton
 import top.jinso.tacit.data.DiagnosticCategory
 import top.jinso.tacit.R
@@ -228,7 +229,9 @@ internal fun ProjectedTimelineRow(
         Column(Modifier.weight(1f).alpha(fade)) {
             if (menu && editable != null) SharedSegmentMenu(editable) { menu = false }
             // A draft's sentence gives way to the written title and description with a cross-fade, in place.
-            DraftTextSwap(item.title, item.description, item.draft, visible) { title, description, titleLayer, descriptionLayer ->
+            val quoted = item.quotedTitle
+            DraftTextSwap(quoted ?: uiFormat().segmentTitle(item), item.description.takeIf { quoted == null }, item.draft, visible,
+            ) { title, description, titleLayer, descriptionLayer ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     // Sources sit at the end of the title's first line; the description below uses the full
                     // width, so every row wraps at the same edge (same as the Mac timeline).
@@ -236,7 +239,9 @@ internal fun ProjectedTimelineRow(
                         Text(title, Modifier.weight(1f).pageOrigin(item.id).then(titleLayer),
                             style = MaterialTheme.typography.titleLarge,
                             color = if (item.focus) tacitColors.muted else Color.Unspecified,
-                            fontWeight = if (item.focus) FontWeight.Normal else null)
+                            fontWeight = if (item.focus) FontWeight.Normal else null,
+                            maxLines = if (quoted == null) Int.MAX_VALUE else if (uiFormat().stackTimes) 4 else 2,
+                            overflow = TextOverflow.Ellipsis)
                         if (item.sources.isNotEmpty()) TitleLineMarks {
                             item.sources.distinct().forEach { SourceIcon(it, 16.dp) }
                         }
@@ -469,10 +474,10 @@ internal fun TimelineDetailHeading(
     val source = headed?.first?.source ?: item.sources.distinct().singleOrNull().takeUnless { mixed }
     val recording = source != null && isConversation(source)
     Column {
-        DetailHeading(item.title, Modifier.pageOrigin(item.id)) {
+        DetailHeading(format.segmentTitle(item), Modifier.pageOrigin(item.id)) {
             if (source == null) Caption(time) else {
                 // "Conversation" as a title already says what the source name would.
-                val name = format.sourceName(source).takeUnless { recording && item.title == format.conversationTitle(private = false) }
+                val name = format.sourceName(source).takeUnless { recording && item.untitled }
                 val length = item.end?.takeIf { recording && it > item.start && item.activeSeconds > 0 }
                     ?.let { format.durationLabel(it.toEpochMilli() - start) }
                 val where = headed?.chat ?: headed?.first?.let { sessionProject(it) }

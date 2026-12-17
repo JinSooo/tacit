@@ -4,7 +4,7 @@ import { toLocalIso } from "../../../packages/record/index.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
 import { chatApp, chatBodyKey, chatKey, isForwardImport, recordChat } from "../chat.ts";
 import { chatAliases } from "../chat-aliases.ts";
-import { groupConversations } from "../conversations.ts";
+import { CONVERSATION_GAP_MS, groupConversations } from "../conversations.ts";
 import { shareTimelineConversation } from "../audio-match.ts";
 import { readGeneral } from "../general-settings.ts";
 import type { Lang } from "../../../packages/i18n/language.ts";
@@ -1294,7 +1294,15 @@ function sessionTopic({ title, opening }: ReviewRecord, threadTitle: string | un
   return (requestOnly(bare) || speechUnits(bare) < 5 ? threadTitle : undefined) ?? (topic || title);
 }
 
-function draftItem(a: Candidate, id: string, recordIds: string[], allowAssistant = false): DraftItem {
+/** 一场录音总共说了不到这么多语音单位（普通语速约十秒），多半是随口几句。 */
+const BRIEF_TALK_UNITS = 40;
+/** 没说几句的录音，草稿先按零碎内容显示。会议和已归到事项的不算；停下不到一场对话的间隔时可能还在说，也不算。 */
+function briefTalk(a: Candidate, until: number) {
+  return until - a.end > CONVERSATION_GAP_MS && a.activity.kind === "speech" && a.primary.every(r => !r.app) &&
+    speechUnits(a.primary.flatMap(r => r.evidence.filter(e => evidenceInPiece(e, r, a)).map(e => e.text)).join("\n")) < BRIEF_TALK_UNITS;
+}
+
+function draftItem(a: Candidate, id: string, recordIds: string[], until: number, allowAssistant = false): DraftItem {
   const speaking = a.primary.flatMap(r => {
     const entries = draftEntries(r, a, allowAssistant);
     return entries.length ? [{ record: r, entries }] : [];
@@ -1319,7 +1327,7 @@ function draftItem(a: Candidate, id: string, recordIds: string[], allowAssistant
     active_intervals: activeIntervals(a.spans),
     title, ...(conversation ? { title_kind: "conversation" } : {}), excerpt, sources: [...new Set(apps.map(app => app.source))], apps,
     record_ids: recordIds, project_id: a.activity.projectId,
-    ...(threads.size === 1 ? { thread_id: [...threads][0]! } : {}),
+    ...(threads.size === 1 ? { thread_id: [...threads][0]! } : {}), ...(briefTalk(a, until) && { quiet: true as const }),
   };
 }
 
@@ -1332,7 +1340,7 @@ export function dayDrafts(hub: HubDB, start: number, end: number, window: DraftW
   const selected = limit === undefined ? candidates : limitCandidates(candidates, undefined, limit);
   return selected.map(a => {
     const overlapping = recordsInPiece(rows, a);
-    return draftItem(a, segmentId(a), [...new Set(recordMembership(a, overlapping).map(r => r.id))]);
+    return draftItem(a, segmentId(a), [...new Set(recordMembership(a, overlapping).map(r => r.id))], end);
   });
 }
 
@@ -1721,7 +1729,7 @@ export function incrementalReview(hub: HubDB, start: number, now: number, detail
     replacements: matched.replacements, previous: matched.previous, withdrawn: matched.withdrawn, excluded: matched.excluded,
     retryItems: retries.flatMap(({ snapshot }) => matched.replacements.get(snapshot.id)!),
     eligibleCount: eligible.length,
-    drafts: () => pending.map(({ candidate, snapshot }) => draftItem(candidate, snapshot.id, snapshot.record_ids)),
+    drafts: () => pending.map(({ candidate, snapshot }) => draftItem(candidate, snapshot.id, snapshot.record_ids, now)),
     segments: () => windows.flatMap(({ rows, candidates }) => {
       const selected = candidates.filter(candidate => readyByCandidate.has(candidate));
       return reviewSegments(rows, selected, POLISH_EVIDENCE_PER_SEGMENT)
@@ -1814,7 +1822,7 @@ export function closingDrafts(hub: HubDB, date: string, detail: ReviewDetail | n
   return {
     drafts: readable.filter(entry => shown.has(entry))
       // The existing late flag keeps a draft visible after its live day ends.
-      .map(({ candidate, snapshot }): DraftItem => ({ ...draftItem(candidate, snapshot.id, snapshot.record_ids, true), late: true })),
+      .map(({ candidate, snapshot }): DraftItem => ({ ...draftItem(candidate, snapshot.id, snapshot.record_ids, end, true), late: true })),
     omitted: failed.filter(entry => !shown.has(entry)).flatMap(({ snapshot }) => snapshot.record_ids),
   };
 }

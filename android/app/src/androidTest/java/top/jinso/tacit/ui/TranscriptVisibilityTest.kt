@@ -94,7 +94,7 @@ class TranscriptVisibilityTest {
                     transcript = uiStrings().text(R.string.conversation_original_title)
                     val format = uiFormat()
                     range = format.clock(at.toEpochMilli()) + "–" + format.clock(record.end!!.toEpochMilli())
-                    val item = TimelineItem("event", at, format.conversationTitle(false), words, listOf(record.source),
+                    val item = TimelineItem("event", at, "一场对话", words, listOf(record.source),
                         setOf("mac"), setOf(record.id), draft = true, end = record.end, activeSeconds = 60.0)
                     val blocks = originalBlocks(listOf(record))
                     val headed = headingBlock(item, blocks, false)

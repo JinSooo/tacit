@@ -13,5 +13,10 @@
   "cases": [
     { "name": "both show while the day is still going on", "now": "2026-12-03T21:00:00+08:00", "expected": ["chat", "note"] },
     { "name": "only the late note stays once the day is over", "now": "2026-12-04T09:00:00+08:00", "expected": ["note"] }
+  ],
+  "listed": [
+    { "name": "an untitled conversation is listed by its quote", "title": "一场对话", "excerpt": "下午三点去取花盆。", "expected": { "title": "下午三点去取花盆。", "description": "" } },
+    { "name": "without a quote it keeps the generic title", "title": "一场对话", "excerpt": "", "expected": { "title": "一场对话", "description": "" } },
+    { "name": "a draft with its own title keeps both", "title": "Ferry timetable", "excerpt": "Leave on the eight o'clock ferry.", "expected": { "title": "Ferry timetable", "description": "Leave on the eight o'clock ferry." } }
   ]
 }
