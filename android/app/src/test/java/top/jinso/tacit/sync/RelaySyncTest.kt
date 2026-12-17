@@ -270,15 +270,15 @@ class RelaySyncTest {
         }
     }
 
-    @Test fun emptyPollDoesNotWaitOrSendAgainAndPullsOnlyWhenDueForView() {
-        val cache = testCache()
-        val timeline = TimelineSync(cache)
+    private inner class TimelinePoll {
+        private val cache = testCache()
+        private val timeline = TimelineSync(cache)
         val sent = mutableListOf<String>()
-        fake.onPut = { _, wire ->
-            val request = JSONObject(DeviceEnvelope.open(JSONObject(wire.toString(Charsets.UTF_8)),
-                DeviceEnvelope.REQUEST_INFO, "android-aebagbaf", hub, DeviceEnvelope.public(phone).base64url()))
-            sent += request.getString("op")
+
+        init {
+            fake.onPut = { _, wire -> sent += openRequest(wire).getString("op") }
         }
+
         fun round() {
             val data = JSONObject(saved)
             val journal = journal(data)
@@ -289,28 +289,32 @@ class RelaySyncTest {
                 onTimelineReply = { nonce, message -> state.reply(nonce, message, protocol) }, projection = state::push)
             state.postDue(protocol, mailbox::put)
         }
-        fun reply(body: JSONObject) {
+
+        fun reply(status: Int, body: JSONObject) {
             val nonce = fake.puts.last()
-            fake.down[nonce] = seal(nonce, JSONObject().put("status", 200).put("body", body))
+            fake.down[nonce] = seal(nonce, JSONObject().put("status", status).put("body", body))
         }
+    }
+
+    @Test fun emptyPollDoesNotWaitOrSendAgainAndPullsOnlyWhenDueForView() = with(TimelinePoll()) {
         round()
         now += 30_000
         val before = fake.calls.size
         round()
         assertEquals(listOf("list"), fake.calls.drop(before))
         assertEquals(listOf("relay"), sent)
-        reply(JSONObject().put("role", "collect"))
+        reply(200, JSONObject().put("role", "collect"))
         round()
         now += TIMELINE_RECHECK - 1
         round()
         assertEquals(listOf("relay"), sent)
         now++
         round()
-        reply(JSONObject().put("role", "view"))
+        reply(200, JSONObject().put("role", "view"))
         round()
         repeat(3) { now += 30_000; round() }
         assertEquals(listOf("relay", "relay", "projection.pull"), sent)
-        reply(JSONObject("""{"epoch":1,"cursor":0,"more":false,"reset":false,"changes":[]}"""))
+        reply(200, JSONObject("""{"epoch":1,"cursor":0,"more":false,"reset":false,"changes":[]}"""))
         round()
         val idle = fake.calls.size
         now += TIMELINE_RECHECK - 1
@@ -323,29 +327,7 @@ class RelaySyncTest {
     }
 
     // 回归（2026-11-24 第 2 轮审查第 1、3 条）：撤回后作废的拉取立即重发；中枢 503 不中断整轮。
-    @Test fun staleOrFailedPullIsReplacedWithoutWaitingForTheDeliveryWindow() {
-        val cache = testCache()
-        val timeline = TimelineSync(cache)
-        val sent = mutableListOf<String>()
-        fake.onPut = { _, wire ->
-            val request = JSONObject(DeviceEnvelope.open(JSONObject(wire.toString(Charsets.UTF_8)),
-                DeviceEnvelope.REQUEST_INFO, "android-aebagbaf", hub, DeviceEnvelope.public(phone).base64url()))
-            sent += request.getString("op")
-        }
-        fun round() {
-            val data = JSONObject(saved)
-            val journal = journal(data)
-            val state = RelayTimeline(data, config.down, cache, timeline, { saved = data.toString() }, { now })
-            val mailbox = fake.client()
-            val exchange = RelayExchange(protocol, journal, mailbox, { _, _ -> fail() })
-            exchange.drain(timelineRequestIds = state.replyIds,
-                onTimelineReply = { nonce, message -> state.reply(nonce, message, protocol) }, projection = state::push)
-            state.postDue(protocol, mailbox::put)
-        }
-        fun reply(status: Int, body: JSONObject) {
-            val nonce = fake.puts.last()
-            fake.down[nonce] = seal(nonce, JSONObject().put("status", status).put("body", body))
-        }
+    @Test fun staleOrFailedPullIsReplacedWithoutWaitingForTheDeliveryWindow() = with(TimelinePoll()) {
         round()
         reply(200, JSONObject().put("role", "view"))
         round()
@@ -397,29 +379,7 @@ class RelaySyncTest {
     }
 
     // 回归（2026-11-24 第 3 轮审查第 4 条）：确认回执一直失败时进入冷却，不再被拉取成功清零后和拉取来回交替。
-    @Test fun persistentAckFailureCoolsDown() {
-        val cache = testCache()
-        val timeline = TimelineSync(cache)
-        val sent = mutableListOf<String>()
-        fake.onPut = { _, wire ->
-            val request = JSONObject(DeviceEnvelope.open(JSONObject(wire.toString(Charsets.UTF_8)),
-                DeviceEnvelope.REQUEST_INFO, "android-aebagbaf", hub, DeviceEnvelope.public(phone).base64url()))
-            sent += request.getString("op")
-        }
-        fun round() {
-            val data = JSONObject(saved)
-            val journal = journal(data)
-            val state = RelayTimeline(data, config.down, cache, timeline, { saved = data.toString() }, { now })
-            val mailbox = fake.client()
-            val exchange = RelayExchange(protocol, journal, mailbox, { _, _ -> fail() })
-            exchange.drain(timelineRequestIds = state.replyIds,
-                onTimelineReply = { nonce, message -> state.reply(nonce, message, protocol) }, projection = state::push)
-            state.postDue(protocol, mailbox::put)
-        }
-        fun reply(status: Int, body: JSONObject) {
-            val nonce = fake.puts.last()
-            fake.down[nonce] = seal(nonce, JSONObject().put("status", status).put("body", body))
-        }
+    @Test fun persistentAckFailureCoolsDown() = with(TimelinePoll()) {
         round()
         reply(200, JSONObject().put("role", "view"))
         round()

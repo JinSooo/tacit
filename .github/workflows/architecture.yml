@@ -3,18 +3,46 @@ on: [pull_request, push]
 
 permissions:
   contents: read
+  actions: read
+
+# A single release can push main, develop and both app tags at the same SHA.
+# Reuse only recent push results. Pull requests and explicit retries always run.
+concurrency:
+  group: architecture-${{ github.event_name }}-${{ github.sha }}
+  queue: max
 
 jobs:
   imports:
     runs-on: ubuntu-24.04
     steps:
+      - name: Look for a successful push check of this commit
+        id: previous
+        if: github.event_name == 'push' && github.run_attempt == '1'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/architecture.yml/runs"
+          if prior=$(gh api "$runs?event=push&head_sha=$GITHUB_SHA&status=completed&per_page=1" |
+            jq -er --arg sha "$GITHUB_SHA" '.workflow_runs[0] |
+              select(.event == "push" and .head_sha == $sha and .conclusion == "success") |
+              select(now - (.created_at | fromdateiso8601) < 3600) | .id // empty'); then
+            echo "Reused $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$prior for $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v4
+        if: steps.previous.outputs.passed != 'true'
+        with:
+          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
+        if: steps.previous.outputs.passed != 'true'
         with:
           bun-version: 1.4.4
-      - run: bun test scripts/architecture.test.ts packages/record/agent-tools.test.ts
-      - run: python3 android/scripts/generate-summary-contract.py --check
-      # RecordV1 agreement checks both TypeScript's inferred shape and Ajv's runtime schema.
-      - run: bun install --frozen-lockfile --ignore-scripts
-      - run: bun run tsc --noEmit
-      - run: bun test packages/record/record-contract.test.ts
+      - name: Check architecture and shared contracts
+        if: steps.previous.outputs.passed != 'true'
+        run: |
+          bun test scripts/architecture.test.ts packages/record/agent-tools.test.ts
+          python3 android/scripts/generate-summary-contract.py --check
+          bun install --frozen-lockfile --ignore-scripts
+          bun run tsc --noEmit
+          bun test packages/record/record-contract.test.ts

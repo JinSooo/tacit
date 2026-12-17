@@ -5,12 +5,15 @@ import { join } from "node:path";
 import { formatLatest } from "./latest-json.ts";
 import { publishReleaseMirror, releaseMirrorRepo } from "./release-mirror.ts";
 
-test("formatLatest keeps each platform on one line and retains published mirrors", () => {
+test("the update feed round-trips every platform, APK checksum and mirror on one line per platform", () => {
   const mac = { version: "1.2.3", url: "https://example.com/mac", mirrors: ["https://mirror.example.com/mac", "https://other.example.com/mac"] };
   const android = { version: "1.2.4", url: "https://example.com/android", apk: "https://example.com/test.apk", sha256: "a".repeat(64) };
-  const output = formatLatest({ android, mac });
-  expect(output.split("\n").filter(Boolean)).toHaveLength(4);
-  expect(JSON.parse(output)).toEqual({ mac, android });
+  const windows = { version: "0.1.1", url: "https://example.com/windows" };
+  const output = formatLatest({ android, windows, mac });
+  const parsed = JSON.parse(output);
+  expect(parsed).toEqual({ mac, android, windows });
+  expect(formatLatest(parsed)).toBe(output);
+  expect(output.split("\n").filter(Boolean)).toHaveLength(5);
   expect(output.split("\n")[1]).toContain('"mirrors": ["https://mirror.example.com/mac","https://other.example.com/mac"]');
   expect(JSON.parse(formatLatest({ mac: { ...mac, mirrors: [] } })).mac.mirrors).toBeUndefined();
 });

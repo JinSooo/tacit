@@ -5,10 +5,11 @@
 //   bun scripts/test-affected.ts --base <ref>    compare against <ref> instead of the merge base with main
 //
 // Bun tests follow the import graph; Swift tests follow the declared names of each changed file;
-// Android runs its whole unit suite (about a minute) whenever android/ or a shared fixture changes.
+// Android scopes presentation and unit-test edits. Unknown and sensitive changes keep the full suite.
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename, dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runtimeRoot } from "./runtime-imports.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const args = process.argv.slice(2);
@@ -20,35 +21,41 @@ function git(...argv: string[]): string {
   if (result.exitCode !== 0) throw new Error(`git ${argv.join(" ")}: ${result.stderr.toString().trim()}`);
   return result.stdout.toString();
 }
-const lines = (text: string) => text.split("\n").map(line => line.trim()).filter(Boolean);
+const paths = (...args: string[]) => git(...args, "-z").split("\0").filter(Boolean);
 
 const base = baseArg ?? git("merge-base", "HEAD", "main").trim();
 // Symlinked build inputs in a worktree (scripts/worktree-links.sh) are not changes.
 const isChange = (file: string) => !existsSync(join(root, file)) || lstatSync(join(root, file)).isFile();
 const changed = [...new Set([
-  ...lines(git("diff", "--name-only", `${base}...HEAD`)),
-  ...lines(git("diff", "--name-only", "HEAD")),
-  ...lines(git("ls-files", "--others", "--exclude-standard")),
+  ...paths("diff", "--name-only", "--no-renames", `${base}...HEAD`),
+  ...paths("diff", "--name-only", "--no-renames", "HEAD"),
+  ...paths("ls-files", "--others", "--exclude-standard"),
 ])].filter(isChange).sort();
-const tracked = lines(git("ls-files", "--cached", "--others", "--exclude-standard")).filter(file => existsSync(join(root, file)));
+const tracked = paths("ls-files", "--cached", "--others", "--exclude-standard").filter(file => existsSync(join(root, file)));
 const isAgentRule = (file: string) =>
   file === "AGENTS.md" || file.startsWith("docs/rules/") || file.startsWith(".claude/rules/");
 
 // ---------- Bun ----------
 // Frozen areas stay out of verify, so they stay out of here too.
-const bunScope = (file: string) => /\.(ts|tsx)$/.test(file) && !/^(windows|web|experiments)\//.test(file) && !file.includes("node_modules/");
+const frozen = /^(windows|web|experiments)\//;
+const typeScript = /\.tsx?$/;
+const bunScope = (file: string) => typeScript.test(file) && !frozen.test(file) && !file.includes("node_modules/");
 const tsFiles = tracked.filter(bunScope);
 const isBunTest = (file: string) => /\.test\.tsx?$/.test(file);
 // Changing any of these can change every test's behaviour.
 const bunGlobal = new Set(["package.json", "bun.lock", "tsconfig.json", "bunfig.toml"]);
-// Tests that read the whole source tree rather than importing what they check.
-const bunTreeTests = ["scripts/architecture.test.ts"];
+// Mirror the two trees scanned by architecture.test.ts, including the Android import boundary.
+function affectsArchitecture(file: string): boolean {
+  return (!frozen.test(file) && !!runtimeRoot(file) && /\.[cm]?[jt]sx?$/.test(file)) ||
+    /^android\/app\/src\/main\/java\/top\/jinso\/tacit\/(audio|data)\/.*\.kt$/.test(file);
+}
 
-/** Every repository file a TypeScript file names: imports plus string literals that resolve to a file. */
-function references(file: string): string[] {
-  const text = readFileSync(join(root, file), "utf8");
+/** Type-only declarations are erased and checked by tsc. Keep runtime imports and file reads,
+ * even when the same path is also imported as a type. */
+function references(file: string, text: string): string[] {
+  const runtime = text.replace(/^(?:import|export)\s+type\s+(?:\{[^{};]*\}|\*\s+as\s+\w+|\w+)\s+from\s*["'][^"'\n]+["']/gm, "");
   const found = new Set<string>();
-  for (const match of text.matchAll(/["'`]([^"'`\s${}]+\.(?:tsx?|json|jsonl|sql|md|txt|swift|kt|sh|py))["'`]/g)) {
+  for (const match of runtime.matchAll(/["'`]([^"'`\s${}]+\.(?:tsx?|json|jsonl|sql|md|txt|swift|kt|sh|py))["'`]/g)) {
     const spec = match[1]!;
     for (const candidate of [join(dirname(file), spec), spec.replace(/^\.?\//, "")]) {
       const path = normalize(candidate);
@@ -58,40 +65,38 @@ function references(file: string): string[] {
   return [...found];
 }
 
-const dependents = new Map<string, Set<string>>();
-for (const file of tsFiles) {
-  for (const target of references(file)) {
-    if (!dependents.has(target)) dependents.set(target, new Set());
-    dependents.get(target)!.add(file);
-  }
-}
-
 function bunTestsFor(files: string[]): string[] | "all" {
   if (files.some(file => bunGlobal.has(file))) return "all";
+  const dependents = new Map<string, Set<string>>();
   const seen = new Set<string>();
   const queue: string[] = [];
   const visit = (file: string) => { if (!seen.has(file)) { seen.add(file); queue.push(file); } };
+  // Read each source once, even when a change includes dozens of native files or fixtures.
+  const needles = files.flatMap(file => {
+    const name = basename(file);
+    // Even excluded TypeScript has a real path. A basename like api.ts is not a dependency.
+    if (typeScript.test(file) || !/\.[a-z]+$/.test(name)) return [];
+    // Ignore casual mentions of rules in comments and session examples.
+    return file.endsWith(".md") && isAgentRule(file)
+      ? ['"', "'", "`"].flatMap(q => [q + name + q, "/" + name + q])
+      : [name];
+  });
+  for (const ts of tsFiles) {
+    const source = readFileSync(join(root, ts), "utf8");
+    if (needles.some(needle => source.includes(needle))) visit(ts);
+    for (const target of references(ts, source)) {
+      if (!dependents.has(target)) dependents.set(target, new Set());
+      dependents.get(target)!.add(ts);
+    }
+  }
   for (const file of files) {
     if (bunScope(file) && existsSync(join(root, file))) visit(file);
     for (const user of dependents.get(file) ?? []) visit(user);
-    // A fixture or native file can be read by name, e.g. join(fixtures, "source-marks.json").
-    if (!bunScope(file) && /\.[a-z]+$/.test(basename(file))) {
-      const name = basename(file);
-      // Comments and session headers mention rule names throughout the tree.
-      // Keep quoted filenames and path suffixes for joined or interpolated paths.
-      const needles = file.endsWith(".md") && isAgentRule(file)
-        ? ['"', "'", "`"].flatMap(q => [q + name + q, "/" + name + q])
-        : [name];
-      for (const ts of tsFiles) {
-        const source = readFileSync(join(root, ts), "utf8");
-        if (needles.some(needle => source.includes(needle))) visit(ts);
-      }
-    }
   }
   while (queue.length) for (const user of dependents.get(queue.shift()!) ?? []) visit(user);
-  const tests = [...seen].filter(file => isBunTest(file) && bunScope(file));
-  if (files.some(bunScope)) tests.push(...bunTreeTests.filter(test => !seen.has(test)));
-  return tests.sort();
+  // A tree-wide check isn't itself a modified input to the planner's own tests.
+  if (files.some(affectsArchitecture)) seen.add("scripts/architecture.test.ts");
+  return [...seen].filter(file => isBunTest(file) && bunScope(file)).sort();
 }
 
 // ---------- Swift ----------
@@ -166,8 +171,69 @@ function swiftTestsFor(files: string[]): { filter: string[] } | "all" | "build" 
 }
 
 // ---------- Android ----------
-const androidTouched = changed.some(file =>
-  (file.startsWith("android/") && !/\.md$/.test(file)) || file.startsWith("schema/fixtures/"));
+const unitSource = /^android\/app\/src\/(?:test\/java|debug\/unitTest)\/.*\.(?:kt|java)$/;
+const deviceSource = "android/app/src/androidTest/";
+const uiSource = "android/app/src/main/java/top/jinso/tacit/ui/";
+
+function unitClass(text: string): string | undefined {
+  // Only select a class in isolation if the file doesn't also provide shared test helpers.
+  const pkg = /^package\s+([\w.]+)/m.exec(text)?.[1];
+  const declarations = [...text.matchAll(/^(?!private\b)(?:\w+[ \t]+)*?(class|interface|object|fun|val|var|typealias)\b(?:\s+(\w+))?/gm)];
+  const [, kind, name] = declarations[0] ?? [];
+  if (pkg && declarations.length === 1 && kind === "class" && name?.endsWith("Test") && text.includes("@Test")) {
+    return `${pkg}.${name}`;
+  }
+}
+
+function androidTestsFor(files: string[]): string[] | "all" | null {
+  // JVM tests read shared inputs directly from disk. Use the Gradle input declarations
+  // rather than keeping another list of filenames here.
+  const build = join(root, "android/app/build.gradle.kts");
+  const gradle = existsSync(build) ? readFileSync(build, "utf8") : "";
+  const selected = new Set<string>();
+  const inputs = new Set<string>();
+  let ui = false;
+  for (const file of files) {
+    if (file.startsWith("schema/fixtures/")) return "all";
+    if (!file.startsWith("android/")) {
+      if (gradle.includes(`"../../${file}"`)) inputs.add(file);
+      continue;
+    }
+    if (file.endsWith(".md") || file.startsWith(deviceSource)) continue;
+    if (!existsSync(join(root, file))) return "all";
+    if (unitSource.test(file)) {
+      const name = unitClass(readFileSync(join(root, file), "utf8"));
+      if (!name) return "all";
+      selected.add(name);
+      continue;
+    }
+    if (!file.startsWith(uiSource) || !file.endsWith(".kt") ||
+      /audio|recording|call|delet|archive|permission|sync|shared|storage|freeSpace|onboarding|macConnection|invite/i.test(file)) return "all";
+    const source = readFileSync(join(root, file), "utf8");
+    // A screen can also coordinate storage or sync. Limit the shortcut to presentation code.
+    if (!/^package top\.jinso\.tacit\.ui$/m.test(source) || /\btop\.jinso\.tacit\.(?!ui\b|i18n\b|R\b)/.test(source)) return "all";
+    ui = true;
+  }
+  if (ui || inputs.size) {
+    // The UI package shares helpers. Include other packages (also debug-only tests)
+    // that import UI code, not just the file with a matching name.
+    const unmatched = new Set(inputs);
+    let matchedUi = false;
+    for (const file of tracked.filter(file => unitSource.test(file))) {
+      const text = readFileSync(join(root, file), "utf8");
+      const usesUi = ui && /\btop\.jinso\.tacit\.ui\b/.test(text);
+      const usesInputs = [...inputs].filter(input => text.includes(input));
+      if (!usesUi && !usesInputs.length) continue;
+      const name = unitClass(text);
+      if (!name) return "all";
+      selected.add(name);
+      if (usesUi) matchedUi = true;
+      for (const input of usesInputs) unmatched.delete(input);
+    }
+    if (unmatched.size || (ui && !matchedUi)) return "all";
+  }
+  return selected.size ? [...selected].sort() : null;
+}
 
 // ---------- Docs and rules ----------
 const rulesTouched = changed.some(isAgentRule);
@@ -194,8 +260,22 @@ else if (swift) {
   steps.push({ label: `swift (${swift.filter.length} suites/tests)`, cwd: swiftDir,
     cmd: ["./swift.sh", "test", "--filter", `\\.(${swift.filter.join("|")})\\b`] });
 }
-if (androidTouched) {
-  steps.push({ label: "android unit", cwd: "android", cmd: ["./gradlew", "--offline", ":app:testDebugUnitTest"],
+const android = androidTestsFor(changed);
+const deviceTests = changed.filter(file => file.startsWith(deviceSource) && !file.endsWith(".md"));
+if (android || deviceTests.length) {
+  const tasks = ["./gradlew", "--offline"];
+  const labels: string[] = [];
+  if (android) {
+    tasks.push(":app:testDebugUnitTest");
+    if (android !== "all") tasks.push(...android.flatMap(name => ["--tests", name]));
+    labels.push(android === "all" ? "unit (all)" : `unit (${android.length} ${android.length === 1 ? "class" : "classes"})`);
+  }
+  if (deviceTests.length) {
+    const kotlinOnly = deviceTests.every(file => file.endsWith(".kt"));
+    tasks.push(kotlinOnly ? ":app:compileDebugAndroidTestKotlin" : ":app:assembleDebugAndroidTest");
+    labels.push(kotlinOnly ? "device test compile only" : "device test build only");
+  }
+  steps.push({ label: "android " + labels.join(" + "), cwd: "android", cmd: tasks,
     env: { JAVA_TOOL_OPTIONS: undefined, ANDROID_HOME: process.env.ANDROID_HOME ?? `${process.env.HOME}/Library/Android/sdk` } });
 }
 
