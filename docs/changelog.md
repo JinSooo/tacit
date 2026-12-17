@@ -11,6 +11,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.28.0 (2026-12-17)
+
+- **AI tools** that can run terminal commands, such as Claude Code, Codex and Antigravity, can now act in Tacit when you ask. They can list what you haven’t finished, mark a task as done, rename a project, organize today, pause recording or open yesterday’s meeting. For tools you already connected, start a new session after updating.
+- **Deleting** stays with you. An AI tool can only open **Delete recent records** for you. If you paused recording yourself, only you can resume it. Everything a tool changes is listed under **Settings › Privacy › What AI has read**. If it marks the wrong task or picks the wrong project name, ask it to undo the change.
+- Fixed a **security issue**. If you opened an AI tool in a project you don’t trust, files in that project could run code on your Mac through the Tacit connection. Updating fixes the tools you connected in Settings. If you added one by hand, such as Cursor, TRAE or VS Code, add it again from **Settings › AI › Other AI tools**.
+- Fixed a rare problem where opening Tacit while it was organizing could leave it unable to save new **records** until it restarted.
+
 ### 0.27.0 (2026-12-17)
 
 - If one audio input stops working, Tacit restarts that input and keeps the other one running. **Recording** stays paused after wake or relaunch if you paused it. Tacit also flags gaps when it can’t save audio.
