@@ -36,6 +36,22 @@ class DailyRecordingTest {
         assertEquals(clips.map { it.run }, finished)
     }
 
+    @Test fun remotePurgeAndRecentDeletionAlsoStopDelayedWritesWithoutMutingTheNextRecording() {
+        val pending = PendingAudioWrites()
+        val saves = mutableListOf<Runnable>()
+        val kept = mutableListOf<Long>()
+        for (at in listOf(0L, 30_000L, 60_000L, 90_000L, 120_000L)) {
+            pending.enqueue({ saves.add(it) }, "fixture", at, 0, {}) {
+                if (!pending.isForgotten(at, at + 30_000)) kept += at
+            }
+        }
+        pending.forget(Long.MIN_VALUE, 55_000) // a computer cleared the originals during the second block
+        pending.forget(91_000, 120_000) // then the phone deleted a different period
+        pending.forget(Long.MIN_VALUE, 10_000) // replaying an older command must not undo either one
+        saves.forEach { it.run() }
+        assertEquals(listOf(60_000L, 120_000L), kept)
+    }
+
     @Test fun systemMuteAndResumeCannotSilentlyJoinAnUtteranceOrResurrectAnUncertainBlock() {
         input(120, 3)
         input(2, 9, checked = false)

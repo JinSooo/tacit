@@ -11,6 +11,8 @@ internal class DailyAudioBuffer(
     private val begin: (String) -> Unit,
     private val save: (ShortArray, Long, String, Long, Boolean) -> Unit,
     private val finished: (String) -> Unit,
+    private val protect: (ShortArray, Int, Long, String, Long) -> Unit = { _, _, _, _, _ -> },
+    private val cancel: () -> Unit = {},
 ) {
     private val pcm = ShortArray(SAMPLE_RATE * AUDIO_CLIP_SECONDS)
     private var run: String? = null
@@ -33,7 +35,9 @@ internal class DailyAudioBuffer(
     }
 
     fun checkpoint() {
+        if (used == verified) return
         verified = used
+        protect(pcm, verified, start, checkNotNull(run), firstFrame)
         if (!full) return
         save(pcm, start, checkNotNull(run), firstFrame, false)
         firstFrame += used
@@ -52,7 +56,7 @@ internal class DailyAudioBuffer(
             if (count > 0 && (count >= MIN_VOICE_SAMPLES || firstFrame > 0)) {
                 val tail = pcm.copyOf(count)
                 try { save(tail, start, id, firstFrame, true) } finally { tail.fill(0) }
-            }
+            } else cancel()
         } finally {
             reset()
             run = null

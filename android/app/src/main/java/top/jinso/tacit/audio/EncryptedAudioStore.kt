@@ -120,7 +120,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         synchronized(KEY_CREATION) {
             if (!wrapped.isFile) {
                 // A store with version 2 files but no wrapped key cannot decrypt them; never mint a replacement.
-                check(!dbFile.exists() && dir.listFiles().orEmpty().none { (it.name.endsWith(".enc") || it.name.endsWith(".bak")) && version(it) == 2 }) {
+                check(!dbFile.exists() && !hasPendingDailyAudio(dir) && dir.listFiles().orEmpty().none { (it.name.endsWith(".enc") || it.name.endsWith(".bak")) && version(it) == 2 }) {
                     "录音密钥不可用，原文件已保留"
                 }
                 val raw = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
@@ -136,6 +136,31 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
     private val indexFile = File(dir, "index.enc")
     private val gapFile = File(dir, "save-gaps.enc")
+    internal val dailyJournal = DailyAudioJournal(File(dir, PENDING_DAILY),
+        { binding, plain -> sealWith(dataKey, 2, binding, plain) },
+        { binding, record ->
+            if (record.firstOrNull() != 2.toByte()) throw CorruptAudioFile()
+            openFile(readKey { dataKey }, record, 2, binding)
+        })
+
+    /** A nearly full phone should still have space for the ordinary PCM and index commit. */
+    fun canStageDailyAudio() = dir.usableSpace >= 16L * 1024 * 1024
+
+    /** A failed index commit can leave an unlisted, longer stop-time file beside the checked prefix.
+     * Delete them together by recording time, not by the time a delayed worker finally wrote the file. */
+    private fun forgetDailyAudio(from: Long, until: Long) = dailyJournal.removeBefore(until) { id, start, checked ->
+        val target = file(id)
+        val size = atomicCopyPaths(target).maxOf { it.storedBytes() }
+        val samples = maxOf(checked.toLong(), (size - AUDIO_SEAL_BYTES) / 2)
+        val overlaps = start + (samples * 1000L / SAMPLE_RATE).coerceAtLeast(1) > from
+        if (overlaps && size > 0 && clip(id) == null) removeUnindexedDailyAudio(id)
+        overlaps
+    }
+
+    private fun removeUnindexedDailyAudio(id: String) {
+        removeAtomic(file(id))
+        unindexedPcm.remove(id)
+    }
     val saveGaps = AudioSaveGaps(
         read = {
             if (gapFile.exists() || File(dir, "save-gaps.enc.bak").exists()) read(gapFile).decodeToString() else null
@@ -172,6 +197,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     internal fun <T> segmentExclusive(action: () -> T): T = synchronized(indexLoadLock) { action() }
 
     internal fun segmentFence(ids: List<String>, blocked: Boolean) {
+        if (blocked) ids.forEach(dailyJournal::remove)
         cutGate.fence(if (blocked) ids.toSet() else emptySet())
         if (blocked) ids.forEach(beforeRemoveClip)
         forgetIndex()
@@ -714,8 +740,15 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         val bytes = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
         samples.forEach { bytes.putShort(it) }
         try { write(file(id), bytes.array()) } finally { bytes.array().fill(0) }
+        return indexPcm(clips, id, samples.size, start, operationScope, captureRun, captureElapsed,
+            initialStage, firstFrame, call, dailySession)
+    }
+
+    private fun indexPcm(clips: JSONArray, id: String, count: Int, start: Long, operationScope: String?,
+        captureRun: String?, captureElapsed: Long?, initialStage: AudioStage?, firstFrame: Long?,
+        call: CallRun?, dailySession: String?): String {
         val clip = JSONObject().put("id", id).put("start", start)
-            .put("samples", samples.size).put("analyzed", false).put("utterances", JSONArray())
+            .put("samples", count).put("analyzed", false).put("utterances", JSONArray())
         if (firstFrame != null) clip.put("cutFirst", firstFrame)
         if (captureRun != null) clip.put("captureRun", captureRun)
         if (call == null && dailySession != null) clip.put("dailySession", dailySession)
@@ -737,6 +770,42 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         clips.put(clip)
         return id
     }
+
+    /** First called under the startup barrier, before accepting any new journal writes. */
+    fun recoverDailyAudio(days: Int, now: Long, stage: () -> AudioStage): Boolean =
+        dailyJournal.recover { block, samples ->
+            val id = block.id
+            checkReadable(id)
+            val committed = clip(id)
+            if (AudioPolicy.expired(block.start, now, days)) {
+                if (committed == null) removeUnindexedDailyAudio(id)
+                return@recover
+            }
+            val count = when {
+                committed != null -> committed.getInt("samples")
+                exists(id) -> {
+                    // A crash between the ordinary PCM write and its database commit. A normal
+                    // stop may have saved more than the last checkpoint. Keep that entire file.
+                    val bytes = read(file(id))
+                    val size = try {
+                        val pcm = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                        check(bytes.size % 2 == 0 && pcm.limit() in samples.size..SAMPLE_RATE * AUDIO_CLIP_SECONDS)
+                        check(samples.indices.all { pcm[it] == samples[it] })
+                        pcm.limit()
+                    } finally { bytes.fill(0) }
+                    indexPcm(index.getJSONArray("clips"), id, size, block.start, block.scope, block.run,
+                        null, stage(), block.firstFrame, null, block.session)
+                    unindexedPcm.remove(id)
+                    size
+                }
+                else -> {
+                    add(samples, block.start, block.scope, block.run, id = id, initialStage = stage(),
+                        firstFrame = block.firstFrame, dailySession = block.session)
+                    samples.size
+                }
+            }
+            saveGaps.restored(block.start, block.start + count * 1000L / SAMPLE_RATE)
+        }
     /** A microphone clip without any voice has nothing to keep; remove its audio and metadata right away. */
     override fun discard(clipId: String) = erase(setOf(clipId), { false }, { false })
     override fun pcm(id: String): FloatArray {
@@ -814,6 +883,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         var incomplete = false
         val removed = HashSet<String>()
         for (id in publishedClipIds(protection, hasLocalRecord).intersect(preview.clipIds)) {
+            dailyJournal.remove(id)
             beforeRemoveClip(id)
             val audio = reclaimFiles(atomicCopyPaths(file(id)))
             bytes += audio.bytes
@@ -857,7 +927,11 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     override fun prune(days: Int) = prune(days, System.currentTimeMillis())
 
     fun prune(days: Int, now: Long) {
-        if (days > 0) saveGaps.forget(Long.MIN_VALUE, now - days * 86_400_000L)
+        if (days > 0) {
+            val before = now - days * 86_400_000L
+            forgetDailyAudio(Long.MIN_VALUE, before)
+            saveGaps.forget(Long.MIN_VALUE, before)
+        }
         // An unfinished legacy import has no committed recording.
         val (drop, keep) = clips().partition { it.optBoolean("pendingImport") || AudioPolicy.expired(it.getLong("start"), now, days) }
         if (drop.isNotEmpty()) {
@@ -1019,6 +1093,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     fun deleteBetween(from: Long, until: Long) {
         saveGaps.forget(from, until)
         beforeDeletion()
+        forgetDailyAudio(from, until)
         // A whole-file cleanup can remove even PCM that cannot be opened to scrub a continuation.
         cleanUnreadableClips(rescan = true) { it >= from && it < until }
         erasePeriod(from, until)
@@ -1034,6 +1109,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         if (before != null) saveGaps.forget(Long.MIN_VALUE, before)
         if (before == null && refs.isEmpty()) return
         beforeDeletion()
+        if (before != null) forgetDailyAudio(Long.MIN_VALUE, before)
         if (before != null) cleanUnreadableClips(rescan = true) { it < before }
         eraseRemoteRecords(refs, wireRef)
         if (before != null) {
@@ -1046,6 +1122,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     /** Overwrite only the selected PCM bytes, preserving exact sample positions and the file's length. */
     override fun silenceSamples(id: String, ranges: List<IntRange>): Boolean {
         checkReadable(id)
+        dailyJournal.remove(id)
         val target = file(id)
         val bytes = read(target)
         try {
@@ -1107,6 +1184,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
 
     private fun removePcm(id: String) {
+        dailyJournal.remove(id)
         // The player may already hold decoded samples, even if the request has not started playing yet.
         beforeRemoveClip(id)
         removeAtomic(file(id))
@@ -1121,6 +1199,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     fun clear() {
         check(cutGate.ids.isEmpty())
         beforeDeletion()
+        dailyJournal.clear()
         saveGaps.clear()
         // Save durable text/labels first; failed PCM deletion must not erase already saved History metadata.
         val text = JSONArray(transcripts())
@@ -1189,7 +1268,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
 
     /** Resolve the shared key before entering this file's corruption boundary. */
     private fun openFile(key: SecretKey, all: ByteArray, version: Int, name: String): ByteArray {
-        if (all.size < 29) throw CorruptAudioFile()
+        if (all.size < AUDIO_SEAL_BYTES) throw CorruptAudioFile()
         return try { openWith(key, all, version, name) }
         catch (error: BadPaddingException) { throw CorruptAudioFile(error) }
     }
@@ -1203,7 +1282,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         return byteArrayOf(version.toByte()) + cipher.iv + encrypted
     }
     private fun openWith(key: SecretKey, all: ByteArray, version: Int, name: String): ByteArray {
-        require(all.size >= 29 && all[0] == version.toByte()) { "Invalid encrypted audio" }
+        require(all.size >= AUDIO_SEAL_BYTES && all[0] == version.toByte()) { "Invalid encrypted audio" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, all.copyOfRange(1, 13)))
         cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
@@ -1211,9 +1290,16 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
 }
 
+internal const val AUDIO_SEAL_BYTES = 1 + 12 + 16 // format byte, IV, GCM tag
+private const val PENDING_DAILY = "daily-pending"
+private fun hasPendingDailyAudio(dir: File): Boolean {
+    val pending = File(dir, PENDING_DAILY)
+    return pending.isDirectory && pending.list()?.isEmpty() != true
+}
+
 internal fun openAudioKeystoreKey(dir: File): SecretKey {
     val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    check(ks.containsAlias("tacit.audio.v1") || dir.listFiles().orEmpty().none {
+    check(ks.containsAlias("tacit.audio.v1") || !hasPendingDailyAudio(dir) && dir.listFiles().orEmpty().none {
         it.name.endsWith(".enc") || it.name.endsWith(".bak") || it.name == WRAP || it.name.startsWith(AUDIO_INDEX_DB)
     }) { "录音密钥不可用，原文件已保留" }
     return (ks.getKey("tacit.audio.v1", null) as? SecretKey) ?: KeyGenerator.getInstance(
@@ -1244,7 +1330,7 @@ internal fun fsyncDirectory(directory: File) {
     try { android.system.Os.fsync(fd) } finally { android.system.Os.close(fd) }
 }
 private val KEY_CREATION = Any()
-private val clipIdPattern = Regex("[a-f0-9-]{36}")
+internal val clipIdPattern = Regex("[a-f0-9-]{36}")
 
 internal class CorruptAudioFile(cause: Throwable? = null) : IllegalArgumentException("Invalid encrypted audio", cause)
 

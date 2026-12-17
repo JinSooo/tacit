@@ -33,6 +33,19 @@ internal class AudioSaveGaps(
         update(merge(pending + AudioSaveGap(start, end)))
     }
 
+    /** An interrupted commit may leave only part of a previously reported interval missing. */
+    fun restored(start: Long, end: Long) {
+        load()
+        if (end <= start || pending.none { it.start < end && it.end > start }) return
+        update(pending.flatMap { gap ->
+            if (gap.end <= start || gap.start >= end) listOf(gap)
+            else listOfNotNull(
+                if (gap.start < start) AudioSaveGap(gap.start, start) else null,
+                if (gap.end > end) AudioSaveGap(end, gap.end) else null,
+            )
+        }.takeLast(64))
+    }
+
     /** Don't acknowledge an additional failure that arrived while the user was reading the notice. */
     fun dismiss(seen: List<AudioSaveGap>) {
         update(pending.filterNot { it in seen })

@@ -383,24 +383,34 @@ internal class AudioRuntime private constructor(val context: Context) {
             vault::retirePendingAudioSeed, ::seedAdopted)
         activityAudioPending = vault.pendingActivityAudio().isNotEmpty()
         store.saveGaps.load()
+        val restored = store.recoverDailyAudio(retentionDays(), System.currentTimeMillis(), ::initialAudioStage)
+        if (!restored) report(R.string.recording_tail_failed)
         if (upgraded) invalidatePolicy()
         if (upgraded || store.saveGaps.pending.isNotEmpty()) changed()
-        scheduleFileReconcile()
+        scheduleFileReconcile(retryDaily = !restored)
     }
 
     private val maintenance = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "tacit-audio-files").apply { priority = Thread.MIN_PRIORITY; isDaemon = true }
     }
+    private val dailyWrites = DailyAudioWrites(maintenance)
 
     /**
      * Once per process, well after startup: forget clips whose PCM is gone and delete PCM no clip lists. Both only
      * follow a crash between two writes; the first screen never waits for this directory scan.
      */
-    private fun scheduleFileReconcile() {
+    private fun scheduleFileReconcile(retryDaily: Boolean) {
         maintenance.schedule({
             runCatching {
                 store.preloadIndex()
-                synchronized(lock) { store.reconcileFiles() }
+                synchronized(lock) {
+                    if (retryDaily) {
+                        val restored = store.recoverDailyAudio(retentionDays(), System.currentTimeMillis(), ::initialAudioStage)
+                        if (restored && message == R.string.recording_tail_failed) message = null
+                    }
+                    store.reconcileFiles()
+                }
+                if (retryDaily) { changed(); schedule() }
             }.onFailure { android.util.Log.w("TacitAudio", "Audio file reconcile failed: ${it.javaClass.simpleName}") }
         }, FILE_RECONCILE_DELAY_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
     }
@@ -447,6 +457,9 @@ internal class AudioRuntime private constructor(val context: Context) {
         synchronized(lock) {
             invalidatePolicy()
             val beforeMillis = before?.toEpochMilli()
+            // Acknowledging a computer's purge must also fence audio still in the microphone or
+            // waiting behind transcription. A fast clock on the computer cannot mute future input.
+            if (beforeMillis != null) pendingWrites.forget(Long.MIN_VALUE, minOf(beforeMillis, System.currentTimeMillis()))
             fun removes(id: String): Boolean {
                 val clip = store.clip(id) ?: return true
                 return (beforeMillis != null && clip.getLong("start") < beforeMillis) ||
@@ -529,8 +542,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     fun deleteSince(from: Long): CompletableFuture<Unit> {
         val until = System.currentTimeMillis()
         // Set first: audio still held by the microphone thread or queued for saving must not come back afterwards.
-        val prior = forgotten
-        forgotten = if (prior != null && from <= prior.last) minOf(prior.first, from)..until else from..until
+        pendingWrites.forget(from, until)
         playback.stop()
         invalidatePolicy()
         return change {
@@ -719,9 +731,8 @@ internal class AudioRuntime private constructor(val context: Context) {
     }
     private val pendingDeletes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val pendingWrites = PendingAudioWrites()
-    @Volatile private var forgotten: LongRange? = null
     /** Whether audio from this period was deleted by the user while it was still being captured or saved. */
-    fun isForgotten(start: Long, end: Long) = forgotten?.let { start < it.last && end > it.first } == true
+    fun isForgotten(start: Long, end: Long) = pendingWrites.isForgotten(start, end)
     @Volatile var requested = false
     val changes = MutableStateFlow(0L)
     val manualTranscriptions = MutableStateFlow<Map<String, ManualTranscriptionStatus>>(emptyMap())
@@ -757,20 +768,71 @@ internal class AudioRuntime private constructor(val context: Context) {
     /** For work that changes recordings or voices: signals pages even when the work fails halfway. */
     fun <T> change(block: () -> T): CompletableFuture<T> = submit { try { requireInitialized(); block() } finally { changed() } }
     fun closeEngine() { engine?.close(); engine = null; accelerationFallback = false }
+
+    private fun initialAudioStage() = when {
+        models.current() != null -> AudioStage.QUEUE
+        modelPreparation.value.preparingBase -> AudioStage.MODEL_PREPARATION
+        else -> AudioStage.NO_MODEL
+    }
+
+    /** Only daily microphone audio goes through this gate. Calls have separate consent and input checks. */
+    fun dailyBuffer(token: Long): DailyAudioBuffer {
+        var draft: DailyAudioWrites.Draft? = null
+        fun takeDraft() = draft.also { draft = null }
+        return DailyAudioBuffer(
+            begin = { synchronized(control) { activeCaptureRun = it } },
+            save = { pcm, start, run, frame, tail ->
+                captured(pcm, start, token, run, final = tail, firstFrame = frame, draft = takeDraft())
+            },
+            finished = ::captureFinished,
+            cancel = { discardDraft(takeDraft()) },
+            protect = { pcm, size, start, run, frame ->
+                val captured = session
+                if (captured.generation == token) {
+                    val current = draft ?: dailyWrites.Draft(DailyBlock(start, run, frame, captured.dailyId, null))
+                        .also { draft = it }
+                    current.protect(pcm, size) { offset, part ->
+                        protectDaily(current, captured.discardEpoch, offset, part)
+                    }
+                }
+            },
+        )
+    }
+
+    private fun protectDaily(draft: DailyAudioWrites.Draft, epoch: Long, offset: Int, part: ShortArray) {
+        requireInitialized()
+        synchronized(lock) {
+            val block = draft.block
+            val end = block.start + (offset + part.size) * 1000L / SAMPLE_RATE
+            if (draft.closed || epoch != session.discardEpoch || !allowed() || isForgotten(block.start, end)) return
+            val header = if (offset == 0) {
+                check(store.canStageDailyAudio())
+                block.copy(scope = app.vault.operationDestination()?.let(::operationScope))
+            } else block
+            store.dailyJournal.append(header, offset, part)
+        }
+    }
+
+    private fun discardDraft(draft: DailyAudioWrites.Draft?) {
+        if (draft == null) return
+        draft.closed = true
+        maintenance.execute { synchronized(lock) { store.dailyJournal.remove(draft.block.id) } }
+    }
+
     /**
      * Called on the capture thread. Encryption and disk writes happen on the worker so a slow write
      * can never stall AudioRecord and drop audio; the caller may reuse [pcm] as soon as this returns.
      */
     fun captured(pcm: ShortArray, start: Long, token: Long, captureRun: String, final: Boolean = false,
-        firstFrame: Long? = null, call: CallRun? = null) {
+        firstFrame: Long? = null, call: CallRun? = null, draft: DailyAudioWrites.Draft? = null) {
         val captured = session
-        if (token != captured.generation || !allowed()) return
+        if (token != captured.generation || !allowed()) return discardDraft(draft)
         // A full daily block can have passed the final input check just before Stop.
         // Only that retiring input may seal it. Never accept an unrelated or stale run.
-        if (!requested && !final && (call != null || activeCaptureRun != captureRun)) return
+        if (!requested && !final && (call != null || activeCaptureRun != captureRun)) return discardDraft(draft)
         val end = start + (pcm.size * 1000L / SAMPLE_RATE).coerceAtLeast(1)
         fun keep() = captured.discardEpoch == session.discardEpoch && allowed() && !isForgotten(start, end)
-        if (!keep()) return
+        if (!keep()) return discardDraft(draft)
         val captureElapsed = SystemClock.elapsedRealtime().takeUnless { final }
         pendingWrites.enqueuePcm(worker, captureRun, start, pcm, captured, { session }, ::schedule) { copy ->
             var saved = false
@@ -779,20 +841,23 @@ internal class AudioRuntime private constructor(val context: Context) {
                 val destination = runCatching { app.vault.operationDestination() }.getOrNull()
                 val scope = destination?.let(::operationScope)
                 // Normal stop + restart cannot revoke the previous session's unfinished writes.
+                requireInitialized()
                 store.preloadIndex()
                 val clip = synchronized(lock) {
                     if (keep()) {
                         store.add(copy, start, scope, captureRun, captureElapsed,
-                            firstFrame = firstFrame, call = call, dailySession = captured.dailyId,
-                            initialStage = when {
-                                models.current() != null -> AudioStage.QUEUE
-                                modelPreparation.value.preparingBase -> AudioStage.MODEL_PREPARATION
-                                else -> AudioStage.NO_MODEL
-                            })
+                            id = draft?.block?.id ?: java.util.UUID.randomUUID().toString(),
+                            firstFrame = firstFrame, call = call, dailySession = draft?.block?.session ?: captured.dailyId,
+                            initialStage = initialAudioStage()).also {
+                            saved = true
+                            if (draft != null) {
+                                draft.closed = true
+                                store.dailyJournal.remove(it)
+                            }
+                        }
                     } else null
                 }
                 if (clip == null) return@enqueuePcm
-                saved = true
                 synchronized(lock) { store.saveGaps.flush() }
                 reportProcessingProblem(token, R.string.recording_save_failed, failed = false)
                 if (destination != null && scope != null) {
@@ -809,6 +874,7 @@ internal class AudioRuntime private constructor(val context: Context) {
                 }
                 throw error
             } finally {
+                if (!saved && !keep()) discardDraft(draft)
                 changed()
             }
         }

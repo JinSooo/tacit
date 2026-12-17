@@ -92,6 +92,18 @@ internal class PendingAudioWrites {
     private val writes = HashMap<Capture, Long?>()
 
     private val saves = ConcurrentLinkedQueue<FutureTask<Unit>>()
+    @Volatile private var deleted = emptyList<LongRange>()
+
+    /** Keep disjoint requests separate. A delayed save can still belong to an earlier deletion. */
+    @Synchronized fun forget(from: Long, until: Long) {
+        if (from >= until) return
+        val (overlap, others) = deleted.partition { it.first <= until && it.last >= from }
+        val start = minOf(from, overlap.minOfOrNull { it.first } ?: from)
+        val end = maxOf(until, overlap.maxOfOrNull { it.last } ?: until)
+        deleted = others + listOf(start..end)
+    }
+
+    fun isForgotten(start: Long, end: Long) = deleted.any { start < it.last && end > it.first }
 
     // Both entry points run on the same serial worker. During a long drain we can save the PCM
     // early, but must retain the successor marker until its original turn: the in-flight drain

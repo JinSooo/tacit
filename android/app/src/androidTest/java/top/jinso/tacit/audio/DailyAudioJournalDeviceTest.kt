@@ -1,0 +1,192 @@
+package top.jinso.tacit.audio
+
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.util.UUID
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Only generated PCM in a new private directory. Never touches live recording files or preferences. */
+class DailyAudioJournalDeviceTest {
+    private val now = System.currentTimeMillis()
+    private val first = DailyBlock(now - 60_000, UUID.randomUUID().toString(), 0, UUID.randomUUID().toString(), "fixture")
+    private val second = first.copy(start = first.start + 30_000, firstFrame = 30L * SAMPLE_RATE,
+        id = UUID.randomUUID().toString())
+
+    private fun isolated(test: (File) -> Unit) {
+        val root = InstrumentationRegistry.getInstrumentation().targetContext.noBackupFilesDir
+        val dir = File(root, "test-daily-${UUID.randomUUID()}")
+        try { test(dir) } finally { dir.deleteRecursively() }
+    }
+
+    private fun open(dir: File) = EncryptedAudioStore(dir, ::openAudioKeystoreKey)
+    private fun File.pending(block: DailyBlock) = resolve("daily-pending/${block.id}.enc")
+    private fun EncryptedAudioStore.resume(days: Int = 7) = recoverDailyAudio(days, now) { AudioStage.QUEUE }
+    private fun seconds(n: Int, amplitude: Int) = ShortArray(SAMPLE_RATE * n) { amplitude.toShort() }
+
+    @Test fun replacementRecoversOnlyCheckedSamplesAndKeepsTheOriginalUtteranceContinuous() = isolated { dir ->
+        val store = open(dir)
+        val pending = store.dailyJournal
+        var queued = 0
+        val buffer = DailyAudioBuffer({}, { pcm, start, run, frame, _ ->
+            store.add(pcm, start, captureRun = run, firstFrame = frame,
+                dailySession = first.session, id = first.id)
+            pending.remove(first.id)
+            queued = 0
+        }, {}, protect = { pcm, size, start, run, frame ->
+            val block = (if (frame == 0L) first else second).copy(run = run, start = start, firstFrame = frame)
+            pending.append(block, queued, pcm.copyOfRange(queued, size))
+            queued = size
+        })
+        repeat(56) { i ->
+            buffer.append(seconds(1, i + 1), SAMPLE_RATE, first.start + (i + 1) * 1000L)
+            buffer.checkpoint()
+        }
+        buffer.append(ShortArray(1600) { -777 }, 1600, first.start + 56_100)
+        // No finish/interrupt. The actual microphone check for the last read never ran.
+        val encrypted = dir.pending(second).readBytes()
+        assertFalse(encrypted.decodeToString().contains(first.session))
+        assertFalse(encrypted.decodeToString().contains("8\u0000".repeat(32))) // 56 as little-endian PCM16
+        val next = open(dir)
+        next.resume()
+        assertEquals(2, next.clips().size)
+        val tail = next.clip(second.id)!!
+        assertTrue(continuousAudio(next.clip(first.id)!!, tail))
+        assertEquals(second.firstFrame, tail.getLong("cutFirst"))
+        val recovered = next.pcm(second.id)
+        assertEquals(SAMPLE_RATE * 26, recovered.size)
+        assertTrue(recovered.indices.all { recovered[it] == (31 + it / SAMPLE_RATE) / 32768f })
+        assertFalse(dir.pending(second).exists())
+        // A second death after the index commit but before the temporary file was removed.
+        dir.pending(second).writeBytes(encrypted)
+        open(dir).apply { resume(); assertEquals(2, clips().size) }
+        assertFalse(dir.pending(second).exists())
+    }
+
+    @Test fun interruptedOrReorderedAppendsCannotPolluteAValidPrefix() = isolated { dir ->
+        val journal = open(dir).dailyJournal
+        for (block in listOf(first, second)) {
+            journal.append(block, 0, seconds(1, 1))
+        }
+        val offset = dir.pending(second).length().toInt()
+        for (block in listOf(first, second)) journal.append(block, SAMPLE_RATE, seconds(1, 2))
+        val file = dir.pending(first)
+        RandomAccessFile(file, "rw").use { it.setLength(it.length() - 3) }
+        // A complete, correctly encrypted record is still invalid at a different sample offset.
+        val other = dir.pending(second)
+        val bytes = other.readBytes()
+        other.appendBytes(bytes.copyOfRange(offset, bytes.size))
+        val next = open(dir)
+        next.resume()
+        assertEquals(SAMPLE_RATE, next.pcm(first.id).size)
+        assertEquals(2 * SAMPLE_RATE, next.pcm(second.id).size)
+    }
+
+    @Test fun aBlockedJournalCannotDisableTheNormalSaveOrConsumeLiveDataOnRetry() = isolated { dir ->
+        val store = open(dir)
+        val path = dir.resolve("daily-pending")
+        check(path.createNewFile()) // the directory cannot be created
+        store.resume()
+        val writes = DailyAudioWrites { it.run() }
+        val draft = writes.Draft(first)
+        val full = seconds(30, 9)
+        draft.protect(full, SAMPLE_RATE) { offset, part -> store.dailyJournal.append(first, offset, part) }
+        store.add(full, first.start, id = first.id)
+        store.prune(7, now)
+        check(path.delete())
+        assertTrue(store.resume())
+        store.dailyJournal.append(second, 0, seconds(1, 2))
+        assertTrue(store.resume())
+        assertEquals(listOf(first.id), store.clips().map { it.audioClipId() })
+        assertArrayEquals(FloatArray(full.size) { 9 / 32768f }, store.pcm(first.id), 0f)
+        assertTrue(dir.pending(second).exists())
+    }
+
+    private fun failingIndex(dir: File) =
+        EncryptedAudioStore(dir, ::openAudioKeystoreKey, openIndex = { file, key, building ->
+            val db = SqlCipherAudioIndex.open(file, key, rollbackJournal = building)
+            object : AudioIndexDb by db {
+                override fun write(change: AudioIndexChange) {
+                    if (change.clips.isNotEmpty()) throw IOException("Synthetic full volume")
+                    db.write(change)
+                }
+            }
+        })
+
+    @Test fun diskFailureKeepsBothThePendingPrefixAndTheLongerCommittedPcmUntilRetry() = isolated { dir ->
+        val store = failingIndex(dir)
+        store.dailyJournal.append(first, 0, seconds(1, 7))
+        assertTrue(runCatching { store.add(seconds(2, 7), first.start, id = first.id) }.exceptionOrNull() is IOException)
+        store.saveGaps.failed(first.start - 500, first.start + 2500)
+        // Even a failed first recovery cannot disable the rest of the audio library.
+        assertFalse(store.resume())
+        assertTrue(dir.pending(first).isFile)
+        assertTrue(store.clips().isEmpty())
+        val next = open(dir)
+        next.resume()
+        assertEquals(2 * SAMPLE_RATE, next.pcm(first.id).size)
+        assertEquals(listOf(AudioSaveGap(first.start - 500, first.start),
+            AudioSaveGap(first.start + 2000, first.start + 2500)), next.saveGaps.pending)
+        assertFalse(dir.pending(first).exists())
+    }
+
+    @Test fun deletionAfterAnIndexFailureErasesBothFilesEvenIfOnlyTheLastSampleOverlaps() = isolated { dir ->
+        val store = failingIndex(dir)
+        store.dailyJournal.append(first, 0, seconds(1, 7))
+        assertTrue(runCatching { store.add(seconds(2, 7), first.start, id = first.id) }.exceptionOrNull() is IOException)
+        val audio = dir.resolve("${first.id}.pcm.enc")
+        assertTrue(audio.isFile)
+        store.deleteBetween(first.start + 1999, first.start + 2000)
+        assertFalse(audio.exists())
+        assertFalse(dir.pending(first).exists())
+        open(dir).apply { assertTrue(resume()); assertTrue(clips().isEmpty()) }
+    }
+
+    @Test fun aRetryCannotPublishANewRecordingInProgress() = isolated { dir ->
+        val initial = open(dir)
+        initial.dailyJournal.append(first, 0, seconds(1, 2))
+        val key = dir.resolve("data-key.wrap")
+        val saved = key.readBytes()
+        check(key.delete())
+        val next = open(dir)
+        assertFalse(next.resume())
+        key.writeBytes(saved)
+        next.dailyJournal.append(second, 0, seconds(1, 3))
+        assertTrue(next.resume())
+        assertEquals(listOf(first.id), next.clips().map { it.audioClipId() })
+        assertTrue(dir.pending(second).exists())
+    }
+
+    @Test fun deletedExpiredAndExplicitlyClearedPrefixesNeverReappear() = isolated { dir ->
+        val store = open(dir)
+        val old = first.copy(id = UUID.randomUUID().toString(), start = now - 86_400_001)
+        val kept = first.copy(id = UUID.randomUUID().toString(), start = first.start - 10_000)
+        for (block in listOf(old, kept, first, second)) store.dailyJournal.append(block, 0, seconds(2, 2))
+        store.deleteBetween(first.start + 1000, first.start + 2000)
+        val reopen = open(dir)
+        reopen.resume(1)
+        assertEquals(setOf(kept.id, second.id), reopen.clips().map { it.audioClipId() }.toSet())
+        reopen.dailyJournal.append(first, 0, seconds(2, 2))
+        reopen.applyExplicitCleanup(first.start + 1, emptySet()) { it }
+        assertFalse(dir.pending(first).exists())
+        reopen.dailyJournal.append(first, 0, seconds(2, 2))
+        reopen.clear()
+        open(dir).apply { resume(); assertTrue(clips().isEmpty()) }
+        assertFalse(dir.pending(first).exists())
+    }
+
+    @Test fun aMissingWrappedKeyDoesNotMintANewOneOrDiscardPendingAudio() = isolated { dir ->
+        open(dir).dailyJournal.append(first, 0, seconds(2, 2))
+        val key = dir.resolve("data-key.wrap")
+        val original = key.readBytes()
+        check(key.delete())
+        val retry = open(dir)
+        retry.resume()
+        assertTrue(dir.pending(first).exists())
+        assertFalse(key.exists())
+        key.writeBytes(original)
+        open(dir).apply { resume(); assertEquals(2 * SAMPLE_RATE, pcm(first.id).size) }
+    }
+}

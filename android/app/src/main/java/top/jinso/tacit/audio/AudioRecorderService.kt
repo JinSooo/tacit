@@ -203,13 +203,7 @@ class AudioRecorderService : Service() {
         var callback: AudioManager.AudioRecordingCallback? = null
         val observed = RecordingObservations { runtime.app.recentOperations.record(it) }
         val silence = CaptureSilenceGate(observed::silenced)
-        val segments = DailyAudioBuffer(
-            begin = { synchronized(runtime.control) { runtime.activeCaptureRun = it } },
-            save = { pcm, start, run, frame, tail ->
-                runtime.captured(pcm, start, token, run, final = tail, firstFrame = frame)
-            },
-            finished = runtime::captureFinished,
-        )
+        val segments = runtime.dailyBuffer(token)
         val output = MediaOutput(getSystemService(AudioManager::class.java))
         val block = ShortArray(1600)
         var started = false
