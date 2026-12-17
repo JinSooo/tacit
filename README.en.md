@@ -1,4 +1,4 @@
-<!-- source: README.md @ 0c1c60e63ad0d8f882f5641055e6b25e65f7618a -->
+<!-- source: README.md @ 05f04fc39b5a0a91fb61e9eed69da1c694f3766d -->
 
 <p align="center">
   <picture>
@@ -100,4 +100,4 @@ Pull the new version and rerun `./install.sh` to upgrade. See [Install from sour
 
 ## License
 
-Tacit is available under the [FSL-1.1-MIT license](LICENSE). Individuals and companies can use, modify, and self-host it for free, but may not offer it as a commercial product or service that competes with Tacit. Each version becomes available under the MIT License two years after its release. Versions released before this change remain under the MIT License. Third-party dependencies, fonts, and downloaded models have their own licenses. See the [bundled Phosphor license](collector/Resources/Phosphor/LICENSE).
+Tacit is open source under the [GNU AGPL-3.0 license](LICENSE). Individuals and companies can use, modify, and self-host it for free. If you distribute a modified version, or let others use it over a network, you must make your modified source code available under the same license. For use without these terms, contact the author for a separate license. Versions released before this change remain under the license they were released with (FSL-1.1-MIT or MIT). As an additional permission under section 7 of the AGPL-3.0, you may combine and distribute Tacit with the Qualcomm QNN runtime libraries (Qualcomm AI Engine Direct) without providing their source code under the AGPL-3.0. Third-party dependencies, fonts, and downloaded models have their own licenses. See the [bundled Phosphor license](collector/Resources/Phosphor/LICENSE).

@@ -98,4 +98,4 @@ cd tacit
 
 ## 许可证
 
-Tacit 采用 [FSL-1.1-MIT 许可证](LICENSE)：个人和公司都可以免费使用、修改和自己部署，但不能拿它做成与 Tacit 竞争的商业产品或服务。每个版本发布满两年后自动转为 MIT 许可证。此前已发布的版本仍按 MIT 许可证。第三方依赖、字体和下载的模型遵循各自的许可证；内置 Phosphor 图标的许可证见[资源目录](collector/Resources/Phosphor/LICENSE)。
+Tacit 采用 [GNU AGPL-3.0 许可证](LICENSE) 开源：个人和公司都可以免费使用、修改和自己部署；如果把修改后的版本分发出去，或者做成网络服务给别人用，需要按同一许可证公开修改后的源码。需要闭源使用的，可以联系作者单独授权。此前已发布的版本仍按发布时的许可证（FSL-1.1-MIT 或 MIT）。作为 AGPL-3.0 第 7 条的附加许可，允许 Tacit 与高通 QNN 运行库（Qualcomm AI Engine Direct）组合分发，该运行库不必按 AGPL-3.0 提供源码。第三方依赖、字体和下载的模型遵循各自的许可证；内置 Phosphor 图标的许可证见[资源目录](collector/Resources/Phosphor/LICENSE)。
