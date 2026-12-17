@@ -41,11 +41,16 @@ enum class ManualTranscriptionStatus {
     FAILED,
 }
 
+/** Something the user said, recognized on this phone before the whole conversation may be transcribed. */
+data class OwnWords(val start: Long, val end: Long, val text: String)
+
 /** Display-only. These values never authorize transcription or modify retention. */
 data class UntranscribedInfo(
     val firstCapture: Long,
     val mySpeechMillis: Long,
     val state: State,
+    /** Oldest first. Stays on this phone: no record, no upload, nothing an AI tool or the search can read. */
+    val ownWords: List<OwnWords> = emptyList(),
 ) {
     // A failed part needs an action even if a different part is running.
     enum class State { PREVIEW_ONLY, WAITING, NO_WORDS, QUEUED, RETRYING, TRANSCRIBING, FAILED }

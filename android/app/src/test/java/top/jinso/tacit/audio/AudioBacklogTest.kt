@@ -51,13 +51,14 @@ class AudioBacklogTest {
         val engine = object : SpeechEngine {
             override fun segments(pcm: FloatArray) = error("already analyzed")
             override fun transcribe(samples: FloatArray) = "测试录音"
+            override fun recognizeOnDevice(samples: FloatArray) = SpeechRecognition("我自己说的话")
         }
         val published = mutableListOf<String>()
         val processor = AudioProcessor(counted, Any(), engine)
         fun drain() = processor.drain({ true }) { published += it.clipId; "published-" + it.clipId }
         drain()
         assertEquals(listOf(first, last), published)
-        assertEquals(published, opened)
+        assertEquals("below the gate only the user's own sentence is read", listOf(first, last, almost), opened)
         // The controller also reconciles manual statuses when the drain finishes.
         assertTrue(AudioLedger(counted).pendingTranscriptionStatuses().isEmpty())
         assertTrue("Re-read the whole history $scans times", scans < 10)
@@ -65,7 +66,7 @@ class AudioBacklogTest {
         val finalSecond = analyzed("waiting", "me", SAMPLE_RATE)
         drain()
         assertEquals(listOf(first, last, almost, finalSecond), published)
-        assertEquals(published, opened)
+        assertEquals(listOf(first, last, almost, almost, finalSecond), opened)
     }
 
     @Test fun removingAnExplicitSelectionDuringTheBatchBlocksBothPublicationAndTheNextRead() {

@@ -243,11 +243,14 @@ internal fun telltaleSentence(records: List<HistoryRecord>): String =
     telltaleFromTurns(records.sortedBy { it.start }.asSequence().flatMap { readableTranscript(it.body).lineSequence() }
         .map(::transcriptLine))
 
+/** Shorter sentences ("嗯。", "Okay.") say nothing on their own. */
+internal const val TELLING_UNITS = 5
+
 internal fun telltaleFromTurns(turns: Sequence<TranscriptLine>): String {
     val lines = turns.flatMap { turn ->
             sentenceParts(turn.text).map { Triple(turn.speaker == SPEAKER_ME, it, speechUnits(it)) }
         }.filter { it.third > 0 }.toList()
-    fun best(mine: Boolean) = lines.filter { it.first == mine && it.third >= 5 }.maxByOrNull { it.third }?.second
+    fun best(mine: Boolean) = lines.filter { it.first == mine && it.third >= TELLING_UNITS }.maxByOrNull { it.third }?.second
     return best(true) ?: best(false) ?: lines.firstOrNull()?.second.orEmpty()
 }
 

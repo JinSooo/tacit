@@ -19,6 +19,8 @@ internal interface SpeechEngine {
     fun embedding(samples: FloatArray): FloatArray? = null
     fun transcribe(samples: FloatArray): String
     fun recognize(samples: FloatArray): SpeechRecognition = SpeechRecognition(transcribe(samples))
+    /** For audio that may not leave the phone yet. An engine that uploads must override this. */
+    fun recognizeOnDevice(samples: FloatArray): SpeechRecognition = recognize(samples)
     fun finishAnalysis() = Unit
     fun finishTranscription() = Unit
 }
@@ -403,6 +405,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         // clips were already eligible, and must not accrue more time waiting for human consent.
         // This queue is never an authorization: recheck before reading audio and before publishing.
         val ready = ArrayList<JSONObject>()
+        val belowGate = ArrayList<JSONObject>()
         for (clip in clips) {
             if (!allowed()) return
             if (!clip.canAttemptAudio() || clip.getJSONArray("utterances").objects().all { it.optBoolean("done") }) continue
@@ -413,6 +416,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 ready += clip
             } else if (allowed() && clip.getBoolean("analyzed") && !skipConversation(conv)) {
                 waitStage(clip, waiting, readyAt)
+                belowGate += clip
             }
         }
         for (clip in ready) {
@@ -457,6 +461,64 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 }
             }
         }
+        draftOwnWords(belowGate, batch, allowed, skipConversation, ::tail)
+    }
+
+    /**
+     * The gate protects other people's speech. What the user said themselves is recognized right away, on this
+     * phone only, and shown only here: it is never a record. The whole conversation is still transcribed from its
+     * audio once the gate opens. A draft leaves no stage, attempt or failure behind.
+     */
+    private fun draftOwnWords(clips: List<JSONObject>, batch: AudioLedger.TranscriptionBatch, allowed: () -> Boolean,
+        skipConversation: (String) -> Boolean, retainedTail: (JSONObject, JSONObject) -> AudioContinuation?) {
+        for (clip in clips.asReversed()) {
+            try {
+                draftOwnWords(clip, batch, {
+                    allowed() && store.exists(clip.audioClipId()) && !skipConversation(clip.optString("conversation"))
+                }, { retainedTail(clip, it) })
+            } catch (error: Exception) {
+                // A full disk or an interrupted recognizer would stop the next one too. A damaged file only costs itself.
+                if (isAudioEnvironmentFailure(error)) return
+            }
+        }
+    }
+
+    private fun draftOwnWords(clip: JSONObject, batch: AudioLedger.TranscriptionBatch, current: () -> Boolean,
+        retainedTail: (JSONObject) -> AudioContinuation?) {
+        val mine = synchronized(lock) {
+            if (!current()) return
+            val (own, others) = clip.getJSONArray("utterances").objects().filterNot { it.optBoolean("done") }
+                .partition { batch.isMine(it.getString("speaker")) }
+            val outdated = others.filter { it.ownText() != null } +
+                own.filter { it.ownTextTail() != null && retainedTail(it) == null }
+            outdated.forEach { it.dropOwnText() }
+            if (outdated.isNotEmpty()) store.saveClip(clip)
+            own.filter { it.ownText() == null }
+        }
+        if (mine.isEmpty()) return
+        val pcm = readPcm(clip) ?: return
+        try {
+            for (row in mine) {
+                pendingWrites?.saveOne()
+                val from = row.getInt("start")
+                val (samples, tail) = synchronized(lock) {
+                    if (!current()) return
+                    val tail = retainedTail(row)
+                    store.joinAudio(pcm, from, from + row.getInt("length"), tail) to tail
+                }
+                val text = try { Secrets.redact(speech.recognizeOnDevice(samples).text).text }
+                catch (error: Exception) {
+                    if (isAudioEnvironmentFailure(error)) throw error
+                    // Nothing readable in this sentence. Keep that, so it is not decoded again with every new file.
+                    ""
+                } finally { samples.fill(0f) }
+                synchronized(lock) {
+                    if (!current() || tail != null && !store.exists(tail.clipId)) return
+                    row.putOwnText(text, tail != null)
+                    store.saveClip(clip)
+                }
+            }
+        } finally { pcm.fill(0f) }
     }
 
     private data class RecognizedUtterance(val text: String, val primaryOnly: Boolean, val language: String?)
@@ -522,6 +584,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
             u.remove("text")
             if (PHONE_RELISTEN_ENABLED) u.remove("language")
             u.remove("textFromPrimaryOnly")
+            u.dropOwnText()
             u.put("done", true)
         }
         clearAudioFailure(clip)

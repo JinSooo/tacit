@@ -25,6 +25,9 @@ class AudioQueueIsolationTest {
             return listOf(VoiceSegment(0, pcm.copyOf(), floatArrayOf(1f, 0f)))
         }
 
+        /** Stays on the phone. [decode] stands for the engine that may upload. */
+        override fun recognizeOnDevice(samples: FloatArray) = SpeechRecognition("own words")
+
         override fun detector() = if (streaming) wrapDetector(SampleSpeechDetector()) else null
         override fun embedding(samples: FloatArray): FloatArray {
             embed(samples.first())

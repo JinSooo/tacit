@@ -3,8 +3,12 @@ package top.jinso.tacit.ui
 import top.jinso.tacit.audio.AudioConversation
 import top.jinso.tacit.audio.UntranscribedInfo
 import top.jinso.tacit.audio.CallAudioWarning
+import top.jinso.tacit.audio.OwnWords
 import top.jinso.tacit.core.HistoryRecord
+import top.jinso.tacit.core.SPEAKER_ME
+import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.data.ConversationSummary
+import top.jinso.tacit.i18n.speechUnits
 import top.jinso.tacit.sync.LocalTimelineDay
 import top.jinso.tacit.sync.LocalTimelineItem
 import top.jinso.tacit.sync.deviceKind
@@ -99,11 +103,27 @@ internal fun phoneConversationRows(
     return audioConversationRows(scenes + textOnly, records)
 }
 
+/**
+ * The user's own words from a conversation that has no text yet, shown as a row where they were said. Null when
+ * they are too short to tell anything; they can still be read with the untranscribed recording.
+ */
+internal fun AudioConversationRow.ownWordsRow(): AudioConversationRow? {
+    val words = untranscribedInfo?.ownWords.orEmpty()
+    if (records.isNotEmpty() || speechUnits(words.excerpt()) < TELLING_UNITS) return null
+    return copy(start = words.first().start, end = words.last().end)
+}
+
+internal fun List<OwnWords>.excerpt(): String =
+    telltaleFromTurns(asSequence().map { TranscriptLine(SPEAKER_ME, it.text) })
+
 /** The standalone row belongs to its first day. A later day can link back via its own records. */
 internal class LocalConversationDays(rows: List<AudioConversationRow>, private val zone: ZoneId) {
     private fun dateOf(time: Long) = Instant.ofEpochMilli(time).atZone(zone).toLocalDate()
 
-    val byStart = rows.filter { it.records.isNotEmpty() }.groupBy { dateOf(it.start) }
+    val byStart = rows.mapNotNull { row -> row.takeIf { it.records.isNotEmpty() } ?: row.ownWordsRow() }
+        .groupBy { dateOf(it.start) }
+    /** Untranscribed conversations that already have a row of their own in a day's list. */
+    val withOwnWords = byStart.values.flatten().filter { it.records.isEmpty() }.mapTo(hashSetOf()) { it.conversationId }
     private val continuations = buildMap<LocalDate, MutableMap<String, AudioConversationRow>> {
         for ((date, starting) in byStart) {
             val nextDay = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
@@ -189,5 +209,5 @@ internal fun phoneTimelineEntries(
 internal fun phoneTimelineDevices(rows: List<AudioConversationRow>, day: LocalTimelineDay?, phone: String): List<String> =
     buildSet {
         day?.entries?.forEach { it.item.devices.mapTo(this, ::deviceKind) }
-        if (rows.any { it.records.isNotEmpty() }) add(phone)
+        if (rows.isNotEmpty()) add(phone)
     }.sorted()

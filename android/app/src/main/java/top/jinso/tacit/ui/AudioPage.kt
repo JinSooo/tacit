@@ -34,6 +34,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -210,6 +211,8 @@ import java.util.concurrent.CompletableFuture
     // Each day has its own cards, so a sample playing for the old day would keep going with no stop button in sight.
     var untranscribedDay by rememberSaveable { mutableStateOf<Long?>(null) }
     val showUntranscribed = untranscribedDay == day.toEpochDay()
+    // Null is everything from that day; a row with the user's own words opens just its conversation.
+    var untranscribedIds by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
     LaunchedEffect(day) {
         audio.stopSamplePlayback()
         if (untranscribedDay != day.toEpochDay()) untranscribedDay = null
@@ -346,6 +349,7 @@ import java.util.concurrent.CompletableFuture
                         onStart = startRecording.takeIf { microphoneGranted && !state.recording && !app.prefs.audioCaptureWanted },
                     ) { target ->
                         sheetMessage = null
+                        untranscribedIds = null
                         untranscribedDay = target.toEpochDay()
                         if (target != day) onDay(target)
                     }
@@ -476,7 +480,9 @@ import java.util.concurrent.CompletableFuture
         val hasEditableActivity = entries.any { it.editableActivity(localRoots, mixedRoots) != null }
         val lines = timelineLines(entries, reading.openFolds, day.toString())
         // 编辑提示放在第一段普通内容下面，不放在折叠行或专注块下。
-        val hintKey = lines.firstOrNull { it is TimelineLine.Row && !it.focus }?.key
+        val hintKey = lines.firstOrNull { line ->
+            line is TimelineLine.Row && !line.focus && (line.entry as? PhoneTimelineEntry.Local)?.row?.records?.isEmpty() != true
+        }?.key
         lines.forEachIndexed { index, line ->
             item(key = line.key) {
                 val entry = (line as? TimelineLine.Row)?.entry
@@ -500,7 +506,13 @@ import java.util.concurrent.CompletableFuture
                         }
                         entry is PhoneTimelineEntry.Local -> RecordedConversation(
                             // 和其他来源的段混排时才标手机录音图标；只有本机录音时不用强调。
-                            entry.row, summary, onConversation, Modifier,
+                            entry.row, summary, { records ->
+                                if (records.isNotEmpty()) onConversation(records) else {
+                                    sheetMessage = null
+                                    untranscribedIds = arrayListOf(entry.row.conversationId)
+                                    untranscribedDay = day.toEpochDay()
+                                }
+                            }, Modifier,
                             showsSource = dayTimeline != null, visible = visible,
                             description = recorded?.activityDescriptions?.get(entry.row.key),
                             target = entry.editableActivity(localRoots, mixedRoots),
@@ -526,10 +538,11 @@ import java.util.concurrent.CompletableFuture
                 }
             }
         }
-        val untranscribed = untranscribedByDay[day].orEmpty()
+        val untranscribed = untranscribedByDay[day].orEmpty().filterNot { it.conversationId in localDays.withOwnWords }
         if (untranscribed.isNotEmpty()) item(key = "untranscribed-$day") {
             UntranscribedAction(untranscribed.size, entries.isNotEmpty(), Modifier.itemMotion(this)) {
                 sheetMessage = null
+                untranscribedIds = untranscribed.mapTo(ArrayList()) { it.conversationId }
                 untranscribedDay = day.toEpochDay()
             }
         }
@@ -553,8 +566,11 @@ import java.util.concurrent.CompletableFuture
         }
         }
     }
-    val untranscribedForDay = remember(day, untranscribedByDay, expiring.deadlines) {
-        untranscribedByDay[day].orEmpty().sortedBy { expiring.deadlines[it.conversationId] ?: Long.MAX_VALUE }
+    val untranscribedForDay = remember(day, untranscribedByDay, untranscribedIds, expiring.deadlines) {
+        // A conversation can begin before midnight and hold the user's own words only after it.
+        val shown = untranscribedIds?.let { ids -> untranscribedByDay.values.flatten().filter { it.conversationId in ids } }
+            ?: untranscribedByDay[day].orEmpty()
+        shown.sortedBy { expiring.deadlines[it.conversationId] ?: Long.MAX_VALUE }
     }
     LaunchedEffect(untranscribedForDay, playingSpeaker, showUntranscribed) {
         if (!showUntranscribed) return@LaunchedEffect
@@ -1191,15 +1207,18 @@ internal fun RecordedConversation(
     val format = uiFormat()
     val strings = uiStrings()
     val records = scene.records
-    val draftExcerpt = if (summary == null) telltaleSentence(records) else ""
-    val title = summary?.title ?: if (showsSource) format.conversationTitle(scene.private)
-        else (description ?: draftExcerpt).ifBlank { format.conversationTitle(scene.private) }
-    val text = if (summary != null || showsSource) {
-        description ?: summary?.summary ?: draftExcerpt.takeIf(String::isNotBlank)
-    } else null
+    // Only the user's own words so far: shown faint until the whole conversation is transcribed.
+    val ownWords = records.isEmpty()
+    val draftExcerpt = when {
+        summary != null -> ""
+        ownWords -> scene.untranscribedInfo?.ownWords.orEmpty().excerpt()
+        else -> telltaleSentence(records)
+    }
+    val title = summary?.title ?: (description ?: draftExcerpt).ifBlank { format.conversationTitle(scene.private) }
+    val text = summary?.let { description ?: it.summary }
     var menu by remember(target) { mutableStateOf(false) }
     val open = { onConversation(records) }
-    val interaction = if (target == null) Modifier.clickable(enabled = records.isNotEmpty(), onClick = open)
+    val interaction = if (target == null) Modifier.clickable(onClick = open)
         else Modifier.onPreviewKeyEvent { event ->
             if (event.nativeKeyEvent.keyCode != android.view.KeyEvent.KEYCODE_MENU &&
                 !(event.key == Key.F10 && event.isShiftPressed)) return@onPreviewKeyEvent false
@@ -1215,7 +1234,7 @@ internal fun RecordedConversation(
             Instant.ofEpochMilli(scene.start), Instant.ofEpochMilli(scene.end), (scene.end - scene.start) / 1000.0)
         TimelineRowLayout(modifier.fillMaxWidth().heightIn(min = 56.dp).then(interaction)
             .padding(top = 12.dp, bottom = 12.dp, end = 12.dp), from, to) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.weight(1f).alpha(if (ownWords) 0.6f else 1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 // A phone-only draft uses its excerpt or rewritten description in the main text slot.
                 DraftTextSwap(title, text, summary == null, visible) { title, text, titleLayer, descriptionLayer ->
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

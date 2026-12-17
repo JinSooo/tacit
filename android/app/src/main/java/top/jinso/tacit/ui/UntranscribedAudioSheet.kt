@@ -136,6 +136,9 @@ internal fun UntranscribedAudioSheet(
                                     }
                                 }
                             }
+                            val said = info?.ownWords.orEmpty()
+                            if (said.isNotEmpty()) Text(said.joinToString("\n") { it.text },
+                                style = readingTextStyle, color = tacitColors.readingBody)
                             scene.callWarning?.let { Caption(strings.text(it.message), color = tacitColors.attention) }
                             expiring[scene.conversationId]?.let { deadline ->
                                 Caption(strings.text(R.string.untranscribed_due, format.dateAndClock(deadline)),
@@ -219,7 +222,10 @@ internal fun UntranscribedAudioSheet(
         TacitDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text(strings.text(R.string.delete_untranscribed_title)) },
-            text = { Text(strings.text(R.string.delete_untranscribed_message)) },
+            text = {
+                Text(strings.text(if (target.untranscribedInfo?.ownWords.isNullOrEmpty()) R.string.delete_untranscribed_message
+                    else R.string.delete_untranscribed_own_words))
+            },
             confirmButton = {
                 TextAction(
                     strings.text(R.string.delete),
@@ -246,6 +252,8 @@ internal fun untranscribedExplanation(modelsReady: Boolean, voice: MyVoiceOvervi
     val heard = info?.mySpeechMillis ?: 0
     return when {
         reason != R.string.untranscribed_presence -> strings.text(reason)
+        info?.ownWords?.isNotEmpty() == true && !AudioPolicy.mePresent(heard / 1_000.0) ->
+            strings.text(R.string.untranscribed_own_words, (heard / 1_000).coerceAtLeast(1))
         heard in 1L..999L -> strings.text(R.string.untranscribed_voice_brief)
         heard >= 1_000L && !AudioPolicy.mePresent(heard / 1_000.0) ->
             strings.text(R.string.untranscribed_voice_duration, heard / 1_000)

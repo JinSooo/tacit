@@ -40,6 +40,25 @@ internal fun retainedContinuation(owner: JSONObject, row: JSONObject, clips: Map
     return tail.takeIf { exists(tail.clipId) && validContinuation(owner, row, next) }
 }
 
+/** The user's own sentence, recognized while its conversation waits to be transcribed ([AudioProcessor.draftOwnWords]). */
+private const val OWN_TEXT = "ownText"
+private const val OWN_TEXT_TAIL = "ownTextTail"
+
+internal fun JSONObject.ownText(): String? = if (has(OWN_TEXT)) getString(OWN_TEXT) else null
+
+/** The next file, when the draft holds words spoken in it. */
+internal fun JSONObject.ownTextTail(): String? = audioContinuation()?.clipId.takeIf { optBoolean(OWN_TEXT_TAIL) }
+
+internal fun JSONObject.putOwnText(text: String, withTail: Boolean) {
+    put(OWN_TEXT, text)
+    if (withTail) put(OWN_TEXT_TAIL, true) else remove(OWN_TEXT_TAIL)
+}
+
+internal fun JSONObject.dropOwnText() {
+    remove(OWN_TEXT)
+    remove(OWN_TEXT_TAIL)
+}
+
 /** A staged prefix remains consumed after its owner is lost, but never replaces missing PCM. */
 internal fun JSONObject.continuationOwner(clips: Map<String, JSONObject>): JSONObject? {
     val previous = audioContinuation("previousAudio") ?: return null

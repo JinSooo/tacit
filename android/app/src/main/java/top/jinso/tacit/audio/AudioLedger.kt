@@ -481,13 +481,12 @@ internal class AudioLedger(private val store: AudioStore) {
         private val mine = mutableMapOf<String, Boolean>()
         private val presence = mutableMapOf<String, Boolean>()
 
+        fun isMine(speaker: String): Boolean = mine.getOrPut(speaker) { isMeSpeaker(speakers[speaker], mac) }
+
         // Short chance matches from someone else's game or video do not count as participation.
         private fun present(id: String): Boolean = presence.getOrPut(id) {
             val seconds = byConversation[id].orEmpty().sumOf { clip ->
-                val mineHere = utterances(clip).filter { row ->
-                    val speaker = row.getString("speaker")
-                    mine.getOrPut(speaker) { isMeSpeaker(speakers[speaker], mac) }
-                }
+                val mineHere = utterances(clip).filter { isMine(it.getString("speaker")) }
                 if (mineHere.isEmpty() || !store.exists(clip.audioClipId())) return@sumOf 0.0
                 mineHere.sumOf { row ->
                     val tail = if (row.has("nextAudio")) retainedContinuation(clip, row, byId, store::exists) else null
@@ -680,7 +679,7 @@ internal class AudioLedger(private val store: AudioStore) {
 
     private data class MissingPart(
         val id: String, val capture: Long, val start: Long, val end: Long, val playable: Boolean,
-        val state: State, val call: Boolean,
+        val state: State, val call: Boolean, val ownWords: List<OwnWords>,
     )
 
     fun listConversations(mac: Voiceprint? = null): List<AudioConversation> {
@@ -729,8 +728,17 @@ internal class AudioLedger(private val store: AudioStore) {
                     call || confirmed || clip.audioRetryExhausted() || clip.audioStage() == AudioStage.QUEUE -> State.QUEUED
                     else -> State.WAITING
                 }
+                val said = rows.mapNotNull { row ->
+                    if (row.optBoolean("done") || row.getString("speaker") !in mine) return@mapNotNull null
+                    val text = row.ownText()?.takeIf { it.any(Char::isLetterOrDigit) } ?: return@mapNotNull null
+                    if (row.ownTextTail() != null && retainedContinuation(clip, row, byId, store::exists) == null) {
+                        return@mapNotNull null
+                    }
+                    val from = clip.getLong("start") + row.getInt("start") * 1000L / SAMPLE_RATE
+                    OwnWords(from, from + row.spokenSamples() * 1000L / SAMPLE_RATE, text)
+                }
                 missing.getOrPut(id) { ArrayList() } += MissingPart(clipId, clip.getLong("start"), clipStart,
-                    clipEnd, rows.isNotEmpty(), state, call)
+                    clipEnd, rows.isNotEmpty(), state, call, said)
             }
             clipRows += AudioConversation(id, clipStart, clipEnd, listOf(clipId), emptyList())
         }
@@ -746,7 +754,7 @@ internal class AudioLedger(private val store: AudioStore) {
             val untranscribedClips = visible.map { it.id }
             val info = visible.takeIf { it.isNotEmpty() }?.let {
                 UntranscribedInfo(it.minOf { part -> part.capture }, (mySamples[id] ?: 0L) * 1000L / SAMPLE_RATE,
-                    it.maxOf { part -> part.state })
+                    it.maxOf { part -> part.state }, it.flatMap { part -> part.ownWords }.sortedBy(OwnWords::start))
             }
             val allUntranscribedConfirmed = if (untranscribedClips.isNotEmpty()) {
                 untranscribedClips.all { it in confirmedClips }
