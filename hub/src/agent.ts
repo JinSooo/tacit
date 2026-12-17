@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { isAbsolute, resolve, win32 } from "node:path";
 import { toLocalIso, ulid, type RecordV1 } from "../../packages/record/index.ts";
 import type { HubDB } from "./db.ts";
+import { agentStatus } from "./agent-status.ts";
 import { approximateQueryTerms, approximateRecordExcerpt, recordSearchExcerpt, selectApproximateRecordMatches } from "./record-search.ts";
 import { newestCorrection, publicRecord, publicThreadInput, recordRoot, versionReferences, type VersionReference } from "./record-catalog.ts";
 import { localDayBounds, localDayStart, localDayStartAt } from "./local-date.ts";
@@ -297,9 +298,13 @@ export class AgentReads {
     if (params.has("event") && !["startup", "resume", "clear", "compact"].includes(params.get("event")!)) throw new InputError("event 无效");
     const project = this.projectAt(cwd, remote);
     if (!project) return { value: { text: "", project_id: null, tokens_est: 0 }, ids: [] };
-    const visible = this.readableThreads();
-    const result = this.projectContext(project, { includeEvidence: !includeCache,
-      showScope: !includeCache && !params.has("event"), thread: t => visible(t.id) });
+    const visible = this.readableThreads(), onRequest = !includeCache && !params.has("event");
+    const result = this.projectContext(project, { includeEvidence: !includeCache, onRequest, thread: t => visible(t.id) });
+    // Nothing recent to list is still a match: say which project this is, so it can be renamed or asked about.
+    if (onRequest && !result.value.text) {
+      return { ids: [], value: { ...result.value, ...(this.readableProject(project) && { name: line(project.name) }),
+        unfinished: this.unfinishedTasks(project.id).length } };
+    }
     if (!includeCache) return result;
     const { repos, remotes } = project.keys;
     return { ids: result.ids, value: { ...result.value, cache: {
@@ -310,10 +315,24 @@ export class AgentReads {
     } } };
   }
 
-  private readableThreads() {
+  readableThreads() {
     // Historical now snapshots may name a task no longer in the live list. Check its sources by ID.
     const query = this.hub.db.prepare(`SELECT 1 FROM (SELECT ? AS id) threads WHERE ${shareableSummary("threads", this.hub)}`);
     return (id: string) => !!query.get(id);
+  }
+
+  /** True when get or project already shows this project's name to an AI tool. */
+  readableProject(project: Project) {
+    if (this.hub.db.prepare(`SELECT 1 FROM projects WHERE id=? AND ${shareableSummary("projects", this.hub)}`).get(project.id)) return true;
+    const visible = this.readableThreads();
+    return this.projectContext(project, { thread: t => visible(t.id) }).value.text !== "";
+  }
+
+  /** What the user has not finished and an AI tool may read, latest activity first. */
+  private unfinishedTasks(project?: string | null) {
+    return this.hub.db.prepare<unknown[], Thread>(`SELECT id,title,brief,status,project_id,last_ms FROM threads
+      WHERE status IN ('active','paused') ${project ? "AND project_id=? AND domain IS NOT 'life'" : ""} AND ${shareableSummary("threads", this.hub)}
+      ORDER BY COALESCE(last_ms,0) DESC,id DESC`).all(...(project ? [project] : []));
   }
 
   private openFacts(threadId: string, limit: number): string[] {
@@ -384,8 +403,9 @@ export class AgentReads {
     return [...firstByThread.values(), ...extra.values()].slice(0, PROJECT_EVIDENCE_LIMIT);
   }
 
+  /** `onRequest`: an AI tool asked for this project, so also give its ID, its limits and how much is left out. */
   projectContext(project: Pick<Project, "id" | "name">, options?: {
-    thread?: (thread: Thread) => boolean; openFacts?: (id: string) => string[]; now?: number; includeEvidence?: boolean; showScope?: boolean;
+    thread?: (thread: Thread) => boolean; openFacts?: (id: string) => string[]; now?: number; includeEvidence?: boolean; onRequest?: boolean;
   }) {
     const { language: lang, inject_tokens } = readGeneral(this.hub);
     const limit = Math.min(inject_tokens, GENERAL_DEFAULTS.inject_tokens);
@@ -420,18 +440,26 @@ export class AgentReads {
         : `${heading}: ${brief}${open.length ? ` Open: ${open.join("; ")}` : ""}`;
       return { thread: { ...t, open }, text };
     };
-    const heading = [intro, `${lang === "zh" ? "项目：" : "Project: "}${line(project.name)}`];
+    const heading = [intro, `${lang === "zh" ? "项目：" : "Project: "}${line(project.name)}${options?.onRequest ? ` [${project.id}]` : ""}`];
     // 目录只是归属线索。提示范围不依赖未归类记录是否存在，不能透露它们的数量或内容。
-    if (options?.showScope) heading.push(lang === "zh"
+    if (options?.onRequest) heading.push(lang === "zh"
       ? "只含已归入项目的记录，近期变化可能尚未收录。确认最新决定和是否完成，请核对原文。"
       : PROJECT_SCOPE);
-    const refs: { id: string; text: string }[] = [];
-    const render = () => [...heading, ...(refs.length ? [projectGap, ...refs.map(r => r.text)] : []), ...entries.map(e => e.text)].join("\n");
+    const refs: { id: string; thread: string; text: string }[] = [];
+    const unfinished = options?.onRequest ? this.unfinishedTasks(project.id).map(t => t.id) : [];
+    const left = () => {
+      const listed = new Set([...entries.map(e => e.thread.id), ...refs.map(r => r.thread)]);
+      const count = unfinished.filter(id => !listed.has(id)).length;
+      if (!count) return [];
+      return [lang === "zh" ? `另有 ${count} 件未完成的事项没列在这里。` : `${count} more unfinished ${count === 1 ? "task is" : "tasks are"} not listed here.`];
+    };
+    const render = () => [...heading, ...(refs.length ? [projectGap, ...refs.map(r => r.text)] : []), ...entries.map(e => e.text), ...left()].join("\n");
     if (includeEvidence) {
       for (const { id, t_start_ms, source, source_name, thread_id } of this.pendingProjectEvidence(project.id, now, undefined, { pending, thread: options?.thread })) {
         const time = toLocalIso(t_start_ms).slice(0, 16).replace("T", " ");
         const text = `- ${taskLabel} [${thread_id}] · ${time} · ${source_name ?? source} · get ${JSON.stringify({ id, level: "detail" })}`;
-        if (estimateTokens([...heading, projectGap, ...refs.map(r => r.text), text].join("\n")) <= limit) refs.push({ id, text });
+        refs.push({ id, thread: thread_id, text });
+        if (estimateTokens(render()) > limit) refs.pop();
       }
     }
     // 先留原文入口，再按原有顺序保留放得下的最新摘要。到这里才打开逐行读取，上面的查询出错时不会留下没关的读取。
@@ -453,6 +481,35 @@ export class AgentReads {
     const text = render();
     return { value: { text, project_id: project.id, tokens_est: estimateTokens(text) },
       ids: [...entries.map(e => e.thread.id), ...refs.map(r => r.id)], threads: entries.map(e => e.thread) };
+  }
+
+  private tasks(params: URLSearchParams, remote: string | null): ReadResult {
+    const limit = limitOf(params), after = params.has("cursor") ? decode(params.get("cursor")!, true) : null;
+    if (!position(after)) throw new InputError("cursor 无效");
+    const project = this.scopedProject(params, remote);
+    const value = { notice: this.notice, tasks: [] as Item[], total: 0, next_cursor: null as string | null };
+    if (project === null) return { value: { ...value, notice: NO_PROJECT }, ids: [] };
+    value.notice += ` paused only means no recent activity. Tacit archives a task after ${readGeneral(this.hub).archive_days} days of use without activity and leaves it out here. search still finds it.`;
+    const all = this.unfinishedTasks(project);
+    value.total = all.length;
+    const rest = after ? all.filter(({ id, last_ms }) => (last_ms ?? 0) < after[0] || (last_ms ?? 0) === after[0] && id < after[1]) : all;
+    const names = new Map<string, string | null>();
+    const nameOf = (id: string) => {
+      if (!names.has(id)) {
+        const found = this.store.project(id);
+        names.set(id, found && this.readableProject(found) ? found.name : null);
+      }
+      return names.get(id);
+    };
+    for (const [index, { id, title, status, brief, project_id, last_ms }] of rest.entries()) {
+      const name = project_id && nameOf(project_id);
+      value.tasks.push({ id, title: clip(title, 120), status, ...(brief?.trim() && { summary: clip(line(brief), 240) }),
+        ...(last_ms != null && { last_activity: toLocalIso(last_ms) }), ...(name && { project: { id: project_id, name } }) });
+      const next = index + 1 < rest.length ? encode([last_ms ?? 0, id]) : null;
+      if (value.tasks.length > limit || !fitsResponse({ ...value, next_cursor: next })) { value.tasks.pop(); break; }
+      value.next_cursor = next;
+    }
+    return { value, ids: value.tasks.map(task => task.id), project };
   }
 
   private now() {
@@ -940,21 +997,27 @@ export class AgentReads {
     return new Response(JSON.stringify(result.body), { status: result.status, headers: { "Content-Type": "application/json" } });
   }
 
-  read(kind: string, params: URLSearchParams, device?: string, options?: { cache: boolean; remote: string | null }) {
+  /** Who is asking, and the short parameters kept in the audit row. */
+  caller(params: URLSearchParams, device?: string, keys = ["cwd","session"]) {
     const tool = required(params,"tool",32);
     if (/\s/.test(tool)) throw new InputError("tool 无效");
-    // 审计不复制响应内容。检索词脱敏后截断保存，删除任一原始记录时清空、7 天后过期（见 runtime-log）。
     const args: Item = device ? { agent_device: device } : {};
-    for (const key of ["cwd","session","event","id","version_id","level","from","to","source","device","limit","cursor"]) if (params.has(key)) {
+    for (const key of keys) if (params.has(key)) {
       if (params.get(key)!.length > (key === "cwd" || key === "cursor" ? 4096 : 128)) throw new InputError(`${key} 过长`);
       args[key] = params.get(key);
     }
+    return { tool, args };
+  }
+
+  read(kind: string, params: URLSearchParams, device?: string, options?: { cache: boolean; remote: string | null }) {
+    // 审计不复制响应内容。检索词脱敏后截断保存，删除任一原始记录时清空、7 天后过期（见 runtime-log）。
+    const { tool, args } = this.caller(params, device, ["cwd","session","event","id","version_id","level","from","to","source","device","limit","cursor"]);
     const q = params.get("q");
     if (kind === "search" && q !== null) {
       args.q_length = q.length;
       args.q = Array.from(redactString(q.trim()).text).slice(0, QUERY_AUDIT_CHARS).join("");
     }
-    const scoped = (kind === "search" || kind === "timeline") && scopesQuery(params);
+    const scoped = (kind === "search" || kind === "timeline" || kind === "tasks") && scopesQuery(params);
     if (!scoped && kind !== "context" && typeof args.cwd === "string" && isAbsolute(args.cwd)) {
       try { const project = this.projectAt(args.cwd); if (project) args.project = project.id; } catch { /* 项目只是统计口径，查不到不影响读取 */ }
     }
@@ -964,7 +1027,7 @@ export class AgentReads {
     const auditId = ulid(), revision = contentRevision(this.hub);
     const operation = new OperationLog(this.hub).start("agent.read", { kind,tool }, { device,component:"agent",link:{type:"agent_read",id:auditId} });
     try {
-      const result: ReadResult = this.hub.db.transaction(() => kind === "context" ? this.context(params, options?.cache ?? false, options?.remote ?? null) : kind === "now" ? this.now() : kind === "get" ? this.get(params) : kind === "search" ? this.search(params, remote) : kind === "timeline" ? this.timeline(params, remote) : { value: { error: "接口不存在" },ids: [],status: 404 })();
+      const result: ReadResult = this.hub.db.transaction(() => kind === "context" ? this.context(params, options?.cache ?? false, options?.remote ?? null) : kind === "now" ? this.now() : kind === "status" ? { value: agentStatus(this.hub), ids: [] } : kind === "get" ? this.get(params) : kind === "search" ? this.search(params, remote) : kind === "timeline" ? this.timeline(params, remote) : kind === "tasks" ? this.tasks(params, remote) : { value: { error: "接口不存在" },ids: [],status: 404 })();
       value = result.value; ids = result.ids; status = result.status ?? 200; versions = result.versions;
       if (scoped) {
         if (result.project) args.project = result.project;
@@ -1135,6 +1198,7 @@ export class AgentReads {
       const args = JSON.parse(r.args);
       delete args.versioned_results;
       if (r.kind === "search" && r.at <= expiredBefore) delete args.q;
+      if (r.kind === "project_rename" && r.at <= expiredBefore) { delete args.before_name; delete args.after_name; }
       const versions = versionsByAudit.get(r.id);
       return { ...r, args, result_ids: JSON.parse(r.result_ids), ...(versions?.length ? { result_versions: versions } : {}) };
     });

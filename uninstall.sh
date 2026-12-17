@@ -35,6 +35,10 @@ for prefix in top.jinso.tacit dev.record-anything; do
     rm -f "$LEGACY_DATA/launch-agents/$prefix.$l.plist"
   done
 done
+# 终端里的短命令只是指向应用的链接；同名的其他文件不动。
+case "$(readlink "$HOME/.local/bin/tacit" 2>/dev/null)" in
+  */Tacit.app/Contents/Resources/bin/tacit) rm -f "$HOME/.local/bin/tacit" ;;
+esac
 # 重新安装时按全新安装重新准备。
 rm -f "$DATA/app-setup.json" "$LEGACY_DATA/app-setup.json"
 rm -rf "$DATA/widget" "$LEGACY_DATA/widget"

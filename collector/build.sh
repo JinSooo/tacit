@@ -154,6 +154,9 @@ mkdir -p "$APP/Contents/Helpers"
 cp "$BUN_SRC" "$RUNTIME_BIN"
 codesign -d --entitlements - --xml "$RUNTIME_BIN" > build/bun.entitlements 2>/dev/null
 grep -q "com.apple.security.cs.allow-jit" build/bun.entitlements || { echo "没有读到 Bun 的 JIT 权限" >&2; exit 1; }
+# AI 工具用的 tacit 命令：启动上面这份运行时，脚本本身随应用一起签名。
+mkdir -p "$APP/Contents/Resources/bin"
+install -m 755 ../hub/bin/tacit "$APP/Contents/Resources/bin/tacit"
 # 卸载脚本随应用分发，安装包用户也能完整卸载。
 cp ../uninstall.sh "$APP/Contents/Resources/uninstall.sh"
 mkdir -p "$APP/Contents/Resources/scripts"
@@ -207,6 +210,8 @@ codesign -dvv "$RUNTIME_BIN" 2>&1 | grep -q '^Authority=Tacit Dev$' \
   || { echo "自带的运行时没有用本应用的证书重签，系统后台提示会显示 Bun 作者的名字" >&2; exit 1; }
 [ "$("$RUNTIME_BIN" -e 'let s = 0; for (let i = 0; i < 1e6; i++) s += i; console.log(s)')" = "499999500000" ] \
   || { echo "重签后的运行时无法运行" >&2; exit 1; }
+# 回归检查：tacit 命令按包内固定路径找运行时和脚本，挪了位置或漏打包会在这里停下。
+"$APP/Contents/Resources/bin/tacit" --version | grep -q '^[0-9]' || { echo "包里的 tacit 命令无法运行" >&2; exit 1; }
 # Bundled localizations change AppKit punctuation spacing and other applications' display names.
 # Sparkle 框架自带的翻译只用于它自己的更新窗口，不影响应用本身的语言和标点排版。
 LOCALIZATIONS="$(find "$APP" -path "$SPARKLE" -prune -o -iname '*.lproj' -print)"

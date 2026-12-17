@@ -404,8 +404,9 @@ AI 会话按含真实用户输入的批次实际起止计在场时间，每条�
   - `get(id, level?, cursor?)` 读事项、项目、日期、活动段或原文。可选 `brief`、`detail`、`evidence`，原文可逐页核对
   - `search` 与 `timeline` 接受 `from`、`to`、`device`、`source`、`limit`、`cursor`、`cwd` 和 `scope`。搜索另接受 `query`。在指定过项目的连接中，只有显式传 `scope="all"` 并省略 `cwd` 才会单次查全库。见[读取约定](contracts.md#46-agent-读取接口与审计user_version-3)
   - 返回结果分页，控制单次大小。
-  - `history_append(title, body, source_ref?, …)`：唯一的写入工具，见下。
-- **Agent 只有一个追加工具**：它的会话本身就是数据源，会被自动采进来，纠错在客户端界面进行。唯一例外是用户明确要求"把这些存进来"（Notion 页面、自己整理的内容）时，用 `history_append` 往 History 追加：只追加、不改不删；同一外部条目重复写入去重，内容变了挂修正记录；写入前拦密钥；审计标注是哪个 Agent 写的。Codex 里这个工具每次都要用户确认。
+  - `history_append(title, body, source_ref?, …)`：MCP 里唯一的写入工具，见下。
+- **`tacit` 命令**（2026-12-17）：Mac 应用自带，给 AI 工具在终端里用。查询和 MCP 同一套函数，另外能替用户做能撤回的操作：标完成、改项目名、整理今天、暂停记录，以及在窗口里打开某一页。会丢东西的只打开到那一步，由用户点。规则见 [agent-command](rules/agent-command.md)，接口见[契约 4.6](contracts.md#46-agent-读取接口与审计user_version-3)。
+- **Agent 往 History 里只能追加**：它的会话本身就是数据源，会被自动采进来，原话的纠错在客户端界面进行。用户明确要求"把这些存进来"（Notion 页面、自己整理的内容）时，用 `history_append` 往 History 追加：只追加、不改不删；同一外部条目重复写入去重，内容变了挂修正记录；写入前拦密钥；审计标注是哪个 Agent 写的。Codex 里这个工具每次都要用户确认。
 - **审计**：Agent 每次读了什么都会写入审计表，可在设置的“维护 › 运行记录”中查看。
 
 ### 7.2 范围

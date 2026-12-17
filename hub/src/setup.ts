@@ -164,12 +164,13 @@ export interface SetupOptions {
   shellEnv?: () => Record<string, string>;
   systemPath?: string[];
   initialize?: () => Promise<void>;
-  relocate?: (runtime: string, bun: string, home: string, log: (category: string) => void, options?: { env?: NodeJS.ProcessEnv }) => string[];
+  relocate?: (runtime: string, bun: string, home: string, log: (category: string) => void, options?: { env?: NodeJS.ProcessEnv; antigravitySkill?: boolean }) => string[];
   dropRemovedSettings?: () => void;
   version?: (app: string) => string;
   log?: (message: string) => void;
 }
-interface Stamp { app: string; version: string; distill: boolean }
+/** `antigravitySkill`：已给连接着的 Antigravity 补装过技能（2026-12-17），以后不再补。 */
+interface Stamp { app: string; version: string; distill: boolean; antigravitySkill?: boolean }
 /** 只装入写给用户的固定文案，系统异常交给 CLI 按错误码处理。 */
 export class SetupError extends Error {
   constructor(readonly reason: "bundle_incomplete" | "database" | "background_blocked" | "service_unhealthy" | "port_in_use" | "bun_too_old", message: string) {
@@ -402,6 +403,7 @@ export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted
 
   const stampFile = join(data, "app-setup.json");
   const previous = readJSON(stampFile) as Stamp | null;
+  let { antigravitySkill = false } = previous ?? {};
   const distill = (remote ? previous?.distill : o.distill ?? previous?.distill) ?? true;
   // 运行时换过位置（2026-11-24 从 Contents/MacOS/bun 移到 Contents/Helpers/Tacit）也要重新准备，AI 工具连接才会改到新路径；同版本重装时也成立。
   const full = !!o.install || previous?.app !== o.app || previous?.version !== version
@@ -441,7 +443,8 @@ export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted
     // 连接迁移失败不能挡住后台启动；用户可以在设置里重新连接。
     try {
       // 和后台看到同样的 CODEX_HOME，否则改不到后台当初写进去的那份 Codex 配置。
-      const count = relocate(runtime, bun, home, log, { env: { ...env, TACIT_CLI_ENV: JSON.stringify(cliEnv) } }).length;
+      const count = relocate(runtime, bun, home, log, { env: { ...env, TACIT_CLI_ENV: JSON.stringify(cliEnv) }, antigravitySkill: !antigravitySkill }).length;
+      antigravitySkill = true;
       log(t(`已更新 ${count} 份 AI 工具连接配置。`, `Updated ${count} AI tool ${count === 1 ? "connection" : "connections"}.`));
     }
     catch { log(t("AI 工具连接没有迁移，请在 设置 › AI 里重新连接。", "AI tool connections could not be moved. Reconnect them in Settings → AI.")); }
@@ -569,7 +572,7 @@ export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted
   }
   if (!remote && distill && (restart || !loaded("distill"))) await load("distill");
   // 先记下已完成，采集端启动后自己再跑一次时就不会重复初始化。
-  if (full || previous?.distill !== distill) writePrivate(stampFile, JSON.stringify({ app: o.app, version, distill } satisfies Stamp) + "\n");
+  if (full || previous?.distill !== distill) writePrivate(stampFile, JSON.stringify({ app: o.app, version, distill, antigravitySkill } satisfies Stamp) + "\n");
   if (o.install) await load("collector");
   return { full, restarted: restart };
 }

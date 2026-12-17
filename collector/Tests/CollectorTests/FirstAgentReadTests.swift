@@ -27,6 +27,15 @@ import CollectorCore
     #expect(FirstAgentRead.select([tomorrow, invalid], now: now, calendar: calendar) == .none)
   }
 
+  /// “AI 工具今天第一次来查你的记录”只算查记录，看状态和标完成不算。
+  @Test func commandsThatLookNothingUpAreNotTheFirstRead() throws {
+    let status = try read("status", at: "2026-12-04T15:00:00Z", kind: "status")
+    let finished = try read("finished", at: "2026-12-04T15:01:00Z", kind: "task_status", results: ["task-a"])
+    let search = try read("search", at: "2026-12-04T15:02:00Z", kind: "search")
+    #expect(FirstAgentRead.select([status, finished], now: now, calendar: calendar) == .none)
+    #expect(FirstAgentRead.select([status, finished, search], now: now, calendar: calendar) == .today(search))
+  }
+
   /// 没找到时也写它搜了什么，用平和的话说“这次没找到”，不报“没有匹配”（2026-12-11 界面走查）。
   @Test func searchUsesTheQueryUnlessItHasNoQuery() throws {
     let query = "abcdefghijklmnopq"

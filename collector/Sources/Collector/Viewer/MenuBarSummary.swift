@@ -1,10 +1,9 @@
 import AppKit
 import CollectorCore
-import notify
 
 /// Paired with hub/src/llm/mac-summary.ts. No polling, record content or network traffic.
 @MainActor final class LocalSummaryActivity {
-  private var token = NOTIFY_TOKEN_INVALID
+  private let notification = LocalNotification("summary")
   private var worker: DispatchSourceProcess?
   private let changed: () -> Void
   var active: Bool { worker != nil }
@@ -12,25 +11,11 @@ import notify
   init(changed: @escaping () -> Void) { self.changed = changed }
 
   func observe(_ directory: URL) {
-    guard token == NOTIFY_TOKEN_INVALID else { return }
-    var info = stat()
-    guard stat(directory.path, &info) == 0 else { return }
-    let name = "user.uid.\(getuid()).top.jinso.tacit.summary.\(info.st_dev).\(info.st_ino)"
-    var registered = NOTIFY_TOKEN_INVALID
-    guard notify_register_dispatch(name, &registered, .main, { [weak self] token in
-      MainActor.assumeIsolated {
-        guard let self, self.token == token else { return }
-        self.refresh()
-      }
-    }) == NOTIFY_STATUS_OK else { return }
-    token = registered
-    refresh()
+    if notification.observe(directory, posted: { [weak self] in self?.refresh() }) { refresh() }
   }
 
   private func refresh() {
-    guard token != NOTIFY_TOKEN_INVALID else { return }
-    var owner: UInt64 = 0
-    guard notify_get_state(token, &owner) == NOTIFY_STATUS_OK, let pid = pid_t(exactly: owner),
+    guard let owner = notification.value, let pid = pid_t(exactly: owner),
           pid > 0, kill(pid, 0) == 0 else { clear(); return }
     guard worker?.handle != UInt(pid) else { return }
     // A crash can't send a final notification. Follow the lifetime of this worker.
@@ -55,7 +40,7 @@ import notify
   }
 
   func stop() {
-    if token != NOTIFY_TOKEN_INVALID { notify_cancel(token); token = NOTIFY_TOKEN_INVALID }
+    notification.stop()
     clear()
   }
 }

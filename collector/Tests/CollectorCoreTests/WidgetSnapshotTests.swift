@@ -135,10 +135,13 @@ final class WidgetSnapshotTests: XCTestCase {
 
     XCTAssertEqual(WidgetSnapshot.readToday(from: file, now: morning, calendar: calendar), snapshot)
     XCTAssertNil(WidgetSnapshot.readToday(from: file, now: morning.addingTimeInterval(86_400), calendar: calendar))
-    XCTAssertEqual(WidgetSnapshot.timelineDate(from: try XCTUnwrap(snapshot.timelineURL), calendar: calendar), morning)
-    let invalid = ["2026-02-30", "2026-1-15", "2026-01-15&date=2026-01-16"]
-    for date in invalid {
-      XCTAssertNil(WidgetSnapshot.timelineDate(from: try XCTUnwrap(URL(string: "tacit://timeline?date=\(date)")), calendar: calendar))
+    XCTAssertEqual(TacitLink(try XCTUnwrap(snapshot.timelineURL), calendar: calendar), .day(morning))
+    XCTAssertEqual(TacitLink(try XCTUnwrap(URL(string: "tacit://timeline?date=2026-01-15&record=01J")), calendar: calendar), .day(morning, record: "01J"))
+    XCTAssertEqual(TacitLink(try XCTUnwrap(URL(string: "tacit://task?id=01J"))), .task("01J"))
+    for link in ["timeline?date=2026-02-30", "timeline?date=2026-1-15", "timeline?date=2026-01-15&date=2026-01-16",
+                 "timeline?date=2026-01-15&record=", "timeline?date=2026-01-15&id=01J", "task?id=../settings", "task?id=01J&then=delete",
+                 "record", "forget", "pause?id=01J"] {
+      XCTAssertNil(TacitLink(try XCTUnwrap(URL(string: "tacit://" + link)), calendar: calendar), link)
     }
     try Data(#"{"day":"2026-01-15","segments":[{"start":0,"title":"整理花盆"}]}"#.utf8).write(to: file)
     XCTAssertNil(WidgetSnapshot.readToday(from: file, now: morning, calendar: calendar))

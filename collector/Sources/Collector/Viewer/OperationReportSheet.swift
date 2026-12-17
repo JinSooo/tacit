@@ -59,6 +59,7 @@ private func operationText(_ name: String) -> String {
   case "ingest": L10n.text(zh: "接收上传记录", en: "Receive uploaded records")
   case "audio.transcript.ingest": L10n.text(zh: "保存转写", en: "Save transcript")
   case "agent.read": L10n.text(zh: "AI 工具读取", en: "AI tool read")
+  case "agent.append", "agent.task_status", "agent.project_rename", "agent.summarize", "agent.pause", "agent.resume": L10n.text(zh: "AI 工具改动", en: "AI tool change")
   case "sync.upload": L10n.text(zh: "上传记录", en: "Upload records")
   case "audio.transcribe": L10n.text(zh: "转写录音", en: "Transcribe recording")
   case "plugin.run": L10n.text(zh: "运行采集插件", en: "Run capture plugin")

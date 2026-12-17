@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, win32 } from "node:path";
-import { antigravityConfig, antigravityHooks, cliConfigFile, codexApprovals, FILE_TOOLS, fileToolTargets, isLegacySessionStartHook, LEGACY_SERVER, mcpEntry, SERVER, ownsMcpEntry, refreshAgentSkill, saveConnectionPlan, startsLike, upgradeDshFile, type AgentTool } from "./agents-install.ts";
+import { tacitCommand } from "./agent-cli/launcher.ts";
+import { agentStatus, antigravityConfig, antigravityHooks, cliConfigFile, codexApprovals, FILE_TOOLS, fileToolTargets, isLegacySessionStartHook, LEGACY_SERVER, mcpEntry, SERVER, ownsMcpEntry, refreshAgentSkill, SKILL_TOOLS, saveConnectionPlan, startsLike, upgradeDshFile, type AgentTool } from "./agents-install.ts";
+import { linkCommand } from "./command-link.ts";
 import { windowsEnvValue } from "./windows-env.ts";
 
 const tomlKey = (key: string) => /^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(key);
@@ -37,16 +39,20 @@ function renameCodexServer(text: string, parsed: any, windows: boolean): string 
 }
 
 type MigrationCategory = "agent_config_read_failed" | "agent_config_invalid_json" | "agent_config_invalid_toml"
-  | "agent_config_migration_failed" | "agent_config_write_failed" | "agent_config_no_tacit_entry" | "agent_skill_refresh_failed";
+  | "agent_config_migration_failed" | "agent_config_write_failed" | "agent_config_no_tacit_entry" | "agent_skill_refresh_failed"
+  | "agent_command_link_failed";
 
 function parseToml(text: string) {
   return Bun.TOML.parse(text) as any;
 }
 
-/** 仅迁移本应用已有的 AI 连接。同一工具的几份配置要么全部迁移、要么都不动（避免半迁移，例如权限规则已改名而 MCP 登记还是旧名）；工具之间互不影响。 */
+/**
+ * 仅迁移本应用已有的 AI 连接。同一工具的几份配置要么全部迁移、要么都不动（避免半迁移，例如权限规则已改名而 MCP 登记还是旧名）；工具之间互不影响。
+ * `antigravitySkill`：给已连接的 Antigravity 补装技能。它不把 MCP 说明给模型看，没有技能就不知道能替用户操作。只在升级后第一次传 true，用户删掉后不再装回来。
+ */
 export function relocateInstall(
   runtime: string, bun: string, home = homedir(), log: (category: MigrationCategory) => void = console.warn,
-  options: { windows?: boolean; env?: NodeJS.ProcessEnv } = {},
+  options: { windows?: boolean; env?: NodeJS.ProcessEnv; antigravitySkill?: boolean } = {},
 ) {
   const windows = options.windows ?? false;
   const cli = windows ? win32.resolve(runtime, "hub/src/cli.ts") : join(resolve(runtime), "hub/src/cli.ts");
@@ -177,12 +183,17 @@ export function relocateInstall(
       updated.push(file);
     }
   }
-  for (const tool of ["claude-code", "codex"] as const) {
+  const env = { ...toolEnv, repo: runtime, bun };
+  const connected = windows ? [] : agentStatus(env).filter(tool => tool.connected).map(tool => tool.id);
+  for (const tool of SKILL_TOOLS) {
     try {
-      const file = refreshAgentSkill(tool, home, toolEnv);
+      const file = refreshAgentSkill(tool, home, env, tool === "antigravity" && !!options.antigravitySkill && connected.includes(tool));
       if (file) updated.push(file);
     } catch { log("agent_skill_refresh_failed"); }
   }
+  // Anyone who connected a tool before the command existed gets the short name on this upgrade.
+  try { if (connected.length) linkCommand(home, tacitCommand(runtime)); }
+  catch { log("agent_command_link_failed"); }
   return updated;
 }
 if (import.meta.main) {

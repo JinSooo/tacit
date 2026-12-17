@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { agentSkillPath, agentStatus, connectAgent, refreshAgentSkill, runAgents, type InstallEnvironment } from "../src/agents-install.ts";
+import { tacitSkill } from "../src/agent-cli/prompts.ts";
 // Every connection keeps the open project's bunfig.toml and .env out (agent-start-dir.test.ts).
 const start = ["--config=/dev/null", "--no-env-file"], windowsStart = ["--config=NUL", "--no-env-file"];
 const dirs: string[] = [];
@@ -112,6 +113,42 @@ test("A user skill stays untouched and an existing skills folder survives discon
   expect(readFileSync(unrelated, "utf8")).toBe(custom);
   expect(existsSync(managed)).toBe(false);
   expect(readdirSync(dirname(managed))).toEqual([]);
+});
+
+// Antigravity keeps the MCP instructions from the model, so without the skill it did not know it could act in Tacit (2026-12-17).
+test("Antigravity gets the same skill with its connection, and a skill of the user's is left alone", () => {
+  const ctx = setup(), file = agentSkillPath("antigravity", ctx.home, ctx.env);
+  expect(file).toBe(join(ctx.home, ".gemini/config/skills/tacit/SKILL.md"));
+  expect(connectAgent("antigravity", true, ctx.env).note).toBe("重开 Antigravity 后生效，它会在首次调用 Tacit 查询时请你批准。");
+  connectAgent("claude-code", true, ctx.env);
+  expect(readFileSync(file, "utf8")).toBe(readFileSync(agentSkillPath("claude-code", ctx.home, ctx.env), "utf8"));
+  connectAgent("antigravity", false, ctx.env);
+  expect(existsSync(dirname(dirname(file)))).toBe(false);
+  const custom = "---\nname: tacit\ndescription: Synthetic user skill\n---\n";
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, custom);
+  expect(connectAgent("antigravity", true, ctx.env).note).toEndWith("同名技能已存在，已跳过。");
+  runAgents(["uninstall", "--yes"], ctx.env);
+  expect(readFileSync(file, "utf8")).toBe(custom);
+});
+
+test("The skill tells a model what Tacit can do before it is opened, and does not forbid saving on request", () => {
+  const skill = tacitSkill(), { description } = Bun.YAML.parse(skill.split("---\n")[1]!) as { description: string };
+  for (const action of ["finish or reopen tasks", "rename a project", "pause or resume recording", "save a note", "open something in Tacit", "delete recent records"]) expect(description).toContain(action);
+  expect(skill).not.toContain("Do not call history_append");
+});
+
+// Codex keeps a server the user switched off in its config. Tacit called that connected (2026-12-17).
+test.each([
+  ["codex", ".codex/config.toml", (bun: string, args: string[], off: boolean) => `[mcp_servers.tacit]\ncommand = ${JSON.stringify(bun)}\nargs = ${JSON.stringify(args)}\nenabled = ${!off}\n`],
+  ["antigravity", ".gemini/config/mcp_config.json", (bun: string, args: string[], off: boolean) => JSON.stringify({ mcpServers: { tacit: { command: bun, args, disabled: off } } })],
+] as const)("%s with Tacit switched off in its own settings asks to be reconnected", (id, file, config) => {
+  const ctx = setup(), args = [...start, ctx.env.repo + "/hub/src/cli.ts", "mcp", "--tool", id];
+  mkdirSync(dirname(join(ctx.home, file)), { recursive: true });
+  for (const off of [false, true]) {
+    writeFileSync(join(ctx.home, file), config(ctx.env.bun!, args, off));
+    expect(agentStatus(ctx.env).find(tool => tool.id === id)).toMatchObject({ connected: !off, partial: off });
+  }
 });
 
 test("Windows skill paths use the user profile and honor case-insensitive config-home overrides", () => {

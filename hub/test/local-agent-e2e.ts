@@ -11,7 +11,7 @@ import { HubDB } from "../src/db.ts";
 import { DeviceClient } from "../src/devices/client.ts";
 import { identityFromRaw, suite } from "../src/devices/envelope.ts";
 import { DistillStore } from "../src/distill/store.ts";
-import { fixture } from "./helpers.ts";
+import { fixture, reviewEvidence } from "./helpers.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "tacit-local-agent-e2e-"));
 const dataDir = join(tmp, "hub"), masterKey = join(tmp, "test-master-key"), cwd = join(tmp, "maple-ledger");
@@ -37,22 +37,21 @@ async function runningOrigin(child: ReturnType<typeof startHub>) {
   } finally { reader.releaseLock(); }
 }
 
-async function project(origin: string) {
+/** Runs one tacit command through the encrypted device link. */
+async function tacit(origin: string, ...args: string[]) {
   // Explicitly inject a temporary file store so this macOS test never opens the real Keychain.
   const script = `
-    import { readHub } from "./hub/src/agent-cli/client.ts";
+    import { runCommand } from "./hub/src/agent-cli/commands.ts";
     import { fileAgentSecrets } from "./hub/src/agent-cli/identity.ts";
-    const value = await readHub("context", new URLSearchParams({ tool: "codex", cwd: process.env.RA_E2E_CWD }), AbortSignal.timeout(2000), undefined, { secrets: fileAgentSecrets(process.env.RA_DATA_DIR) });
-    process.stdout.write(JSON.stringify(value));`;
-  const child = Bun.spawn([process.execPath, "-e", script], {
-    env: { ...env, RA_PORT: new URL(origin).port, RA_E2E_CWD: cwd }, stdout: "pipe", stderr: "pipe", timeout: 3000,
+    process.exitCode = await runCommand(process.argv.slice(1), { secrets: fileAgentSecrets(process.env.RA_DATA_DIR) });`;
+  const child = Bun.spawn([process.execPath, "-e", script, ...args], {
+    env: { ...env, RA_PORT: new URL(origin).port, TACIT_CWD: cwd }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 10_000,
   });
   const [stdout, stderr, exit] = await Promise.all([
     new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
   ]);
-  assert.equal(exit, 0);
-  assert.equal(stderr, "");
-  return JSON.parse(stdout).text as string;
+  assert.deepEqual({ exit, stderr }, { exit: 0, stderr: "" });
+  return stdout;
 }
 
 try {
@@ -86,12 +85,16 @@ try {
   const seeded = await admin("/v1/ingest", { device: row.device, records: [row] });
   assert.equal(seeded.status, 200);
   assert.equal((await seeded.json() as { accepted: number }).accepted, 1);
-  const db = new HubDB(join(dataDir, "history.db"), config.dbKey);
-  try {
-    const store = new DistillStore(db), projectId = ulid();
+  const projectId = ulid(), threadId = ulid();
+  const stored = <T>(read: (store: DistillStore) => T) => {
+    const db = new HubDB(join(dataDir, "history.db"), config.dbKey);
+    try { return read(new DistillStore(db)); } finally { db.close(); }
+  };
+  stored(store => {
     store.upsertProject({ id: projectId, name: "枫叶账本", keys: { repos: [cwd], hosts: [], chats: [] } });
-    store.upsertThread({ id: ulid(), project_id: projectId, domain: "work", status: "active", title: "对账", brief: "第一轮合成对账已完成" });
-  } finally { db.close(); }
+    store.upsertThread({ id: threadId, project_id: projectId, domain: "work", status: "active", title: "对账", brief: "第一轮合成对账已完成" });
+    reviewEvidence(store, threadId);
+  });
 
   const client = new DeviceClient(await suite.kem.deserializePublicKey(Buffer.from(link.hub_pk, "base64url")), agent.keys, origin);
   client.device = link.device_id;
@@ -99,13 +102,21 @@ try {
   assert.equal(found.status, 200);
   assert.equal(found.body.records[0]?.id, `v:${row.id}`);
   console.log(`HTTP/HPKE agent.search：200，命中「${found.body.records[0]!.title}」`);
-  const denied = await client.send("delete", { ids: [row.id] });
-  assert.deepEqual(denied, { status: 403, body: { error: "当前设备权限不足" } });
-  console.log("HTTP/HPKE delete：403 当前设备权限不足");
+  for (const op of ["delete", "thread.status", "project.remove", "settings.general.put", "devices.remove"]) {
+    const denied = await client.send(op, { ids: [row.id] });
+    assert.deepEqual(denied, { status: 403, body: { error: "当前设备权限不足" } });
+  }
+  console.log("HTTP/HPKE 删除、设置、设备：403 当前设备权限不足");
 
-  const text = await project(origin);
-  assert.ok(text.includes("第一轮合成对账已完成"));
-  console.log("HTTP/HPKE agent.context（MCP project）：第一轮合成对账已完成");
+  assert.ok((await tacit(origin, "project")).includes("第一轮合成对账已完成"));
+  const done = JSON.parse(await tacit(origin, "task", "done", threadId));
+  assert.deepEqual([done.before, done.after, stored(store => store.thread(threadId)!.status)], ["active", "done", "done"]);
+  await tacit(origin, "task", "reopen", threadId);
+  assert.equal(stored(store => store.thread(threadId)!.status), "active");
+  await tacit(origin, "rename", projectId, "秋季对账");
+  assert.equal(stored(store => store.project(projectId)!.name), "秋季对账");
+  assert.equal(JSON.parse(await tacit(origin, "status")).background_service.state, "running");
+  console.log("HTTP/HPKE tacit 命令：读项目进展、完成并重开事项、改项目名、看状态");
 } finally {
   if (hub && hub.exitCode === null) {
     hub.kill("SIGTERM");

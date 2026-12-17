@@ -203,7 +203,7 @@ ZIP 里取 `聊天记录.txt`、`Chat History.txt` 或 `聊天記錄.txt`，优�
 | DELETE | `/v1/settings/keys/:provider` | — | `{ provider, deleted }`；`deleted` 为删除前是否存在 |
 | GET | `/v1/settings/general` | — | `{ inject_tokens, ask_done_days, archive_days, timeline_polish, timeline_overview, daily_token_limit, language, defaults, ranges, model_usage }` |
 | PUT | `/v1/settings/general` | 七个设置字段中任意几项 | 同 GET。空请求、未知字段及非法值返回 400，整份不写 |
-| GET | `/v1/settings/agents` | — | `{ tools: [{ id, label, installed, connected, partial, latest_query?: { at, ok, returned } }], other_mcp: { command, args } }`。`latest_query` 只给最近一次查询的时间、是否成功和是否有结果编号，排除追加，不含查询词或内容。`tools` 只列能自动连接的工具：Claude Code、Codex、Claude Desktop、Antigravity、Qwen Code、Kimi Code（`kimi-cli`）、CodeBuddy、Qoder CLI（`qoder`）和 DeepSeek Harness（`deepseek-harness`）。MCP 已登记时状态为 `connected`（2026-11-27 起不再写会话开始钩子）。`other_mcp` 是“其他 AI 工具”的标准 stdio 配置项，和自动连接用同一条启动命令，工具 id 为 `mcp` |
+| GET | `/v1/settings/agents` | — | `{ tools: [{ id, label, installed, connected, partial, latest_query?: { at, ok, returned } }], other_mcp: { command, args } }`。`latest_query` 只给最近一次查询的时间、是否成功和是否有结果编号，排除追加，不含查询词或内容。`tools` 只列能自动连接的工具：Claude Code、Codex、Claude Desktop、Antigravity、Qwen Code、Kimi Code（`kimi-cli`）、CodeBuddy、Qoder CLI（`qoder`）和 DeepSeek Harness（`deepseek-harness`）。MCP 已登记时状态为 `connected`（2026-11-27 起不再写会话开始钩子），登记了但在工具自己的配置里被停用时为 `partial`。`other_mcp` 是“其他 AI 工具”的标准 stdio 配置项，和自动连接用同一条启动命令，工具 id 为 `mcp` |
 | PUT | `/v1/settings/agents/:id` | `{ connected }` | `{ tools, note }`。每项和 GET 一样保留最近的查询状态，重连时不清空历史。等同 `cli.ts agents install\|uninstall --tool <id> --yes`。不支持自动连接的工具返回 400，找不到要连接的工具时返回 409，写配置失败返回 500。Codex 连接后的 `note` 提醒首次批准。Desktop 和 Antigravity 的 `note` 提醒重开应用 |
 
 - `model_keys` 是按地址保存的 `[{provider, base_url, slot, set}]`。地址区分协议、主机、端口和路径，去掉结尾的斜杠和对应接口路径。`set` 为布尔值，查询失败为 `null`。`models.json` 的可选 `bindings` 只含前三项。旧文件没有此项时，只给同接口下唯一的非本机地址匹配旧密钥。显式空数组禁止推断。没有匹配地址的调用返回 `key_unbound` 并提示用户为该地址填写密钥。
@@ -230,7 +230,7 @@ ZIP 里取 `聊天记录.txt`、`Chat History.txt` 或 `聊天記錄.txt`，优�
 
 Claude Desktop 的 MCP 配置写入 `~/Library/Application Support/Claude/claude_desktop_config.json` 的 `mcpServers.tacit`，工具 id 为 `claude-desktop`。不写 token、不登记 hook、不采集 Desktop 聊天记录。保留其他连接器和偏好；写前备份，原子替换；同名非本工具配置拒绝覆盖。路径过期显示 `partial`，重新连接修复。默认 `agents install` 接入 Claude Code 和 Codex，其他自动工具通过 `--tool` 单独接入。默认 `uninstall` 也处理 Claude Desktop 和 Antigravity 遗留的配置。读取及用户明确要求的追加沿用 4.6，审计 tool 为 `claude-desktop`。
 
-Antigravity 自动连接使用 `~/.gemini/config/mcp_config.json` 的 `mcpServers.tacit`。
+Antigravity 自动连接使用 `~/.gemini/config/mcp_config.json` 的 `mcpServers.tacit`，技能装在 `~/.gemini/config/skills/tacit/SKILL.md`（2026-12-17 起）。升级时给已连接的补装一次，补过后在 `app-setup.json` 记 `antigravitySkill: true`，之后只更新已有的那份。
 
 国内命令行工具（2026-12-15，仅 Mac）直接改各自的用户级 MCP 文件，保留其他配置和本条目上用户加的字段，写前备份、原子替换，同名非本工具配置拒绝覆盖：Qwen Code 写 `$QWEN_HOME` 或 `~/.qwen/settings.json`；Kimi Code 写 `$KIMI_CODE_HOME` 或 `~/.kimi-code/mcp.json`（只认这个数据目录，旧版 Kimi CLI 不算已安装），`enabled: false` 在重新连接时去掉；CodeBuddy 按它自己的顺序写第一个已存在的 `~/.codebuddy/.mcp.json`、`~/.codebuddy/mcp.json`、`~/.codebuddy.json`，都没有时新建第一个（`CODEBUDDY_CONFIG_DIR` 替换 `~/.codebuddy`）；Qoder 按找到的命令分别写 `~/.qoder/settings.json`（`qodercli`）和 `~/.qoder-cn/settings.json`（`qoderclicn`）；DeepSeek Harness 在 `$DSH_HOME` 或 `~/.dsh/cordis.patch.yml` 末尾加一段带 `# >>> tacit` / `# <<< tacit` 标记的 `insert`（插件 `@deepseek-ai/dsh-mcp-client`，`serverName: tacit`），断开时只删这一段，文件只剩空内容时删除。预览只说登记或移除，不打印这些文件原文。
 
@@ -457,12 +457,15 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 
 | 方法 | 路径 | 返回 |
 |---|---|---|
-| GET | `/v1/agent/context?cwd&event&tool` | `{ text, project_id, tokens_est }`。MCP `project` 调用时不带 `event`；旧版会话开始钩子带 startup / resume / clear / compact，其他值拒绝。cwd 按路径边界匹配 `keys.repos`，再用 git 归到主仓库（见 4.7）。显示匹配项目进行中或 3 天内活跃的暂停工作事项。已有明确工作归属且简略版还未覆盖时，优先给最多 3 条公开主体记录的 ID、活动时刻和来源，提示回答现状前用 `get` 的 `detail` 读取。返回文字最多估算 800 token，预算不足时先舍弃最旧的事项摘要。未匹配项目或无合格内容时 `text` 为空 |
+| GET | `/v1/agent/context?cwd&event&tool` | `{ text, project_id, tokens_est, name?, unfinished? }`。MCP `project` 调用时不带 `event`；旧版会话开始钩子带 startup / resume / clear / compact，其他值拒绝。cwd 按路径边界匹配 `keys.repos`，再用 git 归到主仓库（见 4.7）。显示匹配项目进行中或 3 天内活跃的暂停工作事项。已有明确工作归属且简略版还未覆盖时，优先给最多 3 条公开主体记录的 ID、活动时刻和来源，提示回答现状前用 `get` 的 `detail` 读取。返回文字最多估算 800 token，预算不足时先舍弃最旧的事项摘要。不带 `event` 时，项目名后附项目 ID，末行写明还有几件未完成的事项没列（2026-12-17 起）。未匹配项目或无合格内容时 `text` 为空；匹配到项目时另给未列出的件数 `unfinished`，项目名允许给 AI 看时再给 `name` |
 | GET | `/v1/agent/now?tool` | `{ notice, now }` |
 | GET | `/v1/agent/get?tool&id&level&version_id&cursor` | `{ notice, kind, item, next_cursor?, truncated? }`。可读取事项、项目、日期、活动段和公开原文。原文支持固定版本并按 Unicode 码点续读。私密记录只返回 `{ "kind": "private_record" }` |
 | GET | `/v1/agent/search?tool&q&from&to&source&device&limit&cursor&scope&cwd&remote` | `{ notice, threads, projects, records, next_cursor }`，三类合计受 `limit` 限制，线程、项目排在记录前面（各自按时间倒序，2026-11-12 起），`records` 不带正文，不列私密记录 |
 | GET | `/v1/agent/timeline?tool&from&to&device&source&limit&cursor&scope&cwd&remote` | `{ notice, days: [{ date, summary?, segments }], next_cursor }` |
+| GET | `/v1/agent/tasks?tool&limit&cursor&scope&cwd&remote` | `{ notice, tasks: [{ id, title, status, summary?, last_activity?, project?: { id, name } }], total, next_cursor }`（2026-12-17，`tacit tasks` 用）。列进行中和已暂停的事项，按最近活动倒序，`total` 是全部件数。限定项目时不含生活事项。不列含私密依据的事项，项目名不能给 AI 看时省去 `project` |
 | POST | `/v1/agent/append?tool` | 正文 `{ title, body, source_ref?, occurred_at?, url?, project?, tags?, sensitivity? }`，返回 `{ result, id, … }`，见下 |
+| GET | `/v1/agent/status?tool` | `{ checked_at, last_record_received_at, recordings, summaries }`，只有时间、数量和固定的状态词，不含设备名、路径、模型设置和私密记录的任何信息 |
+| POST | `/v1/agent/<task_status \| project_rename \| summarize \| pause \| resume>?tool&session&cwd` | 替用户改动，见下面的“操作” |
 | GET | `/v1/audit?limit&cursor&tool` | `{ reads: [{ id, at, tool, kind, args, result_ids, result_versions?, bytes, ok }], next_cursor }` |
 
 - 用 `--tool mcp` 启动的服务在 MCP `initialize` 时读取客户端自报的 `clientInfo.name`。去掉首尾空白、转小写、把连续的非 `[a-z0-9]` 字符换成一个 `-`，然后截到 32 个字符。若匹配工具清单中的 id 或同样规范化后的 label，使用该工具 id。缺少名称或结果为空时记录 `mcp`。其他 `--tool` 值直接沿用启动参数。
@@ -489,7 +492,13 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
   - 不存在 → 走 ingest（校验、拦密钥）写入，`result: "created"`；
   - 存在且脱敏后的标题、正文与最新版本（最后一条 `manual.correction`，没有就是原记录）相同 → `result: "unchanged"`；
   - 内容不同 → 写一条 `source=manual.correction`、`corrects` 指向原记录的修正，`result: "corrected"`、`correction_id`。
-  没有修改和删除接口。审计 `kind=append`，`args` 只存 `title_length`、`body_length`、`has_ref`、`result`、`redactions`，`result_ids` 是原记录和新修正的 id。Codex 安装时给这个工具写 `approval_mode = "prompt"`，其余只读工具写 `approve`。
+  没有改写原话和删除的接口。审计 `kind=append`，`args` 只存 `title_length`、`body_length`、`has_ref`、`result`、`redactions`，`result_ids` 是原记录和新修正的 id。Codex 安装时给这个工具写 `approval_mode = "prompt"`，其余只读工具写 `approve`。
+- **操作**（2026-12-17，`tacit` 命令用，旧中枢回 403，设备操作回 400「设备操作无效」）。正文只收列出的字段，多余字段返回 400。改动和审计在同一个事务里提交，拒绝也回 200，`result` 写原因，审计记 `ok=0`：
+  - `task_status { id, status }`，`status` 为 `done`、`active`、`abandoned`。返回 `{ result: "changed" | "unchanged", task, before, after }`。
+  - `project_rename { id, name }`，返回 `{ result, project, before, after }`。审计的 `args` 存 `before_name`、`after_name`，清理规则同检索词 `q`。
+  - `summarize {}`，等同“现在整理”，返回 `{ result: "started" | "already_requested", status, waiting? }`。
+  - `pause { until: "hour" | "tomorrow" }`、`resume {}`，返回 `{ result: "requested" }`。中枢只放行并记下，暂停由命令所在那台 Mac 的应用执行，见 6.10.5。
+  - 前两项的拒绝：`private`（依据含私密记录，不带标题）、`not_found`、`limited`（所有 AI 工具 10 分钟内合计已改 20 次，附 `retry_after_s`）。
 - 审计表 `agent_reads`：除 400 以外的每次调用都写一条。本机读取先将审计加密暂存到磁盘，写锁释放后补写；进程重启后按审计 ID 恢复。设备读取随设备事务提交。`args` 另记 `session`（MCP 每个进程一个随机标识，同一会话里的 `project` 和其他查询共用；2026-11-27 前的会话开始钩子记的是 AI 工具给的 `session_id`）、`cwd`、按 cwd 解析出的 `project` id，以及检索词 `q`（脱敏、截断到 200 字，另留 `q_length`）。`q` 在删除任一原始记录时同事务清空（含尚未入库的审计），7 天后过期，其余字段保留。401 和 421 不写审计，未鉴权的来源不能往库里写东西。
 
 ### 4.7 线程归属、生命周期与迁移（`user_version` 4）
@@ -1318,6 +1327,10 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 #### 6.10.5 AI 工具接入（MCP）
 
 - `agent.now`、`agent.get`、`agent.search`、`agent.timeline`、`agent.context`、`agent.append` 沿用 4.6 的字段和返回。原查询参数平铺在设备操作的 `body` 中，`limit` 可传整数或数字字符串。追加的正文参数同样平铺，加上 `tool`。沿用 6.11.1 矩阵，只允许 `agent`、`admin` 直连调用（2026-11-24 起不再给 `view`）。两种角色走 `agent.*` 都读不到私密原文，管理设备在 App 里查看私密原文仍按 6.9 的规则执行。中枢审计的 `args.agent_device` 来自已验证的设备身份。
+- `agent.status`、`agent.tasks` 和 4.6 的五个操作同样平铺参数，只允许 `agent`、`admin`。旧中枢不认识它们，`tasks` 和操作一样按“中枢版本旧”提示。
+- 暂停和恢复由命令经系统通知交给本机应用。通知名 `user.uid.<uid>.top.jinso.tacit.command.<dev>.<ino>`，后两段是数据目录的设备号和 inode。64 位状态值的低 8 位是动作（1 立即上报状态，2 暂停 1 小时，3 暂停到明天，4 恢复，5 打开“删除最近的记录”），其余是本次随机编号。应用做完后重写 `collector-status.json`，`lastCommand: { id, result }` 的 `result` 为 `done`、`refused`（暂停是用户自己按的）、`not_ready`（还没完成首次设置）或 `unavailable`（打不开删除面板：这台 Mac 无权删当前后台的记录，或后台没有运行）。动作 5 的 `lastCommand` 另带 `minutes`，是面板上能选的几档分钟数，命令原样转告。暂停期间文件另有 `pausedUntil` 和 `pausedByCommand`。
+- 命令只把应用对动作 1 的当场答复当作现在的状态。没有答复时看上次状态里的 `pid`：进程已退出才报 `not_running`，否则报 `unknown`，上次的状态放进 `last_known` 并附时间，`pause`、`resume`、`open forget` 一律不执行。系统通知服务本身连不上（只在沙箱里出现）时，`reason` 写明要在沙箱外重跑。
+- `tacit://` 链接只用来显示内容：`timeline?date=YYYY-MM-DD[&record=<id>]`、`task?id=`、`project?id=`、`record?id=`。参数多一个、少一个或格式不对都忽略。
 - `agent.context` 可加 `remote`（已归一化的仓库标识）。中枢优先按 4.7 匹配 `cwd`；未找到时，`remote` 只有唯一匹配才采用。MCP `project` 在本机用 `git config remote.origin.url`（限时 800 ms）取 remote：保留主机和仓库路径，舍弃凭据、查询参数、默认端口和末尾 `.git`，如 `github.com/acme/sunny-ledger`。中枢识别项目时将该标识记到项目 `keys.remotes`。旧客户端传 `cache: true` 时收到已有事项摘要及 `cache` 字段。待整理依据只随实时查询返回。
 - `agent.audit_sync` 接收 `{ entries: [{ id, at, tool, session?, cwd, project_id, result_ids, cached: true }] }`，最多 500 条。客户端为每条记录生成 ULID `id` 并在重试中复用，`at` 用 UTC ISO 时间，`project_id` 和 `result_ids` 为 ULID，`cwd` 为绝对路径。服务端按 ID 去重，成功返回 `{ accepted }`，重复项也计入确认条数。入库为 `kind=context`，`args` 含 `cached: true` 和调用设备，`bytes=0`，无响应正文。
 
@@ -1366,7 +1379,8 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 | 按需读取非私密原文与搜索（`records.get/list`、`history.segments`、`conversations.detail`、`timeline.*`） | 禁止 | 允许（不含 `private` 正文） | 允许 | 禁止（走 `agent.*`） |
 | 按需读取项目页待整理原文（`project.evidence`、`project.evidence.get`） | 禁止 | 允许（仅公开记录及公开修正） | 允许（仅公开记录及公开修正） | 禁止（走 `agent.*`） |
 | 按需读取 `private` 原文（`records.get/list`、`history.segments`、`conversations.detail` 的 `include_private: true`） | 禁止 | 禁止显式请求 | 直连与本机快路允许，经信箱禁止 | 禁止（`agent.*` 也不返回私密原文，见 4.6） |
-| AI 查询与追加（`agent.now/get/search/timeline/context/append/audit_sync`） | 禁止 | 禁止（2026-11-24 起） | 允许，查询不含私密记录 | 允许，查询不含私密记录 |
+| AI 查询与追加（`agent.now/get/search/timeline/context/tasks/status/append/audit_sync`） | 禁止 | 禁止（2026-11-24 起） | 允许，查询不含私密记录 | 允许，查询不含私密记录 |
+| AI 替用户操作（`agent.task_status/project_rename/summarize/pause/resume`，见 4.6） | 禁止 | 禁止 | 允许，不能动含私密依据的项目和事项 | 允许，不能动含私密依据的项目和事项 |
 | 跨设备编辑与纠错（`records.create`、`segment.correct`、`facts.*`、`pending.*`、`distill.request/list`） | 禁止 | 禁止 | 允许 | 禁止 |
 | 补整理今天（`timeline.catch-up`，见 6.9「Android 查看端」） | 禁止 | 允许（只限中枢的今天，每台 30 分钟一次） | 允许 | 禁止 |
 | 现在整理（`timeline.organize-now`，见 6.9「Android 查看端」） | 禁止 | 允许（只限中枢的今天，每台 5 分钟一次） | 允许 | 禁止 |

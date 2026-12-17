@@ -106,7 +106,7 @@ Earlier versions used session-start hooks to inject a summary block into new pro
 
 ### Can AI tools modify or delete my records?
 
-No. AI tools connect with a restricted identity that can only read, search, and—when you explicitly ask—append new records (`history_append`). They cannot edit records, delete records, or change settings. Appended text is checked for secrets before writing, and every read and write is logged under **Settings › Data & Maintenance › Run log** on Mac (**Settings › Maintenance › Run log** on Windows).
+No. AI tools connect with a restricted identity. They can read and search. When you explicitly ask, they can append new records (`history_append`) and, on Mac, [make small changes you can undo](ai-tools-and-models.md#acting-for-you-in-tacit-mac), such as finishing a task or renaming a project. They cannot rewrite or delete records, or change settings. Appended text is checked for secrets before writing, and every read and write is logged under **Settings › Data & Maintenance › Run log** on Mac (**Settings › Maintenance › Run log** on Windows).
 
 ## Platforms, sync & privacy
 

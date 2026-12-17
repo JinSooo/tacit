@@ -17,6 +17,7 @@ import enum CollectorCore.L10n
 import struct CollectorCore.HubBinding
 import struct CollectorCore.OperationRecorder
 import enum CollectorCore.DiagnosticButton
+import enum CollectorCore.TacitLink
 
 enum CaptureSaveIssue: Equatable {
   case encryptedOnDisk, refusedOnDisk, retryingInMemory, saveFailed, unavailable
@@ -201,6 +202,7 @@ enum Page: Hashable {
 enum ViewerEntry {
   case timeline, settings, pending
   case timelineDay(Date)
+  case link(TacitLink)
   case record(String, Date)
   /// 面板暂停菜单里的“删除最近的记录…”：在主窗口弹侧栏同一个确认框。
   case recentDeletion
@@ -324,11 +326,13 @@ struct HistoryRecordFocus: Equatable {
   }
 
   func pathBinding(for stack: ViewerStack) -> Binding<[Route]> {
-    // 切换设置分类时，旧导航栈会回写空路径。不要让它关闭新分类刚打开的子页。
+    // 切换设置分类或侧栏页面时，旧导航栈会回写空路径。不要让它关闭新页面刚打开的子页。
     let group = stack == .settings ? settingsGroup : nil
+    let page = stack == .reading ? readingPage : nil
     return Binding(get: { self.path(in: stack) }, set: { path in
       guard self.activeStack == stack else { return }
       if let group, self.settingsGroup != group { return }
+      if let page, self.readingPage != page { return }
       self.setPath(path, in: stack)
     })
   }

@@ -11,8 +11,10 @@ import { findWindowsCommand, windowsCommand } from "./llm/windows-command.ts";
 import { decodeWindowsOutput } from "./llm/windows-output.ts";
 import { capturedCLIEnv } from "./net/system-proxy.ts";
 import { windowsEnvValue } from "./windows-env.ts";
+import { commandLink, linkCommand, unlinkCommand } from "./command-link.ts";
 import { publishPrivateFile, removeFile, replaceFile, unlinkFile } from "./file-operations.ts";
 import { redactString } from "./redact.ts";
+import { shellWord, tacitCommand } from "./agent-cli/launcher.ts";
 import { tools as mcpTools } from "./agent-cli/mcp.ts";
 import { tacitSkill, TACIT_SKILL_MARKER } from "./agent-cli/prompts.ts";
 
@@ -20,7 +22,10 @@ export const AGENT_TOOLS = ["claude-code", "codex", "claude-desktop", "antigravi
 /** 在 Claude Code、Codex 里登记的服务名。旧版用 record-anything，连接、断开和升级时一并清理或迁移。 */
 export const SERVER = "tacit", LEGACY_SERVER = "record-anything";
 export type AgentTool = typeof AGENT_TOOLS[number];
-type SkillTool = "claude-code" | "codex";
+type CliTool = "claude-code" | "codex";
+/** Tools that read skills from a folder in the user's home. The others get the same guidance through MCP alone. */
+export const SKILL_TOOLS = ["claude-code", "codex", "antigravity"] as const;
+type SkillTool = typeof SKILL_TOOLS[number];
 /**
  * Tools connected by editing their user-level MCP file directly (2026-12-15). Paths follow each
  * tool's published package source; "last read" in settings confirms the tool actually picked it up.
@@ -51,7 +56,6 @@ export interface InstallEnvironment {
   run?: (command: string, args: string[], home: string) => { status: number | null; stdout: string; stderr: string };
   print?: (text: string) => void;
 }
-export const quote = (value: string) => /^[\w/.:=-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 /** 只解析本应用生成的简单命令，不执行 shell 或展开变量。 */
 export function words(s: string): string[] | null {
   const result: string[] = []; let value = "", active = false, mode = "";
@@ -91,18 +95,19 @@ function agentPath(home: string, env: InstallEnvironment) {
   return isWindows(env) && (!posix.isAbsolute(home) || process.platform === "win32") ? win32 : posix;
 }
 
-function configHome(tool: SkillTool, home: string, env: InstallEnvironment) {
+function configHome(tool: CliTool, home: string, env: InstallEnvironment) {
   return agentPath(home, env).resolve(home, configOverride(tool, env) ?? (tool === "codex" ? ".codex" : ".claude"));
 }
 
 /** The user-level file where Claude Code or Codex keeps its MCP servers. */
-export function cliConfigFile(tool: SkillTool, home: string, env: InstallEnvironment) {
+export function cliConfigFile(tool: CliTool, home: string, env: InstallEnvironment) {
   if (tool === "codex") return join(configHome(tool, home, env), "config.toml");
   return join(configOverride(tool, env) ? configHome(tool, home, env) : home, ".claude.json");
 }
 
 export function agentSkillPath(tool: SkillTool, home: string, env: InstallEnvironment = {}) {
-  return agentPath(home, env).join(configHome(tool, home, env), "skills", "tacit", "SKILL.md");
+  const path = agentPath(home, env);
+  return path.join(tool === "antigravity" ? path.join(home, ".gemini", "config") : configHome(tool, home, env), "skills", "tacit", "SKILL.md");
 }
 
 function desktopConfig(home: string, env: InstallEnvironment): string | null {
@@ -186,7 +191,7 @@ export const startsLike = (entry: Json, next: ReturnType<typeof mcpEntry>) =>
 function agentRuntime(env: InstallEnvironment) {
   const resolvePath = isWindows(env) ? win32.resolve : env.platform ? posix.resolve : resolve;
   const repo = resolvePath(env.repo ?? fileURLToPath(new URL("../../", import.meta.url)));
-  return { bun: resolvePath(env.bun ?? process.execPath), cli: resolvePath(repo, "hub/src/cli.ts") };
+  return { bun: resolvePath(env.bun ?? process.execPath), cli: resolvePath(repo, "hub/src/cli.ts"), command: isWindows(env) ? null : tacitCommand(repo) };
 }
 
 export function otherMcpConfig(env: InstallEnvironment = {}) {
@@ -233,7 +238,7 @@ function jsonFile(file: string, lang: Lang) {
   return { file, existed, before, data };
 }
 
-function mcpFile(file: string, tool: Exclude<AgentTool, SkillTool>, install: boolean, cli: string, bun: string, lang: Lang, windows = false) {
+function mcpFile(file: string, tool: Exclude<AgentTool, CliTool>, install: boolean, cli: string, bun: string, lang: Lang, windows = false) {
   const { data, ...plan } = jsonFile(file, lang);
   if (data.mcpServers !== undefined && !object(data.mcpServers)) throw new AgentConfigError(cliText(`${file} 的 mcpServers 结构无效，未写入配置`, `The mcpServers section in ${file} is invalid. The configuration was not saved.`, lang), "agent_config_invalid_schema");
   const current = data.mcpServers?.[SERVER];
@@ -434,7 +439,7 @@ export function saveConnectionPlan(plan: ReturnType<typeof hookFile>, { backupBa
 const skillDirMarker = "<!-- Tacit created the skill directory -->";
 const skillsDirMarker = "<!-- Tacit created the skills directory -->";
 
-function planSkill(file: string, installing: boolean) {
+function planSkill(file: string, installing: boolean, command: string | null) {
   const skillDir = dirname(file), skillsDir = dirname(skillDir);
   const parent = lstatSync(skillsDir, { throwIfNoEntry: false });
   if (parent && !statSync(skillsDir, { throwIfNoEntry: false })?.isDirectory()) return { blocked: true } as const;
@@ -448,7 +453,7 @@ function planSkill(file: string, installing: boolean) {
   const ownedSkillDir = !directory || lines.includes(skillDirMarker);
   const ownedSkillsDir = !parent || parent.isDirectory() && lines.includes(skillsDirMarker);
   const ownership = [...(ownedSkillDir ? [skillDirMarker] : []), ...(ownedSkillsDir ? [skillsDirMarker] : [])];
-  const after = installing ? tacitSkill(ownership) : "";
+  const after = installing ? tacitSkill(ownership, command) : "";
   const directories = [...(ownedSkillDir ? [skillDir] : []), ...(ownedSkillsDir ? [skillsDir] : [])];
   return { blocked: false, file, existed, before, after, directories } as const;
 }
@@ -466,11 +471,11 @@ function saveSkill(plan: Extract<ReturnType<typeof planSkill>, { blocked: false 
   return true;
 }
 
-export function refreshAgentSkill(tool: SkillTool, home: string, env: InstallEnvironment) {
-  const plan = planSkill(agentSkillPath(tool, home, env), true);
-  if (plan.blocked || !plan.existed || plan.before === plan.after) return;
-  saveSkill(plan, true);
-  return plan.file;
+/** Brings an installed skill up to date. One the user deleted stays gone, unless `install` says this tool never had one. */
+export function refreshAgentSkill(tool: SkillTool, home: string, env: InstallEnvironment, install = false) {
+  const plan = planSkill(agentSkillPath(tool, home, env), true, agentRuntime(env).command);
+  if (plan.blocked || !plan.existed && !install || plan.before === plan.after) return;
+  if (saveSkill(plan, true)) return plan.file;
 }
 
 const skillConflictNote = (lang: Lang) => cliText("同名技能已存在，已跳过。", "A skill named tacit already exists. Skipped installing the Tacit skill.", lang);
@@ -556,7 +561,7 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
   const home = userHome(env);
   const windows = isWindows(env);
   const desktopFile = desktopConfig(home, env);
-  const { bun, cli } = agentRuntime(env);
+  const { bun, cli, command: shellCommand } = agentRuntime(env);
   const print = env.print ?? console.log;
   const run: NonNullable<InstallEnvironment["run"]> = env.run ?? ((command, args, home) => {
     if (windows) {
@@ -624,8 +629,10 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
   const plans = cliTools.map(tool => hookFile(resolve(home, tool === "codex" ? ".codex/hooks.json" : ".claude/settings.json"), lang, windows));
   const commands = cliTools.map(tool => ({ tool, command: findAgentExecutable(tool === "codex" ? "codex" : "claude", home, env) }));
   const installing = action === "install";
-  const skillPaths = new Set(commands.filter(({ command }) => !installing || command).map(({ tool }) => agentSkillPath(tool, home, env)));
-  const skillPlans = [...skillPaths].map(file => ({ file, plan: planSkill(file, installing) }));
+  const skillTools: SkillTool[] = [...commands.filter(({ command }) => !installing || command).map(({ tool }) => tool),
+    ...(selected === "antigravity" || !selected && !installing && !windows ? ["antigravity" as const] : [])];
+  const skillPaths = new Set(skillTools.map(tool => agentSkillPath(tool, home, env)));
+  const skillPlans = [...skillPaths].map(file => ({ file, plan: planSkill(file, installing, shellCommand) }));
   const codexFile = cliConfigFile("codex", home, env);
   // 提前校验 TOML，避免改完 MCP 后才发现原配置损坏。
   const approvalPlan = tools.includes("codex") ? codexApprovals(codexFile, action === "install") : undefined;
@@ -671,10 +678,10 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
       const entry = mcpEntry(cli, bun, tool, windows);
       const add = ["mcp", "add", ...(tool === "codex" ? [] : ["--scope", "user"]), SERVER, "--", entry.command, ...entry.args];
       const get = (name: string) => ["mcp", "get", name];
-      print(`$ ${[command, ...get(SERVER)].map(quote).join(" ")}`);
-      print(t("已注册时执行：", "If registered: ") + [command, ...remove(SERVER)].map(quote).join(" "));
-      print(t("旧名称已注册时执行：", "If the old name is registered: ") + [command, ...remove(LEGACY_SERVER)].map(quote).join(" "));
-      if (action === "install") print(`$ ${[command, ...add].map(quote).join(" ")}`);
+      print(`$ ${[command, ...get(SERVER)].map(shellWord).join(" ")}`);
+      print(t("已注册时执行：", "If registered: ") + [command, ...remove(SERVER)].map(shellWord).join(" "));
+      print(t("旧名称已注册时执行：", "If the old name is registered: ") + [command, ...remove(LEGACY_SERVER)].map(shellWord).join(" "));
+      if (action === "install") print(`$ ${[command, ...add].map(shellWord).join(" ")}`);
       if (tool === "codex" && !yes && approvalPlan && approvalPlan.before !== approvalPlan.after) print(approvalDiff(approvalPlan));
       if (yes) {
         if (windows && tool === "codex") {
@@ -718,10 +725,17 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
     if (yes) for (const { file, plan } of skillPlans) {
       if (plan.blocked) { skipped ||= installing; continue; }
       // The CLI may have taken time. Check ownership again before modifying the file.
-      const current = planSkill(file, installing);
+      const current = planSkill(file, installing, shellCommand);
       if (current.blocked || current.before !== current.after && !saveSkill(current, installing)) {
         if (installing) { print(`${file}: ${skillConflict}`); skipped = true; }
       }
+    }
+    // The short name follows the connections: there while any AI tool is connected, gone after the last one leaves.
+    if (yes && shellCommand) {
+      try {
+        if (installing) linkCommand(home, shellCommand);
+        else if (!agentStatus(env).some(tool => tool.connected)) unlinkCommand(home);
+      } catch { print(t(`${commandLink(home)}：没能更新，AI 工具仍可用完整路径。`, `${commandLink(home)} could not be updated. AI tools can still use the full path.`)); }
     }
     return skipped ? skillConflict : null;
   };
@@ -795,7 +809,8 @@ export function agentStatus(env: InstallEnvironment = {}): AgentState[] {
       if (text) entry = id === "codex" ? (Bun.TOML.parse(text) as Json).mcp_servers?.[SERVER] : JSON.parse(text)?.mcpServers?.[SERVER];
     } catch {}
     // The upgrade adds the start options. If it could not, ask to reconnect instead of showing the old connection as fine.
-    const partial = ownsMcpEntry(entry, id, windows) && !startsLike(entry, mcpEntry(entry.args.at(-4), entry.command, id, windows));
+    const partial = ownsMcpEntry(entry, id, windows) && !startsLike(entry, mcpEntry(entry.args.at(-4), entry.command, id, windows))
+      || object(entry) && (entry.enabled === false || entry.disabled === true); // Turned off in the tool itself.
     return { id, label: LABELS[id], installed: !!findAgentExecutable(id === "codex" ? "codex" : "claude", home, env), connected: object(entry) && !partial, partial };
   });
 }
@@ -804,9 +819,10 @@ export function agentStatus(env: InstallEnvironment = {}): AgentState[] {
 export function connectAgent(id: AgentTool, connect: boolean, env: InstallEnvironment = {}): { states: AgentState[]; note: string | null } {
   const skillNote = runAgents([connect ? "install" : "uninstall", "--tool", id, "--yes"], { ...env, print: () => {} });
   const lang = env.lang ?? "zh";
-  const note = isFileTool(id) ? cliText(`新开一个 ${LABELS[id]} 会话后生效。`, `Start a new ${LABELS[id]} session to apply this.`, lang)
+  const next = isFileTool(id) ? cliText(`新开一个 ${LABELS[id]} 会话后生效。`, `Start a new ${LABELS[id]} session to apply this.`, lang)
     : id === "antigravity" ? (connect ? "重开 Antigravity 后生效，它会在首次调用 Tacit 查询时请你批准。" : "重开 Antigravity 后生效。")
     : id === "claude-desktop" ? `完全退出并重新打开 Claude Desktop 后生效。${connect ? "连接后可以问它“我昨天下午在做什么”。" : "重启后将停止提供历史记录查询。"}`
-    : typeof skillNote === "string" ? skillNote : null;
-  return { states: agentStatus(env), note };
+    : "";
+  const note = [next, typeof skillNote === "string" ? skillNote : ""].filter(Boolean).join(lang === "zh" ? "" : " ");
+  return { states: agentStatus(env), note: note || null };
 }

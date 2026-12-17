@@ -71,6 +71,8 @@ public enum AuditGrouping {
 
   static func same(_ a: AuditRead, _ b: AuditRead) -> Bool {
     a.tool == b.tool && a.kind == b.kind && a.args == b.args && a.ok.value == b.ok.value
+      // 改动的 args 里没有编号：接连完成两件不同的事不能合成一行。
+      && (a.isLookup || a.resultIds == b.resultIds)
   }
 }
 

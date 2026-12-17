@@ -1,4 +1,4 @@
-<!-- source: README.md @ 05f04fc39b5a0a91fb61e9eed69da1c694f3766d -->
+<!-- source: README.md @ 8f084ae7c84fcb91f4e04df2e09ecf433ce89d27 -->
 
 <p align="center">
   <picture>
@@ -66,7 +66,7 @@ After looking up the two records above, the agent makes a recommendation.
 
 > Use the smaller model for live captions. Afterward, let the larger model check names.
 
-The agent decides whether to query Tacit. Check its read history in **Settings › Privacy**. Tools can append records on explicit request but cannot change or delete existing ones. [Connection guide](docs/ai-tools-and-models.md)
+The agent decides whether to query Tacit. Check its read history in **Settings › Privacy**. When you ask, a tool can add records, finish tasks, or rename projects. It cannot rewrite or delete what was recorded. [Connection guide](docs/ai-tools-and-models.md)
 
 ## Where your records go
 

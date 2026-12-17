@@ -141,7 +141,7 @@ struct AuditPage: View {
       if reset { observedTools = [] }
       observedTools.formUnion(page.map(\.tool))
     }
-    let ids = page.compactMap { $0.args["id"]?.text }
+    let ids = page.compactMap { $0.isLookup ? $0.args["id"]?.text : $0.resultIds.first }
     Task { await resolve(ids) }
   }
 
@@ -215,7 +215,7 @@ struct AuditRow: View {
           // count：连续几次一模一样的读取被合成这一行；resultIds：这次读到 / 带入的项目、事项、事实和记录的条数。
           Group {
             if count > 1 { Text(L10n.repeatedReads(count)).help(L10n.groupedReads(count)) }
-            else if !read.resultIds.isEmpty { Text(L10n.itemsRead(Set(read.resultIds).count)).help(read.kind == "context" ? L10n.contextResultCountHelp : L10n.readResultCountHelp) }
+            else if read.isLookup, !read.resultIds.isEmpty { Text(L10n.itemsRead(Set(read.resultIds).count)).help(read.kind == "context" ? L10n.contextResultCountHelp : L10n.readResultCountHelp) }
           }
           .font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
           Text(read.date.map { ViewerFormat.clock($0) } ?? "").font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted).frame(width: AppLanguage.current == .zh ? 40 : 66, alignment: .trailing)
@@ -229,7 +229,7 @@ struct AuditRow: View {
       .hoverState($hovering)
       if expanded && count == 1 {
         VStack(alignment: .leading, spacing: 4) {
-          if read.resultIds.isEmpty { Text(L10n.nothingWasReturned).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).padding(.vertical, 4) }
+          if read.isLookup, read.resultIds.isEmpty { Text(L10n.nothingWasReturned).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).padding(.vertical, 4) }
           ForEach(Array(Set(read.resultIds)).sorted(), id: \.self) { id in target(id) }
           if read.kind == "context" {
             Button(showSnapshot ? L10n.hideSavedSessionContext : L10n.showSavedSessionContext) { Motion.animate { showSnapshot.toggle() } }.buttonStyle(.accentLink).padding(.vertical,8)
@@ -270,6 +270,7 @@ struct AuditRow: View {
   }
 
   var action: String {
+    if let title = read.changeTitle { return title }
     switch read.kind {
     // 带 event 的是 2026-11-27 之前会话开始钩子留下的记录；之后都是 AI 通过 MCP 的 project 主动查的。
     case "context":
@@ -279,6 +280,7 @@ struct AuditRow: View {
     case "get": return L10n.readAction(read.args["level"]?.text ?? "brief")
     case "search": return L10n.searchRecords
     case "timeline": return L10n.viewTimeline
+    case "tasks": return L10n.text(zh: "查看未完成事项", en: "View unfinished tasks")
     case "append": return L10n.addToRecords
     default: return read.kind
     }
@@ -288,6 +290,11 @@ struct AuditRow: View {
   var path: String? { read.args["cwd"]?.text.map { ($0 as NSString).abbreviatingWithTildeInPath } }
 
   var summary: String? {
+    if !read.isLookup {
+      let title = read.args["before_name"] == nil ? read.resultIds.first.flatMap { targets[$0] }??.title : nil
+      let parts = [title, read.changeNote].compactMap { $0 }
+      return parts.isEmpty ? nil : parts.joined(separator: L10n.comma)
+    }
     var parts: [String] = []
     if let id = read.args["id"]?.text {
       // 线程、项目显示标题；按天读取的 id 就是日期；认不出来时显示 id。

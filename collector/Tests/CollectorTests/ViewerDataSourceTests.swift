@@ -2150,7 +2150,7 @@ private func locateBun() -> String? {
     #expect(widget.day == "2026-12-04")
     #expect(widget.summary == diary.summary)
     #expect(widget.segments.map(\.title) == ["Dock paperwork", "Dock survey"])
-    #expect(WidgetSnapshot.timelineDate(from: try #require(widget.timelineURL), calendar: calendar) == dec4)
+    #expect(TacitLink(try #require(widget.timelineURL), calendar: calendar) == .day(dec4))
 
     let dec3 = try #require(calendar.date(byAdding: .day, value: -1, to: dec4))
     let previous = try #require(try await source.diary(dec3))

@@ -1,5 +1,6 @@
 import { quoteMarkReads, quoteMarkWrite } from "../quote-marks.ts";
 import { relistenMembersOp, relistenSetOp } from "../conversation-relisten.ts";
+import { agentActions, agentReads } from "../agent-operations.ts";
 
 export const pairingRoles = ["collect", "view", "admin"] as const;
 export type PairingRole = typeof pairingRoles[number];
@@ -20,7 +21,7 @@ const collectOps = new Set([
 const projectionOps = new Set(["projection.pull", "projection.ack", "events.subscribe"]);
 export const freshRecordReads = new Set([...quoteMarkReads, "records.quote", "records.agent-reads", "decision.history", "decision.history.get"]);
 export const projectionReads = new Set(["history.shared", "records.get", "records.list", "records.sources", "history.segments", "conversations.detail", "timeline.query", "timeline.locate", "days.active", "project.evidence", "project.evidence.get", "wechat.forward.match", ...freshRecordReads]);
-const agentOps = new Set(["agent.now", "agent.get", "agent.search", "agent.timeline", "agent.context", "agent.append", "agent.audit_sync"]);
+const agentOps = new Set([...agentReads, ...agentActions, "append", "audit_sync"].map(kind => "agent." + kind));
 const statusOps = new Set(["status.get", "diagnostics.get"]);
 /** A view device may ask the hub to catch up or organize today's timeline, as the Mac window does; other distill requests stay admin-only. */
 export const projectionRequests = new Set(["timeline.catch-up", "timeline.organize-now", "timeline.organize-status"]);

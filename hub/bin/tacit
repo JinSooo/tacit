@@ -1,0 +1,10 @@
+#!/bin/sh
+# The tacit command for AI tools, shipped in the Mac app at Contents/Resources/bin/tacit.
+# Bun loads bunfig.toml and .env from the directory it starts in, so any project could run its own code in this
+# process. Start inside the app instead and pass the caller's directory along.
+self="$(/usr/bin/readlink -f "$0")" || exit 1
+contents="${self%/Resources/bin/tacit}"
+TACIT_CWD="$(pwd -P)"
+export TACIT_CWD
+cd "$contents/Resources/runtime" || exit 1
+exec "$contents/Helpers/Tacit" "$contents/Resources/runtime/hub/src/cli.ts" agent "$@"

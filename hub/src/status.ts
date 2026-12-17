@@ -1,3 +1,4 @@
+import { agentActions } from "./agent-operations.ts";
 import { TIERS } from "../../packages/model-settings/index.ts";
 import type { RelayService } from "./devices/relay.ts";
 import { deviceList } from "./devices/store.ts";
@@ -13,6 +14,7 @@ import { hubModeOf, timezoneStatus, type HubMode } from "./hub-json.ts";
 import { inspectModelConfig } from "./llm/config.ts";
 import { localDateString, localDayStartAt } from "./local-date.ts";
 import { modelUsageRows, usageTokens } from "./model-usage.ts";
+import { sourceList } from "./record-sources.ts";
 import { sourceHealth } from "./source-health.ts";
 import { AGENT_SESSION_SOURCES } from "../../packages/record/agent-tools.ts";
 
@@ -340,7 +342,8 @@ export function hubStatus(hub: HubDB, options: {
     },
     collector,
     llm_today: { date: today, total, by_tier: byTier, by_task: byTask, used_tokens: todayTokens, token_limit: dailyLimit },
-    agent_reads_today: (sql.prepare("SELECT at FROM agent_reads WHERE at>=? AND tool<>'ask'").all(localDateString(dayStart - 86_400_000)) as { at: string }[]).filter(r => Date.parse(r.at) >= dayStart).length,
+    agent_reads_today: (sql.prepare(`SELECT at FROM agent_reads WHERE at>=? AND tool<>'ask'
+      AND kind NOT IN (${sourceList(["status", ...agentActions])})`).all(localDateString(dayStart - 86_400_000)) as { at: string }[]).filter(r => Date.parse(r.at) >= dayStart).length,
     audio: {
       transcription,
       transcription_disabled,

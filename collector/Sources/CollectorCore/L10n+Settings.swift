@@ -158,7 +158,7 @@ public extension L10n {
     public static var turnOn: String { L10n.text(zh: "打开", en: "Turn on") }
     public static var agentConfigured: String { L10n.text(zh: "已配置，暂无查询", en: "Configured, no queries yet") }
     public static var connectAITools: String { L10n.text(zh: "连接 AI 工具", en: "Connect AI tools") }
-    public static var toolsNote: String { L10n.text(zh: "AI 工具只能查询非私密记录，每次读取都能在「AI 读过什么」里查看。", en: "AI tools can only query non-private records. Review their activity in What AI has read.") }
+    public static var toolsNote: String { L10n.text(zh: "AI 工具能查非私密记录，也能按你说的标完成、改项目名、暂停记录，但删不了东西。每一次都记在「AI 读过什么」里。", en: "AI tools can look up non-private records and, when you ask, finish tasks, rename projects, or pause recording. They can’t delete anything. Every lookup and change is listed in What AI has read.") }
     public static var toolPartiallyConnected: String { L10n.text(zh: "连接不完整，请重新连接。", en: "Reconnect to finish setting up this AI tool.") }
     public static var otherAgentTools: String { L10n.text(zh: "其他 AI 工具", en: "Other AI tools") }
     public static var agentInstructions: String { L10n.text(zh: "连接方法", en: "How to connect") }

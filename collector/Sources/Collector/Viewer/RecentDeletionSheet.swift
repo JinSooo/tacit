@@ -8,6 +8,7 @@ struct RecentDeletionSheet: View {
   }
 
   static var title: String { L10n.text(zh: "删除最近的记录", en: "Delete recent records") }
+  static let ranges = [15, 60, 180]
   let binding: HubBinding.Route
   @Environment(ViewerStore.self) private var store
   @Environment(\.dismiss) private var dismiss
@@ -21,7 +22,7 @@ struct RecentDeletionSheet: View {
     VStack(alignment: .leading, spacing: 16) {
       Text(Self.title).font(.system(size: TextSize.title, weight: .semibold))
       Picker(L10n.text(zh: "最近", en: "Last"), selection: $minutes) {
-        ForEach([15, 60, 180], id: \.self) { n in
+        ForEach(Self.ranges, id: \.self) { n in
           Text(ViewerFormat.minutes(n)).tag(n)
         }
       }.pickerStyle(.segmented).disabled(busy)

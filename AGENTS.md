@@ -14,6 +14,7 @@
 | 时间线、搜索、项目页的界面 | `docs/rules/reading-ui.md` |
 | 设置页、菜单栏、图标、小组件 | `docs/rules/settings-ui.md` |
 | AI 工具接入、MCP、问问、搜索、引用、出口与 Agent 验收 | `docs/rules/agent-access.md` |
+| 给 AI 工具用的 `tacit` 命令、AI 能改什么 | `docs/rules/agent-command.md` |
 | 整理、事实纠错、事项、模型与冷却 | `docs/rules/distill.md` |
 | 来源、屏幕、微信、AI 会话、插件与私钥脱敏 | `docs/rules/capture.md` |
 | 微信转发导入、认群和去重 | `docs/rules/wechat-import.md` |

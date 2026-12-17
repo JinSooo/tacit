@@ -25,8 +25,8 @@ func recordReadingJoinsShortLinesAndPreservesLongAndBlankLines(source: String) {
 }
 
 private func read(_ id: String, tool: String = "claude-code", kind: String = "context", args: String = #"{"cwd":"/tmp/repo","event":"startup"}"#,
-                  ok: Bool = true) -> AuditRead {
-  let json = #"{"id":"\#(id)","at":"2026-11-10T09:00:00Z","tool":"\#(tool)","kind":"\#(kind)","args":\#(args),"result_ids":[],"bytes":10,"ok":\#(ok ? 1 : 0)}"#
+                  result: String = "[]", ok: Bool = true) -> AuditRead {
+  let json = #"{"id":"\#(id)","at":"2026-11-10T09:00:00Z","tool":"\#(tool)","kind":"\#(kind)","args":\#(args),"result_ids":\#(result),"bytes":10,"ok":\#(ok ? 1 : 0)}"#
   return try! HubJSON.decoder().decode(AuditRead.self, from: Data(json.utf8))
 }
 
@@ -44,6 +44,15 @@ private func read(_ id: String, tool: String = "claude-code", kind: String = "co
     read("f", kind: "get", args: #"{"id":"t1","level":"brief"}"#), read("g", kind: "get", args: #"{"id":"t2","level":"brief"}"#),
   ])
   #expect(groups.count == 7)
+}
+
+@Test func finishingTwoDifferentTasksShowsTwoRows() {
+  let done = #"{"before":"active","after":"done","result":"changed"}"#
+  let groups = AuditGrouping.group([
+    read("a", kind: "task_status", args: done, result: #"["task-a"]"#),
+    read("b", kind: "task_status", args: done, result: #"["task-b"]"#),
+  ])
+  #expect(groups.map { $0.latest.resultIds } == [["task-a"], ["task-b"]])
 }
 
 // 用户报告：数据源状态"成功 · 新增 0 · 0s"里的 0s 没有意义。

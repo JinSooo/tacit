@@ -48,6 +48,22 @@ test.skipIf(process.platform === "win32")("collector launch agent reopens the co
   } finally { f.cleanup(); }
 });
 
+test.skipIf(process.platform === "win32")("setup offers Antigravity the skill until one upgrade went through, then remembers", async () => {
+  const f = fixture(), offered: unknown[] = [];
+  let fail = true;
+  const relocate: NonNullable<Parameters<typeof setup>[0]["relocate"]> = (...args) => {
+    offered.push(args[4]?.antigravitySkill);
+    if (fail) throw new Error("synthetic failure");
+    return [];
+  };
+  try {
+    await f.run({ relocate });
+    fail = false;
+    for (const version of ["v2", "v3", "v4"]) { f.setVersion(version); await f.run({ relocate }); await f.run({ relocate, distill: version === "v3" }); }
+    expect(offered).toEqual([true, true, false, false]);
+  } finally { f.cleanup(); }
+});
+
 test.skipIf(process.platform === "win32")("setup removes obsolete hub environment entries on upgrade", async () => {
   const f = fixture();
   try {

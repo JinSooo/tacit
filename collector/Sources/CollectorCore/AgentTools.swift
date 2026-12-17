@@ -33,6 +33,7 @@ public enum AgentTools {
 
   public static func auditTool(id: String) -> Tool {
     if id == "ask" { return Tool(id: id, source: nil, label: askLabel, bundle: nil, symbol: "magnifying-glass", alias: nil, substitute: nil) }
+    if id == "cli" { return Tool(id: id, source: nil, label: L10n.text(zh: "命令行", en: "Command line"), bundle: nil, symbol: "terminal-window", alias: nil, substitute: nil) }
     return byID[id] ?? Tool(id: id, source: nil, label: id == "mcp" ? otherMCPLabel : id, bundle: nil,
                       symbol: "circle-dashed", alias: nil, substitute: nil)
   }

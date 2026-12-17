@@ -128,7 +128,7 @@ export function createSettings(deps: SettingsDeps) {
     // Use the existing (tool, at, id) index. No excerpts, search terms or record IDs leave the audit log.
     const query = hub.db.prepare(`SELECT at, ok,
       CASE WHEN json_valid(result_ids) THEN json_array_length(result_ids) > 0 ELSE 0 END AS returned
-      FROM agent_reads WHERE tool=? AND kind IN ('search','get','timeline','context','now')
+      FROM agent_reads WHERE tool=? AND kind IN ('search','get','timeline','context','tasks','now')
       ORDER BY at DESC, id DESC LIMIT 1`);
     return tools.map(t => {
       const read = query.get(t.id) as { at: string; ok: number; returned: number } | undefined;

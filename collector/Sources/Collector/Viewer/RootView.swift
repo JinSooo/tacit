@@ -44,6 +44,8 @@ struct RootView: View {
                   .toolbar { sidebarToggle; compactReadingNavigation }
               }
           }
+          // A stack that stays while its page changes closes the detail that page was opened with.
+          .id(store.readingPage)
         }
       }
       .paperTopEdge()

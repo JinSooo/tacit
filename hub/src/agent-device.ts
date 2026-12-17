@@ -1,5 +1,7 @@
 import { changedBatch } from "./history-durability.ts";
 import { isAbsolute } from "node:path";
+import { agentAction } from "./agent-actions.ts";
+import { isAgentAction } from "./agent-operations.ts";
 import { AgentReads } from "./agent.ts";
 import { InputError } from "./input-error.ts";
 import { insertAgentAudit } from "./agent-audit.ts";
@@ -40,11 +42,16 @@ export function agentOperation(reads: AgentReads, actor: string, kind: string, b
     if (typeof tool === "string") params.set("tool", tool);
     return reads.appendResult(params, record, actor);
   }
+  if (isAgentAction(kind)) {
+    const { tool, cwd, session, ...change } = input;
+    for (const [key, value] of Object.entries({ tool, cwd, session })) if (typeof value === "string") params.set(key, value);
+    return agentAction(reads, kind, params, change, actor);
+  }
   for (const [key, value] of Object.entries(input)) {
     if (typeof value !== "string" && !(key === "limit" && typeof value === "number")) throw new InputError(`${key} 无效`);
     params.set(key, String(value));
   }
-  if (kind === "context" || kind === "search" || kind === "timeline") {
+  if (kind === "context" || kind === "search" || kind === "timeline" || kind === "tasks") {
     if (cache !== undefined && typeof cache !== "boolean" || remote !== undefined && !clean(remote, 768)) {
       throw new InputError("上下文缓存或仓库标识无效");
     }

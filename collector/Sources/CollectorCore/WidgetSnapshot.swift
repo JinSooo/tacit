@@ -110,15 +110,6 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
     return Self(day: day, summary: summary, segments: visible, language: language)
   }
 
+  /// Read back by `TacitLink`.
   public var timelineURL: URL? { URL(string: "tacit://timeline?date=\(day)") }
-
-  public static func timelineDate(from url: URL, calendar: Calendar = .current) -> Date? {
-    guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-          components.scheme == "tacit", components.host == "timeline", components.path.isEmpty,
-          components.user == nil, components.password == nil, components.port == nil, components.fragment == nil,
-          let query = components.queryItems, query.count == 1, query[0].name == "date",
-          let key = query[0].value, let date = TimelineDay.date(key, calendar: calendar),
-          TimelineDay.key(date, calendar: calendar) == key else { return nil }
-    return date
-  }
 }

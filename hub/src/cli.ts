@@ -298,7 +298,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     return;
   }
   // Agent 侧薄进程不能加载数据库、提炼或模型模块。
-  if (command === "mcp" || command === "hook") {
+  if (command === "mcp" || command === "agent" || command === "hook") {
     const { runAgentCommand } = await import("./agent-cli/index.ts");
     await runAgentCommand(argv);
     return;

@@ -53,6 +53,8 @@ export function ensureAgentAuditSchema(hub: HubDB): void {
       WHERE ok=1 AND kind IN ('search','get') AND json_type(args,'$.versioned_results') IS NULL AND json_array_length(result_ids)>0;
     CREATE INDEX IF NOT EXISTS agent_search_query_expiry ON agent_reads(at)
       WHERE kind='search' AND json_type(args,'$.q') IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS agent_rename_expiry ON agent_reads(at)
+      WHERE kind='project_rename' AND json_type(args,'$.before_name') IS NOT NULL;
     CREATE TRIGGER IF NOT EXISTS agent_read_version_insert AFTER INSERT ON agent_reads
       WHEN json_type(new.args,'$.result_versions')='array' BEGIN
       INSERT OR IGNORE INTO agent_read_versions(audit_id,result_id,version_id,content_hash)
@@ -220,15 +222,20 @@ export function enqueueAgentAudit(hub: HubDB, row: AgentAuditRow): void {
   const queue = queues.get(hub); if (!queue) throw new Error("审计未初始化");
   persist(queue, row); queue.rows.set(row[0], row); flushAgentAudit(hub); retry(hub, queue);
 }
+/** A renamed project leaves its old and new names in the audit row. They are user content, so they go when search words do. */
+const eraseNames = `UPDATE agent_reads SET args=json_remove(args,'$.before_name','$.after_name')
+  WHERE kind='project_rename' AND json_type(args,'$.before_name') IS NOT NULL`;
 export function expireAuditQueries(hub: HubDB, now: number): void {
   // 审计时间统一使用 UTC ISO 字符串。
   hub.db.prepare("UPDATE agent_reads SET args=json_remove(args,'$.q') WHERE kind='search' AND at<=? AND json_type(args,'$.q') IS NOT NULL")
     .run(auditQueryExpiry(now));
+  hub.db.prepare(`${eraseNames} AND at<=?`).run(auditQueryExpiry(now));
 }
 
 /** 与原始记录删除共用数据库事务，清理加密暂存并阻止其他连接重放旧词。 */
 export function eraseAuditQueries(hub: HubDB): void {
   hub.db.prepare("UPDATE agent_reads SET args=json_remove(args,'$.q') WHERE kind='search' AND json_type(args,'$.q') IS NOT NULL").run();
+  hub.db.prepare(eraseNames).run();
   hub.db.prepare(`INSERT INTO distill_state(k,v) VALUES ('audit_query_erased_at',json_quote(?))
     ON CONFLICT(k) DO UPDATE SET v=excluded.v`).run(new Date().toISOString());
   const queue = queues.get(hub); if (!queue) return;

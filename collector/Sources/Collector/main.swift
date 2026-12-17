@@ -19,14 +19,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     toggles = SourceToggles(store: settings)
     // Restore before registering any input, including a launchd takeover.
     if let deadline = settings.object(forKey: Self.pauseKey) as? Date {
-      if deadline > pauseClock() { pausedUntil = deadline }
-      else { settings.set(nil, forKey: Self.pauseKey) }
+      if deadline > pauseClock() { pausedUntil = deadline; pausedByCommand = settings.object(forKey: Self.commandPauseKey) as? Bool == true }
+      else { settings.set(nil, forKey: Self.pauseKey); settings.set(nil, forKey: Self.commandPauseKey) }
     }
     self.screenExclusions = ScreenExclusionStore(directory: config.dataDir)
     self.pauseClock = pauseClock
     self.pauseCalendar = pauseCalendar
   }
-  private static let pauseKey = "capture.pausedUntil"
+  private static let pauseKey = "capture.pausedUntil", commandPauseKey = "capture.pausedByCommand"
   let toggles: SourceToggles
   lazy var sources = DataSourceRegistry(toggles: toggles)
   lazy var remoteAccess = RemoteDeviceAccess(dataDirectory: config.dataDir, writeGate: switchWriteGate)
@@ -382,8 +382,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   private var widgetPublisher: WidgetSnapshotPublisher?
-  private var readyForTimelineURL = false
-  private var pendingTimelineDay: Date?
+  private var readyForLink = false
+  private var pendingLink: TacitLink?
   /// What the WeChat window reader recorded lately, so a chat forwarded from this Mac can be recognized.
   private let weChatRecentReads = WeChatRecentReads()
   @MainActor private lazy var weChatImport = WeChatImportWindow(
@@ -453,6 +453,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var captureInFlight = false
   private var isTerminating: Bool { lifecycleLock.withLock { terminatingFlag } }
   var pausedUntil: Date?
+  /// The tacit command may end a pause it started. One the user started is theirs to end.
+  private(set) var pausedByCommand = false
+  @MainActor private lazy var commands = LocalNotification("command")
+  private var lastCommand: [String: Any]?
   private var awaitingHistoryChoice = false
   private var captureStateReady = false
   lazy var captureStatePublishing = CaptureStatePublishing(config: config)
@@ -548,6 +552,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       startRecordingCaptureState()
     }
     observeSummaryActivity()
+    observeCommands()
     updateIcon()
     MainActor.assumeIsolated {
       if config.allowsLocalHub { deviceDiscovery.refreshIfDue(api: api) }
@@ -607,7 +612,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // A sleeping display or locked screen alone must not suspend recording.
     ws.addObserver(self, selector: #selector(powerChanged(_:)), name: NSWorkspace.willSleepNotification, object: nil)
     ws.addObserver(self, selector: #selector(powerChanged(_:)), name: NSWorkspace.didWakeNotification, object: nil)
-    readyForTimelineURL = true
+    readyForLink = true
     MainActor.assumeIsolated { viewer.store.update.start() }
     // WeChat's "Other apps" is the macOS share menu; Tacit's share extension leaves the chat in this inbox.
     if let inbox = WeChatInbox.directory, let plugins = Bundle.main.builtInPlugInsURL,
@@ -619,9 +624,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       }
       ShareExtensionSetup.run(appex: appex) { DiagnosticLog.shared.record(.weChatForwardUnavailable(.shareExtension)) }
     }
-    if let day = pendingTimelineDay {
-      pendingTimelineDay = nil
-      MainActor.assumeIsolated { viewer.show(.timelineDay(day)) }
+    if let link = pendingLink {
+      pendingLink = nil
+      MainActor.assumeIsolated { viewer.show(.link(link)) }
     } else if !weChatImport.hasPending,
               awaitingHistoryChoice || LaunchWindowPolicy.opensWindow(source: launchSource, loginAt: LoginSession.consoleLoginDate(),
                                                                      firstPreparedAt: firstPreparedAt) {
@@ -709,9 +714,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   func application(_ application: NSApplication, open urls: [URL]) {
     let opened = WeChatImportOpenURLs(urls)
-    if let day = opened.timelineDay {
-      if readyForTimelineURL { MainActor.assumeIsolated { viewer.show(.timelineDay(day)) } }
-      else { pendingTimelineDay = day }
+    if let link = opened.link {
+      if readyForLink { MainActor.assumeIsolated { viewer.show(.link(link)) } }
+      else { pendingLink = link }
     }
     if !opened.archives.isEmpty {
       MainActor.assumeIsolated { weChatImport.receive(opened.archives) }
@@ -729,6 +734,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       loadedPanel?.close()
       NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
       summaryActivity.stop()
+      commands.stop()
       menuBarIcon.stop()
       if let item = statusItem {
         NSStatusBar.system.removeStatusItem(item)
@@ -1090,13 +1096,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
   }
 
-  private func applyPause(until: Date?, observedAt: Date) {
+  private func applyPause(until: Date?, observedAt: Date, byCommand: Bool = false) {
     let wasPaused = pausedUntil != nil
     pausedUntil = until
+    pausedByCommand = until != nil && byCommand
     toggles.store.set(until, forKey: Self.pauseKey)
+    toggles.store.set(pausedByCommand ? true : nil, forKey: Self.commandPauseKey)
     let isPaused = until != nil
     if wasPaused != isPaused { observeCaptureState(checkPermissions: false, at: observedAt) }
     sources.applyAll(paused: isPaused)
+  }
+
+  @MainActor private func observeCommands() {
+    _ = commands.observe(config.dataDir) { [weak self] in
+      guard let self, let command = self.commands.value.flatMap(TacitCommand.init) else { return }
+      Task { @MainActor in
+        let answer = await self.answer(command.action)
+        self.lastCommand = command.receipt(answer)
+        self.writeStatus()
+      }
+    }
+  }
+
+  /// AI tools run the tacit command, so it never shortens a pause and never ends one the user started: someone who
+  /// paused recording must not find it running again because a tool thought it should.
+  @MainActor func answer(_ action: TacitCommand.Action) async -> TacitCommand.Answer {
+    guard action == .report || !awaitingHistoryChoice else { return .notReady }
+    switch action {
+    case .report: return .done
+    case .pauseHour, .pauseTomorrow:
+      let byCommand = !paused || pausedByCommand, now = pauseClock()
+      let until = action == .pauseHour ? now.addingTimeInterval(3600) : ViewerTime.dayBounds(now, calendar: pauseCalendar).end
+      applyPause(until: max(until, pausedUntil ?? until), observedAt: now, byCommand: byCommand)
+      updateIcon()
+      return .done
+    case .resume:
+      guard !paused || pausedByCommand else { return .refused }
+      if paused { applyPause(until: nil, observedAt: pauseClock()); updateIcon() }
+      return .done
+    case .recentDeletion:
+      // The window may not have been opened since launch, and it is what normally finds out whether this Mac may delete.
+      await viewer.store.adminCheck.refresh(using: api)
+      guard viewer.store.recentDeletionBinding != nil else { return .unavailable }
+      viewer.show(.recentDeletion)
+      return .done
+    }
   }
   @objc func toggleSource(_ sender: NSMenuItem) {
     guard let id = sender.representedObject as? String else { return }
@@ -1173,6 +1217,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     let enabledSources = Dictionary(uniqueKeysWithValues: DataSourceCatalog.all.map { ($0.id, enabled($0.id)) })
     let capturePaused = pausedUntil != nil
+    var control: [String: Any] = [:]
+    if let pausedUntil { control = ["pausedUntil": LocalTime.iso(pausedUntil), "pausedByCommand": pausedByCommand] }
+    control["lastCommand"] = lastCommand
+    nonisolated(unsafe) let reported = control
     captureQueue.async { [self] in
       guard !isTerminating else { return }
       let nowDate = Date()
@@ -1191,8 +1239,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       s["axTrusted"] = AXIsProcessTrusted(); s["ocrEnabled"] = enabledSources["ocr"] ?? false; s["ocrGranted"] = ocr.granted
       s["sources"] = enabledSources
       s["paused"] = capturePaused; s["plugins"] = plugins.status()
+      s.merge(reported) { $1 }
       s["footprintMB"] = Int(footprintMB()); s["cpuSeconds"] = Int(cpuSeconds()); s["cpuMs"] = CPUMeter.snapshot()
-      s["time"] = timeText
+      s["time"] = timeText; s["pid"] = ProcessInfo.processInfo.processIdentifier
       if enabledSources["audio"] == true {
         s["micQuietLevels"] = audio.microphoneQuietLevels().json
         if !capturePaused { s["audioCapture"] = audio.captureReport().json }

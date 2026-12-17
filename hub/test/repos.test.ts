@@ -236,7 +236,7 @@ async function verifyProjectRemoval(call: (token: string) => Promise<Response>, 
   expect((await context(repo)).text).toContain("合成线程摘要");
   const denied = await call(agentToken);
   expect(denied.status).toBe(403);
-  expect(await denied.json()).toEqual({ error: "此令牌仅允许 AI 查询与追加" });
+  expect(await denied.json()).toEqual({ error: "此令牌仅允许给 AI 工具的操作" });
   expect(store.project("main")).not.toBeNull();
 
   const removed = await call(ctx.config.token);

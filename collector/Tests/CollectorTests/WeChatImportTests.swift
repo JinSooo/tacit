@@ -78,9 +78,9 @@ import Testing
     let text = URL(fileURLWithPath: "/fictional/readme.txt")
     let now = Date(timeIntervalSince1970: 1_800_000_000)
     let opened = WeChatImportOpenURLs([first, remote, link, text, second], now: now)
-    #expect(opened.timelineDay == WidgetSnapshot.timelineDate(from: link))
+    #expect(opened.link == TacitLink(link))
     #expect(opened.archives == [first, second])
-    #expect(WeChatImportOpenURLs([future, link, second], now: now).timelineDay == nil)
+    #expect(WeChatImportOpenURLs([future, link, second], now: now).link == nil)
     #expect(WeChatImportOpenURLs([future, link, second], now: now).archives == [second])
     #expect(WeChatImportOpenURLs([remote, text], now: now).archives.isEmpty)
   }

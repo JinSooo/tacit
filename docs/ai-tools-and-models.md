@@ -24,7 +24,7 @@ Open **Settings › AI** on Mac or **Settings › AI tools** on Windows to manag
 - **Claude Desktop** (Mac & Windows)
 - **Antigravity** (Mac)
 
-Connecting registers Tacit’s MCP service. On Mac, Claude Code and Codex also get a Tacit skill and access to six commands. Tacit removes its own legacy session hooks, leaves unrelated hooks alone and keeps a backup of the configuration.
+Connecting registers Tacit’s MCP service. On Mac, Claude Code, Codex, and Antigravity also get a Tacit skill and access to six commands. Tacit removes its own legacy session hooks, leaves unrelated hooks alone and keeps a backup of the configuration.
 
 When your goals or constraints could change a recommendation, Tacit prompts the assistant to check your own words before asking you to repeat them. This guidance travels with MCP even without the skill. After a project lookup or a search or timeline request with a project directory, subsequent searches and timeline requests on the same MCP connection reuse the latest directory. Unassigned records can be missed. For a review across projects, ask for it explicitly. The assistant can then use `scope="all"` without a directory for that request. This leaves the project for later requests unchanged.
 
@@ -34,7 +34,7 @@ Ask the assistant to find a record you know exists. Check the read history under
 
 ### Other MCP-compatible AI tools
 
-On Mac, connected tools can look up non-private records and add entries. Their model providers may receive query results.
+On Mac, connected tools can look up non-private records, add entries, and [act for you in Tacit](#acting-for-you-in-tacit-mac). Their model providers may receive query results.
 
 On Mac, **Other AI tools** can open the official install prompt in [TRAE China](https://docs.trae.cn/ide_mcp-server-install-links) or [VS Code](https://code.visualstudio.com/api/extension-guides/ai/mcp) for the bundled local runtime. Review the paths and confirm in the client. Opening a link does not confirm installation. For manual setup, choose **MCP JSON** or **Command and arguments**.
 
@@ -71,9 +71,28 @@ The next request **adds a new record**. Use it only when you want to save the di
 Save the key conclusions from this discussion to my Tacit history.
 ```
 
+### Acting for you in Tacit (Mac)
+
+On a Mac, AI tools that can run terminal commands, such as Claude Code, Codex, and Antigravity, can also take care of small things in Tacit when you ask. They use the `tacit` command that comes with the app, so there is nothing to set up.
+
+| You can say | Tacit will |
+| --- | --- |
+| “What haven’t I finished?” | List tasks in progress or paused, in the current project unless you ask for all. Archived tasks are left out |
+| “Mark this task as done” | Finish, reopen, or abandon the task |
+| “Rename this project to…” | Change the project’s name |
+| “Organize today now” | Do the same as **Organize now**. This uses your model quota |
+| “Pause recording for an hour” | Pause for an hour or until tomorrow, then start again by itself. **Nothing that happens during a pause is recorded, and it can’t be added later** |
+| “Open yesterday’s meeting in Tacit” | Open a day, meeting, task, project, or original in the Tacit window |
+
+Deleting stays with you. An AI tool can open **Delete recent records**. You pick the last 15 minutes, 1 hour, or 3 hours there, then confirm. If you paused recording yourself, only you can resume it. Settings, sources, and private records are out of reach.
+
+Everything a tool changes is listed under **Settings › Privacy › What AI has read**. If something looks wrong, ask the tool to undo it.
+
+Codex runs commands in a sandbox that can’t reach Tacit. When it asks to run a `tacit` command outside the sandbox, approve the request.
+
 ### Permissions and audit trail
 
-AI tools connect using an automatically issued restricted identity. They can query history and append records when asked, but cannot modify existing records, delete data, or change settings. Every query and append is recorded in **Settings › Data & Maintenance › Run log** on Mac (**Settings › Maintenance › Run log** on Windows), including the client name and project context. On Mac, **Settings › Privacy › What AI has read** opens the read history directly.
+AI tools connect using an automatically issued restricted identity. They can query history, append records, and make the changes above when asked. They cannot rewrite existing records, delete data, or change settings. Every query and change is recorded in **Settings › Data & Maintenance › Run log** on Mac (**Settings › Maintenance › Run log** on Windows), including the client name and project context. On Mac, **Settings › Privacy › What AI has read** opens the read history directly.
 
 > [!NOTE]
 > When your Mac or Windows PC is connected to a remote background service, AI tools communicate with it directly over encrypted HTTP. If your connection currently works only through a relay mailbox (no direct route), AI tool queries are unavailable until direct connectivity is restored.

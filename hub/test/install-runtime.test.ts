@@ -184,6 +184,23 @@ test.skipIf(process.platform === "win32")("An upgrade adds the start options to 
   expect(readFileSync(dsh, "utf8")).toBe(off);
 });
 
+// Antigravity does not show the model the MCP instructions, so a connection from before the skill could not act in Tacit.
+test.skipIf(process.platform === "win32")("An upgrade gives a connected Antigravity the skill once, and never brings back a deleted one", () => {
+  const home = temp(), runtime = join(home, "runtime"), bun = join(home, "bun"), skill = join(home, ".gemini/config/skills/tacit/SKILL.md");
+  const upgrade = (antigravitySkill: boolean) => relocateInstall(runtime, bun, home, () => {}, { env: {}, antigravitySkill });
+  expect(upgrade(true)).toEqual([]); // Not connected, so nothing to add it to.
+  write(join(home, ".gemini/config/mcp_config.json"), { mcpServers: { tacit: { command: bun, args: [...start, join(runtime, "hub/src/cli.ts"), "mcp", "--tool", "antigravity"] } } });
+  expect(upgrade(true)).toEqual([skill]);
+  expect(readFileSync(skill, "utf8")).toBe(tacitSkill(["<!-- Tacit created the skill directory -->", "<!-- Tacit created the skills directory -->"]));
+  write(skill, readFileSync(skill, "utf8") + "An older edition\n");
+  expect(upgrade(false)).toEqual([skill]);
+  rmSync(skill);
+  expect(upgrade(false)).toEqual([]);
+  expect(existsSync(skill)).toBe(false);
+  // The other two tools have had the skill since it existed, so a missing one was deleted.
+  expect([".claude", ".codex"].filter(folder => existsSync(join(home, folder)))).toEqual([]);
+});
+
 // Claude Code saves ~/.claude.json all the time, also while an upgrade is running.
 test("An upgrade keeps what a running AI tool saved after the file was read", () => {
   const home = temp(), claude = join(home, ".claude.json");

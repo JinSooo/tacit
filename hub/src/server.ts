@@ -6,6 +6,8 @@ import { logFailure } from "./diagnostics.ts";
 import { BusyResponses, isDatabaseBusy } from "./db-busy.ts";
 import { AudioStore } from "./audio.ts";
 import { AgentReads } from "./agent.ts";
+import { agentAction } from "./agent-actions.ts";
+import { isAgentAction, isAgentRead } from "./agent-operations.ts";
 import { ask } from "./ask.ts";
 import { DistillStore, type Fact } from "./distill/store.ts";
 import { DistillRequests } from "./distill/requests.ts";
@@ -118,8 +120,10 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
     const admin = authorized(request, token);
     const agent = !!options.agentToken && authorized(request, options.agentToken);
     if (!admin && !agent) return Response.json({ error: "需要有效的 Bearer token" }, { status: 401 });
-    if (!admin && !(method === "GET" && /^\/v1\/agent\/(now|get|search|timeline|context)$/.test(url.pathname)
-      || method === "POST" && url.pathname === "/v1/agent/append")) return Response.json({ error: "此令牌仅允许 AI 查询与追加" }, { status: 403 });
+    const agentKind = /^\/v1\/agent\/([a-z_]+)$/.exec(url.pathname)?.[1] ?? "";
+    if (!admin && !(method === "GET" && isAgentRead(agentKind) || method === "POST" && (agentKind === "append" || isAgentAction(agentKind)))) {
+      return Response.json({ error: "此令牌仅允许给 AI 工具的操作" }, { status: 403 });
+    }
     let payload: Promise<unknown> | undefined;
     const readJSON = () => payload ??= request.json().catch(() => { throw new InputError("请求体必须是 JSON"); });
     const operationName = localOperationName(method, url.pathname);
@@ -151,6 +155,11 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
       }
       if (method === "GET" && url.pathname.startsWith("/v1/agent/")) return await new AgentReads(db).handle(url.pathname.slice("/v1/agent/".length),url.searchParams);
       if (method === "POST" && url.pathname === "/v1/agent/append") return new AgentReads(db).append(url.searchParams,await readJSON());
+      const agentChange = method === "POST" && url.pathname.startsWith("/v1/agent/") ? url.pathname.slice("/v1/agent/".length) : "";
+      if (isAgentAction(agentChange)) {
+        const result = agentAction(new AgentReads(db), agentChange, url.searchParams, await readJSON());
+        return Response.json(result.body, { status: result.status });
+      }
       if (method === "GET" && url.pathname === "/v1/status") return Response.json(statusSnapshot(url.searchParams.get("source_device") ?? undefined));
       if (method === "GET" && url.pathname === "/v1/operations/capabilities") return Response.json(recentOperationCapabilities, {headers:{"Cache-Control":"no-store"}});
       if (method === "POST" && url.pathname === "/v1/operations/publish") {

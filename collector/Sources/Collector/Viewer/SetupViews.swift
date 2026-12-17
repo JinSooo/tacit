@@ -26,7 +26,7 @@ struct AgentToolState: Decodable, Identifiable, Equatable {
   }
   var latestQuery: Query? = nil
   var shouldConnect: Bool { installed && !connected }
-  var includesSkill: Bool { ["codex", "claude-code"].contains(id) }
+  var includesSkill: Bool { ["codex", "claude-code", "antigravity"].contains(id) }
 
   var action: String {
     if !installed { return L10n.text(zh: "管理", en: "Manage") }
@@ -405,8 +405,8 @@ struct AgentToolRows: View {
 private struct AgentAccessNote: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text(L10n.text(zh: "可查询非私密记录，也可以追加记录。不能修改或删除已有记录。",
-                     en: "Can search non-private records and add entries. Cannot edit or delete existing records."))
+      Text(L10n.text(zh: "可查询非私密记录，也能按你说的追加记录、标完成、改项目名、暂停记录。不能改写或删除已有记录。",
+                     en: "Can search non-private records. When you ask, it can add entries, finish tasks, rename projects, or pause recording. Cannot rewrite or delete existing records."))
       Text(L10n.text(zh: "查到的内容可能发给这个工具使用的模型服务商。", en: "Results may be sent to the tool’s model provider."))
         .foregroundStyle(Palette.muted)
     }.fixedSize(horizontal: false, vertical: true)

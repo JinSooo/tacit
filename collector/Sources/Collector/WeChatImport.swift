@@ -24,12 +24,13 @@ import Foundation
 }
 
 struct WeChatImportOpenURLs {
-  let timelineDay: Date?
+  let link: TacitLink?
   let archives: [URL]
 
   init(_ urls: [URL], now: Date = .now) {
-    let day = urls.lazy.compactMap { WidgetSnapshot.timelineDate(from: $0) }.first
-    timelineDay = day.flatMap { $0 <= now ? $0 : nil }
+    link = urls.lazy.compactMap { TacitLink($0) }.first.flatMap {
+      if case .day(let day, _) = $0, day > now { nil } else { $0 }
+    }
     archives = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "zip" }
   }
 }
