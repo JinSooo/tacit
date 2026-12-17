@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-function planFor(changed: Record<string, string>, existing: Record<string, string> = {}) {
+function planFor(changed: Record<string, string | null>, existing: Record<string, string> = {}, commitChanges = false) {
   const home = mkdtempSync(join(tmpdir(), "tacit-affected-"));
   const cwd = join(home, "repo");
   const run = (...cmd: string[]) => {
@@ -11,11 +11,19 @@ function planFor(changed: Record<string, string>, existing: Record<string, strin
     if (result.exitCode !== 0) throw new Error(result.stderr.toString());
     return result.stdout.toString();
   };
-  function write(files: Record<string, string>) {
+  function write(files: Record<string, string | null>) {
     for (const [path, text] of Object.entries(files)) {
+      if (text === null) {
+        rmSync(join(cwd, path));
+        continue;
+      }
       mkdirSync(dirname(join(cwd, path)), { recursive: true });
       writeFileSync(join(cwd, path), text);
     }
+  }
+  function commit(message: string) {
+    run("git", "add", "-A");
+    run("git", "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", message);
   }
   try {
     mkdirSync(join(cwd, "scripts"), { recursive: true });
@@ -25,9 +33,10 @@ function planFor(changed: Record<string, string>, existing: Record<string, strin
     }
     write(existing);
     run("git", "init", "-q", "-b", "main");
-    run("git", "add", ".");
-    run("git", "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "Fixture");
+    commit("Fixture");
+    if (commitChanges) run("git", "switch", "-qc", "change");
     write(changed);
+    if (commitChanges) commit("Change");
     return run(process.execPath, script);
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -64,6 +73,21 @@ test("类型引用交给 tsc，同一路径的运行时读取和间接导入仍�
   expect(plan).not.toContain("types.test.ts");
   expect(plan).toContain("read.test.ts");
   expect(plan).toContain("load.test.ts");
+});
+
+test("删除 TypeScript 源码仍选到运行时引用方，并跳过同名文件和类型引用", () => {
+  const plan = planFor({ "hub/src/item.ts": null, "deleted.test.ts": null }, {
+    "hub/src/item.ts": "export const value = 1;",
+    "item.ts": "export const value = 2;",
+    "read.ts": 'export const read = () => import("./hub/src/item.ts");',
+    "runtime.test.ts": 'import "./read.ts";',
+    "types.test.ts": 'import type { value } from "./hub/src/item.ts";',
+    "unrelated.test.ts": 'import "./item.ts";',
+    "deleted.test.ts": 'import "./hub/src/item.ts";',
+  });
+  expect(plan).toContain("tsc --noEmit");
+  expect(plan).toContain("runtime.test.ts");
+  expect(plan).not.toMatch(/types\.test\.ts|unrelated\.test\.ts|deleted\.test\.ts/);
 });
 
 const android = "android/app/src";
@@ -138,4 +162,46 @@ func verifyReply(kind: String) {}
   }
   expect(plan).not.toContain("unrelatedHelper");
   expect(plan).not.toContain("unrelatedCase");
+});
+
+test("删除 Swift 源码用删除前的声明选测，未找到引用时按模块选测", () => {
+  const file = "collector/Sources/CollectorCore/Draft.swift";
+  const reference = "collector/Tests/CollectorCoreTests/KeepTests.swift";
+  const sameTarget = "collector/Tests/CollectorCoreTests/OtherTests.swift";
+  const otherTarget = "collector/Tests/UnknownTests/UnrelatedTests.swift";
+  const existing = {
+    [file]: "struct SavedDraft {}",
+    [reference]: "@Test func keepsDraft() { _ = SavedDraft() }",
+    [sameTarget]: "@Test func keepsOtherDraft() {}",
+    [otherTarget]: "@Test func unrelatedCase() { _ = SavedDraft() }",
+  };
+  for (const committed of [false, true]) {
+    const plan = planFor({ [file]: null }, existing, committed);
+    expect(plan).toContain("./swift.sh test --filter");
+    expect(plan).toContain("keepsDraft");
+    expect(plan).not.toMatch(/keepsOtherDraft|unrelatedCase/);
+  }
+  const fallback = planFor({ [file]: null }, { ...existing, [reference]: "@Test func keepsDraft() {}" });
+  expect(fallback).toContain("keepsDraft|keepsOtherDraft");
+  expect(fallback).not.toContain("unrelatedCase");
+});
+
+test("删除 Swift 源码没有剩余测试可选时跑构建，删除测试也跑构建", () => {
+  for (const file of ["collector/Sources/CollectorCore/Draft.swift", "collector/Tests/CollectorCoreTests/DraftTests.swift"]) {
+    const plan = planFor({ [file]: null }, { [file]: "@Test func removedCase() {}" });
+    expect(plan, file).toContain("./swift.sh build");
+    expect(plan).not.toContain("removedCase");
+  }
+});
+
+test("删除共享样例仍选中读取它的 Swift 和 Bun 测试", () => {
+  const file = "schema/fixtures/draft.json";
+  const plan = planFor({ [file]: null }, {
+    [file]: "{}",
+    "collector/Tests/CollectorCoreTests/DraftTests.swift": '@Test func readsDraft() { _ = "draft.json" }',
+    "draft.test.ts": 'Bun.file("schema/fixtures/draft.json").json();',
+  });
+  expect(plan).toContain("readsDraft");
+  expect(plan).toContain("draft.test.ts");
+  expect(plan).toContain(":app:testDebugUnitTest");
 });
