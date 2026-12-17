@@ -394,12 +394,12 @@ export class AgentReads {
     const pausedAfter = now - PAUSED_CONTEXT_MS;
     const empty = { value: { text: "", project_id: project.id, tokens_est: 0 }, ids: [], threads: [] };
     // 带入已整理的公开事项；有其他来源且最新修正为私密时，也不能把它误作公开依据。
-    const threads = this.hub.db.prepare(`SELECT t.* FROM threads t WHERE t.project_id=? AND (t.domain IS NULL OR t.domain='work')
+    const threads = this.hub.db.prepare<[string, number], Thread>(`SELECT t.* FROM threads t WHERE t.project_id=? AND (t.domain IS NULL OR t.domain='work')
       AND (t.status='active' OR (t.status='paused' AND t.last_ms>=?)) AND COALESCE(trim(t.brief),'')<>''
       AND (NOT EXISTS(SELECT 1 FROM assignments a WHERE a.thread_id=t.id)
         OR EXISTS(SELECT 1 FROM assignments a JOIN frame_records fr ON fr.frame_id=a.frame_id JOIN records r ON r.id=fr.record_id
           WHERE a.thread_id=t.id AND ${publicRecord}))
-      ORDER BY COALESCE(t.last_ms,0) DESC,t.id DESC`).iterate(project.id, pausedAfter) as Iterable<Thread>;
+      ORDER BY COALESCE(t.last_ms,0) DESC,t.id DESC`);
     const includeEvidence = options?.includeEvidence !== false;
     const pending = new Set<string>();
     const entries: { thread: Thread & { open: string[] }; text: string }[] = [];
@@ -434,8 +434,8 @@ export class AgentReads {
         if (estimateTokens([...heading, projectGap, ...refs.map(r => r.text), text].join("\n")) <= limit) refs.push({ id, text });
       }
     }
-    // 先留原文入口，再按原有顺序保留放得下的最新摘要。
-    for (const thread of threads) {
+    // 先留原文入口，再按原有顺序保留放得下的最新摘要。到这里才打开逐行读取，上面的查询出错时不会留下没关的读取。
+    for (const thread of threads.iterate(project.id, pausedAfter)) {
       if (options?.thread && !options.thread(thread)) continue;
       entries.push(entry(thread));
       if (estimateTokens(render()) <= limit) continue;

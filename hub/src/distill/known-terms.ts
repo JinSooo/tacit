@@ -135,14 +135,14 @@ function replacementTerm(previous: string, next: string) {
 }
 
 function addCorrections(hub: HubDB, add: Add) {
+  const rejected = hub.db.prepare<[string, string], { denied: number }>(`SELECT 1 denied FROM frame_records fr
+    JOIN frame_rejections x ON x.frame_id=fr.frame_id WHERE fr.record_id=? AND x.thread_id=? LIMIT 1`);
   const corrected = hub.db.prepare<[], { previous: string; next: string; evidence: string; thread: string | null; at: string }>(`SELECT
       old.text previous,f.text next,f.evidence,f.thread_id thread,f.created_at at
     FROM facts old JOIN facts f ON f.id=old.superseded_by LEFT JOIN threads t ON t.id=f.thread_id
     WHERE f.origin='user' AND f.invalid_at IS NULL AND old.invalid_at IS NOT NULL
     AND f.kind=old.kind AND f.thread_id IS old.thread_id AND f.project_id IS old.project_id AND f.evidence=old.evidence
     AND (f.thread_id IS NULL OR t.status NOT IN ('archived','abandoned'))`).iterate();
-  const rejected = hub.db.prepare<[string, string], { denied: number }>(`SELECT 1 denied FROM frame_records fr
-    JOIN frame_rejections x ON x.frame_id=fr.frame_id WHERE fr.record_id=? AND x.thread_id=? LIMIT 1`);
   for (const { previous, next, evidence, thread, at } of corrected) {
     const term = replacementTerm(previous, next);
     if (!term || redactString(next).text !== next) continue;

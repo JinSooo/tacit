@@ -402,7 +402,7 @@ function readWindow(hub: HubDB, start: number, end: number, lang: Lang, initial:
       AND r.sensitivity<>'private' AND NOT ${privateLineage('c.id')} AND ${eligibleDistillRoot} AND ${notApprovalReviewSql}
       ${draft?.excludeIgnored ? "AND COALESCE(f.status,'')<>'ignored'" : ""}
       ${only ? "AND r.id IN (SELECT value FROM json_each(?))" : ""}
-    ORDER BY r.t_start_ms,r.id`).iterate(...reviewWindowArgs(queryStart, end), ...only ?? []);
+    ORDER BY r.t_start_ms,r.id`);
   // Repeated labels share one redaction within this read. Never cache bodies,
   // excerpts, or results across reads.
   const labels = new Map<string, string>();
@@ -424,7 +424,8 @@ function readWindow(hub: HubDB, start: number, end: number, lang: Lang, initial:
   const aliases = chatAliases(hub, "distill");
   const windowStart = queryStart;
   const evidenceStart = Math.max(windowStart, cutoff === undefined ? start : cutoff + 1);
-  for (const row of rows) {
+  // 到这里才打开逐行读取：它一创建就占住连接，没走进循环就出错的话没人关它，后台从此写不进任何东西，直到重启。
+  for (const row of rows.iterate(...reviewWindowArgs(queryStart, end), ...only ?? [])) {
     let context = row.context ? JSON.parse(row.context) as Parameters<typeof frameKey>[0]["context"] : undefined;
     let copyKey: string | undefined, readChat: string | undefined;
     if (isWeChatSource(row.source) && context?.chat) {

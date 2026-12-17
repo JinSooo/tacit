@@ -75,6 +75,27 @@ test("audio sync 撞锁跳过维护仍可读，解锁后补建声纹待确认", 
   } finally { ctx.cleanup(); }
 });
 
+// 逐行读取一创建就占住连接，没走进循环就出错的话没有人关它。2026-12-17 在虚拟机里，启动时读草稿正好碰上整理进程写库，
+// 此后所有写入都失败，直到后台重启。
+test("读草稿读到一半撞锁，解锁后仍能写入", async () => {
+  const ctx = lockedSetup();
+  const original = ctx.db.db.prepare;
+  try {
+    ctx.db.ingest([fixture()]);
+    let locked = false;
+    ctx.db.db.prepare = function (this: typeof ctx.db.db, sql: string) {
+      const statement = original.call(this, sql);
+      if (!locked && sql.includes("AS effective_title")) { ctx.other.db.exec("BEGIN EXCLUSIVE"); locked = true; }
+      return statement;
+    } as typeof original;
+    expect((await ctx.call("/v1/days/2026-11-08")).status).toBe(503);
+    expect(locked).toBe(true);
+    ctx.db.db.prepare = original;
+    ctx.other.db.exec("ROLLBACK");
+    expect((await ctx.call("/v1/ingest", { device: "mac", records: [fixture()] })).status).toBe(200);
+  } finally { ctx.db.db.prepare = original; ctx.cleanup(); }
+});
+
 test("Agent 读取的内部 catch 和顶层 catch 都识别扩展忙码，其他异常仍为 500", async () => {
   const ctx = lockedSetup();
   const original = ctx.db.db.prepare;
