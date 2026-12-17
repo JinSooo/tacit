@@ -1096,6 +1096,24 @@ func explicitRecoveryTranscribesOnlySelectedRetainedAudio(exhausted: Bool) async
   #expect(try store.conversations(readOnly: true).first { $0.id == meta.id }?.status == .done)
 }
 
+@Test func priorityDropsOnlyAfterEveryNewTranscriptIsSaved() async throws {
+  let samples = [Float](repeating: 0.1, count: 96000)
+  let (root, store, _) = try fixture([samples], encode: { _ in Data([1, 2, 3]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  var second = AudioMetadata(start: Date().addingTimeInterval(-3600))
+  let start = AudioPolicy.date(second.t_start)!
+  second.segments = [AudioSegment(file: "mic-0001.enc", track: .mic, start: start, end: start.addingTimeInterval(6), dbfs: -20)]
+  try store.writeSegment(Data([1, 2, 3]), file: "mic-0001.enc", meta: second)
+  second.t_end = LocalTime.iso(start.addingTimeInterval(6))
+  try second.transition(to: .closed, at: Date()); try store.writeMetadata(second)
+  let hub = FakeHub()
+  var saved: [Int] = []
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { _ in samples },
+                      newRecordingsDone: { saved.append(hub.records.count) }) { FakeModels() }
+  #expect(try await worker.run() == 0)
+  #expect(saved == [2])
+}
+
 @Test func settledSpeakerCacheIsRecognizedWithoutDecoding() throws {
   var cache = SpeakerCache(segments: [], windows: [], speakers: [], hub: [])
   func settled(_ cache: SpeakerCache) throws -> Bool { SpeakerCache.isSettled(try JSONEncoder().encode(cache)) }

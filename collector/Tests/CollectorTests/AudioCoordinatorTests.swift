@@ -63,6 +63,25 @@ import CollectorCore
   #expect(FileManager.default.fileExists(atPath: marker.path))
 }
 
+// 2026-12-17：转写进程以前按系统最低档启动，电脑一忙，1 段录音要 14 秒，现在 3 秒。
+@Test func transcriptionIsNotStartedAtTheLowestSystemPriority() throws {
+  func priority(_ process: Process) throws -> Int {
+    let output = Pipe()
+    process.standardOutput = output
+    try process.run()
+    process.waitUntilExit()
+    let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    return try #require(Int(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+  }
+  let shell = URL(fileURLWithPath: "/bin/sh"), report = ["-c", "ps -o pri= -p $$"]
+  let worker = AudioCoordinator.workerProcess(shell)
+  worker.arguments = report
+  let lowest = Process()
+  lowest.executableURL = URL(fileURLWithPath: "/usr/sbin/taskpolicy")
+  lowest.arguments = ["-b", shell.path] + report
+  #expect(try priority(worker) > priority(lowest))
+}
+
 @Test func recoverySignalsAreDistinctFromExpiredAndSilentWorkerExits() throws {
   for signal in [SIGBUS, SIGSEGV, SIGPIPE] {
     #expect(throws: RecordingRecoveryError.unavailable) {

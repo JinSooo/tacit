@@ -122,6 +122,7 @@ package final class MusicTaggerProcess: MusicTagging {
   private func start() throws -> Session {
     let process = Process(), input = Pipe(), output = Pipe()
     process.executableURL = executable
+    process.qualityOfService = .utility
     process.arguments = ["--tag-music", directory.path]
     process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice
     let readFD = fcntl(output.fileHandleForReading.fileDescriptor, F_DUPFD_CLOEXEC, 3)

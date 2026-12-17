@@ -21,6 +21,8 @@ class AudioBoundaryTest {
     private val detectors = mutableListOf<SampleSpeechDetector>()
     private val pendingWrites = PendingAudioWrites()
     private var onsetSamples = 1
+    /** False leaves the last block unanalyzed, as when the process dies before it gets there. */
+    private var quietEnds = true
 
     private val anchorId = disk.addClip(at - 30_000, FloatArray(block) { 3f })
 
@@ -49,7 +51,7 @@ class AudioBoundaryTest {
     }): DeferredAudioAnalysis? {
         val engine = object : SpeechEngine {
             override fun segments(pcm: FloatArray): List<VoiceSegment> = error("Expected streaming analysis")
-            override fun detector() = SampleSpeechDetector(onsetSamples).also { detectors += it }
+            override fun detector() = SampleSpeechDetector(onsetSamples, quietEnds).also { detectors += it }
             override fun embedding(samples: FloatArray) = voice
             override fun transcribe(samples: FloatArray): String {
                 decoded += samples.copyOf()
@@ -171,6 +173,62 @@ class AudioBoundaryTest {
         assertTrue(published.single().body.endsWith("amber notebook"))
     }
 
+    // 2026-12-17: 30 of the 37 seconds between a saved block and its text were spent waiting for the next block,
+    // even when the speaker had already finished.
+    @Test fun aBlockThatEndsInSilenceIsTranscribedWithoutWaitingForItsSuccessor() {
+        val first = capture(at, FloatArray(block).apply { fill(1f, 20 * SAMPLE_RATE, 25 * SAMPLE_RATE) }, captured = elapsed)
+        assertNull(process())
+        assertEquals(first.audioClipId(), published.single().clipId)
+        assertEquals(5 * SAMPLE_RATE, decoded.single().size)
+
+        elapsed += 30_000
+        next(length = SAMPLE_RATE)
+        assertNull(process())
+        assertEquals(listOf(5 * SAMPLE_RATE, SAMPLE_RATE), decoded.map { it.size })
+        assertTrue(published.last().body.endsWith("notebook"))
+    }
+
+    @Test fun aSentenceJustBegunAtTheEndStillWaitsForTheRestOfIt() {
+        val first = capture(at, FloatArray(block).apply {
+            fill(3f, 0, 5 * SAMPLE_RATE)
+            fill(1f, block - 1600)
+        }, captured = elapsed)
+        assertEquals(first.audioClipId(), process()?.clipId)
+        assertTrue(published.isEmpty())
+        next(length = SAMPLE_RATE)
+        process()
+        assertEquals(listOf(5 * SAMPLE_RATE, SAMPLE_RATE + 1600), decoded.map { it.size })
+        assertTrue(published.first().body.endsWith("amber notebook"))
+    }
+
+    @Test fun speechAcrossABlockClosedEarlyIsJoinedLikeAnyOther() {
+        val size = 12 * SAMPLE_RATE
+        capture(at, FloatArray(size).apply { fill(1f, size - 4800) }, captured = elapsed)
+        assertNotNull(process())
+        next(offset = 12_000)
+        process()
+        assertArrayEquals(FloatArray(9600) { if (it < 4800) 1f else 2f }, decoded.single(), 0f)
+        assertEquals(1, published.size)
+    }
+
+    @Test fun deletingASentenceAlsoRemovesATailThatWasAnalyzedAtOnce() {
+        for (transcribed in listOf(true, false)) {
+            markMe(transcribed)
+            val a = first()
+            elapsed += 30_000
+            val b = next()
+            assertNull(process())
+            assertTrue(b.getBoolean("analyzed"))
+            assertTrue(disk.exists(b.audioClipId()))
+            if (transcribed) disk.eraseRemoteRecords(setOf("wire-${a.audioClipId()}")) { "wire-$it" }
+            else assertEquals(DeleteConversationAudioResult.DELETED, disk.deleteConversationAudio(a.getString("conversation")))
+            disk.reload()
+            assertFalse(disk.exists(a.audioClipId()))
+            assertFalse(disk.exists(b.audioClipId()))
+            assertTrue(disk.clips().none { it.audioClipId() == b.audioClipId() })
+        }
+    }
+
     @Test fun timeoutOrStopFlushesEvenWithoutAnotherFile() {
         val first = first(length = SAMPLE_RATE)
         assertNotNull(process())
@@ -188,6 +246,7 @@ class AudioBoundaryTest {
     }
 
     @Test fun removingTheOwnerBeforeAnalyzingItsSuccessorDoesNotResurrectItsTail() {
+        quietEnds = false
         val first = first()
         elapsed += 30_000
         val next = next(length = SAMPLE_RATE)
@@ -285,6 +344,7 @@ class AudioBoundaryTest {
     }
 
     @Test fun liveConfirmationDoesNotAuthorizeOtherSpeechInAnUnanalyzedSuccessor() {
+        quietEnds = false
         val a = first()
         elapsed += 30_000
         val b = capture(at + 30_000, FloatArray(block).apply {
@@ -429,6 +489,7 @@ class AudioBoundaryTest {
     }
 
     @Test fun synchronizedRecordDeletionRemovesAnUnanalyzedSuccessorWithOnlyTheTailAndSilence() {
+        quietEnds = false
         val a = first()
         elapsed += 30_000
         val b = next()
@@ -478,6 +539,7 @@ class AudioBoundaryTest {
     }
 
     @Test fun deletingAnUntranscribedConversationDropsAnUnanalyzedSuccessorWithOnlyItsTail() {
+        quietEnds = false
         markMe(false)
         val a = first()
         elapsed += 30_000

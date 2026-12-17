@@ -817,6 +817,14 @@ final class AudioCoordinator: @unchecked Sendable {
       } catch { self.failure = "音频同步清理失败。" }
     }
   }
+  /// 用户在等这些字，所以不放在系统最低档：那一档只用能效核，电脑一忙就抢不到，143 段录音要 154 秒，
+  /// 这一档 30 秒（2026-12-17 实测）。仍排在前台应用后面；旧录音的整理由转写进程自己降到最低档。
+  static func workerProcess(_ executable: URL) -> Process {
+    let process = Process()
+    process.executableURL = executable
+    process.qualityOfService = .utility
+    return process
+  }
   private func launchWorker(deviceID: String? = nil, on route: HubBinding.Route,
                             refinement: String? = nil, recovery: RecordingRecoveryRequest? = nil, storage: AudioStore? = nil,
                             completion: ((Result<Void, Error>) -> Void)? = nil) {
@@ -826,12 +834,12 @@ final class AudioCoordinator: @unchecked Sendable {
     }
     do { try writeGate?.begin() } catch { completion?(.failure(error)); return }
     let dataDirectory = store.root.deletingLastPathComponent()
-    let process = Process(); process.executableURL = URL(fileURLWithPath: "/usr/sbin/taskpolicy")
+    let process = Self.workerProcess(workerURL)
     var env = ProcessInfo.processInfo.environment; env["RA_DATA_DIR"] = config.dataDir.path; process.environment = env
     var proxyPipes: (input: Pipe, output: Pipe, deviceID: String, session: HostDeviceSession)?
     if let deviceID, let deviceSession {
       let inPipe = Pipe(), outPipe = Pipe()
-      process.arguments = ["-b", workerURL.path, "--data-dir", dataDirectory.path, "--device", deviceID, "--transport", "stdio"]
+      process.arguments = ["--data-dir", dataDirectory.path, "--device", deviceID, "--transport", "stdio"]
       if route.remote != nil {
         process.arguments? += ["--models", config.dataDir.appendingPathComponent("models").path, "--remote-delivery", "yes"]
       }
@@ -840,7 +848,7 @@ final class AudioCoordinator: @unchecked Sendable {
       process.standardError = FileHandle.standardError
       proxyPipes = (inPipe, outPipe, deviceID, deviceSession)
     } else {
-      process.arguments = ["-b", workerURL.path, "--data-dir", config.dataDir.path, "--device", config.device, "--hub", config.hubURL.absoluteString]
+      process.arguments = ["--data-dir", config.dataDir.path, "--device", config.device, "--hub", config.hubURL.absoluteString]
       // 系统库也能往这个流输出，转写退出原因和积压量通过诊断日志及状态文件记录。
       process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.standardError  // worker 只写固定标签和计数，跟随主进程进 collector.log
     }

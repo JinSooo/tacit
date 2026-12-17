@@ -183,7 +183,8 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
             var end = index + 1
             while (end < clips.size && clips[end].canAttemptAudio() && !clips[end].getBoolean("analyzed") &&
                 continuousAudio(clips[end - 1], clips[end])) end++
-            val wait = if (end == clips.size) waitForNext(clips[end - 1]) else null
+            // Only a sentence still being spoken at the end can run on into the next file.
+            val wait = if (end == clips.size) waitForNext(clips[end - 1])?.takeUnless { endsQuietly(clips[end - 1]) } else null
             val deferred = wait?.let { DeferredAudioAnalysis(clips[end - 1].audioClipId(), it) }
             if (deferred != null) waitStage(clips[end - 1], AudioStage.NEXT_CLIP)
             if (deferred?.clipId == id) return deferred
@@ -205,6 +206,12 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         }
         return null
     }
+
+    /** A failure here keeps the old wait. The analysis itself meets and records the same failure later. */
+    private fun endsQuietly(clip: JSONObject): Boolean = try {
+        val pcm = readPcm(clip)
+        try { pcm != null && speech.detector()?.endsQuietly(pcm) == true } finally { pcm?.fill(0f) }
+    } catch (_: Exception) { false }
 
     private fun analyzeSingle(clip: JSONObject, ledger: AudioLedger, allowed: () -> Boolean) {
         val id = clip.audioClipId()

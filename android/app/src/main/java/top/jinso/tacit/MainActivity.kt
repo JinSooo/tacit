@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import top.jinso.tacit.ui.TacitRoot
 import top.jinso.tacit.ui.ProvideUiLocalization
 import top.jinso.tacit.ui.rememberTimelineClock
+import top.jinso.tacit.audio.AudioRuntime
 import top.jinso.tacit.audio.CallTrial
 
 class MainActivity : ComponentActivity() {
@@ -47,6 +48,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 app.sync.catchUp.foreground = true
+                AudioRuntime.watched = true
                 try {
                     app.sync.refreshTimeline(foreground = true)
                     while (true) {
@@ -55,6 +57,7 @@ class MainActivity : ComponentActivity() {
                     }
                 } finally {
                     app.sync.catchUp.foreground = false
+                    AudioRuntime.watched = false
                 }
             }
         }

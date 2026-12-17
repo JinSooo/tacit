@@ -6,6 +6,7 @@ internal const val MIN_VOICE_SAMPLES = SAMPLE_RATE / 2
 // is a backstop for speech that never falls below it; ordinary spans still end on silence.
 internal const val MAX_OPEN_VOICE_SAMPLES = 20 * SAMPLE_RATE
 private const val VAD_LOOKBACK = SAMPLE_RATE
+private const val VAD_WARM_UP_FRAMES = 16
 private const val VAD_REPLAY = (MIN_VOICE_SAMPLES / VAD_FRAME_SAMPLES + 2) * VAD_FRAME_SAMPLES
 
 internal data class DetectedSpeech(val start: Long, val samples: FloatArray)
@@ -16,6 +17,8 @@ internal interface SpeechDetector {
     fun next(): DetectedSpeech?
     fun reset()
     fun flush()
+    /** Whether [pcm] ends in silence, with no sentence still open or just beginning. Independent of [accept]. */
+    fun endsQuietly(pcm: FloatArray): Boolean = false
 }
 
 /** Frame assembly and sample coordinates are independent of encrypted file boundaries. */
@@ -28,7 +31,13 @@ internal class StreamingSpeech(private val detector: SpeechDetector) : AutoClose
     private var openAt: Long? = null
     val settledBefore: Long get() = (openAt ?: processed) - VAD_LOOKBACK
 
-    init { detector.reset() }
+    init {
+        detector.reset()
+        // Cold, the model misses up to 170 ms of a sentence that begins together with the audio. Half a second
+        // of silence first keeps its opening sound.
+        repeat(VAD_WARM_UP_FRAMES) { detector.accept(frame) }
+        origin = -VAD_WARM_UP_FRAMES * VAD_FRAME_SAMPLES.toLong()
+    }
 
     fun accept(pcm: FloatArray, from: Int, until: Int, onSpeech: (DetectedSpeech) -> Unit) {
         var offset = from

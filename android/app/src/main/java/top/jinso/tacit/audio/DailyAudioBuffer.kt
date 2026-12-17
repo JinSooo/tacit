@@ -1,6 +1,13 @@
 package top.jinso.tacit.audio
 
 import java.util.UUID
+import kotlin.math.sqrt
+
+/** Shorter blocks would multiply the saved files and records while someone reads along in a lively talk. */
+private const val MIN_WATCHED_SAMPLES = 10 * SAMPLE_RATE
+private const val LEVEL_SAMPLES = SAMPLE_RATE / 10
+private const val QUIET_LEVELS = 12
+private const val MIN_SOUND_LEVEL = 100.0
 
 /**
  * A read is tentative until the next output and microphone check. Even a full 30-second
@@ -34,15 +41,38 @@ internal class DailyAudioBuffer(
         used += count
     }
 
-    fun checkpoint() {
+    /** [watched]: Tacit is on screen, so a pause closes the block instead of leaving the words until it is full. */
+    fun checkpoint(watched: Boolean = false) {
         if (used == verified) return
         verified = used
         protect(pcm, verified, start, checkNotNull(run), firstFrame)
-        if (!full) return
-        save(pcm, start, checkNotNull(run), firstFrame, false)
+        if (full) save(pcm, start, checkNotNull(run), firstFrame, false)
+        else {
+            if (!watched || !paused()) return
+            val block = pcm.copyOf(used)
+            try { save(block, start, checkNotNull(run), firstFrame, false) } finally { block.fill(0) }
+        }
         firstFrame += used
         start += used * 1000L / SAMPLE_RATE
         reset()
+    }
+
+    /**
+     * At least half a second of sound, then over a second at a third of its loudness or less. A wrong guess only
+     * moves the boundary: speech that runs across it is joined the same way as across a full block.
+     */
+    private fun paused(): Boolean {
+        // Deleting one sentence needs every block to start on a whole millisecond.
+        if (used < MIN_WATCHED_SAMPLES || used % (SAMPLE_RATE / 1000) != 0) return false
+        val levels = DoubleArray(used / LEVEL_SAMPLES) { n ->
+            val from = used - (n + 1) * LEVEL_SAMPLES
+            var sum = 0.0
+            for (i in from until from + LEVEL_SAMPLES) sum += pcm[i].toDouble() * pcm[i]
+            sqrt(sum / LEVEL_SAMPLES)
+        }
+        val quiet = levels.take(QUIET_LEVELS).max()
+        val sound = levels.sortedDescending()[MIN_VOICE_SAMPLES / LEVEL_SAMPLES - 1]
+        return sound >= MIN_SOUND_LEVEL && quiet * 3 <= sound
     }
 
     fun interrupt() = close(verified)

@@ -19,7 +19,6 @@ internal fun continuousAudio(first: JSONObject, second: JSONObject): Boolean =
         first.optString("dailySession") == second.optString("dailySession") &&
         first.optString("meeting") == second.optString("meeting") &&
         first.automaticCall() == second.automaticCall() &&
-        first.getInt("samples") == SAMPLE_RATE * AUDIO_CLIP_SECONDS &&
         first.audioEnd() == second.getLong("start")
 
 internal fun JSONObject.spokenSamples(): Int = getInt("length") + (audioContinuation()?.samples ?: 0)
@@ -147,7 +146,7 @@ internal class PendingAudioWrites {
         val captureDeadline = audioTailDeadline(clip, activeRun, elapsed)
         if (captureDeadline != null) return captureDeadline
         val run = clip.optString("captureRun")
-        if (run.isEmpty() || clip.getInt("samples") != SAMPLE_RATE * AUDIO_CLIP_SECONDS) return null
+        if (run.isEmpty()) return null
         val successor = Capture(run, clip.audioEnd(), generation)
         if (successor !in writes) return null
         // A busy drain may first notice the queued write well past the capture deadline. Give the

@@ -318,7 +318,7 @@ class AudioRecorderService : Service() {
                     }
                     n > 0 -> {
                         segments.append(block, n, now)
-                        if (check) segments.checkpoint()
+                        if (check) segments.checkpoint(watched = AudioRuntime.watched)
                     }
                 }
                 block.fill(0)
