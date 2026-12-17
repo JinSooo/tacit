@@ -208,7 +208,7 @@ internal class SyncCoordinator(
             val data = vault.syncConnection() ?: return@withLock
             val manual = parseAddress(address)
             if (manual != data.optionalString("manual")) originalPrefetch?.cancel()
-            data.put("manual", manual).remove("retryAt")
+            data.put("manual", manual).allowImmediateRetry()
             vault.saveSyncConnection(data)
             SyncWorker.enqueue(app)
         }
@@ -311,6 +311,8 @@ internal class SyncCoordinator(
             if (fromForeground) timeline.clear()
             return@withLock null
         }
+        // A different trigger may have finished this round while its WorkManager timer was queued.
+        if (retry && !data.has("retryAt")) return@withLock null
         if (data.has(PENDING_AUDIO_SEED)) runCatching { audio.consumePendingSeed() }
         if (periodic) app.captureState.sample()
         if (fromForeground && !timelineWorkerScheduled) {
@@ -468,6 +470,7 @@ internal class SyncCoordinator(
                 }
             }
             data.put("lastSync", System.currentTimeMillis())
+            data.remove("retryAt")
             data.clearSyncFailure()
             vault.saveSyncConnection(data)
             syncObservations.result(destination, syncObservation(null))
@@ -1296,15 +1299,20 @@ internal fun pendingSeed(seed: top.jinso.tacit.audio.Voiceprint?): JSONObject =
     JSONObject().put("voiceprint", seed?.let { JSONObject().put("vector", JSONArray(it.vector.map(Float::toDouble))).put("threshold", it.threshold) }
         ?: JSONObject.NULL)
 
+/** An authenticated route shortens the wait. Only a completed sync retires the queued retry. */
+private fun JSONObject.allowImmediateRetry() {
+    if (has("retryAt")) put("retryAt", 0L)
+}
+
 private fun JSONObject.clearSyncFailure() {
     remove("error")
-    remove("retryAt")
     remove("failures")
 }
 
 /** Remember the authenticated direct route before resuming uploads, which can fail independently. */
 internal fun directSyncRecovered(data: JSONObject, origin: String, save: (JSONObject) -> Unit) {
     data.put("last", origin)
+    data.allowImmediateRetry()
     data.clearSyncFailure()
     save(data)
 }

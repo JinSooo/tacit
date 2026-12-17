@@ -114,6 +114,33 @@ class OfflineSearchTest {
         runBlocking { sync.refreshTimeline() }
     }
 
+    @Test fun aQueuedRetryCannotRestartASuccessfulSyncButANewFailureStillRetries() = runBlocking(Dispatchers.IO) {
+        val polls = java.util.concurrent.atomic.AtomicInteger()
+        hub.onCleanup = { polls.incrementAndGet() }
+        // The network returns and another trigger completes the pending work before its timer fires.
+        val pairing = requireNotNull(vault.syncConnection())
+        vault.saveSyncConnection(pairing.put("retryAt", 1L).put("failures", 1))
+        sync.run(retry = false)
+        val done = requireNotNull(vault.syncConnection())
+        assertTrue(done.has("lastSync") && !done.has("retryAt"))
+        assertEquals(1, polls.get())
+        sync.run(retry = true)
+        assertEquals("A recovered pairing has no failed round to repeat", 1, polls.get())
+
+        vault.saveSyncConnection(done.put("retryAt", 1L).put("failures", 1))
+        sync.run(retry = true)
+        assertEquals(2, polls.get())
+        val recovered = requireNotNull(vault.syncConnection())
+        assertFalse(recovered.has("retryAt"))
+
+        // Contact with the computer alone is not proof of delivery. Simulate interruption after the handshake.
+        recovered.put("retryAt", System.currentTimeMillis() + 60_000L).put("failures", 1)
+        directSyncRecovered(recovered, recovered.getString("last"), vault::saveSyncConnection)
+        sync.run(retry = true)
+        assertEquals(3, polls.get())
+        assertFalse(requireNotNull(vault.syncConnection()).has("retryAt"))
+    }
+
     @Test fun anEmptyAudioCleanupCannotBlockAnUnrelatedUpload() = runBlocking(Dispatchers.IO) {
         val now = clock.now.toEpochMilli()
         val local = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "对话", "我：展柜已经上锁。", now - 5000, now,
