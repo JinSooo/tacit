@@ -117,6 +117,13 @@ internal fun RecordDetail(
     val body = if (relistened != null) readableTranscript(relistened.body, relistened.relisten)
         else recordReadingText(record.body, latest?.body, transcript?.first?.body, isAudio,
         if (hasSpeakerMarkers(record.source)) { text -> localizeTranscriptLines(text, format.lang, strings) } else null)
+    val reading = remember(isAudio, transcript?.first, latest?.body, record.body) {
+        if (isAudio) transcript?.first ?: TranscriptDetail(latest?.body ?: record.body) else null
+    }
+    // The original is worth a switch only when it says something the reading version does not.
+    val hasOriginal = remember(reading, latest) {
+        reading != null && (latest != null || readingDropsWords(listOf(record.body), reading.readingTexts()))
+    }
     val context = LocalContext.current
     val removed = versions != null && versions?.first == null
     if (removed) {
@@ -138,27 +145,21 @@ internal fun RecordDetail(
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
         ) {
-            val title = recordTitle(record.title, record.source, strings)
-            if (isAudio) {
-                ConversationHeading(title) {
-                    DetailInfo(record.source, record.start, record.end, record.sensitivity == "private", includeYear = true)
+            DetailHeading(recordTitle(record.title, record.source, strings)) {
+                DetailInfo(record.source, record.start, record.end, record.sensitivity == "private")
+            }
+            Spacer(Modifier.height(20.dp))
+            if (hasOriginal) {
+                TranscriptHeading(raw) {
+                    transcript?.second?.stop?.invoke()
+                    raw = !raw
                 }
-                if (body != record.body) {
-                    TranscriptHeading(raw) {
-                        transcript?.second?.stop?.invoke()
-                        raw = !raw
-                    }
-                    Spacer(Modifier.height(16.dp))
-                }
-            } else {
-                DetailInfo(record.source, record.start, record.end, record.sensitivity == "private", includeYear = true)
-                DetailTitle(title)
+                Spacer(Modifier.height(12.dp))
             }
             when {
-                isAudio && raw && body != record.body -> ReadingBody(record.body)
+                hasOriginal && raw -> ReadingBody(record.body)
                 body.isBlank() -> Caption(strings.text(R.string.record_no_content))
-                transcript != null -> TranscriptReading(transcript.first, transcript.second)
-                isAudio -> ReadOnlyConversation(latest?.body ?: record.body)
+                reading != null -> TranscriptReading(reading, transcript?.second)
                 else -> ReadingBody(body)
             }
             Spacer(Modifier.height(12.dp))
@@ -215,20 +216,14 @@ internal fun EmptyState(title: String, message: String, action: (@Composable () 
 }
 
 @Composable
-internal fun DetailInfo(source: String, start: Long, end: Long?, private: Boolean, includeYear: Boolean = false) {
+internal fun DetailInfo(source: String, start: Long, end: Long?, private: Boolean) {
     val format = uiFormat()
-    val label = format.detailTimeLabel(start, end, includeYear)
+    val label = format.detailTimeLabel(start, end, format.inAnotherYear(start))
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SourceIcon(source, 20.dp)
+        SourceIcon(source)
         Caption("${format.sourceName(source)} · $label", Modifier.weight(1f, fill = false))
         if (private) PrivacyLock()
     }
-}
-
-@Composable
-internal fun DetailTitle(title: String, origin: Modifier = Modifier) {
-    Text(title, Modifier.padding(top = 12.dp, bottom = 20.dp).then(origin),
-        style = MaterialTheme.typography.headlineMedium)
 }
 
 @Composable

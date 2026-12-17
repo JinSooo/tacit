@@ -498,10 +498,12 @@ private fun SearchTimelineRow(hit: TimelineSearchHit, onClick: () -> Unit) {
         append(text)
         if (range != null) addStyle(SpanStyle(color = accent, background = accent.copy(alpha = 0.14f)), range.first, range.last + 1)
     }
-    val lead = hit.snippet?.let { marked(it.text, it.highlight) } ?: marked(hit.title, hit.titleMatch)
+    // A window's title is both the match and the result's title. Whole and once is enough.
+    val snippet = hit.snippet?.takeUnless { hit.titleMatch != null && it.text.trim('…') in hit.title }
+    val lead = snippet?.let { marked(it.text, it.highlight) } ?: marked(hit.title, hit.titleMatch)
     val under = when {
         hit.segment == null && hit.original?.bodyRange == null -> AnnotatedString("")
-        hit.snippet != null -> marked(hit.title, hit.titleMatch)
+        snippet != null -> marked(hit.title, hit.titleMatch)
         else -> marked(hit.description, null)
     }
     TimelineRowLayout(
@@ -511,13 +513,15 @@ private fun SearchTimelineRow(hit: TimelineSearchHit, onClick: () -> Unit) {
             .padding(vertical = 12.dp),
         from = format.clock(hit.start.toEpochMilli()), to = null, onAxis = false,
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(lead, color = tacitColors.readingBody, style = readingTextStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f).alignByBaseline(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (under.isNotBlank()) Text(under, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                    color = if (hit.snippet != null) tacitColors.ink else tacitColors.muted,
+                Text(lead, Modifier.weight(1f), color = tacitColors.readingBody, style = readingTextStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (under.isBlank()) hit.source?.let { SourceIcon(it) }
+            }
+            if (under.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(under, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                    color = if (snippet != null) tacitColors.ink else tacitColors.muted,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                else Spacer(Modifier.weight(1f))
                 hit.source?.let { SourceIcon(it) }
             }
         }
@@ -549,7 +553,7 @@ private fun SearchConversationRow(hit: ConversationSearchHit, onClick: () -> Uni
             .clearAndSetSemantics { contentDescription = accessibility }.padding(vertical = 12.dp),
         from = format.clock(start), to = null, onAxis = false,
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.weight(1f).alignByBaseline(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(excerpt, color = tacitColors.readingBody, style = readingTextStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (distinctTitle != null || hit.conversation.private || count != null) Row(
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),

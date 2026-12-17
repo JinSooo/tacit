@@ -73,7 +73,7 @@ internal fun BackgroundChecklist(
         GroupDivider()
         SettingsRow(strings.text(R.string.lock_recents), strings.text(R.string.lock_recents_hint), leading = { StatusMark(Mark.UNKNOWN) })
     }
-    Caption(strings.text(R.string.recording_restart_hint))
+    GroupNote(strings.text(R.string.recording_restart_hint))
 }
 
 internal fun checkMark(ok: Boolean?): Mark = when (ok) {

@@ -489,6 +489,9 @@
     <plurals name="audio_without_voice">
         <item quantity="other">%1$s 段录音未转写</item>
     </plurals>
+    <plurals name="conversation_recordings">
+        <item quantity="other">%1$s 段录音</item>
+    </plurals>
     <plurals name="backdrop_count">
         <item quantity="other">另有 %1$s 条屏幕和网页记录</item>
     </plurals>

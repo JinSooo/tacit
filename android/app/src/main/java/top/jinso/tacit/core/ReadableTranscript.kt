@@ -54,6 +54,22 @@ internal fun sessionTurns(body: String): List<TranscriptLine> {
     }
 }
 
+/** Where the spoken words around [range] sit in a stored transcript or session, without its clocks and speaker marks. */
+internal fun spokenWords(body: String, range: IntRange, session: Boolean): IntRange? {
+    val words = if (session) {
+        val marks = sessionMarker.findAll(body).toList()
+        val from = marks.lastOrNull { it.range.last < range.first }?.let { it.range.last + 1 } ?: 0
+        val to = marks.firstOrNull { it.range.first >= range.first }?.range?.first ?: body.length
+        from until to
+    } else {
+        val from = body.lastIndexOf('\n', range.first - 1) + 1
+        val to = body.indexOf('\n', range.last + 1).takeIf { it >= 0 } ?: body.length
+        val line = body.substring(from, to)
+        (from + line.indexOf(transcriptLine(line).text)) until to
+    }
+    return words.takeIf { range.first >= it.first && range.last <= it.last }
+}
+
 /** WeChat keeps one message per record, titled "微信 · chat · speaker". The speaker of a [TranscriptLine] is the sender. */
 internal fun chatOf(source: String, title: String): Pair<String, String>? {
     if (source != "mac.wechat" && source != "windows.wechat") return null

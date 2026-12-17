@@ -48,6 +48,14 @@ class ConversationReadingTest {
         assertFalse(corrected.any { it.line.text == "挂在窗边吧。" })
     }
 
+    @Test fun everySentenceKeepsItsWrittenClockWhenTheAudioIndexHasNone() {
+        val body = "[10:00:01] 我：先把纸灯挂在门口。\n[10:00:03] 对方 1：挂在窗边吧。"
+        val record = HistoryRecord("clip", "android.audio", "对话记录", body, 0, 4_000, null, "normal", null, 0)
+        val rendered = TranscriptDetail("我：先把纸灯挂在门口。\n对方 1：挂在窗边吧。")
+        val paragraphs = readableConversation(listOf(ConversationTranscript(record, record)), mapOf(record.id to rendered))
+        assertEquals(listOf("10:00:01", "10:00:03"), paragraphs.map { it.sentences.single().clock })
+    }
+
     @Test fun aCorrectedTranscriptReadsThroughTheSamePathAsTheOriginal() {
         // A line correction keeps "[clock] speaker：" on each line; shown as-is it became one paragraph of raw lines.
         val original = "[10:00:01] 我：先把纸灯挂在门口。\n[10:00:03] 对方 1：门口风大，挂在窗边吧。"

@@ -493,6 +493,10 @@
         <item quantity="one">%1$s recording not transcribed</item>
         <item quantity="other">%1$s recordings not transcribed</item>
     </plurals>
+    <plurals name="conversation_recordings">
+        <item quantity="one">%1$s recording</item>
+        <item quantity="other">%1$s recordings</item>
+    </plurals>
     <plurals name="backdrop_count">
         <item quantity="one">%1$s more screen or web record</item>
         <item quantity="other">%1$s more screen or web records</item>

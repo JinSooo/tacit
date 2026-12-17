@@ -41,7 +41,7 @@ class TranscriptVisibilityTest {
         val first = "摄影展明早开门。"
         val summary = first + "志愿者会提前到场准备路线图和展览手册，开门后还要检查入口处的指示牌。"
         val at = Instant.parse("2030-03-05T01:00:00Z")
-        val record = TimelineOriginal("source", "mac.audio", "展厅", "[09:00:12] 我：先清点展品。", at)
+        val record = TimelineOriginal("source", "mac.audio", "展厅", "[09:00:05] 我：嗯。\n[09:00:12] 我：先清点展品。", at)
         val item = TimelineItem("event", at.minusSeconds(600), "摄影展布置", summary, listOf("mac.screen", record.source),
             setOf("mac"), setOf("screen", record.id), end = at.plusSeconds(60), activeSeconds = 660.0)
         lateinit var eventTime: String
@@ -56,12 +56,12 @@ class TranscriptVisibilityTest {
                         val strings = uiStrings()
                         conversation = strings.text(R.string.source_conversation)
                         val format = uiFormat()
-                        eventTime = format.dateAndClock(item.start.toEpochMilli()) + "–" + format.clock(item.end!!.toEpochMilli())
+                        eventTime = format.dateAndClock(item.start.toEpochMilli(), year = true) + "–" + format.clock(item.end!!.toEpochMilli())
                         transcript = strings.text(R.string.conversation_original_title)
                         expand = strings.text(R.string.conversation_full_summary)
                         play = strings.text(R.string.transcript_play_audio)
                         Column(Modifier.width(280.dp).verticalScroll(rememberScrollState())) {
-                            TimelineDetailHeading(item, record.source)
+                            TimelineDetailHeading(item)
                             OriginalRecord(record, Modifier)
                         }
                     }
@@ -79,6 +79,35 @@ class TranscriptVisibilityTest {
         compose.onNodeWithText("[09:00:12]", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(conversation).performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithText("先清点展品。").assertExists()
+    }
+
+    // 2026-12-17 (user report): the same source, time and sentence used to appear two or three times on this page.
+    @Test fun aShortSyncedRecordingOpensStraightOntoItsWords() {
+        val at = Instant.parse("2030-03-05T01:00:00Z")
+        val words = "钥匙放哪儿了？"
+        val record = TimelineOriginal("source", "mac.audio", "对话 · 09:00–09:01 · 我", "[09:00:05] 我：$words", at, end = at.plusSeconds(60))
+        lateinit var transcript: String
+        lateinit var range: String
+        compose.setContent {
+            ProvideUiLocalization {
+                TacitTheme(Appearance(DisplayMode.DARK, ThemeAccent.JADE)) {
+                    transcript = uiStrings().text(R.string.conversation_original_title)
+                    val format = uiFormat()
+                    range = format.clock(at.toEpochMilli()) + "–" + format.clock(record.end!!.toEpochMilli())
+                    val item = TimelineItem("event", at, format.conversationTitle(false), words, listOf(record.source),
+                        setOf("mac"), setOf(record.id), draft = true, end = record.end, activeSeconds = 60.0)
+                    val blocks = originalBlocks(listOf(record))
+                    val headed = headingBlock(item, blocks, false)
+                    Column {
+                        TimelineDetailHeading(item, headed, described = !repeatsOriginals(item, blocks))
+                        OriginalBlockView(blocks.single(), Modifier, source = blocks.single() != headed)
+                    }
+                }
+            }
+        }
+        compose.onAllNodesWithText(words).assertCountEquals(1)
+        compose.onAllNodesWithText(range, substring = true).assertCountEquals(1)
+        compose.onNodeWithText(transcript).assertDoesNotExist()
     }
 
     @Test fun mergedSpeechShowsHowToListenAndOnlyPlaysTheRetainedLine() {

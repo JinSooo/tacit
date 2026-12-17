@@ -79,6 +79,24 @@ class TimelineSearchTest {
         assertEquals("BLUE", hits.first().snippet!!.let { it.text.substring(it.highlight) })
     }
 
+    // 2026-12-17: results opened with "…11:06:52] 我：" and "[AI]", the stored form of a transcript and a session.
+    @Test fun `a result quotes what was said, not how it is stored`() {
+        val talk = TimelineOriginal("talk", "mac.audio", "对话 · 11:05–11:52 · 我、对方 1",
+            "[11:05:10] 对方 1：包会不会太大？\n[11:06:52] 我：离线地图先按省下载。\n[11:16:16] 对方 1：行。",
+            Instant.parse("2026-12-11T03:05:00Z"), cacheable = true)
+        val found = requireNotNull(talk.matchingQuote("离线"))
+        assertEquals("离线地图先按省下载。", found.snippet.text)
+        assertEquals("离线", found.snippet.text.substring(found.snippet.highlight))
+        assertEquals("离线", talk.body.substring(requireNotNull(found.bodyRange)))
+        val session = talk.copy(source = "codex.session", body = "[我] 离线缓存放不下一个省\n\n[AI] 已改好。\n\n离线包也能续传了。")
+        assertEquals("离线缓存放不下一个省", session.matchingQuote("离线")!!.snippet.text)
+        val reply = session.matchingQuote("离线包")!!.snippet
+        assertEquals("已改好。  离线包也能续传了。", reply.text)
+        assertEquals("离线包", reply.text.substring(reply.highlight))
+        // A speaker's name still matches, shown with the line it belongs to.
+        assertEquals("对方", talk.matchingQuote("对方")!!.snippet.let { it.text.substring(it.highlight) })
+    }
+
     @Test fun `finds what the home page shows, newest first, title or description, any case`() {
         val days = mapOf(
             day to LocalTimelineDay(null, listOf(

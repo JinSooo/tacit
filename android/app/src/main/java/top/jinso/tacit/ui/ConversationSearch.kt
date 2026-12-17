@@ -9,6 +9,7 @@ import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.core.readableTranscriptTurns
+import top.jinso.tacit.core.spokenWords
 import top.jinso.tacit.core.transcriptLine
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.Vault
@@ -216,7 +217,10 @@ internal fun TimelineOriginal.matchingQuote(phrase: String): OriginalMatch? {
         val pos = text.indexOf(phrase, ignoreCase = true)
         if (pos < 0) return null
         val range = pos until pos + phrase.length
-        return OriginalMatch(id, conversationSnippet(text, range), range.takeIf { inBody }, start, title, source)
+        val words = if (inBody && hasSpeakerMarkers(source)) spokenWords(text, range, session = !isConversation(source)) else null
+        val snippet = if (words == null) conversationSnippet(text, range)
+            else conversationSnippet(text.substring(words), range.first - words.first..range.last - words.first)
+        return OriginalMatch(id, snippet, range.takeIf { inBody }, start, title, source)
     }
     if (!bodyExpired && source !in metadataOnlySources) find(body, true)?.let { return it }
     return find(title, false)
