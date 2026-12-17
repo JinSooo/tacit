@@ -360,7 +360,7 @@ struct RemoteBackendDetails: View {
           }
         }
       }
-      Button(L10n.Settings.close, action: close).keyboardShortcut(.cancelAction).frame(maxWidth: .infinity, alignment: .trailing)
+      Button(L10n.Settings.close, action: close).buttonStyle(.neutral).keyboardShortcut(.cancelAction).frame(maxWidth: .infinity, alignment: .trailing)
     }
     .padding(24).frame(width: 560, height: 650)
     .background(Palette.paper).foregroundStyle(Palette.ink).tint(accent)

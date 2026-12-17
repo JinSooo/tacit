@@ -55,9 +55,9 @@ private struct HistoryVerificationSheet: View {
       }
       HStack {
         Spacer()
-        Button(L10n.text(zh: "关闭", en: "Close")) { secret = ""; dismiss() }.keyboardShortcut(.cancelAction)
+        Button(L10n.text(zh: "关闭", en: "Close")) { secret = ""; dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
         Button(L10n.text(zh: "核验", en: "Verify"), action: verify)
-          .keyboardShortcut(.defaultAction).disabled(busy || file == nil || secret.isEmpty)
+          .buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(busy || file == nil || secret.isEmpty)
       }
     }
     .padding(24)

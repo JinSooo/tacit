@@ -67,7 +67,7 @@ private struct DiagnosticPreview: View {
       HStack(spacing: 12) {
         OpenLogsButton()
         Spacer()
-        Button(L10n.Settings.close) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(L10n.Settings.close) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
         Button(copied ? L10n.Settings.copied : L10n.Settings.copy) {
           guard let summary else { return }
           let pasteboard = NSPasteboard.general
@@ -76,8 +76,8 @@ private struct DiagnosticPreview: View {
           // 1.5 秒后复原，再按还能复制，和记录详情的复制一致。
           Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
         }
+        .buttonStyle(.accent).keyboardShortcut(.defaultAction)
         .disabled(summary == nil)
-        .keyboardShortcut(.defaultAction)
       }
     }
     .font(.system(size: TextSize.body))

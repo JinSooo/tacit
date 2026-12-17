@@ -101,6 +101,7 @@ public extension L10n {
   static var loadingOriginalRecords: String { text(zh: "正在读取原始记录", en: "Loading original records…") }
   static var taskHistory: String { text(zh: "这件事的经过", en: "Task history") }
   static var timelineEditHint: String { text(zh: "右键一段可以改写或删除", en: "Right-click an activity to rewrite or delete it.") }
+  static var rewriteSegmentTitle: String { text(zh: "改写这段", en: "Rewrite this activity") }
   static var rewriteSegment: String { text(zh: "改写这段…", en: "Rewrite this activity…") }
   static var deleteSegment: String { text(zh: "删除这段…", en: "Delete this activity…") }
   static var segmentChanged: String {
@@ -121,7 +122,7 @@ public extension L10n {
   }
   static var delete: String { text(zh: "删除", en: "Delete") }
   static var deleteThisActivitysRecords: String { text(zh: "删除这段记录？", en: "Delete this activity's records?") }
-  // 原来叫“退出整理”，读起来像退出某个模式；改成说出结果（2026-12-11 用户确认）。手机和 Windows 还叫“退出整理”。
+  // 原来叫“退出整理”，读起来像退出某个模式；改成说出结果（2026-12-11 用户确认）。手机也这样叫（2026-12-17），Windows 还叫“退出整理”。
   static var excludeFromSummaries: String { text(zh: "撤下这段…", en: "Remove from summaries…") }
   static var excludeActivityFromSummaries: String { text(zh: "撤下这段？", en: "Remove this activity from summaries?") }
   static var excludeConfirm: String { text(zh: "撤下", en: "Remove") }

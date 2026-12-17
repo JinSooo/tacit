@@ -70,22 +70,23 @@ struct ProjectEditSheet: View {
       if let error { Text(error).foregroundStyle(Palette.attention) }
       HStack {
         if confirming {
-          Button(L10n.back) { confirming = false; error = nil }
+          Button(L10n.back) { confirming = false; error = nil }.buttonStyle(.neutral)
         }
         Spacer()
         Button(L10n.cancel) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
         switch edit.kind {
         case .rename:
-          Button(L10n.save) { submit(trimmedName) }.keyboardShortcut(.defaultAction)
+          Button(L10n.save) { submit(trimmedName) }
+            .buttonStyle(.accent).keyboardShortcut(.defaultAction)
             .disabled(!validName)
             .disabledWhileComposing()
         case .merge:
           if confirming {
             Button(L10n.mergeProject) { if let target { submit(target.id) } }
-              .keyboardShortcut(.defaultAction).disabled(target == nil)
+              .buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(target == nil)
           } else {
             Button(L10n.Settings.continueAction) { confirming = true }
-              .keyboardShortcut(.defaultAction).disabled(target == nil)
+              .buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(target == nil)
           }
         }
       }

@@ -308,7 +308,7 @@ struct SegmentCutSheet: View {
       }
       if flow.host == nil {
         Button(L10n.text(zh: "关闭", en: "Close")) { dismiss() }
-          .keyboardShortcut(.cancelAction).padding([.horizontal, .bottom], 24)
+          .buttonStyle(.neutral).keyboardShortcut(.cancelAction).padding([.horizontal, .bottom], 24)
       }
     }
     .background(Palette.paper)
@@ -327,7 +327,7 @@ private struct SegmentCutResult: View {
       switch host.phase {
       case .receipt, .failed, .loading:
         Button(L10n.text(zh: "关闭", en: "Close"), action: dismiss)
-          .keyboardShortcut(.cancelAction).padding([.horizontal, .bottom], 24)
+          .buttonStyle(.neutral).keyboardShortcut(.cancelAction).padding([.horizontal, .bottom], 24)
       default: EmptyView()
       }
     }

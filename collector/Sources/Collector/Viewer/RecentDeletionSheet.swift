@@ -50,7 +50,7 @@ struct RecentDeletionSheet: View {
             store.noteDiagnosticButton(.confirmRecentDeletion)
             Task { await remove(current) }
           }
-        }.tint(Palette.attention).disabled(busy || (current?.count ?? 0) == 0)
+        }.buttonStyle(.neutral).disabled(busy || (current?.count ?? 0) == 0)
       }
     }
     .padding(24).frame(width: 460)

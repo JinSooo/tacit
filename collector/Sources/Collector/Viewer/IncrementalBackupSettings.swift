@@ -321,7 +321,7 @@ struct RestoreBackupSheet: View {
       if welcoming {
         Text(downloadsSpeechModel ? L10n.Settings.firstSpeechModelDownload :
           L10n.text(zh: "换了电脑的话，可以先把以前的记录恢复过来。", en: "If you’re moving from another computer, you can restore your earlier records first."))
-          .foregroundStyle(Palette.muted)
+          .foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
           .opacity(animatesWelcome && welcomePhase < 2 ? 0 : 1)
           .offset(y: animatesWelcome && welcomePhase < 2 ? 4 : 0)
       } else if !restored {
@@ -362,7 +362,7 @@ struct RestoreBackupSheet: View {
       }
       HStack {
         if welcoming {
-          Button(L10n.text(zh: "从备份恢复…", en: "Restore from backup…")) { Task { await choose() } }.disabled(busy)
+          Button(L10n.text(zh: "从备份恢复…", en: "Restore from backup…")) { Task { await choose() } }.buttonStyle(.neutral).disabled(busy)
         }
         Spacer()
         if let finishInitial {
@@ -372,17 +372,17 @@ struct RestoreBackupSheet: View {
               try finishInitial()
               if restored { completed() }
             } catch { message = error.localizedDescription }
-          }.keyboardShortcut(points.isEmpty || restored ? .defaultAction : nil).disabled(busy)
+          }.buttonStyle(.accent).keyboardShortcut(points.isEmpty || restored ? .defaultAction : nil).disabled(busy)
         } else {
           Button(L10n.text(zh: "关闭", en: "Close")) {
             secret = ""
             dismiss()
             if restored { completed() }
-          }.keyboardShortcut(.cancelAction).disabled(busy)
+          }.buttonStyle(.neutral).keyboardShortcut(.cancelAction).disabled(busy)
         }
         if !restored && !welcoming {
           Button(L10n.text(zh: "恢复", en: "Restore")) { Task { await run() } }
-            .keyboardShortcut(.defaultAction).disabled(busy || point == nil || secret.isEmpty)
+            .buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(busy || point == nil || secret.isEmpty)
         }
       }
       .opacity(animatesWelcome && welcomePhase < 3 ? 0 : 1)

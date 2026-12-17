@@ -195,12 +195,12 @@ struct OperationReportSheet: View {
       if let error { Text(error).foregroundStyle(Palette.attention) }
       HStack {
         Spacer()
-        Button(L10n.Settings.close) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(L10n.Settings.close) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
         if let preview {
           Button(copied ? L10n.Settings.copied : L10n.text(zh: "复制诊断包", en: "Copy report")) {
             NSPasteboard.general.clearContents()
             copied = NSPasteboard.general.setString(preview.json, forType: .string)
-          }.keyboardShortcut(.defaultAction)
+          }.buttonStyle(.accent).keyboardShortcut(.defaultAction)
         } else {
           if busy { ProgressView().controlSize(.small) }
           Button(L10n.text(zh: "生成诊断包", en: "Generate report")) {
@@ -217,7 +217,7 @@ struct OperationReportSheet: View {
               catch is CancellationError {}
               catch { self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed) }
             }
-          }.keyboardShortcut(.defaultAction).disabled(busy)
+          }.buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(busy)
         }
       }
     }.padding(24).frame(width: 520).onDisappear { task?.cancel() }

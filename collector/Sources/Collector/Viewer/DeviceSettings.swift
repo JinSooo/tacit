@@ -207,7 +207,7 @@ struct DeviceSettingsSection: View {
               }
               HStack {
                 Button(copied ? L10n.Settings.copied : L10n.Settings.copyInviteLink) { copyInvitation(session) }
-                  .disabled(busy)
+                  .buttonStyle(.neutral).disabled(busy)
                   .accessibilityHint(L10n.Settings.inviteLink)
                 Spacer()
                 Text(DeviceInvitationChoices.countdown(remaining))
@@ -218,7 +218,7 @@ struct DeviceSettingsSection: View {
             } else {
               Text(L10n.Settings.inviteExpired)
               Button(L10n.Settings.generateAgain) { Task { await createInvitation(session.role, platform: session.platform) } }
-                .disabled(busy)
+                .buttonStyle(.neutral).disabled(busy)
             }
           }
         }
@@ -226,7 +226,7 @@ struct DeviceSettingsSection: View {
         HStack {
           Spacer()
           Button(L10n.Settings.cancel) { Task { await cancelInvitation() } }
-            .keyboardShortcut(.cancelAction)
+            .buttonStyle(.neutral).keyboardShortcut(.cancelAction)
             .disabled(busy)
         }
       }
@@ -529,7 +529,7 @@ struct DeviceInvitationChoices: View {
       }
       if let error { SettingsMessage(text: error) }
       HStack(spacing: 8) {
-        if step != .type { Button(L10n.Settings.back, action: back) }
+        if step != .type { Button(L10n.Settings.back, action: back).buttonStyle(.neutral) }
         Spacer()
         Button(L10n.Settings.cancel, action: cancel).buttonStyle(.neutral).keyboardShortcut(.cancelAction)
         if step == .confirmAdmin {

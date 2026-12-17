@@ -191,7 +191,7 @@ struct SegmentActionSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(isRewrite ? L10n.rewriteSegment : isExclude ? L10n.excludeActivityFromSummaries : L10n.deleteThisActivitysRecords)
+      Text(isRewrite ? L10n.rewriteSegmentTitle : isExclude ? L10n.excludeActivityFromSummaries : L10n.deleteThisActivitysRecords)
         .font(.system(size: TextSize.title, weight: .semibold))
       if changed {
         Text(L10n.segmentChanged).foregroundStyle(Palette.muted)
@@ -236,7 +236,7 @@ struct SegmentActionSheet: View {
             .buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(busy)
         } else {
           Button(L10n.delete, role: .destructive, action: confirm)
-            .tint(Palette.attention).disabled(busy)
+            .buttonStyle(.neutral).disabled(busy)
         }
       }
     }
