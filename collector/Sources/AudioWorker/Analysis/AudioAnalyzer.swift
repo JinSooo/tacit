@@ -82,6 +82,13 @@ package struct SpeakerCache: Codable {
   // Older caches may contain microphone windows from either side of a meeting.
   package var meetingOnly: Bool? = nil
   package static let current = 4
+
+  /// 已按当前规则认过、也没有等本人声纹的会议。每段声音结束都要对全部旧录音问一遍，
+  /// 先在原文里找这两个字段，不为此解码几十 KB 的声纹；找不准时返回 false，由调用方完整解码。
+  package static func isSettled(_ encoded: Data) -> Bool {
+    encoded.range(of: Data("\"meetingRelabel\"".utf8)) == nil &&
+      [",", "}"].contains { encoded.range(of: Data("\"version\":\(current)\($0)".utf8)) != nil }
+  }
 }
 
 package struct SpeechClip {

@@ -270,3 +270,82 @@ func inventoryRejectsReplacedDirectoriesEvenWithWarmCache(replaceDay: Bool) thro
   try #require(mkfifo(url.path, 0o600) == 0)
   #expect(throws: (any Error).self) { try store.writeSegment(Data([4]), file: file, meta: meta) }
 }
+
+/// 存着 n 段虚构录音的库，每段带一份已加密的声纹缓存。
+private func populatedStore(_ n: Int) throws -> (root: URL, store: AudioStore, metas: [AudioMetadata]) {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  let store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
+  let metas = try (0..<n).map { i in
+    let meta = AudioMetadata(start: Date(timeIntervalSince1970: 1_794_000_000 + Double(i) * 3600))
+    try store.writeMetadata(meta)
+    try store.writePrivateData(Data("{\"embedding\":[1,2,3]}".utf8),
+                               to: store.directory(for: meta).appendingPathComponent("speakers.json"))
+    return meta
+  }
+  return (root, store, metas)
+}
+
+// 2026-12-17：12-13 起转写进程每结束一段声音就把全部录音解密三遍，存 5000 段时转写前后共多等约 13 秒。
+@Test func laterListingsInOneRunOnlyRereadChangedRecordings() throws {
+  let (root, store, metas) = try populatedStore(6)
+  defer { try? FileManager.default.removeItem(at: root) }
+  #expect(try store.conversations().count == 6)
+  let first = store.metadataReads
+  #expect(try store.conversations(readOnly: true).count == 6)
+  #expect(store.metadataReads == first)
+  var changed = metas[2]
+  changed.t_end = LocalTime.iso(AudioPolicy.date(changed.t_start)!.addingTimeInterval(1))
+  try changed.transition(to: .closed, at: Date())
+  try store.updateMetadata(changed)
+  #expect(try store.conversations(readOnly: true).filter { $0.status == .closed }.map(\.id) == [changed.id])
+  #expect(store.metadataReads == first + 1)
+}
+
+@Test func oneDamagedSpeakerCacheDoesNotStopTheWholeListing() throws {
+  let (root, store, metas) = try populatedStore(3)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let file = try store.directory(for: metas[1]).appendingPathComponent("speakers.json")
+  var bytes = try Data(contentsOf: file); bytes[bytes.count - 1] ^= 1; try bytes.write(to: file)
+  #expect(try store.conversations().count == 3)
+  #expect(throws: (any Error).self) { try store.readPrivateData(at: file) }
+  // 旧版留下的明文照旧在这一遍里加密。
+  let legacy = Data("{\"embedding\":[4,5,6]}".utf8)
+  try legacy.write(to: file)
+  #expect(try store.conversations().count == 3)
+  #expect(try Data(contentsOf: file) != legacy)
+  #expect(try store.readPrivateData(at: file) == legacy)
+}
+
+// 2026-12-17：窗口开着时这个扫描每秒一次，逐个查 5000 个文件夹占一个核的 9%。
+@Test func segmentCutScanOnlyRechecksChangedRecordings() throws {
+  let (root, store, metas) = try populatedStore(5)
+  defer { try? FileManager.default.removeItem(at: root) }
+  #expect(try store.cutDirectories().isEmpty)
+  let first = store.cutFolderChecks
+  #expect(try store.cutDirectories().isEmpty)
+  #expect(store.cutFolderChecks == first)
+
+  let dir = try store.directory(for: metas[3]), fence = dir.appendingPathComponent(".cut-fence")
+  try Data().write(to: fence)
+  #expect(try store.cutDirectories().map(\.lastPathComponent) == [metas[3].id])
+  #expect(store.cutFolderChecks == first + 1)
+  try FileManager.default.removeItem(at: fence)
+  #expect(try store.cutDirectories().isEmpty)
+
+  // 没写完的那份只在恢复时要看；结果不能和平时的混用。
+  try Data([1]).write(to: dir.appendingPathComponent(".cut-write"))
+  #expect(try store.cutDirectories().isEmpty)
+  #expect(try store.cutDirectories(includeUnpublished: true).map(\.lastPathComponent) == [metas[3].id])
+
+  // 新录音、整段删除和被换成链接的文件夹都要在下一次看见。
+  let added = AudioMetadata(start: Date(timeIntervalSince1970: 1_794_000_100))
+  try store.writeMetadata(added)
+  try Data().write(to: store.directory(for: added).appendingPathComponent(".cut-fence"))
+  #expect(try store.cutDirectories().map(\.lastPathComponent) == [added.id])
+  try FileManager.default.removeItem(at: store.directory(for: added))
+  #expect(try store.cutDirectories().isEmpty)
+  let replaced = try store.directory(for: metas[0])
+  try FileManager.default.removeItem(at: replaced)
+  try FileManager.default.createSymbolicLink(at: replaced, withDestinationURL: root)
+  #expect(throws: (any Error).self) { try store.cutDirectories() }
+}

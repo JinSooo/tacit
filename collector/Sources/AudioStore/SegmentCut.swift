@@ -106,8 +106,8 @@ struct CutJournal: Codable {
 }
 
 extension CutDisk {
-  var stateURL: URL { directory.appendingPathComponent(".cut-state") }
-  var fenceURL: URL { directory.appendingPathComponent(".cut-fence") }
+  var stateURL: URL { directory.appendingPathComponent(".cut-state", isDirectory: false) }
+  var fenceURL: URL { directory.appendingPathComponent(".cut-fence", isDirectory: false) }
 
   func locked<T>(exclusive: Bool = false, _ body: () throws -> T) throws -> T {
     let fd = Darwin.open(directory.path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
@@ -485,20 +485,48 @@ extension AudioStore {
     return results
   }
 
+  /// 窗口开着时每秒查一次。5000 段录音逐个查三个文件约占一个核的 9%（2026-12-17 实测），
+  /// 所以按文件夹的变更时间沿用上次结果，每段录音只查一次属性。
   func cutDirectories(includeUnpublished: Bool = false) throws -> [URL] {
     let manager = FileManager.default
-    var dirs: [URL] = []
+    let previous = cutScanLock.withLock { cutScans }
+    var scans: [String: CutScan] = [:], dirs: [URL] = []
     for day in try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
       where day.lastPathComponent.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil {
-      try rejectLink(day)
-      for dir in try manager.contentsOfDirectory(at: day, includingPropertiesForKeys: nil)
-        where AudioPolicy.validID(dir.lastPathComponent) {
-        try rejectLink(dir)
-        let disk = CutDisk(directory: dir, key: key)
-        if try disk.exists(disk.stateURL) || disk.exists(disk.fenceURL) ||
-          (includeUnpublished && disk.exists(dir.appendingPathComponent(".cut-write"))) { dirs.append(dir) }
+      let name = day.lastPathComponent
+      guard let stamp = try folderStamp(day) else { continue }
+      var scan: CutScan
+      if let known = previous[name], known.stamp == stamp { scan = known }
+      else {
+        let known = Dictionary((previous[name]?.recordings ?? []).map { ($0.directory.lastPathComponent, $0) }, uniquingKeysWith: { $1 })
+        scan = CutScan(stamp: stamp, recordings: try manager.contentsOfDirectory(at: day, includingPropertiesForKeys: nil)
+          .filter { AudioPolicy.validID($0.lastPathComponent) }
+          .map { known[$0.lastPathComponent] ?? .init(directory: $0) })
       }
+      for i in scan.recordings.indices {
+        let dir = scan.recordings[i].directory
+        guard let stamp = try folderStamp(dir) else { continue }
+        if scan.recordings[i].stamp != stamp {
+          #if DEBUG
+          countCutFolderCheck()
+          #endif
+          // 先取记号再看文件：看的同时有变化，下次记号对不上会重看。
+          let disk = CutDisk(directory: dir, key: key)
+          scan.recordings[i].published = try disk.exists(disk.stateURL) || disk.exists(disk.fenceURL)
+          scan.recordings[i].unpublished = try disk.exists(dir.appendingPathComponent(".cut-write", isDirectory: false))
+          scan.recordings[i].stamp = stamp
+        }
+        if scan.recordings[i].published || (includeUnpublished && scan.recordings[i].unpublished) { dirs.append(dir) }
+      }
+      scans[name] = scan
     }
+    cutScanLock.withLock { cutScans = scans }
     return dirs
+  }
+
+  /// 列出后被删掉的返回 nil；换成链接或别的类型照旧报错。
+  private func folderStamp(_ url: URL) throws -> FileStamp? {
+    do { return try stamp(url, type: S_IFDIR) }
+    catch let error as POSIXError where error.code == .ENOENT { return nil }
   }
 }
