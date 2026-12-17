@@ -1054,6 +1054,8 @@ internal class AudioRuntime private constructor(val context: Context) {
     companion object {
         private const val FILE_RECONCILE_DELAY_SECONDS = 60L
         @Volatile private var instance: AudioRuntime? = null
+        /** Tacit is on screen. Set without creating the runtime. */
+        @Volatile var watched = false
         fun invalidateTranscript(recordId: String) {
             instance?.playback?.stopTranscript { it.recordId == recordId }
         }

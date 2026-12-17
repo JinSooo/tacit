@@ -3,7 +3,7 @@ package top.jinso.tacit.audio
 import org.junit.Assert.*
 import org.junit.Test
 
-internal class SampleSpeechDetector(private val onsetSamples: Int = 1) : SpeechDetector {
+internal class SampleSpeechDetector(private val onsetSamples: Int = 1, private val quietEnds: Boolean = true) : SpeechDetector {
     private var read = 0L
     private var start = 0L
     private var silence = 0
@@ -39,6 +39,7 @@ internal class SampleSpeechDetector(private val onsetSamples: Int = 1) : SpeechD
     }
 
     override fun flush() { flushes++; finishSegment() }
+    override fun endsQuietly(pcm: FloatArray) = quietEnds && pcm.takeLast(MIN_VOICE_SAMPLES).all { it == 0f }
 }
 
 class StreamingSpeechTest {

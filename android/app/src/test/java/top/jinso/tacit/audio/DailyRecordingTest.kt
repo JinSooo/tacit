@@ -65,6 +65,38 @@ class DailyRecordingTest {
         assertEquals(listOf(0L, 0L), clips.map { it.frame })
     }
 
+    private fun watched(tenths: Int, value: Int) {
+        tenth.fill(value.toShort())
+        repeat(tenths) {
+            now += 100
+            recorder.append(tenth, tenth.size, now)
+            if ((it + 1) % 10 == 0 || recorder.full) recorder.checkpoint(watched = true)
+        }
+    }
+
+    @Test fun withTacitOpenAPauseClosesTheBlockAndTheNextOneContinuesExactly() {
+        watched(90, 40)
+        watched(30, 900)
+        assertTrue("a sentence must not be cut while it is being spoken", clips.isEmpty())
+        watched(20, 40)
+        assertEquals(14 * SAMPLE_RATE, clips.single().pcm.size)
+        watched(300, 40)
+        recorder.finish()
+        assertEquals(listOf(14, 30).map { it * SAMPLE_RATE }, clips.map { it.pcm.size })
+        assertEquals(listOf(0L, 14L * SAMPLE_RATE), clips.map { it.frame })
+        assertEquals(listOf(10_000L, 24_000L), clips.map { it.time })
+        assertEquals(1, clips.map { it.run }.distinct().size)
+    }
+
+    @Test fun blocksStillFillUpWithoutAReaderOrWithoutAPause() {
+        input(90, 40); input(30, 900); input(180, 40)
+        assertEquals(listOf(30 * SAMPLE_RATE), clips.map { it.pcm.size })
+        watched(300, 40) // a quiet room
+        watched(300, 900) // someone speaking without a break
+        watched(1, 900); watched(99, 40) // one knock
+        assertEquals(listOf(30, 30, 30).map { it * SAMPLE_RATE }, clips.map { it.pcm.size })
+    }
+
     @Test fun validStopKeepsShortTailOfFullFileAndDiscardDoesNotFlush() {
         input(302, 4)
         recorder.finish()

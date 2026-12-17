@@ -112,8 +112,10 @@ internal class SpeechModels(private val context: Context) {
 internal data class VoiceSegment(val start: Int, val samples: FloatArray, val vector: FloatArray)
 private const val VOICEPRINT_CHUNK = 3 * SAMPLE_RATE
 private const val TAGGING_WINDOW = 3 * SAMPLE_RATE
+private const val TAIL_SAMPLES = 3 * SAMPLE_RATE
 internal class LocalSpeechEngine(private val dir: File, private val language: String = "auto") : AutoCloseable, SpeechEngine {
     private var vad: Vad? = null
+    private var tailVad: Vad? = null
     private var speaker: SpeakerEmbeddingExtractor? = null
     private var recognizer: OfflineRecognizer? = null
     private var tagger: AudioTagging? = null
@@ -142,6 +144,13 @@ internal class LocalSpeechEngine(private val dir: File, private val language: St
     private fun vad() = vad ?: loadSession { Vad(config = VadModelConfig(sileroVadModelConfig = SileroVadModelConfig(
         model = File(dir, "silero_vad.onnx").path, minSilenceDuration = .5f,
         minSpeechDuration = .5f, maxSpeechDuration = 5f))) }.also { vad = it }
+    /**
+     * Reports speech from its second 32 ms frame until .6 s after its last one. [vad] needs half a second to
+     * call it speech, so it cannot tell a quiet end from a sentence that has just begun.
+     */
+    private fun tailVad() = tailVad ?: loadSession { Vad(config = VadModelConfig(sileroVadModelConfig = SileroVadModelConfig(
+        model = File(dir, "silero_vad.onnx").path, threshold = .35f, minSilenceDuration = .6f,
+        minSpeechDuration = .03f, maxSpeechDuration = 30f))) }.also { tailVad = it }
     private fun speaker() = speaker ?: loadSession { SpeakerEmbeddingExtractor(config = SpeakerEmbeddingExtractorConfig(
         model = File(dir, SpeechModels.required[3]).path, numThreads = 2, debug = false, provider = "cpu")) }
         .also { speaker = it }
@@ -190,6 +199,16 @@ internal class LocalSpeechEngine(private val dir: File, private val language: St
             }
             override fun reset() = native.reset()
             override fun flush() = native.flush()
+            override fun endsQuietly(pcm: FloatArray): Boolean {
+                val tail = tailVad().apply { reset() }
+                val frames = minOf(pcm.size, TAIL_SAMPLES) / VAD_FRAME_SAMPLES
+                for (n in frames downTo 1) {
+                    val from = pcm.size - n * VAD_FRAME_SAMPLES
+                    val frame = pcm.copyOfRange(from, from + VAD_FRAME_SAMPLES)
+                    try { tail.acceptWaveform(frame) } finally { frame.fill(0f) }
+                }
+                return !tail.isSpeechDetected().also { tail.reset() }
+            }
         }
     }
 
@@ -228,6 +247,8 @@ internal class LocalSpeechEngine(private val dir: File, private val language: St
         speaker = null
         vad?.release()
         vad = null
+        tailVad?.release()
+        tailVad = null
         tagger?.release()
         tagger = null
     }

@@ -12,6 +12,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
+import kotlin.math.abs
 
 @RunWith(AndroidJUnit4::class)
 class SpeechDeviceTest {
@@ -88,6 +89,49 @@ class SpeechDeviceTest {
             (whole+split).forEach{it.samples.fill(0f)}
         }
         pcm.fill(0f);bytes.fill(0)
+    }
+    // Since 2026-12-17 a file that ends in silence is transcribed without waiting for the next one. Wherever the real
+    // model calls the end quiet, reading the two sides separately must keep the same speech, down to its first sound.
+    @Test fun realVadLosesNoSpeechWhereverItCallsTheEndOfAFileQuiet() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val directory=SpeechModels(context).current();assumeTrue("Install approved model resources first",directory!=null)
+        val fixture=File(context.filesDir,"speech-fixture.pcm");assumeTrue("Provide the synthetic speech fixture",fixture.isFile)
+        val audio=ByteBuffer.wrap(fixture.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val pad=3*SAMPLE_RATE
+        val noise=java.util.Random(7)
+        LocalSpeechEngine(directory!!).use { engine ->
+            for(level in listOf(0f,.003f)) {
+                val pcm=FloatArray(pad+audio.limit()+pad){ i ->
+                    (if(i-pad in 0 until audio.limit())audio[i-pad]/32768f else 0f)+level*noise.nextGaussian().toFloat()
+                }
+                fun spoken(from:Int,until:Int):BooleanArray {
+                    val found=BooleanArray(pcm.size)
+                    StreamingSpeech(engine.detector()).use { stream ->
+                        fun mark(span:DetectedSpeech)=found.fill(true,from+span.start.toInt(),from+span.start.toInt()+span.samples.size)
+                        stream.accept(pcm,from,until,::mark);stream.finish(::mark)
+                    }
+                    return found
+                }
+                val whole=spoken(0,pcm.size)
+                assertTrue("VAD must find the speech",whole.any{it})
+                var quiet=0;var open=0;var worst=0
+                for(cut in pad/2 until pcm.size-pad/2 step SAMPLE_RATE/20) {
+                    if(!engine.detector().endsQuietly(pcm.copyOf(cut))){open++;continue}
+                    quiet++
+                    val left=spoken(0,cut);val right=spoken(cut,pcm.size)
+                    // Longest stretch of audible speech near the cut in neither side. Frame alignment alone moves edges
+                    // by 32 ms, and elsewhere decides whether a pause of about half a second splits a sentence.
+                    var from=-1;var last=-1
+                    for(i in cut-SAMPLE_RATE until cut+SAMPLE_RATE)if(whole[i]&&!left[i]&&!right[i]&&abs(pcm[i])>.02f) {
+                        if(last<0||i-last>SAMPLE_RATE/50)from=i
+                        last=i;worst=maxOf(worst,last-from)
+                    }
+                }
+                android.util.Log.i("TacitQuietEnds","noise=$level quiet=$quiet open=$open worst_lost_ms=${worst*1000/SAMPLE_RATE}")
+                assertTrue("both kinds of ending must occur: quiet=$quiet open=$open",quiet>20&&open>20)
+                assertTrue("lost ${worst*1000/SAMPLE_RATE} ms of audible speech",worst<=SAMPLE_RATE*40/1000)
+            }
+        }
     }
     @Test fun audioIsEncryptedPrunedAndDeletedOnRealFilesystem() {
         val base=InstrumentationRegistry.getInstrumentation().targetContext
