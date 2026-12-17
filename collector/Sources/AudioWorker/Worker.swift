@@ -76,15 +76,17 @@ final class Worker {
   private let recorder: OperationRecorder?
   private let launch: OperationTrace?
   private let cloud: CloudTranscription?
+  private let newRecordingsDone: () -> Void
   let modelsDirectory: URL?
   init(store: AudioStore, hub: any HubTransport, device: String, remoteDelivery: Bool = false,
        decode: @escaping (Data) throws -> [Float] = AudioCodec.decode, recorder: OperationRecorder? = nil,
        launch: OperationTrace? = nil, cloud: CloudTranscription? = nil, modelsDirectory: URL? = nil,
+       newRecordingsDone: @escaping () -> Void = {},
        loadMusicTagger: @escaping () throws -> (any MusicTagging)? = { nil },
        loadModels: @escaping () throws -> any Inference) {
     self.modelsDirectory = modelsDirectory
     self.store = store; self.hub = hub; self.device = device; self.remoteDelivery = remoteDelivery
-    self.recorder = recorder; self.launch = launch; self.cloud = cloud
+    self.recorder = recorder; self.launch = launch; self.cloud = cloud; self.newRecordingsDone = newRecordingsDone
     analyzer = AudioAnalyzer(store: store, decode: decode, loadMusicTagger: loadMusicTagger, loadModels: loadModels)
   }
 
@@ -434,6 +436,7 @@ final class Worker {
       var usage = rusage(); getrusage(RUSAGE_SELF, &usage)
       fputs("\(meta.id) \(meta.status.rawValue) segments=\(meta.segments.count) seconds=\(String(format: "%.3f", Date().timeIntervalSince(start))) peak_rss_bytes=\(usage.ru_maxrss)\n", stderr)
     }
+    newRecordingsDone()
     await registerPendingSegmentCuts()
     // 旧版写进历史的对话按新规则重认，每次最多花 5 分钟，剩下的下次接着做。
     let relabelUntil = Date().addingTimeInterval(300)

@@ -50,7 +50,10 @@ import CollectorCore
       let cloud = CloudTranscription(settings: { CloudTranscriptionSettings.load(in: settingsDirectory) },
                                      readKey: CloudTranscriptionSecrets().read)
       let worker = Worker(store: store, hub: transport, device: device, remoteDelivery: remoteDelivery,
-                          recorder: recorder, launch: launch, cloud: cloud, modelsDirectory: models, loadMusicTagger: {
+                          recorder: recorder, launch: launch, cloud: cloud, modelsDirectory: models, newRecordingsDone: {
+        // 剩下的是旧录音的整理和重听，没人在等，让到系统最低档。
+        setpriority(PRIO_DARWIN_PROCESS, 0, PRIO_DARWIN_BG)
+      }, loadMusicTagger: {
         try MusicTaggerProcess.load(directory: models.appendingPathComponent("audio-tagging", isDirectory: true),
                                     executable: URL(fileURLWithPath: CommandLine.arguments[0]))
       }) { try Models(directory: models) }
