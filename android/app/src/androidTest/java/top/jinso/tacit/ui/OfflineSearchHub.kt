@@ -23,6 +23,8 @@ internal class OfflineSearchHub(private val clock: TimelineClock) : Closeable {
     val questions = CopyOnWriteArrayList<String>()
     val uploads = CopyOnWriteArrayList<JSONObject>()
     val originalRequests = CopyOnWriteArrayList<List<String>>()
+    @Volatile var onCleanup: () -> Unit = {}
+    @Volatile var audioAckStatus: () -> Int = { 200 }
     @Volatile var phoneRecord: String? = null
     @Volatile var revision = 1
     @Volatile var offerHistory = false
@@ -55,7 +57,11 @@ internal class OfflineSearchHub(private val clock: TimelineClock) : Closeable {
                 if (pairing) "" else device, hub, if (pairing) null else phoneKey))
             val op = request.getString("op")
             check(pairing == (op == "pair"))
-            val status = if (op == "history.shared") historyStatus() else 200
+            val status = when (op) {
+                "history.shared" -> historyStatus()
+                "audio.sync.ack" -> audioAckStatus()
+                else -> 200
+            }
             val response = JSONObject().put("status", status)
             if (status == 200) response.put("body", handle(op, request.getJSONObject("body")))
             val hpke = HPKE(HPKE.mode_auth, HPKE.kem_X25519_SHA256, HPKE.kdf_HKDF_SHA256, HPKE.aead_AES_GCM128)
@@ -130,7 +136,7 @@ internal class OfflineSearchHub(private val clock: TimelineClock) : Closeable {
                 .put("sentences", JSONArray().put(JSONObject().put("text", answer).put("cites", JSONArray().put(1))))
         }
         "sync" -> JSONObject("""{"cursor":0,"more":false,"changes":[]}""")
-        "audio.sync" -> JSONObject().put("delete_conversations", JSONArray())
+        "audio.sync" -> JSONObject().put("delete_conversations", JSONArray()).also { onCleanup() }
         "audio.sync.ack" -> JSONObject().put("acknowledged", true)
         // No segment deletion is pending on this computer.
         "audio.cut.pull" -> JSONObject().put("head", body.optLong("after")).put("more", false)

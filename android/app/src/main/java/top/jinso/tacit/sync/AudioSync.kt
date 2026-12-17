@@ -37,6 +37,17 @@ internal data class ExplicitCleanup(val purgeBefore: String?, val deleted: List<
     fun ack(): JSONObject = JSONObject().put("purged_at", purgeBefore).put("deleted", JSONArray(deleted))
 }
 
+/** Poll every round, but acknowledge only explicit work that was safely applied on this phone. */
+internal suspend fun syncExplicitCleanup(
+    send: suspend (String, JSONObject) -> JSONObject,
+    apply: (Instant?, Set<String>) -> Unit,
+) {
+    val cleanup = ExplicitCleanup.parse(sendWithCapability(send, "audio.sync", ExplicitCleanup.request(), "device_local_audio"))
+    if (cleanup.isEmpty) return
+    apply(cleanup.cutoff, cleanup.deleted.toSet())
+    check(send("audio.sync.ack", cleanup.ack()).get("acknowledged") == true)
+}
+
 /**
  * Sends a read-only request that carries one new capability flag. Only an explicit rejection of the request
  * (400) is retried once without the flag, keeping every other field; removal, auth and network errors pass through.

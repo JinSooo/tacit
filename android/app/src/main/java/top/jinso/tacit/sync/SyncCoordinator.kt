@@ -1153,10 +1153,7 @@ internal class SyncCoordinator(
             if (audioDeletes.isEmpty()) vault.applyChanges(destination, page)
             else runtime.applyRecordDeletions(audioDeletes) { vault.applyChanges(destination, page) }
         }
-        // Only explicit cleanup; an older hub's retention and voiceprint are ignored. Acknowledge once it is saved.
-        val cleanup = ExplicitCleanup.parse(sendWithCapability(send, "audio.sync", ExplicitCleanup.request(), "device_local_audio"))
-        if (!cleanup.isEmpty) runtime.applyExplicitCleanup(cleanup.cutoff, cleanup.deleted.toSet())
-        check(send("audio.sync.ack", cleanup.ack()).get("acknowledged") == true)
+        syncExplicitCleanup(send, runtime::applyExplicitCleanup)
         return AudioCapabilities(aliases, relisten)
     }
 

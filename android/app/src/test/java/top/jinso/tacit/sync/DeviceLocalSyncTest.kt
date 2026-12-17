@@ -54,6 +54,35 @@ class DeviceLocalSyncTest {
         assertTrue(ExplicitCleanup.parse(audio.getJSONObject("noCleanup")).isEmpty)
     }
 
+    @Test fun failedCleanupIsNotAcknowledgedAndTheRetryConfirmsOnlyAppliedWork() = runBlocking {
+        val steps = mutableListOf<String>()
+        val expected = ExplicitCleanup.parse(audio.getJSONObject("oldSync").getJSONObject("reply"))
+        suspend fun round(failSave: Boolean) = syncExplicitCleanup({ op, body ->
+            steps += op
+            when (op) {
+                "audio.sync" -> {
+                    if (body.has("device_local_audio")) throw DeviceStatus(400, op)
+                    audio.getJSONObject("oldSync").getJSONObject("reply")
+                }
+                "audio.sync.ack" -> {
+                    assertEquals(canonicalJson(audio.getJSONObject("ack").getJSONObject("body")), canonicalJson(body))
+                    JSONObject().put("acknowledged", true)
+                }
+                else -> error(op)
+            }
+        }) { cutoff, refs ->
+            assertEquals(expected.cutoff, cutoff)
+            assertEquals(expected.deleted.toSet(), refs)
+            steps += "save"
+            if (failSave) throw java.io.IOException("fixture: disk full")
+        }
+        assertTrue(runCatching { round(true) }.exceptionOrNull() is java.io.IOException)
+        assertEquals(listOf("audio.sync", "audio.sync", "save"), steps)
+        steps.clear()
+        round(false)
+        assertEquals(listOf("audio.sync", "audio.sync", "save", "audio.sync.ack"), steps)
+    }
+
     @Test fun explicitCleanupAcceptsAnOffsetAndAcknowledgesTheOriginalTimestamp() {
         val timestamp = "2030-06-10T08:00:00+08:00"
         val cleanup = ExplicitCleanup.parse(JSONObject().put("purge_before", timestamp)

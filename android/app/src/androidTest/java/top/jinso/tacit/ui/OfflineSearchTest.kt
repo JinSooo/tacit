@@ -114,6 +114,22 @@ class OfflineSearchTest {
         runBlocking { sync.refreshTimeline() }
     }
 
+    @Test fun anEmptyAudioCleanupCannotBlockAnUnrelatedUpload() = runBlocking(Dispatchers.IO) {
+        val now = clock.now.toEpochMilli()
+        val local = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "对话", "我：展柜已经上锁。", now - 5000, now,
+            sourceRef = "test-cabinet", method = "asr")))
+        val polls = java.util.concurrent.atomic.AtomicInteger()
+        val receipts = java.util.concurrent.atomic.AtomicInteger()
+        hub.onCleanup = { polls.incrementAndGet() }
+        hub.audioAckStatus = { receipts.incrementAndGet(); 503 }
+        sync.run(retry = false)
+        assertEquals("An empty cleanup must not hold the upload for another round", 0, vault.pendingCount())
+        assertEquals(local, hub.uploads.single().getString("id"))
+        assertEquals(1, polls.get())
+        assertEquals(0, receipts.get())
+        assertNull(vault.syncConnection()?.opt("error"))
+    }
+
     @Test fun refreshingAMixedSegmentFetchesOnlyTheMissingComputerOriginalOnce() = runBlocking {
         val now = clock.now.toEpochMilli()
         val local = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "对话", "我：展品已经到齐。", now - 5000, now,
