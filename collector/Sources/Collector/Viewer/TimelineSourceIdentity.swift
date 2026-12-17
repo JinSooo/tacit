@@ -85,6 +85,8 @@ struct TimelineSourceIdentity {
     if let tool = AgentTools.session(source: source) { return tool.label }
     if source == WeChatSource.android { return SourceInfo.name(source) }
     if let name, !isIdentifier(name) { return name }
+    // The catalog keeps one name per app; this one has a Chinese name of its own.
+    if WeChatSource.contains(source) || known?.label == "WeChat" { return SourceInfo.name(WeChatSource.android) }
     if let known { return known.label }
     if let installedName = nativeBundles.lazy.compactMap(AppIcons.name).first { return installedName }
     if let app, !isIdentifier(app) { return app }

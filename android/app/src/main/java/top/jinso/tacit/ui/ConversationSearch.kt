@@ -9,6 +9,7 @@ import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.core.readableTranscriptTurns
+import top.jinso.tacit.core.spokenWords
 import top.jinso.tacit.core.transcriptLine
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.Vault
@@ -84,7 +85,9 @@ internal fun conversationSnippet(text: String, range: IntRange): ConversationSni
     val matchEnd = range.last + 1
     // Spaced scripts start and end on a whole word; the row clips anything past its two lines.
     fun insideWord(at: Int) = at in 1 until text.length && text[at - 1].isSpacedLetter() && text[at].isSpacedLetter()
-    var before = text.offsetByCodePoints(range.first, -minOf(12, text.codePointCount(0, range.first)))
+    // The hit stays within the two lines a row shows. A beginning that still fits is worth more than the "…" replacing it.
+    val lead = text.codePointCount(0, range.first)
+    var before = if (lead <= 24) 0 else text.offsetByCodePoints(range.first, -12)
     if (insideWord(before)) text.indexOf(' ', before).takeIf { it in before until range.first }?.let { before = it }
     while (before < range.first && text[before].isWhitespace()) before++
     var after = text.offsetByCodePoints(matchEnd, minOf(80, text.codePointCount(matchEnd, text.length)))
@@ -216,7 +219,10 @@ internal fun TimelineOriginal.matchingQuote(phrase: String): OriginalMatch? {
         val pos = text.indexOf(phrase, ignoreCase = true)
         if (pos < 0) return null
         val range = pos until pos + phrase.length
-        return OriginalMatch(id, conversationSnippet(text, range), range.takeIf { inBody }, start, title, source)
+        val words = if (inBody && hasSpeakerMarkers(source)) spokenWords(text, range, session = !isConversation(source)) else null
+        val snippet = if (words == null) conversationSnippet(text, range)
+            else conversationSnippet(text.substring(words), range.first - words.first..range.last - words.first)
+        return OriginalMatch(id, snippet, range.takeIf { inBody }, start, title, source)
     }
     if (!bodyExpired && source !in metadataOnlySources) find(body, true)?.let { return it }
     return find(title, false)
@@ -227,8 +233,8 @@ internal data class TimelineSearchHit(
     val original: OriginalMatch? = null,
 ) {
     val start get() = original?.start ?: requireNotNull(segment).item.start
-    val title get() = segment?.item?.title ?: requireNotNull(original).title
-    val description get() = segment?.item?.description.orEmpty()
+    val title get() = segment?.item?.let { it.quotedTitle ?: it.title } ?: requireNotNull(original).title
+    val description get() = segment?.item?.takeIf { it.quotedTitle == null }?.description.orEmpty()
     val source get() = original?.source ?: segment?.item?.sources?.firstOrNull()
     val entryKey get() = "projected-${requireNotNull(segment).key}"
     val resultKey get() = original?.let { "original-${it.id}" } ?: entryKey
@@ -246,7 +252,7 @@ internal fun findTimelineSegments(
     for ((date, day) in days) for (segment in day.entries) {
         val item = segment.item
         if (item.recordIds.isNotEmpty() && item.recordIds.all { it in localRootIds }) continue
-        val title = item.title.indexOf(phrase, ignoreCase = true).takeIf { it >= 0 }?.let { it until it + phrase.length }
+        val title = (item.quotedTitle ?: item.title).indexOf(phrase, ignoreCase = true).takeIf { it >= 0 }?.let { it until it + phrase.length }
         val matches = item.recordIds.filterNot(localRootIds::contains).mapNotNull(originals::get)
         if (matches.isNotEmpty()) {
             for (match in matches) if (seen.add(match.id)) {

@@ -411,8 +411,13 @@ export class DistillStore {
     const chapters = !agent && adjusted?.every(isTimelineItem) ? reading?.map(item => ({
       start: item.t_start.slice(11, 16), end: item.t_end.slice(0, 10) > date ? "24:00" : item.t_end.slice(11, 16), text: item.title,
     })).filter(item => item.start !== item.end) : timeline;
-    drafts = drafts?.map(item => ({ ...item, excerpt: anchored.get(item)?.description ?? item.excerpt,
-      devices: this.recordDevices(item.record_ids) }));
+    drafts = drafts?.map(item => {
+      const edit = anchored.get(item), devices = this.recordDevices(item.record_ids);
+      if (!edit) return { ...item, devices };
+      // What the user wrote about it is worth its own row.
+      const { quiet: _quiet, ...kept } = item;
+      return { ...kept, excerpt: edit.description, devices };
+    });
     if (!row.detail && blocks.length) {
       const focusDrafts = blocks.map(({ evidence: _evidence, ...item }): DraftItem => ({
         ...item, excerpt: item.description, ...(!isToday ? { late: true } : {}),

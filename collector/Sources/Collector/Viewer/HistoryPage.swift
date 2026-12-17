@@ -372,6 +372,7 @@ struct HistoryPage<Header: View>: View {
 
   /// 每段一张卡片；展开后列出原始记录（相邻同标题的合成一行）。连续的零碎段折成一行"其他 N 段"。
   @ViewBuilder func segmentRows(_ items: [SegmentListItem], largestRecordCount: Int) -> some View {
+    let notes = timelineNotes
     let cal = Calendar.current
     let omitted = omittedIds
     ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
@@ -381,7 +382,7 @@ struct HistoryPage<Header: View>: View {
       }
       switch item {
       case .single(let block):
-        segmentRow(block, omitted: omitted, largestRecordCount: largestRecordCount)
+        segmentRow(block, omitted: omitted, largestRecordCount: largestRecordCount, notes: notes)
       case .minor(let group):
         let includesOmissions = group.contains { block in block.records.contains { omitted.contains($0.id) } }
         MinorSegmentsRow(blocks: group, expanded: expanded.contains(item.id), selected: picked == item.id, includesOmissions: includesOmissions) {
@@ -393,18 +394,18 @@ struct HistoryPage<Header: View>: View {
         .id(item.id)
         if expanded.contains(item.id) {
           ForEach(group) { block in
-            segmentRow(block, omitted: omitted, largestRecordCount: largestRecordCount).transition(.reveal)
+            segmentRow(block, omitted: omitted, largestRecordCount: largestRecordCount, notes: notes).transition(.reveal)
           }
         }
       }
     }
   }
 
-  @ViewBuilder func segmentRow(_ block: SegmentBlock, omitted: Set<String>, largestRecordCount: Int) -> some View {
+  @ViewBuilder func segmentRow(_ block: SegmentBlock, omitted: Set<String>, largestRecordCount: Int, notes: [TimelineNote]) -> some View {
     let hasOmission = block.records.contains { omitted.contains($0.id) }
     let only = block.records.count == 1 ? block.records.first?.id : nil
     let selected = only.map { $0 == selectedRecord } ?? (selection == .segment(block.id))
-    SegmentRow(block: block, conversation: conversationNote(block), selected: selected || picked == block.id,
+    SegmentRow(block: block, conversation: conversationNote(block) ?? TimelineNote.text(for: block, in: notes), selected: selected || picked == block.id,
                expanded: expanded.contains(block.id), includesOmissions: hasOmission, largestRecordCount: largestRecordCount) {
       if let only { selectRow(.record(only)); return }
       toggleGroup(block.id)
@@ -434,11 +435,36 @@ struct HistoryPage<Header: View>: View {
     }
   }
 
+  private var timelineNotes: [TimelineNote] {
+    let selection = TimelineDaySelection(diary: diary, isToday: Calendar.current.isDateInToday(day))
+    return (selection.reviewedItems ?? []).map { TimelineNote($0, isDraft: false) } + selection.drafts.map { TimelineNote($0, isDraft: true) }
+  }
+
   /// 段里第一场有总结的对话的标题。
   func conversationNote(_ block: SegmentBlock) -> String? {
     // 段里有几场对话时取列表里排在最前的那一场，和原来一样。
     let order = derivation.conversationOrder
     return block.records.filter { AudioSource.isAudio($0.source) }.compactMap { order[$0.id] }.min { $0.index < $1.index }?.title
+  }
+}
+
+/// 录音和聊天的记录标题说不出内容，详细档就写时间线上同一段的那句话；那一段还讲了别的记录时不借用。
+@MainActor struct TimelineNote {
+  let ids: Set<String>
+  let title: String
+  let description: String
+
+  init(_ item: DayDiary.Item, isDraft: Bool) {
+    let listed = item.listed(isDraft: isDraft)
+    ids = Set(item.recordIds ?? [])
+    title = listed.title; description = listed.description
+  }
+
+  static func text(for block: SegmentBlock, in notes: [TimelineNote]) -> String? {
+    guard block.records.contains(where: { AudioSource.isAudio($0.source) || ChatMessage.chat($0) != nil }) else { return nil }
+    let members = Set(block.records.map(\.id)), name = SegmentText.title(block)
+    return notes.lazy.filter { !$0.ids.isEmpty && $0.ids.isSubset(of: members) }
+      .compactMap { note in [note.description, note.title].first { !$0.isEmpty && $0 != name } }.first
   }
 }
 
@@ -544,6 +570,8 @@ struct RecordRow: View {
   var nested = false
   var titleOverride: String? = nil
   var alignsTimeLeading = false
+  /// 上面那一段已经写了的起止时刻；和它一样时这一行不再写。
+  var knownTimes: ReviewTime.Times? = nil
   var includesOmissions = false
   let action: () -> Void
   @State private var hovering = false
@@ -617,7 +645,9 @@ struct RecordRow: View {
       // 合成一行的几条（一场对话切成的几条录音）写这几条的起止。
       let start = ViewerFormat.clock(run?.start ?? record.start)
       let end = (run?.end ?? record.end).map { ViewerFormat.clock($0) }
-      TimelineTimeColumn(times: .init(start: start, end: end == start || (nested && !record.isSpan) ? nil : end), nested: nested)
+      let times = ReviewTime.Times(start: start, end: end == start || (nested && !record.isSpan) ? nil : end)
+      if times == knownTimes { Color.clear.frame(width: timeWidth, height: 1) }
+      else { TimelineTimeColumn(times: times, nested: nested) }
     } else {
       Text(timeText).font(.system(size: TextSize.scaled(TextSize.meta, readingScale)).monospacedDigit()).foregroundStyle(Palette.muted)
         .lineLimit(1).fixedSize(horizontal: true, vertical: false)

@@ -30,6 +30,8 @@ internal fun JSONObject.integer(key: String): Long = when (val value = get(key))
 internal fun JSONArray.strings(): List<String> = (0 until length()).map { get(it) as String }
 
 internal class InviteExpired : Exception()
+/** Admin invites connect another computer. The computer refuses a phone that uses one. */
+internal class InviteForComputer : Exception()
 /** [incomplete]: the time budget ran out before every way to reach the Mac was tried, so it is not a real miss. */
 internal class MacUnavailable(val networkMismatch: Boolean, val incomplete: Boolean = false) : IOException()
 internal class DeviceRemoved : Exception()
@@ -58,6 +60,7 @@ internal data class Invitation(
             val code = json.getString("code").also { it.decode64(16) }
             val expires = Instant.parse(json.getString("expires_at"))
             if (!expires.isAfter(now)) throw InviteExpired()
+            if (json.optString("role") == "admin") throw InviteForComputer()
             return Invitation(hubId, json.getString("name").also { require(it.isNotBlank()) }, pk, code,
                 json.getJSONArray("addrs").strings().mapNotNull { runCatching { macOrigin(it) }.getOrNull() }.distinct(), expires,
                 json.optJSONObject("relay")?.let(RelayConfig::parse))

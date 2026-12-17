@@ -117,9 +117,14 @@ import Testing
 @Test func draftsFollowTheSharedExamples() throws {
   struct Example: Decodable {
     struct Case: Decodable { let name: String; let now: String; let expected: [String] }
+    struct Listed: Decodable {
+      struct Text: Decodable, Equatable { let title: String; let description: String }
+      let name: String; let title: String; let excerpt: String; let expected: Text
+    }
     let zone: String
     let day: DayDiary
     let cases: [Case]
+    let listed: [Listed]
   }
   let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .appendingPathComponent("../../../schema/fixtures/day-drafts.json").standardizedFileURL
@@ -130,6 +135,18 @@ import Testing
   for sample in example.cases {
     let shown = day.project([example.day], now: try #require(ViewerTime.parse(sample.now)))
     #expect(shown?.drafts?.map(\.id) == sample.expected, "\(sample.name)")
+  }
+  // 用户报告：一天里排着好几行“一场对话”，看不出哪段是什么。
+  for sample in example.listed {
+    let item = DayDiary.Item(id: "draft", title: sample.title, description: sample.excerpt,
+                             tStart: "2026-12-03T19:10:00+08:00", tEnd: "2026-12-03T19:14:00+08:00",
+                             activeSeconds: 240, activeIntervals: nil, sources: ["mac.audio"], evidence: [], apps: nil,
+                             recordIds: nil, devices: nil, projectId: nil, threadId: nil, quiet: nil, kind: nil, canonicalDate: nil)
+    let draft = item.listed(isDraft: true, lang: .zh)
+    #expect(Example.Listed.Text(title: draft.title, description: draft.description) == sample.expected, "\(sample.name)")
+    // 整理好的段照它自己的标题和描述写。
+    let polished = item.listed(isDraft: false, lang: .zh)
+    #expect(polished.title == sample.title && polished.description == sample.excerpt, "\(sample.name)")
   }
 }
 

@@ -47,6 +47,8 @@ internal data class ConversationSentence(
     val audio: RetainedUtterance?,
     val range: IntRange,
     val spokenAt: Long?,
+    /** The clock as written in the transcript, for a line whose exact time is unknown. */
+    val clock: String? = null,
 )
 
 internal data class ConversationParagraph(val line: TranscriptLine, val sentences: List<ConversationSentence>, val named: Boolean = false)
@@ -196,7 +198,9 @@ internal fun readableConversation(
             words.append(line.text)
             sentences += ConversationSentence(line, fragment.source(index).takeIf { sourceMatches },
                 // Unchanged words at an unchanged clock still play the recorded sentence, as after a speaker change.
-                detail?.audio?.get(index)?.takeIf { sourceMatches && matches.words(index) }, start until words.length, at)
+                detail?.audio?.get(index)?.takeIf { sourceMatches && matches.words(index) }, start until words.length, at,
+                // The stored text carries the clocks. The audio index's own rendering of it may not.
+                fragment.lines.getOrNull(index)?.takeIf { sourceMatches }?.let(::transcriptClockLabel))
             previousParticipant = participant
             previousAt = at
             previousEnd = record.end ?: record.start

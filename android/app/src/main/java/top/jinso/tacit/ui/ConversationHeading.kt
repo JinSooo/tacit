@@ -12,8 +12,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -26,15 +30,15 @@ import java.text.BreakIterator
 import java.util.Locale
 import top.jinso.tacit.R
 
+/** Every detail page opens the same way: the title, then one line saying where and when. */
 @Composable
-internal fun ConversationHeading(title: String, origin: Modifier = Modifier, info: @Composable () -> Unit) {
+internal fun DetailHeading(title: String, origin: Modifier = Modifier, info: @Composable () -> Unit) {
     DisableSelection {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(title, origin.semantics { heading() }, style = MaterialTheme.typography.headlineMedium, color = tacitColors.ink)
             info()
         }
     }
-    Spacer(Modifier.height(20.dp))
 }
 
 /** Same compact preview as the Mac. Count characters without splitting emoji or combining marks. */
@@ -80,30 +84,39 @@ internal fun ConversationOverview(summary: String, pointCount: Int = 0, points: 
     if (pointCount > 0) Reveal(expanded) { ActiveScope(expanded) { points() } }
 }
 
+/**
+ * Switches between the reading version and the transcript as recognized. It stays in neutral ink: the words below
+ * are what the page is for. The control looks 36dp tall inside a 48dp touch target.
+ */
 @Composable
 internal fun TranscriptHeading(showRaw: Boolean, onSwitch: () -> Unit) {
-    val shape = MaterialTheme.shapes.small
     val active = LocalContentActive.current
     val labels = listOf(uiStrings().text(R.string.source_conversation), uiStrings().text(R.string.conversation_original_title))
     val style = MaterialTheme.typography.labelLarge
     val measure = rememberTextMeasurer()
     val width = with(LocalDensity.current) {
-        maxOf(96.dp, labels.maxOf { measure.measure(it, style).size.width }.toDp() + 20.dp)
+        maxOf(80.dp, labels.maxOf { measure.measure(it, style).size.width }.toDp() + 28.dp)
     }
+    val colors = tacitColors
+    val thumb = if (colors.paper.luminance() < 0.5f) colors.ink.copy(alpha = .14f) else colors.raised
+    val shape = MaterialTheme.shapes.small
     DisableSelection {
         // Keep the two targets equally wide. Wrap whole tabs before breaking a word at large font sizes.
-        FlowRow(Modifier.selectableGroup().clip(shape).background(tacitColors.fill)) {
+        FlowRow(Modifier.selectableGroup().drawBehind {
+            val inset = 6.dp.toPx()
+            drawRoundRect(colors.fill, Offset(0f, inset), Size(size.width, size.height - 2 * inset), CornerRadius(8.dp.toPx()))
+        }) {
             labels.forEachIndexed { index, label ->
                 val selected = (index == 1) == showRaw
                 Box(
-                    Modifier.width(width).heightIn(min = 48.dp).clip(shape)
-                        .background(if (selected) tacitColors.accent else Color.Transparent)
+                    Modifier.width(width).heightIn(min = 48.dp)
                         .selectable(selected, enabled = active, role = Role.Tab) { if (!selected) onSwitch() }
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                        .padding(horizontal = 2.dp, vertical = 8.dp)
+                        .background(if (selected) thumb else Color.Transparent, shape)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(label, style = style, textAlign = TextAlign.Center,
-                        color = if (selected) tacitColors.onAccent else tacitColors.ink)
+                    Text(label, style = style, textAlign = TextAlign.Center, color = if (selected) colors.ink else colors.muted)
                 }
             }
         }

@@ -78,13 +78,13 @@ struct IssueReportSheet: View {
       }
       HStack(spacing: 8) {
         Spacer()
-        Button(L10n.Settings.close) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(L10n.Settings.close) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
         if let preview {
           Button(copied ? L10n.Settings.copied : L10n.text(zh: "复制", en: "Copy")) {
             store.noteDiagnosticButton(.copyReport)
             NSPasteboard.general.clearContents()
             copied = NSPasteboard.general.setString(preview.text, forType: .string)
-          }
+          }.buttonStyle(.neutral)
           if preview.url != nil {
             Button(L10n.text(zh: "在 GitHub 打开", en: "Open in GitHub")) {
               store.noteDiagnosticButton(.openReportOnGitHub)

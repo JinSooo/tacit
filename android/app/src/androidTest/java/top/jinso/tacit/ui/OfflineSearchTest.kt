@@ -80,10 +80,11 @@ class OfflineSearchTest {
                     labels = uiStrings()
                     language = uiFormat().lang
                     val timeline by sync.timelineSnapshots.collectAsState()
-                    var selected by remember { mutableStateOf<SearchOriginalSelection?>(null) }
+                    var selected by remember { mutableStateOf<OriginalSelection?>(null) }
                     val original = selected
                     if (original != null) SelectedOriginalDetail(sync, original, timeline.invalidation) { selected = null }
-                    else ConversationSearchPage(state, vault, app, clock, timeline.invalidation, {}, { _, _ -> }, { _, _ -> },
+                    else ConversationSearchPage(state, vault, app, clock, timeline.invalidation, {}, { _, _ -> },
+                        onRemoteCitation = { viewer, evidence -> selected = AskOriginalSelection(viewer, evidence) },
                         timelineDays = timeline.localDays(clock.now, clock.zone), sync = sync, onOriginalHit = { selected = it })
                 }
             }
@@ -264,6 +265,25 @@ class OfflineSearchTest {
         compose.onNodeWithText("电脑回执第${number}次 [1]").assertIsDisplayed()
         compose.onNodeWithText(labels.text(R.string.ask_phone_scope)).assertDoesNotExist()
         assertEquals(List(number) { question }, hub.questions.toList())
+    }
+
+    // Opening a citation removed the search page and threw the answer away, so checking one source meant asking again
+    // (found on 2026-12-17).
+    @Test fun anAnswerIsStillThereAfterCheckingItsSource() {
+        openSearch()
+        ask()
+        seeComputerAnswer(1)
+        compose.onNodeWithText("电脑回执第1次 [1]").performFirstLinkClick()
+        visible(hasText("请在午后把蓝色风铃挂在入口。"))
+        compose.onNodeWithContentDescription(labels.text(R.string.back)).performClick()
+        seeComputerAnswer(1)
+        // Withdrawn records take the answers that quote them along, wherever the reader is.
+        compose.onNodeWithText("电脑回执第1次 [1]").performFirstLinkClick()
+        visible(hasText("请在午后把蓝色风铃挂在入口。"))
+        sync.withdrawTimelineRecords(setOf("desktop"))
+        compose.onNodeWithContentDescription(labels.text(R.string.back)).performClick()
+        compose.waitUntil(15_000) { compose.onAllNodesWithText("电脑回执第1次 [1]").fetchSemanticsNodes().isEmpty() }
+        assertEquals(listOf(question), hub.questions.toList())
     }
 
     @Test fun offlineSearchFindsTheOriginalEvenWhenNeitherTitleNorDescriptionContainsIt() {

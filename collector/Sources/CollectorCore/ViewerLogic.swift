@@ -379,8 +379,9 @@ public struct SearchSnippet: Decodable, Hashable, Sendable {
     guard let firstHit else { return nil }
     let anchor = text.rangeOfComposedCharacterSequences(for: firstHit)
 
-    // 摘录最多显示两行，留短前文让命中靠近行首。
-    var lower = text.index(anchor.lowerBound, offsetBy: -18, limitedBy: text.startIndex) ?? text.startIndex
+    // 摘录最多显示两行，留短前文让命中靠近行首。开头本来就放得下时整句显示，不用“…”换掉几个字（手机同一条规则）。
+    let fits = text.index(anchor.lowerBound, offsetBy: -24, limitedBy: text.startIndex).map { $0 == text.startIndex } ?? true
+    var lower = fits ? text.startIndex : text.index(anchor.lowerBound, offsetBy: -18)
     var upper = text.index(anchor.upperBound, offsetBy: 112, limitedBy: text.endIndex) ?? text.endIndex
     // Words written with spaces are not cut in half: the excerpt starts and ends on a whole word when one fits.
     if lower > text.startIndex, isSpacedLetter(text[lower]), isSpacedLetter(text[text.index(before: lower)]) {

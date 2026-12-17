@@ -140,5 +140,11 @@ import Testing
     try await settle()
     #expect(store.section == .review)
     #expect(store.path == [.reviewRecord("record-1")])
+    // A second link of the same kind reused the page that was already open, whose loader had finished: the window kept
+    // showing a spinner (2026-12-17).
+    store.show(.record("record-2"))
+    let second = store.reading.state(.init(path: [.reviewRecord("record-2")])) { RecordReading() }
+    for _ in 0..<40 where second.loadedRevision == nil && second.error == nil && second.message == nil { try await settle() }
+    #expect(second.loadedRevision != nil || second.error != nil || second.message != nil)
   }
 }

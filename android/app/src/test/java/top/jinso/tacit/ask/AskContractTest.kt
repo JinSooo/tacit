@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import top.jinso.tacit.i18n.AppLang
+import top.jinso.tacit.ui.AskQuote
 import java.io.File
 import java.time.Instant
 
@@ -27,6 +28,22 @@ class AskContractTest {
             assertEquals(fixture.getString("name"), expected.getString("status"), result.status)
             assertEquals(fixture.getString("name"), expected.getJSONArray("sentences").toString(), result.sentencesJson().toString())
             assertEquals(fixture.getString("name"), expected.getJSONArray("evidence").toString(), JSONArray(result.cited).toString())
+        }
+    }
+
+    // A quoted answer showed the stored text as it is, speaker marks and clock times included (found on 2026-12-17).
+    @Test fun quotedAnswersSayWhoSpokeInsteadOfStorageMarks() {
+        val fixtures = JSONArray(File("../../schema/fixtures/ask-quote-lines.json").readText())
+        for (index in 0 until fixtures.length()) {
+            val fixture = fixtures.getJSONObject(index)
+            val name = fixture.getString("name")
+            val quote = fixture.getString("quote")
+            val lead = if (fixture.isNull("lead")) null else fixture.getString("lead")
+            assertEquals(name, lead, AskQuote.lead(fixture.getString("text"), quote))
+            val turns = fixture.getJSONArray("turns")
+            assertEquals(name, (0 until turns.length()).map(turns::getJSONArray).map { row ->
+                AskQuote.Turn(if (row.isNull(0)) null else row.getString(0), row.getString(1))
+            }, AskQuote.turns(quote, fixture.getString("source")))
         }
     }
 }

@@ -36,8 +36,18 @@ public struct TimelineDaySelection {
   }
 }
 
+extension DayDiary.Item {
+  /// 时间线、菜单栏和小组件上这一段写的标题和描述。还没有标题的对话草稿直接用那句原话当标题，
+  /// 免得一天里排着好几行“一场对话”（共用样例 schema/fixtures/day-drafts.json 的 listed）。
+  public func listed(isDraft: Bool, lang: AppLanguage = .current) -> (title: String, description: String) {
+    guard isDraft else { return (title, description) }
+    if L10n.isUntitledDraft(title), !description.isEmpty { return (description, "") }
+    return (L10n.draftTitle(title, lang: lang), description)
+  }
+}
+
 /// 菜单栏面板的“此刻”：今天时间线上开始得最晚的一段，标题和描述与主窗口那一行相同；
-/// 草稿就用草稿的标题和那句原话（docs/rules/settings-ui.md，2026-12-11）。
+/// 草稿也和那一行一样写（docs/rules/settings-ui.md，2026-12-11）。
 public struct LatestTimelineSegment: Equatable, Sendable {
   public let title: String
   public let description: String
@@ -45,9 +55,11 @@ public struct LatestTimelineSegment: Equatable, Sendable {
   /// 没有在场时长的段只有开始时刻。
   public let end: Date?
   public let isDraft: Bool
+  public let recordIds: Set<String>
 
-  public init(title: String, description: String, start: Date, end: Date?, isDraft: Bool) {
+  public init(title: String, description: String, start: Date, end: Date?, isDraft: Bool, recordIds: Set<String> = []) {
     self.title = title; self.description = description; self.start = start; self.end = end; self.isDraft = isDraft
+    self.recordIds = recordIds
   }
 
   public init?(diary: DayDiary?, now: Date, calendar: Calendar = .current, lang: AppLanguage = .current) {
@@ -64,8 +76,9 @@ public struct LatestTimelineSegment: Equatable, Sendable {
     let end = latest.item.end.flatMap { end in
       TimelinePresence.hasDuration(activeSeconds: latest.item.activeSeconds, start: latest.start, end: end) ? end : nil
     }
-    self.init(title: latest.isDraft ? L10n.draftTitle(latest.item.title, lang: lang) : latest.item.title,
-              description: latest.item.description, start: latest.start, end: end, isDraft: latest.isDraft)
+    let listed = latest.item.listed(isDraft: latest.isDraft, lang: lang)
+    self.init(title: listed.title, description: listed.description, start: latest.start, end: end, isDraft: latest.isDraft,
+              recordIds: Set(latest.item.recordIds ?? []))
   }
 }
 

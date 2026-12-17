@@ -192,6 +192,28 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
     val form: @Composable (MacStatus?, Modifier) -> Unit = { current, modifier ->
         Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             val connected = current?.connected == true
+            // Progress and problems belong next to the button that started them.
+            val feedback: @Composable (Modifier) -> Unit = { spacing ->
+                val problem = message ?: current?.error?.let { strings.text(it.label) to !it.waiting }
+                val shownProblem = rememberLatest(problem)
+                Reveal(problem != null) {
+                    shownProblem?.let { (text, needsAttention) ->
+                        Row(spacing, verticalAlignment = Alignment.CenterVertically) {
+                            GroupNote(text, Modifier.weight(1f), color = if (needsAttention) tacitColors.attention else tacitColors.muted)
+                            if (message == null && current?.error?.let { it != SyncError.RELAY_WAITING } == true) {
+                                ReportAction(reportSync)
+                            }
+                        }
+                    }
+                }
+                if (busy || (current == null && message == null)) {
+                    Column(spacing, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (connecting) GroupNote(strings.text(if (longWait) R.string.confirm_mac_online else R.string.connecting_mac))
+                        if (relayWaiting) TextAction(strings.text(R.string.cancel), { actionJob?.cancel() })
+                        ProgressLine()
+                    }
+                }
+            }
             if (current != null && connected) {
                 GroupCard {
                     SettingsRow(strings.text(R.string.last_sync),
@@ -253,7 +275,10 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                         }, enabled = !busy,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp))
                 }
-                GroupNote(strings.text(R.string.pairing_transcript_scope))
+                Column {
+                    feedback(Modifier.padding(bottom = 16.dp))
+                    GroupNote(strings.text(R.string.pairing_transcript_scope))
+                }
             }
 
             // Before pairing the connection options are rarely needed, so they wait behind one line until asked for.
@@ -296,25 +321,7 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                 }
             }
 
-            val problem = message ?: current?.error?.let { strings.text(it.label) to !it.waiting }
-            val shownProblem = rememberLatest(problem)
-            Reveal(problem != null) {
-                shownProblem?.let { (text, needsAttention) ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        GroupNote(text, Modifier.weight(1f), color = if (needsAttention) tacitColors.attention else tacitColors.muted)
-                        if (message == null && current?.error?.let { it != SyncError.RELAY_WAITING } == true) {
-                            ReportAction(reportSync)
-                        }
-                    }
-                }
-            }
-            if (busy || (current == null && message == null)) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (connecting) GroupNote(strings.text(if (longWait) R.string.confirm_mac_online else R.string.connecting_mac))
-                    if (relayWaiting) TextAction(strings.text(R.string.cancel), { actionJob?.cancel() })
-                    ProgressLine()
-                }
-            }
+            if (current == null || connected) feedback(Modifier)
             if (connected) {
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
                     TextAction(strings.text(R.string.disconnect), { confirmDisconnect = true }, enabled = !busy, color = tacitColors.attention)

@@ -48,9 +48,9 @@ private struct DataBackupSheet: View {
       }
       HStack {
         Spacer()
-        Button(L10n.text(zh: "关闭", en: "Close")) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(L10n.text(zh: "关闭", en: "Close")) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
         Button(L10n.text(zh: "开始备份", en: "Back up"), action: run)
-          .keyboardShortcut(.defaultAction).disabled(busy || parent == nil)
+          .buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(busy || parent == nil)
       }
     }
     .padding(24)

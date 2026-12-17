@@ -361,6 +361,8 @@ struct DayStrata: View {
     }
     let full = resolve(text)
     if full.measure(in: CGSize(width: 10_000, height: 20)).width <= width { return full }
+    // 截得只剩两三个字认不出是哪一段，不如只画色条；指着时另有全文。
+    guard width >= 4.5 * TextSize.meta else { return nil }
     var chars = Array(text)
     while chars.count > 2 {
       chars.removeLast(max(1, chars.count / 8))

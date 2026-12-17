@@ -1,6 +1,6 @@
 import { readDayEvidence } from "../src/distill/day-evidence.ts";
 import { expect, test } from "bun:test";
-import { toLocalIso } from "../../packages/record/index.ts";
+import { toLocalIso, type RecordV1 } from "../../packages/record/index.ts";
 import { reviewPlan, type DraftItem } from "../src/distill/day-review.ts";
 import { dayStep, type LLM } from "../src/distill/run.ts";
 import { Projection } from "../src/devices/projection.ts";
@@ -9,6 +9,7 @@ import { localDateString, localDayBounds, localDayStart, localDayStartAt } from 
 import type { LLMRequest } from "../src/llm/types.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { startServer } from "../src/server.ts";
+import { correctTimelineSegment } from "../src/timeline.ts";
 import { emptyDayOutput, fixture, setup } from "./helpers.ts";
 
 const date = "2026-02-06", midnight = Date.parse(`${date}T00:00:00`);
@@ -138,6 +139,44 @@ test("配对投影保持当天草稿和往日补写，并带上最近未整理�
     store.upsertDay({ date, detail: { summary: null, items: [], record_ids: [entry.id] } });
     expect(projected(nextDay)?.data).toMatchObject({ detail: { items: [] } });
     expect(projected(nextDay)?.data).not.toHaveProperty("drafts");
+  } finally { ctx.cleanup(); }
+});
+
+// 用户报告：没说几句的录音在时间线上单独占一行“一场对话”，整理好之后才知道是零碎内容。
+test("没说几句的录音，草稿先标为零碎；还在说、说得多、会议、已归事项和改写过的照常显示", () => {
+  const ctx = setup();
+  try {
+    const store = new DistillStore(ctx.db);
+    const talk = (minute: number, lines: string[], context?: RecordV1["context"]) => fixture({ source: "mac.audio", kind: "span",
+      t_start: at(minute), t_end: at(minute + 1), ...(context ? { context } : {}),
+      body: lines.map((line, i) => `[${at(minute).slice(11, 17)}${String(i * 5).padStart(2, "0")}] ${line}`).join("\n") });
+    const brief = talk(480, ["我：那个伞放门口了吗？", "对方：放了，两把都在。"]);
+    const long = talk(530, ["我：苗床的标签我们改成按行编号，东边用绿色，西边用黄色。", "对方：可以，那我周四下午把新的标签打出来，顺便把旧的收走。"]);
+    const meeting = talk(580, ["我：今天先到这里。"], { app: "com.example.Meeting" });
+    const owned = talk(630, ["我：花种已经到了。"]);
+    const edited = talk(680, ["我：周六上午去取。"]);
+    const ongoing = talk(now / min - midnight / min - 5, ["我：先看看天气。"]);
+    const said = chat(730, "好的，周六见。");
+    expect(ctx.db.ingest([brief, long, meeting, owned, edited, ongoing, said]).accepted).toBe(7);
+    store.upsertProject({ id: "nursery", name: "虚构苗圃", keys: { repos: [], hosts: [], chats: [] } });
+    store.upsertThread({ id: "seeds", status: "active", project_id: "nursery", title: "订花种" });
+    store.createFrame({ id: "seeds-frame", key: "audio:seeds", record_ids: [owned.id], t_start_ms: Date.parse(owned.t_start),
+      t_end_ms: Date.parse(owned.t_end!), chars: owned.body.length, private: 0, status: "new" });
+    store.assign("seeds-frame", "seeds", "rule", 1);
+    const quiet = (view: DraftItem[]) => view.filter(item => item.quiet).map(item => item.record_ids[0]);
+    expect(quiet(drafts(store))).toEqual([brief.id, edited.id]);
+    expect(drafts(store)).toHaveLength(7);
+    const target = drafts(store).find(item => item.record_ids[0] === edited.id)!;
+    expect(correctTimelineSegment(store, date, target.id, { description: "周六上午去取花种。", t_start: target.t_start,
+      record_ids: target.record_ids, expected_description: target.excerpt }, { now })).not.toBeNull();
+    expect(quiet(drafts(store))).toEqual([brief.id]);
+    expect(drafts(store).find(item => item.id === target.id)).toMatchObject({ excerpt: "周六上午去取花种。" });
+    // 十分钟后没再接着说，就算说完了。
+    expect(quiet(store.dayView(date, { now: now + 10 * min })?.drafts)).toEqual([brief.id, ongoing.id]);
+    touchProjectionDay(ctx.db.db, date);
+    const sent = new Projection(ctx.db, now).pull("fixture-viewer", { cursor: 0 })
+      .changes.find(change => change.kind === "day" && change.id === date)?.data as { drafts: DraftItem[] };
+    expect(quiet(sent.drafts)).toEqual([brief.id]);
   } finally { ctx.cleanup(); }
 });
 

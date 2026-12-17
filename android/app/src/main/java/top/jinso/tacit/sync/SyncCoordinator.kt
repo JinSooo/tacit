@@ -1325,6 +1325,7 @@ internal enum class SyncError(val label: Int, val waiting: Boolean = false) {
     NETWORK_MISMATCH(R.string.sync_network_mismatch, waiting = true),
     MAC_UNAVAILABLE(R.string.sync_mac_unavailable, waiting = true),
     INVITE_EXPIRED(R.string.sync_invite_expired),
+    INVITE_FOR_COMPUTER(R.string.sync_invite_for_computer),
     BATCH_TOO_LARGE(R.string.sync_batch_too_large),
     PAIR_RATE_LIMITED(R.string.sync_pair_rate_limited),
     PAIR_TIMED_OUT(R.string.sync_pair_timed_out),
@@ -1347,6 +1348,7 @@ internal fun restoreSyncError(stored: String, chinese: top.jinso.tacit.i18n.UiSt
 internal fun syncError(error: Throwable, pairing: Boolean = false): SyncError = when {
     error is InviteExpired || (error is DeviceStatus && error.operation == "pair" && error.status == 403) ->
         SyncError.INVITE_EXPIRED
+    error is InviteForComputer -> SyncError.INVITE_FOR_COMPUTER
     error is EnvelopeTooLarge -> SyncError.BATCH_TOO_LARGE
     // 配对是一次性动作，失败不会自动重试，不能说“会自动重试”。
     pairing && error is RelayPairTimedOut -> SyncError.PAIR_TIMED_OUT

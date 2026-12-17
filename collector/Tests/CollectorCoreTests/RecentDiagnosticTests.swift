@@ -152,7 +152,7 @@ import Testing
   struct Fixture: Decodable {
     struct Sample: Decodable {
       let category: DiagnosticShare.Category
-      let app_version, from, to: String
+      let app_version, time_zone, from, to: String
       let system: [Int]
       let chinese, incomplete: Bool
       let recovery: DiagnosticShare.Recovery
@@ -181,9 +181,11 @@ import Testing
     let f = try resource("schema/fixtures/diagnostic-share.json", as: Fixture.self)
     let sample = f.sample
     let from = try Date(sample.from, strategy: .iso8601), to = try Date(sample.to, strategy: .iso8601)
+    let zone = try #require(TimeZone(identifier: sample.time_zone))
     let os = OperatingSystemVersion(majorVersion: sample.system[0], minorVersion: sample.system[1], patchVersion: sample.system[2])
     let report = DiagnosticShare.make(category: sample.category, appVersion: sample.app_version, systemVersion: os,
-      range: from...to, recovery: sample.recovery, buttons: sample.buttons, incomplete: sample.incomplete, chinese: sample.chinese)
+      range: from...to, recovery: sample.recovery, buttons: sample.buttons, incomplete: sample.incomplete, chinese: sample.chinese,
+      timeZone: zone)
 
     #expect(report.title == sample.title)
     #expect(report.body == sample.body)

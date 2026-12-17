@@ -290,9 +290,9 @@ private struct WeChatImportCard: View {
       HStack(spacing: 8) {
         Spacer()
         Button(L10n.text(zh: "取消", en: "Cancel"), action: model.close)
-          .keyboardShortcut(.cancelAction)
+          .buttonStyle(.neutral).keyboardShortcut(.cancelAction)
         Button(L10n.text(zh: "存入", en: "Save"), action: model.save)
-          .buttonStyle(.borderedProminent)
+          .buttonStyle(.accent)
           .keyboardShortcut(.defaultAction)
           .disabled(!form.canSave)
       }
@@ -345,7 +345,7 @@ private struct WeChatImportCard: View {
       HStack {
         Spacer()
         Button(L10n.text(zh: "重试", en: "Retry"), action: model.retry)
-          .buttonStyle(.borderedProminent)
+          .buttonStyle(.accent)
           .keyboardShortcut(.defaultAction)
       }
     }

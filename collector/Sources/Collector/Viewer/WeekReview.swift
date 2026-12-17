@@ -40,7 +40,7 @@ struct WeekReviewSheet: View {
         Text(L10n.text(zh: "这一周", en: "Week in review"))
           .font(.system(size: TextSize.scaled(TextSize.heading, scale), weight: .semibold))
         Spacer()
-        Button(L10n.text(zh: "完成", en: "Done")) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(L10n.text(zh: "完成", en: "Done")) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
       }
       ScrollView {
         VStack(alignment: .leading, spacing: 18) {

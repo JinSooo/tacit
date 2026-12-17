@@ -333,14 +333,15 @@ struct MenuBarPanel: View {
   // MARK: 最近记录
 
   /// “此刻”上面已经写着的那件事，下面的列表不再写一遍；仍列满 5 行（2026-12-11）。
-  /// 同一件事：标题相同，开始时刻落在此刻这一段之内（前后各留 1 分钟）。
+  /// 同一件事：标题相同，开始时刻落在此刻这一段之内（前后各留 1 分钟）。录音那一行的标题只写“对话”，按记录认。
   static func recentRuns(_ rows: [HistoryRecord], latest: LatestTimelineSegment?) -> [[HistoryRecord]] {
     let runs = RecentRuns.group(rows, limit: 6)
     guard let latest else { return Array(runs.prefix(5)) }
     let title = latest.title.trimmingCharacters(in: .whitespaces)
     let span = latest.start.addingTimeInterval(-60)...(latest.end ?? latest.start).addingTimeInterval(60)
     let shown = runs.filter { run in
-      RecentRow(run: run, index: 0, last: false) { _ in }.title.trimmingCharacters(in: .whitespaces) != title
+      if run.allSatisfy({ AudioSource.isAudio($0.source) && latest.recordIds.contains($0.id) }) { return false }
+      return RecentRow(run: run, index: 0, last: false) { _ in }.title.trimmingCharacters(in: .whitespaces) != title
         || !run.contains { span.contains($0.start) }
     }
     return Array(shown.prefix(5))

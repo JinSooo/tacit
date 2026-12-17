@@ -127,6 +127,19 @@ private final class MenuBarReadsStub: URLProtocol, @unchecked Sendable {
   #expect(snapshot.staleRecentReadAt == nil)
 }
 
+/// “此刻”已经写着那句录音，下面的最近记录又以“对话”为题把同一句写了一遍。
+@MainActor @Test func menuBarDoesNotRepeatTheCurrentRecordingBelow() throws {
+  let rows = try HubJSON.decoder().decode([HistoryRecord].self, from: Data("""
+    [{"id":"talk","source":"mac.audio","title":"一场对话","body":"[10:05:00] 我：先把窗户关上。","t_start":"2026-02-03T10:05:00Z","t_end":"2026-02-03T10:06:00Z"},
+     {"id":"page","source":"mac.screen","title":"备忘录 · 花盆","t_start":"2026-02-03T10:04:00Z","context":{"app":"com.apple.Notes"}},
+     {"id":"earlier","source":"mac.audio","title":"一场对话","body":"[09:00:00] 我：钥匙在桌上。","t_start":"2026-02-03T09:00:00Z","t_end":"2026-02-03T09:01:00Z"}]
+    """.utf8))
+  let start = try #require(ViewerTime.parse("2026-02-03T10:05:00Z"))
+  let latest = LatestTimelineSegment(title: "先把窗户关上。", description: "", start: start, end: start.addingTimeInterval(60),
+                                     isDraft: true, recordIds: ["talk", "page"])
+  #expect(MenuBarPanel.recentRuns(rows, latest: latest).map { $0.map(\.id) } == [["page"], ["earlier"]])
+}
+
 @MainActor @Test func menuBarEscapeBelongsToTheKeyPanelOnlyWhenCompositionIsFinished() {
   _ = NSApplication.shared
   let frame = NSRect(x: 0, y: 0, width: 360, height: 120)

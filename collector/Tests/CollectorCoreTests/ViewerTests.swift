@@ -211,12 +211,11 @@ private func record(_ id: String, _ source: String, _ title: String, _ start: St
     """.utf8))
 
   let latest = try #require(LatestTimelineSegment(diary: diary, now: now, calendar: calendar, lang: .zh))
-  #expect(latest.title == "一场对话")
-  #expect(latest.description == "下午三点去取花盆。")
+  #expect(latest.title == "下午三点去取花盆。")
+  #expect(latest.description == "")
   #expect(latest.isDraft)
   #expect(latest.start == ViewerTime.parse("2026-01-15T09:37:00+09:00"))
   #expect(latest.end == ViewerTime.parse("2026-01-15T09:51:00+09:00"))
-  #expect(LatestTimelineSegment(diary: diary, now: now, calendar: calendar, lang: .en)?.title == "Conversation")
   // 跨天后不拿昨天的段当此刻。
   #expect(LatestTimelineSegment(diary: diary, now: now.addingTimeInterval(86_400), calendar: calendar) == nil)
 
@@ -232,7 +231,7 @@ private func record(_ id: String, _ source: String, _ title: String, _ start: St
     """.utf8))
   let settled = try #require(LatestTimelineSegment(diary: polished, now: now, calendar: calendar))
   #expect(settled == LatestTimelineSegment(title: "约好取花盆", description: "和店里约好下午三点去取。",
-                                           start: latest.start, end: nil, isDraft: false))
+                                           start: latest.start, end: nil, isDraft: false, recordIds: ["c"]))
 }
 
 @Test(arguments: AppLanguage.allCases)
@@ -321,6 +320,17 @@ func aiToolLaneUsesTheDisplayLanguage(_ language: AppLanguage) {
   for sample in try JSONDecoder().decode([Sample].self, from: Data(contentsOf: file)) {
     let turns = SessionDialogue.turns(sample.body).map { [$0.speaker ?? "", (sample.body as NSString).substring(with: $0.range)] }
     #expect(turns == (sample.lead.map { [["", $0]] } ?? []) + sample.turns)
+  }
+}
+
+/// 问一问引用的原话：按谁说的分行，不露出存储用的标记和时间（2026-12-17）。
+@Test func quotedAnswersSayWhoSpokeInsteadOfStorageMarks() throws {
+  struct Sample: Decodable { let name, source, text, quote: String, lead: String?, turns: [[String?]] }
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/ask-quote-lines.json").standardizedFileURL
+  for sample in try JSONDecoder().decode([Sample].self, from: Data(contentsOf: file)) {
+    #expect(AskQuote.lead(sample.text, quote: sample.quote) == sample.lead, "\(sample.name)")
+    #expect(AskQuote.turns(sample.quote, source: sample.source).map { [$0.speaker, $0.text] } == sample.turns, "\(sample.name)")
   }
 }
 

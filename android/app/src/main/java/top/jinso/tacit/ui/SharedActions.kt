@@ -11,6 +11,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +20,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.data.SharedGrant
 import top.jinso.tacit.R
+import top.jinso.tacit.core.localizeTranscriptLines
+import top.jinso.tacit.core.readableTranscript
+import top.jinso.tacit.core.sessionTurns
+import top.jinso.tacit.i18n.AppLang
+import top.jinso.tacit.i18n.UiStrings
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.sync.*
 import top.jinso.tacit.ui.components.*
@@ -62,13 +68,15 @@ internal fun SharedSegmentMenu(segment: LocalTimelineItem, dismiss: () -> Unit) 
 }
 
 @Composable
-internal fun SharedActionsButton(record: TimelineOriginal? = null, initial: IntRange? = null, segment: LocalTimelineItem? = null) {
+internal fun SharedActionsButton(
+    record: TimelineOriginal? = null, initial: IntRange? = null, segment: LocalTimelineItem? = null, modifier: Modifier = Modifier,
+) {
     val show = LocalSharedActions.current ?: return
     if (record?.canManageText != true && segment?.manageable != true) return
     val strings = uiStrings()
     var open by remember(record, segment) { mutableStateOf(false) }
     val label = strings.text(if (segment != null) R.string.activity_actions else R.string.shared_actions)
-    Box {
+    Box(modifier) {
         IconButton({ open = true }, Modifier.semantics { contentDescription = label }) {
             Text("•••", color = tacitColors.muted)
         }
@@ -174,6 +182,14 @@ internal fun sharedEditDialogs(
     return remember(grant) { { selected -> target = selected } }
 }
 
+/** The first words of a record as they read on its page, without stored clocks and speaker marks. */
+private fun deletedWords(record: TimelineOriginal, lang: AppLang, strings: UiStrings): String = when {
+    isConversation(record.source) -> readableTranscript(record.body).lineSequence().firstOrNull(String::isNotBlank)
+        ?.let { localizeTranscriptLines(it, lang, strings) }
+    record.source in agentSessionTools -> sessionTurns(record.body).firstOrNull()?.text ?: record.body
+    else -> record.body
+}.orEmpty().trim().take(200)
+
 @Composable
 private fun DiscardSharedDraft(app: TacitApp, conflict: SharedWrite, enabled: Boolean = true) {
     val strings = uiStrings()
@@ -198,6 +214,7 @@ private fun SharedEditor(
     visible: Boolean = true, close: () -> Unit,
 ) {
     val strings = uiStrings()
+    val format = uiFormat()
     val scope = rememberCoroutineScope()
     val segment = target.segment
     val record = target.record
@@ -275,7 +292,13 @@ private fun SharedEditor(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (deleting) {
-                    Text(segment?.item?.title ?: record?.title.orEmpty().ifEmpty { target.original.take(100) }, maxLines = 3)
+                    val words = record?.let { deletedWords(it, format.lang, strings) }.orEmpty()
+                    if (record == null || words.isEmpty()) Text(segment?.item?.title ?: record?.title.orEmpty(), maxLines = 3)
+                    else Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        // A chat keeps one record per message: its title names the chat, only the words name this one.
+                        Text(words, color = tacitColors.ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Caption(recordTitle(record.title, record.source, strings).ifBlank { format.sourceName(record.source) })
+                    }
                     Text(if (segment == null) strings.text(R.string.shared_remove)
                         else strings.text(R.string.shared_remove_segment, countLabel(segment.item.recordIds.size)))
                     if (target.audio) Text(strings.text(R.string.shared_remove_audio))

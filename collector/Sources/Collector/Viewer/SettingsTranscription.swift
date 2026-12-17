@@ -145,8 +145,8 @@ struct TranscriptionSettingsView: View {
             if draft != saved {
               HStack {
                 Spacer()
-                Button(L10n.Settings.cancel) { draft = saved }
-                Button(L10n.Settings.save) { apply(draft) }
+                Button(L10n.Settings.cancel) { draft = saved }.buttonStyle(.neutral)
+                Button(L10n.Settings.save) { apply(draft) }.buttonStyle(.neutral)
               }
             }
             credentialRow(provider)
@@ -199,10 +199,10 @@ struct TranscriptionSettingsView: View {
             .textFieldStyle(.roundedBorder).frame(maxWidth: 230)
             .onSubmit { saveKey(provider.id) }
           if replacingKey {
-            Button(L10n.Settings.cancel) { keyDraft = ""; replacingKey = false }
+            Button(L10n.Settings.cancel) { keyDraft = ""; replacingKey = false }.buttonStyle(.neutral)
           }
           Button(L10n.Settings.save) { saveKey(provider.id) }
-            .disabled(!CloudTranscriptionSecrets.isValidKey(keyValue))
+            .buttonStyle(.neutral).disabled(!CloudTranscriptionSecrets.isValidKey(keyValue))
         }
       }
     }

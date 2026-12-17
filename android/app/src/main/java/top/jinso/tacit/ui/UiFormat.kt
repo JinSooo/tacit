@@ -16,6 +16,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import top.jinso.tacit.sync.TimelineItem
 
 internal fun countLabel(n: Int): String = NumberFormat.getIntegerInstance(Locale.US).format(n)
 
@@ -40,6 +41,9 @@ internal class UiFormat(
 
     fun calendarDate(time: Long, year: Boolean): String =
         date(time, strings.text(if (year) R.string.date_with_year else R.string.date_without_year))
+
+    /** A date carries its year only when that is not this year, as on the timeline. */
+    fun inAnotherYear(time: Long, now: Long = System.currentTimeMillis()): Boolean = date(time, "yyyy") != date(now, "yyyy")
 
     fun dateAndClock(time: Long, year: Boolean = false): String =
         strings.text(R.string.date_and_time, calendarDate(time, year), clock(time))
@@ -144,6 +148,8 @@ internal class UiFormat(
 
     fun conversationTitle(private: Boolean) =
         strings.text(if (private) R.string.conversation_private else R.string.conversation_untitled)
+
+    fun segmentTitle(item: TimelineItem) = if (item.untitled) conversationTitle(private = false) else item.title
 
     fun retentionLabel(days: Int): String = if (days == 0) strings.text(R.string.keep_forever)
         else strings.quantity(R.plurals.duration_days, days, countLabel(days))

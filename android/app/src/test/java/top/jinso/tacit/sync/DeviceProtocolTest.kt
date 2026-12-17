@@ -72,6 +72,12 @@ class DeviceProtocolTest {
         }
     }
 
+    // A phone that scanned a computer's invite was told it had expired, so making a new one changed nothing (2026-12-17).
+    @Test fun aComputerInviteSaysSoInsteadOfExpired() {
+        val error = assertThrows(InviteForComputer::class.java) { Invitation.parse(inviteUri(role = "admin"), expiry.minusSeconds(1)) }
+        assertEquals(SyncError.INVITE_FOR_COMPUTER, syncError(error, pairing = true))
+    }
+
     @Test fun acceptsReceiptAndRetainsRejectionReason() {
         val receipt = JSONObject("""{"accepted":1,"duplicates":1,"rejected":[{"index":1,"errors":["原因 A","原因 B"]}]}""")
         assertEquals(mapOf(1 to "原因 A；原因 B"), uploadReceipt(receipt, 3))
@@ -171,10 +177,10 @@ class DeviceProtocolTest {
         assertEquals(listOf("conversation"), parsed.ack().getJSONArray("deleted").strings())
     }
 
-    private fun inviteUri(hubId: String = vectors.getJSONObject("hub").getString("hub_id")): String {
+    private fun inviteUri(hubId: String = vectors.getJSONObject("hub").getString("hub_id"), role: String = "view"): String {
         val json = JSONObject().put("v", 1).put("hub_id", hubId).put("name", "测试 Mac")
             .put("pk", vectors.getJSONObject("hub").getString("public_key_base64url"))
-            .put("code", ByteArray(16).base64url()).put("expires_at", expiry.toString())
+            .put("code", ByteArray(16).base64url()).put("expires_at", expiry.toString()).put("role", role)
             .put("addrs", JSONArray(listOf("192.0.2.1:47824", "https://mac.example.net/")))
         return "tacit://pair?d=${json.toString().toByteArray().base64url()}"
     }

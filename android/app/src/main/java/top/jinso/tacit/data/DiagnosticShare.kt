@@ -1,7 +1,9 @@
 package top.jinso.tacit.data
 
 import java.time.Instant
-import java.time.temporal.ChronoUnit
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 internal const val DIAGNOSTIC_ISSUE_HOST = "github.com"
 internal const val DIAGNOSTIC_ISSUE_PATH = "/JinSooo/tacit/issues/new"
@@ -28,6 +30,8 @@ internal data class DiagnosticShare(val title: String, val body: String, val enc
     val text get() = "$title\n\n$body"
 
     companion object {
+        private val dayAndClock = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
+        private val clock = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
         private val versionPattern = Regex("[0-9]{1,5}(\\.[0-9]{1,5}){0,3}")
         private val versionPrefix = Regex("^[0-9]{1,5}(\\.[0-9]{1,5}){0,3}(?=$|[-+ ])")
 
@@ -35,14 +39,18 @@ internal data class DiagnosticShare(val title: String, val body: String, val enc
         fun make(
             category: DiagnosticCategory, appVersion: String?, systemVersion: String?, snapshot: RecentOperationsSnapshot,
             recovery: DiagnosticRecovery, chinese: Boolean, at: Long = snapshot.now,
+            zone: ZoneId = ZoneId.systemDefault(),
         ): DiagnosticShare {
             val unknown = DiagnosticRecovery.UNKNOWN.text(chinese)
             val version = appVersion?.takeIf(versionPattern::matches) ?: unknown
             // Android can append a vendor suffix to RELEASE; only the numeric portion is reportable.
             val system = systemVersion?.let { versionPrefix.find(it)?.value } ?: unknown
             val start = maxOf(at - DIAGNOSTIC_REPORT_WINDOW_MS, snapshot.from)
-            val from = isoTime(start)
-            val to = isoTime(at)
+            // The reader checks this against the clock they were looking at, so it is their local time.
+            val began = Instant.ofEpochMilli(start).atZone(zone)
+            val ended = Instant.ofEpochMilli(at).atZone(zone)
+            val from = dayAndClock.format(began)
+            val to = (if (began.toLocalDate() == ended.toLocalDate()) clock else dayAndClock).format(ended)
             // Only the latest missing moment is kept, so a gap at or after the window start may fall inside it.
             val incomplete = snapshot.incomplete && (snapshot.gapAt ?: Long.MAX_VALUE) >= start
             val essential = if (chinese) listOf("Tacit $version，Android $system", "恢复状态：${recovery.text(true)}")
@@ -73,8 +81,6 @@ internal data class DiagnosticShare(val title: String, val body: String, val enc
             val body = essential.joinToString("\n")
             return DiagnosticShare(title, body, issueQuery(title, body))
         }
-
-        private fun isoTime(at: Long) = Instant.ofEpochMilli(at).truncatedTo(ChronoUnit.SECONDS).toString()
 
         private fun issueQuery(title: String, body: String): String? {
             val query = "title=${encodeQueryValue(title)}&body=${encodeQueryValue(body)}"

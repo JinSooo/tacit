@@ -199,7 +199,7 @@ internal fun ConversationDetail(
         title = { Text(strings.text(R.string.exclude_from_summaries_title)) },
         text = { Text(strings.text(R.string.exclude_from_summaries_message)) },
         confirmButton = {
-            TextAction(strings.text(R.string.exclude_from_summaries), {
+            TextAction(strings.text(R.string.exclude_confirm), {
                 val ids = excluding
                 excluding = emptySet()
                 scope.launch {
@@ -335,6 +335,7 @@ private fun ConversationReading(
     val reduceMotion by rememberUpdatedState(LocalReduceMotion.current)
     val listState = rememberLazyListState()
     var showRaw by rememberSaveable(conversationId) { mutableStateOf(false) }
+    var showsRecords by rememberSaveable(conversationId) { mutableStateOf(false) }
     var extraRoots by remember(conversationId) { mutableStateOf(emptySet<String>()) }
     var jump by remember(conversationId) { mutableStateOf<ConversationJump?>(null) }
     var highlight by remember(conversationId) { mutableStateOf<ConversationHighlight?>(null) }
@@ -581,11 +582,12 @@ private fun ConversationReading(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
         ) {
             item("summary") {
-                ConversationHeading(summary?.title?.takeIf(String::isNotBlank) ?: format.conversationTitle(private)) {
+                DetailHeading(summary?.title?.takeIf(String::isNotBlank) ?: format.conversationTitle(private)) {
                     val start = transcripts.first().record.start
                     val end = transcripts.maxOf { it.record.end ?: it.record.start }
-                    DetailInfo(Sources.AUDIO, start, end, private, includeYear = true)
+                    DetailInfo(Sources.AUDIO, start, end, private)
                 }
+                Spacer(Modifier.height(20.dp))
                 if (summary != null) {
                     ConversationOverview(summary.summary, summary.points.size) {
                         summary.points.forEachIndexed { index, point ->
@@ -637,7 +639,7 @@ private fun ConversationReading(
                             else if (!savingLine) draft = null
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(12.dp))
                     if (!showRaw && turns.isEmpty()) Caption(strings.text(R.string.conversation_no_transcript))
                     if (draft == null && nameDraft == null && editHints.shouldShow(
                             EditHints.Kind.CONVERSATION, currentVersion && hasEditableLine && (showRaw || turns.isNotEmpty()),
@@ -685,11 +687,7 @@ private fun ConversationReading(
                                 paragraph.sentences.map { it.line }, audio, player, text = display, matches = matches, onLocated = locate,
                                 clock = { line ->
                                     val sentence = paragraph.sentences[line]
-                                    sentence.spokenAt?.let { format.clock(it, seconds = true) }
-                                        ?: sentence.source?.let { source ->
-                                            content.sourceTranscripts[source.recordId]?.lines?.getOrNull(source.lineIndex)
-                                                ?.let(::transcriptClockLabel)
-                                        }
+                                    sentence.spokenAt?.let { format.clock(it, seconds = true) } ?: sentence.clock
                                 },
                                 namedSpeaker = paragraph.named,
                                 speakerAction = if (sources.size < 2) null else {
@@ -702,12 +700,14 @@ private fun ConversationReading(
             }
             itemsIndexed(originalLines, key = { _, row -> "raw:${row.transcript.record.id}:${row.lineIndex}" }) { index, row ->
                 val startsRecord = index > 0 && originalLines[index - 1].transcript != row.transcript
+                // Each line can wrap, so lines of one recording need air between them too.
+                val above = if (index == 0) 0.dp else if (startsRecord) 20.dp else 8.dp
                 val root = row.transcript.record.id
                 val rowDraft = draft?.takeIf { it.root == root && it.version.lineIndex == row.lineIndex }
                 val parts = editableTranscriptLine(row.text)
                 if (row.text.isBlank()) Spacer(Modifier.height(12.dp))
                 else if (nameDraft?.source == row.transcript.source(row.lineIndex)) nameEditor()
-                else if (rowDraft != null) Box(Modifier.padding(top = if (startsRecord) 20.dp else 0.dp)) {
+                else if (rowDraft != null) Box(Modifier.padding(top = above)) {
                     ConversationInlineEditor(rowDraft, parts, savingLine, lineError, viewportHeight,
                         onChange = { draft = rowDraft.copy(input = it) }, onSave = ::saveLine)
                 }
@@ -729,7 +729,7 @@ private fun ConversationReading(
                         else speakerChoices(speakerLabels[root] ?: emptySet(), row.text, names, speakerBefore)
                             .takeIf { it.first.isNotEmpty() || it.second != null }
                     val selected = selection?.start == index
-                    ConversationOriginalLine(text, Modifier.padding(top = if (startsRecord) 20.dp else 0.dp)
+                    ConversationOriginalLine(text, Modifier.padding(top = above)
                         .then(if (selected) Modifier.background(tacitColors.accentContainer) else Modifier), matches,
                         onCutStart = selection?.startAction(index),
                         onCutEnd = if (mixed) null else selection?.endAction(index) { first, last ->
@@ -766,7 +766,14 @@ private fun ConversationReading(
                         })
                 }
             }
-            if (showRaw) itemsIndexed(transcripts, key = { _, transcript -> "record:${transcript.record.id}" }) { _, transcript ->
+            // The recordings open one by one for their own actions. Their first lines are already above, so they stay folded.
+            if (showRaw) item("records") {
+                DisableSelection {
+                    DetailLink(strings.quantity(R.plurals.conversation_recordings, transcripts.size, countLabel(transcripts.size)),
+                        showsRecords) { showsRecords = !showsRecords }
+                }
+            }
+            if (showRaw && showsRecords) itemsIndexed(transcripts, key = { _, transcript -> "record:${transcript.record.id}" }) { _, transcript ->
                 val record = transcript.record
                 DisableSelection {
                     EvidenceRow(format.clock(record.start, seconds = true), firstSentence(record.body).ifBlank { recordTitle(record.title, record.source, strings) },
@@ -776,7 +783,7 @@ private fun ConversationReading(
             if (!private) item("exclude") {
                 val ids = transcripts.map { it.record.id }.toSet()
                 DisableSelection {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), Arrangement.End, Alignment.CenterVertically) {
+                    Row(Modifier.padding(top = 20.dp).fillMaxWidth().heightIn(min = 48.dp), Arrangement.End, Alignment.CenterVertically) {
                         if (content.excluded.containsAll(ids)) Caption(strings.text(R.string.excluded_from_summaries))
                         else TextAction(strings.text(R.string.exclude_from_summaries), { onExclude(ids) })
                     }

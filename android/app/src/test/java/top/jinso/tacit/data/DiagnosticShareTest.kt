@@ -5,6 +5,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 import java.time.Instant
+import java.time.ZoneId
 
 class DiagnosticShareTest {
     private val fixture = JSONObject(File("../../schema/fixtures/diagnostic-share.json").readText())
@@ -21,7 +22,8 @@ class DiagnosticShareTest {
         assertEquals(Instant.parse(sample.getString("from")).toEpochMilli(), end - DIAGNOSTIC_REPORT_WINDOW_MS)
         val version = sample.getJSONArray("system").let { parts -> List(parts.length(), parts::getInt).joinToString(".") }
         val report = DiagnosticShare.make(DiagnosticCategory.ORIGINALS, sample.getString("app_version"),
-            "$version-fixture-only-vendor", snapshot, DiagnosticRecovery.UNRESOLVED, sample.getBoolean("chinese"))
+            "$version-fixture-only-vendor", snapshot, DiagnosticRecovery.UNRESOLVED, sample.getBoolean("chinese"),
+            zone = ZoneId.of(sample.getString("time_zone")))
         assertEquals(sample.getString("title"), report.title)
         assertEquals(sample.getString("body"), report.body)
         assertEquals(sample.getString("url"), report.url())

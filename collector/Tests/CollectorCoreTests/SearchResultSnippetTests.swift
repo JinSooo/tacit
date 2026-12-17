@@ -34,9 +34,12 @@ struct SearchResultSnippetTests {
   @Test func excerptKeepsTheHitNearTheStartAndClipsWholeCharacters() throws {
     let before = "👩🏽‍💻" + String(repeating: "前", count: 17)
     let after = String(repeating: "后", count: 111) + "👩🏽‍💻"
-    let excerpt = try #require(SearchSnippet.forSearchResult("旧\(before)MiXeD\(after)尾", query: "mixed"))
+    let excerpt = try #require(SearchSnippet.forSearchResult("\(String(repeating: "旧", count: 7))\(before)MiXeD\(after)尾", query: "mixed"))
     #expect(excerpt.map(\.text) == ["…" + before, "MiXeD", after + "…"])
     #expect(excerpt.filter(\.isMatch).map(\.text) == ["MiXeD"])
+    // A beginning that still fits is kept whole instead of trading a word for "…" (2026-12-17).
+    #expect(SearchSnippet.forSearchResult("我量过，最大的展柜大概两米，搬之前先贴个提示就行。", query: "贴个提示")?.map(\.text).joined()
+      == "我量过，最大的展柜大概两米，搬之前先贴个提示就行。")
   }
 
   @Test func oneBodyHitIsEnoughWhenOtherTermsMatchTheTitle() throws {

@@ -42,9 +42,7 @@ import top.jinso.tacit.audio.TranscriptAudio
 import top.jinso.tacit.audio.TranscriptDetail
 import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.core.TranscriptTurn
-import top.jinso.tacit.core.readableTranscriptTurns
 import top.jinso.tacit.core.transcriptClockPrefix
-import top.jinso.tacit.core.transcriptLine
 
 internal class TranscriptPlayer(
     val playing: String?,
@@ -115,38 +113,39 @@ internal fun transcriptClockLabel(line: String): String? {
     return clock.takeIf { it.substring(0, 2) <= "23" && it[3] <= '5' && it[6] <= '5' }
 }
 
+/** A conversation another device recorded: the reading version, without playback. */
 @Composable
-internal fun ReadOnlyConversation(body: String, relisten: Map<Int, String?> = emptyMap(), truncated: Boolean = false) {
-    val detail = remember(body, relisten) { TranscriptDetail(body, relisten = relisten) }
-    TranscriptReading(detail, player = null, truncated = truncated)
+internal fun ReadOnlyConversation(paragraphs: List<ConversationParagraph>, truncated: Boolean = false) =
+    ReadableParagraphs(paragraphs, emptyMap(), null, truncated)
+
+@Composable
+internal fun TranscriptReading(detail: TranscriptDetail, player: TranscriptPlayer?) {
+    val paragraphs = remember(detail) { detail.paragraphs() }
+    ReadableParagraphs(paragraphs, if (player == null) emptyMap() else detail.audio.filterValues(player::available), player)
 }
 
 @Composable
-internal fun TranscriptReading(
-    detail: TranscriptDetail, player: TranscriptPlayer?, modifier: Modifier = Modifier,
-    searchQuery: String? = null, onLocated: (() -> Unit)? = null, truncated: Boolean = false,
+private fun ReadableParagraphs(
+    paragraphs: List<ConversationParagraph>, audio: Map<Int, RetainedUtterance>, player: TranscriptPlayer?,
+    truncated: Boolean = false,
 ) {
     val format = uiFormat()
-    val audio = if (player == null) emptyMap() else detail.audio.filterValues(player::available)
-    val turns = remember(detail.body, detail.relisten) { readableTranscriptTurns(detail.body, detail.relisten) }
-    val highlights = remember(turns, searchQuery) {
-        searchQuery?.let { query -> transcriptHighlights(turns.map { it.line }, query) }.orEmpty()
-    }
-    val first = highlights.keys.firstOrNull()
-    val raw = remember(detail.body) { detail.body.split('\n') }
-    val lines = remember(raw, audio.isNotEmpty()) {
-        if (audio.isEmpty()) emptyList() else raw.map(::transcriptLine)
-    }
-    SelectionContainer(modifier) {
+    SelectionContainer {
         Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            turns.forEachIndexed { index, turn ->
-                key(turn.sourceLines.first()) {
-                    val words = turn.line.text
-                    val suffix = if (truncated && index == turns.lastIndex && !words.endsWith('…')) "…" else ""
-                    TranscriptTurnReading(turn, lines, audio, player, text = AnnotatedString(words + suffix),
-                        clock = { line -> detail.spokenAt[line]?.let { format.clock(it, seconds = true) }
-                            ?: transcriptClockLabel(raw[line]) },
-                        matches = highlights[index].orEmpty(), onLocated = onLocated.takeIf { index == first })
+            paragraphs.forEachIndexed { index, paragraph ->
+                key(index) {
+                    val sentences = paragraph.sentences
+                    val words = remember(paragraph) { paragraph.readingText(AnnotatedString(paragraph.line.text)) }
+                    val suffix = if (truncated && index == paragraphs.lastIndex && !words.endsWith('…')) "…" else ""
+                    TranscriptTurnReading(
+                        TranscriptTurn(paragraph.line, sentences.indices.toList()), sentences.map { it.line },
+                        sentences.mapIndexedNotNull { line, sentence ->
+                            sentence.source?.lineIndex?.let(audio::get)?.let { line to it }
+                        }.toMap(), player, text = words + AnnotatedString(suffix),
+                        clock = { line -> sentences[line].let { sentence ->
+                            sentence.spokenAt?.let { format.clock(it, seconds = true) } ?: sentence.clock
+                        } },
+                    )
                 }
             }
         }
@@ -183,7 +182,7 @@ internal fun TranscriptTurnReading(
         expanded = !expanded
     }
     Column {
-        Column(Modifier.fillMaxWidth().then(toggle)) {
+        Column(Modifier.fillMaxWidth().then(toggle), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             TranscriptByline(turn.line.speaker, firstClock, namedSpeaker) {
                 if (label != null) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -203,7 +202,7 @@ internal fun TranscriptTurnReading(
                         val line = lines[index].text
                         val target = audio[index]
                         if (target != null) TranscriptAudioLine(AnnotatedString(line), clock(index), target.audio, player)
-                        else Column {
+                        else Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             TranscriptByline("", clock(index))
                             TranscriptWords(line)
                         }
