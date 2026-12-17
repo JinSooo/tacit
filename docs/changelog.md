@@ -11,6 +11,15 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.29.0 (2026-12-17)
+
+- **Recordings** turn into text sooner, especially while your Mac is busy with something else.
+- If the AI service refuses one activity while Tacit is **organizing**, only that activity stays a draft. The rest of the day still gets written up, and Tacit no longer keeps retrying and using up your model allowance.
+- Very short recordings in a row now fold into one line in the **timeline**. A conversation without a title shows something you said instead of “Conversation”. Opening an activity no longer repeats its title and time.
+- **Ask** now quotes a conversation one speaker per line, and shows each quote once.
+- AI tools searching your history, and phones loading the timeline from this Mac, wait less for an **answer**.
+- Fixed an endless spinner when you opened a second **record** from a link while one was already open.
+
 ### 0.28.0 (2026-12-17)
 
 - **AI tools** that can run terminal commands, such as Claude Code, Codex and Antigravity, can now act in Tacit when you ask. They can list what you haven’t finished, mark a task as done, rename a project, organize today, pause recording or open yesterday’s meeting. For tools you already connected, start a new session after updating.
@@ -234,6 +243,14 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.27.0 (2026-12-17)
+
+- **What you say** now shows up first. While Tacit is open, your own words appear faintly in the timeline a few seconds after you finish, even if you only said one sentence. They stay on this phone, search and AI tools can’t see them, and they’re removed when the original audio expires. Tap them to transcribe the whole conversation. Once you’ve spoken for 20 seconds, that happens automatically. Now and then, someone else’s voice may be mistaken for yours.
+- **Conversations** turn into text sooner. When you stop talking, Tacit starts right away instead of waiting for the next 30 seconds of recording.
+- **Ask** now quotes a conversation one speaker per line, and the answer is still there when you come back from a source.
+- A conversation without a title shows something you said instead of “Conversation”. After you update Tacit on your Mac, very short recordings in a row fold into one line in the **timeline**.
+- Before you **delete** a shared record, the dialog shows the words you’re about to remove. If you scan an invite meant for a computer, Tacit now says so instead of calling it expired.
 
 ### 0.26.2 (2026-12-17)
 
