@@ -486,7 +486,8 @@ enum AgentInstaller: CaseIterable {
 
   func link(_ config: AgentMCPConfig, bundle: URL) -> URL? {
     guard bundle.pathExtension == "app", config.command == bundle.appendingPathComponent("Contents/Helpers/Tacit").path,
-          config.args == [bundle.appendingPathComponent("Contents/Resources/runtime/hub/src/cli.ts").path, "mcp", "--tool", "mcp"]
+          config.args == ["--config=/dev/null", "--no-env-file",
+                          bundle.appendingPathComponent("Contents/Resources/runtime/hub/src/cli.ts").path, "mcp", "--tool", "mcp"]
     else { return nil }
     let allowed = CharacterSet.alphanumerics.union(.init(charactersIn: "-._~"))
     var object: [String: Any] = ["command": config.command, "args": config.args]

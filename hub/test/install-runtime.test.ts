@@ -8,6 +8,8 @@ import { relocateInstall } from "../src/relocate-install.ts";
 import { agentStatus } from "../src/agents-install.ts";
 import { tacitSkill, TACIT_SKILL_MARKER } from "../src/agent-cli/prompts.ts";
 
+// Every connection keeps the open project's bunfig.toml and .env out (agent-start-dir.test.ts).
+const start = ["--config=/dev/null", "--no-env-file"], windowsStart = ["--config=NUL", "--no-env-file"];
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 function temp() { const d = mkdtempSync(join(tmpdir(), "ra-runtime-")); dirs.push(d); return d; }
@@ -30,12 +32,12 @@ test("Windows upgrade migrates MCP registrations and removes backslash-path hook
   expect(new Set(upgrade())).toEqual(new Set([desktop, config, hooks]));
   expect(JSON.parse(readFileSync(hooks, "utf8")).hooks.SessionStart).toEqual([{ hooks: [other] }]);
   expect(Bun.TOML.parse(readFileSync(config, "utf8"))).toMatchObject({
-    mcp_servers: { tacit: { command: bun, args: [cli, "mcp", "--tool", "codex"] } },
+    mcp_servers: { tacit: { command: bun, args: [...windowsStart, cli, "mcp", "--tool", "codex"] } },
   });
   // Windows 升级也要给 2026-11-27 新加的 project 补免确认规则，否则 Codex 每次查项目进展都要确认。
   expect((Bun.TOML.parse(readFileSync(config, "utf8")) as any).mcp_servers.tacit.tools?.project?.approval_mode).toBe("approve");
   expect(JSON.parse(readFileSync(desktop, "utf8")).mcpServers).toEqual({
-    tacit: { command: bun, args: [cli, "mcp", "--tool", "claude-desktop"] }, other: { command: "other" },
+    tacit: { command: bun, args: [...windowsStart, cli, "mcp", "--tool", "claude-desktop"] }, other: { command: "other" },
   });
   expect(upgrade()).toEqual([]);
 });
@@ -90,7 +92,7 @@ test.skipIf(process.platform === "win32")("已连接工具迁移固定路径并�
   const parsed = Bun.TOML.parse(toml) as any;
   // 服务名从 record-anything 改成 tacit：位置、用户选择和工具规则都保留。
   expect(parsed.mcp_servers["record-anything"]).toBeUndefined();
-  expect(parsed.mcp_servers.tacit.args[0]).toBe(join(runtime, "hub/src/cli.ts"));
+  expect(parsed.mcp_servers.tacit.args).toEqual([...start, join(runtime, "hub/src/cli.ts"), "mcp", "--tool", "codex"]);
   expect(parsed.mcp_servers.tacit.enabled).toBe(false);
   expect(parsed.mcp_servers.tacit.tools.history_append.approval_mode).toBe("prompt");
   expect(toml).toContain("[mcp_servers.tacit.tools.history_append]");
@@ -134,13 +136,76 @@ test.skipIf(process.platform === "win32")("升级迁移 Antigravity 的 MCP、�
   write(hooks, { tacit: { SessionStart: [original] }, other: unrelated });
   expect(relocateInstall(runtime, bun, home)).toEqual([mcp, hooks]);
   expect(JSON.parse(readFileSync(mcp, "utf8")).mcpServers).toEqual({
-    tacit: { command: bun, args: [join(runtime, "hub/src/cli.ts"), "mcp", "--tool", "antigravity"] },
+    tacit: { command: bun, args: [...start, join(runtime, "hub/src/cli.ts"), "mcp", "--tool", "antigravity"] },
     other: { command: "other" },
   });
   expect(JSON.parse(readFileSync(hooks, "utf8"))).toEqual({ other: unrelated });
   expect(agentStatus({ home, repo: runtime, bun, which: () => null, appExists: () => true }).find(t => t.id === "antigravity"))
     .toMatchObject({ connected: true, partial: false });
   expect(relocateInstall(runtime, bun, home)).toEqual([]);
+});
+
+// 2026-12-17: the packaged app keeps its path, so an upgrade had never touched these entries. The start options have
+// to reach every tool without switching a connection back on or losing what the user added to it.
+test.skipIf(process.platform === "win32")("An upgrade adds the start options to every connection and leaves the rest alone", () => {
+  const home = temp(), runtime = join(home, "runtime"), bun = join(home, "bun"), cli = join(runtime, "hub/src/cli.ts");
+  const entry = (tool: string, options: string[]) => ({ command: bun, args: [...options, cli, "mcp", "--tool", tool], timeout: 60 });
+  const jsonFiles = { ".claude.json": "claude-code", "Library/Application Support/Claude/claude_desktop_config.json": "claude-desktop",
+    ".gemini/config/mcp_config.json": "antigravity", ".qwen/settings.json": "qwen-code", ".kimi-code/mcp.json": "kimi-cli",
+    ".codebuddy/mcp.json": "codebuddy", ".qoder/settings.json": "qoder", ".qoder-cn/settings.json": "qoder" };
+  const json = (tool: string, options: string[]) => ({ theme: "dark", mcpServers: { other: { command: "other" },
+    tacit: { ...entry(tool, options), ...(tool === "kimi-cli" ? { enabled: false } : {}) } } });
+  for (const [file, tool] of Object.entries(jsonFiles)) write(join(home, file), json(tool, []));
+  const toml = (options: string[]) => `# mine\n[mcp_servers.tacit]\ncommand = ${JSON.stringify(bun)}\nargs = ${JSON.stringify(entry("codex", options).args)}\nstartup_timeout_sec = 30\n\n[mcp_servers.tacit.tools.project]\napproval_mode = "approve"\n`;
+  const codex = [join(home, ".codex/config.toml"), join(home, "codex-profile/config.toml")];
+  for (const file of codex) write(file, toml([]));
+  const dsh = join(home, ".dsh/cordis.patch.yml");
+  const yaml = (options: string[]) => `# mine\n# >>> tacit: managed by Tacit, edits inside these markers are replaced\n- insert:\n    - id: tacit\n      name: "@deepseek-ai/dsh-mcp-client"\n      config:\n        serverName: tacit\n        transport: stdio\n        command: ${JSON.stringify(bun)}\n        args: [${entry("deepseek-harness", options).args.map(arg => JSON.stringify(arg)).join(", ")}]\n# <<< tacit\n- insert:\n    - id: after\n`;
+  write(dsh, yaml([]));
+
+  const env = { CODEX_HOME: dirname(codex[1]!) };
+  const upgrade = () => relocateInstall(runtime, bun, home, () => {}, { env }).sort();
+  const states = () => Object.fromEntries(agentStatus({ home, repo: runtime, bun, variables: env, which: command => command, appExists: () => true })
+    .map(tool => [tool.id, tool.connected ? "connected" : tool.partial ? "repair" : "off"]));
+  const tools = ["claude-code", "codex", "claude-desktop", "antigravity", "qwen-code", "kimi-cli", "codebuddy", "qoder", "deepseek-harness"];
+  expect(states()).toEqual(Object.fromEntries(tools.map(tool => [tool, "repair"])));
+  expect(upgrade()).toEqual([...Object.keys(jsonFiles).map(file => join(home, file)), ...codex, dsh].sort());
+  for (const [file, tool] of Object.entries(jsonFiles)) expect(JSON.parse(readFileSync(join(home, file), "utf8"))).toEqual(json(tool, start));
+  for (const file of codex) expect(Bun.TOML.parse(readFileSync(file, "utf8"))).toEqual(Bun.TOML.parse(toml(start)));
+  expect(readFileSync(codex[0]!, "utf8")).toStartWith("# mine\n");
+  expect(readFileSync(dsh, "utf8")).toBe(yaml(start));
+  // Kimi Code was switched off by the user and stays off.
+  expect(states()).toEqual(Object.fromEntries(tools.map(tool => [tool, tool === "kimi-cli" ? "repair" : "connected"])));
+  expect(upgrade()).toEqual([]);
+
+  const off = yaml([]).replace("    - id: tacit\n", "    - id: tacit\n      disabled: true\n");
+  write(dsh, off);
+  expect(upgrade()).toEqual([]);
+  expect(readFileSync(dsh, "utf8")).toBe(off);
+});
+
+// Claude Code saves ~/.claude.json all the time, also while an upgrade is running.
+test("An upgrade keeps what a running AI tool saved after the file was read", () => {
+  const home = temp(), claude = join(home, ".claude.json");
+  const tacit = { command: "/bun", args: ["/runtime/hub/src/cli.ts", "mcp", "--tool", "claude-code"] };
+  write(claude, { mcpServers: { tacit } });
+  // Antigravity without a Tacit entry is reported after ~/.claude.json was read and before anything is written.
+  write(join(home, ".gemini/config/mcp_config.json"), { mcpServers: { other: { command: "other" } } });
+  const saveMeanwhile = () => write(claude, { projects: { "/synthetic": { trusted: true } }, mcpServers: { tacit } });
+  expect(relocateInstall("/runtime", "/bun", home, saveMeanwhile)).toEqual([claude]);
+  const saved = JSON.parse(readFileSync(claude, "utf8"));
+  expect(saved.projects).toEqual({ "/synthetic": { trusted: true } });
+  expect(saved.mcpServers.tacit.args).toHaveLength(6);
+});
+
+test.skipIf(process.platform === "win32")("An upgrade writes through a linked config file and keeps the link", () => {
+  const home = temp(), shared = join(home, "dotfiles/codex.toml"), file = join(home, ".codex/config.toml");
+  write(shared, '[mcp_servers.tacit]\ncommand = "/bun"\nargs = ["/runtime/hub/src/cli.ts", "mcp", "--tool", "codex"]\n');
+  mkdirSync(dirname(file)); symlinkSync(shared, file);
+  expect(relocateInstall("/runtime", "/bun", home)).toEqual([file]);
+  expect(lstatSync(file).isSymbolicLink()).toBe(true);
+  expect((Bun.TOML.parse(readFileSync(shared, "utf8")) as any).mcp_servers.tacit.args.slice(0, 2)).toEqual(start);
+  expect(readdirSync(dirname(shared))).toEqual(["codex.toml"]);
 });
 
 test("迁移跳过损坏文件与非本应用条目，其他文件继续迁移", () => {
@@ -159,7 +224,7 @@ test("迁移跳过损坏文件与非本应用条目，其他文件继续迁移",
   expect(relocateInstall("/runtime", "/bun", home, message => messages.push(message))).toEqual([file, desktop]);
   expect([codex, hooks, agMcp].map(path => readFileSync(path, "utf8"))).toEqual(before);
   expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({});
-  expect(JSON.parse(readFileSync(desktop, "utf8")).mcpServers.tacit.args[0]).toBe(join(resolve("/runtime"), "hub/src/cli.ts"));
+  expect(JSON.parse(readFileSync(desktop, "utf8")).mcpServers.tacit.args).toContain(join(resolve("/runtime"), "hub/src/cli.ts"));
   expect(messages).toEqual(["agent_config_no_tacit_entry", "agent_config_invalid_json", "agent_config_invalid_toml"]);
   write(join(home, ".codex/config.toml"), '[mcp_servers.record-anything]\ncommand="other"\nargs=["custom"]\n');
   write(join(home, ".claude.json"), { mcpServers: { "record-anything": { command: "other" } } });

@@ -15,7 +15,8 @@ const filename = /^[0-9A-HJKMNP-TV-Z]{26}\.enc$/;
 function gitOutput(args: string[], signal: AbortSignal): Promise<string | null> {
   if (signal.aborted || !backgroundGitReady()) return Promise.resolve(null);
   return new Promise(resolve => {
-    execFile("git", args, { encoding: "utf8", signal, timeout: 200, maxBuffer: 8192, killSignal: "SIGKILL", windowsHide: true },
+    // Windows looks for git in the current directory before PATH, and this process starts inside the open project.
+    execFile("git", args, { cwd: import.meta.dir, encoding: "utf8", signal, timeout: 200, maxBuffer: 8192, killSignal: "SIGKILL", windowsHide: true },
       (error, stdout) => resolve(error ? null : stdout.trim()));
   });
 }

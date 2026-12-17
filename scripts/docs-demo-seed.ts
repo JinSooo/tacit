@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as hold } from "node:timers/promises";
+import { mcpEntry } from "../hub/src/agents-install.ts";
 import { loadConfig } from "../hub/src/config.ts";
 import { conversationsIn, saveSummary } from "../hub/src/conversations.ts";
 import { HubDB } from "../hub/src/db.ts";
@@ -194,8 +195,7 @@ async function withDemo(language: Language, setup: boolean, run: (server: MacRun
     else seedReady(db, language);
     if (!setup) {
       writeFileSync(join(home, ".claude.json"), JSON.stringify({
-        mcpServers: { tacit: { type: "stdio", command: process.execPath,
-          args: [join(root, "hub/src/cli.ts"), "mcp", "--tool", "claude-code"] } },
+        mcpServers: { tacit: { type: "stdio", ...mcpEntry(join(root, "hub/src/cli.ts"), process.execPath, "claude-code") } },
       }), { mode: 0o600 });
     }
     server = startServer({

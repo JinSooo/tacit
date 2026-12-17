@@ -1,6 +1,6 @@
 import { cliText } from "../../packages/i18n/cli.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
-import { chmodSync, copyFileSync, readdirSync, lstatSync, existsSync, mkdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, readdirSync, lstatSync, existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,7 +26,7 @@ type SkillTool = "claude-code" | "codex";
  * tool's published package source; "last read" in settings confirms the tool actually picked it up.
  */
 type FileTool = "qwen-code" | "kimi-cli" | "codebuddy" | "qoder" | "deepseek-harness";
-const FILE_TOOLS: readonly FileTool[] = ["qwen-code", "kimi-cli", "codebuddy", "qoder", "deepseek-harness"];
+export const FILE_TOOLS: readonly FileTool[] = ["qwen-code", "kimi-cli", "codebuddy", "qoder", "deepseek-harness"];
 const isFileTool = (tool: string): tool is FileTool => (FILE_TOOLS as readonly string[]).includes(tool);
 
 /** 失败只带固定类别给日志和诊断（code），界面另给大白话，不显示原文。 */
@@ -95,6 +95,12 @@ function configHome(tool: SkillTool, home: string, env: InstallEnvironment) {
   return agentPath(home, env).resolve(home, configOverride(tool, env) ?? (tool === "codex" ? ".codex" : ".claude"));
 }
 
+/** The user-level file where Claude Code or Codex keeps its MCP servers. */
+export function cliConfigFile(tool: SkillTool, home: string, env: InstallEnvironment) {
+  if (tool === "codex") return join(configHome(tool, home, env), "config.toml");
+  return join(configOverride(tool, env) ? configHome(tool, home, env) : home, ".claude.json");
+}
+
 export function agentSkillPath(tool: SkillTool, home: string, env: InstallEnvironment = {}) {
   return agentPath(home, env).join(configHome(tool, home, env), "skills", "tacit", "SKILL.md");
 }
@@ -134,7 +140,7 @@ const QODER_BRANDS = [{ command: "qodercli", dir: ".qoder" }, { command: "qoderc
  * The user-level config files Tacit edits for a tool. `all` (disconnect) also returns files the tool
  * would not read right now, so a stale entry is still removed.
  */
-function fileToolTargets(tool: FileTool, home: string, env: InstallEnvironment, all = false): { file: string; yaml: boolean }[] {
+export function fileToolTargets(tool: FileTool, home: string, env: InstallEnvironment, all = false): { file: string; yaml: boolean }[] {
   const json = (file: string) => ({ file, yaml: false });
   switch (tool) {
     case "qwen-code": return [json(join(toolHome(home, env, "QWEN_HOME", ".qwen"), "settings.json"))];
@@ -166,7 +172,17 @@ function fileToolInstalled(tool: FileTool, home: string, env: InstallEnvironment
   }
 }
 
-const mcpEntry = (cli: string, bun: string, tool: string) => ({ command: bun, args: [cli, "mcp", "--tool", tool] });
+/**
+ * AI tools start this process inside whatever project is open, where Bun would first run the code that project's
+ * bunfig.toml preloads and load its .env. Every connection turns both off (2026-12-17).
+ */
+const startOptions = (windows: boolean) => [windows ? "--config=NUL" : "--config=/dev/null", "--no-env-file"];
+export const mcpEntry = (cli: string, bun: string, tool: string, windows = false) =>
+  ({ command: bun, args: [...startOptions(windows), cli, "mcp", "--tool", tool] });
+/** Whether an entry Tacit owns already starts exactly like a new connection would. */
+export const startsLike = (entry: Json, next: ReturnType<typeof mcpEntry>) =>
+  entry.command === next.command && entry.args.join("\n") === next.args.join("\n");
+
 function agentRuntime(env: InstallEnvironment) {
   const resolvePath = isWindows(env) ? win32.resolve : env.platform ? posix.resolve : resolve;
   const repo = resolvePath(env.repo ?? fileURLToPath(new URL("../../", import.meta.url)));
@@ -175,16 +191,19 @@ function agentRuntime(env: InstallEnvironment) {
 
 export function otherMcpConfig(env: InstallEnvironment = {}) {
   const { cli, bun } = agentRuntime(env);
-  return mcpEntry(cli, bun, "mcp");
+  return mcpEntry(cli, bun, "mcp", isWindows(env));
 }
 
 const isTacitCLIPath = (file: string, windows: boolean) => windows
   ? /[\\/]hub[\\/]src[\\/]cli\.ts$/i.test(file) : file.endsWith("/hub/src/cli.ts");
 
 export function ownsMcpEntry(value: unknown, tool: string, windows = process.platform === "win32"): value is Json {
-  return object(value) && typeof value.command === "string" && Array.isArray(value.args) && value.args.length === 4
-    && typeof value.args[0] === "string" && isTacitCLIPath(value.args[0], windows)
-    && value.args.slice(1).join("\n") === `mcp\n--tool\n${tool}`;
+  if (!object(value) || typeof value.command !== "string" || !Array.isArray(value.args)) return false;
+  const file = value.args.at(-4);
+  if (typeof file !== "string" || !isTacitCLIPath(file, windows)) return false;
+  // Connections written before 2026-12-17 have no start options. They are still ours to update or remove.
+  const { args } = mcpEntry(file, value.command, tool, windows);
+  return [args, args.slice(-4)].some(known => known.join("\n") === value.args.join("\n"));
 }
 
 /** 认出旧版写入的会话开始钩子（2026-11-27 起不再写入，连接、断开和升级时删掉）。 */
@@ -228,8 +247,8 @@ function mcpFile(file: string, tool: Exclude<AgentTool, SkillTool>, install: boo
   if (install) {
     // Keep the user's own settings on our entry (approval, deferred loading, timeouts) except Claude Desktop's.
     const entry: Json = tool !== "claude-desktop"
-      ? { ...(ownsMcpEntry(current, tool, windows) ? current : {}), ...mcpEntry(cli, bun, tool) }
-      : mcpEntry(cli, bun, tool);
+      ? { ...(ownsMcpEntry(current, tool, windows) ? current : {}), ...mcpEntry(cli, bun, tool, windows) }
+      : mcpEntry(cli, bun, tool, windows);
     if (entry.disabled === true) delete entry.disabled;
     if (entry.enabled === false) delete entry.enabled;
     if (!legacy && JSON.stringify(current) === JSON.stringify(entry)) return { ...plan, after: plan.before };
@@ -249,6 +268,9 @@ const dshEntries = (data: unknown): Json[] => Array.isArray(data)
   ? data.flatMap(patch => object(patch) && Array.isArray(patch.insert) ? patch.insert.filter((entry: unknown): entry is Json => object(entry) && entry.id === SERVER) : [])
   : [];
 
+const dshStartsLike = (entry: Json, next: ReturnType<typeof mcpEntry>) =>
+  object(entry.config) && Array.isArray(entry.config.args) && startsLike(entry.config, next);
+
 function dshFile(file: string, install: boolean, cli: string, bun: string, lang: Lang) {
   const existed = existsSync(file), before = existed ? readFileSync(file, "utf8") : "";
   const invalid = () => new AgentConfigError(cliText(`${file} 的配置结构无效，未写入配置`, `The configuration in ${file} has an invalid structure and was not saved.`, lang), "agent_config_invalid_schema");
@@ -265,20 +287,30 @@ function dshFile(file: string, install: boolean, cli: string, bun: string, lang:
   if (!install) return { file, existed, before, after: rest };
   const base = Array.isArray(data) && !data.length ? rest.replace(/^\s*\[\]\s*$/m, "") : rest;
   const quoted = (value: string) => JSON.stringify(value);
+  const { command, args } = mcpEntry(cli, bun, "deepseek-harness");
   const block = [DSH_BEGIN, "- insert:", `    - id: ${SERVER}`, `      name: ${quoted(DSH_MCP_PLUGIN)}`, "      config:",
-    `        serverName: ${SERVER}`, "        transport: stdio", `        command: ${quoted(bun)}`,
-    `        args: [${[cli, "mcp", "--tool", "deepseek-harness"].map(quoted).join(", ")}]`, DSH_END].join("\n") + "\n";
-  const after = (base.trim() ? base.replace(/\n*$/, "\n") : "") + block;
+    `        serverName: ${SERVER}`, "        transport: stdio", `        command: ${quoted(command)}`,
+    `        args: [${args.map(quoted).join(", ")}]`, DSH_END];
+  // An existing block keeps its place: later patches in the file may refer to it.
+  const after = start === -1 ? (base.trim() ? base.replace(/\n*$/, "\n") : "") + block.join("\n") + "\n"
+    : [...lines.slice(0, start), ...block, ...lines.slice(end + 1)].join("\n");
   if (dshEntries(Bun.YAML.parse(after)).length !== 1) throw invalid();
   return { file, existed, before, after };
+}
+
+/** The file after an upgrade. Nothing changes when Tacit is not connected here or the user turned it off. */
+export function upgradeDshFile(file: string, before: string, cli: string, bun: string): string {
+  const entry = dshEntries(Bun.YAML.parse(before))[0];
+  if (!entry || entry.disabled === true || dshStartsLike(entry, mcpEntry(cli, bun, "deepseek-harness"))) return before;
+  return dshFile(file, true, cli, bun, "zh").after;
 }
 
 function dshState(file: string, cli: string, bun: string) {
   try {
     const entries = dshEntries(Bun.YAML.parse(readFileSync(file, "utf8")));
     const entry = entries[0];
-    const connected = entries.length === 1 && entry?.name === DSH_MCP_PLUGIN && entry.disabled !== true && object(entry.config)
-      && entry.config.command === bun && Array.isArray(entry.config.args) && entry.config.args.join("\n") === `${cli}\nmcp\n--tool\ndeepseek-harness`;
+    const connected = entries.length === 1 && entry?.name === DSH_MCP_PLUGIN && entry.disabled !== true
+      && dshStartsLike(entry, mcpEntry(cli, bun, "deepseek-harness"));
     return { connected, configured: entries.length > 0 };
   } catch (error) { return { connected: false, configured: (error as NodeJS.ErrnoException).code !== "ENOENT" }; }
 }
@@ -287,7 +319,7 @@ function jsonState(file: string, tool: AgentTool, cli: string, bun: string, wind
   try {
     const data = JSON.parse(readFileSync(file, "utf8"));
     const entry = data?.mcpServers?.[SERVER];
-    const connected = ownsMcpEntry(entry, tool, windows) && entry.command === bun && entry.args[0] === cli && entry.disabled !== true && entry.enabled !== false;
+    const connected = ownsMcpEntry(entry, tool, windows) && startsLike(entry, mcpEntry(cli, bun, tool, windows)) && entry.disabled !== true && entry.enabled !== false;
     return { connected, configured: Object.hasOwn(data?.mcpServers ?? {}, SERVER) || ownsMcpEntry(data?.mcpServers?.[LEGACY_SERVER], tool, windows) };
   } catch (error) { return { connected: false, configured: (error as NodeJS.ErrnoException).code !== "ENOENT" }; }
 }
@@ -387,11 +419,13 @@ export function saveConnectionPlan(plan: ReturnType<typeof hookFile>, { backupBa
   if (plan.existed) backupConnection(plan.file, backupBase);
   mkdirSync(dirname(plan.file), { recursive: true });
   if (exclusive && !plan.existed) return publishPrivateFile(plan.file, plan.after);
-  const temp = `${plan.file}.ra-tmp-${crypto.randomUUID()}`;
+  // Someone may keep this file elsewhere and link to it. Write there, as Codex and Claude Code do, and keep the link.
+  const target = plan.existed && lstatSync(plan.file).isSymbolicLink() ? realpathSync(plan.file) : plan.file;
+  const temp = `${target}.ra-tmp-${crypto.randomUUID()}`;
   try {
     writeFileSync(temp, plan.after, { mode, flag: "wx" });
     chmodSync(temp, mode);
-    replaceFile(temp, plan.file);
+    replaceFile(temp, target);
     pruneConnectionBackups(backupBase);
   } finally { removeFile(temp, { force: true }); }
   return true;
@@ -592,7 +626,7 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
   const installing = action === "install";
   const skillPaths = new Set(commands.filter(({ command }) => !installing || command).map(({ tool }) => agentSkillPath(tool, home, env)));
   const skillPlans = [...skillPaths].map(file => ({ file, plan: planSkill(file, installing) }));
-  const codexFile = join(configHome("codex", home, env), "config.toml");
+  const codexFile = cliConfigFile("codex", home, env);
   // 提前校验 TOML，避免改完 MCP 后才发现原配置损坏。
   const approvalPlan = tools.includes("codex") ? codexApprovals(codexFile, action === "install") : undefined;
   const legacyApprovals = tools.includes("codex") ? codexApprovals(codexFile, false, [], LEGACY_SERVER).preserved : [];
@@ -634,7 +668,8 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
         continue;
       }
       const remove = (name: string) => tool === "codex" ? ["mcp", "remove", name] : ["mcp", "remove", "--scope", "user", name];
-      const add = ["mcp", "add", ...(tool === "codex" ? [] : ["--scope", "user"]), SERVER, "--", bun, cli, "mcp", "--tool", tool];
+      const entry = mcpEntry(cli, bun, tool, windows);
+      const add = ["mcp", "add", ...(tool === "codex" ? [] : ["--scope", "user"]), SERVER, "--", entry.command, ...entry.args];
       const get = (name: string) => ["mcp", "get", name];
       print(`$ ${[command, ...get(SERVER)].map(quote).join(" ")}`);
       print(t("已注册时执行：", "If registered: ") + [command, ...remove(SERVER)].map(quote).join(" "));
@@ -738,7 +773,7 @@ export function agentStatus(env: InstallEnvironment = {}): AgentState[] {
         const text = desktopFile && read(desktopFile);
         const data = text ? JSON.parse(text) : {};
         const entry = data?.mcpServers?.[SERVER];
-        connected = ownsMcpEntry(entry, id, windows) && entry.command === bun && entry.args[0] === cli && entry.disabled !== true;
+        connected = ownsMcpEntry(entry, id, windows) && startsLike(entry, mcpEntry(cli, bun, id, windows)) && entry.disabled !== true;
         partial = (Object.hasOwn(data?.mcpServers ?? {}, SERVER) || ownsMcpEntry(data?.mcpServers?.[LEGACY_SERVER], id, windows)) && !connected;
       } catch { partial = true; }
       return { id, label: LABELS[id], installed: desktopInstalled(home, env), connected, partial };
@@ -749,22 +784,19 @@ export function agentStatus(env: InstallEnvironment = {}): AgentState[] {
       try {
         const data = JSON.parse(read(resolve(home, antigravityConfig)) ?? "{}");
         const entry = data?.mcpServers?.[SERVER];
-        mcp = ownsMcpEntry(entry, id, windows) && entry.command === bun && entry.args[0] === cli && entry.disabled !== true;
+        mcp = ownsMcpEntry(entry, id, windows) && startsLike(entry, mcpEntry(cli, bun, id, windows)) && entry.disabled !== true;
         configured = Object.hasOwn(data?.mcpServers ?? {}, SERVER) || ownsMcpEntry(data?.mcpServers?.[LEGACY_SERVER], id);
       } catch { configured = true; }
       return { id, label: LABELS[id], installed: antigravityInstalled(home, env), connected: mcp, partial: configured && !mcp };
     }
-    let mcp = false;
+    let entry: unknown;
     try {
-      if (id === "claude-code") {
-        const text = read(join(configOverride(id, env) ? configHome(id, home, env) : home, ".claude.json"));
-        mcp = !!text && object(JSON.parse(text)?.mcpServers?.[SERVER]);
-      } else {
-        const text = read(join(configHome(id, home, env), "config.toml"));
-        mcp = !!text && object((Bun.TOML.parse(text) as Json).mcp_servers?.[SERVER]);
-      }
+      const text = read(cliConfigFile(id, home, env));
+      if (text) entry = id === "codex" ? (Bun.TOML.parse(text) as Json).mcp_servers?.[SERVER] : JSON.parse(text)?.mcpServers?.[SERVER];
     } catch {}
-    return { id, label: LABELS[id], installed: !!findAgentExecutable(id === "codex" ? "codex" : "claude", home, env), connected: mcp, partial: false };
+    // The upgrade adds the start options. If it could not, ask to reconnect instead of showing the old connection as fine.
+    const partial = ownsMcpEntry(entry, id, windows) && !startsLike(entry, mcpEntry(entry.args.at(-4), entry.command, id, windows));
+    return { id, label: LABELS[id], installed: !!findAgentExecutable(id === "codex" ? "codex" : "claude", home, env), connected: object(entry) && !partial, partial };
   });
 }
 

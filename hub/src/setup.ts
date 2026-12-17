@@ -164,7 +164,7 @@ export interface SetupOptions {
   shellEnv?: () => Record<string, string>;
   systemPath?: string[];
   initialize?: () => Promise<void>;
-  relocate?: (runtime: string, bun: string, home: string, log: (category: string) => void) => string[];
+  relocate?: (runtime: string, bun: string, home: string, log: (category: string) => void, options?: { env?: NodeJS.ProcessEnv }) => string[];
   dropRemovedSettings?: () => void;
   version?: (app: string) => string;
   log?: (message: string) => void;
@@ -411,6 +411,10 @@ export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted
   chmodSync(data, 0o700);
   const setupLog = openSync(join(data, "logs", "setup.log"), constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   try { fchmodSync(setupLog, 0o600); } finally { closeSync(setupLog); }
+  // 终端里运行 install.sh 和从 Finder 打开应用得到同一个 PATH：都先看登录 shell 的 PATH。
+  const { PATH: shellPath = "", ...shellVars } = (o.shellEnv ?? loginShellEnv)();
+  // 终端里的代理和 CODEX_HOME 交给后台调用的 codex、claude，不然终端里能用、Tacit 里连不上。
+  const cliEnv = Object.fromEntries(Object.entries(shellVars).filter(([key]) => SHELL_ENV.test(key)));
   if (full) {
     // 前台创建或读取钥匙串里的数据库密钥，并试开一次数据库，失败当场可见。
     if (!remote) {
@@ -436,7 +440,8 @@ export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted
     const relocate = o.relocate ?? (await import("./relocate-install.ts")).relocateInstall;
     // 连接迁移失败不能挡住后台启动；用户可以在设置里重新连接。
     try {
-      const count = relocate(runtime, bun, home, log).length;
+      // 和后台看到同样的 CODEX_HOME，否则改不到后台当初写进去的那份 Codex 配置。
+      const count = relocate(runtime, bun, home, log, { env: { ...env, TACIT_CLI_ENV: JSON.stringify(cliEnv) } }).length;
       log(t(`已更新 ${count} 份 AI 工具连接配置。`, `Updated ${count} AI tool ${count === 1 ? "connection" : "connections"}.`));
     }
     catch { log(t("AI 工具连接没有迁移，请在 设置 › AI 里重新连接。", "AI tool connections could not be moved. Reconnect them in Settings → AI.")); }
@@ -464,16 +469,12 @@ export async function setup(o: SetupOptions): Promise<{ full: boolean; restarted
       rmSync(oldManual, { force: true });
     }
   }
-  // 终端里运行 install.sh 和从 Finder 打开应用得到同一个 PATH：都先看登录 shell 的 PATH。
-  const { PATH: shellPath = "", ...shellVars } = (o.shellEnv ?? loginShellEnv)();
   const search = [...shellPath.split(":").filter(Boolean), ...(env.PATH ?? "").split(":").filter(Boolean)];
   const tools = toolLocations(home, search, o.systemPath);
   const path = pathForTools(bun, tools, log, lang);
   if (full && !remote && !tools.claude && tools.codex && !existsSync(join(data, "models.json"))) {
     await initializeCodexConfig(data);
   }
-  // 终端里的代理和 CODEX_HOME 交给后台调用的 codex、claude，不然终端里能用、Tacit 里连不上。
-  const cliEnv = Object.fromEntries(Object.entries(shellVars).filter(([key]) => SHELL_ENV.test(key)));
   const sessionPathEnv: Record<string, string> = {};
   for (const key of SESSION_PATH_VARS) {
     const value = shellVars[key] || env[key];

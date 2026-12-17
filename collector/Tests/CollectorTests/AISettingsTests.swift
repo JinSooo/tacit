@@ -93,7 +93,7 @@ func modelFixture() throws -> Data {
 @Test func clientImportLinksCarryOnlyTheBundledRuntimeAndFixedArguments() throws {
   let app = URL(fileURLWithPath: "/Applications/Test Folder/Tacit.app")
   let entry = AgentMCPConfig(command: app.path + "/Contents/Helpers/Tacit",
-                             args: [app.path + "/Contents/Resources/runtime/hub/src/cli.ts", "mcp", "--tool", "mcp"])
+                             args: ["--config=/dev/null", "--no-env-file", app.path + "/Contents/Resources/runtime/hub/src/cli.ts", "mcp", "--tool", "mcp"])
   for installer in AgentInstaller.allCases {
     let url = try #require(installer.link(entry, bundle: app))
     let component = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
@@ -113,6 +113,8 @@ func modelFixture() throws -> Data {
     #expect(object["args"] as? [String] == entry.args)
     #expect(installer.link(.init(command: "/tmp/untrusted", args: entry.args), bundle: app) == nil)
     #expect(installer.link(.init(command: entry.command, args: entry.args + ["extra"]), bundle: app) == nil)
+    // Without the start options the client would run code from whatever project it opens.
+    #expect(installer.link(.init(command: entry.command, args: Array(entry.args.dropFirst(2))), bundle: app) == nil)
   }
 }
 

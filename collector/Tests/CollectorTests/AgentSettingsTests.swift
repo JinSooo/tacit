@@ -7,7 +7,7 @@ import Testing
 
 private let config = AgentMCPConfig(
   command: "/Applications/Tacit.app/Contents/Helpers/Tacit",
-  args: ["/Users/sample/Library/Application Support/Tacit/runtime/hub/src/cli.ts", "mcp", "--tool", "mcp"]
+  args: ["--config=/dev/null", "--no-env-file", "/Users/sample/Library/Application Support/Tacit/runtime/hub/src/cli.ts", "mcp", "--tool", "mcp"]
 )
 
 @Test func genericAgentInstructionsUseThePathsReturnedByTheHub() throws {
@@ -16,7 +16,7 @@ private let config = AgentMCPConfig(
       "tools": [],
       "other_mcp": {
         "command": "/Applications/Tacit.app/Contents/Helpers/Tacit",
-        "args": ["/Users/sample/Library/Application Support/Tacit/runtime/hub/src/cli.ts", "mcp", "--tool", "mcp"]
+        "args": ["--config=/dev/null", "--no-env-file", "/Users/sample/Library/Application Support/Tacit/runtime/hub/src/cli.ts", "mcp", "--tool", "mcp"]
       }
     }
     """
@@ -27,7 +27,7 @@ private let config = AgentMCPConfig(
   #expect(mcp.args == config.args)
   // 和各家文档示例一样：command 在 args 前，冒号后一个空格。
   #expect(model.otherMcp.json.hasPrefix("{\n  \"mcpServers\": {\n    \"tacit\": {\n      \"command\": \"/Applications/Tacit.app/Contents/Helpers/Tacit\",\n      \"args\": [\n"))
-  #expect(model.otherMcp.arguments == "'/Users/sample/Library/Application Support/Tacit/runtime/hub/src/cli.ts' mcp --tool mcp")
+  #expect(model.otherMcp.arguments == "--config=/dev/null --no-env-file '/Users/sample/Library/Application Support/Tacit/runtime/hub/src/cli.ts' mcp --tool mcp")
 }
 
 @MainActor @Test func renderAgentSettingsSnapshots() throws {
@@ -98,7 +98,7 @@ private let config = AgentMCPConfig(
         try render("agent-detail", AgentToolDetail(tool: tools[1], busy: false, note: nil, error: nil, set: { _ in }, log: {}))
         let app = URL(fileURLWithPath: "/Applications/Tacit.app")
         let bundled = AgentMCPConfig(command: config.command,
-          args: [app.path + "/Contents/Resources/runtime/hub/src/cli.ts", "mcp", "--tool", "mcp"])
+          args: ["--config=/dev/null", "--no-env-file", app.path + "/Contents/Resources/runtime/hub/src/cli.ts", "mcp", "--tool", "mcp"])
         try render("agent-instructions", AgentConnectionInstructions(config: bundled, local: true, bundleURL: app)
           .background(Palette.paper))
       }
