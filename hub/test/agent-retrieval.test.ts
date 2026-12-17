@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+import { summaryMatches } from "../src/summary-search.ts";
 import { AgentReads } from "../src/agent.ts";
 import { AGENT_TEXT_LIMIT } from "../src/agent-response.ts";
 import { HubDB } from "../src/db.ts";
@@ -149,6 +150,25 @@ test("opaque oversized metadata cannot strand the first record on a search or so
   const { page } = await read("get", { id: search.records[0].id, level: "detail" });
   expect(page.item.truncated).toBe(true); expect(page.item.body_range.end).toBeGreaterThan(0);
   expect(page.next_cursor).toBeTruthy();
+});
+
+test("summary search checks evidence only for matching open facts", () => {
+  const store = new DistillStore(ctx.db);
+  store.upsertThread({ id: "t", title: "Harbor", status: "active" });
+  const record = fixture({ source: "manual.note" });
+  ctx.db.ingest([record]);
+  for (const [id, text] of [["a", "amber"], ["b", "violet"], ["c", "indigo"]] as const) {
+    store.writeFact({ id, thread_id: "t", kind: "open", text, evidence: [record.id], origin: "user",
+      valid_at: record.t_start, created_at: record.t_start });
+  }
+
+  let checked = 0;
+  ctx.db.db.function("count_evidence", value => { checked++; return value; });
+  ctx.db.db.exec(`CREATE TEMP VIEW facts AS
+    SELECT id, thread_id, count_evidence(evidence) AS evidence FROM main.facts`);
+  const { where, args } = summaryMatches("threads", ["amber"]);
+  expect(ctx.db.db.prepare(`SELECT id FROM threads WHERE ${where[0]}`).pluck().all(...args)).toEqual(["t"]);
+  expect(checked).toBe(1);
 });
 
 test("indexed summary search keeps two-Han endings, literal substrings, cross-field AND and live open facts", async () => {
