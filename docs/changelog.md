@@ -11,6 +11,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.27.0 (2026-12-17)
+
+- If one audio input stops working, Tacit restarts that input and keeps the other one running. **Recording** stays paused after wake or relaunch if you paused it. Tacit also flags gaps when it can’t save audio.
+- Open a **search result** in a long chat to see the matching message and the messages around it. You can expand the rest of the chat. If one source is unavailable, you can still read the other results and retry the missing part.
+- **Timeline** titles and details better distinguish completed work from checks that are still pending. Conversations that happened at the same time are less likely to get mixed together. Tacit skips inherited messages in a new Claude Code branch after verifying that it already saved the originals.
+- Update both devices to sync older **shared text** when the phone connects directly to your Mac. Grant **Manage shared records** in the device menu to let that phone edit, correct, highlight and delete shared records. Existing pairings keep their permissions. This grant does not include private records or device management.
+
 ### 0.26.1 (2026-12-15)
 
 - **Settings › Sources › AI sessions** now lists all 16 tools together, each with its own icon and a separate row. Tools stay in the same order when you change a switch or scan for new sessions.
@@ -220,6 +227,14 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.26.2 (2026-12-17)
+
+- If Android closes Tacit or replaces the app during everyday recording, reopening Tacit can recover the **unfinished recording** up to the last encrypted save. The last moments may still be missing. Clearing original audio from the Mac also clears matching audio waiting to be saved on the phone.
+- After an update or restart, Tacit checks the calling apps you approved and restores your **recording preference**. Recording stays off if you turned it off. You can see gaps and clips still waiting for transcription.
+- **Offline search** now includes shared text saved on your phone. Update both devices to sync recent text first and older records over a direct connection to your Mac. After an interruption, sync resumes from the last saved page. This excludes original audio, private records, screen text and web page bodies.
+- Grant **Manage shared records** on your Mac to edit, correct, highlight and delete shared records from your phone. Existing pairings keep their permissions. If someone edited the record elsewhere, you can compare both versions before deciding what to do.
+- **Sync** skips repeat requests for phone records already on the device. A completed sync cancels the need to retry. After an interruption, a previous speaker rename or audio cleanup can no longer count as confirmation of a different one.
 
 ### 0.25.0 (2026-12-16)
 
