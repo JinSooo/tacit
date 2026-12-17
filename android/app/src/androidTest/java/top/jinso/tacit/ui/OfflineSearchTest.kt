@@ -114,6 +114,22 @@ class OfflineSearchTest {
         runBlocking { sync.refreshTimeline() }
     }
 
+    @Test fun refreshingAMixedSegmentFetchesOnlyTheMissingComputerOriginalOnce() = runBlocking {
+        val now = clock.now.toEpochMilli()
+        val local = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "对话", "我：展品已经到齐。", now - 5000, now,
+            sourceRef = "test-delivery", method = "asr")))
+        hub.phoneRecord = local
+        hub.revision++
+        val data = requireNotNull(vault.syncConnection())
+        vault.saveSyncConnection(data.put("lastSync", System.currentTimeMillis()))
+        repeat(2) { sync.run(retry = false, fromForeground = true) }
+        assertEquals(setOf("desktop", local), sync.timelineSnapshots.value.days.getValue(clock.today).items.single().recordIds)
+        assertEquals(listOf(listOf("desktop")), hub.originalRequests.toList())
+        hub.close()
+        assertNotNull(vault.get(local))
+        assertEquals("请在午后把蓝色风铃挂在入口。", sync.cachedTimelineOriginals(setOf("desktop"), TimelineOriginalAccess.DETAIL).single().body)
+    }
+
     @Test fun aWorkerKeepsItsTurnUntilDirectHistoryIsSavedWithoutBlockingTheRecentTimeline() = runBlocking {
         // A quick reopen still needs the history even if recent uploads already succeeded.
         val data = requireNotNull(vault.syncConnection())

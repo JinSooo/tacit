@@ -636,8 +636,11 @@ internal class SyncCoordinator(
             val direct = client.timelineSender(cancellable = true)
             fun current() = job.isActive && vault.syncConnection()?.takeIf { it.askViewer() != null }
                 ?.let(::directRoute) == route && timelineCache.originalSnapshot(route.owner, TimelineOriginalAccess.DETAIL) == snapshot
-            prefetchTimelineOriginals(direct, originalReads, missing = { timelineCache.missingOriginals(snapshot) },
-                isCurrent = ::current, save = { ids, rows -> timelineCache.saveOriginals(snapshot, ids, rows, prefetched = true) })
+            prefetchTimelineOriginals(direct, originalReads, missing = {
+                // Mixed segments also reference phone originals. The desktop cache never stores those.
+                val missing = timelineCache.missingOriginals(snapshot)
+                missing - vault.localAndroidRecordIds(missing)
+            }, isCurrent = ::current, save = { ids, rows -> timelineCache.saveOriginals(snapshot, ids, rows, prefetched = true) })
             if (generation.sharedHistory) {
                 val grant = connection.sharedGrant()
                 backfillSharedText(timelineCache, snapshot, direct, originalReads, connection.getString("device"), ::current,

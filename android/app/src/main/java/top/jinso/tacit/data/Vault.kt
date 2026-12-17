@@ -1129,6 +1129,14 @@ class Vault(
     @Synchronized internal fun isCurrentConversationRevision(root: String, revision: String): Boolean =
         get(root) != null && (latestCorrection(root)?.id ?: root) == revision
 
+    // Release the Vault between batches so a large timeline cannot stall capture or foreground reads.
+    internal fun localAndroidRecordIds(ids: Collection<String>): Set<String> =
+        ids.asSequence().chunked(512).flatMapTo(mutableSetOf()) { batch ->
+            synchronized(this) {
+                batch.matching("SELECT r.id FROM json_each(?) i CROSS JOIN records r ON r.id=i.value WHERE r.source GLOB 'android.*'")
+            }
+        }
+
     @Synchronized internal fun unsettledPhoneRelisten(roots: Collection<String>): Set<String> =
         roots.matching("SELECT id FROM records WHERE id IN (SELECT value FROM json_each(?)) " +
             "AND id NOT IN (SELECT root FROM phone_relisten)")
