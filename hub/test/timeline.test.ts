@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { setTimeZone } from "bun:jsc";
 import { toLocalIso } from "../../packages/record/index.ts";
 import type { DraftItem, ReviewItem } from "../src/distill/day-review.ts";
@@ -33,6 +33,24 @@ function timelineFixture() {
   });
   return { ...ctx, store, send, async cleanup() { await server.stop(true); ctx.cleanup(); } };
 }
+
+test("timeline project links do not load facts for a confirmed project", () => {
+  const ctx = setup();
+  const store = new DistillStore(ctx.db);
+  try {
+    const note = fixture({ source: "manual.note", t_start: at(30) });
+    expect(ctx.db.ingest([note]).accepted).toBe(1);
+    store.upsertProject({ id: "trail", name: "Trail", confirmed: 1, keys: { repos: [], hosts: [], chats: [] } });
+    store.upsertDay({ date: day, detail: { items: [{ ...segment("garden-work", [note.id]),
+      evidence: [{ id: note.id, at: note.t_start, source: note.source, title: note.title }] }] } });
+    const facts = spyOn(DistillStore.prototype, "facts");
+    try {
+      const page = new Projection(ctx.db, midnight).read("timeline.query", { project_id: "trail" }, 65536, true);
+      expect(page).toMatchObject({ days: [{ items: [{ project_id: "trail" }] }] });
+      expect(facts).not.toHaveBeenCalled();
+    } finally { facts.mockRestore(); }
+  } finally { ctx.cleanup(); }
+});
 
 test("locate a saved segment by its evidence after the hub moves across a midnight boundary", async () => {
   const ctx = timelineFixture();
