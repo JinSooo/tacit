@@ -2,6 +2,8 @@ package top.jinso.tacit.sync
 
 import android.content.Context
 import android.util.AtomicFile
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import net.zetetic.database.DatabaseErrorHandler
@@ -40,15 +42,23 @@ internal suspend fun prefetchTimelineOriginals(
     try {
         for (batch in missing().chunked(TIMELINE_ORIGINAL_BATCH)) {
             val ids = batch.toSet()
+            val answered = mutableSetOf<String>()
             val records = readTimelineOriginals(ids, prefetch = true) { op, body ->
                 // Release the same FIFO lock after every HTTP page so a pending detail goes next.
-                originalReads.withLock {
+                val page = originalReads.withLock {
                     if (!isCurrent()) throw OriginalPrefetchStopped()
                     direct(op, body)
                 }
+                // A cursor conflict restarts at page one. Only count replies from the completed attempt.
+                if (!body.has("cursor")) answered.clear()
+                for (row in page.getJSONArray("records").objects()) answered.add(row.getString("id"))
+                page.optJSONArray("missing")?.strings()?.let(answered::addAll)
+                page
             }
+            currentCoroutineContext().ensureActive()
             if (!isCurrent()) return
-            save(ids, records)
+            val replied = ids.intersect(answered)
+            if (replied.isNotEmpty()) save(replied, records)
         }
     } catch (_: OriginalPrefetchStopped) {
         // Ownership, projection, or the direct connection changed while queued.
