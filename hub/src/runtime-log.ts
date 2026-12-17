@@ -364,7 +364,7 @@ export function backgroundLog(dataDir: string, source: string) {
     const read = readSync(fd,bytes,0,size,stat.size-size);
     const lines = bytes.subarray(0,read).toString("utf8").split("\n");
     if (stat.size > size) lines.shift();
-    const fields = new Set(["at","step","location","category","name","code","ok","calls","failed","frames","records","updated","assigned","created_threads","ignored","candidates","pending","processed","accepted","rejected","merged","facts","threads","projects","days","round","slice","assign","digest","brief","day","backfill","conversations","lifecycle","quota","dropped_ungrounded","dropped_invalid_inference"]);
+    const fields = new Set(["at","step","location","category","name","code","ok","calls","failed","refused","frames","records","updated","assigned","created_threads","ignored","candidates","pending","processed","accepted","rejected","merged","facts","threads","projects","days","round","slice","assign","digest","brief","day","backfill","conversations","lifecycle","quota","dropped_ungrounded","dropped_invalid_inference"]);
     const clean = (value: unknown, depth = 0): unknown => {
       if (typeof value === "number" || typeof value === "boolean") return value;
       if (typeof value === "string" && /^[\w.:-]{1,80}$/.test(value) && redactString(value).count === 0) return value;

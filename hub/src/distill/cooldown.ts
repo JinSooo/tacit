@@ -54,7 +54,9 @@ function readProviderCooldown(store: DistillStore, now: number): Cooldown | null
 
 const REFUSED = "content_refused";
 const REFUSED_DAYS = 7, REFUSED_KEEP = 200;
-type Refusal = { key: string; at: number };
+/** day、thread：绕开这一段先收了尾的那一天或那条事项，保存模型设置时靠它们找回去再试。 */
+type RefusalOwner = { day?: string; thread?: string };
+type Refusal = { key: string; at: number } & RefusalOwner;
 
 /** 同一档、同样的系统提示和正文（已脱敏）。内容一变就是新的一段，会再试。 */
 function refusalKey(req: LLMRequest): string {
@@ -71,14 +73,34 @@ export function cachedContentRefusals(store: DistillStore, now: number) {
   return (request: LLMRequest) => keys.has(refusalKey(request));
 }
 
-export function rememberContentRefusal(store: DistillStore, request: LLMRequest, now: number) {
+export function rememberContentRefusal(store: DistillStore, request: LLMRequest, now: number, owner: RefusalOwner = {}) {
   const key = refusalKey(request);
   store.hub.db.transaction(() => {
-    store.setState(REFUSED, [...refusals(store, now).filter(r => r.key !== key), { key, at: now }].slice(-REFUSED_KEEP));
+    store.setState(REFUSED, [...refusals(store, now).filter(r => r.key !== key), { key, at: now, ...owner }].slice(-REFUSED_KEEP));
   }).immediate();
 }
 
-/** 保存模型设置时清空：换了模型或服务，被拦过的内容再试一次。 */
+/**
+ * 保存模型设置时调用：换了模型或服务，被拦过的内容再试一次。
+ * 只跳过被拒那一段之后，别的段照常写完，那一天或那条事项就不再待整理；不把它们重新标上，被拦的那一段没人再发。
+ */
+export function clearContentRefusals(hub: DistillStore["hub"]) {
+  hub.db.transaction(() => {
+    const row = hub.db.prepare<[string], { v: string }>("SELECT v FROM distill_state WHERE k=?").get(REFUSED);
+    let list: unknown;
+    try { list = row ? JSON.parse(row.v) : []; } catch { list = []; }
+    for (const entry of Array.isArray(list) ? list as Partial<Refusal>[] : []) {
+      if (typeof entry?.day === "string") hub.db.prepare("UPDATE days SET needs_regen=1 WHERE date=?").run(entry.day);
+      if (typeof entry?.thread === "string") hub.db.prepare("UPDATE threads SET needs_regen=1 WHERE id=? AND status!='abandoned'").run(entry.thread);
+    }
+    hub.db.prepare("DELETE FROM distill_state WHERE k=?").run(REFUSED);
+  })();
+}
+
+/** 只取决于一段自身材料的记号，从不发给模型：换一批、换个顺序仍认得出是被拒过的那一段。 */
+export const refusalMarker = (tier: LLMRequest["tier"], kind: string, material: unknown): LLMRequest =>
+  ({ tier, system: kind, prompt: JSON.stringify(material), schema: {} });
+
 export const CONTENT_REFUSALS_KEY = REFUSED;
 
 export class ModelCooldown extends Error {
@@ -94,7 +116,7 @@ export function withModelCooldown(llm: LLM, store: DistillStore, now: () => numb
       const active = activeCooldown(store, now());
       if (active) throw new ModelCooldown(active.kind);
       // 内容审核拦过的同一段不再发：每轮重发只会被再拦一次（2026-12-05，MiniMax 1026）。
-      if (cachedContentRefusals(store, now())(refusalInput ?? req)) return { ok: false, error: "content_refused", ms: 0 };
+      if (cachedContentRefusals(store, now())(refusalInput ?? req)) return { ok: false, error: "content_refused", ms: 0, notSent: true };
       let result: LLMResult<T>;
       try { result = await llm.complete<T>(req); }
       catch (error) { result = { ok: false, error: classifyModelError(error), ms: 0 }; }
