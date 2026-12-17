@@ -28,7 +28,7 @@ struct RootView: View {
               .toolbar { sidebarToggle; compactSettingsNavigation }
               .navigationDestination(for: Route.self) { route in
                 destination(route, in: .settings)
-                  .id(store.revision).modifier(ReturnsInPlace(stack: .settings))
+                  .id(DestinationIdentity(route: route, revision: store.revision)).modifier(ReturnsInPlace(stack: .settings))
                   .toolbar { sidebarToggle; compactSettingsNavigation }
               }
           }
@@ -40,7 +40,7 @@ struct RootView: View {
               .toolbar { sidebarToggle; compactReadingNavigation }
               .navigationDestination(for: Route.self) { route in
                 destination(route, in: .reading)
-                  .id(store.revision).modifier(ReturnsInPlace(stack: .reading))
+                  .id(DestinationIdentity(route: route, revision: store.revision)).modifier(ReturnsInPlace(stack: .reading))
                   .toolbar { sidebarToggle; compactReadingNavigation }
               }
           }
@@ -252,6 +252,13 @@ struct RootView: View {
     case .settings(let page): SettingsSubpageView(page: page).toolbar { BackButton() }
     }
   }
+}
+
+/// Replacing the top of the path with another page of the same kind keeps its place in the view tree. Without the route
+/// here the new page would inherit the old one's state and its finished loader.
+private struct DestinationIdentity: Hashable {
+  let route: Route
+  let revision: Int
 }
 
 private struct ReadingCaptureStatus: View {
