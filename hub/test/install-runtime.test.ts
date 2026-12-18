@@ -250,11 +250,22 @@ test("迁移跳过损坏文件与非本应用条目，其他文件继续迁移",
   expect(Object.keys(JSON.parse(readFileSync(join(home, ".claude.json"), "utf8")).mcpServers)).toEqual(["record-anything"]);
 });
 
+// A fresh checkout has no web/dist. The frozen UI is built by the real release scripts,
+// while these tests only need a recognizable status page to verify the staged snapshot.
+function runtimeFixture() {
+  const repo = resolve(import.meta.dir, "../.."), root = temp();
+  for (const dir of ["hub", "packages", "schema", "plugins", "node_modules"]) {
+    symlinkSync(join(repo, dir), join(root, dir), process.platform === "win32" ? "junction" : "dir");
+  }
+  for (const file of ["package.json", "bun.lock"]) cpSync(join(repo, file), join(root, file));
+  write(join(root, "web/dist/index.html"), "<title>Fixture status</title>");
+  return root;
+}
+
 test("打包运行目录独立启动真实数据库与 MCP，修改源码副本不影响安装快照", () => {
   const root = temp(), source = join(root, "source"), runtime = join(root, "installed runtime");
-  const repo = resolve(import.meta.dir, "../..");
   // 先打包真实运行代码，再从这个隔离的源码副本安装，随后破坏源码入口。
-  stageRuntime(repo, source);
+  stageRuntime(runtimeFixture(), source);
   stageRuntime(source, runtime);
   writeFileSync(join(source, "hub/src/cli.ts"), 'throw new Error("工作区已被修改");');
   const data = join(root, "data"), env = { ...process.env, RA_DATA_DIR: data, RA_DB_KEY: "synthetic-runtime-key", RA_PORT: "0" };
@@ -278,7 +289,7 @@ test("打包运行目录独立启动真实数据库与 MCP，修改源码副本�
     }
   }
   expect(existsSync(join(runtime, "node_modules/vite"))).toBe(false);
-  expect(existsSync(join(runtime, "web/dist/index.html"))).toBe(true);
+  expect(readFileSync(join(runtime, "web/dist/index.html"), "utf8")).toBe("<title>Fixture status</title>");
   const sqliteDir = join(runtime, "node_modules/better-sqlite3-multiple-ciphers");
   expect(readdirSync(join(sqliteDir, "prebuilds"))).toEqual([`${process.platform}-${process.arch}.node`]);
   expect(existsSync(join(sqliteDir, "deps"))).toBe(false);
@@ -288,8 +299,7 @@ test("打包运行目录独立启动真实数据库与 MCP，修改源码副本�
 
 test("缺少当前平台 SQLite 原生模块时打包失败", () => {
   const root = temp(), source = join(root, "source"), runtime = join(root, "runtime");
-  const repo = resolve(import.meta.dir, "../..");
-  stageRuntime(repo, source);
+  stageRuntime(runtimeFixture(), source);
   rmSync(join(source, "node_modules/better-sqlite3-multiple-ciphers/prebuilds", `${process.platform}-${process.arch}.node`));
   expect(() => stageRuntime(source, runtime)).toThrow(/prebuilds/);
 }, 30_000);
