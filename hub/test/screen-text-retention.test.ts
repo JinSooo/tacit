@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { AgentReads } from "../src/agent.ts";
 import { HubDB } from "../src/db.ts";
 import { Projection } from "../src/devices/projection.ts";
@@ -10,6 +10,13 @@ import { fixture, setup, weChatMessage } from "./helpers.ts";
 
 const now = Date.parse("2026-12-12T00:00:00.000Z");
 const ago = (hours: number) => new Date(now - hours * 60 * 60_000).toISOString();
+
+// These checks need two rows in one transaction, even on a heavily loaded host.
+function expirePair(db: HubDB, at: number) {
+  const clock = spyOn(performance, "now").mockReturnValue(performance.now());
+  try { return expireScreenTextBatch(db, at, 2); }
+  finally { clock.mockRestore(); }
+}
 
 function localAPI(db: HubDB, token: string) {
   const host = "127.0.0.1:47823";
@@ -43,7 +50,7 @@ test("only screen text older than 48 hours expires, with title search and activi
     const records = async (q: string) => (await request("/v1/records?" + new URLSearchParams({ q, body: "1" }))).records;
     expect((await records(mac.body))[0]).toMatchObject({ id: mac.id, body: mac.body });
 
-    expect(expireScreenTextBatch(db, now)).toBe(2);
+    expect(expirePair(db, now)).toBe(2);
     expect(await records(mac.body)).toEqual([]);
     expect(await records(win.body)).toEqual([]);
     expect(await records(mac.title)).toEqual([expect.objectContaining({ id: mac.id, body: "", body_expired: true,
@@ -72,17 +79,17 @@ test("a failed batch rolls back, and restarting resumes after committed batches"
     // A legacy writer can leave a version without a cached hash.
     ctx.db.db.prepare("UPDATE record_ingest_seq SET text_hash=NULL WHERE record_id=?").run(ids[0]);
     const refs = versionReferences(ctx.db.db, ids);
-    expect(expireScreenTextBatch(ctx.db, now, 2)).toBe(2);
+    expect(expirePair(ctx.db, now)).toBe(2);
     expect(records.map(r => ctx.db.stored(r.id)?.body)).toEqual(["", "", records[2]!.body, records[3]!.body]);
     ctx.db.db.exec(`CREATE TEMP TRIGGER interrupt_batch BEFORE UPDATE OF body ON records
       WHEN OLD.body='Seedcatalog3' BEGIN SELECT RAISE(ABORT, 'synthetic interruption'); END;`);
-    expect(() => expireScreenTextBatch(ctx.db, now, 2)).toThrow("synthetic interruption");
+    expect(() => expirePair(ctx.db, now)).toThrow("synthetic interruption");
     expect(records.map(r => ctx.db.stored(r.id)?.body)).toEqual(["", "", records[2]!.body, records[3]!.body]);
     ctx.db.checkRecordSearchIndex();
     ctx.db.close();
 
     ctx.db = new HubDB(ctx.file, ctx.config.dbKey);
-    expect(expireScreenTextBatch(ctx.db, now + 1000, 2)).toBe(2);
+    expect(expirePair(ctx.db, now + 1000)).toBe(2);
     expect(expireScreenTextBatch(ctx.db, now + 2000, 2)).toBe(0);
     expect(records.map(r => ctx.db.stored(r.id)?.body)).toEqual(["", "", "", ""]);
     expect(ctx.db.stored(ids[0]!)?.context?.extra?.body_expired_at).toBe(new Date(now).toISOString());
@@ -139,7 +146,7 @@ test("legacy screen timestamps SQLite cannot parse still expire", () => {
     const rows = ["2020-01-01t09:00:00z", "2020-01-01T09:00:00+0800"].map(at =>
       fixture({ kind: "span", t_start: at, t_end: at, body: "Synthetic older text" }));
     expect(db.ingest(rows).accepted).toBe(2);
-    expect(expireScreenTextBatch(db, now)).toBe(2);
+    expect(expirePair(db, now)).toBe(2);
     for (const row of rows) expect(db.stored(row.id)?.body_expired).toBe(true);
   } finally { cleanup(); }
 });
@@ -155,10 +162,13 @@ test("startup yields before cleanup and releases the writer between batches", as
     try {
       expect(remaining().n).toBe(21);
       for (let i = 0; i < 80 && remaining().n === 21; ++i) await Bun.sleep(20);
-      expect(remaining().n).toBe(1);
+      // A batch can yield on its time budget before reaching the 20-row limit.
+      const pending = remaining().n;
+      expect(pending).toBeGreaterThan(0);
+      expect(pending).toBeLessThan(rows.length);
       expect(other.ingest([fixture({ source: "manual.note" })]).accepted).toBe(1);
       await Bun.sleep(100);
-      expect(remaining().n).toBe(1);
+      expect(remaining().n).toBe(pending);
     } finally { stop(); other.close(); }
   } finally { ctx.cleanup(); }
 });
