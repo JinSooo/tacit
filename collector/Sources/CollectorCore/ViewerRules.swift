@@ -127,6 +127,20 @@ public enum TimelineCatchUp {
   public static func isRunning(_ request: DistillRequestInfo?) -> Bool {
     request?.status == "queued" || request?.status == "running"
   }
+
+  /// 点过“现在整理”、那次还没做完。自动补整理不算：它只整理安静满 30 分钟的段，刚结束的事等它也没用，
+  /// 以前它在排队时按钮跟着变灰，用户点不了也看不到结果（2026-12-18 用户报告）。
+  public static func isOrganizingNow(_ request: DistillRequestInfo?) -> Bool {
+    request?.kind == "organize_now" && isRunning(request)
+  }
+
+  /// 哪些草稿行该转圈：“现在整理”覆盖点击前开始的全部草稿；自动补整理只在最新一行示意。
+  public static func covers(_ request: DistillRequestInfo?, draftStart: Date?, isNewest: Bool) -> Bool {
+    guard let request, isRunning(request) else { return false }
+    guard request.kind == "organize_now" else { return isNewest }
+    guard let asked = ViewerTime.parse(request.createdAt), let draftStart else { return isNewest }
+    return draftStart <= asked
+  }
 }
 
 /// “现在整理”点下去以后页首那一行（docs/rules/timeline.md「现在整理」）。模型暂停时写原因和几点自动接着整理；

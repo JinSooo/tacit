@@ -101,9 +101,11 @@ private struct DiagnosticPreview: View {
     #else
     let architecture = L10n.Settings.unknownArchitecture
     #endif
+    let reloads = PageReloads.stats
     let text = await Task.detached(priority: .utility) {
       DiagnosticSummary.make(dataDir: dataDir, hubReachable: result.reachable, hubStatus: result.status,
-                             version: version, build: build, macOSVersion: os, architecture: architecture)
+                             version: version, build: build, macOSVersion: os, architecture: architecture,
+                             pageReloads: reloads)
     }.value
     if !Task.isCancelled { summary = text }
   }

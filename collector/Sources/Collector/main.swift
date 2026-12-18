@@ -70,7 +70,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
           guard let delegate, !delegate.terminating else { return }
           delegate.widgetPublisher?.refresh()
           delegate.viewer.store.applyRemoteSync(dropContent: !result.goneRecordIDs.isEmpty || result.didReset,
-                                                contentChanged: result.deletedCount > 0 || result.upsertedCount > 0)
+                                                contentChanged: result.deletedCount > 0 || result.upsertedCount > 0,
+                                                reset: result.didReset)
         }
       },
       onWipe: { [weak self] reason in

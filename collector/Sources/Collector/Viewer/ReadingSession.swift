@@ -288,6 +288,7 @@ struct ReadingPositionProbe: NSViewRepresentable {
     private func restore() {
       guard ready, let scroll = scrollView else { return }
       guard let target = restoring else { onSettled(); return }
+      PageReloads.note(.positionRestore)
       let clip = scroll.contentView
       var bounds = clip.bounds
       bounds.origin.y = target

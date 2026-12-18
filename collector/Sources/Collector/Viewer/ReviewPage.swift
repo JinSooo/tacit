@@ -303,7 +303,9 @@ struct ReviewDayContent: View {
                 TimelineSegmentRow(day: day, item: item, records: records.value,
                                    projectName: showsProjects ? store.project(item.projectId)?.name : nil,
                                    offersThreadStory: true, isDraft: row.isDraft,
-                                   isOrganizing: row.isDraft && row.key == self.selection.drafts.last.map(segmentKey) && catchUpIsOrganizing,
+                                   isOrganizing: row.isDraft && catchUpIsOrganizing && TimelineCatchUp.covers(
+                                     store.catchUpRequest, draftStart: item.start,
+                                     isNewest: row.key == self.selection.drafts.last.map(segmentKey)),
                                    dim: dim,
                                    selected: picked == row.key,
                                    showsEditHint: row.key == hintKey &&
@@ -488,8 +490,11 @@ struct ReviewDayContent: View {
   private func organizeButton(inToolbar: Bool) -> some View {
     // 整理请求覆盖今天全部草稿，设备、来源和框选时段只改变当前视图。
     let filtered = density == .compact ? compactDevice != nil : reading.detailed.hasFilter
-    let title = filtered ? L10n.text(zh: "整理全部草稿", en: "Organize all drafts")
-                         : L10n.text(zh: "现在整理", en: "Organize now")
+    // 打开时间线自动排的补整理只碰安静满 30 分钟的段，不能挡住“现在整理”；只有点过的那次还在做时才停用并照实写。
+    let busy = requestingOrganization || TimelineCatchUp.isOrganizingNow(store.catchUpRequest)
+    let title = busy ? L10n.text(zh: "正在整理…", en: "Organizing…")
+      : filtered ? L10n.text(zh: "整理全部草稿", en: "Organize all drafts")
+      : L10n.text(zh: "现在整理", en: "Organize now")
     return Button {
       store.noteDiagnosticButton(.organizeNow)
       Task { await organizeNow() }
@@ -497,7 +502,7 @@ struct ReviewDayContent: View {
       // 玻璃胶囊贴着字，自己多留边；旧系统的工具栏块自带边距。
       Text(title).fixedSize().padding(.horizontal, inToolbar && SystemLook.hasGlass ? 10 : 0)
     }
-    .disabled(requestingOrganization || TimelineCatchUp.isRunning(store.catchUpRequest))
+    .disabled(busy)
   }
 
   @ViewBuilder private func moreItems(showOrganize: Bool) -> some View {
@@ -703,7 +708,9 @@ struct ReviewDayContent: View {
   private func catchUp() async -> Bool {
     guard !Task.isCancelled, !store.settingsPresented, current, diary.error == nil else { return false }
     if let request = store.catchUpRequest {
-      guard let list = try? await store.api.distillRequests(), !Task.isCancelled else { return false }
+      guard let list = try? await store.api.distillRequests(), !Task.isCancelled,
+            // 等回复时用户点了“现在整理”，跟踪的请求已换成那一次，不能用旧的补整理盖回去。
+            store.catchUpRequest?.id == request.id else { return false }
       let latest = list.first { $0.id == request.id }
       store.catchUpRequest = latest
       if request.kind == "organize_now" {
@@ -755,6 +762,7 @@ struct ReviewDayContent: View {
   }
 
   private func load() async {
+    PageReloads.note(.timelineLoad)
     let target = selectedDay
     let revision = store.revision
     let switching = target != day
@@ -840,6 +848,7 @@ struct ReviewDayContent: View {
       let addedNote = selection.drafts.contains { draft in
         draft.sources.contains("manual.note") && review?.drafts?.contains(where: { $0.id == draft.id }) != true
       }
+      if diaryError == nil, diary.value != .some(nextDiary) { PageReloads.note(.timelineChanged) }
       diary.apply(animated: addedNote ? false : nil) {
         if diaryError == nil, diary.value != .some(nextDiary) { diary.value = .some(nextDiary) }
         if diary.error != diaryError { diary.error = diaryError }

@@ -46,6 +46,7 @@ public enum DiagnosticSummary {
   public static func make(
     dataDir: URL, hubReachable: Bool, hubStatus: Data?, version: String?, build: String?,
     macOSVersion: OperatingSystemVersion, architecture: String,
+    pageReloads: PageReloadStats? = nil,
     now: Date = Date(), timeZone: TimeZone = .current
   ) -> String {
     var lines = [
@@ -141,6 +142,7 @@ public enum DiagnosticSummary {
       }
       add(L10n.text(zh: "待发送记录仅在内存中重试", en: "Pending uploads retried from memory"), boolean(capture["outboxDegraded"]).map { $0 ? L10n.text(zh: "是", en: "Yes") : L10n.text(zh: "否", en: "No") })
     }
+    if let pageReloads { lines += pageReloads.lines(timeZone: timeZone) }
     let logs = dataDir.appendingPathComponent("logs")
     appendLogMetadata(in: logs, timeZone: timeZone, to: &lines)
     let events = recentEvents(in: logs)

@@ -6,6 +6,7 @@ import struct CollectorCore.AuditRead
 import struct CollectorCore.Project
 import struct CollectorCore.LoginStartup
 import struct CollectorCore.DistillRequestInfo
+import struct CollectorCore.PageReloadStats
 import struct CollectorCore.PendingItem
 import struct CollectorCore.Speaker
 import struct CollectorCore.DataSourceStatus
@@ -471,6 +472,7 @@ struct HistoryRecordFocus: Equatable {
       guard revision != oldValue else { return }
       firstAgentRead = nil
       let own = !suppressRevisionCallback
+      PageReloads.note(own ? .ownEdit : externalClearReason)
       reading = reading.samePlace(keepingSelection: own)
       settingsReading = settingsReading.samePlace(keepingSelection: own)
       parked = parked.map { .init(page: $0.page, path: $0.path, session: $0.session.samePlace(keepingSelection: false)) }
@@ -479,6 +481,8 @@ struct HistoryRecordFocus: Equatable {
     }
   }
   @ObservationIgnored private var suppressRevisionCallback = false
+  /// 外部撤下正文的原因，只给诊断计数用。
+  @ObservationIgnored private var externalClearReason: PageReloadStats.Reason = .syncRemoved
   @ObservationIgnored var onRevision: (() -> Void)?
   @ObservationIgnored var onDeviceSettingsUpdate: ((DeviceSettings?, String?) -> Void)?
 
@@ -532,17 +536,19 @@ struct HistoryRecordFocus: Equatable {
     contentRefreshTask = Task { [weak self] in
       try? await Task.sleep(for: .milliseconds(800))
       guard !Task.isCancelled else { return }
+      PageReloads.note(.contentRefresh)
       self?.contentRefresh += 1
     }
   }
 
   /// 远程下推同步到达后刷新侧栏项目。原始记录被删或缓存重置时递增 revision 撤下正文（不反触发本地写回调）；
   /// 只是整理结果有增删时原地重读，不再整页清空——以前每轮整理删掉几个旧事项都会让时间线空一下再出来（2026-12-07 用户报告）。
-  func applyRemoteSync(dropContent: Bool, contentChanged: Bool) {
+  func applyRemoteSync(dropContent: Bool, contentChanged: Bool, reset: Bool = false) {
     if dropContent {
       activeDaysCache.clear()
-      invalidateAfterExternalChange()
+      invalidateAfterExternalChange(reset ? .syncReset : .syncRemoved)
     } else if contentChanged {
+      PageReloads.note(.syncRefresh)
       refreshContentSoon()
     }
     let binding = bindingRevision
@@ -574,7 +580,7 @@ struct HistoryRecordFocus: Equatable {
   /// 不等之后的读取成功，读取失败时旧内容也不留在屏幕上。
   func discardAfterWipe() {
     projects = []
-    applyRemoteSync(dropContent: true, contentChanged: true)
+    applyRemoteSync(dropContent: true, contentChanged: true, reset: true)
   }
 
   func rememberSearch(_ text: String) {
@@ -623,7 +629,7 @@ struct HistoryRecordFocus: Equatable {
     catchUpRequestedAt = nil
     historyFocus = nil
     activeDaysCache.clear()
-    invalidateAfterExternalChange()
+    invalidateAfterExternalChange(.backendChanged)
   }
 
   func clearViewerCacheState() {
@@ -635,10 +641,11 @@ struct HistoryRecordFocus: Equatable {
     resetReading()
     resetSettingsDetail()
     activeDaysCache.clear()
-    invalidateAfterExternalChange()
+    invalidateAfterExternalChange(.syncReset)
   }
 
-  private func invalidateAfterExternalChange() {
+  private func invalidateAfterExternalChange(_ reason: PageReloadStats.Reason) {
+    externalClearReason = reason
     suppressRevisionCallback = true
     revision += 1
     suppressRevisionCallback = false

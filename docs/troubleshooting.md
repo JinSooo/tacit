@@ -60,6 +60,10 @@ On Mac, use **Report** beside a summary failure on the Timeline. If it’s unava
 
 If the Timeline asks you to confirm your voice, do that first. Include the recording time, whether you were in a meeting and the queue status in your report.
 
+## The timeline keeps flickering
+
+Don't quit Tacit after it flickers. Open **Settings › Data & Maintenance › Diagnostics** and click "Preview and copy…". The "Main window reloads" section counts how often the page reloaded since Tacit opened, including the most in a single minute. It resets when Tacit quits. Include it in your report, ideally with a screen recording of the flicker.
+
 ## Tacit crashes
 
 On Mac, open **Console**, select **Crash Reports** in the sidebar, and find the Tacit `.ips` file by time. Describe what you did just before the crash. If you need to share the report, check it for personal paths and other private details first. [Apple's guide to crash reports](https://support.apple.com/guide/console/cnsl664be99a/mac)
