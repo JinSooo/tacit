@@ -1320,3 +1320,69 @@ private func decodeClientRequest(
   let updates = pulls.lock.withLock { pulls.updates }
   #expect(updates.map(\.goneRecordIDs) == [["01GONEREC00000000000000009"]])
 }
+
+/// 2026-12-18 查出：正在读原文时别处删了它，旧回复晚到后又留进内存，十分钟内还能打开。
+/// 撤回到达后，迟到的回复要作废并重新问中枢。
+@Test(arguments: ["records.get", "records.list", "records.quote"])
+func aLateReplyDoesNotBringBackAWithdrawnRecord(op: String) async throws {
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let now = try #require(DeviceProtocol.parseRFC3339("2026-11-23T12:00:00Z"))
+  let cache = try ProjectionCache(dataDirectory: dir, widgetSnapshotURL: nil,
+                                  keyProvider: InMemoryProjectionCacheKeyProvider(), clock: { now })
+  let hubKey = Curve25519.KeyAgreement.PrivateKey()
+  let deviceKey = Curve25519.KeyAgreement.PrivateKey()
+  _ = try cache.ensureHubID(DeviceProtocol.hubID(for: hubKey.publicKey))
+  _ = try cache.applyPage(ProjectionPage(epoch: 1, reset: false, changes: [], cursor: 1, more: false,
+                                         serverTime: "2026-11-23T12:00:00Z"))
+  let gone = "01GONEREC00000000000000009"
+  let (asked, askedSignal) = AsyncStream<Void>.makeStream()
+  let (released, release) = AsyncStream<Void>.makeStream()
+  let reads = NSLockedCount()
+  let transport = ProjectionStubTransport { sealed in
+    let (requested, _) = try decodeClientRequest(sealed, hubKey: hubKey, devicePublicKey: deviceKey.publicKey)
+    let body: DeviceJSON
+    switch requested {
+    case "projection.ack":
+      body = .object(["ok": .bool(true)])
+    case "projection.pull":
+      let changes = try JSONDecoder().decode(DeviceJSON.self, from: JSONEncoder().encode([
+        ProjectionChange(seq: 2, op: .delete, kind: .recordGone, id: gone, rev: 2),
+      ]))
+      body = .object(["epoch": .int(1), "reset": .bool(false), "changes": changes, "cursor": .int(2),
+                      "more": .bool(false), "server_time": .string("2026-11-23T12:00:00Z")])
+    default:
+      if reads.next() == 1 {
+        askedSignal.yield()
+        for await _ in released { break }
+        body = .object(["records": .array([.object(["id": .string(gone), "body": .string("虚构的苗圃清单")])]),
+                        "missing": .array([]), "next_cursor": .null])
+      } else {
+        body = .object(["records": .array([]), "missing": .array([.string(gone)]), "next_cursor": .null])
+      }
+    }
+    return try sealHubReply(body: body, requestNonce: sealed.nonce, hubKey: hubKey, devicePublicKey: deviceKey.publicKey)
+  }
+  let client = try DeviceClient(hubPublicKey: hubKey.publicKey, deviceID: "mac-abcd2345",
+                                keyStore: InMemoryDeviceKeyStore(privateKey: deviceKey), transport: transport)
+  let sync = ProjectionSync(client: client, cache: cache, clock: { now })
+  @Sendable func read() async throws -> [DeviceJSON] {
+    switch op {
+    case "records.get": Array(try await sync.getRecords(ids: [gone]).records.values)
+    case "records.list": try await sync.listRecords().body["records"]?.arrayValue ?? []
+    default: try await sync.liveRecordRead(op, body: ["record_id": .string(gone)], timeout: nil).body["records"]?.arrayValue ?? []
+    }
+  }
+  let late = Task { try await read() }
+  for await _ in asked { break }
+  #expect(try await sync.pullToLatest().goneRecordIDs == [gone])
+  release.yield()
+  #expect(try await late.value.isEmpty)
+  #expect(try await read().isEmpty)
+}
+
+private final class NSLockedCount: @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+  func next() -> Int { lock.withLock { count += 1; return count } }
+}

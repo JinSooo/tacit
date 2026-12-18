@@ -914,6 +914,8 @@ public actor ProjectionSync {
   private var sleepContinuation: CheckedContinuation<Void, Never>?
   private var correctionRevision: UInt64 = 0
   private var projectionReadGeneration: UInt64 = 0
+  /// Moves on every withdrawal. A read that started before one may carry the withdrawn text.
+  private var withdrawalRevision: UInt64 = 0
 
   public init(
     client: DeviceClient,
@@ -1067,7 +1069,7 @@ public actor ProjectionSync {
         let applied = try cache.applyPage(page, hubID: client.hubID, now: clock())
         if applied.wasReset {
           didReset = true
-          rawCache.clear()
+          withdrawAll()
           resetRetries += 1
           guard resetRetries <= 3 else {
             throw DeviceClientError.operationError(op: "projection.pull", status: 409, message: "同步世代连续变化")
@@ -1078,10 +1080,8 @@ public actor ProjectionSync {
         pagesFetched += 1
         totalUpserted += applied.upsertedCount
         totalDeleted += applied.deletedCount
-        if !applied.goneRecordIDs.isEmpty {
-          rawCache.evict(recordIDs: applied.goneRecordIDs)
-          allGone.append(contentsOf: applied.goneRecordIDs)
-        }
+        withdraw(applied.goneRecordIDs)
+        allGone.append(contentsOf: applied.goneRecordIDs)
 
         // 落盘后再发送 projection.ack。
         do {
@@ -1233,9 +1233,7 @@ public actor ProjectionSync {
         hubID: client.hubID,
         now: clock()
       )
-      if !applied.goneRecordIDs.isEmpty {
-        rawCache.evict(recordIDs: applied.goneRecordIDs)
-      }
+      withdraw(applied.goneRecordIDs)
       do {
         _ = try await client.send(
           op: "projection.ack",
@@ -1269,8 +1267,7 @@ public actor ProjectionSync {
       let caughtUp = cursor.epoch == inv.epoch && cursor.seq >= inv.toSeq
       let items = caughtUp ? inv.items.filter { $0.kind == .recordGone } : inv.items
       let applied = try cache.applyInvalidate(epoch: inv.epoch, items: items, now: clock())
-      if applied.wasReset { rawCache.clear() }
-      else if !applied.goneRecordIDs.isEmpty { rawCache.evict(recordIDs: applied.goneRecordIDs) }
+      if applied.wasReset { withdrawAll() } else { withdraw(applied.goneRecordIDs) }
       await onUpdate?(ProjectionSyncResult(pagesFetched: 0, upsertedCount: 0, deletedCount: applied.deletedCount,
         goneRecordIDs: applied.goneRecordIDs, cursor: applied.cursor, didReset: applied.wasReset))
       if applied.wasReset {
@@ -1442,6 +1439,7 @@ public actor ProjectionSync {
   private func readRecords(_ uniqueIDs: [String], includeCorrections: Bool, includePrivate: Bool,
                            pendingProject: String?) async throws -> RawRecordsGetResult? {
     let revision = correctionRevision
+    let withdrawals = withdrawalRevision
     let decoder = JSONDecoder()
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.withoutEscapingSlashes]
@@ -1516,8 +1514,8 @@ public actor ProjectionSync {
         }
 
         try validateCacheWrite()
-        // 读请求可能在修正保存前取到结果、保存后才回来。重新查缓存和中枢，避免旧版本回填。
-        guard revision == correctionRevision else { return nil }
+        // 读请求可能在修正或撤回之前取到结果、之后才回来。重新查缓存和中枢，避免旧内容回填。
+        guard revision == correctionRevision, withdrawals == withdrawalRevision else { return nil }
         for id in page.missing { missing.insert(id) }
         for item in page.records {
           guard var obj = item.objectValue, let id = obj["id"]?.stringValue else { continue }
@@ -1611,12 +1609,14 @@ public actor ProjectionSync {
 
   public func liveRecordRead(_ op: String, body: [String: DeviceJSON], timeout: TimeInterval?) async throws -> DeviceResponsePayload {
     _ = try await verifyHubIdentity()
-    let revision = correctionRevision
-    let result = try await client.send(op: op, body: body, timeout: timeout)
-    try Task.checkCancellation()
-    try validateCacheWrite()
-    guard revision == correctionRevision else { throw CancellationError() }
-    return result
+    while true {
+      let revision = correctionRevision, withdrawals = withdrawalRevision
+      let result = try await client.send(op: op, body: body, timeout: timeout)
+      try Task.checkCancellation()
+      try validateCacheWrite()
+      guard revision == correctionRevision else { throw CancellationError() }
+      if withdrawals == withdrawalRevision { return result }
+    }
   }
 
   public func decisionHistory(thread: String, fact: String?, record: String?, offset: Int?) async throws -> DeviceResponsePayload {
@@ -1738,10 +1738,12 @@ public actor ProjectionSync {
     var payload: (value: Output, ids: [String], data: Data)
     var revision: UInt64
     var generation: UInt64
+    var withdrawals: UInt64
     repeat {
       try Task.checkCancellation()
       revision = correctionRevision
       generation = projectionReadGeneration
+      withdrawals = withdrawalRevision
       do {
         payload = try await client.send(op: op, body: body) { data in
           let (value, ids) = try decode(data)
@@ -1756,7 +1758,7 @@ public actor ProjectionSync {
         throw error
       }
       try validateCacheWrite()
-    } while generation != projectionReadGeneration ||
+    } while generation != projectionReadGeneration || withdrawals != withdrawalRevision ||
       ((op == "conversations.detail" || op == "project.evidence" || op == "decision.history" ||
         op == "decision.history.get") && revision != correctionRevision)
     if useCache {
@@ -1769,6 +1771,17 @@ public actor ProjectionSync {
       )
     }
     return payload.value
+  }
+
+  private func withdraw(_ recordIDs: [String]) {
+    guard !recordIDs.isEmpty else { return }
+    withdrawalRevision &+= 1
+    rawCache.evict(recordIDs: recordIDs)
+  }
+
+  private func withdrawAll() {
+    withdrawalRevision &+= 1
+    rawCache.clear()
   }
 
   private func validateCacheWrite() throws {
@@ -1797,7 +1810,7 @@ public actor ProjectionSync {
 
   private func wipeForReset(newEpoch: Int64) async throws {
     try cache.wipe()
-    rawCache.clear()
+    withdrawAll()
     try cache.reset(toEpoch: newEpoch, hubID: client.hubID)
     await onWipe?(.serverReset(newEpoch: newEpoch))
   }
