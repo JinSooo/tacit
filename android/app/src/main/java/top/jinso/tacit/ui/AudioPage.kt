@@ -317,6 +317,7 @@ import java.util.concurrent.CompletableFuture
             val entries = remember(localDays, day, dayTimeline, localRoots, visibleDevice, phone) {
                 localDays.entries(day, dayTimeline, localRoots, visibleDevice, phone)
             }
+            val withOwnWords = remember(localDays, timeline, visibleDevice) { localDays.withOwnWords(timeline, visibleDevice) }
             LazyColumn(Modifier.fillMaxSize().background(tacitColors.paper), state = listState,
                 contentPadding = PaddingValues(start = 20.dp, end = 8.dp, bottom = 32.dp)) {
         // The list holds on to its first row, so without this the overview would arrive out of sight above a notice.
@@ -538,7 +539,7 @@ import java.util.concurrent.CompletableFuture
                 }
             }
         }
-        val untranscribed = untranscribedByDay[day].orEmpty().filterNot { it.conversationId in localDays.withOwnWords }
+        val untranscribed = untranscribedByDay[day].orEmpty().filterNot { it.conversationId in withOwnWords }
         if (untranscribed.isNotEmpty()) item(key = "untranscribed-$day") {
             UntranscribedAction(untranscribed.size, entries.isNotEmpty(), Modifier.itemMotion(this)) {
                 sheetMessage = null
