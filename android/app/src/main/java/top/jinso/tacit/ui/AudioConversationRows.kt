@@ -9,6 +9,7 @@ import top.jinso.tacit.core.SPEAKER_ME
 import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.i18n.speechUnits
+import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.sync.LocalTimelineDay
 import top.jinso.tacit.sync.LocalTimelineItem
 import top.jinso.tacit.sync.deviceKind
@@ -105,13 +106,20 @@ internal fun phoneConversationRows(
 
 /**
  * The user's own words from a conversation that has no text yet, shown as a row where they were said. Null when
- * they are too short to tell anything; they can still be read with the untranscribed recording.
+ * they are too short to tell anything, or a computer heard them too; they can still be read with the untranscribed
+ * recording.
  */
-internal fun AudioConversationRow.ownWordsRow(): AudioConversationRow? {
-    val words = untranscribedInfo?.ownWords.orEmpty()
-    if (records.isNotEmpty() || speechUnits(words.excerpt()) < TELLING_UNITS) return null
-    return copy(start = words.first().start, end = words.last().end)
+internal fun AudioConversationRow.ownWordsRow(heardElsewhere: List<LongRange> = emptyList()): AudioConversationRow? {
+    val info = untranscribedInfo?.takeIf { records.isEmpty() } ?: return null
+    val words = info.ownWords.filter { word -> heardElsewhere.none { word.start <= it.last && word.end >= it.first } }
+    if (speechUnits(words.excerpt()) < TELLING_UNITS) return null
+    return copy(start = words.first().start, end = words.last().end, untranscribedInfo = info.copy(ownWords = words))
 }
+
+/** When this day's computers recorded a conversation. Their rows tell it in full, next to the phone's few words. */
+private fun LocalTimelineDay?.heardByComputer(): List<LongRange> = this?.entries.orEmpty().map { it.item }
+    .filter { item -> item.sources.any { isConversation(it) && it != Sources.AUDIO } }
+    .map { it.start.toEpochMilli()..(it.end ?: it.start).toEpochMilli() }
 
 internal fun List<OwnWords>.excerpt(): String =
     telltaleFromTurns(asSequence().map { TranscriptLine(SPEAKER_ME, it.text) })
@@ -122,8 +130,18 @@ internal class LocalConversationDays(rows: List<AudioConversationRow>, private v
 
     val byStart = rows.mapNotNull { row -> row.takeIf { it.records.isNotEmpty() } ?: row.ownWordsRow() }
         .groupBy { dateOf(it.start) }
+    private fun rowsOn(date: LocalDate, day: LocalTimelineDay?): List<AudioConversationRow> {
+        val heard = day.heardByComputer()
+        return byStart[date].orEmpty().mapNotNull { row -> row.takeIf { it.records.isNotEmpty() } ?: row.ownWordsRow(heard) }
+    }
+    private fun LocalTimelineDay.on(visibleDevice: String?) =
+        copy(entries = entries.filter { it.item.matchesDevice(visibleDevice) })
+
     /** Untranscribed conversations that already have a row of their own in a day's list. */
-    val withOwnWords = byStart.values.flatten().filter { it.records.isEmpty() }.mapTo(hashSetOf()) { it.conversationId }
+    fun withOwnWords(timeline: Map<LocalDate, LocalTimelineDay>, visibleDevice: String?): Set<String> =
+        byStart.filterValues { rows -> rows.any { it.records.isEmpty() } }.keys
+            .flatMap { rowsOn(it, timeline[it]?.on(visibleDevice)) }
+            .filter { it.records.isEmpty() }.mapTo(hashSetOf()) { it.conversationId }
     private val continuations = buildMap<LocalDate, MutableMap<String, AudioConversationRow>> {
         for ((date, starting) in byStart) {
             val nextDay = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
@@ -142,9 +160,10 @@ internal class LocalConversationDays(rows: List<AudioConversationRow>, private v
         visibleDevice: String?, phone: String,
     ): List<PhoneTimelineEntry> {
         val showPhone = visibleDevice == null || visibleDevice == phone
+        val shown = day?.on(visibleDevice)
         return phoneTimelineEntries(
-            if (showPhone) byStart[date].orEmpty() else emptyList(),
-            day?.let { it.copy(entries = it.entries.filter { segment -> segment.item.matchesDevice(visibleDevice) }) },
+            if (showPhone) rowsOn(date, shown) else emptyList(),
+            shown,
             localRootIds,
             if (showPhone) continuations[date].orEmpty() else emptyMap(),
         )

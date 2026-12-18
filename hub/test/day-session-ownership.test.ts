@@ -495,6 +495,16 @@ test("标题不能把原因待确认升级为已定位，明确限定范围的�
   });
 });
 
+test("模型给文件名加的反引号不留在标题和描述里", () => {
+  const task = session("config", 0, 600, "[我] 把展厅配置改一下。\n\n[AI] 已改好 hall.yaml，灯光恢复正常。");
+  seeded([task], [], db => {
+    const s = reviewPlan(db,base,end).segments[0]!;
+    const { items } = composePolish([s], { highlight:null, omissions:[],
+      items:[{activity:s.key,title:"改好 `hall.yaml`",description:"改好 `hall.yaml` 后，灯光恢复正常。",refs:[s.key+":r2"],content:"result"}]});
+    expect(items).toMatchObject([{ title:"改好 hall.yaml", description:"改好 hall.yaml 后，灯光恢复正常。" }]);
+  });
+});
+
 test("日志只支持现象，几个可能原因未分清时标题不能宣称定位", () => {
   const task = session("pump", 0, 300, "[我] 水池怎么干了？\n\n[AI] 有水泵超时日志，暂时看不出是断电、出水管堵塞，还是水泵老化。");
   seeded([task], [], db => {

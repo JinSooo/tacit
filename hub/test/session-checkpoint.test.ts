@@ -133,6 +133,19 @@ test("拒收重试的临时去重不算原消息已确认，分支中的文字�
   expect(await s.run(25)).toMatchObject({ accepted: 0, duplicates: 0 });
 });
 
+test("原文和分支同一轮发出时只发原文，原文被拒收也留着重发，不会两份都丢", async () => {
+  const s = setup();
+  collectLogs();
+  const transport = receiver(records => s.db.ingest(records.map(record => ({ ...record, source: "unsupported.session" })), "mac", "mac"));
+  claudeBranch(s, "parent", 2);
+  claudeBranch(s, "branch", 2);
+  expect(await s.run(18, transport.options)).toMatchObject({ accepted: 0, rejected: 1 });
+  expect(await s.run(20)).toMatchObject({ accepted: 1, duplicates: 0 });
+  expect(s.stored()).toEqual([expect.objectContaining({ source_ref: expect.stringMatching(/^parent#/),
+    body: "[我] 虚构展柜的确认消息 0\n\n[AI] 虚构展柜的确认消息 1" })]);
+  expect(await s.run(22)).toMatchObject({ accepted: 0, duplicates: 0 });
+});
+
 test("删除已入库的原文后，分支继承不把它带回来，原日志移走后重读也不影响分支的新话", async () => {
   const s = setup();
   claudeBranch(s, "parent", 2);

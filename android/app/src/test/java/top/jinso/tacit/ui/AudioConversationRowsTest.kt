@@ -73,14 +73,37 @@ class AudioConversationRowsTest {
         assertEquals(LocalDate.of(2026, 4, 9), days.byStart.keys.single())
         assertEquals(midnight + 60_000 to midnight + 91_000, row.start to row.end)
         assertEquals("我一会儿去取快递。", row.untranscribedInfo!!.ownWords.excerpt())
-        assertEquals("the rest stays with the untranscribed recordings", setOf("said"), days.withOwnWords)
+        assertEquals("the rest stays with the untranscribed recordings", setOf("said"), days.withOwnWords(emptyMap(), null))
         val entry = days.entries(LocalDate.of(2026, 4, 9), null, emptySet(), null, "android").single()
         assertNull("nothing here can be rewritten or deleted as a record", entry.editableActivity(emptySet(), emptySet()))
 
         val text = audioConversationRows(listOf(said.copy(recordIds = listOf("a"))), mapOf("a" to record("a", start)))
         val published = LocalConversationDays(text, ZoneId.of("UTC"))
         assertEquals(listOf("a"), published.byStart.values.flatten().single().records.map { it.id })
-        assertTrue(published.withOwnWords.isEmpty())
+        assertTrue(published.withOwnWords(emptyMap(), null).isEmpty())
+    }
+
+    /** 2026-12-18: a computer in the same room told the conversation in full, and the phone repeated a line of it beside that. */
+    @Test fun wordsAComputerAlsoHeardDoNotRepeatBesideItsRow() {
+        val start = Instant.parse("2026-04-08T07:00:00Z").toEpochMilli()
+        val date = LocalDate.of(2026, 4, 8)
+        val said = AudioConversation("said", start, start + 7_200_000, listOf("clip"), emptyList(), hasUntranscribedClips = true,
+            untranscribedInfo = UntranscribedInfo(start, 6_000, UntranscribedInfo.State.WAITING, listOf(
+                OwnWords(start + 60_000, start + 63_000, "展柜放在窗边就好。"),
+                OwnWords(start + 7_000_000, start + 7_003_000, "我一会儿去取快递。"))))
+        val days = LocalConversationDays(audioConversationRows(listOf(said), emptyMap()), ZoneId.of("UTC"))
+        fun on(device: String?, source: String, minutes: Long): Pair<String?, Set<String>> {
+            val item = TimelineItem("mac", Instant.ofEpochMilli(start), "布置展览", "", listOf("claude_code.session", source), setOf("mac-1"),
+                setOf("remote"), end = Instant.ofEpochMilli(start + minutes * 60_000))
+            val day = LocalTimelineDay(null, listOf(LocalTimelineItem(date, item)))
+            val row = days.entries(date, day, emptySet(), device, "android").filterIsInstance<PhoneTimelineEntry.Local>().singleOrNull()?.row
+            return row?.untranscribedInfo?.ownWords?.joinToString("") { it.text } to days.withOwnWords(mapOf(date to day), device)
+        }
+        val both = "展柜放在窗边就好。我一会儿去取快递。"
+        assertEquals("only what the computer missed", "我一会儿去取快递。" to setOf("said"), on(null, "mac.audio", 30))
+        assertEquals("the recording stays with the untranscribed ones", null to emptySet<String>(), on(null, "mac.audio", 120))
+        assertEquals("a computer that was not listening", both to setOf("said"), on(null, "mac.screen", 120))
+        assertEquals("its row is filtered out", both to setOf("said"), on("android", "mac.audio", 120))
     }
 
     @Test fun savedAudioWithoutTranscriptionStillHasAVisibleRow() {

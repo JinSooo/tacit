@@ -1913,8 +1913,10 @@ function reviewResults(segments: ReviewSegment[], output: DayOutput, warn: (acti
     if (reason && !candidate.title.trim() && !candidate.description.trim()) return fail("unverified_omission");
 
     const limits = daySchema(lang).properties.items.items.properties;
-    const title = local?.title ?? singleLine(redactString(candidate.title).text, limits.title.maxLength);
-    const description = local?.description ?? singleLine(redactString(candidate.description).text, limits.description.maxLength);
+    // Every list shows this as plain text, so a file name the model marked as code would keep its backticks.
+    const plain = (text: string) => redactString(text).text.replace(/`([^`]+)`/g, "$1");
+    const title = local?.title ?? singleLine(plain(candidate.title), limits.title.maxLength);
+    const description = local?.description ?? singleLine(plain(candidate.description), limits.description.maxLength);
     if (!title || description === null || (!local && (!isReadableReviewItem({ title, description }) ||
         (lang === "en" && (hasCjkLeakage(title) || hasCjkLeakage(description)))))) return fail("invalid_text");
     // Keep a valid primary ref even when the response also contains a mistyped ref.
