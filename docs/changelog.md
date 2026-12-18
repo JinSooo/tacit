@@ -11,6 +11,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.30.0 (2026-12-18)
+
+- **Phone sync now requires Android 0.28.0.** If only one device has been updated, each keeps recording locally. Sync resumes with the same pairing once both are up to date.
+- When you ask about a date, Tacit checks for later changes to the plan. If the evidence is weak, you can read the matching passage.
+- Switching questions clears the previous answer. Opening a result brings the matching row into view, and screen excerpts show the matching line.
+- When choosing an update download, Tacit now tests the sources using the same network session settings as the updater.
+
 ### 0.29.2 (2026-12-18)
 
 - The **relay mailbox** in Settings no longer shows as disconnected for up to a minute while Tacit is busy saving or organizing your records.
@@ -255,6 +262,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Android
 
+### 0.28.0 (2026-12-18)
+
+- **Phone sync now requires Mac 0.30.0.** With an older computer, including Windows 0.4.1, sync pauses. The phone keeps recording locally. Once the Mac and phone are both up to date, pending records sync without pairing again.
+- Opening a local conversation takes you back to the right recording. Times in the transcript and the correction screen now agree.
+
 ### 0.27.2 (2026-12-18)
 
 - While your computer is asleep or out of reach, **Recent operations** shows that the phone is waiting for it, instead of adding “Sync failed” with a report button every 15 minutes. Real sync errors are still listed and can be reported.
@@ -458,5 +470,9 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 0.4.1 (2026-12-18)
+
+- **Security update for AI tool connections.** When an AI tool starts Tacit in a project folder, Tacit now ignores that folder’s Bun settings, environment files and local Git executable. The update rewrites connections Tacit created. If you pasted a connection by hand, copy the new command from Tacit and replace the old one.
 
 See [GitHub Releases](https://github.com/JinSooo/tacit/releases) for the Windows release history.
