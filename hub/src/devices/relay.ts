@@ -10,6 +10,7 @@ import { Projection } from "./projection.ts";
 import { projectionHead, projectionInvalidationSince, pruneProjection, relayProjectionBytes } from "./projection-store.ts";
 import { dayMs, relayConfig, type Mailbox, type RelayRequest, type Space } from "./relay-store.ts";
 import { proxiedFetch, proxyRouteFor, type ProxyRoute } from "../net/system-proxy.ts";
+import { isDatabaseBusy } from "../db-busy.ts";
 
 const tickMs = 5_000;
 // A working relay on a slow link can take longer than one scheduler tick to reply.
@@ -708,6 +709,8 @@ export class RelayService {
         }
       } catch (error) {
         if (this.shutdown.signal.aborted) return;
+        // Our own database being busy says nothing about the mailbox. The next poll retries within a minute.
+        if (isDatabaseBusy(error)) continue;
         this.connected.set(id, false);
         if (error instanceof RelayNetworkError) await this.probeIfDue(space);
         else logFailure("relay.space", error);
