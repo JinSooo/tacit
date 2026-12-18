@@ -73,7 +73,10 @@ export function registerAndroidPairingProof(sql: SQL, device: string, key: Buffe
   sql.prepare("INSERT OR IGNORE INTO android_audio_pairing_keys VALUES(?,?)").run(device, digest);
 }
 
-/** Only for notices about original audio. These IDs never authorize the general device operations. */
+/**
+ * The device IDs this phone proved it held, itself included. They carry notices about its original audio and let it
+ * delete what it uploaded under an earlier ID; reading, correcting and every other operation stay with the current ID.
+ */
 export function androidAudioOwners(sql: SQL, device: string): string[] {
   const owner = sql.prepare<[string], { public_key: Buffer }>(
     "SELECT public_key FROM devices WHERE id=? AND platform='android'").get(device);

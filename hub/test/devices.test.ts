@@ -1777,7 +1777,7 @@ test("Android replay carries an exclusion between live hubs before shared distil
   } finally { await b.dispose(); await a.dispose(); }
 });
 
-test("fresh Android identity can recover old audio notices only with authenticated per-hub key continuity", async () => {
+test("fresh Android identity can recover old audio notices and delete its old uploads only with authenticated per-hub key continuity", async () => {
   const hub = await runningHub();
   try {
     const phone = await hub.pair("view", "android"), other = await hub.pair("view", "android");
@@ -1839,7 +1839,6 @@ test("fresh Android identity can recover old audio notices only with authenticat
     expect((await pull(other)).body.changes).toMatchObject([{ id: otherAudio.id, kind: "summary_exclusion" }]);
     expect((await pull(unrelated)).body.changes).toEqual([]);
     expect((await read(unrelated)).body).toEqual({ summary_max_points: 7, saved: [], stale: [withdrawn.id] });
-    expect((await repaired.send("delete", { ids: [withdrawn.id], device: phone.device })).body.deleted).toBe(0);
     expect((await other.send("delete", { ids: [withdrawn.id], device: phone.device })).body.deleted).toBe(0);
     expect((await repaired.send("records.get", { id: withdrawn.id })).status).toBe(403);
     expect(hub.db.stored(withdrawn.id)?.device).toBe(phone.device!);
@@ -1847,6 +1846,16 @@ test("fresh Android identity can recover old audio notices only with authenticat
     const replay = { ...control, device: repaired.device, distill_excluded: true };
     expect((await repaired.send("ingest", { records: [replay] })).body).toMatchObject({ duplicates: 1, summary_exclusions: true });
     expect(excludedDistillRoot(hub.db, control.id)).toBe(true);
+    // Deleting on the phone after re-pairing reaches what it uploaded under its first identity, and only that.
+    const remoteDeletes = () => hub.db.db.prepare("SELECT count(*) AS n FROM security_audit WHERE action='remote.delete'").get();
+    const before = remoteDeletes();
+    expect((await unrelated.send("delete", { ids: [control.id] })).body.deleted).toBe(0);
+    expect((await other.send("delete", { ids: [control.id] })).body.deleted).toBe(0);
+    expect((await repaired.send("delete", { ids: [otherAudio.id] })).body.deleted).toBe(0);
+    expect((await repaired.send("delete", { ids: [control.id] })).body.deleted).toBe(1);
+    expect(hub.db.stored(control.id)).toBeNull();
+    expect(hub.db.stored(otherAudio.id)?.device).toBe(other.device!);
+    expect(remoteDeletes()).toEqual(before);
   } finally { await hub.dispose(); }
 });
 

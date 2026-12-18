@@ -1027,12 +1027,14 @@ export class DeviceService {
   }
 
   private deleteRecords(device: string, ids: string[], ownOnly: boolean, local: boolean) {
-    return this.hub.deleteMany(ids, ownOnly ? device : undefined, rows => {
+    // A re-paired phone that proved it is the same phone still owns what it uploaded under its earlier IDs (docs/contracts.md 6.4, 6.6).
+    const owners = androidAudioOwners(this.sql, device);
+    return this.hub.deleteMany(ids, ownOnly ? owners : undefined, rows => {
       if (!rows.length) return;
       if (local) { auditSecurity(this.sql, "local.delete", { actor: device, code: String(rows.length), now: this.clock() }); return; }
       // 远程设备删自己采集的记录不计入：密钥泄露时也只波及这台设备自己的数据，且手机等采集端的删除不能占用共享额度被拦下（6.11.4）。
       const requested = new Set(ids);
-      const cross = new Set(rows.filter(row => row.device !== device && requested.has(row.id)).map(row => row.id));
+      const cross = new Set(rows.filter(row => !owners.includes(row.device) && requested.has(row.id)).map(row => row.id));
       const corrections = new Map<string, string[]>();
       for (const row of rows) {
         for (const parent of [row.corrects, row.previous]) {

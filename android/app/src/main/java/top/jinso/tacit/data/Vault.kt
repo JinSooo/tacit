@@ -1438,9 +1438,10 @@ class Vault(
             deleteSummariesForRecord(root)
             onTranscriptInvalidated(root)
         }
-        // Only the current paired device can delete its uploads, including writes that are awaiting a reply.
+        // This computer may hold what the phone sent it, including writes awaiting a reply and copies sent under an
+        // earlier pairing with it. The computer decides which of those this pairing may delete (docs/contracts.md 6.6).
         if (destination != null) for (target in ids) {
-            val delivery = deliveryState(destination, target)
+            val delivery = hubDeliveryState(destination.hub, target)
             // The existing pairing can still ask the hub to delete its own IDs from before delivery tracking.
             val mayExistOnLegacyPairing = legacyPairing && delivery == null && syncState(target) != "rejected" && uploadableWire(target) != null
             if (delivery == "sending" || delivery == "confirmed" || mayExistOnLegacyPairing) {
@@ -1869,6 +1870,10 @@ class Vault(
 
     private fun deliveryState(destination: SyncDestination, id: String): String? = db.rawQuery(
         "SELECT state FROM record_deliveries WHERE hub=? AND device=? AND id=?", arrayOf(destination.hub, destination.device, id),
+    ).use { if (it.moveToFirst()) it.getString(0) else null }
+
+    private fun hubDeliveryState(hub: String, id: String): String? = db.rawQuery(
+        "SELECT state FROM record_deliveries WHERE hub=? AND id=?", arrayOf(hub, id),
     ).use { if (it.moveToFirst()) it.getString(0) else null }
 
     // A receipt proves the computer has a copy. The hub separately authorizes edits under the current device ID.

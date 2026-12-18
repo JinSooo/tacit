@@ -793,8 +793,8 @@ export class HubDB {
       UNION ALL
       SELECT id FROM records WHERE source != 'manual.correction' AND t_end IS NOT NULL
         AND julianday(t_end) > julianday(?) AND t_start_ms < ?`).all(start, end, from, start).map(row => row.id);
-    const affected = this.db.prepare<[string, null, null], { id: string }>(
-      `${deletionTargets} SELECT id FROM targets ORDER BY id`).all(JSON.stringify(roots), null, null);
+    const affected = this.db.prepare<[string, null, null, null], { id: string }>(
+      `${deletionTargets} SELECT id FROM targets ORDER BY id`).all(JSON.stringify(roots), null, null, null);
     const signature = createHmac("sha256", this.deletionPreviewKey).update(from).update(to);
     for (const { id } of affected) signature.update(id);
     return { roots, preview: { minutes, from, to, count: affected.length, selection: signature.digest("hex") } };
@@ -818,14 +818,17 @@ export class HubDB {
     });
   }
 
-  /** 有界批次共享一次引用清理和事务，包含原记录的所有修正。 */
-  deleteMany(ids: string[], device?: string, authorize?: (rows: DeletionTarget[]) => void): number {
-    return this.removeVersions(ids, device, authorize);
+  /**
+   * 有界批次共享一次引用清理和事务，包含原记录的所有修正。
+   * `owners` limits the roots to records any of these device IDs uploaded (one device, or a re-paired phone's earlier IDs).
+   */
+  deleteMany(ids: string[], owners?: string | readonly string[], authorize?: (rows: DeletionTarget[]) => void): number {
+    return this.removeVersions(ids, typeof owners === "string" ? [owners] : owners, authorize);
   }
 
   deletionClosure(ids: string[]) {
-    return this.db.prepare<[string,null,null],{id:string}>(`${deletionTargets} SELECT id FROM targets ORDER BY id`)
-      .all(JSON.stringify(ids), null, null).map(row => row.id);
+    return this.db.prepare<[string,null,null,null],{id:string}>(`${deletionTargets} SELECT id FROM targets ORDER BY id`)
+      .all(JSON.stringify(ids), null, null, null).map(row => row.id);
   }
 
   /** Only the cut transaction may replace a complete, previously checked deletion closure. */
@@ -836,17 +839,18 @@ export class HubDB {
     }, hashes);
   }
 
-  private removeVersions(ids: string[], device?: string, authorize?: (rows: DeletionTarget[]) => void,
+  private removeVersions(ids: string[], owners?: readonly string[], authorize?: (rows: DeletionTarget[]) => void,
                          cut?: ReadonlyMap<string,string>): number {
     return projectionWithdrawal(this.db, () => {
       const input = JSON.stringify([...new Set(ids)]);
-      const rows = this.db.prepare<[string, string | null, string | null], Row & DeletionTarget>(`
+      const owned = owners ? JSON.stringify(owners) : null;
+      const rows = this.db.prepare<[string, string | null, string | null, string | null], Row & DeletionTarget>(`
         ${deletionTargets}
         SELECT rowid,*,CASE WHEN source='manual.correction' THEN json_extract(context,'${lineRevisionPath}') END AS previous
         FROM records WHERE id IN targets
-      `).all(input, device ?? null, device ?? null);
+      `).all(input, owned, owned, owned);
       authorize?.(rows);
-      if (device !== undefined) {
+      if (owners !== undefined) {
         // 设备删的记录可能还在信箱里没送到（经信箱投出后，手机回家直连发了删除）。
         // 先留一个不含内容的墓碑，那封旧信之后到达时按重复处理，删掉的不会复活。
         const added = this.db.prepare(`INSERT INTO tombstones(id,source,source_ref,content_hash,deleted_at)
@@ -921,8 +925,8 @@ const deletionTargets = `WITH RECURSIVE line_dependencies(id, previous) AS MATER
   SELECT r.id FROM records r WHERE r.id IN (SELECT value FROM json_each(?)) AND
     -- A device may retract its own out-of-order correction before its root arrives.
     -- Once the root exists, a correction about another device cannot confer ownership.
-    (? IS NULL OR (r.device=? AND NOT EXISTS (
-      SELECT 1 FROM records root WHERE root.id=(${recordRoot("r")}) AND root.device<>r.device)))
+    (? IS NULL OR (r.device IN (SELECT value FROM json_each(?)) AND NOT EXISTS (
+      SELECT 1 FROM records root WHERE root.id=(${recordRoot("r")}) AND root.device NOT IN (SELECT value FROM json_each(?)))))
   UNION
   SELECT r.id FROM targets t CROSS JOIN records r INDEXED BY records_corrects ON r.corrects=t.id WHERE r.source='manual.correction'
   UNION

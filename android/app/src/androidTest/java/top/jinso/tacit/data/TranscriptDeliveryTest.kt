@@ -385,6 +385,28 @@ class TranscriptDeliveryTest {
         assertTrue(vault.deleteRecordings(1_000, 4_000).isEmpty())
     }
 
+    @Test fun deletingWhatTheSameComputerReceivedBeforePairingAgainStillTellsIt() = isolated {
+        pair(a)
+        val old = transcript("sent-before-pairing-again")
+        val edit = correct(old)
+        assertEquals(listOf(old, edit), batch(a))
+        vault.applyUploadReceipt(a, listOf(old, edit), receipt(2))
+        vault.saveSyncConnection(null)
+        pair(b)
+        val elsewhere = transcript("sent-only-to-another-computer")
+        val sentToB = batch(b)
+        assertTrue(elsewhere in sentToB)
+        vault.applyUploadReceipt(b, sentToB, receipt(sentToB.size))
+        vault.saveSyncConnection(null)
+        pair(aNew)
+        val unsent = transcript("never-sent")
+
+        assertEquals(2, vault.delete(old))
+        assertEquals(1, vault.delete(unsent))
+        assertEquals(1, vault.delete(elsewhere))
+        assertEquals(setOf(old, edit), vault.pendingDeletes(aNew).toSet())
+    }
+
     @Test fun remembersLegacyPairingKeyAfterRemovalWithoutReusingItForAnotherHub() = isolated {
         val legacy = connection(a).put("public", "fixture-public").put("private", "fixture-wrapped")
         editDatabase { execSQL("INSERT INTO sync_connection VALUES(1,?)", arrayOf(legacy.toString())) }
