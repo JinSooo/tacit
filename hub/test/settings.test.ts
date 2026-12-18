@@ -73,7 +73,8 @@ test("设置接口只列自带工具，通用 MCP 配置与自动连接使用同
   expect(status.status).toBe(200);
   expect(status.body.tools.map((tool: { id: string }) => tool.id)).toEqual(["claude-code", "codex", "claude-desktop", "antigravity"]);
   expect(status.body.other_mcp).toEqual({
-    command: resolve("/synthetic/bun"), args: [join(resolve("/synthetic/Tacit"), "hub/src/cli.ts"), "mcp", "--tool", "mcp"],
+    command: resolve("/synthetic/bun"),
+    args: [process.platform === "win32" ? "--config=NUL" : "--config=/dev/null", "--no-env-file", join(resolve("/synthetic/Tacit"), "hub/src/cli.ts"), "mcp", "--tool", "mcp"],
   });
   for (const id of ["cursor", "gemini-cli", "opencode", "qwen-code", "droid", "copilot-cli", "codebuddy", "workbuddy", "kimi-cli"]) for (const connected of [true, false]) {
     expect((await call(h, "PUT", `${path}/${id}`, { connected })).status).toBe(400);
@@ -488,7 +489,7 @@ test("AI 工具接入：连接只登记 MCP、不写钩子，状态随之变化�
       calls.push([command, ...args]);
       // 合成的 claude：mcp add 写 ~/.claude.json，mcp get 按是否写过返回。
       const file = join(home, ".claude.json");
-      if (args[1] === "add") writeFileSync(file, JSON.stringify({ mcpServers: { [args.at(-7)!]: { command: "bun" } } }));
+      if (args[1] === "add") writeFileSync(file, JSON.stringify({ mcpServers: { [args[args.indexOf("--") - 1]!]: { command: "bun" } } }));
       if (args[1] === "remove") writeFileSync(file, "{}");
       const registered = existsSync(file) && Object.hasOwn(JSON.parse(readFileSync(file, "utf8")).mcpServers ?? {}, args.at(-1)!);
       return args[1] === "get" ? { status: registered ? 0 : 1, stdout: "", stderr: registered ? "" : "No MCP server found" } : { status: 0, stdout: "", stderr: "" };

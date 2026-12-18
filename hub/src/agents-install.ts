@@ -1,6 +1,6 @@
 import { cliText } from "../../packages/i18n/cli.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
-import { chmodSync, copyFileSync, readdirSync, lstatSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, readdirSync, lstatSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -93,7 +93,17 @@ function desktopInstalled(home: string, env: InstallEnvironment): boolean {
 const antigravityInstalled = (home: string, env: InstallEnvironment) =>
   !!findAgentExecutable("agy", home, env) || appInstalled("Antigravity", home, env);
 
-const mcpEntry = (cli: string, bun: string, tool: string) => ({ command: bun, args: [cli, "mcp", "--tool", tool] });
+/**
+ * AI tools start this process inside whatever project is open, where Bun would first run the code that project's
+ * bunfig.toml preloads and load its .env. Every connection turns both off (2026-12-17).
+ */
+const startOptions = (windows: boolean) => [windows ? "--config=NUL" : "--config=/dev/null", "--no-env-file"];
+export const mcpEntry = (cli: string, bun: string, tool: string, windows = false) =>
+  ({ command: bun, args: [...startOptions(windows), cli, "mcp", "--tool", tool] });
+/** Whether an entry Tacit owns already starts exactly like a new connection would. */
+export const startsLike = (entry: Json, next: ReturnType<typeof mcpEntry>) =>
+  entry.command === next.command && entry.args.join("\n") === next.args.join("\n");
+
 function agentRuntime(env: InstallEnvironment) {
   const resolvePath = isWindows(env) ? win32.resolve : env.platform ? posix.resolve : resolve;
   const repo = resolvePath(env.repo ?? fileURLToPath(new URL("../../", import.meta.url)));
@@ -102,16 +112,19 @@ function agentRuntime(env: InstallEnvironment) {
 
 export function otherMcpConfig(env: InstallEnvironment = {}) {
   const { cli, bun } = agentRuntime(env);
-  return mcpEntry(cli, bun, "mcp");
+  return mcpEntry(cli, bun, "mcp", isWindows(env));
 }
 
 const isTacitCLIPath = (file: string, windows: boolean) => windows
   ? /[\\/]hub[\\/]src[\\/]cli\.ts$/i.test(file) : file.endsWith("/hub/src/cli.ts");
 
 export function ownsMcpEntry(value: unknown, tool: string, windows = process.platform === "win32"): value is Json {
-  return object(value) && typeof value.command === "string" && Array.isArray(value.args) && value.args.length === 4
-    && typeof value.args[0] === "string" && isTacitCLIPath(value.args[0], windows)
-    && value.args.slice(1).join("\n") === `mcp\n--tool\n${tool}`;
+  if (!object(value) || typeof value.command !== "string" || !Array.isArray(value.args)) return false;
+  const file = value.args.at(-4);
+  if (typeof file !== "string" || !isTacitCLIPath(file, windows)) return false;
+  // Connections written before 2026-12-17 have no start options. They are still ours to update or remove.
+  const { args } = mcpEntry(file, value.command, tool, windows);
+  return [args, args.slice(-4)].some(known => known.join("\n") === value.args.join("\n"));
 }
 
 /** 认出旧版写入的会话开始钩子（2026-11-27 起不再写入，连接、断开和升级时删掉）。 */
@@ -154,8 +167,8 @@ function mcpFile(file: string, tool: "claude-desktop" | "antigravity", install: 
   if (legacy) delete data.mcpServers[LEGACY_SERVER];
   if (install) {
     const entry: Json = tool === "antigravity"
-      ? { ...(ownsMcpEntry(current, tool, windows) ? current : {}), ...mcpEntry(cli, bun, tool) }
-      : mcpEntry(cli, bun, tool);
+      ? { ...(ownsMcpEntry(current, tool, windows) ? current : {}), ...mcpEntry(cli, bun, tool, windows) }
+      : mcpEntry(cli, bun, tool, windows);
     if (entry.disabled === true) delete entry.disabled;
     if (!legacy && JSON.stringify(current) === JSON.stringify(entry)) return { ...plan, after: plan.before };
     data.mcpServers ??= {};
@@ -250,11 +263,13 @@ export function saveConnectionPlan(plan: ReturnType<typeof hookFile>) {
   const mode = plan.existed ? statSync(plan.file).mode & 0o7777 : 0o600;
   if (plan.existed) backupConnection(plan.file);
   mkdirSync(dirname(plan.file), { recursive: true });
-  const temp = `${plan.file}.ra-tmp-${crypto.randomUUID()}`;
+  // Someone may keep this file elsewhere and link to it. Write there, as Codex and Claude Code do, and keep the link.
+  const target = plan.existed && lstatSync(plan.file).isSymbolicLink() ? realpathSync(plan.file) : plan.file;
+  const temp = `${target}.ra-tmp-${crypto.randomUUID()}`;
   try {
     writeFileSync(temp, plan.after, { mode, flag: "wx" });
     chmodSync(temp, mode);
-    replaceFile(temp, plan.file);
+    replaceFile(temp, target);
     pruneConnectionBackups(plan.file);
   } finally { removeFile(temp, { force: true }); }
 }
@@ -416,7 +431,8 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
         continue;
       }
       const remove = (name: string) => tool === "codex" ? ["mcp", "remove", name] : ["mcp", "remove", "--scope", "user", name];
-      const add = ["mcp", "add", ...(tool === "codex" ? [] : ["--scope", "user"]), SERVER, "--", bun, cli, "mcp", "--tool", tool];
+      const entry = mcpEntry(cli, bun, tool, windows);
+      const add = ["mcp", "add", ...(tool === "codex" ? [] : ["--scope", "user"]), SERVER, "--", entry.command, ...entry.args];
       const get = (name: string) => ["mcp", "get", name];
       print(`$ ${[command, ...get(SERVER)].map(quote).join(" ")}`);
       print(t("已注册时执行：", "If registered: ") + [command, ...remove(SERVER)].map(quote).join(" "));
@@ -493,7 +509,7 @@ export function agentStatus(env: InstallEnvironment = {}): AgentState[] {
         const text = desktopFile && read(desktopFile);
         const data = text ? JSON.parse(text) : {};
         const entry = data?.mcpServers?.[SERVER];
-        connected = ownsMcpEntry(entry, id, windows) && entry.command === bun && entry.args[0] === cli && entry.disabled !== true;
+        connected = ownsMcpEntry(entry, id, windows) && startsLike(entry, mcpEntry(cli, bun, id, windows)) && entry.disabled !== true;
         partial = (Object.hasOwn(data?.mcpServers ?? {}, SERVER) || ownsMcpEntry(data?.mcpServers?.[LEGACY_SERVER], id, windows)) && !connected;
       } catch { partial = true; }
       return { id, label: LABELS[id], installed: desktopInstalled(home, env), connected, partial };
@@ -504,22 +520,19 @@ export function agentStatus(env: InstallEnvironment = {}): AgentState[] {
       try {
         const data = JSON.parse(read(resolve(home, antigravityConfig)) ?? "{}");
         const entry = data?.mcpServers?.[SERVER];
-        mcp = ownsMcpEntry(entry, id, windows) && entry.command === bun && entry.args[0] === cli && entry.disabled !== true;
+        mcp = ownsMcpEntry(entry, id, windows) && startsLike(entry, mcpEntry(cli, bun, id, windows)) && entry.disabled !== true;
         configured = Object.hasOwn(data?.mcpServers ?? {}, SERVER) || ownsMcpEntry(data?.mcpServers?.[LEGACY_SERVER], id);
       } catch { configured = true; }
       return { id, label: LABELS[id], installed: antigravityInstalled(home, env), connected: mcp, partial: configured && !mcp };
     }
-    let mcp = false;
+    let entry: unknown;
     try {
-      if (id === "claude-code") {
-        const text = read(resolve(home, ".claude.json"));
-        mcp = !!text && object(JSON.parse(text)?.mcpServers?.[SERVER]);
-      } else {
-        const text = read(resolve(home, ".codex/config.toml"));
-        mcp = !!text && object((Bun.TOML.parse(text) as Json).mcp_servers?.[SERVER]);
-      }
+      const text = read(resolve(home, id === "codex" ? ".codex/config.toml" : ".claude.json"));
+      if (text) entry = id === "codex" ? (Bun.TOML.parse(text) as Json).mcp_servers?.[SERVER] : JSON.parse(text)?.mcpServers?.[SERVER];
     } catch {}
-    return { id, label: LABELS[id], installed: !!findAgentExecutable(id === "codex" ? "codex" : "claude", home, env), connected: mcp, partial: false };
+    // The upgrade adds the start options. If it could not, ask to reconnect instead of showing the old connection as fine.
+    const partial = ownsMcpEntry(entry, id, windows) && !startsLike(entry, mcpEntry(entry.args.at(-4), entry.command, id, windows));
+    return { id, label: LABELS[id], installed: !!findAgentExecutable(id === "codex" ? "codex" : "claude", home, env), connected: object(entry) && !partial, partial };
   });
 }
 

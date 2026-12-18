@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, win32 } from "node:path";
-import { antigravityConfig, antigravityHooks, codexApprovals, isLegacySessionStartHook, LEGACY_SERVER, SERVER, ownsMcpEntry, saveConnectionPlan } from "./agents-install.ts";
+import { antigravityConfig, antigravityHooks, codexApprovals, isLegacySessionStartHook, LEGACY_SERVER, mcpEntry, SERVER, ownsMcpEntry, saveConnectionPlan, startsLike } from "./agents-install.ts";
 import { windowsEnvValue } from "./windows-env.ts";
 
 const tomlKey = (key: string) => /^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(key);
@@ -57,7 +57,7 @@ export function relocateInstall(
   const desktop = windows
     ? resolve(roaming, "Claude", "claude_desktop_config.json")
     : "Library/Application Support/Claude/claude_desktop_config.json";
-  const plans = new Map<string, { file: string; before: string; after: string }[]>(), failed = new Set<string>();
+  const plans = new Map<string, { file: string; before: string; after: string; plan: (text: string) => string | undefined }[]>(), failed = new Set<string>();
   const migrate = (group: string, relative: string, parse: (text: string) => any, update: (data: any, before: string) => string | undefined) => {
     const file = resolve(home, relative);
     const fail = (category: MigrationCategory) => { log(category); failed.add(group); };
@@ -74,7 +74,7 @@ export function relocateInstall(
     if (after === undefined) { log("agent_config_no_tacit_entry"); return; }
     if (before === after) return;
     if (!plans.has(group)) plans.set(group, []);
-    plans.get(group)!.push({ file, before, after });
+    plans.get(group)!.push({ file, before, after, plan: text => update(parse(text), text) });
   };
   for (const [relative, tool, mcp] of [
     [".claude/settings.json", "claude-code", false], [".codex/hooks.json", "codex", false],
@@ -89,11 +89,9 @@ export function relocateInstall(
           data.mcpServers = Object.fromEntries(Object.entries(data.mcpServers).map(([k, v]) => [k === LEGACY_SERVER ? SERVER : k, v]));
           changed = true;
         }
-        const entry = data?.mcpServers?.[SERVER];
+        const entry = data?.mcpServers?.[SERVER], next = mcpEntry(cli, bun, tool, windows);
         if (owns(entry, tool)) {
-          if (entry.args[0] !== cli || entry.command !== bun) {
-            entry.args[0] = cli; entry.command = bun; changed = true;
-          }
+          if (!startsLike(entry, next)) { Object.assign(entry, next); changed = true; }
         } else if (tool === "antigravity") return undefined;
       } else {
         // Claude Code 里按工具名允许过的规则跟着改名，不必重新允许。
@@ -135,8 +133,8 @@ export function relocateInstall(
     ? codexApprovals(join(home, ".codex/config.toml"), true, [], SERVER, text, ["project"]).after : text;
   migrate("codex", ".codex/config.toml", parseToml, (existing, original) => {
     const before = renameCodexServer(original, existing, windows), data = before === original ? existing : parseToml(before);
-    const entry = data.mcp_servers?.[SERVER];
-    if (owns(entry, "codex") && (entry.args[0] !== cli || entry.command !== bun)) {
+    const entry = data.mcp_servers?.[SERVER], next = mcpEntry(cli, bun, "codex", windows);
+    if (owns(entry, "codex") && !startsLike(entry, next)) {
       const sections = [...before.matchAll(/^[ \t]*(\[(?!\[)[^\n]+\])[ \t\r]*(?:#.*)?$/gm)];
       const index = sections.findIndex(s => {
         try { return !!(Bun.TOML.parse(`${s[1]}\n__ra = true`) as any).mcp_servers?.[SERVER]?.__ra; } catch { return false; }
@@ -144,10 +142,10 @@ export function relocateInstall(
       if (index < 0) throw new Error("Codex 的连接配置格式无法安全迁移，请在设置中重新连接");
       const start = sections[index]!.index!, end = sections[index + 1]?.index ?? before.length;
       let block = before.slice(start, end), changes = 0;
-      block = block.replace(/(^[ \t]*command[ \t]*=[ \t]*)(?:"(?:\\.|[^"\\])*"|'[^']*')/gm, (_, prefix) => { changes++; return prefix + JSON.stringify(bun); });
-      block = block.replace(/(^[ \t]*args[ \t]*=[ \t]*)\[(?:[^\]"']|"(?:\\.|[^"\\])*"|'[^']*')*\]/gm, (_, prefix) => { changes++; return prefix + JSON.stringify([cli, "mcp", "--tool", "codex"]); });
+      block = block.replace(/(^[ \t]*command[ \t]*=[ \t]*)(?:"(?:\\.|[^"\\])*"|'[^']*')/gm, (_, prefix) => { changes++; return prefix + JSON.stringify(next.command); });
+      block = block.replace(/(^[ \t]*args[ \t]*=[ \t]*)\[(?:[^\]"']|"(?:\\.|[^"\\])*"|'[^']*')*\]/gm, (_, prefix) => { changes++; return prefix + JSON.stringify(next.args); });
       const after = before.slice(0, start) + block + before.slice(end);
-      entry.command = bun; entry.args[0] = cli;
+      Object.assign(entry, next);
       if (changes !== 2 || JSON.stringify(Bun.TOML.parse(after)) !== JSON.stringify(data)) throw new Error("Codex 连接配置校验失败，未迁移");
       return withApprovals(after);
     }
@@ -155,10 +153,14 @@ export function relocateInstall(
   });
   for (const [group, files] of plans) {
     if (failed.has(group)) continue;
-    for (const plan of files) {
-      try { saveConnectionPlan({ ...plan, existed: true }); }
-      catch { log("agent_config_write_failed"); break; }
-      updated.push(plan.file);
+    for (const { file, before, after, plan } of files) {
+      try {
+        // The tool may be running and have saved its own changes since the file was read. Keep them.
+        const current = readFileSync(file, "utf8"), next = current === before ? after : plan(current);
+        if (next === undefined || next === current) continue;
+        saveConnectionPlan({ file, existed: true, before: current, after: next });
+      } catch { log("agent_config_write_failed"); break; }
+      updated.push(file);
     }
   }
   return updated;

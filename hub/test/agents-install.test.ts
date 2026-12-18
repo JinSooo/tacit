@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { agentStatus, connectAgent, runAgents, type InstallEnvironment } from "../src/agents-install.ts";
+// Every connection keeps the open project's bunfig.toml and .env out (agent-start-dir.test.ts).
+const start = ["--config=/dev/null", "--no-env-file"], windowsStart = ["--config=NUL", "--no-env-file"];
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 function setup() {
@@ -55,7 +57,7 @@ test.skipIf(process.platform === "win32")("Desktop 不依赖 CLI 或 hook：预�
   const data = JSON.parse(readFileSync(file, "utf8"));
   expect(data.preferences).toEqual(original.preferences);
   expect(data.mcpServers.unrelated).toEqual(original.mcpServers.unrelated);
-  expect(data.mcpServers["tacit"]).toEqual({ command: ctx.env.bun, args: [ctx.env.repo + "/hub/src/cli.ts", "mcp", "--tool", "claude-desktop"] });
+  expect(data.mcpServers["tacit"]).toEqual({ command: ctx.env.bun, args: [...start, ctx.env.repo + "/hub/src/cli.ts", "mcp", "--tool", "claude-desktop"] });
   expect(statSync(file).mode & 0o777).toBe(0o600);
   const files = readdirSync(dirname(file));
   expect(files.some(name => name.includes(".ra-backup-") && readFileSync(join(dirname(file), name), "utf8") === before)).toBe(true);
@@ -200,7 +202,7 @@ test.skipIf(process.platform === "win32")("默认子进程执行器只运行临�
   expect(log).toContain(`${ctx.home}\n${join(ctx.home, ".codex")}\n${join(ctx.home, ".claude")}\n`);
   expect(log).toContain("mcp\nget\ntacit\n");
   expect(log).toContain("mcp\nremove\ntacit\n");
-  expect(log).toContain("mcp\nadd\ntacit\n--\n/tmp/bun bin\n/tmp/合成仓库 with 'quote'/hub/src/cli.ts\nmcp\n--tool\ncodex\n");
+  expect(log).toContain(`mcp\nadd\ntacit\n--\n/tmp/bun bin\n${start.join("\n")}\n/tmp/合成仓库 with 'quote'/hub/src/cli.ts\nmcp\n--tool\ncodex\n`);
   expect(readdirSync(join(ctx.home, ".codex")).some(name => name.includes(".ra-tmp-"))).toBe(false);
 });
 
@@ -310,7 +312,7 @@ test("Antigravity 预览、连接、重复连接和断开保留其他条目，�
   connectAgent("antigravity", true, ctx.env);
   expect(getStatus()).toMatchObject({ connected: true, partial: false });
   expect(JSON.parse(readFileSync(mcp, "utf8"))).toEqual({
-    mcpServers: { ...servers.mcpServers, tacit: { command: ctx.env.bun, args: [ctx.env.repo + "/hub/src/cli.ts", "mcp", "--tool", "antigravity"] } },
+    mcpServers: { ...servers.mcpServers, tacit: { command: ctx.env.bun, args: [...start, ctx.env.repo + "/hub/src/cli.ts", "mcp", "--tool", "antigravity"] } },
   });
   // 连接只写 MCP，旧版会话开始钩子组整组删掉，其他组不动。
   expect(JSON.parse(readFileSync(hooks, "utf8"))).toEqual(groups);
@@ -397,7 +399,7 @@ test("Antigravity 重连保留 MCP 自定义字段，重复连接不再写入", 
   runAgents(["install", "--tool", "antigravity", "--yes"], ctx.env);
   const connected = readFileSync(file, "utf8");
   expect(JSON.parse(connected).mcpServers.tacit).toEqual({
-    command: ctx.env.bun, args: [ctx.env.repo + "/hub/src/cli.ts", "mcp", "--tool", "antigravity"], ...preferences,
+    command: ctx.env.bun, args: [...start, ctx.env.repo + "/hub/src/cli.ts", "mcp", "--tool", "antigravity"], ...preferences,
   });
   expect(ctx.output.join("\n")).not.toContain("synthetic-do-not-print");
   const files = readdirSync(dirname(file));
@@ -422,7 +424,7 @@ test("Windows 为 Claude Code 和 Desktop 登记绝对路径，清理旧钩子�
       expect(command).toBe("C:\\Tools\\claude.CMD");
       expect(home).toBe(ctx.home);
       if (args[1] === "get") return { status: 1, stdout: "", stderr: "No MCP server found" };
-      expect(args).toEqual(["mcp", "add", "--scope", "user", "tacit", "--", bun, cli, "mcp", "--tool", "claude-code"]);
+      expect(args).toEqual(["mcp", "add", "--scope", "user", "tacit", "--", bun, ...windowsStart, cli, "mcp", "--tool", "claude-code"]);
       ctx.write({ mcpServers: { tacit: { command: args[6], args: args.slice(7) } } }, claude);
       return { status: 0, stdout: "", stderr: "" };
     },
@@ -432,7 +434,7 @@ test("Windows 为 Claude Code 和 Desktop 登记绝对路径，清理旧钩子�
   const read = (file: string) => JSON.parse(readFileSync(file, "utf8"));
   expect(read(ctx.file).hooks.SessionStart[0].hooks).toEqual([{ type: "command", command: "echo custom" }]);
   expect(read(desktop).mcpServers).toEqual({
-    tacit: { command: bun, args: [cli, "mcp", "--tool", "claude-desktop"] },
+    tacit: { command: bun, args: [...windowsStart, cli, "mcp", "--tool", "claude-desktop"] },
     unrelated: { command: "other" },
   });
   expect(agentStatus(ctx.env).filter(state => state.connected).map(state => state.id)).toEqual(["claude-code", "claude-desktop"]);
@@ -462,7 +464,7 @@ test.skipIf(!Bun.which("codex"))("Codex CLI 将 Windows 命令和参数写成可
     run: (cmd, args) => spawnSync(cmd, args, { encoding: "utf8", env: { ...process.env, CODEX_HOME: dirname(file) } }) };
   runAgents(["install", "--tool", "codex", "--yes"], ctx.env);
   const settings = Bun.TOML.parse(readFileSync(file, "utf8")) as any;
-  expect(settings.mcp_servers.tacit).toMatchObject({ command: bun, args: [repo + "\\hub\\src\\cli.ts", "mcp", "--tool", "codex"] });
+  expect(settings.mcp_servers.tacit).toMatchObject({ command: bun, args: [...windowsStart, repo + "\\hub\\src\\cli.ts", "mcp", "--tool", "codex"] });
   expect(agentStatus(ctx.env).find(state => state.id === "codex")?.connected).toBe(true);
   runAgents(["uninstall", "--tool", "codex", "--yes"], ctx.env);
   const removed = Bun.TOML.parse(readFileSync(file, "utf8")) as any;
