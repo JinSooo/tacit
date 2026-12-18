@@ -53,7 +53,7 @@ function claudeText(id: string, stopReason: string | null | undefined, text: str
 }
 afterEach(() => { for (const dir of temporary.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
 
-test("只有明确继承且消息编号、角色、毫秒、正文和接收确认一致才跳过，分支回复不串到别处", async () => {
+test("只有明确继承且消息编号、角色、正文和接收确认一致才跳过，分支回复不串到别处", async () => {
   const s = setup();
   const old = { ...claudeText("answer", "end_turn", "展柜已经清点。"), uuid: "original", requestId: "request" };
   s.write(s.file("claude", "parent.jsonl"), [old]);
@@ -62,11 +62,10 @@ test("只有明确继承且消息编号、角色、毫秒、正文和接收确�
   const parent = await collect({ ...options, onRecord(_, receipt) { confirmed.push(...receipt.hashes); } });
   const link = { sessionId: old.sessionId, messageUuid: old.uuid };
   const variants = {
-    copy: {}, independent: { forkedFrom: undefined }, partial: { forkedFrom: { sessionId: old.sessionId } },
+    copy: {}, restamped: { timestamp: new Date(Date.parse(old.timestamp) + 90_000).toISOString() }, independent: { forkedFrom: undefined }, partial: { forkedFrom: { sessionId: old.sessionId } },
     noUuid: { uuid: undefined },
     wrong: { forkedFrom: { ...link, messageUuid: "different" } }, orphan: { forkedFrom: { ...link, sessionId: "absent" } },
     changed: { message: { ...old.message, content: "展柜尚未清点。" } },
-    time: { timestamp: new Date(Date.parse(old.timestamp) + 1).toISOString() },
     role: { type: "user", message: { ...old.message, role: "user" } },
     request: { requestId: "another" }, answer: { message: { ...old.message, id: "another" } },
   };
@@ -79,7 +78,66 @@ test("只有明确继承且消息编号、角色、毫秒、正文和接收确�
     return result.sort();
   };
   expect(await scan([])).toEqual(Object.keys(variants).sort());
-  expect(await scan(confirmed)).toEqual(Object.keys(variants).filter(id => id !== "copy").sort());
+  expect(await scan(confirmed)).toEqual(Object.keys(variants).filter(id => id !== "copy" && id !== "restamped").sort());
+});
+
+// 回归（2026-12-18）：T3 Code 常从分支上再开分支，也常在回复刚结束时开分支，旧对话因此存了两三遍。
+describe("继承的旧话只存一份", () => {
+  const spoken = [["user", "展柜清点了吗？"], ["assistant", "展柜已经清点。"]] as const;
+  function history() {
+    const s = setup(), options = { device: "mac", ...s.directories, now: base + 15 * 60_000 }, confirmed: string[] = [];
+    // Claude Code 开分支时，把抄来的最后一句改成开分支的时刻。
+    const save = (id: string, from?: string, own?: string, change = {}) => s.write(s.file("claude", id + ".jsonl"), [
+      ...spoken.map(([role, text], i) => ({ ...claude(role, text, base + (i + 1) * 60_000 + (from && i ? from.length * 1000 : 0)), sessionId: id, uuid: `${id}-${i}`,
+        ...(role === "assistant" ? { message: { role, id: "reply", stop_reason: "end_turn", content: [{ type: "text", text }] } } : {}),
+        ...(from ? { forkedFrom: { sessionId: from, messageUuid: `${from}-${i}` } } : {}), ...change })),
+      ...(own ? [{ ...claude("user", own, base + 3 * 60_000), sessionId: id, uuid: id + "-own", ...change }] : []),
+    ]);
+    let state: State | undefined;
+    const scan = async (extra = {}) => {
+      const records: string[] = [], receipts: string[] = [];
+      state = await collect({ ...options, state, confirmed, ...extra,
+        onRecord(record, receipt) { records.push(`${record.source_ref!.split("#")[0]}：${record.body}`); receipts.push(...receipt.hashes); } });
+      confirmed.push(...receipts);
+      return records.sort();
+    };
+    return { ...s, save, scan };
+  }
+  const original = "原会话：[我] 展柜清点了吗？\n\n[AI] 展柜已经清点。";
+
+  test("分支上再开分支，顺着来源找回最早那份", async () => {
+    const { save, scan } = history();
+    save("原会话"); expect(await scan()).toEqual([original]);
+    save("分支", "原会话"); expect(await scan()).toEqual([]);
+    save("再分支", "分支", "换到二号展柜。"); expect(await scan()).toEqual(["再分支：[我] 换到二号展柜。"]);
+    save("又分支", "再分支"); expect(await scan()).toEqual([]);
+  });
+
+  test("原文和几层分支同一轮才读到，也只发原文", async () => {
+    const { save, scan } = history();
+    save("原会话"); save("分支", "原会话"); save("a再分支", "分支", "换到二号展柜。"); // 名字排在前面，先于原文读到
+    expect(await scan()).toEqual(["a再分支：[我] 换到二号展柜。", original]);
+    expect(await scan()).toEqual([]);
+  });
+
+  test("原文还在等这一轮说完时，分支不抢先发", async () => {
+    const { save, scan } = history(), unfinished = { message: { role: "user", content: "展柜清点了吗？" }, type: "user" };
+    save("原会话", undefined, undefined, unfinished); save("分支", "原会话", undefined, unfinished);
+    expect(await scan({ now: base + 2 * 60_000 })).toEqual([]);
+    expect((await scan()).map(record => record.split("：")[0])).toEqual(["原会话"]);
+  });
+
+  test("两份互相指认、原文不采集或已不在时，内容仍会留下", async () => {
+    const loop = history();
+    loop.save("甲", "乙"); loop.save("乙", "甲");
+    expect(await loop.scan()).toHaveLength(1);
+    const excluded = history(), work = path.join(excluded.root, "data", "distill-work");
+    excluded.save("原会话", undefined, undefined, { cwd: work }); excluded.save("分支", "原会话");
+    expect(await excluded.scan({ excludeDirs: [work] })).toEqual([original.replace("原会话", "分支")]);
+    const gone = history();
+    gone.save("分支", "原会话");
+    expect(await gone.scan()).toEqual([original.replace("原会话", "分支")]);
+  });
 });
 
 test.each(["first", undefined])("同一毫秒的同文原消息有多个编号或缺编号，一张回执不能证明来源（第一条 %s）", async id => {

@@ -30,6 +30,7 @@ export function messageBuffer() {
     const key = randomBytes(32);
     const insert = db.query("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(bucket, hash) DO UPDATE SET appended = min(appended, excluded.appended)");
     const position = db.query<Position, [number, string]>("SELECT time, rowid AS ordinal FROM messages WHERE bucket=? AND hash=?");
+    const remove = db.query("DELETE FROM messages WHERE bucket=? AND hash=?");
     const ordered = db.query<Row, [number]>("SELECT time, role, text, redactions, hash, appended FROM messages WHERE bucket = ? ORDER BY time, rowid");
     const through = db.query<Row, [number, number, number]>("SELECT * FROM messages WHERE bucket=? AND (time,rowid)<=(?,?) ORDER BY time,rowid");
     const after = db.query<Row, [number, number, number]>("SELECT * FROM messages WHERE bucket=? AND (time,rowid)>(?,?) ORDER BY time,rowid");
@@ -46,6 +47,8 @@ export function messageBuffer() {
         insert.run(bucket, message.time, message.role, Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]), message.redactions ?? 0, hash, Number(appended));
       },
       position: (bucket: number, hash: string) => position.get(bucket, hash)!,
+      has: (bucket: number, hash: string) => !!position.get(bucket, hash),
+      remove: (bucket: number, hash: string) => { remove.run(bucket, hash); },
       *messages(bucket: number, range?: { through: Position } | { after: Position } | "separateAppends"): Generator<BufferedMessage> {
         const rows = !range ? ordered.iterate(bucket) : range === "separateAppends" ? byAppend.iterate(bucket)
           : "through" in range ? through.iterate(bucket, range.through.time, range.through.ordinal)

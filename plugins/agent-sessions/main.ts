@@ -49,11 +49,16 @@ export interface Options extends SessionDirectories {
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const messageHash = ({ time, role, text }: Message) => digest([time, role, text]);
+const hourOf = ({ time }: Message) => String(Math.floor(time / HOUR) * HOUR);
 
-// Receipts bind the source session, millisecond, speaker and text. Check the
-// provider's message ID against the already scanned prefix as well. Never turn a
-// path supplied by a fork into a filename, or read outside the current project.
-function parentMessages(files: State["files"], confirmed: ReadonlySet<string>) {
+interface Link { key: string; messageId: string }
+interface Original { hash: string; hour: string; content: string; from?: Link }
+interface InheritedCopy { adapter: SessionAdapter; directory: string; key: string; session: Session; hash: string; hour: string; content: string; from: Link; proof: string }
+
+// Read the scanned prefix of a session that a branch names, keyed by the provider's
+// message ID. Never turn a path supplied by a fork into a filename, or read outside
+// the current project.
+function sessionMessages(files: State["files"], floor: number) {
   const sources = new Map<string, [string, FileProgress][]>();
   for (const [file, progress] of Object.entries(files)) {
     if (!progress.session || progress.skipped || !progress.offset) continue;
@@ -61,44 +66,48 @@ function parentMessages(files: State["files"], confirmed: ReadonlySet<string>) {
     entries.push([file, progress]);
     sources.set(progress.session, entries);
   }
-  const cache = new Map<string, Map<string, string | null>>();
-  return async (adapter: SessionAdapter, file: string, key: string, id: string, hash: string) => {
-    if (!adapter.messageId) return false;
-    const directory = path.dirname(file);
+  const cache = new Map<string, Map<string, Original>>();
+  return async (adapter: SessionAdapter, directory: string, key: string) => {
     const group = JSON.stringify([key, directory]);
-    let messages = cache.get(group);
-    if (!messages) {
-      messages = new Map();
-      // A failed or incomplete read must not leave a partial set of proofs.
-      // A later line could have made one of the earlier matches ambiguous.
-      cache.set(group, new Map());
-      for (const [parent, prior] of sources.get(key) ?? []) {
-        if (path.dirname(parent) !== directory || !parent.endsWith(".jsonl")) continue;
-        try {
-          const stat = fs.lstatSync(parent);
-          if (!stat.isFile() || prior.identity !== `${stat.dev}:${stat.ino}` || stat.size < prior.size ||
-              stat.size === prior.size && stat.mtimeMs !== prior.mtime) return false;
-          let read = 0;
-          for await (const { event, damaged, end } of readEvents(parent, 0, prior.offset, adapter.additionalRootFields, adapter.additionalMessageFields)) {
-            if (damaged) return false;
-            read = end;
-            if (!event || `${adapter.checkpointKey}:${event.sessionId}` !== key) continue;
-            const result = adapter.parse(event, true);
-            if (!result.message) continue;
-            const sourceHash = messageHash(result.message);
-            if (!confirmed.has(receiptHash(key, sourceHash))) continue;
-            // A receipt does not include the UUID. Conflicting source IDs for
-            // one receipt make it unsafe to discard either copy.
-            const original = result.recognized && adapter.messageId(event);
-            const identity = original ? digest(original) : null, previous = messages.get(sourceHash);
-            messages.set(sourceHash, previous === undefined || previous === identity ? identity : null);
-          }
-          if (read !== prior.offset) return false;
-        } catch { return false; }
-      }
-      cache.set(group, messages);
+    const cached = cache.get(group);
+    if (cached) return cached;
+    const messages = new Map<string, Original>(), none = new Map<string, Original>();
+    const identities = new Map<string, string | null>(), ambiguous = new Set<string>();
+    // A failed or incomplete read must not leave a partial set of proofs.
+    // A later line could have made one of the earlier matches ambiguous.
+    cache.set(group, none);
+    if (!adapter.messageId) return none;
+    for (const [file, prior] of sources.get(key) ?? []) {
+      if (path.dirname(file) !== directory || !file.endsWith(".jsonl")) continue;
+      try {
+        const stat = fs.lstatSync(file);
+        if (!stat.isFile() || prior.identity !== `${stat.dev}:${stat.ino}` || stat.size < prior.size ||
+            stat.size === prior.size && stat.mtimeMs !== prior.mtime) return none;
+        let read = 0;
+        for await (const { event, damaged, end } of readEvents(file, 0, prior.offset, adapter.additionalRootFields, adapter.additionalMessageFields)) {
+          if (damaged) return none;
+          read = end;
+          if (!event || `${adapter.checkpointKey}:${event.sessionId}` !== key) continue;
+          const { message, recognized, inherited } = adapter.parse(event, true);
+          if (!message || message.time < floor) continue;
+          const hash = messageHash(message), content = digest([message.role, message.text]);
+          const id = recognized && adapter.messageId(event), identity = id ? digest(id) : null;
+          // A receipt does not include the UUID. Conflicting source IDs for
+          // one receipt make it unsafe to discard either copy.
+          if (identities.has(hash) && identities.get(hash) !== identity) ambiguous.add(hash);
+          identities.set(hash, identity);
+          if (!identity) continue;
+          const previous = messages.get(identity);
+          if (previous && previous.hash !== hash) ambiguous.add(previous.hash).add(hash);
+          messages.set(identity, { hash, hour: hourOf(message), content,
+            ...(inherited ? { from: { key: `${adapter.checkpointKey}:${inherited.sessionId}`, messageId: inherited.messageId } } : {}) });
+        }
+        if (read !== prior.offset) return none;
+      } catch { return none; }
     }
-    return messages.get(hash) === digest(id);
+    for (const [identity, { hash }] of messages) if (ambiguous.has(hash)) messages.delete(identity);
+    cache.set(group, messages);
+    return messages;
   };
 }
 
@@ -228,7 +237,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   const confirmed = new Set(options.confirmed);
   const knownDelivery = options.suppressed?.length ? new Set([...confirmed, ...options.suppressed]) : confirmed;
   const alreadyHandled = (key: string, hash: string) => knownDelivery.size > 0 && knownDelivery.has(receiptHash(key, hash));
-  let checkParent: ReturnType<typeof parentMessages> | undefined;
+  const inheritedCopies: InheritedCopy[] = [];
   const seen = new Map<string, Set<string>>();
   const seenIn = (key: string, session: Session) => {
     let known = seen.get(key);
@@ -249,7 +258,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     const hash = messageHash(message);
     if (alreadyHandled(key, hash)) return;
     if (seenIn(key, session).has(hash)) return;
-    const hour = String(Math.floor(message.time / HOUR) * HOUR);
+    const hour = hourOf(message);
     const bucket = session.buckets[hour] ??= { part: 0, messages: [] };
     const id = add(bucket, message, hash, appended);
     // Only a new reply can close a batch. A re-read of an old reply must not
@@ -350,22 +359,17 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
         progress.cwd = session.cwd;
         const appended = rescan && !!old && old.identity === identity && stat.size > old.size && line.end > old.offset;
         if (repair && line.end <= old.offset && result.message && result.message.time < repairFloor) continue;
-        if (result.inherited && result.message && result.message.time >= floor && options.state &&
-            !sessionPaused(pauses, source, result.message.time)) {
-          const parent = `${provider}:${result.inherited.sessionId}`, hash = messageHash(result.message);
+        if (result.inherited && result.message && result.message.time >= floor && !sessionPaused(pauses, source, result.message.time)) {
+          const { role, text } = result.message, hash = messageHash(result.message);
+          const from = { key: `${provider}:${result.inherited.sessionId}`, messageId: result.inherited.messageId };
           const known = seenIn(progress.session, session);
-          if (alreadyHandled(progress.session, hash) || known.has(hash)) continue;
           // Remember just the verified link for normal checkpoint replays, even
           // if the source file is gone. An unmarked message has a different key.
-          const proof = digest(["inherited", parent, result.inherited.messageId, hash]);
-          if (known.has(proof)) continue;
-          if (confirmed.has(receiptHash(parent, hash)) &&
-              await (checkParent ??= parentMessages(options.state.files, confirmed))(adapter, file, parent, result.inherited.messageId, hash)) {
-            known.add(proof);
-            const hour = String(Math.floor(result.message.time / HOUR) * HOUR);
-            (session.seen[hour] ??= []).push(proof);
-            continue;
-          }
+          const proof = digest(["inherited", from.key, from.messageId, hash]);
+          if (alreadyHandled(progress.session, hash) || known.has(hash) || known.has(proof)) continue;
+          // The original may be in a file this scan has not reached yet, so decide after reading all of them.
+          inheritedCopies.push({ adapter, directory: path.dirname(file), key: progress.session, session, hash, hour: hourOf(result.message),
+            content: digest([role, text]), from, proof });
         }
         queueMessage(progress.session, session, result.message, appended, result.turnComplete);
       }
@@ -443,6 +447,32 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   const windows = (options.platform ?? process.platform) === "win32";
   const isExcluded = (cwd: string | null) => !!cwd && excluded.some(dir => windows
     ? windowsPathContains(dir, cwd) : cwd === dir || cwd.startsWith(dir + path.sep));
+  const messagesIn = sessionMessages(state.files, floor);
+  // A copy is redundant when its original is already in History, or is leaving or waiting in this same
+  // durable checkpoint. A branch of a branch names only the middle session, whose own copy was skipped,
+  // so follow each verified link back. `visited` stops sessions that name each other from both being dropped.
+  // Compare speaker and text but not time: a fork stamps its last copied message with the fork time.
+  const hasOriginal = async (copy: InheritedCopy, { key, messageId }: Link, visited: Set<string>): Promise<boolean> => {
+    if (visited.has(key)) return false;
+    visited.add(key);
+    const original = (await messagesIn(copy.adapter, copy.directory, key)).get(digest(messageId));
+    if (original?.content !== copy.content) return false;
+    if (confirmed.has(receiptHash(key, original.hash))) return true;
+    const session = deferredSessions.has(key) ? undefined : state.sessions[key];
+    const bucket = session && !isExcluded(session.cwd) ? session.buckets[original.hour] : undefined;
+    const id = bucket && bucketIds.get(bucket);
+    if (id !== undefined && getBuffer().has(id, original.hash)) return true;
+    return !!original.from && hasOriginal(copy, original.from, visited);
+  };
+  for (const copy of inheritedCopies) {
+    const id = bucketIds.get(copy.session.buckets[copy.hour]!);
+    if (id === undefined || !await hasOriginal(copy, copy.from, new Set([copy.key]))) continue;
+    getBuffer().remove(id, copy.hash);
+    const known = seenIn(copy.key, copy.session);
+    if (known.has(copy.proof)) continue;
+    known.add(copy.proof);
+    (copy.session.seen[copy.hour] ??= []).push(copy.proof);
+  }
   // A reply may be immediately followed by the next question, even at the same
   // timestamp. Bound the pending suffix and its wait independently of the reply.
   const waiting = new Map<number, Position | undefined>();
