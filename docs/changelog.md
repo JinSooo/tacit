@@ -11,6 +11,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.29.1 (2026-12-18)
+
+- **AI conversations** you branch in Claude Code, including branches of branches, are now saved once. The timeline no longer lists the same conversation two or three times, and organizing it uses less of your model allowance. Conversations already saved more than once stay as they are.
+- New **timeline** titles and descriptions no longer wrap file names in backticks.
+- A **record** you just deleted no longer reappears in the Mac window for a few minutes when its original text was still loading.
+- After a phone pairs with this Mac again, **deleting** its earlier recordings on the phone now removes them here too. The phone needs Android 0.27.1.
+
 ### 0.29.0 (2026-12-17)
 
 - **Recordings** turn into text sooner, especially while your Mac is busy with something else.
@@ -243,6 +250,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.27.1 (2026-12-18)
+
+- **What you say** no longer shows up twice. When your computer also recorded the conversation, the phone no longer adds a faint row of your words next to it.
+- **Disconnecting** from the computer now sends your recent deletions first. If they can’t reach the computer, Tacit asks before disconnecting, because what you deleted would stay on the computer.
+- After you pair with the same computer again, **deleting** earlier recordings on the phone also removes them from the computer. The computer needs Mac 0.29.1.
 
 ### 0.27.0 (2026-12-17)
 
