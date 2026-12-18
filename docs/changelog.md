@@ -11,6 +11,10 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.29.2 (2026-12-18)
+
+- The **relay mailbox** in Settings no longer shows as disconnected for up to a minute while Tacit is busy saving or organizing your records.
+
 ### 0.29.1 (2026-12-18)
 
 - **AI conversations** you branch in Claude Code, including branches of branches, are now saved once. The timeline no longer lists the same conversation two or three times, and organizing it uses less of your model allowance. Conversations already saved more than once stay as they are.
@@ -250,6 +254,10 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.27.2 (2026-12-18)
+
+- While your computer is asleep or out of reach, **Recent operations** shows that the phone is waiting for it, instead of adding “Sync failed” with a report button every 15 minutes. Real sync errors are still listed and can be reported.
 
 ### 0.27.1 (2026-12-18)
 
