@@ -44,6 +44,7 @@ class TranscriptVisibilityTest {
         val record = TimelineOriginal("source", "mac.audio", "展厅", "[09:00:05] 我：嗯。\n[09:00:12] 我：先清点展品。", at)
         val item = TimelineItem("event", at.minusSeconds(600), "摄影展布置", summary, listOf("mac.screen", record.source),
             setOf("mac"), setOf("screen", record.id), end = at.plusSeconds(60), activeSeconds = 660.0)
+        lateinit var spokenTime: String
         lateinit var eventTime: String
         lateinit var conversation: String
         lateinit var transcript: String
@@ -56,6 +57,7 @@ class TranscriptVisibilityTest {
                         val strings = uiStrings()
                         conversation = strings.text(R.string.source_conversation)
                         val format = uiFormat()
+                        spokenTime = format.transcriptClock("09:00:12")
                         eventTime = format.dateAndClock(item.start.toEpochMilli(), year = true) + "–" + format.clock(item.end!!.toEpochMilli())
                         transcript = strings.text(R.string.conversation_original_title)
                         expand = strings.text(R.string.conversation_full_summary)
@@ -73,10 +75,10 @@ class TranscriptVisibilityTest {
         compose.onNodeWithText(expand).performClick()
         compose.onNodeWithText(summary).assertIsDisplayed()
         compose.onNodeWithText(conversation).assertIsSelected()
-        compose.onNodeWithText("09:00:12").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(spokenTime).performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription(play).assertDoesNotExist()
         compose.onNodeWithText(transcript).performScrollTo().performClick().assertIsSelected()
-        compose.onNodeWithText("[09:00:12]", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("[$spokenTime]", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(conversation).performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithText("先清点展品。").assertExists()
     }
@@ -121,11 +123,13 @@ class TranscriptVisibilityTest {
         lateinit var expand: String
         lateinit var collapse: String
         lateinit var play: String
+        lateinit var spokenTime: String
         lateinit var stop: String
         compose.setContent {
             ProvideUiLocalization {
                 TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.JADE)) {
                     val strings = uiStrings()
+                    spokenTime = uiFormat().transcriptClock("09:00:11")
                     expand = strings.text(R.string.transcript_show_lines)
                     collapse = strings.text(R.string.transcript_hide_lines)
                     play = strings.text(R.string.transcript_play_audio)
@@ -135,7 +139,7 @@ class TranscriptVisibilityTest {
             }
         }
         compose.onNodeWithText(expand).assertIsDisplayed().performClick()
-        compose.onNodeWithContentDescription(play).assertIsDisplayed().assert(hasText("09:00:11")).performClick()
+        compose.onNodeWithContentDescription(play).assertIsDisplayed().assert(hasText(spokenTime)).performClick()
         compose.onNodeWithContentDescription(stop).assertIsDisplayed()
         assertEquals(clip, playing)
         compose.onNodeWithText(collapse).performClick()
