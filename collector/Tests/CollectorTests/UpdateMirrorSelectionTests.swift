@@ -68,3 +68,12 @@ import Testing
   #expect(UpdateSourceProbe.source(in: feed, version: "0.7.0")?.absoluteString == "https://example.com/Tacit.dmg")
   #expect(UpdateSourceProbe.source(in: feed, version: "0.9.0") == nil)
 }
+
+@Test func downloadProbeUsesSparkleTransportWithoutSharingUserState() {
+  let probe = UpdateSourceProbe.downloadProbeConfiguration()
+  #expect(probe.isDiscretionary == URLSessionConfiguration.default.isDiscretionary)
+  #expect(probe.httpCookieStorage == nil)
+  #expect(!probe.httpShouldSetCookies)
+  #expect(probe.urlCredentialStorage == nil)
+  #expect(probe.urlCache == nil)
+}

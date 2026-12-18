@@ -127,6 +127,7 @@ export class DeviceService {
   private identity?: Promise<Identity | null>;
   private creatingIdentity?: Promise<Identity>;
   private stopped = false;
+  private readonly phoneVersions = new Map<string, boolean>();
   private restartAfterRelayReply?: () => void;
   private viewerStatus?: (sourceDevice: string) => ReturnType<typeof hubStatus>;
   private viewerHandler?: (route: ViewerOperation, actor: ViewerActor) => Promise<Response>;
@@ -151,7 +152,7 @@ export class DeviceService {
         if (!identity) throw unpaired();
         const seal = await responseSealer(identity.keys, await suite.kem.deserializePublicKey(publicKey), id);
         return await seal(payload);
-      });
+      }, id => this.phoneVersions.get(id) === true);
   }
 
   setViewerHandlers(handler: NonNullable<DeviceService["viewerHandler"]>, status: (sourceDevice: string) => ReturnType<typeof hubStatus>, restart?: () => void) {
@@ -425,7 +426,8 @@ export class DeviceService {
         current_device_id: actor?.device ?? this.sql.prepare<[], { id: string }>(
           "SELECT id FROM devices WHERE platform IN ('mac','windows') AND local_only=1 ORDER BY paired_at DESC, id DESC LIMIT 1",
         ).get()?.id ?? null,
-        devices: deviceList(this.hub, !actor?.remote),
+        devices: deviceList(this.hub, !actor?.remote).map(d =>
+          this.phoneVersions.get(d.id) === false ? { ...d, update_required: true } : d),
       }));
     }
     if (method === "POST" && (path === root + "/local-bootstrap" || path === root + "/local-agent")) {
@@ -547,10 +549,12 @@ export class DeviceService {
     const device = envelope.device;
     if (!device) throw unpaired();
     const identity = await this.activeIdentity();
-    const registered = this.sql.prepare<[string], { public_key: Buffer; local_only: number }>("SELECT public_key, local_only FROM devices WHERE id=?").get(device);
+    const registered = this.sql.prepare<[string], { public_key: Buffer; local_only: number; platform: string }>("SELECT public_key, local_only, platform FROM devices WHERE id=?").get(device);
     if (!identity || !registered || (registered.local_only && !socket.data.local)) throw unpaired();
     const sender = await suite.kem.deserializePublicKey(registered.public_key);
     const input = await openRequest(envelope, identity.keys, sender);
+    if (registered.platform === "android" && input?.op === "phone/1/events.subscribe") input.op = "events.subscribe";
+    else if (registered.platform === "android") throw invalidEnvelope();
     const { op } = validateRequest(input, this.clock());
     if (op !== "events.subscribe" || this.stopped || !this.subscribers.has(socket)) throw unpaired();
     const { access, denied } = this.sql.transaction(() => {
@@ -636,7 +640,7 @@ export class DeviceService {
     if (context && device !== (context.mailbox.state === "active" ? context.mailbox.device : null)) throw unpaired();
     const identity = await this.activeIdentity();
     if (!identity || this.stopped) throw unpaired();
-    const registered = device === null ? null : this.sql.prepare<[string], { public_key: Buffer; local_only: number }>("SELECT public_key, local_only FROM devices WHERE id=?").get(device);
+    const registered = device === null ? null : this.sql.prepare<[string], { public_key: Buffer; local_only: number; platform: string }>("SELECT public_key, local_only, platform FROM devices WHERE id=?").get(device);
     if (device !== null && (!registered || (registered.local_only && !local))) throw unpaired();
     const sender = registered && await suite.kem.deserializePublicKey(registered.public_key);
     const input = await openRequest(envelope, identity.keys, sender ?? undefined);
@@ -654,6 +658,21 @@ export class DeviceService {
       seal = await responseSealer(identity.keys, sender ?? await suite.kem.deserializePublicKey(pairKey!), nonce);
     } catch {
       throw invalidEnvelope();
+    }
+    // A distinct operation name makes an old hub refuse the request BEFORE performing a write.
+    // Decode only inside the authenticated phone channel, before classifying reads and receipts.
+    const phone = device === null ? object(input?.body)?.platform === "android" : registered?.platform === "android";
+    const currentPhone = phone && typeof input?.op === "string" && input.op.startsWith("phone/1/");
+    if (currentPhone) input!.op = (input!.op as string).slice("phone/1/".length);
+    if (phone && !currentPhone) {
+      // A disconnected phone may have handed the mailbox its only copy of a deletion and leave.
+      // Run these through all normal ownership, nonce and receipt checks.
+      if (!context || (input?.op !== "delete" && input?.op !== "leave")) {
+        if (device && (!context || !this.phoneVersions.has(device))) this.phoneVersions.set(device, false);
+        return seal(fail(426, "phone_update_required"));
+      }
+    } else if (currentPhone && device) {
+      this.phoneVersions.set(device, true);
     }
     const execute = async () => {
       if (this.stopped || this.boundHubID() !== identity.hubID) throw unpaired();
@@ -679,7 +698,7 @@ export class DeviceService {
     const serialized = !context && (device === null || typeof input?.op === "string" && viewerOperationNeedsRelayLock(input.op));
     const result = await inOperation(null, () => serialized ? this.relay.run(execute) : execute());
     if (!result) return null;
-    const sealed = await seal(result);
+    const sealed = await seal(currentPhone && result.status === 400 && object(result.body)?.error === "设备操作无效" ? { ...result, phone_sync: 1 } : result);
     const delivered = result.status >= 200 && result.status < 300;
     if (before && delivered) {
       const current = deviceAccess(this.sql, device!);

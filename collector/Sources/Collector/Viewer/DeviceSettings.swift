@@ -430,7 +430,9 @@ struct DeviceSettingsRow: View {
           }
         }
         if !isCurrent {
-          Text(lastConnection).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+          Text(device.updateRequired == true
+            ? L10n.text(zh: "同步已暂停，请更新手机上的 Tacit", en: "Sync paused. Update Tacit on your phone.")
+            : lastConnection).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
         }
         if relayPending > 0 {
           Text(L10n.Settings.deviceRelayPending(relayPending))

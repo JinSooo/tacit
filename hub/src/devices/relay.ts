@@ -124,7 +124,8 @@ export class RelayService {
   private maintenance?: Promise<void>;
 
   constructor(private readonly hub: HubDB, private readonly keys: RelayKeyStorage, private readonly clock: () => number,
-              private readonly receive: Receive, private readonly seal: Seal) {
+              private readonly receive: Receive, private readonly seal: Seal,
+              private readonly phoneReady: (id: string) => boolean = () => false) {
     this.sql = hub.db;
   }
 
@@ -781,13 +782,15 @@ export class RelayService {
       else if (urgent) payload = projectionInvalidationSince(this.sql, cursor, head);
       else {
         const hint = { kind: "projection.hint", epoch: head.epoch, latest_seq: head.seq };
-        if (offline || cursor === 0) payload = hint;
+        // Before the first authenticated poll, send a wake-up hint, never a content delta.
+        const phone = box.device!.startsWith("android-");
+        if (offline || cursor === 0 || (phone && !this.phoneReady(box.device!))) payload = hint;
         else {
           const page = this.sql.transaction(() => new Projection(this.hub, now)
             // Past days are cut live inside this write lock: cut at most one, and leave the rest to the phone's own pull.
             .pull(box.device!, { cursor, epoch: head.epoch }, relayProjectionBytes, false, 1)).immediate();
           payload = page.reset ? { kind: "projection.reset", epoch: page.epoch } : page.more ? hint :
-            { kind: "projection.delta", epoch: page.epoch, from_seq: cursor, to_seq: page.cursor, changes: page.changes, more: page.more };
+            { kind: "projection.delta", ...(phone ? { phone_sync: 1 } : {}), epoch: page.epoch, from_seq: cursor, to_seq: page.cursor, changes: page.changes, more: page.more };
         }
       }
       if (Buffer.byteLength(JSON.stringify(payload)) > relayProjectionBytes) payload = { kind: "projection.reset", epoch: head.epoch };

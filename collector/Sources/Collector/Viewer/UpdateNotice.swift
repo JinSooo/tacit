@@ -264,7 +264,7 @@ enum UpdateSourceProbe {
 
   private static func speed(_ url: URL) async -> Double {
     let sample = 256 * 1024
-    let session = session(timeout: 3)
+    let session = URLSession(configuration: downloadProbeConfiguration(), delegate: UpdateProbeRedirects(), delegateQueue: nil)
     defer { session.invalidateAndCancel() }
     var request = URLRequest(url: url)
     request.setValue("bytes=0-\(sample - 1)", forHTTPHeaderField: "Range")
@@ -283,14 +283,24 @@ enum UpdateSourceProbe {
   }
 
   private static func session(timeout: TimeInterval) -> URLSession {
-    let config = URLSessionConfiguration.ephemeral
+    URLSession(configuration: configuration(.ephemeral, timeout: timeout), delegate: UpdateProbeRedirects(), delegateQueue: nil)
+  }
+
+  // Use the same persistent transport history as Sparkle, including previously advertised HTTP/3.
+  // A fresh ephemeral transport can pass the probe on a route that fails for the actual download.
+  static func downloadProbeConfiguration() -> URLSessionConfiguration {
+    configuration(.default, timeout: 3)
+  }
+
+  private static func configuration(_ config: URLSessionConfiguration, timeout: TimeInterval) -> URLSessionConfiguration {
+    config.httpShouldSetCookies = false
     config.httpCookieStorage = nil
     config.urlCredentialStorage = nil
     config.urlCache = nil
     config.timeoutIntervalForRequest = timeout
     config.timeoutIntervalForResource = timeout
     config.httpAdditionalHeaders = ["User-Agent": "Tacit"]
-    return URLSession(configuration: config, delegate: UpdateProbeRedirects(), delegateQueue: nil)
+    return config
   }
 }
 

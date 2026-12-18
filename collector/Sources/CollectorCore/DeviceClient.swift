@@ -570,6 +570,10 @@ public actor DeviceClient {
     return DeviceEnvelope.publicKeyBase64URL(key.publicKey)
   }
 
+  static func wireOperation(_ op: String, phone: Bool) -> String {
+    phone ? "phone/1/" + op : op
+  }
+
   /// 构造并加密一条设备请求信封（供 WebSocket 首帧 `events.subscribe` 或信箱上行复用）。
   public func makeSealedRequest(
     op: String,
@@ -583,7 +587,7 @@ public actor DeviceClient {
     let currentDeviceID = deviceID
     let privateKey = try resolvePrivateKey(createIfMissing: currentDeviceID == nil)
     return try DeviceEnvelope.makeRequest(
-      op: op,
+      op: Self.wireOperation(op, phone: currentDeviceID?.hasPrefix("android-") == true),
       body: body,
       deviceID: currentDeviceID,
       hubPublicKey: hubPublicKey,
@@ -637,7 +641,7 @@ public actor DeviceClient {
     let currentDeviceID = deviceID
     let privateKey = try resolvePrivateKey(createIfMissing: currentDeviceID == nil)
     func seal(_ payload: [String: DeviceJSON]) throws -> SealedDeviceRequest {
-      try DeviceEnvelope.makeRequest(op: op, body: payload, deviceID: currentDeviceID, hubPublicKey: hubPublicKey,
+      try DeviceEnvelope.makeRequest(op: Self.wireOperation(op, phone: currentDeviceID?.hasPrefix("android-") == true), body: payload, deviceID: currentDeviceID, hubPublicKey: hubPublicKey,
         senderPrivateKey: currentDeviceID == nil ? nil : privateKey, timestamp: clock())
     }
     var sealed = try seal(body)
@@ -659,7 +663,7 @@ public actor DeviceClient {
     let currentDeviceID = deviceID
     let privateKey = try resolvePrivateKey(createIfMissing: currentDeviceID == nil)
     let sealed = try DeviceEnvelope.makeRequest(
-      op: op,
+      op: Self.wireOperation(op, phone: currentDeviceID?.hasPrefix("android-") == true),
       body: body,
       deviceID: currentDeviceID,
       hubPublicKey: hubPublicKey,
@@ -709,7 +713,7 @@ public actor DeviceClient {
     let name = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !name.isEmpty, name.count <= 200 else { throw DeviceClientError.invalidRequest("设备名称无效") }
     return try DeviceEnvelope.makeRequest(
-      op: "pair", body: PairRequestBody(code: invitation.code,
+      op: wireOperation("pair", phone: platform == .android), body: PairRequestBody(code: invitation.code,
         device_pk: DeviceEnvelope.publicKeyBase64URL(publicKey), name: name, platform: platform.rawValue),
       deviceID: nil, hubPublicKey: try DeviceEnvelope.publicKey(base64URL: invitation.hubPublicKeyBase64URL),
       senderPrivateKey: nil, timestamp: timestamp

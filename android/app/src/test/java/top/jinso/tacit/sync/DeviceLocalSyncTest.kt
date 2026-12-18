@@ -61,7 +61,7 @@ class DeviceLocalSyncTest {
             steps += op
             when (op) {
                 "audio.sync" -> {
-                    if (body.has("device_local_audio")) throw DeviceStatus(400, op)
+                    assertTrue(body.getBoolean("device_local_audio"))
                     audio.getJSONObject("oldSync").getJSONObject("reply")
                 }
                 "audio.sync.ack" -> {
@@ -77,10 +77,10 @@ class DeviceLocalSyncTest {
             if (failSave) throw java.io.IOException("fixture: disk full")
         }
         assertTrue(runCatching { round(true) }.exceptionOrNull() is java.io.IOException)
-        assertEquals(listOf("audio.sync", "audio.sync", "save"), steps)
+        assertEquals(listOf("audio.sync", "save"), steps)
         steps.clear()
         round(false)
-        assertEquals(listOf("audio.sync", "audio.sync", "save", "audio.sync.ack"), steps)
+        assertEquals(listOf("audio.sync", "save", "audio.sync.ack"), steps)
     }
 
     @Test fun explicitCleanupAcceptsAnOffsetAndAcknowledgesTheOriginalTimestamp() {
@@ -91,28 +91,11 @@ class DeviceLocalSyncTest {
         assertEquals(timestamp, cleanup.ack().getString("purged_at"))
     }
 
-    @Test fun anOldHubThatRejectsTheFlagIsAskedOnceInTheOldShape() = runBlocking {
-        val newPull = wire.getJSONObject("newPull")
-        val legacyPull = wire.getJSONObject("legacyPull")
-        assertEquals(canonicalJson(newPull.getJSONObject("body")),
-            canonicalJson(summaryPullBody(1000, 2000, "")))
-        val sent = mutableListOf<JSONObject>()
-        val reply = sendWithCapability({ op, body ->
-            sent += body
-            assertEquals("conversations", op)
-            if (body.has("device_local_summary")) throw DeviceStatus(400, op)
-            legacyPull.getJSONObject("reply")
-        }, "conversations", newPull.getJSONObject("body"), "device_local_summary")
-        assertEquals(2, sent.size)
-        // Same window and terms hash; only the new property is dropped.
-        assertEquals(canonicalJson(JSONObject(newPull.getJSONObject("body").toString()).apply { remove("device_local_summary") }),
-            canonicalJson(sent[1]))
-        assertEquals(7, reply.getInt("summary_max_points"))
-
-        for (error in listOf(DeviceStatus(403, "audio.sync"), DeviceRemoved())) {
+    @Test fun cleanupNeverFallsBackToAnUnversionedRequest() = runBlocking {
+        for (error in listOf(DeviceStatus(400, "audio.sync"), DeviceStatus(403, "audio.sync"), DeviceRemoved())) {
             var calls = 0
             val thrown = runCatching {
-                sendWithCapability({ _, _ -> calls++; throw error }, "audio.sync", ExplicitCleanup.request(), "device_local_audio")
+                syncExplicitCleanup({ _, _ -> calls++; throw error }) { _, _ -> fail() }
             }.exceptionOrNull()
             assertSame(error, thrown)
             assertEquals(1, calls)

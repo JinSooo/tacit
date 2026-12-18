@@ -409,6 +409,7 @@
     <string name="sync_invite_for_computer">This invite is for a computer. On your computer, choose Add device, then Phone, to create another.</string>
     <string name="sync_invite_invalid">Invalid invite link. Scan the code or paste the link again.</string>
     <string name="sync_mac_busy">Your computer couldn\'t complete the sync. Try again later.</string>
+    <string name="sync_update_required">Sync paused. Update Tacit on your computer. Your phone will keep recording and sync when both devices are up to date.</string>
     <string name="sync_mac_rejected">Your computer could not complete the request. If this keeps happening, check the date and time on both devices.</string>
     <string name="sync_mac_unavailable">Can\'t reach your computer. Check Tacit on your computer and your network.</string>
     <string name="sync_network_mismatch">Your phone and computer may be on different networks</string>

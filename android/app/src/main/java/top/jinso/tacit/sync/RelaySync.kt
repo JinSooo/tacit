@@ -9,13 +9,6 @@ import java.security.MessageDigest
 internal const val DELIVERY_TTL = 86_400_000L
 private const val REPLY_WAIT = 20_000L
 
-private fun capabilityFlag(op: String): String? = when (op) {
-    "sync" -> "conversation_relisten".takeIf { PHONE_RELISTEN_ENABLED }
-    "audio.sync" -> "device_local_audio"
-    "conversations" -> "device_local_summary"
-    else -> null
-}
-
 /** Stored in the Keystore-protected Vault alongside the paired connection. */
 internal class RelayJournal(
     private val data: JSONObject,
@@ -99,10 +92,10 @@ internal class RelayJournal(
     }
 
     fun track(box: String, request: DeviceEnvelope.Request, op: String, ids: List<String>, cursor: Long?, bodyHash: String? = null,
-        guarded: Set<String> = emptySet(), legacy: Boolean = false) {
+        guarded: Set<String> = emptySet()) {
         entries.put(request.nonce, JSONObject().put("box", box).put("op", op).put("ids", JSONArray(ids))
             .put("guarded", guarded.takeIf { it.isNotEmpty() }?.let { JSONArray(it) })
-            .put("cursor", cursor).put("legacy", legacy.takeIf { it }).put("bodyHash", bodyHash)
+            .put("cursor", cursor).put("bodyHash", bodyHash)
             .put("at", now()).put("wire", request.json.toString(Charsets.UTF_8)))
         save()
     }
@@ -130,10 +123,10 @@ internal class RelayJournal(
         save()
     }
 
-    fun request(box: String, op: String, cursor: Long?, bodyHash: String? = null, legacy: Boolean = false): String? {
+    fun request(box: String, op: String, cursor: Long?, bodyHash: String? = null): String? {
         val nonce = deliveries().firstOrNull {
             val entry = entries.getJSONObject(it.nonce)
-            it.box == box && it.op == op && entry.optBoolean("legacy") == legacy &&
+            it.box == box && it.op == op && !entry.optBoolean("legacy") &&
                 (if (cursor == null) entry.isNull("cursor") else entry.getLong("cursor") == cursor)
         }?.nonce ?: return null
         if (bodyHash != null && entries.getJSONObject(nonce).optionalString("bodyHash") != bodyHash) {
@@ -261,6 +254,14 @@ internal class RelayExchange(
         val delivery = journal.delivery(mailbox.config.down, nonce) ?: return
         if (message == null) return // Keep waiting for an authenticated reply.
         val status = runCatching { message.integer("status") }.getOrNull() ?: return
+        if (message.requiresMacUpdate()) {
+            // Retire only this failed exchange. Its records still have no receipt in the Vault.
+            journal.remove(nonce)
+            // This is a reply to an envelope queued by our own previous installation.
+            // The computer already supports the new protocol, so the next send can proceed.
+            if (status == 426L && message.optJSONObject("body")?.optString("error") == "phone_update_required") return
+            throw DeviceStatus(426, delivery.op)
+        }
         if (status in 500..599 || delivery.ids.isNotEmpty()) {
             try {
                 val receipt = when {
@@ -297,11 +298,9 @@ internal class RelayExchange(
                 MessageDigest.getInstance("SHA-256").digest(body.toString().toByteArray(Charsets.UTF_8)).base64url()
             else -> null
         }
-        // Keep the original reply and the legacy retry separately while waiting for the latter's reply.
-        val legacy = capabilityFlag(op)?.let { !body.has(it) } == true
-        val id = journal.request(box, op, cursor, bodyHash, legacy) ?: run {
+        val id = journal.request(box, op, cursor, bodyHash) ?: run {
             if (journal.hasUnanswered(box, op)) throw RelayWaiting()
-            submit(protocol.request(op, body), op, emptyList(), cursor, bodyHash, legacy = legacy)
+            submit(protocol.request(op, body), op, emptyList(), cursor, bodyHash)
         }
         val existing = journal.reply(id)
         if (existing != null) return protocol.response(op, existing)
@@ -352,10 +351,10 @@ internal class RelayExchange(
     }
 
     private fun submit(request: DeviceEnvelope.Request, op: String, ids: List<String>, cursor: Long?, bodyHash: String? = null,
-        guarded: Set<String> = emptySet(), legacy: Boolean = false): String {
+        guarded: Set<String> = emptySet()): String {
         if (request.json.size > mailbox.messageBytes) throw EnvelopeTooLarge()
         // Record the nonce first so a crash or an ambiguous HTTP failure cannot cause immediate duplicate uploads.
-        journal.track(mailbox.config.down, request, op, ids, cursor, bodyHash, guarded, legacy)
+        journal.track(mailbox.config.down, request, op, ids, cursor, bodyHash, guarded)
         post(request, fresh = true)
         return request.nonce
     }

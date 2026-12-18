@@ -56,7 +56,7 @@ internal class OfflineSearchHub(private val clock: TimelineClock) : Closeable {
             val pairing = wire.isNull("device")
             val request = JSONObject(DeviceEnvelope.open(wire, DeviceEnvelope.REQUEST_INFO,
                 if (pairing) "" else device, hub, if (pairing) null else phoneKey))
-            val op = request.getString("op")
+            val op = request.getString("op").removePrefix("phone/1/")
             check(pairing == (op == "pair"))
             val status = when (op) {
                 "history.shared" -> historyStatus()

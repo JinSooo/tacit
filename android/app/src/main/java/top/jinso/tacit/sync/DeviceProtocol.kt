@@ -188,12 +188,23 @@ internal class DeviceClient(
     fun pair(invite: Invitation, phoneName: String): String = pairDevice(invite, keys, phoneName, ::send).id
 }
 
+// An authenticated old Mac rejects unknown operations before dispatch. Never retry a write unversioned.
+internal fun JSONObject.requiresMacUpdate(): Boolean =
+    optInt("status") == 426 || (optInt("status") == 400 && !has("phone_sync") &&
+        optJSONObject("body")?.optString("error") in setOf("设备操作无效", "配对信封只允许 pair"))
+
 internal class DeviceMessages(
     private val hub: String,
     private val keys: AsymmetricCipherKeyPair,
     private val device: String? = null,
 ) {
-    fun request(op: String, body: JSONObject) = DeviceEnvelope.request(device, hub, keys, op, body)
+    fun request(op: String, body: JSONObject) = DeviceEnvelope.request(device, hub, keys, "phone/1/$op", body)
+
+    // These two messages may outlive the pairing, so even a previous Mac must be able to finish them.
+    fun handover(op: String, body: JSONObject): DeviceEnvelope.Request {
+        require(op == "delete" || op == "leave")
+        return DeviceEnvelope.request(device, hub, keys, op, body)
+    }
 
     fun open(wire: ByteArray, nonce: String) = JSONObject(DeviceEnvelope.open(
         JSONObject(wire.toString(Charsets.UTF_8)), DeviceEnvelope.RESPONSE_INFO, nonce, keys, hub))
@@ -201,6 +212,7 @@ internal class DeviceMessages(
     fun response(op: String, message: JSONObject): JSONObject {
         val status = message.integer("status")
         require(status in 100..599)
+        if (message.requiresMacUpdate()) throw DeviceStatus(426, op)
         if (status == 401L && device != null) throw DeviceRemoved()
         if (op == ORGANIZE_TIMELINE_OP && status in setOf(400L, 403L, 404L)) throw OrganizeTimelineUnavailable()
         if (op == "ingest") singleIngestRefusal(status, message)?.let { return it }
@@ -337,16 +349,11 @@ internal inline fun pullChanges(send: (String, JSONObject) -> JSONObject,
     onLanguage: (String) -> Unit = {}, onAliases: (Boolean) -> Unit = {},
     noinline onRelisten: ((Boolean) -> Unit)? = null, apply: (List<RecordChange>) -> Unit) {
     var cursor = 0L
-    var requestRelisten = onRelisten != null
+    val requestRelisten = onRelisten != null
     do {
         val body = JSONObject().put("cursor", cursor).put("summary_exclusions", true).put("participant_aliases", 1)
         if (requestRelisten) body.put("conversation_relisten", 1)
-        val page = try { send("sync", body) } catch (error: DeviceStatus) {
-            if (error.status != 400 || !requestRelisten) throw error
-            requestRelisten = false
-            body.remove("conversation_relisten")
-            send("sync", body)
-        }
+        val page = send("sync", body)
         onRelisten?.invoke(requestRelisten && page.opt("conversation_relisten") == 1)
         val aliases = page.optInt("participant_aliases") == 1
         onAliases(aliases)

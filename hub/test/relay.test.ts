@@ -107,7 +107,7 @@ async function list(relay: RelayConfig, box = relay.down, token = relay.token) {
 }
 
 async function submit(relay: RelayConfig, phone: DeviceClient, op: string, body: object, ts: string, nonce = id(), message = nonce) {
-  const input = { op, body, ts, nonce };
+  const input = { op: phone.wireOperation(op, body), body, ts, nonce };
   const envelope = await phone.envelope(input);
   expect((await remote(relay, relay.up, "PUT", message, envelope)).status).toBe(201);
   return message;
@@ -309,6 +309,32 @@ test("a correction withdraws an unread legacy summary reply from a collect phone
     relay.stop(true);
   }
 });
+
+test("旧手机信箱暂停写入，更新后能补传，断开前已交付的删除仍生效", async () => {
+  const hub = await hubFixture(), relay = relayFixture();
+  try {
+    const phone = await hub.pair();
+    await configure(hub, relay.url);
+    const box = await deviceConfig(phone);
+    const old = async (op: string, body: object) => {
+      const nonce = id();
+      const envelope = await phone.envelope({ op, body, ts: hub.time(), nonce });
+      expect((await remote(box, box.up, "PUT", nonce, envelope)).status).toBe(201);
+      return reply(phone, box, nonce);
+    };
+    const record = fixture({ device: phone.device!, source: "android.audio", source_ref: "fixture-upgrade" });
+    const body = { records: [record] };
+    expect((await old("ingest", body)).status).toBe(426);
+    expect(hub.db.stored(record.id)).toBeNull();
+    expect((await reply(phone, box, await submit(box, phone, "ingest", body, hub.time()))).status).toBe(200);
+    expect(hub.db.stored(record.id)?.id).toBe(record.id);
+    expect((await old("delete", { ids: [record.id] })).status).toBe(200);
+    expect(hub.db.stored(record.id)).toBeNull();
+  } finally {
+    await hub.dispose();
+    await relay.stop();
+  }
+}, 20_000);
 
 test("管理令牌隔离，真实信箱上传、跨重启防重放并丢弃错投和错误消息编号", async () => {
   const hub = await hubFixture(), relay = relayFixture({ createCode: "fixture-code" });

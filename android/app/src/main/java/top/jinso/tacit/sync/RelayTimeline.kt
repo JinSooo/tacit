@@ -34,7 +34,8 @@ internal class RelayTimeline(
             state.remove("roleAt")
             pending.optJSONObject("relay")?.put("stale", true)
         }
-        timeline.push(message, view)
+        // An older Mac can push a delta without first receiving a versioned request.
+        if (kind != "projection.delta" || message.optInt("phone_sync") == 1) timeline.push(message, view)
         state.remove("retryAt")
         state.remove("retries")
         state.put("needsPull", true)
@@ -71,6 +72,7 @@ internal class RelayTimeline(
             }
         } catch (error: DeviceStatus) {
             when (error.status) {
+                426 -> throw error
                 403 -> role("collect")
                 409 -> retryPull()
                 // A busy or failing hub must not abort the whole mailbox drain and hold back recording uploads;

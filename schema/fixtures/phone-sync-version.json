@@ -1,0 +1,10 @@
+{
+  "mac": "0.30.0",
+  "android": "0.28.0",
+  "pair": "phone/1/pair",
+  "sync": "phone/1/sync",
+  "ingest": "phone/1/ingest",
+  "oldHub": {"status":400,"body":{"error":"设备操作无效"}},
+  "oldPair": {"status":400,"body":{"error":"配对信封只允许 pair"}},
+  "oldPhone": {"status":426,"body":{"error":"phone_update_required"}}
+}

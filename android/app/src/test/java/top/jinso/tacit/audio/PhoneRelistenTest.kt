@@ -98,25 +98,33 @@ class PhoneRelistenTest {
         }
     }
 
-    @Test fun pullsCapabilityOnlyWhenEnabledAndFallsBackForAnOlderHub() {
+    @Test fun pullsCapabilityOnlyWhenEnabledAndNeverRetriesARejectionWithoutTheFlag() {
         for ((enabled, echoed, rejectsFlag) in listOf(
             Triple(false, true, false), Triple(true, true, false), Triple(true, false, false), Triple(true, false, true),
         )) {
             val requests = mutableListOf<Boolean>()
             var supported: Boolean? = null
-            pullChanges({ op, body ->
-                assertEquals("sync", op)
-                val requested = body.opt("conversation_relisten") == 1
-                requests += requested
-                if (requested && rejectsFlag) throw DeviceStatus(400, op)
-                JSONObject("""{"cursor":0,"more":false,"changes":[]}""").apply {
-                    if (echoed) put("conversation_relisten", 1)
+            val refusal = runCatching {
+                pullChanges({ op, body ->
+                    assertEquals("sync", op)
+                    val requested = body.opt("conversation_relisten") == 1
+                    requests += requested
+                    if (requested && rejectsFlag) throw DeviceStatus(400, op)
+                    JSONObject("""{"cursor":0,"more":false,"changes":[]}""").apply {
+                        if (echoed) put("conversation_relisten", 1)
+                    }
+                }, onRelisten = if (enabled) { value -> supported = value } else null) {
+                    error("empty page should not apply changes")
                 }
-            }, onRelisten = if (enabled) { value -> supported = value } else null) {
-                error("empty page should not apply changes")
+            }.exceptionOrNull()
+            assertEquals(listOf(enabled), requests)
+            if (rejectsFlag) {
+                assertEquals(400, (refusal as DeviceStatus).status)
+                assertNull(supported)
+            } else {
+                assertNull(refusal)
+                assertEquals(if (enabled) echoed else null, supported)
             }
-            assertEquals(if (rejectsFlag) listOf(true, false) else listOf(enabled), requests)
-            assertEquals(if (enabled) echoed else null, supported)
         }
     }
 

@@ -57,7 +57,7 @@ class RelaySyncTest {
         val acceptedByHub = mutableListOf<String>()
         val client = DeviceClient(hubKey, phone, { wire ->
             val request = openRequest(wire)
-            assertEquals(PUBLISH_OPERATIONS, request.getString("op"))
+            assertEquals(PUBLISH_OPERATIONS, request.getString("op").removePrefix("phone/1/"))
             val body = request.getJSONObject("body")
             assertEquals("capture.state", body.getJSONArray("events").getJSONObject(3).getString("operation"))
             assertFalse(body.toString().contains("fixture raw record id"))
@@ -79,7 +79,7 @@ class RelaySyncTest {
         val ops = mutableListOf<String>()
         val client = DeviceClient(hubKey, phone, { wire ->
             val request = openRequest(wire)
-            val op = request.getString("op").also(ops::add)
+            val op = request.getString("op").removePrefix("phone/1/").also(ops::add)
             val reply = if (op == PUBLISH_OPERATIONS) JSONObject().put("status", 400) else receipt()
             DeviceHttpReply(200, seal(request.getString("nonce"), reply))
         }, "android-aebagbaf")
@@ -100,7 +100,7 @@ class RelaySyncTest {
         lateinit var body: JSONObject
         fake.onPut = { _, wire ->
             val request = openRequest(wire)
-            assertEquals(PUBLISH_OPERATIONS, request.getString("op"))
+            assertEquals(PUBLISH_OPERATIONS, request.getString("op").removePrefix("phone/1/"))
             body = request.getJSONObject("body")
             assertEquals("capture.state", body.getJSONArray("events").getJSONObject(3).getString("operation"))
             assertFalse(body.toString().contains("fixture raw record id"))
@@ -133,7 +133,7 @@ class RelaySyncTest {
         lateinit var published: JSONObject
         fake.onPut = { nonce, wire ->
             val request = openRequest(wire)
-            val op = request.getString("op").also(operations::add)
+            val op = request.getString("op").removePrefix("phone/1/").also(operations::add)
             if (op == OPERATION_CAPABILITIES) {
                 fake.down[nonce] = seal(nonce, JSONObject().put("status", 200)
                     .put("body", JSONObject().put("recent_events", 1)))
@@ -195,7 +195,7 @@ class RelaySyncTest {
         fake.onPut = { nonce, wire ->
             val request = JSONObject(DeviceEnvelope.open(JSONObject(wire.toString(Charsets.UTF_8)),
                 DeviceEnvelope.REQUEST_INFO, "android-aebagbaf", hub, DeviceEnvelope.public(phone).base64url()))
-            assertEquals("records.get", request.getString("op"))
+            assertEquals("records.get", request.getString("op").removePrefix("phone/1/"))
             assertFalse(request.getJSONObject("body").has("include_private"))
             if (++pages == 2) throw IOException("合成离线")
             val record = JSONObject().put("id", "raw").put("source", "mac.wechat")
@@ -276,7 +276,7 @@ class RelaySyncTest {
         val sent = mutableListOf<String>()
 
         init {
-            fake.onPut = { _, wire -> sent += openRequest(wire).getString("op") }
+            fake.onPut = { _, wire -> sent += openRequest(wire).getString("op").removePrefix("phone/1/") }
         }
 
         fun round() {
@@ -505,7 +505,7 @@ class RelaySyncTest {
             requests++
             val plaintext = JSONObject(DeviceEnvelope.open(JSONObject(request.json.toString(Charsets.UTF_8)),
                 DeviceEnvelope.REQUEST_INFO, "android-aebagbaf", hub, DeviceEnvelope.public(phone).base64url()))
-            assertEquals("projection.pull", plaintext.getString("op"))
+            assertEquals("projection.pull", plaintext.getString("op").removePrefix("phone/1/"))
             val body = plaintext.getJSONObject("body")
             assertEquals(0, body.getInt("cursor"))
             assertEquals(30, body.getInt("window_days"))
@@ -710,41 +710,25 @@ class RelaySyncTest {
         assertEquals(1, fake.puts.size)
     }
 
-    @Test fun legacyAudioCleanupFallbackSurvivesAReplyArrivingNextRound() = runBlocking {
-        capabilityFallbackSurvivesRestart("audio.sync", "device_local_audio", ExplicitCleanup.request())
-    }
-
-    @Test fun legacySummaryPullFallbackSurvivesAReplyArrivingNextRound() = runBlocking {
-        capabilityFallbackSurvivesRestart("conversations", "device_local_summary", summaryPullBody(0, now, "fixture"))
-    }
-
-    private suspend fun capabilityFallbackSurvivesRestart(op: String, flag: String, body: JSONObject) {
-        var legacyNonce: String? = null
-        fake.onPut = { nonce, wire ->
-            val request = openRequest(wire)
-            assertEquals(op, request.getString("op"))
-            val sent = request.getJSONObject("body")
-            if (sent.has(flag)) {
-                fake.down[nonce] = seal(nonce, JSONObject().put("status", 400))
-            } else {
-                assertEquals(JSONObject(body.toString()).apply { remove(flag) }.toString(), sent.toString())
-                assertNull("Only one legacy request should be posted", legacyNonce)
-                legacyNonce = nonce
-            }
+    @Test fun oldComputerPausesSyncAndUpgradeRetriesTheUnacknowledgedRequest() = runBlocking {
+        val sample = JSONObject(java.io.File("../../schema/fixtures/phone-sync-version.json").readText())
+        for (op in listOf("sync", "ingest", "pair")) {
+            val request = protocol.request(op, JSONObject())
+            assertEquals(sample.getString(op), openRequest(request.json).getString("op"))
+            val error = runCatching { protocol.response(op, sample.getJSONObject(if (op == "pair") "oldPair" else "oldHub")) }.exceptionOrNull()
+            assertEquals(SyncError.UPDATE_REQUIRED, syncError(requireNotNull(error), op == "pair"))
         }
-        fun exchange(): RelayExchange {
-            var clock = 0L
-            // One poll per send, with no delay when the legacy reply has not arrived.
-            return RelayExchange(protocol, journal(), fake.client(), { _, _ -> fail() }, waitMillis = 2, now = { clock++ })
-        }
-        val error = runCatching { sendWithCapability(exchange()::send, op, body, flag) }.exceptionOrNull()
-        assertNotNull("The legacy request should reach the mailbox before waiting", legacyNonce)
-        assertTrue(error is RelayWaiting)
-        val nonce = requireNotNull(legacyNonce)
-        fake.down[nonce] = seal(nonce, JSONObject().put("status", 200).put("body", JSONObject().put("legacy", true)))
-        repeat(2) {
-            assertTrue(sendWithCapability(exchange()::send, op, body, flag).getBoolean("legacy"))
-        }
+        fun exchange() = RelayExchange(protocol, journal(), fake.client(), { _, _ -> fail() })
+        val old = DeviceEnvelope.request("android-aebagbaf", hubKey, phone, "ingest", JSONObject())
+        journal().track(config.down, old, "ingest", listOf("queued-record"), null)
+        fake.down[old.nonce] = seal(old.nonce, sample.getJSONObject("oldPhone"))
+        exchange().drain()
+        assertNull(journal().delivery(config.down, old.nonce))
+        fake.onPut = { nonce, _ -> fake.down[nonce] = seal(nonce, sample.getJSONObject("oldHub")) }
+        val failure = runCatching { exchange().send("sync") }.exceptionOrNull()
+        assertEquals(SyncError.UPDATE_REQUIRED, syncError(requireNotNull(failure)))
+        fake.onPut = { nonce, _ -> fake.down[nonce] = seal(nonce, JSONObject().put("status", 200).put("body", JSONObject().put("cursor", 12))) }
+        assertEquals(12, exchange().send("sync").getInt("cursor"))
         assertEquals(2, fake.puts.size)
     }
 
@@ -811,7 +795,7 @@ class RelaySyncTest {
         fake.onPut = { nonce, wire ->
             val request = JSONObject(DeviceEnvelope.open(JSONObject(wire.toString(Charsets.UTF_8)),
                 DeviceEnvelope.REQUEST_INFO, "", hub, null))
-            assertEquals("pair", request.getString("op"))
+            assertEquals("pair", request.getString("op").removePrefix("phone/1/"))
             assertEquals(nonce, request.getString("nonce"))
             val body = JSONObject().put("device_id", "android-aebagbaf").put("hub_id", invite.hubId).put("relay", permanent.json())
             fake.down[nonce] = seal(nonce, JSONObject().put("status", 200).put("body", body))
@@ -968,7 +952,7 @@ class RelaySyncTest {
         }
 
         private fun reply(request: JSONObject): JSONObject {
-            val operation = request.getString("op").also(requests::add)
+            val operation = request.getString("op").removePrefix("phone/1/").also(requests::add)
             val body = when (operation) {
                 "conversations" -> JSONObject().put("conversations", JSONArray())
                 "conversations.put" -> {

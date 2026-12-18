@@ -187,7 +187,7 @@ async function isolated(l:Lab) {
 async function mailbox(client:DeviceClient,op:string,body:object) {
   const box = (await client.send<{relay:RelayConfig}>("relay",{})).body.relay;
   const nonce = randomBytes(16).toString("base64url");
-  const envelope = await client.envelope({op:"audio.cut."+op,ts:new Date().toISOString(),nonce,body:{v:1,...body}});
+  const envelope = await client.envelope({op:client.wireOperation("audio.cut."+op,body),ts:new Date().toISOString(),nonce,body:{v:1,...body}});
   const url = (name:string) => box.url+"/v1/spaces/"+box.space+"/boxes/"+name+"/messages/"+nonce;
   const headers = {authorization:"Bearer "+box.token,"content-type":"application/json"};
   expect((await fetch(url(box.up),{method:"PUT",headers,body:JSON.stringify(envelope)})).status).toBe(201);

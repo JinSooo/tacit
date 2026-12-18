@@ -264,7 +264,7 @@ internal class SyncCoordinator(
             val journal = RelayJournal(data, {})
             val mailbox = RelayMailbox(journal.active?.takeUnless { journal.disabled } ?: throw RelayWaiting(), rateLimit = relayBackoff)
             val protocol = DeviceMessages(data.getString("hubKey"), restoreKeys(data), destination.device)
-            handOver({ vault.pendingDeletes(destination, it) }) { ids -> mailbox.put(protocol.request("delete", deleteBody(ids))) }
+            handOver({ vault.pendingDeletes(destination, it) }) { ids -> mailbox.put(protocol.handover("delete", deleteBody(ids))) }
             val relay = RelayExchange(protocol, journal, mailbox, { _, _ -> })
             send = { op, body -> relay.sendTransient(op, body, originalRequests) }
         }
@@ -282,7 +282,7 @@ internal class SyncCoordinator(
         } catch (_: Exception) {
             if (relay != null) try {
                 RelayMailbox(relay, rateLimit = relayBackoff)
-                    .put(DeviceMessages(data.getString("hubKey"), restoreKeys(data), device).request("leave", JSONObject()))
+                    .put(DeviceMessages(data.getString("hubKey"), restoreKeys(data), device).handover("leave", JSONObject()))
             } catch (_: Exception) {
                 // Offline. The computer keeps listing this phone until someone removes it there.
             }
@@ -1385,6 +1385,7 @@ internal enum class SyncError(val label: Int, val waiting: Boolean = false) {
     PAIR_RELAY_FULL(R.string.sync_pair_relay_full),
     INVALID_ADDRESS(R.string.sync_invalid_address),
     MAC_BUSY(R.string.sync_mac_busy),
+    UPDATE_REQUIRED(R.string.sync_update_required),
     MAC_REJECTED(R.string.sync_mac_rejected),
     INVITE_INVALID(R.string.sync_invite_invalid),
     PAIR_FAILED(R.string.sync_pair_failed),
@@ -1399,6 +1400,7 @@ internal fun restoreSyncError(stored: String, chinese: top.jinso.tacit.i18n.UiSt
 }
 
 internal fun syncError(error: Throwable, pairing: Boolean = false): SyncError = when {
+    error is DeviceStatus && error.status == 426 -> SyncError.UPDATE_REQUIRED
     error is InviteExpired || (error is DeviceStatus && error.operation == "pair" && error.status == 403) ->
         SyncError.INVITE_EXPIRED
     error is InviteForComputer -> SyncError.INVITE_FOR_COMPUTER

@@ -666,7 +666,7 @@ private final class MockURLProtocol: URLProtocol, @unchecked Sendable {
 
   let keyStore = InMemoryDeviceKeyStore()
   let client = DeviceClient(invitation: invitation, keyStore: keyStore, transport: transport)
-  // 当前未改造的 hub/src/devices/service.ts 仅允许 platform = "android"（6.10 上线后放开 mac）。
+  // Exercise the phone channel separately from Mac viewer pairing.
   let paired = try await client.pair(invitation: invitation, deviceName: "Swift 端到端测试设备", platform: .android)
   #expect(paired.hubID == invitation.hubID)
   #expect(DeviceProtocol.isValidDeviceID(paired.deviceID))
@@ -703,5 +703,15 @@ private final class MockURLProtocol: URLProtocol, @unchecked Sendable {
       _ = try await client.send(op: "sync", body: ["cursor": .int(0)])
     }
     #expect(await client.isRemoved == true)
+  }
+}
+
+@Test func phoneAndMacUseDistinctOperations() throws {
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/phone-sync-version.json")
+  let sample = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+  for op in ["pair", "sync", "ingest"] {
+    #expect(DeviceClient.wireOperation(op, phone: true) == sample[op] as? String)
+    #expect(DeviceClient.wireOperation(op, phone: false) == op)
   }
 }

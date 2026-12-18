@@ -6,6 +6,8 @@ To record a conversation, [turn on recording](#2-turn-on-recording) and [confirm
 
 You can record, transcribe, search, and share conversations on your phone without a computer. Pair it with Tacit on a computer if you want a shared timeline. Original audio stays on the phone.
 
+**Sync requires Mac 0.30.0 and Android 0.28.0 or later.** Update the Mac first, then the phone. Each continues recording locally while sync is paused. Pending records sync after both updates without disconnecting or pairing again. Windows 0.4.1 is a security patch and cannot sync with Android 0.28.0.
+
 ## Use Android on its own
 
 These steps describe the current development build. See the [changelog](changelog.md) for changes in released versions.

@@ -53,6 +53,7 @@ struct DeviceSettings: Decodable {
     let pendingChanges: Int
     var role: Role?
     var manageShared: Bool?
+    var updateRequired: Bool?
 
     var displayRole: Role? {
       platform == "android" && role == .view && manageShared == true ? .manageShared : role

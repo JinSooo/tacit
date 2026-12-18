@@ -61,10 +61,15 @@ export class DeviceClient {
     });
   }
 
+  wireOperation(op: string, body: object) {
+    const phone = this.device === null ? "platform" in body && body.platform === "android" : this.device.startsWith("android-");
+    return phone ? "phone/1/" + op : op;
+  }
+
   async send<T = Record<string, unknown>>(op: string, body: object, options: Partial<Pick<DevicePlaintext, "ts" | "nonce">> & { signal?: AbortSignal } = {}) {
     const { signal, ...overrides } = options;
     signal?.throwIfAborted();
-    const input = { op, body, ts: new Date().toISOString(), nonce: randomBytes(16).toString("base64url"), ...overrides };
+    const input = { op: this.wireOperation(op, body), body, ts: new Date().toISOString(), nonce: randomBytes(16).toString("base64url"), ...overrides };
     const response = await this.post(await this.envelope(input), signal);
     if (response.status !== 200) {
       await response.body?.cancel();

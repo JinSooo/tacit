@@ -24,6 +24,7 @@ import { toLocalIso, ulid, validateRecord } from "../../packages/record/index.ts
 import { ANDROID_WECHAT_SOURCE, WINDOWS_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
 import phoneHistory from "../../schema/fixtures/phone-shared-text.json";
 import shared from "../../schema/fixtures/phone-shared-management.json";
+import phoneVersion from "../../schema/fixtures/phone-sync-version.json";
 import vectors from "../../schema/fixtures/device-envelope.json";
 import localAudio from "../../schema/fixtures/device-local-audio.json";
 import recentDiagnostics from "../../schema/fixtures/diagnostic-recent-events.json";
@@ -91,6 +92,33 @@ async function runningHub(beforeModelKeySet?: () => Promise<void>, ports?: { loc
     async dispose() { await server.stop(true); ctx.cleanup(); },
   };
 }
+
+test("incompatible phones cannot consume an invitation or change records, and an upgrade resumes the same pairing", async () => {
+  const hub = await runningHub();
+  try {
+    const invite = await hub.invite(), client = await DeviceClient.fromInvite(invite, hub.lan);
+    const raw = async (op: string, body: object) => {
+      const nonce = randomBytes(16).toString("base64url");
+      const response = await client.post(await client.envelope({ op, body, nonce, ts: new Date().toISOString() }));
+      return client.open<{ device_id?: string; error?: string }>(await response.json() as ResponseEnvelope, nonce);
+    };
+    const pair = await client.pairingBody(invite);
+    expect(await raw("pair", pair)).toEqual(phoneVersion.oldPhone);
+    const accepted = await raw(phoneVersion.pair, pair);
+    expect(accepted.status).toBe(200);
+    client.device = accepted.body.device_id!;
+    const record = fixture({ device: client.device, source: "manual.note" });
+    const records = { records: [record] };
+    expect(await raw("ingest", records)).toEqual(phoneVersion.oldPhone);
+    expect(hub.db.stored(record.id)).toBeNull();
+    const state = async () => (await (await hub.settings()).json() as {devices: object[]}).devices;
+    expect(await state()).toContainEqual(expect.objectContaining({ id: client.device, update_required: true }));
+    expect((await raw(phoneVersion.sync, { cursor: 0 })).status).toBe(200);
+    expect(await state()).not.toContainEqual(expect.objectContaining({ update_required: true }));
+    expect((await raw(phoneVersion.ingest, records)).status).toBe(200);
+    expect(hub.db.stored(record.id)?.id).toBe(record.id);
+  } finally { await hub.dispose(); }
+});
 
 test("来源提示按已配对的 Mac 身份返回，本机 HTTP 可单独查自己的来源", async () => {
   const hub = await runningHub();
@@ -788,7 +816,7 @@ test("直连原文解密后设备凭据已被换掉，不返回内容也不占�
   try {
     const viewer = await hub.pair("view", "android");
     const nonce = randomBytes(16).toString("base64url");
-    const envelope = await viewer.envelope({ op: "records.list", body: {}, nonce, ts: new Date().toISOString() });
+    const envelope = await viewer.envelope({ op: "phone/1/records.list", body: {}, nonce, ts: new Date().toISOString() });
     const seal = suite.createSenderContext.bind(suite);
     const change = spyOn(suite, "createSenderContext").mockImplementationOnce(async params => {
       const response = await seal(params);

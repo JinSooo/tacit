@@ -21,9 +21,7 @@ internal data class ExplicitCleanup(val purgeBefore: String?, val deleted: List<
     val isEmpty: Boolean get() = purgeBefore == null && deleted.isEmpty()
 
     companion object {
-        /** The new request; an older hub that rejects it is asked again with [LEGACY_REQUEST]. */
         fun request(): JSONObject = JSONObject().put("device_local_audio", true)
-        val LEGACY_REQUEST: JSONObject get() = JSONObject()
 
         fun parse(body: JSONObject): ExplicitCleanup {
             val purge = body.optionalString("purge_before")
@@ -42,23 +40,10 @@ internal suspend fun syncExplicitCleanup(
     send: suspend (String, JSONObject) -> JSONObject,
     apply: (Instant?, Set<String>) -> Unit,
 ) {
-    val cleanup = ExplicitCleanup.parse(sendWithCapability(send, "audio.sync", ExplicitCleanup.request(), "device_local_audio"))
+    val cleanup = ExplicitCleanup.parse(send("audio.sync", ExplicitCleanup.request()))
     if (cleanup.isEmpty) return
     apply(cleanup.cutoff, cleanup.deleted.toSet())
     check(send("audio.sync.ack", cleanup.ack()).get("acknowledged") == true)
-}
-
-/**
- * Sends a read-only request that carries one new capability flag. Only an explicit rejection of the request
- * (400) is retried once without the flag, keeping every other field; removal, auth and network errors pass through.
- */
-internal suspend fun sendWithCapability(
-    send: suspend (String, JSONObject) -> JSONObject, op: String, body: JSONObject, flag: String,
-): JSONObject = try {
-    send(op, body)
-} catch (error: DeviceStatus) {
-    if (error.status != 400 || !body.has(flag)) throw error
-    send(op, JSONObject(body.toString()).apply { remove(flag) })
 }
 
 internal fun summaryUploadBody(connection: JSONObject, summarizing: Boolean, summaries: List<ConversationSummary>): JSONObject {
@@ -83,7 +68,7 @@ internal suspend fun syncSummaryOperations(
 
     // Learn what this hub accepts before any upload can be acknowledged with fewer points.
     try {
-        receiveSummaries(sendWithCapability({ op, body -> sendAndLearn(op, body) }, "conversations", pullBody, "device_local_summary"))
+        receiveSummaries(sendAndLearn("conversations", pullBody))
         uploadSummaries(::sendAndLearn)
     } catch (error: Exception) {
         if (!ignoreSummaryError(error, relay)) throw error
@@ -91,7 +76,7 @@ internal suspend fun syncSummaryOperations(
 }
 
 private fun ignoreSummaryError(error: Exception, relay: Boolean): Boolean {
-    // Older Macs do not have these operations. A mailbox transport failure still ends the round.
+    if (error is DeviceStatus && error.status == 426) return false
     if (error is CancellationException || error is DeviceRemoved) return false
     return !relay || (error is DeviceStatus && error.status in setOf(400, 404))
 }
