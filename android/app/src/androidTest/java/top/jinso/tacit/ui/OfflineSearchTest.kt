@@ -158,6 +158,40 @@ class OfflineSearchTest {
         assertNull(vault.syncConnection()?.opt("error"))
     }
 
+    /** Disconnecting used to drop the queue, so a recording deleted offline stayed searchable on the computer. */
+    @Test fun disconnectingTellsTheComputerAboutOfflineDeletionsBeforeLeaving() = runBlocking(Dispatchers.IO) {
+        val now = clock.now.toEpochMilli()
+        fun record(ref: String) = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "对话", "我：展品已经到齐。", now - 5000, now,
+            sourceRef = ref, method = "asr")))
+        val deleted = listOf(record("test-shelf"), record("test-drawer"))
+        sync.run(retry = false)
+        assertEquals(deleted.toSet(), hub.uploads.map { it.getString("id") }.toSet())
+        hub.close()
+        deleted.forEach(vault::delete)
+
+        assertFalse("The computer is out of reach and must not be forgotten yet", sync.disconnect())
+        assertNotNull(vault.syncConnection())
+
+        hub.restart()
+        assertTrue(sync.disconnect())
+        assertNull(vault.syncConnection())
+        withTimeout(10_000) { while ("leave" !in hub.farewells) kotlinx.coroutines.delay(20) }
+        assertEquals(deleted.toSet(), hub.farewells.dropLast(1).toSet())
+        assertEquals("leave", hub.farewells.last())
+    }
+
+    @Test fun disconnectingAnywayLeavesOfflineDeletionsOnTheComputer() = runBlocking(Dispatchers.IO) {
+        val now = clock.now.toEpochMilli()
+        val deleted = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "对话", "我：展品已经到齐。", now - 5000, now,
+            sourceRef = "test-shelf", method = "asr")))
+        sync.run(retry = false)
+        hub.close()
+        vault.delete(deleted)
+        assertTrue(sync.disconnect(leaveDeletes = true))
+        assertNull(vault.syncConnection())
+        assertNull(vault.get(deleted))
+    }
+
     @Test fun refreshingAMixedSegmentFetchesOnlyTheMissingComputerOriginalOnce() = runBlocking {
         val now = clock.now.toEpochMilli()
         val local = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "对话", "我：展品已经到齐。", now - 5000, now,

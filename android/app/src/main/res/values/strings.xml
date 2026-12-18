@@ -148,6 +148,9 @@
     <string name="deleted_record_corrections">Record and corrections deleted</string>
     <string name="disconnect">Disconnect</string>
     <string name="disconnect_confirm">Disconnect</string>
+    <string name="disconnect_deletes_confirm">Disconnect anyway</string>
+    <string name="disconnect_deletes_message">If you disconnect now, what you deleted stays on the computer.</string>
+    <string name="disconnect_deletes_title">Some deletions haven\'t reached the computer</string>
     <string name="disconnect_message">Disconnecting removes the shared timeline and access to computer originals, while keeping this phone\'s settings, voices, recordings, transcripts, and summaries.</string>
     <string name="disconnect_title">Disconnect?</string>
     <string name="download_percent">%1$d%%</string>

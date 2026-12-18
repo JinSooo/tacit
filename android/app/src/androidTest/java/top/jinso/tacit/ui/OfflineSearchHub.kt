@@ -23,6 +23,7 @@ internal class OfflineSearchHub(private val clock: TimelineClock) : Closeable {
     val questions = CopyOnWriteArrayList<String>()
     val uploads = CopyOnWriteArrayList<JSONObject>()
     val originalRequests = CopyOnWriteArrayList<List<String>>()
+    val farewells = CopyOnWriteArrayList<String>()
     @Volatile var onCleanup: () -> Unit = {}
     @Volatile var audioAckStatus: () -> Int = { 200 }
     @Volatile var phoneRecord: String? = null
@@ -145,6 +146,11 @@ internal class OfflineSearchHub(private val clock: TimelineClock) : Closeable {
             uploads.addAll(batch)
             JSONObject().put("accepted", batch.size).put("duplicates", 0).put("rejected", JSONArray())
         }
+        "delete" -> body.getJSONArray("ids").strings().let { ids ->
+            farewells.addAll(ids)
+            JSONObject().put("deleted", ids.size)
+        }
+        "leave" -> JSONObject().put("deleted", true).also { farewells += op }
         "conversations", OPERATION_CAPABILITIES -> JSONObject()
         "conversations.put" -> JSONObject("""{"saved":[],"stale":[]}""")
         PUBLISH_OPERATIONS -> JSONObject().put("accepted", body.getJSONArray("events").length())

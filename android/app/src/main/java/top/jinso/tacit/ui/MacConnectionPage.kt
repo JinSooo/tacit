@@ -188,6 +188,7 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
     var tailscaleOpen by rememberSaveable { mutableStateOf(false) }
     var mailboxOpen by rememberSaveable { mutableStateOf(false) }
     var confirmDisconnect by rememberSaveable { mutableStateOf(false) }
+    var confirmLeaveDeletes by rememberSaveable { mutableStateOf(false) }
     var methodsOpen by rememberSaveable { mutableStateOf(false) }
     val form: @Composable (MacStatus?, Modifier) -> Unit = { current, modifier ->
         Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -334,10 +335,25 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                         TextAction(strings.text(R.string.disconnect_confirm), {
                             app.recentOperations.record(DiagnosticButton.DEVICE_DISCONNECT)
                             confirmDisconnect = false
-                            action { app.sync.disconnect(); address = null; expanded = false }
+                            action {
+                                if (app.sync.disconnect()) { address = null; expanded = false }
+                                else confirmLeaveDeletes = true
+                            }
                         }, enabled = !busy, color = tacitColors.attention)
                     },
                     dismissButton = { TextAction(strings.text(R.string.cancel), { confirmDisconnect = false }) },
+                )
+                if (confirmLeaveDeletes) TacitDialog(
+                    onDismissRequest = { confirmLeaveDeletes = false },
+                    title = { Text(strings.text(R.string.disconnect_deletes_title)) },
+                    text = { Text(strings.text(R.string.disconnect_deletes_message)) },
+                    confirmButton = {
+                        TextAction(strings.text(R.string.disconnect_deletes_confirm), {
+                            confirmLeaveDeletes = false
+                            action { app.sync.disconnect(leaveDeletes = true); address = null; expanded = false }
+                        }, enabled = !busy, color = tacitColors.attention)
+                    },
+                    dismissButton = { TextAction(strings.text(R.string.cancel), { confirmLeaveDeletes = false }) },
                 )
             }
             // 被 Mac 移除后不想再连回去时，能清掉旧连接回到手机单独用，不然首页一直挂着提示。

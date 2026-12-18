@@ -217,25 +217,67 @@ internal class SyncCoordinator(
     /**
      * The phone forgets the connection first. Telling the computer is best effort: it can still remove the phone itself.
      * Only what came from the computer goes; recordings, voices, retention, text and the phone's summaries stay.
+     * Deletions the computer has not heard of come first. If they cannot be handed over the phone stays connected and
+     * this returns false; with [leaveDeletes] it disconnects anyway and those records stay on the computer.
      */
-    suspend fun disconnect() = withContext(Dispatchers.IO) {
+    suspend fun disconnect(leaveDeletes: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             // Keep the connection if its old audio settings or first pairing receipt still need to be saved.
             audio.consumePendingSeed()
             val previous = vault.syncConnection()?.takeUnless { it.optBoolean("removed") }
+            val told = if (previous == null || leaveDeletes) true else try {
+                handOverDeletes(previous)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: DeviceRemoved) {
+                true // The computer already dropped this phone and takes nothing more from it.
+            } catch (_: Exception) {
+                return@withContext false
+            }
             timeline.clear()
             vault.saveSyncConnection(null)
             app.prefs.hubLanguage = null
             SyncWorker.cancel(app)
             timelineWorkerScheduled = false
-            if (previous != null) farewells.launch { leave(previous) }
+            if (previous != null) farewells.launch { leave(previous, mailboxOnly = !told) }
+            true
         }
     }
 
-    private suspend fun leave(data: JSONObject) {
+    /**
+     * Disconnecting drops the queue, so every waiting deletion goes first, even one an earlier round left in a mailbox.
+     * True when the computer answered or nothing was waiting, false when its mailbox holds them.
+     */
+    private suspend fun handOverDeletes(data: JSONObject): Boolean {
+        val destination = requireNotNull(data.liveDestination())
+        fun sharedDeletes() = vault.pendingSharedWrites(limit = Int.MAX_VALUE).any { it.isDeletion }
+        if (vault.pendingDeletes(destination).isEmpty() && !sharedDeletes()) return true
+        val origin = try { findOrigin(data, networkBudget(), forceProbe = true) } catch (_: MacUnavailable) { null }
+        val send: TimelineRequest
+        if (origin != null) {
+            val client = deviceClient(data, origin, networkBudget())
+            handOver({ vault.pendingDeletes(destination, it) }) { ids ->
+                confirmDeletes(destination, ids, client.send("delete", deleteBody(ids)))
+            }
+            send = client::send
+        } else {
+            val journal = RelayJournal(data, {})
+            val mailbox = RelayMailbox(journal.active?.takeUnless { journal.disabled } ?: throw RelayWaiting(), rateLimit = relayBackoff)
+            val protocol = DeviceMessages(data.getString("hubKey"), restoreKeys(data), destination.device)
+            handOver({ vault.pendingDeletes(destination, it) }) { ids -> mailbox.put(protocol.request("delete", deleteBody(ids))) }
+            val relay = RelayExchange(protocol, journal, mailbox, { _, _ -> })
+            send = { op, body -> relay.sendTransient(op, body, originalRequests) }
+        }
+        while (sharedDeletes()) if (!flushSharedWrites(data, send)) throw RelayWaiting()
+        return origin != null
+    }
+
+    private suspend fun leave(data: JSONObject, mailboxOnly: Boolean) {
         val device = data.getString("device")
         val relay = RelayJournal(data, {}).let { it.active?.takeUnless { _ -> it.disabled } }
         try {
+            // Leaving removes the mailbox, so it must arrive behind the deletions waiting there.
+            if (mailboxOnly) throw RelayWaiting()
             deviceClient(data, findOrigin(data, networkBudget(), forceProbe = true), networkBudget()).send("leave")
         } catch (_: Exception) {
             if (relay != null) try {
@@ -1289,6 +1331,17 @@ internal class SyncCoordinator(
 }
 
 internal class InvalidMacAddress : Exception()
+
+/** Repeats until nothing is left to send; a queue that is not confirmed row by row reports what it already handed over. */
+internal suspend fun handOver(pending: (Set<String>) -> List<String>, send: suspend (List<String>) -> Unit) {
+    val handed = mutableSetOf<String>()
+    while (true) {
+        val ids = pending(handed)
+        if (ids.isEmpty()) return
+        send(ids)
+        handed += ids
+    }
+}
 
 /** What a new phone asks for: only the point limit and optional terms, never the computer's summaries. */
 internal fun summaryPullBody(from: Long, to: Long, knownTermsHash: String?): JSONObject =
