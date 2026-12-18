@@ -13,6 +13,7 @@ import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.data.MAX_AUDIO_RETENTION_DAYS
 import java.text.NumberFormat
 import java.time.Instant
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -38,6 +39,19 @@ internal class UiFormat(
         lang == AppLang.ZH || use24Hour -> if (seconds) "HH:mm:ss" else "HH:mm"
         else -> if (seconds) "h:mm:ss a" else "h:mm a"
     })
+
+    // Stored transcript clocks are wall times, with no date or time zone to convert.
+    private val transcriptTime = DateTimeFormatter.ofPattern("h:mm:ss a", locale)
+    fun transcriptClock(value: String): String = if (lang == AppLang.ZH || use24Hour) value
+        else LocalTime.parse(value).format(transcriptTime)
+
+    fun transcriptTimes(text: String): String {
+        if (lang == AppLang.ZH || use24Hour) return text
+        return text.split('\n').joinToString("\n") { line ->
+            val clock = transcriptClockLabel(line) ?: return@joinToString line
+            line.replaceFirst("[$clock]", "[${transcriptClock(clock)}]")
+        }
+    }
 
     fun calendarDate(time: Long, year: Boolean): String =
         date(time, strings.text(if (year) R.string.date_with_year else R.string.date_without_year))

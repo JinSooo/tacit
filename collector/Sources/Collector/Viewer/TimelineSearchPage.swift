@@ -49,7 +49,7 @@ struct TimelineSearchPage: View {
   private var reading: TimelineSearchReading { store.reading.state { TimelineSearchReading() } }
   private var result: Results? { reading.visibleResult(revision: store.revision, binding: store.api.currentBinding) }
   private var askScope: AskScope {
-    AskScope(filter: reading.filter, markedOnly: reading.markedOnly, revision: store.revision, binding: store.api.currentBinding)
+    AskScope(search: query, filter: reading.filter, markedOnly: reading.markedOnly, revision: store.revision, binding: store.api.currentBinding)
   }
 
   private var query: String { store.timelineSearch.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -728,6 +728,17 @@ enum SearchResultRow: Identifiable {
       return SearchSnippet.forSearchResult(match.text, query: query) ?? SearchSnippet.browsingPreview(match.text)
     }
     let raw = record.body ?? record.searchSnippet.map { $0.before + $0.match + $0.after } ?? ""
+    // OCR lines often come from unrelated columns. Select the hit before flattening whitespace.
+    if !query.isEmpty, ["mac.screen", "windows.screen"].contains(record.source), record.corrects == nil {
+      if record.body == nil {
+        // A truncated remote excerpt has already lost the line breaks.
+        return SearchSnippet.forSearchResult(record.title, query: query)
+          ?? record.searchSnippet.flatMap { SearchSnippet.forSearchResult($0.match, query: query) }
+      }
+      guard let hit = SearchSnippet.hitRange(in: raw, query: query) else { return nil }
+      let line = raw[raw.lineRange(for: hit.lowerBound..<hit.lowerBound)]
+      return SearchSnippet.forSearchResult(String(line), query: query)
+    }
     let body = spokenExcerptText(record, raw: raw)
     // 只摘命中的那一次发言：去掉标记后把两个人的话接成一句，读起来像同一个人说的。
     let turns = record.body == nil ? [] : SpokenExcerpt.turns(raw, source: excerptSource(record))

@@ -1,5 +1,17 @@
 [
   {
+    "name": "check a later date even when the cited date looks settled",
+    "question": "上线日期最后定在哪一天？", "claim": "上线日期定 20 日。", "answer": "上线改到 23 日",
+    "groups": [{"text": "上线改到 23 日，确认了。", "count": 1}, {"text": "上线日期定 20 日。", "count": 1}, {"text": "上线私密内容。", "count": 1, "private": true}],
+    "queries": ["上线 日期"], "more": [], "decisionLookup": "上线", "expected": ["上线日期定 20 日", "上线改到 23 日"], "count": 2
+  },
+  {
+    "name": "keep the project when checking a tentative date for cancellation",
+    "question": "青桥上线日期确定了吗？", "claim": "青桥上线日期暂定 22 日。", "answer": "青桥上线已取消",
+    "groups": [{"text": "海外版上线改到 28 日。", "count": 1}, {"text": "青桥上线已取消。", "count": 1}, {"text": "青桥上线日期暂定 22 日。", "count": 3}],
+    "queries": ["青桥 上线 日期"], "more": [], "decisionLookup": "青桥 上线", "expected": ["青桥上线已取消"], "count": 4
+  },
+  {
     "name": "retain a batch number even when it occurs in the earlier notice",
     "question": "折页全部送到了吗？", "answer": "今天到了",
     "groups": [{"text": "灯塔折页配色讨论", "count": 6}, {"text": "灯塔折页第二批今天到了。", "count": 1}, {"text": "灯塔折页第二批延期，没送到。", "count": 1}],

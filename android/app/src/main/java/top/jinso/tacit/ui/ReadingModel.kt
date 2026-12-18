@@ -3,13 +3,24 @@ package top.jinso.tacit.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import top.jinso.tacit.audio.AudioSpeaker
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.data.ConversationSummary
 
-/** What is open on top of the tabs; kept in memory, never in the persisted instance-state Bundle. */
-class ReadingModel : ViewModel() {
+/** Only a local anchor survives process death. Never save records, queries or draft edits. */
+class ReadingModel(private val saved: SavedStateHandle = SavedStateHandle()) : ViewModel() {
+    private var pendingAnchor = saved.get<String>("conversationAnchor")
+
+    internal fun restoreConversation(rows: List<AudioConversationRow>, hidden: Set<String>) {
+        val anchor = pendingAnchor ?: return
+        val row = rows.singleOrNull { it.records.firstOrNull()?.anchor() == anchor }
+        conversation = row?.records?.takeIf { records -> records.none { it.id in hidden } }.orEmpty()
+    }
+
+    private fun HistoryRecord.anchor() = "$sensitivity:$id"
+
     var detail by mutableStateOf<HistoryRecord?>(null)
     private var openConversation by mutableStateOf<List<HistoryRecord>>(emptyList())
     internal var segmentSession by mutableStateOf<SegmentDeleteSession?>(null)
@@ -31,6 +42,8 @@ class ReadingModel : ViewModel() {
             // A rotation keeps the reading model. Leaving the page or removing a record
             // drops the draft and its revision without writing either into saved state.
             if (records.map { it.id } != openConversation.map { it.id }) transcriptEdits = TranscriptEdits()
+            pendingAnchor = null
+            saved["conversationAnchor"] = records.firstOrNull()?.anchor()
             openConversation = records
         }
     internal var search by mutableStateOf<ConversationSearchState?>(null)

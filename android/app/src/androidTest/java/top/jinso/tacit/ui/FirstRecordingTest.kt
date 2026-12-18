@@ -51,7 +51,7 @@ class FirstRecordingTest {
                             opened.isNotEmpty() -> {
                                 val transcript = ConversationTranscript(opened.single(), opened.single())
                                 for (index in transcript.lines.indices) {
-                                    ConversationOriginalLine(originalSourceText(transcript.displayLine(index), uiFormat().lang, labels, null))
+                                    ConversationOriginalLine(originalSourceText(transcript.displayLine(index), uiFormat().lang, labels, null, uiFormat()))
                                 }
                             }
                             notice is RecordingNotice.Problem && notice.start ->

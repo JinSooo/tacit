@@ -27,6 +27,16 @@ class UiFormatTest {
 
     private val chinese = UiFormat(TestStrings(AppLang.ZH), AppLang.ZH, use24Hour = false)
 
+    @Test fun recordedClocksUseTheHeaderConventionWithoutChangingSpokenText() {
+        val strings = TestStrings(AppLang.EN)
+        val format = UiFormat(strings, AppLang.EN, false)
+        val raw = "[13:10:00] Me: read [13:10:00]\n[00:01:02] OK\n[28:00:00] invalid"
+        assertEquals("1:10:00 PM", format.transcriptClock("13:10:00"))
+        assertEquals("[1:10:00 PM] Me: read [13:10:00]\n[12:01:02 AM] OK\n[28:00:00] invalid", format.transcriptTimes(raw))
+        assertEquals(raw, UiFormat(strings, AppLang.EN, true).transcriptTimes(raw))
+        assertEquals(raw, chinese.transcriptTimes(raw))
+    }
+
     @Test fun englishLabelsHandleClockWidthDurationsAndPlurals() {
         val strings = TestStrings(AppLang.EN)
         val format = UiFormat(strings, AppLang.EN, use24Hour = false)

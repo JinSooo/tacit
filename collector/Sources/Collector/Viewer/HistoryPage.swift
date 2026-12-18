@@ -13,6 +13,7 @@ struct HistoryPage<Header: View>: View {
   @FocusState private var listFocused: Bool
   @State private var picked: String?
   @State private var scrollTarget: String?
+  @State private var measuringRow: String?
   /// 要滚到的那句聊天。每句话读到正文才出现，出现后再滚过去。
   @State private var awaitedMessage: String?
 
@@ -102,8 +103,17 @@ struct HistoryPage<Header: View>: View {
             // 列表换日、折叠行展开和右栏出现都会重排。等这次布局把目标行交给滚动视图再定位。
             guard let target, target == scrollTarget, selection != nil else { return }
             scrollTarget = nil
+            // LazyVStack estimates offscreen heights. Check the actual row after the jump.
+            measuringRow = target == selectedRowID() ? target : nil
             proxy.scrollTo(target, anchor: .center)
           })
+      }
+      .onPreferenceChange(HistoryJumpRow.self) { measured in
+        // The first reported frame may still be centered before the surrounding
+        // rows finish measuring. Only spend the correction on a clipped frame.
+        guard let measured, measured.id == measuringRow, measured.clipped else { return }
+        measuringRow = nil
+        proxy.scrollTo(measured.id, anchor: .center)
       }
       .scrollContentBackground(.hidden)
       .background(Palette.paper)
@@ -112,6 +122,7 @@ struct HistoryPage<Header: View>: View {
       .focusEffectDisabled()
       .onAppear { listFocused = true }
       .onKeyPress(keys: [.upArrow, .downArrow, .return, .space], action: navigate)
+      .onChange(of: selection) { _, _ in measuringRow = nil }
       .onChange(of: picked) { _, id in
         guard let id else { return }
         Motion.animate(Motion.quick) { proxy.scrollTo(id, anchor: reading.position.isPastTitle ? .center : nil) }
@@ -188,6 +199,7 @@ struct HistoryPage<Header: View>: View {
   private func cancelReveal() {
     if Calendar.current.isDate(store.reviewDay ?? .now, inSameDayAs: day) { store.historyFocus = nil }
     scrollTarget = nil
+    measuringRow = nil
     awaitedMessage = nil
   }
 
@@ -412,6 +424,7 @@ struct HistoryPage<Header: View>: View {
       selectRow(.segment(block.id))
     }
     .padding(.horizontal, HistoryLayout.inset)
+    .background { measureJump(block.id) }
     .id(block.id)
     if expanded.contains(block.id), isChat(block) {
       SegmentChat(records: block.records, selected: selectedRecord ?? picked, awaited: $awaitedMessage, arrived: {
@@ -428,10 +441,22 @@ struct HistoryPage<Header: View>: View {
           selectRow(.record(run.newest.id))
         }
         .padding(.horizontal, HistoryLayout.inset)
+        .background { measureJump(run.id) }
         .id(run.id)
         .transition(.reveal)
       }
       Color.clear.frame(height: 8).transition(.identity)
+    }
+  }
+
+  @ViewBuilder private func measureJump(_ id: String) -> some View {
+    if measuringRow == id {
+      GeometryReader { geometry in
+        if let viewport = geometry.bounds(of: .scrollView) {
+          Color.clear.preference(key: HistoryJumpRow.self, value: .init(id: id,
+            frame: geometry.frame(in: .scrollView), height: viewport.height))
+        }
+      }
     }
   }
 
@@ -749,4 +774,17 @@ enum HistoryLayout {
   static func rowGutter(_ scale: CGFloat) -> CGFloat { rowGap + markerWidth(scale) + rowGap }
 
   static let inset: CGFloat = 44
+}
+
+enum HistoryJumpRow: PreferenceKey {
+  struct Measurement: Equatable {
+    let id: String
+    let frame: CGRect
+    let height: CGFloat
+    var clipped: Bool { frame.minY < 0 || frame.maxY > height - 8 }
+  }
+  static let defaultValue: Measurement? = nil
+  static func reduce(value: inout Measurement?, nextValue: () -> Measurement?) {
+    value = value ?? nextValue()
+  }
 }

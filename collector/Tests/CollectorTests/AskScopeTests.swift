@@ -17,8 +17,8 @@ import XCTest
     let first = try XCTUnwrap(TimelineDay.date("2026-10-31"))
     let last = try XCTUnwrap(TimelineDay.date("2026-11-01"))
     let filter = TimelineSearchReading.Filter(days: first...last, source: "manual.note")
-    let selected = AskScope(filter: filter, markedOnly: true, revision: 1, binding: route)
-    let all = AskScope(filter: .init(), markedOnly: false, revision: 1, binding: route)
+    let selected = AskScope(search: "Which version?", filter: filter, markedOnly: true, revision: 1, binding: route)
+    let all = AskScope(search: "New search", filter: .init(), markedOnly: false, revision: 1, binding: route)
     var requests: [[String: DeviceJSON]] = []
     let api = HubAPI(base: { URL(string: "https://fixture.invalid")! }, token: { nil }, deviceAction: { op, body, _, binding in
       XCTAssertEqual(op, "ask")
@@ -46,7 +46,9 @@ import XCTest
         XCTAssertEqual(body["history"], .array([.object(["question": .string("Which version?"), "answer": .string(AskText.notFound)])]))
       }
     }
-    session.clearIfChanged(all)
+    session.clearIfChanged(selected)
+    XCTAssertEqual(session.turns.count, 2)
+    session.clearIfChanged(AskScope(search: "", filter: filter, markedOnly: true, revision: 1, binding: route))
     XCTAssertTrue(session.turns.isEmpty)
     session.ask("New search", followUp: false, scope: all, api: api)
     while session.busy { await Task.yield() }
@@ -55,6 +57,14 @@ import XCTest
   }
 
   func testPendingAnswerCannotReturnAfterOnlyMarkedChanges() async throws {
+    try await checkPendingAnswer(search: "Which version?", markedOnly: true)
+  }
+
+  func testChangingSearchCancelsPendingAnswer() async throws {
+    try await checkPendingAnswer(search: "Another question", markedOnly: false)
+  }
+
+  private func checkPendingAnswer(search: String, markedOnly: Bool) async throws {
     let route = try route()
     let start = expectation(description: "Request started")
     var suspended: CheckedContinuation<Void, Never>?
@@ -64,10 +74,10 @@ import XCTest
       return try DeviceResponsePayload(status: 200, body: response, bodyData: JSONEncoder().encode(response))
     }, hubRoute: { route })
     let session = AskSession()
-    let initial = AskScope(filter: .init(), markedOnly: false, revision: 1, binding: route)
+    let initial = AskScope(search: "Which version?", filter: .init(), markedOnly: false, revision: 1, binding: route)
     session.ask("Which version?", followUp: false, scope: initial, api: api)
     await fulfillment(of: [start], timeout: 2)
-    session.clearIfChanged(AskScope(filter: .init(), markedOnly: true, revision: 1, binding: route))
+    session.clearIfChanged(AskScope(search: search, filter: .init(), markedOnly: markedOnly, revision: 1, binding: route))
     suspended?.resume()
     await Task.yield()
     XCTAssertTrue(session.turns.isEmpty)

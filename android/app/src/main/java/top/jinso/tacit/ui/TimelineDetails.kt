@@ -560,7 +560,7 @@ private fun SyncedConversation(
             records.forEach { record ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     record.withBodyEllipsis(record.body).split('\n').forEachIndexed { index, line ->
-                        if (line.isNotBlank()) ConversationOriginalLine(AnnotatedString(localizeTranscriptLines(line, format.lang, strings)),
+                        if (line.isNotBlank()) ConversationOriginalLine(AnnotatedString(format.transcriptTimes(localizeTranscriptLines(line, format.lang, strings))),
                             before = record.previousLines[index],
                             speakerBefore = record.previousSpeakers[index]?.let { speakerDisplayName(it, format.lang, strings) })
                     }
@@ -573,17 +573,18 @@ private fun SyncedConversation(
 /** The original with its cited words marked and scrolled into view. */
 @Composable
 private fun CitedWords(record: TimelineOriginal, citation: IntRange, speakers: Boolean) {
-    val lang = uiFormat().lang
+    val format = uiFormat()
     val strings = uiStrings()
-    // Localized speaker names can change offsets. Preserve the identified lines in that case.
-    val (text, highlight) = remember(record, citation, lang) {
+    fun display(text: String) = format.transcriptTimes(localizeTranscriptLines(text, format.lang, strings))
+    // Localized speaker names and clocks can change offsets. Preserve the identified lines in that case.
+    val (text, highlight) = remember(record, citation, speakers, format) {
         val raw = record.body
-        val localized = if (speakers) localizeTranscriptLines(raw, lang, strings) else raw
+        val localized = if (speakers) display(raw) else raw
         if (raw == localized) raw to citation else {
             val start = raw.lastIndexOf('\n', citation.first - 1) + 1
             val end = raw.indexOf('\n', citation.last + 1).takeIf { it >= 0 } ?: raw.length
-            val prefix = localizeTranscriptLines(raw.substring(0, start), lang, strings)
-            val lines = localizeTranscriptLines(raw.substring(start, end), lang, strings)
+            val prefix = display(raw.substring(0, start))
+            val lines = display(raw.substring(start, end))
             localized to (prefix.length until prefix.length + lines.length)
         }
     }

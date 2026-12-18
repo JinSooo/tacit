@@ -157,7 +157,7 @@ internal fun RecordDetail(
                 Spacer(Modifier.height(12.dp))
             }
             when {
-                hasOriginal && raw -> ReadingBody(record.body)
+                hasOriginal && raw -> ReadingBody(format.transcriptTimes(record.body))
                 body.isBlank() -> Caption(strings.text(R.string.record_no_content))
                 reading != null -> TranscriptReading(reading, transcript?.second)
                 else -> ReadingBody(body)

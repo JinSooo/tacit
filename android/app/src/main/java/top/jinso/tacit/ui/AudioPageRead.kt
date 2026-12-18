@@ -80,7 +80,7 @@ internal fun rememberRecordedConversations(
                     } catch (_: Exception) { null }
                     if (early != null && reading.recorded == null) reading.recorded = early
                 }
-                reading.recorded = retryAudioPageRead(onFailure = { failed = true }, wait = retry::await) {
+                val current = retryAudioPageRead(onFailure = { failed = true }, wait = retry::await) {
                     withContext(Dispatchers.IO) {
                         val voices = audio.listSpeakers(includeIgnored = false).get()
                         val localVoice = audio.hasLocalVoice().get()
@@ -90,6 +90,9 @@ internal fun rememberRecordedConversations(
                             .copy(oldestUnprocessedCapture = pending)
                     }
                 }
+                // The early index can be incomplete. Resolve the saved anchor once against current local rows.
+                reading.recorded = current
+                reading.restoreConversation(current.rows, vault.segmentFences.value + vault.segmentWithdrawals.value)
                 failed = false
             }
         }

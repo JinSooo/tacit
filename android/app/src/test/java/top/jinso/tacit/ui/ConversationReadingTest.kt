@@ -1,6 +1,7 @@
 package top.jinso.tacit.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.lifecycle.SavedStateHandle
 import androidx.compose.ui.text.SpanStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -16,6 +17,29 @@ import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.TestStrings
 
 class ConversationReadingTest {
+    @Test fun processRestartResolvesTheCurrentLocalConversationOnlyOnce() {
+        val saved = SavedStateHandle()
+        val record = HistoryRecord("clip", "android.audio", "对话", "旧句子", 0, 4000, null, "normal", null, 0)
+        ReadingModel(saved).conversation = listOf(record)
+        val current = record.copy(body = "新句子")
+        val rows = listOf(AudioConversationRow("example", 0, listOf(current), false))
+        val restored = ReadingModel(saved)
+        restored.restoreConversation(rows, emptySet())
+        assertEquals(listOf(current), restored.conversation)
+        restored.conversation = emptyList()
+        val closed = ReadingModel(saved)
+        closed.restoreConversation(rows, emptySet())
+        assertTrue(closed.conversation.isEmpty())
+        for (missing in listOf(true, false)) {
+            ReadingModel(saved).conversation = listOf(record)
+            val restarted = ReadingModel(saved)
+            if (missing) restarted.restoreConversation(emptyList(), emptySet())
+            else restarted.restoreConversation(rows, setOf(record.id))
+            restarted.restoreConversation(rows, emptySet())
+            assertTrue(restarted.conversation.isEmpty())
+        }
+    }
+
     @Test fun unsavedWordsSurviveRecreatingTheViewButNeverFollowTheReaderToAnotherRecording() {
         val model = ReadingModel()
         val record = HistoryRecord("clip", "android.audio", "对话", "六点见", 0, 4_000, null, "normal", null, 0)
@@ -78,7 +102,7 @@ class ConversationReadingTest {
             "[10:00:01] 对方 1：好" to "[10:00:01] Speaker 1：好",
         )
         for ((raw, expected) in samples) {
-            val rendered = originalSourceText(raw, AppLang.EN, strings, style)
+            val rendered = originalSourceText(raw, AppLang.EN, strings, style, UiFormat(strings, AppLang.EN, true))
             assertEquals(expected, rendered.text)
             val span = rendered.spanStyles.single()
             assertEquals(0, span.start)

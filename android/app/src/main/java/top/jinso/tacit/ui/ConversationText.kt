@@ -687,7 +687,7 @@ private fun ConversationReading(
                                 paragraph.sentences.map { it.line }, audio, player, text = display, matches = matches, onLocated = locate,
                                 clock = { line ->
                                     val sentence = paragraph.sentences[line]
-                                    sentence.spokenAt?.let { format.clock(it, seconds = true) } ?: sentence.clock
+                                    sentence.spokenAt?.let { format.clock(it, seconds = true) } ?: sentence.clock?.let(format::transcriptClock)
                                 },
                                 namedSpeaker = paragraph.named,
                                 speakerAction = if (sources.size < 2) null else {
@@ -715,7 +715,7 @@ private fun ConversationReading(
                     val source = highlight?.takeIf { it.content == content && row.transcript.source(row.lineIndex) in it.sources }
                     val text = originalSourceText(row.transcript.displayLine(row.lineIndex),
                         if (row.transcript.alias(row.lineIndex)?.name == null) format.lang else AppLang.ZH,
-                        strings, source?.let { sourceHighlightStyle(it) })
+                        strings, source?.let { sourceHighlightStyle(it) }, format)
                     val matches = target?.let {
                         transcriptHighlights(listOf(TranscriptLine("", text.text)), it.query)[0]
                     }.orEmpty()
@@ -861,8 +861,8 @@ private fun ConversationOriginalAction(
 private fun sourceHighlightStyle(highlight: ConversationHighlight) =
     SpanStyle(background = tacitColors.accentContainer.copy(alpha = highlight.opacity.value))
 
-internal fun originalSourceText(raw: String, lang: AppLang, strings: UiStrings, style: SpanStyle?) = buildAnnotatedString {
-    append(localizeTranscriptLines(raw, lang, strings))
+internal fun originalSourceText(raw: String, lang: AppLang, strings: UiStrings, style: SpanStyle?, format: UiFormat) = buildAnnotatedString {
+    append(format.transcriptTimes(localizeTranscriptLines(raw, lang, strings)))
     if (style != null) addStyle(style, 0, length)
 }
 

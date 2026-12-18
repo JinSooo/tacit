@@ -173,7 +173,7 @@ internal fun ConversationInlineEditor(
     val valid = draft.canSave(line)
     DisableSelection {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (line.prefix.isNotBlank()) Caption(localizeTranscriptLines(line.prefix, format.lang, strings))
+            if (line.prefix.isNotBlank()) Caption(format.transcriptTimes(localizeTranscriptLines(line.prefix, format.lang, strings)))
             if (draft.conflict) {
                 Caption(strings.text(R.string.conversation_line_current))
                 TranscriptWords(when {

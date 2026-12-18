@@ -373,7 +373,8 @@ function sameMatter(old: AskEvidence, other: AskEvidence, keywords: string[], wo
       const next = a.slice(word.length, word.length + 2);
       return [a, b].some(value => {
         const tail = value.slice(word.length).trim();
-        return change.exec(tail)?.index === 0 || decision.exec(tail)?.index === 0;
+        const at = change.exec(tail)?.index;
+        return decision.exec(tail)?.index === 0 || at === 0 || (at !== undefined && /^已(?:经)?$/.test(tail.slice(0, at)));
       }) || next.trim().length === 2 && b.slice(word.length).startsWith(next);
     }
     return true;
@@ -417,7 +418,19 @@ function copiedCount(text: string, refs: AskEvidence[]) {
  * the subject from the question. Never reparse already intersected timestamps. */
 function decisionLookup(input: AskInput, queries: AskQuery[], evidence: AskEvidence[], cited: number[]): AskQuery | undefined {
   const refs = cited.length ? evidence.filter(item => cited.includes(item.n)) : evidence;
-  if (!refs.length || !refs.every(preliminary)) return;
+  if (!refs.length) return;
+  // A settled date may have changed. Keep all subject terms and the original
+  // filters, even if the model cited an older statement rather than a draft.
+  for (const query of queries) {
+    const terms = query.keywords.split(" ");
+    const keep = terms.filter(term => !/^(日期|date)$/i.test(term));
+    if (keep.length === terms.length || !subjectTerms(keep).some(term => input.question.toLowerCase().includes(term.toLowerCase()))) continue;
+    if (!refs.some(ref => terms.every(term => content(ref).includes(term.toLowerCase())))) continue;
+    const keywords = keep.join(" ");
+    if (!queries.some(old => old.keywords.toLowerCase() === keywords.toLowerCase() &&
+      old.from === query.from && old.to === query.to && old.source === query.source)) return { ...query, keywords };
+  }
+  if (!refs.every(preliminary)) return;
   const question = input.question.toLowerCase(), draft = content(refs[0]);
   const title = heading.exec(draft)?.[1];
   const project = title && !proposal.test(title) ? title : "";
@@ -562,7 +575,15 @@ export function checkAskAnswer(
       }
       continue;
     }
-    const risky = sensitive.test(input.question) || [line.text, ...refs.map(item => item.quote.replace(speechMarker, ""))]
+    // A planner synonym alone cannot establish what the question referred to.
+    const claim = line.text.toLowerCase(), quotes = refs.map(content);
+    const rewrittenOnly = question.trim().length > 0 &&
+      keywords.some(word => claim.includes(word) && quotes.some(quote => quote.includes(word))) &&
+      !Array.from(question.toLowerCase().matchAll(/(?=([\u3400-\u9fff]{2}|\b[a-z]{2,}\b))/g), match => match[1])
+        .some(word => claim.includes(word) && quotes.some(quote => quote.includes(word)));
+    // A bare compound copied from the search box may only match in part (录音 vs 录音带).
+    const partialTopic = topic.test(question) && claim.includes(question) && !quotes.some(quote => quote.includes(question));
+    const risky = partialTopic || rewrittenOnly || sensitive.test(input.question) || [line.text, ...refs.map(item => item.quote.replace(speechMarker, ""))]
       .some(value => sensitive.test(value) || negative.test(value) || change.test(value) || proposal.test(value));
     if (!newer && !onlyDrafts && !refs.some(ref => ref.n <= quoteOnlyThrough) && (!risky || direct)) {
       sentences.push(line);

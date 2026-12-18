@@ -153,12 +153,14 @@ private fun sameMatter(old: AskEvidence, other: AskEvidence, keywords: List<Stri
             val next = a.drop(word.length).take(2)
             listOf(a, b).any {
                 val tail = it.drop(word.length).trim()
-                change.find(tail)?.range?.first == 0 || decision.find(tail)?.range?.first == 0
+                val beforeChange = change.find(tail)?.let { match -> tail.take(match.range.first) }
+                decision.find(tail)?.range?.first == 0 || beforeChange == "" || beforeChange == "已" || beforeChange == "已经"
             } || next.trim().length == 2 && b.drop(word.length).startsWith(next)
         } else true
     }
 }
 
+private val questionTerm = Regex("""(?=([\u3400-\u9fff]{2}|\b[a-z]{2,}\b))""")
 private val compoundWord = AskContract.guard("compound")
 
 /** As in the hub: keep the half of a draft compound that the question does not already supply. */
@@ -203,7 +205,18 @@ internal fun decisionLookup(
 ): AskQuery? {
     val cited = checkCitations(raw, evidence.map(AskEvidence::n)).cited
     val refs = if (cited.isEmpty()) evidence else evidence.filter { it.n in cited }
-    if (refs.isEmpty() || !refs.all(AskEvidence::preliminary)) return null
+    if (refs.isEmpty()) return null
+    // Keep every subject and filter when checking an apparently settled date.
+    for (query in queries) {
+        val terms = query.keywords.split(' ')
+        val keep = terms.filterNot { it == "日期" || it.equals("date", ignoreCase = true) }
+        if (keep.size == terms.size) continue
+        val retry = query.copy(keywords = keep.joinToString(" "))
+        if (subjectTerms(listOf(retry)).none { it in question.lowercase() }) continue
+        if (refs.none { ref -> terms.all { it.lowercase() in ref.content() } }) continue
+        if (queries.none { it.keywords.equals(retry.keywords, ignoreCase = true) && it.copy(keywords = retry.keywords) == retry }) return retry
+    }
+    if (!refs.all(AskEvidence::preliminary)) return null
     val draft = refs.first().content()
     val title = heading.find(draft)?.groupValues?.get(1).orEmpty()
     val project = title.takeUnless(proposal::containsMatchIn).orEmpty()
@@ -348,7 +361,13 @@ internal fun checkAskAnswer(
             }
             continue
         }
-        val risky = sensitive.containsMatchIn(question) || (listOf(line.text) + refs.map { it.quote.replace(speechMarker, "") }).any {
+        val claim = line.text.lowercase()
+        val quotes = refs.map(AskEvidence::content)
+        fun supported(word: String) = word in claim && quotes.any { word in it }
+        val rewrittenOnly = request.isNotBlank() && keywords.any(::supported) &&
+            questionTerm.findAll(request.lowercase()).none { supported(it.groupValues[1]) }
+        val partialTopic = askTopic.matches(request) && request in claim && quotes.none { request in it }
+        val risky = partialTopic || rewrittenOnly || sensitive.containsMatchIn(question) || (listOf(line.text) + refs.map { it.quote.replace(speechMarker, "") }).any {
             sensitive.containsMatchIn(it) || negative.containsMatchIn(it) || change.containsMatchIn(it) || proposal.containsMatchIn(it)
         }
         if (newer == null && !onlyDrafts && refs.none { it.n <= quoteOnlyThrough } && (!risky || direct)) {

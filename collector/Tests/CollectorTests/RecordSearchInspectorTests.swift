@@ -22,6 +22,12 @@ import CollectorCore
     return try decoder.decode(HistoryRecord.self, from: JSONSerialization.data(withJSONObject: fields))
   }
 
+  let screen = try record("mac.screen", body: "目录\nPurple kettle guide\nPhotos\nSettings")
+  #expect(SearchResultRow.snippet(screen, query: "kettle")?.map(\.text).joined() == "Purple kettle guide")
+  #expect(SearchResultRow.snippet(screen, query: "Photos")?.map(\.text).joined() == "Photos")
+  let remote = try record("mac.screen", remote: ["before": "Index ", "match": "kettle", "after": " Photos Settings"])
+  #expect(SearchResultRow.snippet(remote, query: "kettle")?.map(\.text).joined() == "kettle")
+
   // Only the turn that was found: two people's words joined into one line read as if one of them had said both (2026-12-17).
   for (row, expected) in [
     (try record("mac.audio", body: "[09:00:00] 对方 2：Which one?\n[09:00:03] 我：The purple kettle.\n[09:00:08] 我：By the door.\n[09:00:12] 对方 2：Fine."),
@@ -158,4 +164,10 @@ private final class SearchRecordStub: URLProtocol, @unchecked Sendable {
   }
 
   override func stopLoading() {}
+}
+
+@Test func historyJumpChecksTheBottomOfTheMeasuredRow() {
+  let row = CGRect(x: 0, y: 610, width: 540, height: 52)
+  #expect(HistoryJumpRow.Measurement(id: "record", frame: row, height: 640).clipped)
+  #expect(!HistoryJumpRow.Measurement(id: "record", frame: row, height: 820).clipped)
 }

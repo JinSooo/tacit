@@ -1,5 +1,33 @@
 [
   {
+    "name": "a short query cannot turn a partial match into the full object",
+    "question": "录音带", "keywords": ["录音"],
+    "evidence": [{"n": 1, "quote": "录音导入完成，文件已保存。"}],
+    "output": {"status": "answer", "sentences": [{"text": "录音带已导入。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“录音导入完成，文件已保存。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a rewritten name can answer a subject shared by the question and quote",
+    "question": "灯塔的备选方案是什么？", "keywords": ["灯塔", "信标"],
+    "evidence": [{"n": 1, "quote": "信标备选方案的合成记录"}],
+    "output": {"status": "answer", "sentences": [{"text": "备选方案叫信标。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "备选方案叫信标。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a rewritten search term is not proof of the object in the question",
+    "question": "带子在哪里？", "keywords": ["带子", "录音"],
+    "evidence": [{"n": 1, "quote": "录音导入完成，文件已保存。"}],
+    "output": {"status": "answer", "sentences": [{"text": "录音带已导入。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“录音导入完成，文件已保存。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a later cancellation overrides the cited date",
+    "question": "上线日期最后定在哪一天？", "keywords": ["上线 日期", "上线"],
+    "evidence": [{"n": 1, "quote": "上线日期定 20 日。"}, {"n": 2, "quote": "上线已取消。", "at": "2026-12-12T10:00:00+08:00"}],
+    "output": {"status": "answer", "sentences": [{"text": "上线日期定 20 日。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“上线已取消。”", "cites": [2]}, {"text": "原话是“上线日期定 20 日。”", "cites": [1]}], "evidence": [1, 2]}
+  },
+  {
     "name": "keeps only distinct valid citations and their evidence",
     "evidence": [{"n": 1, "quote": "灯塔封面选了灰蓝色。"}, {"n": 2, "quote": "灯塔封面用哑光纸印刷。"}, {"n": 3, "quote": "灯塔插图还在修改。"}],
     "output": {"status": "answer", "sentences": [

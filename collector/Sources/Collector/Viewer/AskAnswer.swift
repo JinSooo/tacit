@@ -38,6 +38,8 @@ struct AskReply: Decodable, Sendable {
 
 /// Freeze the same inclusive instants as record search. A different backend or a withdrawal also ends this conversation.
 struct AskScope: Hashable, Sendable {
+  // Local identity only. Follow-ups keep the original search field unchanged.
+  let search: String
   let from: String?
   let to: String?
   let source: String?
@@ -46,7 +48,8 @@ struct AskScope: Hashable, Sendable {
   let revision: Int
   let binding: HubBinding.Route?
 
-  @MainActor init(filter: TimelineSearchReading.Filter, markedOnly: Bool, revision: Int, binding: HubBinding.Route?) {
+  @MainActor init(search: String, filter: TimelineSearchReading.Filter, markedOnly: Bool, revision: Int, binding: HubBinding.Route?) {
+    self.search = search
     var query = HubAPI.RecordQuery()
     filter.apply(to: &query)
     from = query.from

@@ -143,7 +143,7 @@ private fun ReadableParagraphs(
                             sentence.source?.lineIndex?.let(audio::get)?.let { line to it }
                         }.toMap(), player, text = words + AnnotatedString(suffix),
                         clock = { line -> sentences[line].let { sentence ->
-                            sentence.spokenAt?.let { format.clock(it, seconds = true) } ?: sentence.clock
+                            sentence.spokenAt?.let { format.clock(it, seconds = true) } ?: sentence.clock?.let(format::transcriptClock)
                         } },
                     )
                 }
