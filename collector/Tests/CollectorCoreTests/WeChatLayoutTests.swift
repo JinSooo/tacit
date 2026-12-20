@@ -337,15 +337,50 @@ func weChatOCRSkipsImageTextAndKeepsBothTextBubbles(dark: Bool) throws {
   #expect(view.messages == [WeChatMessage(sender: "合成成员", fromMe: false, text: "正常的群聊消息", shownTime: "")])
 }
 
-private func weChatOCRCanvas(dark: Bool = false) throws -> CGContext {
-  let canvas = try #require(CGContext(data: nil, width: Int(W), height: Int(H), bitsPerComponent: 8, bytesPerRow: 0,
+@Test(arguments: [false, true], [320.0, 400.0])
+func weChatOCRKeepsBubbleOwnersWithSidebarHidden(dark: Bool, width: Double) throws {
+  let canvas = try weChatOCRCanvas(dark: dark, width: width, hasSidebar: false)
+  let center = (104 - 15 + width) / 2
+  let right = width - 84
+  // Both OCR boxes start in the incoming column and end at the outgoing margin.
+  canvas.setFillColor(gray: dark ? 0.17 : 1, alpha: 1)
+  canvas.fill(CGRect(x: 157, y: 150, width: right - 144, height: 36))
+  canvas.setFillColor(dark ? CGColor(red: 0.15, green: 0.36, blue: 0.25, alpha: 1)
+                            : CGColor(red: 0.50, green: 0.90, blue: 0.32, alpha: 1))
+  canvas.fill(CGRect(x: 157, y: 226, width: right - 144, height: 36))
+  let image = try #require(canvas.makeImage())
+  let rows = [
+    line("合成灯荅群（8）", 104, 222, 19, h: 18),
+    line("08:20", center - 18, center + 18, 66),
+    line("合成成员", 157, 219, 126),
+    line("蓝纸放在桌上", 170, right, 160),
+    line("引用框里的名字", 157, 253, 207),
+    line("我收到蓝纸了", 170, right, 236),
+    line("没看清发送人的内容", 170, right - 8, 311),
+    line("未发送的草稿", 107, 209, 645),
+  ]
+  #expect(WeChatLayout.parse(rows, width: width, height: H, image: image) == nil)
+  #expect(WeChatLayout.parse(rows, width: width, height: H, image: image, axChat: ("合成纸飞机群", true)) == nil)
+  let view = try #require(WeChatLayout.parse(rows, width: width, height: H, image: image,
+                                            axChat: ("合成灯塔群", true)))
+  #expect(view.chat == "合成灯塔群" && view.isGroup && view.axName && !view.sidebarName)
+  #expect(view.messages == [
+    WeChatMessage(sender: "合成成员", fromMe: false, text: "蓝纸放在桌上", shownTime: "08:20"),
+    WeChatMessage(sender: nil, fromMe: true, text: "我收到蓝纸了", shownTime: "08:20"),
+  ])
+}
+
+private func weChatOCRCanvas(dark: Bool = false, width: Double = W, hasSidebar: Bool = true) throws -> CGContext {
+  let canvas = try #require(CGContext(data: nil, width: Int(width), height: Int(H), bitsPerComponent: 8, bytesPerRow: 0,
     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
   canvas.translateBy(x: 0, y: H)
   canvas.scaleBy(x: 1, y: -1)
   canvas.setFillColor(gray: dark ? 0.09 : 0.93, alpha: 1)
-  canvas.fill(CGRect(x: 0, y: 0, width: W, height: H))
-  canvas.setFillColor(red: 0.05, green: 0.65, blue: 0.36, alpha: 1)
-  canvas.fill(CGRect(x: 60, y: 125, width: 230, height: 55))
+  canvas.fill(CGRect(x: 0, y: 0, width: width, height: H))
+  if hasSidebar {
+    canvas.setFillColor(red: 0.05, green: 0.65, blue: 0.36, alpha: 1)
+    canvas.fill(CGRect(x: 60, y: 125, width: 230, height: 55))
+  }
   return canvas
 }
 

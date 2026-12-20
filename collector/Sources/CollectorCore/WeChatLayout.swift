@@ -186,19 +186,18 @@ public enum WeChatLayout {
 
     body = body.indices.filter { !joinedPrefixes.contains($0) }.map { body[$0] }
 
-    enum Kind { case time, nickname, other, mine, unknown }
-    func kind(_ i: Int) -> Kind {
-      let l = body[i], dx = l.minX - left
+    enum Kind { case time, other, mine, unknown }
+    func kind(_ l: OCRLine) -> Kind {
       if abs(l.midX - chatCenter) < 30, looksLikeTime(l.text) { return .time }
-      if ownRightMargin.contains(width - l.maxX), l.minX > chatCenter - 40 { return .mine }
-      if textOffset.contains(dx) { return .other }
-      if isGroup, nicknameOffset.contains(dx) {
-        // 昵称下面紧跟正文；否则是挂在上一条消息下面的引用框。
-        if i + 1 < body.count, textOffset.contains(body[i + 1].minX - left), body[i + 1].y - l.y < 45 { return .nickname }
-        return .unknown
+      let incomingColumn = textOffset.contains(l.minX - left)
+      if ownRightMargin.contains(width - l.maxX) {
+        // 窄窗里的气泡可以同时贴到两侧，用绿色底区分自己发的消息。
+        if incomingColumn, let background { return background.hasGreenBackground(l) ? .mine : .other }
+        if l.minX > chatCenter - 40 { return .mine }
       }
-      return .unknown
+      return incomingColumn ? .other : .unknown
     }
+    let kinds = body.map(kind)
 
     var messages: [WeChatMessage] = []
     var shown: String?, nickname: String?
@@ -212,12 +211,10 @@ public enum WeChatLayout {
       current = nil
     }
     for i in body.indices {
-      let l = body[i], k = kind(i)
+      let l = body[i], k = kinds[i]
       switch k {
       case .time:
         flush(); shown = l.text.trimmingCharacters(in: .whitespaces); nickname = nil
-      case .nickname:
-        flush(); nickname = l.text.trimmingCharacters(in: .whitespaces)
       case .other, .mine:
         let text = l.text.trimmingCharacters(in: .whitespaces)
         if let c = current, c.column == k, l.y - c.lastY <= bubbleLineGap {
@@ -229,6 +226,11 @@ public enum WeChatLayout {
         if k == .other { nickname = nil }
       case .unknown:
         flush()
+        // 只有下方紧跟一条收到的正文才算昵称，避免把引用框里的名字当成发言人。
+        if isGroup, nicknameOffset.contains(l.minX - left),
+           i + 1 < body.count, kinds[i + 1] == .other, body[i + 1].y - l.y < 45 {
+          nickname = l.text.trimmingCharacters(in: .whitespaces)
+        }
       }
     }
     flush()
