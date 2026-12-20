@@ -1,4 +1,5 @@
 import AppKit
+import enum CollectorCore.L10n
 import struct CollectorCore.HubBinding
 import enum CollectorCore.ViewerTime
 import SwiftUI
@@ -432,14 +433,21 @@ extension TimelineSegmentRecordsReading: ReadingPlace {
     let incomplete: TimelineSearchBatch.Part?
     let rows: [SearchResultRow]
     var hasMore: Bool { segmentCursor != nil || recordCursor != nil }
-    var noMatches: Bool { rows.isEmpty && incomplete == nil }
+    let offline: Bool
+    var noMatches: Bool { rows.isEmpty && incomplete == nil && !offline }
+    var emptyMessage: String? {
+      guard rows.isEmpty, incomplete == nil else { return nil }
+      return offline ? L10n.text(zh: "这台 Mac 上没找到匹配的记录。联网后再试。", en: "No matches on this Mac. Try again when connected.")
+        : L10n.noMatchingActivitiesOrRecords
+    }
     var missingFirstPage: Bool {
       incomplete == .timeline && segmentCursor == nil || incomplete == .records && recordCursor == nil
     }
 
     init(filter: Filter, query: String, revision: Int, refresh: Int, binding: HubBinding.Route,
          segments: [HubAPI.TimelineResult.Day], labeledProjectDays: Set<String>, records: [HistoryRecord],
-         segmentCursor: String?, recordCursor: String?, incomplete: TimelineSearchBatch.Part? = nil) {
+         segmentCursor: String?, recordCursor: String?, incomplete: TimelineSearchBatch.Part? = nil, offline: Bool = false) {
+      self.offline = offline
       self.filter = filter; self.query = query; self.revision = revision; self.refresh = refresh
       self.binding = binding; self.incomplete = incomplete
       self.segments = segments; self.labeledProjectDays = labeledProjectDays; self.records = records

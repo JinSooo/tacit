@@ -1217,7 +1217,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       else { deviceDiscovery.update(nil) }
     }
     let enabledSources = Dictionary(uniqueKeysWithValues: DataSourceCatalog.all.map { ($0.id, enabled($0.id)) })
-    let capturePaused = pausedUntil != nil
+    let capturePaused = paused
     var control: [String: Any] = [:]
     if let pausedUntil { control = ["pausedUntil": LocalTime.iso(pausedUntil), "pausedByCommand": pausedByCommand] }
     control["lastCommand"] = lastCommand

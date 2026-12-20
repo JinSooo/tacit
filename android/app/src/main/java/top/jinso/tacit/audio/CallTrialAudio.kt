@@ -278,6 +278,7 @@ internal class CallTrialAudio(
     private val waiting: (uid: Int?) -> Unit = {},
     private val offer: (ListenOffer) -> Unit = { error("Unexpected offer") },
     private val channels: (CallChannels) -> Unit = {},
+    private val beforeBlock: (firstFrame: Long) -> Unit = {},
     private val save: (pcm: ShortArray, firstFrame: Long, final: Boolean) -> Unit,
 ) {
     fun receive(stream: InputStream): CallLevels {
@@ -346,6 +347,7 @@ internal class CallTrialAudio(
                     }
                     SAMPLES, LISTEN_SAMPLES -> {
                         check(connected)
+                        if (used == 0) beforeBlock(first)
                         input.readFully(packet)
                         if (!enabled()) break
                         // A gap counts only between received packets. A hangup or a broken
@@ -353,10 +355,12 @@ internal class CallTrialAudio(
                         if (pendingGap > 0) {
                             gap += pendingGap
                             if (received > 0) repeat(pendingGap) {
+                                if (used == 0) beforeBlock(first)
                                 used += CALL_FRAME
                                 flushFull()
                             }
                             pendingGap = 0
+                            if (used == 0) beforeBlock(first)
                         }
                         val remoteOnly = op == LISTEN_SAMPLES || mode == CallChannels.MicReleased
                         if (mode != CallChannels.MicReleased && remoteOnly != (mode == CallChannels.Listening)) {

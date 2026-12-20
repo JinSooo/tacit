@@ -139,6 +139,27 @@ test("a private correction withdraws a previously public search handle", async (
   expect((await read("get", { id: hit.id, level: "detail" })).page).toEqual({ kind: "private_record" });
 });
 
+test("opening a search hit warns when the matched version has since been corrected", async () => {
+  const original = fixture({ source: "manual.note", body: "纸鸢展板改用紫色。", t_start: "2026-10-15T09:00:00Z" });
+  const correction = fixture({ source: "manual.correction", corrects: original.id,
+    body: "纸鸢展板最终采用青色。", t_start: "2026-10-15T10:00:00Z" });
+  expect(ctx.db.ingest([original]).accepted).toBe(1);
+  const hit = (await read("search", { q: "纸鸢展板" })).page.records[0];
+  expect(hit).toMatchObject({ id: hitId(original.id) });
+  expect(hit.superseded).toBeUndefined();
+  expect(ctx.db.ingest([correction]).accepted).toBe(1);
+
+  const old = (await read("get", { id: hit.id, level: "detail", citation_ref: "p1" })).page;
+  expect(old.item).toMatchObject({ record_id: original.id, version_id: original.id, body: original.body });
+  expect(old.citation_ref).toBe("p1");
+  expect(old.notice).toContain("a newer correction");
+
+  const current = (await read("get", { id: old.item.record_id, level: "detail", citation_ref: "p2" })).page;
+  expect(current.item).toMatchObject({ record_id: original.id, version_id: correction.id, body: correction.body });
+  expect(current.citation_ref).toBe("p2");
+  expect(current.notice).not.toContain("a newer correction");
+});
+
 test("opaque oversized metadata cannot strand the first record on a search or source-text page", async () => {
   const record = fixture({ source: "custom." + "r".repeat(65000), title: "试航", body: "清单".repeat(22000),
     context: { extra: { transcript: "synthetic hidden context".repeat(4000) } } });

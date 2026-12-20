@@ -32,9 +32,17 @@ struct WeChatOCRBackground {
   }
 
   func isImageText(_ line: OCRLine) -> Bool {
+    backgroundColor(of: line) == nil
+  }
+
+  func hasGreenBackground(_ line: OCRLine) -> Bool {
+    backgroundColor(of: line)?.isGreen == true
+  }
+
+  private func backgroundColor(of line: OCRLine) -> Color? {
     let box = CGRect(x: line.minX, y: line.y, width: line.maxX - line.minX, height: line.height)
       .intersection(CGRect(x: 0, y: 0, width: raster.width, height: raster.height))
-    guard !box.isEmpty else { return true }
+    guard !box.isEmpty else { return nil }
     let rows = [box.minY - Self.padding, box.minY - Self.innerPadding, box.minY + box.height / 4,
                 box.midY, box.maxY - box.height / 4, box.maxY + Self.innerPadding, box.maxY + Self.padding]
     let samples = rows.filter { $0 >= 0 && $0 < Double(raster.height) }.flatMap { y in
@@ -42,7 +50,7 @@ struct WeChatOCRBackground {
         color(x: box.minX + box.width * (Double(column) + 0.5) / Double(Self.columns), y: y)
       }
     }
-    return !samples.contains { candidate in
+    return samples.first { candidate in
       guard candidate.isChatBackground else { return false }
       return samples.lazy.filter { candidate.distance(to: $0) <= Self.colorTolerance }.count > samples.count / 2
     }
@@ -67,8 +75,11 @@ struct WeChatOCRBackground {
     let blue: Int
 
     var isChatBackground: Bool {
-      max(red, green, blue) - min(red, green, blue) <= neutralChroma ||
-        green >= red + greenOverRed && green >= blue + greenOverBlue
+      max(red, green, blue) - min(red, green, blue) <= neutralChroma || isGreen
+    }
+
+    var isGreen: Bool {
+      green >= red + greenOverRed && green >= blue + greenOverBlue
     }
 
     func distance(to other: Color) -> Int {

@@ -697,6 +697,13 @@ export class AgentReads {
       if (params.has("cursor")) throw new InputError("cursor 需要 detail 或 evidence");
       fitItem(item, () => fitsResponse(value));
     } else {
+      if (requested) {
+        const current = this.hub.db.prepare<[string], { id: string | null }>(
+          `SELECT ${newestCorrection("?")} AS id`).get(ref.record_id)?.id;
+        if (current && current !== ref.version_id) {
+          value.notice += " This version has a newer correction. For the current text, call get with item.record_id and level detail, omitting version_id.";
+        }
+      }
       // Include the MCP page label while sizing the body and its continuation cursor.
       const pageRef = params.get("citation_ref");
       if (!r.body_expired && pageRef && /^p[1-9]\d{0,15}$/.test(pageRef)) value.citation_ref = pageRef;

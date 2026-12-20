@@ -66,6 +66,29 @@ class PhoneRelistenTest {
         assertTrue(closed)
     }
 
+    @Test fun memoryPressureDuringDecodeSkipsTheSceneAndReleasesTheModel() {
+        val additionalLine = line(3, "en", 1_000, 15_000)
+        for (scene in listOf(lines, lines + additionalLine)) {
+            var lowMemory = false
+            var closed = false
+            val readLines = mutableListOf<Int>()
+            val pcm = FloatArray(4) { 0.25f }
+            val result = runRelisten(true, scene, { !lowMemory }, { false }, {
+                readLines += it.lineIndex
+                pcm
+            }, {
+                decoder({
+                    lowMemory = true
+                    SpeechRecognition("核对温室的温度。", "zh")
+                }, { closed = true })
+            })
+            assertEquals(listOf(1), readLines)
+            assertEquals(emptyMap<String, Map<Int, String?>>(), result)
+            assertTrue(closed)
+            assertArrayEquals(FloatArray(pcm.size), pcm, 0f)
+        }
+    }
+
     @Test fun relistenOutcomesMatchSharedFixtures() {
         val fixture = JSONObject(File("../../schema/fixtures/conversation-language.json").readText())
             .getJSONArray("relisten_outcome")

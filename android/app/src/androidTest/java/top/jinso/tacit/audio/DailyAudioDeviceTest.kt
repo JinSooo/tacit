@@ -87,7 +87,7 @@ class DailyAudioDeviceTest {
         var now = System.currentTimeMillis() - 300_000
         val mic = DailyAudioBuffer({}, { samples, time, run, frame, _ ->
             val owner = session
-            writes.enqueuePcm(worker, run, time, samples, owner, { session }, {}) { block ->
+            writes.enqueuePcm(worker, run, time, samples, owner, { session }, {}, checkNotNull(writes.reserve())) { block ->
                 store.add(block, time, captureRun = run, firstFrame = frame, dailySession = owner.dailyId,
                     initialStage = AudioStage.QUEUE)
             }
