@@ -7,9 +7,18 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 ## How to update
 
 - **Mac**. Open **Settings › General › Check for updates**. For 0.7.10 or earlier, follow the [installation guide](installation.md#first-launch-and-upgrades) to replace the app from the DMG and grant permissions again.
+- **Windows**. [Back up your data, keys and recordings](windows.md) and save any older screen text you need. Then open **Settings › General › Check for updates**.
 - **Android**. Open **Settings › Check for updates** and confirm installation when Android asks. From 0.7.6 or earlier, install the latest APK over the existing app. If you have a paired phone running 0.9.0 or earlier, update Tacit on the computer first. For manual installation, see the [Android installation guide](android-and-sync.md#use-android-on-its-own).
 
 ## Mac
+
+### 0.31.0 (2026-12-20)
+
+- Your Mac and Windows PC can share one timeline. Choose one computer to keep the shared history. When the other computer loses its connection, it keeps recording and can search non-private text already saved on that computer. Pending records sync when it reconnects.
+- In Settings → Devices, an administrator can rename a computer or phone. Both computers show the same name. Your system name, pairings and the devices listed on past records stay the same.
+- Search can now filter results by project. The timeline also shows the correct source icons for more apps.
+- If another device has edited a record since you opened it, Tacit asks you to reload before you edit or delete it. Update both computers to use this protection.
+- After you remove part of a conversation, you can delete one remaining piece and still play the others. The computer that recorded it removes the audio for the deleted piece.
 
 ### 0.30.0 (2026-12-18)
 
@@ -470,6 +479,18 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 0.5.3 (2026-12-20)
+
+**Before upgrading from 0.4.0 or 0.4.1, back up your data and keys.** Save original recordings separately. Copy any older screen text you need to keep. Tacit now removes screen text from the database and search index 48 hours after each activity ends. This applies to existing records, too. App names, titles, URLs and durations remain available. Notes and transcripts are unaffected.
+
+- Your Windows PC and Mac can share one timeline. Choose one computer to keep the shared history. The other computer keeps recording offline, lets you search non-private text saved locally and sends pending records when it reconnects.
+- In Settings → Devices, an administrator can rename computers and phones. Both computers show the same name. System names, pairings and past records stay as they were.
+- The window buttons now minimize, maximize, restore and close the window. Closing it leaves Tacit recording in the system tray. The timeline also picks up the Codex desktop icon when you have both the app and the command line tool installed.
+- You can filter search results by project. If a record changes on another device, Tacit asks you to review it again before you edit or delete it.
+- You can now restore a backup to an empty database that Tacit has already set up.
+
+After upgrading, export a new key backup that includes your audio key. Avoid downgrading because older versions may be unable to read the new keys.
 
 ### 0.4.1 (2026-12-18)
 

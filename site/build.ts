@@ -336,8 +336,8 @@ export const DOCS: readonly DocMeta[] = [
     group: "help",
     navTitle: { en: "Updates & changelog", zh: "升级与更新日志" },
     summary: {
-      en: "What changed in each released version of Tacit for Mac and Android.",
-      zh: "Tacit 已发布的 Mac 和 Android 版本各改了什么。",
+      en: "What changed in each release of Tacit for Mac, Windows and Android.",
+      zh: "Mac、Windows 和 Android 各版的更新内容及升级方法。",
     },
   },
   {
