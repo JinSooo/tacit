@@ -81,12 +81,14 @@ struct TimelineSearchBatch {
     query.q = text.isEmpty ? nil : text
     query.limit = 50
     query.body = true
+    var offline: Bool?
     let page = try await projectPage(filter.project, cursor: cursor, using: dataSource,
                                       record: { ($0.id, $0.start, $0.corrects) }) { cursor in
       let page = try await dataSource.records(query, cursor: cursor)
+      if page.offline == true { offline = true }
       return (page.records, page.nextCursor)
     }
-    return RecordPage(records: page.rows, nextCursor: page.nextCursor)
+    return RecordPage(records: page.rows, nextCursor: page.nextCursor, offline: offline)
   }
 
   static func quoteMarkPage(project: String?, cursor: String?, using dataSource: any ViewerDataSource,
@@ -144,6 +146,7 @@ struct TimelineSearchBatch {
                  segments: priorSegments + (timeline?.days ?? []).filter { !knownDays.contains($0.date) },
                  labeledProjectDays: labeledDays, records: priorRecords + (records?.records ?? []).filter { !knownRecords.contains($0.id) },
                  segmentCursor: timeline == nil ? previous?.segmentCursor : timeline?.nextCursor,
-                 recordCursor: records == nil ? previous?.recordCursor : records?.nextCursor, incomplete: incomplete)
+                 recordCursor: records == nil ? previous?.recordCursor : records?.nextCursor, incomplete: incomplete,
+                 offline: previous?.offline == true || records?.offline == true)
   }
 }

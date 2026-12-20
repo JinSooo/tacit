@@ -157,6 +157,21 @@ struct TimelineSearchBatchTests {
     #expect(last.nextCursor == nil)
   }
 
+  @Test func emptyOfflinePageKeepsItsScopeThroughProjectFiltering() async throws {
+    let source = ProjectSearchStub.dataSource()
+    for filter in [TimelineSearchReading.Filter(), .init(project: "garden")] {
+      let page = try await Batch.recordPage("offline-lamp", filter: filter, cursor: nil, using: source)
+      #expect(page.records.isEmpty)
+      #expect(page.offline == true)
+      let scoped = result(Batch(timeline: nil, records: page, incomplete: nil))
+      #expect(!scoped.noMatches)
+      #expect(scoped.emptyMessage?.contains("Mac") == true)
+      let online = result(Batch(timeline: nil, records: .init(records: [], nextCursor: nil), incomplete: nil))
+      #expect(online.noMatches)
+      #expect(online.emptyMessage == L10n.noMatchingActivitiesOrRecords)
+    }
+  }
+
   @Test func projectRecordsAdvanceAndUseTheDayOfACorrectionsOriginal() async throws {
     let source = ProjectSearchStub.dataSource()
     let filter = TimelineSearchReading.Filter(project: "garden")
@@ -206,6 +221,8 @@ private final class ProjectSearchStub: URLProtocol, @unchecked Sendable {
       default:
         body = #"{"days":[],"next_cursor":null}"#
       }
+    case "/v1/records" where parameter("q") == "offline-lamp":
+      body = #"{"records":[],"offline":true}"#
     case "/v1/records":
       let cursor = parameter("cursor")
       let outside = Self.record("shed-note", date: "2026-05-08")

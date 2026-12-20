@@ -1443,8 +1443,9 @@ extension ProjectionCache {
     if history.next == nil { try writeMetaLocked(db, key: "history_seq", value: String(history.through)) }
   }
 
-  package func historyRecords(pending: [[String: DeviceJSON]] = []) throws -> [[String: DeviceJSON]] {
-    try lock.withLock {
+  package func historyRecords(pending: [[String: DeviceJSON]] = [], ids: Set<String>? = nil) throws -> [[String: DeviceJSON]] {
+    if ids?.isEmpty == true { return [] }
+    return try lock.withLock {
       let db = try openDatabaseLocked(), key = try resolveKeyLocked(), decoder = JSONDecoder()
       var rows: [[String: DeviceJSON]] = []
       if !pending.isEmpty {
@@ -1452,7 +1453,7 @@ extension ProjectionCache {
         try check(sqlite3_prepare_v2(db, "SELECT 1 FROM desktop_withdrawn WHERE id=?", -1, &withdrawn, nil), handle: db)
         defer { sqlite3_finalize(withdrawn) }
         for row in pending {
-          guard let id = row["id"]?.stringValue else { continue }
+          guard let id = row["id"]?.stringValue, ids?.contains(id) != false else { continue }
           sqlite3_reset(withdrawn)
           try bindText(withdrawn, index: 1, value: id, handle: db)
           let step = sqlite3_step(withdrawn)
@@ -1461,8 +1462,18 @@ extension ProjectionCache {
         }
       }
       var stmt: OpaquePointer?
-      try check(sqlite3_prepare_v2(db, "SELECT id,payload FROM desktop_history", -1, &stmt, nil), handle: db)
+      var sql = "SELECT id,payload FROM desktop_history"
+      if let ids {
+        let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        sql += " WHERE id IN (\(placeholders))"
+      }
+      try check(sqlite3_prepare_v2(db, sql, -1, &stmt, nil), handle: db)
       defer { sqlite3_finalize(stmt) }
+      if let ids {
+        for (offset, id) in ids.enumerated() {
+          try bindText(stmt, index: Int32(offset + 1), value: id, handle: db)
+        }
+      }
       while true {
         let step = sqlite3_step(stmt)
         if step == SQLITE_DONE { return rows }
