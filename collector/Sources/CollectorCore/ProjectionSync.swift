@@ -911,9 +911,9 @@ public actor ProjectionSync {
     }
   }
 
-  private func offlineRecords() throws -> [String: DesktopHistory.Row] {
+  private func offlineRecords(ids: Set<String>? = nil) throws -> [String: DesktopHistory.Row] {
     try validateCacheWrite()
-    let rows = try DesktopHistory.merged(cache.historyRecords(pending: pendingRecords?() ?? []))
+    let rows = try DesktopHistory.merged(cache.historyRecords(pending: pendingRecords?() ?? [], ids: ids))
     try validateCacheWrite()
     return rows
   }
@@ -1479,7 +1479,7 @@ public actor ProjectionSync {
           return result
         }
       } catch where pendingProject == nil && canUseOfflineRecords(error) {
-        let rows = try offlineRecords().filter { uniqueIDs.contains($0.key) }
+        let rows = try offlineRecords(ids: Set(uniqueIDs))
         return .init(records: rows.mapValues(DeviceJSON.object), missing: uniqueIDs.filter { rows[$0] == nil })
       }
     }

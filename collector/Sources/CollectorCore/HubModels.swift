@@ -128,7 +128,10 @@ public struct RecordPage: Decodable, Sendable {
   public let records: [HistoryRecord]
   public let nextCursor: String?
   public init(records: [HistoryRecord], nextCursor: String?) {
-    self.records = records; self.nextCursor = nextCursor; self.offline = nil
+    self.init(records: records, nextCursor: nextCursor, offline: nil)
+  }
+  package init(records: [HistoryRecord], nextCursor: String?, offline: Bool?) {
+    self.records = records; self.nextCursor = nextCursor; self.offline = offline
   }
 }
 

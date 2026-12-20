@@ -28,20 +28,37 @@ package enum DesktopHistory {
   }
 
   static func query(_ rows: [String: Row], op: String, params: Row) throws -> Row {
-    let from = params["from"]?.stringValue.flatMap(ViewerTime.parse) ?? .distantPast
-    let to = params["to"]?.stringValue.flatMap(ViewerTime.parse) ?? .distantFuture
+    let from = params["from"]?.stringValue.flatMap(ViewerTime.parse)
+    let to = params["to"]?.stringValue.flatMap(ViewerTime.parse)
+    let sourcesOnly = op == "records.sources"
+    let filterByDate = from != nil || to != nil || sourcesOnly
+    func dateInRange(_ row: Row) -> Date? {
+      guard let date = row["t_start"]?.stringValue.flatMap(ViewerTime.parse),
+            (from ?? .distantPast) <= date, date <= (to ?? .distantFuture) else { return nil }
+      return date
+    }
+
     let terms = (params["q"]?.stringValue ?? "").lowercased().split(whereSeparator: \.isWhitespace)
     var matches: [(date: Date, id: String)] = []
     var sources = Set<String>()
     for (id, row) in rows {
-      guard let date = row["t_start"]?.stringValue.flatMap(ViewerTime.parse), from <= date, date <= to,
-            params["device"] == nil || params["device"] == row["device"],
+      guard params["device"] == nil || params["device"] == row["device"],
             params["source"] == nil || params["source"] == row["source"] else { continue }
-      if let name = row["source"]?.stringValue { sources.insert(name) }
-      let text = [row["title"], row["body"]].compactMap { $0?.stringValue }.joined(separator: "\n").lowercased()
-      if terms.allSatisfy({ text.contains($0) }) { matches.append((date, id)) }
+      let boundedDate = filterByDate ? dateInRange(row) : nil
+      if filterByDate && boundedDate == nil { continue }
+      if sourcesOnly {
+        if let name = row["source"]?.stringValue { sources.insert(name) }
+        continue
+      }
+      if !terms.isEmpty {
+        let text = [row["title"], row["body"]].compactMap { $0?.stringValue }.joined(separator: "\n").lowercased()
+        guard terms.allSatisfy({ text.contains($0) }) else { continue }
+      }
+      // Across many years, only parse timestamps of text matches for an unbounded search.
+      guard let date = boundedDate ?? dateInRange(row) else { continue }
+      matches.append((date, id))
     }
-    if op == "records.sources" { return ["sources": .array(sources.sorted().map(DeviceJSON.string))] }
+    if sourcesOnly { return ["sources": .array(sources.sorted().map(DeviceJSON.string))] }
     matches.sort { ($0.date, $0.id) > ($1.date, $1.id) }
     let start: Int
     if let token = params["cursor"]?.stringValue {

@@ -267,8 +267,8 @@ struct TimelineSearchPage: View {
   private func results(_ result: Results) -> some View {
     VStack(alignment: .leading, spacing: 20) {
       // 整句提问时关键词常常一条都对不上，回答已经说了找没找到，不再多写一句。
-      if result.noMatches, asking.turns.isEmpty {
-        ReadingNote(readingScale: readingScale, text: L10n.noMatchingActivitiesOrRecords)
+      if let message = result.emptyMessage, asking.turns.isEmpty {
+        ReadingNote(readingScale: readingScale, text: message)
           .padding(.horizontal, TimelineReadingLayout.edge)
       }
       LazyVStack(alignment: .leading, spacing: 0) {

@@ -312,6 +312,45 @@ private func decodeClientRequest(
 
 // MARK: - 2. 游标推进与 epoch 变化清空
 
+@Test func desktopOfflineDetailDoesNotReadUnrelatedRows() async throws {
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let cache = try ProjectionCache(dataDirectory: dir, keyProvider: InMemoryProjectionCacheKeyProvider())
+  let hubKey = Curve25519.KeyAgreement.PrivateKey()
+  let client = try DeviceClient(
+    hubPublicKey: hubKey.publicKey, deviceID: "mac-abcd2345",
+    keyStore: InMemoryDeviceKeyStore(privateKey: .init()),
+    transport: ProjectionStubTransport { _ in throw DeviceClientError.transportError("离线") }
+  )
+  let json = """
+    {"epoch":1,"cursor":0,"more":false,"reset":false,"changes":[],"server_time":"2026-12-20T00:00:00Z",
+     "write_guard":true,"desktop_history":{"through":2,"next_cursor":null,"records":[
+      {"id":"fiction-a","source":"manual.note","t_start":"2021-08-03T00:00:00Z",
+       "sensitivity":"normal","body":"旧灯塔校准"},
+      {"id":"fiction-b","source":"manual.note","t_start":"2026-05-17T00:00:00Z",
+       "sensitivity":"normal","body":"虚构航标维修"}
+     ]}}
+    """
+  _ = try cache.applyPage(JSONDecoder().decode(ProjectionPage.self, from: Data(json.utf8)))
+  // An unrelated damaged row must not block opening a healthy result by ID.
+  var db: OpaquePointer?
+  let open = sqlite3_open_v2(cache.databaseURL.path, &db, SQLITE_OPEN_READWRITE, nil)
+  defer { sqlite3_close(db) }
+  try #require(open == SQLITE_OK)
+  try #require(sqlite3_exec(db, "UPDATE desktop_history SET payload = x'00' WHERE id = 'fiction-b'",
+                            nil, nil, nil) == SQLITE_OK)
+
+  let pending: [String: DeviceJSON] = [
+    "id": .string("fiction-a"), "source": .string("manual.note"), "sensitivity": .string("normal"),
+    "t_start": .string("2021-08-03T00:00:00Z"), "body": .string("待发的旧版本"),
+  ]
+  let sync = ProjectionSync(client: client, cache: cache, pendingRecords: { [pending] })
+  let detail = try await sync.getRecords(ids: ["fiction-a", "fiction-missing"])
+  #expect(detail.records["fiction-a"]?["body"] == .string("旧灯塔校准"))
+  #expect(detail.missing == ["fiction-missing"])
+  await #expect(throws: ProjectionCacheError.self) { try await sync.getRecords(ids: ["fiction-b"]) }
+}
+
 @Test func cursorAdvancesAcrossPagesAndClearsOnEpochChange() async throws {
   let dir = try makeTempDirectory()
   defer { try? FileManager.default.removeItem(at: dir) }
