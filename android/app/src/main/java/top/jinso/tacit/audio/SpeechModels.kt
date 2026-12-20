@@ -200,6 +200,19 @@ internal class LocalSpeechEngine(private val dir: File, private val language: St
             override fun reset() = native.reset()
             override fun flush() = native.flush()
             override fun endsQuietly(pcm: FloatArray): Boolean {
+                // The tail detector needs two frames. A sudden onset in the last 32 ms
+                // can still be the start of a word, so keep waiting for the next clip.
+                if (pcm.size >= 2 * VAD_FRAME_SAMPLES) {
+                    var previous = 0f
+                    var last = 0f
+                    for (i in pcm.size - VAD_FRAME_SAMPLES until pcm.size) {
+                        val before = pcm[i - VAD_FRAME_SAMPLES]
+                        previous += before * before
+                        last += pcm[i] * pcm[i]
+                    }
+                    // Require audible RMS and a 6 dB rise to avoid waiting on steady noise.
+                    if (last > .02f * .02f * VAD_FRAME_SAMPLES && last > 4 * previous) return false
+                }
                 val tail = tailVad().apply { reset() }
                 val frames = minOf(pcm.size, TAIL_SAMPLES) / VAD_FRAME_SAMPLES
                 for (n in frames downTo 1) {

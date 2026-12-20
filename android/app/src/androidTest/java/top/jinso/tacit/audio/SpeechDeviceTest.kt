@@ -100,6 +100,14 @@ class SpeechDeviceTest {
         val pad=3*SAMPLE_RATE
         val noise=java.util.Random(7)
         LocalSpeechEngine(directory!!).use { engine ->
+            // A syllable starting in the last frame cannot yet satisfy the two-frame detector.
+            val onset = FloatArray(SAMPLE_RATE)
+            for (i in onset.size - VAD_FRAME_SAMPLES until onset.size) {
+                onset[i] = (.1 * kotlin.math.sin(2 * Math.PI * 200 * i / SAMPLE_RATE)).toFloat()
+            }
+            assertFalse("wait for the next file on a sudden onset", engine.detector().endsQuietly(onset))
+            onset.fill(0f)
+            assertTrue(engine.detector().endsQuietly(onset))
             for(level in listOf(0f,.003f)) {
                 val pcm=FloatArray(pad+audio.limit()+pad){ i ->
                     (if(i-pad in 0 until audio.limit())audio[i-pad]/32768f else 0f)+level*noise.nextGaussian().toFloat()
